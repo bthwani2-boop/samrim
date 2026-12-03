@@ -644,7 +644,7 @@ verify_wlt_restoration() {
        AND NOT has_any_column_privilege('wlt.store_commercial_agreement_decisions','SELECT,INSERT,UPDATE')
        AND has_function_privilege('wlt.append_commercial_agreement_proposal(text,bigint,text,text,text,text,integer,bigint,integer,text[],timestamptz,text,text)','EXECUTE')
        AND has_function_privilege('wlt.record_commercial_agreement_decision(text,bigint,text,text,text,text,text)','EXECUTE')
-       AND NOT has_function_privilege('wlt.post_sandbox_customer_funding(text,text,bigint)','EXECUTE');"
+       AND NOT has_function_privilege('wlt.post_sandbox_customer_funding(text,text,bigint,bigint)','EXECUTE');"
     wlt_expect bthwani_wlt_owner "$db" reservation-history '4:4:9007199254741080:105' \
       "SELECT count(*) || ':' || count(r.checkout_id) || ':' || sum(h.wallet_yer) || ':' || sum(h.cash_yer)
        FROM wlt.order_payment_allocations h LEFT JOIN wlt.order_payment_releases r USING(checkout_id);"
@@ -672,11 +672,11 @@ verify_wlt_restoration() {
        FROM wlt.customer_funding_history WHERE actor_id='wallet-one' AND funding_id IN ('funding-0001','funding-0003');"
     wlt_expect bthwani_wlt_runtime "$db" paging-journal '14' \
       "SELECT count(*) FROM wlt.customer_funding_history WHERE actor_id='wallet-one';"
-    wlt_expect bthwani_wlt_owner "$db" provider-credit '1:17' \
-      "SELECT count(*) || ':' || coalesce(sum(amount_yer),0) FROM wlt.customer_funding_journal
+    wlt_expect bthwani_wlt_owner "$db" provider-credit '1:17:3' \
+      "SELECT count(*) || ':' || coalesce(sum(amount_yer),0) || ':' || coalesce(sum(provider_fee_yer),0) FROM wlt.customer_funding_journal
        WHERE provider_id='sandbox' AND provider_reference='cash-in-accepted-01' AND actor_id='wallet-two'
        AND amount_yer=17 AND currency='YER';"
-    wlt_expect bthwani_wlt_owner "$db" provider-journal '2:0' \
+    wlt_expect bthwani_wlt_owner "$db" provider-journal '3:0' \
       "SELECT count(*) || ':' || sum(CASE side WHEN 'debit' THEN amount_yer ELSE -amount_yer END)
        FROM wlt.customer_funding_entries WHERE funding_id='sandbox-cash-in-accepted-01';"
     wlt_expect_denied bthwani_wlt_runtime "$db" private-journal 'SELECT provider_reference FROM wlt.customer_funding_journal;'
@@ -689,7 +689,7 @@ verify_wlt_restoration() {
        FROM wlt.customer_funding_history WHERE actor_id='wallet-two' AND reverses_funding_id IS NOT NULL;"
   done
   wlt_expect_denied bthwani_wlt_sandbox bthwani_wlt_restore sandbox-post \
-    "SELECT wlt.post_sandbox_customer_funding('restore-denial','wallet-two',9)"
+    "SELECT wlt.post_sandbox_customer_funding('restore-denial','wallet-two',9,0)"
   wlt_expect_denied bthwani_wlt_sandbox bthwani_wlt_restore sandbox-reversal \
     "SELECT wlt.reverse_sandbox_customer_funding('concurrent-credit','wallet-two')"
   capture_wlt_snapshot bthwani_wlt_restore "$restored"

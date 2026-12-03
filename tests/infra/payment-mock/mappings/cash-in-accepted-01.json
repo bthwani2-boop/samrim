@@ -15,6 +15,7 @@
       "reference": "cash-in-accepted-01",
       "actorId": "wallet-two",
       "amountYer": "17",
+      "feeYer": "3",
       "currency": "YER",
       "status": "SUCCEEDED"
     }

@@ -35,13 +35,21 @@ func TestSandboxProviderOriginIsLoopbackOnly(t *testing.T) {
 
 func TestSandboxProviderEvidenceRejectsUnconfirmedOrMismatchedFunding(t *testing.T) {
 	const reference, actor, amount = "cash-in-accepted-01", "wallet-one", int64(17)
-	valid := `{"reference":"cash-in-accepted-01","actorId":"wallet-one","amountYer":"17","currency":"YER","status":"SUCCEEDED"}`
+	valid := `{"reference":"cash-in-accepted-01","actorId":"wallet-one","amountYer":"17","feeYer":"3","currency":"YER","status":"SUCCEEDED"}`
 	for _, tc := range []struct {
 		name, body, mediaType string
 		code                  int
 		allow                 bool
 	}{
 		{"confirmed", valid, "application/json", 200, true},
+		{"zero fee", strings.Replace(valid, `"feeYer":"3"`, `"feeYer":"0"`, 1), "application/json", 200, true},
+		{"fee equals gross", strings.Replace(valid, `"feeYer":"3"`, `"feeYer":"17"`, 1), "application/json", 200, true},
+		{"missing fee", strings.Replace(valid, `"feeYer":"3",`, "", 1), "application/json", 200, false},
+		{"negative fee", strings.Replace(valid, `"feeYer":"3"`, `"feeYer":"-1"`, 1), "application/json", 200, false},
+		{"fee exceeds gross", strings.Replace(valid, `"feeYer":"3"`, `"feeYer":"18"`, 1), "application/json", 200, false},
+		{"noncanonical fee", strings.Replace(valid, `"feeYer":"3"`, `"feeYer":"03"`, 1), "application/json", 200, false},
+		{"numeric fee", strings.Replace(valid, `"feeYer":"3"`, `"feeYer":3`, 1), "application/json", 200, false},
+		{"overflow fee", strings.Replace(valid, `"feeYer":"3"`, `"feeYer":"9223372036854775808"`, 1), "application/json", 200, false},
 		{"duplicate status", strings.Replace(valid, `"status":"SUCCEEDED"`, `"status":"FAILED","status":"SUCCEEDED"`, 1), "application/json", 200, false},
 		{"duplicate amount", strings.Replace(valid, `"amountYer":"17"`, `"amountYer":"99","amountYer":"17"`, 1), "application/json", 200, false},
 		{"case variant status", strings.Replace(valid, `"status"`, `"Status"`, 1), "application/json", 200, false},
@@ -74,7 +82,19 @@ func TestSandboxProviderEvidenceRejectsUnconfirmedOrMismatchedFunding(t *testing
 				_, _ = fmt.Fprint(w, tc.body)
 			}))
 			defer provider.Close()
-			err := verifySandboxProviderEvidence(t.Context(), provider.URL, reference, actor, amount)
+			fee, err := verifySandboxProviderEvidence(t.Context(), provider.URL, reference, actor, amount)
+			if err == nil && tc.allow {
+				want := int64(3)
+				switch tc.name {
+				case "zero fee":
+					want = 0
+				case "fee equals gross":
+					want = 17
+				}
+				if fee != want {
+					t.Fatalf("fee=%d want=%d", fee, want)
+				}
+			}
 			if (err == nil) != tc.allow {
 				t.Fatalf("provider allow=%t err=%v", tc.allow, err)
 			}
@@ -89,10 +109,10 @@ func TestSandboxProviderNetworkAmbiguityFailsClosed(t *testing.T) {
 	defer provider.Close()
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if err := verifySandboxProviderEvidence(ctx, provider.URL, "cash-in-accepted-01", "wallet-one", 17); err == nil {
+	if _, err := verifySandboxProviderEvidence(ctx, provider.URL, "cash-in-accepted-01", "wallet-one", 17); err == nil {
 		t.Fatal("a cancelled provider query was treated as success")
 	}
-	if err := verifySandboxProviderEvidence(context.Background(), "http://127.0.0.1:0", "cash-in-accepted-01", "wallet-one", 17); err == nil {
+	if _, err := verifySandboxProviderEvidence(context.Background(), "http://127.0.0.1:0", "cash-in-accepted-01", "wallet-one", 17); err == nil {
 		t.Fatal("an unavailable provider was treated as success")
 	}
 }
@@ -117,7 +137,7 @@ func TestSandboxProviderFundingRejectsActorChangeBeforeDatabase(t *testing.T) {
 	defer identity.Close()
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = fmt.Fprint(w, `{"reference":"actor-change-01","actorId":"wallet-one","amountYer":"17","currency":"YER","status":"SUCCEEDED"}`)
+		_, _ = fmt.Fprint(w, `{"reference":"actor-change-01","actorId":"wallet-one","amountYer":"17","feeYer":"3","currency":"YER","status":"SUCCEEDED"}`)
 	}))
 	defer provider.Close()
 	db, err := sql.Open("postgres", "postgres://127.0.0.1:1/bthwani_wlt_dev?sslmode=disable")
@@ -163,10 +183,10 @@ func TestSandboxProviderRejectsUnrecognizedEncoding(t *testing.T) {
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Content-Encoding", "unknown")
-		_, _ = fmt.Fprint(w, `{"reference":"cash-in-accepted-01","actorId":"wallet-one","amountYer":"17","currency":"YER","status":"SUCCEEDED"}`)
+		_, _ = fmt.Fprint(w, `{"reference":"cash-in-accepted-01","actorId":"wallet-one","amountYer":"17","feeYer":"3","currency":"YER","status":"SUCCEEDED"}`)
 	}))
 	defer provider.Close()
-	if err := verifySandboxProviderEvidence(t.Context(), provider.URL, "cash-in-accepted-01", "wallet-one", 17); err == nil {
+	if _, err := verifySandboxProviderEvidence(t.Context(), provider.URL, "cash-in-accepted-01", "wallet-one", 17); err == nil {
 		t.Fatal("provider admitted an unsupported content representation")
 	}
 }

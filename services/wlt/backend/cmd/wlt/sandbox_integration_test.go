@@ -87,7 +87,7 @@ func testSandboxFunding(t *testing.T, ctx context.Context, reader, owner, identi
 		}
 	}
 
-	command := "SELECT wlt.post_sandbox_customer_funding('denied-command', 'wallet-two', 9)"
+	command := "SELECT wlt.post_sandbox_customer_funding('denied-command', 'wallet-two', 9, 0)"
 	_, err := reader.ExecContext(ctx, command)
 	assertSQLState(t, err, "42501")
 	sandbox := openTestDB(t, sandboxDSN)
@@ -303,8 +303,8 @@ func testSandboxFunding(t *testing.T, ctx context.Context, reader, owner, identi
 	}
 
 	_, err = owner.ExecContext(ctx, `INSERT INTO wlt.customer_funding_journal
-		(funding_id, actor_id, provider_id, provider_reference, amount_yer, reverses_funding_id)
-		VALUES ('reversal-invalid', 'wallet-two', 'sandbox-reversal', 'interrupted-credit', 8, 'sandbox-interrupted-credit')`)
+		(funding_id, actor_id, provider_id, provider_reference, amount_yer, provider_fee_yer, reverses_funding_id)
+		VALUES ('reversal-invalid', 'wallet-two', 'sandbox-reversal', 'interrupted-credit', 8, 0, 'sandbox-interrupted-credit')`)
 	assertSQLState(t, err, "23514")
 
 	// A real existing sandbox credit must not be reversed while its balance is held.

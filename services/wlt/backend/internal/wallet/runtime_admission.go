@@ -75,7 +75,7 @@ WITH
   ),
   sandbox_commands AS (
     SELECT p.oid FROM owner_routines p WHERE p.oid IN (
-      to_regprocedure('wlt.post_sandbox_customer_funding(text,text,bigint)'),
+      to_regprocedure('wlt.post_sandbox_customer_funding(text,text,bigint,bigint)'),
       to_regprocedure('wlt.reverse_sandbox_customer_funding(text,text)')
     )
   ),
@@ -137,7 +137,7 @@ WITH
   required_checks(relation, names) AS (
     VALUES
       ('customer_funding_journal', ARRAY[
-        'customer_funding_actor_domain','customer_funding_journal_amount_yer_check',
+        'customer_funding_actor_domain','customer_funding_fee_domain','customer_funding_journal_amount_yer_check',
         'customer_funding_journal_currency_check','customer_funding_journal_funding_id_check',
         'customer_funding_journal_provider_id_check','customer_funding_journal_provider_reference_check',
         'customer_funding_posted_at_domain','customer_funding_reversal_provider']),
@@ -161,7 +161,7 @@ WITH
   ),
   required_not_null(relation, column_names) AS (
     VALUES
-      ('customer_funding_journal', ARRAY['funding_id','actor_id','provider_id','provider_reference','amount_yer','currency','posted_at']),
+      ('customer_funding_journal', ARRAY['funding_id','actor_id','provider_id','provider_reference','amount_yer','provider_fee_yer','currency','posted_at']),
       ('store_commercial_agreement_proposals', ARRAY['store_id','version','operation_id','store_relation','fee_model','collector','currency','fulfillment_modes','proposed_effective_at','proposed_by_actor','change_reason','recorded_at']),
       ('store_commercial_agreement_decisions', ARRAY['store_id','version','operation_id','decision','stage','actor_id','reason','recorded_at']),
       ('order_payment_allocations', ARRAY['checkout_id','actor_id','store_id','quote_digest','method','total_yer','wallet_yer','currency','recorded_at']),

@@ -31,6 +31,7 @@ type sandboxFundingCommand struct {
 	kind           sandboxFundingKind
 	reference      string
 	amount         int64
+	providerFee    int64
 	providerOrigin string
 }
 
@@ -50,11 +51,11 @@ func (c sandboxFundingCommand) valid() bool {
 	}
 	switch c.kind {
 	case sandboxSyntheticPost:
-		return c.amount > 0 && c.providerOrigin == ""
+		return c.amount > 0 && c.providerFee == 0 && c.providerOrigin == ""
 	case sandboxProviderPost:
-		return c.amount > 0 && validLoopbackOwnerOrigin(c.providerOrigin)
+		return c.amount > 0 && c.providerFee == 0 && validLoopbackOwnerOrigin(c.providerOrigin)
 	case sandboxReverse:
-		return c.amount == 0 && c.providerOrigin == ""
+		return c.amount == 0 && c.providerFee == 0 && c.providerOrigin == ""
 	default:
 		return false
 	}
@@ -99,7 +100,7 @@ func (c sandboxFundingCommand) apply(ctx context.Context, tx *sql.Tx, actor stri
 	var err error
 	switch c.kind {
 	case sandboxSyntheticPost, sandboxProviderPost:
-		err = tx.QueryRowContext(ctx, "SELECT wlt.post_sandbox_customer_funding($1, $2, $3)", c.reference, actor, c.amount).Scan(&state)
+		err = tx.QueryRowContext(ctx, "SELECT wlt.post_sandbox_customer_funding($1, $2, $3, $4)", c.reference, actor, c.amount, c.providerFee).Scan(&state)
 	case sandboxReverse:
 		err = tx.QueryRowContext(ctx, "SELECT wlt.reverse_sandbox_customer_funding($1, $2)", c.reference, actor).Scan(&state)
 	default:
@@ -155,7 +156,7 @@ func executeSandboxFunding(ctx context.Context, db *sql.DB, origin, token string
 	}
 
 	if command.kind == sandboxProviderPost {
-		evidenceErr := verifySandboxProviderEvidence(ctx, command.providerOrigin, command.reference, actor.ActorID, command.amount)
+		fee, evidenceErr := verifySandboxProviderEvidence(ctx, command.providerOrigin, command.reference, actor.ActorID, command.amount)
 		current, err := confirmSandboxPrincipal(ctx, identity, auth, actor)
 		if errors.Is(err, errSandboxActorChanged) {
 			return "", fmt.Errorf("sandbox funding provider actor changed: %w", err)
@@ -166,6 +167,7 @@ func executeSandboxFunding(ctx context.Context, db *sql.DB, origin, token string
 		if evidenceErr != nil {
 			return "", evidenceErr
 		}
+		command.providerFee = fee
 		actor = current
 	}
 	if db == nil {

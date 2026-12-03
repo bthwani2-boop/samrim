@@ -15,6 +15,7 @@
       "reference": "cash-in-failed-01",
       "actorId": "wallet-two",
       "amountYer": "11",
+      "feeYer": "0",
       "currency": "YER",
       "status": "FAILED"
     }

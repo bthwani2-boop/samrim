@@ -122,13 +122,23 @@ Customer bearer through standard input, never arguments or logs.
 
 Provider verification requires an explicit admitted loopback
 WLT_SANDBOX_PROVIDER_ORIGIN and the synthetic provider funding endpoint.
-Unknown, pending, failed, mismatched, redirected, malformed, oversized
-or unreachable evidence is rejected. This is not real-provider admission.
+Successful evidence includes exact decimal whole-YER gross and fee amounts;
+the fee must be explicit, nonnegative and no greater than the gross in this
+isolated model. Unknown, pending, failed, mismatched, redirected, malformed,
+oversized or unreachable evidence is rejected. This is not real-provider
+admission.
+
+The immutable journal records gross and fee together. Its positive legs
+debit net clearing and provider fee expense, and credit the full gross
+Customer liability. Zero-value legs are omitted. Direct synthetic funding
+explicitly supplies zero fee; a missing provider fee is never treated as zero.
+Reversal copies and reverses all original legs without rewriting them.
 
 Funding reports POSTED or REPLAYED; reversal reports REVERSED or REPLAYED.
 After uncertainty, reconcile with the original owner and preserve the same
-authorized operation identity, actor and amount (original reference and
-actor for reversal). A changed actor or amount is denied. Session validity
+authorized operation identity, actor, gross and evidenced fee (original
+reference and actor for reversal). A changed actor, amount or fee is denied.
+Session validity
 is rechecked before commit. Verify the durable balance and linked history
 through owner reads.
 

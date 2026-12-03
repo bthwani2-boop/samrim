@@ -776,7 +776,7 @@ func TestOwnerRepresentationTrailers(t *testing.T) {
 						case "/health":
 							body = "{\"status\":\"ok\"}"
 						case "/sandbox/v1/funding/cash-in-accepted-01":
-							body = "{\"reference\":\"cash-in-accepted-01\",\"actorId\":\"wallet-one\",\"amountYer\":\"17\",\"currency\":\"YER\",\"status\":\"SUCCEEDED\"}"
+							body = "{\"reference\":\"cash-in-accepted-01\",\"actorId\":\"wallet-one\",\"amountYer\":\"17\",\"feeYer\":\"3\",\"currency\":\"YER\",\"status\":\"SUCCEEDED\"}"
 						default:
 							t.Errorf("unexpected route %s", r.URL.Path)
 							w.WriteHeader(404)
@@ -819,7 +819,7 @@ func TestOwnerRepresentationTrailers(t *testing.T) {
 							t.Fatalf("health rejection=%t err=%v", tc.reject, err)
 						}
 					default:
-						if err := verifySandboxProviderEvidence(t.Context(), owner.URL, "cash-in-accepted-01", "wallet-one", 17); (err != nil) != tc.reject {
+						if _, err := verifySandboxProviderEvidence(t.Context(), owner.URL, "cash-in-accepted-01", "wallet-one", 17); (err != nil) != tc.reject {
 							t.Fatalf("provider rejection=%t err=%v", tc.reject, err)
 						}
 					}

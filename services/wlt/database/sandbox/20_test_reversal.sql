@@ -23,8 +23,8 @@ BEGIN
     END IF;
 
     INSERT INTO wlt.customer_funding_journal
-        (funding_id, actor_id, provider_id, provider_reference, amount_yer, currency, posted_at, reverses_funding_id)
-    SELECT reversal_id, actor_id, 'sandbox-reversal', provider_reference, amount_yer, currency,
+        (funding_id, actor_id, provider_id, provider_reference, amount_yer, provider_fee_yer, currency, posted_at, reverses_funding_id)
+    SELECT reversal_id, actor_id, 'sandbox-reversal', provider_reference, amount_yer, provider_fee_yer, currency,
            GREATEST(clock_timestamp(), posted_at), funding_id
     FROM wlt.customer_funding_journal
     WHERE funding_id = original_id AND provider_id = 'sandbox'

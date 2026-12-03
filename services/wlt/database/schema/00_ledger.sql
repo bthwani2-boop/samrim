@@ -24,7 +24,7 @@ LANGUAGE sql IMMUTABLE STRICT SET search_path = pg_catalog AS $actor$
 $actor$;
 REVOKE ALL ON FUNCTION wlt.valid_actor_id(text) FROM PUBLIC;
 
--- One row fixes both legs of a posted Customer funding journal to one amount.
+-- One immutable fact fixes gross Customer funding, net clearing and provider expense.
 -- The funding operation and the external evidence each identify at most one row.
 CREATE TABLE wlt.customer_funding_journal (
     funding_id text PRIMARY KEY CHECK (funding_id ~ '^[a-zA-Z0-9._-]{8,128}$'),
@@ -32,6 +32,7 @@ CREATE TABLE wlt.customer_funding_journal (
     provider_id text NOT NULL CHECK (provider_id ~ '^[a-z0-9-]{1,64}$'),
     provider_reference text NOT NULL CHECK (char_length(provider_reference) BETWEEN 1 AND 128 AND btrim(provider_reference) = provider_reference),
     amount_yer bigint NOT NULL CHECK (amount_yer > 0),
+    provider_fee_yer bigint NOT NULL CONSTRAINT customer_funding_fee_domain CHECK (provider_fee_yer >= 0 AND provider_fee_yer <= amount_yer),
     currency text NOT NULL DEFAULT 'YER' CHECK (currency = 'YER'),
     posted_at timestamptz NOT NULL DEFAULT transaction_timestamp(),
     reverses_funding_id text UNIQUE REFERENCES wlt.customer_funding_journal(funding_id),
@@ -72,6 +73,7 @@ BEGIN
           AND original.provider_reference = NEW.provider_reference
           AND original.actor_id = NEW.actor_id
           AND original.amount_yer = NEW.amount_yer
+          AND original.provider_fee_yer = NEW.provider_fee_yer
           AND original.currency = NEW.currency
           AND original.posted_at <= NEW.posted_at
     ) THEN
