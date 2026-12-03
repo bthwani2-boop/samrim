@@ -179,6 +179,8 @@ export default function CustomerIdentityGate() {
     });
   };
 
+  const waitingForIdentity = busy && !session;
+  const identityConfirmed = Boolean(enabled && session);
   const field = { color: theme.color, borderColor: theme.borderColor,
     borderWidth: 1, borderRadius: 10, padding: 12, minHeight: 48, fontSize: 17 } as const;
   const button = (title: string, onPress: () => void, disabled = busy) => (
@@ -197,20 +199,24 @@ export default function CustomerIdentityGate() {
         <View style={{ borderRadius: 16, borderWidth: 1, borderColor: theme.borderColor,
           padding: 20, backgroundColor: theme.surface, gap: 14 }}>
           <Text style={{ fontSize: 17, fontWeight: "700", color: theme.interactiveText }}>بثواني</Text>
-          <Text accessibilityRole="header" style={{ fontSize: 23, fontWeight: "700", color: theme.color }}>
-            التحقق من حساب العميل
-          </Text>
-          {busy && !session ? <Text style={{ color: theme.colorSecondary }}>جارٍ التحقق…</Text> : null}
+          <View>
+            <Text accessibilityRole="header" style={{ fontSize: 23, fontWeight: "700", color: theme.color }}>
+              التحقق من حساب العميل
+            </Text>
+            <View accessibilityLiveRegion="polite" style={waitingForIdentity || identityConfirmed ? { marginTop: 14 } : undefined}>
+              {waitingForIdentity ? <Text style={{ color: theme.colorSecondary }}>جارٍ التحقق…</Text>
+                : identityConfirmed ? <Text testID="customer-identity-verified" style={{ color: theme.color }}>
+                  تم التحقق من جلسة العميل عبر Identity. لا تمنح هذه الجلسة صلاحيات تاجر أو كابتن أو مشغّل.
+                </Text> : null}
+            </View>
+          </View>
           {message ? <Text accessibilityRole="alert" style={{ color: theme.warningText }}>{message}</Text> : null}
           {enabled === null && !busy ? button("إعادة التحقق", () => refresh()) : null}
           {enabled === false ? <Text accessibilityRole="alert" style={{ color: theme.warningText }}>
             تسجيل الدخول غير متاح في هذه البيئة.
           </Text> : null}
-          {enabled && session ? (
+          {identityConfirmed ? (
             <>
-              <Text testID="customer-identity-verified" style={{ color: theme.color }}>
-                تم التحقق من جلسة العميل عبر Identity. لا تمنح هذه الجلسة صلاحيات تاجر أو كابتن أو مشغّل.
-              </Text>
               {destination !== "/" ? (
                 <Link href={destination} replace style={{ color: theme.interactiveText, fontSize: 17,
                   minHeight: 44, textAlign: "center", paddingVertical: 12 }}>
