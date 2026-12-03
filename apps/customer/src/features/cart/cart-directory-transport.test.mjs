@@ -22,7 +22,7 @@ function json(value, status = 200) {
 function request(query = "", extra = {}) {
   return new Request(browser + path + query, { headers: {
     Host: new URL(browser).host, "Sec-Fetch-Site": "same-origin",
-    Cookie: customerCookieName(cookieOwner()) + "=" + token, "X-Customer-Context": actorId, ...extra,
+    Cookie: customerCookieName(cookieOwner()) + "=" + token + "|" + encodeURIComponent(cookieOwner()) + "|" + encodeURIComponent(actorId), "X-Customer-Context": actorId, ...extra,
   } });
 }
 async function listen(t, handler) {
@@ -276,7 +276,7 @@ test("directory Web context round-trips a verified Unicode actor without accepti
     if (url === "/api/customer-auth") return state.state();
     if (typeof url === "string" && url.startsWith(path)) {
       assert.equal(new Headers(init.headers).get("X-Customer-Context"), encoded);
-      return GET(request(url.slice(path.length), init.headers));
+      return GET(request(url.slice(path.length), { ...init.headers, Cookie: customerCookieName(cookieOwner()) + "=" + token + "|" + encodeURIComponent(cookieOwner()) + "|" + encodeURIComponent(unicode) }));
     }
     return original(url, init);
   });

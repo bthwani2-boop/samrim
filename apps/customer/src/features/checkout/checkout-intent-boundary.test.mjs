@@ -16,7 +16,7 @@ const query = "?storeId=store-a&operationId=intent-operation";
 function request(method, body = input, extra = {}, search = query) {
   return new Request(browser + path + search, { method, headers: {
     Host: new URL(browser).host, Origin: browser, "Sec-Fetch-Site": "same-origin",
-    Cookie: customerCookieName(process.env.BTHWANI_ISOLATED_IDENTITY_ORIGIN) + "=" + token,
+    Cookie: customerCookieName(process.env.BTHWANI_ISOLATED_IDENTITY_ORIGIN) + "=" + token + "|" + encodeURIComponent(process.env.BTHWANI_ISOLATED_IDENTITY_ORIGIN) + "|" + encodeURIComponent(actorId),
     "X-Customer-Context": actorId, ...(method === "POST" ? { "Content-Type": "application/json" } : {}), ...extra,
   }, ...(method === "POST" ? { body: JSON.stringify(body) } : {}) });
 }
@@ -74,7 +74,7 @@ test("multi-store browser commands recover the original children and suppress a 
   const make = (method, body = { children: [...children].reverse() }, search = `?operationId=${operationId}`) =>
     new Request(`${browser}/api/customer-auth/checkout-composition${search}`, { method, headers: {
       Host: new URL(browser).host, Origin: browser, "Sec-Fetch-Site": "same-origin",
-      Cookie: `${customerCookieName(process.env.BTHWANI_ISOLATED_IDENTITY_ORIGIN)}=${token}`, "X-Customer-Context": actorId,
+      Cookie: `${customerCookieName(process.env.BTHWANI_ISOLATED_IDENTITY_ORIGIN)}=${token}|${encodeURIComponent(process.env.BTHWANI_ISOLATED_IDENTITY_ORIGIN)}|${encodeURIComponent(actorId)}`, "X-Customer-Context": actorId,
       ...(method === "POST" ? { "Content-Type": "application/json" } : {}),
     }, ...(method === "POST" ? { body: JSON.stringify(body) } : {}) });
 

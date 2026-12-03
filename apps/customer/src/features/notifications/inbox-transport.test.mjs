@@ -19,7 +19,7 @@ const signal = () => AbortSignal.timeout(5000);
 function request(query = "", method = "GET", overrides = {}) {
   return new Request(browser + path + query, { method, headers: {
     Host: new URL(browser).host, "Sec-Fetch-Site": "same-origin",
-    Cookie: `${customerCookieName(cookieOwner())}=${token}`, "X-Customer-Context": actorId,
+    Cookie: `${customerCookieName(cookieOwner())}=${token}|${encodeURIComponent(cookieOwner())}|${encodeURIComponent(actorId)}`, "X-Customer-Context": actorId,
     ...(method === "POST" ? { Origin: browser } : {}), ...overrides,
   } });
 }

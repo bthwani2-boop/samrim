@@ -31,7 +31,7 @@ const signal = () => AbortSignal.timeout(5000);
 function request(body = input, extra = {}, query = "?storeId=store-a") {
   return new Request(browser + route + query, { method: "POST", headers: {
     Host: new URL(browser).host, Origin: browser, "Sec-Fetch-Site": "same-origin",
-    Cookie: customerCookieName(cookieOwner()) + "=" + token, "X-Customer-Context": actorId,
+    Cookie: customerCookieName(cookieOwner()) + "=" + token + "|" + encodeURIComponent(cookieOwner()) + "|" + encodeURIComponent(actorId), "X-Customer-Context": actorId,
     "Content-Type": "application/json", ...extra,
   }, body: JSON.stringify(body) });
 }

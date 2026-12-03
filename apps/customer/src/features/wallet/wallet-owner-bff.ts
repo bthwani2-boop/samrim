@@ -69,7 +69,7 @@ export async function handleWalletOwnerRead(request: Request, kind: keyof typeof
 
   try {
     const before = await readCurrentCustomer(config, bearer, signal);
-    if (before.actorId !== expected) return reject(403);
+    if (before.actorId !== expected || (cookies.actorId !== null && cookies.actorId !== before.actorId)) return reject(403);
     if (!(Date.parse(before.sessionExpiresAt) > Date.now())) return reject(401);
     signal.throwIfAborted();
 

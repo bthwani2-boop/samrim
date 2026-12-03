@@ -108,8 +108,8 @@ async function fixture(t) {
 }
 
 test("cookie admission rejects ambiguity and noncanonical credentials", () => {
-  assert.deepEqual(readCustomerCookies(request(), cookieOwner()), { access: null, refresh: null });
-  assert.deepEqual(readCustomerCookies(request("GET", undefined, cookiePair()), cookieOwner()), { access, refresh });
+  assert.deepEqual(readCustomerCookies(request(), cookieOwner()), { access: null, refresh: null, actorId: null });
+  assert.deepEqual(readCustomerCookies(request("GET", undefined, cookiePair()), cookieOwner()), { access, refresh, actorId: null });
   for (const value of [customerCookieName(cookieOwner()), customerCookieName(cookieOwner()) + "=invalid", customerCookieName(cookieOwner()) + "=" + token(1).slice(0, -1) + "B",
     cookiePair() + "; " + customerCookieName(cookieOwner()) + "=" + access, cookiePair() + "; " + customerRefreshCookieName(cookieOwner()) + "=" + refresh,
     customerCookieName(cookieOwner()) + "=" + access + "," + refresh, "other=" + "x".repeat(8193)]) {
@@ -736,7 +736,7 @@ test("verified browser logout transports the exact actor under the existing cred
   t.mock.method(globalThis, "fetch", async (url, init) => {
     if (url !== "/api/customer-auth") return originalFetch(url, init);
     const context = new Headers(init.headers).get("X-Customer-Context");
-    assert.equal(context !== null, init.method === "DELETE");
+    assert.equal(context !== null, init.method === "DELETE" || (init.method === "POST" && JSON.parse(init.body).refresh === true));
     const input = request(init.method, init.body === undefined ? undefined : JSON.parse(init.body), cookies,
       context === null ? {} : { "X-Customer-Context": context });
     const result = await ({ GET, POST, DELETE })[init.method](input);
@@ -935,4 +935,86 @@ test("native recovery retires a matching family once without a second access rev
   const writes = f.calls.filter(c => c.method !== "GET");
   assert.equal(writes.length, 1);
   assert.equal(writes[0].path, ops.revokePersistentIdentitySession.path);
+});
+
+test("Web cannot renew a legacy refresh-only family without a verified actor expectation", async t => {
+  const f = await fixture(t);
+  f.foreignFamily("fixture-other");
+  const saved = customerRefreshCookieName(cookieOwner()) + "=" + refresh;
+  const response = await POST(request("POST", { refresh: true }, saved));
+  assert.equal(response.status, 409);
+  assert.deepEqual(await response.json(), { code: "CUSTOMER_CONTEXT_CHANGED" });
+  assert.equal(response.headers.getSetCookie().length, 0);
+  assert.equal(f.calls.length, 0);
+  assert.equal(f.family(), refresh);
+});
+
+test("Web issued credentials retain a matching owner and actor after access expiry", async t => {
+  const f = await fixture(t);
+  const login = await POST(request("POST", { ticket, code: "123456" }));
+  assert.equal(login.status, 200);
+  const pair = login.headers.getSetCookie().map(value => value.split(";")[0]);
+  assert.deepEqual(readCustomerCookies(request("GET", undefined, pair.join("; ")), f.origin), { access, refresh, actorId: actor });
+  const onlyRefresh = pair[1];
+  for (const [id, role] of [["fixture-other", "customer"], [actor, "merchant"]]) {
+    f.foreignFamily(id, role);
+    for (const saved of [pair.join("; "), onlyRefresh]) {
+      f.short();
+      const rejected = await POST(request("POST", { refresh: true }, saved));
+      assert.equal(rejected.status, 409);
+      assert.deepEqual(await rejected.json(), { code: "CUSTOMER_CONTEXT_CHANGED" });
+      assert.equal(rejected.headers.getSetCookie().length, 0);
+      assert.equal(f.family(), refresh);
+      assert.equal(f.current(), access);
+    }
+  }
+  f.foreignFamily(actor);
+  const renewed = await POST(request("POST", { refresh: true }, onlyRefresh));
+  assert.equal(renewed.status, 200);
+  assert.equal((await renewed.json()).session.actorId, actor);
+  assert.equal(f.family(), nextRefresh);
+  const renewedCookies = renewed.headers.getSetCookie().map(value => value.split(";")[0]).join("; ");
+  assert.deepEqual(readCustomerCookies(request("GET", undefined, renewedCookies), f.origin), {access: nextAccess, refresh: nextRefresh, actorId: actor});
+});
+
+test("Web rejects mixed installed cookie context and preserves the legacy transition", async t => {
+  const f = await fixture(t);
+  const bound = (name, token, id, origin = f.origin) => name + "=" + token + "|" + encodeURIComponent(origin) + "|" + encodeURIComponent(id);
+  const a = bound(customerCookieName(f.origin), access, actor);
+  const r = bound(customerRefreshCookieName(f.origin), refresh, actor);
+  for (const saved of [a + "; " + bound(customerRefreshCookieName(f.origin), refresh, "fixture-other"),
+    a + "; " + customerRefreshCookieName(f.origin) + "=" + refresh,
+    a + "; " + bound(customerRefreshCookieName(f.origin), refresh, actor, "http://localhost:3211"),
+    r + "; " + r]) {
+    assert.equal((await GET(request("GET", undefined, saved))).status, 400);
+    assert.equal((await POST(request("POST", { refresh: true }, saved))).status, 400);
+  }
+  assert.equal(f.calls.length, 0);
+  f.short();
+  const transition = await POST(request("POST", {refresh: true}, cookiePair()));
+  assert.equal(transition.status, 200);
+  const saved = transition.headers.getSetCookie().map(value => value.split(";")[0]).join("; ");
+  assert.deepEqual(readCustomerCookies(request("GET", undefined, saved), f.origin), {access: nextAccess, refresh: nextRefresh, actorId: actor});
+  const rejected = await DELETE(request("DELETE", undefined, saved, {"X-Customer-Context":"fixture-other"}));
+  assert.equal(rejected.status, 409);
+  assert.equal(rejected.headers.getSetCookie().length, 0);
+  assert.equal(f.family(), nextRefresh);
+});
+
+test("Web renewal retains the observed actor expectation across the credential mutation", async t => {
+  const f = await fixture(t);
+  const login = await POST(request("POST", {ticket, code: "123456"}));
+  const saved = login.headers.getSetCookie().map(value => value.split(";")[0]).join("; ");
+  f.short();
+  const prior = f.calls.length;
+  const changed = await POST(request("POST", {refresh: true}, saved, {"X-Customer-Context":"fixture-other"}));
+  assert.equal(changed.status, 409);
+  assert.equal(changed.headers.getSetCookie().length, 0);
+  assert.equal(f.calls.length, prior);
+  const malformed = await POST(request("POST", {refresh: true}, saved, {"X-Customer-Context":"%61"}));
+  assert.equal(malformed.status, 400);
+  assert.equal(f.calls.length, prior);
+  const renewed = await POST(request("POST", {refresh: true}, saved, {"X-Customer-Context":actor}));
+  assert.equal(renewed.status, 200);
+  assert.equal((await renewed.json()).session.actorId, actor);
 });

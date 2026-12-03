@@ -29,7 +29,7 @@ const admit = async () => ({ enabled: true, session: session() });
 function request(path = balancePath, overrides = {}) {
   const headers = new Headers({
     Host: new URL(browser).host, "Sec-Fetch-Site": "same-origin",
-    Cookie: customerCookieName(cookieOwner()) + "=" + token, "X-Customer-Context": encodeURIComponent(actorId),
+    Cookie: customerCookieName(cookieOwner()) + "=" + token + "|" + encodeURIComponent(cookieOwner()) + "|" + encodeURIComponent(actorId), "X-Customer-Context": encodeURIComponent(actorId),
   });
   for (const [name, value] of Object.entries(overrides)) headers.set(name, value);
   return new Request(browser + path, { headers });

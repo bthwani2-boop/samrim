@@ -1,5 +1,5 @@
 import { readBoundedBody } from "@bthwani/http-json";
-import { IdentityClientError, isIdentityActorId, isolatedIdentityBrowserOrigins, readVerifiedIdentitySession } from "@bthwani/identity";
+import { IdentityClientError, isolatedIdentityBrowserOrigins, parseIdentityActorExpectation, readVerifiedIdentitySession } from "@bthwani/identity";
 
 export type CustomerWebConfig = Readonly<{ browser: string; owner: string }>;
 // Explicitly isolated only; no inferred owner, public configuration or production activation.
@@ -30,19 +30,12 @@ export function trustedCustomerRequest(request: Request, target: CustomerWebConf
 // The context is an opaque actor expectation, not authorization. Use the
 // same canonical URI-component representation on every Customer Web route.
 export function readCustomerContext(request: Request): string | null {
-  const encoded = request.headers.get("X-Customer-Context");
-  if (!encoded) return null;
-  try {
-    const actor = decodeURIComponent(encoded);
-    return isIdentityActorId(actor) && encodeURIComponent(actor) === encoded ? actor : null;
-  } catch {
-    return null;
-  }
+  return parseIdentityActorExpectation(request.headers.get("X-Customer-Context"));
 }
 
-export async function readCurrentCustomer(target: CustomerWebConfig, bearer: string, signal: AbortSignal) {
+export async function readCurrentCustomer(target: CustomerWebConfig, bearer: string, signal: AbortSignal, expectedActorId?: string | null) {
   const session = await readVerifiedIdentitySession(target.owner, bearer, signal);
-  if (session.role !== "customer") throw new IdentityClientError(403, "FORBIDDEN");
+  if (session.role !== "customer" || (expectedActorId != null && session.actorId !== expectedActorId)) throw new IdentityClientError(403, "FORBIDDEN");
   signal.throwIfAborted();
   return session;
 }

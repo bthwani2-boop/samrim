@@ -47,7 +47,7 @@ async function handle(request: Request, method: "GET" | "POST") {
   try {
     current();
     const before = await readCurrentCustomer(config, cookies.access, signal);
-    if (before.actorId !== actor) return rejection(403);
+    if (before.actorId !== actor || (cookies.actorId !== null && cookies.actorId !== before.actorId)) return rejection(403);
     if (!(Date.parse(before.sessionExpiresAt) > Date.now())) return rejection(401);
     current();
     let value: CustomerCheckoutComposition | undefined, failure: unknown;

@@ -1,4 +1,4 @@
-import { IdentityClientError } from "./transport.ts";
+import { IdentityClientError, isIdentityActorId, isIdentityCredential } from "./transport.ts";
 
 type Storage = Readonly<{
   get(key: string): Promise<string | null>;
@@ -53,4 +53,33 @@ export function bindIsolatedIdentityStorage(raw: string | null | undefined, stor
     async put(key, value) { await storage.put(isolatedIdentityCredentialKey(raw, key), value); },
     async remove(key) { await storage.remove(isolatedIdentityCredentialKey(raw, key)); },
   };
+}
+
+/** An encoded actor is an expectation, never an authentication credential. */
+export function parseIdentityActorExpectation(encoded: unknown): string | null {
+  if (typeof encoded !== "string" || !encoded) return null;
+  try {
+    const actor = decodeURIComponent(encoded);
+    return isIdentityActorId(actor) && encodeURIComponent(actor) === encoded ? actor : null;
+  } catch {
+    return null;
+  }
+}
+
+// The local HttpOnly cookie representation retains the admitted owner and
+// expected actor after access expiry; it cannot grant identity authority.
+export function encodeIsolatedIdentityCookieCredential(origin: string, token: string, actorId: string): string {
+  if (!isolatedIdentityStorageOrigin(origin, "http") || !isIdentityCredential(token) || !isIdentityActorId(actorId)) {
+    throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
+  }
+  return token + "|" + encodeURIComponent(origin) + "|" + encodeURIComponent(actorId);
+}
+
+export function parseIsolatedIdentityCookieCredential(value: unknown, origin: string): Readonly<{token: string; actorId: string}> | null {
+  if (typeof value !== "string" || !isolatedIdentityStorageOrigin(origin, "http")) return null;
+  const fields = value.split("|");
+  const [token, encodedOrigin, encodedActor] = fields;
+  if (fields.length !== 3 || !isIdentityCredential(token) || encodedOrigin !== encodeURIComponent(origin)) return null;
+  const actorId = parseIdentityActorExpectation(encodedActor);
+  return actorId === null ? null : {token, actorId};
 }

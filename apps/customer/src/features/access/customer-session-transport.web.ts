@@ -105,7 +105,13 @@ async function webSerial<T>(signal: AbortSignal, run: () => Promise<T>): Promise
 export async function readCustomerAdmission(signal: AbortSignal): Promise<State> {
   return webSerial(signal, async () => {
     let state = parseState(await webRequest("GET", 200, signal));
-    if (state.renewalRequired) state = parseState(await webRequest("POST", 200, signal, { refresh: true }));
+    if (state.renewalRequired) {
+      const expected = state.session?.actorId;
+      state = parseState(await webRequest("POST", 200, signal, { refresh: true }, expected));
+      if (expected !== undefined && state.session !== null && state.session.actorId !== expected) {
+        throw new IdentityClientError(502, "OPERATION_RESULT_UNKNOWN");
+      }
+    }
     if (state.renewalRequired) throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
     return { enabled: state.enabled, session: state.session };
   });

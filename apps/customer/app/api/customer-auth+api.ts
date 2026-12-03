@@ -1,6 +1,6 @@
 import { readBoundedBody, readBoundedJSON } from "@bthwani/http-json";
 import {
-  confirmIdentityRevocation, establishPersistentIdentitySession, IdentityClientError, isIdentitySessionDenied, issueCustomerPhoneChallenge,
+  confirmIdentityRevocation, encodeIsolatedIdentityCookieCredential, establishPersistentIdentitySession, IdentityClientError, isIdentitySessionDenied, issueCustomerPhoneChallenge,
   revokePersistentIdentitySession, revokeVerifiedIdentitySession,
   rotatePersistentIdentitySession, type VerifiedIdentitySession, verifyCustomerPhoneChallenge,
 } from "@bthwani/identity";
@@ -23,9 +23,9 @@ function lifetime(expiry: string): number {
 function cookie(name: string, value: string, seconds: number): string {
   return name + "=" + value + "; Path=/api/customer-auth; HttpOnly; SameSite=Strict; Max-Age=" + seconds;
 }
-function credentials(target: Config, response: Response, bearer = "", seconds = 0, grant?: Grant): Response {
-  response.headers.append("Set-Cookie", cookie(customerCookieName(target.owner), bearer, seconds));
-  response.headers.append("Set-Cookie", cookie(customerRefreshCookieName(target.owner), grant?.refreshToken ?? "",
+function credentials(target: Config, response: Response, session?: VerifiedIdentitySession, bearer = "", grant?: Grant): Response {
+  response.headers.append("Set-Cookie", cookie(customerCookieName(target.owner), session && bearer ? encodeIsolatedIdentityCookieCredential(target.owner, bearer, session.actorId) : "", session ? lifetime(session.sessionExpiresAt) : 0));
+  response.headers.append("Set-Cookie", cookie(customerRefreshCookieName(target.owner), session && grant ? encodeIsolatedIdentityCookieCredential(target.owner, grant.refreshToken, session.actorId) : "",
     grant ? lifetime(grant.refreshExpiresAt) : 0));
   return response;
 }
@@ -44,7 +44,7 @@ async function cleanup(owner: string, bearer: string, refresh?: string): Promise
 function receipt(target: Config, session: VerifiedIdentitySession, bearer: string, grant: Grant, login: boolean): Response {
   const seconds = lifetime(session.sessionExpiresAt);
   if (seconds <= 0 || lifetime(grant.refreshExpiresAt) <= 0) throw new IdentityClientError(502, "OPERATION_RESULT_UNKNOWN");
-  return credentials(target, json(login ? { session } : state(true, session)), bearer, seconds, grant);
+  return credentials(target, json(login ? { session } : state(true, session)), session, bearer, grant);
 }
 
 // GET observes only; it never rotates, enrolls or revokes a credential.
@@ -56,7 +56,7 @@ export async function GET(request: Request): Promise<Response> {
   if (!saved) return error("INVALID_REQUEST", 400);
   if (!saved.access) return json(state(true, null, Boolean(saved.refresh)));
   try {
-    const session = await current(target, saved.access, request.signal);
+    const session = await current(target, saved.access, request.signal, saved.actorId);
     return json(state(true, session, Boolean(saved.refresh) && lifetime(session.sessionExpiresAt) <= 120));
   } catch (cause) {
     if (isIdentitySessionDenied(cause)) return json(state(true, null, true));
@@ -64,26 +64,31 @@ export async function GET(request: Request): Promise<Response> {
   }
 }
 
-async function renew(target: Config, saved: CustomerCookies, signal: AbortSignal): Promise<Response> {
+async function renew(target: Config, saved: CustomerCookies, signal: AbortSignal, expectedActorId: string | null): Promise<Response> {
+  if (expectedActorId !== null && saved.actorId !== null && saved.actorId !== expectedActorId) return error("CUSTOMER_CONTEXT_CHANGED", 409);
   let before: VerifiedIdentitySession | null = null;
   if (saved.access) {
-    try { before = await current(target, saved.access, signal); }
+    try { before = await current(target, saved.access, signal, saved.actorId); }
     catch (cause) { if (!isIdentitySessionDenied(cause)) throw cause; }
   }
+  if (expectedActorId !== null && before !== null && before.actorId !== expectedActorId) return error("CUSTOMER_CONTEXT_CHANGED", 409);
   if (!saved.refresh) {
+    if (expectedActorId !== null && before === null) return error("CUSTOMER_CONTEXT_CHANGED", 409);
     return before ? json(state(true, before)) : credentials(target, json(state(true, null)));
   }
   if (before && lifetime(before.sessionExpiresAt) > 120) return json(state(true, before));
+  const actor = saved.actorId ?? before?.actorId ?? expectedActorId;
+  if (!actor) return error("CUSTOMER_CONTEXT_CHANGED", 409);
   signal.throwIfAborted();
   let rotated: Awaited<ReturnType<typeof rotatePersistentIdentitySession>>;
-  try { rotated = await rotatePersistentIdentitySession(target.owner, saved.refresh); }
+  try { rotated = await rotatePersistentIdentitySession(target.owner, saved.refresh, undefined, {actorId: actor, role: "customer"}); }
   catch (cause) {
+    if (cause instanceof IdentityClientError && cause.code === "SESSION_CONTEXT_CHANGED") return error("CUSTOMER_CONTEXT_CHANGED", 409);
     if (isIdentitySessionDenied(cause)) return credentials(target, json(state(true, null)));
     throw cause;
   }
   try {
-    const verified = await current(target, rotated.accessToken, signal);
-    if (before && before.actorId !== verified.actorId) throw new IdentityClientError(403, "FORBIDDEN");
+    const verified = await current(target, rotated.accessToken, signal, actor);
     return receipt(target, verified, rotated.accessToken, rotated, false);
   } catch (cause) {
     await cleanup(target.owner, rotated.accessToken, rotated.refreshToken);
@@ -102,7 +107,11 @@ export async function POST(request: Request): Promise<Response> {
   const body = parsed as Record<string, unknown>;
   const keys = Object.keys(body);
   try {
-    if (keys.length === 1 && body.refresh === true) return await renew(target, saved, request.signal);
+    if (keys.length === 1 && body.refresh === true) {
+      const expected = readCustomerContext(request);
+      if (request.headers.has("X-Customer-Context") && expected === null) return error("INVALID_REQUEST", 400);
+      return await renew(target, saved, request.signal, expected);
+    }
     if (saved.access || saved.refresh) return error("SIGN_OUT_REQUIRED", 409);
     if (keys.length === 1 && typeof body.phone === "string") {
       return json({ ticket: await issueCustomerPhoneChallenge(target.owner, body.phone, request.signal) }, 201);
@@ -138,6 +147,7 @@ export async function DELETE(request: Request): Promise<Response> {
   const expected = readCustomerContext(request);
   const saved = readCustomerCookies(request, target.owner);
   if (!expected || !saved) return error("INVALID_REQUEST", 400);
+  if (saved.actorId !== null && saved.actorId !== expected) return error("CUSTOMER_CONTEXT_CHANGED", 409);
   // The rendered actor is only a narrowing expectation. An expired access
   // token cannot identify a principal, but the refresh bearer can revoke
   // its own family at Identity under an atomic actor/role condition.
@@ -146,7 +156,7 @@ export async function DELETE(request: Request): Promise<Response> {
   try {
     if (access) {
       try {
-        const session = await current(target, access, request.signal);
+        const session = await current(target, access, request.signal, saved.actorId);
         if (session.actorId !== expected) return error("CUSTOMER_CONTEXT_CHANGED", 409);
         verified = true;
       } catch (cause) { if (!isIdentitySessionDenied(cause) || !refresh) throw cause; }
