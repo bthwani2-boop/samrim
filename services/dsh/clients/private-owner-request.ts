@@ -2,11 +2,12 @@ import { isIdentityCredential } from "@bthwani/identity";
 /** Shared authenticated DSH transport for fixed owner-authored routes. */
 import { consumeOwnerResponse, DshPublicError, endpoint, fetchOwnerHeaders, readBoundedOwnerJSON } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
+import { ownerRecord } from "./owner-data.ts";
 
 const defaultTextLimit = 32 * 1024;
 type OwnerMethod = "GET" | "PATCH" | "POST" | "PUT";
 type Operation = keyof typeof dshOperations;
-type FailurePolicy = Readonly<{ field: "code" | "error"; statuses: Readonly<Record<number, readonly string[]>>; failureByteLimit?: number }>;
+type FailurePolicy = Readonly<{ field: "code" | "error"; statuses: Readonly<Record<number, readonly string[]>>; failureByteLimit?: number; creationReplay?: true }>;
 
 const storeCommon = {
   401: ["UNAUTHENTICATED"],
@@ -78,7 +79,7 @@ const failurePolicies = {
     503: ["IDENTITY_OWNER_UNAVAILABLE", "STORE_OWNER_UNAVAILABLE"],
   } },
   listCurrentMerchantStoreCatalog: storeRead,
-  createCurrentMerchantCatalogDraft: catalogWrite,
+  createCurrentMerchantCatalogDraft: { ...catalogWrite, creationReplay: true },
   updateCurrentMerchantCatalogDraft: { field: "code", statuses: { ...catalogWrite.statuses, 409: ["CATALOG_DRAFT_VERSION_CONFLICT", "IDEMPOTENCY_KEY_REUSED"] } },
   readCurrentMerchantCatalogDraftHistory: storeRead,
   readCurrentMerchantInventorySummary: storeRead,
@@ -212,6 +213,10 @@ export async function privateOwnerRequest(
       throw invalid();
     }
     stale();
+    if (policy.creationReplay) {
+      const receipt = ownerRecord(result);
+      if (typeof receipt?.replay !== "boolean" || response.status !== (receipt.replay ? 200 : 201)) throw invalid();
+    }
     return result;
   });
 }

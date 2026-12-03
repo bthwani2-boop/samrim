@@ -564,3 +564,17 @@ test("catalog search preserves every admitted raw selector for DSH normalization
   await listMerchantCatalog("http://127.0.0.1:3202", "store-a", "merchant-a", fixtureBearer);
   assert.deepEqual(seen, [...terms, null]);
 });
+
+test("draft creation rejects contradictory HTTP success receipts without retry", async t => {
+  let status = 200;
+  let replay = false;
+  const fetch = t.mock.method(globalThis, "fetch", async (_url, init) => {
+    assert.deepEqual(JSON.parse(init.body), draftCommand);
+    return Response.json({ offer: draftOffer, replay }, { status, headers: { "Cache-Control": "no-store" } });
+  });
+  const create = () => createMerchantCatalogDraft("http://127.0.0.1:3202", "store-a", fixtureBearer, draftCommand);
+  await assert.rejects(create, { code: "OPERATION_RESULT_UNKNOWN" });
+  status = 201; replay = true;
+  await assert.rejects(create, { code: "OPERATION_RESULT_UNKNOWN" });
+  assert.equal(fetch.mock.callCount(), 2);
+});

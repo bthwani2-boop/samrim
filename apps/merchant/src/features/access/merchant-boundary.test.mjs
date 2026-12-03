@@ -43,7 +43,7 @@ async function listen(t, handler) {
 }
 async function fixture(t, activeActor = actor) {
   const calls = [], commerce = [];
-  let availabilityReceipt, onPeer, onVerified;
+  let availabilityReceipt, catalogDraftReply, onPeer, onVerified;
   let live = access, family = refresh, customerLive = false, verified = session("merchant", activeActor);
   let admission = "fresh", rotatedActor = actor, denyCommerce = false, revokeAfter = false, revokeFailure = false;
   let sourceRole = "customer", admittedActor = actor, customerRevoke = 204, accessRevoke = 204;
@@ -110,6 +110,7 @@ async function fixture(t, activeActor = actor) {
       return json(res, 200, { actorId: activeActor, storeId: "store-a", name: "Store", description: "", version: 1, published: true });
     }
     if (req.url.split("?")[0] === ops.listCurrentMerchantStoreCatalog.path.replace("{storeID}", "store-a")) {
+      if (req.method === "POST" && catalogDraftReply) return json(res, catalogDraftReply.status, catalogDraftReply.body);
       return json(res, 200, { actorId: actor, storeId: "store-a", items: [] });
     }
     return json(res, 404, { code: "NOT_FOUND" });
@@ -119,7 +120,7 @@ async function fixture(t, activeActor = actor) {
   const old = Object.fromEntries(Object.keys(config).map(k => [k, process.env[k]]));
   Object.assign(process.env, config);
   t.after(() => { for (const [k, v] of Object.entries(old)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } });
-  return { origin, dsh, calls, commerce, onPeer: fn => { onPeer = fn; }, onVerified: fn => { onVerified = fn; }, availabilityReceipt: value => { availabilityReceipt = value; }, admission: v => { admission = v; },
+  return { origin, dsh, calls, commerce, onPeer: fn => { onPeer = fn; }, onVerified: fn => { onVerified = fn; }, availabilityReceipt: value => { availabilityReceipt = value; }, catalogDraftReply: value => { catalogDraftReply = value; }, admission: v => { admission = v; },
     sourceRole: v => { sourceRole = v; }, admittedActor: v => { admittedActor = v; }, customerRevoke: v => { customerRevoke = v; }, accessRevoke: v => { accessRevoke = v; },
     short: () => { verified = session("merchant", actor, 60); }, rotateActor: v => { rotatedActor = v; },
     denyCommerce: () => { denyCommerce = true; }, revokeAfter: () => { revokeAfter = true; },
@@ -1036,4 +1037,21 @@ test("browser catalog preserves the admitted raw search selector to the DSH owne
     assert.equal(response.status, 200);
   }
   assert.deepEqual(f.commerce.map(c => new URL(c.path, f.dsh).searchParams.get("q")), terms);
+});
+
+test("browser cannot convert a contradictory DSH creation receipt into success", async t => {
+  const f = await fixture(t);
+  const command = { operationId: "create-draft-0001", name: "Draft", priceYer: "100", stockUnits: 2 };
+  const offer = { id: "of-new", storeId: "store-a", productId: "p-new", variantId: "v-new",
+    name: command.name, priceYer: command.priceYer, stockUnits: command.stockUnits, draftVersion: 1,
+    productActive: false, variantSellable: false, requiredAttributesValid: false, published: false, available: false };
+  for (const [status, replay, expected] of [[200, false, 503], [201, true, 503], [201, false, 201], [200, true, 200]]) {
+    f.catalogDraftReply({ status, body: { offer, replay } });
+    const response = await POST(request("POST", "catalog=store-a", command, pair(f.origin), actor));
+    assert.equal(response.status, expected);
+    const body = await response.json();
+    if (expected === 503) assert.deepEqual(body, { code: "OPERATION_RESULT_UNKNOWN" });
+    else assert.deepEqual(body, { draft: { offer, replay } });
+  }
+  assert.equal(f.commerce.length, 4);
 });
