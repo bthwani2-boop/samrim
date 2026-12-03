@@ -2,7 +2,6 @@ import * as dsh from "@bthwani/dsh";
 import { readBoundedBody, readBoundedJSON } from "@bthwani/http-json";
 import * as identity from "@bthwani/identity";
 import { prepareMerchantAgreementDecision, readOwnedMerchantCommercialAgreementReview, recordIsolatedMerchantAgreementDecision, WltDecisionError, WltReadError } from "@bthwani/wlt";
-import { confirmRevocation, revoked, verifyMerchantAdmission } from "../../src/features/access/admission.ts";
 import { confirmMerchantPublicVisibility } from "../../src/features/stores/merchant-public-link-proof.ts";
 
 type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
@@ -165,7 +164,7 @@ async function observe(target: Config, saved: Cookies, signal: AbortSignal) {
     const session = await current(target, saved.access, signal, saved.actorId);
     return json(state(true, session, Boolean(saved.refresh) && seconds(session.sessionExpiresAt) <= 120));
   } catch (error) {
-    if (revoked(error)) return json(state(true, null, true));
+    if (identity.isIdentitySessionDenied(error)) return json(state(true, null, true));
     throw error;
   }
 }
@@ -173,7 +172,7 @@ async function renew(target: Config, saved: Cookies, signal: AbortSignal) {
   let before: Session | null = null;
   if (saved.access) {
     try { before = await current(target, saved.access, signal, saved.actorId); }
-    catch (error) { if (!revoked(error)) throw error; }
+    catch (error) { if (!identity.isIdentitySessionDenied(error)) throw error; }
   }
   if (!saved.refresh) return before ? json(state(true, before)) : credentials(json(state(true, null)), target);
   if (before && seconds(before.sessionExpiresAt) > 120) return json(state(true, before));
@@ -181,7 +180,7 @@ async function renew(target: Config, saved: Cookies, signal: AbortSignal) {
   let rotated: identity.RotatedIdentitySession;
   try { rotated = await identity.rotatePersistentIdentitySession(target.identity, saved.refresh); }
   catch (error) {
-    if (revoked(error)) return credentials(json(state(true, null)), target);
+    if (identity.isIdentitySessionDenied(error)) return credentials(json(state(true, null)), target);
     throw error;
   }
   try {
@@ -212,12 +211,12 @@ async function sessionRequest(request: Request, method: Method, target: Config, 
         const verified = await current(target, access, signal, actorId);
         if (expectedActorId === null || verified.actorId !== expectedActorId) return failure("MERCHANT_CONTEXT_CHANGED", 409);
       } catch (error) {
-        if (expectedActorId !== null || !revoked(error)) throw error;
+        if (expectedActorId !== null || !identity.isIdentitySessionDenied(error)) throw error;
       }
     }
     signal.throwIfAborted();
-    if (refresh) await confirmRevocation(() => identity.revokePersistentIdentitySession(target.identity, refresh, signal));
-    if (access) await confirmRevocation(() => identity.revokeVerifiedIdentitySession(target.identity, access, signal));
+    if (refresh) await identity.confirmIdentityRevocation(() => identity.revokePersistentIdentitySession(target.identity, refresh, signal));
+    if (access) await identity.confirmIdentityRevocation(() => identity.revokeVerifiedIdentitySession(target.identity, access, signal));
     return credentials(new Response(null, { status: 204, headers }), target);
   }
   if (method !== "POST") return failure("INVALID_REQUEST", 400);
@@ -231,7 +230,7 @@ async function sessionRequest(request: Request, method: Method, target: Config, 
   if (!exact(input, ["ticket", "code"]) || typeof input.ticket !== "string" || typeof input.code !== "string") {
     return failure("INVALID_REQUEST", 400);
   }
-  const issued = await verifyMerchantAdmission(target.identity, input.ticket, input.code, signal);
+  const issued = await identity.verifyMerchantAdmission(target.identity, input.ticket, input.code, signal);
   let grant: Grant | undefined;
   try {
     grant = await identity.establishPersistentIdentitySession(target.identity, issued.bearer, signal);

@@ -1,10 +1,9 @@
 import { DshPublicError } from "@bthwani/dsh";
 import {
-  establishPersistentIdentitySession, IdentityClientError, identitySessionExpiryMilliseconds, isIdentityActorId, isIdentityCredential, issueCustomerPhoneChallenge,
+  confirmIdentityRevocation, establishPersistentIdentitySession, IdentityClientError, identitySessionExpiryMilliseconds, isIdentityActorId, isIdentityCredential, isIdentitySessionDenied, issueCustomerPhoneChallenge,
   readPersistentIdentityRole, readVerifiedIdentitySession, revokePersistentIdentitySession,
-  revokeVerifiedIdentitySession, type VerifiedIdentitySession,
+  revokeVerifiedIdentitySession, type VerifiedIdentitySession, verifyMerchantAdmission,
 } from "@bthwani/identity";
-import { confirmRevocation, revoked, verifyMerchantAdmission } from "./admission.ts";
 
 type Store = Readonly<{
   get(key: string): Promise<string | null>;
@@ -102,11 +101,11 @@ export function createMerchantNativeSession(store: Store, rawOrigin: string | un
         const verified = await readVerifiedIdentitySession(owner(), access, signal);
         if (verified.role !== "merchant" || verified.actorId !== binding?.actorId) throw stale();
       } catch (error) {
-        if (!revoked(error)) throw error;
+        if (!isIdentitySessionDenied(error)) throw error;
       }
     }
-    if (refresh) await confirmRevocation(() => revokePersistentIdentitySession(owner(), refresh, signal));
-    if (access) await confirmRevocation(() => revokeVerifiedIdentitySession(owner(), access, signal));
+    if (refresh) await confirmIdentityRevocation(() => revokePersistentIdentitySession(owner(), refresh, signal));
+    if (access) await confirmIdentityRevocation(() => revokeVerifiedIdentitySession(owner(), access, signal));
     signal.throwIfAborted();
     await clear();
   }
@@ -152,7 +151,7 @@ export function createMerchantNativeSession(store: Store, rawOrigin: string | un
         after.access !== current.bearer || after.binding?.actorId !== actor) throw stale();
       return current;
     } catch (error) {
-      if (!revoked(error) || signal.aborted) throw error;
+      if (!isIdentitySessionDenied(error) || signal.aborted) throw error;
       await mark("owner-denied");
       await recover(signal);
       return null;
@@ -205,8 +204,8 @@ export function createMerchantNativeSession(store: Store, rawOrigin: string | un
         const r = refresh;
         let confirmed = true;
         try {
-          if (r) await confirmRevocation(() => revokePersistentIdentitySession(owner(), r, AbortSignal.timeout(2000)));
-          if (a) await confirmRevocation(() => revokeVerifiedIdentitySession(owner(), a, AbortSignal.timeout(2000)));
+          if (r) await confirmIdentityRevocation(() => revokePersistentIdentitySession(owner(), r, AbortSignal.timeout(2000)));
+          if (a) await confirmIdentityRevocation(() => revokeVerifiedIdentitySession(owner(), a, AbortSignal.timeout(2000)));
         } catch { confirmed = false; }
         if (confirmed && a) await clear();
         else if (binding && a) {
@@ -234,7 +233,7 @@ export function createMerchantNativeSession(store: Store, rawOrigin: string | un
           if (verified.role !== "merchant" || verified.actorId !== saved.binding?.actorId ||
               expectedActorId === null || verified.actorId !== expectedActorId) throw changed();
         } catch (error) {
-          if (expectedActorId !== null || !revoked(error)) throw error;
+          if (expectedActorId !== null || !isIdentitySessionDenied(error)) throw error;
         }
       }
       const before = await snapshot();

@@ -2,9 +2,8 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { test } from "node:test";
 import { dshOperations as ops, readMerchantDSHStanding } from "@bthwani/dsh";
-import { identityOperations as ids, isolatedIdentityCredentialKey, revokePersistentIdentitySession } from "@bthwani/identity";
+import { identityOperations as ids, isolatedIdentityCredentialKey, revokePersistentIdentitySession, verifyMerchantAdmission } from "@bthwani/identity";
 import { DELETE, GET, PATCH, POST } from "../../../app/api/admission+api.ts";
-import { verifyMerchantAdmission } from "./admission.ts";
 import { createMerchantNativeSession, isolatedMerchantNativeOrigin } from "./merchant-native-session.ts";
 import { readBrowserStanding } from "./merchant-owner-web.ts";
 
@@ -43,10 +42,10 @@ async function listen(t, handler) {
 }
 async function fixture(t, activeActor = actor) {
   const calls = [], commerce = [];
-  let availabilityReceipt, catalogDraftReply, onPeer, onVerified;
+  let availabilityReceipt, catalogDraftReply, onPeer, onVerified, onCustomerRevoke;
   let live = access, family = refresh, customerLive = false, verified = session("merchant", activeActor);
   let admission = "fresh", rotatedActor = actor, denyCommerce = false, revokeAfter = false, revokeFailure = false;
-  let sourceRole = "customer", admittedActor = actor, customerRevoke = 204, accessRevoke = 204;
+  let sourceRole = "customer", admittedActor = actor, customerRevoke = 204, accessRevoke = 204, issuedMerchantSeconds;
   function json(res, status, value) {
     res.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" });
     res.end(JSON.stringify(value));
@@ -65,6 +64,7 @@ async function fixture(t, activeActor = actor) {
       case ids.getVerifiedIdentitySession.path:
         if (bearer === customer && customerLive) {
           if (req.method === "GET") return json(res, 200, session(sourceRole));
+          onCustomerRevoke?.();
           if (customerRevoke === 503) return json(res, 503, { error: "OWNER_UNAVAILABLE" });
           if (customerRevoke === 401) { customerLive = false; return denied(); }
           customerLive = false; return empty(res);
@@ -77,10 +77,10 @@ async function fixture(t, activeActor = actor) {
         if (bearer !== customer || !customerLive) return denied();
         if (admission === "unknown") return json(res, 503, { error: "OWNER_UNAVAILABLE" });
         if (admission === "existing") return json(res, 409, { error: "ALREADY_PROVISIONED" });
-        live = access; verified = session("merchant", admittedActor); return json(res, 201, { accessToken: live, sessionExpiresAt: verified.sessionExpiresAt });
+        live = access; verified = session("merchant", admittedActor); return json(res, 201, { accessToken: live, sessionExpiresAt: issuedMerchantSeconds === undefined ? verified.sessionExpiresAt : expiry(issuedMerchantSeconds) });
       case ids.resumeVerifiedCurrentCustomerMerchantSession.path:
         if (bearer !== customer || !customerLive) return denied();
-        live = access; verified = session("merchant", admittedActor); return json(res, 200, { accessToken: live, sessionExpiresAt: verified.sessionExpiresAt });
+        live = access; verified = session("merchant", admittedActor); return json(res, 200, { accessToken: live, sessionExpiresAt: issuedMerchantSeconds === undefined ? verified.sessionExpiresAt : expiry(issuedMerchantSeconds) });
       case ids.establishPersistentIdentitySession.path:
         if (bearer !== live) return denied();
         family = refresh; return json(res, 201, { refreshToken: family, refreshExpiresAt: expiry(3600) });
@@ -120,7 +120,7 @@ async function fixture(t, activeActor = actor) {
   const old = Object.fromEntries(Object.keys(config).map(k => [k, process.env[k]]));
   Object.assign(process.env, config);
   t.after(() => { for (const [k, v] of Object.entries(old)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } });
-  return { origin, dsh, calls, commerce, onPeer: fn => { onPeer = fn; }, onVerified: fn => { onVerified = fn; }, availabilityReceipt: value => { availabilityReceipt = value; }, catalogDraftReply: value => { catalogDraftReply = value; }, admission: v => { admission = v; },
+  return { origin, dsh, calls, commerce, onPeer: fn => { onPeer = fn; }, onVerified: fn => { onVerified = fn; }, onCustomerRevoke: fn => { onCustomerRevoke = fn; }, issuedMerchantSeconds: value => { issuedMerchantSeconds = value; }, availabilityReceipt: value => { availabilityReceipt = value; }, catalogDraftReply: value => { catalogDraftReply = value; }, admission: v => { admission = v; },
     sourceRole: v => { sourceRole = v; }, admittedActor: v => { admittedActor = v; }, customerRevoke: v => { customerRevoke = v; }, accessRevoke: v => { accessRevoke = v; },
     short: () => { verified = session("merchant", actor, 60); }, rotateActor: v => { rotatedActor = v; },
     denyCommerce: () => { denyCommerce = true; }, revokeAfter: () => { revokeAfter = true; },
@@ -368,6 +368,36 @@ test("unknown temporary credential revocation rejects handoff without retry; def
   const result = await verifyMerchantAdmission(f.origin, ticket, "123456", signal());
   assert.equal(result.session.actorId, actor);
   assert.equal(result.bearer, access);
+});
+
+test("role exchange cannot deliver an expired Merchant session after temporary Customer revocation", async t => {
+  const now = Date.now();
+  t.mock.timers.enable({ apis: ["Date"], now });
+  const f = await fixture(t);
+  f.onCustomerRevoke(() => t.mock.timers.setTime(now + 601_000));
+  await assert.rejects(verifyMerchantAdmission(f.origin, ticket, "123456", signal()), { code: "OWNER_RESPONSE_INVALID" });
+  assert.deepEqual(f.calls.filter(c => c.method === "DELETE").map(c => c.bearer), [customer, access]);
+  assert.equal(f.live(), null);
+});
+
+test("role exchange never extends the issued session lifetime with a longer verified receipt", async t => {
+  const now = Date.now();
+  t.mock.timers.enable({ apis: ["Date"], now });
+  const f = await fixture(t);
+  f.issuedMerchantSeconds(120);
+  const receipt = await verifyMerchantAdmission(f.origin, ticket, "123456", signal());
+  assert.equal(Date.parse(receipt.session.sessionExpiresAt), now + 120_000);
+});
+
+test("role exchange compensates when the shorter issued lifetime expires before handoff", async t => {
+  const now = Date.now();
+  t.mock.timers.enable({ apis: ["Date"], now });
+  const f = await fixture(t);
+  f.issuedMerchantSeconds(120);
+  f.onCustomerRevoke(() => t.mock.timers.setTime(now + 121_000));
+  await assert.rejects(verifyMerchantAdmission(f.origin, ticket, "123456", signal()), { code: "OWNER_RESPONSE_INVALID" });
+  assert.deepEqual(f.calls.filter(c => c.method === "DELETE").map(c => c.bearer), [customer, access]);
+  assert.equal(f.live(), null);
 });
 
 test("browser phone challenge uses the original Identity contract and sets no session cookie", async t => {
