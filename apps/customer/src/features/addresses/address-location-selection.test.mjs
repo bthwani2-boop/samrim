@@ -147,3 +147,17 @@ test("a synchronous subscriber can retire a visit before provider dispatch or ma
   assert.equal(model.resolve(attempt, saved, "invalid"), false);
   unsubscribeNext();
 });
+
+test("coordinates accept Arabic decimal entry and copied signed coordinates", () => {
+  assert.deepEqual(parseDraftCoordinates("١٥٫٣", "٤٤٫٢"), next);
+  assert.deepEqual(parseDraftCoordinates("۱۵٫۳", "۴۴٫۲"), next);
+  assert.deepEqual(parseDraftCoordinates("\u061c-١٥٫٣", "−٤٤٫٢"), { latitude: -15.3, longitude: -44.2 });
+  assert.deepEqual(parseDraftCoordinates(String(1e-7), ".5"), { latitude: 1e-7, longitude: 0.5 });
+});
+
+test("address drafts reject radix literals, grouping, partial decimals and embedded direction marks", () => {
+  for (const latitude of ["0x10", "0b10", "0o10", "١٬٢", "1,2", "١٫٢.٣", "١\u061c٢", "1e", "."]) {
+    assert.equal(parseDraftCoordinates(latitude, "0"), null, latitude);
+  }
+  assert.equal(parseDraftCoordinates("٠", "١٨١"), null);
+});

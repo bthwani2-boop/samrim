@@ -15,9 +15,22 @@ function copyCoordinate(pin: Coordinate): Coordinate | null {
     : null;
 }
 
+// Normalize decimal glyphs at the text boundary; never let Number interpret
+// radix literals. Preserve exponent notation emitted by String on map pins.
+function parseCoordinateText(text: string): number {
+  const decimal = text.trim()
+    .replace(/^[\u061c\u200e](?=[+\u2212-])/, "")
+    .replace(/[\u0660-\u0669\u06f0-\u06f9\u066b\u2212]/g, (glyph) => {
+      const code = glyph.charCodeAt(0);
+      if (code === 0x066b) return ".";
+      if (code === 0x2212) return "-";
+      return String(code >= 0x06f0 ? code - 0x06f0 : code - 0x0660);
+    });
+  return /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(decimal) ? Number(decimal) : NaN;
+}
+
 export function parseDraftCoordinates(latitude: string, longitude: string): Coordinate | null {
-  if (!latitude.trim() || !longitude.trim()) return null;
-  return copyCoordinate({ latitude: Number(latitude), longitude: Number(longitude) });
+  return copyCoordinate({ latitude: parseCoordinateText(latitude), longitude: parseCoordinateText(longitude) });
 }
 
 type LocationAttempt = {
