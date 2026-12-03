@@ -1,8 +1,15 @@
 import { readBoundedBody } from "@bthwani/http-json";
 import { IdentityClientError } from "@bthwani/identity";
-import { readCurrentCustomerWallet, readCurrentCustomerWalletTransactions, WltReadError } from "@bthwani/wlt";
+import { readCurrentCustomerOrderPaymentAllocation, readCurrentCustomerWallet, readCurrentCustomerWalletTransactions, WltReadError } from "@bthwani/wlt";
 import { readCustomerCookies } from "../access/customer-session-cookie.ts";
 import { customerWebConfig, readCurrentCustomer, readCustomerContext, trustedCustomerRequest } from "../access/customer-web-boundary.ts";
+import { orderPaymentQuery } from "./order-payment-selector.ts";
+
+const routes = {
+  balance: "/api/customer-auth/wallet",
+  transactions: "/api/customer-auth/wallet-transactions",
+  "order-payment": "/api/customer-auth/wallet-order-payment",
+} as const;
 
 const headers = { "Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff" };
 function reject(status: number): Response {
@@ -12,7 +19,7 @@ function reject(status: number): Response {
 
 // The HttpOnly credential supplies authority. The verified browser actor
 // expectation narrows both balance and history requests, never selects a ledger.
-export async function handleWalletOwnerRead(request: Request, history: boolean): Promise<Response> {
+export async function handleWalletOwnerRead(request: Request, kind: keyof typeof routes): Promise<Response> {
   const config = customerWebConfig();
   const origin = process.env.BTHWANI_ISOLATED_WLT_ORIGIN;
   if (!config || typeof origin !== "string" || !/^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}$/.test(origin)) return reject(503);
@@ -22,13 +29,19 @@ export async function handleWalletOwnerRead(request: Request, history: boolean):
         owner.port === new URL(config.browser).port) return reject(503);
   } catch { return reject(503); }
 
-  const path = history ? "/api/customer-auth/wallet-transactions" : "/api/customer-auth/wallet";
-  if (!trustedCustomerRequest(request, config, "GET", path, history)) return reject(403);
+  const path = routes[kind];
+  if (!trustedCustomerRequest(request, config, "GET", path, kind !== "balance")) return reject(403);
   const target = config.browser + path;
+  const suffix = request.url.startsWith(target) ? request.url.slice(target.length) : "";
   let cursor: string | undefined;
-  if (request.url !== target) {
-    const suffix = request.url.startsWith(target) ? request.url.slice(target.length) : "";
-    const query = history ? /^\?cursor=([A-Za-z0-9_-]{20,240})$/.exec(suffix) : null;
+  let payment: { storeId: string; checkoutId: string } | undefined;
+  if (kind === "order-payment") {
+    const query = new URL(request.url).searchParams;
+    const storeId = query.get("storeId"), checkoutId = query.get("checkoutId");
+    if (!storeId || !checkoutId || orderPaymentQuery(storeId, checkoutId) !== suffix) return reject(400);
+    payment = { storeId, checkoutId };
+  } else if (request.url !== target) {
+    const query = kind === "transactions" ? /^\?cursor=([A-Za-z0-9_-]{20,240})$/.exec(suffix) : null;
     if (!query || query[0] !== suffix) return reject(400);
     cursor = query[1];
   }
@@ -62,11 +75,16 @@ export async function handleWalletOwnerRead(request: Request, history: boolean):
 
     // Never infer session loss from financial owner refusal; verify Identity
     // even when WLT cannot confirm a result.
-    let value: Awaited<ReturnType<typeof readCurrentCustomerWallet | typeof readCurrentCustomerWalletTransactions>> | null = null;
+    let value: Awaited<ReturnType<typeof readCurrentCustomerWallet | typeof readCurrentCustomerWalletTransactions | typeof readCurrentCustomerOrderPaymentAllocation>> | null = null;
     let invalidRequest = false;
     try {
-      value = history ? await readCurrentCustomerWalletTransactions(origin, bearer, signal, cursor)
-        : await readCurrentCustomerWallet(origin, bearer, signal);
+      if (payment) {
+        const readback = await readCurrentCustomerOrderPaymentAllocation(origin, bearer, expected, payment.checkoutId, signal);
+        if (!readback.allocation || readback.allocation.storeId === payment.storeId) value = readback;
+      } else {
+        value = kind === "transactions" ? await readCurrentCustomerWalletTransactions(origin, bearer, signal, cursor)
+          : await readCurrentCustomerWallet(origin, bearer, signal);
+      }
     } catch (cause) {
       invalidRequest = cause instanceof WltReadError && cause.status === 400;
     }

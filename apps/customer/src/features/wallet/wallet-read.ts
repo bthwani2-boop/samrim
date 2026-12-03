@@ -1,9 +1,10 @@
 import {
-  isolatedNativeWltOrigin, readCurrentCustomerWallet, readCurrentCustomerWalletTransactions,
+  isolatedNativeWltOrigin, readCurrentCustomerOrderPaymentAllocation, readCurrentCustomerWallet, readCurrentCustomerWalletTransactions,
 } from "@bthwani/wlt";
 import { isDevice } from "expo-device";
 import { Platform } from "react-native";
 import { withVerifiedNativeCustomerRead } from "../access/customer-session-transport";
+import { orderPaymentQuery } from "./order-payment-selector";
 
 async function readNativeFinance<T extends { actorId: string }>(
   signal: AbortSignal, read: (origin: string, bearer: string) => Promise<T>, expectedActorId?: string,
@@ -35,4 +36,12 @@ export async function readNativeWalletTransactions(signal: AbortSignal, cursor?:
     readCurrentCustomerWalletTransactions(origin, bearer, signal, cursor), expectedActorId);
   return result.kind === "ready"
     ? { kind: "ready" as const, history: result.value, expiresAt: result.expiresAt } : result;
+}
+
+export async function readOrderPayment(actorId: string, storeId: string, checkoutId: string, signal: AbortSignal) {
+  if (!orderPaymentQuery(storeId, checkoutId)) return { kind: "unavailable" } as const;
+  const result = await readNativeFinance(signal, (origin, bearer) =>
+    readCurrentCustomerOrderPaymentAllocation(origin, bearer, actorId, checkoutId, signal), actorId);
+  return result.kind === "ready" && result.value.allocation && result.value.allocation.storeId !== storeId
+    ? { kind: "unavailable" } as const : result;
 }

@@ -186,12 +186,17 @@ async function verifyHost({ name, pages, protectedRoutes = [] }) {
     await malformedAsset.arrayBuffer();
     routes++;
     if (name === "customer") {
-      const wallet = await request("/api/customer-auth/wallet");
-      assert.equal(wallet.status, 503, "wallet read requires the isolated preview");
-      assert.equal(wallet.headers.get("cache-control"), "no-store");
-      assert.equal(mimeEssence(wallet), "application/json");
-      assert.deepEqual(await wallet.json(), { error: "OWNER_UNAVAILABLE" });
-      routes++;
+      for (const route of [
+        "/api/customer-auth/wallet",
+        "/api/customer-auth/wallet-order-payment?storeId=store-a&checkoutId=checkout-00000000000000000000000000000001",
+      ]) {
+        const wallet = await request(route);
+        assert.equal(wallet.status, 503, `${route} requires the isolated preview`);
+        assert.equal(wallet.headers.get("cache-control"), "no-store");
+        assert.equal(mimeEssence(wallet), "application/json");
+        assert.deepEqual(await wallet.json(), { error: "OWNER_UNAVAILABLE" });
+        routes++;
+      }
     }
     for (const route of protectedRoutes) {
       const response = await request(route);

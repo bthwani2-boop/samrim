@@ -8,6 +8,7 @@ import type { CartDisplayScope } from "../cart/cart-session";
 import { type CheckoutRecoveryPort, type CheckoutRecoveryState, createCheckoutIntentRecovery } from "./checkout-intent-recovery";
 import { listCheckoutIntents, readCheckoutIntent, recordCheckoutIntent } from "./checkout-intent-transport";
 import type { CheckoutIntentDirectoryState } from "./checkout-intent-transport-core";
+import CheckoutPaymentReadback from "./checkout-payment-readback";
 
 const secure = { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY };
 const queues = new Map<string, Promise<void>>();
@@ -113,9 +114,11 @@ export default function CheckoutIntentControl({ actorId, storeId, input, scope }
       </Pressable> : null}
     </View> : null}
     {busy ? <Text accessibilityLiveRegion="polite" style={{ color: theme.colorSecondary }}>جارٍ التحقق لدى DSH...</Text> : null}
-    {state?.kind === "recorded" && scope.isCurrent() ? <Text style={{ color: theme.colorSecondary }}>
-      {state.receipt.checkoutId} — نسخة السلة: {state.receipt.cartVersion}
-    </Text> : null}
+    {state?.kind === "recorded" && scope.isCurrent() ? <>
+      <Text style={{ color: theme.colorSecondary }}>{state.receipt.checkoutId} — نسخة السلة: {state.receipt.cartVersion}</Text>
+      <CheckoutPaymentReadback key={state.receipt.checkoutId} receipt={state.receipt} scope={scope}
+        onSignedOut={() => setDisplay({ scope, result: { kind: "signed-out" } })} />
+    </> : null}
     {state && state.kind !== "directory" && scope.isCurrent() ? <Text testID="checkout-intent-state" accessibilityLiveRegion="polite"
       style={{ color: theme.colorSecondary }}>{messages[state.kind]}</Text> : null}
   </View>;

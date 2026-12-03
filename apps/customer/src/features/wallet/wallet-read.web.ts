@@ -1,6 +1,8 @@
 import { discardResponse, readBoundedJSON } from "@bthwani/http-json";
 import type { VerifiedIdentitySession } from "@bthwani/identity";
-import { parseCustomerFundingHistory, parseCustomerWalletBalance } from "@bthwani/wlt";
+import { parseCustomerFundingHistory, parseCustomerOrderPaymentReadback, parseCustomerWalletBalance } from "@bthwani/wlt";
+import { readCustomerAdmission } from "../access/customer-session-transport.web.ts";
+import { orderPaymentQuery } from "./order-payment-selector.ts";
 
 type Admission = (signal: AbortSignal) => Promise<{ enabled: boolean; session: VerifiedIdentitySession | null }>;
 type Result<T> = { kind: "ready"; value: T; expiresAt: number } | { kind: "signed-out" | "unavailable" };
@@ -100,4 +102,13 @@ export async function readVerifiedWalletTransactions(admission: Admission, signa
   const result = await verifiedRead(admission, signal, actor, path, 8192, body => parseCustomerFundingHistory(body, cursor));
   return result.kind === "ready"
     ? { kind: "ready" as const, history: result.value, expiresAt: result.expiresAt } : result;
+}
+
+export async function readOrderPayment(actorId: string, storeId: string, checkoutId: string, signal: AbortSignal) {
+  const query = orderPaymentQuery(storeId, checkoutId);
+  if (!query) return { kind: "unavailable" } as const;
+  const result = await verifiedRead(readCustomerAdmission, signal, actorId,
+    `/api/customer-auth/wallet-order-payment${query}`, 4096, body => parseCustomerOrderPaymentReadback(body, actorId, checkoutId));
+  return result.kind === "ready" && result.value.allocation && result.value.allocation.storeId !== storeId
+    ? { kind: "unavailable" } as const : result;
 }
