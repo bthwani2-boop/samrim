@@ -6,10 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerschema"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 )
 
@@ -26,6 +28,14 @@ type preparationView struct {
 	Stage           Stage           `json:"stage"`
 	Version         int64           `json:"version"`
 }
+
+type orderReadKind uint8
+
+const (
+	preparationRead orderReadKind = iota
+	customerDirectoryRead
+	merchantDirectoryRead
+)
 
 func prepareOrderRead(w http.ResponseWriter, r *http.Request) bool {
 	w.Header().Set("Cache-Control", "no-store")
@@ -71,15 +81,47 @@ func verifyOrderViewer(ctx context.Context, w http.ResponseWriter, identity sess
 	return identityaccess.VerifiedActor{}, false
 }
 
-// NewPreparationHandler exposes only the read side of the Order owner. The
-// isolated DSH mount owns transport admission; the repository owns row scope.
-func NewPreparationHandler(db *sql.DB, schema string, identity sessionResolver) http.Handler {
+func readPreparation(ctx context.Context, db *sql.DB, schema, storeID, orderID string, actor identityaccess.VerifiedActor) (preparationView, error) {
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	if err != nil {
+		return preparationView{}, err
+	}
+	defer tx.Rollback()
+	progress, err := ReadProgress(ctx, tx, schema, orderID, storeID, actor)
+	if err != nil {
+		return preparationView{}, err
+	}
+	return preparationView{orderID, storeID, progress.Mode, progress.Stage, progress.Version}, tx.Commit()
+}
+
+// All three order reads share admission, request lifetime and publication
+// authority. The selectors and owner snapshots remain specific to each read.
+func newOrderReadHandler(db *sql.DB, schema string, identity sessionResolver, kind orderReadKind) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !prepareOrderRead(w, r) {
 			return
 		}
 		storeID, orderID := r.PathValue("storeID"), r.PathValue("orderID")
-		if r.URL.RawQuery != "" || !publicid.Valid(storeID) || !orderIDRule.MatchString(orderID) {
+		after := ""
+		var role identityaccess.ActorRole
+		valid := false
+		switch kind {
+		case preparationRead:
+			valid = r.URL.RawQuery == "" && publicid.Valid(storeID) && orderIDRule.MatchString(orderID)
+		case customerDirectoryRead, merchantDirectoryRead:
+			role = identityaccess.CustomerRole
+			valid = storeID == ""
+			if kind == merchantDirectoryRead {
+				role = identityaccess.MerchantRole
+				valid = publicid.Valid(storeID)
+			}
+			if r.URL.RawQuery != "" {
+				value, ok := strings.CutPrefix(r.URL.RawQuery, "after=")
+				valid = valid && ok && orderIDRule.MatchString(value)
+				after = value
+			}
+		}
+		if !valid {
 			orderReadFailure(w, http.StatusBadRequest, "INVALID_REQUEST")
 			return
 		}
@@ -88,25 +130,27 @@ func NewPreparationHandler(db *sql.DB, schema string, identity sessionResolver) 
 			orderReadFailure(w, http.StatusUnauthorized, "UNAUTHORIZED")
 			return
 		}
+		if db == nil || identity == nil || !ownerschema.Isolated(schema) {
+			orderReadFailure(w, http.StatusServiceUnavailable, "OWNER_UNAVAILABLE")
+			return
+		}
 		ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
 		defer cancel()
 		actor, ok := verifyOrderViewer(ctx, w, identity, token)
 		if !ok {
 			return
 		}
-		read := func() (Progress, error) {
-			tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
-			if err != nil {
-				return Progress{}, err
-			}
-			defer tx.Rollback()
-			progress, err := ReadProgress(ctx, tx, schema, orderID, storeID, actor)
-			if err != nil {
-				return Progress{}, err
-			}
-			return progress, tx.Commit()
+		if role != "" && actor.Role != role {
+			orderReadFailure(w, http.StatusForbidden, "FORBIDDEN")
+			return
 		}
-		progress, err := read()
+		read := func() (any, error) {
+			if kind == preparationRead {
+				return readPreparation(ctx, db, schema, storeID, orderID, actor)
+			}
+			return readDirectory(ctx, db, schema, actor, storeID, after)
+		}
+		value, err := read()
 		if err != nil && !errors.Is(err, ErrOrderScope) {
 			orderReadFailure(w, http.StatusServiceUnavailable, "OWNER_UNAVAILABLE")
 			return
@@ -119,10 +163,10 @@ func NewPreparationHandler(db *sql.DB, schema string, identity sessionResolver) 
 			orderReadFailure(w, http.StatusUnauthorized, "UNAUTHORIZED")
 			return
 		}
-		// The purchaser on an Order is immutable. The Merchant's ownership
-		// can change during Identity verification, so read its scope afresh.
+		// Purchaser identity is immutable. Store ownership may change while
+		// Identity is reverified; take a new Merchant-scoped owner snapshot.
 		if err == nil && actor.Role == identityaccess.MerchantRole {
-			progress, err = read()
+			value, err = read()
 		}
 		if errors.Is(err, ErrOrderScope) {
 			orderReadFailure(w, http.StatusNotFound, "NOT_FOUND")
@@ -132,6 +176,18 @@ func NewPreparationHandler(db *sql.DB, schema string, identity sessionResolver) 
 			orderReadFailure(w, http.StatusServiceUnavailable, "OWNER_UNAVAILABLE")
 			return
 		}
-		_ = json.NewEncoder(w).Encode(preparationView{orderID, storeID, progress.Mode, progress.Stage, progress.Version})
+		_ = json.NewEncoder(w).Encode(value)
 	})
+}
+
+func NewPreparationHandler(db *sql.DB, schema string, identity sessionResolver) http.Handler {
+	return newOrderReadHandler(db, schema, identity, preparationRead)
+}
+
+func NewCustomerDirectoryHandler(db *sql.DB, schema string, identity sessionResolver) http.Handler {
+	return newOrderReadHandler(db, schema, identity, customerDirectoryRead)
+}
+
+func NewMerchantDirectoryHandler(db *sql.DB, schema string, identity sessionResolver) http.Handler {
+	return newOrderReadHandler(db, schema, identity, merchantDirectoryRead)
 }

@@ -3,10 +3,7 @@ package orders
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
-	"net/http"
-	"strings"
 	"time"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
@@ -107,76 +104,4 @@ func readDirectory(ctx context.Context, db *sql.DB, schema string, actor identit
 		page.NextCursor = page.Orders[directoryPageSize-1].OrderID
 	}
 	return page, tx.Commit()
-}
-
-func NewCustomerDirectoryHandler(db *sql.DB, schema string, identity sessionResolver) http.Handler {
-	return newDirectoryHandler(db, schema, identity, identityaccess.CustomerRole)
-}
-
-func NewMerchantDirectoryHandler(db *sql.DB, schema string, identity sessionResolver) http.Handler {
-	return newDirectoryHandler(db, schema, identity, identityaccess.MerchantRole)
-}
-
-func newDirectoryHandler(db *sql.DB, schema string, identity sessionResolver, role identityaccess.ActorRole) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !prepareOrderRead(w, r) {
-			return
-		}
-		storeID := r.PathValue("storeID")
-		if r.URL.ForceQuery || (role == identityaccess.MerchantRole && !publicid.Valid(storeID)) {
-			orderReadFailure(w, http.StatusBadRequest, "INVALID_REQUEST")
-			return
-		}
-		after := ""
-		if r.URL.RawQuery != "" {
-			value, ok := strings.CutPrefix(r.URL.RawQuery, "after=")
-			if !ok || !orderIDRule.MatchString(value) {
-				orderReadFailure(w, http.StatusBadRequest, "INVALID_REQUEST")
-				return
-			}
-			after = value
-		}
-		token, ok := identityaccess.Bearer(r.Header)
-		if !ok {
-			orderReadFailure(w, http.StatusUnauthorized, "UNAUTHORIZED")
-			return
-		}
-		ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
-		defer cancel()
-		actor, ok := verifyOrderViewer(ctx, w, identity, token)
-		if !ok {
-			return
-		}
-		if actor.Role != role {
-			orderReadFailure(w, http.StatusForbidden, "FORBIDDEN")
-			return
-		}
-		read := func() (directoryPage, error) { return readDirectory(ctx, db, schema, actor, storeID, after) }
-		page, err := read()
-		if err != nil && !errors.Is(err, ErrOrderScope) {
-			orderReadFailure(w, http.StatusServiceUnavailable, "OWNER_UNAVAILABLE")
-			return
-		}
-		current, ok := verifyOrderViewer(ctx, w, identity, token)
-		if !ok {
-			return
-		}
-		if current != actor {
-			orderReadFailure(w, http.StatusUnauthorized, "UNAUTHORIZED")
-			return
-		}
-		// Store ownership is mutable, unlike the purchasing Customer on an Order.
-		if err == nil && role == identityaccess.MerchantRole {
-			page, err = read()
-		}
-		if errors.Is(err, ErrOrderScope) {
-			orderReadFailure(w, http.StatusNotFound, "NOT_FOUND")
-			return
-		}
-		if err != nil || ctx.Err() != nil {
-			orderReadFailure(w, http.StatusServiceUnavailable, "OWNER_UNAVAILABLE")
-			return
-		}
-		_ = json.NewEncoder(w).Encode(page)
-	})
 }
