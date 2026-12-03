@@ -215,6 +215,40 @@ export function verifyPaymentImage(actualImage, base) {
 }
 
 
+// Native WireMock scenarios deliberately do not advance on GET: a repeated
+// inquiry is not a payment event. Only the disposable test controls the
+// transition. Derive evidence from the admitted fixtures, not another simulator.
+async function verifyStatefulFunding(request, admin, cases) {
+  const scenarios = ["SUCCEEDED", "FAILED"].map(status => {
+    const source = cases.get(status === "SUCCEEDED" ? accepted : "cash-in-failed-01");
+    assert.equal(source.jsonBody.status, status, "PAYMENT_SCENARIO_SOURCE");
+    const reference = "cash-in-state-" + status.toLowerCase();
+    assert.ok(!cases.has(reference), "PAYMENT_SCENARIO_REFERENCE");
+    const terminal = { ...source, jsonBody: { ...source.jsonBody, reference } };
+    const pending = { ...terminal, jsonBody: { ...terminal.jsonBody, status: "PENDING" } };
+    return { reference, status, pending, terminal };
+  });
+  for (const { reference, status, pending, terminal } of scenarios) {
+    assert.equal((await request(reference)).status, 404, "PAYMENT_SCENARIO_PREEXISTING");
+    for (const [state, response] of [["Started", pending], [status, terminal]]) {
+      await admin("POST", "/__admin/mappings", {
+        name: reference + "-" + state, priority: 5,
+        scenarioName: reference, requiredScenarioState: state,
+        request: { method: "GET", url: funding + reference }, response,
+      }, 201);
+    }
+    verifyResponse(await request(reference), pending, reference);
+    verifyResponse(await request(reference), pending, reference);
+  }
+  for (const [index, { reference, status, terminal }] of scenarios.entries()) {
+    await admin("PUT", "/__admin/scenarios/" + reference + "/state", { state: status }, 200);
+    verifyResponse(await request(reference), terminal, reference);
+    verifyResponse(await request(reference), terminal, reference);
+    const other = scenarios[1 - index];
+    verifyResponse(await request(other.reference), index === 0 ? other.pending : other.terminal, other.reference);
+  }
+}
+
 async function runDockerSmoke() {
   const context = "bthwani-lenovo";
   assert.notEqual(process.env.GITHUB_ACTIONS, "true", "PAYMENT_LOCAL_ONLY");
@@ -258,7 +292,18 @@ async function runDockerSmoke() {
     }
     const curl = (args, timeout) => execute("docker", ["--context", context, "exec", container, "curl", ...args],
       { encoding: "buffer", windowsHide: true, timeout, maxBuffer: 256 * 1024 });
-    await verifyRequests((reference, timeout) => requestWithCurl(curl, 8080, reference, timeout), proof.cases);
+    const request = (reference, timeout) => requestWithCurl(curl, 8080, reference, timeout);
+    await verifyRequests(request, proof.cases);
+    // Administrative requests are constructed here, after verifying the owned
+    // disposable container. Never expose this authority to serving callers.
+    const admin = async (method, path, document, expected) => {
+      const { stdout } = await curl(["--disable", "--noproxy", "*", "--silent", "--show-error",
+        "--fail", "--max-time", "6", "--request", method, "--header", "Content-Type: application/json",
+        "--data-binary", JSON.stringify(document), "--output", "/dev/null", "--write-out", "%{http_code}",
+        "http://" + loopback + ":8080" + path], 21000);
+      assert.equal(stdout.toString("ascii"), String(expected), "PAYMENT_SCENARIO_ADMIN " + path);
+    };
+    await verifyStatefulFunding(request, admin, proof.cases);
   } finally {
     const owned = containers();
     if (owned) {
@@ -273,7 +318,7 @@ async function runDockerSmoke() {
   assert.equal(run(["image", "inspect", "--format", "{{.Id}}", image]), imageId, "PAYMENT_IMAGE_CHANGED");
   console.log("PAYMENT_MOCK_DOCKER_SMOKE_PASS image=" + imageId +
     " source=local-worktree mappings=verified base=" + proof.base +
-    " network=none ports=none mounts=none cases=9 missing=404 connected_timeout=true recovery=true");
+    " network=none ports=none mounts=none cases=9 missing=404 connected_timeout=true recovery=true stateful=2 independent_refs=true");
 }
 
 if (import.meta.main) await runDockerSmoke();
