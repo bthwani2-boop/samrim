@@ -197,3 +197,25 @@ test("catalog presentation follows parent workspace admission instead of a secon
   assert.doesNotMatch(source, /AppState\.addEventListener|window\.addEventListener\("focus"/);
   assert.match(source, /<CatalogVisitBoundary[^>]*access=\{access\}/);
 });
+
+test("export rejects owner pages contradicting the requested availability status", async () => {
+  await assert.rejects(collectCatalogExport("merchant-a", "store-a", new AbortController().signal,
+    async () => page([offer("of-a")]), { status: "published" }), /CATALOG_EXPORT_SCOPE/);
+});
+
+test("export snapshots admitted rows before another page is requested", async () => {
+  const first = Array.from({length:50}, (_, i) => offer("of-a"+String(i).padStart(2,"0")));
+  const result = await run(async (_store, _actor, _signal, options) => {
+    if (!options.cursor) return page(first, "of-a49");
+    first[0].name = "changed after first owner read";
+    first[0].storeId = "foreign-store";
+    return page([offer("of-b")]);
+  });
+  assert.equal(result.count, 51);
+  assert.doesNotMatch(result.csv, /changed after first owner read|foreign-store/);
+});
+
+test("export rejects an invalid response rather than exporting invented fields", async () => {
+  const invalid = {...offer("of-a"), priceYer: "9223372036854775808"};
+  await assert.rejects(run(async () => page([invalid])), /CATALOG_EXPORT_SCOPE/);
+});
