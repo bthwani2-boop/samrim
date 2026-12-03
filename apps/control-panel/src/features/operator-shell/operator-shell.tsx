@@ -128,14 +128,9 @@ export default function OperatorShell({ children, verifiedGrants, originalOperat
           {signOutState === "unconfirmed" && <button type="button" onClick={() => void signOut()}>إعادة محاولة تسجيل الخروج</button>}
         </main>
       ) : <>
-        {!sessionVisible && verifiedActorId && <main role="status" id="operator-content" tabIndex={-1} className={styles.signOutStatus} style={{ gridColumn: "1 / -1" }}>
-          {sessionUnavailable
-            ? "تعذّر التحقق من جلسة المشغّل لدى Identity. ستُعاد المحاولة تلقائيًا."
-            : "جارٍ التحقق من جلسة المشغّل لدى Identity. ستعود مساحة العمل بعد تأكيد الصلاحيات."}
-        </main>}
-        {sessionVisible && hasWorkspace && sidebarOpen && <button type="button" aria-label="إغلاق القائمة الجانبية"
+        {hasWorkspace && sidebarOpen && <button type="button" aria-label="إغلاق القائمة الجانبية"
           className={styles.mobileScrim} onClick={() => setSidebarOpen(false)} />}
-        <aside id="operator-sidebar" hidden={!sessionVisible} inert={!sessionVisible} style={!sessionVisible ? { display: "none" } : undefined} className={hasWorkspace ? `${styles.sidebar} ${sidebarOpen ? styles.sidebarOpen : ""}` : styles.publicBar}>
+        <aside id="operator-sidebar" className={hasWorkspace ? `${styles.sidebar} ${sidebarOpen ? styles.sidebarOpen : ""}` : styles.publicBar}>
           <header className={styles.brand}>
             <span className={styles.brandMark} aria-hidden="true">ب</span>
             <span className={styles.brandWords}><strong>بثواني</strong><small>لوحة التحكم</small></span>
@@ -173,7 +168,7 @@ export default function OperatorShell({ children, verifiedGrants, originalOperat
             </div>
           )}
         </aside>
-        <div className={styles.mainColumn} hidden={!sessionVisible} inert={!sessionVisible} style={!sessionVisible ? { display: "none" } : undefined}>
+        <div className={styles.mainColumn}>
           {hasWorkspace && (
             <section className={styles.topBar} aria-label="شريط أدوات لوحة التحكم">
               <div className={styles.topbarLeading}>
@@ -196,19 +191,19 @@ export default function OperatorShell({ children, verifiedGrants, originalOperat
                 <details className={styles.operatorMenu}>
                   <summary aria-label="حساب المشغّل والمظهر">
                     <span className={styles.avatar}><OperatorIcon name="people" /></span>
-                    <span className={styles.operatorInfo}><strong>مشغّل النظام</strong><small>جلسة موثّقة</small></span>
+                    <span className={styles.operatorInfo}><strong>مشغّل النظام</strong><small>{sessionVisible ? "جلسة موثّقة" : "جارٍ التحقق"}</small></span>
                     <OperatorIcon name="chevron" />
                   </summary>
                   <div className={styles.operatorMenuContent}>
                     <span className={styles.menuCaption}>مظهر لوحة التحكم</span>
-                    {appearanceControl && <div className={styles.appearance}>{appearanceControl}</div>}
+                    {sessionVisible && appearanceControl && <div className={styles.appearance}>{appearanceControl}</div>}
                     <button className={styles.accountLogout} type="button" onClick={signOut}>تسجيل الخروج</button>
                   </div>
                 </details>
               </div>
             </section>
           )}
-          <div className={styles.content} id={sessionVisible ? "operator-content" : undefined} tabIndex={-1}>
+          <div className={styles.content} id="operator-content" tabIndex={-1}>
             {subsectionLinks.length > 0 && activeEntry && (
               <header className={styles.workspaceBar}>
                 <nav aria-label="تبويبات الوظائف" className={styles.subsectionTabs}>
@@ -225,7 +220,17 @@ export default function OperatorShell({ children, verifiedGrants, originalOperat
                 </nav>
               </header>
             )}
-            {children}
+            {/* Keep the admitted navigation frame during a transient owner check.
+                All route links still require a new server-admitted document.
+                Private children remain concealed and inert until fresh evidence. */}
+            {!sessionVisible && verifiedActorId && <p role="status">
+              {sessionUnavailable
+                ? "تعذّر الاتصال للتحقق من الجلسة. ستُعاد المحاولة تلقائيًا."
+                : "جارٍ التحقق من الجلسة…"}
+            </p>}
+            <div hidden={!sessionVisible} inert={!sessionVisible} style={!sessionVisible ? { display: "none" } : undefined}>
+              {children}
+            </div>
           </div>
         </div>
       </>}
