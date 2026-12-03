@@ -1,4 +1,4 @@
-import type { CustomerOrderDirectory, OrderPreparation } from "@bthwani/dsh";
+import { type CustomerOrderDirectory, type OrderPreparation, orderDirectoryEntryPrecedes } from "@bthwani/dsh";
 
 export type OrderTarget = { kind: "list" } | { kind: "detail"; storeId: string; orderId: string };
 type Content = { kind: "list"; page: CustomerOrderDirectory } | { kind: "detail"; preparation: OrderPreparation };
@@ -79,8 +79,11 @@ export function createOrderView(readers: Readers, publish: (state: OrderView) =>
         if (previous?.content.kind === "list" && content.kind === "list") {
           const prior = previous.content.page;
           const next = content.page;
+          const boundary = prior.orders.at(-1);
+          const first = next.orders[0];
           const seen = new Set(prior.orders.map(row => row.orderId));
-          if (next.nextCursor === after || next.orders.some(row => seen.has(row.orderId))) throw new Error("ORDER_PAGE_INVALID");
+          if (!boundary || boundary.orderId !== after || (first && !orderDirectoryEntryPrecedes(boundary, first)) ||
+              next.nextCursor === after || next.orders.some(row => seen.has(row.orderId))) throw new Error("ORDER_PAGE_INVALID");
           combined = { kind: "list", page: { ...next, orders: [...prior.orders, ...next.orders] } };
         }
         work = undefined;

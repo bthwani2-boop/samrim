@@ -192,3 +192,25 @@ test("order navigation admits only a row from the current foreground receipt", a
   h.focus(false);
   assert.equal(h.view.canOpen(successor, id(2), "store-a"), false);
 });
+
+
+test("pagination admits only rows older than the owner cursor boundary", async t => {
+  const h = harness(t);
+  const boundary = { ...row(2), confirmedAt: "2026-12-03T00:00:00.000002Z" };
+  const newer = { ...row(1), confirmedAt: "2026-12-03T01:00:00.000003+01:00" };
+  const older = { ...row(3), confirmedAt: "2026-12-03T01:00:00.000001+01:00" };
+  h.queue.push(receipt([boundary], boundary.orderId));
+  h.focus(true);
+  await settle();
+  h.queue.push(receipt([newer]));
+  h.view.more(h.state());
+  await settle();
+  assert.deepEqual(h.state(), { kind: "unavailable" });
+  h.queue.push(receipt([boundary], boundary.orderId));
+  h.view.refresh();
+  await settle();
+  h.queue.push(receipt([older]));
+  h.view.more(h.state());
+  await settle();
+  assert.deepEqual(h.state().content.page.orders, [boundary, older]);
+});

@@ -36,6 +36,29 @@ export type CustomerOrderDirectory = Readonly<{
   nextCursor?: string;
 }>;
 export type MerchantOrderDirectory = CustomerOrderDirectory & Readonly<{ storeId: string }>;
+type DirectoryKey = { second: number; fraction: string; orderId: string };
+
+// DSH uses (confirmed_at DESC, order_id DESC with C collation). Resolve
+// offsets at whole-second precision, preserving all owner fractional digits.
+function directoryKey(orderId: string, confirmedAt: string): DirectoryKey | undefined {
+  const offset = confirmedAt.endsWith("Z") ? "Z" : confirmedAt.slice(-6);
+  const second = Date.parse(confirmedAt.slice(0, 19) + offset);
+  const fraction = confirmedAt.slice(19).match(/^\.(\d+)/)?.[1]?.replace(/0+$/, "") ?? "";
+  return Number.isFinite(second) ? { second, fraction, orderId } : undefined;
+}
+
+function precedes(left: DirectoryKey, right: DirectoryKey): boolean {
+  if (left.second !== right.second) return left.second > right.second;
+  if (left.fraction !== right.fraction) return left.fraction > right.fraction;
+  return left.orderId > right.orderId;
+}
+
+/** Compare two already admitted owner entries at a page boundary. */
+export function orderDirectoryEntryPrecedes(left: OrderDirectoryEntry, right: OrderDirectoryEntry): boolean {
+  const a = directoryKey(left.orderId, left.confirmedAt);
+  const b = directoryKey(right.orderId, right.confirmedAt);
+  return a !== undefined && b !== undefined && precedes(a, b);
+}
 
 export async function listCurrentCustomerOrders(origin: string, bearer: string, actorId: string, after?: string,
   signal?: AbortSignal): Promise<CustomerOrderDirectory> {
@@ -71,24 +94,17 @@ async function requestOrderDirectory(origin: string, bearer: string, actorId: st
   const rows = ownerList(value.orders, pageSize);
   if (!rows || !exactOwnerKeys(value, keys)) throw invalid();
   const seen = new Set<string>();
-  let previous: { second: number; fraction: string; orderId: string } | undefined;
+  let previous: DirectoryKey | undefined;
   if (after !== undefined) seen.add(after);
   const orders = rows.map(raw => {
     const entry = ownerRecord(raw);
     if (!entry || !exactOwnerKeys(entry, ["orderId", "storeId", "confirmedAt"])) throw invalid();
     if (!isOrderId(entry.orderId) || seen.has(entry.orderId) || !isPublicId(entry.storeId) ||
       (storeId !== undefined && entry.storeId !== storeId) || !isDateTime(entry.confirmedAt)) throw invalid();
-    // DSH pages by (confirmed_at DESC, order_id DESC with C collation).
-    // Date.parse would collapse distinct PostgreSQL microseconds, so resolve
-    // the offset at whole-second precision and compare the fractional digits.
     const { orderId, confirmedAt } = entry;
-    const offset = confirmedAt.endsWith("Z") ? "Z" : confirmedAt.slice(-6);
-    const second = Date.parse(confirmedAt.slice(0, 19) + offset);
-    const fraction = confirmedAt.slice(19).match(/^\.(\d+)/)?.[1]?.replace(/0+$/, "") ?? "";
-    if (!Number.isFinite(second) || (previous && (second > previous.second ||
-        (second === previous.second && (fraction > previous.fraction ||
-         (fraction === previous.fraction && orderId >= previous.orderId)))))) throw invalid();
-    previous = { second, fraction, orderId };
+    const current = directoryKey(orderId, confirmedAt);
+    if (!current || (previous && !precedes(previous, current))) throw invalid();
+    previous = current;
     seen.add(orderId);
     return { orderId, storeId: entry.storeId, confirmedAt };
   });
