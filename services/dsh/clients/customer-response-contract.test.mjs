@@ -56,6 +56,8 @@ for (const [route, method, id, errors] of [
     ...read, 503: writeUnavailable, 409: [...merchandiseConflict, "ADDRESS_OR_SERVICEABILITY_UNAVAILABLE",
       "ADDRESS_VERSION_CONFLICT", "ADDRESS_UNSERVICEABLE", "SALES_CHANNEL_NOT_ELIGIBLE", "CHECKOUT_INTENT_CONFLICT"],
   }],
+  ["/v1/customers/me/multi-store-checkouts/{operationID}", "post", "recordCurrentCustomerCheckoutComposition", { ...read, 503: writeUnavailable, 409: ["CHECKOUT_COMPOSITION_CONFLICT"] }],
+  ["/v1/customers/me/multi-store-checkouts/{operationID}", "get", "readCurrentCustomerCheckoutComposition", { ...read, 404: ["CHECKOUT_COMPOSITION_NOT_FOUND"] }],
   [cart + "/checkout-intents", "get", "listCurrentCustomerCheckoutIntents", read],
   [cart + "/checkout-intents/{operationID}", "get", "readCurrentCustomerCheckoutIntent", {
     ...read, 404: ["CHECKOUT_INTENT_NOT_FOUND"],

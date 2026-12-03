@@ -276,3 +276,68 @@ paths:
         '403': { $ref: '../dsh.openapi.yaml#/components/responses/CustomerForbidden' }
         '404': { $ref: '../dsh.openapi.yaml#/components/responses/CustomerCheckoutIntentNotFound' }
         '503': { $ref: '../dsh.openapi.yaml#/components/responses/CustomerReadUnavailable' }
+
+  /v1/customers/me/multi-store-checkouts/{operationID}:
+    parameters:
+      - name: operationID
+        in: path
+        required: true
+        schema: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
+    post:
+      operationId: recordCurrentCustomerCheckoutComposition
+      summary: Record immutable multi-Store composition of existing purchase intents
+      description: >-
+        Records one owner-generated parent identity for two to twenty existing
+        single-Store intents of the authenticated Customer. Each Store and child
+        operation must be distinct; a child can belong to only one parent.
+        Input order is irrelevant; the receipt is ordered by Store ID ascending ASCII.
+        Exact replay returns the original parent and child receipts. Changed composition,
+        missing, foreign or already grouped children conflict without revealing foreign data.
+        The parent is not an Order or a quote; neither inventory nor financial effects
+        are authorized or produced. Recover uncertain writes by the original operationID.
+        The JSON representation is limited to 32768 bytes.
+      security:
+        - OpaqueSession: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '../dsh.openapi.yaml#/components/schemas/CustomerCheckoutCompositionInput' }
+      responses:
+        '200':
+          description: Original immutable composition and single-Store intent receipts
+          headers:
+            Cache-Control: { required: true, schema: { type: string, const: no-store } }
+            X-Content-Type-Options: { required: true, schema: { type: string, const: nosniff } }
+          content:
+            application/json:
+              schema: { $ref: '../dsh.openapi.yaml#/components/schemas/CustomerCheckoutComposition' }
+        '400': { $ref: '../dsh.openapi.yaml#/components/responses/CustomerInvalidRequest' }
+        '401': { $ref: '../dsh.openapi.yaml#/components/responses/CustomerUnauthorized' }
+        '403': { $ref: '../dsh.openapi.yaml#/components/responses/CustomerForbidden' }
+        '409': { $ref: '../dsh.openapi.yaml#/components/responses/CustomerCheckoutCompositionConflict' }
+        '503': { $ref: '../dsh.openapi.yaml#/components/responses/CustomerWriteUnavailable' }
+    get:
+      operationId: readCurrentCustomerCheckoutComposition
+      summary: Recover the original multi-Store checkout composition
+      description: >-
+        Current Customer only, by original operation identity. Returns the immutable
+        parent and original child receipts; not current order, quote, or payment state.
+        Foreign and missing parents return the same 404. Absence does not settle an
+        in-flight write.
+      security:
+        - OpaqueSession: []
+      responses:
+        '200':
+          description: Original immutable composition
+          headers:
+            Cache-Control: { required: true, schema: { type: string, const: no-store } }
+            X-Content-Type-Options: { required: true, schema: { type: string, const: nosniff } }
+          content:
+            application/json:
+              schema: { $ref: '../dsh.openapi.yaml#/components/schemas/CustomerCheckoutComposition' }
+        '400': { $ref: '../dsh.openapi.yaml#/components/responses/CustomerInvalidRequest' }
+        '401': { $ref: '../dsh.openapi.yaml#/components/responses/CustomerUnauthorized' }
+        '403': { $ref: '../dsh.openapi.yaml#/components/responses/CustomerForbidden' }
+        '404': { $ref: '../dsh.openapi.yaml#/components/responses/CustomerCheckoutCompositionNotFound' }
+        '503': { $ref: '../dsh.openapi.yaml#/components/responses/CustomerReadUnavailable' }

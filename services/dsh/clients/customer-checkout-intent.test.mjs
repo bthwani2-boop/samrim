@@ -121,3 +121,69 @@ test("intent directory is bounded, ordered, private and never selects an active 
   fetch.mock.mockImplementation(async () => json({ error: "UNAUTHORIZED_OR_OWNER_UNAVAILABLE" }, 401));
   await assert.rejects(checkout.listCurrentCustomerCheckoutIntents(origin, bearer, actor, store), { status: 401 });
 });
+
+test("multi-Store composition records a detached canonical selection and exact original receipts", async t => {
+  const second = { ...receipt, storeId: "store-b", operationId: "another-child", checkoutId: "checkout-1123456789abcdef0123456789abcdef" };
+  const children = [receipt, second];
+  const selected = children.map(({storeId, operationId}) => ({storeId, operationId})).reverse();
+  const parent = "parent-operation";
+  const value = { parentCheckoutId: "multi-checkout-0123456789abcdef0123456789abcdef", actorId: actor,
+    operationId: parent, children, status: "COMPOSITION_RECORDED" };
+  const f = t.mock.method(globalThis, "fetch", async (url, init) => {
+    assert.equal(new URL(url).pathname, "/v1/customers/me/multi-store-checkouts/" + parent);
+    if (init.method === "POST") {
+      assert.deepEqual(JSON.parse(init.body), { children: children.map(({storeId, operationId}) => ({storeId, operationId})) });
+      selected[0].storeId = "store-c";
+    } else assert.equal(init.body, undefined);
+    return json(value);
+  });
+  assert.deepEqual(await checkout.recordCurrentCustomerCheckoutComposition(origin, bearer, actor, parent, selected), value);
+  assert.deepEqual(await checkout.readCurrentCustomerCheckoutComposition(origin, bearer, actor, parent), value);
+  for (const bad of [[], [selected[0]], [selected[0], selected[0]], [{ ...selected[0], totalYer: "1" }, selected[1]],
+    [{storeId: "store-a", operationId: "short"}, selected[0]], [{storeId: "bad/store", operationId: "valid-operation"}, selected[0]],
+    [{...selected[0], storeId: "store-a"}, selected[1]], [{...selected[0], operationId: selected[1].operationId}, selected[1]],
+    null, Array.from({length: 21}, (_,i) => ({storeId: "store-"+i, operationId: "operation-"+i}))]) {
+    await assert.rejects(checkout.recordCurrentCustomerCheckoutComposition(origin, bearer, actor, parent, bad), {status: 400});
+  }
+  assert.equal(f.mock.callCount(), 2);
+  for (const bad of [null, {...value, status: "COMPLETED"}, {...value, actorId: "customer-b"},
+    {...value, operationId: "wrong-operation"}, {...value, totalYer: "1"}, {...value, parentCheckoutId: receipt.checkoutId},
+    {...value, children: []}, {...value, children: [second, receipt]}, {...value, children: [receipt, receipt]},
+    {...value, children: [receipt, {...second, actorId: "customer-b"}]},
+    {...value, children: [receipt, {...second, checkoutId: receipt.checkoutId}]},
+    {...value, children: [receipt, {...second, operationId: receipt.operationId}]},
+    {...value, children: [receipt, {...second, status: "ALLOCATED"}]}]) {
+    assert.throws(() => checkout.parseCustomerCheckoutComposition(bad, actor, parent), {code: "OWNER_RESPONSE_INVALID"});
+  }
+  const selection = children.map(({storeId,operationId}) => ({storeId,operationId}));
+  f.mock.mockImplementation(async () => json({...value, children: [receipt, {...second, operationId: "different-child"}]}));
+  await assert.rejects(checkout.recordCurrentCustomerCheckoutComposition(origin, bearer, actor, parent, selection),
+    {status: 502, code: "OPERATION_RESULT_UNKNOWN"});
+  f.mock.mockImplementation(async () => json({error: "CHECKOUT_COMPOSITION_CONFLICT"},409));
+  await assert.rejects(checkout.recordCurrentCustomerCheckoutComposition(origin, bearer, actor, parent, selection),
+    {status:409,code:"CHECKOUT_COMPOSITION_CONFLICT"});
+  f.mock.mockImplementation(async () => json({error:"CHECKOUT_COMPOSITION_NOT_FOUND"},404));
+  await assert.rejects(checkout.readCurrentCustomerCheckoutComposition(origin,bearer,actor,parent),
+    {status:404,code:"CHECKOUT_COMPOSITION_NOT_FOUND"});
+});
+
+test("composition rejects invalid caller scopes and incomplete owner success", async t => {
+  const second = {...receipt, storeId: "store-b", operationId: "another-child", checkoutId: "checkout-1123456789abcdef0123456789abcdef"};
+  const parent = "parent-operation";
+  const children = [receipt, second];
+  const selection = children.map(({storeId, operationId}) => ({storeId, operationId}));
+  const value = {parentCheckoutId:"multi-checkout-0123456789abcdef0123456789abcdef", actorId:actor, operationId:parent, children, status:"COMPOSITION_RECORDED"};
+  const f = t.mock.method(globalThis, "fetch", async () => json(value));
+  for (const [a, op] of [["",parent],[actor,"bad"]]) {
+    await assert.rejects(checkout.recordCurrentCustomerCheckoutComposition(origin,bearer,a,op,selection), {status:400});
+    await assert.rejects(checkout.readCurrentCustomerCheckoutComposition(origin,bearer,a,op), {status:400});
+    assert.throws(() => checkout.parseCustomerCheckoutComposition(value,a,op), {code:"OWNER_RESPONSE_INVALID"});
+  }
+  assert.equal(f.mock.callCount(),0);
+  assert.throws(() => checkout.parseCustomerCheckoutComposition({...value,parentCheckoutId:0},actor,parent), {code:"OWNER_RESPONSE_INVALID"});
+  assert.throws(() => checkout.parseCustomerCheckoutComposition({...value,parentCheckoutId:"multi-checkout-zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"},actor,parent), {code:"OWNER_RESPONSE_INVALID"});
+  assert.throws(() => checkout.parseCustomerCheckoutComposition({...value,children:null},actor,parent), {code:"OWNER_RESPONSE_INVALID"});
+  assert.throws(() => checkout.parseCustomerCheckoutComposition({...value,children:[receipt,null]},actor,parent), {code:"OWNER_RESPONSE_INVALID"});
+  f.mock.mockImplementation(async () => json(value));
+  await assert.rejects(checkout.recordCurrentCustomerCheckoutComposition(origin,bearer,actor,parent,[...selection,{storeId:"store-c",operationId:"third-child"}]), {code:"OPERATION_RESULT_UNKNOWN"});
+});

@@ -111,6 +111,8 @@ const failurePolicies = {
   reviewCurrentCustomerCheckout: { field: "error", statuses: { ...customerRead.statuses, 409: [...merchandiseConflict, "SALES_CHANNEL_NOT_ELIGIBLE", "ADDRESS_OR_SERVICEABILITY_UNAVAILABLE", "ADDRESS_VERSION_CONFLICT"] } },
   recordCurrentCustomerCheckoutIntent: { ...customerRead, statuses: { ...customerRead.statuses, 503: customerWrite.statuses[503],
     409: [...merchandiseConflict, "SALES_CHANNEL_NOT_ELIGIBLE", "ADDRESS_OR_SERVICEABILITY_UNAVAILABLE", "ADDRESS_VERSION_CONFLICT", "ADDRESS_UNSERVICEABLE", "CHECKOUT_INTENT_CONFLICT"] } },
+  recordCurrentCustomerCheckoutComposition: { ...customerRead, statuses: { ...customerRead.statuses, 503: customerWrite.statuses[503], 409: ["CHECKOUT_COMPOSITION_CONFLICT"] } },
+  readCurrentCustomerCheckoutComposition: { ...customerRead, statuses: { ...customerRead.statuses, 404: ["CHECKOUT_COMPOSITION_NOT_FOUND"] } },
   listCurrentCustomerCheckoutIntents: customerRead,
   readCurrentCustomerCheckoutIntent: { ...customerRead, statuses: { ...customerRead.statuses, 404: ["CHECKOUT_INTENT_NOT_FOUND"] } },
   listCurrentCustomerFavoriteStores: customerRead,

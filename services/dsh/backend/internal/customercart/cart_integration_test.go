@@ -408,6 +408,7 @@ func TestRealCustomerCartPostgres(t *testing.T) {
 	t.Run("CheckoutIntentOwnerReadback", func(t *testing.T) {
 		verifyCheckoutIntentOnPostgres(t, ctx, db, schema, handler)
 	})
+	t.Run("CheckoutCompositionOwnerReadback", func(t *testing.T) { verifyCheckoutComposition(t, ctx, db, schema) })
 	t.Run("CheckoutReviewOwnerReadback", func(t *testing.T) {
 		verifyCheckoutReviewOnPostgres(t, ctx, db, schema, handler)
 	})

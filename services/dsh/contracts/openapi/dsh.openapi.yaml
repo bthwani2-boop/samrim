@@ -40,6 +40,8 @@ paths:
     $ref: './paths/cart.yaml#/paths/~1v1~1carts~1{storeID}~1merchandise-estimate'
   /v1/carts/{storeID}/checkout-review:
     $ref: './paths/cart.yaml#/paths/~1v1~1carts~1{storeID}~1checkout-review'
+  /v1/customers/me/multi-store-checkouts/{operationID}:
+    $ref: './paths/cart.yaml#/paths/~1v1~1customers~1me~1multi-store-checkouts~1{operationID}'
   /v1/carts/{storeID}/checkout-intents:
     $ref: './paths/cart.yaml#/paths/~1v1~1carts~1{storeID}~1checkout-intents'
   /v1/carts/{storeID}/checkout-intents/{operationID}:
@@ -679,6 +681,40 @@ components:
           maxItems: 20
           items: { $ref: '#/components/schemas/CustomerCheckoutIntentReceipt' }
         nextCursor: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
+    CustomerCheckoutCompositionInput:
+      type: object
+      additionalProperties: false
+      required: [children]
+      properties:
+        children:
+          type: array
+          minItems: 2
+          maxItems: 20
+          uniqueItems: true
+          description: Store IDs and operation IDs must each be distinct.
+          items:
+            type: object
+            additionalProperties: false
+            required: [storeId, operationId]
+            properties:
+              storeId: { $ref: '#/components/schemas/PublicId' }
+              operationId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
+    CustomerCheckoutComposition:
+      type: object
+      additionalProperties: false
+      required: [parentCheckoutId, actorId, operationId, children, status]
+      properties:
+        parentCheckoutId: { type: string, pattern: '^multi-checkout-[a-f0-9]{32}$' }
+        actorId: { $ref: '#/components/schemas/IdentityActorId' }
+        operationId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
+        children:
+          type: array
+          minItems: 2
+          maxItems: 20
+          uniqueItems: true
+          items: { $ref: '#/components/schemas/CustomerCheckoutIntentReceipt' }
+        status: { type: string, const: COMPOSITION_RECORDED }
+
     CustomerCheckoutIntentReceipt:
       type: object
       additionalProperties: false
@@ -1517,6 +1553,33 @@ components:
             required: [error]
             properties:
               error: { type: string, enum: [CART_VERSION_CONFLICT, CART_EMPTY_OR_TOO_LARGE, CART_LINE_UNAVAILABLE, MERCHANDISE_AMOUNT_OUT_OF_RANGE, ADDRESS_OR_SERVICEABILITY_UNAVAILABLE, ADDRESS_VERSION_CONFLICT, SALES_CHANNEL_NOT_ELIGIBLE] }
+    CustomerCheckoutCompositionConflict:
+      description: Changed composition or unavailable child intent
+      headers:
+        Cache-Control: { required: true, schema: { type: string, const: no-store } }
+        X-Content-Type-Options: { required: true, schema: { type: string, const: nosniff } }
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [error]
+            properties:
+              error: { type: string, const: CHECKOUT_COMPOSITION_CONFLICT }
+    CustomerCheckoutCompositionNotFound:
+      description: Composition absent in verified Customer scope
+      headers:
+        Cache-Control: { required: true, schema: { type: string, const: no-store } }
+        X-Content-Type-Options: { required: true, schema: { type: string, const: nosniff } }
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [error]
+            properties:
+              error: { type: string, const: CHECKOUT_COMPOSITION_NOT_FOUND }
+
     CustomerCheckoutIntentConflict:
       description: Original intent identity or canonical pre-quote selection conflict
       headers:

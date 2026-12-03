@@ -78,6 +78,8 @@ func NewHandler(db *sql.DB, schema string, identity Identity) (http.Handler, err
 			handler(w, r)
 		})
 	}
+	read("GET /v1/customers/me/multi-store-checkouts/{operationID}", h.getCheckoutComposition)
+	mux.HandleFunc("POST /v1/customers/me/multi-store-checkouts/{operationID}", h.createCheckoutComposition)
 	read("GET /v1/carts", h.listCarts)
 	read("GET /v1/carts/{storeID}", h.get)
 	read("GET /v1/carts/{storeID}/merchandise-estimate", h.merchandiseEstimate)
