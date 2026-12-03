@@ -194,6 +194,23 @@ export function capturePaymentProof(directory, nodeVersion = join(directory, "..
   };
 }
 
+// Admit exactly the native package transaction and fixture-copy layers above
+// the pinned upstream image. Vulnerability acceptance is a separate scan.
+export function verifyPaymentImage(actualImage, base) {
+  assert.equal(actualImage.Config.Labels["com.bthwani.source-mode"], "local-worktree", "PAYMENT_IMAGE_SOURCE");
+  assert.equal(actualImage.Config.Labels["com.bthwani.source-sha"], "", "PAYMENT_IMAGE_SOURCE_SHA");
+  assert.equal(actualImage.Config.Labels["org.opencontainers.image.revision"], "", "PAYMENT_IMAGE_REVISION");
+  assert.equal(actualImage.Os, base.Os, "PAYMENT_IMAGE_OS");
+  assert.equal(actualImage.Architecture, base.Architecture, "PAYMENT_IMAGE_ARCH");
+  assert.equal(actualImage.RootFS.Layers.length, base.RootFS.Layers.length + 2, "PAYMENT_IMAGE_LAYERS");
+  assert.deepEqual(actualImage.RootFS.Layers.slice(0, -2), base.RootFS.Layers, "PAYMENT_IMAGE_BASE");
+  assert.equal(actualImage.Config.User, "1000:1000", "PAYMENT_IMAGE_USER");
+  assert.deepEqual(actualImage.Config.Entrypoint, base.Config.Entrypoint, "PAYMENT_IMAGE_ENTRYPOINT");
+  assert.deepEqual(actualImage.Config.Cmd, base.Config.Cmd, "PAYMENT_IMAGE_COMMAND");
+  assert.deepEqual(actualImage.Config.Healthcheck, base.Config.Healthcheck, "PAYMENT_IMAGE_HEALTHCHECK");
+}
+
+
 async function runDockerSmoke() {
   const context = "bthwani-lenovo";
   assert.notEqual(process.env.GITHUB_ACTIONS, "true", "PAYMENT_LOCAL_ONLY");
@@ -207,15 +224,7 @@ async function runDockerSmoke() {
   assert.match(imageId, /^sha256:[a-f0-9]{64}$/, "PAYMENT_IMAGE_ID");
   const actualImage = JSON.parse(run(["image", "inspect", "--format", "{{json .}}", imageId]));
   const base = JSON.parse(run(["image", "inspect", "--format", "{{json .}}", proof.base]));
-  assert.equal(actualImage.Config.Labels["com.bthwani.source-mode"], "local-worktree", "PAYMENT_IMAGE_SOURCE");
-  assert.equal(actualImage.Config.Labels["com.bthwani.source-sha"], "", "PAYMENT_IMAGE_SOURCE_SHA");
-  assert.equal(actualImage.Config.Labels["org.opencontainers.image.revision"], "", "PAYMENT_IMAGE_REVISION");
-  assert.equal(actualImage.Os, base.Os, "PAYMENT_IMAGE_OS");
-  assert.equal(actualImage.Architecture, base.Architecture, "PAYMENT_IMAGE_ARCH");
-  assert.deepEqual(actualImage.RootFS.Layers.slice(0, -1), base.RootFS.Layers, "PAYMENT_IMAGE_BASE");
-  assert.equal(actualImage.Config.User, "1000:1000", "PAYMENT_IMAGE_USER");
-  assert.deepEqual(actualImage.Config.Entrypoint, base.Config.Entrypoint, "PAYMENT_IMAGE_ENTRYPOINT");
-  assert.deepEqual(actualImage.Config.Cmd, base.Config.Cmd, "PAYMENT_IMAGE_COMMAND");
+  verifyPaymentImage(actualImage, base);
   const token = randomUUID();
   const name = "bthwani-payment-proof-" + token;
   const label = "com.bthwani.smoke-run";
@@ -232,6 +241,8 @@ async function runDockerSmoke() {
     assert.equal(actual.HostConfig.NetworkMode, "none", "PAYMENT_NETWORK");
     assert.equal(Object.keys(actual.HostConfig.PortBindings ?? {}).length, 0, "PAYMENT_PORTS");
     assert.equal(actual.Mounts.length, 0, "PAYMENT_MOUNTS");
+    assert.deepEqual(actual.HostConfig.CapDrop, ["ALL"], "PAYMENT_CAPABILITIES");
+    assert.ok(actual.HostConfig.SecurityOpt.includes("no-new-privileges"), "PAYMENT_PRIVILEGES");
     assert.equal(run(["exec", container, "id", "-u"]), "1000", "PAYMENT_CONTAINER_USER");
     const names = run(["exec", container, "ls", "-1A", "/home/wiremock/mappings"]).split(/\r?\n/).sort();
     assert.deepEqual(names, [...proof.mappings.keys()].map(path => path.slice("mappings/".length)).sort(),

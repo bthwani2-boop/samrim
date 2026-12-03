@@ -249,9 +249,19 @@ finish_stage() {
   ci_password=""
 }
 
-# The tracked WireMock mappings and the local Dockerfile's upstream pin
-# own the provider fixture. CI runs that native upstream image directly;
-# development image builds and admission remain local obligations.
+# Select the isolated hosted fixture for the same WireMock release.
+payment_provider_ci_image() {
+  local base="$1" release ci_base
+  [[ "$base" =~ ^wiremock/wiremock:([0-9]+\.[0-9]+\.[0-9]+-[0-9]+)-alpine@sha256:[a-f0-9]{64}$ ]] || return 1
+  release="${BASH_REMATCH[1]}"
+  ci_base="wiremock/wiremock:3.13.2-3@sha256:d737d2de3664a7e1bf96f73a7bd48a0d47d61988f7ca88a6e51ea44b8c1f687d"
+  [[ "$ci_base" == "wiremock/wiremock:$release@"* ]] || return 1
+  printf '%s\n' "${ci_base%%:*}@${ci_base#*@}"
+}
+
+# CI retains the native upstream Ubuntu test fixture; the local image uses
+# the same WireMock release on security-updated Alpine. Do not introduce the
+# known-critical raw Alpine image into CI or build a development image there.
 start_wlt_provider() {
   local fixture=tests/infra/payment-mock
   local revision base image_ref image_id namespace name dirty ignored tracked entry mapping ready=no
@@ -264,8 +274,7 @@ start_wlt_provider() {
   ignored="$(git ls-files --others --ignored --exclude-standard -- "$fixture/mappings")"
   [[ -z "$dirty" && -z "$ignored" && -d "$fixture/mappings" && ! -L "$fixture/mappings" ]] || exit 1
   base="$(awk '$1 == "FROM" { print $2 }' "$fixture/Dockerfile")"
-  [[ "$base" =~ ^wiremock/wiremock:[0-9]+\.[0-9]+\.[0-9]+-[0-9]+@sha256:[a-f0-9]{64}$ ]] || exit 1
-  image_ref="${base%%:*}@${base#*@}"
+  image_ref="$(payment_provider_ci_image "$base")" || exit 1
   tracked="$(git ls-files --stage -- "$fixture/mappings")"
   [[ -n "$tracked" ]] || exit 1
   while IFS=$'\t' read -r entry mapping; do

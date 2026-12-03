@@ -449,9 +449,14 @@ source stability, nine synthetic cases, rejection, connected timeout
 and recovery without building images, publishing ports, installing a host
 runtime on Lenovo or touching the shared Compose service. The provider
 fixture checks and local image admission remain separate. Hosted owner
-integration reuses the same upstream image pin and tracked mappings
-through the existing disposable PostgreSQL test stage; it does not build
-the local Payment Mock image or admit it for development.
+integration reuses the same WireMock release and tracked mappings through
+the existing disposable PostgreSQL test stage. The local Dockerfile uses the
+official Alpine variant, upgrades its OS packages and installs native curl
+for the probe. Hosted integration retains the pinned official Ubuntu
+variant of the same release rather than introducing the known-critical
+unupdated Alpine image. The runner rejects release drift. Its raw upstream
+fixture is isolated test-only, not security-admitted for serving; CI does
+not build or admit the local Payment Mock image.
 
 ## Local Docker verification and CI
 
