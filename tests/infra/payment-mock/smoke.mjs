@@ -66,7 +66,11 @@ async function requestWithCurl(run, port, reference, timeout = 6000) {
     assert.ok(field, "PAYMENT_HEADER_INVALID");
     const name = field[1].toLowerCase();
     headers[name] ??= [];
-    headers[name].push(field[2].trimEnd());
+    // RFC 9110 section 5.6.3: HTTP OWS is SP / HTAB, not Unicode whitespace.
+    // Retain opaque obs-text so exact fixture comparisons cannot hide it.
+    const value = field[2].replace(/[ \t]+$/u, "");
+    assert.ok(/^[\t\x20-\x7e\x80-\xff]*$/u.test(value), "PAYMENT_HEADER_INVALID");
+    headers[name].push(value);
   }
   const length = metrics.size_download;
   assert.ok(Number.isInteger(length) && length >= 0 && length <= 65536 &&

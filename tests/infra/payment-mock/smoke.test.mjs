@@ -167,6 +167,27 @@ test("wire-level field occurrences cannot be hidden by normalized HTTP headers",
   }
 });
 
+test("HTTP field admission removes only optional ASCII whitespace", async t => {
+  const accepted = "cash-in-accepted-01";
+  const port = await localServer(t, (req, res) => {
+    res.writeHead(200, {
+      "Cache-Control": " \tno-store\t ",
+      "Content-Type": "application/json\u00a0",
+      "X-Opaque": "value\u00a0",
+    }).end("{}");
+  });
+  const actual = await requestFunding(port, accepted);
+  assert.deepEqual(actual.headers["cache-control"], ["no-store"]);
+  assert.deepEqual(actual.headers["content-type"], ["application/json\u00a0"]);
+  assert.deepEqual(actual.headers["x-opaque"], ["value\u00a0"]);
+  for (const field of ["Cache-Control", "Content-Type"]) {
+    const malformed = await localServer(t, serveFixtures(response => {
+      if (response.jsonBody.reference === accepted) response.headers[field] += "\u00a0";
+      return response;
+    }));
+    await assert.rejects(verifyProvider(malformed), /PAYMENT_HEADER/);
+  }
+});
 test("nonredirect and missing fixtures cannot advertise a redirect destination", async t => {
   const port = await localServer(t, serveFixtures(response => {
     if (response.jsonBody.reference === "cash-in-accepted-01") {
