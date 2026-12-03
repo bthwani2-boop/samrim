@@ -225,6 +225,7 @@ func TestOwnerBackedCaptainStandingFreshBaseline(t *testing.T) {
 			"catalog_import_outcomes.actor_id":        "catalog_import_runs.actor_id",
 			"customer_cart_lines.actor_id":            "customer_carts.actor_id",
 			"customer_cart_commands.actor_id":         "customer_carts.actor_id",
+			"checkout_intents.actor_id":               "customer_carts.actor_id",
 			"captain_standing_commands.actor_id":      "captain_standing.actor_id",
 			"captain_standing_audit.actor_id":         "captain_standing.actor_id",
 			"employee_registration_audit.employer_id": "employees.employer_id",

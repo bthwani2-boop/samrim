@@ -1,0 +1,203 @@
+package customercart
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"regexp"
+	"time"
+
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
+	"github.com/lib/pq"
+)
+
+// The immutable receipt identifies a purchase intent, not a payable quote,
+// stock reservation, payment allocation, or confirmed Order. In particular,
+// this receipt cannot authorize any WLT effect.
+type checkoutIntentReceipt struct {
+	CheckoutID       string `json:"checkoutId"`
+	OperationID      string `json:"operationId"`
+	ActorID          string `json:"actorId"`
+	StoreID          string `json:"storeId"`
+	CartVersion      int64  `json:"cartVersion"`
+	SalesChannel     string `json:"salesChannel"`
+	RecipientPurpose string `json:"recipientPurpose"`
+	FulfillmentMode  string `json:"fulfillmentMode"`
+	Status           string `json:"status"`
+}
+
+const intentRecorded = "INTENT_RECORDED"
+
+var checkoutIDRule = regexp.MustCompile(`^checkout-[a-f0-9]{32}$`)
+
+func validIntentSelector(r *http.Request) bool {
+	return r.URL.RawPath == "" && r.URL.RawQuery == "" && !r.URL.ForceQuery &&
+		publicid.Valid(r.PathValue("storeID")) && operationRule.MatchString(r.PathValue("operationID"))
+}
+
+// Hash the admitted typed selection, not the incoming JSON byte sequence.
+// Do not store or expose recipient contact in a pre-quote intent.
+func intentDigest(input checkoutReviewInput) ([32]byte, error) {
+	data, err := json.Marshal(input)
+	if err != nil {
+		return [32]byte{}, err
+	}
+	return sha256.Sum256(append([]byte("dsh-checkout-intent-v1:"), data...)), nil
+}
+
+func (h *Handler) intentTable() string {
+	return pq.QuoteIdentifier(h.schema) + ".checkout_intents"
+}
+
+func (h *Handler) readIntent(ctx context.Context, tx *sql.Tx, actor, operation string) (checkoutIntentReceipt, []byte, error) {
+	var result checkoutIntentReceipt
+	var digest []byte
+	err := tx.QueryRowContext(ctx, "SELECT checkout_id,operation_id,actor_id,store_id,cart_version,sales_channel,recipient_purpose,fulfillment_mode,request_hash FROM "+h.intentTable()+" WHERE actor_id=$1 AND operation_id=$2", actor, operation).
+		Scan(&result.CheckoutID, &result.OperationID, &result.ActorID, &result.StoreID, &result.CartVersion, &result.SalesChannel, &result.RecipientPurpose, &result.FulfillmentMode, &digest)
+	if err != nil {
+		return checkoutIntentReceipt{}, nil, err
+	}
+	if !checkoutIDRule.MatchString(result.CheckoutID) || result.ActorID != actor || result.OperationID != operation ||
+		!publicid.Valid(result.StoreID) || result.CartVersion < 1 || result.CartVersion > maxJSONSafeInteger || len(digest) != sha256.Size ||
+		(result.SalesChannel != "DIRECT" && result.SalesChannel != "MARKETPLACE") ||
+		(result.RecipientPurpose != "SELF" && result.RecipientPurpose != "OTHER") ||
+		(result.FulfillmentMode != "CUSTOMER_PICKUP" && result.FulfillmentMode != "PARTNER_CAPTAIN" && result.FulfillmentMode != "BTHWANI_CAPTAIN") {
+		return checkoutIntentReceipt{}, nil, errors.New("invalid stored checkout intent")
+	}
+	result.Status = intentRecorded
+	return result, digest, nil
+}
+
+func (h *Handler) getCheckoutIntent(w http.ResponseWriter, r *http.Request) {
+	if !validIntentSelector(r) {
+		fail(w, 400, "INVALID_REQUEST")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
+	defer cancel()
+	token, _ := identityaccess.Bearer(r.Header)
+	actor, status := h.actor(ctx, token)
+	if status != 200 {
+		fail(w, status, "UNAUTHORIZED_OR_OWNER_UNAVAILABLE")
+		return
+	}
+	tx, err := h.begin(ctx, false)
+	if err != nil {
+		fail(w, 503, "OWNER_UNAVAILABLE")
+		return
+	}
+	defer tx.Rollback()
+	receipt, _, err := h.readIntent(ctx, tx, actor, r.PathValue("operationID"))
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && receipt.StoreID != r.PathValue("storeID")) {
+		h.rejectDecision(w, ctx, token, actor, 404, "CHECKOUT_INTENT_NOT_FOUND")
+		return
+	}
+	if err != nil || tx.Commit() != nil {
+		fail(w, 503, "OWNER_UNAVAILABLE")
+		return
+	}
+	if status = h.stillCurrent(ctx, token, actor); status != 200 {
+		fail(w, status, "UNAUTHORIZED_OR_OWNER_UNAVAILABLE")
+		return
+	}
+	reply(w, receipt)
+}
+
+func (h *Handler) createCheckoutIntent(w http.ResponseWriter, r *http.Request) {
+	if !validIntentSelector(r) {
+		fail(w, 400, "INVALID_REQUEST")
+		return
+	}
+	input, valid := decodeCheckoutReview(w, r)
+	if !valid {
+		fail(w, 400, "INVALID_REQUEST")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 6*time.Second)
+	defer cancel()
+	token, _ := identityaccess.Bearer(r.Header)
+	actor, status := h.actor(ctx, token)
+	if status != 200 {
+		fail(w, status, "UNAUTHORIZED_OR_OWNER_UNAVAILABLE")
+		return
+	}
+	store, operation := r.PathValue("storeID"), r.PathValue("operationID")
+	digest, err := intentDigest(input)
+	if err != nil {
+		fail(w, 503, "OWNER_UNAVAILABLE")
+		return
+	}
+
+	// The review and identity binding use one owner snapshot. Concurrent
+	// first writes can lose a repeatable-read serialization race; an
+	// uncertain result requires reading/replaying the same operation ID.
+	tx, err := h.beginAt(ctx, true, sql.LevelRepeatableRead)
+	if err != nil {
+		fail(w, 503, "OPERATION_RESULT_UNKNOWN")
+		return
+	}
+	defer tx.Rollback()
+	receipt, previous, err := h.readIntent(ctx, tx, actor, operation)
+	switch {
+	case err == nil:
+		if receipt.StoreID != store || !bytes.Equal(previous, digest[:]) {
+			h.rejectDecision(w, ctx, token, actor, 409, "CHECKOUT_INTENT_CONFLICT")
+			return
+		}
+	case errors.Is(err, sql.ErrNoRows):
+		review, code, err := h.readCheckoutReview(ctx, tx, actor, store, input)
+		if err != nil {
+			fail(w, 503, "OWNER_UNAVAILABLE")
+			return
+		}
+		if code != "" {
+			h.rejectDecision(w, ctx, token, actor, 409, code)
+			return
+		}
+		if review.Delivery != nil && review.Delivery.Status != "SERVICEABLE" {
+			h.rejectDecision(w, ctx, token, actor, 409, "ADDRESS_UNSERVICEABLE")
+			return
+		}
+
+		// DSH generates the globally unique identity used by future WLT
+		// operations. The client operation ID is unique only per actor.
+		var random [16]byte
+		if _, err = rand.Read(random[:]); err != nil {
+			fail(w, 503, "OWNER_UNAVAILABLE")
+			return
+		}
+		checkout := "checkout-" + hex.EncodeToString(random[:])
+		_, err = tx.ExecContext(ctx, "INSERT INTO "+h.intentTable()+
+			"(checkout_id,operation_id,actor_id,store_id,cart_version,sales_channel,recipient_purpose,fulfillment_mode,request_hash) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
+			checkout, operation, actor, store, input.ExpectedCartVersion, input.SalesChannel, input.RecipientPurpose, input.FulfillmentMode, digest[:])
+		if err != nil {
+			fail(w, 503, "OPERATION_RESULT_UNKNOWN")
+			return
+		}
+		receipt, previous, err = h.readIntent(ctx, tx, actor, operation)
+		if err != nil || receipt.CheckoutID != checkout || receipt.StoreID != store || !bytes.Equal(previous, digest[:]) {
+			fail(w, 503, "OPERATION_RESULT_UNKNOWN")
+			return
+		}
+	default:
+		fail(w, 503, "OPERATION_RESULT_UNKNOWN")
+		return
+	}
+
+	if status = h.stillCurrent(ctx, token, actor); status != 200 {
+		fail(w, status, "UNAUTHORIZED_OR_OWNER_UNAVAILABLE")
+		return
+	}
+	if tx.Commit() != nil || h.stillCurrent(ctx, token, actor) != 200 {
+		fail(w, 503, "OPERATION_RESULT_UNKNOWN")
+		return
+	}
+	reply(w, receipt)
+}

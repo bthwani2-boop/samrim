@@ -405,6 +405,9 @@ func TestRealCustomerCartPostgres(t *testing.T) {
 	t.Run("CartDirectoryOwnerReadback", func(t *testing.T) {
 		verifyCartDirectoryOnPostgres(t, ctx, db, schema, handler)
 	})
+	t.Run("CheckoutIntentOwnerReadback", func(t *testing.T) {
+		verifyCheckoutIntentOnPostgres(t, ctx, db, schema, handler)
+	})
 	t.Run("CheckoutReviewOwnerReadback", func(t *testing.T) {
 		verifyCheckoutReviewOnPostgres(t, ctx, db, schema, handler)
 	})
@@ -515,6 +518,14 @@ func TestRealCustomerCartPostgres(t *testing.T) {
 	assertCartStatus(t, status, 404, body)
 	if err = db.QueryRowContext(ctx, "SELECT version FROM "+schema+".customer_carts WHERE actor_id='customer-a' AND store_id='store-a'").Scan(&version); err != nil || version != 2 {
 		t.Fatalf("stock denial still changed durable Cart version=%d err=%v", version, err)
+	}
+	// A recorded intent is historical evidence: a changed cart and depleted
+	// stock must not erase its identity or allow a replacement stale intent.
+	if rec := intentRequest(handler, "POST", "store-a", "checkout-intent-proof-01", "customer-a", intentSelection); rec.Code != 200 {
+		t.Fatalf("intent recovery after cart/stock change: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := intentRequest(handler, "POST", "store-a", "checkout-intent-new-stock", "customer-a", strings.Replace(intentSelection, "Version\":1", "Version\":2", 1)); rec.Code != 409 {
+		t.Fatalf("new intent admitted unavailable stock: %d %s", rec.Code, rec.Body.String())
 	}
 	// The owner may commit even when the network drops the acknowledgement.
 	// Exactly the same operation must then replay, never post a second Cart change.

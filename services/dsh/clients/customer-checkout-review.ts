@@ -175,3 +175,59 @@ export async function reviewCurrentCustomerCheckout(origin: string, bearer: stri
   if (signal?.aborted) throw new DshPublicError(0, "OWNER_RESPONSE_STALE");
   return reviewFrom(value, storeId, actorId, submitted);
 }
+
+// An intent receipt proves only that DSH recorded the original purchase
+// selection. A quote, inventory claim, WLT allocation and Order are distinct.
+export type CustomerCheckoutIntentReceipt = Readonly<{
+  checkoutId: string; operationId: string; actorId: string; storeId: string; cartVersion: number;
+  salesChannel: CheckoutSalesChannel; recipientPurpose: CheckoutRecipientPurpose;
+  fulfillmentMode: CheckoutFulfillmentMode; status: "INTENT_RECORDED";
+}>;
+
+function intentOperation(value: unknown): value is string {
+  return typeof value === "string" && value.length >= 8 && value.length <= 128 && !/[^A-Za-z0-9._-]/.test(value);
+}
+
+function intentReceipt(raw: unknown, actorId: string, storeId: string, operationId: string): CustomerCheckoutIntentReceipt {
+  const value = ownerRecord(raw);
+  if (!value || !exactOwnerKeys(value, ["checkoutId", "operationId", "actorId", "storeId", "cartVersion",
+    "salesChannel", "recipientPurpose", "fulfillmentMode", "status"])) invalid();
+  const { checkoutId, cartVersion, salesChannel, recipientPurpose, fulfillmentMode, status } = value;
+  if (typeof checkoutId !== "string" || checkoutId.length !== 41 || !/^checkout-[a-f0-9]{32}$/.test(checkoutId) ||
+    value.actorId !== actorId || value.storeId !== storeId || value.operationId !== operationId ||
+    !version(cartVersion) || (salesChannel !== "DIRECT" && salesChannel !== "MARKETPLACE") ||
+    (recipientPurpose !== "SELF" && recipientPurpose !== "OTHER") ||
+    (fulfillmentMode !== "CUSTOMER_PICKUP" && fulfillmentMode !== "PARTNER_CAPTAIN" && fulfillmentMode !== "BTHWANI_CAPTAIN") ||
+    status !== "INTENT_RECORDED") invalid();
+  return { checkoutId, operationId, actorId, storeId, cartVersion, salesChannel, recipientPurpose, fulfillmentMode, status };
+}
+
+export async function recordCurrentCustomerCheckoutIntent(origin: string, bearer: string, actorId: string,
+  storeId: string, operationId: string, input: CustomerCheckoutReviewInput, signal?: AbortSignal): Promise<CustomerCheckoutIntentReceipt> {
+  const submitted = submission(input);
+  if (!isPublicId(storeId) || !isIdentityActorId(actorId) || !intentOperation(operationId) || !submitted) {
+    throw new DshPublicError(400, "INVALID_REQUEST");
+  }
+  const operation = dshOperations.recordCurrentCustomerCheckoutIntent;
+  const value = await privateOwnerRequest(origin, operation.path.replace("{storeID}", storeId).replace("{operationID}", operationId),
+    bearer, operation.method, submitted, signal);
+  if (signal?.aborted) throw new DshPublicError(0, "OPERATION_RESULT_UNKNOWN");
+  try {
+    const receipt = intentReceipt(value, actorId, storeId, operationId);
+    if (receipt.cartVersion !== submitted.expectedCartVersion || receipt.salesChannel !== submitted.salesChannel ||
+      receipt.recipientPurpose !== submitted.recipientPurpose || receipt.fulfillmentMode !== submitted.fulfillmentMode) invalid();
+    return receipt;
+  } catch { throw new DshPublicError(502, "OPERATION_RESULT_UNKNOWN"); }
+}
+
+export async function readCurrentCustomerCheckoutIntent(origin: string, bearer: string, actorId: string,
+  storeId: string, operationId: string, signal?: AbortSignal): Promise<CustomerCheckoutIntentReceipt> {
+  if (!isPublicId(storeId) || !isIdentityActorId(actorId) || !intentOperation(operationId)) {
+    throw new DshPublicError(400, "INVALID_REQUEST");
+  }
+  const operation = dshOperations.readCurrentCustomerCheckoutIntent;
+  const value = await privateOwnerRequest(origin, operation.path.replace("{storeID}", storeId).replace("{operationID}", operationId),
+    bearer, operation.method, undefined, signal);
+  if (signal?.aborted) throw new DshPublicError(0, "OWNER_RESPONSE_STALE");
+  return intentReceipt(value, actorId, storeId, operationId);
+}

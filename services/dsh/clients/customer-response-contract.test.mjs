@@ -52,6 +52,13 @@ for (const [route, method, id, errors] of [
     ...read, 409: [...merchandiseConflict, "ADDRESS_OR_SERVICEABILITY_UNAVAILABLE",
       "ADDRESS_VERSION_CONFLICT", "SALES_CHANNEL_NOT_ELIGIBLE"],
   }],
+  [cart + "/checkout-intents/{operationID}", "post", "recordCurrentCustomerCheckoutIntent", {
+    ...read, 503: writeUnavailable, 409: [...merchandiseConflict, "ADDRESS_OR_SERVICEABILITY_UNAVAILABLE",
+      "ADDRESS_VERSION_CONFLICT", "ADDRESS_UNSERVICEABLE", "SALES_CHANNEL_NOT_ELIGIBLE", "CHECKOUT_INTENT_CONFLICT"],
+  }],
+  [cart + "/checkout-intents/{operationID}", "get", "readCurrentCustomerCheckoutIntent", {
+    ...read, 404: ["CHECKOUT_INTENT_NOT_FOUND"],
+  }],
   [cart + "/serviceability", "get", "evaluateCurrentCustomerDeliveryAddress", read],
   ["/v1/addresses", "get", "listCurrentCustomerAddresses", read],
   [address, "get", "getCurrentCustomerAddress", { ...read, 404: ["ADDRESS_NOT_FOUND"] }],

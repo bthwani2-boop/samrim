@@ -83,6 +83,8 @@ func NewHandler(db *sql.DB, schema string, identity Identity) (http.Handler, err
 	read("GET /v1/carts/{storeID}/merchandise-estimate", h.merchandiseEstimate)
 	read("GET /v1/carts/{storeID}/serviceability", h.deliveryServiceability)
 	mux.HandleFunc("POST /v1/carts/{storeID}/checkout-review", h.checkoutReview)
+	read("GET /v1/carts/{storeID}/checkout-intents/{operationID}", h.getCheckoutIntent)
+	mux.HandleFunc("POST /v1/carts/{storeID}/checkout-intents/{operationID}", h.createCheckoutIntent)
 	mux.HandleFunc("PUT /v1/carts/{storeID}", h.put)
 	read("GET /v1/customers/me/favorite-stores", h.favorites)
 	read("GET /v1/customers/me/favorite-stores/{storeID}", h.favorites)
@@ -163,6 +165,10 @@ func (h *Handler) begin(ctx context.Context, write bool) (*sql.Tx, error) {
 	if !write {
 		level = sql.LevelRepeatableRead
 	}
+	return h.beginAt(ctx, write, level)
+}
+
+func (h *Handler) beginAt(ctx context.Context, write bool, level sql.IsolationLevel) (*sql.Tx, error) {
 	tx, err := h.db.BeginTx(ctx, &sql.TxOptions{Isolation: level, ReadOnly: !write})
 	if err != nil {
 		return nil, err

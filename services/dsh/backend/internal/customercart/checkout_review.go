@@ -144,80 +144,20 @@ func (h *Handler) checkoutReview(w http.ResponseWriter, r *http.Request) {
 		fail(w, status, "UNAUTHORIZED_OR_OWNER_UNAVAILABLE")
 		return
 	}
-	store := r.PathValue("storeID")
 	tx, err := h.begin(ctx, false)
 	if err != nil {
 		fail(w, 503, "OWNER_UNAVAILABLE")
 		return
 	}
 	defer tx.Rollback()
-	cart, err := h.snapshot(ctx, tx, actor, store)
+	result, code, err := h.readCheckoutReview(ctx, tx, actor, r.PathValue("storeID"), input)
 	if err != nil {
 		fail(w, 503, "OWNER_UNAVAILABLE")
 		return
 	}
-	if cart.Version != input.ExpectedCartVersion {
-		h.rejectDecision(w, ctx, token, actor, http.StatusConflict, "CART_VERSION_CONFLICT")
-		return
-	}
-	amount, code := estimateFromSnapshot(cart)
 	if code != "" {
 		h.rejectDecision(w, ctx, token, actor, http.StatusConflict, code)
 		return
-	}
-	// Read the current Store relation in the same repeatable-read transaction
-	// as the cart, publication and offer evidence. The caller requests a
-	// channel; it never grants itself eligibility or financial rights.
-	var city, relation string
-	err = tx.QueryRowContext(ctx, `SELECT s.city_id,s.relation FROM `+pq.QuoteIdentifier(h.schema)+`.stores s JOIN `+pq.QuoteIdentifier(h.schema)+`.service_cities c ON c.id=s.city_id
-		JOIN `+pq.QuoteIdentifier(h.schema)+`.verticals v ON v.id=s.vertical_id
-		WHERE s.id=$1 AND s.published AND c.active AND v.active
-		AND (($2='DIRECT' AND s.relation IN ('DIRECT','MARKETPLACE'))
-		  OR ($2='MARKETPLACE' AND s.relation='MARKETPLACE'))`, store, input.SalesChannel).Scan(&city, &relation)
-	if errors.Is(err, sql.ErrNoRows) {
-		h.rejectDecision(w, ctx, token, actor, http.StatusConflict, "SALES_CHANNEL_NOT_ELIGIBLE")
-		return
-	}
-	if err != nil {
-		fail(w, 503, "OWNER_UNAVAILABLE")
-		return
-	}
-	result := checkoutReviewResult{ActorID: actor, StoreID: store, CartVersion: cart.Version, SalesChannel: input.SalesChannel,
-		RecipientPurpose: input.RecipientPurpose, FulfillmentMode: input.FulfillmentMode, Merchandise: amount,
-		CheckoutReady: false, Blockers: []string{"FULFILLMENT_MODE_NOT_ADMITTED", "PAYABLE_QUOTE_NOT_AVAILABLE", "PAYMENT_ALLOCATION_NOT_AVAILABLE"}}
-	result.StoreSchedule, err = storeavailability.ReadCustomerSchedule(ctx, tx, h.schema, store)
-	if err != nil {
-		fail(w, 503, "OWNER_UNAVAILABLE")
-		return
-	}
-	result.CityFulfillment, err = storeavailability.ReadCityFulfillmentEvidence(ctx, tx, h.schema, city, relation, input.FulfillmentMode)
-	if err != nil {
-		fail(w, 503, "OWNER_UNAVAILABLE")
-		return
-	}
-	if input.AddressID != "" {
-		delivery, err := h.readDeliveryServiceability(ctx, tx, actor, store, input.AddressID)
-		if err != nil {
-			fail(w, 503, "OWNER_UNAVAILABLE")
-			return
-		}
-		if delivery.Evidence == nil {
-			h.rejectDecision(w, ctx, token, actor, http.StatusConflict, "ADDRESS_OR_SERVICEABILITY_UNAVAILABLE")
-			return
-		}
-		if delivery.Evidence.AddressVersion != input.ExpectedAddressVersion {
-			h.rejectDecision(w, ctx, token, actor, http.StatusConflict, "ADDRESS_VERSION_CONFLICT")
-			return
-		}
-		result.Delivery = &delivery
-		result.DistanceFee, err = h.readDistanceFeeEstimate(ctx, tx, delivery)
-		if err != nil {
-			fail(w, 503, "OWNER_UNAVAILABLE")
-			return
-		}
-		if delivery.Status != "SERVICEABLE" {
-			result.Blockers = append(result.Blockers, "ADDRESS_UNSERVICEABLE")
-		}
 	}
 	if tx.Commit() != nil {
 		fail(w, 503, "OWNER_UNAVAILABLE")
@@ -228,4 +168,64 @@ func (h *Handler) checkoutReview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reply(w, result)
+}
+
+// One canonical read path for the non-payable review and pre-quote intent
+// admission. Its result never establishes financial or fulfillment authority.
+func (h *Handler) readCheckoutReview(ctx context.Context, tx *sql.Tx, actor, store string, input checkoutReviewInput) (checkoutReviewResult, string, error) {
+	cart, err := h.snapshot(ctx, tx, actor, store)
+	if err != nil {
+		return checkoutReviewResult{}, "", err
+	}
+	if cart.Version != input.ExpectedCartVersion {
+		return checkoutReviewResult{}, "CART_VERSION_CONFLICT", nil
+	}
+	amount, code := estimateFromSnapshot(cart)
+	if code != "" {
+		return checkoutReviewResult{}, code, nil
+	}
+	var city, relation string
+	err = tx.QueryRowContext(ctx, `SELECT s.city_id,s.relation FROM `+pq.QuoteIdentifier(h.schema)+`.stores s JOIN `+pq.QuoteIdentifier(h.schema)+`.service_cities c ON c.id=s.city_id
+		JOIN `+pq.QuoteIdentifier(h.schema)+`.verticals v ON v.id=s.vertical_id
+		WHERE s.id=$1 AND s.published AND c.active AND v.active
+		AND (($2='DIRECT' AND s.relation IN ('DIRECT','MARKETPLACE'))
+		  OR ($2='MARKETPLACE' AND s.relation='MARKETPLACE'))`, store, input.SalesChannel).Scan(&city, &relation)
+	if errors.Is(err, sql.ErrNoRows) {
+		return checkoutReviewResult{}, "SALES_CHANNEL_NOT_ELIGIBLE", nil
+	}
+	if err != nil {
+		return checkoutReviewResult{}, "", err
+	}
+	result := checkoutReviewResult{ActorID: actor, StoreID: store, CartVersion: cart.Version, SalesChannel: input.SalesChannel,
+		RecipientPurpose: input.RecipientPurpose, FulfillmentMode: input.FulfillmentMode, Merchandise: amount,
+		CheckoutReady: false, Blockers: []string{"FULFILLMENT_MODE_NOT_ADMITTED", "PAYABLE_QUOTE_NOT_AVAILABLE", "PAYMENT_ALLOCATION_NOT_AVAILABLE"}}
+	result.StoreSchedule, err = storeavailability.ReadCustomerSchedule(ctx, tx, h.schema, store)
+	if err != nil {
+		return checkoutReviewResult{}, "", err
+	}
+	result.CityFulfillment, err = storeavailability.ReadCityFulfillmentEvidence(ctx, tx, h.schema, city, relation, input.FulfillmentMode)
+	if err != nil {
+		return checkoutReviewResult{}, "", err
+	}
+	if input.AddressID != "" {
+		delivery, err := h.readDeliveryServiceability(ctx, tx, actor, store, input.AddressID)
+		if err != nil {
+			return checkoutReviewResult{}, "", err
+		}
+		if delivery.Evidence == nil {
+			return checkoutReviewResult{}, "ADDRESS_OR_SERVICEABILITY_UNAVAILABLE", nil
+		}
+		if delivery.Evidence.AddressVersion != input.ExpectedAddressVersion {
+			return checkoutReviewResult{}, "ADDRESS_VERSION_CONFLICT", nil
+		}
+		result.Delivery = &delivery
+		result.DistanceFee, err = h.readDistanceFeeEstimate(ctx, tx, delivery)
+		if err != nil {
+			return checkoutReviewResult{}, "", err
+		}
+		if delivery.Status != "SERVICEABLE" {
+			result.Blockers = append(result.Blockers, "ADDRESS_UNSERVICEABLE")
+		}
+	}
+	return result, "", nil
 }

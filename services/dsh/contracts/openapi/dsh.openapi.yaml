@@ -40,6 +40,8 @@ paths:
     $ref: './paths/cart.yaml#/paths/~1v1~1carts~1{storeID}~1merchandise-estimate'
   /v1/carts/{storeID}/checkout-review:
     $ref: './paths/cart.yaml#/paths/~1v1~1carts~1{storeID}~1checkout-review'
+  /v1/carts/{storeID}/checkout-intents/{operationID}:
+    $ref: './paths/cart.yaml#/paths/~1v1~1carts~1{storeID}~1checkout-intents~1{operationID}'
   /v1/stores/mine:
     $ref: './paths/store-access.yaml#/paths/~1v1~1stores~1mine'
   /v1/operators/verticals:
@@ -663,6 +665,20 @@ components:
                 - required: [deliveryInstructions]
           else:
             required: [addressId, expectedAddressVersion]
+    CustomerCheckoutIntentReceipt:
+      type: object
+      additionalProperties: false
+      required: [checkoutId, operationId, actorId, storeId, cartVersion, salesChannel, recipientPurpose, fulfillmentMode, status]
+      properties:
+        checkoutId: { type: string, pattern: '^checkout-[a-f0-9]{32}$' }
+        operationId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
+        actorId: { $ref: '#/components/schemas/IdentityActorId' }
+        storeId: { $ref: '#/components/schemas/PublicId' }
+        cartVersion: { type: integer, minimum: 1, maximum: 9007199254740991 }
+        salesChannel: { type: string, enum: [DIRECT, MARKETPLACE] }
+        recipientPurpose: { type: string, enum: [SELF, OTHER] }
+        fulfillmentMode: { type: string, enum: [BTHWANI_CAPTAIN, PARTNER_CAPTAIN, CUSTOMER_PICKUP] }
+        status: { type: string, const: INTENT_RECORDED }
     CustomerCheckoutReview:
       type: object
       additionalProperties: false
@@ -1487,6 +1503,32 @@ components:
             required: [error]
             properties:
               error: { type: string, enum: [CART_VERSION_CONFLICT, CART_EMPTY_OR_TOO_LARGE, CART_LINE_UNAVAILABLE, MERCHANDISE_AMOUNT_OUT_OF_RANGE, ADDRESS_OR_SERVICEABILITY_UNAVAILABLE, ADDRESS_VERSION_CONFLICT, SALES_CHANNEL_NOT_ELIGIBLE] }
+    CustomerCheckoutIntentConflict:
+      description: Original intent identity or canonical pre-quote selection conflict
+      headers:
+        Cache-Control: { required: true, schema: { type: string, const: no-store } }
+        X-Content-Type-Options: { required: true, schema: { type: string, const: nosniff } }
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [error]
+            properties:
+              error: { type: string, enum: [CHECKOUT_INTENT_CONFLICT, CART_VERSION_CONFLICT, CART_EMPTY_OR_TOO_LARGE, CART_LINE_UNAVAILABLE, MERCHANDISE_AMOUNT_OUT_OF_RANGE, ADDRESS_OR_SERVICEABILITY_UNAVAILABLE, ADDRESS_VERSION_CONFLICT, ADDRESS_UNSERVICEABLE, SALES_CHANNEL_NOT_ELIGIBLE] }
+    CustomerCheckoutIntentNotFound:
+      description: Intent absent in the current Customer and Store scope
+      headers:
+        Cache-Control: { required: true, schema: { type: string, const: no-store } }
+        X-Content-Type-Options: { required: true, schema: { type: string, const: nosniff } }
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [error]
+            properties:
+              error: { type: string, const: CHECKOUT_INTENT_NOT_FOUND }
     CustomerAddressNotFound:
       description: Address absent in verified Customer scope
       headers:

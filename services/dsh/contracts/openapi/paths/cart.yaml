@@ -173,3 +173,71 @@ paths:
         '403': { $ref: '../dsh.openapi.yaml#/components/responses/CustomerForbidden' }
         '409': { $ref: '../dsh.openapi.yaml#/components/responses/CustomerCheckoutConflict' }
         '503': { $ref: '../dsh.openapi.yaml#/components/responses/CustomerReadUnavailable' }
+
+  /v1/carts/{storeID}/checkout-intents/{operationID}:
+    parameters:
+      - name: storeID
+        in: path
+        required: true
+        schema: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' }
+      - name: operationID
+        in: path
+        required: true
+        schema: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
+    post:
+      operationId: recordCurrentCustomerCheckoutIntent
+      summary: Record an immutable purchase intent before any quote or payment
+      description: >-
+        DSH verifies the current Customer and records a globally unique owner-generated
+        checkoutId bound to the original actor-scoped operationID, Store, cart version,
+        channel, recipient and fulfillment selection. A new operation checks the canonical
+        review evidence; delivery requires serviceability. Exact replay returns the original
+        receipt even after cart changes; reuse with a changed Store or selection conflicts.
+        Recipient contact is not persisted or returned. The receipt is not a payable quote,
+        reservation, WLT allocation, or Order. Uncertain effects require recovery using the
+        original operationID; never create a replacement operation merely because of a timeout.
+        The same 8192-byte UTF-8 JSON representation limit applies as for review.
+      security:
+        - OpaqueSession: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '../dsh.openapi.yaml#/components/schemas/CustomerCheckoutReviewInput' }
+      responses:
+        '200':
+          description: Immutable intent receipt, including exact replay
+          headers:
+            Cache-Control: { required: true, schema: { type: string, const: no-store } }
+            X-Content-Type-Options: { required: true, schema: { type: string, const: nosniff } }
+          content:
+            application/json:
+              schema: { $ref: '../dsh.openapi.yaml#/components/schemas/CustomerCheckoutIntentReceipt' }
+        '400': { $ref: '../dsh.openapi.yaml#/components/responses/CustomerInvalidRequest' }
+        '401': { $ref: '../dsh.openapi.yaml#/components/responses/CustomerUnauthorized' }
+        '403': { $ref: '../dsh.openapi.yaml#/components/responses/CustomerForbidden' }
+        '409': { $ref: '../dsh.openapi.yaml#/components/responses/CustomerCheckoutIntentConflict' }
+        '503': { $ref: '../dsh.openapi.yaml#/components/responses/CustomerWriteUnavailable' }
+    get:
+      operationId: readCurrentCustomerCheckoutIntent
+      summary: Recover the current Customer's immutable intent receipt
+      description: >-
+        Lookup by original actor-scoped operation identity and Store. A missing or foreign
+        receipt returns the same 404. Absence is not proof that an in-flight write failed.
+        This is historical intent evidence, not present checkout readiness or financial authority.
+      security:
+        - OpaqueSession: []
+      responses:
+        '200':
+          description: Original immutable purchase intent receipt
+          headers:
+            Cache-Control: { required: true, schema: { type: string, const: no-store } }
+            X-Content-Type-Options: { required: true, schema: { type: string, const: nosniff } }
+          content:
+            application/json:
+              schema: { $ref: '../dsh.openapi.yaml#/components/schemas/CustomerCheckoutIntentReceipt' }
+        '400': { $ref: '../dsh.openapi.yaml#/components/responses/CustomerInvalidRequest' }
+        '401': { $ref: '../dsh.openapi.yaml#/components/responses/CustomerUnauthorized' }
+        '403': { $ref: '../dsh.openapi.yaml#/components/responses/CustomerForbidden' }
+        '404': { $ref: '../dsh.openapi.yaml#/components/responses/CustomerCheckoutIntentNotFound' }
+        '503': { $ref: '../dsh.openapi.yaml#/components/responses/CustomerReadUnavailable' }

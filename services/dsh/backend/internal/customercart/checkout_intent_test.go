@@ -1,0 +1,169 @@
+package customercart
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+)
+
+const intentSelection = `{"expectedCartVersion":1,"salesChannel":"DIRECT","recipientPurpose":"SELF","fulfillmentMode":"CUSTOMER_PICKUP"}`
+
+func intentRequest(h http.Handler, method, store, operation, actor, body string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(method, "/v1/carts/"+store+"/checkout-intents/"+operation, bytes.NewBufferString(body))
+	if body != "" {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if actor != "" {
+		req.Header.Set("Authorization", "Bearer "+cartTestBearer(actor))
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestCheckoutIntentAdmission(t *testing.T) {
+	db, err := sql.Open("postgres", "postgres://synthetic@127.0.0.1:1/unused?sslmode=disable")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	h, err := NewHandler(db, "dsh_test_checkout", &testSession{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, method, operation, actor, body string
+		status                               int
+	}{
+		{"write requires Identity", "POST", "intent-test-01", "", intentSelection, 401},
+		{"read requires Identity", "GET", "intent-test-01", "", "", 401},
+		{"merchant cannot write", "POST", "intent-test-01", "merchant-a", intentSelection, 403},
+		{"merchant cannot read", "GET", "intent-test-01", "merchant-a", "", 403},
+		{"invalid operation", "POST", "short", "customer-a", intentSelection, 400},
+		{"no client total", "POST", "intent-test-01", "customer-a", strings.Replace(intentSelection, "{", "{\"totalYer\":1,", 1), 400},
+		{"read body denied", "GET", "intent-test-01", "customer-a", "{}", 400},
+		{"no database fallback", "POST", "intent-test-01", "customer-a", intentSelection, 503},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := intentRequest(h, tc.method, "store-a", tc.operation, tc.actor, tc.body)
+			if r.Code != tc.status || r.Header().Get("Cache-Control") != "no-store" {
+				t.Fatalf("got %d want %d: %s", r.Code, tc.status, r.Body.String())
+			}
+		})
+	}
+}
+
+func verifyCheckoutIntentOnPostgres(t *testing.T, ctx context.Context, db *sql.DB, schema string, h http.Handler) {
+	t.Helper()
+	const operation = "checkout-intent-proof-01"
+	read := func(actor string) *httptest.ResponseRecorder {
+		return intentRequest(h, "GET", "store-a", operation, actor, "")
+	}
+	if r := read("customer-a"); r.Code != 404 {
+		t.Fatalf("unknown intent: %d %s", r.Code, r.Body.String())
+	}
+	var first map[string]any
+	r := intentRequest(h, "POST", "store-a", operation, "customer-a", intentSelection)
+	if r.Code != 200 || json.Unmarshal(r.Body.Bytes(), &first) != nil || first["actorId"] != "customer-a" ||
+		first["storeId"] != "store-a" || first["operationId"] != operation || first["status"] != "INTENT_RECORDED" ||
+		first["cartVersion"] != float64(1) || first["checkoutId"] == nil {
+		t.Fatalf("bad intent: %d %s", r.Code, r.Body.String())
+	}
+	if len(first) != 9 {
+		t.Fatalf("unexpected receipt fields: %v", first)
+	}
+	checkout := first["checkoutId"].(string)
+	// The same logical command survives both concurrent retries and a new HTTP request.
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			rec := intentRequest(h, "POST", "store-a", operation, "customer-a", intentSelection)
+			if rec.Code != 200 || rec.Body.String() != r.Body.String() {
+				t.Errorf("replay changed receipt: %d %s", rec.Code, rec.Body.String())
+			}
+		})
+	}
+	wg.Wait()
+	if replay := read("customer-a"); replay.Code != 200 || replay.Body.String() != r.Body.String() {
+		t.Fatalf("readback changed receipt: %d %s", replay.Code, replay.Body.String())
+	}
+	if foreign := read("customer-b"); foreign.Code != 404 {
+		t.Fatalf("foreign intent exposed: %d", foreign.Code)
+	}
+	if changed := intentRequest(h, "POST", "store-a", operation, "customer-a", strings.Replace(intentSelection, "DIRECT", "MARKETPLACE", 1)); changed.Code != 409 {
+		t.Fatalf("changed payload admitted: %d %s", changed.Code, changed.Body.String())
+	}
+	if changed := intentRequest(h, "POST", "store-b", operation, "customer-a", intentSelection); changed.Code != 409 {
+		t.Fatalf("changed Store admitted: %d %s", changed.Code, changed.Body.String())
+	}
+	if stale := intentRequest(h, "POST", "store-a", "checkout-intent-stale", "customer-a", strings.Replace(intentSelection, "Version\":1", "Version\":2", 1)); stale.Code != 409 {
+		t.Fatalf("stale cart admitted: %d %s", stale.Code, stale.Body.String())
+	}
+	// Competing first writes for a second operation must converge on exactly
+	// one globally unique Checkout ID, even when a serialization retry is needed.
+	const raced = "checkout-intent-race"
+	for range 8 {
+		wg.Go(func() {
+			rec := intentRequest(h, "POST", "store-a", raced, "customer-a", intentSelection)
+			if rec.Code != 200 && rec.Code != 503 {
+				t.Errorf("unexpected race result: %d %s", rec.Code, rec.Body.String())
+			}
+		})
+	}
+	wg.Wait()
+	recovered := intentRequest(h, "GET", "store-a", raced, "customer-a", "")
+	var second map[string]any
+	if recovered.Code != 200 || json.Unmarshal(recovered.Body.Bytes(), &second) != nil || second["checkoutId"] == checkout {
+		t.Fatalf("raced operation not recovered: %d %s", recovered.Code, recovered.Body.String())
+	}
+	// A response can be lost after commit. Recover the same operation without
+	// storing the recipient's raw contact or issuing another Checkout ID.
+	const lostOperation = "checkout-intent-lost"
+	other := `{"expectedCartVersion":1,"salesChannel":"DIRECT","recipientPurpose":"OTHER","fulfillmentMode":"CUSTOMER_PICKUP","recipientName":"Synthetic recipient","recipientPhone":"+967700000001"}`
+	lost := &closedAck{header: make(http.Header)}
+	req := httptest.NewRequest("POST", "/v1/carts/store-a/checkout-intents/"+lostOperation, strings.NewReader(other))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+cartTestBearer("customer-a"))
+	h.ServeHTTP(lost, req)
+	if lost.status != 200 {
+		t.Fatalf("lost intent response did not commit: %d", lost.status)
+	}
+	lostRead := intentRequest(h, "GET", "store-a", lostOperation, "customer-a", "")
+	if lostRead.Code != 200 || strings.Contains(lostRead.Body.String(), "Synthetic recipient") || strings.Contains(lostRead.Body.String(), "+967700000001") {
+		t.Fatalf("private receipt absent or contact leaked: %d", lostRead.Code)
+	}
+	if again := intentRequest(h, "POST", "store-a", lostOperation, "customer-a", other); again.Code != 200 || again.Body.String() != lostRead.Body.String() {
+		t.Fatalf("lost receipt changed: %d %s", again.Code, again.Body.String())
+	}
+	if changed := intentRequest(h, "POST", "store-a", lostOperation, "customer-a", strings.Replace(other, "+967700000001", "+967700000002", 1)); changed.Code != 409 {
+		t.Fatalf("changed recipient admitted: %d", changed.Code)
+	}
+	for _, query := range []string{
+		"UPDATE " + schema + ".checkout_intents SET cart_version=2 WHERE operation_id=$1",
+		"DELETE FROM " + schema + ".checkout_intents WHERE operation_id=$1",
+	} {
+		if _, err := db.ExecContext(ctx, query, operation); err == nil {
+			t.Fatal("immutable intent could be rewritten")
+		}
+	}
+	var privateRow string
+	if err := db.QueryRowContext(ctx, "SELECT to_jsonb(i)::text FROM "+schema+".checkout_intents i WHERE actor_id='customer-a' AND operation_id=$1", lostOperation).Scan(&privateRow); err != nil ||
+		strings.Contains(privateRow, "Synthetic recipient") || strings.Contains(privateRow, "+967700000001") {
+		t.Fatal("raw recipient contact persisted in pre-quote intent")
+	}
+
+	var count int
+	if err := db.QueryRowContext(ctx, "SELECT count(*) FROM "+schema+".checkout_intents WHERE actor_id='customer-a'").Scan(&count); err != nil || count != 3 {
+		t.Fatalf("durable intent count: %d %v", count, err)
+	}
+	var stored string
+	if err := db.QueryRowContext(ctx, "SELECT checkout_id FROM "+schema+".checkout_intents WHERE actor_id='customer-a' AND operation_id=$1", operation).Scan(&stored); err != nil || stored != checkout {
+		t.Fatalf("durable identity mismatch: %s %v", stored, err)
+	}
+}
