@@ -476,6 +476,10 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 				t.Fatalf("unavailable owner leaked allocation: %s", body)
 			}
 		})
+		t.Run("ambiguous allocation projection fails closed", func(t *testing.T) {
+			rejectDuplicateWalletProjection(t, ctx, owner, server.URL, one,
+				"customer_order_payment_readback", "actor_id='wallet-one' AND checkout_id='checkout-exact-big'", base+"checkout-exact-big")
+		})
 		// A separate session is revoked while the allocation projection is locked.
 		pendingToken := session("wallet-one", "customer", 13)
 		lock, err := owner.BeginTx(ctx, nil)
@@ -629,6 +633,10 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 			}
 		})
 		readWallet(t, ctx, server.URL, finance, path, http.StatusOK)
+		t.Run("ambiguous agreement projection fails closed", func(t *testing.T) {
+			rejectDuplicateWalletProjection(t, ctx, owner, server.URL, finance,
+				"latest_commercial_agreement_reviews", "store_id='store-a'", path)
+		})
 		// The second current-grant verification must discard a completed SQL read
 		// when Finance access was revoked while that read was blocked.
 		lock, err := owner.BeginTx(ctx, nil)
@@ -703,6 +711,11 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 			}
 		}
 	}
+
+	t.Run("ambiguous balance projection fails closed", func(t *testing.T) {
+		rejectDuplicateWalletProjection(t, ctx, owner, server.URL, one,
+			"customer_wallet_availability", "actor_id='wallet-one'", "/v1/wallets/me")
+	})
 
 	// Twelve immutable postings at one exact instant exercise the SQL secondary
 	// key (funding_id DESC) across the ten-row page boundary. Without it,
@@ -849,6 +862,36 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 		testSandboxFunding(t, ctx, reader, owner, identity, sandboxDSN, origin, server.URL, one, two, empty, merchant)
 	})
 	t.Log("WLT durable wallet readback, in-flight revocation, balanced journal, duplicate rejection and least privilege verified")
+}
+
+// The disposable owner fixture intentionally introduces a duplicate row
+// while preserving the relation's shape and grants. A valid first row does
+// not establish uniqueness. The original owner definition is restored before
+// subsequent fixture operations.
+func withDuplicateWalletProjection(t *testing.T, ctx context.Context, owner *sql.DB, view, predicate string, check func()) {
+	t.Helper()
+	qualified := "wlt." + view
+	var definition string
+	if err := owner.QueryRowContext(ctx, "SELECT pg_get_viewdef($1::regclass, false)", qualified).Scan(&definition); err != nil {
+		t.Fatal(err)
+	}
+	definition = strings.TrimSuffix(strings.TrimSpace(definition), ";")
+	replace := "CREATE OR REPLACE VIEW " + qualified + " WITH (security_barrier=true) AS "
+	executeFixture(t, ctx, owner, replace+"SELECT * FROM ("+definition+") AS original UNION ALL SELECT * FROM ("+definition+") AS duplicate WHERE "+predicate)
+	defer executeFixture(t, ctx, owner, replace+definition)
+	check()
+}
+
+func rejectDuplicateWalletProjection(t *testing.T, ctx context.Context, owner *sql.DB, origin, token, view, predicate, target string) {
+	t.Helper()
+	withDuplicateWalletProjection(t, ctx, owner, view, predicate, func() {
+		body := readWallet(t, ctx, origin, token, target, http.StatusServiceUnavailable)
+		var failure map[string]string
+		if err := json.Unmarshal(body, &failure); err != nil || len(failure) != 1 || failure["error"] != "OWNER_UNAVAILABLE" {
+			t.Fatalf("ambiguous owner projection disclosed a result: %s (%v)", body, err)
+		}
+	})
+	readWallet(t, ctx, origin, token, target, http.StatusOK)
 }
 
 // Observe the actual operation waiting on the exact fixture transaction.

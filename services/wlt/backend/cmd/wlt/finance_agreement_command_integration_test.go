@@ -146,6 +146,18 @@ func verifyFinanceCommandAuthority(t *testing.T, ctx context.Context, owner, rea
 	check(executor, finance, decision("finance-approve", "ACCEPTED"), "", wallet.ErrAgreementInvalid)
 	check(executor, finance, decision("finance-pending", "FINANCE_APPROVED"), "", wallet.ErrAgreementConflict)
 	check(executor, proposer, approve, "", wallet.ErrAgreementConflict)
+	t.Run("ambiguous agreement authority rejects both decision stages", func(t *testing.T) {
+		withDuplicateWalletProjection(t, ctx, owner, "latest_commercial_agreement_reviews",
+			"store_id IN ('finance-approve','finance-pending')", func() {
+				check(executor, finance, approve, "", wallet.ErrAgreementUnconfirmed)
+				consent := wallet.AgreementDecision{StoreID: "finance-pending", Version: 1,
+					ProposalOperationID: "proposal-finance-pending", OperationID: "consent-finance-pending",
+					Decision: "ACCEPTED", Reason: "synthetic consent"}
+				call(commandServer.URL, "merchants", merchant, consent, http.StatusServiceUnavailable, "")
+			})
+		assertReview(proposal("finance-approve"), "AWAITING_FINANCE_REVIEW")
+		assertReview(proposal("finance-pending"), "AWAITING_MERCHANT_CONSENT")
+	})
 	check(executor, finance, approve, "RECORDED", nil)
 	check(executor, finance, approve, "REPLAYED", nil)
 	changed := approve

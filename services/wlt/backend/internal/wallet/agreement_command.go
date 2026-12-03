@@ -291,7 +291,7 @@ func recordAgreementDecision(ctx context.Context, db *sql.DB, peers agreementPee
 		var version int64
 		var storedRelation, reviewState string
 		var consentActor sql.NullString
-		err := tx.QueryRowContext(ctx, "SELECT version,store_relation,review_state,merchant_consent_actor_id FROM wlt.latest_commercial_agreement_reviews WHERE store_id=$1", d.StoreID).Scan(&version, &storedRelation, &reviewState, &consentActor)
+		err := scanUniqueOwnerRow(ctx, tx, "SELECT version,store_relation,review_state,merchant_consent_actor_id FROM wlt.latest_commercial_agreement_reviews WHERE store_id=$1 LIMIT 2", []any{d.StoreID}, &version, &storedRelation, &reviewState, &consentActor)
 		if errors.Is(err, sql.ErrNoRows) {
 			return "", ErrAgreementConflict
 		}

@@ -74,9 +74,9 @@ func parseInt64YER(raw string) (int64, bool) {
 func readOrderPaymentAllocation(ctx context.Context, db *sql.Tx, actor, checkout string) (allocationReadback, error) {
 	result := allocationReadback{ActorID: actor, CheckoutID: checkout}
 	var a paymentAllocation
-	err := db.QueryRowContext(ctx, `SELECT store_id,method,total_yer::text,wallet_yer::text,cash_yer::text,currency,state
-		FROM wlt.customer_order_payment_readback WHERE actor_id=$1 AND checkout_id=$2`, actor, checkout).
-		Scan(&a.StoreID, &a.Method, &a.TotalYER, &a.WalletYER, &a.CashYER, &a.Currency, &a.State)
+	err := scanUniqueOwnerRow(ctx, db, `SELECT store_id,method,total_yer::text,wallet_yer::text,cash_yer::text,currency,state
+		FROM wlt.customer_order_payment_readback WHERE actor_id=$1 AND checkout_id=$2 LIMIT 2`,
+		[]any{actor, checkout}, &a.StoreID, &a.Method, &a.TotalYER, &a.WalletYER, &a.CashYER, &a.Currency, &a.State)
 	if errors.Is(err, sql.ErrNoRows) {
 		return result, nil
 	}

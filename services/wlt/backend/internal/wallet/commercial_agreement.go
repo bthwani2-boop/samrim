@@ -104,13 +104,13 @@ func readAdmittedAgreement(ctx context.Context, reader agreementReader, store st
 func readAgreement(ctx context.Context, db *sql.Tx, store string) (agreementResult, error) {
 	result := agreementResult{StoreID: store}
 	var p agreementProposal
-	err := db.QueryRowContext(ctx, `SELECT version,operation_id,store_relation,fee_model,collector,currency,
+	err := scanUniqueOwnerRow(ctx, db, `SELECT version,operation_id,store_relation,fee_model,collector,currency,
 		commission_basis_points,subscription_amount_yer::text,subscription_period_days,
 		fulfillment_modes,proposed_effective_at,review_state
-		FROM wlt.latest_commercial_agreement_reviews WHERE store_id=$1`, store).
-		Scan(&p.Version, &p.OperationID, &p.Relation, &p.FeeModel, &p.Collector, &p.Currency,
-			&p.CommissionBasisPoints, &p.SubscriptionAmountYER, &p.SubscriptionPeriodDays,
-			pq.Array(&p.FulfillmentModes), &p.ProposedEffectiveAt, &p.ReviewState)
+		FROM wlt.latest_commercial_agreement_reviews WHERE store_id=$1 LIMIT 2`,
+		[]any{store}, &p.Version, &p.OperationID, &p.Relation, &p.FeeModel, &p.Collector, &p.Currency,
+		&p.CommissionBasisPoints, &p.SubscriptionAmountYER, &p.SubscriptionPeriodDays,
+		pq.Array(&p.FulfillmentModes), &p.ProposedEffectiveAt, &p.ReviewState)
 	if errors.Is(err, sql.ErrNoRows) {
 		return result, nil
 	}
