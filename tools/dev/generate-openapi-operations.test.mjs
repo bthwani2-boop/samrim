@@ -424,17 +424,14 @@ test("native Redocly specification rules reject structurally invalid operation p
 });
 function publicationFixture(t, owner = "wlt") {
   const { base } = fixture(t, owner);
-  for (const relative of ["tools/dev/generate-openapi-operations.mjs", "tools/security/verify-secrets.mjs"]) {
-    const destination = path.join(base, relative);
-    mkdirSync(path.dirname(destination), { recursive: true });
-    cpSync(path.join(root, relative), destination);
-  }
-  symlinkSync(path.join(root, "node_modules"), path.join(base, "node_modules"),
-    process.platform === "win32" ? "junction" : "dir");
   const target = generatedOperationsPath(owner, base);
   mkdirSync(path.dirname(target), { recursive: true });
   const invoke = (options, args) => {
-    const result = spawnSync(process.execPath, [...options, path.join(base, "tools/dev/generate-openapi-operations.mjs"), ...args], {
+    // Run the canonical implementation in an independent native process.
+    // Only contracts and output live in the disposable fixture.
+    const entry = 'import { main } from ' + JSON.stringify(new URL("./generate-openapi-operations.mjs", import.meta.url).href) +
+      '; process.exitCode = main(process.argv.slice(1), process.cwd());';
+    const result = spawnSync(process.execPath, [...options, "--input-type=module", "--eval", entry, "--", ...args], {
       cwd: base, encoding: "utf8", windowsHide: true, timeout: 15000,
     });
     if (result.error) throw result.error;
@@ -442,6 +439,21 @@ function publicationFixture(t, owner = "wlt") {
   };
   return { base, target, run: (...options) => invoke(options, [owner]), check: () => invoke([], ["--check", owner]), expected: generatedOperationSource(owner, base) };
 }
+
+test("native CLI verifies the canonical checkout and rejects duplicate or unknown owners", () => {
+  const script = path.join(root, "tools/dev/generate-openapi-operations.mjs");
+  const invoke = (...args) => spawnSync(process.execPath, [script, ...args], {
+    cwd: root, encoding: "utf8", windowsHide: true, timeout: 15000,
+  });
+  const checked = invoke("--check");
+  assert.equal(checked.status, 0, checked.stdout + checked.stderr);
+  for (const owner of ["identity", "dsh", "wlt"]) assert.match(checked.stdout, new RegExp("GENERATED_OWNER_OPERATIONS_PASS owner=" + owner + " "));
+  for (const args of [["--check", "wlt", "wlt"], ["--check", "unknown"]]) {
+    const rejected = invoke(...args);
+    assert.equal(rejected.status, 2, rejected.stdout + rejected.stderr);
+    assert.match(rejected.stderr, /Usage:/);
+  }
+});
 
 test("actual generator publishes missing and stale output without rewriting an identical projection", t => {
   const { target, run, expected } = publicationFixture(t);

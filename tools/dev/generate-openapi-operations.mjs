@@ -290,18 +290,17 @@ function publishOutput(filename, bytes, output) {
     "Published generated output differs");
 }
 
-function run() {
-  const args = process.argv.slice(2);
+function runGeneratedOperations(args, base) {
   const check = args[0] === "--check";
   const selected = check ? args.slice(1) : args;
   assert.ok(selected.every(owner => owners.includes(owner)) && new Set(selected).size === selected.length,
     "Usage: node tools/dev/generate-openapi-operations.mjs [--check] [identity|dsh|wlt ...]");
   // Admit every selected contract and destination before publishing anything.
   const candidates = (selected.length ? selected : owners).map(owner => {
-    const contract = readOwnerContract(owner, root);
+    const contract = readOwnerContract(owner, base);
     const expected = Buffer.from(render(owner, contract), "utf8");
     assert.ok(expected.length <= 4 * 1024 * 1024, "Generated output exceeds admitted bound");
-    return { owner, expected, count: contract.rows.length, filename: generatedOperationsPath(owner) };
+    return { owner, expected, count: contract.rows.length, filename: generatedOperationsPath(owner, base) };
   });
   const outputs = check ? [] : candidates.map(({ filename }) => admitOutput(filename));
   for (const [index, { owner, expected, count, filename }] of candidates.entries()) {
@@ -313,7 +312,10 @@ function run() {
     console.log("GENERATED_OWNER_OPERATIONS_" + (check ? "PASS" : "WRITE") + " owner=" + owner + " operations=" + count);
   }
 }
+export function main(args, base) {
+  try { runGeneratedOperations(args, base); return 0; }
+  catch (error) { console.error(error.message); return 2; }
+}
 if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
-  try { run(); }
-  catch (error) { console.error(error.message); process.exitCode = 2; }
+  process.exitCode = main(process.argv.slice(2), root);
 }
