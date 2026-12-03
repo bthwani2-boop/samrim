@@ -1,5 +1,5 @@
 import { isIdentityActorId, isIdentityCredential } from "@bthwani/identity";
-import { DshPublicError, isDateTime, isIsolatedDshOrigin, isPublicId } from "./client-core.ts";
+import { DshPublicError, isDateTime, isIsolatedDshOrigin, isPublicId, ownerDateTimeParts } from "./client-core.ts";
 import type { CheckoutFulfillmentMode } from "./customer-checkout-review.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { exactOwnerKeys, ownerList, ownerRecord } from "./owner-data.ts";
@@ -35,18 +35,18 @@ type DirectoryKey = { second: number; fraction: string; orderId: string; confirm
 
 // DSH uses (confirmed_at DESC, order_id DESC with C collation). Resolve
 // offsets at whole-second precision, preserving all owner fractional digits.
-function directoryKey(orderId: string, confirmedAt: string): DirectoryKey | undefined {
-  const offset = confirmedAt.endsWith("Z") ? "Z" : confirmedAt.slice(-6);
-  const utc = new Date(confirmedAt.slice(0, 19) + offset);
+function directoryKey(orderId: string, confirmedAt: unknown): DirectoryKey | undefined {
+  if (!isDateTime(confirmedAt)) return undefined;
+  const parts = ownerDateTimeParts(confirmedAt);
+  const utc = new Date(parts.wholeSecond);
   const year = utc.getUTCFullYear();
   // The owner emits only UTC years 1–9999. Validate the normalized instant.
   if (!(year >= 1 && year <= 9999)) return undefined;
-  const fraction = confirmedAt.slice(19).match(/^\.\d+/)?.[0] ?? "";
   return {
     second: utc.getTime(),
-    fraction: fraction.slice(1).replace(/0+$/, ""),
+    fraction: parts.significantFraction,
     orderId,
-    confirmedAt: `${utc.toISOString().slice(0, 19)}${fraction}Z`,
+    confirmedAt: utc.toISOString().slice(0, 19) + (parts.fraction ? "." + parts.fraction : "") + "Z",
   };
 }
 
@@ -103,7 +103,7 @@ async function requestOrderDirectory(origin: string, bearer: string, actorId: st
     const entry = ownerRecord(raw);
     if (!entry || !exactOwnerKeys(entry, ["orderId", "storeId", "confirmedAt"])) throw invalid();
     if (!isOrderId(entry.orderId) || seen.has(entry.orderId) || !isPublicId(entry.storeId) ||
-      (storeId !== undefined && entry.storeId !== storeId) || !isDateTime(entry.confirmedAt)) throw invalid();
+      (storeId !== undefined && entry.storeId !== storeId)) throw invalid();
     const { orderId, confirmedAt } = entry;
     const current = directoryKey(orderId, confirmedAt);
     if (!current || (previous && !precedes(previous, current))) throw invalid();

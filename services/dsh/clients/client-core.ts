@@ -153,6 +153,15 @@ export function isDateTime(value: unknown): value is string {
   return Number.isFinite(instant) && new Date(instant).toISOString().slice(0, 19) === wall;
 }
 
+/** Split an admitted owner timestamp without backtracking or losing wire precision. */
+export function ownerDateTimeParts(stamp: string): { wholeSecond: string; fraction: string; significantFraction: string } {
+  const offset = stamp.endsWith("Z") ? "Z" : stamp.slice(-6);
+  const fraction = stamp.charAt(19) === "." ? stamp.slice(20, stamp.length - offset.length) : "";
+  let end = fraction.length;
+  while (end > 0 && fraction.charCodeAt(end - 1) === 48) end--;
+  return { wholeSecond: stamp.slice(0, 19) + offset, fraction, significantFraction: fraction.slice(0, end) };
+}
+
 const bodyDeadlineMs = 5_000;
 
 // Header acquisition and the separately documented body-read phase retain

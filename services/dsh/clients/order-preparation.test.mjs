@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { listCurrentCustomerOrders, listCurrentMerchantStoreOrders, readOrderPreparation } from "./index.ts";
+import { listCurrentCustomerOrders, listCurrentMerchantStoreOrders, orderDirectoryEntryPrecedes, readOrderPreparation } from "./index.ts";
 
 const origin = "http://127.0.0.1:3212";
 const bearer = Buffer.alloc(32).toString("base64url");
@@ -179,4 +179,19 @@ test("order directories publish UTC confirmation times at owner precision and re
       await assert.rejects(request(), { code: "OWNER_RESPONSE_INVALID" }, wire);
     }
   }
+});
+
+test("directory boundary comparison admits complete timestamps and retains arbitrary fractional precision", () => {
+  const earlierId = "order-00000000000000000000000000000001";
+  const laterId = "order-00000000000000000000000000000002";
+  const make = (orderId, confirmedAt) => ({ orderId, storeId: store, confirmedAt });
+  const zeroes = "0".repeat(32768);
+  const earlier = make(laterId, "2026-12-03T12:30:00Z");
+  const later = make(earlierId, "2026-12-03T13:30:00." + zeroes + "1+01:00");
+  assert.equal(orderDirectoryEntryPrecedes(later, earlier), true);
+  assert.equal(orderDirectoryEntryPrecedes(earlier, later), false);
+  const equal = make(earlierId, "2026-12-03T12:30:00." + zeroes + "Z");
+  assert.equal(orderDirectoryEntryPrecedes(earlier, equal), true);
+  const malformed = make(laterId, "2026-12-03T12:30:01.lettersZ");
+  assert.equal(orderDirectoryEntryPrecedes(malformed, earlier), false);
 });
