@@ -1,16 +1,22 @@
-import { type CheckoutCompositionChild, captureCheckoutCompositionChildren, parseRegistrationAttempt } from "@bthwani/dsh";
+import { type CheckoutCompositionChild, captureCheckoutCompositionChildren, parseCustomerCheckoutComposition, parseRegistrationAttempt } from "@bthwani/dsh";
 import { isIdentityActorId } from "@bthwani/identity";
 import { type CheckoutRecoveryPort, recoveryHash, runCheckoutRecovery } from "../checkout/checkout-recovery-core.ts";
 import type { CompositionResult } from "./checkout-composition-core.ts";
 
 type Owner = (actor: string, operation: string, selection: readonly CheckoutCompositionChild[] | undefined, signal: AbortSignal) => Promise<CompositionResult>;
+type Attempt = { operationId: string; fingerprint: string };
 export type CompositionRecovery = CompositionResult | { kind: "no-attempt" | "selection-changed" };
 
 export function createCheckoutCompositionRecovery(port: CheckoutRecoveryPort, owner: Owner) {
   const fingerprint = (operation: string, children: readonly CheckoutCompositionChild[]) =>
     recoveryHash(port, JSON.stringify([operation, children.map(child => [child.storeId, child.operationId])]));
 
-  async function markSettled(key: string, attempt: { operationId: string; fingerprint: string }) {
+  async function matches(actor: string, attempt: Attempt, result: Extract<CompositionResult, { kind: "recorded" }>) {
+    const receipt = parseCustomerCheckoutComposition(result.receipt, actor, attempt.operationId);
+    return attempt.fingerprint === await fingerprint(attempt.operationId, receipt.children);
+  }
+
+  async function markSettled(key: string, attempt: Attempt) {
     try {
       await port.write(key, JSON.stringify({ ...attempt, settled: true }));
     } catch {
@@ -32,18 +38,24 @@ export function createCheckoutCompositionRecovery(port: CheckoutRecoveryPort, ow
         if (!saved && !children) return { kind: "no-attempt" };
         const same = saved && children && saved.fingerprint === await fingerprint(saved.operationId, children);
         check();
+        // A changed selection requires explicit recovery first. A local marker
+        // is only a UX gate, not authority: old versions also marked 409 settled.
         if (saved && children && !same && !saved.settled) return { kind: "selection-changed" };
-        if (saved && (!children || same)) {
+        if (saved) {
           const result = await owner(actor, saved.operationId, undefined, signal);
           admit(result);
           if (result.kind === "recorded") {
-            if (saved.fingerprint !== await fingerprint(saved.operationId, result.receipt.children)) return { kind: "unavailable" };
+            if (!await matches(actor, saved, result)) return { kind: "unavailable" };
             admit(result);
             if (!saved.settled) await markSettled(key, saved);
-            check();
-            return result;
+            admit(result);
+            if (!children || same) return result;
+            // Only a matching, current owner receipt permits a replacement.
+          } else {
+            if (!children) return result;
+            if (!same) return result.kind === "not-found" ? { kind: "selection-changed" } : result;
+            if (result.kind !== "not-found") return result;
           }
-          if (!children || result.kind !== "not-found") return result;
         }
         if (!children) return { kind: "unavailable" };
         const operationId = same && saved ? saved.operationId : port.randomUUID();
@@ -57,8 +69,14 @@ export function createCheckoutCompositionRecovery(port: CheckoutRecoveryPort, ow
         dispatch();
         const result = await owner(actor, operationId, children, signal);
         admit(result);
-        if (result.kind === "recorded" || result.kind === "conflict") await markSettled(key, pending);
-        check();
+        // Conflict is not a durable rejection receipt. Keep the same operation
+        // recoverable until the owner confirms its original composition.
+        if (result.kind === "recorded") {
+          if (!await matches(actor, pending, result)) return { kind: "unknown" };
+          admit(result);
+          await markSettled(key, pending);
+        }
+        admit(result);
         return result;
       });
     });

@@ -54,7 +54,8 @@ test("lost create response is recovered from the original ID after reopening and
   assert.equal((await reopened(actor, [...selected].reverse(), signal)).kind, "recorded");
   assert.deepEqual(calls[2], [actor, original, undefined]);
   assert.equal((await reopened(actor, changed, signal)).kind, "unknown");
-  assert.deepEqual(calls[3], [actor, next, changed]);
+  assert.deepEqual(calls[3], [actor, original, undefined]);
+  assert.deepEqual(calls[4], [actor, next, changed]);
   assert.equal(operations.length, 0);
   assert.deepEqual(await reopened("customer-b", undefined, signal), { kind: "no-attempt" });
 });
@@ -177,5 +178,76 @@ test("expired composition readback cannot settle the attempt or authorize anothe
   assert.equal(JSON.parse([...records.values()][0]).settled, undefined);
   assert.deepEqual(await recover(actor, changed, signal), { kind: "selection-changed" });
   assert.equal(writes, 1);
+  assert.deepEqual(operations, [next]);
+});
+test("a nonterminal owner conflict cannot abandon the original operation", async () => {
+  const { port, records, operations } = memory();
+  const calls = [];
+  const recover = createCheckoutCompositionRecovery(port, async (_actor, operation, selection) => {
+    calls.push([operation, selection]);
+    return selection ? { kind: "conflict", expiresAt: expires() } : { kind: "not-found", expiresAt: expires() };
+  });
+  const signal = new AbortController().signal;
+  assert.equal((await recover(actor, selected, signal)).kind, "conflict");
+  assert.equal(JSON.parse([...records.values()][0]).settled, undefined);
+  assert.deepEqual(await recover(actor, changed, signal), { kind: "selection-changed" });
+  assert.deepEqual(operations, [next]);
+  assert.deepEqual(calls, [[original, selected]]);
+  assert.equal((await recover(actor, selected, signal)).kind, "conflict");
+  assert.deepEqual(calls.slice(1), [[original, undefined], [original, selected]]);
+});
+
+test("a historical settlement marker without owner proof never replaces the old generation", async () => {
+  const { port, records, operations } = memory();
+  const calls = [];
+  let proof = { kind: "not-found", expiresAt: expires() };
+  const recover = createCheckoutCompositionRecovery(port, async (_actor, operation, selection) => {
+    calls.push([operation, selection]);
+    return selection ? { kind: "unknown" } : proof;
+  });
+  const signal = new AbortController().signal;
+  await recover(actor, selected, signal);
+  const [key, raw] = [...records.entries()][0];
+  const old = JSON.stringify({ ...JSON.parse(raw), settled: true });
+  records.set(key, old);
+  assert.deepEqual(await recover(actor, changed, signal), { kind: "selection-changed" });
+  assert.deepEqual(operations, [next]);
+  assert.equal(records.get(key), old);
+  proof = { kind: "recorded", receipt: receipt(changed), expiresAt: expires() };
+  assert.equal((await recover(actor, changed, signal)).kind, "unavailable");
+  assert.deepEqual(operations, [next]);
+  proof = { kind: "recorded", receipt: receipt(selected), expiresAt: expires() };
+  assert.equal((await recover(actor, changed, signal)).kind, "unknown");
+  assert.deepEqual(calls, [[original, selected], [original, undefined], [original, undefined], [original, undefined], [next, changed]]);
+});
+test("only a valid recorded response can persist settlement, including actor and operation binding", async () => {
+  for (const [proof, expected] of [
+    [receipt(selected), "recorded"],
+    [receipt(changed), "unknown"],
+    [receipt(selected, next), "unknown"],
+    [receipt(selected, original, "customer-b"), "unknown"],
+  ]) {
+    const { port, records, operations } = memory();
+    const recover = createCheckoutCompositionRecovery(port, async () => ({ kind: "recorded", receipt: proof, expiresAt: expires() }));
+    assert.equal((await recover(actor, selected, new AbortController().signal)).kind, expected);
+    assert.equal(JSON.parse([...records.values()][0]).settled, expected === "recorded" ? true : undefined);
+    assert.deepEqual(operations, [next]);
+  }
+});
+
+test("a legacy marker cannot bypass owner unavailability or expiration", async () => {
+  const { port, records, operations } = memory();
+  let proof = { kind: "unavailable" };
+  const recover = createCheckoutCompositionRecovery(port, async (_actor, _operation, selection) =>
+    selection ? { kind: "unknown" } : proof);
+  const signal = new AbortController().signal;
+  await recover(actor, selected, signal);
+  const [key, raw] = [...records.entries()][0];
+  const old = JSON.stringify({ ...JSON.parse(raw), settled: true });
+  records.set(key, old);
+  assert.deepEqual(await recover(actor, changed, signal), { kind: "unavailable" });
+  proof = { kind: "recorded", receipt: receipt(selected), expiresAt: Date.now() - 1 };
+  assert.deepEqual(await recover(actor, changed, signal), { kind: "unavailable" });
+  assert.equal(records.get(key), old);
   assert.deepEqual(operations, [next]);
 });

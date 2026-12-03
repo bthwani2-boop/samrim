@@ -76,13 +76,24 @@ func verifyCheckoutComposition(t *testing.T, ctx context.Context, db *sql.DB, sc
 		code, body := runCart(t, h, "PUT", store, "customer-a", map[string]any{"operationId": "multi-cart-" + store, "expectedVersion": 0, "lines": []map[string]any{{"offerId": "offer-" + store[len(store)-1:], "quantity": 1}}})
 		assertCartStatus(t, code, 200, body)
 	}
+	const operation = "multi-parent-proof"
 	for _, store := range []string{"store-a", "store-b"} {
+		if store == "store-b" {
+			// A missing child produces a conflict, not a durable rejection.
+			// The identical operation can succeed after its child is recorded.
+			r := compositionRequest(h, "POST", operation, "customer-a", compositionSelection)
+			if r.Code != 409 || !strings.Contains(r.Body.String(), "CHECKOUT_COMPOSITION_CONFLICT") {
+				t.Fatalf("missing child conflict: %d %s", r.Code, r.Body.String())
+			}
+			if absent := compositionRequest(h, "GET", operation, "customer-a", ""); absent.Code != 404 {
+				t.Fatalf("rejected attempt unexpectedly persisted: %d %s", absent.Code, absent.Body.String())
+			}
+		}
 		r := intentRequest(h, "POST", store, "multi-child-"+store[len(store)-1:], "customer-a", intentSelection)
 		if r.Code != 200 {
 			t.Fatalf("child intent %s: %d %s", store, r.Code, r.Body.String())
 		}
 	}
-	const operation = "multi-parent-proof"
 	foreign, err := NewHandler(db, schema, actorAdmissionIdentity{subject: "multi-proof-foreign"})
 	if err != nil {
 		t.Fatal(err)
