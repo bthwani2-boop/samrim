@@ -3,7 +3,7 @@ import { establishPersistentIdentitySession, identityOperations, readVerifiedIde
 import { NextResponse } from "next/server";
 import { isTrustedOperatorRequest, operatorCredentialNames, resolveIsolatedOperatorConfig } from "../../../../../src/server/operator-passkey-config";
 import { boundedRequestBody, boundedResponseJSON, operatorIdentityRequest } from "../../../../../src/server/operator-passkey-transport";
-import { cookieLifetimeSeconds, parseIssuedOperatorToken, parseVerifiedOperatorPrincipal, validAssertion } from "../../../../../src/server/operator-passkey-validation";
+import { cookieLifetimeSeconds, parseIssuedOperatorToken, parseVerifiedOperatorPrincipal, validAssertion } from "../../../../../src/features/access/operator-passkey-validation";
 import { passkeyFailureResponse, privateResponseHeaders, unavailableSessionResponse } from "../../../../../src/server/request-security";
 
 export const runtime = "nodejs";

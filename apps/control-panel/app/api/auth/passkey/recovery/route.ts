@@ -3,7 +3,7 @@ import { identityOperations } from "@bthwani/identity";
 import { NextResponse } from "next/server";
 import { isTrustedOperatorRequest, resolveOperatorRecoveryConfig } from "../../../../../src/server/operator-passkey-config";
 import { boundedRequestBody, boundedResponseJSON, operatorIdentityRequest } from "../../../../../src/server/operator-passkey-transport";
-import { validInitialOperatorPayload } from "../../../../../src/server/operator-passkey-validation";
+import { validInitialOperatorPayload } from "../../../../../src/features/access/operator-passkey-validation";
 import { passkeyFailureResponse, privateResponseHeaders, unavailableSessionResponse } from "../../../../../src/server/request-security";
 
 export const runtime = "nodejs";
