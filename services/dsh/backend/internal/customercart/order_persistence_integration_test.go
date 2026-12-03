@@ -76,7 +76,27 @@ func verifyOrderDirectoryHTTP(t *testing.T, db *sql.DB, schema string, customer 
 		t.Fatalf("foreign Customer saw Orders: %+v", empty)
 	}
 	read(foreign, "?after="+id(21), false, 404)
+	// A Customer subject equal to a Store ID never selects the Merchant predicate.
+	storeNamedCustomer := identityaccess.VerifiedActor{Subject: "store-a", Role: identityaccess.CustomerRole}
+	if empty := read(storeNamedCustomer, "", false, 200); len(empty.Orders) != 0 {
+		t.Fatalf("Customer received Store-scoped Orders: %+v", empty)
+	}
+	read(storeNamedCustomer, "?after="+id(21), false, 404)
 	read(customer, "?after="+id(25), false, 404)
+	// A missing but syntactically admitted namespace must not fall back to
+	// any relation visible through the pooled connection's default search path.
+	request := httptest.NewRequest(http.MethodGet, orders.CustomerDirectoryPath, nil)
+	request.Header.Set("Authorization", "Bearer "+base64.RawURLEncoding.EncodeToString(make([]byte, 32)))
+	response := httptest.NewRecorder()
+	orders.NewCustomerDirectoryHandler(db, "dsh_test_absent_order_schema", orderProofIdentity(func() (identityaccess.VerifiedActor, error) {
+		return customer, nil
+	})).ServeHTTP(response, request)
+	if response.Code != 503 || response.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("missing directory namespace admitted: %d %s", response.Code, response.Body)
+	}
+	if again := read(customer, "", false, 200); !reflect.DeepEqual(first, again) {
+		t.Fatalf("directory scope changed after namespace refusal: %+v", again)
+	}
 	read(customer, "?after="+id(21)+"&after="+id(20), false, 400)
 	read(customer, "", true, 401)
 	read(identityaccess.VerifiedActor{Subject: "merchant-a", Role: identityaccess.MerchantRole}, "", false, 403)

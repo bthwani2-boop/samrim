@@ -7,8 +7,8 @@ import (
 	"time"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerschema"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
-	"github.com/lib/pq"
 )
 
 const CustomerDirectoryPath = "/v1/customers/me/orders"
@@ -39,21 +39,24 @@ func readDirectory(ctx context.Context, db *sql.DB, schema string, actor identit
 	if err := admitOrderTransaction(ctx, tx, schema, false); err != nil {
 		return directoryPage{}, err
 	}
-	prefix := pq.QuoteIdentifier(schema)
-	base := " FROM " + prefix + ".orders o JOIN " + prefix + ".checkout_intents i USING(checkout_id)"
+	// Use the existing transaction-local namespace owner. All directory
+	// statements are constant SQL and all selectors are bound values.
+	if err := ownerschema.BindTransaction(ctx, tx, schema); err != nil {
+		return directoryPage{}, err
+	}
+	customer := actor.Role == identityaccess.CustomerRole
 	scope := actor.Subject
 	switch actor.Role {
 	case identityaccess.CustomerRole:
 		if storeID != "" {
 			return directoryPage{}, ErrInvalidCommand
 		}
-		base += " WHERE i.actor_id=$1"
 	case identityaccess.MerchantRole:
 		if !publicid.Valid(storeID) {
 			return directoryPage{}, ErrInvalidCommand
 		}
 		var found int
-		err := tx.QueryRowContext(ctx, "SELECT 1 FROM "+prefix+".stores WHERE id=$1 AND owner_actor_id=$2", storeID, actor.Subject).Scan(&found)
+		err := tx.QueryRowContext(ctx, "SELECT 1 FROM stores WHERE id=$1 AND owner_actor_id=$2", storeID, actor.Subject).Scan(&found)
 		if errors.Is(err, sql.ErrNoRows) {
 			return directoryPage{}, ErrOrderScope
 		}
@@ -61,13 +64,14 @@ func readDirectory(ctx context.Context, db *sql.DB, schema string, actor identit
 			return directoryPage{}, err
 		}
 		scope = storeID
-		base += " WHERE i.store_id=$1"
 	default:
 		return directoryPage{}, ErrInvalidCommand
 	}
+	const directoryScope = " FROM orders o JOIN checkout_intents i USING(checkout_id)" +
+		" WHERE (($1::boolean AND i.actor_id=$2) OR (NOT $1::boolean AND i.store_id=$2))"
 	var cursorTime time.Time
 	if after != "" {
-		err := tx.QueryRowContext(ctx, "SELECT o.confirmed_at"+base+" AND o.order_id=$2", scope, after).Scan(&cursorTime)
+		err := tx.QueryRowContext(ctx, "SELECT o.confirmed_at"+directoryScope+" AND o.order_id=$3", customer, scope, after).Scan(&cursorTime)
 		if errors.Is(err, sql.ErrNoRows) {
 			return directoryPage{}, ErrOrderScope
 		}
@@ -75,9 +79,9 @@ func readDirectory(ctx context.Context, db *sql.DB, schema string, actor identit
 			return directoryPage{}, err
 		}
 	}
-	rows, err := tx.QueryContext(ctx, "SELECT o.order_id,i.store_id,o.confirmed_at"+base+
-		" AND ($2='' OR (o.confirmed_at,o.order_id COLLATE \"C\")<($3::timestamptz,$2::text COLLATE \"C\"))"+
-		" ORDER BY o.confirmed_at DESC,o.order_id COLLATE \"C\" DESC LIMIT $4", scope, after, cursorTime, directoryPageSize+1)
+	rows, err := tx.QueryContext(ctx, "SELECT o.order_id,i.store_id,o.confirmed_at"+directoryScope+
+		" AND ($3='' OR (o.confirmed_at,o.order_id COLLATE \"C\")<($4::timestamptz,$3::text COLLATE \"C\"))"+
+		" ORDER BY o.confirmed_at DESC,o.order_id COLLATE \"C\" DESC LIMIT $5", customer, scope, after, cursorTime, directoryPageSize+1)
 	if err != nil {
 		return directoryPage{}, err
 	}

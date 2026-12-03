@@ -55,12 +55,13 @@ export function isolatedNativeDshOrigin(
   identity: string | undefined,
   owner: string | undefined,
 ): string | null {
-  if (platform !== "android" || physical !== false ||
-    typeof identity !== "string" || !identity.startsWith("http://10.0.2.2:") ||
-    isolatedIdentityStorageOrigin(identity) !== identity ||
-    !isIsolatedDshOrigin(owner) || !owner.startsWith("http://10.0.2.2:") ||
-    identity === owner) return null;
-  return owner;
+  if (platform !== "android" || physical !== false) return null;
+  const identityOrigin = isolatedIdentityStorageOrigin(identity, "http");
+  if (identityOrigin === null || !isIsolatedDshOrigin(owner)) return null;
+  const identityAddress = new URL(identityOrigin);
+  const ownerAddress = new URL(owner);
+  return identityAddress.hostname === "10.0.2.2" && ownerAddress.hostname === "10.0.2.2" &&
+    identityAddress.port !== ownerAddress.port ? owner : null;
 }
 
 /** Compose an owner-relative path without ever resolving untrusted data as

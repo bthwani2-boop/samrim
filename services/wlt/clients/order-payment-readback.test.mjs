@@ -116,6 +116,13 @@ test("native financial admission distinguishes approved development transport fr
     assert.equal(read("android", true, hostIdentity, wrong), null);
   }
   assert.equal(read("android", true, "http://127.0.0.1:3212", hostWallet), null);
+  for (const invalid of ["http://127.1:3211", "http://127.0.0.1:03211", "http://127.0.0.1:3211/", "http://user@127.0.0.1:3211", "https://127.0.0.1:3211", "http://10.0.2.2:3211"]) {
+    assert.equal(read("android", true, invalid, hostWallet), null);
+  }
+  for (const invalid of ["http://10.0.2.2:1/", "http://10.0.2.2:01", "http://user@10.0.2.2:1", "https://10.0.2.2:1", "http://127.0.0.1:1"]) {
+    assert.equal(read("android", false, invalid, wallet), null);
+    assert.equal(isolatedNativeWltOrigin("android", false, invalid, wallet, true, "merchant-consent"), null);
+  }
   assert.equal(read("ios", true, hostIdentity, hostWallet), null);
   assert.equal(isolatedNativeWltOrigin("android", true, hostIdentity, hostWallet, true, "finance"), null);
   assert.equal(isolatedNativeWltOrigin("android", false, identity, wallet, true, "merchant-consent"), wallet);

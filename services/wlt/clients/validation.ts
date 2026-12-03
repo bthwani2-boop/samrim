@@ -86,15 +86,17 @@ export function isolatedNativeWltOrigin(
 ): string | null {
   if (platform !== "android" || development !== true ||
       (operation !== "read" && operation !== "merchant-consent") ||
-      typeof identityOrigin !== "string" || typeof wltOrigin !== "string") return null;
-  if (operation === "read" &&
-      identityOrigin === "http://127.0.0.1:3211" &&
-      wltOrigin === "http://127.0.0.1:3213") return wltOrigin;
-  if (isDevice !== false) return null;
+      typeof wltOrigin !== "string") return null;
   const identity = isolatedIdentityStorageOrigin(identityOrigin, "http");
   const wallet = isolatedWltAddress(wltOrigin);
-  if (!identity?.startsWith("http://10.0.2.2:") || wallet?.host !== "10.0.2.2") return null;
-  return Number(new URL(identity).port) !== wallet.port ? wltOrigin : null;
+  if (identity === null || wallet === null) return null;
+  const identityAddress = new URL(identity);
+  // The isolated USB/ADB read path admits only the assigned owner listeners.
+  if (operation === "read" && identityAddress.hostname === "127.0.0.1" &&
+      identityAddress.port === "3211" && wallet.host === "127.0.0.1" &&
+      wallet.port === 3213) return wltOrigin;
+  return isDevice === false && identityAddress.hostname === "10.0.2.2" &&
+    wallet.host === "10.0.2.2" && Number(identityAddress.port) !== wallet.port ? wltOrigin : null;
 }
 
 // Every persisted WLT read uses the same exact PostgreSQL UTC instant

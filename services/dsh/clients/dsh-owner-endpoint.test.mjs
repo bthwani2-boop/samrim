@@ -4,7 +4,7 @@ import { createServer } from "node:http";
 import { test } from "node:test";
 import { listOperatorCaptainInterest } from "./captain-interest.ts";
 import { readApprovedCaptainStanding, requestCaptainApplication } from "./captain-standing.ts";
-import { DshPublicError, endpoint, isIsolatedDshOrigin } from "./client-core.ts";
+import { DshPublicError, endpoint, isIsolatedDshOrigin, isolatedNativeDshOrigin } from "./client-core.ts";
 import { readCurrentCustomerCart, readCurrentCustomerCartMerchandiseEstimate } from "./customer-cart.ts";
 import { readMerchantDSHStanding } from "./merchant-standing.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
@@ -14,6 +14,26 @@ function denied(action) {
   assert.throws(action, error => error instanceof DshPublicError &&
     error.status === 0 && error.code === "DSH_ENDPOINT_UNSAFE");
 }
+
+test("native DSH admission uses two distinct canonical emulator listeners only", () => {
+  const identity = "http://10.0.2.2:3211";
+  const owner = "http://10.0.2.2:3212";
+  assert.equal(isolatedNativeDshOrigin("android", false, identity, owner), owner);
+  for (const address of [
+    "http://10.0.2.2:80", "http://10.0.2.2:0", "http://10.0.2.2:65536",
+    "http://10.0.2.2:03211", "http://10.0.2.2:3211/", "http://user@10.0.2.2:3211",
+    "http://127.0.0.1:3211", "http://localhost:3211", "https://10.0.2.2:3211",
+    "http://167772674:3211", "http://10.0.2.2:3211?alias", "http://10.0.2.2:3211#alias",
+  ]) {
+    assert.equal(isolatedNativeDshOrigin("android", false, address, owner), null, address);
+    assert.equal(isolatedNativeDshOrigin("android", false, identity, address), null, address);
+  }
+  for (const physical of [true, null, undefined]) {
+    assert.equal(isolatedNativeDshOrigin("android", physical, identity, owner), null);
+  }
+  assert.equal(isolatedNativeDshOrigin("android", false, identity, identity), null);
+  assert.equal(isolatedNativeDshOrigin("ios", false, identity, owner), null);
+});
 
 test("DSH endpoint accepts only a configured HTTPS or local development origin", () => {
   for (const root of ["https://dsh.example", "https://dsh.example/",
