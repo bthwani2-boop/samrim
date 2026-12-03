@@ -993,7 +993,7 @@ test("an acknowledged enrollment cannot expose an aborted or expired session", a
             if (reason === "cancel") controller.abort();
             else Date.now = () => Date.parse(current.sessionExpiresAt) + 1;
             return true;
-          }), reason === "cancel" ? 0 : 401, reason === "cancel" ? "OWNER_RESPONSE_STALE" : "UNAUTHORIZED"));
+          }), 0, "OWNER_RESPONSE_STALE"));
     } finally { Date.now = realNow; }
   }
 });
@@ -2062,4 +2062,42 @@ test("Identity bearer refusal requires the exact contracted challenge", async ()
   }
   await withFetch(async () => new Response(JSON.stringify({error:"UNAUTHORIZED"}), {status:401, headers:{"Content-Type":"application/json","Cache-Control":"no-store"}}),
     () => rejectsAs(() => verifyCustomerPhoneChallenge(origin,"a".repeat(48),"123456"),401,"UNAUTHORIZED"));
+});
+test("rotation publishes only the earliest owner access deadline and preserves acknowledged storage on elapsed local time", async () => {
+  const now = Date.now();
+  const previous = Buffer.alloc(32, 35).toString("base64url");
+  const next = Buffer.alloc(32, 39).toString("base64url");
+  const originalNow = Date.now;
+  for (const elapsed of [false, true]) {
+    const issuedExpiry = new Date(now + 1000).toISOString();
+    const issued = { ...admission(), sessionExpiresAt: issuedExpiry, refreshToken: next,
+      refreshExpiresAt: new Date(now + 60000).toISOString() };
+    const readback = { ...principal(), sessionExpiresAt: new Date(now + 30000).toISOString() };
+    const calls = [];
+    let committed = 0;
+    try {
+      Date.now = () => now;
+      await withFetch(async (_url, options) => {
+        calls.push(options.method);
+        if (options.method === "POST") return response(issued);
+        if (options.method === "GET" && options.headers.Authorization === "Bearer " + bearer) {
+          return response({ error: "UNAUTHORIZED" }, 401);
+        }
+        if (options.method === "GET") return response(readback);
+        assert.fail("acknowledged rotation must not be revoked by local expiry");
+      }, async () => {
+        const read = () => readPersistentIdentityRole(origin, bearer, previous, "customer",
+          new AbortController().signal, async () => {}, async () => {
+            committed++;
+            if (elapsed) Date.now = () => now + 1001;
+            return true;
+          });
+        if (elapsed) await rejectsAs(read, 0, "OWNER_RESPONSE_STALE");
+        else assert.deepEqual(await read(), { bearer: rotatedBearer,
+          session: { ...readback, sessionExpiresAt: issuedExpiry } });
+      });
+    } finally { Date.now = originalNow; }
+    assert.equal(committed, 1);
+    assert.deepEqual(calls, ["GET", "POST", "GET"]);
+  }
 });

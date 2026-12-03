@@ -33,16 +33,15 @@ function grantFrom(value: unknown): PersistentIdentityGrant {
 export async function establishPersistentIdentitySession(
   baseUrl: string, accessToken: string, signal?: AbortSignal,
 ): Promise<PersistentIdentityGrant> {
-  const { path } = identityOperations.establishPersistentIdentitySession;
-  return grantFrom(await ownerRequest(baseUrl, path, accessToken, "POST", 201, signal));
+  return grantFrom(await ownerRequest(baseUrl, identityOperations.establishPersistentIdentitySession.path,
+    accessToken, "POST", 201, signal));
 }
 
 export async function rotatePersistentIdentitySession(
   baseUrl: string, refreshToken: string, signal?: AbortSignal,
 ): Promise<RotatedIdentitySession> {
-  const { path } = identityOperations.rotatePersistentIdentitySession;
-  const value = receipt(await ownerRequest(baseUrl, path, refreshToken, "POST", 200, signal),
-    ["accessToken", "sessionExpiresAt", "refreshToken", "refreshExpiresAt"]);
+  const value = receipt(await ownerRequest(baseUrl, identityOperations.rotatePersistentIdentitySession.path,
+    refreshToken, "POST", 200, signal), ["accessToken", "sessionExpiresAt", "refreshToken", "refreshExpiresAt"]);
   return {
     ...issuedSessionFrom({ accessToken: value.accessToken, sessionExpiresAt: value.sessionExpiresAt }),
     ...grantFrom({ refreshToken: value.refreshToken, refreshExpiresAt: value.refreshExpiresAt }),
@@ -53,7 +52,6 @@ async function revokeFamily(
   origin: string, refreshToken: string, caller?: AbortSignal, cleanup = false,
   expected?: Readonly<{ actorId: string; role: IdentityRole }>,
 ): Promise<void> {
-  const { path } = identityOperations.revokePersistentIdentitySession;
   let context: string | undefined;
   if (expected !== undefined) {
     if (!expected || !isIdentityActorId(expected.actorId) || !["customer", "merchant", "captain", "operator"].includes(expected.role)) {
@@ -61,7 +59,8 @@ async function revokeFamily(
     }
     context = expected.role + ":" + encodeURIComponent(expected.actorId);
   }
-  await ownerRequest(origin, path, refreshToken, "DELETE", 204, caller, undefined, cleanup, context);
+  await ownerRequest(origin, identityOperations.revokePersistentIdentitySession.path,
+    refreshToken, "DELETE", 204, caller, undefined, cleanup, context);
 }
 
 export async function revokePersistentIdentitySession(
@@ -71,27 +70,37 @@ export async function revokePersistentIdentitySession(
   await revokeFamily(baseUrl, refreshToken, signal, false, expected);
 }
 
-function activeRead(session: VerifiedIdentitySession, bearer: string, signal: AbortSignal): VerifiedRead {
-  if (signal.aborted) throw staleView();
-  if (!validSessionExpiry(session.sessionExpiresAt)) throw new IdentityClientError(401, "UNAUTHORIZED");
+// Local time and cancellation can invalidate a view, never establish an
+// authoritative owner denial or revoke an acknowledged credential family.
+function publishRead(session: VerifiedIdentitySession, bearer: string, signal: AbortSignal): VerifiedRead {
+  if (signal.aborted || !validSessionExpiry(session.sessionExpiresAt)) throw staleView();
   return { session, bearer };
 }
 
-// A currently verified, unexpired receipt alone can release storage
-// quarantine. A rejected handoff stays rejected even if revocation is unknown.
-async function deliverVerified(
+function handoffSession(session: VerifiedIdentitySession, issuedExpiry?: string): VerifiedIdentitySession {
+  const verified = sessionExpiryMilliseconds(session.sessionExpiresAt);
+  if (verified === null || verified <= Date.now()) throw staleView();
+  if (issuedExpiry === undefined) return session;
+  const issued = sessionExpiryMilliseconds(issuedExpiry);
+  if (issued === null || issued <= Date.now()) throw unknownResult();
+  return issued < verified ? { ...session, sessionExpiresAt: issuedExpiry } : session;
+}
+
+// The owner receipt, verified principal and secure-storage acknowledgement
+// are separate boundaries. Only an unacknowledged handoff is eligible for
+// best-effort cleanup; publication after acknowledgement is view-local.
+async function acknowledgeGrant(
   origin: string, received: PersistedIdentityCredentials, grant: PersistentIdentityGrant,
   previous: string, rotated: boolean, verify: () => Promise<VerifiedIdentitySession>,
-  commit: CredentialHandoff, issuedAccessExpiry?: string, view?: AbortSignal,
+  commit: CredentialHandoff, issuedExpiry?: string, view?: AbortSignal,
 ): Promise<VerifiedIdentitySession> {
   try {
     const session = await verify();
     if (view?.aborted) throw staleView();
-    if (!validSessionExpiry(grant.refreshExpiresAt) ||
-        (issuedAccessExpiry !== undefined && !validSessionExpiry(issuedAccessExpiry))) throw unknownResult();
-    if (!validSessionExpiry(session.sessionExpiresAt)) throw new IdentityClientError(401, "UNAUTHORIZED");
+    if (!validSessionExpiry(grant.refreshExpiresAt)) throw unknownResult();
+    const admitted = handoffSession(session, issuedExpiry);
     if (!await commit(received, previous, rotated)) throw staleView();
-    return session;
+    return admitted;
   } catch (error) {
     await revokeFamily(origin, grant.refreshToken, undefined, true).catch(() => undefined);
     throw error;
@@ -106,15 +115,15 @@ async function enrollCurrent(
   try {
     grant = await establishPersistentIdentitySession(origin, bearer, signal);
   } catch (error) {
-    // Optional enrollment does not retry an uncertain write or persist a
-    // credential that was never received by this verified access session.
+    // Optional enrollment never retries an uncertain write or persists an
+    // unreceived credential. A surviving access receipt remains independent.
     if (signal.aborted) throw staleView();
     if (!(error instanceof IdentityClientError && [0, 409, 503].includes(error.status))) throw error;
-    return activeRead(current, bearer, signal);
+    return publishRead(current, bearer, signal);
   }
-  const verified = await deliverVerified(origin, { accessToken: bearer, refreshToken: grant.refreshToken },
+  const session = await acknowledgeGrant(origin, { accessToken: bearer, refreshToken: grant.refreshToken },
     grant, bearer, false, async () => current, commit, undefined, signal);
-  return activeRead(verified, bearer, signal);
+  return publishRead(session, bearer, signal);
 }
 
 async function rotateVerified(
@@ -122,22 +131,22 @@ async function rotateVerified(
   expectedActorId: string | undefined, signal: AbortSignal,
   prepare: () => Promise<void>, commit: CredentialHandoff,
 ): Promise<VerifiedRead> {
-  // Once durable quarantine is prepared, rotation must finish or remain
-  // quarantined even if the view disappears. Never revive an abandoned view.
+  // Quarantine precedes dispatch. After preparation, reconcile the receipt
+  // independently of the view; a lost/unknown rotation is never replayed.
   await prepare();
   const received = await rotatePersistentIdentitySession(origin, refreshToken);
-  const verified = await deliverVerified(origin, received, received, bearer, true, async () => {
-    const session = await readVerifiedIdentitySession(origin, received.accessToken);
-    if (session.role !== role || (expectedActorId !== undefined && session.actorId !== expectedActorId)) {
+  const session = await acknowledgeGrant(origin, received, received, bearer, true, async () => {
+    const verified = await readVerifiedIdentitySession(origin, received.accessToken);
+    if (verified.role !== role || (expectedActorId !== undefined && verified.actorId !== expectedActorId)) {
       throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
     }
-    return session;
+    return verified;
   }, commit, received.sessionExpiresAt);
-  return activeRead(verified, received.accessToken, signal);
+  return publishRead(session, received.accessToken, signal);
 }
 
-// Identity owns the actor, role and session family. The application owns
-// serialized secure storage, quarantine and account-switch admission.
+// Identity owns actor, role and family. The application owns serialized
+// secure storage, quarantine and account switching.
 export async function readPersistentIdentityRole(
   origin: string, bearer: string, refreshToken: string | null, role: IdentityRole,
   signal: AbortSignal, prepareRotation: () => Promise<void>, commit: CredentialHandoff,
@@ -153,13 +162,13 @@ export async function readPersistentIdentityRole(
   }
   if (signal.aborted) throw staleView();
   if (current) {
-    // A bound device must reject a foreign live session before enrollment or rotation.
     if (expectedActorId !== undefined && current.actorId !== expectedActorId) throw staleView();
     if (current.role !== role) throw new IdentityClientError(403, "FORBIDDEN");
     if (!refreshToken) return enrollCurrent(origin, current, bearer, signal, commit);
     const expiry = sessionExpiryMilliseconds(current.sessionExpiresAt);
-    if (expiry !== null && expiry - Date.now() > 120_000) return activeRead(current, bearer, signal);
+    if (expiry !== null && expiry - Date.now() > 120_000) return publishRead(current, bearer, signal);
   }
-  if (!refreshToken) throw new IdentityClientError(401, "UNAUTHORIZED");
-  return rotateVerified(origin, bearer, refreshToken, role, expectedActorId ?? current?.actorId, signal, prepareRotation, commit);
+  if (!refreshToken) throw staleView();
+  return rotateVerified(origin, bearer, refreshToken, role, expectedActorId ?? current?.actorId,
+    signal, prepareRotation, commit);
 }
