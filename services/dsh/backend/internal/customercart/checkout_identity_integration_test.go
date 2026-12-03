@@ -114,30 +114,44 @@ func TestIsolatedRealIdentityAndCheckoutIntent(t *testing.T) {
 	}
 
 	const identityOrigin = "http://127.0.0.1:13302"
-	proc := exec.CommandContext(ctx, binary)
-	proc.Env = append(os.Environ(), "BTHWANI_ISOLATED_TEST_MODE=true", "BTHWANI_ISOLATED_CONTAINER_MODE=false", "IDENTITY_DB_SCHEMA="+identitySchema,
-		"IDENTITY_TEST_DATABASE_URL="+identityDSN, "IDENTITY_DEV_LISTEN_ADDR=127.0.0.1:13302")
-	proc.Stdout, proc.Stderr = io.Discard, io.Discard
-	if err := proc.Start(); err != nil {
-		t.Fatal("real Identity fixture could not start")
-	}
-	defer func() { _ = proc.Process.Kill(); _ = proc.Wait() }()
 	identity, err := identityaccess.NewIdentitySessionHTTP(identityOrigin)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ready := false
-	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); {
-		actor, e := identity.ResolveCurrentSession(ctx, tokenA)
-		if e == nil && actor.Subject == a && actor.Role == identityaccess.CustomerRole {
-			ready = true
-			break
+	// Own each process explicitly: wait for termination before restarting
+	// on the same isolated endpoint, and register cleanup for failures.
+	startIdentity := func(token string) func() {
+		t.Helper()
+		proc := exec.CommandContext(ctx, binary)
+		proc.Env = append(os.Environ(), "BTHWANI_ISOLATED_TEST_MODE=true", "BTHWANI_ISOLATED_CONTAINER_MODE=false", "IDENTITY_DB_SCHEMA="+identitySchema,
+			"IDENTITY_TEST_DATABASE_URL="+identityDSN, "IDENTITY_DEV_LISTEN_ADDR=127.0.0.1:13302")
+		proc.Stdout, proc.Stderr = io.Discard, io.Discard
+		if err := proc.Start(); err != nil {
+			t.Fatal("real Identity fixture could not start")
 		}
-		time.Sleep(60 * time.Millisecond)
-	}
-	if !ready {
+		stopped := false
+		stop := func() {
+			if stopped {
+				return
+			}
+			stopped = true
+			if err := proc.Process.Kill(); err != nil {
+				t.Errorf("Identity process termination failed: %v", err)
+			}
+			_ = proc.Wait()
+		}
+		t.Cleanup(stop)
+		for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); {
+			actor, e := identity.ResolveCurrentSession(ctx, token)
+			if e == nil && actor.Subject == a && actor.Role == identityaccess.CustomerRole {
+				return stop
+			}
+			time.Sleep(60 * time.Millisecond)
+		}
 		t.Fatal("real Identity did not verify synthetic Customer")
+		return stop
 	}
+	stopIdentity := startIdentity(tokenA)
 
 	openDSH := func() *httptest.Server {
 		t.Helper()
@@ -203,6 +217,25 @@ func TestIsolatedRealIdentityAndCheckoutIntent(t *testing.T) {
 	if err := identityDB.QueryRowContext(ctx, "SELECT revoked_at IS NOT NULL FROM "+identitySchema+".auth_sessions WHERE token_digest=$1", digestA[:]).Scan(&revoked); err != nil || !revoked {
 		t.Fatal("Identity revocation not durable")
 	}
+	// An unavailable Identity is not an authorization decision. During the
+	// actual process outage neither an existing receipt nor a new write
+	// may escape using a previously verified bearer.
+	stopIdentity()
+	const outagePath = "/v1/carts/store-a/checkout-intents/outage-checkout"
+	for _, attempt := range []struct{ method, path, body string }{
+		{"GET", path, ""}, {"POST", path, intentSelection},
+		{"POST", outagePath, intentSelection},
+	} {
+		got := request(server.URL, attempt.method, attempt.path, successor, attempt.body, 503)
+		if string(got) != "{\"error\":\"UNAUTHORIZED_OR_OWNER_UNAVAILABLE\"}\n" {
+			t.Fatal("Identity outage did not fail closed")
+		}
+	}
+	// Restart the actual owner against the same durable Identity database.
+	// The successor may recover the original receipt, not mint a new one.
+	startIdentity(successor)
+	request(server.URL, "GET", outagePath, successor, "", 404)
+	request(server.URL, "GET", path, tokenA, "", 401)
 	server.Close()
 	reopened := openDSH()
 	defer reopened.Close()
@@ -228,5 +261,5 @@ func TestIsolatedRealIdentityAndCheckoutIntent(t *testing.T) {
 	if err := independent.QueryRowContext(ctx, "SELECT stock_units FROM "+dshSchema+".offers WHERE id='offer-a'").Scan(&stock); err != nil || stock != 10 {
 		t.Fatal("pre-quote intent changed inventory")
 	}
-	t.Log("JOINED_CHECKOUT_INTENT_PASS identity_http=true logout=true actor_scope=true exact_recovery=true durable_count=2 stock_unchanged=true")
+	t.Log("JOINED_CHECKOUT_INTENT_PASS identity_http=true logout=true identity_outage=true identity_restart=true actor_scope=true exact_recovery=true durable_count=2 stock_unchanged=true")
 }
