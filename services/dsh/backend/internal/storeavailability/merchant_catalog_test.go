@@ -533,10 +533,11 @@ func TestMerchantCatalogRealPostgresOwnerReadback(t *testing.T) {
 	}
 	newHTTP := command
 	newHTTP.OperationID = "create-draft-http-0002"
-	newHTTP.Name = "HTTP draft"
+	const httpDraftName = "قهوة\uFEFF"
+	newHTTP.Name = "\u0085" + httpDraftName + "\u2003"
 	payloadHTTP, _ := json.Marshal(newHTTP)
 	if code, created := post(string(payloadHTTP)); code != 201 || created.Replay ||
-		created.Offer.StoreID != "catalog-a" || created.Offer.Name != "HTTP draft" ||
+		created.Offer.StoreID != "catalog-a" || created.Offer.Name != httpDraftName ||
 		created.Offer.Published || created.Offer.Available {
 		t.Fatalf("HTTP did not create one unpublished DSH draft: code=%d result=%+v", code, created)
 	}
@@ -627,11 +628,12 @@ func TestMerchantCatalogRealPostgresOwnerReadback(t *testing.T) {
 	if _, e := registrar.EditCatalogDraft(ctx, "synthetic", "catalog-a", draftOfferID, malformed); !errors.Is(e, ErrOperationConflict) {
 		t.Fatalf("same edit operation mutated on retry: %v", e)
 	}
+	const nextName = "مرحلة ثالثة\uFEFF"
 	next := MerchantCatalogDraftEditChange{
-		OperationID: "edit-draft-0003", ExpectedVersion: 2, Name: "مرحلة ثالثة", PriceYER: "3000", StockUnits: 2,
+		OperationID: "edit-draft-0003", ExpectedVersion: 2, Name: "\u0085" + nextName + "\u2003", PriceYER: "3000", StockUnits: 2,
 	}
 	third, e := registrar.EditCatalogDraft(ctx, "synthetic", "catalog-a", draftOfferID, next)
-	if e != nil || third.Replay || third.Offer.DraftVersion != 3 {
+	if e != nil || third.Replay || third.Offer.DraftVersion != 3 || third.Offer.Name != nextName {
 		t.Fatalf("second versioned edit not durable: %+v err=%v", third, e)
 	}
 	replay, e := registrar.EditCatalogDraft(ctx, "synthetic", "catalog-a", draftOfferID, winning)
@@ -649,7 +651,7 @@ func TestMerchantCatalogRealPostgresOwnerReadback(t *testing.T) {
 	e = independent.QueryRowContext(ctx, `SELECT p.name,o.price_yer::text,o.stock_units,o.draft_version
 	 FROM `+schema+`.offers o JOIN `+schema+`.products p ON p.id=o.product_id
 	 WHERE o.id=$1`, draftOfferID).Scan(&durableName, &durablePrice, &durableStock, &durableVersion)
-	if e != nil || durableName != next.Name || durablePrice != next.PriceYER ||
+	if e != nil || durableName != nextName || durablePrice != next.PriceYER ||
 		durableStock != next.StockUnits || durableVersion != 3 {
 		t.Fatalf("independent DSH current edit readback failed: name=%s price=%s stock=%d version=%d err=%v", durableName, durablePrice, durableStock, durableVersion, e)
 	}
@@ -711,11 +713,12 @@ func TestMerchantCatalogRealPostgresOwnerReadback(t *testing.T) {
 	// Verify both historical transitions independently, including the old values
 	// from the locked version rather than a later read of the current Offer.
 	for _, entry := range []struct {
-		before MerchantCatalogDraftChange
-		after  MerchantCatalogDraftEditChange
+		before    MerchantCatalogDraftChange
+		after     MerchantCatalogDraftEditChange
+		afterName string
 	}{
-		{command, winning},
-		{MerchantCatalogDraftChange{Name: winning.Name, PriceYER: winning.PriceYER, StockUnits: winning.StockUnits}, next},
+		{command, winning, winning.Name},
+		{MerchantCatalogDraftChange{Name: winning.Name, PriceYER: winning.PriceYER, StockUnits: winning.StockUnits}, next, nextName},
 	} {
 		var oldName, oldPrice, newName, newPrice, auditStore, auditOffer string
 		var oldStock, newStock, expectedVersion, resultVersion int64
@@ -727,7 +730,7 @@ func TestMerchantCatalogRealPostgresOwnerReadback(t *testing.T) {
 		if e != nil || auditStore != "catalog-a" || auditOffer != draftOfferID ||
 			expectedVersion != entry.after.ExpectedVersion || resultVersion != expectedVersion+1 ||
 			oldName != strings.TrimSpace(entry.before.Name) || oldPrice != entry.before.PriceYER ||
-			oldStock != entry.before.StockUnits || newName != entry.after.Name ||
+			oldStock != entry.before.StockUnits || newName != entry.afterName ||
 			newPrice != entry.after.PriceYER || newStock != entry.after.StockUnits {
 			t.Fatalf("durable audit transition mismatch for %s: %v", entry.after.OperationID, e)
 		}
@@ -774,7 +777,7 @@ func TestMerchantCatalogRealPostgresOwnerReadback(t *testing.T) {
 		return result.Code, value
 	}
 	editBody, _ := json.Marshal(next)
-	if status, retried := patch("/v1/stores/catalog-a/catalog/"+draftOfferID, string(editBody)); status != 200 || !retried.Replay || retried.Offer.DraftVersion != 3 {
+	if status, retried := patch("/v1/stores/catalog-a/catalog/"+draftOfferID, string(editBody)); status != 200 || !retried.Replay || retried.Offer.DraftVersion != 3 || retried.Offer.Name != nextName {
 		t.Fatalf("HTTP edit retry failed: status=%d result=%+v", status, retried)
 	}
 	if status, _ := patch("/v1/stores/catalog-a/catalog/"+draftOfferID,

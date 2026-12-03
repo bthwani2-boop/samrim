@@ -157,6 +157,30 @@ const edited = {
 };
 const editedOffer = { ...draftOffer, name: edited.name, priceYer: edited.priceYer,
   stockUnits: edited.stockUnits, draftVersion: 2 };
+
+test("draft create and edit bind receipts to the owner's Unicode whitespace rules", async t => {
+  const name = "قهوة\uFEFF";
+  const inputName = `\u0085${name}\u2003`;
+  const endpoint = "http://127.0.0.1:3202";
+  const request = t.mock.method(globalThis, "fetch", async (_url, init) => {
+    assert.equal(JSON.parse(init.body).name, inputName);
+    const create = init.method === "POST";
+    return Response.json({ offer: { ...(create ? draftOffer : editedOffer), name }, replay: false }, {
+      status: create ? 201 : 200, headers: { "Cache-Control": "no-store" },
+    });
+  });
+  assert.equal((await createMerchantCatalogDraft(endpoint, "store-a", fixtureBearer, { ...draftCommand, name: inputName })).offer.name, name);
+  assert.equal((await updateMerchantCatalogDraft(endpoint, "store-a", "of-new", fixtureBearer, { ...edited, name: inputName })).offer.name, name);
+  for (const invalid of ["\u0085", "ق\u0081هوة", "قهوة\uD800"]) {
+    const create = { ...draftCommand, name: invalid };
+    const edit = { ...edited, name: invalid };
+    assert.equal(validMerchantCatalogDraft(create), false);
+    assert.equal(validMerchantCatalogDraftEdit(edit), false);
+    await assert.rejects(createMerchantCatalogDraft(endpoint, "store-a", fixtureBearer, create), { code: "INVALID_STORE_DRAFT" });
+    await assert.rejects(updateMerchantCatalogDraft(endpoint, "store-a", "of-new", fixtureBearer, edit), { code: "INVALID_STORE_DRAFT" });
+  }
+  assert.equal(request.mock.callCount(), 2);
+});
 test("private merchant draft edit targets exact Store/Offer with CAS and authenticated bearer", async t => {
   let calls = 0;
   t.mock.method(globalThis, "fetch", async (url, init) => {

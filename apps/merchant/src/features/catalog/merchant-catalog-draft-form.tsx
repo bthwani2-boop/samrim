@@ -1,4 +1,4 @@
-import { type MerchantCatalogDraftChange, type MerchantCatalogDraftEditChange, type MerchantCatalogOffer, validMerchantCatalogDraft, validMerchantCatalogDraftEdit } from "@bthwani/dsh";
+import { type MerchantCatalogDraftChange, type MerchantCatalogDraftEditChange, type MerchantCatalogOffer, normalizeMerchantCatalogDraftName, validMerchantCatalogDraft, validMerchantCatalogDraftEdit } from "@bthwani/dsh";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { CryptoDigestAlgorithm, digestStringAsync, randomUUID } from "expo-crypto";
 import * as SecureStore from "expo-secure-store";
@@ -111,7 +111,7 @@ export default function MerchantCatalogDraftForm({ actorId, storeId, onCreated, 
   const normalizedPrice = digits(price).trim();
   const parsedStock = /^[0-9]{1,10}$/.test(rawStock) ? Number(rawStock) : -1;
   const proposed: MerchantCatalogDraftChange = {
-    operationId: "preview-draft-0001", name: focused && draft ? draft.name : name.trim(),
+    operationId: "preview-draft-0001", name: focused && draft ? draft.name : normalizeMerchantCatalogDraftName(name),
     priceYer: normalizedPrice, stockUnits: parsedStock,
   };
   const proposedEdit = draft ? { ...proposed, expectedVersion: draft.draftVersion } : null;
@@ -135,22 +135,29 @@ export default function MerchantCatalogDraftForm({ actorId, storeId, onCreated, 
       const claim = await withMutationRecoveryLock(Platform.OS, key, async () => {
         const stored = await readAttempt(key, editing);
         const expectedVersion = stored?.expectedVersion ?? proposedEdit?.expectedVersion ?? null;
-        const fingerprint = await digest(JSON.stringify([values.name, values.priceYer, values.stockUnits, expectedVersion]));
+        const fingerprintFor = (candidate: string) => digest(JSON.stringify([candidate, values.priceYer, values.stockUnits, expectedVersion]));
+        const fingerprint = await fingerprintFor(values.name);
         if (controller.signal.aborted) return null;
         // If another tab already cleared our restored attempt, refresh the
         // catalogue instead of issuing a new ID for the same uncertain write.
         if (recovery.attempt && stored?.operationId !== recovery.attempt.operationId) {
-          return { attempt: stored, matches: false };
+          return { attempt: stored, matchedName: null };
         }
-        if (stored) return { attempt: stored, matches: stored.fingerprint === fingerprint };
+        if (stored) {
+          if (stored.fingerprint === fingerprint) return { attempt: stored, matchedName: values.name };
+          // Existing recovery records may have been fingerprinted with JavaScript trim.
+          const previousName = !pending && !focused ? name.trim() : values.name;
+          const matchesPrevious = previousName !== values.name && await fingerprintFor(previousName) === stored.fingerprint;
+          return { attempt: stored, matchedName: matchesPrevious ? previousName : null };
+        }
         const attempt = { operationId: randomUUID(), fingerprint, expectedVersion };
         await writeAttempt(key, attempt);
-        return { attempt, matches: true };
+        return { attempt, matchedName: values.name };
       });
       if (controller.signal.aborted || !claim) return;
-      const { attempt, matches } = claim;
+      const { attempt, matchedName } = claim;
       setRecovery({ key, attempt });
-      if (!attempt || !matches) {
+      if (!attempt || matchedName === null) {
         setPending(null);
         setMessage(attempt
           ? focused ? "تختلف القيم عن المحاولة السابقة. أدخل القيم نفسها أو عد إلى تعديل المسودة الكامل." : "تختلف القيم عن المحاولة السابقة. أدخل القيم نفسها لإعادة التأكيد لدى DSH."
@@ -159,7 +166,7 @@ export default function MerchantCatalogDraftForm({ actorId, storeId, onCreated, 
         return;
       }
       const change: MerchantCatalogDraftChange = {
-        operationId: attempt.operationId, name: values.name,
+        operationId: attempt.operationId, name: matchedName,
         priceYer: values.priceYer, stockUnits: values.stockUnits,
       };
       const edit = attempt.expectedVersion === null ? null : { ...change, expectedVersion: attempt.expectedVersion };

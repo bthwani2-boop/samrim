@@ -43,7 +43,7 @@ function validOffer(value: unknown, storeId: string): value is MerchantCatalogOf
     v.storeId === storeId &&
     typeof v.productId === "string" && v.productId.length > 0 && v.productId.length <= 128 &&
     typeof v.variantId === "string" && v.variantId.length > 0 && v.variantId.length <= 128 &&
-    typeof v.name === "string" && v.name.trim().length > 0 &&
+    typeof v.name === "string" && normalizeMerchantCatalogDraftName(v.name).length > 0 &&
     [...v.name].length <= 160 &&
     typeof v.priceYer === "string" && money.test(v.priceYer) &&
     BigInt(v.priceYer) <= 9223372036854775807n &&
@@ -154,12 +154,17 @@ export type MerchantCatalogDraftResult = Readonly<{
 }>;
 const operation = /^[A-Za-z0-9._-]{8,128}$/;
 
+export function normalizeMerchantCatalogDraftName(name: string): string {
+  // The DSH draft writer uses Go strings.TrimSpace, which uses Unicode White_Space.
+  return name.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "");
+}
+
 export function validMerchantCatalogDraft(input: MerchantCatalogDraftChange): boolean {
   if (!input || typeof input.name !== "string" || typeof input.operationId !== "string") return false;
-  const name = input.name.trim();
+  const name = normalizeMerchantCatalogDraftName(input.name);
   return operation.test(input.operationId) &&
     name.length > 0 && [...name].length <= 160 &&
-    ![...name].some(char => { const code = char.codePointAt(0) ?? 0; return code < 32 || code === 127; }) &&
+    !/[\p{Cc}\p{Cs}]/u.test(name) &&
     typeof input.priceYer === "string" && /^[1-9][0-9]{0,18}$/.test(input.priceYer) &&
     BigInt(input.priceYer) <= 9223372036854775807n &&
     typeof input.stockUnits === "number" && Number.isInteger(input.stockUnits) &&
@@ -174,7 +179,7 @@ export function parseMerchantCatalogDraftResult(
     throw new DshPublicError(502, "OPERATION_RESULT_UNKNOWN");
   }
   const offer = value.offer;
-  if (offer.name !== input.name.trim() ||
+  if (offer.name !== normalizeMerchantCatalogDraftName(input.name) ||
     offer.priceYer !== input.priceYer || offer.stockUnits !== input.stockUnits ||
     offer.draftVersion !== 1 || offer.published || offer.available || offer.productActive ||
     offer.variantSellable || offer.requiredAttributesValid) {
@@ -215,7 +220,7 @@ export function parseMerchantCatalogDraftEditResult(
   const offer = value.offer;
   if (offer.id !== offerId ||
     offer.draftVersion !== input.expectedVersion + 1 ||
-    offer.name !== input.name.trim() ||
+    offer.name !== normalizeMerchantCatalogDraftName(input.name) ||
     offer.priceYer !== input.priceYer || offer.stockUnits !== input.stockUnits ||
     offer.published || offer.available || offer.productActive ||
     offer.variantSellable || offer.requiredAttributesValid) {
