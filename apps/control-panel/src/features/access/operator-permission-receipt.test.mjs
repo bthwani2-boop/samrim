@@ -49,3 +49,46 @@ test("only documented status and code pairs establish definitive presentation re
     [400, null], [400, []],
   ]) assert.equal(await read(json(value, status)), "unknown");
 });
+
+test("receipt framing rejects malformed bytes, ambiguous names, and wrong declared length", async () => {
+  const media = { ...headers, "Content-Type": "application/json" };
+  const bytes = new TextEncoder().encode(JSON.stringify(receipt));
+  const cases = [
+    new Response(Uint8Array.of(0xff), { headers: media }),
+    new Response(Uint8Array.of(0xef, 0xbb, 0xbf, ...bytes), { headers: media }),
+    new Response(bytes, { headers: { "Content-Type": "application/json" } }),
+    new Response(bytes, { headers: { ...media, "Content-Length": String(bytes.length + 1) } }),
+    new Response('{"permission":"operations","state":"ACTIVE","version":1,"ver\\u0073ion":1}', { headers: media }),
+    json({ permission: "operations", state: "ACTIVE", other: 1 }),
+    json({ other: "INVALID_REQUEST" }, 400),
+  ];
+  for (const response of cases) {
+    assert.equal(await read(response), "unknown");
+    assert.equal(response.body.locked, false);
+  }
+});
+
+test("a stalled or interrupted receipt releases its stream and never confirms", { timeout: 5000 }, async () => {
+  const media = { ...headers, "Content-Type": "application/json" };
+  for (const interrupted of [true, false]) {
+    const controller = new AbortController();
+    let cancelled = 0;
+    const started = Promise.withResolvers();
+    const response = new Response(new ReadableStream({
+      start(stream) { stream.enqueue(new TextEncoder().encode(JSON.stringify(receipt))); },
+      pull() { started.resolve(); },
+      cancel() { cancelled++; },
+    }), { headers: media });
+    const result = read(response, command, controller.signal, performance.now() + (interrupted ? 3000 : 100));
+    await started.promise;
+    if (interrupted) controller.abort();
+    assert.equal(await result, "unknown");
+    assert.equal(cancelled, 1);
+    assert.equal(response.body.locked, false);
+  }
+  const broken = new Response(new ReadableStream({
+    pull(stream) { stream.error(new Error("Synthetic response interrupted")); },
+  }), { headers: media });
+  assert.equal(await read(broken), "unknown");
+  assert.equal(broken.body.locked, false);
+});
