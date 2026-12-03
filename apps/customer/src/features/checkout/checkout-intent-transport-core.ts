@@ -1,14 +1,18 @@
-import { type CustomerCheckoutIntentReceipt, type CustomerCheckoutReviewInput, captureCustomerCheckoutReviewInput, DshPublicError, isPublicId, parseCustomerCheckoutIntentReceipt } from "@bthwani/dsh";
+import { type CustomerCheckoutIntentPage, type CustomerCheckoutIntentReceipt, type CustomerCheckoutReviewInput, captureCustomerCheckoutReviewInput, DshPublicError, isPublicId, parseCustomerCheckoutIntentPage, parseCustomerCheckoutIntentReceipt } from "@bthwani/dsh";
 import { isIdentityActorId } from "@bthwani/identity";
 
 type IntentOutcome = { kind: "recorded"; receipt: CustomerCheckoutIntentReceipt } |
+  { kind: "directory"; page: CustomerCheckoutIntentPage } |
   { kind: "not-found" | "conflict" | "unavailable" | "signed-out" };
 export type CheckoutIntentState = { kind: "recorded"; receipt: CustomerCheckoutIntentReceipt; expiresAt: number } |
   { kind: "not-found" | "conflict"; expiresAt: number } |
   { kind: "unknown" | "unavailable" | "signed-out" };
+export type CheckoutIntentDirectoryState = { kind: "directory"; page: CustomerCheckoutIntentPage; expiresAt: number } |
+  { kind: "unavailable" | "signed-out" };
+type Directory = Readonly<{ after: string | undefined }>;
 type Verified = { outcome: IntentOutcome; expiresAt: number } | { kind: "signed-out" | "unavailable" };
 type Exchange = (actor: string, store: string, operation: string, input: CustomerCheckoutReviewInput | undefined,
-  signal: AbortSignal, dispatch: () => void) => Promise<Verified>;
+  signal: AbortSignal, dispatch: () => void, directory?: Directory) => Promise<Verified>;
 
 export function intentFailure(error: unknown): IntentOutcome {
   if (error instanceof DshPublicError) {
@@ -22,10 +26,11 @@ export function intentFailure(error: unknown): IntentOutcome {
 // resolves an earlier write. Never generate or silently retry a new operation.
 export function createCheckoutIntentTransport(exchange: Exchange) {
   async function execute(actor: string, store: string, operation: string,
-    input: CustomerCheckoutReviewInput | undefined, caller: AbortSignal): Promise<CheckoutIntentState> {
+        input: CustomerCheckoutReviewInput | undefined, caller: AbortSignal, directory?: Directory): Promise<CheckoutIntentState | CheckoutIntentDirectoryState> {
+    const valid = (value: unknown): value is string => typeof value === "string" &&
+      value.length >= 8 && value.length <= 128 && !/[^A-Za-z0-9._-]/.test(value);
     if (caller.aborted || !isIdentityActorId(actor) || !isPublicId(store) ||
-      typeof operation !== "string" || operation.length < 8 || operation.length > 128 ||
-      /[^A-Za-z0-9._-]/.test(operation)) return { kind: "unavailable" };
+      (directory ? directory.after !== undefined && !valid(directory.after) : !valid(operation))) return { kind: "unavailable" };
     const submitted = captureCustomerCheckoutReviewInput(input);
     if (input !== undefined && submitted === undefined) return { kind: "unavailable" };
     const cutoff = performance.now() + 12000;
@@ -42,11 +47,16 @@ export function createCheckoutIntentTransport(exchange: Exchange) {
       const pending = exchange(actor, store, operation, submitted, signal, () => {
         if (!current()) throw Error("CHECKOUT_INTENT_DEADLINE");
         dispatched = submitted !== undefined;
-      }).then((verified): CheckoutIntentState => {
+      }, directory).then((verified): CheckoutIntentState | CheckoutIntentDirectoryState => {
         if (!current()) return uncertain();
         if ("kind" in verified) return dispatched ? uncertain() : verified;
         const { outcome, expiresAt } = verified;
         if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) return uncertain();
+        if (directory) {
+          if (outcome.kind !== "directory") return uncertain();
+          const page = parseCustomerCheckoutIntentPage(outcome.page, actor, store, directory.after);
+          return { kind: "directory", page, expiresAt };
+        }
         if (outcome.kind === "recorded") {
           const receipt = parseCustomerCheckoutIntentReceipt(outcome.receipt, actor, store, operation, submitted);
           return { kind: "recorded", receipt, expiresAt };
@@ -59,10 +69,18 @@ export function createCheckoutIntentTransport(exchange: Exchange) {
     } catch { return uncertain(); }
     finally { signal.removeEventListener("abort", stop); }
   }
+  async function exact(actor: string, store: string, operation: string, input: CustomerCheckoutReviewInput | undefined, signal: AbortSignal): Promise<CheckoutIntentState> {
+    const result = await execute(actor, store, operation, input, signal);
+    return result.kind === "directory" ? { kind: "unavailable" } : result;
+  }
   return {
     recordCheckoutIntent: (actor: string, store: string, operation: string, input: CustomerCheckoutReviewInput, signal: AbortSignal) =>
-      execute(actor, store, operation, input, signal),
+      exact(actor, store, operation, input, signal),
     readCheckoutIntent: (actor: string, store: string, operation: string, signal: AbortSignal) =>
-      execute(actor, store, operation, undefined, signal),
+      exact(actor, store, operation, undefined, signal),
+    async listCheckoutIntents(actor: string, store: string, after: string | undefined, signal: AbortSignal): Promise<CheckoutIntentDirectoryState> {
+      const result = await execute(actor, store, "", undefined, signal, { after });
+      return result.kind === "directory" ? result : { kind: result.kind === "signed-out" ? "signed-out" : "unavailable" };
+    },
   };
 }

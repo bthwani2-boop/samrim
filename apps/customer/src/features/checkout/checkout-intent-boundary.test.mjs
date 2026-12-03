@@ -25,7 +25,7 @@ async function listen(t, handler) {
   t.after(() => { server.closeAllConnections(); return new Promise(resolve => server.close(resolve)); });
   return "http://127.0.0.1:" + server.address().port;
 }
-async function owners(t) {
+async function owners(t, expectedPath = "/v1/carts/store-a/checkout-intents/" + operationId) {
   let status = 200, value = receipt, revoked = false, revokeAfter = false, identityStatus = 200, identityActor = actorId, afterActor = actorId;
   const calls = [];
   const send = (res, code, data) => {
@@ -43,7 +43,7 @@ async function owners(t) {
     return send(res, 200, { actorId: calls.length ? afterActor : identityActor, role: "customer", sessionExpiresAt: new Date(Date.now() + 120000).toISOString() });
   });
   const owner = await listen(t, async (req, res) => {
-    assert.equal(req.url, "/v1/carts/store-a/checkout-intents/" + operationId);
+    assert.equal(req.url, expectedPath);
     assert.equal(req.headers.authorization, "Bearer " + token);
     let body = "";
     for await (const chunk of req) body += chunk;
@@ -139,4 +139,29 @@ test("actor changes during readback deny the receipt", async t => {
   state.changeActor();
   await check(await GET(request("GET")), 401, { error: "UNAUTHORIZED" });
   assert.equal(state.calls.length, 1);
+});
+
+test("directory uses only scoped owner GET and exact cursor", async t => {
+  const state = await owners(t, "/v1/carts/store-a/checkout-intents?after=intent-operation");
+  const page = { actorId, storeId, intents: [] };
+  state.set(200, page);
+  await check(await GET(request("GET", input, {}, "?storeId=store-a&after=intent-operation")), 200, page);
+  for (const search of ["?storeId=store-a&after=short", query + "&after=intent-operation",
+    "?storeId=store-a&after=intent-operation&after=other-operation", "?storeId=store-a&extra=1"]) {
+    assert.equal((await GET(request("GET", input, {}, search))).status, 400);
+  }
+  assert.equal((await POST(request("POST", input, {}, "?storeId=store-a"))).status, 400);
+  assert.equal(state.calls.length, 1);
+  state.set(200, { ...page, actorId: "other" });
+  await check(await GET(request("GET", input, {}, "?storeId=store-a&after=intent-operation")), 503, { error: "OWNER_UNAVAILABLE" });
+  state.set(404, { error: "CHECKOUT_INTENT_NOT_FOUND" });
+  await check(await GET(request("GET", input, {}, "?storeId=store-a&after=intent-operation")), 503, { error: "OWNER_UNAVAILABLE" });
+});
+test("first directory page is not an exact receipt and cannot survive revocation", async t => {
+  const state = await owners(t, "/v1/carts/store-a/checkout-intents");
+  const page = { actorId, storeId, intents: [receipt] };
+  state.set(200, page);
+  await check(await GET(request("GET", input, {}, "?storeId=store-a")), 200, page);
+  state.revoke();
+  await check(await GET(request("GET", input, {}, "?storeId=store-a")), 401, { error: "UNAUTHORIZED" });
 });
