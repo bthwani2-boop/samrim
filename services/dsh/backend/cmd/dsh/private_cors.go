@@ -2,11 +2,14 @@ package main
 
 import (
 	"net/http"
+	"path"
 	"strings"
+
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/browseraccess"
 )
 
-// Private browser transport derives preflight admission from the actual
-// mounted owner. Handlers that cannot prove a route never admit preflight.
+// Private browser transport derives preflight admission from the mounted
+// owner. No synthetic request enters authentication or domain execution.
 type ownerRouteAdmission interface {
 	AllowsMethod(*http.Request, string) bool
 }
@@ -30,42 +33,52 @@ func admitsOwnerMethod(next http.Handler, r *http.Request, method string) bool {
 	}
 }
 
+// This is a bearer-only browser boundary. Origin admission is not actor
+// authority; actual domain handlers still verify the current bearer, role
+// and resource scope. A denied preflight never advertises a CORS grant.
 func privateOwnerCORS(next http.Handler, origins map[string]bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		headers := w.Header()
 		headers.Set("Cache-Control", "no-store")
-		headers.Set("Vary", "Origin, Access-Control-Request-Method, Access-Control-Request-Headers")
+		headers.Set("Vary", browseraccess.PreflightVary)
 		supplied := r.Header.Values("Origin")
-		if len(supplied) == 0 {
-			next.ServeHTTP(w, r)
-			return
-		}
-		if len(supplied) != 1 || supplied[0] == "" || supplied[0] == "null" || !origins[supplied[0]] {
-			w.WriteHeader(http.StatusForbidden)
-			return
-		}
-		headers.Set("Access-Control-Allow-Origin", supplied[0])
-		if r.Method != http.MethodOptions {
-			next.ServeHTTP(w, r)
-			return
-		}
 		requested := r.Header.Values("Access-Control-Request-Method")
-		if len(requested) != 1 || !admitsOwnerMethod(next, r, requested[0]) {
-			w.WriteHeader(http.StatusForbidden)
+		fields := r.Header.Values("Access-Control-Request-Headers")
+		privateNetwork := r.Header.Values("Access-Control-Request-Private-Network")
+		deny := func() { w.WriteHeader(http.StatusForbidden) }
+
+		if len(supplied) == 0 {
+			if len(requested)+len(fields)+len(privateNetwork) != 0 {
+				deny()
+				return
+			}
+			next.ServeHTTP(w, r)
 			return
 		}
-		for _, value := range r.Header.Values("Access-Control-Request-Headers") {
-			for _, part := range strings.Split(value, ",") {
-				switch strings.ToLower(strings.TrimSpace(part)) {
-				case "authorization", "content-type":
-				default:
-					w.WriteHeader(http.StatusForbidden)
-					return
-				}
-			}
+		origin := browseraccess.Origin(r, origins)
+		if origin == "" || len(r.Header.Values("Cookie")) != 0 || len(privateNetwork) != 0 ||
+			r.URL.RawPath != "" || r.URL.Path != path.Clean(r.URL.Path) || r.URL.ForceQuery ||
+			r.URL.Fragment != "" {
+			deny()
+			return
 		}
-		headers.Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
-		headers.Set("Access-Control-Allow-Methods", requested[0])
-		w.WriteHeader(http.StatusNoContent)
+		if r.Method == http.MethodOptions {
+			method, ok := browseraccess.Preflight(r, "authorization", "content-type")
+			if !ok || !admitsOwnerMethod(next, r, method) {
+				deny()
+				return
+			}
+			headers.Set("Access-Control-Allow-Origin", origin)
+			headers.Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
+			headers.Set("Access-Control-Allow-Methods", method)
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		if len(requested)+len(fields) != 0 {
+			deny()
+			return
+		}
+		headers.Set("Access-Control-Allow-Origin", origin)
+		next.ServeHTTP(w, r)
 	})
 }

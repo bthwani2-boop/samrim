@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/browseraccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/storeavailability"
 	"github.com/lib/pq"
@@ -169,18 +170,14 @@ func matchPublicRoute(path string) (publicRoute, bool) {
 	return route, true
 }
 
-func (s *Server) publicOrigin(r *http.Request) string {
-	origins := r.Header.Values("Origin")
-	if len(origins) == 1 && origins[0] != "" && origins[0] != "null" && s.AllowedOrigins[origins[0]] {
-		return origins[0]
-	}
-	return ""
-}
-
 // Read framing and query admission are shared by readiness, dispatch and
 // preflight. Only routes with documented selectors admit a query.
 func publicReadEnvelope(r *http.Request, kind publicRouteKind) bool {
-	if r.ContentLength != 0 || len(r.TransferEncoding) != 0 || r.URL.ForceQuery {
+	return r.ContentLength == 0 && len(r.TransferEncoding) == 0 && publicReadTarget(r, kind)
+}
+
+func publicReadTarget(r *http.Request, kind publicRouteKind) bool {
+	if r.URL.ForceQuery {
 		return false
 	}
 	switch kind {
@@ -196,21 +193,15 @@ func publicReadEnvelope(r *http.Request, kind publicRouteKind) bool {
 // Preflight describes only an admitted public GET and its supported headers;
 // it never enters an owner transaction or grants access to private routes.
 func publicPreflight(w http.ResponseWriter, r *http.Request, route publicRoute, matched bool, origin string) {
-	w.Header().Set("Vary", "Origin, Access-Control-Request-Method, Access-Control-Request-Headers")
-	requested := r.Header.Values("Access-Control-Request-Method")
-	if !matched || origin == "" || len(requested) != 1 || requested[0] != http.MethodGet || !publicReadEnvelope(r, route.kind) {
+	w.Header().Set("Vary", browseraccess.PreflightVary)
+	if !matched || origin == "" || !publicReadTarget(r, route.kind) {
 		errorJSON(w, http.StatusForbidden, "ORIGIN_NOT_ALLOWED")
 		return
 	}
-	for _, value := range r.Header.Values("Access-Control-Request-Headers") {
-		for _, part := range strings.Split(value, ",") {
-			switch strings.ToLower(strings.TrimSpace(part)) {
-			case "accept", "content-type":
-			default:
-				errorJSON(w, http.StatusForbidden, "ORIGIN_NOT_ALLOWED")
-				return
-			}
-		}
+	method, ok := browseraccess.Preflight(r, "accept", "content-type")
+	if !ok || method != http.MethodGet {
+		errorJSON(w, http.StatusForbidden, "ORIGIN_NOT_ALLOWED")
+		return
 	}
 	w.Header().Set("Access-Control-Allow-Origin", origin)
 	w.Header().Set("Access-Control-Allow-Methods", http.MethodGet)
@@ -227,7 +218,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("Vary", "Origin")
-	origin := s.publicOrigin(r)
+	origin := browseraccess.Origin(r, s.AllowedOrigins)
 	bounded := len(r.URL.RawQuery) <= 4096 && len(path) <= 400
 	var route publicRoute
 	var matched bool
