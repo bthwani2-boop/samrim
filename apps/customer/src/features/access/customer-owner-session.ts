@@ -1,4 +1,4 @@
-import { DshPublicError } from "@bthwani/dsh";
+import { DshPublicError, isolatedNativeDshOrigin } from "@bthwani/dsh";
 import { discardResponse, readBoundedJSON } from "@bthwani/http-json";
 import { IdentityClientError, identitySessionExpiryMilliseconds, isIdentityActorId, type VerifiedIdentitySession } from "@bthwani/identity";
 import type { createCustomerNativeSession } from "./customer-native-session.ts";
@@ -88,17 +88,6 @@ async function verify(admission: Admission, signal: AbortSignal, actor?: string)
   requireLive(sessionExpiry(session));
   return session;
 }
-function isolatedOrigin(config: ReturnType<NativeOwnerDependencies["configuration"]>): string {
-  const { platform, isDevice, identityOrigin: identity, dshOrigin: dsh } = config;
-  if (platform !== "android" || isDevice !== false || !identity || !dsh ||
-      !/^http:\/\/10\.0\.2\.2:[1-9][0-9]{0,4}$/.test(identity) ||
-      !/^http:\/\/10\.0\.2\.2:[1-9][0-9]{0,4}$/.test(dsh)) throw unavailable();
-  try {
-    const i = new URL(identity), d = new URL(dsh);
-    if (i.origin === identity && d.origin === dsh && i.port !== d.port) return dsh;
-  } catch { /* Reject malformed configuration. */ }
-  throw unavailable();
-}
 export function createNativeCustomerOwner(dependencies: NativeOwnerDependencies) {
   function verifySession(signal: AbortSignal, actor?: string) {
     return run(signal, false, lifetime => verify(dependencies.readAdmission, lifetime, actor), sessionExpiry);
@@ -108,7 +97,9 @@ export function createNativeCustomerOwner(dependencies: NativeOwnerDependencies)
     operation: (owner: string, bearer: string, actor: string, lifetime: AbortSignal) => Promise<T>,
   ) {
     return run(signal, mutation, async (lifetime, dispatch) => {
-      const origin = isolatedOrigin(dependencies.configuration());
+      const { platform, isDevice, identityOrigin, dshOrigin } = dependencies.configuration();
+      const origin = isolatedNativeDshOrigin(platform, isDevice, identityOrigin, dshOrigin);
+      if (origin === null) throw unavailable();
       const before = await verify(dependencies.readAdmission, lifetime, expected);
       const initialExpiry = requireLive(sessionExpiry(before));
       const result = await dependencies.withRead(lifetime, bearer => {

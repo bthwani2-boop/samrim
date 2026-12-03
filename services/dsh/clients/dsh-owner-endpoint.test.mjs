@@ -207,3 +207,24 @@ test("real loopback HTTP preserves the selected owner route and denies undeclare
     method: "GET", target: `/v1/operators/captain-interest?${expected}`, bearer: `Bearer ${bearer}`,
   }]);
 });
+
+test("isolated owner operations reject noncanonical origins without coercion", async t => {
+  const { listCurrentCustomerCarts, listCurrentCustomerOrders, listCurrentMerchantStoreOrders, readOrderPreparation } = await import("./index.ts");
+  let coercions = 0;
+  const object = { toString() { coercions++; return "http://127.0.0.1:3202"; } };
+  const calls = t.mock.method(globalThis, "fetch", async () => { throw new Error("unexpected dispatch"); });
+  const bearer = "A".repeat(43);
+  const order = "order-00000000000000000000000000000001";
+  for (const origin of [object, ["http://127.0.0.1:3202"], "http://127.0.0.1:80", "http://10.0.2.2:65536", "http://10.0.2.2:03202", "http://localhost:3202", "http://10.0.2.2:3202/", "https://outside.invalid"]) {
+    for (const read of [
+      () => listCurrentCustomerCarts(origin, bearer, "customer-a"),
+      () => listCurrentCustomerOrders(origin, bearer, "customer-a"),
+      () => listCurrentMerchantStoreOrders(origin, bearer, "customer-a", "store-a"),
+      () => readOrderPreparation(origin, bearer, "store-a", order),
+    ]) {
+      await assert.rejects(read, { status: 503, code: "OWNER_UNAVAILABLE" });
+    }
+  }
+  assert.equal(coercions, 0);
+  assert.equal(calls.mock.callCount(), 0);
+});

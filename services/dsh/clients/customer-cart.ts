@@ -1,6 +1,6 @@
 import { isIdentityActorId, isIdentityCredential } from "@bthwani/identity";
 /** DSH owns Customer Cart drafts; neither the SDK nor UI can author price or Order truth. */
-import { DshPublicError, isPublicId } from "./client-core.ts";
+import { DshPublicError, isIsolatedDshOrigin, isPublicId } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { exactOwnerKeys, ownerList, ownerRecord } from "./owner-data.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
@@ -184,8 +184,7 @@ function pathForCart(origin: string, storeId: string, method: "GET" | "PUT" | "E
   expectedVersion?: number): string {
   // The current Cart capability is explicitly limited to the admitted local
   // owner, including the Android development bridge. Keep that boundary.
-  const safe = typeof origin === "string" && /^http:\/\/(?:127\.0\.0\.1|10\.0\.2\.2):([1-9][0-9]{0,4})$/.exec(origin);
-  if (!safe || Number(safe[1]) > 65535 || !isPublicId(storeId)) {
+  if (!isIsolatedDshOrigin(origin) || !isPublicId(storeId)) {
     throw new DshCartError(503, "OWNER_UNAVAILABLE");
   }
   const operation = method === "GET" ? dshOperations.getCurrentCustomerCart

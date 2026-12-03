@@ -1,5 +1,5 @@
 import {
-  type CustomerCartChange, DshCartError, readCurrentCustomerCart,
+  type CustomerCartChange, DshCartError, isolatedNativeDshOrigin, readCurrentCustomerCart,
   readCurrentCustomerCartMerchandiseEstimate, replaceCurrentCustomerCart,
 } from "@bthwani/dsh";
 import { isDevice } from "expo-device";
@@ -9,19 +9,11 @@ import { createCartTransport } from "./cart-transport-core";
 
 export type { CartReadState, MerchandiseEstimateReadState } from "./cart-transport-core";
 
-function origin() {
-  const identity = process.env.EXPO_PUBLIC_BTHWANI_ISOLATED_IDENTITY_ORIGIN;
-  const owner = process.env.EXPO_PUBLIC_BTHWANI_ISOLATED_DSH_ORIGIN;
-  if (Platform.OS !== "android" || isDevice !== false || !identity || !owner ||
-      !/^http:\/\/10\.0\.2\.2:[1-9][0-9]{0,4}$/.test(identity) ||
-      !/^http:\/\/10\.0\.2\.2:[1-9][0-9]{0,4}$/.test(owner)) throw new DshCartError(503, "OWNER_UNAVAILABLE");
-  const i = new URL(identity), d = new URL(owner);
-  if (i.origin !== identity || d.origin !== owner || i.port === d.port) throw new DshCartError(503, "OWNER_UNAVAILABLE");
-  return owner;
-}
 async function execute<T>(actor: string, signal: AbortSignal,
   operation: (origin: string, bearer: string) => Promise<T>, actorOf: (value: T) => string): Promise<T> {
-  const target = origin();
+  const target = isolatedNativeDshOrigin(Platform.OS, isDevice, process.env.EXPO_PUBLIC_BTHWANI_ISOLATED_IDENTITY_ORIGIN,
+    process.env.EXPO_PUBLIC_BTHWANI_ISOLATED_DSH_ORIGIN);
+  if (target === null) throw new DshCartError(503, "OWNER_UNAVAILABLE");
   const result = await withVerifiedNativeCustomerRead(signal, async bearer => {
     try {
       const value = await operation(target, bearer);

@@ -1,4 +1,4 @@
-import { type CustomerCartDirectory, DshPublicError, isPublicId, listCurrentCustomerCarts } from "@bthwani/dsh";
+import { type CustomerCartDirectory, DshPublicError, isolatedNativeDshOrigin, isPublicId, listCurrentCustomerCarts } from "@bthwani/dsh";
 import { IdentityClientError, identitySessionExpiryMilliseconds, type VerifiedIdentitySession } from "@bthwani/identity";
 
 import type { createCustomerNativeSession } from "../access/customer-native-session.ts";
@@ -103,18 +103,7 @@ type NativeBinding = Readonly<{
 
 export function createNativeCartDirectoryTransport(binding: NativeBinding) {
   const { platform, physicalDevice, identity, owner, readAdmission, withRead } = binding;
-  function ownerOrigin(): string | null {
-    if (platform === "android" && physicalDevice === false && identity && owner &&
-        /^http:\/\/10\.0\.2\.2:[1-9][0-9]{0,4}$/.test(identity) &&
-        /^http:\/\/10\.0\.2\.2:[1-9][0-9]{0,4}$/.test(owner)) {
-      try {
-        const i = new URL(identity), d = new URL(owner);
-        if (i.origin === identity && d.origin === owner && i.port !== d.port) return owner;
-      } catch { /* Reject malformed configuration. */ }
-    }
-    return null;
-  }
-  const origin = ownerOrigin();
+  const origin = isolatedNativeDshOrigin(platform, physicalDevice, identity, owner);
 
   // Even a failed DSH read passes through the native session's owner
   // readback, so a commerce refusal cannot impersonate Identity sign-out.

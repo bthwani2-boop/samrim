@@ -1,4 +1,5 @@
 import { decodeHTTPText, discardResponse, HttpBodyError, parseJSONDocument, readBoundedBody } from "@bthwani/http-json";
+import { isolatedIdentityStorageOrigin } from "@bthwani/identity";
 
 /** Shared DSH SDK error, endpoint validation and bounded owner-response decoding. */
 export class DshPublicError extends Error {
@@ -34,6 +35,30 @@ export function configuredOrigin(value: unknown, audience: "owner" | "storefront
     throw new DshPublicError(0, "DSH_ENDPOINT_UNSAFE");
   }
   return root;
+}
+
+/** Exact isolated DSH HTTP origin; never coerce or normalize an input. */
+export function isIsolatedDshOrigin(value: unknown): value is string {
+  if (typeof value !== "string") return false;
+  const match = /^http:\/\/(?:127\.0\.0\.1|10\.0\.2\.2):([1-9][0-9]{0,4})$/.exec(value);
+  if (!match || match[0] !== value) return false;
+  const port = Number(match[1]);
+  return port !== 80 && port <= 65535;
+}
+
+/** Native emulator access requires distinct, canonical Identity and DSH origins. */
+export function isolatedNativeDshOrigin(
+  platform: string,
+  physical: boolean | null | undefined,
+  identity: string | undefined,
+  owner: string | undefined,
+): string | null {
+  if (platform !== "android" || physical !== false ||
+    typeof identity !== "string" || !identity.startsWith("http://10.0.2.2:") ||
+    isolatedIdentityStorageOrigin(identity) !== identity ||
+    !isIsolatedDshOrigin(owner) || !owner.startsWith("http://10.0.2.2:") ||
+    identity === owner) return null;
+  return owner;
 }
 
 /** Compose an owner-relative path without ever resolving untrusted data as
