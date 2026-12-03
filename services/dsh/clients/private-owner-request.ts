@@ -113,6 +113,7 @@ const failurePolicies = {
   evaluateCurrentCustomerDeliveryAddress: customerRead,
   listCurrentCustomerCarts: customerRead,
   listCurrentCustomerOrders: orderRead,
+  listCurrentMerchantStoreOrders: orderRead,
   readOrderPreparation: orderRead,
   getCurrentCustomerCart: cartRead,
   replaceCurrentCustomerCart: { ...customerWrite, failureByteLimit: 4096, statuses: { ...customerWrite.statuses, 404: ["STORE_OR_OFFER_NOT_AVAILABLE"], 409: ["CART_VERSION_OR_OPERATION_CONFLICT"] } },

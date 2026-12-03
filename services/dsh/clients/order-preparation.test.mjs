@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { listCurrentCustomerOrders, readOrderPreparation } from "./index.ts";
+import { listCurrentCustomerOrders, listCurrentMerchantStoreOrders, readOrderPreparation } from "./index.ts";
 
 const origin = "http://127.0.0.1:3212";
 const bearer = Buffer.alloc(32).toString("base64url");
@@ -79,4 +79,44 @@ test("confirmed Order directory binds the active Customer and the owner cursor",
   payload = { error: "NOT_FOUND" };
   status = 404;
   await assert.rejects(listCurrentCustomerOrders(origin, bearer, actorId, after), { status: 404, code: "NOT_FOUND" });
+});
+
+test("Merchant directory binds the signed-in owner, selected Store and cursor", async t => {
+  const actorId = "merchant-a";
+  const after = "order-000000000000000000000000000000ff";
+  const orders = Array.from({ length: 20 }, (_, i) => ({
+    orderId: "order-" + (20 - i).toString(16).padStart(32, "0"),
+    storeId: store, confirmedAt: "2026-12-03T12:30:00.000001Z",
+  }));
+  const valid = { actorId, storeId: store, orders, nextCursor: order };
+  let payload = valid;
+  let status = 200;
+  let calls = 0;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    assert.equal(url, origin + "/v1/stores/" + store + "/orders?after=" + after);
+    assert.equal(init.headers.Authorization, "Bearer " + bearer);
+    assert.equal(init.method, "GET");
+    calls++;
+    return Response.json(payload, { status, headers: { "Cache-Control": "no-store" } });
+  });
+  assert.deepEqual(await listCurrentMerchantStoreOrders(origin, bearer, actorId, store, after), valid);
+  for (const invalid of [
+    { ...valid, actorId: "merchant-b" },
+    { ...valid, storeId: "store-b" },
+    { ...valid, orders: [{ ...orders[0], storeId: "store-b" }, ...orders.slice(1)] },
+    { ...valid, orders: [{ ...orders[0], orderId: after }, ...orders.slice(1)] },
+    { ...valid, nextCursor: after },
+    { ...valid, payment: "COLLECTED" },
+  ]) {
+    payload = invalid;
+    await assert.rejects(listCurrentMerchantStoreOrders(origin, bearer, actorId, store, after), { code: "OWNER_RESPONSE_INVALID" });
+  }
+  payload = { actorId, storeId: store, orders: [] };
+  assert.deepEqual(await listCurrentMerchantStoreOrders(origin, bearer, actorId, store, after), payload);
+  payload = { error: "NOT_FOUND" };
+  status = 404;
+  await assert.rejects(listCurrentMerchantStoreOrders(origin, bearer, actorId, store, after), { status: 404, code: "NOT_FOUND" });
+  await assert.rejects(listCurrentMerchantStoreOrders(origin, bearer, actorId, "foreign/store", after), { status: 400 });
+  await assert.rejects(listCurrentMerchantStoreOrders("http://example.invalid:3212", bearer, actorId, store, after), { status: 503 });
+  assert.equal(calls, 9);
 });

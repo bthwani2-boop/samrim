@@ -35,35 +35,50 @@ export type CustomerOrderDirectory = Readonly<{
   orders: readonly OrderDirectoryEntry[];
   nextCursor?: string;
 }>;
+export type MerchantOrderDirectory = CustomerOrderDirectory & Readonly<{ storeId: string }>;
 
 export async function listCurrentCustomerOrders(origin: string, bearer: string, actorId: string, after?: string,
   signal?: AbortSignal): Promise<CustomerOrderDirectory> {
+  return requestOrderDirectory(origin, bearer, actorId, undefined, after, signal);
+}
+
+export async function listCurrentMerchantStoreOrders(origin: string, bearer: string, actorId: string, storeId: string,
+  after?: string, signal?: AbortSignal): Promise<MerchantOrderDirectory> {
+  if (!isPublicId(storeId)) throw new DshPublicError(400, "INVALID_REQUEST");
+  const page = await requestOrderDirectory(origin, bearer, actorId, storeId, after, signal);
+  return { ...page, storeId };
+}
+
+async function requestOrderDirectory(origin: string, bearer: string, actorId: string, storeId: string | undefined,
+  after?: string, signal?: AbortSignal): Promise<CustomerOrderDirectory> {
   if (!isIdentityCredential(bearer)) throw new DshPublicError(401, "UNAUTHENTICATED");
   if (!isIdentityActorId(actorId) || (after !== undefined && !isOrderId(after))) {
     throw new DshPublicError(400, "INVALID_REQUEST");
   }
   requireIsolatedOrderOrigin(origin);
-  const operation = dshOperations.listCurrentCustomerOrders;
-  const path = after === undefined ? operation.path : `${operation.path}?after=${after}`;
+  const operation = storeId === undefined ? dshOperations.listCurrentCustomerOrders : dshOperations.listCurrentMerchantStoreOrders;
+  const route = storeId === undefined ? operation.path : operation.path.replace("{storeID}", storeId);
+  const path = after === undefined ? route : route + "?after=" + after;
   const value = ownerRecord(await privateOwnerRequest(origin, path, bearer, operation.method, undefined, signal, [200], 8192));
   if (signal?.aborted) throw new DshPublicError(0, "OWNER_RESPONSE_STALE");
   const invalid = () => new DshPublicError(502, "OWNER_RESPONSE_INVALID");
-  if (!value || value.actorId !== actorId) throw invalid();
+  if (!value || value.actorId !== actorId || (storeId !== undefined && value.storeId !== storeId)) throw invalid();
   const hasCursor = Object.hasOwn(value, "nextCursor");
+  const keys = ["actorId", "orders"];
+  if (storeId !== undefined) keys.push("storeId");
+  if (hasCursor) keys.push("nextCursor");
   const pageSize = 20;
   const rows = ownerList(value.orders, pageSize);
-  if (!rows || !exactOwnerKeys(value, hasCursor ? ["actorId", "orders", "nextCursor"] : ["actorId", "orders"])) {
-    throw invalid();
-  }
+  if (!rows || !exactOwnerKeys(value, keys)) throw invalid();
   const seen = new Set<string>();
   if (after !== undefined) seen.add(after);
   const orders = rows.map(raw => {
     const entry = ownerRecord(raw);
     if (!entry || !exactOwnerKeys(entry, ["orderId", "storeId", "confirmedAt"])) throw invalid();
-    const { orderId, storeId, confirmedAt } = entry;
-    if (!isOrderId(orderId) || seen.has(orderId) || !isPublicId(storeId) || !isDateTime(confirmedAt)) throw invalid();
-    seen.add(orderId);
-    return { orderId, storeId, confirmedAt };
+    if (!isOrderId(entry.orderId) || seen.has(entry.orderId) || !isPublicId(entry.storeId) ||
+      (storeId !== undefined && entry.storeId !== storeId) || !isDateTime(entry.confirmedAt)) throw invalid();
+    seen.add(entry.orderId);
+    return { orderId: entry.orderId, storeId: entry.storeId, confirmedAt: entry.confirmedAt };
   });
   if (!hasCursor) return { actorId, orders };
   const nextCursor = value.nextCursor;

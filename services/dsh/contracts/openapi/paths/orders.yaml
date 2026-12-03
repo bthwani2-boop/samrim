@@ -24,6 +24,35 @@ paths:
         '404': { $ref: '#/components/responses/Error' }
         '405': { $ref: '#/components/responses/Error' }
         '503': { $ref: '#/components/responses/Error' }
+  /v1/stores/{storeID}/orders:
+    get:
+      operationId: listCurrentMerchantStoreOrders
+      summary: List confirmed Orders for a Store owned by the signed-in Merchant
+      description: Isolated-development read, newest confirmations first. Unknown and out-of-scope Stores and cursors return 404. No preparation or financial authority is granted.
+      security:
+        - OpaqueSession: []
+      parameters:
+        - name: storeID
+          in: path
+          required: true
+          schema: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' }
+        - name: after
+          in: query
+          schema: { $ref: '#/components/schemas/OrderId' }
+      responses:
+        '200':
+          description: Confirmed Orders in the verified Store scope
+          headers:
+            Cache-Control: { schema: { type: string, const: no-store } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MerchantDirectory' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '405': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
   /v1/stores/{storeID}/orders/{orderID}/preparation:
     get:
       operationId: readOrderPreparation
@@ -59,6 +88,14 @@ components:
     OrderId:
       type: string
       pattern: '^order-[a-f0-9]{32}$'
+    DirectoryEntry:
+      type: object
+      additionalProperties: false
+      required: [orderId, storeId, confirmedAt]
+      properties:
+        orderId: { $ref: '#/components/schemas/OrderId' }
+        storeId: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' }
+        confirmedAt: { type: string, format: date-time }
     Directory:
       type: object
       additionalProperties: false
@@ -68,14 +105,19 @@ components:
         orders:
           type: array
           maxItems: 20
-          items:
-            type: object
-            additionalProperties: false
-            required: [orderId, storeId, confirmedAt]
-            properties:
-              orderId: { $ref: '#/components/schemas/OrderId' }
-              storeId: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' }
-              confirmedAt: { type: string, format: date-time }
+          items: { $ref: '#/components/schemas/DirectoryEntry' }
+        nextCursor: { $ref: '#/components/schemas/OrderId' }
+    MerchantDirectory:
+      type: object
+      additionalProperties: false
+      required: [actorId, storeId, orders]
+      properties:
+        actorId: { $ref: '../dsh.openapi.yaml#/components/schemas/IdentityActorId' }
+        storeId: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' }
+        orders:
+          type: array
+          maxItems: 20
+          items: { $ref: '#/components/schemas/DirectoryEntry' }
         nextCursor: { $ref: '#/components/schemas/OrderId' }
     Preparation:
       type: object

@@ -425,4 +425,86 @@ func verifyOrderPreparationPersistence(t *testing.T, ctx context.Context, db *sq
 		"SELECT checkout_id,1,statement_timestamp()+interval '1 minute',1,'OPERATIONS_ONLY',$1,$2 FROM "+prefix+".checkout_intents WHERE actor_id=$3 AND operation_id LIKE 'directory-proof-%'",
 		payload, digest, customer.Subject)
 	verifyOrderDirectoryHTTP(t, db, schema, customer)
+	verifyMerchantOrderDirectoryHTTP(t, db, schema)
+}
+
+func verifyMerchantOrderDirectoryHTTP(t *testing.T, db *sql.DB, schema string) {
+	t.Helper()
+	merchant := identityaccess.VerifiedActor{Subject: "merchant-a", Role: identityaccess.MerchantRole}
+	foreign := identityaccess.VerifiedActor{Subject: "merchant-b", Role: identityaccess.MerchantRole}
+	customer := identityaccess.VerifiedActor{Subject: "order-proof-customer", Role: identityaccess.CustomerRole}
+	id := func(i int) string { return fmt.Sprintf("order-%032x", i) }
+	type entry struct{ OrderID, StoreID, ConfirmedAt string }
+	type page struct {
+		ActorID, StoreID, NextCursor string
+		Orders                       []entry
+	}
+	read := func(actor identityaccess.VerifiedActor, store, query string, revoke, transfer bool, want int) (result page) {
+		t.Helper()
+		calls := 0
+		identity := orderProofIdentity(func() (identityaccess.VerifiedActor, error) {
+			calls++
+			if calls == 2 && revoke {
+				return identityaccess.VerifiedActor{}, identityaccess.ErrUnauthorized
+			}
+			if calls == 2 && transfer {
+				stmt := "UPDATE " + pq.QuoteIdentifier(schema) + ".stores SET owner_actor_id=$1 WHERE id='store-a'"
+				if _, err := db.ExecContext(t.Context(), stmt, "merchant-new"); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() {
+					if _, err := db.ExecContext(context.Background(), stmt, merchant.Subject); err != nil {
+						t.Error(err)
+					}
+				})
+			}
+			return actor, nil
+		})
+		mux := http.NewServeMux()
+		mux.Handle(orders.MerchantDirectoryPath, orders.NewMerchantDirectoryHandler(db, schema, identity))
+		req := httptest.NewRequest(http.MethodGet, "/v1/stores/"+store+"/orders"+query, nil)
+		req.Header.Set("Authorization", "Bearer "+base64.RawURLEncoding.EncodeToString(make([]byte, 32)))
+		res := httptest.NewRecorder()
+		mux.ServeHTTP(res, req)
+		if res.Code != want || res.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("merchant directory %d %s; want %d", res.Code, res.Body, want)
+		}
+		if want == 200 {
+			decoder := json.NewDecoder(res.Body)
+			decoder.DisallowUnknownFields()
+			if err := decoder.Decode(&result); err != nil || result.ActorID != actor.Subject || result.StoreID != store || result.Orders == nil || calls != 2 {
+				t.Fatalf("merchant projection %+v calls=%d err=%v", result, calls, err)
+			}
+		} else {
+			var body map[string]string
+			codes := map[int]string{400: "INVALID_REQUEST", 401: "UNAUTHORIZED", 403: "FORBIDDEN", 404: "NOT_FOUND"}
+			if err := json.Unmarshal(res.Body.Bytes(), &body); err != nil || len(body) != 1 || body["error"] != codes[want] {
+				t.Fatalf("merchant refusal %s", res.Body)
+			}
+		}
+		return result
+	}
+	first := read(merchant, "store-a", "", false, false, 200)
+	if len(first.Orders) != 20 || first.NextCursor != id(5) {
+		t.Fatalf("merchant first page %+v", first)
+	}
+	for i, row := range first.Orders {
+		if row.OrderID != id(24-i) || row.StoreID != "store-a" || row.ConfirmedAt == "" {
+			t.Fatalf("merchant row %+v", row)
+		}
+	}
+	last := read(merchant, "store-a", "?after="+first.NextCursor, false, false, 200)
+	if len(last.Orders) != 4 || last.Orders[0].OrderID != id(4) || last.Orders[3].OrderID != id(1) || last.NextCursor != "" {
+		t.Fatalf("merchant last page %+v", last)
+	}
+	if empty := read(merchant, "store-b", "", false, false, 200); len(empty.Orders) != 0 {
+		t.Fatalf("unexpected empty store page %+v", empty)
+	}
+	read(merchant, "store-b", "?after="+id(21), false, false, 404)
+	read(foreign, "store-a", "", false, false, 404)
+	read(merchant, "store-unknown", "", false, false, 404)
+	read(customer, "store-a", "", false, false, 403)
+	read(merchant, "store-a", "?after="+id(21)+"&after="+id(20), false, false, 400)
+	read(merchant, "store-a", "", true, false, 401)
+	read(merchant, "store-a", "", false, true, 404)
 }
