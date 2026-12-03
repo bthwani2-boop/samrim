@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createAddressLocationSelection, parseDraftCoordinates } from "./address-location-selection.ts";
+import { createAddressLocationSelection, LOCATION_DEADLINE_MS, parseDraftCoordinates } from "./address-location-selection.ts";
 
 const saved = { latitude: 12.8, longitude: 45.03 };
 const next = { latitude: 15.3, longitude: 44.2 };
@@ -76,4 +76,74 @@ test("subscribers receive selection changes and can unsubscribe", () => {
   assert.equal(model.choose(next), true);
   assert.deepEqual(states, [{ kind: "selected", pin: saved }]);
   detach();
+});
+
+test("elapsed location requests cannot publish a GPS fix or dispatch the next step before the timer runs", (t) => {
+  let now = 100;
+  t.mock.method(performance, "now", () => now);
+  const model = createAddressLocationSelection(null);
+  const detach = model.attach();
+  const first = model.begin("timeout");
+  assert.ok(first);
+  now += LOCATION_DEADLINE_MS;
+  assert.equal(model.resolve(first, saved, "invalid"), false);
+  assert.deepEqual(model.getSnapshot(), { kind: "failed", message: "timeout" });
+  const second = model.begin("timeout");
+  assert.ok(second);
+  now += LOCATION_DEADLINE_MS;
+  assert.equal(model.isCurrent(second), false);
+  assert.deepEqual(model.getSnapshot(), { kind: "failed", message: "timeout" });
+  detach();
+});
+
+test("each visit owns its location requests, cleanup and confirmation", () => {
+  const model = createAddressLocationSelection(saved);
+  const staleCleanup = model.attach();
+  const staleSelection = model.getSnapshot();
+  const staleAttempt = model.begin("timeout");
+  const cleanup = model.attach();
+  try {
+    assert.equal(model.resolve(staleAttempt, next, "invalid"), false);
+    assert.equal(model.confirm(staleSelection), null);
+    staleCleanup();
+    assert.deepEqual(model.confirm(model.getSnapshot()), saved);
+  } finally {
+    cleanup();
+  }
+});
+
+test("coordinates stay identical to the reviewed immutable snapshot", () => {
+  const input = { ...saved };
+  const model = createAddressLocationSelection(input);
+  const detach = model.attach();
+  try {
+    input.latitude = 0;
+    assert.deepEqual(model.confirm(model.getSnapshot()), saved);
+    const edited = { ...next };
+    assert.equal(model.choose(edited), true);
+    edited.longitude = 0;
+    const snapshot = model.getSnapshot();
+    assert.ok(Object.isFrozen(snapshot));
+    assert.ok(Object.isFrozen(snapshot.pin));
+    assert.deepEqual(model.confirm(snapshot), next);
+  } finally {
+    detach();
+  }
+});
+
+test("a synchronous subscriber can retire a visit before provider dispatch or map animation", () => {
+  const model = createAddressLocationSelection(null);
+  const detach = model.attach();
+  const unsubscribe = model.subscribe(() => {
+    if (model.getSnapshot().kind === "locating") detach();
+  });
+  assert.equal(model.begin("timeout"), null);
+  unsubscribe();
+  const cleanup = model.attach();
+  const attempt = model.begin("timeout");
+  const unsubscribeNext = model.subscribe(() => {
+    if (model.getSnapshot().kind === "selected") cleanup();
+  });
+  assert.equal(model.resolve(attempt, saved, "invalid"), false);
+  unsubscribeNext();
 });

@@ -7,47 +7,67 @@ export type LocationSelection =
 
 export const LOCATION_DEADLINE_MS = 15000;
 
-function validCoordinate(pin: Coordinate): boolean {
-  return Number.isFinite(pin.latitude) && Number.isFinite(pin.longitude) &&
-    Math.abs(pin.latitude) <= 90 && Math.abs(pin.longitude) <= 180;
+function copyCoordinate(pin: Coordinate): Coordinate | null {
+  const { latitude, longitude } = pin;
+  return Number.isFinite(latitude) && Number.isFinite(longitude) &&
+    Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180
+    ? Object.freeze({ latitude, longitude })
+    : null;
 }
 
 export function parseDraftCoordinates(latitude: string, longitude: string): Coordinate | null {
   if (!latitude.trim() || !longitude.trim()) return null;
-  const pin = { latitude: Number(latitude), longitude: Number(longitude) };
-  return validCoordinate(pin) ? pin : null;
+  return copyCoordinate({ latitude: Number(latitude), longitude: Number(longitude) });
 }
+
+type LocationAttempt = {
+  ticket: object;
+  cutoff: number;
+  timeoutMessage: string;
+  timer: ReturnType<typeof setTimeout>;
+};
 
 /** Owns the local selection only. No location request or DSH mutation on mount. */
 export function createAddressLocationSelection(initial: Coordinate | null) {
-  const initialState: LocationSelection = initial && validCoordinate(initial)
-    ? { kind: "selected", pin: initial }
-    : { kind: "idle" };
-  let state: LocationSelection = initialState;
-  let attached = false;
-  let active: { timer: ReturnType<typeof setTimeout> } | null = null;
+  const initialPin = initial && copyCoordinate(initial);
+  const initialState = (): LocationSelection => initialPin
+    ? Object.freeze({ kind: "selected", pin: initialPin })
+    : Object.freeze({ kind: "idle" });
+  let state = initialState();
+  let visit: object | null = null;
+  let active: LocationAttempt | null = null;
   const listeners = new Set<() => void>();
   function publish(next: LocationSelection) {
-    state = next;
+    state = Object.freeze(next);
     for (const listener of listeners) listener();
   }
   function stop() {
     if (active) clearTimeout(active.timer);
     active = null;
   }
-  function isCurrent(ticket: object | null) {
-    return attached && ticket !== null && active === ticket;
-  }
-  function fail(ticket: object | null, message: string) {
-    if (!isCurrent(ticket)) return;
+  function finishFailure(ticket: object, message: string) {
+    if (active?.ticket !== ticket) return;
     stop();
     publish({ kind: "failed", message });
   }
+  function isCurrent(ticket: object | null) {
+    if (!active || active.ticket !== ticket) return false;
+    if (performance.now() < active.cutoff) return true;
+    finishFailure(ticket, active.timeoutMessage);
+    return false;
+  }
+  function fail(ticket: object | null, message: string) {
+    if (ticket && isCurrent(ticket)) finishFailure(ticket, message);
+  }
   function choose(pin: Coordinate) {
-    if (!attached || !validCoordinate(pin)) return false;
+    const currentVisit = visit;
+    if (!currentVisit) return false;
+    const coordinate = copyCoordinate(pin);
+    if (!coordinate) return false;
     stop();
-    publish({ kind: "selected", pin });
-    return true;
+    const selected = { kind: "selected", pin: coordinate } as const;
+    publish(selected);
+    return visit === currentVisit && state === selected;
   }
   return {
     getSnapshot: (): LocationSelection => state,
@@ -56,34 +76,39 @@ export function createAddressLocationSelection(initial: Coordinate | null) {
       return () => { listeners.delete(listener); };
     },
     attach() {
-      attached = true;
-      publish(initialState);
+      const currentVisit = {};
+      stop();
+      visit = currentVisit;
+      publish(initialState());
       return () => {
-        attached = false;
+        if (visit !== currentVisit) return;
+        visit = null;
         stop();
-        publish(initialState);
+        publish(initialState());
       };
     },
     begin(timeoutMessage: string) {
-      if (!attached || active) return null;
-      const ticket = { timer: setTimeout(() => fail(ticket, timeoutMessage), LOCATION_DEADLINE_MS) };
-      active = ticket;
+      if (!visit || active) return null;
+      const ticket = {};
+      const cutoff = performance.now() + LOCATION_DEADLINE_MS;
+      const timer = setTimeout(() => finishFailure(ticket, timeoutMessage), LOCATION_DEADLINE_MS);
+      active = { ticket, cutoff, timeoutMessage, timer };
       publish({ kind: "locating" });
-      return ticket;
+      return isCurrent(ticket) ? ticket : null;
     },
     isCurrent,
     fail,
     choose,
     resolve(ticket: object | null, pin: Coordinate, invalidMessage: string) {
-      if (!isCurrent(ticket)) return false;
-      if (!validCoordinate(pin)) {
+      if (!ticket || !isCurrent(ticket)) return false;
+      if (!choose(pin)) {
         fail(ticket, invalidMessage);
         return false;
       }
-      return choose(pin);
+      return true;
     },
     confirm(expected: LocationSelection) {
-      return attached && state === expected && state.kind === "selected" ? state.pin : null;
+      return visit && state === expected && state.kind === "selected" ? state.pin : null;
     },
   };
 }
