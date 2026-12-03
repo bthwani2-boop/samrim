@@ -450,18 +450,25 @@ async function serve(request: Request, method: Method): Promise<Response> {
     if (!withoutBody && !body) return failure("INVALID_REQUEST", 400);
     const session = await current(target, saved.access, signal, saved.actorId);
     if (session.actorId !== actor) return failure("MERCHANT_CONTEXT_CHANGED", 403);
-    // Both successful and rejected owner decisions belong to the same actor.
-    // Capture either outcome, then verify the authority before releasing it.
+    const initialExpiry = identity.identitySessionExpiryMilliseconds(session.sessionExpiresAt);
+    if (initialExpiry === null || initialExpiry <= Date.now()) return failure("UNAUTHORIZED", 401);
+    signal.throwIfAborted();
+    // Both success and refusal belong to the same actor, bearer and original
+    // authority lifetime. The current owner must confirm before disclosure.
     let outcome: { ok: true; value: Awaited<ReturnType<typeof ownerProjection>> } | { ok: false; error: unknown };
     try {
       outcome = { ok: true, value: await ownerProjection(op, q, method, target, actor, saved.access, body, signal) };
     } catch (error) {
       outcome = { ok: false, error };
     }
-    // Lost confirmation after dispatch cannot prove a mutation was rejected.
     try {
       const after = await current(target, saved.access, signal, saved.actorId);
       if (after.actorId !== actor) throw new identity.IdentityClientError(403, "FORBIDDEN");
+      const latestExpiry = identity.identitySessionExpiryMilliseconds(after.sessionExpiresAt);
+      signal.throwIfAborted();
+      if (latestExpiry === null || Math.min(initialExpiry, latestExpiry) <= Date.now()) {
+        throw new identity.IdentityClientError(401, "UNAUTHORIZED");
+      }
     } catch (error) {
       if (writing) return failure("OPERATION_RESULT_UNKNOWN", 503);
       throw error;

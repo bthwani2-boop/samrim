@@ -1,6 +1,6 @@
 import { DshPublicError } from "@bthwani/dsh";
 import {
-  establishPersistentIdentitySession, IdentityClientError, isIdentityActorId, isIdentityCredential, issueCustomerPhoneChallenge,
+  establishPersistentIdentitySession, IdentityClientError, identitySessionExpiryMilliseconds, isIdentityActorId, isIdentityCredential, issueCustomerPhoneChallenge,
   readPersistentIdentityRole, readVerifiedIdentitySession, revokePersistentIdentitySession,
   revokeVerifiedIdentitySession, type VerifiedIdentitySession,
 } from "@bthwani/identity";
@@ -252,7 +252,12 @@ export function createMerchantNativeSession(store: Store, rawOrigin: string | un
     const before = await serial(() => readCurrent(signal));
     if (!before) throw new IdentityClientError(401, "UNAUTHORIZED");
     if (before.session.actorId !== actorId) throw new DshPublicError(403, "MERCHANT_CONTEXT_CHANGED");
+    const initialExpiry = identitySessionExpiryMilliseconds(before.session.sessionExpiresAt);
     signal.throwIfAborted();
+    if (initialExpiry === null || initialExpiry <= Date.now()) throw stale();
+
+    // Both success and refusal belong to the authority that started this
+    // operation. Only the owner may verify it; a later receipt cannot extend it.
     let outcome: { ok: true; value: T } | { ok: false; error: unknown };
     try {
       outcome = { ok: true, value: await run(before.bearer, dsh) };
@@ -260,14 +265,20 @@ export function createMerchantNativeSession(store: Store, rawOrigin: string | un
       outcome = { ok: false, error };
     }
     try {
-      await serial(async () => {
+      const expiresAt = await serial(async () => {
         signal.throwIfAborted();
         const saved = await snapshot();
-        if (saved.pending || saved.access !== before.bearer || saved.binding?.actorId !== before.session.actorId) throw stale();
+        if (saved.pending || saved.access !== before.bearer || saved.binding?.actorId !== actorId) throw stale();
         const verified = await readVerifiedIdentitySession(owner(), before.bearer, signal);
-        if (verified.role !== "merchant" || verified.actorId !== before.session.actorId) throw stale();
+        const latestExpiry = identitySessionExpiryMilliseconds(verified.sessionExpiresAt);
+        if (verified.role !== "merchant" || verified.actorId !== actorId || latestExpiry === null) throw stale();
+        const installed = await snapshot();
+        if (installed.pending || !sameCredentials(saved, installed)) throw stale();
         signal.throwIfAborted();
+        return Math.min(initialExpiry, latestExpiry);
       });
+      signal.throwIfAborted();
+      if (expiresAt <= Date.now()) throw stale();
     } catch {
       throw new DshPublicError(0, writing ? "OPERATION_RESULT_UNKNOWN" : "OWNER_RESPONSE_STALE");
     }
