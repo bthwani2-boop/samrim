@@ -120,13 +120,8 @@ async function request(method: Method, query: string, encodedActor: string | und
 export async function requestMerchantOwnerDocument({
   query, actorId, method, signal, change, acceptedStatuses = [200], byteLimit = 64 * 1024, admit,
 }: OwnerRequest): Promise<{ status: number; document: Document }> {
-  if (typeof actorId !== "string" || !actorId) throw new DshPublicError(403, "MERCHANT_CONTEXT_CHANGED");
-  let encodedActor: string;
-  try {
-    encodedActor = encodeURIComponent(actorId);
-  } catch {
-    throw new DshPublicError(403, "MERCHANT_CONTEXT_CHANGED");
-  }
+  if (!isIdentityActorId(actorId)) throw new DshPublicError(403, "MERCHANT_CONTEXT_CHANGED");
+  const encodedActor = encodeURIComponent(actorId);
   // Capture the wire request before waiting for another tab's credential change.
   const selector = query.toString();
   const data = change === undefined ? undefined : JSON.stringify(change);

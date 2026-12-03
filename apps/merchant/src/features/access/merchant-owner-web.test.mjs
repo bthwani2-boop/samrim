@@ -2,11 +2,12 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { requestMerchantOwnerDocument } from "./merchant-owner-web.ts";
 
-function browser(t) {
+function browser(t, onLock = () => {}) {
   const descriptor = Object.getOwnPropertyDescriptor(globalThis, "navigator");
   Object.defineProperty(globalThis, "navigator", {
     configurable: true,
     value: { locks: { request: async (_name, options, run) => {
+      onLock();
       assert.equal(options.mode, "shared");
       options.signal.throwIfAborted();
       return run();
@@ -67,4 +68,31 @@ test("Merchant browser preserves an admissible private reply before the cutoff",
     return Response.json({ catalog: [] }, { headers: { "Cache-Control": "no-store" } });
   });
   assert.deepEqual(await read("GET"), { status: 200, document: { catalog: [] } });
+});
+
+test("Merchant browser actor admission matches the Identity byte and scalar contract before locking or dispatch", async t => {
+  let locks = 0;
+  browser(t, () => { locks++; });
+  let calls = 0;
+  let encoded;
+  t.mock.method(globalThis, "fetch", async (_url, init) => {
+    calls++;
+    encoded = new Headers(init.headers).get("X-Merchant-Context");
+    return Response.json({ catalog: [] }, { headers: { "Cache-Control": "no-store" } });
+  });
+  const send = actorId => requestMerchantOwnerDocument({
+    query: new URLSearchParams({ catalog: "store-a" }), actorId, method: "GET",
+    signal: new AbortController().signal,
+  });
+  for (const invalid of ["", " actor", "actor ", "a\u0000b", "a\u0085b", "\ud800", "a".repeat(129), "界".repeat(43), "🙂".repeat(33)]) {
+    await assert.rejects(send(invalid), { status: 403, code: "MERCHANT_CONTEXT_CHANGED" });
+    assert.equal(calls, 0);
+    assert.equal(locks, 0);
+  }
+  for (const valid of ["actor", "界".repeat(42) + "ab", "🙂".repeat(32), "\ufeffactor", "a b", "مستخدم"]) {
+    assert.deepEqual(await send(valid), { status: 200, document: { catalog: [] } });
+    assert.equal(encoded, encodeURIComponent(valid));
+  }
+  assert.equal(calls, 6);
+  assert.equal(locks, 6);
 });
