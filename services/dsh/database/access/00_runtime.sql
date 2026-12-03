@@ -80,6 +80,9 @@ GRANT SELECT ON
     __SCHEMA__.employee_profile_changes
 TO bthwani_dsh_runtime;
 
+-- Confirmed Order records and transitions are read-only until the real owner command is admitted.
+GRANT SELECT ON __SCHEMA__.orders, __SCHEMA__.order_transitions TO bthwani_dsh_runtime;
+
 -- Owner commands, append-only evidence and explicitly admitted synthetic seeding.
 GRANT INSERT ON
     __SCHEMA__.service_cities, __SCHEMA__.service_city_delivery_policies,

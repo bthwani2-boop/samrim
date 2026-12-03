@@ -205,6 +205,7 @@ func TestOwnerBackedCaptainStandingFreshBaseline(t *testing.T) {
 			"store_registration_policies": {"changed_by_actor"}, "store_registration_commands": {"actor_id"},
 			"store_registration_policy_commands": {"actor_id"}, "customer_carts": {"actor_id"},
 			"checkout_compositions": {"actor_id"},
+			"order_transitions":     {"acting_actor_id"},
 			"customer_addresses":    {"actor_id"}, "captain_standing": {"actor_id", "changed_by_actor"},
 			"captain_standing_audit": {"acting_actor_id"}, "captain_interest": {"contacted_by_actor"},
 			"employees": {"employer_id"}, "employee_registration_audit": {"acting_actor_id"},

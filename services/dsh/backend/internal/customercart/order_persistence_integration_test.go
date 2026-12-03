@@ -1,0 +1,205 @@
+package customercart
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"errors"
+	"fmt"
+	"testing"
+
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/orders"
+	"github.com/lib/pq"
+)
+
+// The disposable fixture supplies confirmation evidence only to exercise
+// persistence. This is not a checkout, quote, WLT or customer-order proof.
+func verifyOrderPreparationPersistence(t *testing.T, ctx context.Context, db *sql.DB, schema string) {
+	prefix := pq.QuoteIdentifier(schema)
+	exec := func(t *testing.T, query string, args ...any) {
+		t.Helper()
+		if _, err := db.ExecContext(ctx, query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	denySQL := func(t *testing.T, code, query string, args ...any) {
+		t.Helper()
+		_, err := db.ExecContext(ctx, query, args...)
+		var rejection *pq.Error
+		if !errors.As(err, &rejection) || string(rejection.Code) != code {
+			t.Fatalf("expected SQLSTATE %s, got %v", code, err)
+		}
+	}
+	merchant := identityaccess.VerifiedActor{Subject: "merchant-a", Role: identityaccess.MerchantRole}
+	outsider := identityaccess.VerifiedActor{Subject: "merchant-b", Role: identityaccess.MerchantRole}
+	customer := identityaccess.VerifiedActor{Subject: "order-proof-customer", Role: identityaccess.CustomerRole}
+	exec(t, "INSERT INTO "+prefix+".customer_carts(actor_id,store_id,version) VALUES ($1,'store-a',1)", customer.Subject)
+	payload := []byte(`{"fixture":"synthetic-order-persistence-only"}`)
+	digest := fmt.Sprintf("%x", sha256.Sum256(payload))
+	for i, tc := range []struct {
+		mode  orders.FulfillmentMode
+		ready orders.Stage
+	}{
+		{orders.BthwaniCaptain, orders.ReadyForDispatch},
+		{orders.PartnerCaptain, orders.ReadyForStoreCaptain},
+		{orders.CustomerPickup, orders.ReadyForCustomerPickup},
+	} {
+		t.Run(string(tc.mode), func(t *testing.T) {
+			suffix := fmt.Sprintf("%032x", i+1)
+			checkout, orderID := "checkout-"+suffix, "order-"+suffix
+			exec(t, "INSERT INTO "+prefix+".checkout_intents(checkout_id,operation_id,actor_id,store_id,cart_version,sales_channel,recipient_purpose,fulfillment_mode,request_hash) VALUES ($1,$2,$3,'store-a',1,'MARKETPLACE','SELF',$4,$5)", checkout, "order-proof-"+suffix, customer.Subject, tc.mode, make([]byte, 32))
+			insert := "INSERT INTO " + prefix + ".orders(checkout_id,quote_version,quote_expires_at,agreement_version,cancellation_policy,quote_payload,quote_digest) VALUES ($1,1,statement_timestamp()+$2::interval,1,'OPERATIONS_ONLY',$3,$4)"
+			denySQL(t, "23514", insert, checkout, "-1 minute", payload, digest)
+			denySQL(t, "23514", "INSERT INTO "+prefix+".orders(checkout_id,quote_version,quote_expires_at,agreement_version,cancellation_policy,quote_payload,quote_digest) VALUES ($1,1,'infinity',1,'OPERATIONS_ONLY',$2,$3)", checkout, payload, digest)
+			denySQL(t, "23514", insert, checkout, "1 minute", payload, "wrong-digest")
+			exec(t, insert, checkout, "1 minute", payload, digest)
+			denySQL(t, "23505", insert, checkout, "1 minute", payload, digest)
+			denySQL(t, "P0001", "UPDATE "+prefix+".orders SET agreement_version=2 WHERE order_id=$1", orderID)
+			denySQL(t, "P0001", "DELETE FROM "+prefix+".orders WHERE order_id=$1", orderID)
+			denySQL(t, "23503", "INSERT INTO "+prefix+".order_transitions(order_id,version,acting_actor_id,operation_id,action,stage) VALUES ($1,4,'merchant-a','gap-proof','MARK_READY',$2)", orderID, tc.ready)
+			type result struct {
+				receipt orders.PreparationReceipt
+				err     error
+			}
+			command := func(actor identityaccess.VerifiedActor, store, op string, expected int64, action orders.PreparationAction, readiness orders.AdjustmentReadiness, commit bool, isolation sql.IsolationLevel) result {
+				tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: isolation})
+				if err != nil {
+					return result{err: err}
+				}
+				defer tx.Rollback()
+				receipt, err := orders.RecordPreparation(ctx, tx, schema, orderID, store, op, actor, expected, action, readiness)
+				if err == nil && commit {
+					err = tx.Commit()
+				}
+				return result{receipt, err}
+			}
+			run := func(op string, version int64, action orders.PreparationAction, readiness orders.AdjustmentReadiness) result {
+				return command(merchant, "store-a", op, version, action, readiness, true, sql.LevelReadCommitted)
+			}
+			checkError := func(r result, want error) {
+				t.Helper()
+				if !errors.Is(r.err, want) || r.receipt != (orders.PreparationReceipt{}) {
+					t.Fatalf("unexpected refusal %+v want %v", r, want)
+				}
+			}
+			check := func(r result, version int64, stage orders.Stage, replay bool) {
+				t.Helper()
+				if r.err != nil || r.receipt != (orders.PreparationReceipt{Progress: orders.Progress{Mode: tc.mode, Stage: stage, Version: version}, Replay: replay}) {
+					t.Fatalf("unexpected result %+v", r)
+				}
+			}
+			// Actual transaction failures must never return a successful receipt.
+			if i == 0 {
+				withTx := func(fn func(*sql.Tx)) {
+					t.Helper()
+					tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer tx.Rollback()
+					fn(tx)
+				}
+				withTx(func(tx *sql.Tx) {
+					if err := tx.Rollback(); err != nil {
+						t.Fatal(err)
+					}
+					receipt, err := orders.RecordPreparation(ctx, tx, schema, orderID, "store-a", "closed-tx", merchant, 1, orders.Accept, orders.AdjustmentsResolved)
+					checkError(result{receipt, err}, sql.ErrTxDone)
+				})
+				withTx(func(tx *sql.Tx) {
+					receipt, err := orders.RecordPreparation(ctx, tx, "dsh_test_absent_order_schema", orderID, "store-a", "absent-schema", merchant, 1, orders.Accept, orders.AdjustmentsResolved)
+					var rejection *pq.Error
+					if !errors.As(err, &rejection) || rejection.Code != "42P01" || receipt != (orders.PreparationReceipt{}) {
+						t.Fatalf("missing owner schema: %+v %v", receipt, err)
+					}
+				})
+				withTx(func(tx *sql.Tx) {
+					// DDL is confined to this disposable transaction and rolled back.
+					if _, err := tx.ExecContext(ctx, "ALTER TABLE "+prefix+".order_transitions RENAME TO unavailable_order_transitions"); err != nil {
+						t.Fatal(err)
+					}
+					receipt, err := orders.RecordPreparation(ctx, tx, schema, orderID, "store-a", "missing-history", merchant, 1, orders.Accept, orders.AdjustmentsResolved)
+					var rejection *pq.Error
+					if !errors.As(err, &rejection) || rejection.Code != "42P01" || receipt != (orders.PreparationReceipt{}) {
+						t.Fatalf("missing history: %+v %v", receipt, err)
+					}
+				})
+				withTx(func(tx *sql.Tx) {
+					// A database-side refusal after the domain decision exercises
+					// actual failure propagation and rollback, not a fake SQL client.
+					if _, err := tx.ExecContext(ctx, "ALTER TABLE "+prefix+".order_transitions ADD CONSTRAINT fixture_reject_write CHECK (false) NOT VALID"); err != nil {
+						t.Fatal(err)
+					}
+					receipt, err := orders.RecordPreparation(ctx, tx, schema, orderID, "store-a", "reject-write", merchant, 1, orders.Accept, orders.AdjustmentsResolved)
+					var rejection *pq.Error
+					if !errors.As(err, &rejection) || rejection.Code != "23514" || receipt != (orders.PreparationReceipt{}) {
+						t.Fatalf("database refusal: %+v %v", receipt, err)
+					}
+				})
+				withTx(func(tx *sql.Tx) {
+					// Owner-only corrupt-history fixture proves fail-closed replay;
+					// never committed and never used as commercial evidence.
+					if _, err := tx.ExecContext(ctx, "INSERT INTO "+prefix+".order_transitions(order_id,version,acting_actor_id,operation_id,action,stage) VALUES ($1,2,'merchant-a','corrupt-stage','ACCEPT','READY_FOR_PICKUP')", orderID); err != nil {
+						t.Fatal(err)
+					}
+					receipt, err := orders.RecordPreparation(ctx, tx, schema, orderID, "store-a", "corrupt-stage", merchant, 1, orders.Accept, orders.AdjustmentsResolved)
+					checkError(result{receipt, err}, orders.ErrInvalidProgress)
+				})
+			}
+			checkError(command(outsider, "store-a", "scope-proof", 1, orders.Accept, orders.AdjustmentsResolved, true, sql.LevelReadCommitted), orders.ErrOrderScope)
+			checkError(command(merchant, "store-b", "scope-proof", 1, orders.Accept, orders.AdjustmentsResolved, true, sql.LevelReadCommitted), orders.ErrOrderScope)
+			checkError(command(customer, "store-a", "scope-proof", 1, orders.Accept, orders.AdjustmentsResolved, true, sql.LevelReadCommitted), orders.ErrInvalidCommand)
+			checkError(command(merchant, "store-a", "invalid-iso", 1, orders.Accept, orders.AdjustmentsResolved, true, sql.LevelRepeatableRead), orders.ErrInvalidCommand)
+			checkError(run("skip-proof", 1, orders.StartPreparation, orders.AdjustmentsResolved), orders.ErrTransition)
+			// A rollback must not leave an event or block the original operation.
+			check(command(merchant, "store-a", "accept-proof", 1, orders.Accept, orders.AdjustmentsResolved, false, sql.LevelReadCommitted), 2, orders.MerchantAccepted, false)
+			results := make(chan result, 2)
+			for range 2 {
+				go func() { results <- run("accept-proof", 1, orders.Accept, orders.AdjustmentsResolved) }()
+			}
+			a, b := <-results, <-results
+			check(a, 2, orders.MerchantAccepted, a.receipt.Replay)
+			check(b, 2, orders.MerchantAccepted, b.receipt.Replay)
+			if a.receipt.Replay == b.receipt.Replay {
+				t.Fatal("identical concurrent retries did not converge")
+			}
+			checkError(run("accept-proof", 2, orders.StartPreparation, orders.AdjustmentsResolved), orders.ErrOperationConflict)
+			// Different operations at the same version must have exactly one winner.
+			go func() { results <- run("prepare-one", 2, orders.StartPreparation, orders.AdjustmentsResolved) }()
+			go func() { results <- run("prepare-two", 2, orders.StartPreparation, orders.AdjustmentsResolved) }()
+			a, b = <-results, <-results
+			if a.err != nil {
+				a, b = b, a
+			}
+			check(a, 3, orders.Preparing, false)
+			checkError(b, orders.ErrVersion)
+			checkError(run("ready-proof", 3, orders.MarkReady, orders.AdjustmentsPending), orders.ErrReadiness)
+			check(run("ready-proof", 3, orders.MarkReady, orders.AdjustmentsResolved), 4, tc.ready, false)
+			check(run("accept-proof", 1, orders.Accept, orders.AdjustmentsPending), 2, orders.MerchantAccepted, true)
+			checkError(run("repeat-ready", 4, orders.MarkReady, orders.AdjustmentsResolved), orders.ErrTransition)
+			denySQL(t, "P0001", "UPDATE "+prefix+".order_transitions SET stage='PREPARING' WHERE order_id=$1", orderID)
+			denySQL(t, "P0001", "DELETE FROM "+prefix+".order_transitions WHERE order_id=$1", orderID)
+			// Durable readback through a different transaction, exact versions and actor.
+			rows, err := db.QueryContext(ctx, "SELECT version,stage,acting_actor_id FROM "+prefix+".order_transitions WHERE order_id=$1 ORDER BY version", orderID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer rows.Close()
+			for index, want := range []orders.Stage{orders.MerchantAccepted, orders.Preparing, tc.ready} {
+				var version int64
+				var stage orders.Stage
+				var actor string
+				if !rows.Next() {
+					t.Fatal("missing durable event")
+				}
+				if err = rows.Scan(&version, &stage, &actor); err != nil || version != int64(index+2) || stage != want || actor != merchant.Subject {
+					t.Fatalf("durable event %d %s %s %v", version, stage, actor, err)
+				}
+			}
+			if rows.Next() || rows.Err() != nil {
+				t.Fatal("unexpected durable events")
+			}
+		})
+	}
+}

@@ -254,6 +254,7 @@ func TestRealCustomerCartPostgres(t *testing.T) {
 		}
 	}
 	t.Run("FulfillmentPolicyOwnerReadback", func(t *testing.T) { verifyFulfillmentPolicyOnPostgres(t, ctx, db, schema) })
+	t.Run("OrderPreparationPersistence", func(t *testing.T) { verifyOrderPreparationPersistence(t, ctx, db, schema) })
 	sessions := &testSession{}
 	handler, err := NewHandler(db, schema, sessions)
 	if err != nil {
