@@ -458,18 +458,29 @@ test("bounded Operator byte lifetime preserves completed outcomes and rejects no
 });
 
 test("Operator access distinguishes owner refusals from malformed or incomplete evidence", async t => {
-  const { readOperatorAccessState } = await import("./operator-passkey-access.ts");
+  const { readOperatorAccessState, readOriginalOperatorPermissionState } = await import("./operator-passkey-access.ts");
   const { readEffectiveOperatorPermission } = await import("@bthwani/identity");
   let scenario = "valid";
+  let principalReads = 0;
   const calls = [];
   const expiry = new Date(Date.now() + 600000).toISOString();
   const server = createServer((req,res) => {
     calls.push(req.url);
     const principal = req.url === "/v1/sessions/current";
+    if (principal) principalReads++;
     const permission = req.url.split("/").at(-1);
     let status = 200;
     let data = principal ? {actorId:"synthetic-operator",role:"operator",sessionExpiresAt:expiry}
       : {actorId:"synthetic-operator",permission};
+    if (principal && principalReads === 2) {
+      if (scenario === "late-denial") {status=401;data={error:"UNAUTHORIZED"};}
+      if (scenario === "late-outage") {status=503;data={error:"OWNER_UNAVAILABLE"};}
+      if (scenario === "late-actor") data.actorId = "other-synthetic";
+      if (scenario === "late-role") data.role = "customer";
+      if (scenario === "late-expiry") data.sessionExpiresAt = new Date(Date.now() - 1000).toISOString();
+      if (scenario === "shorter-expiry") data.sessionExpiresAt = new Date(Date.parse(expiry) - 60000).toISOString();
+      if (scenario === "longer-expiry") data.sessionExpiresAt = new Date(Date.parse(expiry) + 60000).toISOString();
+    }
     if (principal && scenario === "other-role") data.role = "customer";
     if (principal && scenario === "invalid-other-role") data = {role:"customer"};
     if (principal && ["principal-denial","malformed-principal-denial"].includes(scenario)) {
@@ -490,6 +501,13 @@ test("Operator access distinguishes owner refusals from malformed or incomplete 
       if (permission === "hr") {status=401;data={error:"UNAUTHORIZED"};}
       if (permission === "finance") {status=503;data={error:"OWNER_UNAVAILABLE"};}
     }
+    if (req.url === "/v1/operators/synthetic-operator/permissions") {
+      data = {targetActorId:"synthetic-operator",permissions:[{permission:"hr",state:"ACTIVE",version:1}]};
+      if (scenario === "original-denial") {status=403;data={error:"FORBIDDEN"};}
+      if (scenario === "original-revoked") {status=401;data={error:"UNAUTHORIZED"};}
+      if (scenario === "original-outage") {status=503;data={error:"OWNER_UNAVAILABLE"};}
+      if (scenario === "original-mismatch") data.targetActorId = "other-synthetic";
+    }
     let raw = JSON.stringify(data);
     if (principal && scenario === "duplicate-principal") raw = raw.replace('"role":"operator"','"role":"customer","role":"operator"');
     if (!principal && permission === "hr" && scenario === "duplicate-grant") raw = raw.replace('"permission":"hr"','"permission":"finance","permission":"hr"');
@@ -507,12 +525,31 @@ test("Operator access distinguishes owner refusals from malformed or incomplete 
     ["duplicate-principal","unavailable"],["duplicate-grant","unavailable"],["actor-mismatch","unavailable"],
     ["permission-mismatch","unavailable"],["null-grant","unavailable"],["array-grant","unavailable"],["extra-grant","unavailable"],["unavailable","unavailable"],["bad-cache","unavailable"],
     ["revoked-and-unavailable","signed-out"],
+    ["late-denial","signed-out"],["late-outage","unavailable"],["late-actor","unavailable"],
+    ["late-role","unavailable"],["late-expiry","unavailable"],["shorter-expiry","verified"],["longer-expiry","verified"],
   ]) {
-    scenario=name;
-    const result=await readOperatorAccessState(config,token);
-    assert.equal(result.status,expected,name);
-    if(result.status==="verified") assert.deepEqual(result.access.grants,
-      identityOperatorPermissions.filter(permission=>name!=="grant-denial"||permission!=="hr"));
+    await t.test(name, async () => {
+      scenario=name;
+      principalReads=0;
+      const result=await readOperatorAccessState(config,token);
+      assert.equal(result.status,expected,name);
+      if(result.status==="verified") assert.deepEqual(result.access.grants,
+        identityOperatorPermissions.filter(permission=>name!=="grant-denial"||permission!=="hr"));
+      if (result.status === "verified") {
+        assert.equal(principalReads, 2, name);
+        assert.equal(result.access.sessionExpiresAt, name === "shorter-expiry" ? new Date(Date.parse(expiry)-60000).toISOString() : expiry, name);
+      }
+    });
+  }
+  for (const [name,expected] of [
+    ["original-valid",{status:"verified",actorId:"synthetic-operator",permissions:[{permission:"hr",state:"ACTIVE",version:1}]}],
+    ["original-denial",{status:"denied"}],["original-revoked",{status:"signed-out"}],
+    ["original-outage",{status:"unavailable"}],["original-mismatch",{status:"unavailable"}],
+  ]) {
+    await t.test(name, async () => {
+      scenario=name;
+      assert.deepEqual(await readOriginalOperatorPermissionState(config,token,"synthetic-operator"),expected);
+    });
   }
   const count=calls.length;
   for (const [actor,permission] of [["","hr"],["synthetic-operator","unknown"]]) {
