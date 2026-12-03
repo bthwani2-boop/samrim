@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"os"
 	"testing"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
@@ -58,6 +59,77 @@ func verifyOrderPreparationPersistence(t *testing.T, ctx context.Context, db *sq
 			denySQL(t, "P0001", "UPDATE "+prefix+".orders SET agreement_version=2 WHERE order_id=$1", orderID)
 			denySQL(t, "P0001", "DELETE FROM "+prefix+".orders WHERE order_id=$1", orderID)
 			denySQL(t, "23503", "INSERT INTO "+prefix+".order_transitions(order_id,version,acting_actor_id,operation_id,action,stage) VALUES ($1,4,'merchant-a','gap-proof','MARK_READY',$2)", orderID, tc.ready)
+			read := func(actor identityaccess.VerifiedActor, store, id string, isolation sql.IsolationLevel) (orders.Progress, error) {
+				tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: isolation})
+				if err != nil {
+					return orders.Progress{}, err
+				}
+				defer tx.Rollback()
+				progress, err := orders.ReadProgress(ctx, tx, schema, id, store, actor)
+				if err != nil {
+					return orders.Progress{}, err
+				}
+				if err = tx.Commit(); err != nil {
+					return orders.Progress{}, err
+				}
+				return progress, nil
+			}
+			checkRead := func(actor identityaccess.VerifiedActor, want orders.Progress) {
+				t.Helper()
+				got, err := read(actor, "store-a", orderID, sql.LevelRepeatableRead)
+				if err != nil || got != want {
+					t.Fatalf("scope read: got %+v %v; want %+v", got, err, want)
+				}
+			}
+			for _, actor := range []identityaccess.VerifiedActor{customer, merchant} {
+				checkRead(actor, orders.Progress{Mode: tc.mode, Stage: orders.Created, Version: 1})
+			}
+			foreignCustomer := identityaccess.VerifiedActor{Subject: "foreign-order-customer", Role: identityaccess.CustomerRole}
+			operator := identityaccess.VerifiedActor{Subject: "operator-proof", Role: identityaccess.OperatorRole}
+			for _, c := range []struct {
+				actor     identityaccess.VerifiedActor
+				store, id string
+				isolation sql.IsolationLevel
+				want      error
+			}{
+				{foreignCustomer, "store-a", orderID, sql.LevelRepeatableRead, orders.ErrOrderScope},
+				{outsider, "store-a", orderID, sql.LevelRepeatableRead, orders.ErrOrderScope},
+				{merchant, "store-b", orderID, sql.LevelRepeatableRead, orders.ErrOrderScope},
+				{customer, "store-a", "order-ffffffffffffffffffffffffffffffff", sql.LevelRepeatableRead, orders.ErrOrderScope},
+				{operator, "store-a", orderID, sql.LevelRepeatableRead, orders.ErrInvalidCommand},
+				{customer, "store-a", orderID, sql.LevelReadCommitted, orders.ErrInvalidCommand},
+				{customer, "store-a", "invalid", sql.LevelRepeatableRead, orders.ErrInvalidCommand},
+			} {
+				got, err := read(c.actor, c.store, c.id, c.isolation)
+				if !errors.Is(err, c.want) || got != (orders.Progress{}) {
+					t.Fatalf("read scope refusal: %+v %v want %v", got, err, c.want)
+				}
+			}
+			// An identical schema in a different database confers no authority.
+			other, err := sql.Open("postgres", "postgres://bthwani_dsh_regression_owner:"+os.Getenv("BTHWANI_CI_DISPOSABLE_PASSWORD")+"@127.0.0.1:5432/bthwani_dsh_boundary_fixture?sslmode=disable")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer other.Close()
+			tx, err := other.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = orders.RecordPreparation(ctx, tx, "dsh_test_seed_boundary", orderID, "store-a", "foreign-db-proof", merchant, 1, orders.Accept, orders.AdjustmentsResolved)
+			tx.Rollback()
+			if !errors.Is(err, orders.ErrInvalidCommand) {
+				t.Fatalf("unadmitted database write: %v", err)
+			}
+			tx, err = other.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := orders.ReadProgress(ctx, tx, "dsh_test_seed_boundary", orderID, "store-a", customer)
+			tx.Rollback()
+			if !errors.Is(err, orders.ErrInvalidCommand) || got != (orders.Progress{}) {
+				t.Fatalf("unadmitted database read: %+v %v", got, err)
+			}
+
 			type result struct {
 				receipt orders.PreparationReceipt
 				err     error
@@ -140,11 +212,16 @@ func verifyOrderPreparationPersistence(t *testing.T, ctx context.Context, db *sq
 				withTx(func(tx *sql.Tx) {
 					// Owner-only corrupt-history fixture proves fail-closed replay;
 					// never committed and never used as commercial evidence.
-					if _, err := tx.ExecContext(ctx, "INSERT INTO "+prefix+".order_transitions(order_id,version,acting_actor_id,operation_id,action,stage) VALUES ($1,2,'merchant-a','corrupt-stage','ACCEPT','READY_FOR_PICKUP')", orderID); err != nil {
+					if _, err := tx.ExecContext(ctx, "INSERT INTO "+prefix+".order_transitions(order_id,version,acting_actor_id,operation_id,action,stage) VALUES ($1,2,'merchant-a','corrupt-stage','ACCEPT','READY_FOR_DISPATCH')", orderID); err != nil {
 						t.Fatal(err)
 					}
 					receipt, err := orders.RecordPreparation(ctx, tx, schema, orderID, "store-a", "corrupt-stage", merchant, 1, orders.Accept, orders.AdjustmentsResolved)
 					checkError(result{receipt, err}, orders.ErrInvalidProgress)
+					// Reject every mutation and replay when the predecessor history
+					// is illegal, even if the requested operation has not occurred.
+					receipt, err = orders.RecordPreparation(ctx, tx, schema, orderID, "store-a", "different-operation", merchant, 2, orders.MarkReady, orders.AdjustmentsResolved)
+					checkError(result{receipt, err}, orders.ErrInvalidProgress)
+
 				})
 			}
 			checkError(command(outsider, "store-a", "scope-proof", 1, orders.Accept, orders.AdjustmentsResolved, true, sql.LevelReadCommitted), orders.ErrOrderScope)
@@ -176,6 +253,10 @@ func verifyOrderPreparationPersistence(t *testing.T, ctx context.Context, db *sq
 			checkError(b, orders.ErrVersion)
 			checkError(run("ready-proof", 3, orders.MarkReady, orders.AdjustmentsPending), orders.ErrReadiness)
 			check(run("ready-proof", 3, orders.MarkReady, orders.AdjustmentsResolved), 4, tc.ready, false)
+			for _, actor := range []identityaccess.VerifiedActor{customer, merchant} {
+				checkRead(actor, orders.Progress{Mode: tc.mode, Stage: tc.ready, Version: 4})
+			}
+
 			check(run("accept-proof", 1, orders.Accept, orders.AdjustmentsPending), 2, orders.MerchantAccepted, true)
 			checkError(run("repeat-ready", 4, orders.MarkReady, orders.AdjustmentsResolved), orders.ErrTransition)
 			denySQL(t, "P0001", "UPDATE "+prefix+".order_transitions SET stage='PREPARING' WHERE order_id=$1", orderID)
