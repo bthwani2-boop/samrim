@@ -71,14 +71,26 @@ async function requestOrderDirectory(origin: string, bearer: string, actorId: st
   const rows = ownerList(value.orders, pageSize);
   if (!rows || !exactOwnerKeys(value, keys)) throw invalid();
   const seen = new Set<string>();
+  let previous: { second: number; fraction: string; orderId: string } | undefined;
   if (after !== undefined) seen.add(after);
   const orders = rows.map(raw => {
     const entry = ownerRecord(raw);
     if (!entry || !exactOwnerKeys(entry, ["orderId", "storeId", "confirmedAt"])) throw invalid();
     if (!isOrderId(entry.orderId) || seen.has(entry.orderId) || !isPublicId(entry.storeId) ||
       (storeId !== undefined && entry.storeId !== storeId) || !isDateTime(entry.confirmedAt)) throw invalid();
-    seen.add(entry.orderId);
-    return { orderId: entry.orderId, storeId: entry.storeId, confirmedAt: entry.confirmedAt };
+    // DSH pages by (confirmed_at DESC, order_id DESC with C collation).
+    // Date.parse would collapse distinct PostgreSQL microseconds, so resolve
+    // the offset at whole-second precision and compare the fractional digits.
+    const { orderId, confirmedAt } = entry;
+    const offset = confirmedAt.endsWith("Z") ? "Z" : confirmedAt.slice(-6);
+    const second = Date.parse(confirmedAt.slice(0, 19) + offset);
+    const fraction = confirmedAt.slice(19).match(/^\.(\d+)/)?.[1]?.replace(/0+$/, "") ?? "";
+    if (!Number.isFinite(second) || (previous && (second > previous.second ||
+        (second === previous.second && (fraction > previous.fraction ||
+         (fraction === previous.fraction && orderId >= previous.orderId)))))) throw invalid();
+    previous = { second, fraction, orderId };
+    seen.add(orderId);
+    return { orderId, storeId: entry.storeId, confirmedAt };
   });
   if (!hasCursor) return { actorId, orders };
   const nextCursor = value.nextCursor;

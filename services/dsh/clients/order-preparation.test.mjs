@@ -120,3 +120,34 @@ test("Merchant directory binds the signed-in owner, selected Store and cursor", 
   await assert.rejects(listCurrentMerchantStoreOrders("http://example.invalid:3212", bearer, actorId, store, after), { status: 503 });
   assert.equal(calls, 9);
 });
+
+
+test("Customer and Merchant directories reject pages that violate the owner's descending order", async t => {
+  const earlierId = "order-00000000000000000000000000000001";
+  const laterId = "order-00000000000000000000000000000002";
+  const make = (orderId, confirmedAt) => ({ orderId, storeId: store, confirmedAt });
+  const next = [
+    make(earlierId, "2026-12-03T13:30:00.000002+01:00"),
+    make(laterId, "2026-12-03T12:30:00.000001Z"),
+  ];
+  let orders = next;
+  for (const actorId of ["customer-a", "merchant-a"]) {
+    const merchant = actorId === "merchant-a";
+    const request = merchant
+      ? () => listCurrentMerchantStoreOrders(origin, bearer, actorId, store)
+      : () => listCurrentCustomerOrders(origin, bearer, actorId);
+    const mock = t.mock.method(globalThis, "fetch", async () => Response.json(
+      { actorId, ...(merchant ? { storeId: store } : {}), orders },
+      { headers: { "Cache-Control": "no-store" } },
+    ));
+    orders = next;
+    assert.deepEqual((await request()).orders, orders);
+    orders = [...next].reverse();
+    await assert.rejects(request(), { code: "OWNER_RESPONSE_INVALID" });
+    orders = [make(earlierId, "2026-12-03T12:30:00.100Z"), make(laterId, "2026-12-03T12:30:00.1Z")];
+    await assert.rejects(request(), { code: "OWNER_RESPONSE_INVALID" });
+    orders.reverse();
+    assert.deepEqual((await request()).orders, orders);
+    mock.mock.restore();
+  }
+});
