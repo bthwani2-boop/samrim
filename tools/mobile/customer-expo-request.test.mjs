@@ -2,10 +2,10 @@ import assert from "node:assert/strict";
 import { createServer, request as httpRequest } from "node:http";
 import { createRequire } from "node:module";
 import { test } from "node:test";
-import { PUT } from "../../../app/api/customer-auth/favorite-stores+api.ts";
-import { POST } from "../../../app/api/customer-auth/notifications+api.ts";
+import { PUT } from "../../apps/customer/app/api/customer-auth/favorite-stores+api.ts";
+import { POST } from "../../apps/customer/app/api/customer-auth/notifications+api.ts";
 
-const appRequire = createRequire(new URL("../../../package.json", import.meta.url));
+const appRequire = createRequire(new URL("../../apps/customer/package.json", import.meta.url));
 const expoRequire = createRequire(appRequire.resolve("expo/package.json"));
 const cliRequire = createRequire(expoRequire.resolve("@expo/cli/package.json"));
 const { convertRequest, respond } = cliRequire("expo-server/adapter/http");
