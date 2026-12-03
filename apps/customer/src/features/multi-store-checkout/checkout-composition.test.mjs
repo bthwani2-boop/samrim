@@ -142,3 +142,40 @@ test("web sends the exact owner operation and keeps a posted result unknown if t
   assert.deepEqual(await exchangeCheckoutComposition(actor, original, selected, signal), { kind: "unknown" });
   assert.deepEqual(ownerCalls, [["POST", { children: selected }], ["GET", undefined], ["POST", { children: selected }]]);
 });
+
+test("composition abort returns unknown after dispatch and never settles a late response", async () => {
+  const { port, records } = memory();
+  let release, entered;
+  const dispatched = new Promise(resolve => { entered = resolve; });
+  const controller = new AbortController();
+  const recover = createCheckoutCompositionRecovery(port, async () => {
+    entered();
+    return new Promise(resolve => { release = resolve; });
+  });
+  const first = recover(actor, selected, controller.signal);
+  await dispatched;
+  controller.abort();
+  const result = await Promise.race([first, new Promise(resolve => setImmediate(() => resolve("still-pending")))]);
+  try { assert.deepEqual(result, { kind: "unknown" }); }
+  finally { release({ kind: "recorded", receipt: receipt(selected), expiresAt: expires() }); }
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(JSON.parse([...records.values()][0]).settled, undefined);
+});
+test("expired composition readback cannot settle the attempt or authorize another write", async () => {
+  const { port, records, operations } = memory();
+  let writes = 0;
+  let proof = { kind: "not-found", expiresAt: Date.now() - 1 };
+  const recover = createCheckoutCompositionRecovery(port, async (_actor, _operation, selection) => {
+    if (selection) { writes++; return { kind: "unknown" }; }
+    return proof;
+  });
+  const signal = new AbortController().signal;
+  assert.equal((await recover(actor, selected, signal)).kind, "unknown");
+  assert.deepEqual(await recover(actor, selected, signal), { kind: "unavailable" });
+  proof = { kind: "recorded", receipt: receipt(selected), expiresAt: Date.now() - 1 };
+  assert.deepEqual(await recover(actor, undefined, signal), { kind: "unavailable" });
+  assert.equal(JSON.parse([...records.values()][0]).settled, undefined);
+  assert.deepEqual(await recover(actor, changed, signal), { kind: "selection-changed" });
+  assert.equal(writes, 1);
+  assert.deepEqual(operations, [next]);
+});

@@ -1,19 +1,14 @@
 import { type CheckoutCompositionChild, captureCheckoutCompositionChildren, parseRegistrationAttempt } from "@bthwani/dsh";
 import { isIdentityActorId } from "@bthwani/identity";
-import type { CheckoutRecoveryPort } from "../checkout/checkout-intent-recovery.ts";
+import { type CheckoutRecoveryPort, recoveryHash, runCheckoutRecovery } from "../checkout/checkout-recovery-core.ts";
 import type { CompositionResult } from "./checkout-composition-core.ts";
 
 type Owner = (actor: string, operation: string, selection: readonly CheckoutCompositionChild[] | undefined, signal: AbortSignal) => Promise<CompositionResult>;
 export type CompositionRecovery = CompositionResult | { kind: "no-attempt" | "selection-changed" };
 
 export function createCheckoutCompositionRecovery(port: CheckoutRecoveryPort, owner: Owner) {
-  async function hash(value: string) {
-    const digest = await port.digest(value);
-    if (digest.length !== 64 || /[^a-f0-9]/.test(digest)) throw new Error("Invalid checkout composition digest");
-    return digest;
-  }
   const fingerprint = (operation: string, children: readonly CheckoutCompositionChild[]) =>
-    hash(JSON.stringify([operation, children.map(child => [child.storeId, child.operationId])]));
+    recoveryHash(port, JSON.stringify([operation, children.map(child => [child.storeId, child.operationId])]));
 
   async function markSettled(key: string, attempt: { operationId: string; fingerprint: string }) {
     try {
@@ -23,28 +18,29 @@ export function createCheckoutCompositionRecovery(port: CheckoutRecoveryPort, ow
     }
   }
 
-  return async function recover(actor: string, selection: readonly CheckoutCompositionChild[] | undefined, signal: AbortSignal): Promise<CompositionRecovery> {
-    if (!isIdentityActorId(actor) || signal.aborted) return { kind: "unavailable" };
+  return async function recover(actor: string, selection: readonly CheckoutCompositionChild[] | undefined, caller: AbortSignal): Promise<CompositionRecovery> {
+    if (!isIdentityActorId(actor) || caller.aborted) return { kind: "unavailable" };
     const children = captureCheckoutCompositionChildren(selection);
     if (selection !== undefined && children === undefined) return { kind: "unavailable" };
-    try {
-      const key = `bthwani.customer.multi-store-checkout.v1.${await hash(actor)}`;
-      signal.throwIfAborted();
-      return await port.lock(key, signal, async () => {
-        signal.throwIfAborted();
+    return runCheckoutRecovery<CompositionRecovery>(caller, async ({ signal, check, admit, dispatch }) => {
+      const key = "bthwani.customer.multi-store-checkout.v1." + await recoveryHash(port, actor);
+      check();
+      return port.lock(key, signal, async () => {
+        check();
         const saved = parseRegistrationAttempt(await port.read(key));
-        signal.throwIfAborted();
+        check();
         if (!saved && !children) return { kind: "no-attempt" };
         const same = saved && children && saved.fingerprint === await fingerprint(saved.operationId, children);
+        check();
         if (saved && children && !same && !saved.settled) return { kind: "selection-changed" };
         if (saved && (!children || same)) {
           const result = await owner(actor, saved.operationId, undefined, signal);
-          signal.throwIfAborted();
+          admit(result);
           if (result.kind === "recorded") {
             if (saved.fingerprint !== await fingerprint(saved.operationId, result.receipt.children)) return { kind: "unavailable" };
-            signal.throwIfAborted();
+            admit(result);
             if (!saved.settled) await markSettled(key, saved);
-            signal.throwIfAborted();
+            check();
             return result;
           }
           if (!children || result.kind !== "not-found") return result;
@@ -54,15 +50,17 @@ export function createCheckoutCompositionRecovery(port: CheckoutRecoveryPort, ow
         const pending = { fingerprint: await fingerprint(operationId, children), operationId };
         const raw = JSON.stringify(pending);
         parseRegistrationAttempt(raw);
-        signal.throwIfAborted();
+        check();
         await port.write(key, raw);
+        check();
         if (await port.read(key) !== raw) return { kind: "unavailable" };
-        signal.throwIfAborted();
+        dispatch();
         const result = await owner(actor, operationId, children, signal);
-        if (signal.aborted) return { kind: "unknown" };
+        admit(result);
         if (result.kind === "recorded" || result.kind === "conflict") await markSettled(key, pending);
-        return signal.aborted ? { kind: "unknown" } : result;
+        check();
+        return result;
       });
-    } catch { return { kind: "unavailable" }; }
+    });
   };
 }

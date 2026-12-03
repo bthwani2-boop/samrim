@@ -142,3 +142,72 @@ test("recipient accessors cannot be evaluated or persist a generation", async ()
   assert.deepEqual(f.calls, []);
   assert.equal(f.saved.size, 0);
 });
+
+test("abort retires a stalled storage write without releasing its recovery lock", async () => {
+  const f = fixture();
+  let release, entered;
+  const writing = new Promise(resolve => { entered = resolve; });
+  const write = f.port.write;
+  f.port.write = async (key, raw) => {
+    entered();
+    await new Promise(resolve => { release = resolve; });
+    await write(key, raw);
+  };
+  const recover = createCheckoutIntentRecovery(f.port, f.owner);
+  const controller = new AbortController();
+  const first = recover(actor, store, input, controller.signal);
+  await writing;
+  controller.abort();
+  const result = await Promise.race([first, new Promise(resolve => setImmediate(() => resolve("still-pending")))]);
+  try {
+    assert.deepEqual(result, { kind: "unavailable" });
+    const successor = recover(actor, store, undefined, signal());
+    assert.equal(await Promise.race([successor, new Promise(resolve => setImmediate(() => resolve("locked")))]), "locked");
+    release();
+    assert.deepEqual(await successor, { kind: "not-found", expiresAt });
+    assert.equal(f.generated(), 1);
+    assert.deepEqual(f.calls, [["GET", actor, store, operation]]);
+  } finally { release(); }
+});
+test("recovery deadline includes waiting for the lock, and a late grant cannot dispatch", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const f = fixture();
+  let grant, waiting;
+  const entered = new Promise(resolve => { waiting = resolve; });
+  f.port.lock = (_key, _signal, action) => new Promise((resolve, reject) => {
+    grant = () => Promise.resolve().then(action).then(resolve, reject);
+    waiting();
+  });
+  const recover = createCheckoutIntentRecovery(f.port, f.owner);
+  const pending = recover(actor, store, input, signal());
+  await entered;
+  t.mock.timers.tick(30000);
+  assert.deepEqual(await pending, { kind: "unavailable" });
+  await grant();
+  assert.equal(f.generated(), 0);
+  assert.deepEqual(f.calls, []);
+});
+
+test("elapsed monotonic budget denies a late digest even before the timeout callback", async t => {
+  const f = fixture();
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  const digest = f.port.digest;
+  f.port.digest = async value => {
+    now = 30001;
+    return digest(value);
+  };
+  assert.deepEqual(await createCheckoutIntentRecovery(f.port, f.owner)(actor, store, input, signal()), { kind: "unavailable" });
+  assert.deepEqual(f.calls, []);
+  assert.equal(f.saved.size, 0);
+});
+
+test("expired absence cannot authorize a replay of the original write", async () => {
+  const f = fixture();
+  const recover = createCheckoutIntentRecovery(f.port, f.owner);
+  await recover(actor, store, input, signal());
+  f.owner.readCheckoutIntent = async () => ({ kind: "not-found", expiresAt: Date.now() - 1 });
+  assert.deepEqual(await recover(actor, store, input, signal()), { kind: "unavailable" });
+  assert.equal(f.calls.filter(c => c[0] === "POST").length, 1);
+  assert.equal(f.generated(), 1);
+});

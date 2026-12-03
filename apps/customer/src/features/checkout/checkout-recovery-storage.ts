@@ -1,7 +1,7 @@
 import { CryptoDigestAlgorithm, digestStringAsync, randomUUID } from "expo-crypto";
 import * as SecureStore from "expo-secure-store";
 import { Platform } from "react-native";
-import type { CheckoutRecoveryPort } from "./checkout-intent-recovery";
+import type { CheckoutRecoveryPort } from "./checkout-recovery-core";
 
 const secure = { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY };
 const queues = new Map<string, Promise<void>>();
