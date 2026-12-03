@@ -15,6 +15,14 @@ export function createCheckoutCompositionRecovery(port: CheckoutRecoveryPort, ow
   const fingerprint = (operation: string, children: readonly CheckoutCompositionChild[]) =>
     hash(JSON.stringify([operation, children.map(child => [child.storeId, child.operationId])]));
 
+  async function markSettled(key: string, attempt: { operationId: string; fingerprint: string }) {
+    try {
+      await port.write(key, JSON.stringify({ ...attempt, settled: true }));
+    } catch {
+      // The original ID remains recoverable even if the local marker cannot be written.
+    }
+  }
+
   return async function recover(actor: string, selection: readonly CheckoutCompositionChild[] | undefined, signal: AbortSignal): Promise<CompositionRecovery> {
     if (!isIdentityActorId(actor) || signal.aborted) return { kind: "unavailable" };
     const children = captureCheckoutCompositionChildren(selection);
@@ -35,7 +43,7 @@ export function createCheckoutCompositionRecovery(port: CheckoutRecoveryPort, ow
           if (result.kind === "recorded") {
             if (saved.fingerprint !== await fingerprint(saved.operationId, result.receipt.children)) return { kind: "unavailable" };
             signal.throwIfAborted();
-            if (!saved.settled) await port.write(key, JSON.stringify({ ...saved, settled: true }));
+            if (!saved.settled) await markSettled(key, saved);
             signal.throwIfAborted();
             return result;
           }
@@ -52,10 +60,7 @@ export function createCheckoutCompositionRecovery(port: CheckoutRecoveryPort, ow
         signal.throwIfAborted();
         const result = await owner(actor, operationId, children, signal);
         if (signal.aborted) return { kind: "unknown" };
-        if (result.kind === "recorded" || result.kind === "conflict") {
-          // The durable ID remains recoverable if storing settlement fails.
-          try { await port.write(key, JSON.stringify({ ...pending, settled: true })); } catch { /* Keep pending metadata. */ }
-        }
+        if (result.kind === "recorded" || result.kind === "conflict") await markSettled(key, pending);
         return signal.aborted ? { kind: "unknown" } : result;
       });
     } catch { return { kind: "unavailable" }; }

@@ -77,6 +77,28 @@ test("an owner miss retries only the original selection and a mismatching receip
   assert.deepEqual(await recover(actor, changed, signal), { kind: "selection-changed" });
 });
 
+test("a verified recovery stays visible when local settlement fails", async () => {
+  const { port, records, operations } = memory();
+  const write = port.write;
+  port.write = async (key, value) => {
+    if (JSON.parse(value).settled) throw new Error("Storage unavailable");
+    await write(key, value);
+  };
+  const confirmed = { kind: "recorded", receipt: receipt(selected), expiresAt: expires() };
+  const signal = new AbortController().signal;
+  const recover = createCheckoutCompositionRecovery(port, async (_actor, operation, selection) => {
+    assert.equal(operation, original);
+    return selection ? { kind: "unknown" } : confirmed;
+  });
+
+  assert.equal((await recover(actor, selected, signal)).kind, "unknown");
+  const pending = [...records.values()][0];
+  assert.deepEqual(await recover(actor, undefined, signal), confirmed);
+  assert.equal([...records.values()][0], pending);
+  assert.deepEqual(await recover(actor, changed, signal), { kind: "selection-changed" });
+  assert.deepEqual(operations, [next]);
+});
+
 test("composition transport suppresses late results and rejects a different Store selection", async () => {
   let release;
   const pending = new Promise(resolve => { release = resolve; });
