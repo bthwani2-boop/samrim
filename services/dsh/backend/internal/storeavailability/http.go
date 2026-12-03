@@ -152,6 +152,7 @@ func writeFailure(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, ErrUnauthorized):
 		code, category = http.StatusUnauthorized, "UNAUTHENTICATED"
+		w.Header().Set("WWW-Authenticate", `Bearer realm="dsh"`)
 	case errors.Is(err, ErrIdentityUnavailable):
 		code, category = http.StatusServiceUnavailable, "IDENTITY_OWNER_UNAVAILABLE"
 	case errors.Is(err, ErrForbidden):
