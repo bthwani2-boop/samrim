@@ -51,8 +51,8 @@ test("package-store admission rejects command failure and empty output", () => {
 test("CI separates integration acceptance from development and requires the exact applicable evidence", () => {
   const guard = workflow.jobs.required_ci;
   assert.equal(guard.name, expression("github.event_name == 'pull_request' && 'fast-guard' || (github.event_name == 'workflow_dispatch' && inputs.check != 'full') && 'Full CI gate (not applicable)' || github.ref == 'refs/heads/main' && 'Main CI' || 'Development CI'"));
-  assert.equal(guard.if, expression("always() && (github.event_name != 'workflow_dispatch' || inputs.check == 'full')"));
-  const expected = Object.keys(workflow.jobs).filter(name => !["required_ci", "race_diagnostic"].includes(name)).sort();
+  assert.equal(guard.if, expression("always() && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && inputs.check == 'full'))"));
+  const expected = Object.keys(workflow.jobs).filter(name => !["required_ci", "race_diagnostic", "affected"].includes(name)).sort();
   assert.deepEqual([...guard.needs].sort(), expected);
   const [check] = guard.steps;
   assert.equal(check.env.RESULTS, expression("toJSON(needs)"));
@@ -61,7 +61,6 @@ test("CI separates integration acceptance from development and requires the exac
     ["pull_request", "refs/pull/203/merge", "success"],
     ["push", "refs/heads/main", "success"],
     ["workflow_dispatch", "refs/heads/main", "success"],
-    ["push", "refs/heads/codex/development", "skipped"],
     ["workflow_dispatch", "refs/heads/codex/development", "skipped"],
   ];
   const shell = (event, ref, value) => run("", check.run, {
@@ -83,7 +82,7 @@ test("CI separates integration acceptance from development and requires the exac
       assert.notEqual(shell(event, ref, missing).status, 0, ref + ":missing:" + name);
     }
   }
-  for (const [event, ref] of [["push", "refs/heads/unknown"], ["workflow_dispatch", "refs/tags/v1"], ["schedule", "refs/heads/main"], ["pull_request", "refs/heads/main"]]) {
+  for (const [event, ref] of [["push", "refs/heads/unknown"], ["push", "refs/heads/codex/development"], ["workflow_dispatch", "refs/tags/v1"], ["schedule", "refs/heads/main"], ["pull_request", "refs/heads/main"]]) {
     assert.notEqual(shell(event, ref, results).status, 0, event + ":" + ref);
   }
 });
@@ -396,12 +395,12 @@ test("CI admits development and main pushes, manual dispatch and integration PRs
     push: { branches: ["main", "codex/**"] },
     workflow_dispatch: { inputs: { check: {
       description: "Full CI or a scoped development check (not merge acceptance)", required: true,
-      type: "choice", default: "full", options: ["full","validation","quality","typescript-tests","backend","race-all","race-identity","race-dsh","race-wlt","security"],
+      type: "choice", default: "full", options: ["full","affected","validation","quality","typescript-tests","backend","race-all","race-identity","race-dsh","race-wlt","security"],
     } } },
     pull_request: { branches: ["main"] },
   });
   assert.deepEqual(workflow.permissions, { contents: "read" });
-  assert.equal(workflow.concurrency.group, "ci-" + expression("github.ref") + "-" + expression("inputs.check || 'full'"));
+  assert.equal(workflow.concurrency.group, "ci-" + expression("github.ref") + "-" + expression("(github.event_name == 'push' && startsWith(github.ref, 'refs/heads/codex/')) && 'affected' || inputs.check || 'full'"));
   assert.equal(workflow.concurrency["cancel-in-progress"], true);
   assert.equal(workflow.jobs.workspace.if, expression("github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && !startsWith(github.head_ref, 'archive/')) || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/codex/')"));
   assert.equal(workflow.jobs.sonar.if,
@@ -422,7 +421,7 @@ test("manual dispatch admits only supported refs and checks; partial jobs cannot
     assert.notEqual(admit("refs/heads/codex/development", scope).status, 0);
   }
   for (const [job, scope] of [["quality", "quality"], ["typescript_tests", "typescript-tests"], ["backend", "backend"], ["security", "security"]]) {
-    assert.equal(workflow.jobs[job].if, expression("github.event_name != 'workflow_dispatch' || inputs.check == 'full' || inputs.check == '" + scope + "'"));
+    assert.equal(workflow.jobs[job].if, expression("github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && inputs.check == 'full') || (github.event_name == 'workflow_dispatch' && inputs.check == '" + scope + "')"));
     assert.deepEqual(workflow.jobs[job].needs, "workspace");
   }
   const race = workflow.jobs.race_diagnostic;
@@ -452,9 +451,37 @@ test("manual dispatch admits only supported refs and checks; partial jobs cannot
   assert.equal(run('node() { return 19; }', command, { env: { ...process.env, CHECK: "race-dsh" } }).status, 19);
 });
 
+test("development push and manual affected scope use native Nx without merge acceptance", () => {
+  const affected = workflow.jobs.affected;
+  assert.equal(affected.if, expression("(github.event_name == 'push' && startsWith(github.ref, 'refs/heads/codex/')) || (github.event_name == 'workflow_dispatch' && inputs.check == 'affected')"));
+  assert.equal(affected.needs, "workspace");
+  assert.equal(affected.steps[0].with.ref, expression("env.CI_SOURCE_SHA"));
+  assert.equal(affected.steps[0].with["fetch-depth"], 0);
+  assert.equal(affected.steps[0].with["persist-credentials"], false);
+  assert.equal(affected.steps.filter(item => item.name === "Verify exact candidate checkout").length, 2);
+  assert.ok(!workflow.jobs.required_ci.needs.includes("affected"));
+  assert.ok(affected.steps.every(item => !item.uses?.startsWith("actions/upload-artifact@")));
+  const command = step("affected", "Run native affected project checks");
+  assert.match(command, /git merge-base refs\/remotes\/origin\/main "\$CI_SOURCE_SHA"/);
+  assert.match(command, /pnpm exec nx affected -t typecheck,test --base="\$base" --head="\$CI_SOURCE_SHA" --parallel=2 --skip-nx-cache/);
+  const fixture = (baseExit, nxExit, diffExit, testExit) => run(
+    'git() { case "$1" in merge-base) printf "base"; return "$BASE_EXIT";; diff) return "$DIFF_EXIT";; *) return 99;; esac; }\n' +
+    'pnpm() { printf "nx %s\\n" "$*"; return "$NX_EXIT"; }\n' +
+    'node() { printf "tests %s\\n" "$*"; return "$TEST_EXIT"; }',
+    command, { env: { ...process.env, CI_SOURCE_SHA: "head", BASE_EXIT: String(baseExit), NX_EXIT: String(nxExit),
+      DIFF_EXIT: String(diffExit), TEST_EXIT: String(testExit) } });
+  assert.equal(fixture(0, 0, 0, 0).status, 0);
+  assert.doesNotMatch(fixture(0, 0, 0, 0).output, /tests --test/);
+  assert.match(fixture(0, 0, 1, 0).output, /tests --test tools\/dev\/ci-workflow.test.mjs/);
+  assert.equal(fixture(0, 0, 1, 0).status, 0);
+  for (const failure of [[1,0,0,0],[0,1,0,0],[0,0,2,0],[0,0,1,1]]) {
+    assert.notEqual(fixture(...failure).status, 0);
+  }
+});
+
 test("CodeQL preserves full default-setup language coverage and exact-candidate upload", () => {
   const codeql = YAML.parse(readFileSync(new URL("../../.github/workflows/codeql.yml", import.meta.url), "utf8"));
-  assert.deepEqual(codeql.on.push.branches, ["main", "codex/**"]);
+  assert.deepEqual(codeql.on.push.branches, ["main"]);
   assert.deepEqual(codeql.on.pull_request.branches, ["main"]);
   assert.ok(codeql.on.schedule.length);
   assert.equal(codeql.on.workflow_dispatch, null);
