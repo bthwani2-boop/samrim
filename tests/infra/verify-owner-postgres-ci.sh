@@ -58,9 +58,9 @@ stage_workspace() {
         services/dsh/backend/cmd/dsh)
       ;;
     orderability)
-      paths=(bin/identity bin/dsh-storeavailability.test
+      paths=(bin/identity bin/dsh-storeavailability.test bin/dsh-customercart.test
         services/identity/database/schema services/dsh/database/schema
-        services/dsh/backend/internal/storeavailability)
+        services/dsh/backend/internal/storeavailability services/dsh/backend/internal/customercart)
       ;;
     captain)
       paths=(bin/identity bin/dsh bin/identity-session.test bin/dsh-captainstanding.test
@@ -855,6 +855,14 @@ provision_joined_identity bthwani_dsh_orderability_test bthwani_dsh_orderability
 run_test "$current" /agent02/services/dsh/backend/internal/storeavailability \
   /agent02/bin/dsh-storeavailability.test \
   '^(TestRealPostgresVersionIdempotencyAuditAndReadback|TestRealPostgresVersionedCityPolicyWriterAndConcurrency|TestIsolatedRealIdentityAndDshAvailability|TestMerchantCatalogRealPostgresOwnerReadback|TestMerchantCatalogImportRealPostgresOwnerReadback|TestCityPolicyHistoryRealPostgres)$' 'TestRealPostgresVersionIdempotencyAuditAndReadback,TestRealPostgresVersionedCityPolicyWriterAndConcurrency,TestIsolatedRealIdentityAndDshAvailability,TestMerchantCatalogRealPostgresOwnerReadback,TestMerchantCatalogImportRealPostgresOwnerReadback,TestCityPolicyHistoryRealPostgres' \
+  -e BTHWANI_ISOLATED_TEST_MODE=true \
+  -e BTHWANI_DSH_TEST_CONTAINER=bthwani-ci-dsh-orderability-pg \
+  -e BTHWANI_DSH_TEST_DATABASE_URL="postgres://bthwani_dsh_orderability_owner:${ci_password}@127.0.0.1:5432/bthwani_dsh_orderability_test?sslmode=disable" \
+  -e BTHWANI_JOINED_IDENTITY_DATABASE_URL="postgres://bthwani_identity_joined_owner:${ci_password}@127.0.0.1:5432/bthwani_identity_joined_test?sslmode=disable" \
+  -e BTHWANI_IDENTITY_TEST_BINARY=/agent02/bin/identity \
+  -e BTHWANI_IDENTITY_TEST_SQL_DIR=/agent02/services/identity/database/schema
+run_test "$current" /agent02/services/dsh/backend/internal/customercart \
+  /agent02/bin/dsh-customercart.test '^TestIsolatedRealIdentityAndCheckoutIntent$' 'TestIsolatedRealIdentityAndCheckoutIntent' \
   -e BTHWANI_ISOLATED_TEST_MODE=true \
   -e BTHWANI_DSH_TEST_CONTAINER=bthwani-ci-dsh-orderability-pg \
   -e BTHWANI_DSH_TEST_DATABASE_URL="postgres://bthwani_dsh_orderability_owner:${ci_password}@127.0.0.1:5432/bthwani_dsh_orderability_test?sslmode=disable" \
