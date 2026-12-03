@@ -96,25 +96,31 @@ export function createCustomerNativeSession(store: Store, rawOrigin: string | nu
         if (!isIdentitySessionDenied(error)) throw error;
       }
     }
-    if (saved.pending === "sign-out") {
-      let ended = false;
-      if (refresh && binding) {
-        try {
-          await revokePersistentIdentitySession(owner(), refresh, signal, { actorId: binding.actorId, role: "customer" });
-          ended = true;
-        } catch (cause) {
-          if (cause instanceof IdentityClientError && cause.code === "SESSION_CONTEXT_CHANGED") {
-            throw new IdentityClientError(409, "CUSTOMER_CONTEXT_CHANGED");
-          }
-          if (!isIdentitySessionDenied(cause)) throw cause;
-        }
-      }
-      if (!ended && active && access) await confirmIdentityRevocation(() => revokeVerifiedIdentitySession(owner(), access, signal));
-    } else {
-      if (refresh) await confirmIdentityRevocation(() => revokePersistentIdentitySession(owner(), refresh, signal));
-      if (access) await confirmIdentityRevocation(() => revokeVerifiedIdentitySession(owner(), access, signal));
+    async function requireUnchanged() {
+      const observed = await snapshot();
+      if (saved.pending !== observed.pending || !sameCredentials(saved, observed)) throw stale();
+      signal.throwIfAborted();
     }
-    signal.throwIfAborted();
+    // Every installed recovery marker uses the same scoped retirement.
+    // Only newly received, uninstalled receipts use unbound compensation.
+    await requireUnchanged();
+    let familyEnded = false;
+    if (refresh && binding) {
+      try {
+        await revokePersistentIdentitySession(owner(), refresh, signal, { actorId: binding.actorId, role: "customer" });
+        familyEnded = true;
+      } catch (cause) {
+        if (cause instanceof IdentityClientError && cause.code === "SESSION_CONTEXT_CHANGED") {
+          throw new IdentityClientError(409, "CUSTOMER_CONTEXT_CHANGED");
+        }
+        if (!isIdentitySessionDenied(cause)) throw cause;
+      }
+    }
+    if (!familyEnded && active && access) {
+      await requireUnchanged();
+      await confirmIdentityRevocation(() => revokeVerifiedIdentitySession(owner(), access, signal));
+    }
+    await requireUnchanged();
     await clear();
   }
   async function readCurrent(signal: AbortSignal): Promise<Current | null> {
