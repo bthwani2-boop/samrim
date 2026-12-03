@@ -73,3 +73,72 @@ test("vertical recovery retains the exact command independently of category scop
   commands.clear(s,input);
   assert.equal(commands.read(s),null);
 });
+
+test("catalog recovery rejects accessor-based pending envelopes without evaluating them", async t => {
+  const commands = categoryCommands(actor, vertical);
+  const s = storage();
+  let reads = 0;
+  const input = { id: attempt.id, get change() { reads++; return attempt.change; } };
+  const fetch = t.mock.method(globalThis, "fetch", () => assert.fail("invalid attempt dispatched"));
+  assert.throws(() => commands.retain(s, input), /INVALID_CATALOG_ATTEMPT/);
+  assert.deepEqual(await commands.reconcile(input, new AbortController().signal), { status: "unknown" });
+  assert.equal(reads, 0);
+  assert.equal(fetch.mock.callCount(), 0);
+  assert.equal(commands.read(s), null);
+});
+
+test("catalog recovery never confirms an acknowledgement delivered past the monotonic request cutoff", async t => {
+  const commands = categoryCommands(actor, vertical);
+  const receipt = { actorId: actor, operationId: attempt.change.operationId,
+    category: { id: attempt.id, verticalId: vertical, parentId: null, name: attempt.change.name, active: true, version: 1 }, replay: true };
+  let now = 0;
+  let cancelled = 0;
+  t.mock.method(performance, "now", () => now);
+  t.mock.method(globalThis, "fetch", async () => {
+    now = 10_000;
+    return new Response(new ReadableStream({
+      pull(controller) { controller.enqueue(new TextEncoder().encode(JSON.stringify(receipt))); controller.close(); },
+      cancel() { cancelled++; },
+    }, { highWaterMark: 0 }), { headers: { "content-type": "application/json", "cache-control": "no-store" } });
+  });
+  // End the stream normally for old implementations that attempt body reading.
+  // The correct implementation discards it before reading any body bytes.
+  const controller = new AbortController();
+  const result = await commands.reconcile(attempt, controller.signal);
+  assert.deepEqual(result, { status: "unknown" });
+  assert.equal(cancelled, 1);
+});
+
+test("catalog recovery keeps pending command on unknown, ambiguous and interrupted owner responses", async t => {
+  const commands = categoryCommands(actor, vertical);
+  const s = storage();
+  const captured = commands.retain(s, attempt);
+  assert.ok(Object.isFrozen(captured) && Object.isFrozen(captured.change));
+  let response;
+  const fetch = t.mock.method(globalThis, "fetch", async () => response);
+  const run = () => commands.reconcile(captured, new AbortController().signal);
+  for (const [status, code, expected] of [
+    [400, "INVALID_REQUEST", "rejected"], [404, "VERTICAL_NOT_FOUND", "rejected"],
+    [401, "UNAUTHORIZED", "denied"], [403, "FORBIDDEN", "denied"],
+    [409, "CATEGORY_CONFLICT", "conflict"], [503, "OPERATION_RESULT_UNKNOWN", "unknown"],
+    [400, "FORBIDDEN", "unknown"], [409, "VERTICAL_CONFLICT", "unknown"],
+  ]) {
+    response = Response.json({ code }, { status, headers: { "Cache-Control": "private, no-store, max-age=0" } });
+    assert.deepEqual(await run(), { status: expected });
+    assert.deepEqual(commands.read(s), attempt);
+  }
+  response = Response.json({ code: "CATEGORY_CONFLICT" }, { status: 409, headers: { "Cache-Control": "public, no-store" } });
+  assert.deepEqual(await run(), { status: "unknown" });
+  assert.equal(fetch.mock.callCount(), 9);
+  let release;
+  fetch.mock.mockImplementation(() => new Promise(resolve => { release = resolve; }));
+  const controller = new AbortController();
+  const pending = commands.reconcile(captured, controller.signal);
+  controller.abort();
+  assert.deepEqual(await pending, { status: "unknown" });
+  let cancelled = 0;
+  release(new Response(new ReadableStream({ cancel() { cancelled++; } })));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(cancelled, 1);
+  assert.deepEqual(commands.read(s), attempt);
+});
