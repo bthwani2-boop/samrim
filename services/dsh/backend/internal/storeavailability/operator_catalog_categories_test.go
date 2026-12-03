@@ -154,6 +154,48 @@ func TestOperatorCatalogCategoriesRealPostgres(t *testing.T) {
 	i.revokeAfter = 2
 	readVerticals("", 403)
 	i.revokeAfter = 0
+	t.Run("SharedProductCursorIsScopedToVertical", func(t *testing.T) {
+		for n := 0; n <= categoryPageLimit; n++ {
+			if _, err := db.ExecContext(ctx, "INSERT INTO "+schema+".products(id,shared_vertical_id,name,active) VALUES($1,'food',$2,$3)",
+				fmt.Sprintf("page-%02d", n), "Synthetic Product", n < categoryPageLimit); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := db.ExecContext(ctx, "INSERT INTO "+schema+".products(id,shared_vertical_id,name) VALUES('page-foreign','retail','Other vertical')"); err != nil {
+			t.Fatal(err)
+		}
+		handler := NewOperatorSharedCatalogHandler(i, grants)
+		page := func(query string, status int) sharedCatalogProductPage {
+			t.Helper()
+			req := httptest.NewRequest("GET", "/v1/operators/verticals/food/shared-products"+query, nil)
+			req.SetPathValue("verticalID", "food")
+			req.Header.Set("Authorization", "Bearer "+testfixture.Bearer("test"))
+			res := httptest.NewRecorder()
+			handler.ServeHTTP(res, req)
+			if res.Code != status {
+				t.Fatalf("shared products: HTTP %d, expected %d: %s", res.Code, status, res.Body.String())
+			}
+			var out sharedCatalogProductPage
+			if status == 200 && json.Unmarshal(res.Body.Bytes(), &out) != nil {
+				t.Fatal("invalid shared product page")
+			}
+			return out
+		}
+		first := page("", 200)
+		if first.ActorID != "operator-category" || first.VerticalID != "food" || len(first.Items) != categoryPageLimit ||
+			first.Items[0].ID != "page-00" || first.NextCursor != fmt.Sprintf("page-%02d", categoryPageLimit-1) {
+			t.Fatalf("wrong first shared product page: %+v", first)
+		}
+		tail := page("?after="+first.NextCursor, 200)
+		if len(tail.Items) != 1 || tail.Items[0].ID != fmt.Sprintf("page-%02d", categoryPageLimit) ||
+			tail.Items[0].Active || tail.NextCursor != "" {
+			t.Fatalf("wrong second page or draft admission: %+v", tail)
+		}
+		if rest := page("?after="+tail.Items[0].ID, 200); len(rest.Items) != 0 || rest.NextCursor != "" {
+			t.Fatalf("foreign product escaped vertical scope: %+v", rest)
+		}
+		page("?cursor="+first.NextCursor, 400)
+	})
 	put := func(path, body string, status int) catalogCategoryReceipt {
 		t.Helper()
 		w := categoryRequest(h, "PUT", path, body, true)
