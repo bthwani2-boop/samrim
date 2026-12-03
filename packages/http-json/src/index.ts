@@ -187,16 +187,25 @@ export async function readBoundedBody<T>(message: Message, options: BodyOptions,
       if (finished || !(performance.now() < expires)) throw new HttpBodyError("deadline", "Body read deadline exceeded");
     };
 
+    // Fetch body ownership requires both an undisturbed stream and an
+    // unlocked reader. Recheck after metadata admission, which may call
+    // owner code. Never acquire or discard an already consumed suffix.
+    const assertUnread = () => {
+      const unavailable = message.bodyUsed || body?.locked;
+      assertCurrent();
+      if (unavailable) throw new HttpBodyError("stream", "Body stream unavailable");
+    };
     assertCurrent();
+    assertUnread();
     const frame = admitFrame(message.headers, options);
-    assertCurrent();
+    assertUnread();
     if (body === null && options.mode === "empty") {
       const result = project(new Uint8Array(0));
       assertCurrent();
       return result;
     }
     if (options.requireNullBody) throw new HttpBodyError("stream", "Unexpected body stream");
-    if (!body?.getReader || body.locked) throw new HttpBodyError("stream", "Body stream unavailable");
+    if (!body?.getReader) throw new HttpBodyError("stream", "Body stream unavailable");
     reader = body.getReader();
     const acquired = reader;
     assertCurrent();
