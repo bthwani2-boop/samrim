@@ -94,10 +94,13 @@ export function observeOperatorWorkspace(
     publish("checking");
     void check();
   }
+  // Browser visibility and focus are independent scheduling observations.
+  // An occluded but focused workspace can still be in active use. Neither
+  // signal grants authority; every check requires the canonical owner receipt.
+  // A genuinely background, unfocused tab must not keep its session alive.
+  const activeWorkspace = () => document.visibilityState === "visible" || document.hasFocus();
+
   function visibility() {
-    // Background scheduling is a resource concern, not a session verdict.
-    // Do not renew periodically while hidden or conceal a valid view solely
-    // because Chrome changed its visibility classification.
     if (document.visibilityState === "visible") recheck();
     else enforceExpiry();
   }
@@ -116,7 +119,7 @@ export function observeOperatorWorkspace(
   const timer = setInterval(() => {
     if (!running() || suspended) return;
     enforceExpiry();
-    if (document.visibilityState === "visible") void check();
+    if (activeWorkspace()) void check();
   }, 30_000);
   const unsubscribe = subscribeOperatorSessionChanged(recheck);
   window.addEventListener("focus", recheck);

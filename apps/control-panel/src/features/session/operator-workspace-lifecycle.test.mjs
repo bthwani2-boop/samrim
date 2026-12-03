@@ -25,6 +25,8 @@ function harness(t, initial = "hidden", expected = principal()) {
   const window = new EventTarget();
   const document = new EventTarget();
   document.visibilityState = initial;
+  let focused = false;
+  document.hasFocus = () => focused;
   t.mock.method(globalThis, "fetch", async (url, init) => {
     assert.equal(url, "/api/auth/session");
     assert.equal(init.method, "GET");
@@ -55,6 +57,7 @@ function harness(t, initial = "hidden", expected = principal()) {
     start() { dispose = observeOperatorWorkspace(expected, state => states.push(state), () => signingOut, () => invalidations++); },
     stop() { dispose?.(); },
     signOut() { signingOut = true; },
+    setFocused(value) { focused = value; },
     visibility(value) { document.visibilityState = value; document.dispatchEvent(new Event("visibilitychange")); },
   };
 }
@@ -90,6 +93,23 @@ test("hidden workspaces do not poll and still withdraw expired owner evidence; e
   h.window.dispatchEvent(new Event("focus"));
   await until(() => h.states.at(-1) === "verified");
   assert.equal(h.calls, 2);
+});
+
+test("a focused workspace classified hidden receives periodic owner evidence; actual background does not", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"], now: Date.now() });
+  const h = harness(t, "hidden", principal(expires(60_000)));
+  h.setFocused(true);
+  h.replies.push(receipt(), receipt(), receipt());
+  h.start();
+  await until(() => h.states.at(-1) === "verified");
+  t.mock.timers.tick(30_000);
+  await until(() => h.calls === 2 && h.states.at(-1) === "verified");
+  h.setFocused(false);
+  t.mock.timers.tick(30_000);
+  assert.equal(h.calls, 2);
+  h.setFocused(true);
+  t.mock.timers.tick(30_000);
+  await until(() => h.calls === 3 && h.states.at(-1) === "verified");
 });
 
 test("an owner outage while hidden withdraws presentation and an explicit retry restores only a fresh receipt", async t => {
