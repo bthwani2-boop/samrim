@@ -94,9 +94,12 @@ function Assert-Pg([string]$Database,[string]$Role,[string]$Sql,[string]$Expecte
     if ((Invoke-Pg $Database $Role $Sql) -cne $Expected) { throw "Unexpected readback: $Database / $Role" }
 }
 function Assert-Denied([string]$Database,[string]$Role,[string]$Sql) {
+    Assert-PgError $Database $Role $Sql '42501'
+}
+function Assert-PgError([string]$Database,[string]$Role,[string]$Sql,[string]$State) {
     $result = & docker --context $DockerContext exec $container psql -h 127.0.0.1 -X -qAt -v ON_ERROR_STOP=1 -v VERBOSITY=verbose -U $Role -d $Database -c $Sql 2>&1
-    if ($LASTEXITCODE -eq 0 -or ($result | Out-String) -notmatch '\b42501\b') {
-        throw "Expected insufficient privilege (42501): $Database / $Role / $Sql / observed exit=$LASTEXITCODE; $($result | Out-String)"
+    if ($LASTEXITCODE -eq 0 -or ($result | Out-String) -notmatch "\b$State\b") {
+        throw "Expected PostgreSQL error $State in $Database for $Role using $Sql. Output: $($result | Out-String)"
     }
 }
 function Assert-FreshAccessRejectsCrossOwnerGrant([string]$Owner,[string]$Acl) {
@@ -215,6 +218,13 @@ function Assert-DshReadback([string]$Database) {
     Assert-OwnerAccess $Database 'bthwani_dsh_reader' $dshSchema "SELECT revision FROM $dshSchema.public_revision;" '7'
     Assert-Denied $Database 'bthwani_dsh_reader' "UPDATE $dshSchema.public_revision SET revision=8;"
     Assert-Pg $Database $admin "SELECT revision FROM $dshSchema.public_revision;" '7'
+    Assert-DshCategoryHierarchy $Database $admin
+}
+function Assert-DshCategoryHierarchy([string]$Database,[string]$Role) {
+    Assert-Pg $Database $Role @"
+SELECT string_agg(concat_ws(':', id, coalesce(parent_id,'root'), name, active, version), ',' ORDER BY id)
+FROM $dshSchema.catalog_categories WHERE vertical_id='restore-vertical';
+"@ 'restore-child:restore-parent:Child:t:2,restore-leaf:restore-child:Leaf:f:1,restore-parent:root:Parent:t:1'
 }
 
 Push-Location $root
@@ -362,6 +372,12 @@ try {
     $null = Invoke-Pg $sourceDb $admin @"
 SET ROLE bthwani_dsh_owner;
 INSERT INTO $dshSchema.service_cities(id,active,timezone_name) VALUES ('preserved-city',true,'Asia/Aden');
+INSERT INTO $dshSchema.verticals(id,active) VALUES ('restore-vertical',true),('restore-other',true);
+INSERT INTO $dshSchema.catalog_categories(id,vertical_id,parent_id,name,active,version) VALUES
+    ('restore-parent','restore-vertical',NULL,'Parent',true,1),
+    ('restore-child','restore-vertical','restore-parent','Initial',true,1),
+    ('restore-leaf','restore-vertical','restore-child','Leaf',false,1);
+UPDATE $dshSchema.catalog_categories SET name='Child',version=2 WHERE id='restore-child';
 UPDATE $dshSchema.public_revision SET revision=7 WHERE singleton;
 GRANT USAGE ON SCHEMA $dshSchema TO bthwani_dsh_reader;
 -- Runtime access is installed from the owner ACL only in the restored dedicated database.
@@ -390,6 +406,12 @@ GRANT SELECT ON $dshSchema.public_revision,$dshSchema.service_cities TO bthwani_
     Assert-Denied $dshDb 'bthwani_dsh_runtime' "SELECT revision FROM $dshSchema.public_revision;"
     $null = Invoke-Pg $dshDb $admin ("SET ROLE bthwani_dsh_owner;" + [Environment]::NewLine + $acl)
     $withRuntimeAccess = Read-DshSnapshot $dshDb
+    Assert-PgError $dshDb 'bthwani_dsh_runtime' "UPDATE $dshSchema.catalog_categories SET active=false,version=2 WHERE id='restore-parent';" '23514'
+    Assert-PgError $dshDb 'bthwani_dsh_runtime' "INSERT INTO $dshSchema.catalog_categories(id,vertical_id,parent_id,name,active,version) VALUES ('restore-wrong-parent','restore-other','restore-parent','Invalid',true,1);" '23514'
+    Assert-Denied $dshDb 'bthwani_dsh_runtime' "UPDATE $dshSchema.catalog_categories SET parent_id=NULL WHERE id='restore-child';"
+    Assert-DshCategoryHierarchy $dshDb 'bthwani_dsh_runtime'
+    Assert-Pg $dshDb 'bthwani_dsh_runtime' "SELECT count(*) FROM $dshSchema.catalog_categories WHERE vertical_id='restore-other';" '0'
+    Write-Output 'PG_DSH_CATEGORY_RESTORE_PASS depth=3 invalid_writes_rejected=3'
     Assert-Pg $dshDb 'bthwani_dsh_runtime' "SELECT public.ST_DWithin('SRID=4326;POINT(0 0)'::public.geography,'SRID=4326;POINT(0.001 0)'::public.geography,120,false)::text;" 'true'
     Assert-Denied $dshDb 'bthwani_dsh_runtime' 'CREATE TABLE public.unauthorized_spatial_ddl(id integer);'
     Assert-Denied $dshDb 'bthwani_dsh_runtime' "DELETE FROM $dshSchema.service_cities WHERE false;"
