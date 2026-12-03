@@ -3,12 +3,9 @@ import type { VerifiedIdentitySession } from "@bthwani/identity";
 import { parseCustomerFundingHistory, parseCustomerOrderPaymentReadback, parseCustomerWalletBalance } from "@bthwani/wlt";
 import { readCustomerAdmission } from "../access/customer-session-transport.web.ts";
 import { orderPaymentQuery } from "./order-payment-selector.ts";
+import { runWalletRead, type WalletReadResult } from "./wallet-read-lifetime.ts";
 
 type Admission = (signal: AbortSignal) => Promise<{ enabled: boolean; session: VerifiedIdentitySession | null }>;
-type Result<T> = { kind: "ready"; value: T; expiresAt: number } | { kind: "signed-out" | "unavailable" };
-
-const readBudgetMs = 10000;
-
 function expiry(session: VerifiedIdentitySession | null, actor?: string) {
   return session?.role === "customer" && (actor === undefined || session.actorId === actor)
     ? Date.parse(session.sessionExpiresAt) : 0;
@@ -19,23 +16,8 @@ function expiry(session: VerifiedIdentitySession | null, actor?: string) {
 async function verifiedRead<T extends { actorId: string }>(
   admission: Admission, caller: AbortSignal, actor: string | undefined,
   path: string, limit: number, parse: (value: unknown) => T,
-): Promise<Result<T>> {
-  caller.throwIfAborted();
-  const cutoff = performance.now() + readBudgetMs;
-  const deadline = new AbortController();
-  const signal = AbortSignal.any([caller, deadline.signal]);
-  const check = () => {
-    if (performance.now() >= cutoff) deadline.abort();
-    signal.throwIfAborted();
-  };
-  let interrupt!: () => void;
-  const stopped = new Promise<never>((_, reject) => {
-    interrupt = () => reject(signal.reason);
-    signal.addEventListener("abort", interrupt, { once: true });
-  });
-  const timer = setTimeout(() => deadline.abort(), readBudgetMs);
-
-  async function read(): Promise<Result<T>> {
+): Promise<WalletReadResult<T>> {
+  return runWalletRead(caller, async (signal, check) => {
     check();
     const before = await admission(signal);
     check();
@@ -71,19 +53,7 @@ async function verifiedRead<T extends { actorId: string }>(
     const expiresAt = Math.min(initial, expiry(after.session, expected));
     if (!(expiresAt > Date.now())) return { kind: "signed-out" };
     return value?.actorId === expected ? { kind: "ready", value, expiresAt } : { kind: "unavailable" };
-  }
-
-  try {
-    const result = await Promise.race([read(), stopped]);
-    check();
-    return result;
-  } catch {
-    caller.throwIfAborted();
-    return { kind: "unavailable" };
-  } finally {
-    clearTimeout(timer);
-    signal.removeEventListener("abort", interrupt);
-  }
+  });
 }
 
 export async function readVerifiedWallet(admission: Admission, signal: AbortSignal, actor?: string) {

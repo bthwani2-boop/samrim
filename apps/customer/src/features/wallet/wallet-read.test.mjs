@@ -7,6 +7,7 @@ import { GET as historyRoute } from "../../../app/api/customer-auth/wallet-trans
 import { GET as balanceRoute } from "../../../app/api/customer-auth/wallet+api.ts";
 import { customerCookieName } from "../access/customer-session-cookie.ts";
 import { readOrderPayment, readVerifiedWallet, readVerifiedWalletTransactions } from "./wallet-read.web.ts";
+import { readNativeFinance, runWalletRead } from "./wallet-read-lifetime.ts";
 
 const cookieOwner = () => process.env.BTHWANI_ISOLATED_IDENTITY_ORIGIN ?? "http://127.0.0.1:18102";
 const token = Buffer.alloc(32, 7).toString("base64url");
@@ -550,4 +551,70 @@ test("wallet browser timeout releases stalled work and rejects its late completi
     assert.equal(admissions, 3);
     assert.equal(captured.aborted, false);
   }
+});
+
+test("native financial read retires an uncooperative verification on caller abort", async () => {
+  const controller = new AbortController();
+  let release;
+  let calls = 0;
+  const stalled = new Promise(resolve => { release = resolve; });
+  const ready = { kind: "ready", value: payment, expiresAt: Date.now() + 60000 };
+  let result = "pending";
+  const operation = readNativeFinance(async () => { calls++; return stalled; },
+    controller.signal, async () => { throw new Error("unexpected owner dispatch"); }, actorId);
+  const observed = operation.then(value => { result = value; }, error => { result = error; });
+  try {
+    controller.abort();
+    await new Promise(setImmediate);
+    assert.equal(result, controller.signal.reason);
+  } finally {
+    release(ready);
+    await observed;
+  }
+  assert.equal(calls, 1);
+});
+test("native finance never dispatches after abort, including a delayed Identity callback", async () => {
+  const controller = new AbortController();
+  let release;
+  let calls = 0;
+  const waiting = new Promise(resolve => { release = resolve; });
+  const run = readNativeFinance(async (lifetime, read) => {
+    await waiting;
+    assert.equal(lifetime.aborted, true);
+    return { kind: "ready", value: await read(token), expiresAt: Date.now() + 60000 };
+  }, controller.signal, async () => { calls++; return payment; }, actorId);
+  controller.abort();
+  await assert.rejects(run, { name: "AbortError" });
+  release();
+  await new Promise(setImmediate);
+  assert.equal(calls, 0);
+  await assert.rejects(readNativeFinance(async () => { calls++; return { kind: "unavailable" }; },
+    controller.signal, async () => payment, actorId), { name: "AbortError" });
+  assert.equal(calls, 0);
+  const successor = await readNativeFinance(async (lifetime, read, actor) => {
+    assert.equal(lifetime.aborted, false);
+    assert.equal(actor, actorId);
+    return { kind: "ready", value: await read(token), expiresAt: Date.now() + 60000 };
+  }, new AbortController().signal, async (_bearer, lifetime) => {
+    assert.equal(lifetime.aborted, false);
+    return payment;
+  }, actorId);
+  assert.equal(successor.kind, "ready");
+});
+
+test("wallet read lifetime denies elapsed deadlines and expired or mismatched native receipts", async t => {
+  const signal = new AbortController().signal;
+  const ready = { kind: "ready", value: payment, expiresAt: Date.now() + 60000 };
+  for (const expiresAt of [Date.now() - 1, Infinity, NaN]) {
+    assert.deepEqual(await readNativeFinance(async () => ({ ...ready, expiresAt }),
+      signal, async () => payment, actorId), { kind: "unavailable" });
+  }
+  assert.deepEqual(await readNativeFinance(async () => ({ ...ready, value: { ...payment, actorId: "foreign-customer" } }),
+    signal, async () => payment, actorId), { kind: "unavailable" });
+  let clock = 0;
+  t.mock.method(performance, "now", () => clock);
+  assert.deepEqual(await runWalletRead(signal, async () => {
+    clock = 10_000;
+    return ready;
+  }), { kind: "unavailable" });
 });
