@@ -1,6 +1,6 @@
 // GENERATED - do not edit. Run: node tools/dev/generate-openapi-operations.mjs
 // Owner contract is services/identity/contracts/openapi/identity.openapi.yaml.
-// Normalized OpenAPI SHA-256: ee217e42b4a0599c7f696bc0f0bc1f0738a57518ab79b9375dc899608bcbb518
+// Normalized OpenAPI SHA-256: 84451e486a8e97f695f1dc53b5fbc356b48f45b95cc659f10b19a2318b7f4a5d
 // DTO and runtime validation remain the owner's responsibility.
 export const identityOperations = {
   admitVerifiedCurrentCustomerAsMerchant: { method: "POST", path: "/v1/actors/me/merchant-role" },
