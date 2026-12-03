@@ -36,9 +36,13 @@ export function merchantWorkspaceAdmitted(view: Entry) {
 }
 export type MerchantWorkspaceAccess = Pick<ReturnType<typeof createMerchantEntryAccess>, "getSnapshot" | "subscribe">;
 
+function requireCurrent(session: VerifiedIdentitySession) {
+  if (session.role !== "merchant") throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
+  if (expiry(session) <= Date.now()) throw new IdentityClientError(0, "OWNER_RESPONSE_STALE");
+}
 function verified(value: unknown) {
   const session = parseVerifiedIdentitySession(value);
-  if (session.role !== "merchant" || expiry(session) <= Date.now()) throw new IdentityClientError(401, "UNAUTHORIZED");
+  requireCurrent(session);
   return Object.freeze(session);
 }
 function denied(error: unknown) {
@@ -85,6 +89,7 @@ export function merchantEntryErrorMessage(error: Entry["error"]): string {
       case "INVALID_REQUEST": return operation === "request" ? "تحقّق من رقم الهاتف وأعد المحاولة."
         : operation === "verify" ? "تحقّق من رمز التحقق وأعد المحاولة."
         : "تعذّر قبول طلب الجلسة. أعد التحقق من تسجيل الدخول.";
+      case "OWNER_RESPONSE_STALE": return "انتهت صلاحية التحقق؛ أعد التحقق من الجلسة.";
       case "OPERATION_RESULT_UNKNOWN": return "تعذّر تأكيد النتيجة. أعد التحقق من حالة الدخول قبل تكرار العملية.";
     }
   }
@@ -153,7 +158,12 @@ export function createMerchantEntryAccess(port: Port) {
       check();
       const change = await action(controller.signal, check);
       check();
+      // Both successful and unavailable Store projections can carry Identity
+      // evidence. Admit that evidence once, at the presentation handoff.
+      if (change.session) requireCurrent(change.session);
       if (!retire(request)) return;
+      if (change.session) arm(change.session);
+      else if (change.session === null) clearExpiry();
       publish({ ...change, busy: false });
       if (reconcile && currentVisit(visit) && !current) void read(false, reconcile());
     } catch (error) {
@@ -161,7 +171,9 @@ export function createMerchantEntryAccess(port: Port) {
       if (performance.now() >= request.deadline) { timeout(request, kind); return; }
       if (!retire(request)) return;
       if (kind === "read" || kind === "leave" || uncertain(error)) {
-        conceal(kind === "leave" || denied(error) || uncertain(error), failedEntryState(view, error));
+        const invalidRead = kind === "read" && error instanceof IdentityClientError &&
+          (error.code === "OWNER_RESPONSE_STALE" || error.code === "OWNER_RESPONSE_INVALID");
+        conceal(kind === "leave" || denied(error) || uncertain(error) || invalidRead, failedEntryState(view, error));
       }
       if (currentVisit(visit)) publish({ error: { kind: "operation", operation: kind, cause: error }, busy: false });
     }
@@ -187,7 +199,6 @@ export function createMerchantEntryAccess(port: Port) {
         throw new IdentityClientError(409, "MERCHANT_CONTEXT_CHANGED");
       }
       if (!session) {
-        clearExpiry();
         return { enabled: result.enabled, session: null, standing: null, entryState: "confirmed", standingError: false,
           ...(result.enabled ? {} : emptyProof) };
       }
@@ -202,13 +213,10 @@ export function createMerchantEntryAccess(port: Port) {
         const standing = standingFrom(await port.standing(signal, session.actorId));
         check();
         if (standing.actorId !== session.actorId) throw new MerchantStandingError(502, "OWNER_RESPONSE_INVALID");
-        if (expiry(session) <= Date.now()) throw new IdentityClientError(401, "UNAUTHORIZED");
-        arm(session);
         return { enabled: true, session, standing: { session, value: standing }, entryState: "confirmed", standingError: false, ...emptyProof };
       } catch (error) {
         check();
         if (denied(error)) throw error;
-        arm(session);
         // DSH denial withdraws Store facts, not Identity's current role decision.
         const scopeDenied = error instanceof MerchantStandingError && (error.status === 401 || error.status === 403);
         return { enabled: true, session, entryState: "confirmed", standingError: true,

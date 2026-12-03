@@ -451,3 +451,41 @@ test("unverified installed binding never dispatches logout or new admission", as
   await settle();
   assert.equal(h.state().entryState, "unbound");
 });
+
+
+test("an expired Identity receipt cannot be republished when DSH standing fails", async t => {
+  const h = harness(t);
+  await h.answer(admitted("merchant-a", 10_000));
+  t.mock.timers.setTime(start + 10_000);
+  h.standings.at(-1).reject(new MerchantStandingError(503, "OWNER_UNAVAILABLE"));
+  await settle();
+  assert.equal(h.state().session, null);
+  assert.equal(h.state().standing, null);
+  assert.notEqual(h.state().entryState, "confirmed");
+  assert.equal(h.state().busy, false);
+});
+
+test("a failed DSH projection cannot republish expired Identity after prior standing", async t => {
+  const h = harness(t);
+  await h.admit();
+  h.owner.refresh(h.state());
+  await h.answer(admitted("merchant-a", 10_000));
+  t.mock.timers.setTime(start + 10_001);
+  h.standings.at(-1).reject(new MerchantStandingError(403, "STORE_ACCESS_DENIED"));
+  await settle();
+  assert.equal(h.state().session, null);
+  assert.equal(h.state().standing, null);
+  assert.notEqual(h.state().entryState, "confirmed");
+});
+
+
+test("malformed role proof withdraws the old Store projection without treating it as owner denial", async t => {
+  const h = harness(t);
+  await h.admit();
+  h.owner.refresh(h.state());
+  await h.answer({ enabled: true, session: { ...session(), role: "customer" } });
+  assert.equal(h.state().session, null);
+  assert.equal(h.state().standing, null);
+  assert.equal(h.state().error.cause.code, "OWNER_RESPONSE_INVALID");
+  assert.equal(h.standings.length, 1);
+});
