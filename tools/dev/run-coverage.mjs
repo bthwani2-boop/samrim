@@ -330,8 +330,8 @@ function publishCoverage(root) {
 // integration seam for isolated repositories, not a CLI override.
 export function runCoverage(args, checkout = repositoryRoot, cwd = process.cwd()) {
   const root = resolve(checkout);
-  assert.ok(args.length === 0 || (args.length === 1 && ["--check-discovery", "--project", "--operator-runtime", "--windows-platform"].includes(args[0])),
-    "Usage: node tools/dev/run-coverage.mjs [--check-discovery | --project (from project root) | --operator-runtime | --windows-platform]");
+  assert.ok(args.length === 0 || (args.length === 1 && ["--check-discovery", "--project", "--shared", "--operator-runtime", "--windows-platform"].includes(args[0])),
+    "Usage: node tools/dev/run-coverage.mjs [--check-discovery | --project (from project root) | --shared | --operator-runtime | --windows-platform]");
   switch (args[0]) {
     case "--check-discovery": {
       const { suites } = candidate(root, suites => [...suites.source, ...suites.operatorRuntime, ...suites.localDeveloper]);
@@ -342,6 +342,9 @@ export function runCoverage(args, checkout = repositoryRoot, cwd = process.cwd()
     }
     case "--project":
       testSuite(root, suites => projectInventory(root, cwd, suites), 2);
+      break;
+    case "--shared":
+      testSuite(root, suites => suites.source.filter(file => /^(tools|tests|infra)\//.test(file)), 4);
       break;
     case "--operator-runtime": {
       const count = testSuite(root, suites => suites.operatorRuntime, 1);

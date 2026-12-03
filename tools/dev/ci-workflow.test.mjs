@@ -395,12 +395,13 @@ test("CI admits development and main pushes, manual dispatch and integration PRs
     push: { branches: ["main", "codex/**"] },
     workflow_dispatch: { inputs: { check: {
       description: "Full CI or a scoped development check (not merge acceptance)", required: true,
-      type: "choice", default: "full", options: ["full","affected","validation","quality","typescript-tests","backend","race-all","race-identity","race-dsh","race-wlt","security"],
-    } } },
+      type: "choice", default: "affected", options: ["affected","shared-tests","full","validation","quality","typescript-tests","backend","race-all","race-identity","race-dsh","race-wlt","security"],
+    }, comparison_base: { description: "Optional ancestor SHA for affected checks (otherwise merge base with main)", required: false, type: "string" } } },
     pull_request: { branches: ["main"] },
   });
   assert.deepEqual(workflow.permissions, { contents: "read" });
-  assert.equal(workflow.concurrency.group, "ci-" + expression("github.ref") + "-" + expression("(github.event_name == 'push' && startsWith(github.ref, 'refs/heads/codex/')) && 'push-validation' || inputs.check || 'full'"));
+  assert.equal(workflow["run-name"], "CI / " + expression("github.event_name == 'pull_request' && 'Integration acceptance' || github.event_name == 'workflow_dispatch' && format('Manual {0}', inputs.check) || github.ref == 'refs/heads/main' && 'Main integration' || 'Development validation'") + " / " + expression("github.head_ref || github.ref_name"));
+  assert.equal(workflow.concurrency.group, "ci-" + expression("github.ref") + "-" + expression("github.event_name") + "-" + expression("inputs.check || 'automatic'") + "-" + expression("inputs.comparison_base || 'default'"));
   assert.equal(workflow.concurrency["cancel-in-progress"], true);
   assert.equal(workflow.jobs.workspace.if, expression("github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && !startsWith(github.head_ref, 'archive/')) || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/codex/')"));
   assert.equal(workflow.jobs.sonar.if,
@@ -409,7 +410,7 @@ test("CI admits development and main pushes, manual dispatch and integration PRs
 
 test("manual dispatch admits only supported refs and checks; partial jobs cannot substitute for full CI", () => {
   const check = step("workspace", "Admit manual development scope");
-  const admit = (ref, scope) => run("", check, { env: { ...process.env, GITHUB_REF: ref, CHECK: scope } });
+  const admit = (ref, scope, base = "") => run("", check, { env: { ...process.env, GITHUB_REF: ref, CHECK: scope, REQUESTED_BASE: base } });
   const choices = workflow.on.workflow_dispatch.inputs.check.options;
   for (const ref of ["refs/heads/main", "refs/heads/codex/development"]) {
     for (const scope of choices) assert.equal(admit(ref, scope).status, 0);
@@ -419,6 +420,12 @@ test("manual dispatch admits only supported refs and checks; partial jobs cannot
   }
   for (const scope of ["", "unknown", "race-arbitrary", "full; exit 0"]) {
     assert.notEqual(admit("refs/heads/codex/development", scope).status, 0);
+  }
+  const base = "a".repeat(40);
+  assert.equal(admit("refs/heads/codex/development", "affected", base).status, 0);
+  for (const scope of choices.filter(scope => scope !== "affected")) assert.notEqual(admit("refs/heads/codex/development", scope, base).status, 0);
+  for (const invalid of ["HEAD", "a".repeat(39), "A".repeat(40), "x; exit 0"]) {
+    assert.notEqual(admit("refs/heads/codex/development", "affected", invalid).status, 0);
   }
   for (const [job, scope] of [["quality", "quality"], ["typescript_tests", "typescript-tests"], ["backend", "backend"], ["security", "security"]]) {
     assert.equal(workflow.jobs[job].if, expression("github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && inputs.check == 'full') || (github.event_name == 'workflow_dispatch' && inputs.check == '" + scope + "')"));
@@ -478,27 +485,37 @@ test("development push stays dependency-free and lints workflow inputs only when
 
 test("manual affected scope uses native Nx without merge acceptance", () => {
   const affected = workflow.jobs.affected;
-  assert.equal(affected.if, expression("github.event_name == 'workflow_dispatch' && inputs.check == 'affected'"));
+  assert.equal(affected.if, expression("github.event_name == 'workflow_dispatch' && (inputs.check == 'affected' || inputs.check == 'shared-tests')"));
   assert.equal(affected.needs, "workspace");
   assert.equal(affected.steps[0].with.ref, expression("env.CI_SOURCE_SHA"));
-  assert.equal(affected.steps[0].with["fetch-depth"], 0);
+  assert.equal(affected.steps[0].with["fetch-depth"], expression("inputs.check == 'shared-tests' && 1 || 0"));
   assert.equal(affected.steps[0].with["persist-credentials"], false);
   assert.equal(affected.steps.filter(item => item.name === "Verify exact candidate checkout").length, 2);
   assert.ok(!workflow.jobs.required_ci.needs.includes("affected"));
   assert.ok(affected.steps.every(item => !item.uses?.startsWith("actions/upload-artifact@")));
+  assert.equal(affected.steps.find(item => item.name === "Run native affected project checks").if, expression("inputs.check == 'affected'"));
+  const shared = affected.steps.find(item => item.name === "Run shared source tests");
+  assert.equal(shared.if, expression("inputs.check == 'shared-tests'"));
+  assert.equal(shared.run, "node tools/dev/run-coverage.mjs --shared");
   const command = step("affected", "Run native affected project checks");
   assert.match(command, /git merge-base refs\/remotes\/origin\/main "\$CI_SOURCE_SHA"/);
   assert.match(command, /pnpm exec nx affected -t typecheck,test --base="\$base" --head="\$CI_SOURCE_SHA" --parallel=2 --skip-nx-cache/);
-  const fixture = (baseExit, nxExit, diffExit, testExit) => run(
-    'git() { case "$1" in merge-base) printf "base"; return "$BASE_EXIT";; diff) return "$DIFF_EXIT";; *) return 99;; esac; }\n' +
+  const fixture = (baseExit, nxExit, diffExit, testExit, requested = "") => run(
+    'git() { case "$1" in merge-base) if [ "$2" = "--is-ancestor" ]; then return "$BASE_EXIT"; fi; printf "base"; return "$BASE_EXIT";; diff) return "$DIFF_EXIT";; *) return 99;; esac; }\n' +
     'pnpm() { printf "nx %s\\n" "$*"; return "$NX_EXIT"; }\n' +
     'node() { printf "tests %s\\n" "$*"; return "$TEST_EXIT"; }',
-    command, { env: { ...process.env, CI_SOURCE_SHA: "head", BASE_EXIT: String(baseExit), NX_EXIT: String(nxExit),
+    command, { env: { ...process.env, CI_SOURCE_SHA: "head", REQUESTED_BASE: requested, BASE_EXIT: String(baseExit), NX_EXIT: String(nxExit),
       DIFF_EXIT: String(diffExit), TEST_EXIT: String(testExit) } });
   assert.equal(fixture(0, 0, 0, 0).status, 0);
-  assert.doesNotMatch(fixture(0, 0, 0, 0).output, /tests --test/);
-  assert.match(fixture(0, 0, 1, 0).output, /tests --test tools\/dev\/ci-workflow.test.mjs/);
+  assert.doesNotMatch(fixture(0, 0, 0, 0).output, /tests tools\/dev\/run-coverage.mjs --shared/);
+  assert.match(fixture(0, 0, 1, 0).output, /tests tools\/dev\/run-coverage.mjs --shared/);
   assert.equal(fixture(0, 0, 1, 0).status, 0);
+  const base = "a".repeat(40);
+  const explicit = fixture(0, 0, 0, 0, base);
+  assert.equal(explicit.status, 0);
+  assert.match(explicit.output, new RegExp("--base=" + base));
+  assert.notEqual(fixture(1, 0, 0, 0, base).status, 0);
+  assert.notEqual(fixture(0, 0, 0, 0, "HEAD").status, 0);
   for (const failure of [[1,0,0,0],[0,1,0,0],[0,0,2,0],[0,0,1,1]]) {
     assert.notEqual(fixture(...failure).status, 0);
   }
@@ -510,7 +527,8 @@ test("CodeQL preserves full default-setup language coverage and exact-candidate 
   assert.deepEqual(codeql.on.pull_request.branches, ["main"]);
   assert.ok(codeql.on.schedule.length);
   assert.equal(codeql.on.workflow_dispatch, null);
-  assert.equal(codeql.concurrency.group, "codeql-" + expression("github.ref"));
+  assert.equal(codeql["run-name"], "CodeQL / " + expression("github.event_name") + " / " + expression("github.head_ref || github.ref_name"));
+  assert.equal(codeql.concurrency.group, "codeql-" + expression("github.ref") + "-" + expression("github.event_name"));
   assert.equal(codeql.concurrency["cancel-in-progress"], true);
   assert.deepEqual(codeql.permissions, { contents: "read" });
   assert.equal(codeql.env.CODEQL_SOURCE_SHA, expression("github.event.pull_request.head.sha || github.sha"));
@@ -558,7 +576,7 @@ test("affected development preserves the canonical application source check when
     'git() { case "$1" in merge-base) echo base;; diff) case " $* " in *" -- apps packages "*) return "$APP_DIFF";; *) return 0;; esac;; *) return 99;; esac; }\n' +
     'pnpm() { printf "%s\\n" "$*"; if [ "$1" = "check:apps:source" ]; then return "$APP_CHECK"; fi; }\n' +
     'node() { return 97; }', command,
-    { env: { ...process.env, CI_SOURCE_SHA: "head", APP_DIFF: String(appDiff), APP_CHECK: String(check) } });
+    { env: { ...process.env, CI_SOURCE_SHA: "head", REQUESTED_BASE: "", APP_DIFF: String(appDiff), APP_CHECK: String(check) } });
   assert.equal(fixture(0, 0).status, 0);
   assert.doesNotMatch(fixture(0, 0).output, /check:apps:source/);
   assert.equal(fixture(1, 0).status, 0);

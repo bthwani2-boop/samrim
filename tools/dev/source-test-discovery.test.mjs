@@ -205,6 +205,7 @@ test("canonical inventory rejects admitted tests outside all execution owners", 
     run("--check-discovery"),
     runFrom(join(root, "apps/customer"), ["--project"]),
     run("--operator-runtime"),
+    run("--shared"),
     run(),
   ]) {
     assert.equal(result.status, 1, result.stdout + result.stderr);
@@ -402,6 +403,29 @@ test("project feedback executes only the admitted project tests and never replac
   assert.match(rejected.stdout, /unrelated merchant test/);
   assert.doesNotMatch(rejected.stdout + rejected.stderr, /^NATIVE_NODE_TEST_EXECUTION_PASS(?:\s|$)/m);
   assert.equal(run(root).status, 1);
+}));
+
+test("shared feedback uses canonical inventory without project, runtime or local-only tests", () => coverageFixture(({ add, report, run }) => {
+  const fixture = name => 'import test from "node:test"; test("' + name + '", () => {});';
+  add("tools/mobile/selected.test.mjs", fixture("shared mobile"));
+  add("tests/selected.test.mjs", fixture("shared test"));
+  add("infra/selected.test.mjs", fixture("shared infra"));
+  for (const path of ["apps/customer/forbidden.test.mjs", "packages/design-system/forbidden.test.mjs",
+    "services/dsh/forbidden.test.mjs", "tests/operator-runtime/forbidden.test.mjs", "tools/dev/graphify-local.test.mjs"]) {
+    add(path, 'throw new Error("OUT_OF_SHARED_SCOPE");');
+  }
+  const accepted = run("--shared");
+  assert.equal(accepted.status, 0, accepted.stdout + accepted.stderr);
+  for (const name of ["shared mobile", "shared test", "shared infra"]) assert.match(accepted.stdout, new RegExp(name));
+  assert.match(accepted.stdout, /^NATIVE_NODE_TEST_EXECUTION_PASS files=4$/m);
+  assert.doesNotMatch(accepted.stdout + accepted.stderr, /OUT_OF_SHARED_SCOPE/);
+  assert.equal(readFileSync(report, "utf8"), "STALE_REPORT");
+  add("tools/mobile/failure.test.mjs", 'import test from "node:test"; test("shared fails", () => { throw new Error("shared failure"); });');
+  const rejected = run("--shared");
+  assert.equal(rejected.status, 1);
+  assert.match(rejected.stdout + rejected.stderr, /shared fails/);
+  assert.doesNotMatch(rejected.stdout + rejected.stderr, /^NATIVE_NODE_TEST_EXECUTION_PASS(?:\s|$)/m);
+  assert.equal(readFileSync(report, "utf8"), "STALE_REPORT");
 }));
 
 test("native LCOV preserves distinct evaluations of the same authored source", () => coverageFixture(({ add, report, run }) => {
