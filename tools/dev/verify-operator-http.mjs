@@ -171,6 +171,7 @@ export async function withOperatorHost(executable, args, { cwd, env, readinessPa
   };
 
   const failures = [];
+  let verified;
   try {
     const expires = Date.now() + 30000;
     let ready = false;
@@ -189,7 +190,7 @@ export async function withOperatorHost(executable, args, { cwd, env, readinessPa
       await delay(250);
     }
     assert.ok(ready && !stopped() && !childError, "Operator host readiness timed out: " + diagnostic());
-    await verify();
+    verified = await verify();
     if (stopped() || childError) {
       throw new Error("Operator host exited during verification: " + diagnostic());
     }
@@ -216,6 +217,7 @@ export async function withOperatorHost(executable, args, { cwd, env, readinessPa
   }
   if (failures.length === 1) throw failures[0];
   if (failures.length > 1) throw new AggregateError(failures, "Operator verification and cleanup failed");
+  return verified;
 }
 
 
@@ -223,7 +225,7 @@ async function main(args) {
   const { development, app, nextCli, mode, env } = operatorInvocation(args);
   const port = await freePort();
   const base = "http://127.0.0.1:" + port;
-  await withOperatorHost(process.execPath, [nextCli, mode, "-H", "127.0.0.1", "-p", String(port)],
+  const receipt = await withOperatorHost(process.execPath, [nextCli, mode, "-H", "127.0.0.1", "-p", String(port)],
     { cwd: app, env }, base, async () => {
     const routes = [
       ["/", 200, "دخول المشغّل"],
@@ -246,8 +248,12 @@ async function main(args) {
     });
     const forgedNonce = await verifyResponse(forged, "/health forged request", 200, routes[2][2], development, seenNonces);
     assert.notEqual(forgedNonce, "attacker-controlled", "client-supplied nonce was accepted");
-    console.log("OPERATOR_" + (development ? "DEVELOPMENT" : "PRODUCTION") + "_HTTP_SMOKE_PASS routes=5 nonce_unique=7 forged_header_rejected=true script_csp=enforced unsafe_eval=" + (development ? "development_only" : "disabled") + " style_inline_exception=true browser_hydration=NOT_RUN");
+    return "OPERATOR_" + (development ? "DEVELOPMENT" : "PRODUCTION") + "_HTTP_SMOKE_PASS routes=" + routes.length +
+      " nonce_unique=" + seenNonces.size + " forged_header_rejected=true script_csp=enforced unsafe_eval=" +
+      (development ? "development_only" : "disabled") + " style_inline_exception=true browser_hydration=NOT_RUN";
   });
+  // A receipt is publishable only after the owned host confirms closure.
+  console.log(receipt);
 }
 
 if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url)
