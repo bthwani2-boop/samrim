@@ -433,14 +433,14 @@ function publicationFixture(t, owner = "wlt") {
     process.platform === "win32" ? "junction" : "dir");
   const target = generatedOperationsPath(owner, base);
   mkdirSync(path.dirname(target), { recursive: true });
-  const run = (...options) => {
-    const result = spawnSync(process.execPath, [...options, path.join(base, "tools/dev/generate-openapi-operations.mjs"), owner], {
+  const invoke = (options, args) => {
+    const result = spawnSync(process.execPath, [...options, path.join(base, "tools/dev/generate-openapi-operations.mjs"), ...args], {
       cwd: base, encoding: "utf8", windowsHide: true, timeout: 15000,
     });
     if (result.error) throw result.error;
     return result;
   };
-  return { base, target, run, expected: generatedOperationSource(owner, base) };
+  return { base, target, run: (...options) => invoke(options, [owner]), check: () => invoke([], ["--check", owner]), expected: generatedOperationSource(owner, base) };
 }
 
 test("actual generator publishes missing and stale output without rewriting an identical projection", t => {
@@ -458,6 +458,29 @@ test("actual generator publishes missing and stale output without rewriting an i
   assert.equal(after.ino, before.ino);
   assert.equal(after.mtimeNs, before.mtimeNs);
   assert.deepEqual(readdirSync(path.dirname(target)), [path.basename(target)]);
+});
+
+test("actual generator check admits only exact published UTF-8 bytes", t => {
+  const { target, run, check, expected } = publicationFixture(t);
+  const canonical = Buffer.from(expected, "utf8");
+  assert.equal(run().status, 0);
+  assert.equal(check().status, 0);
+  const variants = [
+    Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), canonical]),
+    Buffer.concat([canonical, Buffer.from([0xff])]),
+    Buffer.from(expected.replaceAll("\n", "\r\n")),
+    Buffer.from(expected.trimEnd()),
+  ];
+  for (const bytes of variants) {
+    writeFileSync(target, bytes);
+    const rejected = check();
+    assert.equal(rejected.status, 2, rejected.stdout + rejected.stderr);
+    assert.match(rejected.stderr, /GENERATED_OWNER_OPERATIONS_DRIFT/);
+    assert.deepEqual(readFileSync(target), bytes, "read-only check must not repair output");
+    assert.equal(run().status, 0);
+    assert.deepEqual(readFileSync(target), canonical);
+    assert.equal(check().status, 0);
+  }
 });
 
 test("actual generator rejects an existing hard-linked output without changing external bytes", t => {
