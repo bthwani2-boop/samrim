@@ -72,21 +72,43 @@ function Get-AppState($App, $Processes, $Listeners) {
     return 'ready'
 }
 
-function Get-ForwardState($Processes, $Listeners) {
+function Get-ForwardArguments([switch]$Startup) {
+    '-NT'
+    '-o'; 'BatchMode=yes'
+    '-o'; 'StrictHostKeyChecking=yes'
+    '-o'; 'ExitOnForwardFailure=yes'
+    if ($Startup) { '-o'; 'ConnectTimeout=8' }
+    '-o'; 'ServerAliveInterval=20'
+    '-o'; 'ServerAliveCountMax=3'
+    foreach ($port in $apiPorts) {
+        '-L'
+        '127.0.0.1:{0}:127.0.0.1:{0}' -f $port
+    }
+    'bthwani-docker'
+}
+
+function Test-ForwardProcess($Process, [string]$Ssh) {
+    if (!$Ssh -or $Process.Name -ine 'ssh.exe' -or $Process.ExecutablePath -ine $Ssh) { return $false }
+    # The entrypoint and documented manual command emit these simple, unquoted
+    # arguments. Admit their complete command lines, not a subset of options.
+    $command = [regex]::Match([string]$Process.CommandLine, '^(?:"[^"]+"|\S+)\s+(.+)$')
+    if (!$command.Success) { return $false }
+    $arguments = $command.Groups[1].Value
+    $arguments -ceq ((Get-ForwardArguments) -join ' ') -or
+        $arguments -ceq ((Get-ForwardArguments -Startup) -join ' ')
+}
+
+function Get-ForwardState($Processes, $Listeners, [string]$Ssh) {
+    # Include a related but non-admitted process in conflict detection even
+    # while it has not bound a port. Never replace an ambiguous owner.
+    $ownerPortPattern = '(?:^|[\s:"])(?:{0})(?=[:\s"]|$)' -f ($apiPorts -join '|')
     $related = @($Processes | Where-Object {
         $_.Name -eq 'ssh.exe' -and $_.CommandLine -match '(?:\s|")bthwani-docker(?:\s|"|$)' -and
-        $_.CommandLine -match '127\.0\.0\.1:321[123]:127\.0\.0\.1:321[123]'
+        $_.CommandLine -match $ownerPortPattern
     })
     $bound = @($Listeners | Where-Object LocalPort -in $apiPorts)
     if ($related.Count -gt 1) { return 'conflict' }
-    if ($related.Count -eq 1) {
-        foreach ($option in 'BatchMode=yes', 'StrictHostKeyChecking=yes', 'ExitOnForwardFailure=yes', 'ServerAliveInterval=20', 'ServerAliveCountMax=3') {
-            if ($related[0].CommandLine -notmatch ('(?:^|\s)-o\s+{0}(?:\s|$)' -f [regex]::Escape($option))) { return 'conflict' }
-        }
-        foreach ($port in $apiPorts) {
-            if ($related[0].CommandLine -notmatch ('(?:^|\s)-L\s+127\.0\.0\.1:{0}:127\.0\.0\.1:{0}(?:\s|$)' -f $port)) { return 'conflict' }
-        }
-    }
+    if ($related.Count -eq 1 -and !(Test-ForwardProcess $related[0] $Ssh)) { return 'conflict' }
     if ($bound.Count -eq 0) {
         if ($related.Count -eq 1) { return 'starting' }
         return 'missing'
@@ -103,15 +125,9 @@ function Start-Forward($Ssh) {
     $info = [Diagnostics.ProcessStartInfo]::new($Ssh)
     $info.UseShellExecute = $false
     $info.RedirectStandardError = $true
-    foreach ($arg in @('-NT','-o','BatchMode=yes','-o','StrictHostKeyChecking=yes','-o','ExitOnForwardFailure=yes',
-        '-o','ConnectTimeout=8','-o','ServerAliveInterval=20','-o','ServerAliveCountMax=3')) {
+    foreach ($arg in (Get-ForwardArguments -Startup)) {
         $info.ArgumentList.Add($arg)
     }
-    foreach ($port in $apiPorts) {
-        $info.ArgumentList.Add('-L')
-        $info.ArgumentList.Add(('127.0.0.1:{0}:127.0.0.1:{0}' -f $port))
-    }
-    $info.ArgumentList.Add('bthwani-docker')
     $process = [Diagnostics.Process]::Start($info)
     [pscustomobject]@{ Process = $process; ErrorRead = $process.StandardError.ReadToEndAsync() }
 }
@@ -239,7 +255,7 @@ function Start-LiveDevelopment {
                 $forward = $null
                 $nextForward = [datetime]::UtcNow.AddSeconds(5)
             }
-            $forwardState = Get-ForwardState $processes $listeners
+            $forwardState = Get-ForwardState $processes $listeners $ssh
             Report-State 'Owner SSH' $forwardState
             if ($forwardState -eq 'missing' -and !$forward -and !$sshBlocked -and [datetime]::UtcNow -ge $nextForward) {
                 if ($ssh) {
