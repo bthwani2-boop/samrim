@@ -133,13 +133,16 @@ function admitHistory(value: unknown, boundary: FundingKey | null, accumulated: 
   return { actorId, currency, items, hasMore, nextCursor: null };
 }
 
-// Independently valid pages may not form a valid continuation. Bind the
-// next sequence to the actual accumulated tail, then validate all relationships.
+// Independently valid pages may not form a valid continuation. The owner's
+// lookahead proves an older immutable entry exists; an empty response to that
+// known cursor contradicts the prior evidence, even if a standalone cursor
+// request may legitimately return an empty page.
 export function mergeCustomerFundingHistory(current: CustomerFundingHistory, next: CustomerFundingHistory): CustomerFundingHistory {
   const prefix = admitHistory(current, null, true);
   if (!prefix.hasMore || prefix.nextCursor === null) throw new WltReadError(502);
   const continuation = admitHistory(next, decodeCursor(prefix.nextCursor, 502), false);
-  if (continuation.actorId !== prefix.actorId || continuation.currency !== prefix.currency) throw new WltReadError(502);
+  if (continuation.actorId !== prefix.actorId || continuation.currency !== prefix.currency ||
+      continuation.items.length === 0) throw new WltReadError(502);
   const items = [...prefix.items, ...continuation.items];
   assertFundingRelationships(items, !continuation.hasMore);
   return { ...continuation, items };

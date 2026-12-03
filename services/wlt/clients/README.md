@@ -45,6 +45,7 @@ integers. WLT separately rejects every nonintegral JSON number. Equivalent
 integral decimal and exponent representations remain admissible; field-specific
 bounds and schema validation still apply.
 Parsers validate scope, response shape and exact whole-YER decimal amounts. Funding history uses exact UTC PostgreSQL microsecond instants (years 0001–9999, excluding the zero instant) for timestamps and cursors; no rounding or change to valid owner-issued cursors.
+An empty standalone cursor response may be valid. An empty continuation of an accumulated page with `hasMore: true` contradicts the owner's immutable journal lookahead; merging rejects it and preserves the caller's confirmed prefix and retry cursor.
 An absent allocation is not permission to replay an uncertain write.
 
 Native financial reads and Merchant agreement consent require an explicitly configured Android emulator
