@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { realpathSync } from "node:fs";
+import { resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
@@ -21,7 +22,9 @@ test("launcher declares the runtime required by native Next link resolution", ()
   const result = runPowerShell("$tokens=$null; $errors=$null; $ast=[System.Management.Automation.Language.Parser]::ParseFile('" + script.replaceAll("'", "''") + "',[ref]$tokens,[ref]$errors); $app=@(Get-AppDefinitions)[3]; [pscustomobject]@{minimum=$ast.ScriptRequirements.RequiredPSVersion.ToString();child=$app.ChildScript;parseErrors=$errors.Count}|ConvertTo-Json -Compress");
   assert.equal(result.parseErrors, 0);
   assert.equal(result.minimum, "7.2");
-  assert.equal(result.child, realpathSync(new URL("../../apps/control-panel/node_modules/next/dist/server/lib/start-server.js", import.meta.url)));
+  // This is the application's installed executable on disk, not a root module import.
+  const serverFile = resolve(import.meta.dirname, "../../apps/control-panel/node_modules/next/dist/server/lib/start-server.js");
+  assert.equal(result.child, realpathSync(serverFile));
 });
 
 test("only missing reverse mappings can be restored; unrelated and conflicting mappings are untouched", () => {
