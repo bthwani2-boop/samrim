@@ -31,15 +31,23 @@ export type CustomerOrderDirectory = Readonly<{
   nextCursor?: string;
 }>;
 export type MerchantOrderDirectory = CustomerOrderDirectory & Readonly<{ storeId: string }>;
-type DirectoryKey = { second: number; fraction: string; orderId: string };
+type DirectoryKey = { second: number; fraction: string; orderId: string; confirmedAt: string };
 
 // DSH uses (confirmed_at DESC, order_id DESC with C collation). Resolve
 // offsets at whole-second precision, preserving all owner fractional digits.
 function directoryKey(orderId: string, confirmedAt: string): DirectoryKey | undefined {
   const offset = confirmedAt.endsWith("Z") ? "Z" : confirmedAt.slice(-6);
-  const second = Date.parse(confirmedAt.slice(0, 19) + offset);
-  const fraction = confirmedAt.slice(19).match(/^\.(\d+)/)?.[1]?.replace(/0+$/, "") ?? "";
-  return Number.isFinite(second) ? { second, fraction, orderId } : undefined;
+  const utc = new Date(confirmedAt.slice(0, 19) + offset);
+  const year = utc.getUTCFullYear();
+  // The owner emits only UTC years 1–9999. Validate the normalized instant.
+  if (!(year >= 1 && year <= 9999)) return undefined;
+  const fraction = confirmedAt.slice(19).match(/^\.\d+/)?.[0] ?? "";
+  return {
+    second: utc.getTime(),
+    fraction: fraction.slice(1).replace(/0+$/, ""),
+    orderId,
+    confirmedAt: `${utc.toISOString().slice(0, 19)}${fraction}Z`,
+  };
 }
 
 function precedes(left: DirectoryKey, right: DirectoryKey): boolean {
@@ -101,7 +109,7 @@ async function requestOrderDirectory(origin: string, bearer: string, actorId: st
     if (!current || (previous && !precedes(previous, current))) throw invalid();
     previous = current;
     seen.add(orderId);
-    return { orderId, storeId: entry.storeId, confirmedAt };
+    return { orderId, storeId: entry.storeId, confirmedAt: current.confirmedAt };
   });
   if (!hasCursor) return { actorId, orders };
   const nextCursor = value.nextCursor;

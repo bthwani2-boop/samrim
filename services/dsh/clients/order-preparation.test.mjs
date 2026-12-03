@@ -141,7 +141,7 @@ test("Customer and Merchant directories reject pages that violate the owner's de
       { headers: { "Cache-Control": "no-store" } },
     ));
     orders = next;
-    assert.deepEqual((await request()).orders, orders);
+    assert.deepEqual((await request()).orders, [make(earlierId, "2026-12-03T12:30:00.000002Z"), next[1]]);
     orders = [...next].reverse();
     await assert.rejects(request(), { code: "OWNER_RESPONSE_INVALID" });
     orders = [make(earlierId, "2026-12-03T12:30:00.100Z"), make(laterId, "2026-12-03T12:30:00.1Z")];
@@ -149,5 +149,34 @@ test("Customer and Merchant directories reject pages that violate the owner's de
     orders.reverse();
     assert.deepEqual((await request()).orders, orders);
     mock.mock.restore();
+  }
+});
+
+test("order directories publish UTC confirmation times at owner precision and reject out-of-range instants", async t => {
+  let confirmedAt;
+  t.mock.method(globalThis, "fetch", async url => {
+    const merchant = url.includes("/stores/");
+    return Response.json({
+      actorId: merchant ? "merchant-a" : "customer-a",
+      ...(merchant ? { storeId: store } : {}),
+      orders: [{ orderId: order, storeId: store, confirmedAt }],
+    }, { headers: { "Cache-Control": "no-store" } });
+  });
+  for (const request of [
+    () => listCurrentCustomerOrders(origin, bearer, "customer-a"),
+    () => listCurrentMerchantStoreOrders(origin, bearer, "merchant-a", store),
+  ]) {
+    for (const [wire, utc] of [
+      ["2026-12-03T00:30:00.0000020+01:00", "2026-12-02T23:30:00.0000020Z"],
+      ["0001-01-01T01:00:00+01:00", "0001-01-01T00:00:00Z"],
+      ["9999-12-31T22:59:59.999999-01:00", "9999-12-31T23:59:59.999999Z"],
+    ]) {
+      confirmedAt = wire;
+      assert.equal((await request()).orders[0].confirmedAt, utc);
+    }
+    for (const wire of ["0000-01-01T00:00:00Z", "0001-01-01T00:59:59+01:00", "9999-12-31T23:00:00-01:00"]) {
+      confirmedAt = wire;
+      await assert.rejects(request(), { code: "OWNER_RESPONSE_INVALID" }, wire);
+    }
   }
 });
