@@ -102,7 +102,7 @@ func (s *MerchantStoreRegistrar) editCatalogDraftTx(ctx context.Context, tx *sql
 		if priorResult != priorExpected+1 || !validCatalogDraftNumbers(priorResult, priorStock) || priorPrice < 1 || strings.TrimSpace(name) == "" {
 			return MerchantCatalogDraftEditResult{}, ErrStoreOwnerUnavailable
 		}
-		snapshot, readErr := s.catalogDraftSnapshot(ctx, tx, storeID, offerID)
+		snapshot, readErr := s.catalogDraftSnapshot(ctx, tx, storeID, offerID, "STORE_SCOPED")
 		if readErr != nil {
 			return MerchantCatalogDraftEditResult{}, readErr
 		}

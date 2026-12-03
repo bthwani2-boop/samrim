@@ -244,6 +244,7 @@ func TestMerchantCatalogWriteConfirmsOriginalActor(t *testing.T) {
 }
 
 func TestMerchantCatalogRealPostgresOwnerReadback(t *testing.T) {
+	t.Run("SharedVariantAttachment", testMerchantSharedCatalogRealPostgres)
 	t.Run("OneOfferPerStoreVariant", func(t *testing.T) {
 		db, ctx, schema, _ := orderabilityFixture(t, "offer_unique", 30*time.Second)
 		for _, q := range []string{

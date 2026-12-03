@@ -79,6 +79,7 @@ const (
 	merchantCatalogPageRead merchantCatalogReadKind = iota
 	merchantInventoryRead
 	merchantDraftHistoryRead
+	merchantSharedVariantRead
 )
 
 func NewMerchantCatalogHandler(identity IdentitySessions, db *sql.DB, schema string) (http.Handler, error) {
@@ -91,6 +92,10 @@ func NewMerchantInventorySummaryHandler(identity IdentitySessions, db *sql.DB, s
 
 func NewMerchantCatalogDraftHistoryHandler(identity IdentitySessions, db *sql.DB, schema string) (http.Handler, error) {
 	return newMerchantCatalogReadHandler(identity, db, schema, merchantDraftHistoryRead)
+}
+
+func NewMerchantSharedCatalogHandler(identity IdentitySessions, db *sql.DB, schema string) (http.Handler, error) {
+	return newMerchantCatalogReadHandler(identity, db, schema, merchantSharedVariantRead)
 }
 
 func newMerchantCatalogReadHandler(identity IdentitySessions, db *sql.DB, schema string, kind merchantCatalogReadKind) (http.Handler, error) {
@@ -121,7 +126,8 @@ func newMerchantCatalogReadHandler(identity IdentitySessions, db *sql.DB, schema
 				before <= maxCatalogVersion
 		} else {
 			limit, cursor, query, status, valid = merchantCatalogPageParameters(r)
-			valid = valid && (kind != merchantInventoryRead || r.URL.RawQuery == "")
+			valid = valid && (kind != merchantInventoryRead || r.URL.RawQuery == "") &&
+				(kind != merchantSharedVariantRead || status == "")
 		}
 		if !valid {
 			writeFailure(w, ErrInvalidChange)
@@ -147,6 +153,8 @@ func newMerchantCatalogReadHandler(identity IdentitySessions, db *sql.DB, schema
 			result, err = readMerchantInventorySummary(ctx, db, schema, actor.Subject, r.PathValue("storeID"))
 		case merchantDraftHistoryRead:
 			result, err = readMerchantCatalogDraftHistory(ctx, db, schema, actor.Subject, r.PathValue("storeID"), r.PathValue("offerID"), limit, before)
+		case merchantSharedVariantRead:
+			result, err = readMerchantSharedCatalog(ctx, db, schema, actor.Subject, r.PathValue("storeID"), limit, cursor, query)
 		default:
 			result, err = readMerchantCatalog(ctx, db, schema, actor.Subject, r.PathValue("storeID"), limit, cursor, query, status)
 		}

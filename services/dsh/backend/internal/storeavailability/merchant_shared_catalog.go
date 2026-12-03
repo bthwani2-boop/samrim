@@ -1,0 +1,198 @@
+package storeavailability
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
+	"github.com/lib/pq"
+)
+
+// A selection candidate is a shared Variant, not an Offer or a checkout
+// quote. The optional existing Offer identity belongs only to the owned Store.
+type MerchantSharedCatalogVariant struct {
+	ProductID string  `json:"productId"`
+	VariantID string  `json:"variantId"`
+	Name      string  `json:"name"`
+	OfferID   *string `json:"offerId"`
+}
+
+type MerchantSharedCatalogPage struct {
+	ActorID    string                         `json:"actorId"`
+	StoreID    string                         `json:"storeId"`
+	Items      []MerchantSharedCatalogVariant `json:"items"`
+	NextCursor string                         `json:"nextCursor,omitempty"`
+}
+
+// No Store publication or orderability assertion is made here. An unpublished
+// Store may prepare its assortment. Attachment must recheck the identity and
+// eligibility in its own owner transaction; lookup cannot grant mutation.
+func readMerchantSharedCatalog(ctx context.Context, db *sql.DB, schema, actor, store string, limit int, cursor, query string) (MerchantSharedCatalogPage, error) {
+	page := MerchantSharedCatalogPage{ActorID: actor, StoreID: store, Items: []MerchantSharedCatalogVariant{}}
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return page, ErrStoreOwnerUnavailable
+	}
+	defer tx.Rollback()
+	if err := requireMerchantCatalogStore(ctx, tx, schema, actor, store); err != nil {
+		return page, err
+	}
+	ns := pq.QuoteIdentifier(schema)
+	rows, err := tx.QueryContext(ctx, `SELECT p.id,v.id,p.name,o.id`+sharedVariantSelection(ns)+`
+		LEFT JOIN `+ns+`.offers o ON o.store_id=s.id AND o.variant_id=v.id
+		WHERE s.id=$1 AND v.id COLLATE "C">$2 COLLATE "C"
+		AND ($3='' OR strpos(lower(p.name),lower($3))>0)
+		ORDER BY v.id COLLATE "C" LIMIT $4`, store, cursor, query, limit+1)
+	if err != nil {
+		return page, ErrStoreOwnerUnavailable
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var item MerchantSharedCatalogVariant
+		if err := rows.Scan(&item.ProductID, &item.VariantID, &item.Name, &item.OfferID); err != nil ||
+			!publicid.Valid(item.ProductID) || !publicid.Valid(item.VariantID) || !catalogText(item.Name, 160) ||
+			(item.OfferID != nil && !publicid.Valid(*item.OfferID)) {
+			return page, ErrStoreOwnerUnavailable
+		}
+		if len(page.Items) == limit {
+			page.NextCursor = page.Items[len(page.Items)-1].VariantID
+			break
+		}
+		page.Items = append(page.Items, item)
+	}
+	if rows.Err() != nil || rows.Close() != nil || tx.Commit() != nil {
+		return page, ErrStoreOwnerUnavailable
+	}
+	return page, nil
+}
+
+// Shared lookup and attachment use exactly the same candidate predicate.
+func sharedVariantSelection(ns string) string {
+	return ` FROM ` + ns + `.stores s
+		JOIN ` + ns + `.verticals cv ON cv.id=s.vertical_id AND cv.active
+		JOIN ` + ns + `.products p ON p.shared_vertical_id=cv.id AND p.active
+		JOIN ` + ns + `.variants v ON v.product_id=p.id AND v.sellable AND v.required_attributes_valid`
+}
+
+var ErrSharedVariantUnavailable = errors.New("SHARED_VARIANT_UNAVAILABLE")
+var ErrSharedOfferExists = errors.New("SHARED_OFFER_EXISTS")
+
+// Name is the selected owner name, not a proposed rename. Bind it into the
+// request fingerprint to preserve the original receipt after later edits.
+type MerchantSharedOfferChange struct {
+	OperationID string `json:"operationId"`
+	VariantID   string `json:"variantId"`
+	Name        string `json:"name"`
+	PriceYER    string `json:"priceYer"`
+	StockUnits  int64  `json:"stockUnits"`
+}
+
+func validateSharedOffer(input MerchantSharedOfferChange) (int64, error) {
+	if !publicid.Valid(input.VariantID) || !catalogText(input.Name, 160) {
+		return 0, ErrRegistrationInvalid
+	}
+	_, price, err := validateMerchantCatalogDraft(MerchantCatalogDraftChange{
+		OperationID: input.OperationID, Name: input.Name, PriceYER: input.PriceYER, StockUnits: input.StockUnits,
+	})
+	return price, err
+}
+
+// AttachSharedCatalogVariant creates an unpublished Offer only. It never
+// writes Product or Variant metadata, modifies other Stores, or reserves stock.
+func (s *MerchantStoreRegistrar) AttachSharedCatalogVariant(ctx context.Context, token, storeID string, input MerchantSharedOfferChange) (MerchantCatalogDraftResult, error) {
+	actor, err := s.actor(ctx, token)
+	if err != nil {
+		return MerchantCatalogDraftResult{}, err
+	}
+	if !publicid.Valid(storeID) {
+		return MerchantCatalogDraftResult{}, ErrRegistrationInvalid
+	}
+	price, err := validateSharedOffer(input)
+	if err != nil {
+		return MerchantCatalogDraftResult{}, err
+	}
+	payload, err := json.Marshal(struct {
+		StoreID string                    `json:"storeId"`
+		Shared  MerchantSharedOfferChange `json:"shared"`
+	}{storeID, input})
+	if err != nil {
+		return MerchantCatalogDraftResult{}, ErrRegistrationInvalid
+	}
+	hash := sha256.Sum256(payload)
+	fingerprint := hex.EncodeToString(hash[:])
+	tx, err := s.beginCatalogCommand(ctx, actor, storeID)
+	if err != nil {
+		return MerchantCatalogDraftResult{}, err
+	}
+	defer tx.Rollback()
+	result, err := s.attachSharedCatalogTx(ctx, tx, actor, storeID, input, price, fingerprint)
+	if err != nil {
+		return MerchantCatalogDraftResult{}, err
+	}
+	if err = s.commitCatalogCommand(ctx, tx, token, actor); err != nil {
+		return MerchantCatalogDraftResult{}, err
+	}
+	return result, nil
+}
+
+func (s *MerchantStoreRegistrar) attachSharedCatalogTx(ctx context.Context, tx *sql.Tx, actor, storeID string, input MerchantSharedOfferChange, price int64, fingerprint string) (MerchantCatalogDraftResult, error) {
+	offerID, replay, err := s.findCatalogCreation(ctx, tx, actor, storeID, input.OperationID, fingerprint)
+	if err != nil {
+		return MerchantCatalogDraftResult{}, err
+	}
+	if replay {
+		offer, err := s.catalogDraftSnapshot(ctx, tx, storeID, offerID, "SHARED")
+		if err != nil {
+			return MerchantCatalogDraftResult{}, err
+		}
+		if offer.VariantID != input.VariantID {
+			return MerchantCatalogDraftResult{}, ErrStoreOwnerUnavailable
+		}
+		offer.Name = input.Name
+		offer.PriceYER = input.PriceYER
+		offer.StockUnits = input.StockUnits
+		offer.DraftVersion = 1
+		offer.ProductActive, offer.VariantSellable, offer.RequiredAttributesValid = true, true, true
+		offer.Published, offer.Available = false, false
+		return MerchantCatalogDraftResult{Offer: offer, Replay: true}, nil
+	}
+	ns := pq.QuoteIdentifier(s.grants.schema)
+	var productID, vertical, name string
+	// Hold the same Product, Variant and vertical eligibility rows until
+	// commit so retirement cannot race the new attachment.
+	err = tx.QueryRowContext(ctx, `SELECT p.id,cv.id,p.name`+sharedVariantSelection(ns)+`
+		WHERE s.id=$1 AND v.id=$2 FOR SHARE OF cv,p,v`, storeID, input.VariantID).Scan(&productID, &vertical, &name)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && name != input.Name) {
+		return MerchantCatalogDraftResult{}, ErrSharedVariantUnavailable
+	}
+	if err != nil || !publicid.Valid(productID) || !publicid.Valid(vertical) {
+		return MerchantCatalogDraftResult{}, ErrStoreOwnerUnavailable
+	}
+	suffix, err := catalogCreationSuffix()
+	if err != nil {
+		return MerchantCatalogDraftResult{}, err
+	}
+	offerID = "of-" + suffix
+	var inserted string
+	err = tx.QueryRowContext(ctx, `INSERT INTO `+ns+`.offers(id,store_id,product_id,variant_id,product_scope,shared_vertical_id,published,available,price_yer,stock_units)
+		VALUES($1,$2,$3,$4,'SHARED',$5,false,false,$6,$7)
+		ON CONFLICT ON CONSTRAINT offers_store_variant_unique DO NOTHING RETURNING id`, offerID, storeID, productID, input.VariantID, vertical, price, input.StockUnits).Scan(&inserted)
+	if errors.Is(err, sql.ErrNoRows) {
+		return MerchantCatalogDraftResult{}, ErrSharedOfferExists
+	}
+	if err != nil || inserted != offerID {
+		return MerchantCatalogDraftResult{}, ErrUnknownResult
+	}
+	if err = s.recordCatalogCreation(ctx, tx, actor, storeID, input.OperationID, fingerprint, offerID); err != nil {
+		return MerchantCatalogDraftResult{}, err
+	}
+	return MerchantCatalogDraftResult{Offer: MerchantCatalogOffer{
+		ID: offerID, StoreID: storeID, ProductID: productID, ProductScope: "SHARED", VariantID: input.VariantID, Name: input.Name,
+		PriceYER: input.PriceYER, StockUnits: input.StockUnits, DraftVersion: 1,
+		ProductActive: true, VariantSellable: true, RequiredAttributesValid: true,
+	}}, nil
+}
