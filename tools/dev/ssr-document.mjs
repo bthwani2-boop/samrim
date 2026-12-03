@@ -95,12 +95,12 @@ export function assertHtmlDocument(html, { body, title, route }) {
 
   assertServerRendering(root, route);
   assert.ok(bodyText(rendered).includes(body), route + ": required product body text missing");
-  if (title) {
-    const head = child(root, "head");
-    const titleNode = head && child(head, "title");
-    assert.equal(titleNode?.childNodes?.map(item => item.value ?? "").join(""), title,
-      route + ": wrong document title");
-  }
+  const head = child(root, "head");
+  const titles = [...elements(root)].filter(node => htmlElement(node, "title"));
+  assert.ok(titles.length === 1 && titles[0].parentNode === head, route + ": wrong document title count or placement");
+  const actualTitle = titles[0].childNodes?.map(item => item.value ?? "").join("");
+  assert.ok(actualTitle?.trim(), route + ": empty document title");
+  if (title !== undefined) assert.equal(actualTitle, title, route + ": wrong document title");
   assert.doesNotMatch(html, /Requiring unknown module|EXPO_UNKNOWN_MODULE/i,
     route + ": Metro module error in document");
   return root;

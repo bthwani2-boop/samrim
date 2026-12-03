@@ -1,10 +1,12 @@
 import { bindRouteForeground } from "@bthwani/device-readiness/route-foreground";
 import type { NotificationKind } from "@bthwani/dsh";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
+import { WebDocumentTitle } from "@bthwani/tamagui-config/navigation";
 import { NotificationInboxPanel } from "@bthwani/tamagui-config/notification-inbox";
 import { createNotificationInbox, emptyNotificationInbox, type InboxState } from "@bthwani/tamagui-config/notification-inbox-state";
 import { DeviceNotificationSettings } from "@bthwani/tamagui-config/notification-settings";
 import { Link, useFocusEffect } from "expo-router";
+import type { Metadata } from "expo-router/server";
 import { useCallback, useRef, useState } from "react";
 import { AppState, Platform, ScrollView, Text } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
@@ -15,6 +17,12 @@ const titles: Record<NotificationKind, string> = {
   CAPTAIN_STANDING_SUSPENDED: "تم تعليق اعتماد الكابتن",
   CAPTAIN_STANDING_REVOKED: "تم إلغاء اعتماد الكابتن",
 };
+
+const pageTitle = "بثواني — الإشعارات";
+
+export function generateMetadata(): Metadata {
+  return { title: pageTitle };
+}
 
 export default function NotificationsInbox() {
   const { theme } = useMobileAppearance();
@@ -32,7 +40,7 @@ export default function NotificationsInbox() {
       },
     };
   }), []));
-  return <SafeAreaView style={{ flex: 1, backgroundColor: theme.background }}>
+  return <><WebDocumentTitle title={pageTitle} /><SafeAreaView style={{ flex: 1, backgroundColor: theme.background }}>
     <ScrollView contentContainerStyle={{ padding: 24, gap: 16, maxWidth: 720, width: "100%", alignSelf: "center" }}>
       <Text accessibilityRole="header" style={{ color: theme.color, fontSize: 26, fontWeight: "700" }}>الإشعارات</Text>
       <DeviceNotificationSettings testIdPrefix="customer" />
@@ -41,5 +49,5 @@ export default function NotificationsInbox() {
         recovery={<Link href="/account" style={{ color: theme.interactiveText }}>التحقق من الحساب</Link>} />
       <Link href="/" style={{ color: theme.interactiveText, fontSize: 17 }}>العودة للرئيسية</Link>
     </ScrollView>
-  </SafeAreaView>;
+  </SafeAreaView></>;
 }

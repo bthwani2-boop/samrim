@@ -1,6 +1,14 @@
+import { WebDocumentTitle } from "@bthwani/tamagui-config/navigation";
 import { Redirect, useLocalSearchParams } from "expo-router";
+import type { Metadata } from "expo-router/server";
 import { readPublicStoreId, readStoreBrowseScope } from "../../src/features/location/serviceability";
 import PublicStoreDetail from "../../src/features/stores/store-detail-screen";
+
+const pageTitle = "بثواني — تفاصيل المتجر";
+
+export function generateMetadata(): Metadata {
+  return { title: pageTitle };
+}
 
 export default function StoreRoute() {
   const { id: value, ...params } = useLocalSearchParams<{
@@ -11,5 +19,5 @@ export default function StoreRoute() {
     const browse = readStoreBrowseScope(params, "");
     return <Redirect href={browse.city ? { pathname: "/stores", params: browse } : "/stores"} />;
   }
-  return <PublicStoreDetail storeID={storeId} />;
+  return <><WebDocumentTitle title={pageTitle} /><PublicStoreDetail storeID={storeId} /></>;
 }

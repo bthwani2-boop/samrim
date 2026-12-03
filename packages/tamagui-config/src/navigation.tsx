@@ -1,3 +1,4 @@
+import Head from "expo-router/head";
 import { useEffect, useState } from "react";
 import { Platform, StyleSheet, Text, useWindowDimensions } from "react-native";
 import { useMobileAppearance } from "./appearance";
@@ -49,4 +50,10 @@ export function usePrimaryNavigation() {
       sceneStyle: { backgroundColor: theme.background },
     } as const,
   };
+}
+
+// Expo Router owns focused client metadata; native screens retain their existing behavior.
+export function WebDocumentTitle({ title }: { title: string }) {
+  if (Platform.OS !== "web") return null;
+  return <Head><title>{title}</title></Head>;
 }

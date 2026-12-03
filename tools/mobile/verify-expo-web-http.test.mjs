@@ -291,6 +291,13 @@ test("stylesheet responses require CSS MIME and absent MIME never passes", async
   }
 });
 
+test("a rendered document always requires one nonempty title even without an exact expected value", () => {
+  const expected = { route: page.route, body: page.body };
+  assert.doesNotThrow(() => assertHtmlDocument(document(page.body), expected));
+  for (const head of ["", "<title></title>", "<title>  </title>", "<title>one</title><title>two</title>"]) {
+    assert.throws(() => assertHtmlDocument('<html lang="ar" dir="rtl"><head>' + head + '</head><body>' + page.body + '</body></html>', expected), /document title/);
+  }
+});
 test("document admission rejects missing metadata and explicit rendered body", () => {
   assert.throws(() => assertHtmlDocument('<html lang="ar" dir="rtl"><head></head><body>' + page.body + '</body></html>', page), /wrong document title/);
   assert.throws(() => assertHtmlDocument('<html lang="ar" dir="rtl"><head><title>' + page.title + '</title></head>' + page.body + '</html>', page), /missing rendered body/);
@@ -331,7 +338,7 @@ test("shared SSR media admission rejects malformed or combined Content-Type fiel
 
 test("SSR admits only unambiguous UTF-8 text on the actual HTTP boundary", async () => {
   const arabic = "بثواني";
-  const document = '<html lang="ar" dir="rtl"><head><meta charset="utf-8"></head><body>' + arabic + '</body></html>';
+  const document = '<html lang="ar" dir="rtl"><head><meta charset="utf-8"><title>بثواني</title></head><body>' + arabic + '</body></html>';
   const server = createServer((request, response) => {
     const cases = {
       "/valid": ["text/html; Charset=\"UTF-8\"", Buffer.from(document)],
