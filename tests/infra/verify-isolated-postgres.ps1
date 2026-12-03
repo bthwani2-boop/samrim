@@ -79,7 +79,12 @@ function Assert-OwnerRuntimeAdmission([string]$Owner,[string]$Expected) {
         $expectedOutput = $Owner.ToUpperInvariant()+'_DEVELOPMENT_DATABASE_PASS'
         if ($Owner -eq 'dsh') { $expectedOutput += [Environment]::NewLine + 'DSH_CUSTOMER_CART_DATABASE_PASS' }
         if ($exitCode -ne 0 -or $output -cne $expectedOutput) {
-            throw "Owner runtime did not admit: $Owner"
+            $reason = switch -Regex ($output) {
+                '^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} DSH Customer Cart cannot start: (Customer Cart requires its owner schema, PostGIS and serving privileges(?:: [a-z_]+:(?:missing|SELECT|INSERT|UPDATE|DELETE)(?:, [a-z_]+:(?:missing|SELECT|INSERT|UPDATE|DELETE))*)?)$' { $Matches[1] }
+                '^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} (DSH development runtime requires its dedicated database and limited role)$' { $Matches[1] }
+                default { 'unexpected verifier response' }
+            }
+            throw "Owner runtime did not admit ($Owner, exit $exitCode): $reason"
         }
     } elseif ($Expected -eq 'deny') {
         if ($exitCode -ne 1 -or $output -notmatch 'development runtime requires its dedicated database and limited role') {

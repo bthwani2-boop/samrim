@@ -27,58 +27,70 @@ type preparationView struct {
 	Version         int64           `json:"version"`
 }
 
+func prepareOrderRead(w http.ResponseWriter, r *http.Request) bool {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Type", "application/json")
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", http.MethodGet)
+		orderReadFailure(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED")
+		return false
+	}
+	if r.URL.RawPath != "" || !jsonwire.ReadEmpty(r) {
+		orderReadFailure(w, http.StatusBadRequest, "INVALID_REQUEST")
+		return false
+	}
+	return true
+}
+
+func orderReadFailure(w http.ResponseWriter, status int, code string) {
+	if status == http.StatusUnauthorized {
+		w.Header().Set("WWW-Authenticate", `Bearer realm="dsh"`)
+	}
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]string{"error": code})
+}
+
+func verifyOrderViewer(ctx context.Context, w http.ResponseWriter, identity sessionResolver, token string) (identityaccess.VerifiedActor, bool) {
+	actor, err := identity.ResolveCurrentSession(ctx, token)
+	switch {
+	case ctx.Err() != nil:
+		orderReadFailure(w, http.StatusServiceUnavailable, "OWNER_UNAVAILABLE")
+	case errors.Is(err, identityaccess.ErrUnauthorized):
+		orderReadFailure(w, http.StatusUnauthorized, "UNAUTHORIZED")
+	case errors.Is(err, identityaccess.ErrForbidden):
+		orderReadFailure(w, http.StatusForbidden, "FORBIDDEN")
+	case err != nil || !identityaccess.ValidActorID(actor.Subject):
+		orderReadFailure(w, http.StatusServiceUnavailable, "OWNER_UNAVAILABLE")
+	case actor.Role != identityaccess.CustomerRole && actor.Role != identityaccess.MerchantRole:
+		orderReadFailure(w, http.StatusForbidden, "FORBIDDEN")
+	default:
+		return actor, true
+	}
+	return identityaccess.VerifiedActor{}, false
+}
+
 // NewPreparationHandler exposes only the read side of the Order owner. The
 // isolated DSH mount owns transport admission; the repository owns row scope.
 func NewPreparationHandler(db *sql.DB, schema string, identity sessionResolver) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Set("Referrer-Policy", "no-referrer")
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("Content-Type", "application/json")
-		fail := func(status int, code string) {
-			if status == http.StatusUnauthorized {
-				w.Header().Set("WWW-Authenticate", `Bearer realm="dsh"`)
-			}
-			w.WriteHeader(status)
-			_ = json.NewEncoder(w).Encode(map[string]string{"error": code})
-		}
-		if r.Method != http.MethodGet {
-			w.Header().Set("Allow", http.MethodGet)
-			fail(http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED")
+		if !prepareOrderRead(w, r) {
 			return
 		}
 		storeID, orderID := r.PathValue("storeID"), r.PathValue("orderID")
-		if r.URL.RawPath != "" || r.URL.RawQuery != "" || !jsonwire.ReadEmpty(r) ||
-			!publicid.Valid(storeID) || !orderIDRule.MatchString(orderID) {
-			fail(http.StatusBadRequest, "INVALID_REQUEST")
+		if r.URL.RawQuery != "" || !publicid.Valid(storeID) || !orderIDRule.MatchString(orderID) {
+			orderReadFailure(w, http.StatusBadRequest, "INVALID_REQUEST")
 			return
 		}
 		token, ok := identityaccess.Bearer(r.Header)
 		if !ok {
-			fail(http.StatusUnauthorized, "UNAUTHORIZED")
+			orderReadFailure(w, http.StatusUnauthorized, "UNAUTHORIZED")
 			return
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
 		defer cancel()
-		verify := func() (identityaccess.VerifiedActor, bool) {
-			actor, err := identity.ResolveCurrentSession(ctx, token)
-			switch {
-			case ctx.Err() != nil:
-				fail(http.StatusServiceUnavailable, "OWNER_UNAVAILABLE")
-			case errors.Is(err, identityaccess.ErrUnauthorized):
-				fail(http.StatusUnauthorized, "UNAUTHORIZED")
-			case errors.Is(err, identityaccess.ErrForbidden):
-				fail(http.StatusForbidden, "FORBIDDEN")
-			case err != nil || !identityaccess.ValidActorID(actor.Subject):
-				fail(http.StatusServiceUnavailable, "OWNER_UNAVAILABLE")
-			case actor.Role != identityaccess.CustomerRole && actor.Role != identityaccess.MerchantRole:
-				fail(http.StatusForbidden, "FORBIDDEN")
-			default:
-				return actor, true
-			}
-			return identityaccess.VerifiedActor{}, false
-		}
-		actor, ok := verify()
+		actor, ok := verifyOrderViewer(ctx, w, identity, token)
 		if !ok {
 			return
 		}
@@ -96,15 +108,15 @@ func NewPreparationHandler(db *sql.DB, schema string, identity sessionResolver) 
 		}
 		progress, err := read()
 		if err != nil && !errors.Is(err, ErrOrderScope) {
-			fail(http.StatusServiceUnavailable, "OWNER_UNAVAILABLE")
+			orderReadFailure(w, http.StatusServiceUnavailable, "OWNER_UNAVAILABLE")
 			return
 		}
-		current, ok := verify()
+		current, ok := verifyOrderViewer(ctx, w, identity, token)
 		if !ok {
 			return
 		}
 		if current != actor {
-			fail(http.StatusUnauthorized, "UNAUTHORIZED")
+			orderReadFailure(w, http.StatusUnauthorized, "UNAUTHORIZED")
 			return
 		}
 		// The purchaser on an Order is immutable. The Merchant's ownership
@@ -113,11 +125,11 @@ func NewPreparationHandler(db *sql.DB, schema string, identity sessionResolver) 
 			progress, err = read()
 		}
 		if errors.Is(err, ErrOrderScope) {
-			fail(http.StatusNotFound, "NOT_FOUND")
+			orderReadFailure(w, http.StatusNotFound, "NOT_FOUND")
 			return
 		}
 		if err != nil || ctx.Err() != nil {
-			fail(http.StatusServiceUnavailable, "OWNER_UNAVAILABLE")
+			orderReadFailure(w, http.StatusServiceUnavailable, "OWNER_UNAVAILABLE")
 			return
 		}
 		_ = json.NewEncoder(w).Encode(preparationView{orderID, storeID, progress.Mode, progress.Stage, progress.Version})

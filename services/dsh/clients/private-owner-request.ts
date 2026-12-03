@@ -42,6 +42,10 @@ const customerWrite = { field: "error", statuses: {
 } } satisfies FailurePolicy;
 const merchandiseConflict = ["CART_VERSION_CONFLICT", "CART_EMPTY_OR_TOO_LARGE", "CART_LINE_UNAVAILABLE", "MERCHANDISE_AMOUNT_OUT_OF_RANGE"] as const;
 const cartRead: FailurePolicy = { ...customerRead, failureByteLimit: 4096 };
+const orderRead: FailurePolicy = { field: "error", statuses: {
+  400: ["INVALID_REQUEST"], 401: ["UNAUTHORIZED"], 403: ["FORBIDDEN"], 404: ["NOT_FOUND"],
+  405: ["METHOD_NOT_ALLOWED"], 503: ["OWNER_UNAVAILABLE"],
+} };
 const captainRead: FailurePolicy = { field: "error", statuses: {
   400: ["INVALID_REQUEST"], 401: ["UNAUTHORIZED"], 403: ["FORBIDDEN"], 503: ["OWNER_UNAVAILABLE"],
 } };
@@ -108,10 +112,8 @@ const failurePolicies = {
   saveCurrentCustomerAddress: { ...customerWrite, statuses: { ...customerWrite.statuses, 404: ["CITY_UNAVAILABLE"], 409: ["ADDRESS_VERSION_CONFLICT"] } },
   evaluateCurrentCustomerDeliveryAddress: customerRead,
   listCurrentCustomerCarts: customerRead,
-  readOrderPreparation: { field: "error", statuses: {
-    400: ["INVALID_REQUEST"], 401: ["UNAUTHORIZED"], 403: ["FORBIDDEN"], 404: ["NOT_FOUND"],
-    405: ["METHOD_NOT_ALLOWED"], 503: ["OWNER_UNAVAILABLE"],
-  } },
+  listCurrentCustomerOrders: orderRead,
+  readOrderPreparation: orderRead,
   getCurrentCustomerCart: cartRead,
   replaceCurrentCustomerCart: { ...customerWrite, failureByteLimit: 4096, statuses: { ...customerWrite.statuses, 404: ["STORE_OR_OFFER_NOT_AVAILABLE"], 409: ["CART_VERSION_OR_OPERATION_CONFLICT"] } },
   estimateCurrentCustomerCartMerchandise: { ...cartRead, statuses: { ...cartRead.statuses, 409: merchandiseConflict } },

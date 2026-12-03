@@ -1,4 +1,29 @@
 paths:
+  /v1/customers/me/orders:
+    get:
+      operationId: listCurrentCustomerOrders
+      summary: List the signed-in Customer's confirmed Orders
+      description: Isolated-development read, newest confirmations first. Use the returned cursor to continue. Unknown and out-of-scope cursors both return 404.
+      security:
+        - OpaqueSession: []
+      parameters:
+        - name: after
+          in: query
+          schema: { $ref: '#/components/schemas/OrderId' }
+      responses:
+        '200':
+          description: Confirmed Orders owned by the signed-in Customer
+          headers:
+            Cache-Control: { schema: { type: string, const: no-store } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Directory' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '405': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
   /v1/stores/{storeID}/orders/{orderID}/preparation:
     get:
       operationId: readOrderPreparation
@@ -34,6 +59,24 @@ components:
     OrderId:
       type: string
       pattern: '^order-[a-f0-9]{32}$'
+    Directory:
+      type: object
+      additionalProperties: false
+      required: [actorId, orders]
+      properties:
+        actorId: { $ref: '../dsh.openapi.yaml#/components/schemas/IdentityActorId' }
+        orders:
+          type: array
+          maxItems: 20
+          items:
+            type: object
+            additionalProperties: false
+            required: [orderId, storeId, confirmedAt]
+            properties:
+              orderId: { $ref: '#/components/schemas/OrderId' }
+              storeId: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' }
+              confirmedAt: { type: string, format: date-time }
+        nextCursor: { $ref: '#/components/schemas/OrderId' }
     Preparation:
       type: object
       additionalProperties: false

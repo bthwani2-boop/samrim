@@ -1,8 +1,8 @@
-import { isIdentityCredential } from "@bthwani/identity";
-import { DshPublicError, isPublicId } from "./client-core.ts";
+import { isIdentityActorId, isIdentityCredential } from "@bthwani/identity";
+import { DshPublicError, isDateTime, isPublicId } from "./client-core.ts";
 import type { CheckoutFulfillmentMode } from "./customer-checkout-review.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
-import { exactOwnerKeys, ownerRecord } from "./owner-data.ts";
+import { exactOwnerKeys, ownerList, ownerRecord } from "./owner-data.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
 
 const stages = ["CREATED", "MERCHANT_ACCEPTED", "PREPARING"] as const;
@@ -20,14 +20,64 @@ export type OrderPreparation = Readonly<{
   version: number;
 }>;
 
+function isOrderId(value: unknown): value is string {
+  return typeof value === "string" && value.length === 38 && /^order-[a-f0-9]{32}$/.test(value);
+}
+
+function requireIsolatedOrderOrigin(origin: string): void {
+  const loopback = /^http:\/\/(?:127\.0\.0\.1|10\.0\.2\.2):([1-9][0-9]{0,4})$/.exec(origin);
+  if (!loopback || Number(loopback[1]) > 65535) throw new DshPublicError(503, "OWNER_UNAVAILABLE");
+}
+
+type OrderDirectoryEntry = Readonly<{ orderId: string; storeId: string; confirmedAt: string }>;
+export type CustomerOrderDirectory = Readonly<{
+  actorId: string;
+  orders: readonly OrderDirectoryEntry[];
+  nextCursor?: string;
+}>;
+
+export async function listCurrentCustomerOrders(origin: string, bearer: string, actorId: string, after?: string,
+  signal?: AbortSignal): Promise<CustomerOrderDirectory> {
+  if (!isIdentityCredential(bearer)) throw new DshPublicError(401, "UNAUTHENTICATED");
+  if (!isIdentityActorId(actorId) || (after !== undefined && !isOrderId(after))) {
+    throw new DshPublicError(400, "INVALID_REQUEST");
+  }
+  requireIsolatedOrderOrigin(origin);
+  const operation = dshOperations.listCurrentCustomerOrders;
+  const path = after === undefined ? operation.path : `${operation.path}?after=${after}`;
+  const value = ownerRecord(await privateOwnerRequest(origin, path, bearer, operation.method, undefined, signal, [200], 8192));
+  if (signal?.aborted) throw new DshPublicError(0, "OWNER_RESPONSE_STALE");
+  const invalid = () => new DshPublicError(502, "OWNER_RESPONSE_INVALID");
+  if (!value || value.actorId !== actorId) throw invalid();
+  const hasCursor = Object.hasOwn(value, "nextCursor");
+  const pageSize = 20;
+  const rows = ownerList(value.orders, pageSize);
+  if (!rows || !exactOwnerKeys(value, hasCursor ? ["actorId", "orders", "nextCursor"] : ["actorId", "orders"])) {
+    throw invalid();
+  }
+  const seen = new Set<string>();
+  if (after !== undefined) seen.add(after);
+  const orders = rows.map(raw => {
+    const entry = ownerRecord(raw);
+    if (!entry || !exactOwnerKeys(entry, ["orderId", "storeId", "confirmedAt"])) throw invalid();
+    const { orderId, storeId, confirmedAt } = entry;
+    if (!isOrderId(orderId) || seen.has(orderId) || !isPublicId(storeId) || !isDateTime(confirmedAt)) throw invalid();
+    seen.add(orderId);
+    return { orderId, storeId, confirmedAt };
+  });
+  if (!hasCursor) return { actorId, orders };
+  const nextCursor = value.nextCursor;
+  if (!isOrderId(nextCursor) || orders.length !== pageSize || orders.at(-1)?.orderId !== nextCursor) throw invalid();
+  return { actorId, orders, nextCursor };
+}
+
 export async function readOrderPreparation(origin: string, bearer: string, storeId: string, orderId: string,
   signal?: AbortSignal): Promise<OrderPreparation> {
   if (!isIdentityCredential(bearer)) throw new DshPublicError(401, "UNAUTHENTICATED");
-  if (!isPublicId(storeId) || typeof orderId !== "string" || orderId.length !== 38 || !/^order-[a-f0-9]{32}$/.test(orderId)) {
+  if (!isPublicId(storeId) || !isOrderId(orderId)) {
     throw new DshPublicError(400, "INVALID_REQUEST");
   }
-  const loopback = /^http:\/\/(?:127\.0\.0\.1|10\.0\.2\.2):([1-9][0-9]{0,4})$/.exec(origin);
-  if (!loopback || Number(loopback[1]) > 65535) throw new DshPublicError(503, "OWNER_UNAVAILABLE");
+  requireIsolatedOrderOrigin(origin);
   const operation = dshOperations.readOrderPreparation;
   const path = operation.path.replace("{storeID}", storeId).replace("{orderID}", orderId);
   const record = ownerRecord(await privateOwnerRequest(origin, path, bearer, operation.method, undefined, signal, [200], 4096));

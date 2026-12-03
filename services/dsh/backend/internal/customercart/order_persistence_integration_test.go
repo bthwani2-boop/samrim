@@ -25,6 +25,63 @@ func (resolve orderProofIdentity) ResolveCurrentSession(context.Context, string)
 	return resolve()
 }
 
+func verifyOrderDirectoryHTTP(t *testing.T, db *sql.DB, schema string, customer identityaccess.VerifiedActor) {
+	t.Helper()
+	id := func(i int) string { return fmt.Sprintf("order-%032x", i) }
+	read := func(actor identityaccess.VerifiedActor, after string, revoke bool, wantStatus int) (body struct {
+		ActorID    string
+		Orders     []struct{ OrderID, StoreID, ConfirmedAt string }
+		NextCursor string
+	}) {
+		t.Helper()
+		calls := 0
+		identity := orderProofIdentity(func() (identityaccess.VerifiedActor, error) {
+			calls++
+			if revoke && calls > 1 {
+				return identityaccess.VerifiedActor{}, identityaccess.ErrUnauthorized
+			}
+			return actor, nil
+		})
+		request := httptest.NewRequest(http.MethodGet, orders.CustomerDirectoryPath+after, nil)
+		request.Header.Set("Authorization", "Bearer "+base64.RawURLEncoding.EncodeToString(make([]byte, 32)))
+		response := httptest.NewRecorder()
+		orders.NewCustomerDirectoryHandler(db, schema, identity).ServeHTTP(response, request)
+		if response.Code != wantStatus || response.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("directory: got %d %s, want %d", response.Code, response.Body, wantStatus)
+		}
+		if wantStatus == 200 {
+			decoder := json.NewDecoder(response.Body)
+			decoder.DisallowUnknownFields()
+			if err := decoder.Decode(&body); err != nil || body.ActorID != actor.Subject || body.Orders == nil || calls != 2 {
+				t.Fatalf("directory projection %+v, verification calls %d, %v", body, calls, err)
+			}
+		}
+		return body
+	}
+	first := read(customer, "", false, 200)
+	if len(first.Orders) != 20 || first.NextCursor != id(5) {
+		t.Fatalf("first page: %+v", first)
+	}
+	for index, row := range first.Orders {
+		if row.OrderID != id(24-index) || row.StoreID != "store-a" || row.ConfirmedAt == "" {
+			t.Fatalf("unexpected directory entry %+v at %d", row, index)
+		}
+	}
+	second := read(customer, "?after="+first.NextCursor, false, 200)
+	if len(second.Orders) != 4 || second.Orders[0].OrderID != id(4) || second.Orders[3].OrderID != id(1) || second.NextCursor != "" {
+		t.Fatalf("last page: %+v", second)
+	}
+	foreign := identityaccess.VerifiedActor{Subject: "foreign-order-customer", Role: identityaccess.CustomerRole}
+	if empty := read(foreign, "", false, 200); len(empty.Orders) != 0 {
+		t.Fatalf("foreign Customer saw Orders: %+v", empty)
+	}
+	read(foreign, "?after="+id(21), false, 404)
+	read(customer, "?after="+id(25), false, 404)
+	read(customer, "?after="+id(21)+"&after="+id(20), false, 400)
+	read(customer, "", true, 401)
+	read(identityaccess.VerifiedActor{Subject: "merchant-a", Role: identityaccess.MerchantRole}, "", false, 403)
+}
+
 func verifyPreparationHTTP(t *testing.T, db *sql.DB, schema, orderID string, progress orders.Progress) {
 	t.Helper()
 	customer := identityaccess.VerifiedActor{Subject: "order-proof-customer", Role: identityaccess.CustomerRole}
@@ -359,4 +416,13 @@ func verifyOrderPreparationPersistence(t *testing.T, ctx context.Context, db *sq
 			}
 		})
 	}
+	// One statement supplies the same confirmation time to 21 Orders.
+	// Following a cursor through them must use the Order ID tie breaker.
+	exec(t, "INSERT INTO "+prefix+".checkout_intents(checkout_id,operation_id,actor_id,store_id,cart_version,sales_channel,recipient_purpose,fulfillment_mode,request_hash) "+
+		"SELECT 'checkout-'||lpad(to_hex(n),32,'0'),'directory-proof-'||n,$1,'store-a',1,'MARKETPLACE','SELF','CUSTOMER_PICKUP',$2 FROM generate_series(4,24) n",
+		customer.Subject, make([]byte, 32))
+	exec(t, "INSERT INTO "+prefix+".orders(checkout_id,quote_version,quote_expires_at,agreement_version,cancellation_policy,quote_payload,quote_digest) "+
+		"SELECT checkout_id,1,statement_timestamp()+interval '1 minute',1,'OPERATIONS_ONLY',$1,$2 FROM "+prefix+".checkout_intents WHERE actor_id=$3 AND operation_id LIKE 'directory-proof-%'",
+		payload, digest, customer.Subject)
+	verifyOrderDirectoryHTTP(t, db, schema, customer)
 }

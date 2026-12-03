@@ -109,6 +109,7 @@ func isolatedCustomerCartHandler(db *sql.DB, schema, address string, public http
 	mux := http.NewServeMux()
 	mux.Handle("/v1/customers/me/multi-store-checkouts/", cart)
 	mux.Handle(orders.PreparationPath, orders.NewPreparationHandler(db, schema, identity))
+	mux.Handle(orders.CustomerDirectoryPath, orders.NewCustomerDirectoryHandler(db, schema, identity))
 	mux.Handle("/v1/carts", cart)
 	mux.Handle("/v1/carts/", cart)
 	mux.Handle("/v1/customers/me/favorite-stores", cart)
