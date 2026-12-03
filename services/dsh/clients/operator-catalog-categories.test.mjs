@@ -35,3 +35,8 @@ test("browser and direct owner share exact receipt validation", () => {
     assert.equal(parseCatalogCategoryReceipt(invalid, actor, "food", "root", change), undefined);
   }
 });
+
+test("explicit undefined is not an omitted catalog continuation", () => {
+  const page = { actorId: actor, verticalId: "food", items: [category] };
+  assert.equal(parseCatalogCategoryPage({ ...page, nextCursor: undefined }, actor, "food"), undefined);
+});

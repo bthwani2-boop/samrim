@@ -1,7 +1,8 @@
 import { isIdentityActorId } from "@bthwani/identity";
 import { DshPublicError, isPublicId } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
-import { exactOwnerKeys, ownerList, ownerRecord } from "./owner-data.ts";
+import { catalogPageItems, catalogText } from "./operator-catalog-admission.ts";
+import { exactOwnerKeys, ownerRecord } from "./owner-data.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
 
 type SharedProduct = Readonly<{ id: string; name: string; active: boolean }>;
@@ -11,33 +12,20 @@ export type SharedCatalogDraftReceipt = Readonly<{
   actorId: string; verticalId: string; operationId: string; productId: string; variantId: string; name: string; replay: boolean;
 }>;
 
-function catalogText(value: unknown, maximum: number): value is string {
-  return typeof value === "string" && value.length > 0 && [...value].length <= maximum &&
-    !/^\p{White_Space}|\p{White_Space}$|[\p{Cc}\p{Cs}]/u.test(value);
-}
-
 function parsePage(value: unknown, actorId: string, verticalId: string, after: string): SharedCatalogProductPage {
   const page = ownerRecord(value);
   if (!page || page.actorId !== actorId || page.verticalId !== verticalId ||
     !exactOwnerKeys(page, Object.hasOwn(page, "nextCursor") ? ["actorId", "verticalId", "items", "nextCursor"] : ["actorId", "verticalId", "items"])) {
     throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
   }
-  const input = ownerList(page.items, 20);
-  if (!input) throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
-  let previous = after;
-  const items = input.map(raw => {
+  const admitted = catalogPageItems(page, after, raw => {
     const row = ownerRecord(raw);
-    if (!row || !exactOwnerKeys(row, ["id", "name", "active"]) || !isPublicId(row.id) || row.id <= previous ||
-      !catalogText(row.name, 160) || typeof row.active !== "boolean") {
-      throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
-    }
-    previous = row.id;
+    if (!row || !exactOwnerKeys(row, ["id", "name", "active"]) || !isPublicId(row.id) ||
+      !catalogText(row.name, 160) || typeof row.active !== "boolean") return;
     return { id: row.id, name: row.name, active: row.active };
   });
-  if (Object.hasOwn(page, "nextCursor") && (items.length !== 20 || page.nextCursor !== previous)) {
-    throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
-  }
-  return { actorId, verticalId, items, ...(typeof page.nextCursor === "string" ? { nextCursor: page.nextCursor } : {}) };
+  if (!admitted) throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
+  return { actorId, verticalId, ...admitted };
 }
 
 export async function listOperatorSharedCatalogProducts(origin: string, actorId: string, verticalId: string, bearer: string, after?: string, signal?: AbortSignal): Promise<SharedCatalogProductPage> {
