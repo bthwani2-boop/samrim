@@ -8,10 +8,10 @@ import {
   rotatePersistentIdentitySession,
 } from "@bthwani/identity";
 import { type NextRequest, NextResponse } from "next/server";
+import { cookieLifetimeSeconds } from "../../../../src/features/access/operator-passkey-validation";
 import { readOperatorAccessState, readOriginalOperatorPermissionState } from "../../../../src/server/operator-passkey-access";
 import { isTrustedOperatorLoopbackTarget, isTrustedOperatorRequest, type OperatorPasskeyConfig, operatorCredentialNames, resolveIsolatedOperatorConfig } from "../../../../src/server/operator-passkey-config";
 import { isEmptyRequestBody } from "../../../../src/server/operator-passkey-transport";
-import { cookieLifetimeSeconds } from "../../../../src/features/access/operator-passkey-validation";
 import { privateResponseHeaders as privateHeaders, unavailableSessionResponse } from "../../../../src/server/request-security";
 
 export const runtime = "nodejs";
