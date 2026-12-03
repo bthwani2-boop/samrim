@@ -55,9 +55,10 @@ export default function CaptainInterestScreen() {
         <View accessibilityRole="radiogroup" accessibilityLabel={label}
           style={{ gap: 8, flexDirection: inline ? "row" : "column" }}>
           {items.map(item => {
-            const checked = item.value === current;
+            const option = radio(item.value);
+            const checked = option["aria-checked"];
             return (
-              <Pressable key={String(item.value)} {...radio(item.value)} accessibilityLabel={item.label}
+              <Pressable key={String(item.value)} {...option} accessibilityLabel={item.label}
                 style={{
                   ...(inline ? { flex: 1 } : {}),
                   minHeight: 44, justifyContent: "center", padding: 12,
@@ -66,7 +67,7 @@ export default function CaptainInterestScreen() {
                   backgroundColor: checked ? theme.actionSoft : "transparent",
                 }}>
                 <Text style={{ color: theme.color, textAlign: inline ? "center" : "auto" }}>
-                  {checked ? "◉  " : "○  "}{item.label}
+                  {radio.label(item.value, item.label)}
                 </Text>
               </Pressable>
             );

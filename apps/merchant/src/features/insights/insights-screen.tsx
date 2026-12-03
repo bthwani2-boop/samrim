@@ -56,10 +56,11 @@ export default function InsightsScreen({ access, actorId = "", stores = [], init
       <View accessibilityRole="radiogroup" accessibilityLabel="المتجر المحدد للتقرير"
         style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
         {stores.map(store => {
-          const checked = selected?.id === store.id;
-          return <Pressable key={store.id} {...radio(store.id)}
+          const option = radio(store.id);
+          const checked = option["aria-checked"];
+          return <Pressable key={store.id} {...option}
             accessibilityLabel={`تقارير ${store.name}`} style={{ ...button, backgroundColor: checked ? theme.actionSoft : theme.surface }}>
-            <Text style={{ color: checked ? theme.interactiveText : theme.color }}>{store.name}</Text>
+            <Text style={{ color: checked ? theme.interactiveText : theme.color }}>{radio.label(store.id, store.name)}</Text>
           </Pressable>;
         })}
       </View>

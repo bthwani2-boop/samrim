@@ -90,12 +90,12 @@ export default function ServiceCityScope({ origin, currentCity, onApply, disable
       <View accessibilityRole="radiogroup" accessibilityLabel="المدينة"
         style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
         {directory.items.map(id => {
-          const checked = id === currentCity;
+          const option = radio(id);
           const label = serviceCityLabel(id);
           return (
-            <Pressable key={id} {...radio(id)} accessibilityLabel={label}
-              style={{ ...buttonStyle, backgroundColor: checked ? theme.actionSoft : "transparent" }}>
-              <Text style={{ color: theme.interactiveText }}>{label}</Text>
+            <Pressable key={id} {...option} accessibilityLabel={label}
+              style={{ ...buttonStyle, backgroundColor: option["aria-checked"] ? theme.actionSoft : "transparent" }}>
+              <Text style={{ color: theme.interactiveText }}>{radio.label(id, label)}</Text>
             </Pressable>
           );
         })}

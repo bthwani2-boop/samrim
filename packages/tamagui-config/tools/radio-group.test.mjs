@@ -33,6 +33,22 @@ test("Web has exactly one selected radio and one tab stop", () => {
   assert.deepEqual(f.calls, [["a"]]);
 });
 
+test("visible choice marks express the same selected state as the accessible receipt on both platforms", () => {
+  for (const web of [true, false]) {
+    for (const selected of ["a", "b", null]) {
+      const f = fixture(["a", "b"], selected, { web });
+      for (const [index, value] of ["a", "b"].entries()) {
+        const checked = f.options[index]["aria-checked"];
+        assert.equal(f.radio.label(value, "خيار"), checked ? "◉ خيار" : "○ خيار");
+      }
+    }
+    const flags = fixture([undefined, false, true], undefined, { web, disabled: true });
+    assert.equal(flags.radio.label(undefined, "الكل"), "◉ الكل");
+    assert.equal(flags.radio.label(false, "لا"), "○ لا");
+    assert.equal(flags.radio.label("absent", "غير موجود"), "○ غير موجود");
+  }
+});
+
 test("all Web arrow directions wrap, focus and deliver the owner selection", () => {
   const f = fixture(["a", "b", "c"], "b");
   for (const [from, name, to] of [
