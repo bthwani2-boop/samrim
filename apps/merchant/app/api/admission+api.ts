@@ -23,16 +23,17 @@ function loopback(raw: string | undefined): string | null {
   try {
     const url = new URL(raw);
     return url.protocol === "http:" && ["localhost", "127.0.0.1"].includes(url.hostname) &&
-      url.port && raw === url.origin ? raw : null;
+      Number(url.port) > 0 && raw === url.origin ? raw : null;
   } catch { return null; }
 }
 function config(): Config | null {
   if (process.env.BTHWANI_ISOLATED_TEST_MODE !== "true") return null;
-  const browser = loopback(process.env.BTHWANI_ISOLATED_MERCHANT_WEB_ORIGIN);
-  const owner = loopback(process.env.BTHWANI_ISOLATED_IDENTITY_ORIGIN);
+  const origins = identity.isolatedIdentityBrowserOrigins(process.env.BTHWANI_ISOLATED_MERCHANT_WEB_ORIGIN,
+    process.env.BTHWANI_ISOLATED_IDENTITY_ORIGIN);
+  if (!origins) return null;
+  const { browser, identity: owner } = origins;
   const dshOrigin = loopback(process.env.BTHWANI_ISOLATED_DSH_ORIGIN);
   const wltOrigin = loopback(process.env.BTHWANI_ISOLATED_WLT_ORIGIN);
-  if (!browser || !owner || new URL(browser).port === new URL(owner).port) return null;
   const ports = new Set([new URL(browser).port, new URL(owner).port]);
   const commerce = dshOrigin && !ports.has(new URL(dshOrigin).port) ? dshOrigin : null;
   if (commerce) ports.add(new URL(commerce).port);

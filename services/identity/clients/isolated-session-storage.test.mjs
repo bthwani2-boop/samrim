@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { bindIsolatedIdentityStorage, isolatedIdentityCredentialKey, isolatedIdentityStorageOrigin } from "./index.ts";
+import { bindIsolatedIdentityStorage, isolatedIdentityBrowserOrigins, isolatedIdentityCredentialKey, isolatedIdentityStorageOrigin } from "./index.ts";
 
 test("isolated session storage never reads, overwrites or removes foreign or legacy state", async () => {
   const key = "bthwani.session.v1";
@@ -38,7 +38,7 @@ test("only exact loopback origins with explicit port admit isolated credential s
   const forbidden = () => assert.fail("storage dispatch");
   for (const origin of [undefined, null, "", "invalid", "http://localhost", "http://localhost:3211/",
     "https://foreign.invalid:3211", "ftp://localhost:3211", "http://user@localhost:3211",
-    "http://localhost:03211", "http://localhost:3211?x=1"]) {
+    "http://localhost:03211", "http://localhost:3211?x=1", "http://localhost:0", "https://127.0.0.1:0"]) {
     assert.equal(isolatedIdentityStorageOrigin(origin), null);
     assert.throws(() => isolatedIdentityCredentialKey(origin, "session"), { code: "OWNER_UNAVAILABLE" });
     const store = bindIsolatedIdentityStorage(origin, { get: forbidden, put: forbidden, remove: forbidden });
@@ -65,4 +65,20 @@ test("isolated credential origin rejects non-text inputs without evaluating seri
     assert.throws(() => isolatedIdentityCredentialKey(raw, "session"), { code: "OWNER_UNAVAILABLE" });
   }
   assert.equal(coercions, 0);
+});
+
+test("isolated browser session origins reject endpoint aliases and unusable listeners", () => {
+  const browser = "http://localhost:8081";
+  const identity = "http://127.0.0.1:3211";
+  assert.deepEqual(isolatedIdentityBrowserOrigins(browser, identity), { browser, identity });
+  assert.deepEqual(isolatedIdentityBrowserOrigins(identity, browser), { browser: identity, identity: browser });
+  for (const value of [null, undefined, new URL(browser), "http://localhost:0",
+    "http://127.0.0.1:0", "http://10.0.2.2:3211", "https://localhost:8081",
+    "http://localhost:08081", "http://localhost:8081/", "http://localhost:80",
+    "http://localhost:8081?x=1", "http://foreign.invalid:8081"]) {
+    assert.equal(isolatedIdentityBrowserOrigins(value, identity), null);
+    assert.equal(isolatedIdentityBrowserOrigins(browser, value), null);
+  }
+  assert.equal(isolatedIdentityBrowserOrigins(browser, "http://127.0.0.1:8081"), null);
+  assert.equal(isolatedIdentityBrowserOrigins(browser, browser), null);
 });

@@ -214,6 +214,15 @@ test("browser offer links use the same-origin gateway and release proof only for
   assert.equal((await send()).status, 401);
 });
 
+test("Merchant refuses unusable and aliased browser Identity endpoints before owner dispatch", async t => {
+  const f = await fixture(t);
+  for (const origin of ["http://localhost:0", "http://127.0.0.1:" + new URL(browser).port]) {
+    process.env.BTHWANI_ISOLATED_IDENTITY_ORIGIN = origin;
+    assert.deepEqual(await (await GET(request())).json(), { enabled: false, session: null, renewalRequired: false });
+  }
+  assert.equal(f.calls.length, 0);
+});
+
 test("browser boundary rejects foreign authority, unbound or ambiguous credentials without dispatch", async t => {
   const f = await fixture(t);
   const saved = pair(f.origin);

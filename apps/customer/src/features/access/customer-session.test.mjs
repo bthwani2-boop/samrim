@@ -370,7 +370,7 @@ test("Customer context request boundary accepts only the configured origin and p
   for (const headers of [{ Origin: "http://localhost:18103" }, { "X-Forwarded-Host": "foreign.invalid" }, { "X-Forwarded-Proto": "https" }, { "X-Role": "customer" }, { "X-Operator-Role": "operator" }]) {
     assert.equal(check(request("GET", undefined, undefined, headers)), false);
   }
-  for (const origin of ["", "not a URL", "https://127.0.0.1:18101", "http://external.invalid:18101", "http://127.0.0.1", browser + "/path", f.origin]) {
+  for (const origin of ["", "not a URL", "https://127.0.0.1:18101", "http://external.invalid:18101", "http://127.0.0.1", browser + "/path", f.origin, "http://localhost:" + new URL(f.origin).port, "http://localhost:0"]) {
     process.env.BTHWANI_ISOLATED_CUSTOMER_WEB_ORIGIN = origin;
     assert.equal(customerWebConfig(), null);
   }

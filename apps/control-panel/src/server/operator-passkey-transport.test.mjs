@@ -26,6 +26,15 @@ function ownerJSON(value, init = {}) {
   return ownerResponse(JSON.stringify(value), init);
 }
 
+test("Operator browser and Identity must have distinct usable loopback endpoints", () => {
+  assert.ok(resolveIsolatedOperatorConfig(goodEnv));
+  for (const pair of [
+    { OPERATOR_PASSKEY_IDENTITY_ORIGIN: "http://127.0.0.1:13000" },
+    { OPERATOR_PASSKEY_IDENTITY_ORIGIN: "http://localhost:0" },
+    { OPERATOR_PASSKEY_BROWSER_ORIGIN: "http://localhost:0" },
+  ]) assert.equal(resolveIsolatedOperatorConfig({ ...goodEnv, ...pair }), null);
+});
+
 test("empty POST streams are valid logout requests, but bytes and transfer streams are rejected", async () => {
   const url = "http://localhost:13000/api/auth/session";
   const emptyStream = new Request(url, {

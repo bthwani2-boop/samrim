@@ -1,6 +1,6 @@
 /** Public contract-derived Identity client API; implementations remain owner-local. */
 export { identityOperations } from "./generated/identity-operations.ts";
-export { bindIsolatedIdentityStorage, isolatedIdentityCredentialKey, isolatedIdentityStorageOrigin } from "./isolated-session-storage.ts";
+export { bindIsolatedIdentityStorage, isolatedIdentityBrowserOrigins, isolatedIdentityCredentialKey, isolatedIdentityStorageOrigin } from "./isolated-session-storage.ts";
 export { canChangeOperatorPermissionRevision, changeOriginalOperatorPermission, isOperatorActorId, normalizeOperatorPermissionReason, readEffectiveOperatorPermission, reviewOriginalOperatorPermissions } from "./operator-permissions.ts";
 export { establishPersistentIdentitySession, readPersistentIdentityRole, revokePersistentIdentitySession, rotatePersistentIdentitySession } from "./persistent-sessions.ts";
 export { issueCustomerPhoneChallenge, normalizeYemeniMobile, parseCustomerPhoneChallenge, verifyCustomerPhoneChallenge } from "./phone-challenge.ts";

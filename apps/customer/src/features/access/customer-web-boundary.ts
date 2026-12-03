@@ -1,22 +1,13 @@
 import { readBoundedBody } from "@bthwani/http-json";
-import { IdentityClientError, isIdentityActorId, readVerifiedIdentitySession } from "@bthwani/identity";
+import { IdentityClientError, isIdentityActorId, isolatedIdentityBrowserOrigins, readVerifiedIdentitySession } from "@bthwani/identity";
 
 export type CustomerWebConfig = Readonly<{ browser: string; owner: string }>;
-function loopback(raw: string | undefined): string | null {
-  if (!raw) return null;
-  try {
-    const url = new URL(raw);
-    return url.protocol === "http:" && ["localhost", "127.0.0.1"].includes(url.hostname) &&
-      url.port && raw === url.origin ? raw : null;
-  } catch { return null; }
-}
-
 // Explicitly isolated only; no inferred owner, public configuration or production activation.
 export function customerWebConfig(): CustomerWebConfig | null {
   if (process.env.BTHWANI_ISOLATED_TEST_MODE !== "true") return null;
-  const browser = loopback(process.env.BTHWANI_ISOLATED_CUSTOMER_WEB_ORIGIN);
-  const owner = loopback(process.env.BTHWANI_ISOLATED_IDENTITY_ORIGIN);
-  return browser && owner && browser !== owner ? { browser, owner } : null;
+  const origins = isolatedIdentityBrowserOrigins(process.env.BTHWANI_ISOLATED_CUSTOMER_WEB_ORIGIN,
+    process.env.BTHWANI_ISOLATED_IDENTITY_ORIGIN);
+  return origins ? { browser: origins.browser, owner: origins.identity } : null;
 }
 
 export function trustedCustomerRequest(request: Request, target: CustomerWebConfig, method: string, path: string, allowQuery = false): boolean {

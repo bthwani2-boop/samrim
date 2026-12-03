@@ -13,12 +13,28 @@ export function isolatedIdentityStorageOrigin(
   if (typeof raw !== "string" || !raw) return null;
   try {
     const url = new URL(raw);
-    return raw === url.origin && url.port &&
+    return raw === url.origin && Number(url.port) > 0 &&
       (url.protocol === "http:" || (transport === "http-or-https" && url.protocol === "https:")) &&
       ["localhost", "127.0.0.1", "10.0.2.2"].includes(url.hostname) ? raw : null;
   } catch {
     return null;
   }
+}
+
+// The isolated host topology uses distinct listeners for the application and
+// Identity. Host aliases must not evade that check. This is configuration
+// admission, not proof of credential isolation or browser authorization.
+export function isolatedIdentityBrowserOrigins(
+  rawBrowser: unknown, rawIdentity: unknown,
+): Readonly<{ browser: string; identity: string }> | null {
+  const browser = isolatedIdentityStorageOrigin(rawBrowser, "http");
+  const identity = isolatedIdentityStorageOrigin(rawIdentity, "http");
+  if (browser === null || identity === null) return null;
+  const app = new URL(browser);
+  const owner = new URL(identity);
+  if (app.hostname === "10.0.2.2" || owner.hostname === "10.0.2.2" ||
+      app.port === owner.port) return null;
+  return { browser, identity };
 }
 
 // One injective ASCII namespace for installed secure storage and HttpOnly cookies.

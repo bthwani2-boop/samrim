@@ -128,7 +128,7 @@ test("Identity canonical endpoint admission rejects normalization before any cre
       "https://identity.example.test:443", "https://IDENTITY.example.test",
       "https://identity.example.test?", "https://identity.example.test#",
       "http://127.1", "http://2130706433", "http://0x7f000001",
-      "http://localhost:80", "https://identity.example.test\\",
+      "http://localhost:80", "http://localhost:0", "https://identity.example.test:0", "https://identity.example.test\\",
     ];
     for (const bad of rejectedOrigins) {
       await rejectsAs(() => readVerifiedIdentitySession(bad, bearer), 0, "IDENTITY_ENDPOINT_UNSAFE");

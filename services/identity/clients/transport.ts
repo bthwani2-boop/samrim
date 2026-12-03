@@ -104,7 +104,7 @@ function endpoint(origin: string, path: string): URL {
   // Admit the configured origin as written, not a normalized alias.
   const localHttp = base.protocol === "http:" &&
     ["localhost", "127.0.0.1", "10.0.2.2"].includes(base.hostname);
-  if (!(base.protocol === "https:" || localHttp) ||
+  if (base.port === "0" || !(base.protocol === "https:" || localHttp) ||
       (origin !== base.origin && origin !== base.origin + "/")) {
     throw new IdentityClientError(0, "IDENTITY_ENDPOINT_UNSAFE");
   }
