@@ -258,11 +258,12 @@ func requestOwnerDocument(ctx context.Context, client *http.Client, endpoint, au
 		return 0, err
 	}
 	defer response.Body.Close()
-	if contract != sandboxProviderDocument {
-		cache := response.Header.Values("Cache-Control")
-		if len(cache) != 1 || !strings.EqualFold(cache[0], "no-store") {
-			return 0, errors.New("invalid owner cache policy")
-		}
+	// Every admitted owner document, including synthetic provider evidence,
+	// uses the same uncached response profile. A cacheable funding receipt
+	// cannot establish the current provider state required for posting.
+	cache := response.Header.Values("Cache-Control")
+	if len(cache) != 1 || !strings.EqualFold(cache[0], "no-store") {
+		return 0, errors.New("invalid owner cache policy")
 	}
 	if response.StatusCode == http.StatusOK {
 		err = decodeBoundedOwnerReply(response, destination, limit)

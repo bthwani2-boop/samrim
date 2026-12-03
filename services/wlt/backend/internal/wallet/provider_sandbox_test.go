@@ -75,6 +75,7 @@ func TestSandboxProviderEvidenceRejectsUnconfirmedOrMismatchedFunding(t *testing
 					t.Errorf("unexpected provider request: %s %s", r.Method, r.URL.Path)
 				}
 				w.Header().Set("Content-Type", tc.mediaType)
+				w.Header().Set("Cache-Control", "no-store")
 				if tc.code == http.StatusFound {
 					w.Header().Set("Location", "http://example.invalid/steal")
 				}
@@ -137,6 +138,7 @@ func TestSandboxProviderFundingRejectsActorChangeBeforeDatabase(t *testing.T) {
 	defer identity.Close()
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
 		_, _ = fmt.Fprint(w, `{"reference":"actor-change-01","actorId":"wallet-one","amountYer":"17","feeYer":"3","currency":"YER","status":"SUCCEEDED"}`)
 	}))
 	defer provider.Close()
@@ -182,6 +184,7 @@ func TestSandboxProviderFundingRejectsBeforeDatabase(t *testing.T) {
 func TestSandboxProviderRejectsUnrecognizedEncoding(t *testing.T) {
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Content-Encoding", "unknown")
 		_, _ = fmt.Fprint(w, `{"reference":"cash-in-accepted-01","actorId":"wallet-one","amountYer":"17","feeYer":"3","currency":"YER","status":"SUCCEEDED"}`)
 	}))
@@ -222,5 +225,37 @@ func TestSandboxCommandAdmissionAndOutcomeDomain(t *testing.T) {
 				t.Errorf("kind=%d state=%q allowed=%t", c.kind, state, allowed)
 			}
 		}
+	}
+}
+
+func TestSandboxProviderRequiresCurrentUncachedEvidence(t *testing.T) {
+	const reference = "cash-in-accepted-01"
+	for _, tc := range []struct {
+		name  string
+		cache []string
+		allow bool
+	}{
+		{"canonical", []string{"no-store"}, true},
+		{"case-insensitive", []string{"NO-STORE"}, true},
+		{"absent", nil, false},
+		{"public", []string{"public, max-age=600"}, false},
+		{"private", []string{"private"}, false},
+		{"duplicate", []string{"no-store", "no-store"}, false},
+		{"contradictory", []string{"no-store", "public"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				for _, value := range tc.cache {
+					w.Header().Add("Cache-Control", value)
+				}
+				_, _ = fmt.Fprint(w, "{\"reference\":\"cash-in-accepted-01\",\"actorId\":\"wallet-one\",\"amountYer\":\"17\",\"feeYer\":\"3\",\"currency\":\"YER\",\"status\":\"SUCCEEDED\"}")
+			}))
+			defer provider.Close()
+			fee, err := verifySandboxProviderEvidence(t.Context(), provider.URL, reference, "wallet-one", 17)
+			if (err == nil) != tc.allow || (tc.allow && fee != 3) || (!tc.allow && fee != 0) {
+				t.Fatalf("provider cache evidence allow=%t fee=%d err=%v", tc.allow, fee, err)
+			}
+		})
 	}
 }

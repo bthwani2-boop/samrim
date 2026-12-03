@@ -186,6 +186,10 @@ mounts are admitted. The provider integration test
 requires that isolated fixture at `WLT_OWNER_TEST_PROVIDER_ORIGIN=http://127.0.0.1:8080`;
 it exercises response deadlines before and after a lost receipt, recovery
 of the same reference, and a single balanced credit under concurrent replay.
+The isolated provider response must use the same exact uncached JSON profile
+as other owner evidence, including a single Cache-Control: no-store header.
+A missing, cacheable, duplicated or contradictory policy is unconfirmed
+evidence and cannot authorize a funding credit.
 This proves synthetic provider integration, not a live payment rail.
 Restoration compares all required owner relations,
 checks source preservation and re-proves financial and permission
