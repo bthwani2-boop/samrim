@@ -62,7 +62,10 @@ export default function OrderScreen({ target }: Readonly<{ target: OrderTarget }
       <Text accessibilityRole="header" style={{ color: theme.color, fontSize: 26, fontWeight: "700" }}>{title}</Text>
       {content?.kind === "list" ? <>
         {content.page.orders.length === 0 ? <Text testID="customer-orders-empty" style={{ color: theme.colorSecondary }}>لا توجد طلبات مؤكدة لحسابك.</Text> : null}
-        {content.page.orders.map(row => <Link key={row.orderId} href={{ pathname: "/orders/[id]", params: { id: row.orderId, storeId: row.storeId } }} asChild>
+        {content.page.orders.map(row => <Link key={row.orderId} href={{ pathname: "/orders/[id]", params: { id: row.orderId, storeId: row.storeId } }} asChild
+          onPress={event => {
+            if (!lifecycle.current?.canOpen(displayed, row.orderId, row.storeId)) event.preventDefault();
+          }}>
           <Pressable accessibilityRole="link" style={card}>
             <Text style={{ color: theme.color }}>طلب مؤكد</Text>
             <Text style={{ color: theme.colorSecondary }}>معرّف الطلب</Text>

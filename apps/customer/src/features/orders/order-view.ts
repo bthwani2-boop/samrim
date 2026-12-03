@@ -117,6 +117,10 @@ export function createOrderView(readers: Readers, publish: (state: OrderView) =>
       else if (state.kind === "hidden") load();
     },
     refresh() { if (!stopped && readers.active()) { hide(); load(); } },
+    canOpen(expected: OrderView, orderId: string, storeId: string) {
+      return ready(expected) && expected.content.kind === "list" &&
+        expected.content.page.orders.some(row => row.orderId === orderId && row.storeId === storeId);
+    },
     more(expected: OrderView) { if (ready(expected)) load(expected); },
     hide: () => hide(),
     stop() { if (!stopped) { stopped = true; clearInterval(poll); hide(); } },

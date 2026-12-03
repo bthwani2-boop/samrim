@@ -172,3 +172,23 @@ test("a page that expires during busy publication cannot dispatch a continuation
   assert.equal(h.calls.length, 1);
   assert.equal(h.state().kind, "unavailable");
 });
+
+test("order navigation admits only a row from the current foreground receipt", async t => {
+  const h = harness(t);
+  h.focus(true);
+  await settle();
+  const shown = h.state();
+  assert.equal(h.view.canOpen(shown, id(2), "store-a"), true);
+  assert.equal(h.view.canOpen(shown, id(2), "store-b"), false);
+  assert.equal(h.view.canOpen(shown, id(1), "store-a"), false);
+  t.mock.timers.setTime(shown.expiresAt);
+  assert.equal(h.view.canOpen(shown, id(2), "store-a"), false);
+  h.queue.push(receipt([row(2)], undefined, "customer-b", now + 120000));
+  h.view.refresh();
+  await settle();
+  assert.equal(h.view.canOpen(shown, id(2), "store-a"), false);
+  const successor = h.state();
+  assert.equal(h.view.canOpen(successor, id(2), "store-a"), true);
+  h.focus(false);
+  assert.equal(h.view.canOpen(successor, id(2), "store-a"), false);
+});
