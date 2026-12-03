@@ -12,7 +12,8 @@ const supportedSource = /^(?:\.[cm]?[jt]sx?|\.go|\.sql|\.mdx?|\.ya?ml|\.json|\.c
 const authoredRoot = /^(?:apps|services|packages|tools|infra|docs|governance|specs|tests|\.github|\.specify|\.agents)$/;
 const excludedPart = /^(?:\.git|\.ssh|\.secrets|secrets|credentials|node_modules|graphify-out|\.next|\.expo|\.nx|dist|build|coverage)$/i;
 const canonicalName = name => process.platform === "win32" ? name.toLowerCase() : name;
-const decoder = new TextDecoder("utf-8", { fatal: true });
+// Git emits verbatim path bytes, not a text document with a BOM.
+const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 export const sha256 = bytes => createHash("sha256").update(bytes).digest("hex");
 
 function records(bytes) {
@@ -96,7 +97,7 @@ export function inspectSourceFiles(root, tracked, untracked, objectFormat = null
 
 export function captureSourceSnapshot(checkout, { requireBranch = false, requireCommitted = false } = {}) {
   const git = openRepositoryReader(checkout);
-  const gitText = (...args) => decoder.decode(git(...args)).trim();
+  const gitText = (...args) => decoder.decode(git(...args)).replace(/\r?\n$/, "");
   function identity() {
     git.assertCheckout();
     const branch = gitText("rev-parse", "--abbrev-ref", "HEAD");
