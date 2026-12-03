@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { test } from "node:test";
+import { identityOperatorPermissions } from "../../services/identity/clients/types.ts";
 import { freePort, operatorInvocation, withOperatorHost } from "../../tools/dev/verify-operator-http.mjs";
 
 const token = Buffer.alloc(32, 7).toString("base64url");
@@ -240,14 +241,28 @@ test("real Operator Next Captain review BFF enforces live scope, origin and owne
       assert.equal(reply.headers.get("referrer-policy"), "no-referrer");
       return reply.text();
     };
-    let html = await document("?city=Sanaa&vehicle=MOTORCYCLE&contacted=false");
+    // Root layout, protected layout and the page must consume one current
+    // owner verification per document. A later document must verify anew.
+    const verifiedDocument = async suffix => {
+      const start = ownerCalls.length;
+      const html = await document(suffix);
+      const calls = ownerCalls.slice(start);
+      assert.equal(calls.filter(path => path === "/v1/sessions/current").length, 2,
+        "one principal read and one final confirmation per document");
+      assert.deepEqual(calls.filter(path => path.startsWith("/v1/operators/me/permissions/")).sort(),
+        identityOperatorPermissions.map(permission => `/v1/operators/me/permissions/${permission}`).sort(),
+        "every effective permission is verified exactly once per document");
+      assert.equal(calls.filter(path => path === `/v1/operators/${operator}/permissions`).length, 1);
+      return html;
+    };
+    let html = await verifiedDocument("?city=Sanaa&vehicle=MOTORCYCLE&contacted=false");
     assert.match(html, /Synthetic Captain Interest/);
     assert.doesNotMatch(html, new RegExp(token));
     assert.deepEqual(interestCalls, [{
       method: "GET", query: { limit: "20", city: "Sanaa", vehicle: "MOTORCYCLE", contacted: "false" },
       bearer: `Bearer ${token}`,
     }]);
-    html = await document("?before=14&city=Sanaa");
+    html = await verifiedDocument("?before=14&city=Sanaa");
     assert.match(html, /Synthetic Captain Interest/);
     assert.deepEqual(interestCalls.at(-1).query, { limit: "20", before: "14", city: "Sanaa" });
     html = await document("?city=" + encodeURIComponent(unicodeInterest.city));
