@@ -21,6 +21,30 @@ const proposal = Object.freeze({
 });
 const proposed = { storeId: store, version: 1, operationId: proposal.operationId, state: "RECORDED" };
 
+test("Merchant decision draft is detached, immutable and rejects noncanonical fields before recovery", () => {
+  const { operationId, ...draft } = input;
+  const frozen = sdk.prepareMerchantAgreementDecisionDraft(draft);
+  assert.deepEqual(frozen, draft);
+  assert.ok(Object.isFrozen(frozen));
+  draft.reason = "different terms";
+  assert.equal(frozen.reason, input.reason);
+  const command = sdk.prepareMerchantAgreementDecision({ ...frozen, operationId });
+  assert.deepEqual(command, input);
+  assert.ok(Object.isFrozen(command));
+  const invalid = [
+    { ...frozen, operationId }, { ...frozen, version: 0 },
+    { ...frozen, decision: "FINANCE_APPROVED" },
+    { ...frozen, proposalOperationId: "short" }, { ...frozen, reason: " leading" },
+    Object.assign(Object.create({ version: frozen.version }), {
+      proposalOperationId: frozen.proposalOperationId, decision: frozen.decision, reason: frozen.reason,
+    }),
+  ];
+  let invoked = 0;
+  invalid.push(Object.defineProperty({ ...frozen }, "reason", { enumerable: true, get() { invoked++; return frozen.reason; } }));
+  for (const value of invalid) assert.throws(() => sdk.prepareMerchantAgreementDecisionDraft(value), { outcome: "NOT_SENT", status: 400 });
+  assert.equal(invoked, 0);
+});
+
 test("Finance proposal sends exact terms and verifies receipt against the next version", async t => {
   const request = t.mock.method(globalThis, "fetch", async () => reply(proposed));
   const signal = new AbortController().signal;

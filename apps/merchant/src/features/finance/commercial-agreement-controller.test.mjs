@@ -117,6 +117,36 @@ test("decision recovery persists the operation before dispatch and refuses chang
   assert.equal(stored.size, 2);
 });
 
+test("recovery binds scope, fingerprint and dispatch to the same immutable draft across async storage", async () => {
+  const stored = new Map(), sent = [];
+  const draft = { version: 3, proposalOperationId: "agreement-3", decision: "ACCEPTED", reason: "consented exact terms" };
+  const original = { ...draft };
+  let ids = 0, digests = 0;
+  const port = {
+    read: async key => stored.get(key) ?? null,
+    write: async (key, value) => { stored.set(key, value); },
+    lock: async (_key, run) => {
+      Object.assign(draft, { version: 4, proposalOperationId: "agreement-4", decision: "DECLINED", reason: "different terms" });
+      return run();
+    },
+    digest: async value => {
+      digests++;
+      if (digests === 1) draft.reason = "changed after digest";
+      return createHash("sha256").update(value).digest("hex");
+    },
+    operationId: () => `6408a285-10ac-4657-be4f-${String(++ids).padStart(12, "0")}`,
+  };
+  await assert.rejects(submitAgreementDecision(port, actorId, storeId, draft, () => true, async command => {
+    sent.push(command);
+    throw new Error("unknown outcome");
+  }), /unknown outcome/);
+  assert.deepEqual(sent[0], { ...original, operationId: "6408a285-10ac-4657-be4f-000000000001" });
+  await submitAgreementDecision(port, actorId, storeId, original, () => true, async command => { sent.push(command); });
+  assert.deepEqual(sent[1], sent[0]);
+  assert.equal(ids, 1);
+  assert.equal(stored.size, 1);
+});
+
 test("agreement admission is current actor and Store, with explicit absence and exact financial proposal", async t => {
   const f = fixture(t);
   const hidden = f.view();

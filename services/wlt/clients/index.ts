@@ -6,7 +6,7 @@ export { WltReadError } from "./errors.ts";
 export { mergeCustomerFundingHistory, parseCustomerFundingHistory, readCurrentCustomerWalletTransactions } from "./funding-history.ts";
 export {
   type AgreementDecisionInput, type AgreementDecisionReceipt, type AgreementProposalInput, type AgreementProposalReceipt,
-  confirmMerchantAgreementDecision, prepareFinanceAgreementDecision, prepareFinanceAgreementProposal, prepareMerchantAgreementDecision,
+  confirmMerchantAgreementDecision, prepareFinanceAgreementDecision, prepareFinanceAgreementProposal, prepareMerchantAgreementDecision, prepareMerchantAgreementDecisionDraft,
   recordIsolatedFinanceAgreementDecision, recordIsolatedFinanceAgreementProposal, recordIsolatedMerchantAgreementDecision,
   WltDecisionError, WltProposalError,
 } from "./isolated-agreement-command.ts";
