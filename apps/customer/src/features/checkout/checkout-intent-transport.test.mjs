@@ -56,11 +56,24 @@ test("write loss after dispatch, late results, and wrong receipt remain uncertai
   assert.deepEqual(await before.recordCheckoutIntent(actor, store, operation, input, signal()), { kind: "unavailable" });
 });
 
-test("only exact operation conflict and readback absence are admitted", async () => {
+test("contracted submission conflicts preserve their code and readback never admits them", async () => {
   const expiresAt = Date.now() + 30000;
   for (const [status, code, kind] of [[409, "CHECKOUT_INTENT_CONFLICT", "conflict"], [404, "CHECKOUT_INTENT_NOT_FOUND", "not-found"],
-    [409, "CART_VERSION_CONFLICT", "unavailable"], [503, "OPERATION_RESULT_UNKNOWN", "unavailable"]]) {
+    [409, "UNRECOGNIZED_CONFLICT", "unavailable"], [503, "OPERATION_RESULT_UNKNOWN", "unavailable"]]) {
     assert.deepEqual(intentFailure(new DshPublicError(status, code)), { kind });
+  }
+  for (const code of ["CART_VERSION_CONFLICT", "CART_EMPTY_OR_TOO_LARGE", "CART_LINE_UNAVAILABLE",
+    "MERCHANDISE_AMOUNT_OUT_OF_RANGE", "SALES_CHANNEL_NOT_ELIGIBLE", "ADDRESS_OR_SERVICEABILITY_UNAVAILABLE",
+    "ADDRESS_VERSION_CONFLICT", "ADDRESS_UNSERVICEABLE"]) {
+    const outcome = { kind: "selection-conflict", code };
+    assert.deepEqual(intentFailure(new DshPublicError(409, code)), outcome);
+    assert.deepEqual(intentFailure(new DshPublicError(503, code)), { kind: "unavailable" });
+    const transport = createCheckoutIntentTransport(async (_a, _s, _op, data, _signal, dispatch) => {
+      if (data) dispatch();
+      return { outcome, expiresAt };
+    });
+    assert.deepEqual(await transport.recordCheckoutIntent(actor, store, operation, input, signal()), { ...outcome, expiresAt });
+    assert.deepEqual(await transport.readCheckoutIntent(actor, store, operation, signal()), { kind: "unavailable" });
   }
   assert.deepEqual(intentFailure(Error("network")), { kind: "unavailable" });
   const api = createCheckoutIntentTransport(async (_a, _s, _op, data, _signal, dispatch) => {
@@ -100,6 +113,8 @@ test("browser uses current session before and after original POST and GET", asyn
   assert.deepEqual(await read(), { kind: "not-found", expiresAt });
   response = () => json({ error: "CHECKOUT_INTENT_CONFLICT" }, 409);
   assert.deepEqual(await write(), { kind: "conflict", expiresAt });
+  response = () => json({ error: "CART_VERSION_CONFLICT" }, 409);
+  assert.deepEqual(await write(), { kind: "selection-conflict", code: "CART_VERSION_CONFLICT", expiresAt });
   for (const next of [() => json({ error: "OPERATION_RESULT_UNKNOWN" }, 503),
     () => json({ ...receipt, cartVersion: 5 }), () => json({ ...receipt, operationId: "other-operation" }),
     () => Response.json(receipt), () => json({ error: "CHECKOUT_INTENT_CONFLICT", extra: true }, 409),
@@ -107,7 +122,7 @@ test("browser uses current session before and after original POST and GET", asyn
     response = next;
     assert.deepEqual(await write(), { kind: "unknown" });
   }
-  response = () => json(receipt);
+  response = () => json({ error: "CART_VERSION_CONFLICT" }, 409);
   calls = 0; swap = true;
   assert.deepEqual(await write(), { kind: "unknown" });
   calls = 0;

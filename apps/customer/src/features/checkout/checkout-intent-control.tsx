@@ -8,10 +8,11 @@ import { listCheckoutIntents, readCheckoutIntent, recordCheckoutIntent } from ".
 import type { CheckoutIntentDirectoryState } from "./checkout-intent-transport-core";
 import CheckoutPaymentReadback from "./checkout-payment-readback";
 import { checkoutRecoveryStorage } from "./checkout-recovery-storage";
+import { checkoutConflictRecovery } from "./checkout-review-read";
 
 const recover = createCheckoutIntentRecovery(checkoutRecoveryStorage, { readCheckoutIntent, recordCheckoutIntent });
 
-const messages: Record<CheckoutRecoveryState["kind"], string> = {
+const messages: Record<Exclude<CheckoutRecoveryState["kind"], "selection-conflict">, string> = {
   "recorded": "سُجلت المحاولة الأصلية لدى DSH. ليست طلباً مؤكداً أو دفعاً.",
   "not-found": "لم يظهر سجل المحاولة بعد. أعد مراجعة البيانات الأصلية وحاول بالهوية نفسها.",
   "conflict": "تعارضت هوية المحاولة مع البيانات الأصلية. لم تُنشأ محاولة بديلة.",
@@ -21,6 +22,14 @@ const messages: Record<CheckoutRecoveryState["kind"], string> = {
   "no-attempt": "لا توجد هوية محاولة محفوظة على هذا الجهاز لهذا المتجر.",
   "mismatch": "توجد محاولة سابقة ببيانات مختلفة. استعد المحاولة أو أعد إدخال بياناتها الأصلية.",
 };
+
+function intentMessage(state: CheckoutRecoveryState): string {
+  if (state.kind !== "selection-conflict") return messages[state.kind];
+  const reason = state.code === "ADDRESS_UNSERVICEABLE"
+    ? "العنوان خارج نطاق التوصيل لهذا المتجر."
+    : checkoutConflictRecovery[state.code].message;
+  return `${reason} يبقى معرّف المحاولة الأصلية محفوظًا للاسترداد.`;
+}
 
 export default function CheckoutIntentControl({ actorId, storeId, input, scope }: Readonly<{
   actorId: string; storeId: string; input: CustomerCheckoutReviewInput | null; scope: CartDisplayScope;
@@ -94,6 +103,6 @@ export default function CheckoutIntentControl({ actorId, storeId, input, scope }
         onSignedOut={() => setDisplay({ scope, result: { kind: "signed-out" } })} />
     </> : null}
     {state && state.kind !== "directory" && scope.isCurrent() ? <Text testID="checkout-intent-state" accessibilityLiveRegion="polite"
-      style={{ color: theme.colorSecondary }}>{messages[state.kind]}</Text> : null}
+      style={{ color: theme.colorSecondary }}>{intentMessage(state)}</Text> : null}
   </View>;
 }

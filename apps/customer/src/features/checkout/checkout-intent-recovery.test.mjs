@@ -123,6 +123,17 @@ test("readback of a different selection cannot be treated as the original submis
   assert.equal(f.calls.filter(c => c[0] === "POST").length, 1);
 });
 
+test("a selection conflict preserves the original operation for readback", async () => {
+  const f = fixture();
+  const rejection = { kind: "selection-conflict", code: "CART_VERSION_CONFLICT", expiresAt };
+  const recover = createCheckoutIntentRecovery(f.port, { ...f.owner, recordCheckoutIntent: async () => rejection });
+  assert.deepEqual(await recover(actor, store, input, signal()), rejection);
+  assert.deepEqual(await recover(actor, store, { ...input, expectedCartVersion: 5 }, signal()), { kind: "mismatch" });
+  assert.deepEqual(await recover(actor, store, undefined, signal()), { kind: "not-found", expiresAt });
+  assert.deepEqual(f.calls, [["GET", actor, store, operation]]);
+  assert.equal(f.generated(), 1);
+});
+
 test("recipient accessors cannot be evaluated or persist a generation", async () => {
   const f = fixture(), recover = createCheckoutIntentRecovery(f.port, f.owner);
   const command = { ...input };
