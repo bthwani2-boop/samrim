@@ -421,7 +421,18 @@ GRANT SELECT ON $dshSchema.public_revision,$dshSchema.service_cities TO bthwani_
     $acl = Read-Baseline 'dsh' 'access' $dshSchema
     Assert-Denied $dshDb 'bthwani_dsh_runtime' "SELECT revision FROM $dshSchema.public_revision;"
     Assert-FreshAccessRejectsCrossOwnerGrant 'dsh' $acl
-    Assert-Denied $dshDb 'bthwani_dsh_runtime' "SELECT revision FROM $dshSchema.public_revision;"
+    foreach ($fault in @(
+        @{ Ddl="CREATE TABLE $dshSchema.unregistered_serving_relation(id integer);"; State='P0001'; Detail='DSH runtime read grants do not cover' },
+        @{ Ddl="ALTER TABLE $dshSchema.catalog_shared_product_commands RENAME TO missing_serving_relation;"; State='42P01'; Detail='catalog_shared_product_commands' }
+    )) {
+        $sql = "SET ROLE bthwani_dsh_owner; $($fault.Ddl)" + [Environment]::NewLine + $acl
+        $result = $sql | & docker --context $DockerContext exec -i $container psql -X -qAt -h 127.0.0.1 -U $admin -d $dshDb -v ON_ERROR_STOP=1 -v VERBOSITY=verbose --single-transaction -f - 2>&1
+        $output = $result | Out-String
+        if ($LASTEXITCODE -eq 0 -or $output -notmatch "\b$($fault.State)\b" -or $output -notmatch $fault.Detail) {
+            throw "DSH ACL admitted invalid serving inventory or rejected it for the wrong reason: $output"
+        }
+        Assert-Denied $dshDb 'bthwani_dsh_runtime' "SELECT revision FROM $dshSchema.public_revision;"
+    }
     $null = Invoke-Pg $dshDb $admin ("SET ROLE bthwani_dsh_owner;" + [Environment]::NewLine + $acl)
     $withRuntimeAccess = Read-DshSnapshot $dshDb
     Assert-PgError $dshDb 'bthwani_dsh_runtime' "UPDATE $dshSchema.catalog_categories SET active=false,version=2 WHERE id='restore-parent';" '23514'
@@ -436,6 +447,8 @@ GRANT SELECT ON $dshSchema.public_revision,$dshSchema.service_cities TO bthwani_
     Assert-DshSharedCatalog $dshDb 'bthwani_dsh_runtime'
     Assert-Denied $dshDb 'bthwani_dsh_runtime' "UPDATE $dshSchema.products SET store_id='restore-store-a' WHERE id='restore-shared';"
     Assert-Denied $dshDb 'bthwani_dsh_runtime' "UPDATE $dshSchema.offers SET product_id='restore-shared' WHERE id='restore-offer-local';"
+    Assert-Denied $dshDb 'bthwani_dsh_runtime' "UPDATE $dshSchema.catalog_shared_product_commands SET reason='changed' WHERE false;"
+    Assert-Denied $dshDb 'bthwani_dsh_runtime' "DELETE FROM $dshSchema.catalog_shared_product_commands WHERE false;"
     Write-Output 'PG_DSH_SHARED_CATALOG_RESTORE_PASS stores=2 shared_variant=1 private_offer=1 immutable_bindings=yes'
     Assert-Pg $dshDb 'bthwani_dsh_runtime' "SELECT public.ST_DWithin('SRID=4326;POINT(0 0)'::public.geography,'SRID=4326;POINT(0.001 0)'::public.geography,120,false)::text;" 'true'
     Assert-Denied $dshDb 'bthwani_dsh_runtime' 'CREATE TABLE public.unauthorized_spatial_ddl(id integer);'

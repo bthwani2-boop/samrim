@@ -32,16 +32,13 @@ BEGIN
                 AND pg_catalog.has_database_privilege(peer.oid, current_database(), 'CONNECT'))
         OR EXISTS (SELECT 1 FROM pg_catalog.pg_class c
             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-            WHERE n.nspname = '__SCHEMA__' AND c.relkind IN ('r', 'S')
+            WHERE n.nspname = '__SCHEMA__' AND c.relkind IN ('r', 'p', 'f', 'v', 'm', 'S')
                 AND (c.relowner <> current_user::regrole OR
                     CASE WHEN c.relkind = 'S'
                         THEN pg_catalog.has_sequence_privilege('bthwani_dsh_runtime', c.oid, 'USAGE,SELECT,UPDATE')
                         ELSE pg_catalog.has_table_privilege('bthwani_dsh_runtime', c.oid, 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN')
                         OR pg_catalog.has_any_column_privilege('bthwani_dsh_runtime', c.oid, 'SELECT,INSERT,UPDATE,REFERENCES')
                     END))
-        OR (SELECT count(*) FROM pg_catalog.pg_class c
-            JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-            WHERE n.nspname = '__SCHEMA__' AND c.relkind = 'r') <> 42
     THEN
         RAISE EXCEPTION 'DSH runtime access requires a fresh dedicated owner and restricted principal';
     END IF;
@@ -130,3 +127,16 @@ GRANT UPDATE (name,active,version) ON __SCHEMA__.catalog_categories TO bthwani_d
 -- Only replaceable relationship collections may be deleted.
 GRANT DELETE ON __SCHEMA__.customer_favorite_stores, __SCHEMA__.customer_cart_lines,
     __SCHEMA__.store_operational_weekly_hours TO bthwani_dsh_runtime;
+
+-- Explicit grants above define the serving inventory. A missing named relation
+-- fails its GRANT, and an unexpected readable relation must not be provisioned.
+DO $coverage$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_class c
+        JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = '__SCHEMA__' AND c.relkind IN ('r', 'p', 'f', 'v', 'm')
+            AND NOT pg_catalog.has_table_privilege('bthwani_dsh_runtime', c.oid, 'SELECT')) THEN
+        RAISE EXCEPTION 'DSH runtime read grants do not cover the canonical serving relations';
+    END IF;
+END;
+$coverage$;
