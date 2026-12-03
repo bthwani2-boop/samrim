@@ -12,7 +12,7 @@ async function readNativeFinance<T extends { actorId: string }>(
   signal.throwIfAborted();
   const origin = isolatedNativeWltOrigin(Platform.OS, isDevice,
     process.env.EXPO_PUBLIC_BTHWANI_ISOLATED_IDENTITY_ORIGIN,
-    process.env.EXPO_PUBLIC_BTHWANI_ISOLATED_WLT_ORIGIN);
+    process.env.EXPO_PUBLIC_BTHWANI_ISOLATED_WLT_ORIGIN, __DEV__, "read");
   if (!origin) return { kind: "unavailable" } as const;
   try {
     return await withVerifiedNativeCustomerRead(signal, bearer => read(origin, bearer), expectedActorId);

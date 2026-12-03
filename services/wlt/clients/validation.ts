@@ -69,15 +69,22 @@ function emulatorPort(origin: string): number | null {
   return port <= 65535 ? port : null;
 }
 
-// Native finance requires an explicitly configured Android emulator with
-// distinct local Identity and WLT owners. Never coerce a bridge value to an
-// origin. This is connectivity admission, not owner authorization.
+// Native finance is isolated development only. The approved USB/ADB reverse
+// transport has exact owner ports; the emulator host alias additionally needs
+// positive emulator evidence. Neither connectivity path grants an owner role.
+// Keep native Merchant commands on their existing emulator-only boundary.
 export function isolatedNativeWltOrigin(
   platform: string, isDevice: boolean | null | undefined,
   identityOrigin: string | undefined, wltOrigin: string | undefined,
+  development: boolean, operation: "read" | "merchant-consent",
 ): string | null {
-  if (platform !== "android" || isDevice !== false ||
+  if (platform !== "android" || development !== true ||
+      (operation !== "read" && operation !== "merchant-consent") ||
       typeof identityOrigin !== "string" || typeof wltOrigin !== "string") return null;
+  if (operation === "read" &&
+      identityOrigin === "http://127.0.0.1:3211" &&
+      wltOrigin === "http://127.0.0.1:3213") return wltOrigin;
+  if (isDevice !== false) return null;
   const identity = emulatorPort(identityOrigin);
   const wallet = emulatorPort(wltOrigin);
   return identity !== null && wallet !== null && identity !== wallet ? wltOrigin : null;

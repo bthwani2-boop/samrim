@@ -19,7 +19,7 @@ async function readMerchantCommercialAgreement(actorId: string, storeId: string,
   if (Platform.OS !== "web") {
     const origin = isolatedNativeWltOrigin(Platform.OS, isDevice,
       process.env.EXPO_PUBLIC_BTHWANI_ISOLATED_IDENTITY_ORIGIN,
-      process.env.EXPO_PUBLIC_BTHWANI_ISOLATED_WLT_ORIGIN);
+      process.env.EXPO_PUBLIC_BTHWANI_ISOLATED_WLT_ORIGIN, __DEV__, "read");
     if (!origin) throw new WltReadError(503);
     return withNativeMerchantSession(signal, bearer =>
       readOwnedMerchantCommercialAgreementReview(origin, bearer, storeId, signal), actorId);
