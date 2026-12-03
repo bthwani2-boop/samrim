@@ -506,7 +506,18 @@ reject_inventory 'TestFirst,TestFirst' 'TestFirst' duplicate_declaration
 reject_inventory 'TestFirst,TestSecond' '' empty
 reject_inventory 'TestFirst,TestSecond' $'TestFirst\nTestSecond\nFAIL' failed_listing
 reject_inventory 'TestFirst,TestSecond' $'TestFirst\nTestSecond\nTestThird extra' malformed_listing
-echo 'OWNER_TEST_INVENTORY_GATE_PASS positive=2 negative=7'
+# Refusal must identify the exact missing or unexpected native test without
+# publishing arbitrary malformed listing content.
+if diagnostic="$(accept_owner_inventory 'TestFirst,TestSecond' <<< $'TestFirst\nTestThird' 2>&1)"; then
+  echo 'OWNER_TEST_INVENTORY admitted drift' >&2; exit 1
+fi
+[[ "$diagnostic" == *"unexpected native test: TestThird"* &&
+   "$diagnostic" == *"missing native test: TestSecond"* ]]
+if diagnostic="$(accept_owner_inventory 'TestFirst' <<< $'TestFirst\ninvalid fixture content' 2>&1)"; then
+  echo 'OWNER_TEST_INVENTORY admitted malformed listing' >&2; exit 1
+fi
+[[ "$diagnostic" == *"invalid native listing line 2"* && "$diagnostic" != *"invalid fixture content"* ]]
+echo 'OWNER_TEST_INVENTORY_GATE_PASS positive=2 negative=9'
 listed="$(cd services/dsh/backend && GOTOOLCHAIN=local GOWORK=off go test ./internal/discovery -list '^Test')"
 accept_owner_inventory "$discovery_expected" <<< "$listed"
 [[ "$discovery_pattern" == '^Test' ]]

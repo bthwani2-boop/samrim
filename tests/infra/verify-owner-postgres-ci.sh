@@ -6,7 +6,7 @@
 # reviewed inventory is reconciled with an independent unfiltered Go listing
 # by the existing CI gate, and the runtime requires every name to pass.
 readonly discovery_pattern='^Test'
-readonly discovery_expected='TestCityDirectoryRejectsOutOfContractQueriesBeforeOwnerRead,TestDiscoveryHealthFailsClosedWithoutOwner,TestFreshBaselineDeniedWithoutIsolatedOwnerOrCanonicalDirectory,TestFreshBaselineRejectsModifiedSourceBeforeDatabase,TestOwnerBackedActiveCityDirectory,TestOwnerBackedCaptainStandingFreshBaseline,TestOwnerBackedConcurrentReadsAndSafeFailures,TestOwnerBackedDedicatedRuntimeHealth,TestOwnerBackedDiscoveryDemoSeed,TestOwnerBackedDiscoveryHealthRequiresInitializedSchema,TestOwnerBackedMarketplaceVisibility,TestOwnerBackedOfferEstimate,TestOwnerBackedOfferSearch,TestOwnerBackedOfferVisibilityAndCursorRecovery,TestOwnerBackedPersistentSyntheticRegistrationSeed,TestOwnerBackedPublicStoreOperationalStatus,TestOwnerBackedPublicVerticalDirectory,TestOwnerBackedStoreSearch,TestOwnerBackedSyntheticImportDeniesAlternateDatabase,TestOwnerBackedUnpublishedStoreRejectsOfferContinuation,TestOwnerBackedVerticalFilter,TestOwnerBootstrapFreshInstallsRealDSHAndRefusesReapply,TestOwnerBootstrapFreshRollsBackIncompleteSchema,TestDiscoveryQueriesIgnoreTemporaryRelationsOnPooledConnection,TestPublicCursorCanonicalAdmission,TestPublicCursorOwnerHTTP,TestPublicCursorParameterAdmission,TestPublicDirectorySearchAdmission,TestPublicSearchScopeAndCompatibility,TestRegressionFixtureDatabaseAdmission'
+readonly discovery_expected='TestCityDirectoryRejectsOutOfContractQueriesBeforeOwnerRead,TestDiscoveryHealthFailsClosedWithoutOwner,TestFreshBaselineDeniedWithoutIsolatedOwnerOrCanonicalDirectory,TestFreshBaselineRejectsModifiedSourceBeforeDatabase,TestOwnerBackedActiveCityDirectory,TestOwnerBackedCaptainStandingFreshBaseline,TestOwnerBackedConcurrentReadsAndSafeFailures,TestOwnerBackedDedicatedRuntimeHealth,TestOwnerBackedDiscoveryDemoSeed,TestOwnerBackedDiscoveryHealthRequiresInitializedSchema,TestOwnerBackedMarketplaceVisibility,TestOwnerBackedOfferEstimate,TestOwnerBackedOfferSearch,TestOwnerBackedOfferVisibilityAndCursorRecovery,TestOwnerBackedPersistentSyntheticRegistrationSeed,TestOwnerBackedPublicStoreOperationalStatus,TestOwnerBackedPublicVerticalDirectory,TestOwnerBackedStoreSearch,TestOwnerBackedSyntheticImportDeniesAlternateDatabase,TestOwnerBackedUnpublishedStoreRejectsOfferContinuation,TestOwnerBackedVerticalFilter,TestOwnerBootstrapFreshInstallsRealDSHAndRefusesReapply,TestOwnerBootstrapFreshRollsBackIncompleteSchema,TestDiscoveryQueriesIgnoreTemporaryRelationsOnPooledConnection,TestPublicBrowserPreflightEnvelope,TestPublicCursorCanonicalAdmission,TestPublicCursorOwnerHTTP,TestPublicCursorParameterAdmission,TestPublicDirectorySearchAdmission,TestPublicSearchScopeAndCompatibility,TestRegressionFixtureDatabaseAdmission'
 
 
 
@@ -14,28 +14,38 @@ readonly discovery_expected='TestCityDirectoryRejectsOutOfContractQueriesBeforeO
 # Accept the optional go test package summary, not arbitrary output.
 accept_owner_inventory() {
   LC_ALL=C awk -v expected="$1" '
+    function reject(reason) {
+      print "OWNER_TEST_INVENTORY: " reason > "/dev/stderr"
+      bad=1
+    }
     BEGIN {
       total=split(expected,names,",")
-      if (total<1) bad=1
+      if (total<1) reject("empty reviewed inventory")
       for (i=1; i<=total; i++) {
-        if (names[i] !~ /^Test[^[:space:],\/]+$/ || names[i] in wanted) bad=1
+        if (names[i] !~ /^Test[^[:space:],\/]+$/) {
+          reject("invalid reviewed test name")
+        } else if (names[i] in wanted) {
+          reject("duplicate reviewed test: " names[i])
+        }
         wanted[names[i]]=1
       }
     }
     {sub(/\r$/, "")}
     /^Test[^[:space:],\/]+$/ {
-      if (summary || !($0 in wanted) || $0 in seen) bad=1
+      if (summary) reject("test after package summary: " $0)
+      if (!($0 in wanted)) reject("unexpected native test: " $0)
+      if ($0 in seen) reject("duplicate native test: " $0)
       seen[$0]=1
       next
     }
     /^ok[[:space:]]+[^[:space:]]+[[:space:]]+([0-9]+(\.[0-9]+)?s|\(cached\))$/ {
-      if (summary) bad=1
+      if (summary) reject("duplicate package summary")
       summary=1
       next
     }
-    {bad=1}
+    {reject("invalid native listing line " NR)}
     END {
-      for (name in wanted) if (!(name in seen)) bad=1
+      for (name in wanted) if (!(name in seen)) reject("missing native test: " name)
       exit bad ? 1 : 0
     }'
 }
