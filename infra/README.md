@@ -106,7 +106,9 @@ DSH verifies Identity at `https://identity:3343` with trusted TLS; WLT uses
 the existing isolated HTTP contracts `http://identity:3302` and
 `http://dsh:8080`. Do not publish the database or private verifier.
 
-From Surface, forward the three owner API ports in one native SSH session:
+The daily `pnpm dev` entrypoint uses [one local connection integration](../tools/dev/live-development.ps1) to reuse verified native app listeners, launch missing workspaces through pnpm, open the three installed Android development clients and Operator Web, and restore lost SSH and ADB connectivity while the command is running. It does not own backend provisioning, Docker lifecycle, build/signing, authentication sessions or source watching. No remote runner or application tunnel is introduced.
+
+For independent native SSH diagnosis, the same three owner API ports are forwarded in one session:
 
 ```powershell
 ssh -NT -o BatchMode=yes -o StrictHostKeyChecking=yes -o ExitOnForwardFailure=yes `
@@ -116,9 +118,7 @@ ssh -NT -o BatchMode=yes -o StrictHostKeyChecking=yes -o ExitOnForwardFailure=ye
     -L 127.0.0.1:3213:127.0.0.1:3213 bthwani-docker
 ```
 
-Reuse an existing verified SSH session; do not replace an unrelated
-listener. Docker administration uses `bthwani-lenovo`. Check each forwarded
-`/health`, actual browser origin and authenticated owner requests.
+The daily entrypoint reuses a matching verified SSH process, starts one when absent, and retries transient network failures with a delay. Native host-key/authentication or unclassified failures stop automatic SSH retries; resolve the actual cause and start a new development session. KeepAlive detects failures; it does not itself reconnect. A conflicting listener is never stopped or replaced. Docker administration uses `bthwani-lenovo`. Check each forwarded `/health`, actual browser origin and authenticated owner requests. Keep the development command running in the native Windows user session for active recovery. While the machine is suspended, no recovery runs; after resume the running command reconciles connectivity. Closing the command ends active recovery; the next invocation reconciles existing processes. Docker remains independently governed by the native serving lifecycle.
 
 ### Connected Android development device
 
@@ -136,11 +136,7 @@ adb reverse --no-rebind tcp:8082 tcp:8082
 adb reverse --list
 ```
 
-Select the intended device with ADB's `-s` option if more than one is
-connected. Verify the actual device can reach the selected Metro
-`/status` and owner `/health` endpoints; then test affected application
-routes, including reconnect and Fast Refresh. Do not replace unrelated reverse mappings, clear app data, or treat transport health as
-authenticated journey acceptance. No custom application launcher is needed.
+The daily command selects one authorized connected device (or the explicit `ANDROID_SERIAL`), retains that selection during reconnect, and reconciles only missing same-port mappings using ADB's `--no-rebind`. It uses the installed Expo SDK's native [open endpoint](https://docs.expo.dev/more/expo-cli/#open-endpoint) and the registered app identities to open the three development clients sequentially. Google Chrome opens Operator only in the unique existing profile selected by the local Windows user variable `BTHWANI_OPERATOR_CHROME_ACCOUNT`. Missing or ambiguous profile configuration is reported without opening another profile. The account stays outside Git; browser cookies and existing authentication state are not reset. It does not repeatedly foreground or reload the apps after transport recovery. Missing or conflicting mappings are not treated as readiness. Authentication sessions remain with Identity and the installed clients; do not clear app data, extend authorization or treat transport health as authenticated journey acceptance. Verify actual device access to Metro `/status` and owner `/health`, routes, reconnect and Fast Refresh. Native Windows reconnect checks belong to the existing Windows test suite.
 
 ## Configuration and image admission
 
