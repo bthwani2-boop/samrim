@@ -23,7 +23,7 @@ export { customerCartCommandMaxBytes, DshCartError, isDefinitiveCustomerCartReje
 export type { CustomerCartDirectory, CustomerCartDirectoryEntry } from "./customer-cart-directory.ts";
 export { customerCartDirectoryMaxBytes, listCurrentCustomerCarts, parseCustomerCartDirectory } from "./customer-cart-directory.ts";
 export type { CheckoutFulfillmentMode, CheckoutRecipientPurpose, CheckoutSalesChannel, CustomerCheckoutBlocker, CustomerCheckoutIntentReceipt, CustomerCheckoutReview, CustomerCheckoutReviewInput } from "./customer-checkout-review.ts";
-export { customerCheckoutReviewMaxBytes, parseCustomerCheckoutReview, readCurrentCustomerCheckoutIntent, recordCurrentCustomerCheckoutIntent, reviewCurrentCustomerCheckout, validCustomerCheckoutReviewInput } from "./customer-checkout-review.ts";
+export { captureCustomerCheckoutReviewInput, customerCheckoutReviewMaxBytes, parseCustomerCheckoutIntentReceipt, parseCustomerCheckoutReview, readCurrentCustomerCheckoutIntent, recordCurrentCustomerCheckoutIntent, reviewCurrentCustomerCheckout, validCustomerCheckoutReviewInput } from "./customer-checkout-review.ts";
 export type { EmployeeRegistrationOutcome, EmployeeRegistrationRecovery, EmployeeRegistrationRecoveryPort } from "./employee-registration-recovery.ts";
 export { claimEmployeeRegistration, employeeRegistrationErrorOutcome, openEmployeeRegistrationRecovery, settleEmployeeRegistration } from "./employee-registration-recovery.ts";
 export type { CompanyEmployee, CompanyEmployeeRegistration, CompanyEmployeeRegistrationAudit, EmployeeEndState, EmployeeProfileChange, EmployeeProfileEvent, EmployeeProfileFields, EmployeeProfileHistory, EmployeeRecord, EmployeeRegistration, EmployeeRegistrationDraft } from "./employees.ts";

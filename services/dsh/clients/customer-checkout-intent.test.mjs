@@ -66,3 +66,17 @@ test("unsafe operation identity and unknown input fields never carry a bearer", 
     { ...input, totalYer: "1" }), { status: 400, code: "INVALID_REQUEST" });
   assert.equal(f.mock.callCount(), 0);
 });
+
+test("readback and public receipt admission reject invalid selector scopes before transport", async t => {
+  const f = t.mock.method(globalThis, "fetch", async () => json(receipt));
+  for (const [a, s, op] of [["", store, operation], [actor, "bad/store", operation], [actor, store, "short"]]) {
+    await assert.rejects(checkout.readCurrentCustomerCheckoutIntent(origin, bearer, a, s, op),
+      { status: 400, code: "INVALID_REQUEST" });
+    assert.throws(() => checkout.parseCustomerCheckoutIntentReceipt(receipt, a, s, op),
+      { status: 502, code: "OWNER_RESPONSE_INVALID" });
+  }
+  assert.equal(f.mock.callCount(), 0);
+  assert.deepEqual(checkout.captureCustomerCheckoutReviewInput(input), input);
+  assert.throws(() => checkout.parseCustomerCheckoutIntentReceipt(receipt, actor, store, operation, { ...input, totalYer: 1 }),
+    { status: 502, code: "OWNER_RESPONSE_INVALID" });
+});

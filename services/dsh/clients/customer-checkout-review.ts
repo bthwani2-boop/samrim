@@ -78,6 +78,12 @@ function submission(raw: unknown): CustomerCheckoutReviewInput | undefined {
   if (!exactOwnerKeys(value, keys) || typeof addressId !== "string" || !isCustomerAddressId(addressId) || !version(expectedAddressVersion)) return undefined;
   return { ...common, ...recipient, addressId, expectedAddressVersion };
 }
+/** Detached exact wire fields for a purchase attempt; never invokes accessors. */
+export function captureCustomerCheckoutReviewInput(value: unknown): CustomerCheckoutReviewInput | undefined {
+  const admitted = submission(value);
+  return admitted ? Object.freeze(admitted) : undefined;
+}
+
 export function validCustomerCheckoutReviewInput(value: unknown): value is CustomerCheckoutReviewInput {
   return submission(value) !== undefined;
 }
@@ -202,6 +208,18 @@ function intentReceipt(raw: unknown, actorId: string, storeId: string, operation
   return { checkoutId, operationId, actorId, storeId, cartVersion, salesChannel, recipientPurpose, fulfillmentMode, status };
 }
 
+export function parseCustomerCheckoutIntentReceipt(raw: unknown, actorId: string, storeId: string, operationId: string,
+  input?: CustomerCheckoutReviewInput): CustomerCheckoutIntentReceipt {
+  if (!isIdentityActorId(actorId) || !isPublicId(storeId) || !intentOperation(operationId)) invalid();
+  const receipt = intentReceipt(raw, actorId, storeId, operationId);
+  if (input !== undefined) {
+    const submitted = submission(input);
+    if (!submitted || receipt.cartVersion !== submitted.expectedCartVersion || receipt.salesChannel !== submitted.salesChannel ||
+      receipt.recipientPurpose !== submitted.recipientPurpose || receipt.fulfillmentMode !== submitted.fulfillmentMode) invalid();
+  }
+  return receipt;
+}
+
 export async function recordCurrentCustomerCheckoutIntent(origin: string, bearer: string, actorId: string,
   storeId: string, operationId: string, input: CustomerCheckoutReviewInput, signal?: AbortSignal): Promise<CustomerCheckoutIntentReceipt> {
   const submitted = submission(input);
@@ -213,10 +231,7 @@ export async function recordCurrentCustomerCheckoutIntent(origin: string, bearer
     bearer, operation.method, submitted, signal);
   if (signal?.aborted) throw new DshPublicError(0, "OPERATION_RESULT_UNKNOWN");
   try {
-    const receipt = intentReceipt(value, actorId, storeId, operationId);
-    if (receipt.cartVersion !== submitted.expectedCartVersion || receipt.salesChannel !== submitted.salesChannel ||
-      receipt.recipientPurpose !== submitted.recipientPurpose || receipt.fulfillmentMode !== submitted.fulfillmentMode) invalid();
-    return receipt;
+    return parseCustomerCheckoutIntentReceipt(value, actorId, storeId, operationId, submitted);
   } catch { throw new DshPublicError(502, "OPERATION_RESULT_UNKNOWN"); }
 }
 
@@ -229,5 +244,5 @@ export async function readCurrentCustomerCheckoutIntent(origin: string, bearer: 
   const value = await privateOwnerRequest(origin, operation.path.replace("{storeID}", storeId).replace("{operationID}", operationId),
     bearer, operation.method, undefined, signal);
   if (signal?.aborted) throw new DshPublicError(0, "OWNER_RESPONSE_STALE");
-  return intentReceipt(value, actorId, storeId, operationId);
+  return parseCustomerCheckoutIntentReceipt(value, actorId, storeId, operationId);
 }
