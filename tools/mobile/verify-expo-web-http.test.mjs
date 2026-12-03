@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
+import { createServer as createTcpServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
@@ -644,4 +645,71 @@ test("shared SSR transport admits only consistent HTTP response framing", async 
       await assert.rejects(() => requestSsr(base + route), expected);
     });
   }
+});
+
+test("shared SSR transport settles every response transition and closes rejected sockets", { timeout: 10000 }, async t => {
+  const sockets = new Set();
+  const requests = [];
+  const server = createTcpServer(socket => {
+    sockets.add(socket);
+    socket.once("close", () => sockets.delete(socket));
+    socket.on("error", () => {});
+    let received = "";
+    socket.on("data", chunk => {
+      received += chunk.toString("ascii");
+      if (!received.includes("\r\n\r\n")) return;
+      socket.removeAllListeners("data");
+      const [method, route] = received.split(" ");
+      requests.push([method, route]);
+      const ok = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok";
+      const upgrade = "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n";
+      switch (route) {
+        case "/upgrade": socket.write(upgrade + "not HTTP"); break;
+        case "/upgrade-close": socket.end(upgrade); break;
+        case "/interim": socket.end("HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 103 Early Hints\r\n\r\n" + ok); break;
+        case "/interim-close": socket.end("HTTP/1.1 103 Early Hints\r\n\r\n"); break;
+        case "/silent": break;
+        case "/partial": socket.write("HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nx"); break;
+        case "/close": socket.destroy(); break;
+        default: socket.end(ok);
+      }
+    });
+  });
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  t.after(async () => {
+    const closed = new Promise(resolve => server.close(resolve));
+    for (const socket of sockets) socket.destroy();
+    await closed;
+  });
+  const base = "http://127.0.0.1:" + server.address().port;
+  async function bounded(operation) {
+    let timer;
+    try {
+      return await Promise.race([operation, new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error("fixture deadline exceeded: SSR request did not settle")), 1500);
+      })]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  for (const route of ["/upgrade", "/upgrade-close"]) {
+    await assert.rejects(() => bounded(requestSsr(base + route, { signal: AbortSignal.timeout(250) })),
+      /SSR protocol upgrade is not admitted/, route);
+  }
+  for (const route of ["/interim-close", "/close", "/silent", "/partial"]) {
+    await assert.rejects(() => bounded(requestSsr(base + route, { signal: AbortSignal.timeout(250) })),
+      error => !error.message.includes("fixture deadline exceeded"), route);
+  }
+  const count = requests.length;
+  await assert.rejects(() => bounded(requestSsr(base, { method: "connect", signal: AbortSignal.timeout(250) })),
+    /SSR CONNECT is not admitted/);
+  assert.equal(requests.length, count, "CONNECT must not reach the server");
+  assert.equal(await (await bounded(requestSsr(base + "/interim"))).text(), "ok");
+  assert.equal(await (await bounded(requestSsr(base + "/"))).text(), "ok");
+  const deadline = Date.now() + 1000;
+  while (sockets.size && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(sockets.size, 0, "all response and rejected transport sockets must close");
 });
