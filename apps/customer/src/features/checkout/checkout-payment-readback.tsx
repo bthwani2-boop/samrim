@@ -8,8 +8,8 @@ import { readOrderPayment } from "../wallet/wallet-read";
 
 const paymentNames = { COD: "نقدًا", WALLET: "المحفظة", MIXED: "المحفظة والنقد" } as const;
 
-export default function CheckoutPaymentReadback({ receipt, scope, onSignedOut }: Readonly<{
-  receipt: CustomerCheckoutIntentReceipt; scope: CartDisplayScope; onSignedOut: () => void;
+export default function CheckoutPaymentReadback({ receipt, scope, onSignedOut, storeName }: Readonly<{
+  receipt: CustomerCheckoutIntentReceipt; scope: CartDisplayScope; onSignedOut: () => void; storeName?: string;
 }>) {
   const { theme } = useMobileAppearance();
   const active = useRef<AbortController | null>(null);
@@ -40,6 +40,7 @@ export default function CheckoutPaymentReadback({ receipt, scope, onSignedOut }:
   const allocation = state?.kind === "ready" ? state.value.allocation : null;
   return <View style={{ gap: 8 }}>
     <Pressable testID="checkout-read-payment" accessibilityRole="button" disabled={busy}
+      accessibilityLabel={storeName ? `قراءة حالة تخصيص الدفع لمتجر ${storeName}` : undefined}
       accessibilityState={{ disabled: busy, busy }} onPress={() => void readPayment()}
       style={{ minHeight: 44, padding: 12, borderWidth: 1, borderColor: theme.borderColor, borderRadius: 8 }}>
       <Text style={{ color: theme.interactiveText }}>{busy ? "جارٍ قراءة حالة الدفع..." : "قراءة حالة تخصيص الدفع"}</Text>

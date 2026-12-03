@@ -144,6 +144,35 @@ test("browser readback sends the verified scope and conceals an allocation after
   assert.deepEqual(await readOrderPayment(actorId, "store-a", checkoutId, signal()), { kind: "signed-out" });
 });
 
+test("WLT returns independent child readbacks and rejects a multi-store parent identifier", async t => {
+  const previousLocks = Object.getOwnPropertyDescriptor(navigator, "locks");
+  Object.defineProperty(navigator, "locks", { configurable: true, value: { request: async (_name, _options, run) => run() } });
+  t.after(() => {
+    if (previousLocks) Object.defineProperty(navigator, "locks", previousLocks);
+    else Reflect.deleteProperty(navigator, "locks");
+  });
+  const siblingId = "checkout-00000000000000000000000000000002";
+  const parentId = "multi-checkout-00000000000000000000000000000003";
+  const siblingPath = `/api/customer-auth/wallet-order-payment?storeId=store-b&checkoutId=${siblingId}`;
+  const calls = [];
+  const jsonResponse = value => Response.json(value, { headers: { "Cache-Control": "no-store" } });
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (url === "/api/customer-auth") return jsonResponse({ enabled: true, renewalRequired: false, session: session() });
+    calls.push(url);
+    assert.equal(init.method, "GET");
+    assert.equal(init.headers["X-Customer-Context"], actorId);
+    if (url === paymentPath) return jsonResponse(payment);
+    assert.equal(url, siblingPath);
+    return jsonResponse({ actorId, checkoutId: siblingId, allocation: null });
+  });
+  const first = await readOrderPayment(actorId, "store-a", checkoutId, signal());
+  const sibling = await readOrderPayment(actorId, "store-b", siblingId, signal());
+  assert.deepEqual(first.value, payment);
+  assert.deepEqual(sibling.value, { actorId, checkoutId: siblingId, allocation: null });
+  assert.deepEqual(await readOrderPayment(actorId, "store-b", parentId, signal()), { kind: "unavailable" });
+  assert.deepEqual(calls, [paymentPath, siblingPath]);
+});
+
 test("wallet BFF rejects stale or missing actor expectation before financial dispatch", async t => {
   const f = await owners(t);
   for (const [route, path] of [[balanceRoute, balancePath], [historyRoute, historyPath]]) {

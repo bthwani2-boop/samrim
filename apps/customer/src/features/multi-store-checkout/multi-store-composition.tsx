@@ -3,7 +3,9 @@ import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { Link } from "expo-router";
 import { useEffect, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
+import type { CartDisplayScope } from "../cart/cart-session";
 import { listCheckoutIntents } from "../checkout/checkout-intent-transport";
+import CheckoutPaymentReadback from "../checkout/checkout-payment-readback";
 import { checkoutRecoveryStorage } from "../checkout/checkout-recovery-storage";
 import { exchangeCheckoutComposition } from "./checkout-composition-exchange";
 import { type CompositionRecovery, createCheckoutCompositionRecovery } from "./checkout-composition-recovery";
@@ -86,6 +88,7 @@ export default function MultiStoreComposition({ page, current, admitExpiry, onSi
   }
 
   if (!current()) return null;
+  const paymentScope: CartDisplayScope = { isCurrent: current, admitExpiry };
   const button = { minHeight: 44, padding: 12, borderRadius: 10, backgroundColor: theme.actionSoft, justifyContent: "center" as const };
   const canRecord = selected.size >= 2 && !busy;
   return <View style={{ gap: 12 }}>
@@ -136,9 +139,14 @@ export default function MultiStoreComposition({ page, current, admitExpiry, onSi
     {result ? <Text testID="multi-store-composition-status" accessibilityLiveRegion="polite" style={{ color: theme.colorSecondary }}>{messages[result.kind]}</Text> : null}
     {result?.kind === "recorded" ? <View style={{ gap: 6 }}>
       <Text style={{ color: theme.color }}>{result.receipt.parentCheckoutId}</Text>
-      {result.receipt.children.map(receipt => <Text key={receipt.checkoutId} style={{ color: theme.colorSecondary }}>
-        {page.carts.find(cart => cart.storeId === receipt.storeId)?.storeName || receipt.storeId} — {receipt.checkoutId}
-      </Text>)}
+      {result.receipt.children.map(receipt => {
+        const storeName = page.carts.find(cart => cart.storeId === receipt.storeId)?.storeName || receipt.storeId;
+        return <View key={receipt.checkoutId} style={{ gap: 6 }}>
+          <Text accessibilityRole="header" style={{ color: theme.color }}>{storeName}</Text>
+          <Text style={{ color: theme.colorSecondary }}>{receipt.checkoutId}</Text>
+          <CheckoutPaymentReadback receipt={receipt} scope={paymentScope} onSignedOut={onSignedOut} storeName={storeName} />
+        </View>;
+      })}
     </View> : null}
   </View>;
 }
