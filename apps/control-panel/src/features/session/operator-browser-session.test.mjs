@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   endOperatorBrowserSession,
   notifyOperatorSessionChanged,
+  readLockedOperatorBrowserSession,
   subscribeOperatorSessionChanged,
   withOperatorBrowserSession,
 } from "./operator-browser-session.ts";
@@ -123,8 +124,8 @@ test("explicit logout retry re-verifies the actor and never treats unknown owner
     if (reply instanceof Error) throw reply;
     return reply;
   };
-  const json = (body, status = 200) => Response.json(body, { status });
-  const current = (actorId = "operator-a") => json({ authenticated: true, role: "operator", actorId });
+  const json = (body, status = 200) => Response.json(body, { status, headers: { "Cache-Control": "no-store" } });
+  const current = (actorId = "operator-a") => json({ authenticated: true, role: "operator", actorId, sessionExpiresAt: new Date(Date.now() + 60_000).toISOString(), grants: [], originalOperator: false });
   const unavailable = () => json({ code: "OWNER_UNAVAILABLE" }, 503);
   async function attempt(receipts, expected, methods) {
     replies = receipts;
@@ -140,8 +141,82 @@ test("explicit logout retry re-verifies the actor and never treats unknown owner
   await attempt([new Error("connection interrupted")], "unconfirmed", ["GET"]);
   await attempt([current("operator-b")], "settled", ["GET"]);
   await attempt([json({ code: "UNAUTHORIZED" }, 401)], "settled", ["GET"]);
-  await attempt([current(), new Response(null, { status: 204 })], "settled", ["GET", "POST"]);
+  await attempt([current(), new Response(null, { status: 204, headers: { "Cache-Control": "no-store" } })], "settled", ["GET", "POST"]);
   await attempt([current(), new Error("unknown mutation result")], "unconfirmed", ["GET", "POST"]);
-  await attempt([current(), new Response(null, { status: 204 })], "settled", ["GET", "POST"]);
+  await attempt([current(), new Response(null, { status: 204, headers: { "Cache-Control": "no-store" } })], "settled", ["GET", "POST"]);
   assert.equal(await endOperatorBrowserSession(""), "unconfirmed");
+});
+
+test("ambiguous or stale session receipts never settle logout or dispatch revocation", async t => {
+  const calls = [];
+  let receipt;
+  t.mock.method(globalThis, "fetch", async (_url, init) => {
+    calls.push(init.method);
+    return init.method === "GET" ? receipt : new Response(null, { status: 204, headers: { "Cache-Control": "no-store" } });
+  });
+  const headers = { "Content-Type": "application/json", "Cache-Control": "no-store" };
+  const valid = { authenticated: true, role: "operator", actorId: "operator-a",
+    sessionExpiresAt: new Date(Date.now() + 60_000).toISOString(), grants: [], originalOperator: false };
+  const cases = [
+    new Response('{"code":"OTHER","code":"UNAUTHORIZED"}', { status: 401, headers }),
+    Response.json({ code: "UNAUTHORIZED", extra: true }, { status: 401, headers }),
+    Response.json({ code: "UNAUTHORIZED" }, { status: 401 }),
+    Response.json({ ...valid, sessionExpiresAt: "2000-01-01T00:00:00Z" }, { headers }),
+    Response.json({ ...valid, grants: ["finance", "finance"] }, { headers }),
+    Response.json({ ...valid, actorId: "operator-b", originalOperator: null }, { headers }),
+    Response.json({ ...valid, extra: true }, { headers }),
+    Response.json({ ...valid, grants: ["unknown"] }, { headers }),
+    Response.json({ ...valid, actorId: " " }, { headers }),
+    Response.json({ ...valid }, { headers: { "Cache-Control": 'public, x="a, no-store, b"' } }),
+  ];
+  for (const candidate of cases) {
+    receipt = candidate;
+    calls.length = 0;
+    assert.equal(await endOperatorBrowserSession("operator-a"), "unconfirmed");
+    assert.deepEqual(calls, ["GET"]);
+  }
+});
+
+test("all locked readers admit only the exact current session or canonical denial", async t => {
+  let receipt;
+  t.mock.method(globalThis, "fetch", async (_url, init) => {
+    assert.equal(init.method, "GET");
+    assert.equal(init.redirect, "error");
+    assert.equal((await navigator.locks.query()).held.some(lock => lock.name === sessionLock), true);
+    return receipt;
+  });
+  const headers = { "Cache-Control": "private, no-store, max-age=0" };
+  const session = { actorId: "operator-a", sessionExpiresAt: new Date(Date.now() + 60_000).toISOString(),
+    grants: ["finance"], originalOperator: false };
+  receipt = Response.json({ authenticated: true, role: "operator", ...session }, { headers });
+  assert.deepEqual(await withOperatorBrowserSession(readLockedOperatorBrowserSession), session);
+  receipt = Response.json({ code: "UNAUTHORIZED" }, { status: 401, headers });
+  assert.equal(await withOperatorBrowserSession(readLockedOperatorBrowserSession), null);
+  receipt = Response.json({ code: "OTHER" }, { status: 401, headers });
+  await assert.rejects(withOperatorBrowserSession(readLockedOperatorBrowserSession));
+});
+
+test("logout receipt must be private, empty and unambiguous", async t => {
+  let logout;
+  const calls = [];
+  const headers = { "Cache-Control": "private, no-store, max-age=0" };
+  t.mock.method(globalThis, "fetch", async (_url, init) => {
+    calls.push(init.method);
+    return init.method === "GET"
+      ? Response.json({ authenticated: true, role: "operator", actorId: "operator-a",
+        sessionExpiresAt: new Date(Date.now() + 60_000).toISOString(), grants: [], originalOperator: false }, { headers })
+      : logout;
+  });
+  for (const receipt of [
+    new Response(null, { status: 204 }),
+    new Response(null, { status: 204, headers: { ...headers, "Content-Length": "1" } }),
+    new Response(null, { status: 204, headers: { ...headers, "Transfer-Encoding": "chunked" } }),
+  ]) {
+    logout = receipt;
+    calls.length = 0;
+    assert.equal(await endOperatorBrowserSession("operator-a"), "unconfirmed");
+    assert.deepEqual(calls, ["GET", "POST"]);
+  }
+  logout = new Response(null, { status: 204, headers });
+  assert.equal(await endOperatorBrowserSession("operator-a"), "settled");
 });
