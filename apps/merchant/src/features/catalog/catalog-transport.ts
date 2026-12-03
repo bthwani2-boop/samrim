@@ -19,7 +19,7 @@ export async function readMerchantCatalogPage(
   const query = new URLSearchParams({ catalog: storeId });
   if (captured.limit !== undefined) query.set("limit", String(captured.limit));
   if (captured.cursor !== undefined) query.set("cursor", captured.cursor);
-  if (captured.query?.trim()) query.set("q", captured.query);
+  if (captured.query !== undefined) query.set("q", captured.query);
   if (captured.status !== undefined) query.set("status", captured.status);
   const { document } = await requestMerchantOwnerDocument({
     query, actorId, method: "GET", signal, byteLimit: catalogPageByteLimit,

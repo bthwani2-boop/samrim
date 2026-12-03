@@ -150,7 +150,7 @@ export async function listMerchantCatalog(
   const params = new URLSearchParams();
   if (captured.limit !== undefined) params.set("limit", String(captured.limit));
   if (captured.cursor !== undefined) params.set("cursor", captured.cursor);
-  if (captured.query?.trim()) params.set("q", captured.query);
+  if (captured.query !== undefined) params.set("q", captured.query);
   if (captured.status !== undefined) params.set("status", captured.status);
   const body = await privateOwnerRequest(origin, path + (params.size ? "?" + params.toString() : ""),
     bearer, "GET", undefined, captured.signal, [200], catalogPageByteLimit);

@@ -1026,3 +1026,14 @@ test("Merchant browser private receipts cannot extend the original session lifet
     });
   }
 });
+
+test("browser catalog preserves the admitted raw search selector to the DSH owner", async t => {
+  const f = await fixture(t);
+  const saved = pair(f.origin);
+  const terms = ["\uFEFF", "\uFEFFقهوة\uFEFF", "\u0085\u2003", " \u{1F600}%_ ", ""];
+  for (const q of terms) {
+    const response = await GET(request("GET", new URLSearchParams({ catalog: "store-a", q }).toString(), undefined, saved, actor));
+    assert.equal(response.status, 200);
+  }
+  assert.deepEqual(f.commerce.map(c => new URL(c.path, f.dsh).searchParams.get("q")), terms);
+});

@@ -623,6 +623,13 @@ func TestMerchantCatalogRealPostgresOwnerReadback(t *testing.T) {
 		created.Offer.Published || created.Offer.Available {
 		t.Fatalf("HTTP did not create one unpublished DSH draft: code=%d result=%+v", code, created)
 	}
+	// DSH alone trims Unicode whitespace. FEFF is a literal searchable rune.
+	if code, page := get(handler, "/v1/stores/catalog-a/catalog?q="+url.QueryEscape("\uFEFF")); code != 200 || len(page.Items) != 1 || page.Items[0].Name != httpDraftName {
+		t.Fatalf("literal FEFF search: %d %+v", code, page)
+	}
+	if code, page := get(handler, "/v1/stores/catalog-a/catalog?q="+url.QueryEscape("\u0085\u2003")); code != 200 || len(page.Items) != 4 {
+		t.Fatalf("owner whitespace-only search: %d %+v", code, page)
+	}
 	var records, offers, products, variants int
 	for _, check := range []struct {
 		sql  string

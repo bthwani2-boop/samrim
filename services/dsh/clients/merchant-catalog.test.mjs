@@ -550,3 +550,17 @@ test("catalog history rejects changing or unexpected options before owner dispat
   assert.equal(reads, 0);
   assert.equal(fetch.mock.callCount(), 0);
 });
+
+test("catalog search preserves every admitted raw selector for DSH normalization", async t => {
+  const seen = [];
+  t.mock.method(globalThis, "fetch", async url => {
+    seen.push(new URL(url).searchParams.get("q"));
+    return Response.json(page, { headers: { "Cache-Control": "no-store" } });
+  });
+  const terms = ["\uFEFF", "\uFEFFقهوة\uFEFF", "\u0085\u2003", " \u{1F600}%_ ", ""];
+  for (const query of terms) {
+    await listMerchantCatalog("http://127.0.0.1:3202", "store-a", "merchant-a", fixtureBearer, { query });
+  }
+  await listMerchantCatalog("http://127.0.0.1:3202", "store-a", "merchant-a", fixtureBearer);
+  assert.deepEqual(seen, [...terms, null]);
+});

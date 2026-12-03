@@ -198,7 +198,7 @@ function StoreCatalog({ access, visit, actorId, selected, initialPriceStockOnly,
         style={{ ...button, color: theme.color }} />
       <Pressable accessibilityRole="button" accessibilityLabel="بحث في الكتالوج" style={button}
         disabled={!validMerchantCatalogSearch(draftSearch)}
-        onPress={() => setSearch({ scope: storeScope, draft: draftSearch, query: draftSearch.trim() })}>
+        onPress={() => setSearch({ scope: storeScope, draft: draftSearch, query: draftSearch })}>
         <Text style={{ color: theme.interactiveText }}>بحث</Text>
       </Pressable>
       {draftSearch || searchQuery ? <Pressable accessibilityRole="button" style={button}
