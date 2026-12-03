@@ -127,3 +127,48 @@ test("an unavailable view from a retired visit cannot refresh a replacement visi
   owner.refresh(owner.getSnapshot());
   assert.equal(requests.length, 3);
 });
+test("foreground revalidation preserves only the current unexpired balance and exposes its pending state", async t => {
+  const { owner, requests, focus } = harness(t);
+  focus.setActive(true);
+  requests[0].resolve({ value: balance(), expiresAt: now + 120_000 });
+  await settle();
+  const first = owner.getSnapshot();
+  assert.equal(first.kind, "ready");
+  t.mock.timers.tick(30_000);
+  assert.equal(requests.length, 2);
+  const pending = owner.getSnapshot();
+  assert.equal(pending.kind, "ready");
+  assert.equal(pending.refreshing, true);
+  assert.equal(pending.balance, first.balance);
+  assert.equal(pending.expiresAt, first.expiresAt);
+  owner.refresh(pending);
+  assert.equal(requests.length, 2);
+  requests[1].resolve({ value: { ...balance(), postedPersonalFundingYer: "29" }, expiresAt: now + 90_000 });
+  await settle();
+  assert.equal(owner.getSnapshot().refreshing, false);
+  assert.equal(owner.getSnapshot().balance.postedPersonalFundingYer, "29");
+  t.mock.timers.tick(30_000);
+  assert.equal(requests.length, 3);
+  requests[2].reject(new Error("owner authorization unavailable"));
+  await settle();
+  assert.deepEqual(owner.getSnapshot(), { kind: "unavailable" });
+});
+
+test("prior authority expires during a stalled revalidation and no late receipt revives it", async t => {
+  const { owner, requests, focus } = harness(t);
+  focus.setActive(true);
+  requests[0].resolve({ value: balance(), expiresAt: now + 35_000 });
+  await settle();
+  t.mock.timers.tick(30_000);
+  assert.equal(owner.getSnapshot().kind, "ready");
+  assert.equal(owner.getSnapshot().refreshing, true);
+  t.mock.timers.tick(5_000);
+  assert.deepEqual(owner.getSnapshot(), { kind: "checking" });
+  assert.equal(requests.length, 2);
+  t.mock.timers.tick(15_000);
+  assert.equal(requests[1].signal.aborted, true);
+  assert.deepEqual(owner.getSnapshot(), { kind: "unavailable" });
+  requests[1].resolve({ value: balance(), expiresAt: now + 90_000 });
+  await settle();
+  assert.deepEqual(owner.getSnapshot(), { kind: "unavailable" });
+});

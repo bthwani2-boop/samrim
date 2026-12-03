@@ -41,8 +41,16 @@ function CaptainFunding({ standing }: Readonly<{ standing: CaptainStanding }>) {
           تعذّر التحقق من التمويل الشخصي. لا يمكن عرض رصيد غير مؤكد.
         </Text>
       )}
+      {view.kind === "ready" && view.refreshing ? (
+        <Text testID="captain-funding-refreshing" accessibilityLiveRegion="polite" style={{ color: theme.colorSecondary }}>
+          آخر رصيد مؤكد؛ جارٍ التحقق من الرصيد الحالي.
+        </Text>
+      ) : null}
       {view.kind !== "checking" ? (
-        <Pressable accessibilityRole="button" testID="captain-funding-refresh" onPress={() => owner.refresh(view)}
+        <Pressable accessibilityRole="button" testID="captain-funding-refresh"
+          disabled={view.kind === "ready" && view.refreshing}
+          accessibilityState={{ disabled: view.kind === "ready" && view.refreshing, busy: view.kind === "ready" && view.refreshing }}
+          onPress={() => owner.refresh(view)}
           style={{ minHeight: 48, justifyContent: "center", borderWidth: 1,
             borderColor: theme.borderColor, borderRadius: 10, paddingHorizontal: 12 }}>
           <Text style={{ color: theme.interactiveText, fontWeight: "600" }}>تحديث التمويل الشخصي</Text>

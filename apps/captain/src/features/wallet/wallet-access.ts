@@ -33,6 +33,7 @@ type Ready = Readonly<{
   kind: "ready";
   balance: Readonly<CaptainPersonalFundingBalance>;
   expiresAt: number;
+  refreshing: boolean;
 }>;
 export type CaptainWalletView = Ready | Readonly<{ kind: "checking" | "unavailable" }>;
 const checking = Object.freeze({ kind: "checking" } as const);
@@ -58,12 +59,27 @@ export function createCaptainWalletAccess(standing: CaptainStanding, read: Reade
     lifetime.clearExpiry();
     publish(Object.freeze({ kind: "unavailable" }));
   }
+  // Every displayed receipt retains its own original expiry, including while
+  // a same-actor foreground read is pending. A new read cannot extend it.
+  function publishReady(visit: object, next: Ready) {
+    lifetime.scheduleExpiry(visit, next.expiresAt, () => {
+      if (snapshot !== next) return;
+      publish(checking);
+      void check(visit);
+    });
+    publish(next);
+  }
   function check(visit: object) {
     return lifetime.run(visit, {
       timeout: 20_000,
       start() {
-        lifetime.clearExpiry();
-        publish(checking);
+        const prior = getSnapshot();
+        if (prior.kind === "ready") {
+          publishReady(visit, Object.freeze({ ...prior, refreshing: true }));
+        } else {
+          lifetime.clearExpiry();
+          publish(checking);
+        }
       },
       async task(signal) {
         const result = await read(expected, signal);
@@ -71,16 +87,11 @@ export function createCaptainWalletAccess(standing: CaptainStanding, read: Reade
         const balance = Object.freeze(parseCaptainPersonalFundingBalance(result.value));
         if (balance.actorId !== expected.actorId || !Number.isSafeInteger(result.expiresAt) ||
             result.expiresAt <= Date.now()) throw new WltReadError(502);
-        return Object.freeze({ kind: "ready" as const, balance, expiresAt: result.expiresAt });
+        return Object.freeze({ kind: "ready" as const, balance, expiresAt: result.expiresAt, refreshing: false });
       },
       success(next) {
         if (next.expiresAt <= Date.now()) { rejectRead(); return; }
-        lifetime.scheduleExpiry(visit, next.expiresAt, () => {
-          if (snapshot !== next) return;
-          publish(checking);
-          void check(visit);
-        });
-        publish(next);
+        publishReady(visit, next);
       },
       failure: rejectRead,
       timeoutReached: rejectRead,
@@ -96,7 +107,8 @@ export function createCaptainWalletAccess(standing: CaptainStanding, read: Reade
     focus: lifetime.focus,
     refresh(previous: CaptainWalletView) {
       const visit = lifetime.capture();
-      if (!visit || previous !== getSnapshot() || previous.kind === "checking") return;
+      if (!visit || previous !== getSnapshot() || previous.kind === "checking" ||
+          (previous.kind === "ready" && previous.refreshing)) return;
       void check(visit);
     },
   };
