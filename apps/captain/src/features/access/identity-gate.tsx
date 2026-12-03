@@ -1,6 +1,6 @@
 import { bindNativeDeviceFocus } from "@bthwani/device-readiness/route-foreground";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
-import { type Href, Link, useFocusEffect } from "expo-router";
+import { type Href, Link, Redirect, useFocusEffect } from "expo-router";
 import { useCallback, useState, useSyncExternalStore } from "react";
 import { AppState, Platform, Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
@@ -24,6 +24,12 @@ export default function CaptainIdentityGate() {
   const standingReady = admission?.standingReady ?? false;
   const recoveryRequired = admission?.recoveryRequired ?? false;
   const verified = hasActiveCaptainSession(admission?.session);
+  // A current owner-verified session enters the protected workspace directly.
+  // Its route guard independently revalidates Identity and DSH before rendering.
+  if (!busy && enabled && standingReady && !recoveryRequired && verified) {
+    return <Redirect href="/home" />;
+  }
+
   const message = captainEntryErrorMessage(error);
   const input = {
     color: theme.color, borderColor: theme.borderColor, borderWidth: 1,
@@ -60,19 +66,6 @@ export default function CaptainIdentityGate() {
             accessibilityRole="alert" style={{ color: theme.warningText }}>
             تسجيل الدخول للكابتن ينتظر تفعيل خدمة الأهلية. يمكنك إدخال رقم الهاتف، لكن إرسال الرمز والدخول محجوبان حتى جاهزية DSH.
           </Text> : null}
-          {enabled && verified ? (
-            <>
-              <Text testID="captain-admission-verified" style={{ color: theme.successText, fontWeight: "700" }}>
-                حساب الكابتن معتمد
-              </Text>
-              <Link href="/home" asChild>
-                <Pressable accessibilityRole="link" style={primaryAction}>
-                  <Text style={{ color: theme.onAction, textAlign: "center", fontWeight: "700" }}>فتح مساحة الكابتن</Text>
-                </Pressable>
-              </Link>
-              {button("تسجيل الخروج", () => owner.signOut(access))}
-            </>
-          ) : null}
           {enabled && recoveryRequired ? (
             <>
               <Text accessibilityRole="alert" style={{ color: theme.warningText }}>
