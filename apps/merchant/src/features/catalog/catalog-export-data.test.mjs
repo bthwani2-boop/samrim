@@ -134,3 +134,43 @@ test("export refuses a vanished advertised page but still accepts a true empty c
   assert.equal(calls, 100);
   assert.equal(result.count, 5000);
 });
+
+test("catalog read cannot accept a page or start the next one after the elapsed deadline", async (t) => {
+  const { runCatalogRead } = await import("./catalog-pages.ts");
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  const controller = new AbortController();
+  let reads = 0;
+  const items = Array.from({ length: 50 }, (_, i) => offer("of-a" + String(i).padStart(2, "0")));
+  await assert.rejects(runCatalogRead(controller, async () => {
+    reads++;
+    now = 120000;
+    return page(items, items.at(-1).id);
+  }, ({ read }) => run(read, controller.signal)), /CATALOG_READ_TIMEOUT/);
+  assert.equal(reads, 1);
+  assert.equal(controller.signal.aborted, true);
+});
+
+test("catalog read gives up stalled owner calls and lets caller cancellation win", async (t) => {
+  const { runCatalogRead } = await import("./catalog-pages.ts");
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const stalled = () => new Promise(() => {});
+  for (const kind of ["timeout", "cancel"]) {
+    const controller = new AbortController();
+    const waiting = runCatalogRead(controller, stalled, ({ read }) => run(read, controller.signal));
+    if (kind === "timeout") t.mock.timers.tick(120000);
+    else controller.abort(new Error("cancelled by caller"));
+    await assert.rejects(waiting, kind === "timeout" ? /CATALOG_READ_TIMEOUT/ : /cancelled by caller/);
+  }
+});
+
+test("read deadline is retired after success, before the user may share the file", async (t) => {
+  const { runCatalogRead } = await import("./catalog-pages.ts");
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const controller = new AbortController();
+  const result = await runCatalogRead(controller, async () => page([offer("of-a")]),
+    ({ read }) => run(read, controller.signal));
+  assert.equal(result.count, 1);
+  t.mock.timers.tick(120000);
+  assert.equal(controller.signal.aborted, false);
+});

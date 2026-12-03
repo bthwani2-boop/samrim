@@ -6,6 +6,7 @@ import { Platform, Pressable, Text, View } from "react-native";
 import MerchantCapabilityScreen from "../../components/merchant-capability-screen";
 import { createCatalogImportSource, csvPreviewByteLimit, type previewCatalogCsv, readCatalogCsv, reviewCatalogImportRows } from "./catalog-import-data";
 import CatalogImportRun from "./catalog-import-run";
+import { runCatalogRead } from "./catalog-pages";
 import { readMerchantCatalogPage } from "./catalog-transport";
 import MerchantCatalogDraftForm from "./merchant-catalog-draft-form";
 
@@ -113,15 +114,8 @@ function CatalogImportPreview({ actorId, storeId, onChanged }: Readonly<{ actorI
     return attempt;
   }
 
-  function reviewDeadline(attempt: ReviewAttempt) {
-    setReviewController(attempt.controller);
-    return setTimeout(() => attempt.controller.abort(), 120000);
-  }
-
-  async function review(attempt: ReviewAttempt, input: ReviewSource) {
-    const { signal } = attempt.controller;
-    const reviewed = await reviewCatalogImportRows(input.rows, actorId, storeId, signal, readMerchantCatalogPage);
-    signal.throwIfAborted();
+  function publishReview(attempt: ReviewAttempt, input: ReviewSource, reviewed: PreviewRow[]) {
+    attempt.controller.signal.throwIfAborted();
     if (active.current !== attempt || !attempt.lease.isCurrent() || sourceRef.current !== input) return;
     reviewedRows.current = reviewed;
     setSourceSha256(input.sourceSha256);
@@ -154,7 +148,6 @@ function CatalogImportPreview({ actorId, storeId, onChanged }: Readonly<{ actorI
     retainSource(null);
     const { signal } = attempt.controller;
     let webUri: string | undefined;
-    let timeout: ReturnType<typeof setTimeout> | undefined;
     try {
       // Start the picker directly from the user gesture (required by Web).
       // No native cache copy or upload: only the chosen document is read.
@@ -168,25 +161,29 @@ function CatalogImportPreview({ actorId, storeId, onChanged }: Readonly<{ actorI
       signal.throwIfAborted();
       if (!asset || picked.assets.length !== 1 || !/\.csv$/i.test(asset.name)) throw new Error("CSV_FORMAT");
       if (asset.size !== undefined && asset.size > csvPreviewByteLimit) throw new Error("CSV_LIMIT");
-      timeout = reviewDeadline(attempt);
-      // Verify the current Store grant before accessing any selected file content.
-      await readMerchantCatalogPage(storeId, actorId, signal, { limit: 1 });
-      signal.throwIfAborted();
-      const file = Platform.OS === "web" ? asset.file : new (await import("expo-file-system")).File(asset.uri);
-      signal.throwIfAborted();
-      if (!file) throw new Error("CSV_FORMAT");
-      const {source: inputText,bytes} = await readCatalogCsv(file, signal);
-      signal.throwIfAborted();
-      const sourceDigest = Array.from(new Uint8Array(await digest(CryptoDigestAlgorithm.SHA256, bytes)),b=>b.toString(16).padStart(2,"0")).join("");
-      signal.throwIfAborted();
-      const input = createCatalogImportSource(inputText, sourceDigest);
-      if (active.current !== attempt || !attempt.lease.isCurrent()) return;
-      retainSource(input);
-      await review(attempt, input);
+      setReviewController(attempt.controller);
+      const result = await runCatalogRead(attempt.controller, readMerchantCatalogPage, async ({ read, check }) => {
+        // Verify the current Store grant before accessing selected file content.
+        await read(storeId, actorId, signal, { limit: 1 });
+        const fs = Platform.OS === "web" ? null : await import("expo-file-system");
+        check();
+        const file = fs ? new fs.File(asset.uri) : asset.file;
+        if (!file) throw new Error("CSV_FORMAT");
+        const { source: inputText, bytes } = await readCatalogCsv(file, signal);
+        check();
+        const sourceDigest = Array.from(new Uint8Array(await digest(CryptoDigestAlgorithm.SHA256, bytes)), b => b.toString(16).padStart(2, "0")).join("");
+        check();
+        const input = createCatalogImportSource(inputText, sourceDigest);
+        check();
+        if (active.current !== attempt || !attempt.lease.isCurrent()) return null;
+        retainSource(input);
+        const reviewed = await reviewCatalogImportRows(input.rows, actorId, storeId, signal, read);
+        return { input, reviewed };
+      });
+      if (result) publishReview(attempt, result.input, result.reviewed);
     } catch (cause) {
       reviewFailed(attempt, cause);
     } finally {
-      if (timeout !== undefined) clearTimeout(timeout);
       try {
         if (webUri) URL.revokeObjectURL(webUri);
       } finally {
@@ -199,13 +196,14 @@ function CatalogImportPreview({ actorId, storeId, onChanged }: Readonly<{ actorI
     if (sourceRef.current !== input) return;
     const attempt = startReview();
     if (!attempt) return;
-    const timeout = reviewDeadline(attempt);
+    setReviewController(attempt.controller);
     try {
-      await review(attempt, input);
+      const reviewed = await runCatalogRead(attempt.controller, readMerchantCatalogPage, ({ read }) =>
+        reviewCatalogImportRows(input.rows, actorId, storeId, attempt.controller.signal, read));
+      publishReview(attempt, input, reviewed);
     } catch (cause) {
       reviewFailed(attempt, cause);
     } finally {
-      clearTimeout(timeout);
       finishReview(attempt);
     }
   }

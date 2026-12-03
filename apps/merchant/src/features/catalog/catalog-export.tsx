@@ -5,6 +5,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { Platform, Pressable, Text, View } from "react-native";
 import MerchantCapabilityScreen from "../../components/merchant-capability-screen";
 import { collectCatalogExport } from "./catalog-export-data";
+import { runCatalogRead } from "./catalog-pages";
 import { readMerchantCatalogPage } from "./catalog-transport";
 
 type ExportMode = "full" | "filtered" | "draft-edit";
@@ -59,6 +60,8 @@ async function deliverCsv(csv: string, signal: AbortSignal): Promise<void> {
 function exportFailure(error: unknown): string {
   if (error instanceof Error) {
     switch (error.message) {
+      case "CATALOG_READ_TIMEOUT":
+        return "انتهت مهلة تجهيز التصدير. لم يُنشأ ملف جزئي.";
       case "CATALOG_EXPORT_LIMIT":
         return "يتجاوز الكتالوج 5000 عرض. لم يُنشأ ملف جزئي.";
       case "CATALOG_IMPORT_TEMPLATE_EMPTY":
@@ -97,17 +100,15 @@ function CatalogExportAction({ actorId, storeId, query, status }: ExportScope) {
     active.current = operation;
     setPhase("collecting");
     setMessage("");
-    const timeout = setTimeout(() => controller.abort(), 120000);
     try {
-      const result = await collectCatalogExport(
-        actorId, storeId, controller.signal, readMerchantCatalogPage,
+      const result = await runCatalogRead(controller, readMerchantCatalogPage, ({ read }) => collectCatalogExport(
+        actorId, storeId, controller.signal, read,
         mode === "filtered" ? { ...(query ? { query } : {}), ...(status ? { status } : {}) } : {},
         mode === "draft-edit" ? "draft-edit" : "report",
-      );
+      ));
       controller.signal.throwIfAborted();
       operation.phase = "delivering";
       // The read deadline does not govern the user's native share dialog.
-      clearTimeout(timeout);
       setPhase("delivering");
       await deliverCsv(result.csv, controller.signal);
       if (active.current === operation && !controller.signal.aborted) {
@@ -119,7 +120,6 @@ function CatalogExportAction({ actorId, storeId, query, status }: ExportScope) {
     } catch (error) {
       if (active.current === operation) setMessage(exportFailure(error));
     } finally {
-      clearTimeout(timeout);
       if (active.current === operation) {
         active.current = null;
         setPhase("idle");
