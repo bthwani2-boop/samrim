@@ -1,4 +1,4 @@
-#Requires -Version 7.0
+#Requires -Version 7.2
 param([switch]$Once)
 
 # pnpm/Expo/Next.js own the runtimes. This file integrates Surface launch,

@@ -4,7 +4,7 @@ BThwani is under progressive development. [AGENTS.md](AGENTS.md) is the executio
 
 ## Daily development
 
-From Surface (PowerShell 7), use one daily development command:
+From Surface (a supported PowerShell 7 release; launcher requires 7.2 or later for native .NET link resolution), use one daily development command:
 
     pnpm dev
 
@@ -122,6 +122,6 @@ The [CI workflow](.github/workflows/ci.yml) runs only exact-source, workspace an
 
 Go Race is remote-only under the engineering law. Use the existing CI workflow's `check` choice for `affected` (default), `shared-tests`, `full`, `validation`, `quality`, `typescript-tests`, `backend`, `race-all`, `race-identity`, `race-dsh`, `race-wlt` or `security`; for example, `gh workflow run ci.yml --ref <development-branch> -f check=race-dsh` after manual dispatch is available. `backend` retains real cross-owner PostgreSQL and same-candidate Go evidence; use existing `race-identity`, `race-dsh`, or `race-wlt` for isolated owner source verification, not as a replacement for cross-owner integration. Scoped checks are diagnostic, not full CI acceptance; no local race instrumentation.
 
-For changes to Windows tooling or behavior, run the Windows suite in PowerShell 7 with the pinned toolchain and locked dependencies on Surface.
+For changes to Windows tooling or behavior, run the Windows suite in a supported PowerShell 7 release (at least 7.2) with the pinned toolchain and locked dependencies on Surface.
 
     node tools/dev/run-coverage.mjs --windows-platform

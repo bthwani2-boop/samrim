@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { realpathSync } from "node:fs";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
@@ -15,6 +16,13 @@ function runPowerShell(body) {
   assert.equal(result.status, 0, result.stdout + result.stderr);
   return JSON.parse(result.stdout);
 }
+
+test("launcher declares the runtime required by native Next link resolution", () => {
+  const result = runPowerShell("$tokens=$null; $errors=$null; $ast=[System.Management.Automation.Language.Parser]::ParseFile('" + script.replaceAll("'", "''") + "',[ref]$tokens,[ref]$errors); $app=@(Get-AppDefinitions)[3]; [pscustomobject]@{minimum=$ast.ScriptRequirements.RequiredPSVersion.ToString();child=$app.ChildScript;parseErrors=$errors.Count}|ConvertTo-Json -Compress");
+  assert.equal(result.parseErrors, 0);
+  assert.equal(result.minimum, "7.2");
+  assert.equal(result.child, realpathSync(new URL("../../apps/control-panel/node_modules/next/dist/server/lib/start-server.js", import.meta.url)));
+});
 
 test("only missing reverse mappings can be restored; unrelated and conflicting mappings are untouched", () => {
   const result = runPowerShell(String.raw`$p = @(Get-ReversePlan @('UsbFfs tcp:8081 tcp:8081','UsbFfs tcp:8082 tcp:9999','UsbFfs tcp:9000 tcp:9000') @(8081,8082,8083)); ConvertTo-Json -InputObject $p -Compress`);
