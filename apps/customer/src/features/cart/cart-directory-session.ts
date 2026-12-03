@@ -10,16 +10,17 @@ type Checkpoint = () => void;
 type Verify = (expected?: string) => Promise<VerifiedAdmission>;
 type Exchange = (before: VerifiedIdentitySession, after: string | undefined, signal: AbortSignal, verify: Verify, ensureCurrent: Checkpoint) => Promise<DirectoryResult>;
 
-const readTimeoutMs = 12000;
+const directoryReadTimeoutMs = 12000;
+const sessionPollTimeoutMs = 5000;
 
 const unavailable = () => new DshPublicError(503, "OWNER_UNAVAILABLE");
 const denied = () => new DshPublicError(401, "UNAUTHORIZED");
 
-async function withinRead<T>(caller: AbortSignal, run: (signal: AbortSignal, ensureCurrent: Checkpoint) => Promise<T>): Promise<T> {
+async function withinRead<T>(caller: AbortSignal, timeoutMs: number, run: (signal: AbortSignal, ensureCurrent: Checkpoint) => Promise<T>): Promise<T> {
   caller.throwIfAborted();
   const deadline = new AbortController();
   const signal = AbortSignal.any([caller, deadline.signal]);
-  const cutoff = performance.now() + readTimeoutMs;
+  const cutoff = performance.now() + timeoutMs;
   const ensureCurrent = () => {
     if (!signal.aborted && performance.now() >= cutoff) deadline.abort(unavailable());
     signal.throwIfAborted();
@@ -29,7 +30,7 @@ async function withinRead<T>(caller: AbortSignal, run: (signal: AbortSignal, ens
     interrupt = () => reject(signal.reason);
     signal.addEventListener("abort", interrupt, { once: true });
   });
-  const timer = setTimeout(() => deadline.abort(unavailable()), readTimeoutMs);
+  const timer = setTimeout(() => deadline.abort(unavailable()), timeoutMs);
   try {
     const result = await Promise.race([run(signal, ensureCurrent), stopped]);
     ensureCurrent();
@@ -70,11 +71,11 @@ export function createCartDirectoryTransport(admit: Admission, exchange: Exchang
   }
 
   function verifyCartDirectorySession(signal: AbortSignal, actor?: string) {
-    return withinRead(signal, async (current, ensureCurrent) => (await verify(current, ensureCurrent, actor)).session);
+    return withinRead(signal, sessionPollTimeoutMs, async (current, ensureCurrent) => (await verify(current, ensureCurrent, actor)).session);
   }
 
   function readVerifiedCartDirectory(caller: AbortSignal, after?: string, actor?: string): Promise<DirectoryResult> {
-    return withinRead(caller, async (signal, ensureCurrent) => {
+    return withinRead(caller, directoryReadTimeoutMs, async (signal, ensureCurrent) => {
       if (after !== undefined && !isPublicId(after)) throw new DshPublicError(400, "INVALID_REQUEST");
       const verifyCurrent: Verify = expected => verify(signal, ensureCurrent, expected);
       const before = await verifyCurrent(actor);

@@ -13,9 +13,7 @@ type State =
   | { kind: "unavailable"; context: Context }
   | { kind: "ready"; page: CustomerCartDirectory; after: string | undefined };
 
-const PAGE_READ_TIMEOUT = 12_000;
 const SESSION_POLL_INTERVAL = 15_000;
-const SESSION_POLL_TIMEOUT = 5_000;
 const MAX_TIMER = 2_147_483_647;
 
 type ReadLease = {
@@ -110,9 +108,7 @@ export default function MultiStoreCheckoutScreen() {
       else unavailable();
     }
 
-    const readDeadline = lease.schedule(unavailable, PAGE_READ_TIMEOUT);
     void readVerifiedCartDirectory(signal, after, actor).then(result => {
-      lease.cancelTimer(readDeadline);
       if (!canPublish()) return;
       if (actor !== undefined && result.value.actorId !== actor) {
         expired();
@@ -145,9 +141,7 @@ export default function MultiStoreCheckoutScreen() {
           expired();
           return;
         }
-        const deadline = lease.schedule(unavailable, SESSION_POLL_TIMEOUT);
         void verifyCartDirectorySession(signal, result.value.actorId).then(session => {
-          lease.cancelTimer(deadline);
           if (!canPublish()) return;
           const until = Date.parse(session.sessionExpiresAt);
           if (session.actorId !== result.value.actorId || session.role !== "customer" ||
@@ -158,17 +152,11 @@ export default function MultiStoreCheckoutScreen() {
           lease.expiresAt = Math.min(lease.expiresAt, until);
           armExpiry();
           if (ownsLease()) lease.schedule(poll, SESSION_POLL_INTERVAL);
-        }).catch(error => {
-          lease.cancelTimer(deadline);
-          reject(error);
-        });
+        }).catch(reject);
       }
       armExpiry();
       if (ownsLease()) lease.schedule(poll, SESSION_POLL_INTERVAL);
-    }).catch(error => {
-      lease.cancelTimer(readDeadline);
-      reject(error);
-    });
+    }).catch(reject);
   }, [conceal, publish, stop]);
 
   const resume = useCallback(() => {

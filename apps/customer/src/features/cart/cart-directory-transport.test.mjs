@@ -565,3 +565,36 @@ for (const [stage, advance, ownerReads, identityReads] of [
     assert.deepEqual(await reply.json(), { error: "OWNER_UNAVAILABLE" });
   });
 }
+
+
+test("directory session poll rejects a reply at the five-second visibility deadline", async t => {
+  const state = browserSession(t);
+  let elapsed = 0;
+  t.mock.method(performance, "now", () => elapsed);
+  let late = true;
+  t.mock.method(globalThis, "fetch", async url => {
+    assert.equal(url, "/api/customer-auth");
+    if (late) elapsed = 5000;
+    return state.state();
+  });
+  await assert.rejects(verifyCartDirectorySession(new AbortController().signal, actorId), { code: "OWNER_UNAVAILABLE" });
+  late = false;
+  elapsed = 0;
+  assert.equal((await verifyCartDirectorySession(new AbortController().signal, actorId)).actorId, actorId);
+});
+
+test("directory session poll settles a stalled Identity response at five seconds", async t => {
+  const state = browserSession(t);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let release;
+  t.mock.method(globalThis, "fetch", async () => new Promise(resolve => { release = resolve; }));
+  const caller = new AbortController();
+  const verification = verifyCartDirectorySession(caller.signal, actorId);
+  const rejected = assert.rejects(verification, { code: "OWNER_UNAVAILABLE" });
+  t.mock.timers.tick(5000);
+  // Release after ticking even on the old implementation; the test fails promptly
+  // if the expired poll still admits this successful response.
+  release(state.state());
+  await rejected;
+  assert.equal(caller.signal.aborted, false);
+});
