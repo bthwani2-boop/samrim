@@ -4,8 +4,10 @@ import {
   admitCurrentCustomerAsCaptain,
   admitCurrentCustomerAsMerchant,
   changeOriginalOperatorPermission,
+  confirmIdentityRevocation,
   establishPersistentIdentitySession,
   IdentityClientError,
+  isIdentitySessionDenied,
   issueCustomerPhoneChallenge,
   normalizeOperatorPermissionReason,
   normalizeYemeniMobile,
@@ -20,6 +22,27 @@ import {
   rotatePersistentIdentitySession,
   verifyCustomerPhoneChallenge,
 } from "./index.ts";
+
+test("only exact Identity denial can confirm a retired session; all other outcomes stay uncertain", async () => {
+  const definitive = new IdentityClientError(401, "UNAUTHORIZED");
+  assert.equal(isIdentitySessionDenied(definitive), true);
+  let calls = 0;
+  await confirmIdentityRevocation(async () => { calls++; });
+  await confirmIdentityRevocation(async () => { calls++; throw definitive; });
+  for (const failure of [
+    new IdentityClientError(401, "OTHER"),
+    new IdentityClientError(403, "FORBIDDEN"),
+    new IdentityClientError(502, "OPERATION_RESULT_UNKNOWN"),
+    new IdentityClientError(503, "OWNER_UNAVAILABLE"),
+    { status: 401, code: "UNAUTHORIZED" },
+    new Error("network"),
+  ]) {
+    assert.equal(isIdentitySessionDenied(failure), false);
+    await assert.rejects(confirmIdentityRevocation(async () => { calls++; throw failure; }),
+      error => error === failure);
+  }
+  assert.equal(calls, 8);
+});
 
 test("Yemeni mobile input becomes one canonical owner number", () => {
   for (const input of ["770000001", "+967770000001", "٧٧٠٠٠٠٠٠١", " ۷۷۰۰۰۰۰۰۱ "]) {

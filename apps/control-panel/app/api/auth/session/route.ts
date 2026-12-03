@@ -1,4 +1,5 @@
 import {
+  confirmIdentityRevocation,
   IdentityClientError,
   isIdentityCredential,
   readVerifiedIdentitySession,
@@ -69,10 +70,10 @@ async function revokeCredential(
   revoke: typeof revokePersistentIdentitySession,
 ): Promise<boolean> {
   try {
-    await revoke(config.identityOrigin, token, AbortSignal.timeout(5000));
+    await confirmIdentityRevocation(() => revoke(config.identityOrigin, token, AbortSignal.timeout(5000)));
     return true;
-  } catch (error) {
-    return error instanceof IdentityClientError && error.status === 401 && error.code === "UNAUTHORIZED";
+  } catch {
+    return false;
   }
 }
 

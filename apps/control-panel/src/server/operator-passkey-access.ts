@@ -2,6 +2,7 @@ import {
   IdentityClientError,
   identitySessionExpiryMilliseconds,
   isIdentityCredential,
+  isIdentitySessionDenied,
   type OperatorPermissionRevision,
   readEffectiveOperatorPermission,
   readVerifiedIdentitySession,
@@ -22,7 +23,7 @@ type PermissionOutcome = "granted" | "denied" | AccessFailure["status"];
 export type OperatorAccessState = { status: "verified"; access: VerifiedOperatorWorkspaceAccess } | AccessFailure;
 
 function ownerFailure(error: unknown): AccessFailure["status"] {
-  return error instanceof IdentityClientError && error.status === 401 && error.code === "UNAUTHORIZED"
+  return isIdentitySessionDenied(error)
     ? "signed-out" : "unavailable";
 }
 
@@ -90,7 +91,7 @@ export async function readOriginalOperatorPermissionState(
     return { status: "verified", actorId, permissions };
   } catch (error) {
     if (error instanceof IdentityClientError) {
-      if (error.status === 401 && error.code === "UNAUTHORIZED") return { status: "signed-out" };
+      if (isIdentitySessionDenied(error)) return { status: "signed-out" };
       if (error.status === 403 && error.code === "FORBIDDEN") return { status: "denied" };
     }
     return { status: "unavailable" };

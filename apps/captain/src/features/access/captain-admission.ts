@@ -1,7 +1,7 @@
 import type * as DshSdk from "@bthwani/dsh";
 import { type CaptainStanding, CaptainStandingError } from "@bthwani/dsh";
 import type * as IdentitySdk from "@bthwani/identity";
-import { IdentityClientError, identitySessionExpiryMilliseconds, type VerifiedIdentitySession } from "@bthwani/identity";
+import { confirmIdentityRevocation, IdentityClientError, identitySessionExpiryMilliseconds, isIdentitySessionDenied, type VerifiedIdentitySession } from "@bthwani/identity";
 
 type Binding = Readonly<{
   platform: string;
@@ -57,8 +57,6 @@ export function createCaptainAdmission(binding: Binding) {
   const stale = () => new IdentityClientError(0, "OWNER_RESPONSE_STALE");
   const unavailable = () => new IdentityClientError(503, "OWNER_UNAVAILABLE");
   const signOutRequired = () => new IdentityClientError(409, "SIGN_OUT_REQUIRED");
-  const revoked = (error: unknown) =>
-    error instanceof IdentityClientError && error.status === 401 && error.code === "UNAUTHORIZED";
   const guest = (enabled: boolean, standingReady: boolean, recoveryRequired: boolean): CaptainAdmissionState =>
     ({ enabled, standingReady, recoveryRequired, session: null });
 
@@ -99,11 +97,6 @@ export function createCaptainAdmission(binding: Binding) {
     return storage.run(async () => guest(true, standingReady, await hasLocalCredentials()));
   }
 
-  async function confirmedRevocation(action: () => Promise<void>): Promise<void> {
-    try { await action(); }
-    catch (error) { if (!revoked(error)) throw error; }
-  }
-
   // Caller holds storage queue. Do not release quarantine until owner
   // revocation and local removal are confirmed for both credentials.
   async function recoverQuarantine(signal: AbortSignal, strict = false, receivedRefresh: string | null = null): Promise<boolean> {
@@ -118,10 +111,10 @@ export function createCaptainAdmission(binding: Binding) {
       // storage write failed before persistence. Revoke it explicitly.
       const refresh = savedRefresh ?? receivedRefresh;
       if (refresh) {
-        await confirmedRevocation(() => revokePersistentIdentitySession(identityOrigin, refresh, signal));
+        await confirmIdentityRevocation(() => revokePersistentIdentitySession(identityOrigin, refresh, signal));
       }
       if (bearer && marker !== "owner-denied") {
-        await confirmedRevocation(() => revokeVerifiedIdentitySession(identityOrigin, bearer, signal));
+        await confirmIdentityRevocation(() => revokeVerifiedIdentitySession(identityOrigin, bearer, signal));
       }
       checkActive(signal);
       if (savedRefresh) await remove(refreshKey);
@@ -177,7 +170,7 @@ export function createCaptainAdmission(binding: Binding) {
         if (result.session.role !== "captain") throw new IdentityClientError(403, "FORBIDDEN");
         return result;
       } catch (error) {
-        if (!revoked(error) || signal.aborted) throw error;
+        if (!isIdentitySessionDenied(error) || signal.aborted) throw error;
         await storage.run(async () => {
           if (await get(accessKey) !== saved.bearer) return;
           // A passive read does not authorize unbound retirement of stored
@@ -367,7 +360,7 @@ export function createCaptainAdmission(binding: Binding) {
       if (expectedActorId !== undefined) {
         if (!bearer) throw contextChanged();
         const current = await readVerifiedIdentitySession(identityOrigin, bearer, signal)
-          .catch(error => { if (revoked(error)) throw contextChanged(); throw error; });
+          .catch(error => { if (isIdentitySessionDenied(error)) throw contextChanged(); throw error; });
         if (current.role !== "captain" || current.actorId !== expectedActorId) throw contextChanged();
       }
       // The storage queue excludes other admission writes. Read back the

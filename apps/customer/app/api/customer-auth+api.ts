@@ -1,6 +1,6 @@
 import { readBoundedBody, readBoundedJSON } from "@bthwani/http-json";
 import {
-  establishPersistentIdentitySession, IdentityClientError, issueCustomerPhoneChallenge,
+  confirmIdentityRevocation, establishPersistentIdentitySession, IdentityClientError, isIdentitySessionDenied, issueCustomerPhoneChallenge,
   revokePersistentIdentitySession, revokeVerifiedIdentitySession,
   rotatePersistentIdentitySession, type VerifiedIdentitySession, verifyCustomerPhoneChallenge,
 } from "@bthwani/identity";
@@ -37,10 +37,6 @@ function ownerFailure(cause: unknown): Response {
   }
   return error("OWNER_UNAVAILABLE", 503);
 }
-const denied = (cause: unknown) => cause instanceof IdentityClientError && cause.status === 401;
-async function confirmRevocation(action: () => Promise<void>): Promise<void> {
-  try { await action(); } catch (cause) { if (!denied(cause)) throw cause; }
-}
 async function cleanup(owner: string, bearer: string, refresh?: string): Promise<void> {
   if (refresh) await revokePersistentIdentitySession(owner, refresh, AbortSignal.timeout(2000)).catch(() => undefined);
   await revokeVerifiedIdentitySession(owner, bearer, AbortSignal.timeout(2000)).catch(() => undefined);
@@ -63,7 +59,7 @@ export async function GET(request: Request): Promise<Response> {
     const session = await current(target, saved.access, request.signal);
     return json(state(true, session, Boolean(saved.refresh) && lifetime(session.sessionExpiresAt) <= 120));
   } catch (cause) {
-    if (denied(cause)) return json(state(true, null, true));
+    if (isIdentitySessionDenied(cause)) return json(state(true, null, true));
     return ownerFailure(cause);
   }
 }
@@ -72,7 +68,7 @@ async function renew(target: Config, saved: CustomerCookies, signal: AbortSignal
   let before: VerifiedIdentitySession | null = null;
   if (saved.access) {
     try { before = await current(target, saved.access, signal); }
-    catch (cause) { if (!denied(cause)) throw cause; }
+    catch (cause) { if (!isIdentitySessionDenied(cause)) throw cause; }
   }
   if (!saved.refresh) {
     return before ? json(state(true, before)) : credentials(target, json(state(true, null)));
@@ -82,7 +78,7 @@ async function renew(target: Config, saved: CustomerCookies, signal: AbortSignal
   let rotated: Awaited<ReturnType<typeof rotatePersistentIdentitySession>>;
   try { rotated = await rotatePersistentIdentitySession(target.owner, saved.refresh); }
   catch (cause) {
-    if (denied(cause)) return credentials(target, json(state(true, null)));
+    if (isIdentitySessionDenied(cause)) return credentials(target, json(state(true, null)));
     throw cause;
   }
   try {
@@ -153,7 +149,7 @@ export async function DELETE(request: Request): Promise<Response> {
         const session = await current(target, access, request.signal);
         if (session.actorId !== expected) return error("CUSTOMER_CONTEXT_CHANGED", 409);
         verified = true;
-      } catch (cause) { if (!denied(cause) || !refresh) throw cause; }
+      } catch (cause) { if (!isIdentitySessionDenied(cause) || !refresh) throw cause; }
     }
     if (!access && !refresh) return error("CUSTOMER_CONTEXT_CHANGED", 409);
     request.signal.throwIfAborted();
@@ -165,10 +161,10 @@ export async function DELETE(request: Request): Promise<Response> {
         return credentials(target, new Response(null, { status: 204, headers }));
       } catch (cause) {
         if (cause instanceof IdentityClientError && cause.code === "SESSION_CONTEXT_CHANGED") return error("CUSTOMER_CONTEXT_CHANGED", 409);
-        if (!denied(cause)) throw cause;
+        if (!isIdentitySessionDenied(cause)) throw cause;
       }
     }
-    if (verified && access) await confirmRevocation(() => revokeVerifiedIdentitySession(target.owner, access, request.signal));
+    if (verified && access) await confirmIdentityRevocation(() => revokeVerifiedIdentitySession(target.owner, access, request.signal));
     return credentials(target, new Response(null, { status: 204, headers }));
   } catch (cause) { return ownerFailure(cause); }
 }

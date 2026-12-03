@@ -1,5 +1,5 @@
 import { identityOperations } from "./generated/identity-operations.ts";
-import { readVerifiedIdentitySession } from "./sessions.ts";
+import { isIdentitySessionDenied, readVerifiedIdentitySession } from "./sessions.ts";
 import {
   exactKeys, IdentityClientError, isIdentityActorId, isIdentityCredential, issuedSessionFrom, ownerRequest, sessionExpiryMilliseconds, validSessionExpiry,
 } from "./transport.ts";
@@ -148,7 +148,7 @@ export async function readPersistentIdentityRole(
   try {
     current = await readVerifiedIdentitySession(origin, bearer, signal);
   } catch (error) {
-    if (!(refreshToken && error instanceof IdentityClientError && error.status === 401)) throw error;
+    if (!(refreshToken && isIdentitySessionDenied(error))) throw error;
     current = null;
   }
   if (signal.aborted) throw staleView();
