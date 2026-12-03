@@ -391,7 +391,10 @@ and [safety](../governance/safety.md). Fresh baseline changes are tested
 against a separate empty owner namespace. For an explicitly authorized,
 verified synthetic owner refoundation, stop only the affected incompatible
 writers, establish actual owner/data and dependency inventory, preserve or
-transfer required records and rehearse native recovery. Recreate only the
+transfer required retained records, and rehearse native recovery under SQL-01.
+For verified replaceable synthetic data use clean bootstrap and regenerate
+current suitable owner seed scenarios; do not export or restore old examples
+merely to retain them. Recreate only the
 affected owner database from pristine template0, with its verified locale,
 owner and restricted CONNECT grants; apply its canonical baseline in order
 as the non-serving owner in a transaction and apply any dedicated access SQL
