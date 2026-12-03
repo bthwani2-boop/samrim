@@ -57,3 +57,25 @@ test("shared draft receipts bind actor, vertical, operation and name without per
   await assert.rejects(createOperatorSharedCatalogDraft(origin, actor, vertical, bearer, { ...change, reason: "" }), { code: "INVALID_REQUEST" });
   assert.equal(fetch.mock.callCount(), 4);
 });
+
+test("shared draft admission is reusable without dispatch and rejects untrusted fields and receipts", async () => {
+  const { prepareSharedCatalogDraftChange: prepare, parseSharedCatalogDraftReceipt: parse } = await import("./operator-shared-catalog.ts");
+  const change = { operationId: "shared-draft-0001", name: "عسل", reason: "Reviewed" };
+  const receipt = { actorId: actor, verticalId: vertical, operationId: change.operationId,
+    productId: "p-shared-one", variantId: "v-shared-one", name: change.name, replay: true };
+  assert.deepEqual(prepare(vertical, change), change);
+  assert.deepEqual(parse(receipt, actor, vertical, change), receipt);
+  for (const input of [null, { ...change, extra: true }, { ...change, name: " " }, { ...change, operationId: "short" },
+    { ...change, reason: "x".repeat(501) }]) assert.equal(prepare(vertical, input), undefined);
+  assert.equal(prepare("../bad", change), undefined);
+  let reads = 0;
+  assert.equal(prepare(vertical, { ...change, get name() { reads++; return change.name; } }), undefined);
+  assert.equal(reads, 0);
+  for (const invalid of [null, { ...receipt, actorId: "operator-b" }, { ...receipt, verticalId: "other" },
+    { ...receipt, operationId: "other-op-1" }, { ...receipt, name: "changed" }, { ...receipt, productId: "../bad" },
+    { ...receipt, variantId: "" }, { ...receipt, replay: 1 }, { ...receipt, offerId: "forbidden" }]) {
+    assert.equal(parse(invalid, actor, vertical, change), undefined);
+  }
+  assert.equal(parse(receipt, "", vertical, change), undefined);
+  assert.equal(parse(receipt, actor, vertical, { ...change, reason: "" }), undefined);
+});

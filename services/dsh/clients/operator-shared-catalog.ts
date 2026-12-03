@@ -37,21 +37,30 @@ export async function listOperatorSharedCatalogProducts(origin: string, actorId:
   return parsePage(value, actorId, verticalId, after ?? "");
 }
 
-export async function createOperatorSharedCatalogDraft(origin: string, actorId: string, verticalId: string, bearer: string, input: SharedCatalogDraftChange, signal?: AbortSignal): Promise<SharedCatalogDraftReceipt> {
+export function prepareSharedCatalogDraftChange(verticalId: string, input: unknown): SharedCatalogDraftChange | undefined {
   const value = ownerRecord(input);
-  if (!isIdentityActorId(actorId) || !isPublicId(verticalId) || !value || !exactOwnerKeys(value, ["operationId", "name", "reason"]) ||
+  if (!isPublicId(verticalId) || !value || !exactOwnerKeys(value, ["operationId", "name", "reason"]) ||
     typeof value.operationId !== "string" || !/^[A-Za-z0-9._-]{8,128}$/u.test(value.operationId) ||
-    !catalogText(value.name, 160) || !catalogText(value.reason, 500)) {
-    throw new DshPublicError(400, "INVALID_REQUEST");
-  }
-  const change = { operationId: value.operationId, name: value.name, reason: value.reason };
-  const path = dshOperations.createOperatorSharedCatalogDraft.path.replace("{verticalID}", verticalId);
-  const receipt = ownerRecord(await privateOwnerRequest(origin, path, bearer, "POST", change, signal));
-  if (!receipt || !exactOwnerKeys(receipt, ["actorId", "verticalId", "operationId", "productId", "variantId", "name", "replay"]) ||
+    !catalogText(value.name, 160) || !catalogText(value.reason, 500)) return;
+  return { operationId: value.operationId, name: value.name, reason: value.reason };
+}
+
+export function parseSharedCatalogDraftReceipt(value: unknown, actorId: string, verticalId: string, input: SharedCatalogDraftChange): SharedCatalogDraftReceipt | undefined {
+  const change = prepareSharedCatalogDraftChange(verticalId, input);
+  const receipt = ownerRecord(value);
+  if (!isIdentityActorId(actorId) || !change || !receipt ||
+    !exactOwnerKeys(receipt, ["actorId", "verticalId", "operationId", "productId", "variantId", "name", "replay"]) ||
     receipt.actorId !== actorId || receipt.verticalId !== verticalId || receipt.operationId !== change.operationId ||
-    receipt.name !== change.name || !isPublicId(receipt.productId) || !isPublicId(receipt.variantId) || typeof receipt.replay !== "boolean") {
-    throw new DshPublicError(502, "OPERATION_RESULT_UNKNOWN");
-  }
+    receipt.name !== change.name || !isPublicId(receipt.productId) || !isPublicId(receipt.variantId) || typeof receipt.replay !== "boolean") return;
   return { actorId, verticalId, operationId: change.operationId, productId: receipt.productId,
     variantId: receipt.variantId, name: change.name, replay: receipt.replay };
+}
+
+export async function createOperatorSharedCatalogDraft(origin: string, actorId: string, verticalId: string, bearer: string, input: SharedCatalogDraftChange, signal?: AbortSignal): Promise<SharedCatalogDraftReceipt> {
+  const change = prepareSharedCatalogDraftChange(verticalId, input);
+  if (!isIdentityActorId(actorId) || !change) throw new DshPublicError(400, "INVALID_REQUEST");
+  const path = dshOperations.createOperatorSharedCatalogDraft.path.replace("{verticalID}", verticalId);
+  const receipt = parseSharedCatalogDraftReceipt(await privateOwnerRequest(origin, path, bearer, "POST", change, signal), actorId, verticalId, change);
+  if (!receipt) throw new DshPublicError(502, "OPERATION_RESULT_UNKNOWN");
+  return receipt;
 }
