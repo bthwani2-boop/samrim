@@ -480,3 +480,57 @@ test("Captain acknowledgement with uncertain result is never reported as confirm
     return { actorId: session.actorId };
   }), { code: "OPERATION_RESULT_UNKNOWN" });
 });
+
+test("Captain admission revalidates Identity after the DSH standing receipt", async t => {
+  for (const scenario of ["current", "revoked", "foreign", "unavailable"]) {
+    await t.test(scenario, async child => {
+      const token = Buffer.alloc(32, 21).toString("base64url");
+      const grant = Buffer.alloc(32, 22).toString("base64url");
+      const actorId = "fixture-revalidated-captain";
+      const current = { actorId, role: "captain", sessionExpiresAt: new Date(Date.now() + 600000).toISOString() };
+      const standing = { actorId, status: "APPROVED", version: 2 };
+      let afterStanding = false;
+      const reads = [];
+      const identityOrigin = await listen(child, (req, res) => {
+        if (req.method !== "GET" || req.url !== "/v1/sessions/current" || req.headers.authorization !== "Bearer " + token) {
+          return reply(res, 400, { error: "INVALID_REQUEST" });
+        }
+        reads.push(afterStanding);
+        if (afterStanding && scenario === "revoked") {
+          res.setHeader("WWW-Authenticate", 'Bearer realm="identity"');
+          return reply(res, 401, { error: "UNAUTHORIZED" });
+        }
+        if (afterStanding && scenario === "unavailable") return reply(res, 503, { error: "OWNER_UNAVAILABLE" });
+        return reply(res, 200, afterStanding && scenario === "foreign" ? { ...current, actorId: "foreign-captain" } : current);
+      });
+      const dshOrigin = await listen(child, (req, res) => {
+        if (req.method !== "GET" || req.url !== "/v1/captains/me/standing" || req.headers.authorization !== "Bearer " + token) {
+          return reply(res, 400, { error: "INVALID_REQUEST" });
+        }
+        afterStanding = true;
+        return reply(res, 200, standing);
+      });
+      const stored = new Map([[accessKey, token], [refreshKey, grant]]);
+      const before = [...stored];
+      const api = createCaptainAdmission({
+        platform: "android", identityOrigin, dshOrigin, identity, dsh,
+        secureStorage: {
+          async get(key) { return stored.get(key) ?? null; },
+          async put(key, value) { stored.set(key, value); },
+          async remove(key) { stored.delete(key); },
+        },
+      });
+      const read = () => api.readCaptainAdmission(AbortSignal.timeout(8000));
+      if (scenario === "current") {
+        assert.deepEqual(await read(), {
+          enabled: true, standingReady: true, recoveryRequired: false, session: current, standing,
+        });
+      } else {
+        await assert.rejects(read, { code: scenario === "revoked" ? "UNAUTHORIZED" :
+          scenario === "foreign" ? "OWNER_RESPONSE_STALE" : "OWNER_UNAVAILABLE" });
+      }
+      assert.deepEqual(reads, [false, true]);
+      assert.deepEqual([...stored], before);
+    });
+  }
+});
