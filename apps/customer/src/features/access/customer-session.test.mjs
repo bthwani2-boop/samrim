@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { test } from "node:test";
-import { isIdentityActorId, isIdentityCredential, identityOperations as ops } from "@bthwani/identity";
+import { isIdentityActorId, isIdentityCredential, isolatedIdentityStorageOrigin, identityOperations as ops } from "@bthwani/identity";
 import { DELETE, GET, POST } from "../../../app/api/customer-auth+api.ts";
-import { createCustomerNativeSession, isolatedCustomerNativeOrigin } from "./customer-native-session.ts";
+import { createCustomerNativeSession } from "./customer-native-session.ts";
 import { customerCookieName, customerRefreshCookieName, readCustomerCookies } from "./customer-session-cookie.ts";
 import { customerWebConfig, readCustomerContext, trustedCustomerRequest } from "./customer-web-boundary.ts";
 
@@ -257,7 +257,10 @@ test("native unbound prior credentials remain untouched and never reach a differ
   assert.equal(old.values.get(refreshKey), refresh);
   assert.equal(owner.calls.length, 0);
   for (const raw of ["https://example.invalid:1234", "http://127.0.0.1", "http://127.0.0.1:8080/", "http://u@localhost:8080"]) {
-    assert.equal(isolatedCustomerNativeOrigin(raw), null);
+    assert.equal(isolatedIdentityStorageOrigin(raw), null);
+    const rejected = createCustomerNativeSession(storage().store, raw);
+    assert.deepEqual(await rejected.read(signal()), { enabled: false, session: null });
+    await assert.rejects(rejected.requestCode("+967770000001", signal()), /OWNER_UNAVAILABLE/);
   }
 });
 
@@ -449,8 +452,8 @@ test("Identity public predicates admit exactly owner opaque credentials and UTF-
 
 test("native disabled, incomplete and foreign storage snapshots never dispatch", async t => {
   const f = await fixture(t);
-  for (const origin of [undefined, "not a URL", "ftp://127.0.0.1:18101", "http://127.0.0.1"]) assert.equal(isolatedCustomerNativeOrigin(origin), null);
-  assert.equal(isolatedCustomerNativeOrigin("https://10.0.2.2:18101"), "https://10.0.2.2:18101");
+  for (const origin of [undefined, "not a URL", "ftp://127.0.0.1:18101", "http://127.0.0.1"]) assert.equal(isolatedIdentityStorageOrigin(origin), null);
+  assert.equal(isolatedIdentityStorageOrigin("https://10.0.2.2:18101"), "https://10.0.2.2:18101");
   const disabled = createCustomerNativeSession(storage().store, null);
   assert.deepEqual(await disabled.read(signal()), {enabled:false,session:null});
   assert.deepEqual(await disabled.withRead(signal(), () => assert.fail("disabled")), {kind:"unavailable"});

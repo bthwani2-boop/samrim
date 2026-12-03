@@ -1,5 +1,5 @@
 import {
-  establishPersistentIdentitySession, IdentityClientError, identitySessionExpiryMilliseconds, isIdentityActorId, isIdentityCredential, issueCustomerPhoneChallenge,
+  establishPersistentIdentitySession, IdentityClientError, identitySessionExpiryMilliseconds, isIdentityActorId, isIdentityCredential, isolatedIdentityStorageOrigin, issueCustomerPhoneChallenge,
   readPersistentIdentityRole, readVerifiedIdentitySession, revokePersistentIdentitySession,
   revokeVerifiedIdentitySession, type VerifiedIdentitySession, verifyCustomerPhoneChallenge,
 } from "@bthwani/identity";
@@ -21,19 +21,9 @@ const signOutRequired = () => new IdentityClientError(409, "SIGN_OUT_REQUIRED");
 const unknown = () => new IdentityClientError(0, "OPERATION_RESULT_UNKNOWN");
 const denied = (cause: unknown) => cause instanceof IdentityClientError && cause.status === 401;
 
-export function isolatedCustomerNativeOrigin(raw: string | undefined): string | null {
-  if (!raw) return null;
-  try {
-    const url = new URL(raw);
-    return ["http:", "https:"].includes(url.protocol) &&
-      ["localhost", "127.0.0.1", "10.0.2.2"].includes(url.hostname) &&
-      Boolean(url.port) && raw === url.origin ? raw : null;
-  } catch { return null; }
-}
-
 // Device credential handoff is app-owned; session verification and rotation are Identity-owned.
 export function createCustomerNativeSession(store: Store, rawOrigin: string | null) {
-  const configuredOrigin = isolatedCustomerNativeOrigin(rawOrigin ?? undefined);
+  const configuredOrigin = isolatedIdentityStorageOrigin(rawOrigin);
   let tail: Promise<void> = Promise.resolve();
   function serial<T>(operation: () => Promise<T>): Promise<T> {
     const result = tail.then(operation);
