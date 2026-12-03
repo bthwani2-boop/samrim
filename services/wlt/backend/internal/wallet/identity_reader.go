@@ -261,8 +261,7 @@ func requestOwnerDocument(ctx context.Context, client *http.Client, endpoint, au
 	// Every admitted owner document, including synthetic provider evidence,
 	// uses the same uncached response profile. A cacheable funding receipt
 	// cannot establish the current provider state required for posting.
-	cache := response.Header.Values("Cache-Control")
-	if len(cache) != 1 || !strings.EqualFold(cache[0], "no-store") {
+	if !admitsOwnerToken(response.Header.Values("Cache-Control"), "no-store") {
 		return 0, errors.New("invalid owner cache policy")
 	}
 	if response.StatusCode == http.StatusOK {
@@ -321,12 +320,23 @@ func decodeOwnerDenial(response *http.Response, contract ownerDocumentContract, 
 	return nil
 }
 
+// Owner control fields use HTTP ASCII syntax, not Unicode case equivalence.
+// In particular, Unicode folding must not turn an invalid directive into
+// an admitted no-store token. HTTP optional whitespace is SP or HTAB.
+func asciiOwnerField(value string) bool {
+	return !strings.ContainsFunc(value, func(r rune) bool {
+		return r != '\t' && (r < ' ' || r > '~')
+	})
+}
+
+func admitsOwnerToken(values []string, token string) bool {
+	return len(values) == 1 && asciiOwnerField(values[0]) && strings.EqualFold(values[0], token)
+}
+
 // admitsJSONMedia admits only the HTTP JSON profile shared by the owner contracts:
 // one media value, ASCII whitespace and at most one explicit UTF-8 charset.
 func admitsJSONMedia(values []string) bool {
-	if len(values) != 1 || strings.ContainsFunc(values[0], func(r rune) bool {
-		return r != '\t' && (r < ' ' || r > '~')
-	}) {
+	if len(values) != 1 || !asciiOwnerField(values[0]) {
 		return false
 	}
 	media, parameter, found := strings.Cut(strings.ToLower(values[0]), ";")
@@ -351,8 +361,8 @@ func decodeBoundedOwnerReply(response *http.Response, destination any, limit int
 	length := response.ContentLength
 	encodings := response.Header.Values("Content-Encoding")
 	contentTypes := response.Header.Values("Content-Type")
-	if response.Uncompressed || len(encodings) > 1 ||
-		(len(encodings) == 1 && !strings.EqualFold(encodings[0], "identity")) ||
+	if response.Uncompressed ||
+		(len(encodings) != 0 && !admitsOwnerToken(encodings, "identity")) ||
 		length < -1 || length == 0 || length > limit ||
 		(len(response.TransferEncoding) != 0 &&
 			(len(response.TransferEncoding) != 1 || response.TransferEncoding[0] != "chunked" || length != -1)) {

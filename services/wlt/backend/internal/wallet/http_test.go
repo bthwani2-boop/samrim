@@ -1538,3 +1538,45 @@ func TestWalletCompleteRequestAdmission(t *testing.T) {
 type walletReadFailure struct{}
 
 func (*walletReadFailure) Read([]byte) (int, error) { return 0, io.ErrUnexpectedEOF }
+
+func TestOwnerControlTokensUseASCII(t *testing.T) {
+	for _, contract := range []ownerDocumentContract{
+		identitySessionDocument, identityFinanceDocument, dshStandingDocument,
+		identityHealthDocument, dshHealthDocument, sandboxProviderDocument,
+	} {
+		t.Run(fmt.Sprint(contract), func(t *testing.T) {
+			for _, tc := range []struct {
+				name, cache, media, encoding string
+				accept                       bool
+			}{
+				{"canonical", "no-store", "application/json", "", true},
+				{"ASCII case", "NO-STORE", "APPLICATION/JSON; CHARSET=UTF-8", "IDENTITY", true},
+				{"Unicode long s", "no-\u017ftore", "application/json", "", false},
+				{"Unicode media", "no-store", "application/j\u017fon", "", false},
+				{"Unicode coding", "no-store", "application/json", "\u0131dentity", false},
+				{"Unicode spacing", "no-store\u00a0", "application/json", "", false},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					owner := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+						w.Header().Set("Cache-Control", tc.cache)
+						w.Header().Set("Content-Type", tc.media)
+						if tc.encoding != "" {
+							w.Header().Set("Content-Encoding", tc.encoding)
+						}
+						_, _ = w.Write([]byte("{\"status\":\"ok\"}"))
+					}))
+					defer owner.Close()
+					var result map[string]string
+					status, err := requestOwnerDocument(t.Context(), isolatedOwnerClient, owner.URL, "", &result, identityReplyLimit, contract)
+					if tc.accept {
+						if err != nil || status != http.StatusOK || result["status"] != "ok" {
+							t.Fatalf("canonical owner evidence rejected: status=%d err=%v", status, err)
+						}
+					} else if err == nil || status != 0 || result != nil {
+						t.Fatalf("invalid owner metadata accepted: status=%d err=%v", status, err)
+					}
+				})
+			}
+		})
+	}
+}
