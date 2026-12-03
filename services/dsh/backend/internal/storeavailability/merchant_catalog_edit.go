@@ -131,7 +131,7 @@ func (s *MerchantStoreRegistrar) editCatalogDraftTx(ctx context.Context, tx *sql
   EXISTS(SELECT 1 FROM `+pq.QuoteIdentifier(s.grants.schema)+`.catalog_draft_commands d WHERE d.store_id=o.store_id AND d.offer_id=o.id)
   FROM `+pq.QuoteIdentifier(s.grants.schema)+`.offers o JOIN `+pq.QuoteIdentifier(s.grants.schema)+`.products p ON p.id=o.product_id AND p.store_id=o.store_id
   JOIN `+pq.QuoteIdentifier(s.grants.schema)+`.variants v ON v.id=o.variant_id AND v.product_id=p.id
-  WHERE o.store_id=$1 AND o.id=$2 FOR UPDATE OF o,p,v`, storeID, offerID).
+  WHERE o.store_id=$1 AND o.id=$2 AND o.product_scope='STORE_SCOPED' FOR UPDATE OF o,p,v`, storeID, offerID).
 		Scan(&offer.ID, &offer.ProductID, &offer.Name, &offer.VariantID, &offer.PriceYER,
 			&offer.StockUnits, &offer.DraftVersion, &offer.ProductActive, &offer.VariantSellable,
 			&offer.RequiredAttributesValid, &offer.Published, &offer.Available, &draftExists)

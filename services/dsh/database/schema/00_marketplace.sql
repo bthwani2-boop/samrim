@@ -118,7 +118,8 @@ CREATE TABLE __SCHEMA__.stores (
     published boolean NOT NULL DEFAULT false,
     updated_at timestamptz NOT NULL DEFAULT now(),
     latitude double precision CHECK (latitude IS NULL OR latitude BETWEEN -90 AND 90),
-    longitude double precision CHECK (longitude IS NULL OR longitude BETWEEN -180 AND 180)
+    longitude double precision CHECK (longitude IS NULL OR longitude BETWEEN -180 AND 180),
+    UNIQUE (id,vertical_id)
 );
 CREATE INDEX idx_stores_marketplace ON __SCHEMA__.stores (city_id,lower(name),id)
     WHERE published AND relation='MARKETPLACE';

@@ -353,8 +353,8 @@ func (s *MerchantStoreRegistrar) processCatalogImportRow(ctx context.Context, tx
 	change := MerchantCatalogDraftEditChange{OperationID: input.OperationID, ExpectedVersion: row.ExpectedVersion, Name: input.Name, PriceYER: input.PriceYER, StockUnits: units}
 	var count int
 	var matchingID, matchingName string
-	err = tx.QueryRowContext(ctx, `SELECT count(*),coalesce(min(o.id),''),coalesce(min(p.name),'') FROM `+pq.QuoteIdentifier(s.grants.schema)+`.offers o JOIN `+pq.QuoteIdentifier(s.grants.schema)+`.products p ON p.id=o.product_id AND p.store_id=o.store_id
-		WHERE o.store_id=$1 AND lower(normalize(btrim(p.name),NFC))=lower(normalize(btrim($2),NFC))`, store, row.Name).Scan(&count, &matchingID, &matchingName)
+	err = tx.QueryRowContext(ctx, `SELECT count(*),coalesce(min(o.id),''),coalesce(min(o.name),'') FROM `+pq.QuoteIdentifier(s.grants.schema)+`.customer_offer_states o
+		WHERE o.store_id=$1 AND lower(normalize(btrim(o.name),NFC))=lower(normalize(btrim($2),NFC))`, store, row.Name).Scan(&count, &matchingID, &matchingName)
 	if err != nil {
 		return out, ErrStoreOwnerUnavailable
 	}

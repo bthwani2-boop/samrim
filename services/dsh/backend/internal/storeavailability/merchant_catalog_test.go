@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -834,6 +835,70 @@ func TestMerchantCatalogRealPostgresOwnerReadback(t *testing.T) {
 			t.Fatalf("filtered count %s=%d, summary=%d", tc.selector, count, tc.want)
 		}
 	}
+	t.Run("SharedProductOwnOffers", func(t *testing.T) {
+		for _, statement := range []string{
+			"INSERT INTO " + schema + ".verticals(id,active) VALUES('pharmacy',true)",
+			"INSERT INTO " + schema + ".stores(id,owner_actor_id,city_id,vertical_id,relation,name) VALUES ('catalog-c','merchant-c','sanaa','pharmacy','DIRECT','Different vertical')",
+			"INSERT INTO " + schema + ".products(id,shared_vertical_id,name,active) VALUES('shared-p','grocery','دقيق مشترك',true)",
+			"INSERT INTO " + schema + ".variants(id,product_id,sellable,required_attributes_valid) VALUES('shared-v','shared-p',true,true)",
+			"INSERT INTO " + schema + ".offers(id,store_id,product_id,variant_id,product_scope,shared_vertical_id,published,available,price_yer,stock_units) VALUES ('shared-a','catalog-a','shared-p','shared-v','SHARED','grocery',true,true,275,9),('shared-b','catalog-b','shared-p','shared-v','SHARED','grocery',true,true,300,0)",
+		} {
+			if _, err := db.ExecContext(ctx, statement); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, denied := range []struct {
+			caseName, store, product, variant, scope string
+			vertical                                 any
+		}{
+			{"wrong vertical", "catalog-c", "shared-p", "shared-v", "SHARED", "grocery"},
+			{"wrong variant", "catalog-a", "shared-p", "v-a", "SHARED", "grocery"},
+			{"wrong private owner", "catalog-b", "p-a", "v-a", "STORE_SCOPED", nil},
+			{"wrong product scope", "catalog-a", "shared-p", "shared-v", "STORE_SCOPED", nil},
+		} {
+			_, e := db.ExecContext(ctx, "INSERT INTO "+schema+".offers(id,store_id,product_id,variant_id,product_scope,shared_vertical_id,price_yer,stock_units) VALUES('invalid-shared',$1,$2,$3,$4,$5,1,0)",
+				denied.store, denied.product, denied.variant, denied.scope, denied.vertical)
+			var violation *pq.Error
+			if !errors.As(e, &violation) || violation.Code != "23503" {
+				t.Fatalf("%s did not fail its owner reference: %v", denied.caseName, e)
+			}
+		}
+		for _, tc := range []struct {
+			store, actor, offer, price string
+			stock                      int64
+		}{
+			{"catalog-a", "merchant-a", "shared-a", "275", 9},
+			{"catalog-b", "merchant-b", "shared-b", "300", 0},
+		} {
+			reader, e := NewMerchantCatalogHandler(catalogTestIdentity{actor: VerifiedActor{Subject: tc.actor, Role: MerchantRole}}, db, schema)
+			if e != nil {
+				t.Fatal(e)
+			}
+			code, result := get(reader, "/v1/stores/"+tc.store+"/catalog?q="+url.QueryEscape("دقيق مشترك"))
+			if code != 200 || len(result.Items) != 1 {
+				t.Fatalf("shared Offer readback for %s: %d %+v", tc.store, code, result)
+			}
+			row := result.Items[0]
+			if row.ProductID != "shared-p" || row.VariantID != "shared-v" || row.ProductScope != "SHARED" || row.ID != tc.offer || row.StoreID != tc.store || row.PriceYER != tc.price || row.StockUnits != tc.stock {
+				t.Fatalf("shared identity or independent price/stock changed: %+v", row)
+			}
+		}
+		if code, _ := get(handler, "/v1/stores/catalog-b/catalog"); code != http.StatusForbidden {
+			t.Fatalf("shared Product allowed foreign inventory read: %d", code)
+		}
+		if _, e := registrar.EditCatalogDraft(ctx, "synthetic", "catalog-a", "shared-a", winning); !errors.Is(e, ErrOperationConflict) {
+			t.Fatalf("conflicting prior key crossed Offer scope: %v", e)
+		}
+		attempt := winning
+		attempt.OperationID = "shared-forbidden-rename"
+		if _, e := registrar.EditCatalogDraft(ctx, "synthetic", "catalog-a", "shared-a", attempt); !errors.Is(e, ErrForbidden) {
+			t.Fatalf("Store draft editor could modify a shared Product: %v", e)
+		}
+		var name string
+		if e := independent.QueryRowContext(ctx, "SELECT name FROM "+schema+".products WHERE id='shared-p'").Scan(&name); e != nil || name != "دقيق مشترك" {
+			t.Fatalf("shared Product after denied edit: %q %v", name, e)
+		}
+	})
 	t.Run("ExactActorOwnerDomain", func(t *testing.T) {
 		// Keep the real canonical SQL constraints enabled. A malformed actor
 		// must be rejected at both the persistence and owner-read boundaries.

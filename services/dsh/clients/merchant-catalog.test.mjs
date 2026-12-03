@@ -18,6 +18,13 @@ test("private draft is visible only in its exact owner actor and Store scope", (
   assert.throws(() => parseMerchantCatalogPage(clone(page), "merchant-a", "store-b"), { message: "OWNER_RESPONSE_INVALID" });
   assert.throws(() => parseMerchantCatalogPage({ ...page, items: [{ ...offer, storeId: "store-b" }] }, "merchant-a", "store-a"));
 });
+test("private catalog distinguishes shared identity without admitting a foreign Store offer", () => {
+  const shared = { ...offer, productScope: "SHARED" };
+  assert.deepEqual(parseMerchantCatalogPage({ ...page, items: [shared] }, "merchant-a", "store-a").items, [shared]);
+  for (const item of [{ ...shared, productScope: "GLOBAL" }, { ...shared, storeId: "store-b" }]) {
+    assert.throws(() => parseMerchantCatalogPage({ ...page, items: [item] }, "merchant-a", "store-a"), { code: "OWNER_RESPONSE_INVALID" });
+  }
+});
 test("private catalog rejects invalid amounts, duplicate ids, broken cursor and unknown fields", () => {
   assert.throws(() => parseMerchantCatalogPage({ ...page, items: [{ ...offer, priceYer: "9223372036854775808" }] }, "merchant-a", "store-a"));
   assert.throws(() => parseMerchantCatalogPage({ ...page, items: [{ ...offer, priceYer: "001" }] }, "merchant-a", "store-a"));

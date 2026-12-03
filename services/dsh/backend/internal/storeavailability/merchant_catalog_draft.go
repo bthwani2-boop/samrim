@@ -61,7 +61,7 @@ func (s *MerchantStoreRegistrar) catalogDraftSnapshot(ctx context.Context, tx *s
   o.stock_units,o.draft_version,p.active,v.sellable,v.required_attributes_valid,o.published,o.available
   FROM `+pq.QuoteIdentifier(s.grants.schema)+`.offers o JOIN `+pq.QuoteIdentifier(s.grants.schema)+`.products p ON p.id=o.product_id AND p.store_id=o.store_id
   JOIN `+pq.QuoteIdentifier(s.grants.schema)+`.variants v ON v.id=o.variant_id AND v.product_id=p.id
-  WHERE o.store_id=$1 AND o.id=$2`, storeID, offerID).
+  WHERE o.store_id=$1 AND o.id=$2 AND o.product_scope='STORE_SCOPED'`, storeID, offerID).
 		Scan(&item.ID, &item.ProductID, &item.Name, &item.VariantID, &item.PriceYER,
 			&item.StockUnits, &item.DraftVersion, &item.ProductActive, &item.VariantSellable,
 			&item.RequiredAttributesValid, &item.Published, &item.Available)

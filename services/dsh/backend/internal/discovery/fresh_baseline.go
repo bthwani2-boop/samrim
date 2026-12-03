@@ -19,8 +19,8 @@ import (
 // Reviewed bytes, not a filename or schema marker, authorize SQL execution.
 // Update only with the corresponding owner-domain SQL review and integration proof.
 var reviewedFreshBaseline = map[string]string{
-	"00_marketplace.sql":        "eaa5d8b55516dc02a21867c1e3bcc5dd8e2ee8040f3eaf10717277d2175dbc47",
-	"10_catalog.sql":            "cdaaf1986c810daf9e59104c2394bc3a69310a4264f83d6cf08a18190fa50370",
+	"00_marketplace.sql":        "e1533e5a9ab5b5506c041ce655572382b82533ff191637bcc5ba814630cfa93b",
+	"10_catalog.sql":            "6108f97efddb60a43a1d3e16a449beeb8ead0ab0b6eb6e6bebe6b548fb3b4dc8",
 	"20_store_operations.sql":   "a2c80fce94bfa5408761205ddc2f367d6d7bdac66cc44fb86fd747657f9d7056",
 	"30_store_registration.sql": "1e5e7ce53a43febff6c0756095108262a6007233dc9dd86baeeca9089a943442",
 	"40_customer_cart.sql":      "0637cb9e41c755c437e75e19d7e9c0fe4df6fd6eb5c09c218dae711cd99737ef",

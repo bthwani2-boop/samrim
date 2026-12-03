@@ -7,6 +7,7 @@ import MerchantPublicLink from "../stores/merchant-public-link";
 import CatalogDraftHistory from "./catalog-draft-history";
 import CatalogExport from "./catalog-export";
 import CatalogImport from "./catalog-import";
+import { isEditableCatalogDraft } from "./catalog-import-data";
 import { readMerchantCatalogPage } from "./catalog-transport";
 import InventorySummary from "./inventory-summary";
 import MerchantCatalogDraftForm from "./merchant-catalog-draft-form";
@@ -30,9 +31,7 @@ const statusFilters: ReadonlyArray<{ value: MerchantCatalogStatus | undefined; l
 ];
 
 function canEditDraft(offer: MerchantCatalogOffer) {
-  return !offer.published && !offer.available && !offer.productActive &&
-    !offer.variantSellable && !offer.requiredAttributesValid &&
-    /^of-[a-f0-9]{32}$/.test(offer.id);
+  return isEditableCatalogDraft(offer) && /^of-[a-f0-9]{32}$/.test(offer.id);
 }
 
 export default function MerchantPrivateCatalog({ access, actorId, stores, initialStoreId = "", initialPriceStockOnly = false, inventoryOnly = false, initialStatus }: Readonly<{
@@ -235,6 +234,7 @@ export default function MerchantPrivateCatalog({ access, actorId, stores, initia
       borderRadius: 12, padding: 15, gap: 8,
     }}>
       <Text style={{ color: theme.color, fontWeight: "700", fontSize: 17 }}>{offer.name}</Text>
+      {offer.productScope === "SHARED" ? <Text style={{ color: theme.colorSecondary }}>منتج مشترك من كتالوج بثواني</Text> : null}
       <Text style={{ color: theme.colorSecondary }}>
         {BigInt(offer.priceYer).toLocaleString("ar-YE")} ريال يمني · المخزون: {offer.stockUnits}
       </Text>

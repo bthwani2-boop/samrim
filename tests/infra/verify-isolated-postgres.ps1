@@ -219,12 +219,19 @@ function Assert-DshReadback([string]$Database) {
     Assert-Denied $Database 'bthwani_dsh_reader' "UPDATE $dshSchema.public_revision SET revision=8;"
     Assert-Pg $Database $admin "SELECT revision FROM $dshSchema.public_revision;" '7'
     Assert-DshCategoryHierarchy $Database $admin
+    Assert-DshSharedCatalog $Database $admin
 }
 function Assert-DshCategoryHierarchy([string]$Database,[string]$Role) {
     Assert-Pg $Database $Role @"
 SELECT string_agg(concat_ws(':', id, coalesce(parent_id,'root'), name, active, version), ',' ORDER BY id)
 FROM $dshSchema.catalog_categories WHERE vertical_id='restore-vertical';
 "@ 'restore-child:restore-parent:Child:t:2,restore-leaf:restore-child:Leaf:f:1,restore-parent:root:Parent:t:1'
+}
+function Assert-DshSharedCatalog([string]$Database,[string]$Role) {
+    Assert-Pg $Database $Role @"
+SELECT string_agg(concat_ws(':', store_id, product_id, product_scope, variant_id, price_yer, stock_units), ',' ORDER BY store_id,product_id,id)
+FROM $dshSchema.customer_offer_states WHERE store_id IN ('restore-store-a','restore-store-b');
+"@ 'restore-store-a:restore-local:STORE_SCOPED:restore-local-variant:50:2,restore-store-a:restore-shared:SHARED:restore-variant:275:9,restore-store-b:restore-shared:SHARED:restore-variant:300:0'
 }
 
 Push-Location $root
@@ -378,6 +385,17 @@ INSERT INTO $dshSchema.catalog_categories(id,vertical_id,parent_id,name,active,v
     ('restore-child','restore-vertical','restore-parent','Initial',true,1),
     ('restore-leaf','restore-vertical','restore-child','Leaf',false,1);
 UPDATE $dshSchema.catalog_categories SET name='Child',version=2 WHERE id='restore-child';
+INSERT INTO $dshSchema.stores(id,owner_actor_id,city_id,vertical_id,relation,name) VALUES
+    ('restore-store-a','restore-merchant-a','preserved-city','restore-vertical','MARKETPLACE','Store A'),
+    ('restore-store-b','restore-merchant-b','preserved-city','restore-vertical','DIRECT','Store B');
+INSERT INTO $dshSchema.products(id,store_id,shared_vertical_id,name) VALUES
+    ('restore-local','restore-store-a',NULL,'Local'),('restore-shared',NULL,'restore-vertical','Shared');
+INSERT INTO $dshSchema.variants(id,product_id) VALUES
+    ('restore-local-variant','restore-local'),('restore-variant','restore-shared');
+INSERT INTO $dshSchema.offers(id,store_id,product_id,variant_id,product_scope,shared_vertical_id,price_yer,stock_units) VALUES
+    ('restore-offer-local','restore-store-a','restore-local','restore-local-variant','STORE_SCOPED',NULL,50,2),
+    ('restore-offer-a','restore-store-a','restore-shared','restore-variant','SHARED','restore-vertical',275,9),
+    ('restore-offer-b','restore-store-b','restore-shared','restore-variant','SHARED','restore-vertical',300,0);
 UPDATE $dshSchema.public_revision SET revision=7 WHERE singleton;
 GRANT USAGE ON SCHEMA $dshSchema TO bthwani_dsh_reader;
 -- Runtime access is installed from the owner ACL only in the restored dedicated database.
@@ -415,6 +433,10 @@ GRANT SELECT ON $dshSchema.public_revision,$dshSchema.service_cities TO bthwani_
     Assert-Pg $dshDb 'bthwani_dsh_runtime' "SELECT count(*) FROM $dshSchema.customer_offer_states WHERE eligible;" '0'
     Assert-Pg $dshDb 'bthwani_dsh_runtime' "SELECT has_table_privilege('$dshSchema.customer_offer_states','UPDATE')::text;" 'false'
     Assert-PgError $dshDb 'bthwani_dsh_runtime' "UPDATE $dshSchema.customer_offer_states SET price_yer=1 WHERE false;" '55000'
+    Assert-DshSharedCatalog $dshDb 'bthwani_dsh_runtime'
+    Assert-Denied $dshDb 'bthwani_dsh_runtime' "UPDATE $dshSchema.products SET store_id='restore-store-a' WHERE id='restore-shared';"
+    Assert-Denied $dshDb 'bthwani_dsh_runtime' "UPDATE $dshSchema.offers SET product_id='restore-shared' WHERE id='restore-offer-local';"
+    Write-Output 'PG_DSH_SHARED_CATALOG_RESTORE_PASS stores=2 shared_variant=1 private_offer=1 immutable_bindings=yes'
     Assert-Pg $dshDb 'bthwani_dsh_runtime' "SELECT public.ST_DWithin('SRID=4326;POINT(0 0)'::public.geography,'SRID=4326;POINT(0.001 0)'::public.geography,120,false)::text;" 'true'
     Assert-Denied $dshDb 'bthwani_dsh_runtime' 'CREATE TABLE public.unauthorized_spatial_ddl(id integer);'
     Assert-Denied $dshDb 'bthwani_dsh_runtime' "DELETE FROM $dshSchema.service_cities WHERE false;"

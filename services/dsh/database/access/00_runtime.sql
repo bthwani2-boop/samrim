@@ -111,7 +111,7 @@ ON __SCHEMA__.employees TO bthwani_dsh_runtime;
 -- Mutable owner state. Command and audit rows remain append-only.
 GRANT UPDATE ON
     __SCHEMA__.public_revision, __SCHEMA__.service_city_delivery_policies,
-    __SCHEMA__.stores, __SCHEMA__.products, __SCHEMA__.offers,
+    __SCHEMA__.stores,
     __SCHEMA__.store_operational_availability, __SCHEMA__.store_operational_limits,
     __SCHEMA__.store_registration_policies, __SCHEMA__.customer_carts,
     __SCHEMA__.customer_addresses, __SCHEMA__.captain_standing, __SCHEMA__.captain_interest
@@ -120,6 +120,8 @@ TO bthwani_dsh_runtime;
 -- Row locks require UPDATE on at least one column.
 GRANT UPDATE (active) ON __SCHEMA__.service_cities, __SCHEMA__.verticals TO bthwani_dsh_runtime;
 GRANT UPDATE (sellable) ON __SCHEMA__.variants TO bthwani_dsh_runtime;
+GRANT UPDATE (name,active) ON __SCHEMA__.products TO bthwani_dsh_runtime;
+GRANT UPDATE (published,available,price_yer,stock_units,draft_version) ON __SCHEMA__.offers TO bthwani_dsh_runtime;
 GRANT UPDATE (version) ON __SCHEMA__.store_registration_terms TO bthwani_dsh_runtime;
 GRANT UPDATE (display_name, department, job_title, profile_version) ON __SCHEMA__.employees TO bthwani_dsh_runtime;
 

@@ -120,7 +120,7 @@ export default function MerchantCatalogDraftForm({ actorId, storeId, onCreated, 
     if (priceStockOnly && !draft) return;
     if (!actorId || !storeId || !recovery || needsRefresh || inFlight.current || session.current?.signal.aborted ||
       (!pending && !valid)) return;
-    if (draft && (draft.storeId !== storeId || draft.published || draft.available ||
+    if (draft && (draft.productScope === "SHARED" || draft.storeId !== storeId || draft.published || draft.available ||
       draft.productActive || draft.variantSellable || draft.requiredAttributesValid)) return;
     const controller = session.current;
     if (!controller) return;

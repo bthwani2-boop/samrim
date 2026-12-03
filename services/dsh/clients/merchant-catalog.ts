@@ -8,6 +8,7 @@ export type MerchantCatalogOffer = Readonly<{
   id: string;
   storeId: string;
   productId: string;
+  productScope?: "SHARED" | "STORE_SCOPED";
   name: string;
   variantId: string;
   priceYer: string;
@@ -35,9 +36,12 @@ function exactKeys(value: Record<string, unknown>, keys: readonly string[]): boo
 }
 function validOffer(value: unknown, storeId: string): value is MerchantCatalogOffer {
   const v = object(value);
-  if (!isPublicId(storeId) || !v || !exactKeys(v, [
+  if (!isPublicId(storeId) || !v) return false;
+  if (v.productScope !== undefined && v.productScope !== "SHARED" && v.productScope !== "STORE_SCOPED") return false;
+  if (!exactKeys(v, [
     "id", "storeId", "productId", "name", "variantId", "priceYer", "stockUnits", "draftVersion",
     "productActive", "variantSellable", "requiredAttributesValid", "published", "available",
+    ...(v.productScope === undefined ? [] : ["productScope"]),
   ])) return false;
   return isPublicId(v.id) &&
     v.storeId === storeId &&
@@ -179,7 +183,7 @@ export function parseMerchantCatalogDraftResult(
     throw new DshPublicError(502, "OPERATION_RESULT_UNKNOWN");
   }
   const offer = value.offer;
-  if (offer.name !== normalizeMerchantCatalogDraftName(input.name) ||
+  if (offer.productScope === "SHARED" || offer.name !== normalizeMerchantCatalogDraftName(input.name) ||
     offer.priceYer !== input.priceYer || offer.stockUnits !== input.stockUnits ||
     offer.draftVersion !== 1 || offer.published || offer.available || offer.productActive ||
     offer.variantSellable || offer.requiredAttributesValid) {
@@ -218,7 +222,7 @@ export function parseMerchantCatalogDraftEditResult(
     throw new DshPublicError(502, "OPERATION_RESULT_UNKNOWN");
   }
   const offer = value.offer;
-  if (offer.id !== offerId ||
+  if (offer.productScope === "SHARED" || offer.id !== offerId ||
     offer.draftVersion !== input.expectedVersion + 1 ||
     offer.name !== normalizeMerchantCatalogDraftName(input.name) ||
     offer.priceYer !== input.priceYer || offer.stockUnits !== input.stockUnits ||

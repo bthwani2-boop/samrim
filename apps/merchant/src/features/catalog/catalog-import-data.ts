@@ -171,8 +171,8 @@ export function createCatalogImportSource(input: string, sourceSha256: string) {
   });
 }
 
-export function isCatalogImportDraft(offer: MerchantCatalogOffer): boolean {
-  return offer.published === false && offer.available === false && offer.productActive === false &&
+export function isEditableCatalogDraft(offer: MerchantCatalogOffer): boolean {
+  return offer.productScope !== "SHARED" && offer.published === false && offer.available === false && offer.productActive === false &&
     offer.variantSellable === false && offer.requiredAttributesValid === false &&
     Number.isSafeInteger(offer.draftVersion) && offer.draftVersion >= 1 &&
     offer.draftVersion < Number.MAX_SAFE_INTEGER;
@@ -190,7 +190,7 @@ export async function reviewCatalogImportRows(
     const previous = existing.get(name);
     existing.set(name, previous ? { count: previous.count + 1 } : {
       count: 1, priceYer: offer.priceYer, stockUnits: offer.stockUnits, published: offer.published,
-      ...(isCatalogImportDraft(offer) ? { draft: offer } : {}),
+      ...(isEditableCatalogDraft(offer) ? { draft: offer } : {}),
     });
   }
   return rows.map(row => {
