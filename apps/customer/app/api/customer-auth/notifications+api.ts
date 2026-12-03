@@ -1,7 +1,7 @@
 import { isNotificationId, listActorNotifications, markActorNotificationRead } from "@bthwani/dsh";
 import { IdentityClientError } from "@bthwani/identity";
 import { readCustomerCookies } from "../../../src/features/access/customer-session-cookie.ts";
-import { customerWebConfig, readCurrentCustomer, readCustomerContext, trustedCustomerRequest } from "../../../src/features/access/customer-web-boundary.ts";
+import { admitsEmptyCustomerRequest, customerWebConfig, readCurrentCustomer, readCustomerContext, trustedCustomerRequest } from "../../../src/features/access/customer-web-boundary.ts";
 
 const path = "/api/customer-auth/notifications";
 const headers = { "Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff" };
@@ -19,8 +19,7 @@ async function handle(request: Request, method: "GET" | "POST"): Promise<Respons
     if (owner.origin !== origin || owner.port === new URL(config.owner).port || owner.port === new URL(config.browser).port) return unavailable();
   } catch { return unavailable(); }
   if (!trustedCustomerRequest(request, config, method, path, true)) return reject(403, "FORBIDDEN");
-  if (request.body !== null || ![null, "0"].includes(request.headers.get("Content-Length")) ||
-      request.headers.has("Transfer-Encoding") || request.headers.has("Content-Encoding")) return reject(400, "INVALID_REQUEST");
+  if (!(await admitsEmptyCustomerRequest(request))) return reject(400, "INVALID_REQUEST");
   const query = new URL(request.url).searchParams;
   const id = query.get("eventId"), after = query.get("after");
   if (method === "POST" ? query.size !== 1 || !isNotificationId(id) :
