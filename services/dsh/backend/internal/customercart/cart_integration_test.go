@@ -233,12 +233,30 @@ func TestRealCustomerCartPostgres(t *testing.T) {
 	}
 	const schema = "dsh_test_cart_ci"
 	root := "/agent02/services/dsh/database/schema"
+	if err := VerifyRuntime(ctx, db, schema); err == nil {
+		t.Fatal("Customer Cart admitted before the owner baseline existed")
+	}
 	owner, err := discovery.New(db, schema)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err = owner.BootstrapFresh(ctx, root); err != nil {
 		t.Fatalf("reviewed DSH owner baseline: %v", err)
+	}
+	if err := VerifyRuntime(ctx, db, schema); err != nil {
+		t.Fatalf("Customer Cart rejected the fresh owner baseline: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, "REVOKE INSERT ON dsh_test_cart_ci.checkout_compositions FROM CURRENT_USER"); err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyRuntime(ctx, db, schema); err == nil {
+		t.Fatal("Customer Cart admitted without the checkout composition write privilege")
+	}
+	if _, err := db.ExecContext(ctx, "GRANT INSERT ON dsh_test_cart_ci.checkout_compositions TO CURRENT_USER"); err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyRuntime(ctx, db, schema); err != nil {
+		t.Fatalf("Customer Cart did not recover after restoring the fixture grant: %v", err)
 	}
 	statements := []string{
 		"INSERT INTO " + schema + ".service_cities(id,active) VALUES ('sanaa',true)",

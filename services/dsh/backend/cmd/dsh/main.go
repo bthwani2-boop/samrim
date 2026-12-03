@@ -291,6 +291,9 @@ func runDSH(ctx context.Context, mode, seedProfile string) error {
 		if err := storeavailability.VerifyDevelopmentRuntime(startup, db, schema); err != nil {
 			return err
 		}
+		if err := verifyConfiguredCustomerCart(startup, db, schema); err != nil {
+			return err
+		}
 		fmt.Println("DSH_DEVELOPMENT_DATABASE_PASS")
 	case "bootstrap":
 		if err := owner.BootstrapFresh(startup, "database/schema"); err != nil {
@@ -318,6 +321,9 @@ func runDSH(ctx context.Context, mode, seedProfile string) error {
 			if err := storeavailability.VerifyDevelopmentRuntime(startup, db, schema); err != nil {
 				return err
 			}
+		}
+		if err := verifyConfiguredCustomerCart(startup, db, schema); err != nil {
+			return err
 		}
 		origins := map[string]bool{}
 		for _, origin := range strings.Split(os.Getenv("DSH_PUBLIC_CORS_ORIGINS"), ",") {
@@ -366,6 +372,16 @@ func runDSH(ctx context.Context, mode, seedProfile string) error {
 		return serveDSH(ctx, endpoints, servingDrainTimeout)
 	default:
 		return errors.New("unsupported mode")
+	}
+	return nil
+}
+
+func verifyConfiguredCustomerCart(ctx context.Context, db *sql.DB, schema string) error {
+	if os.Getenv("DSH_ENABLE_ISOLATED_CUSTOMER_CART") != "true" {
+		return nil
+	}
+	if err := customercart.VerifyRuntime(ctx, db, schema); err != nil {
+		return fmt.Errorf("DSH Customer Cart cannot start: %w", err)
 	}
 	return nil
 }
