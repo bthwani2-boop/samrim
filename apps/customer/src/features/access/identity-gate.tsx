@@ -4,6 +4,7 @@ import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { Link, useFocusEffect, useLocalSearchParams } from "expo-router";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AppState, Platform, Pressable, SafeAreaView, ScrollView, Text, TextInput, View } from "react-native";
+import type { BrowseParams } from "../location/serviceability";
 import { customerAuthDestination } from "./auth-return-path";
 import {
   readCustomerAdmission,
@@ -29,8 +30,10 @@ function friendlyError(error: unknown): string {
 /** Customer's synthetic first-factor prerequisite, never a Merchant/Captain/Operator grant. */
 export default function CustomerIdentityGate() {
   const { theme } = useMobileAppearance();
-  const { returnTo, storeId, offer } = useLocalSearchParams<{ returnTo?: string | string[]; storeId?: string | string[]; offer?: string | string[] }>();
-  const destination = customerAuthDestination(returnTo, storeId, offer);
+  const { returnTo, storeId, offer, ...browse } = useLocalSearchParams<BrowseParams & {
+    returnTo?: string | string[]; storeId?: string | string[]; offer?: string | string[];
+  }>();
+  const destination = customerAuthDestination(returnTo, storeId, offer, browse);
   const [enabled, setEnabled] = useState<boolean | null>(null);
   const [session, setSession] = useState<VerifiedIdentitySession | null>(null);
   const [phone, setPhone] = useState("");

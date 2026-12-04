@@ -5,6 +5,7 @@ import { Pressable, Text, View } from "react-native";
 import { formatExactYer } from "../../components/format-exact-yer";
 import { summarizeCartPreview } from "../cart/cart-preview";
 import type { useStoreCart } from "../cart/use-store-cart";
+import type { BrowseParams } from "../location/serviceability";
 import { presentCatalogOffer } from "./price-format";
 import ProductDetail from "./product-detail";
 
@@ -32,7 +33,9 @@ export default function StoreProducts({ offers, store, session, ownerOrigin }: R
   })}</>;
 }
 
-export function StoreCartBar({ storeId, session, fullPage, offer }: Readonly<{ storeId: string; session: StoreCart; fullPage: boolean; offer?: string | undefined }>) {
+export function StoreCartBar({ storeId, session, fullPage, offer, browse }: Readonly<{
+  storeId: string; session: StoreCart; fullPage: boolean; offer?: string | undefined; browse: BrowseParams;
+}>) {
   const { theme } = useMobileAppearance();
   const { status, cart, confirm, busy, message, retry } = session;
   if (status === "idle" || (status === "ready" && !(cart?.lines.length || confirm || message))) return null;
@@ -41,7 +44,9 @@ export function StoreCartBar({ storeId, session, fullPage, offer }: Readonly<{ s
     borderColor: theme.borderColor, backgroundColor: theme.surface, gap: 8 }}>
     {message ? <Text accessibilityRole="alert" style={{ color: theme.warningText }}>{message}</Text> : null}
     {status === "loading" ? <Text accessibilityLiveRegion="polite" style={{ color: theme.colorSecondary }}>جارٍ التحقق من السلة.</Text> : null}
-    {status === "signed-out" ? <Link href={{ pathname: "/login", params: { returnTo: fullPage ? "/storefront/[storeId]" : "/store/[id]", storeId, ...(offer === undefined ? {} : { offer }) } }} style={{ color: theme.interactiveText, minHeight: 44 }}>
+    {status === "signed-out" ? <Link href={{ pathname: "/login", params: {
+      ...browse, returnTo: fullPage ? "/storefront/[storeId]" : "/store/[id]", storeId, ...(offer === undefined ? {} : { offer }),
+    } }} style={{ color: theme.interactiveText, minHeight: 44 }}>
       تسجيل الدخول لإضافة المنتجات إلى السلة
     </Link> : null}
     {status === "unavailable" ? <View style={{ gap: 8 }}>
