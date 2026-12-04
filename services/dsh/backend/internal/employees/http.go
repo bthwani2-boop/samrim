@@ -16,7 +16,6 @@ import (
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerschema"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
-	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/storeavailability"
 )
 
 type identitySessions interface {
@@ -77,16 +76,8 @@ func NewHandler(ctx context.Context, db *sql.DB, schema string, identity identit
 	if db == nil || !ownerschema.Isolated(schema) || identity == nil {
 		return nil, errors.New("employee directory requires an isolated DSH schema and Identity")
 	}
-	var ready bool
-	err := db.QueryRowContext(ctx, `SELECT ((pg_catalog.current_database()=$3 AND current_user=$5) OR
-		(pg_catalog.current_database()=$6 AND current_user=$7)) AND session_user=current_user
-		AND pg_catalog.to_regclass($1) IS NOT NULL AND pg_catalog.to_regclass($2) IS NOT NULL
-		AND pg_catalog.to_regclass($4) IS NOT NULL AND EXISTS (SELECT 1 FROM pg_catalog.pg_attribute
-			WHERE attrelid=pg_catalog.to_regclass($1) AND attname='profile_version' AND NOT attisdropped)`,
-		schema+".employees", schema+".employee_registration_audit", storeavailability.DevelopmentDatabase, schema+".employee_profile_changes",
-		storeavailability.DevelopmentRuntimeRole, storeavailability.RegressionDatabase, storeavailability.RegressionOwnerRole).Scan(&ready)
-	if err != nil || !ready {
-		return nil, errors.New("isolated employee directory migration unavailable")
+	if err := VerifyRuntime(ctx, db, schema); err != nil {
+		return nil, err
 	}
 	mux := http.NewServeMux()
 	authorize := func(merchant bool, handle func(employeeAccess, http.ResponseWriter, *http.Request)) http.HandlerFunc {

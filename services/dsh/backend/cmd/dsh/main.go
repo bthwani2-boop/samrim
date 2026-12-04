@@ -335,6 +335,9 @@ func runDSH(ctx context.Context, mode, seedProfile string) error {
 			return err
 		}
 		if verifyOnly {
+			if err := verifyConfiguredEmployeeStorage(startup, db, schema); err != nil {
+				return err
+			}
 			fmt.Println("DSH_DEVELOPMENT_DATABASE_PASS")
 			if cartVerified {
 				fmt.Println("DSH_CUSTOMER_CART_DATABASE_PASS")

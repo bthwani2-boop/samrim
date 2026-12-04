@@ -105,7 +105,7 @@ function Assert-WltRuntimeAdmission([string]$Expected) {
         $container,'sh','-ec','export BTHWANI_CI_DISPOSABLE_PASSWORD="$PGPASSWORD"; exec /tmp/wlt-runtime-proof -test.v -test.run "^TestFreshWalletRuntimeAdmission$"')
     Add-NativePassEvidence $wltPackage 'TestFreshWalletRuntimeAdmission' $proof
 }
-function Assert-OwnerRuntimeAdmission([string]$Owner,[string]$Expected,[bool]$DshCart=$true,[bool]$DshSchedule=$false) {
+function Assert-OwnerRuntimeAdmission([string]$Owner,[string]$Expected,[bool]$DshCart=$true,[bool]$DshSchedule=$false,[bool]$DshEmployees=$false) {
     if ($Owner -eq 'wlt') {
         Assert-WltRuntimeAdmission $Expected
         return
@@ -116,7 +116,7 @@ function Assert-OwnerRuntimeAdmission([string]$Owner,[string]$Expected,[bool]$Ds
                 'sh','-ec','export IDENTITY_TEST_DATABASE_URL="host=127.0.0.1 dbname=bthwani_identity_dev user=bthwani_identity_runtime password=$PGPASSWORD sslmode=disable"; exec /tmp/identity-db-proof verify-development-db')
         }
         'dsh' {
-            @('exec','-e','BTHWANI_ISOLATED_TEST_MODE=true','-e',"DSH_ENABLE_ISOLATED_CUSTOMER_CART=$($DshCart.ToString().ToLowerInvariant())",'-e',"DSH_ENABLE_ISOLATED_STORE_AVAILABILITY=$($DshSchedule.ToString().ToLowerInvariant())",'-e','REF_POSTGRES_DB=bthwani_dsh_dev','-e','REF_POSTGRES_USER=bthwani_dsh_runtime','-e',"DSH_DB_SCHEMA=$dshSchema",'-e','DSH_DB_HOST=127.0.0.1',$container,
+            @('exec','-e','BTHWANI_ISOLATED_TEST_MODE=true','-e',"DSH_ENABLE_ISOLATED_CUSTOMER_CART=$($DshCart.ToString().ToLowerInvariant())",'-e',"DSH_ENABLE_ISOLATED_STORE_AVAILABILITY=$($DshSchedule.ToString().ToLowerInvariant())",'-e',"DSH_ENABLE_ISOLATED_EMPLOYEES=$($DshEmployees.ToString().ToLowerInvariant())",'-e','REF_POSTGRES_DB=bthwani_dsh_dev','-e','REF_POSTGRES_USER=bthwani_dsh_runtime','-e',"DSH_DB_SCHEMA=$dshSchema",'-e','DSH_DB_HOST=127.0.0.1',$container,
                 'sh','-ec','export REF_POSTGRES_PASSWORD=$PGPASSWORD; exec /tmp/dsh-serving-proof -mode verify-development-db')
         }
         default { throw "Unknown owner: $Owner" }
@@ -142,6 +142,10 @@ function Assert-OwnerRuntimeAdmission([string]$Owner,[string]$Expected,[bool]$Ds
     } elseif ($Expected -eq 'deny-discovery') {
         if ($Owner -ne 'dsh' -or $exitCode -ne 1 -or $output -cnotmatch '^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} DSH public discovery readiness \(SQLSTATE 42P01\)$') {
             throw "DSH did not reject missing configured public projection: exit=$exitCode"
+        }
+    } elseif ($Expected -eq 'deny-employees') {
+        if ($Owner -ne 'dsh' -or $exitCode -ne 1 -or $output -cnotmatch '^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} DSH employee directory cannot start: isolated employee directory migration unavailable$') {
+            throw 'DSH preflight did not reject the incomplete employee storage grants'
         }
     } else { throw "Unknown admission expectation: $Expected" }
 }
@@ -596,6 +600,17 @@ GRANT SELECT ON $dshSchema.public_revision,$dshSchema.service_cities TO bthwani_
     }
     Assert-OwnerRuntimeAdmission 'dsh' 'admit' $false $true
     Write-Output 'PG_DSH_PUBLIC_PREFLIGHT_PASS missing_offer_denied=yes configured_schedule_denied=yes recovered=yes'
+
+    Assert-OwnerRuntimeAdmission 'dsh' 'admit' $false $false $true
+    $null = Invoke-Pg $dshDb $admin "SET ROLE bthwani_dsh_owner; REVOKE UPDATE (job_title) ON $dshSchema.employees FROM bthwani_dsh_runtime;"
+    try {
+        Assert-OwnerRuntimeAdmission 'dsh' 'admit' $false $false $false
+        Assert-OwnerRuntimeAdmission 'dsh' 'deny-employees' $false $false $true
+    } finally {
+        $null = Invoke-Pg $dshDb $admin "SET ROLE bthwani_dsh_owner; GRANT UPDATE (job_title) ON $dshSchema.employees TO bthwani_dsh_runtime;"
+    }
+    Assert-OwnerRuntimeAdmission 'dsh' 'admit' $false $false $true
+    Write-Output 'PG_DSH_EMPLOYEE_PREFLIGHT_PASS column_grant_denied=yes disabled_independent=yes recovered=yes'
 
     # Real connection matrix and native readiness rejection for every directed
     # cross-owner grant. This is the isolated fixture, never retained ACLs.

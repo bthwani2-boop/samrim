@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 
@@ -11,6 +12,16 @@ import (
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerschema"
 )
+
+func verifyConfiguredEmployeeStorage(ctx context.Context, db *sql.DB, schema string) error {
+	if os.Getenv("DSH_ENABLE_ISOLATED_EMPLOYEES") != "true" {
+		return nil
+	}
+	if err := employees.VerifyRuntime(ctx, db, schema); err != nil {
+		return fmt.Errorf("DSH employee directory cannot start: %w", err)
+	}
+	return nil
+}
 
 func isolatedEmployeeHandler(ctx context.Context, db *sql.DB, schema, listen string, existing http.Handler) (http.Handler, error) {
 	if os.Getenv("DSH_ENABLE_ISOLATED_EMPLOYEES") != "true" {

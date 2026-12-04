@@ -28,6 +28,9 @@ func TestEmployeeDirectoryExplicitIsolatedTransport(t *testing.T) {
 	if w.Code != http.StatusTeapot {
 		t.Fatalf("disabled route changed fallback: %d", w.Code)
 	}
+	if err := verifyConfiguredEmployeeStorage(t.Context(), nil, "dsh"); err != nil {
+		t.Fatalf("disabled directory introduced a preflight dependency: %v", err)
+	}
 
 	t.Setenv("DSH_ENABLE_ISOLATED_EMPLOYEES", "true")
 	for _, tc := range []struct {
@@ -109,6 +112,23 @@ func TestEmployeeDirectoryMountPostgres(t *testing.T) {
 	}
 	if err := owner.BootstrapFresh(t.Context(), filepath.Join("..", "..", "..", "database", "schema")); err != nil {
 		t.Fatal(err)
+	}
+	// A catalog entry for the table and its version column is not enough to
+	// prove the directory can serve reads and profile changes.
+	if _, err := db.ExecContext(t.Context(), "ALTER TABLE "+schema+".employees RENAME COLUMN job_title TO unavailable_job_title"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := isolatedEmployeeHandler(t.Context(), db, schema, "127.0.0.1:8080", fallback); err == nil {
+		t.Error("employee directory admitted a baseline missing the job title column")
+	}
+	if err := verifyConfiguredEmployeeStorage(t.Context(), db, schema); err == nil {
+		t.Error("preflight admitted the same incomplete employee baseline")
+	}
+	if _, err := db.ExecContext(t.Context(), "ALTER TABLE "+schema+".employees RENAME COLUMN unavailable_job_title TO job_title"); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyConfiguredEmployeeStorage(t.Context(), db, schema); err != nil {
+		t.Fatalf("preflight denied the complete employee baseline: %v", err)
 	}
 	// A valid loopback listener does not permit an invalid Identity origin.
 	t.Setenv("DSH_IDENTITY_VERIFIER_URL", "http://outside.invalid")
