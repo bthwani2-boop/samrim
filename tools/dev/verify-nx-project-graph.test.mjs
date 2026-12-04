@@ -5,6 +5,7 @@ import { createRequire } from "node:module";
 import { dirname, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import YAML from "yaml";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
 const require = createRequire(import.meta.url);
@@ -39,15 +40,19 @@ function projects(target) {
   return names.sort();
 }
 
-function affected(file, target = "test") {
+function affectedTasks(file, targets) {
   // Exercise Nx 24's actual task selection (the same affected command as CI),
   // not a second implementation of its project or dependency graph.
-  const report = nativeJSON(process.execPath, [nx, "affected", "-t", target, "--files=" + file, "--explain=stdout"]);
-  assert.deepEqual(report.requested.targets, [target]);
+  const report = nativeJSON(process.execPath, [nx, "affected", "-t", ...targets, "--files=" + file, "--explain=stdout"]);
+  assert.deepEqual(report.requested.targets, targets);
   const tasks = [...Object.keys(report.affected), ...Object.keys(report.upstream)];
   assert.equal(new Set(tasks).size, tasks.length);
-  assert.ok(tasks.every(id => id.endsWith(":" + target)), file);
-  return tasks.map(id => id.slice(0, -(target.length + 1))).sort();
+  assert.ok(tasks.every(id => targets.some(target => id.endsWith(":" + target))), file);
+  return tasks.sort();
+}
+
+function affected(file, target = "test") {
+  return affectedTasks(file, [target]).map(id => id.slice(0, -(target.length + 1))).sort();
 }
 
 function expectAffected(cases, target = "test") {
@@ -116,6 +121,20 @@ test("shared verification harnesses reach exactly the suites that execute them",
     ...["run-coverage.mjs", "source-test-discovery.mjs", "source-snapshot.mjs"].map(name => ["tools/dev/" + name, nodeProjects]),
     ["tools/security/verify-secrets.mjs", nodeProjects],
   ]);
+});
+
+test("registered dependency patch bytes reach every Node toolchain consumer", () => {
+  const workspace = YAML.parse(readFileSync(resolve(root, "pnpm-workspace.yaml"), "utf8"));
+  const files = [...new Set(Object.values(workspace.patchedDependencies ?? {}))].sort();
+  for (const file of files) assert.ok(existsSync(resolve(root, file)), file);
+  const targets = ["typecheck", "test", "theme:check", "check:config"];
+  const expected = [
+    ...manifests.flatMap(pkg => targets.filter(target => Object.hasOwn(pkg.scripts, target))
+      .map(target => pkg.name + ":" + target)),
+  ].sort();
+  for (const file of [...files, "patches/deleted-dependency.patch"]) {
+    assert.deepEqual(affectedTasks(file, targets), expected, file);
+  }
 });
 
 test("Nx explicit workspace inputs resolve to current source", () => {
