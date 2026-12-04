@@ -4,6 +4,7 @@ import { Link, useLocalSearchParams } from "expo-router";
 import * as React from "react";
 import { ActivityIndicator, Platform, Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
+import { customerOwnerConfiguration } from "../access/owner-configuration";
 import { useStoreCart } from "../cart/use-store-cart";
 import StoreProducts, { StoreCartBar } from "../catalog/store-products";
 import FavoriteStores from "../discovery/favorite-stores";
@@ -22,7 +23,7 @@ export default function PublicStoreDetail({ storeID, fullPage = false }: Props) 
   const linkedOffer = readLinkedOffer(params.offer);
   const browseParams = browse.city ? browse : {};
   const { theme } = useMobileAppearance();
-  const api = (process.env.EXPO_PUBLIC_DSH_API_URL ?? "");
+  const api = customerOwnerConfiguration.publicDshOrigin;
   // Route q describes the Store directory, not an Offer search within this Store.
   const [search, setSearch] = React.useState({ storeId: id, draft: "", query: "" });
   const query = search.storeId === id ? search.query : "";

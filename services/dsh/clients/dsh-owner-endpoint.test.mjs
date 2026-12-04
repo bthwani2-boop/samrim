@@ -15,24 +15,24 @@ function denied(action) {
     error.status === 0 && error.code === "DSH_ENDPOINT_UNSAFE");
 }
 
-test("native DSH admission uses two distinct canonical emulator listeners only", () => {
+test("native emulator alias admission requires two distinct canonical emulator listeners", () => {
   const identity = "http://10.0.2.2:3211";
   const owner = "http://10.0.2.2:3212";
-  assert.equal(isolatedNativeDshOrigin("android", false, identity, owner), owner);
+  assert.equal(isolatedNativeDshOrigin("android", false, identity, owner, true), owner);
   for (const address of [
     "http://10.0.2.2:80", "http://10.0.2.2:0", "http://10.0.2.2:65536",
     "http://10.0.2.2:03211", "http://10.0.2.2:3211/", "http://user@10.0.2.2:3211",
     "http://127.0.0.1:3211", "http://localhost:3211", "https://10.0.2.2:3211",
     "http://167772674:3211", "http://10.0.2.2:3211?alias", "http://10.0.2.2:3211#alias",
   ]) {
-    assert.equal(isolatedNativeDshOrigin("android", false, address, owner), null, address);
-    assert.equal(isolatedNativeDshOrigin("android", false, identity, address), null, address);
+    assert.equal(isolatedNativeDshOrigin("android", false, address, owner, true), null, address);
+    assert.equal(isolatedNativeDshOrigin("android", false, identity, address, true), null, address);
   }
   for (const physical of [true, null, undefined]) {
-    assert.equal(isolatedNativeDshOrigin("android", physical, identity, owner), null);
+    assert.equal(isolatedNativeDshOrigin("android", physical, identity, owner, true), null);
   }
-  assert.equal(isolatedNativeDshOrigin("android", false, identity, identity), null);
-  assert.equal(isolatedNativeDshOrigin("ios", false, identity, owner), null);
+  assert.equal(isolatedNativeDshOrigin("android", false, identity, identity, true), null);
+  assert.equal(isolatedNativeDshOrigin("ios", false, identity, owner, true), null);
 });
 
 test("DSH endpoint accepts only a configured HTTPS or local development origin", () => {
@@ -284,4 +284,27 @@ test("isolated DSH origin has explicit narrower wire and local device audiences"
     assert.equal(isIsolatedDshOrigin(origin, "local"), false);
   }
   assert.equal(coercions, 0);
+});
+
+test("native development admits the assigned Android ADB owner pair only", () => {
+  const identity = "http://127.0.0.1:3211";
+  const owner = "http://127.0.0.1:3212";
+  assert.equal(isolatedNativeDshOrigin("android", true, identity, owner, true), owner);
+  assert.equal(isolatedNativeDshOrigin("android", false, identity, owner, true), owner);
+  assert.equal(isolatedNativeDshOrigin("android", false, "http://10.0.2.2:3211", "http://10.0.2.2:3212", false), null);
+  for (const [platform, physical, i, d, development] of [
+    ["android", true, identity, owner, false],
+    ["android", true, identity, owner, undefined],
+    ["ios", true, identity, owner, true],
+    ["android", true, identity, "http://127.0.0.1:3213", true],
+    ["android", true, "http://127.0.0.1:3212", identity, true],
+    ["android", true, "http://127.0.0.1:3210", owner, true],
+    ["android", true, identity, "http://localhost:3212", true],
+    ["android", true, identity, "http://10.0.2.2:3212", true],
+    ["android", true, identity, owner + "/", true],
+    ["android", true, identity, "http://192.168.1.2:3212", true],
+    ["android", true, "https://127.0.0.1:3211", owner, true],
+    ["android", null, identity, owner, true],
+    ["android", undefined, identity, owner, true],
+  ]) assert.equal(isolatedNativeDshOrigin(platform, physical, i, d, development), null);
 });

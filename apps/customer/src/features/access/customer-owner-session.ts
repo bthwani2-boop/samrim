@@ -6,7 +6,7 @@ import type { createCustomerNativeSession } from "./customer-native-session.ts";
 type Admission = (signal: AbortSignal) => Promise<{ enabled: boolean; session: VerifiedIdentitySession | null }>;
 export type NativeOwnerDependencies = {
   configuration: () => {
-    platform: string; isDevice: boolean | null | undefined;
+    platform: string; isDevice: boolean | null | undefined; development: boolean;
     identityOrigin: string | undefined; dshOrigin: string | undefined;
   };
   readAdmission: Admission;
@@ -97,8 +97,8 @@ export function createNativeCustomerOwner(dependencies: NativeOwnerDependencies)
     operation: (owner: string, bearer: string, actor: string, lifetime: AbortSignal) => Promise<T>,
   ) {
     return run(signal, mutation, async (lifetime, dispatch) => {
-      const { platform, isDevice, identityOrigin, dshOrigin } = dependencies.configuration();
-      const origin = isolatedNativeDshOrigin(platform, isDevice, identityOrigin, dshOrigin);
+      const { platform, isDevice, identityOrigin, dshOrigin, development } = dependencies.configuration();
+      const origin = isolatedNativeDshOrigin(platform, isDevice, identityOrigin, dshOrigin, development);
       if (origin === null) throw unavailable();
       const before = await verify(dependencies.readAdmission, lifetime, expected);
       const initialExpiry = requireLive(sessionExpiry(before));

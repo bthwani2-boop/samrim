@@ -1,21 +1,17 @@
 import { bindRouteForeground } from "@bthwani/device-readiness/route-foreground";
 import { listCurrentCustomerOrders, type OrderPreparation, readOrderPreparation } from "@bthwani/dsh";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
-import { isDevice } from "expo-device";
 import { Link, useFocusEffect } from "expo-router";
 import { useCallback, useRef, useState } from "react";
 import { AppState, Platform, Pressable, ScrollView, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { createNativeCustomerOwner } from "../access/customer-owner-session";
 import { readCustomerAdmission, withVerifiedNativeCustomerRead } from "../access/customer-session-transport";
+import { customerOwnerConfiguration } from "../access/owner-configuration";
 import { createOrderView, hiddenOrderView, type OrderReceipt, type OrderTarget, type OrderView } from "./order-view";
 
 const owner = createNativeCustomerOwner({
-  configuration: () => ({
-    platform: Platform.OS, isDevice,
-    identityOrigin: process.env.EXPO_PUBLIC_BTHWANI_ISOLATED_IDENTITY_ORIGIN,
-    dshOrigin: process.env.EXPO_PUBLIC_BTHWANI_ISOLATED_DSH_ORIGIN,
-  }),
+  configuration: () => customerOwnerConfiguration,
   readAdmission: readCustomerAdmission, withRead: withVerifiedNativeCustomerRead,
 });
 

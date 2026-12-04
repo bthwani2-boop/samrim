@@ -122,10 +122,11 @@ test("browser sends exact same-origin input and rejects changed identity", async
   assert.deepEqual(await readCheckoutReview(actorId, storeId, input, signal()), { kind: "signed-out" });
   assert.equal(state.calls.length, 2);
 });
-test("native origin is restricted to distinct exact emulator origins; read abort never admits a late receipt", async () => {
-  assert.equal(isolatedNativeDshOrigin("android", false, "http://10.0.2.2:3201", "http://10.0.2.2:3202"), "http://10.0.2.2:3202");
-  assert.equal(isolatedNativeDshOrigin("android", true, "http://10.0.2.2:3201", "http://10.0.2.2:3202"), null);
-  assert.equal(isolatedNativeDshOrigin("android", false, "http://10.0.2.2:3201", "http://10.0.2.2:3201"), null);
+test("native owner selection and read abort never admit a late receipt", async () => {
+  assert.equal(isolatedNativeDshOrigin("android", false, "http://10.0.2.2:3201", "http://10.0.2.2:3202", true), "http://10.0.2.2:3202");
+  assert.equal(isolatedNativeDshOrigin("android", true, "http://10.0.2.2:3201", "http://10.0.2.2:3202", true), null);
+  assert.equal(isolatedNativeDshOrigin("android", false, "http://10.0.2.2:3201", "http://10.0.2.2:3201", true), null);
+  assert.equal(isolatedNativeDshOrigin("android", true, "http://127.0.0.1:3211", "http://127.0.0.1:3212", true), "http://127.0.0.1:3212");
   const controller = new AbortController();
   const pending = runCheckoutReview(actorId, storeId, input, controller.signal, async () => new Promise(() => {}));
   controller.abort();
@@ -193,7 +194,7 @@ test("shared read preserves the admitted scalar input and rejects invalid destin
     ["android", false, "https://10.0.2.2:3201", "http://10.0.2.2:3202"],
     ["android", false, "http://10.0.2.2:3201", "http://127.0.0.1:3202"],
     ["android", false, "http://10.0.2.2:3201", "http://10.0.2.2:99999"],
-  ]) assert.equal(isolatedNativeDshOrigin(...args), null);
+  ]) assert.equal(isolatedNativeDshOrigin(...args, true), null);
   const mutable = { ...input };
   const expiresAt = Date.now() + 120000;
   const pending = runCheckoutReview(actorId, storeId, mutable, signal(), async submitted => {

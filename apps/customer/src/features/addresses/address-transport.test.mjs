@@ -212,7 +212,7 @@ test("browser requests use HttpOnly cookie boundary and bind Unicode actor and i
   assert.equal(f.calls.length, 6);
 });
 
-test("native adapter uses original SDK with isolated emulator admission and rejects detached results", async t => {
+test("native adapter uses original SDK with isolated native admission and rejects detached results", async t => {
   const f = await owners(t);
   const fetch = globalThis.fetch;
   const dsh = new URL(f.dshOrigin), identity = new URL(f.identityOrigin);
@@ -221,7 +221,7 @@ test("native adapter uses original SDK with isolated emulator admission and reje
   let current = session();
   let denyAfter = false, expireAfter = false;
   const binding = {
-    platform: "android", isDevice: false, identityOrigin, dshOrigin,
+    platform: "android", isDevice: false, development: true, identityOrigin, dshOrigin,
     readAdmission: async () => ({ enabled: true, session: current }),
     async withRead(lifetime, run, expected) {
       if (current.actorId !== expected) return { kind: "signed-out" };
@@ -320,7 +320,7 @@ test("native address reads distinguish Commerce refusal from actual Identity den
   const dshOrigin = `http://10.0.2.2:${new URL(f.dshOrigin).port}`;
   let revoked = false, readbacks = 0;
   const api = createNativeAddressTransport({
-    platform: "android", isDevice: false, identityOrigin, dshOrigin,
+    platform: "android", isDevice: false, development: true, identityOrigin, dshOrigin,
     readAdmission: async () => ({ enabled: true, session: session() }),
     async withRead(lifetime, run) {
       let outcome;
@@ -380,7 +380,7 @@ test("address BFF keeps Identity and operation-specific Commerce refusals separa
 
 test("native address operation admission rejects detached results and invalid inputs without dispatch", async () => {
   let current = session(), enabled = true, failure, result = { kind: "unavailable" }, calls = 0;
-  const config = { platform: "android", isDevice: false, identityOrigin: "http://10.0.2.2:18121", dshOrigin: "http://10.0.2.2:18122",
+  const config = { platform: "android", isDevice: false, development: true, identityOrigin: "http://10.0.2.2:18121", dshOrigin: "http://10.0.2.2:18122",
     readAdmission: async () => {
       if (failure) throw failure;
       return { enabled, session: current };

@@ -1,12 +1,10 @@
-import { isolatedNativeDshOrigin, readCurrentCustomerCheckoutComposition, recordCurrentCustomerCheckoutComposition } from "@bthwani/dsh";
-import { isDevice } from "expo-device";
-import { Platform } from "react-native";
+import { readCurrentCustomerCheckoutComposition, recordCurrentCustomerCheckoutComposition } from "@bthwani/dsh";
 import { withVerifiedNativeCustomerRead } from "../access/customer-session-transport";
+import { customerNativeDshOrigin } from "../access/owner-configuration";
 import { compositionOwnerFailure, createCompositionExchange } from "./checkout-composition-core";
 
 export const exchangeCheckoutComposition = createCompositionExchange(async (actor, operation, children, signal, dispatch) => {
-  const origin = isolatedNativeDshOrigin(Platform.OS, isDevice, process.env.EXPO_PUBLIC_BTHWANI_ISOLATED_IDENTITY_ORIGIN,
-    process.env.EXPO_PUBLIC_BTHWANI_ISOLATED_DSH_ORIGIN);
+  const origin = customerNativeDshOrigin;
   if (!origin) return { kind: "unavailable" };
   const verified = await withVerifiedNativeCustomerRead(signal, async bearer => {
     signal.throwIfAborted();

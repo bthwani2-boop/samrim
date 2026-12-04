@@ -33,7 +33,18 @@ function makeTheme(mode: "light" | "dark") {
   const shadow = (step: 0 | 1 | 2 | 3 | 4 | 5 | 6) =>
     alpha(source.shadowColor, shadowOpacities[mode][step]);
 
+  // Explicit semantic aliases retain the design-system as the sole color
+  // authority, including roles not expressible by the upstream neutral ramp.
+  const semantic = {
+    surface: source.surface,
+    "text-secondary": source.colorSecondary,
+    "interactive-text": source.interactiveText,
+    "action-soft": source.actionSoft,
+    "warning-text": source.warningText,
+    "danger-text": source.dangerText,
+  };
   return {
+    ...semantic,
     "color-1": ramp[0],
     "color-2": ramp[1],
     "color-3": ramp[2],

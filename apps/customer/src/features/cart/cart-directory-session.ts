@@ -95,6 +95,7 @@ export function createCartDirectoryTransport(admit: Admission, exchange: Exchang
 type NativeBinding = Readonly<{
   platform: string;
   physicalDevice: boolean;
+  development: boolean;
   identity: string | undefined;
   owner: string | undefined;
   readAdmission: Admission;
@@ -102,8 +103,8 @@ type NativeBinding = Readonly<{
 }>;
 
 export function createNativeCartDirectoryTransport(binding: NativeBinding) {
-  const { platform, physicalDevice, identity, owner, readAdmission, withRead } = binding;
-  const origin = isolatedNativeDshOrigin(platform, physicalDevice, identity, owner);
+  const { platform, physicalDevice, identity, owner, development, readAdmission, withRead } = binding;
+  const origin = isolatedNativeDshOrigin(platform, physicalDevice, identity, owner, development);
 
   // Even a failed DSH read passes through the native session's owner
   // readback, so a commerce refusal cannot impersonate Identity sign-out.

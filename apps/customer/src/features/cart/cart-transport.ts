@@ -1,10 +1,9 @@
 import {
-  type CustomerCartChange, DshCartError, isolatedNativeDshOrigin, readCurrentCustomerCart,
+  type CustomerCartChange, DshCartError, readCurrentCustomerCart,
   readCurrentCustomerCartMerchandiseEstimate, replaceCurrentCustomerCart,
 } from "@bthwani/dsh";
-import { isDevice } from "expo-device";
-import { Platform } from "react-native";
 import { readCustomerAdmission, withVerifiedNativeCustomerRead } from "../access/customer-session-transport";
+import { customerNativeDshOrigin } from "../access/owner-configuration";
 import { mutationRecoveryStorage } from "../mutation-recovery/recovery-storage";
 import { createCartTransport } from "./cart-transport-core";
 
@@ -12,8 +11,7 @@ export type { CartReadState, MerchandiseEstimateReadState } from "./cart-transpo
 
 async function execute<T>(actor: string, signal: AbortSignal,
   operation: (origin: string, bearer: string) => Promise<T>, actorOf: (value: T) => string): Promise<T> {
-  const target = isolatedNativeDshOrigin(Platform.OS, isDevice, process.env.EXPO_PUBLIC_BTHWANI_ISOLATED_IDENTITY_ORIGIN,
-    process.env.EXPO_PUBLIC_BTHWANI_ISOLATED_DSH_ORIGIN);
+  const target = customerNativeDshOrigin;
   if (target === null) throw new DshCartError(503, "OWNER_UNAVAILABLE");
   const result = await withVerifiedNativeCustomerRead(signal, async bearer => {
     try {

@@ -1,11 +1,11 @@
 import { DshPublicError } from "@bthwani/dsh";
-import { confirmMerchantAgreementDecision, isolatedNativeWltOrigin, recordIsolatedMerchantAgreementDecision, WltDecisionError } from "@bthwani/wlt";
+import { confirmMerchantAgreementDecision, recordIsolatedMerchantAgreementDecision, WltDecisionError } from "@bthwani/wlt";
 import { CryptoDigestAlgorithm, digestStringAsync, randomUUID } from "expo-crypto";
-import { isDevice } from "expo-device";
 import * as SecureStore from "expo-secure-store";
 import { Platform } from "react-native";
 import { withNativeMerchantSession } from "../access/admission-transport";
 import { requestMerchantOwnerDocument } from "../access/merchant-owner-web";
+import { merchantNativeConsentOrigin } from "../access/owner-configuration";
 import { withMutationRecoveryLock } from "../mutation-recovery/recovery-lock";
 import { type DecisionDraft, type MerchantDecision, submitAgreementDecision } from "./commercial-agreement-recovery";
 
@@ -23,9 +23,7 @@ const port = {
 
 async function send(actorId: string, storeId: string, command: MerchantDecision, signal: AbortSignal, admitted: () => boolean) {
   if (Platform.OS !== "web") {
-    const origin = isolatedNativeWltOrigin(Platform.OS, isDevice,
-      process.env.EXPO_PUBLIC_BTHWANI_ISOLATED_IDENTITY_ORIGIN,
-      process.env.EXPO_PUBLIC_BTHWANI_ISOLATED_WLT_ORIGIN, __DEV__, "merchant-consent");
+    const origin = merchantNativeConsentOrigin;
     if (!origin) throw new WltDecisionError("NOT_SENT", 503);
     await withNativeMerchantSession(signal, bearer => {
       if (!admitted()) throw new WltDecisionError("NOT_SENT", 403);

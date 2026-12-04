@@ -1,13 +1,13 @@
 import { DshPublicError, isPublicId } from "@bthwani/dsh";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
-import { type CommercialAgreementReview, isolatedNativeWltOrigin, parseCommercialAgreementReview, readOwnedMerchantCommercialAgreementReview, WltReadError } from "@bthwani/wlt";
-import { isDevice } from "expo-device";
+import { type CommercialAgreementReview, parseCommercialAgreementReview, readOwnedMerchantCommercialAgreementReview, WltReadError } from "@bthwani/wlt";
 import { useLayoutEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { Platform, Pressable, Text, TextInput, View } from "react-native";
 import MerchantCapabilityScreen from "../../components/merchant-capability-screen";
 import { withNativeMerchantSession } from "../access/admission-transport";
 import type { MerchantWorkspaceAccess } from "../access/entry-access";
 import { requestMerchantOwnerDocument } from "../access/merchant-owner-web.ts";
+import { merchantNativeWalletOrigin } from "../access/owner-configuration";
 import { createCommercialAgreementController } from "./commercial-agreement-controller";
 import { submitMerchantAgreementDecision } from "./commercial-agreement-decision";
 
@@ -17,9 +17,7 @@ async function readMerchantCommercialAgreement(actorId: string, storeId: string,
   if (!actorId || !isPublicId(storeId)) throw new WltReadError(400);
   signal.throwIfAborted();
   if (Platform.OS !== "web") {
-    const origin = isolatedNativeWltOrigin(Platform.OS, isDevice,
-      process.env.EXPO_PUBLIC_BTHWANI_ISOLATED_IDENTITY_ORIGIN,
-      process.env.EXPO_PUBLIC_BTHWANI_ISOLATED_WLT_ORIGIN, __DEV__, "read");
+    const origin = merchantNativeWalletOrigin;
     if (!origin) throw new WltReadError(503);
     return withNativeMerchantSession(signal, bearer =>
       readOwnedMerchantCommercialAgreementReview(origin, bearer, storeId, signal), actorId);

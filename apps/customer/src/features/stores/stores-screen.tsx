@@ -2,15 +2,17 @@ import { listMarketplaceOffers, listPublicStores, listPublicVerticals, type Mark
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { Link, useLocalSearchParams, useRouter } from "expo-router";
 import * as React from "react";
-import { ActivityIndicator, Pressable, ScrollView, Text, TextInput, View } from "react-native";
+import { ActivityIndicator, Pressable, ScrollView } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
+import { Button, Card, Input, Text, XStack, YStack } from "tamagui";
 import { formatExactYer } from "../../components/format-exact-yer";
+import { customerOwnerConfiguration } from "../access/owner-configuration";
 import { mergePublicPage, publicFailureCode, retainsPublicContinuation } from "../discovery/public-page";
 import ServiceCityScope from "../location/service-city-scope";
 import { capturePublicSearchDraft, INVALID_PUBLIC_SEARCH_MESSAGE, publicVerticalLabel, readStoreBrowseScope, serviceCityLabel } from "../location/serviceability";
 import { describeStoreOrderability } from "./orderability";
 
-const INITIAL_CITY = process.env.EXPO_PUBLIC_DSH_CITY_ID ?? "sanaa";
+const INITIAL_CITY = customerOwnerConfiguration.initialCity;
 type BrowseItem = PublicStore | MarketplaceOffer;
 type PageState = { scope: string; loading: boolean; loadingMore: boolean; items: BrowseItem[]; revision?: number; cursor?: string | undefined; error?: string | undefined };
 type VerticalState = { scope: string; loading: boolean; loadingMore: boolean; items: PublicVertical[]; revision?: number; cursor?: string | undefined; error?: string | undefined };
@@ -34,20 +36,19 @@ type Props = Readonly<{ variant?: "home" | "directory" }>;
 
 export default function PublicStoresScreen({ variant = "directory" }: Props) {
   const { theme } = useMobileAppearance();
-  const api = (process.env.EXPO_PUBLIC_DSH_API_URL ?? "");
+  const api = customerOwnerConfiguration.publicDshOrigin;
   const router = useRouter();
   const params = useLocalSearchParams<{ city?: string | string[]; q?: string | string[]; vertical?: string | string[]; mode?: string | string[]; chooseCity?: string | string[] }>();
   const { city: cityId, q: query, vertical = "", mode = "stores" } = readStoreBrowseScope(params, INITIAL_CITY);
   const chooseCity = params.chooseCity === "1";
   const [showCityPicker, setShowCityPicker] = React.useState(chooseCity);
-  const [showSearch, setShowSearch] = React.useState(!chooseCity && (variant === "directory" || Boolean(query)));
   const [draft, setDraft] = React.useState({ query, value: query });
   const draftQuery = draft.query === query ? draft.value : query;
   React.useEffect(() => {
     setDraft(previous => previous.query === query ? previous : { query, value: query });
   }, [query]);
   React.useEffect(() => {
-    if (chooseCity) { setShowCityPicker(true); setShowSearch(false); }
+    if (chooseCity) setShowCityPicker(true);
   }, [chooseCity]);
   const verticalScope = JSON.stringify([api, cityId]);
   const [verticalRetry, setVerticalRetry] = React.useState(0);
@@ -170,11 +171,6 @@ export default function PublicStoresScreen({ variant = "directory" }: Props) {
       });
     }
   };
-  const textStyle = { color: theme.color };
-  const buttonStyle = { paddingHorizontal: 12, paddingVertical: 8, minHeight: 44,
-    borderRadius: 10, borderWidth: 1, borderColor: theme.borderColor } as const;
-  const headerAction = { ...buttonStyle, justifyContent: "center",
-    alignItems: "center", backgroundColor: theme.surface } as const;
   const browseParams = { city: cityId, ...(mode === "offers" ? { mode } : {}), ...(query ? { q: query } : {}), ...(vertical ? { vertical } : {}) };
   const admittedDraft = normalizePublicSearch(draftQuery);
   const submitSearch = () => {
@@ -191,190 +187,135 @@ export default function PublicStoresScreen({ variant = "directory" }: Props) {
     setRetry(value => value + 1);
     setVerticalRetry(value => value + 1);
   };
+  const scrollRef = React.useRef<React.ComponentRef<typeof ScrollView>>(null);
+  const openCity = () => {
+    scrollRef.current?.scrollTo({ y: 0, animated: true });
+    setShowCityPicker(true);
+    if (chooseCity) router.setParams({ chooseCity: undefined });
+  };
+  const clearFilters = () => {
+    setDraft({ query, value: "" });
+    router.setParams({ q: undefined, vertical: undefined });
+  };
+  const resultTitle = mode === "offers" ? "المنتجات" : "المتاجر";
   return (
-    <SafeAreaView
-      edges={variant === "home" ? ["top", "left", "right"] : ["top", "bottom", "left", "right"]}
-      style={{ flex: 1, backgroundColor: theme.background }}
-    >
-      <View style={{ borderBottomWidth: 1, borderBottomColor: theme.borderColor, backgroundColor: theme.surface }}>
-        <View style={{ width: "100%", maxWidth: 1120, alignSelf: "center", paddingHorizontal: 16, paddingVertical: 8, gap: 8 }}>
-          <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-            <Text accessibilityRole="header" style={{ ...textStyle, fontSize: 22, fontWeight: "800" }}>
-              {variant === "home" ? "بثواني" : "متاجر بثواني"}
-            </Text>
-            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-              <Pressable accessibilityRole="button" accessibilityLabel={mode === "offers" ? "البحث عن منتج" : "البحث عن متجر"}
-                accessibilityState={{ expanded: showSearch }} style={headerAction}
-                onPress={() => {
-                  setShowSearch(value => !value);
-                  setShowCityPicker(false);
-                  if (chooseCity) router.setParams({ chooseCity: undefined });
-                }}>
-                <Text style={{ color: theme.interactiveText, fontWeight: "700" }}>بحث</Text>
-              </Pressable>
-              <Pressable testID="stores-refresh" accessibilityRole="button"
-                accessibilityLabel="تحديث المتاجر والتصنيفات" style={headerAction} onPress={refresh}>
-                <Text style={{ color: theme.interactiveText, fontWeight: "700" }}>تحديث</Text>
-              </Pressable>
-              <Link href="/notifications" asChild>
-                <Pressable accessibilityRole="link" style={headerAction}>
-                  <Text style={{ color: theme.interactiveText, fontWeight: "700" }}>الإشعارات</Text>
-                </Pressable>
-              </Link>
-            </View>
-          </View>
-          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 12, alignItems: "center" }}>
-            <Pressable accessibilityRole="button" accessibilityState={{ expanded: showCityPicker }}
-              accessibilityLabel={`تغيير مدينة التسوّق، ${serviceCityLabel(cityId)}`}
-              onPress={() => {
-                setShowCityPicker(value => !value);
-                setShowSearch(false);
-                if (chooseCity) router.setParams({ chooseCity: undefined });
-              }}
-              style={{ minHeight: 44, justifyContent: "center" }}>
-              <Text style={{ color: theme.interactiveText, fontWeight: "600" }}>
-                مدينة التسوّق: {serviceCityLabel(cityId)}
-              </Text>
-            </Pressable>
-            {variant === "directory" ? (
-              <Link href={{ pathname: "/", params: browseParams }} style={{ color: theme.interactiveText }}>الرئيسية</Link>
-            ) : null}
-            {query ? <Pressable accessibilityRole="button" style={{ minHeight: 44, justifyContent: "center" }}
-              onPress={() => { setDraft({ query, value: "" }); router.setParams({ q: undefined }); }}>
-              <Text style={{ color: theme.interactiveText }}>مسح البحث</Text>
-            </Pressable> : null}
-          </View>
-          {showCityPicker ? <ServiceCityScope key={api} origin={api} currentCity={cityId}
-            onApply={nextCity => {
+    <SafeAreaView edges={variant === "home" ? ["top", "left", "right"] : ["top", "bottom", "left", "right"]}
+      style={{ flex: 1, backgroundColor: theme.background }}>
+      <ScrollView ref={scrollRef} keyboardShouldPersistTaps="handled" contentContainerStyle={{ width: "100%", maxWidth: 1120, alignSelf: "center", padding: 16, gap: 16 }}>
+        <XStack justify="space-between" items="center" flexWrap="wrap" gap={8}>
+          <YStack flex={1} minW={140}>
+            <Text role="heading" fontSize={26} fontWeight="800" color="color">{variant === "home" ? "بثواني" : "تصفّح السوق"}</Text>
+            <Button variant="quiet" minH={44} h="auto" self="flex-start" px={0}
+              color="interactive-text" aria-label={`تغيير مدينة التسوّق، ${serviceCityLabel(cityId)}`}
+              aria-expanded={showCityPicker} onPress={openCity}>{`${serviceCityLabel(cityId)} ▾`}</Button>
+          </YStack>
+          <YStack items="flex-end">
+            <Link href="/notifications" asChild><Pressable accessibilityRole="link"><YStack minH={44} justify="center">
+              <Text fontWeight="600" color="interactive-text">الإشعارات</Text>
+            </YStack></Pressable></Link>
+            <Button testID="stores-refresh" variant="quiet" minH={44} color="interactive-text"
+              aria-label="تحديث المتاجر والتصنيفات" onPress={refresh}>تحديث</Button>
+          </YStack>
+        </XStack>
+        <Card p={14} gap={12} rounded={16} borderWidth={1} borderColor="border-color" backgroundColor="surface">
+          {showCityPicker ? <>
+            <Text role="heading" fontSize={18} fontWeight="700" color="color">اختر مدينة التسوّق</Text>
+            <ServiceCityScope key={api} origin={api} currentCity={cityId} onApply={nextCity => {
               if (nextCity !== cityId) router.setParams({ city: nextCity, vertical: undefined, chooseCity: undefined });
               else if (chooseCity) router.setParams({ chooseCity: undefined });
               setShowCityPicker(false);
-            }} /> : null}
-          {showSearch ? (
-            <View style={{ gap: 6 }}>
-              <View style={{ flexDirection: "row", gap: 8 }}>
-                {(["stores", "offers"] as const).map(value => <Pressable key={value} accessibilityRole="button" accessibilityState={{ selected: mode === value }} onPress={() => router.setParams({ mode: value === "offers" ? value : undefined })} style={{ ...buttonStyle, backgroundColor: mode === value ? theme.actionSoft : theme.surface }}><Text style={textStyle}>{value === "stores" ? "متاجر" : "منتجات"}</Text></Pressable>)}
-              </View>
-              <View style={{ flexDirection: "row", gap: 8 }}>
-                <TextInput testID="stores-search" accessibilityLabel={mode === "offers" ? "البحث باسم المنتج" : "البحث باسم المتجر"} placeholder={mode === "offers" ? "ابحث باسم المنتج" : "ابحث باسم المتجر"}
-                  placeholderTextColor={theme.colorSecondary} value={draftQuery}
-                  autoFocus={variant === "home" && !query}
-                  onChangeText={value => setDraft({ query, value: capturePublicSearchDraft(value) })}
-                  returnKeyType="search" onSubmitEditing={submitSearch}
-                  style={{ ...buttonStyle, flex: 1, minWidth: 0, color: theme.color }} />
-                <Pressable accessibilityRole="button" onPress={submitSearch}
-                  disabled={admittedDraft === null} accessibilityState={{ disabled: admittedDraft === null }}
-                  style={{ ...buttonStyle, justifyContent: "center", backgroundColor: theme.actionBackground }}>
-                  <Text style={{ color: theme.onAction, fontWeight: "700" }}>عرض النتائج</Text>
-                </Pressable>
-              </View>
-              {admittedDraft === null ? <Text testID="stores-search-error" accessibilityRole="alert"
-                style={{ ...textStyle, color: theme.dangerText }}>{INVALID_PUBLIC_SEARCH_MESSAGE}</Text> : null}
-            </View>
-          ) : null}
-          <View style={{ gap: 6 }}>
-            <Text accessibilityRole="header" style={{ color: theme.color, fontSize: 16, fontWeight: "700" }}>ماذا تريد أن تطلب؟</Text>
-            {visibleVerticals.loading ? <ActivityIndicator accessibilityLabel="جاري تحميل أنواع المتاجر" color={theme.actionBackground} /> : null}
-            <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
-              <Pressable testID="vertical-filter-clear" accessibilityRole="button"
-                accessibilityState={{ selected: !vertical }} accessibilityLabel="كل أنواع المتاجر"
-                onPress={() => router.setParams({ vertical: undefined })}
-                style={{ ...buttonStyle, backgroundColor: !vertical ? theme.actionSoft : theme.surface }}>
-                <Text style={{ color: !vertical ? theme.interactiveText : theme.color }}>الكل</Text>
-              </Pressable>
-              {visibleVerticals.items.map(item => (
-                <Pressable key={item.id} testID={`vertical-option-${item.id}`}
-                  accessibilityRole="button" accessibilityState={{ selected: vertical === item.id }}
-                  accessibilityLabel={`عرض متاجر ${publicVerticalLabel(item.id)}`}
-                  onPress={() => router.setParams({ vertical: item.id })}
-                  style={{ ...buttonStyle, backgroundColor: vertical === item.id ? theme.actionSoft : theme.surface }}>
-                  <Text style={{ color: vertical === item.id ? theme.interactiveText : theme.color }}>
-                    {publicVerticalLabel(item.id)} ({item.storeCount})
-                  </Text>
-                </Pressable>
-              ))}
-              {visibleVerticals.cursor && !visibleVerticals.error ? (
-                <Pressable testID="vertical-options-more" accessibilityRole="button"
-                  disabled={visibleVerticals.loadingMore} onPress={loadMoreVerticals} style={buttonStyle}>
-                  <Text style={{ color: theme.interactiveText }}>
-                    {visibleVerticals.loadingMore ? "جاري التحميل" : "أنواع أخرى"}
-                  </Text>
-                </Pressable>
-              ) : null}
-              {visibleVerticals.error ? (
-                <Pressable testID="vertical-options-retry" accessibilityRole="button"
-                  onPress={() => setVerticalRetry(value => value + 1)} style={buttonStyle}>
-                  <Text style={{ color: theme.interactiveText }}>تعذّر تحميل الأنواع — إعادة المحاولة</Text>
-                </Pressable>
-              ) : null}
-            </View>
-            {!visibleVerticals.loading && !visibleVerticals.error && visibleVerticals.items.length === 0
-              ? <Text style={{ color: theme.colorSecondary }}>لا توجد أنواع متاجر متاحة لهذه المدينة حاليًا.</Text> : null}
-          </View>
-        </View>
-      </View>
-      <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{
-        padding: 16, gap: 16, maxWidth: 1120, width: "100%", alignSelf: "center",
-      }}>
-        {variant === "home" ? (
-          <Link href={{ pathname: "/stores", params: browseParams }} asChild>
-            <Pressable accessibilityRole="link" style={{ minHeight: 44, justifyContent: "center" }}>
-              <Text style={{ color: theme.interactiveText, fontSize: 16, fontWeight: "700" }}>{mode === "offers" ? "جميع المنتجات" : "جميع المتاجر"}</Text>
-            </Pressable>
+            }} />
+            <Button variant="quiet" minH={44} color="interactive-text" onPress={() => { setShowCityPicker(false); }}>العودة للبحث</Button>
+          </> : <>
+            <Text role="heading" fontSize={20} fontWeight="700" color="color">ماذا تبحث عنه اليوم؟</Text>
+            <XStack gap={8} flexWrap="wrap">
+              {(["stores", "offers"] as const).map(value => <Button key={value} flex={1} variant="outlined" minH={44}
+                backgroundColor={mode === value ? "action-soft" : "surface"} color={mode === value ? "interactive-text" : "color"}
+                borderColor={mode === value ? "interactive-text" : "border-color"} aria-selected={mode === value}
+                onPress={() => { router.setParams({ mode: value === "offers" ? value : undefined }); }}>
+                {`${mode === value ? "✓ " : ""}${value === "stores" ? "متاجر" : "منتجات"}`}
+              </Button>)}
+            </XStack>
+            <YStack gap={8}>
+              <Input testID="stores-search" aria-label={mode === "offers" ? "البحث باسم المنتج" : "البحث باسم المتجر"}
+                placeholder={mode === "offers" ? "ابحث باسم المنتج" : "ابحث باسم المتجر"} placeholderTextColor="text-secondary"
+                value={draftQuery} onChangeText={value => setDraft({ query, value: capturePublicSearchDraft(value) })} returnKeyType="search"
+                onSubmitEditing={submitSearch} minH={48} color="color" borderColor="border-color" backgroundColor="background" />
+              <XStack gap={8} flexWrap="wrap">
+                <Button flex={1} minH={44} disabled={admittedDraft === null} backgroundColor="accent-background" color="accent-color"
+                  fontWeight="700" aria-disabled={admittedDraft === null} onPress={submitSearch}>عرض النتائج</Button>
+                {query ? <Button variant="quiet" minH={44} color="interactive-text" onPress={() => { setDraft({ query, value: "" }); router.setParams({ q: undefined }); }}>مسح البحث</Button> : null}
+              </XStack>
+              {admittedDraft === null ? <Text testID="stores-search-error" role="alert" color="danger-text">{INVALID_PUBLIC_SEARCH_MESSAGE}</Text> : null}
+            </YStack>
+          </>}
+        </Card>
+        <YStack gap={8}>
+          <Text role="heading" fontSize={18} fontWeight="700" color="color">تصفّح حسب النشاط</Text>
+          {visibleVerticals.loading ? <ActivityIndicator aria-label="جاري تحميل أنواع المتاجر" color={theme.actionBackground} /> : null}
+          <XStack flexWrap="wrap" gap={8}>
+            <Button testID="vertical-filter-clear" variant="outlined" minH={44} aria-selected={!vertical}
+              aria-label="كل أنواع المتاجر" color={!vertical ? "interactive-text" : "color"}
+              backgroundColor={!vertical ? "action-soft" : "surface"} onPress={() => router.setParams({ vertical: undefined })}>{!vertical ? "✓ الكل" : "الكل"}</Button>
+            {visibleVerticals.items.map(item => <Button key={item.id} testID={`vertical-option-${item.id}`} variant="outlined" minH={44}
+              aria-selected={vertical === item.id} aria-label={`عرض متاجر ${publicVerticalLabel(item.id)}`}
+              backgroundColor={vertical === item.id ? "action-soft" : "surface"} color={vertical === item.id ? "interactive-text" : "color"}
+              onPress={() => router.setParams({ vertical: item.id })}>{`${vertical === item.id ? "✓ " : ""}${publicVerticalLabel(item.id)} (${item.storeCount})`}</Button>)}
+            {visibleVerticals.cursor && !visibleVerticals.error ? <Button testID="vertical-options-more" variant="quiet" minH={44}
+              disabled={visibleVerticals.loadingMore} onPress={loadMoreVerticals}>{visibleVerticals.loadingMore ? "جاري التحميل" : "أنواع أخرى"}</Button> : null}
+          </XStack>
+          {visibleVerticals.error ? <Button testID="vertical-options-retry" variant="outlined" minH={44} color="interactive-text"
+            onPress={() => setVerticalRetry(value => value + 1)}>تعذّر تحميل الأنواع — إعادة المحاولة</Button> : null}
+          {!visibleVerticals.loading && !visibleVerticals.error && !visibleVerticals.items.length ? <Text color="text-secondary">لا توجد أنواع متاجر متاحة لهذه المدينة حاليًا.</Text> : null}
+        </YStack>
+        <XStack justify="space-between" items="center" flexWrap="wrap" gap={8}>
+          <Text role="heading" fontSize={20} fontWeight="700" color="color">{resultTitle}</Text>
+          <Link href={variant === "home" ? { pathname: "/stores", params: browseParams } : { pathname: "/", params: browseParams }} asChild>
+            <Pressable accessibilityRole="link"><YStack minH={44} justify="center">
+              <Text color="interactive-text" fontWeight="700">{variant === "home" ? `جميع ${resultTitle}` : "الرئيسية"}</Text>
+            </YStack></Pressable>
           </Link>
-        ) : null}
-        {visible.loading ? <ActivityIndicator accessibilityLabel={mode === "offers" ? "جارٍ تحميل المنتجات" : "جارٍ تحميل المتاجر"} color={theme.actionBackground} /> : null}
-        {!visible.loading && visible.items.length === 0 && !visible.error ? (
-          <View style={{ gap: 8 }}>
-            <Text testID="stores-empty" accessibilityLiveRegion="polite" style={textStyle}>
-              {mode === "offers" ? "لا توجد منتجات متاحة مطابقة لاختيارك." : query || vertical
-                ? "لا توجد متاجر مطابقة لاختيارك."
-                : "لا توجد متاجر منشورة لهذه المدينة حاليًا."}
-            </Text>
-            {query && vertical ? <Pressable testID="stores-clear-empty-filters" accessibilityRole="button"
-              onPress={() => { setDraft({ query, value: "" }); router.setParams({ q: undefined, vertical: undefined }); }}
-              style={{ ...buttonStyle, alignSelf: "flex-start" }}>
-              <Text style={{ color: theme.interactiveText }}>مسح البحث والتصنيف</Text>
-            </Pressable> : null}
-          </View>
-        ) : null}
-        {visible.items.map((store) => {
+        </XStack>
+        {visible.loading ? <ActivityIndicator aria-label={`جارٍ تحميل ${resultTitle}`} color={theme.actionBackground} /> : null}
+        {!visible.loading && !visible.items.length && !visible.error ? <Card p={18} gap={12} rounded={14} borderWidth={1} borderColor="border-color" backgroundColor="surface">
+          <Text fontSize={18} fontWeight="700" color="color">لا توجد نتائج حاليًا</Text>
+          <Text testID="stores-empty" aria-live="polite" color="text-secondary">
+            {mode === "offers" ? "لا توجد منتجات متاحة مطابقة لاختيارك." : query || vertical ? "لا توجد متاجر مطابقة لاختيارك." : "لا توجد متاجر منشورة لهذه المدينة حاليًا."}
+          </Text>
+          {query || vertical ? <Button testID="stores-clear-empty-filters" variant="outlined" minH={44} onPress={clearFilters}>مسح البحث والتصنيف</Button>
+            : <Button variant="outlined" minH={44} onPress={openCity}>اختيار مدينة أخرى</Button>}
+        </Card> : null}
+        {visible.items.map(store => {
           if ("offer" in store) {
             const { offer, storeName } = store;
             return <Link key={offer.id} href={{ pathname: "/store/[id]", params: { ...browseParams, id: offer.storeId, offer: offer.id } }} asChild>
-              <Pressable testID={`marketplace-offer-${offer.id}`} accessibilityRole="link"
-                style={{ backgroundColor: theme.surface, borderColor: theme.borderColor, borderWidth: 1, borderRadius: 12, padding: 14, gap: 6 }}>
-                <Text style={{ ...textStyle, fontSize: 19, fontWeight: "600" }}>{offer.name}</Text>
-                <Text style={{ color: theme.colorSecondary }}>{storeName}</Text>
-                <Text style={textStyle}>{formatExactYer(String(offer.priceYer))} ريال يمني — سعر عرض</Text>
+              <Pressable testID={`marketplace-offer-${offer.id}`} accessibilityRole="link">
+                <Card p={14} gap={8} rounded={14} borderWidth={1} borderColor="border-color" backgroundColor="surface">
+                  <Text fontSize={18} fontWeight="700" color="color">{offer.name}</Text>
+                  <Text color="text-secondary">{storeName}</Text>
+                  <Text fontWeight="700" color="color">{`${formatExactYer(String(offer.priceYer))} ريال يمني — سعر عرض`}</Text>
+                </Card>
               </Pressable>
             </Link>;
           }
           const availability = describeStoreOrderability(store);
-          return (
-            <Link key={store.id} href={{ pathname: "/store/[id]", params: { ...browseParams, id: store.id } }} asChild>
-              <Pressable testID={`store-${store.id}`} accessibilityRole="link"
-                accessibilityLabel={`عرض المتجر ${store.name}`}
-                style={{ backgroundColor: theme.surface, borderColor: theme.borderColor, borderWidth: 1,
-                  borderRadius: 12, padding: 14, gap: 6 }}>
-                <Text style={{ ...textStyle, fontSize: 19, fontWeight: "600" }}>{store.name}</Text>
-                <Text testID={`availability-status-${store.id}`} style={{ ...textStyle, color: theme.warningText }}>{availability.headline}</Text>
-                {store.orderabilityStatus === "OPEN_FOR_ORDERS" ? (
-                  <Text style={{ ...textStyle, color: theme.colorSecondary }}>{availability.detail}</Text>
-                ) : null}
-              </Pressable>
-            </Link>
-          );
+          return <Link key={store.id} href={{ pathname: "/store/[id]", params: { ...browseParams, id: store.id } }} asChild>
+            <Pressable testID={`store-${store.id}`} accessibilityRole="link" aria-label={`عرض المتجر ${store.name}`}>
+              <Card p={14} gap={8} rounded={14} borderWidth={1} borderColor="border-color" backgroundColor="surface">
+                <Text fontSize={19} fontWeight="700" color="color">{store.name}</Text>
+                <Text color="text-secondary">{publicVerticalLabel(store.verticalId)}</Text>
+                <Text testID={`availability-status-${store.id}`} color="warning-text">{availability.headline}</Text>
+                {store.orderabilityStatus === "OPEN_FOR_ORDERS" ? <Text color="text-secondary">{availability.detail}</Text> : null}
+                <Text color="interactive-text" fontWeight="700">تصفّح المتجر</Text>
+              </Card>
+            </Pressable>
+          </Link>;
         })}
-        {visible.error ? <View style={{ gap: 8, backgroundColor: theme.surface, borderRadius: 12, padding: 16 }}>
-          <Text testID="stores-error" accessibilityRole="alert" style={{ ...textStyle, color: theme.dangerText }}>{message(visible.error)}</Text>
-          {visible.error !== "DSH_ENDPOINT_NOT_CONFIGURED" ? <Pressable accessibilityRole="button" onPress={() => setRetry((v) => v + 1)} style={{ ...buttonStyle, alignSelf: "flex-start" }}>
-            <Text style={{ color: theme.interactiveText, textAlign: "center" }}>إعادة المحاولة</Text>
-          </Pressable> : null}
-        </View> : null}
-        {visible.cursor && !visible.error ? <Pressable accessibilityRole="button" disabled={visible.loadingMore} onPress={loadMore} style={buttonStyle}>
-          <Text style={{ color: theme.interactiveText, textAlign: "center" }}>{visible.loadingMore ? "جارٍ التحميل" : "عرض المزيد"}</Text>
-        </Pressable> : null}
+        {visible.error ? <Card p={16} gap={8} backgroundColor="surface" rounded={12}>
+          <Text testID="stores-error" role="alert" color="danger-text">{message(visible.error)}</Text>
+          {visible.error !== "DSH_ENDPOINT_NOT_CONFIGURED" ? <Button variant="outlined" minH={44} onPress={() => setRetry(value => value + 1)}>إعادة المحاولة</Button> : null}
+        </Card> : null}
+        {visible.cursor && !visible.error ? <Button variant="outlined" minH={44} disabled={visible.loadingMore} onPress={loadMore}>{visible.loadingMore ? "جارٍ التحميل" : "عرض المزيد"}</Button> : null}
       </ScrollView>
     </SafeAreaView>
   );

@@ -4,6 +4,7 @@ import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { useFocusEffect } from "expo-router";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AppState, Platform, Pressable, Share, Text, View } from "react-native";
+import { customerOwnerConfiguration } from "../access/owner-configuration";
 import { createStorefrontShareAction, type StoreShareState } from "./store-share";
 
 export default function StoreShareButton({ storeId, offerId, ownerOrigin }: Readonly<{
@@ -15,7 +16,7 @@ export default function StoreShareButton({ storeId, offerId, ownerOrigin }: Read
   const [state, setState] = useState<StoreShareState>("idle");
   const action = useRef<ReturnType<typeof createStorefrontShareAction> | null>(null);
   const focused = useRef(false);
-  const origin = process.env.EXPO_PUBLIC_BTHWANI_CUSTOMER_WEB_ORIGIN ??
+  const origin = customerOwnerConfiguration.customerWebOrigin ??
     (Platform.OS === "web" && typeof window !== "undefined" ? window.location.origin : "");
 
   useFocusEffect(useCallback(() => {

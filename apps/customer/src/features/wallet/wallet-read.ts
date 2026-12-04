@@ -1,9 +1,8 @@
 import {
-  isolatedNativeWltOrigin, readCurrentCustomerOrderPaymentAllocation, readCurrentCustomerWallet, readCurrentCustomerWalletTransactions,
+  readCurrentCustomerOrderPaymentAllocation, readCurrentCustomerWallet, readCurrentCustomerWalletTransactions,
 } from "@bthwani/wlt";
-import { isDevice } from "expo-device";
-import { Platform } from "react-native";
 import { withVerifiedNativeCustomerRead } from "../access/customer-session-transport";
+import { customerNativeWalletOrigin } from "../access/owner-configuration";
 import { orderPaymentQuery } from "./order-payment-selector";
 import { readNativeFinance as readBoundFinance } from "./wallet-read-lifetime";
 
@@ -11,9 +10,7 @@ async function readNativeFinance<T extends { actorId: string }>(
   signal: AbortSignal, read: (origin: string, bearer: string, lifetime: AbortSignal, actorId: string) => Promise<T>, expectedActorId?: string,
 ) {
   signal.throwIfAborted();
-  const origin = isolatedNativeWltOrigin(Platform.OS, isDevice,
-    process.env.EXPO_PUBLIC_BTHWANI_ISOLATED_IDENTITY_ORIGIN,
-    process.env.EXPO_PUBLIC_BTHWANI_ISOLATED_WLT_ORIGIN, __DEV__, "read");
+  const origin = customerNativeWalletOrigin;
   if (!origin) return { kind: "unavailable" } as const;
   return readBoundFinance(withVerifiedNativeCustomerRead, signal, (bearer, lifetime, actorId) => read(origin, bearer, lifetime, actorId), expectedActorId);
 }

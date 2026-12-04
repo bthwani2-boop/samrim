@@ -6,6 +6,7 @@ import { Link, useFocusEffect, useLocalSearchParams } from "expo-router";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AppState, Platform, Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
+import { customerOwnerConfiguration } from "../access/owner-configuration";
 import ServiceCityScope from "../location/service-city-scope";
 import { serviceCityLabel } from "../location/serviceability";
 import { mutationRecoveryStorage } from "../mutation-recovery/recovery-storage";
@@ -258,7 +259,7 @@ export default function AddressesScreen() {
           <Text style={{color:theme.color,fontWeight:"700"}}>{draft.expectedVersion?"تعديل العنوان":"عنوان جديد"}</Text>
           <Text style={{color:theme.color}}>مدينة الخدمة</Text>
           {draft.cityId?<Text style={{color:theme.colorSecondary}}>المدينة المختارة: {serviceCityLabel(draft.cityId)}</Text>:null}
-          <ServiceCityScope origin={(process.env.EXPO_PUBLIC_DSH_API_URL ?? "")} currentCity={draft.cityId} disabled={busy||recoveryBlocked}
+          <ServiceCityScope origin={customerOwnerConfiguration.publicDshOrigin} currentCity={draft.cityId} disabled={busy||recoveryBlocked}
             onApply={city=>updateDraft(old=>old?{...old,cityId:city}:null)}/>
           {field("label","اسم العنوان",80)}{field("details","تفاصيل الوصول",300)}
           {field("latitude","خط العرض",24)}{field("longitude","خط الطول",24)}

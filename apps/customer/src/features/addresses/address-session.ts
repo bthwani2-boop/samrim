@@ -6,6 +6,7 @@ type Admission = (signal: AbortSignal) => Promise<{ enabled: boolean; session: V
 type NativeBinding = Readonly<{
   platform: string;
   isDevice: boolean;
+  development: boolean;
   identityOrigin: string | undefined;
   dshOrigin: string | undefined;
   readAdmission: Admission;
@@ -82,7 +83,7 @@ export async function runAddressOperation<T>(signal: AbortSignal, kind: AddressO
 
 // Native entry binds the actual platform and existing Identity session owner.
 export function createNativeAddressTransport(binding: NativeBinding) {
-  const { platform, isDevice, identityOrigin, dshOrigin, readAdmission, withRead } = binding;
+  const { platform, isDevice, identityOrigin, dshOrigin, development, readAdmission, withRead } = binding;
   function verifyAddressSession(signal: AbortSignal, actor?: string) {
     return runAddressOperation(signal, "session", lifetime => verifyAddressActor(readAdmission, lifetime, actor));
   }
@@ -90,7 +91,7 @@ export function createNativeAddressTransport(binding: NativeBinding) {
   async function execute<T extends { actorId: string }>(signal: AbortSignal, expected: string | undefined, kind: AddressOperation,
     operation: (origin: string, bearer: string, actor: string, lifetime: AbortSignal) => Promise<T>) {
     return runAddressOperation(signal, kind, async (lifetime, dispatch) => {
-      const origin = isolatedNativeDshOrigin(platform, isDevice, identityOrigin, dshOrigin);
+      const origin = isolatedNativeDshOrigin(platform, isDevice, identityOrigin, dshOrigin, development);
       if (origin === null) throw addressUnavailable();
       const before = await verifyAddressActor(readAdmission, lifetime, expected);
       // The canonical native session owner revalidates even rejected callbacks.

@@ -20,13 +20,13 @@ const expectedRamp = {
   ],
 };
 
-test("Tamagui v6 uses only the admitted roots and the complete upstream key grammar", () => {
+test("Tamagui v6 uses only the admitted roots and the upstream key grammar and explicit owner-derived semantic roles", () => {
   assert.deepEqual(Object.keys(tamaguiConfig.themes).sort(), ["dark", "light"]);
   for (const mode of ["light", "dark"]) {
     // createTamagui merges absolute color tokens into each resolved theme.
-    // The two owner-derived absolutes are allowed; no other key can leak in.
+    // Only the two absolutes and the explicit owner-derived semantic aliases are admitted.
     assert.deepEqual(Object.keys(tamaguiConfig.themes[mode]).sort(),
-      [...Object.keys(defaultConfig.themes[mode]), "black", "white"].sort());
+      [...Object.keys(defaultConfig.themes[mode]), "black", "white", "surface", "text-secondary", "interactive-text", "action-soft", "warning-text", "danger-text"].sort());
     assert.equal(value(tamaguiConfig.themes[mode].white), brandRoots.surfaceBase);
     assert.equal(value(tamaguiConfig.themes[mode].black), colorRoles.shadowBase);
   }
@@ -37,6 +37,12 @@ for (const mode of ["light", "dark"]) {
     const source = themes[mode];
     const actual = tamaguiConfig.themes[mode];
     const roles = {
+      surface: source.surface,
+      "text-secondary": source.colorSecondary,
+      "interactive-text": source.interactiveText,
+      "action-soft": source.actionSoft,
+      "warning-text": source.warningText,
+      "danger-text": source.dangerText,
       background: source.background,
       "background-hover": source.surfaceRaised,
       "background-press": source.surfaceInset,

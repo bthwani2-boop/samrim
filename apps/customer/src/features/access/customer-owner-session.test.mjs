@@ -9,7 +9,7 @@ const expiresAt = now + 1000;
 const proof = () => ({ actorId, role: "customer", sessionExpiresAt: new Date(expiresAt).toISOString() });
 const admission = async () => ({ enabled: true, session: proof() });
 const signal = () => new AbortController().signal;
-const config = () => ({ platform: "android", isDevice: false,
+const config = () => ({ platform: "android", isDevice: false, development: true,
   identityOrigin: "http://10.0.2.2:18111", dshOrigin: "http://10.0.2.2:18112" });
 const path = "/api/customer-auth/favorite-stores";
 const parse = (value, actor) => { assert.equal(value.actorId, actor); return value; };

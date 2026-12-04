@@ -1,15 +1,10 @@
 import { isNotificationId, listActorNotifications, markActorNotificationRead } from "@bthwani/dsh";
-import { isDevice } from "expo-device";
-import { Platform } from "react-native";
 import { createNativeCustomerOwner, ownerInvalid } from "../access/customer-owner-session";
 import { readCustomerAdmission, withVerifiedNativeCustomerRead } from "../access/customer-session-transport";
+import { customerOwnerConfiguration } from "../access/owner-configuration";
 
 const owner = createNativeCustomerOwner({
-  configuration: () => ({
-    platform: Platform.OS, isDevice,
-    identityOrigin: process.env.EXPO_PUBLIC_BTHWANI_ISOLATED_IDENTITY_ORIGIN,
-    dshOrigin: process.env.EXPO_PUBLIC_BTHWANI_ISOLATED_DSH_ORIGIN,
-  }),
+  configuration: () => customerOwnerConfiguration,
   readAdmission: readCustomerAdmission, withRead: withVerifiedNativeCustomerRead,
 });
 

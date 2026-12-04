@@ -4,12 +4,13 @@ import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { Link, useFocusEffect } from "expo-router";
 import { useCallback, useRef, useState } from "react";
 import { AppState, Platform, Pressable, Text, View } from "react-native";
+import { customerOwnerConfiguration } from "../access/owner-configuration";
 import { readFavoriteStore, readFavoriteStores, verifyFavoriteSession, writeFavoriteStore } from "./favorite-stores-transport";
 
 import { createFavoriteStoresView, emptyFavoriteStoresView } from "./favorite-stores-view";
 
 async function publicDetails(ids: readonly string[], signal: AbortSignal): Promise<PublicStore[]> {
-  const origin = (process.env.EXPO_PUBLIC_DSH_API_URL ?? "");
+  const origin = customerOwnerConfiguration.publicDshOrigin;
   const rows = await Promise.all(ids.map(async id => {
     try { return await getPublicStore(origin, id, signal); }
     catch (error) { if (error instanceof DshPublicError && error.status === 404) return null; throw error; }

@@ -1,12 +1,10 @@
-import { isolatedNativeDshOrigin, listCurrentCustomerCheckoutIntents, readCurrentCustomerCheckoutIntent, recordCurrentCustomerCheckoutIntent } from "@bthwani/dsh";
-import { isDevice } from "expo-device";
-import { Platform } from "react-native";
+import { listCurrentCustomerCheckoutIntents, readCurrentCustomerCheckoutIntent, recordCurrentCustomerCheckoutIntent } from "@bthwani/dsh";
 import { withVerifiedNativeCustomerRead } from "../access/customer-session-transport";
+import { customerNativeDshOrigin } from "../access/owner-configuration";
 import { createCheckoutIntentTransport, intentFailure } from "./checkout-intent-transport-core";
 
 export const { recordCheckoutIntent, readCheckoutIntent, listCheckoutIntents } = createCheckoutIntentTransport(async (actor, store, operation, input, signal, dispatch, directory) => {
-  const origin = isolatedNativeDshOrigin(Platform.OS, isDevice, process.env.EXPO_PUBLIC_BTHWANI_ISOLATED_IDENTITY_ORIGIN,
-    process.env.EXPO_PUBLIC_BTHWANI_ISOLATED_DSH_ORIGIN);
+  const origin = customerNativeDshOrigin;
   if (!origin) return { kind: "unavailable" };
   const verified = await withVerifiedNativeCustomerRead(signal, async bearer => {
     try {

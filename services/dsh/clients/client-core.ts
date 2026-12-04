@@ -48,19 +48,29 @@ export function isIsolatedDshOrigin(value: unknown, audience: "ip-only" | "local
   } catch { return false; }
 }
 
-/** Native emulator access requires distinct, canonical Identity and DSH origins. */
+/** Native isolated-development owner selection. The fixed loopback pair is
+ * the same-port ADB reverse topology on a physical device or emulator.
+ * The emulator host alias requires positive emulator evidence.
+ * Selecting an endpoint never grants actor or operation authority.
+ */
 export function isolatedNativeDshOrigin(
   platform: string,
   physical: boolean | null | undefined,
   identity: string | undefined,
   owner: string | undefined,
+  development: boolean,
 ): string | null {
-  if (platform !== "android" || physical !== false) return null;
+  if (platform !== "android" || development !== true ||
+      (physical !== true && physical !== false)) return null;
   const identityOrigin = isolatedIdentityStorageOrigin(identity, "http");
   if (identityOrigin === null || !isIsolatedDshOrigin(owner)) return null;
   const identityAddress = new URL(identityOrigin);
   const ownerAddress = new URL(owner);
-  return identityAddress.hostname === "10.0.2.2" && ownerAddress.hostname === "10.0.2.2" &&
+  if (identityAddress.hostname === "127.0.0.1" &&
+      identityAddress.port === "3211" && ownerAddress.hostname === "127.0.0.1" &&
+      ownerAddress.port === "3212") return owner;
+  return physical === false && identityAddress.hostname === "10.0.2.2" &&
+    ownerAddress.hostname === "10.0.2.2" &&
     identityAddress.port !== ownerAddress.port ? owner : null;
 }
 

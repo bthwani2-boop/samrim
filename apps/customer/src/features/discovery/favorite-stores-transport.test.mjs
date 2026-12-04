@@ -193,7 +193,7 @@ test("browser adapter binds actor, uses same-origin cookie requests and discards
 });
 
 
-test("native adapter uses the canonical SDK, denies physical devices and requires readback after uncertainty", async t => {
+test("native adapter uses the canonical SDK, denies the emulator alias on physical devices and requires readback after uncertainty", async t => {
   const f = await owners(t);
   const originalFetch = globalThis.fetch;
   const target = new URL(f.dshOrigin);
@@ -202,7 +202,7 @@ test("native adapter uses the canonical SDK, denies physical devices and require
   let denyAfter = false;
   let shorterExpiry;
   const config = {
-    platform: "android", isDevice: false,
+    platform: "android", isDevice: false, development: true,
     identityOrigin: `http://10.0.2.2:${identity.port}`,
     dshOrigin: `http://10.0.2.2:${target.port}`,
   };
@@ -250,7 +250,7 @@ test("native session verification has an interruptible lifetime even when its co
   let resolve;
   const pending = new Promise(r => { resolve = r; });
   const api = createNativeFavoriteStores({
-    configuration: () => ({ platform: "android", isDevice: false, identityOrigin: "http://10.0.2.2:18111", dshOrigin: "http://10.0.2.2:18112" }),
+    configuration: () => ({ platform: "android", isDevice: false, development: true, identityOrigin: "http://10.0.2.2:18111", dshOrigin: "http://10.0.2.2:18112" }),
     readAdmission: () => pending,
     withRead: async () => assert.fail("no owner dispatch"),
   });
@@ -267,7 +267,7 @@ test("native adapter does not extend a shorter initial verified session lease", 
   const current = session();
   const initial = Date.parse(current.sessionExpiresAt);
   const api = createNativeFavoriteStores({
-    configuration: () => ({ platform: "android", isDevice: false,
+    configuration: () => ({ platform: "android", isDevice: false, development: true,
       identityOrigin: `http://10.0.2.2:${new URL(f.identityOrigin).port}`,
       dshOrigin: `http://10.0.2.2:${new URL(f.dshOrigin).port}` }),
     readAdmission: async () => ({ enabled: true, session: current }),
@@ -356,7 +356,7 @@ test("native favorite reads normalize DSH refusal after verified session readbac
   const dshOrigin = "http://10.0.2.2:" + new URL(f.dshOrigin).port;
   let reads = 0;
   const api = createNativeFavoriteStores({
-    configuration: () => ({ platform: "android", isDevice: false,
+    configuration: () => ({ platform: "android", isDevice: false, development: true,
       identityOrigin: "http://10.0.2.2:" + new URL(f.identityOrigin).port, dshOrigin }),
     readAdmission: async () => ({ enabled: true, session: session() }),
     async withRead(lifetime, run) {
@@ -403,7 +403,7 @@ test("favorite routes reject invalid configuration and distinguish detached or m
 });
 
 test("native favorite admission rejects invalid selectors, unavailable Identity and unbound results", async () => {
-  let config = { platform: "android", isDevice: false, identityOrigin: "http://10.0.2.2:18111", dshOrigin: "http://10.0.2.2:18112" };
+  let config = { platform: "android", isDevice: false, development: true, identityOrigin: "http://10.0.2.2:18111", dshOrigin: "http://10.0.2.2:18112" };
   let state = { enabled: true, session: session() };
   let identityError;
   let outcome = { kind: "unavailable" };

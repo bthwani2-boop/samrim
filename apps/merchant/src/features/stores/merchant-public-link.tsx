@@ -3,6 +3,7 @@ import * as Clipboard from "expo-clipboard";
 import { useLayoutEffect, useMemo, useSyncExternalStore } from "react";
 import { Linking, Platform, Pressable, Share, Text, View } from "react-native";
 import type { MerchantWorkspaceAccess } from "../access/entry-access";
+import { merchantOwnerConfiguration } from "../access/owner-configuration";
 import { createMerchantPublicLinkController, type SharingAction } from "./merchant-public-link-controller";
 import { readMerchantPublicLink } from "./store-profile-transport";
 
@@ -44,8 +45,8 @@ export default function MerchantPublicLink({ access, actorId, storeId, published
   offer?: Readonly<{ id: string; variantId: string }>;
 }>) {
   const { theme } = useMobileAppearance();
-  const origin = process.env.EXPO_PUBLIC_BTHWANI_CUSTOMER_WEB_ORIGIN;
-  const dshOrigin = process.env.EXPO_PUBLIC_BTHWANI_ISOLATED_DSH_ORIGIN ?? "";
+  const origin = merchantOwnerConfiguration.customerWebOrigin;
+  const dshOrigin = merchantOwnerConfiguration.dshOrigin ?? "";
   const native = Platform.OS === "android" || Platform.OS === "ios";
   const offerPresent = Boolean(offer), offerId = offer?.id ?? "", variantId = offer?.variantId ?? "";
   const target = offerPresent ? "العرض" : "المتجر";
@@ -53,7 +54,7 @@ export default function MerchantPublicLink({ access, actorId, storeId, published
     actorId, storeId, customerOrigin: origin, dshOrigin,
     ...(offerPresent ? { offer: { id: offerId, variantId } } : {}),
   }, published, native, readMerchantPublicLink, deliverPublicLink),
-  [actorId, storeId, origin, dshOrigin, offerPresent, offerId, variantId, published, native]);
+  [actorId, storeId, dshOrigin, offerPresent, offerId, variantId, published, native]);
   const visible = useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getServerSnapshot);
   useLayoutEffect(() => controller.bindWorkspace(access), [controller, access]);
   if (!visible.foreground) return null;

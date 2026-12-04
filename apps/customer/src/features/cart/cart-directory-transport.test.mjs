@@ -368,7 +368,7 @@ test("native directory binding reuses actual SDK HTTP and preserves Identity rea
   let mode = "ready";
   let readbacks = 0;
   const binding = {
-    platform:"android",physicalDevice:false,identity:"http://10.0.2.2:3201",owner:nativeOrigin,
+    platform:"android",physicalDevice:false,development:true,identity:"http://10.0.2.2:3201",owner:nativeOrigin,
     readAdmission:async current => ({enabled:true,session:await readVerifiedIdentitySession(f.identity,token,current)}),
     withRead:async (current, read, expected) => {
       if(mode === "unavailable") return {kind:"unavailable"};
@@ -397,7 +397,7 @@ test("native directory binding reuses actual SDK HTTP and preserves Identity rea
   mode="unavailable";
   await assert.rejects(transport.readVerifiedCartDirectory(signal()),{code:"OWNER_UNAVAILABLE"});
   for(const override of [
-    {platform:"ios"}, {physicalDevice:true}, {identity:undefined}, {owner:undefined},
+    {platform:"ios"}, {physicalDevice:true}, {development:false}, {identity:undefined}, {owner:undefined},
     {identity:"http://localhost:3201"}, {owner:"https://10.0.2.2:3202"},
     {owner:"http://10.0.2.2:3201"}, {owner:"http://10.0.2.2:99999"},
   ]) {
