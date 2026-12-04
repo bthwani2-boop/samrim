@@ -33,15 +33,15 @@ type testStore struct {
 	err       error
 }
 
-func (s *testStore) List(_ context.Context, a, id string) (Page, error) {
+func (s *testStore) List(_ context.Context, a identityaccess.VerifiedActor, id string, _ bool) (Page, error) {
 	s.calls++
-	s.actor, s.id = a, id
-	return Page{ActorID: a, Items: []Item{}}, s.err
+	s.actor, s.id = a.Subject, id
+	return Page{ActorID: a.Subject, Items: []Item{}}, s.err
 }
-func (s *testStore) MarkRead(_ context.Context, a, id string) (Receipt, error) {
+func (s *testStore) MarkRead(_ context.Context, a identityaccess.VerifiedActor, id string) (Receipt, error) {
 	s.calls++
-	s.actor, s.id = a, id
-	return Receipt{ActorID: a, ID: id, Read: true}, s.err
+	s.actor, s.id = a.Subject, id
+	return Receipt{ActorID: a.Subject, ID: id, Read: true}, s.err
 }
 func TestInboxBoundary(t *testing.T) {
 	a := identityaccess.VerifiedActor{Subject: "recipient-a", Role: identityaccess.CustomerRole}
@@ -68,6 +68,9 @@ func TestInboxBoundary(t *testing.T) {
 		{"query empty", "GET", InboxPath + "?", "", "Bearer " + testfixture.Bearer("valid"), nil, nil, 400, 0, "INVALID_REQUEST"},
 		{"actor selector", "GET", InboxPath + "?actorId=recipient-b", "", "Bearer " + testfixture.Bearer("valid"), nil, nil, 400, 0, "INVALID_REQUEST"},
 		{"duplicate", "GET", InboxPath + "?after=captain-standing-2&after=captain-standing-3", "", "Bearer " + testfixture.Bearer("valid"), nil, nil, 400, 0, "INVALID_REQUEST"},
+		{"readiness requested", "GET", InboxPath + "?includeOrderReadiness=1", "", "Bearer " + testfixture.Bearer("valid"), []identityaccess.VerifiedActor{a, a}, nil, 200, 1, "recipient-a"},
+		{"invalid readiness selector", "GET", InboxPath + "?includeOrderReadiness=true", "", "Bearer " + testfixture.Bearer("valid"), nil, nil, 400, 0, "INVALID_REQUEST"},
+		{"ack with readiness selector", "POST", InboxPath + "/captain-standing-2/read?includeOrderReadiness=1", "", "Bearer " + testfixture.Bearer("valid"), nil, nil, 400, 0, "INVALID_REQUEST"},
 		{"bad version", "POST", InboxPath + "/captain-standing-1/read", "", "Bearer " + testfixture.Bearer("valid"), nil, nil, 404, 0, "NOT_FOUND"},
 		{"body", "POST", InboxPath + "/captain-standing-2/read", "{}", "Bearer " + testfixture.Bearer("valid"), nil, nil, 400, 0, "INVALID_REQUEST"},
 		{"method", "PUT", InboxPath, "", "Bearer " + testfixture.Bearer("valid"), nil, nil, 405, 0, "METHOD_NOT_ALLOWED"},

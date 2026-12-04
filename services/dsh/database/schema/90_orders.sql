@@ -38,3 +38,20 @@ CREATE TRIGGER order_transition_immutable BEFORE UPDATE OR DELETE ON __SCHEMA__.
 FOR EACH ROW EXECUTE FUNCTION __SCHEMA__.reject_operational_audit_rewrite();
 CREATE TRIGGER order_transition_no_truncate BEFORE TRUNCATE ON __SCHEMA__.order_transitions
 FOR EACH STATEMENT EXECUTE FUNCTION __SCHEMA__.reject_operational_audit_rewrite();
+
+-- A ready transition is terminal in the preparation chain. Its single inbox
+-- intent belongs to the purchaser frozen by checkout, including OTHER orders.
+CREATE FUNCTION __SCHEMA__.project_order_ready_notification() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $intent$
+BEGIN
+    INSERT INTO __SCHEMA__.actor_notifications(recipient_actor_id,event_id,kind,occurred_at)
+        SELECT i.actor_id,'order-ready-'||substring(NEW.order_id FROM 7),'ORDER_READY',NEW.occurred_at
+        FROM __SCHEMA__.orders AS o JOIN __SCHEMA__.checkout_intents AS i USING (checkout_id)
+        WHERE o.order_id=NEW.order_id;
+    RETURN NEW;
+END;
+$intent$;
+REVOKE ALL ON FUNCTION __SCHEMA__.project_order_ready_notification() FROM PUBLIC;
+CREATE TRIGGER project_order_ready_notification AFTER INSERT ON __SCHEMA__.order_transitions
+FOR EACH ROW WHEN (NEW.action='MARK_READY' AND NEW.stage IN ('READY_FOR_DISPATCH','READY_FOR_STORE_CAPTAIN','READY_FOR_PICKUP'))
+EXECUTE FUNCTION __SCHEMA__.project_order_ready_notification();

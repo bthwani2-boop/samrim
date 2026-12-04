@@ -18,6 +18,19 @@ const page = { actorId: actor, items: [first, last], unreadCount: 2 };
 const receipt = { actorId: actor, id: last.id, read: true };
 const reply = (value, status = 200) => Response.json(value, { status, headers: { "Cache-Control": "no-store" } });
 
+test("Order readiness admits its exact event family without changing the inbox or receipt shape", () => {
+  const event = { ...first, id: "order-ready-" + "a".repeat(32), kind: "ORDER_READY" };
+  const mixed = { ...page, items: [event, last] };
+  assert.deepEqual(parseNotificationPage(mixed, actor), mixed);
+  assert.deepEqual(parseNotificationReadReceipt({ ...receipt, id: event.id }, actor, event.id), { ...receipt, id: event.id });
+  for (const invalid of [{ ...event, id: first.id }, { ...first, id: event.id }]) {
+    assert.throws(() => parseNotificationPage({ ...mixed, items: [invalid, last] }, actor), { status: 502 });
+  }
+  for (const id of [event.id + "a", event.id + "\n", event.id.toUpperCase(), event.id.slice(0, -1)]) {
+    assert.equal(isNotificationId(id), false);
+  }
+});
+
 test("exact signed int64 notification identity and opaque recipient admission", () => {
   for (const value of [null, 2, "captain-standing-1", "captain-standing-02", "captain-standing-9223372036854775808", "captain-standing-2\n", "captain-standing-2/../read"])
     assert.equal(isNotificationId(value), false, String(value));

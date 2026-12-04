@@ -16,6 +16,7 @@ const titles: Record<NotificationKind, string> = {
   CAPTAIN_STANDING_APPROVED: "تم اعتماد طلب الكابتن",
   CAPTAIN_STANDING_SUSPENDED: "تم تعليق اعتماد الكابتن",
   CAPTAIN_STANDING_REVOKED: "تم إلغاء اعتماد الكابتن",
+  ORDER_READY: "اكتمل تجهيز طلبك",
 };
 
 const pageTitle = "بثواني — الإشعارات";
@@ -45,7 +46,7 @@ export default function NotificationsInbox() {
       <Text accessibilityRole="header" style={{ color: theme.color, fontSize: 26, fontWeight: "700" }}>الإشعارات</Text>
       <DeviceNotificationSettings testIdPrefix="customer" />
       <NotificationInboxPanel state={state} owner={lifecycle.current} titles={titles} testIdPrefix="customer"
-        description="يتضمن هذا الصندوق حاليًا قرارات اعتماد الكابتن. تحديثات الطلبات والإرسال إلى الجهاز غير مفعّلة."
+        description="يعرض الصندوق إشعارات جاهزية طلباتك وقرارات الاعتماد المرتبطة بحسابك."
         recovery={<Link href="/account" style={{ color: theme.interactiveText }}>التحقق من الحساب</Link>} />
       <Link href="/" style={{ color: theme.interactiveText, fontSize: 17 }}>العودة للرئيسية</Link>
     </ScrollView>

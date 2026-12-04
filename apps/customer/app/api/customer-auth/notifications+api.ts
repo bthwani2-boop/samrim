@@ -22,8 +22,10 @@ async function handle(request: Request, method: "GET" | "POST"): Promise<Respons
   if (!(await admitsEmptyCustomerRequest(request))) return reject(400, "INVALID_REQUEST");
   const query = new URL(request.url).searchParams;
   const id = query.get("eventId"), after = query.get("after");
+  const readiness = query.get("includeOrderReadiness");
   if (method === "POST" ? query.size !== 1 || !isNotificationId(id) :
-      id !== null || query.size !== (after === null ? 0 : 1) || (after !== null && !isNotificationId(after))) return reject(400, "INVALID_REQUEST");
+      id !== null || query.size !== Number(after !== null) + Number(readiness !== null) ||
+      (after !== null && !isNotificationId(after)) || (readiness !== null && readiness !== "1")) return reject(400, "INVALID_REQUEST");
   const expected = readCustomerContext(request), cookies = readCustomerCookies(request, config.owner);
   if (!expected || !cookies) return reject(400, "INVALID_REQUEST");
   if (!cookies.access) return reject(401, "UNAUTHORIZED");
@@ -37,7 +39,7 @@ async function handle(request: Request, method: "GET" | "POST"): Promise<Respons
     dispatched = method === "POST";
     const value = await (method === "POST" && id !== null
       ? markActorNotificationRead(origin, cookies.access, before.actorId, id, signal)
-      : listActorNotifications(origin, cookies.access, before.actorId, after ?? undefined, signal)).catch(() => null);
+      : listActorNotifications(origin, cookies.access, before.actorId, after ?? undefined, signal, readiness === "1")).catch(() => null);
     signal.throwIfAborted();
     const current = await readCurrentCustomer(config, cookies.access, signal);
     signal.throwIfAborted();

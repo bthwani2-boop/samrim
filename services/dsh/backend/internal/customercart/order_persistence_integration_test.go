@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/notifications"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/orders"
 	"github.com/lib/pq"
 )
@@ -478,7 +479,60 @@ func verifyOrderPreparationPersistence(t *testing.T, ctx context.Context, db *sq
 			check(a, 3, orders.Preparing, false)
 			checkError(b, orders.ErrVersion)
 			checkError(run("ready-proof", 3, orders.MarkReady, orders.AdjustmentsPending), orders.ErrReadiness)
+			inbox, err := notifications.NewRepository(db, schema)
+			if err != nil {
+				t.Fatal(err)
+			}
+			event := "order-ready-" + orderID[len("order-"):]
+			check(command(merchant, "store-a", "ready-proof", 3, orders.MarkReady, orders.AdjustmentsResolved, false, sql.LevelReadCommitted), 4, tc.ready, false)
+			if _, err := inbox.MarkRead(ctx, customer, event); !errors.Is(err, notifications.ErrNotFound) {
+				t.Fatalf("rolled back readiness leaked into inbox: %v", err)
+			}
 			check(run("ready-proof", 3, orders.MarkReady, orders.AdjustmentsResolved), 4, tc.ready, false)
+			check(run("ready-proof", 3, orders.MarkReady, orders.AdjustmentsResolved), 4, tc.ready, true)
+			legacy, err := inbox.List(ctx, customer, "", false)
+			if err != nil || legacy.UnreadCount != 0 || len(legacy.Items) != 0 {
+				t.Fatalf("legacy inbox returned readiness: %+v %v", legacy, err)
+			}
+			page, err := inbox.List(ctx, customer, "", true)
+			if err != nil || page.UnreadCount != 1 || len(page.Items) != i+1 || page.Items[0].ID != event || page.Items[0].Kind != "ORDER_READY" {
+				t.Fatalf("committed readiness inbox: %+v %v", page, err)
+			}
+			handler := notifications.NewHandler(orderProofIdentity(func() (identityaccess.VerifiedActor, error) {
+				return customer, nil
+			}), inbox)
+			request := httptest.NewRequest(http.MethodGet, notifications.InboxPath+"?includeOrderReadiness=1", nil)
+			request.Header.Set("Authorization", "Bearer "+base64.RawURLEncoding.EncodeToString(make([]byte, 32)))
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+			var httpPage notifications.Page
+			if err := json.Unmarshal(response.Body.Bytes(), &httpPage); err != nil || response.Code != http.StatusOK || !reflect.DeepEqual(httpPage, page) {
+				t.Fatalf("readiness HTTP readback: %d %s (%v)", response.Code, response.Body, err)
+			}
+			for _, denied := range []identityaccess.VerifiedActor{
+				{Subject: customer.Subject, Role: identityaccess.CaptainRole},
+				{Subject: "unrelated-recipient", Role: identityaccess.CustomerRole},
+			} {
+				page, err = inbox.List(ctx, denied, "", true)
+				if err != nil || page.UnreadCount != 0 || len(page.Items) != 0 {
+					t.Fatalf("foreign inbox exposed readiness: %+v %v", page, err)
+				}
+				if _, err = inbox.List(ctx, denied, event, true); !errors.Is(err, notifications.ErrInvalid) {
+					t.Fatalf("foreign inbox admitted readiness cursor: %v", err)
+				}
+				if _, err = inbox.MarkRead(ctx, denied, event); !errors.Is(err, notifications.ErrNotFound) {
+					t.Fatalf("foreign inbox admitted readiness acknowledgement: %v", err)
+				}
+			}
+			for range 2 {
+				if receipt, err := inbox.MarkRead(ctx, customer, event); err != nil || !receipt.Read || receipt.ID != event {
+					t.Fatalf("readiness acknowledgement: %+v %v", receipt, err)
+				}
+			}
+			page, err = inbox.List(ctx, customer, "", true)
+			if err != nil || page.UnreadCount != 0 || len(page.Items) != i+1 || !page.Items[0].Read {
+				t.Fatalf("readiness acknowledgement readback: %+v %v", page, err)
+			}
 			for _, actor := range []identityaccess.VerifiedActor{customer, merchant} {
 				checkRead(actor, orders.Progress{Mode: tc.mode, Stage: tc.ready, Version: 4})
 			}

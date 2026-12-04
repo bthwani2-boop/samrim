@@ -19,8 +19,8 @@ type Identity interface {
 	ResolveCurrentSession(context.Context, string) (identityaccess.VerifiedActor, error)
 }
 type Store interface {
-	List(context.Context, string, string) (Page, error)
-	MarkRead(context.Context, string, string) (Receipt, error)
+	List(context.Context, identityaccess.VerifiedActor, string, bool) (Page, error)
+	MarkRead(context.Context, identityaccess.VerifiedActor, string) (Receipt, error)
 }
 type Handler struct {
 	identity Identity
@@ -102,18 +102,31 @@ func identityFailure(w http.ResponseWriter, err error) {
 	}
 }
 
-func queryAfter(raw string) (string, bool) {
+func inboxQuery(raw string) (after string, includeOrders, valid bool) {
 	if raw == "" {
-		return "", true
+		return "", false, true
 	}
 	if len(raw) > 128 {
-		return "", false
+		return "", false, false
 	}
 	q, err := url.ParseQuery(raw)
-	if err != nil || len(q) != 1 || len(q["after"]) != 1 || !validID(q.Get("after")) {
-		return "", false
+	if err != nil {
+		return "", false, false
 	}
-	return q.Get("after"), true
+	for key, items := range q {
+		if len(items) != 1 {
+			return "", false, false
+		}
+		switch {
+		case key == "after" && validID(items[0]):
+			after = items[0]
+		case key == "includeOrderReadiness" && items[0] == "1":
+			includeOrders = true
+		default:
+			return "", false, false
+		}
+	}
+	return after, includeOrders, true
 }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -136,8 +149,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	// Both operations are bodyless. DSH's representation owner rejects
 	// hidden bodies, trailers, encoding and other non-admitted metadata.
-	after, ok := queryAfter(r.URL.RawQuery)
-	if !ok || (id != "" && after != "") || !jsonwire.ReadEmpty(r) {
+	after, includeOrders, ok := inboxQuery(r.URL.RawQuery)
+	if !ok || r.URL.ForceQuery || (id != "" && r.URL.RawQuery != "") || !jsonwire.ReadEmpty(r) {
 		fail(w, http.StatusBadRequest, "INVALID_REQUEST")
 		return
 	}
@@ -159,9 +172,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	var value any
 	if id == "" {
-		value, err = h.store.List(ctx, actor.Subject, after)
+		value, err = h.store.List(ctx, actor, after, includeOrders)
 	} else {
-		value, err = h.store.MarkRead(ctx, actor.Subject, id)
+		value, err = h.store.MarkRead(ctx, actor, id)
 	}
 
 	// A response must not outlive the verified recipient or request

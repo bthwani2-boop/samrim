@@ -50,7 +50,10 @@ async function owners(t) {
     assert.equal(req.headers.authorization, `Bearer ${token}`);
     calls.push([req.method, req.url]);
     const recipient = foreign ? "recipient-b" : actorId;
-    if (req.method === "GET") return json(res, 200, { actorId: recipient, items: [{ ...item, read }], unreadCount: read ? 0 : 1 });
+    if (req.method === "GET") {
+      assert.ok(req.url === ownerPath || req.url === ownerPath + "?includeOrderReadiness=1");
+      return json(res, 200, { actorId: recipient, items: [{ ...item, read }], unreadCount: read ? 0 : 1 });
+    }
     assert.equal(req.url, ownerPath + "/" + id + "/read");
     assert.equal(req.headers["content-length"] ?? "0", "0");
     read = true;
@@ -68,7 +71,7 @@ async function owners(t) {
 
 test("BFF reads recipient inbox and confirms bodyless acknowledgement through actual SDK HTTP", async t => {
   const f = await owners(t);
-  const page = await GET(request());
+  const page = await GET(request("?includeOrderReadiness=1"));
   assert.equal(page.status, 200);
   assert.equal(page.headers.get("Cache-Control"), "no-store");
   assert.deepEqual(await page.json(), { actorId, items: [item], unreadCount: 1 });
@@ -78,12 +81,14 @@ test("BFF reads recipient inbox and confirms bodyless acknowledgement through ac
     assert.deepEqual(await ack.json(), { actorId, id, read: true });
   }
   assert.deepEqual(await (await GET(request())).json(), { actorId, items: [{ ...item, read: true }], unreadCount: 0 });
-  assert.equal(f.calls.length, 4);
+  assert.deepEqual(f.calls.map(([, url]) => url), [ownerPath + "?includeOrderReadiness=1", ownerPath + "/" + id + "/read",
+    ownerPath + "/" + id + "/read", ownerPath]);
 });
 
 test("BFF denies foreign and malformed requests before DSH and does not expose another recipient", async t => {
   const f = await owners(t);
-  for (const query of ["?actorId=recipient-b", "?after=invalid", "?eventId=" + id, "?after=" + id + "&after=" + id])
+  for (const query of ["?actorId=recipient-b", "?after=invalid", "?eventId=" + id, "?after=" + id + "&after=" + id,
+    "?includeOrderReadiness=true", "?includeOrderReadiness=1&includeOrderReadiness=1"])
     assert.equal((await GET(request(query))).status, 400);
   assert.equal((await POST(request("?eventId=" + id, "POST", { Origin: "http://foreign.invalid" }))).status, 403);
   assert.equal((await POST(request("?eventId=" + id + "&after=" + id, "POST"))).status, 400);

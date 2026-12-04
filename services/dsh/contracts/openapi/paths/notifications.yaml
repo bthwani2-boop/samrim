@@ -3,13 +3,17 @@ paths:
     get:
       operationId: listCurrentActorNotifications
       summary: Read the current actor's committed notification inbox
-      description: Requires a current Customer or Captain session. Only the authenticated recipient's committed Captain standing decisions are admitted in this isolated-development slice. Ordered by occurrence time and event ID descending, with the full unread total in the same snapshot. A cursor must identify an existing event of this recipient. Never returns audit reasons or grants privileges.
+      description: Requires a current Customer or Captain session. The authenticated recipient sees committed Captain standing decisions. Clients can also request readiness notifications for the current Customer's own purchases. Ordered by occurrence time and event ID descending, with the scoped unread total in the same snapshot. A cursor must identify an event visible in this scope. Never returns audit reasons or grants privileges.
       security:
         - OpaqueSession: []
       parameters:
         - name: after
           in: query
           schema: { $ref: '#/components/schemas/EventID' }
+        - name: includeOrderReadiness
+          in: query
+          description: Enables Order readiness items and unread count for a current Customer session. Omission preserves the Captain-standing-only inbox.
+          schema: { type: string, const: '1' }
       responses:
         '200':
           description: Recipient-scoped page
@@ -25,7 +29,7 @@ paths:
     post:
       operationId: markCurrentActorNotificationRead
       summary: Acknowledge one notification
-      description: Bodyless and queryless. Only the authenticated recipient may acknowledge an existing event. A repeated acknowledgement returns the same confirmed read state. Uncertain results must be recovered using the same event ID. No delivery, financial or operational authority is conferred.
+      description: Bodyless and queryless. Only the authenticated recipient may acknowledge an existing event visible to the current role. A repeated acknowledgement returns the same confirmed read state. Uncertain results must be recovered using the same event ID. No delivery, financial or operational authority is conferred.
       security:
         - OpaqueSession: []
       parameters:
@@ -53,8 +57,8 @@ components:
   schemas:
     EventID:
       type: string
-      pattern: '^captain-standing-[1-9][0-9]{0,18}$'
-      description: Captain standing version from 2 through signed int64 maximum; opaque to recipient.
+      pattern: '^(captain-standing-[1-9][0-9]{0,18}|order-ready-[a-f0-9]{32})$'
+      description: Opaque event identity. Captain standing versions range from 2 through signed int64 maximum. An Order readiness ID is stable for the original committed ready transition.
     Item:
       type: object
       additionalProperties: false
@@ -63,7 +67,7 @@ components:
         id: { $ref: '#/components/schemas/EventID' }
         kind:
           type: string
-          enum: [CAPTAIN_STANDING_APPROVED, CAPTAIN_STANDING_SUSPENDED, CAPTAIN_STANDING_REVOKED]
+          enum: [CAPTAIN_STANDING_APPROVED, CAPTAIN_STANDING_SUSPENDED, CAPTAIN_STANDING_REVOKED, ORDER_READY]
         occurredAt:
           type: string
           format: date-time

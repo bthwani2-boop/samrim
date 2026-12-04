@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/notifications"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/testfixture"
 	"net/http"
@@ -216,7 +217,9 @@ func TestCaptainStandingRealPostgresOwnerLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	page, err := inbox.List(ctx, pending.ActorID, "")
+	recipient := identityaccess.VerifiedActor{Subject: pending.ActorID, Role: identityaccess.CaptainRole}
+	outsider := identityaccess.VerifiedActor{Subject: "unrelated-recipient", Role: identityaccess.CaptainRole}
+	page, err := inbox.List(ctx, recipient, "", false)
 	if err != nil || page.UnreadCount != 4 || len(page.Items) != 4 || page.NextCursor != "" {
 		t.Fatalf("durable notification intents: %+v %v", page, err)
 	}
@@ -230,10 +233,10 @@ func TestCaptainStandingRealPostgresOwnerLifecycle(t *testing.T) {
 	if len(expected) != 0 {
 		t.Fatal("missing event")
 	}
-	if _, err = inbox.MarkRead(ctx, "unrelated-recipient", "captain-standing-2"); !errors.Is(err, notifications.ErrNotFound) {
+	if _, err = inbox.MarkRead(ctx, outsider, "captain-standing-2"); !errors.Is(err, notifications.ErrNotFound) {
 		t.Fatalf("foreign ack %v", err)
 	}
-	if _, err = inbox.List(ctx, "unrelated-recipient", "captain-standing-2"); !errors.Is(err, notifications.ErrInvalid) {
+	if _, err = inbox.List(ctx, outsider, "captain-standing-2", false); !errors.Is(err, notifications.ErrInvalid) {
 		t.Fatalf("foreign cursor %v", err)
 	}
 	var ackErrors [2]error
@@ -242,7 +245,7 @@ func TestCaptainStandingRealPostgresOwnerLifecycle(t *testing.T) {
 		ackWG.Add(1)
 		go func(i int) {
 			defer ackWG.Done()
-			receipt, e := inbox.MarkRead(ctx, pending.ActorID, "captain-standing-2")
+			receipt, e := inbox.MarkRead(ctx, recipient, "captain-standing-2")
 			if e == nil && (!receipt.Read || receipt.ActorID != pending.ActorID || receipt.ID != "captain-standing-2") {
 				e = fmt.Errorf("invalid receipt %+v", receipt)
 			}
@@ -255,7 +258,7 @@ func TestCaptainStandingRealPostgresOwnerLifecycle(t *testing.T) {
 			t.Fatal(e)
 		}
 	}
-	page, err = inbox.List(ctx, pending.ActorID, "")
+	page, err = inbox.List(ctx, recipient, "", false)
 	if err != nil || page.UnreadCount != 3 || len(page.Items) != 4 {
 		t.Fatalf("ack state %+v %v", page, err)
 	}
@@ -264,7 +267,7 @@ func TestCaptainStandingRealPostgresOwnerLifecycle(t *testing.T) {
 	if err = independent.QueryRowContext(ctx, query, pending.ActorID).Scan(&first); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = inbox.MarkRead(ctx, pending.ActorID, "captain-standing-2"); err != nil {
+	if _, err = inbox.MarkRead(ctx, recipient, "captain-standing-2"); err != nil {
 		t.Fatal(err)
 	}
 	if err = independent.QueryRowContext(ctx, query, pending.ActorID).Scan(&second); err != nil || !second.Equal(first) {
@@ -289,11 +292,12 @@ func TestCaptainStandingRealPostgresOwnerLifecycle(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	p1, err := inbox.List(ctx, paging.ActorID, "")
+	pagingActor := identityaccess.VerifiedActor{Subject: paging.ActorID, Role: identityaccess.CaptainRole}
+	p1, err := inbox.List(ctx, pagingActor, "", false)
 	if err != nil || len(p1.Items) != 20 || p1.UnreadCount != 22 || p1.NextCursor != p1.Items[19].ID {
 		t.Fatalf("first page %+v %v", p1, err)
 	}
-	p2, err := inbox.List(ctx, paging.ActorID, p1.NextCursor)
+	p2, err := inbox.List(ctx, pagingActor, p1.NextCursor, false)
 	if err != nil || len(p2.Items) != 2 || p2.UnreadCount != 22 || p2.NextCursor != "" {
 		t.Fatalf("second page %+v %v", p2, err)
 	}

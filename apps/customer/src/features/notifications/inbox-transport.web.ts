@@ -5,7 +5,9 @@ import { readCustomerAdmission } from "../access/customer-session-transport.web.
 const owner = createWebCustomerOwner(readCustomerAdmission, "/api/customer-auth/notifications", 8192);
 export function readNotifications(signal: AbortSignal, actor?: string, after?: string) {
   if (after !== undefined && !isNotificationId(after)) return Promise.reject(ownerInvalid());
-  return owner.execute(signal, actor, new URLSearchParams(after ? { after } : {}), "GET",
+  const query = new URLSearchParams({ includeOrderReadiness: "1" });
+  if (after !== undefined) query.set("after", after);
+  return owner.execute(signal, actor, query, "GET",
     (value, current) => parseNotificationPage(value, current, after));
 }
 export function acknowledgeNotification(signal: AbortSignal, actor: string, id: string) {

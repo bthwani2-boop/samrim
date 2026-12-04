@@ -15,6 +15,7 @@ const titles: Record<NotificationKind, string> = {
   CAPTAIN_STANDING_APPROVED: "تم اعتماد طلب الكابتن",
   CAPTAIN_STANDING_SUSPENDED: "تم تعليق اعتماد الكابتن",
   CAPTAIN_STANDING_REVOKED: "تم إلغاء اعتماد الكابتن",
+  ORDER_READY: "اكتمل تجهيز الطلب",
 };
 
 function CaptainInbox({ standing }: Readonly<{ standing: CaptainStanding }>) {

@@ -4,7 +4,7 @@ import { dshOperations } from "./generated/dsh-operations.ts";
 import { exactOwnerKeys, ownerList, ownerRecord } from "./owner-data.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
 
-export type NotificationKind = "CAPTAIN_STANDING_APPROVED" | "CAPTAIN_STANDING_SUSPENDED" | "CAPTAIN_STANDING_REVOKED";
+export type NotificationKind = "CAPTAIN_STANDING_APPROVED" | "CAPTAIN_STANDING_SUSPENDED" | "CAPTAIN_STANDING_REVOKED" | "ORDER_READY";
 export type NotificationItem = Readonly<{ id: string; kind: NotificationKind; occurredAt: string; read: boolean }>;
 export type NotificationPage = Readonly<{ actorId: string; items: NotificationItem[]; unreadCount: number; nextCursor?: string }>;
 export type NotificationReadReceipt = Readonly<{ actorId: string; id: string; read: true }>;
@@ -13,7 +13,9 @@ const pageSize = 20;
 const eventPrefix = "captain-standing-";
 
 export function isNotificationId(value: unknown): value is string {
-  if (typeof value !== "string" || !/^captain-standing-[1-9][0-9]{0,18}$/.test(value)) return false;
+  if (typeof value !== "string") return false;
+  if (/^order-ready-[a-f0-9]{32}$/.test(value)) return true;
+  if (!/^captain-standing-[1-9][0-9]{0,18}$/.test(value)) return false;
   const version = BigInt(value.slice(eventPrefix.length));
   return version >= 2n && version <= 9223372036854775807n;
 }
@@ -22,7 +24,8 @@ function invalid(): never {
   throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
 }
 
-function isNotificationKind(value: unknown): value is NotificationKind {
+function isNotificationKind(id: string, value: unknown): value is NotificationKind {
+  if (id.startsWith("order-ready-")) return value === "ORDER_READY";
   return value === "CAPTAIN_STANDING_APPROVED" || value === "CAPTAIN_STANDING_SUSPENDED" || value === "CAPTAIN_STANDING_REVOKED";
 }
 
@@ -35,7 +38,7 @@ function requireContext(actor: string, bearer: string): void {
 function parseItem(raw: unknown): NotificationItem {
   const item = ownerRecord(raw);
   if (!item || !exactOwnerKeys(item, ["id", "kind", "occurredAt", "read"]) || !isNotificationId(item.id) ||
-      !isNotificationKind(item.kind) || !isDateTime(item.occurredAt) ||
+      !isNotificationKind(item.id, item.kind) || !isDateTime(item.occurredAt) ||
       !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/.test(item.occurredAt) ||
       item.occurredAt.startsWith("0000") || typeof item.read !== "boolean") return invalid();
   return { id: item.id, kind: item.kind, occurredAt: item.occurredAt, read: item.read };
@@ -84,12 +87,17 @@ export function parseNotificationReadReceipt(raw: unknown, actor: string, id: st
   return { actorId: actor, id, read: true };
 }
 
-export async function listActorNotifications(origin: string, bearer: string, actor: string, after?: string, signal?: AbortSignal): Promise<NotificationPage> {
+export async function listActorNotifications(origin: string, bearer: string, actor: string, after?: string, signal?: AbortSignal, includeOrderReadiness = false): Promise<NotificationPage> {
   requireContext(actor, bearer);
   if (after !== undefined && !isNotificationId(after)) throw new DshPublicError(400, "INVALID_REQUEST");
   const operation = dshOperations.listCurrentActorNotifications;
-  const path = after === undefined ? operation.path : operation.path + "?after=" + after;
-  return parseNotificationPage(await privateOwnerRequest(origin, path, bearer, operation.method, undefined, signal), actor, after);
+  const query = new URLSearchParams();
+  if (after !== undefined) query.set("after", after);
+  if (includeOrderReadiness) query.set("includeOrderReadiness", "1");
+  const path = query.size ? operation.path + "?" + query.toString() : operation.path;
+  const page = parseNotificationPage(await privateOwnerRequest(origin, path, bearer, operation.method, undefined, signal), actor, after);
+  if (!includeOrderReadiness && page.items.some(item => item.kind === "ORDER_READY")) return invalid();
+  return page;
 }
 
 export async function markActorNotificationRead(origin: string, bearer: string, actor: string, id: string, signal?: AbortSignal): Promise<NotificationReadReceipt> {
