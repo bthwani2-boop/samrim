@@ -326,8 +326,20 @@ export default function PublicStoresScreen({ variant = "directory" }: Props) {
           </Link>
         ) : null}
         {visible.loading ? <ActivityIndicator accessibilityLabel={mode === "offers" ? "جارٍ تحميل المنتجات" : "جارٍ تحميل المتاجر"} color={theme.actionBackground} /> : null}
-        {!visible.loading && visible.items.length === 0 && !visible.error
-          ? <Text testID="stores-empty" style={textStyle}>{mode === "offers" ? "لا توجد منتجات متاحة مطابقة لاختيارك." : query || vertical ? "لا توجد متاجر مطابقة لاختيارك. جرّب تغيير البحث أو اختيار الكل." : "لا توجد متاجر منشورة لهذه المدينة حاليًا."}</Text> : null}
+        {!visible.loading && visible.items.length === 0 && !visible.error ? (
+          <View style={{ gap: 8 }}>
+            <Text testID="stores-empty" accessibilityLiveRegion="polite" style={textStyle}>
+              {mode === "offers" ? "لا توجد منتجات متاحة مطابقة لاختيارك." : query || vertical
+                ? "لا توجد متاجر مطابقة لاختيارك."
+                : "لا توجد متاجر منشورة لهذه المدينة حاليًا."}
+            </Text>
+            {query && vertical ? <Pressable testID="stores-clear-empty-filters" accessibilityRole="button"
+              onPress={() => { setDraftQuery(""); setQuery(""); setVertical(""); }}
+              style={{ ...buttonStyle, alignSelf: "flex-start" }}>
+              <Text style={{ color: theme.interactiveText }}>مسح البحث والتصنيف</Text>
+            </Pressable> : null}
+          </View>
+        ) : null}
         {visible.items.map((store) => {
           if ("offer" in store) {
             const { offer, storeName } = store;
