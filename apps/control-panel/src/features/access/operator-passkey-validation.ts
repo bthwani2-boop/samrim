@@ -1,3 +1,4 @@
+import { decodeHTTPText, discardResponse, parseJSONDocument, readBoundedBody } from "@bthwani/http-json";
 import {
   type IssuedRoleSession,
   identitySessionExpiryMilliseconds,
@@ -36,7 +37,9 @@ function validChallenge(value: unknown): value is string {
 function ceremonyKey(value: unknown): Record<string, unknown> | null {
   const envelope = object(value);
   if (!exact(envelope, ["ceremonyId", "options"]) || !isIdentityCredential(envelope.ceremonyId)) return null;
-  const key = object(object(envelope.options)?.publicKey);
+  const options = object(envelope.options);
+  if (!exact(options, ["publicKey"])) return null;
+  const key = object(options.publicKey);
   return key && validChallenge(key.challenge) ? key : null;
 }
 
@@ -109,4 +112,47 @@ export function validInitialOperatorPayload(value: unknown, finish: boolean): bo
   const body = object(value);
   if (!exact(body, finish ? ["proof", "ceremonyId", "credential"] : ["proof"]) || !isIdentityCredential(body.proof)) return false;
   return !finish || isIdentityCredential(body.ceremonyId) && validCredential(body.credential);
+}
+
+type PasskeyPath = "options" | "authentication" | "bootstrap/options" | "bootstrap" | "recovery/options" | "recovery";
+type PasskeyReply = Readonly<{ status: number; document: unknown }>;
+
+/** Admit the private browser receipt before interpreting any ceremony outcome. */
+export async function readOperatorPasskeyReply(response: Response, signal: AbortSignal, expiresAt: number): Promise<PasskeyReply> {
+  try {
+    if (response.redirected || signal.aborted || !(performance.now() < expiresAt)) throw new Error("INVALID_PASSKEY_REPLY");
+    const document = await readBoundedBody(response, {
+      mode: "json", maxBytes: 65536, timeoutMs: 5000, signal, expiresAt, allowEncoded: true,
+      admitHeaders(headers) {
+        const directives = headers.get("Cache-Control")?.split(",").map(value => value.trim().toLowerCase());
+        if (!directives?.includes("no-store") ||
+            directives.some(value => !["private", "no-store", "max-age=0"].includes(value))) {
+          throw new Error("INVALID_PASSKEY_REPLY");
+        }
+      },
+    }, bytes => parseJSONDocument(decodeHTTPText(bytes)));
+    if (signal.aborted || !(performance.now() < expiresAt)) throw new Error("INVALID_PASSKEY_REPLY");
+    return { status: response.status, document };
+  } finally {
+    discardResponse(response);
+  }
+}
+
+export async function requestOperatorPasskey(path: PasskeyPath, body?: object): Promise<PasskeyReply> {
+  const expiresAt = performance.now() + 45_000;
+  const signal = AbortSignal.timeout(45_000);
+  const response = await fetch("/api/auth/passkey/" + path, {
+    method: "POST", credentials: "same-origin", cache: "no-store", redirect: "error", signal,
+    ...(body === undefined ? {} : { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
+  });
+  return readOperatorPasskeyReply(response, signal, expiresAt);
+}
+
+/** Only exact receipts settle the presentation; an unknown effect must not be retried. */
+export function classifyPasskeyReceipt(reply: PasskeyReply, outcome: "registered" | "recovered" | "authenticated"): "confirmed" | "rejected" | "unknown" {
+  const value = object(reply.document);
+  if (reply.status === (outcome === "registered" ? 201 : 200) && exact(value, [outcome]) && value[outcome] === true) return "confirmed";
+  if (exact(value, ["code"]) && ((reply.status === 400 && value.code === "INVALID_REQUEST") ||
+      (reply.status === 401 && value.code === "UNAUTHORIZED"))) return "rejected";
+  return "unknown";
 }

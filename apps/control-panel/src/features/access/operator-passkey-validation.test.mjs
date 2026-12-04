@@ -79,3 +79,32 @@ test("ceremony admission refuses ambiguous envelopes and noncanonical owner rand
  assert.equal(validInitialOperatorPayload({proof:alias},false),false);
  assert.equal(validInitialOperatorPayload({proof:token,ceremonyId:alias,credential},true),false);
 });
+
+test("browser passkey receipts require exact status, shape, privacy and JSON representation", async () => {
+ const {readOperatorPasskeyReply,classifyPasskeyReceipt}=await import('./operator-passkey-validation.ts');
+ const headers={"Content-Type":"application/json","Cache-Control":"private, no-store, max-age=0"};
+ const read=(raw,status,extra={})=>readOperatorPasskeyReply(new Response(raw,{status,headers:{...headers,...extra}}),AbortSignal.timeout(2000),performance.now()+2000);
+ for (const [outcome,status] of [["registered",201],["recovered",200],["authenticated",200]]) {
+  assert.equal(classifyPasskeyReceipt(await read(JSON.stringify({[outcome]:true}),status),outcome),"confirmed");
+  assert.equal(classifyPasskeyReceipt(await read(JSON.stringify({[outcome]:true,extra:true}),status),outcome),"unknown");
+  assert.equal(classifyPasskeyReceipt(await read(JSON.stringify({[outcome]:true}),202),outcome),"unknown");
+  assert.equal(classifyPasskeyReceipt(await read('{"code":"INVALID_REQUEST"}',400),outcome),"rejected");
+  assert.equal(classifyPasskeyReceipt(await read('{"code":"UNAUTHORIZED"}',401),outcome),"rejected");
+  assert.equal(classifyPasskeyReceipt(await read('{"code":"OTHER"}',400),outcome),"unknown");
+  assert.equal(classifyPasskeyReceipt(await read('{"code":"UNAUTHORIZED","extra":true}',401),outcome),"unknown");
+ }
+ await assert.rejects(read('{"registered":false,"registered":true}',201));
+ await assert.rejects(read('{"registered":true}',201,{"Cache-Control":"public"}));
+ await assert.rejects(read('{"registered":true}',201,{"Content-Type":"text/html"}));
+ await assert.rejects(read(JSON.stringify({registered:true,extra:"x".repeat(65536)}),201));
+ await assert.rejects(readOperatorPasskeyReply(new Response('{"registered":true}',{status:201,headers}),AbortSignal.abort(),performance.now()+2000));
+ await assert.rejects(readOperatorPasskeyReply(new Response('{"registered":true}',{status:201,headers}),AbortSignal.timeout(2000),performance.now()-1));
+});
+
+test("browser passkey option admission rejects extra ceremony envelope members", async () => {
+ const {parsePasskeyOptions,parseInitialOperatorOptions}=await import('./operator-passkey-validation.ts');
+ const auth={ceremonyId:token,options:{publicKey:{challenge:token,rpId:"localhost",userVerification:"required"},extra:true}};
+ const registration={ceremonyId:token,options:{publicKey:{challenge:token,rp:{id:"localhost"},authenticatorSelection:{userVerification:"required",residentKey:"required"},user:{id:token}},extra:true}};
+ assert.equal(parsePasskeyOptions(auth),null);
+ assert.equal(parseInitialOperatorOptions(registration),null);
+});

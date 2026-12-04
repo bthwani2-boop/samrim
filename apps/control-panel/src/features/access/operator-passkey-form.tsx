@@ -4,33 +4,13 @@ import { Button } from "antd";
 import { useEffect, useRef, useState } from "react";
 import { notifyOperatorSessionChanged, readLockedOperatorBrowserSession, withOperatorBrowserSession } from "../session/operator-browser-session";
 
-type PasskeyOptions = {
-  ceremonyId: string;
-  options: {
-    publicKey: {
-      challenge: string;
-      rpId: string;
-      userVerification: "required";
-      timeout?: number;
-      allowCredentials?: {
-        id: string;
-        type: "public-key";
-        transports?: AuthenticatorTransport[];
-      }[];
-    };
-  };
-};
-
-function decodeBase64Url(value: string): Uint8Array<ArrayBuffer> {
-  const suffix = "=".repeat((4 - value.length % 4) % 4);
-  const bytes = atob(value.replaceAll("-", "+").replaceAll("_", "/") + suffix);
-  return Uint8Array.from(bytes, (value) => value.codePointAt(0) ?? 0);
-}
+import { parsePasskeyOptions, requestOperatorPasskey, classifyPasskeyReceipt } from "./operator-passkey-validation";
 
 export default function OperatorPasskeyForm({ recoveryOnly = false }: Readonly<{ recoveryOnly?: boolean }>) {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const recovering = useRef(false);
+  const [unconfirmed, setUnconfirmed] = useState(false);
 
   async function restoreSession() {
     if (recovering.current) return;
@@ -60,37 +40,23 @@ export default function OperatorPasskeyForm({ recoveryOnly = false }: Readonly<{
   }, [recoveryOnly]);
 
   async function signIn() {
-    if (busy) return;
+    if (busy || unconfirmed) return;
     setBusy(true);
     setMessage("");
+    let finishDispatched = false;
     try {
       if (!window.isSecureContext || !navigator.credentials ||
-          typeof PublicKeyCredential === "undefined") {
+          typeof PublicKeyCredential === "undefined" ||
+          typeof PublicKeyCredential.parseRequestOptionsFromJSON !== "function") {
         throw new Error("مفتاح المرور غير متاح في هذا المتصفح أو السياق الآمن.");
       }
-      const optionsResponse = await fetch("/api/auth/passkey/options", {
-        method: "POST",
-        credentials: "same-origin",
-        cache: "no-store",
-      });
+      const optionsResponse = await requestOperatorPasskey("options");
       if (optionsResponse.status === 503) {
         throw new Error("خدمة الدخول بمفتاح المرور غير جاهزة في هذه البيئة. لا يمكن تخطي فحص Identity.");
       }
-      if (!optionsResponse.ok) throw new Error("لا يمكن بدء دخول المشغّل. تحقق من عنوان الدخول المعتمد.");
-      const options = await optionsResponse.json() as PasskeyOptions;
-      const source = options.options.publicKey;
-      if (source.rpId !== "localhost" || source.userVerification !== "required") {
-        throw new Error("خيارات التحقق غير معتمدة.");
-      }
-      const { allowCredentials: encodedAllowCredentials, ...safeSource } = source;
-      const publicKey: PublicKeyCredentialRequestOptions = {
-        ...safeSource,
-        challenge: decodeBase64Url(source.challenge),
-        ...(encodedAllowCredentials ? { allowCredentials: encodedAllowCredentials.map((item) => ({
-          ...item,
-          id: decodeBase64Url(item.id),
-        })) } : {}),
-      };
+      const options = optionsResponse.status === 200 ? parsePasskeyOptions(optionsResponse.document) : null;
+      if (!options) throw new Error("خيارات التحقق غير معتمدة.");
+      const publicKey = PublicKeyCredential.parseRequestOptionsFromJSON(options.options.publicKey);
       const result = await navigator.credentials.get({ publicKey });
       if (!(result instanceof PublicKeyCredential) ||
           typeof result.toJSON !== "function") {
@@ -98,17 +64,14 @@ export default function OperatorPasskeyForm({ recoveryOnly = false }: Readonly<{
       }
       const proof = result.toJSON();
       await withOperatorBrowserSession(async () => {
-        const resultResponse = await fetch("/api/auth/passkey/authentication", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          credentials: "same-origin",
-          cache: "no-store",
-          body: JSON.stringify({ ceremonyId: options.ceremonyId, credential: proof }),
-        });
-        if (resultResponse.status === 503) {
-          throw new Error("لم تتمكن Identity من إكمال التحقق الآمن. الجلسة غير مفعّلة.");
+        finishDispatched = true;
+        const resultResponse = await requestOperatorPasskey("authentication", { ceremonyId: options.ceremonyId, credential: proof });
+        const receipt = classifyPasskeyReceipt(resultResponse, "authenticated");
+        if (receipt === "rejected") {
+          finishDispatched = false;
+          throw new Error("فشل إثبات مفتاح المرور المسجّل للمشغّل.");
         }
-        if (!resultResponse.ok) throw new Error("فشل إثبات مفتاح المرور المسجّل للمشغّل.");
+        if (receipt !== "confirmed") throw new Error("لم يصل تأكيد Identity.");
         if (!await readLockedOperatorBrowserSession()) {
           throw new Error("الجلسة غير مخوّلة لدور المشغّل.");
         }
@@ -117,6 +80,11 @@ export default function OperatorPasskeyForm({ recoveryOnly = false }: Readonly<{
         window.location.replace("/");
       });
     } catch (error) {
+      if (finishDispatched) {
+        setUnconfirmed(true);
+        setMessage("لم يصل تأكيد الدخول. تحقق من الجلسة لدى Identity قبل إعادة المحاولة.");
+        return;
+      }
       setMessage(error instanceof DOMException && error.name === "NotAllowedError"
         ? "لم يكتمل التحقق بمفتاح المرور. حاول مرة أخرى باستخدام مفتاحك المسجّل."
         : error instanceof Error ? error.message : "تعذر إتمام التحقق.");
@@ -131,8 +99,8 @@ export default function OperatorPasskeyForm({ recoveryOnly = false }: Readonly<{
         ? "توجد بيانات جلسة محفوظة. تحقق من صلاحيتها لدى Identity لاستعادة دخولك."
         : "استخدم مفتاح المرور المسجّل لحسابك. تظهر مساحات العمل التي مُنحت صلاحية الوصول إليها."}</p>
       <Button id={recoveryOnly ? "operator-session-restore" : "operator-passkey-sign-in"} type="primary" htmlType="button"
-        loading={busy} disabled={busy} onClick={recoveryOnly ? restoreSession : signIn}>
-        {recoveryOnly ? "استعادة الجلسة" : "تسجيل الدخول بمفتاح المرور"}
+        loading={busy} disabled={busy} onClick={recoveryOnly || unconfirmed ? restoreSession : signIn}>
+        {recoveryOnly || unconfirmed ? "التحقق من الجلسة واستعادتها" : "تسجيل الدخول بمفتاح المرور"}
       </Button>
       {message && <p role="alert">{message}</p>}
     </section>
