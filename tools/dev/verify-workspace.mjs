@@ -182,7 +182,7 @@ export function verifyWorkspace(base = root, { strict = false } = {}) {
   assert.ok(biome.linter.enabled === true && biome.formatter.enabled === false, "Biome policy mismatch");
   const nx = source.json("nx.json");
   assert.equal(nx.defaultBase, "main");
-  for (const target of ["typecheck", "theme:check", "theme:verify"])
+  for (const target of ["typecheck", "theme:check"])
     assert.ok(nx.targetDefaults[target].cache === true && nx.targetDefaults[target].inputs.includes("nodeToolchain"), "Nx target input: " + target);
   for (const input of ["pnpm-lock.yaml", "pnpm-workspace.yaml", "tsconfig.base.json", ".node-version"])
     assert.ok(nx.namedInputs.nodeToolchain.includes("{workspaceRoot}/" + input), "Nx input: " + input);

@@ -7,6 +7,7 @@ import {
   resolveThemeName, themePreferences, themes,
 } from "../src/semantics/themes.ts";
 import { themeToCssVariables } from "../src/web/css-projection.ts";
+import { verifyGeneratedThemeCss } from "./generate-theme-css.mjs";
 
 const root = new URL("../../../", import.meta.url);
 const read = path => readFileSync(new URL(path, root), "utf8");
@@ -90,6 +91,7 @@ for (const [name, colors] of Object.entries(themes)) {
 }
 
 test("both browser projections expose the same semantic variables without renderer-owned scales", () => {
+  verifyGeneratedThemeCss();
   const light = themeToCssVariables(lightThemeColors);
   const dark = themeToCssVariables(darkThemeColors);
   assert.deepEqual(Object.keys(light).sort(), Object.keys(dark).sort());

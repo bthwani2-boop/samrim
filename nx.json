@@ -74,14 +74,6 @@
         "nodeToolchain"
       ]
     },
-    "theme:verify": {
-      "cache": true,
-      "inputs": [
-        "default",
-        "^default",
-        "nodeToolchain"
-      ]
-    },
     "test": {
       "cache": false,
       "inputs": [

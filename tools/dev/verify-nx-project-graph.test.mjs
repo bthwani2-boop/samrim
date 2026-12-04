@@ -68,9 +68,9 @@ assert.ok(manifests.length > 0);
 assert.equal(new Set(manifests.map(pkg => pkg.name)).size, manifests.length);
 for (const pkg of manifests) {
   assert.equal(pkg.name, "@bthwani/" + pkg.file.split("/")[1], pkg.file);
-  assert.equal(pkg.scripts?.test, pkg.name === design ? "pnpm run theme:check && pnpm run theme:verify" : harnessScript, pkg.file);
+  assert.equal(pkg.scripts?.test, harnessScript, pkg.file);
 }
-const nodeProjects = manifests.filter(pkg => pkg.scripts.test === harnessScript).map(pkg => pkg.name).sort();
+const nodeProjects = manifests.map(pkg => pkg.name).sort();
 
 test("native test targets retain all admitted owner and surface suites", () => {
   assert.deepEqual(projects("test"), [...goProjects, ...manifests.map(pkg => pkg.name)].sort());
@@ -187,9 +187,6 @@ test("design verification follows all direct renderer and manifest consumers", (
     "apps/captain/package.json",
   ];
   for (const file of consumers) assert.ok(affected(file).includes(design), file);
-  expectAffected([
-    ...consumers.map(file => [file, [design]]),
-    ["apps/merchant/app/products/quick-prices.tsx", []],
-  ], "theme:verify");
+  assert.ok(!affected("apps/merchant/app/products/quick-prices.tsx").includes(design));
   expectAffected([["apps/control-panel/app/providers.tsx", []]], "theme:check");
 });

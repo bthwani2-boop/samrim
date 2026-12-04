@@ -15,10 +15,9 @@
     "./web/css-projection": "./src/web/css-projection.ts"
   },
   "scripts": {
-    "test": "pnpm run theme:check && pnpm run theme:verify",
+    "test": "node ../../tools/dev/run-coverage.mjs --project",
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "theme:check": "node --import ./tools/ts-resolver.mjs tools/generate-theme-css.mjs --check",
-    "theme:verify": "node --import ./tools/ts-resolver.mjs --test tools/theme-authority.test.mjs"
+    "theme:check": "node --import ./tools/ts-resolver.mjs tools/generate-theme-css.mjs --check"
   },
   "devDependencies": {
     "typescript": "7.0.2"
@@ -31,14 +30,7 @@
           "default",
           "^default",
           "nodeToolchain",
-          "designAuthorityConsumers"
-        ]
-      },
-      "theme:verify": {
-        "inputs": [
-          "default",
-          "^default",
-          "nodeToolchain",
+          "nodeTestHarness",
           "designAuthorityConsumers"
         ]
       }
