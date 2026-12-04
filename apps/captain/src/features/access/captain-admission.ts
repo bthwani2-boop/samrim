@@ -1,7 +1,7 @@
 import type * as DshSdk from "@bthwani/dsh";
 import { type CaptainStanding, CaptainStandingError } from "@bthwani/dsh";
 import type * as IdentitySdk from "@bthwani/identity";
-import { confirmIdentityRevocation, IdentityClientError, identitySessionExpiryMilliseconds, isIdentitySessionDenied, type VerifiedIdentitySession } from "@bthwani/identity";
+import { confirmIdentityRevocation, IdentityClientError, identitySessionExpiryMilliseconds, isIdentitySessionDenied, isIdentityActorId, parseNativeIdentityBinding, type VerifiedIdentitySession } from "@bthwani/identity";
 
 type Binding = Readonly<{
   platform: string;
@@ -24,9 +24,10 @@ type Binding = Readonly<{
 const accessKey = "bthwani.captain.synthetic-admission.v1";
 const refreshKey = accessKey + ".refresh.v1";
 const pendingKey = accessKey + ".pending.v1";
+const bindingKey = accessKey + ".binding.v1";
 
 type Marker = "in-flight" | "refreshing" | "sign-out" | "owner-denied";
-type InstalledCredentials = Readonly<{ marker: string | null; bearer: string | null; refresh: string | null }>;
+type InstalledCredentials = Readonly<{ marker: string | null; bearer: string | null; refresh: string | null; binding: string | null }>;
 type Retirement = Readonly<{ kind: "bound"; actorId: string } | { kind: "installed"; receivedRefresh?: string | null }>;
 type Current = Awaited<ReturnType<typeof IdentitySdk.readPersistentIdentityRole>>;
 type CaptainAdmissionState = Readonly<{
@@ -54,7 +55,10 @@ export function createCaptainAdmission(binding: Binding) {
   const get = (key: string) => secureStorage.get(key);
   const put = (key: string, value: string) => secureStorage.put(key, value);
   const remove = (key: string) => secureStorage.remove(key);
-  const mark = (state: Marker) => put(pendingKey, state);
+  const mark = async (state: Marker) => {
+    await put(pendingKey, state).catch(() => undefined);
+    if (await get(pendingKey) !== state) throw unknown();
+  };
   const unknown = () => new IdentityClientError(0, "OPERATION_RESULT_UNKNOWN");
   const stale = () => new IdentityClientError(0, "OWNER_RESPONSE_STALE");
   const unavailable = () => new IdentityClientError(503, "OWNER_UNAVAILABLE");
@@ -93,14 +97,24 @@ export function createCaptainAdmission(binding: Binding) {
   // The storage queue owns the exact installed snapshot. An incomplete
   // family blocks new admission until explicitly retired.
   async function installed(): Promise<InstalledCredentials> {
-    return { marker: await get(pendingKey), bearer: await get(accessKey), refresh: await get(refreshKey) };
+    return { marker: await get(pendingKey), bearer: await get(accessKey), refresh: await get(refreshKey), binding: await get(bindingKey) };
   }
   function sameInstalled(left: InstalledCredentials, right: InstalledCredentials): boolean {
-    return left.marker === right.marker && left.bearer === right.bearer && left.refresh === right.refresh;
+    return left.marker === right.marker && left.bearer === right.bearer && left.refresh === right.refresh && left.binding === right.binding;
+  }
+  function actorOf(saved: InstalledCredentials): string | null {
+    if (saved.binding === null) return null;
+    const actor = parseNativeIdentityBinding(saved.binding, identityOrigin);
+    if (!actor) throw contextChanged();
+    return actor.actorId;
+  }
+  function bindingFor(actorId: string): string {
+    if (!isIdentityActorId(actorId)) throw contextChanged();
+    return JSON.stringify({ origin: identityOrigin, actorId });
   }
   async function hasLocalCredentials(): Promise<boolean> {
     const saved = await installed();
-    return Boolean(saved.marker || saved.bearer || saved.refresh);
+    return Boolean(saved.marker || saved.bearer || saved.refresh || saved.binding);
   }
   async function entryGuest(standingReady: boolean): Promise<CaptainAdmissionState> {
     return storage.run(async () => guest(true, standingReady, await hasLocalCredentials()));
@@ -115,6 +129,15 @@ export function createCaptainAdmission(binding: Binding) {
   // explicit installed recovery and issued-receipt cleanup are distinct.
   async function retireInstalled(saved: InstalledCredentials, scope: Retirement, signal: AbortSignal): Promise<void> {
     if (!saved.marker || !sameInstalled(saved, await installed())) throw unknown();
+    checkActive(signal);
+    const actor = actorOf(saved);
+    if (scope.kind === "bound" && actor && actor !== scope.actorId) throw contextChanged();
+    if (scope.kind === "installed" && actor && saved.bearer) {
+      const current = await readVerifiedIdentitySession(identityOrigin, saved.bearer, signal)
+        .catch(error => { if (isIdentitySessionDenied(error)) return null; throw error; });
+      if (current && (current.actorId !== actor || current.role !== "captain")) throw contextChanged();
+    }
+    if (!sameInstalled(saved, await installed())) throw unknown();
     checkActive(signal);
     const received = scope.kind === "installed" ? scope.receivedRefresh : null;
     if (received && saved.refresh && received !== saved.refresh) throw stale();
@@ -131,7 +154,8 @@ export function createCaptainAdmission(binding: Binding) {
           throw error;
         }
       } else {
-        await confirmIdentityRevocation(() => revokePersistentIdentitySession(identityOrigin, refresh, signal));
+        await confirmIdentityRevocation(() => revokePersistentIdentitySession(identityOrigin, refresh, signal,
+          actor ? { actorId: actor, role: "captain" } : undefined));
       }
     }
     if (!sameInstalled(saved, await installed())) throw unknown();
@@ -144,6 +168,7 @@ export function createCaptainAdmission(binding: Binding) {
     checkActive(signal);
     if (saved.refresh) await removeConfirmed(refreshKey);
     if (saved.bearer) await removeConfirmed(accessKey);
+    if (saved.binding !== null) await removeConfirmed(bindingKey);
     await removeConfirmed(pendingKey);
   }
 
@@ -164,39 +189,55 @@ export function createCaptainAdmission(binding: Binding) {
     return identityReads.run(async () => {
       if (signal.aborted || admissionBusy) return null;
       const saved = await storage.run(async () => {
-        if (admissionBusy || await get(pendingKey)) return null;
-        const bearer = await get(accessKey);
-        return bearer ? { bearer, refresh: await get(refreshKey) } : null;
+        const snapshot = await installed();
+        return admissionBusy || snapshot.marker || !snapshot.bearer ? null : { ...snapshot, bearer: snapshot.bearer };
       });
       if (!saved) return null;
+      let expected: InstalledCredentials = saved;
+      const actor = actorOf(saved);
       try {
         const result = await readPersistentIdentityRole(
           identityOrigin, saved.bearer, saved.refresh, "captain", signal,
           () => storage.run(async () => {
-            if (signal.aborted || await get(pendingKey) || await get(accessKey) !== saved.bearer) throw stale();
+            if (signal.aborted || expected.marker || !sameInstalled(expected, await installed())) throw stale();
             await mark("refreshing");
+            expected = { ...expected, marker: "refreshing" };
+            if (!sameInstalled(expected, await installed())) throw unknown();
           }),
           (issued, previous, rotated) => storage.run(async () => {
-            const marker = await get(pendingKey);
-            if (await get(accessKey) !== previous ||
-                (rotated ? marker !== "refreshing" : Boolean(marker) || signal.aborted)) return false;
+            if (!sameInstalled(expected, await installed()) || expected.bearer !== previous ||
+                (rotated ? expected.marker !== "refreshing" : Boolean(expected.marker) || signal.aborted)) return false;
             await put(refreshKey, issued.refreshToken);
             if (rotated) {
               await put(accessKey, issued.accessToken);
-              await releaseCredentialHandoff(issued.accessToken, issued.refreshToken, "refreshing");
+              await releaseCredentialHandoff(issued.accessToken, issued.refreshToken, "refreshing", expected.binding);
             }
+            expected = { ...expected, refresh: issued.refreshToken, bearer: rotated ? issued.accessToken : expected.bearer, marker: null };
+            if (!sameInstalled(expected, await installed())) throw unknown();
             return true;
           }),
+          actor ?? undefined,
         );
-        if (result.session.role !== "captain") throw new IdentityClientError(403, "FORBIDDEN");
-        return result;
+        if (result.session.role !== "captain" || (actor && result.session.actorId !== actor)) throw contextChanged();
+        return storage.run(async () => {
+          if (signal.aborted || admissionBusy || expected.marker || expected.bearer !== result.bearer ||
+              !sameInstalled(expected, await installed())) throw stale();
+          // Adopt legacy storage only after a verified Identity receipt. An
+          // expired unbound credential never supplies an actor expectation.
+          if (expected.binding === null) {
+            const binding = bindingFor(result.session.actorId);
+            await put(bindingKey, binding);
+            expected = { ...expected, binding };
+            if (!sameInstalled(expected, await installed())) throw unknown();
+          }
+          if (signal.aborted) throw stale();
+          return result;
+        });
       } catch (error) {
         if (!isIdentitySessionDenied(error) || signal.aborted) throw error;
         await storage.run(async () => {
-          if (await get(accessKey) !== saved.bearer) return;
-          // A passive read does not authorize unbound retirement of stored
-          // credentials. Present explicit recovery at the entry boundary.
-          if (!await get(pendingKey)) await mark("owner-denied");
+          if (!sameInstalled(expected, await installed())) return;
+          if (!expected.marker) await mark("owner-denied");
         });
         return null;
       }
@@ -224,10 +265,9 @@ export function createCaptainAdmission(binding: Binding) {
     const expiry = Math.min(initialExpiry, latestExpiry);
 
     return storage.run(async () => {
-      const marker = await get(pendingKey);
-      const installedBearer = await get(accessKey);
+      const saved = await installed();
       const stillCurrent = !signal.aborted && !admissionBusy &&
-        !marker && installedBearer === bearer && expiry > Date.now();
+        !saved.marker && saved.bearer === bearer && actorOf(saved) === session.actorId && expiry > Date.now();
       return stillCurrent
         ? { enabled: true, standingReady: true, recoveryRequired: false, session: verified, standing }
         : guest(true, true, await hasLocalCredentials());
@@ -275,23 +315,25 @@ export function createCaptainAdmission(binding: Binding) {
   // Caller holds storage queue. Access and refresh remain quarantined until
   // their exact values and the absence of the marker are read back. Losing an
   // acknowledgement is not evidence of either success or failure.
-  async function releaseCredentialHandoff(bearer: string, refresh: string, marker: Marker): Promise<void> {
+  async function releaseCredentialHandoff(bearer: string, refresh: string, marker: Marker, binding: string | null): Promise<void> {
     if (await get(pendingKey) !== marker || await get(accessKey) !== bearer ||
-        await get(refreshKey) !== refresh) throw unknown();
+        await get(refreshKey) !== refresh || await get(bindingKey) !== binding) throw unknown();
     await removeConfirmed(pendingKey);
   }
 
-  async function commitAdmission(bearer: string, refresh: string, signal: AbortSignal): Promise<void> {
+  async function commitAdmission(bearer: string, refresh: string, actorId: string, signal: AbortSignal): Promise<void> {
     await storage.run(async () => {
       checkActive(signal);
-      if (await get(accessKey) || await get(refreshKey) || await get(pendingKey)) throw signOutRequired();
+      if (await hasLocalCredentials()) throw signOutRequired();
+      const binding = bindingFor(actorId);
       try {
         await mark("in-flight");
         await put(accessKey, bearer);
         checkActive(signal);
         await put(refreshKey, refresh);
+        await put(bindingKey, binding);
         checkActive(signal);
-        await releaseCredentialHandoff(bearer, refresh, "in-flight");
+        await releaseCredentialHandoff(bearer, refresh, "in-flight", binding);
       } catch {
         // Identity already issued a session; storage failure is not a
         // definitive rejection of that owner operation.
@@ -346,7 +388,7 @@ export function createCaptainAdmission(binding: Binding) {
         await readApprovedCaptainStanding(dshOrigin, captainBearer, "captain", captain.actorId, signal);
         checkActive(signal);
         refresh = (await establishPersistentIdentitySession(identityOrigin, captainBearer, signal)).refreshToken;
-        await commitAdmission(captainBearer, refresh, signal);
+        await commitAdmission(captainBearer, refresh, captain.actorId, signal);
         captainBearer = null;
         return { state: "approved", session: captain };
       } catch (error) {
@@ -373,10 +415,10 @@ export function createCaptainAdmission(binding: Binding) {
       if (admissionBusy) throw signOutRequired();
       checkActive(signal);
       const before = await installed();
-      if (!before.marker && !before.bearer && !before.refresh) return;
+      if (!before.marker && !before.bearer && !before.refresh && !before.binding) return;
       const scope: Retirement = expectedActorId === undefined ? { kind: "installed" } : { kind: "bound", actorId: expectedActorId };
       if (scope.kind === "bound") {
-        if (!before.bearer) throw contextChanged();
+        if (!before.bearer || (before.binding !== null && actorOf(before) !== scope.actorId)) throw contextChanged();
         const current = await readVerifiedIdentitySession(identityOrigin, before.bearer, signal)
           .catch(error => { if (isIdentitySessionDenied(error)) throw contextChanged(); throw error; });
         if (current.role !== "captain" || current.actorId !== scope.actorId) throw contextChanged();
@@ -424,9 +466,8 @@ export function createCaptainAdmission(binding: Binding) {
     async function requireCurrent(expiry: number) {
       requireLifetime(expiry);
       await storage.run(async () => {
-        const marker = await get(pendingKey);
-        const installedBearer = await get(accessKey);
-        if (marker || installedBearer !== bearer) throw stale();
+        const saved = await installed();
+        if (saved.marker || saved.bearer !== bearer || actorOf(saved) !== actor) throw stale();
         requireLifetime(expiry);
       });
     }

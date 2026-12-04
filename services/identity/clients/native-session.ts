@@ -16,7 +16,7 @@ type Binding = Readonly<{ origin: string; actorId: string }>;
 
 // Stored bindings are untrusted representations of the original owner context.
 // Validate the document before projecting it; JSON.parse alone loses duplicate keys.
-function readStoredBinding(raw: string, origin: string | null | undefined): Binding | null {
+export function parseNativeIdentityBinding(raw: string, origin: string | null | undefined): Binding | null {
   try {
     const document = parseJSONDocument(raw, "integer");
     if (document === null || typeof document !== "object" || Array.isArray(document)) return null;
@@ -58,7 +58,7 @@ export function createNativeIdentitySession(store: NativeIdentityStore, rawOrigi
     const [access, refresh, pending, raw] = await Promise.all([
       store.get(accessKey), store.get(refreshKey), store.get(pendingKey), store.get(bindingKey),
     ]);
-    const binding = raw === null ? null : readStoredBinding(raw, configuredOrigin);
+    const binding = raw === null ? null : parseNativeIdentityBinding(raw, configuredOrigin);
     // Preserve unrecognized stored state; never send it to another owner.
     if (raw !== null && !binding) throw unverified();
     if ((access !== null || refresh !== null) && (!binding ||

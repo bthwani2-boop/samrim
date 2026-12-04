@@ -12,6 +12,7 @@ const refresh = "fixture-refresh";
 const accessKey = "bthwani.captain.synthetic-admission.v1";
 const refreshKey = accessKey + ".refresh.v1";
 const pendingKey = accessKey + ".pending.v1";
+const bindingKey = accessKey + ".binding.v1";
 const session = { actorId: "fixture-actor", role: "captain", sessionExpiresAt: "2099-01-01T00:00:00Z" };
 
 function fixture(options = {}) {
@@ -100,6 +101,7 @@ test("only definitive 409 already-provisioned permits one role reentry", async (
   assert.equal(h.count("resume"), 1);
   assert.equal(h.stored.get(accessKey), bearer);
   assert.equal(h.stored.get(refreshKey), refresh);
+  assert.deepEqual(JSON.parse(h.stored.get(bindingKey)), { origin: "http://127.0.0.1:3201", actorId: session.actorId });
   assert.equal(h.stored.has(pendingKey), false);
   assert.equal(h.count("revoke:" + customer), 1);
 });
@@ -126,6 +128,7 @@ test("pending marker retained after deletion failure cannot report successful ad
   assert.equal(h.stored.get(pendingKey), "in-flight");
   assert.equal(h.stored.has(accessKey), false);
   assert.equal(h.stored.has(refreshKey), false);
+  assert.equal(h.stored.has(bindingKey), false);
   assert.equal(h.count("revoke-refresh"), 1);
   assert.equal(h.count("revoke:" + bearer), 1);
 });
@@ -512,7 +515,8 @@ test("Captain admission revalidates Identity after the DSH standing receipt", as
         afterStanding = true;
         return reply(res, 200, standing);
       });
-      const stored = new Map([[accessKey, token], [refreshKey, grant]]);
+      const stored = new Map([[accessKey, token], [refreshKey, grant],
+        [bindingKey, JSON.stringify({ origin: identityOrigin, actorId })]]);
       const before = [...stored];
       const api = createCaptainAdmission({
         platform: "android", identityOrigin, dshOrigin, identity, dsh,
@@ -561,6 +565,7 @@ test("Captain owner receipt expires or cancels during asynchronous storage readb
           else controller.abort();
         },
       });
+      h.stored.set(bindingKey, JSON.stringify({ origin: "http://127.0.0.1:3201", actorId: session.actorId }));
       const before = [...h.stored];
       const mutation = scenario.startsWith("mutation");
       await assert.rejects(h.api.withVerifiedCaptainOwner(controller.signal, standing, mutation, async () => {
@@ -648,4 +653,81 @@ test("retirement never deletes a replacement installed snapshot after a dispatch
   assert.equal(h.stored.get(accessKey), "replacement-access");
   assert.equal(h.stored.get(refreshKey), refresh);
   assert.equal(h.stored.get(pendingKey), "sign-out");
+});
+
+test("verified Captain admission persists actor expectation across restart and access expiry", async t => {
+  const token = Buffer.alloc(32, 81).toString("base64url");
+  const grant = Buffer.alloc(32, 82).toString("base64url");
+  const next = Buffer.alloc(32, 83).toString("base64url");
+  const nextGrant = Buffer.alloc(32, 84).toString("base64url");
+  const actorId = "fixture-captain-renewal";
+  const verified = { actorId, role: "captain", sessionExpiresAt: new Date(Date.now() + 600000).toISOString() };
+  const standing = { actorId, status: "APPROVED", version: 1 };
+  let expired = false;
+  let rotations = 0;
+  const origin = await listen(t, (req, res) => {
+    if (req.method === "GET" && req.url === "/v1/sessions/current") {
+      if (req.headers.authorization === "Bearer " + token && expired) {
+        res.setHeader("WWW-Authenticate", 'Bearer realm="identity"');
+        return reply(res, 401, { error: "UNAUTHORIZED" });
+      }
+      if (req.headers.authorization === "Bearer " + (expired ? next : token)) return reply(res, 200, verified);
+    }
+    if (req.method === "POST" && req.url === "/v1/sessions/refresh") {
+      rotations++;
+      if (req.headers.authorization !== "Bearer " + grant || req.headers["x-session-context"] !== "captain:" + actorId) {
+        return reply(res, 409, { error: "SESSION_CONTEXT_CHANGED" });
+      }
+      return reply(res, 200, { accessToken: next, refreshToken: nextGrant, sessionExpiresAt: verified.sessionExpiresAt,
+        refreshExpiresAt: new Date(Date.now() + 86400000).toISOString() });
+    }
+    if (req.method === "GET" && req.url === "/v1/captains/me/standing" &&
+        req.headers.authorization === "Bearer " + (expired ? next : token)) return reply(res, 200, standing);
+    return reply(res, 400, { error: "INVALID_REQUEST" });
+  });
+  const stored = new Map([[accessKey, token], [refreshKey, grant]]);
+  const secureStorage = {
+    async get(key) { return stored.get(key) ?? null; },
+    async put(key, value) { stored.set(key, value); },
+    async remove(key) { stored.delete(key); },
+  };
+  const make = () => createCaptainAdmission({ platform: "android", identityOrigin: origin, dshOrigin: origin, identity, dsh, secureStorage });
+  assert.equal((await make().readCaptainAdmission(AbortSignal.timeout(5000))).session?.actorId, actorId);
+  expired = true;
+  const renewed = await make().readCaptainAdmission(AbortSignal.timeout(5000));
+  assert.equal(renewed.recoveryRequired, false);
+  assert.equal(renewed.session?.actorId, actorId);
+  assert.equal(rotations, 1);
+  assert.equal(stored.get(accessKey), next);
+  assert.equal(stored.get(refreshKey), nextGrant);
+  assert.equal(stored.has(pendingKey), false);
+  assert.deepEqual(JSON.parse(stored.get(bindingKey)), { origin, actorId });
+
+  // An expired legacy pair cannot acquire an actor from the refresh receipt.
+  stored.clear();
+  stored.set(accessKey, token);
+  stored.set(refreshKey, grant);
+  const legacy = await make().readCaptainAdmission(AbortSignal.timeout(5000));
+  assert.equal(legacy.session, null);
+  assert.equal(legacy.recoveryRequired, true);
+  assert.equal(rotations, 1);
+  assert.equal(stored.get(pendingKey), "owner-denied");
+  assert.equal(stored.has(bindingKey), false);
+
+  // A different retained principal is refused by the owner before rotation.
+  stored.delete(pendingKey);
+  stored.set(bindingKey, JSON.stringify({ origin, actorId: "another-captain" }));
+  await assert.rejects(make().readCaptainAdmission(AbortSignal.timeout(5000)), { code: "SESSION_CONTEXT_CHANGED" });
+  assert.equal(rotations, 2);
+  assert.equal(stored.get(accessKey), token);
+  assert.equal(stored.get(refreshKey), grant);
+  assert.equal(stored.get(pendingKey), "refreshing");
+
+  // Credentials from another owner are not sent to this one.
+  stored.delete(pendingKey);
+  stored.set(bindingKey, JSON.stringify({ origin: "http://127.0.0.1:1", actorId }));
+  await assert.rejects(make().readCaptainAdmission(AbortSignal.timeout(5000)), { code: "CAPTAIN_CONTEXT_CHANGED" });
+  assert.equal(rotations, 2);
+  assert.equal(stored.get(accessKey), token);
+  assert.equal(stored.get(refreshKey), grant);
 });
