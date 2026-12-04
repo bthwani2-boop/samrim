@@ -1,9 +1,10 @@
+import { parseJSONDocument } from "@bthwani/http-json";
 import { isolatedIdentityStorageOrigin } from "./isolated-session-storage.ts";
 import { establishPersistentIdentitySession, readPersistentIdentityRole, revokePersistentIdentitySession } from "./persistent-sessions.ts";
 import { issueCustomerPhoneChallenge, verifyCustomerPhoneChallenge } from "./phone-challenge.ts";
 import { verifyMerchantAdmission } from "./role-admission.ts";
 import { confirmIdentityRevocation, isIdentitySessionDenied, readVerifiedIdentitySession, revokeVerifiedIdentitySession } from "./sessions.ts";
-import { IdentityClientError, sessionExpiryMilliseconds as identitySessionExpiryMilliseconds, isIdentityActorId, isIdentityCredential } from "./transport.ts";
+import { exactKeys, IdentityClientError, sessionExpiryMilliseconds as identitySessionExpiryMilliseconds, isIdentityActorId, isIdentityCredential } from "./transport.ts";
 import type { VerifiedIdentitySession } from "./types.ts";
 
 export type NativeIdentityStore = Readonly<{
@@ -12,6 +13,22 @@ export type NativeIdentityStore = Readonly<{
   remove(key: string): Promise<void>;
 }>;
 type Binding = Readonly<{ origin: string; actorId: string }>;
+
+// Stored bindings are untrusted representations of the original owner context.
+// Validate the document before projecting it; JSON.parse alone loses duplicate keys.
+function readStoredBinding(raw: string, origin: string | null | undefined): Binding | null {
+  try {
+    const document = parseJSONDocument(raw, "integer");
+    if (document === null || typeof document !== "object" || Array.isArray(document)) return null;
+    const value = document as Record<string, unknown>;
+    if (!exactKeys(value, ["origin", "actorId"]) || typeof value.origin !== "string" ||
+        value.origin !== origin || !isIdentityActorId(value.actorId)) return null;
+    return { origin: value.origin, actorId: value.actorId };
+  } catch {
+    return null;
+  }
+}
+
 type Current = Awaited<ReturnType<typeof readPersistentIdentityRole>>;
 const unavailable = () => new IdentityClientError(503, "OWNER_UNAVAILABLE");
 const stale = () => new IdentityClientError(0, "OWNER_RESPONSE_STALE");
@@ -41,16 +58,8 @@ export function createNativeIdentitySession(store: NativeIdentityStore, rawOrigi
     const [access, refresh, pending, raw] = await Promise.all([
       store.get(accessKey), store.get(refreshKey), store.get(pendingKey), store.get(bindingKey),
     ]);
-    let binding: Binding | null = null;
-    if (raw !== null) {
-      try {
-        const value = JSON.parse(raw) as Partial<Binding> | null;
-        if (value && Object.keys(value).length === 2 && typeof value.origin === "string" &&
-          value.origin === configuredOrigin && isIdentityActorId(value.actorId)) {
-          binding = { origin: value.origin, actorId: value.actorId };
-        }
-      } catch { /* Preserve unrecognized stored state; never send it to another owner. */ }
-    }
+    const binding = raw === null ? null : readStoredBinding(raw, configuredOrigin);
+    // Preserve unrecognized stored state; never send it to another owner.
     if (raw !== null && !binding) throw unverified();
     if ((access !== null || refresh !== null) && (!binding ||
       (access !== null && !isIdentityCredential(access)) || (refresh !== null && !isIdentityCredential(refresh)))) {
