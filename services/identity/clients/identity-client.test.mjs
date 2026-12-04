@@ -1045,12 +1045,13 @@ test("rotation reads the exact actor and role; disagreement never exposes the re
 test("native session binding rejects ambiguous stored identity before any owner or storage effect", async () => {
   const { createNativeIdentitySession } = await import("./index.ts");
   const owner = "http://127.0.0.1:3211";
+  const actorId = "fixture-actor";
   for (const role of ["customer", "merchant"]) {
     const key = role === "customer" ? "bthwani.customer.synthetic-identity.v1" : "bthwani.merchant.synthetic-admission.v1";
     const bindingKey = key + ".binding.v1";
     const refreshKey = key + ".refresh.v1";
     const pendingKey = key + ".pending.v1";
-    const valid = JSON.stringify({ origin: owner, actorId: "fixture-actor" });
+    const valid = JSON.stringify({ origin: owner, actorId });
     const invalid = [
       '{"origin":"http://other.invalid","origin":' + JSON.stringify(owner) + ',"actorId":"fixture-actor"}',
       valid.slice(0, -1) + ',"actorId":"fixture-other"}',
@@ -1059,36 +1060,61 @@ test("native session binding rejects ambiguous stored identity before any owner 
       valid.slice(0, -1) + ',"extra":true}',
       valid + " {}",
       JSON.stringify({ origin: owner, actorId: "\ud800" }),
+      JSON.stringify({ origin: "http://localhost:3211", actorId }),
+      JSON.stringify({ origin: owner, actorId: 123 }),
+      "null", "[]", "{}", JSON.stringify(actorId),
+    ];
+    const verified = { actorId, role, sessionExpiresAt: expires() };
+    const actions = [
+      ["read", (session, signal) => session.read(signal)],
+      ["current", (session, signal) => session.current(signal)],
+      ["requestCode", (session, signal) => session.requestCode("770000001", signal)],
+      ["verify", (session, signal) => session.verify("fixture-ticket", "123456", signal)],
+      ["signOut", (session, signal) => session.signOut(signal, actorId)],
+      ["confirmCurrent", (session, signal) => session.confirmCurrent({ session: verified, bearer }, signal)],
     ];
     for (const raw of invalid) {
       for (const installed of [false, true]) {
-        const values = new Map([[bindingKey, raw]]);
-        if (installed) {
-          values.set(key, bearer);
-          values.set(refreshKey, rotatedBearer);
-          values.set(pendingKey, "refreshing");
+        for (const [name, action] of actions) {
+          const values = new Map([[bindingKey, raw]]);
+          if (installed) {
+            values.set(key, bearer);
+            values.set(refreshKey, rotatedBearer);
+            values.set(pendingKey, "refreshing");
+          }
+          const before = new Map(values);
+          const effects = [];
+          const store = {
+            get: async k => values.get(k) ?? null,
+            put: async (k, v) => { effects.push("put"); values.set(k, v); },
+            remove: async k => { effects.push("remove"); values.delete(k); },
+          };
+          await withFetch(async () => {
+            effects.push("fetch");
+            throw new Error("unexpected owner call");
+          }, async () => {
+            const session = createNativeIdentitySession(store, owner, role);
+            const expected = role === "customer" ? "OWNER_UNAVAILABLE" : "SESSION_BINDING_UNVERIFIED";
+            await assert.rejects(action(session, new AbortController().signal), { code: expected });
+          });
+          assert.deepEqual(effects, [], role + "/" + name + "/" + installed + "/" + raw);
+          assert.deepEqual(values, before);
         }
-        const before = new Map(values);
-        const store = {
-          get: async k => values.get(k) ?? null,
-          put: async () => assert.fail("ambiguous binding must not be written"),
-          remove: async () => assert.fail("ambiguous binding must not be removed"),
-        };
-        await withFetch(async () => assert.fail("ambiguous binding must not reach Identity"), async () => {
-          const session = createNativeIdentitySession(store, owner, role);
-          const expected = role === "customer" ? "OWNER_UNAVAILABLE" : "SESSION_BINDING_UNVERIFIED";
-          await assert.rejects(session.read(new AbortController().signal), { code: expected });
-          await assert.rejects(session.signOut(new AbortController().signal, "fixture-actor"), { code: expected });
-        });
-        assert.deepEqual(values, before);
       }
     }
     // The existing valid representation remains readable, including escaped names.
     for (const raw of [valid, valid.replace("actorId", "\\u0061ctorId")]) {
+      const effects = [];
       const store = { get: async k => k === bindingKey ? raw : null,
-        put: async () => assert.fail("unexpected write"), remove: async () => assert.fail("unexpected removal") };
-      assert.deepEqual(await createNativeIdentitySession(store, owner, role).read(new AbortController().signal),
-        { enabled: true, session: null });
+        put: async () => { effects.push("put"); }, remove: async () => { effects.push("remove"); } };
+      await withFetch(async () => {
+        effects.push("fetch");
+        throw new Error("unexpected owner call");
+      }, async () => {
+        assert.deepEqual(await createNativeIdentitySession(store, owner, role).read(new AbortController().signal),
+          { enabled: true, session: null });
+      });
+      assert.deepEqual(effects, []);
     }
   }
 });
