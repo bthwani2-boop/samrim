@@ -4,7 +4,8 @@ import { type MerchantWorkspaceAccess, merchantWorkspaceAdmitted } from "../acce
 
 type Target = { kind: "list"; after?: string } | { kind: "detail"; orderId: string; after?: string };
 export type OrderContent = { kind: "list"; page: MerchantOrderDirectory } | { kind: "detail"; preparation: OrderPreparation };
-type View = { kind: "hidden" | "loading" | "unavailable" } | { kind: "ready"; target: Target; content: OrderContent };
+type View = { kind: "hidden" | "loading" } | { kind: "unavailable"; target: Target } |
+  { kind: "ready"; target: Target; content: OrderContent };
 const hidden: View = Object.freeze({ kind: "hidden" });
 const budgetMs = 20_000;
 
@@ -65,7 +66,7 @@ export function createMerchantOrders(actorId: string, storeId: string, read: (ta
     const active = () => request === controller && !controller.signal.aborted && current();
     timer = setTimeout(() => {
       if (request !== controller) return;
-      if (retire()) publish(current() ? { kind: "unavailable" } : hidden);
+      if (retire()) publish(current() ? { kind: "unavailable", target } : hidden);
     }, budgetMs);
     publish({ kind: "loading" });
     void (async () => {
@@ -86,7 +87,7 @@ export function createMerchantOrders(actorId: string, storeId: string, read: (ta
         publish({ kind: "ready", target, content });
       } catch {
         if (request !== controller) return;
-        if (retire()) publish(current() ? { kind: "unavailable" } : hidden);
+        if (retire()) publish(current() ? { kind: "unavailable", target } : hidden);
       }
     })();
   }
@@ -125,7 +126,10 @@ export function createMerchantOrders(actorId: string, storeId: string, read: (ta
         throw error;
       }
     },
-    refresh() { load({ kind: "list" }); },
+    refresh() {
+      const snapshot = getSnapshot();
+      load(snapshot.kind === "ready" || snapshot.kind === "unavailable" ? snapshot.target : { kind: "list" });
+    },
     next(expected: View) {
       if (getSnapshot() !== expected || expected.kind !== "ready" || expected.content.kind !== "list") return;
       const after = expected.content.page.nextCursor;
@@ -137,7 +141,8 @@ export function createMerchantOrders(actorId: string, storeId: string, read: (ta
       load({ kind: "detail", orderId, ...(expected.target.after ? { after: expected.target.after } : {}) });
     },
     back(expected: View) {
-      if (getSnapshot() !== expected || expected.kind !== "ready" || expected.target.kind !== "detail") return;
+      if (getSnapshot() !== expected || (expected.kind !== "ready" && expected.kind !== "unavailable") ||
+        expected.target.kind !== "detail") return;
       load({ kind: "list", ...(expected.target.after ? { after: expected.target.after } : {}) });
     },
   };

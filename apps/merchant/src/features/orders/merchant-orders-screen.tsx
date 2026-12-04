@@ -25,9 +25,10 @@ function StoreOrders({ access, actorId, storeId }: Readonly<{ access: MerchantWo
   useLayoutEffect(() => controller.bindWorkspace(access), [controller, access]);
   const button = { minHeight: 44, justifyContent: "center" as const, paddingHorizontal: 12, borderWidth: 1, borderRadius: 10, borderColor: theme.borderColor };
   return <View testID="merchant-orders-directory" style={{ gap: 12 }}>
-    <Pressable accessibilityRole="button" disabled={view.kind === "loading"} onPress={controller.refresh} style={button}>
-      <Text style={{ color: theme.interactiveText }}>تحديث الطلبات</Text>
-    </Pressable>
+    {view.kind === "ready" || view.kind === "unavailable" ? <Pressable accessibilityRole="button" onPress={controller.refresh} style={button}>
+      <Text style={{ color: theme.interactiveText }}>{view.kind === "unavailable" ? "إعادة المحاولة" :
+        view.target.kind === "detail" ? "تحديث تفاصيل الطلب" : "تحديث الطلبات"}</Text>
+    </Pressable> : null}
     {view.kind === "ready" ? view.content.kind === "list" ? <>
       {view.content.page.orders.length === 0 ? <Text style={{ color: theme.colorSecondary }}>لا توجد طلبات في هذه الصفحة.</Text> : null}
       {view.content.page.orders.map(order => <Pressable key={order.orderId} accessibilityRole="button" style={button}
@@ -44,9 +45,15 @@ function StoreOrders({ access, actorId, storeId }: Readonly<{ access: MerchantWo
       <Pressable accessibilityRole="button" style={button} onPress={() => controller.back(view)}>
         <Text style={{ color: theme.interactiveText }}>العودة إلى الطلبات</Text>
       </Pressable>
-    </View> : <Text accessibilityLiveRegion="polite" style={{ color: theme.colorSecondary }}>
-      {view.kind === "loading" ? "جارٍ قراءة الطلبات" : view.kind === "unavailable" ? "تعذر قراءة الطلبات من الخدمة. أعد المحاولة." : "تتطلب قراءة الطلبات جلسة متجر مؤكدة."}
-    </Text>}
+    </View> : <>
+      <Text accessibilityLiveRegion="polite" style={{ color: theme.colorSecondary }}>
+        {view.kind === "loading" ? "جارٍ قراءة الطلبات" : view.kind === "unavailable" ? "تعذرت القراءة من خدمة الطلبات." : "تتطلب قراءة الطلبات جلسة متجر مؤكدة."}
+      </Text>
+      {view.kind === "unavailable" && view.target.kind === "detail" ? <Pressable accessibilityRole="button" style={button}
+        onPress={() => controller.back(view)}>
+        <Text style={{ color: theme.interactiveText }}>العودة إلى الطلبات</Text>
+      </Pressable> : null}
+    </>}
   </View>;
 }
 

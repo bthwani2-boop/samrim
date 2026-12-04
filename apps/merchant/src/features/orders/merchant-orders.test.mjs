@@ -106,11 +106,30 @@ test("wrong actor, store, row and detail are refused; network failure is not an 
   owner.open(owner.getSnapshot(), id);
   calls[6].resolve(detail(other)); await settle();
   assert.equal(owner.getSnapshot().kind, "unavailable");
-  owner.refresh();
+  owner.back(owner.getSnapshot());
   calls[7].resolve(page()); await settle();
   owner.open(owner.getSnapshot(), id);
   calls[8].resolve({ kind: "detail", preparation: { ...detail().preparation, storeId: "store-b" } }); await settle();
   assert.equal(owner.getSnapshot().kind, "unavailable");
+});
+
+test("retry preserves the failed page or detail and recovery can return to that page", async t => {
+  const f = fixture(); t.after(f.close);
+  const { owner, calls, admitted } = f;
+  f.publish(admitted);
+  calls[0].resolve(page()); await settle();
+  owner.next(owner.getSnapshot());
+  calls[1].reject(new Error("unavailable")); await settle();
+  owner.refresh();
+  assert.deepEqual(calls[2].target, { kind: "list", after: id });
+  calls[2].resolve(page([other], null)); await settle();
+  owner.open(owner.getSnapshot(), other);
+  calls[3].reject(new Error("unavailable")); await settle();
+  owner.refresh();
+  assert.deepEqual(calls[4].target, { kind: "detail", orderId: other, after: id });
+  calls[4].reject(new Error("unavailable")); await settle();
+  owner.back(owner.getSnapshot());
+  assert.deepEqual(calls[5].target, { kind: "list", after: id });
 });
 
 test("request timeout hides noncooperative results and permits a fresh owner read", async t => {
