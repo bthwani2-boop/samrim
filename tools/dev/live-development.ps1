@@ -7,6 +7,7 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
 $apiPorts = @(3211, 3212, 3213)
+$maxAppLaunchAttempts = 3
 
 function Get-ReversePlan([string[]]$Lines, [int[]]$Ports) {
     foreach ($port in $Ports) {
@@ -227,10 +228,42 @@ function Open-OperatorWeb($Operator) {
     $process.Dispose()
 }
 
+function New-AppRecoveryState {
+    [pscustomobject]@{ Failures = 0; NextAttempt = [datetime]::MinValue }
+}
+
+function Reset-AppRecoveryState($Recovery) {
+    $Recovery.Failures = 0
+    $Recovery.NextAttempt = [datetime]::MinValue
+}
+
+function Register-AppLaunchAttempt($Recovery, [datetime]$Now) {
+    $Recovery.Failures++
+    $delay = 5 * [Math]::Pow(2, $Recovery.Failures - 1)
+    $Recovery.NextAttempt = $Now.AddSeconds($delay)
+}
+
+function Test-AppLaunchAllowed([string]$State, [bool]$LauncherActive, $Recovery, [datetime]$Now) {
+    return ($State -eq 'missing' -and !$LauncherActive -and
+        $Recovery.Failures -lt $maxAppLaunchAttempts -and $Now -ge $Recovery.NextAttempt)
+}
+
+function New-AndroidLaunchSession {
+    [pscustomobject]@{ Device = $null; Opened = @{} }
+}
+
+function Set-AndroidLaunchDevice($Session, [string]$Device) {
+    if ($Session.Device -cne $Device) {
+        $Session.Opened.Clear()
+        $Session.Device = $Device
+    }
+}
+
 function Start-LiveDevelopment {
     if (!$IsWindows) { throw 'The daily connected-device development environment is on Surface (Windows).' }
     $apps = @(Get-AppDefinitions)
-    $ports = @($apps | Where-Object Mobile | ForEach-Object Port) + $apiPorts
+    $mobileApps = @($apps | Where-Object Mobile)
+    $ports = @($mobileApps.Port) + $apiPorts
     $allPorts = @($apps.Port) + $apiPorts
     if (@($allPorts | Select-Object -Unique).Count -ne $allPorts.Count) { throw 'Duplicate development port' }
     $adb = (Get-Command adb.exe -ErrorAction SilentlyContinue).Source
@@ -239,6 +272,8 @@ function Start-LiveDevelopment {
     $node = (Get-Command node.exe -ErrorAction Stop).Source
     $mutex = [Threading.Mutex]::new($false, 'Local\BThwaniSurfaceLiveDevelopment')
     $acquired = $false
+    $launchers = @{}
+    $forward = $null
     try {
         try { $acquired = $mutex.WaitOne(0) } catch [Threading.AbandonedMutexException] { $acquired = $true }
         if (!$acquired) { Write-Host 'The live development connection session is already active.'; return }
@@ -246,47 +281,63 @@ function Start-LiveDevelopment {
         function Report-State($Key, $Value) {
             if ($reported[$Key] -ne $Value) { Write-Host "$Key : $Value"; $reported[$Key] = $Value }
         }
-        $starts = @{}
-        $launchers = @{}
-        $opened = @{}
+        $recovery = @{}
+        foreach ($app in $apps) { $recovery[$app.Folder] = New-AppRecoveryState }
+        $android = New-AndroidLaunchSession
         $selectedDevice = $env:ANDROID_SERIAL
-        $forward = $null
         $sshBlocked = $false
         $nextForward = [datetime]::MinValue
         $browserOpened = $false
         do {
-            $processes = @(Get-CimInstance Win32_Process)
-            $listeners = @(Get-NetTCPConnection -State Listen | Where-Object LocalPort -in $allPorts)
+            # Never launch into ambiguous ownership. Transient inventory errors
+            # defer only this iteration; no process is killed or replaced.
+            try {
+                $processes = @(Get-CimInstance Win32_Process -ErrorAction Stop)
+                $listeners = @(Get-NetTCPConnection -State Listen -ErrorAction Stop | Where-Object LocalPort -in $allPorts)
+                Report-State 'Local process inventory' 'available'
+            } catch {
+                Report-State 'Local process inventory' 'unavailable; no ownership-dependent writes'
+                if ($Once) { throw }
+                Start-Sleep -Seconds 5
+                continue
+            }
             $states = @{}
-            $missing = @()
             foreach ($app in $apps) {
+                $key = $app.Folder
                 $state = Get-AppState $app $processes $listeners $node
-                $states[$app.Folder] = $state
-                Report-State $app.Folder $state
-                $launcher = $launchers[$app.Folder]
+                $states[$key] = $state
+                Report-State $key $state
+                $launcher = $launchers[$key]
                 if ($launcher -and $launcher.HasExited) {
                     $launcher.Dispose()
-                    $launchers.Remove($app.Folder)
+                    $launchers.Remove($key)
                     $launcher = $null
                 }
-                if ($state -eq 'missing' -and !$launcher) {
-                    if ([int]$starts[$app.Folder] -lt 2) { $missing += $app }
-                    else { Report-State "$($app.Folder) startup" 'retry budget exhausted; inspect native pnpm output' }
+                if ($state -eq 'ready') {
+                    Reset-AppRecoveryState $recovery[$key]
+                    Report-State "$key startup" 'ready'
+                }
+                if (Test-AppLaunchAllowed $state ([bool]$launcher) $recovery[$key] ([datetime]::UtcNow)) {
+                    Register-AppLaunchAttempt $recovery[$key] ([datetime]::UtcNow)
+                    try {
+                        $launchers[$key] = Start-Process -FilePath $pnpm -ArgumentList @('--filter', $app.Name, 'run', 'dev') -WorkingDirectory $root -PassThru
+                        Report-State "$key startup" 'native launch requested'
+                    } catch {
+                        Report-State "$key startup" 'native launch failed; bounded retry; inspect native output'
+                    }
+                }
+                if ($state -eq 'missing' -and !$launchers[$key] -and $recovery[$key].Failures -ge $maxAppLaunchAttempts) {
+                    Report-State "$key startup" 'startup attempts exhausted; inspect native pnpm output'
                 }
             }
-            foreach ($app in $missing) {
-                # Independent native pnpm processes: a slow or failed start cannot duplicate another app.
-                $starts[$app.Folder] = [int]$starts[$app.Folder] + 1
-                try {
-                    $launchers[$app.Folder] = Start-Process -FilePath $pnpm -ArgumentList @('--filter', $app.Name, 'run', 'dev') -WorkingDirectory $root -PassThru
-                } catch { Report-State "$($app.Folder) startup" 'native pnpm launch failed; inspect the executable and console' }
-            }
+            # Maintain one admitted SSH forward. Never retry a known security,
+            # authentication, host-key or otherwise unclassified denial.
             if ($forward -and $forward.Process.HasExited) {
                 $errorText = $forward.ErrorRead.GetAwaiter().GetResult()
                 if ($errorText -match '(?i)permission denied|host key verification failed|host identification has changed|administratively prohibited|forwarding disabled' -or
                     ($forward.Process.ExitCode -ne 0 -and $errorText -notmatch '(?i)timed out|connection refused|connection reset|connection closed|broken pipe|network is unreachable|no route to host|connection aborted')) {
                     $sshBlocked = $true
-                    Write-Warning 'SSH failed with a non-transient or unclassified error; inspect the native SSH connection before retrying.'
+                    Write-Warning 'SSH blocked by a non-transient or unclassified error; inspect the native connection.'
                 }
                 $forward.Process.Dispose()
                 $forward = $null
@@ -299,19 +350,15 @@ function Start-LiveDevelopment {
                     try { $forward = Start-Forward $ssh }
                     catch {
                         $sshBlocked = $true
-                        Report-State 'Owner SSH startup' 'native SSH launch failed; inspect the executable and configuration'
+                        Report-State 'Owner SSH startup' 'native launch failed; inspect executable and configuration'
                     }
                 } else { Report-State 'Owner SSH startup' 'ssh.exe not installed' }
             }
-            if ($forwardState -eq 'ready') {
-                foreach ($port in $apiPorts) { Report-State "API $port" $(if (Get-HttpReady $port '/health') { 'HTTP 200' } else { 'unavailable' }) }
-            }
+            # Chrome is independent of Android and backend readiness. Reuse the
+            # existing authorized profile, without creating another profile.
             if (!$browserOpened -and $states['control-panel'] -eq 'ready') {
-                $operator = $apps | Where-Object Folder -eq 'control-panel'
-                # The verified listener owns the route; Chrome may display its initial compile
-                # or an application error without delaying the other development surfaces.
                 try {
-                    Open-OperatorWeb $operator
+                    Open-OperatorWeb ($apps | Where-Object Folder -eq 'control-panel')
                     $browserOpened = $true
                     Report-State 'Operator Web' 'Chrome profile opened'
                 } catch { Report-State 'Operator Web' $_.Exception.Message }
@@ -319,12 +366,21 @@ function Start-LiveDevelopment {
             if ($adb) {
                 $deviceLines = @(& $adb devices 2>$null)
                 $device = if ($LASTEXITCODE -eq 0) { Get-AndroidDevice $deviceLines $selectedDevice }
+                Set-AndroidLaunchDevice $android $device
                 if ($device) {
                     if (!$selectedDevice) { $selectedDevice = $device }
                     Report-State 'Android' 'authorized device connected'
                     $lines = @(& $adb -s $device reverse --list 2>$null)
                     if ($LASTEXITCODE -eq 0) {
-                        foreach ($item in @(Get-ReversePlan $lines $ports)) {
+                        $initialPlan = @(Get-ReversePlan $lines $ports)
+                        # Re-establish only missing forwards. A conflict is not
+                        # permission to replace another owner's binding.
+                        foreach ($app in $mobileApps) {
+                            if ($states[$app.Folder] -ne 'ready' -or @($initialPlan | Where-Object { $_.Port -in (@($app.Port) + $apiPorts) -and $_.State -ne 'ready' }).Count) {
+                                $android.Opened.Remove($app.Folder)
+                            }
+                        }
+                        foreach ($item in $initialPlan) {
                             if ($item.State -eq 'missing') {
                                 & $adb -s $device reverse --no-rebind "tcp:$($item.Port)" "tcp:$($item.Port)" 2>$null | Out-Null
                             }
@@ -333,24 +389,36 @@ function Start-LiveDevelopment {
                         if ($LASTEXITCODE -eq 0) {
                             $plan = @(Get-ReversePlan $lines $ports)
                             foreach ($item in $plan) { Report-State "ADB $($item.Port)" $item.State }
-                            foreach ($app in @($apps | Where-Object Mobile)) {
-                                $key = "$device/$($app.Folder)"
-                                if ($opened[$key] -or $states[$app.Folder] -ne 'ready' -or
+                            foreach ($app in $mobileApps) {
+                                if ($android.Opened[$app.Folder] -or $states[$app.Folder] -ne 'ready' -or
                                     @($plan | Where-Object { $_.Port -in (@($app.Port) + $apiPorts) -and $_.State -ne 'ready' }).Count) { continue }
                                 if (!(Get-HttpReady $app.Port '/status')) { continue }
                                 try {
                                     Open-AndroidApp $adb $device $app
-                                    $opened[$key] = $true
+                                    $android.Opened[$app.Folder] = $true
                                     Report-State "$($app.Folder) Android" 'opened'
                                 } catch { Report-State "$($app.Folder) Android" $_.Exception.Message }
                             }
+                        } else {
+                            $android.Opened.Clear()
+                            Report-State 'ADB forwards' 'unavailable'
                         }
+                    } else {
+                        $android.Opened.Clear()
+                        Report-State 'ADB forwards' 'unavailable'
                     }
-                } else { Report-State 'Android' 'waiting for one authorized device (ANDROID_SERIAL selects among multiple)' }
+                } else { Report-State 'Android' 'waiting for authorized selected device' }
             } else { Report-State 'Android' 'adb.exe not installed; independent Web development continues' }
+            # Health is observational and does not block starting independent apps.
+            foreach ($port in $apiPorts) {
+                Report-State "API $port" $(if ($forwardState -eq 'ready' -and (Get-HttpReady $port '/health')) { 'HTTP 200' } else { 'unavailable' })
+            }
             if (!$Once) { Start-Sleep -Seconds 5 }
         } while (!$Once)
     } finally {
+        # Dispose only process handles, not the native app/SSH processes.
+        foreach ($handle in $launchers.Values) { $handle.Dispose() }
+        if ($forward) { $forward.Process.Dispose() }
         if ($acquired) { $mutex.ReleaseMutex() }
         $mutex.Dispose()
     }

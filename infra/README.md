@@ -106,7 +106,7 @@ DSH verifies Identity at `https://identity:3343` with trusted TLS; WLT uses
 the existing isolated HTTP contracts `http://identity:3302` and
 `http://dsh:8080`. Do not publish the database or private verifier.
 
-The daily `pnpm dev` entrypoint uses [one local connection integration](../tools/dev/live-development.ps1) to reuse verified native app listeners, launch missing workspaces through pnpm, open the three installed Android development clients and Operator Web, and restore lost SSH and ADB connectivity while the command is running. It does not own backend provisioning, Docker lifecycle, build/signing, authentication sessions or source watching. No remote runner or application tunnel is introduced.
+The daily `pnpm dev` entrypoint uses [one local connection integration](../tools/dev/live-development.ps1) to reuse verified native app listeners, launch missing workspaces through pnpm, open the three installed Android development clients and Operator Web, and restore lost SSH and ADB connectivity while the command is running. A workspace gets up to three consecutive startup attempts. Its verified listener resets that budget for the next outage. Android app launches are reconciled when the current device reconnects or a required port mapping is restored. Backend provisioning and the Docker lifecycle follow the native Compose procedure below.
 
 For independent native SSH diagnosis, the same three owner API ports are forwarded in one session:
 

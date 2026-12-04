@@ -70,3 +70,39 @@ test("SSH refuses ambiguous forwarding before a selected listener binds", () => 
   const result = runPowerShell(`$ssh='ssh.exe'; $owner=[pscustomobject]@{Name='ssh.exe';ExecutablePath=$ssh;CommandLine='';ProcessId=20}; $commands=@('ssh.exe -NT -L 127.0.0.1:3211:127.0.0.1:9999 bthwani-docker','ssh.exe -NT -L 0.0.0.0:3212:127.0.0.1:3212 bthwani-docker','ssh.exe -NT -L 127.0.0.1:4321:127.0.0.1:4321 bthwani-docker'); $states=@(foreach($command in $commands){$owner.CommandLine=$command; Get-ForwardState @($owner) @() $ssh}); ConvertTo-Json -InputObject $states -Compress`);
   assert.deepEqual(result, ["conflict", "conflict", "missing"]);
 });
+
+// Permanent regression coverage for the owner launcher lifecycle.
+test("app recovery retries bounded failures, resets after readiness, and never duplicates an active owner", () => {
+  const result = runPowerShell(String.raw`
+    $now = [datetime]::UtcNow
+    $recovery = New-AppRecoveryState
+    $initial = Test-AppLaunchAllowed 'missing' $false $recovery $now
+    Register-AppLaunchAttempt $recovery $now
+    $due = $recovery.NextAttempt
+    $beforeRetry = @(Test-AppLaunchAllowed 'missing' $false $recovery $now)
+    $atRetry = @(
+      (Test-AppLaunchAllowed 'missing' $false $recovery $due),
+      (Test-AppLaunchAllowed 'missing' $true $recovery $due),
+      (Test-AppLaunchAllowed 'conflict' $false $recovery $due),
+      (Test-AppLaunchAllowed 'starting' $false $recovery $due)
+    )
+    Register-AppLaunchAttempt $recovery $due
+    $secondDelay = ($recovery.NextAttempt - $due).TotalSeconds
+    Register-AppLaunchAttempt $recovery $recovery.NextAttempt
+    $exhausted = Test-AppLaunchAllowed 'missing' $false $recovery $now.AddHours(1)
+    Reset-AppRecoveryState $recovery
+    $reset = Test-AppLaunchAllowed 'missing' $false $recovery $now
+    [pscustomobject]@{
+      initial=$initial; firstDelay=($due-$now).TotalSeconds; secondDelay=$secondDelay
+      beforeRetry=$beforeRetry; atRetry=$atRetry; exhausted=$exhausted; reset=$reset
+    } | ConvertTo-Json -Compress`);
+  assert.deepEqual(result, {
+    initial: true, firstDelay: 5, secondDelay: 10, beforeRetry: [false],
+    atRetry: [true, false, false, false], exhausted: false, reset: true,
+  });
+});
+
+test("Android open state belongs to the current connection and clears on disconnect or change", () => {
+  const result = runPowerShell(String.raw`$s=New-AndroidLaunchSession; Set-AndroidLaunchDevice $s 'first'; $s.Opened['customer']=$true; Set-AndroidLaunchDevice $s 'first'; $same=$s.Opened.Count; Set-AndroidLaunchDevice $s ''; $disconnected=$s.Opened.Count; Set-AndroidLaunchDevice $s 'first'; $reconnected=$s.Opened.Count; $s.Opened['merchant']=$true; Set-AndroidLaunchDevice $s 'second'; [pscustomobject]@{same=$same;disconnected=$disconnected;reconnected=$reconnected;changed=$s.Opened.Count;device=$s.Device}|ConvertTo-Json -Compress`);
+  assert.deepEqual(result, { same: 1, disconnected: 0, reconnected: 0, changed: 0, device: "second" });
+});
