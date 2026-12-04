@@ -185,6 +185,8 @@ READBACK: Original immutable Order, adjustment history and final fulfilled facts
 
 Apply [commerce](commerce.md) and [finance](finance.md). Verify lawful consent for substitution/removal/quantity, frozen terms and permitted actor, once-only authorized refund or compensation, distinct release of unused hold and wallet credit. No rewrite of original terminal Order or generic returns platform. Handoff/cancel race, wrong cash source, duplicate refund, settled liability and offline consent must reconcile without double credit or forgiveness.
 
+For cancellation, exercise historical and newly created Orders before and after a Store Type policy change. Race Customer self-service against Merchant acceptance, and exercise Customer request and Operations decline while the Order remains active. Verify one pending review under concurrent submissions, readback after a lost response, denial for a different Customer or a revoked Operator, and one attributed decision when decline races approval. On approval, read back the committed Order transition and review together at DSH, then verify the corresponding WLT release, refund or explicitly unresolved outcome. Confirm that other children retain their independent Order and financial facts.
+
 ## PARTNER_COMMISSION_REMITTANCE — Store-collected proceeds and platform receivable
 
 JOURNEY_ID: PARTNER_COMMISSION_REMITTANCE
