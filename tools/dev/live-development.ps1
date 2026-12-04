@@ -198,34 +198,78 @@ function Open-AndroidApp($Adb, $Device, $App) {
     }
 }
 
-function Get-ChromeProfileDirectory($ProfileCache, [string]$Account) {
-    if ([string]::IsNullOrWhiteSpace($Account)) { throw 'Configure the local BTHWANI_OPERATOR_CHROME_ACCOUNT user environment variable.' }
-    $profiles = @($ProfileCache.PSObject.Properties | Where-Object { $_.Value.user_name -ieq $Account })
-    if ($profiles.Count -ne 1 -or $profiles[0].Name -notmatch '^(Default|Profile \d+)$') {
-        throw 'The configured Chrome account must match exactly one existing standard profile.'
+# Native Windows Task Scheduler owns Chrome startup at logon and on demand.
+function Get-OperatorChromeConfiguration($Operator) {
+    $chrome = Join-Path $env:ProgramFiles 'Google\Chrome\Application\chrome.exe'
+    $profile = Join-Path $env:LOCALAPPDATA 'BThwani\Chrome-Development'
+    $url = "http://localhost:$($Operator.Port)/"
+    [pscustomobject]@{
+        TaskName = 'BThwani-Chrome-Development'
+        Executable = $chrome
+        Profile = $profile
+        Port = 9222
+        Endpoint = 'http://127.0.0.1:9222'
+        Url = $url
+        Arguments = ('--remote-debugging-port=9222 --user-data-dir="{0}" --no-first-run --no-default-browser-check {1}' -f $profile,$url)
     }
-    return $profiles[0].Name
 }
 
-function Open-OperatorWeb($Operator) {
-    $account = [Environment]::GetEnvironmentVariable('BTHWANI_OPERATOR_CHROME_ACCOUNT', 'User')
-    $chromeRoot = Join-Path $env:LOCALAPPDATA 'Google/Chrome/User Data'
-    $state = Get-Content (Join-Path $chromeRoot 'Local State') -Raw | ConvertFrom-Json
-    $profile = Get-ChromeProfileDirectory $state.profile.info_cache $account
-    if (!(Test-Path -LiteralPath (Join-Path $chromeRoot $profile) -PathType Container)) {
-        throw 'The configured Chrome profile directory is missing.'
+function Get-OperatorChromeState($Config, $Task, $Processes, $Listeners, [int]$SessionId) {
+    if (!$Task) { return 'task missing; explicit setup required' }
+    if ($Task.Actions.Count -ne 1 -or
+        $Task.Actions[0].Execute -ine $Config.Executable -or
+        $Task.Actions[0].Arguments -cne $Config.Arguments -or
+        $Task.Settings.MultipleInstances.ToString() -ne 'IgnoreNew' -or
+        $Task.Principal.LogonType.ToString() -ne 'Interactive' -or
+        $Task.State.ToString() -notin 'Ready', 'Running') { return 'conflict' }
+    $bindings = @($Listeners | Where-Object LocalPort -eq $Config.Port)
+    $pattern = '--user-data-dir=(?:"' + [regex]::Escape($Config.Profile) + '"|' +
+        [regex]::Escape($Config.Profile) + ')(?:\s|$)'
+    $owners = @($Processes | Where-Object {
+        $_.Name -ieq 'chrome.exe' -and $_.CommandLine -notmatch '(?:^|\s)--type=' -and $_.CommandLine -match $pattern
+    })
+    if ($owners.Count -gt 1) { return 'conflict' }
+    if (!$owners.Count) {
+        if ($bindings.Count) { return 'conflict' }
+        if ($Task.State.ToString() -eq 'Running') { return 'starting' }
+        return 'missing'
     }
-    $chrome = @(
-        (Join-Path $env:ProgramFiles 'Google/Chrome/Application/chrome.exe')
-        (Join-Path $env:LOCALAPPDATA 'Google/Chrome/Application/chrome.exe')
-    ) | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
-    if (!$chrome) { throw 'Google Chrome is not installed in its standard location.' }
-    $info = [Diagnostics.ProcessStartInfo]::new($chrome)
-    $info.UseShellExecute = $false
-    $info.ArgumentList.Add("--profile-directory=$profile")
-    $info.ArgumentList.Add("http://localhost:$($Operator.Port)/")
-    $process = [Diagnostics.Process]::Start($info)
-    $process.Dispose()
+    $owner = $owners[0]
+    $expected = '"' + $Config.Executable + '" ' + $Config.Arguments
+    if ($owner.ExecutablePath -ine $Config.Executable -or $owner.SessionId -ne $SessionId -or
+        $owner.CommandLine -cne $expected) { return 'conflict' }
+    if (!$bindings.Count) { return 'starting' }
+    if (@($bindings | Where-Object {
+        $_.OwningProcess -ne $owner.ProcessId -or $_.LocalAddress -notin '127.0.0.1', '::1'
+    }).Count -or !(@($bindings | Where-Object LocalAddress -eq '127.0.0.1').Count)) { return 'conflict' }
+    return 'ready'
+}
+
+function Sync-OperatorChrome($Config, $Processes, $Listeners, [int]$SessionId, [bool]$OperatorReady, $Recovery) {
+    $task = Get-ScheduledTask -TaskName $Config.TaskName -TaskPath '\' -ErrorAction SilentlyContinue
+    $state = Get-OperatorChromeState $Config $task $Processes $Listeners $SessionId
+    if ($state -eq 'missing' -and $OperatorReady -and (Test-AppLaunchAllowed $state $false $Recovery ([datetime]::UtcNow))) {
+        Register-AppLaunchAttempt $Recovery ([datetime]::UtcNow)
+        Start-ScheduledTask -InputObject $task
+        return 'starting'
+    }
+    if ($state -ne 'ready') { return $state }
+    $version = Invoke-RestMethod "$($Config.Endpoint)/json/version" -NoProxy -MaximumRedirection 0 -TimeoutSec 3
+    if ($version.Browser -notmatch '^Chrome/' -or $version.webSocketDebuggerUrl -notmatch '^ws://127\.0\.0\.1:9222/devtools/browser/') {
+        return 'CDP identity not confirmed'
+    }
+    Reset-AppRecoveryState $Recovery
+    if (!$OperatorReady) { return 'CDP ready; waiting for Operator' }
+    $pages = Invoke-RestMethod "$($Config.Endpoint)/json/list" -NoProxy -MaximumRedirection 0 -TimeoutSec 3
+    $origin = ([uri]$Config.Url).GetLeftPart([System.UriPartial]::Authority)
+    if (!(@($pages | Where-Object {
+        $_.type -eq 'page' -and $_.url -and ($_.url -eq $origin -or $_.url.StartsWith("$origin/", [StringComparison]::Ordinal))
+    }).Count)) {
+        $new = Invoke-RestMethod "$($Config.Endpoint)/json/new?$([uri]::EscapeDataString($Config.Url))" -Method Put -NoProxy -MaximumRedirection 0 -TimeoutSec 3
+        if (!$new.id -or $new.type -ne 'page') { return 'Operator tab not confirmed' }
+        return 'CDP ready; Operator tab opened'
+    }
+    return 'CDP ready; Operator tab reused'
 }
 
 function New-AppRecoveryState {
@@ -420,7 +464,9 @@ function Start-LiveDevelopment {
     $apps = @(Get-AppDefinitions)
     $mobileApps = @($apps | Where-Object Mobile)
     $ports = @($mobileApps.Port) + $apiPorts
-    $allPorts = @($apps.Port) + $apiPorts
+    $browserConfig = Get-OperatorChromeConfiguration ($apps | Where-Object Folder -eq 'control-panel')
+    $browserSession = (Get-Process -Id $PID).SessionId
+    $allPorts = @($apps.Port) + $apiPorts + @($browserConfig.Port)
     if (@($allPorts | Select-Object -Unique).Count -ne $allPorts.Count) { throw 'Duplicate development port' }
     $adb = (Get-Command adb.exe -ErrorAction SilentlyContinue).Source
     $ssh = (Get-Command ssh.exe -ErrorAction SilentlyContinue).Source
@@ -445,7 +491,7 @@ function Start-LiveDevelopment {
         $selectedDevice = $env:ANDROID_SERIAL
         $sshBlocked = $false
         $nextForward = [datetime]::MinValue
-        $browserOpened = $false
+        $browserRecovery = New-AppRecoveryState
         do {
             # Never launch into ambiguous ownership. Transient inventory errors
             # defer only this iteration; no process is killed or replaced.
@@ -512,15 +558,11 @@ function Start-LiveDevelopment {
                     }
                 } else { Report-State 'Owner SSH startup' 'ssh.exe not installed' }
             }
-            # Chrome is independent of Android and backend readiness. Reuse the
-            # existing authorized profile, without creating another profile.
-            if (!$browserOpened -and $states['control-panel'] -eq 'ready') {
-                try {
-                    Open-OperatorWeb ($apps | Where-Object Folder -eq 'control-panel')
-                    $browserOpened = $true
-                    Report-State 'Operator Web' 'Chrome profile opened'
-                } catch { Report-State 'Operator Web' $_.Exception.Message }
-            }
+            # Reconcile one native Chrome task without restarting a healthy browser.
+            try {
+                $browserState = Sync-OperatorChrome $browserConfig $processes $listeners $browserSession ($states['control-panel'] -eq 'ready') $browserRecovery
+                Report-State 'Operator Web' $browserState
+            } catch { Report-State 'Operator Web' 'CDP unavailable; inspect the native Chrome task' }
             if ($adb) {
                 $deviceLines = @(& $adb devices 2>$null)
                 $device = if ($LASTEXITCODE -eq 0) { Get-AndroidDevice $deviceLines $selectedDevice }

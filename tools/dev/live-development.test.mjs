@@ -41,9 +41,21 @@ test("Android selection never silently switches to a second device", () => {
   assert.deepEqual(result, [null, "second", null, "first"]);
 });
 
-test("Chrome profile resolution selects exactly the configured account and rejects ambiguous or unsafe directories", () => {
-  const result = runPowerShell(String.raw`$cache=[pscustomobject]@{'Default'=[pscustomobject]@{user_name='other@example.test'};'Profile 1'=[pscustomobject]@{user_name='operator@example.test'}}; $selected=Get-ChromeProfileDirectory $cache 'operator@example.test'; $rejected=@(); foreach($account in '','missing@example.test'){try{Get-ChromeProfileDirectory $cache $account | Out-Null; $rejected += $false}catch{$rejected += $true}}; $cache | Add-Member -NotePropertyName 'Profile 2' -NotePropertyValue ([pscustomobject]@{user_name='operator@example.test'}); try{Get-ChromeProfileDirectory $cache 'operator@example.test' | Out-Null;$rejected += $false}catch{$rejected += $true}; $unsafe=[pscustomobject]@{'..Other'=[pscustomobject]@{user_name='operator@example.test'}}; try{Get-ChromeProfileDirectory $unsafe 'operator@example.test' | Out-Null;$rejected += $false}catch{$rejected += $true}; [pscustomobject]@{profile=$selected;rejected=$rejected}|ConvertTo-Json -Compress`);
-  assert.deepEqual(result, { profile: "Profile 1", rejected: [true, true, true, true] });
+test("Chrome uses the persistent development directory and one native task; rejects foreign or ambiguous listeners", () => {
+  const result = runPowerShell(String.raw`
+    $c=Get-OperatorChromeConfiguration (@(Get-AppDefinitions)[3])
+    $task=[pscustomobject]@{Actions=@([pscustomobject]@{Execute=$c.Executable;Arguments=$c.Arguments});Settings=[pscustomobject]@{MultipleInstances='IgnoreNew'};Principal=[pscustomobject]@{LogonType='Interactive'};State='Ready'}
+    $owner=[pscustomobject]@{Name='chrome.exe';ExecutablePath=$c.Executable;CommandLine=('"'+$c.Executable+'" '+$c.Arguments);ProcessId=10;SessionId=1}
+    $listener=[pscustomobject]@{LocalPort=9222;LocalAddress='127.0.0.1';OwningProcess=10}
+    $states=@((Get-OperatorChromeState $c $null @() @() 1),(Get-OperatorChromeState $c $task @() @() 1),(Get-OperatorChromeState $c $task @() @($listener) 1),(Get-OperatorChromeState $c $task @($owner) @() 1),(Get-OperatorChromeState $c $task @($owner) @($listener) 1),(Get-OperatorChromeState $c $task @($owner,$owner) @($listener) 1),(Get-OperatorChromeState $c $task @($owner) @($listener) 2))
+    $listener.LocalAddress='0.0.0.0'; $states+=Get-OperatorChromeState $c $task @($owner) @($listener) 1
+    $listener.LocalAddress='127.0.0.1'; $listener.OwningProcess=11; $states+=Get-OperatorChromeState $c $task @($owner) @($listener) 1
+    $listener.OwningProcess=10; $task.Actions[0].Arguments+=' --remote-debugging-port=9999'; $states+=Get-OperatorChromeState $c $task @($owner) @($listener) 1
+    $task.Actions[0].Arguments=$c.Arguments; $task.State='Running'; $states+=Get-OperatorChromeState $c $task @() @() 1
+    $task.State='Ready'; $task.Settings.MultipleInstances='Parallel'; $states+=Get-OperatorChromeState $c $task @($owner) @($listener) 1
+    [pscustomobject]@{states=$states;profile=$c.Profile.EndsWith('BThwani\Chrome-Development');port=$c.Port;url=$c.Url}|ConvertTo-Json -Compress
+`);
+  assert.deepEqual(result, {states:["task missing; explicit setup required","missing","conflict","starting","ready","conflict","conflict","conflict","conflict","conflict","starting","conflict"],profile:true,port:9222,url:"http://localhost:13000/"});
 });
 
 test("native app admission requires the exact manifest invocation, executable and listener", () => {
