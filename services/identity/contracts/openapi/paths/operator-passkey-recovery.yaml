@@ -15,7 +15,7 @@ paths:
               additionalProperties: false
               required: [proof]
               properties:
-                proof: {type: string, pattern: '^[A-Za-z0-9_-]{43}$'}
+                proof: {$ref: '../identity.openapi.yaml#/components/schemas/Opaque256'}
       responses:
         '200':
           description: User-verified resident WebAuthn registration options and opaque ceremony ID
@@ -28,7 +28,7 @@ paths:
                 additionalProperties: false
                 required: [ceremonyId, options]
                 properties:
-                  ceremonyId: {type: string, pattern: '^[A-Za-z0-9_-]{43}$'}
+                  ceremonyId: {$ref: '../identity.openapi.yaml#/components/schemas/Opaque256'}
                   options:
                     type: object
                     additionalProperties: true
@@ -80,8 +80,8 @@ paths:
               additionalProperties: false
               required: [proof, ceremonyId, credential]
               properties:
-                proof: {type: string, pattern: '^[A-Za-z0-9_-]{43}$'}
-                ceremonyId: {type: string, pattern: '^[A-Za-z0-9_-]{43}$'}
+                proof: {$ref: '../identity.openapi.yaml#/components/schemas/Opaque256'}
+                ceremonyId: {$ref: '../identity.openapi.yaml#/components/schemas/Opaque256'}
                 credential: {type: object, additionalProperties: true}
       responses:
         '200':

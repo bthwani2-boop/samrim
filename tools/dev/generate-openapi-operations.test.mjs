@@ -632,3 +632,43 @@ test("Identity owner contract preserves no-store and verified bearer challenge o
   }
   assert.deepEqual(gaps, []);
 });
+
+test("Identity opaque 256-bit wire fields share the canonical base64url schema", () => {
+  const folder = path.join(root, "services", "identity", "contracts", "openapi");
+  const entry = YAML.parse(readFileSync(path.join(folder, "identity.openapi.yaml"), "utf8"));
+  const schema = entry.components.schemas.Opaque256;
+  assert.equal(schema.type, "string");
+  assert.equal(schema.minLength, 43);
+  assert.equal(schema.maxLength, 43);
+  const pattern = new RegExp(schema.pattern, "u");
+  const admits = value => value.length === 43 && pattern.test(value);
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+  for (const byte of [0, 17, 255]) {
+    const prefix = Buffer.alloc(32, byte).toString("base64url").slice(0, 42);
+    for (const char of alphabet) {
+      const value = prefix + char;
+      assert.equal(admits(value), Buffer.from(value, "base64url").toString("base64url") === value);
+    }
+  }
+  for (const value of ["", "A".repeat(42), "A".repeat(44), "A".repeat(42) + "=", "A".repeat(42) + "/", "A".repeat(42) + "\n", "A".repeat(43) + "\n"]) {
+    assert.equal(admits(value), false);
+  }
+  const documents = [["identity.openapi.yaml", entry], ...readdirSync(path.join(folder, "paths")).filter(name => name.endsWith(".yaml")).map(name =>
+    ["paths/" + name, YAML.parse(readFileSync(path.join(folder, "paths", name), "utf8"))])];
+  let count = 0;
+  for (const [name, document] of documents) {
+    const expected = (name.startsWith("paths/") ? "../identity.openapi.yaml" : "") + "#/components/schemas/Opaque256";
+    const visit = value => {
+      if (!value || typeof value !== "object") return;
+      for (const [key, child] of Object.entries(value)) {
+        if (["accessToken", "refreshToken", "ceremonyId", "proof"].includes(key)) {
+          assert.deepEqual(child, { $ref: expected }, name + " " + key);
+          count++;
+        }
+        visit(child);
+      }
+    };
+    visit(document);
+  }
+  assert.equal(count, 14);
+});

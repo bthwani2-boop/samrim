@@ -58,8 +58,14 @@ components:
     OpaqueSession:
       type: http
       scheme: bearer
-      description: Identity-issued opaque high-entropy session secret, never a client-asserted actor or role header
+      description: Identity-issued opaque high-entropy session secret in the canonical Opaque256 representation, never a client-asserted actor or role header
   schemas:
+    Opaque256:
+      type: string
+      minLength: 43
+      maxLength: 43
+      pattern: '^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$'
+      description: Canonical unpadded base64url encoding of exactly 32 bytes (RFC 4648 sections 3.5 and 5), with zero unused bits. This shared representation does not make access, refresh, ceremony and proof credentials interchangeable; each operation verifies its own purpose and authority.
     IdentityActorId:
       type: string
       minLength: 1
@@ -81,23 +87,23 @@ components:
       additionalProperties: false
       required: [accessToken, sessionExpiresAt]
       properties:
-        accessToken: {type: string, pattern: '^[A-Za-z0-9_-]{43}$'}
+        accessToken: {$ref: '#/components/schemas/Opaque256'}
         sessionExpiresAt: {type: string, format: date-time}
     PersistentGrant:
       type: object
       additionalProperties: false
       required: [refreshToken, refreshExpiresAt]
       properties:
-        refreshToken: {type: string, pattern: '^[A-Za-z0-9_-]{43}$'}
+        refreshToken: {$ref: '#/components/schemas/Opaque256'}
         refreshExpiresAt: {type: string, format: date-time}
     PersistentRotation:
       type: object
       additionalProperties: false
       required: [accessToken, sessionExpiresAt, refreshToken, refreshExpiresAt]
       properties:
-        accessToken: {type: string, pattern: '^[A-Za-z0-9_-]{43}$'}
+        accessToken: {$ref: '#/components/schemas/Opaque256'}
         sessionExpiresAt: {type: string, format: date-time}
-        refreshToken: {type: string, pattern: '^[A-Za-z0-9_-]{43}$'}
+        refreshToken: {$ref: '#/components/schemas/Opaque256'}
         refreshExpiresAt: {type: string, format: date-time}
     Error:
       type: object
