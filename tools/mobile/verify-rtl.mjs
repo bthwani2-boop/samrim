@@ -297,8 +297,33 @@ function documentStyleIssue(attribute) {
   if (name === "direction" || name === "writingDirection") return true;
   if (name !== "style") return false;
   const value = unwrapPath(unwrapPath(attribute.get("value"))?.resolve());
-  return value?.isObjectExpression() && value.get("properties").some(property =>
-    !property.isSpreadElement() && resolvedNames(property).some(key => rootStyles.has(key)));
+  return !value?.isObjectExpression() || value.get("properties").some(property =>
+    property.isSpreadElement() || resolvedNames(property).some(key =>
+      key === null || key === exhausted || rootStyles.has(key)));
+}
+
+function isExpoDocumentSpread(attribute, tag) {
+  const argument = attribute.get("argument");
+  if (!argument.isIdentifier()) return false;
+  const attributes = argument.scope.getBinding(argument.node.name);
+  if (!attributes?.constant || attributes.referencePaths.length !== 1 ||
+      !attributes.path.isVariableDeclarator()) return false;
+
+  const pattern = attributes.path.get("id");
+  if (!pattern.isObjectPattern()) return false;
+  const expected = tag === "html" ? "htmlAttributes" : "bodyAttributes";
+  const matchingProperty = pattern.get("properties").some(property =>
+    property.isObjectProperty() && !property.node.computed &&
+    property.node.value === attributes.identifier && propertyName(property.node.key) === expected);
+  if (!matchingProperty) return false;
+
+  const init = attributes.path.get("init");
+  if (!init.isCallExpression() || init.node.arguments.length) return false;
+  const callee = init.get("callee");
+  if (!callee.isIdentifier()) return false;
+  const hook = callee.scope.getBinding(callee.node.name)?.path;
+  return hook?.isImportSpecifier() && propertyName(hook.node.imported) === "useServerDocumentContext" &&
+    hook.parentPath.node.source.value === "expo-router/html";
 }
 
 export function sourceViolations(source, filename) {
@@ -336,6 +361,12 @@ export function sourceViolations(source, filename) {
         if (tag === "html" && node !== root) issue(node, "noncanonical HTML document root");
         if (tag !== "html" && tag !== "body") return;
         for (const attribute of path.get("attributes")) {
+          if (attribute.isJSXSpreadAttribute()) {
+            if (!root || !isExpoDocumentSpread(attribute, tag)) {
+              issue(attribute.node, "document spread must originate from the matching Expo server attributes");
+            }
+            continue;
+          }
           if (!attribute.isJSXAttribute()) continue;
           const name = propertyName(attribute.node.name);
           if ((tag === "body" && (name === "dir" || name === "lang")) || documentStyleIssue(attribute)) {

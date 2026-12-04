@@ -65,7 +65,6 @@ test("platform-local styles and unrelated business data are not document authori
 
 test("only the actual exported Arabic document root owns explicit direction", () => {
   assert.deepEqual(sourceViolations(rootDocument, document), []);
-  assert.deepEqual(sourceViolations('export default function Document(){return <html {...htmlAttributes} lang="ar" dir="rtl"><body/></html>;}', document), []);
   for (const source of [
     '<html lang="ar" dir="rtl"></html>',
     'export default function Document(){return <View><html lang="ar" dir="rtl"></html></View>;}',
@@ -83,13 +82,35 @@ test("only the actual exported Arabic document root owns explicit direction", ()
 
 test("canonical document attributes admit either order, but reject duplicates and late spreads", () => {
   const wrap = attributes => 'export default function Document(){return <html ' + attributes + '><body /></html>;}';
-  for (const attributes of ['dir="rtl" lang="ar"', 'id="root" {...attrs} dir="rtl" lang="ar"', 'lang={"ar"} dir={"rtl"}']) {
+  for (const attributes of ['dir="rtl" lang="ar"', 'id="root" dir="rtl" lang="ar"', 'lang={"ar"} dir={"rtl"}']) {
     assert.deepEqual(sourceViolations(wrap(attributes), document), []);
   }
   for (const attributes of ['lang="ar" lang="ar" dir="rtl"', 'dir="rtl" lang="ar" dir="rtl"', 'lang="ar" {...attrs} dir="rtl"', 'dir="rtl" {...attrs} lang="ar"', 'lang="ar" dir="rtl" {...attrs}', 'lang="ar" dir={direction}', 'lang dir="rtl"']) {
     rejected(wrap(attributes), document);
   }
 });
+
+test("document spreads preserve only the matching Expo server attributes", () => {
+  const documentWithAttributes = (attributes, html, body, module = "expo-router/html") => `
+    import { useServerDocumentContext as useDocument } from "${module}";
+    export default function Document() {
+      ${attributes}
+      return <html ${html} lang="ar" dir="rtl"><body ${body} /></html>;
+    }`;
+  const context = 'const { htmlAttributes: html, bodyAttributes: body } = useDocument();';
+  assert.deepEqual(sourceViolations(documentWithAttributes(context, '{...html}', '{...body}'), document), []);
+  rejected(documentWithAttributes(context, '', '{...body}').replace('dir="rtl"', 'dir="rtl" {...html}'), document);
+  for (const [attributes, html, body, module] of [
+    [context, '{...html}', '{...{dir:"ltr"}}'],
+    [context, '{...{style:{direction:"ltr"}}}', '{...body}'],
+    [context, '{...html}', 'style={{...{direction:"ltr"}}}'],
+    [context, '{...body}', '{...html}'],
+    [context, '{...html}', '{...body}', 'local-document'],
+    [context + ' body.dir = "ltr";', '{...html}', '{...body}'],
+    ['const html = {}; const body = {dir:"ltr"};', '{...html}', '{...body}'],
+  ]) rejected(documentWithAttributes(attributes, html, body, module), document);
+});
+
 test("invalid syntax fails closed, while valid JS, TS and JSX are admitted", () => {
   rejected('const x = {', screen);
   for (const file of ["screen.ts", "screen.mts", "screen.cts", "screen.js", "screen.mjs", "screen.cjs", "screen.jsx", "screen.tsx"]) {
