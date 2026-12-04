@@ -2,7 +2,7 @@
 
 ARTIFACT_CLASS: DERIVED_SPEC_KIT_TASKS
 
-Use [spec.md](spec.md) and [plan.md](plan.md). Reconcile existing valid proof at the authorized work source before executing. These criteria are not a progress register.
+Use [spec.md](spec.md) and [plan.md](plan.md). Use relevant existing valid owner proof; consult the work tracker only as needed to avoid duplication or actual conflicts. These criteria are not a progress register or execution gate.
 
 - [ ] T01 — AC-01: native feature context, prerequisite rejection, applicable graph proof and actual checkout/owner boundaries.
 - [ ] T02 — AC-02/04: reconcile actual capability/consumer paths, owner contracts and generated/actual wire parity; verify legal/illegal placement, access, runtime and recovery with existing guards, no fixed operation counts.

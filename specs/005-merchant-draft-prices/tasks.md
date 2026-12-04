@@ -1,6 +1,6 @@
 # Tasks — Merchant draft price and inventory editing
 
-Derived decomposition of [spec.md](spec.md) and [plan.md](plan.md). Reconcile actual completion and existing evidence with the authorized work source before executing; this file is not a live status register.
+Derived decomposition of [spec.md](spec.md) and [plan.md](plan.md). Establish actual completion from owner source and evidence; use the work tracker for material remaining obligations, not admission. This file is not a live status register.
 
 - [ ] T001 — Verify DSH scope, draft eligibility, owner contracts and consumers (AC-01–06).
 - [ ] T002 — Verify focused price/stock editing, immutable name, integer values, version/operation identity, recovery and Store/account changes using existing owner and presentation tests.
