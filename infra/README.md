@@ -257,10 +257,11 @@ before its consumer starts:
    Operator enrollment belongs to the explicit Identity ceremony and
    human-supervised ticket authorization, not automatic startup or an
    administrator SQL shortcut. See the [Identity guide](../services/identity/README.md).
-5. Admit DSH's image and grants. The existing explicit `bootstrap` mode
-   installs its packaged SQL only into an admitted fresh isolated schema;
-   choose this native owner path or its canonical SQL application, never both
-   against the same namespace. `verify-development-db` checks the dedicated
+5. Admit DSH's image and grants. Apply the canonical baseline from the DSH
+   owner source as in step 2. The explicit `bootstrap` mode also accepts that
+   source for a verified fresh isolated schema when run from the DSH owner
+   directory. Use one path per namespace. The daily image excludes the
+   baseline from its build context. `verify-development-db` checks the dedicated
    role. To preflight Customer Cart storage, set
    `DSH_ENABLE_ISOLATED_CUSTOMER_CART=true` for the verification process and
    require `DSH_CUSTOMER_CART_DATABASE_PASS` alongside the general database

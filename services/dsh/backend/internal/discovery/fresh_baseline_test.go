@@ -53,7 +53,7 @@ func TestFreshBaselineDeniedWithoutIsolatedOwnerOrCanonicalDirectory(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, dir := range []string{"database/migrations", "database/other", "schema", "."} {
+	for _, dir := range []string{"database/migrations", "database/other", "schema", ".", "/app/database/schema"} {
 		if err := owner.BootstrapFresh(context.Background(), dir); err == nil ||
 			!strings.Contains(err.Error(), "owner database/schema") {
 			t.Fatalf("unsafe source directory %s was accepted: %v", dir, err)

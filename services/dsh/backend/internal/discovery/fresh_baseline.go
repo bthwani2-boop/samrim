@@ -48,8 +48,7 @@ func (o *Owner) BootstrapFresh(ctx context.Context, baselineDirectory string) er
 	}
 	dir = filepath.Clean(dir)
 	ownerDir := filepath.ToSlash(dir)
-	if !strings.HasSuffix(ownerDir, "/services/dsh/database/schema") &&
-		ownerDir != "/app/database/schema" {
+	if !strings.HasSuffix(ownerDir, "/services/dsh/database/schema") {
 		return errors.New("fresh DSH baseline must come from owner database/schema")
 	}
 	resolved, err := filepath.EvalSymlinks(dir)
