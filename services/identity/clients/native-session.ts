@@ -82,13 +82,20 @@ export function createNativeIdentitySession(store: NativeIdentityStore, rawOrigi
         saved.binding?.actorId !== actor) throw unknown();
     await removeConfirmed(pendingKey);
   }
-  function sameCredentials(before: Awaited<ReturnType<typeof snapshot>>, after: Awaited<ReturnType<typeof snapshot>>) {
-    return before.access === after.access && before.refresh === after.refresh &&
-      before.binding?.actorId === after.binding?.actorId && before.binding?.origin === after.binding?.origin;
+  type Snapshot = Awaited<ReturnType<typeof snapshot>>;
+  function sameSnapshot(before: Snapshot, after: Snapshot) {
+    return before.pending === after.pending && before.access === after.access &&
+      before.refresh === after.refresh && before.binding?.actorId === after.binding?.actorId &&
+      before.binding?.origin === after.binding?.origin;
   }
-  async function recover(signal: AbortSignal, logout?: Awaited<ReturnType<typeof snapshot>>) {
-    const saved = await snapshot();
-    if (logout && (saved.pending !== "sign-out" || !sameCredentials(logout, saved))) throw stale();
+  async function requireSnapshot(expected: Snapshot, signal?: AbortSignal): Promise<Snapshot> {
+    const observed = await snapshot();
+    if (!sameSnapshot(expected, observed)) throw stale();
+    signal?.throwIfAborted();
+    return observed;
+  }
+  async function recover(signal: AbortSignal, expected?: Snapshot) {
+    const saved = expected ? await requireSnapshot(expected, signal) : await snapshot();
     if (!saved.pending) return;
     signal.throwIfAborted();
     const { access, refresh, binding } = saved;
@@ -102,14 +109,9 @@ export function createNativeIdentitySession(store: NativeIdentityStore, rawOrigi
         if (!isIdentitySessionDenied(error)) throw error;
       }
     }
-    async function requireUnchanged() {
-      const observed = await snapshot();
-      if (saved.pending !== observed.pending || !sameCredentials(saved, observed)) throw stale();
-      signal.throwIfAborted();
-    }
     // Every installed recovery marker uses the same scoped retirement.
     // Only newly received, uninstalled receipts use unbound compensation.
-    await requireUnchanged();
+    await requireSnapshot(saved, signal);
     let familyEnded = false;
     if (refresh && binding) {
       try {
@@ -123,10 +125,10 @@ export function createNativeIdentitySession(store: NativeIdentityStore, rawOrigi
       }
     }
     if (!familyEnded && active && access) {
-      await requireUnchanged();
+      await requireSnapshot(saved, signal);
       await confirmIdentityRevocation(() => revokeVerifiedIdentitySession(owner(), access, signal));
     }
-    await requireUnchanged();
+    await requireSnapshot(saved, signal);
     await clear();
   }
   async function readCurrent(signal: AbortSignal): Promise<Current | null> {
@@ -136,32 +138,38 @@ export function createNativeIdentitySession(store: NativeIdentityStore, rawOrigi
     if (!saved.access && !saved.refresh) return null;
     if (!saved.access || !saved.binding || !saved.refresh) throw signOutRequired();
     const actor = saved.binding.actorId;
+    // Follow the exact installed snapshot throughout the owner operation.
+    // An old denial or handoff never acquires authority over a successor.
+    let expected = saved;
     try {
       const result = await readPersistentIdentityRole(owner(), saved.access, saved.refresh, role, signal,
         async () => {
           signal.throwIfAborted();
-          const before = await snapshot();
-          if (before.pending || before.access !== saved.access || before.refresh !== saved.refresh ||
-              before.binding?.actorId !== actor) throw stale();
+          await requireSnapshot(expected, signal);
           await mark("refreshing");
+          expected = { ...expected, pending: "refreshing" };
+          await requireSnapshot(expected);
         },
         async (issued, previous, rotated) => {
           const now = await snapshot();
-          if (now.access !== previous || now.refresh !== saved.refresh || now.binding?.actorId !== actor ||
+          if (!sameSnapshot(expected, now) || now.access !== previous ||
             (rotated ? now.pending !== "refreshing" : Boolean(now.pending) || signal.aborted)) return false;
           // Rotation after access expiry must not change the device's bound actor.
           const verified = await readVerifiedIdentitySession(owner(), issued.accessToken);
           if (verified.role !== role || verified.actorId !== actor) return false;
+          await requireSnapshot(expected);
           await store.put(refreshKey, issued.refreshToken);
           if (rotated) {
             await store.put(accessKey, issued.accessToken);
             await release(issued.accessToken, issued.refreshToken, actor, "refreshing");
           }
+          expected = { ...expected, refresh: issued.refreshToken,
+            access: rotated ? issued.accessToken : expected.access, pending: null };
+          await requireSnapshot(expected);
           return true;
         }, actor);
       signal.throwIfAborted();
-      const final = await snapshot();
-      signal.throwIfAborted();
+      const final = await requireSnapshot(expected, signal);
       const expiresAt = identitySessionExpiryMilliseconds(result.session.sessionExpiresAt);
       if (expiresAt === null || expiresAt <= Date.now() ||
         result.session.role !== role || result.session.actorId !== actor ||
@@ -169,8 +177,9 @@ export function createNativeIdentitySession(store: NativeIdentityStore, rawOrigi
       return result;
     } catch (cause) {
       if (!isIdentitySessionDenied(cause) || signal.aborted) throw cause;
+      await requireSnapshot(expected, signal);
       await mark("owner-denied");
-      await recover(signal);
+      await recover(signal, { ...expected, pending: "owner-denied" });
       return null;
     }
   }
@@ -265,10 +274,10 @@ export function createNativeIdentitySession(store: NativeIdentityStore, rawOrigi
         }
       }
       const before = await snapshot();
-      if (!sameCredentials(saved, before) || saved.pending !== before.pending) throw changed();
+      if (!sameSnapshot(saved, before)) throw changed();
       signal.throwIfAborted();
       await mark("sign-out");
-      await recover(signal, before);
+      await recover(signal, { ...before, pending: "sign-out" });
     });
   }
 
@@ -284,7 +293,7 @@ export function createNativeIdentitySession(store: NativeIdentityStore, rawOrigi
       const latestExpiry = identitySessionExpiryMilliseconds(verified.sessionExpiresAt);
       if (verified.role !== role || verified.actorId !== actor || latestExpiry === null) throw stale();
       const installed = await snapshot();
-      if (installed.pending || !sameCredentials(saved, installed)) throw stale();
+      if (!sameSnapshot(saved, installed)) throw stale();
       signal.throwIfAborted();
       const expiresAt = Math.min(initialExpiry, latestExpiry);
       if (expiresAt <= Date.now()) throw stale();

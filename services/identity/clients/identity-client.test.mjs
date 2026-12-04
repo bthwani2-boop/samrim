@@ -1042,6 +1042,45 @@ test("rotation reads the exact actor and role; disagreement never exposes the re
   }
 });
 
+test("late renewal denial cannot quarantine or retire a replacement native session", async () => {
+  const { createNativeIdentitySession } = await import("./index.ts");
+  for (const role of ["customer", "merchant"]) {
+    const owner = "http://127.0.0.1:3211";
+    const key = role === "customer" ? "bthwani.customer.synthetic-identity.v1" : "bthwani.merchant.synthetic-admission.v1";
+    const refreshKey = key + ".refresh.v1", bindingKey = key + ".binding.v1", pendingKey = key + ".pending.v1";
+    const oldRefresh = Buffer.alloc(32, 41).toString("base64url");
+    const newRefresh = Buffer.alloc(32, 42).toString("base64url");
+    const values = new Map([[key, bearer], [refreshKey, oldRefresh],
+      [bindingKey, JSON.stringify({origin: owner, actorId: "fixture-original"})]]);
+    const replacement = new Map([[key, rotatedBearer], [refreshKey, newRefresh],
+      [bindingKey, JSON.stringify({origin: owner, actorId: "fixture-replacement"})]]);
+    const store = { get: async k => values.get(k) ?? null, put: async (k, v) => { values.set(k, v); },
+      remove: async k => { values.delete(k); } };
+    const calls = [];
+    await withFetch(async (_url, options) => {
+      calls.push(options.method);
+      if (options.method === "GET") {
+        if (options.headers.Authorization === "Bearer " + bearer) {
+          return response({error: "UNAUTHORIZED"}, 401);
+        }
+        return response({actorId: "fixture-replacement", role, sessionExpiresAt: expires()});
+      }
+      if (options.method === "POST") {
+        values.clear();
+        for (const [k, v] of replacement) values.set(k, v);
+        return response({error: "UNAUTHORIZED"}, 401);
+      }
+      return new Response(null, {status: 204, headers: {"Cache-Control": "no-store"}});
+    }, async () => {
+      await rejectsAs(() => createNativeIdentitySession(store, owner, role).read(new AbortController().signal),
+        0, "OWNER_RESPONSE_STALE");
+    });
+    assert.deepEqual(values, replacement, role);
+    assert.equal(values.has(pendingKey), false, role);
+    assert.deepEqual(calls, ["GET", "POST"], role);
+  }
+});
+
 test("persistent renewal requires a verified actor expectation before any credential mutation", async () => {
   for (const role of ["customer", "merchant", "captain", "operator"]) {
     const methods = [];
