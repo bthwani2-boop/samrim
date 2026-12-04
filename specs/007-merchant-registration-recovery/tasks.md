@@ -1,6 +1,6 @@
 # Tasks — Merchant registration recovery
 
-Derived from [spec.md](spec.md) and [plan.md](plan.md); reuse valid existing proof and reconcile work at the authorized owner. [Issue #15](https://github.com/bthwani2-boop/bthwani-engineering-issues/issues/15) owns live tracking and evidence; these are derived feature tasks, not a separate acceptance ledger.
+Derived from [spec.md](spec.md) and [plan.md](plan.md); reuse valid existing proof and reconcile work at the authorized owner. The Store registration/recovery work owner in the [authorized tracker](../../governance/engineering.md#autonomous-lean-work-management) owns live tracking and evidence; these are derived feature tasks, not a separate acceptance ledger.
 
 - [x] T001 — Trace existing Merchant registration/recovery, BFF, DSH contract and owner rules.
 - [x] T002 — Verify replay/fresh response discrimination, Arabic coordinate normalization, name validation, payload fingerprint and stable operation identity; reproduce/reconstruct any defective affected foundation.

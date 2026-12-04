@@ -6,7 +6,7 @@ second architecture, policy, migration engine or acceptance registry.
 and the individual service owners govern changes and protected effects.
 [Compose](compose.yaml) is the sole executable environment definition;
 [.env.example](.env.example) is its non-secret configuration shape.
-Actual acceptance and remaining work belong to [private issue #9](https://github.com/bthwani2-boop/bthwani-engineering-issues/issues/9).
+Actual acceptance and remaining work belong to the environment/runtime work owner in the [authorized tracker](../governance/engineering.md#autonomous-lean-work-management).
 
 ## Runtime model
 
@@ -563,7 +563,7 @@ scoped.
 
 Do not infer any claim from a document, scan, build, passing source CI,
 healthy container or isolated fixture alone. Record actual acceptance,
-remaining work, and evidence in [private issue #9](https://github.com/bthwani2-boop/bthwani-engineering-issues/issues/9), not this guide or a second
+remaining work, and evidence in the environment/runtime work owner in the [authorized tracker](../governance/engineering.md#autonomous-lean-work-management), not this guide or a second
 tracker. A missing necessary implementation is an open defect, not a reason
 to reinstate obsolete components. The goal is a continuously usable
 development environment, with service-scoped updates and no unnecessary
