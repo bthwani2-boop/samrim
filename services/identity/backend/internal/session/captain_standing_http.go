@@ -71,15 +71,15 @@ func newCaptainStandingHTTP(base string, config *tls.Config) (*CaptainStandingHT
 }
 
 // Approved admits only a complete decision from the current DSH owner.
-// The eligibility route can return a matching APPROVED document or an
-// explicit 403 denial. Transport and representation failures establish neither.
+// Transport and representation failures establish neither approval nor denial.
 func (s *CaptainStandingHTTP) Approved(ctx context.Context, bearer, actorID string) error {
-	if s == nil || s.client == nil {
+	if s == nil || s.client == nil || ctx.Err() != nil {
 		return ErrCaptainStandingOwnerUnavailable
 	}
 	if _, err := bearerDigest("Bearer " + bearer); err != nil || actorID == "" {
 		return ErrCaptainStandingNotApproved
 	}
+
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.endpoint, nil)
 	if err != nil {
 		return ErrCaptainStandingOwnerUnavailable
@@ -88,41 +88,24 @@ func (s *CaptainStandingHTTP) Approved(ctx context.Context, bearer, actorID stri
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Accept-Encoding", "identity")
 	req.Header.Set("Cache-Control", "no-store")
-	resp, err := s.client.Do(req)
+
+	response, err := s.client.Do(req)
 	if err != nil {
 		return ErrCaptainStandingOwnerUnavailable
 	}
-	defer resp.Body.Close()
-	switch resp.StatusCode {
-	case http.StatusOK, http.StatusForbidden:
-	default:
+	defer response.Body.Close()
+
+	if response.StatusCode != http.StatusOK && response.StatusCode != http.StatusForbidden {
 		return ErrCaptainStandingOwnerUnavailable
 	}
-	const limit int64 = 4096
-	length := resp.ContentLength
-	media := resp.Header.Values("Content-Type")
-	cache := resp.Header.Values("Cache-Control")
-	if resp.Uncompressed || length < -1 || length == 0 || length > limit ||
-		(len(resp.TransferEncoding) != 0 && (len(resp.TransferEncoding) != 1 || resp.TransferEncoding[0] != "chunked" || length != -1)) ||
-		!admitsJSONMedia(media) || len(cache) != 1 || !strings.EqualFold(strings.TrimSpace(cache[0]), "no-store") || len(resp.Header.Values("Content-Encoding")) != 0 {
-		return ErrCaptainStandingOwnerUnavailable
+	raw, err := readCaptainStandingReply(ctx, response)
+	if err != nil {
+		return err
 	}
-	ceiling := limit
-	if length >= 0 {
-		ceiling = length
-	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, ceiling+1))
-	if err != nil || ctx.Err() != nil || len(raw) == 0 || int64(len(raw)) > ceiling ||
-		(length >= 0 && int64(len(raw)) != length) {
-		return ErrCaptainStandingOwnerUnavailable
-	}
-	// No late response control or content-format field may change the decision.
-	for _, field := range []string{"Cache-Control", "Content-Type", "Content-Encoding", "WWW-Authenticate"} {
-		if _, present := resp.Trailer[http.CanonicalHeaderKey(field)]; present {
-			return ErrCaptainStandingOwnerUnavailable
-		}
-	}
-	if resp.StatusCode == http.StatusForbidden {
+
+	// A refusal is authoritative only when the complete admitted owner document
+	// establishes the contracted denial for this operation.
+	if response.StatusCode == http.StatusForbidden {
 		var denial struct {
 			Error string `json:"error"`
 		}
@@ -136,7 +119,9 @@ func (s *CaptainStandingHTTP) Approved(ctx context.Context, bearer, actorID stri
 			return ErrCaptainStandingOwnerUnavailable
 		}
 	}
-	// Required members must match the exact approved owner representation.
+
+	// Only the same actor's current APPROVED representation may authorize the
+	// subsequent Identity transaction. Reserve the terminal standing versions.
 	var body struct {
 		ActorID string `json:"actorId"`
 		Status  string `json:"status"`
@@ -147,4 +132,49 @@ func (s *CaptainStandingHTTP) Approved(ctx context.Context, bearer, actorID stri
 		return ErrCaptainStandingOwnerUnavailable
 	}
 	return nil
+}
+
+// The private DSH owner contract requires one bounded, uncached, unencoded
+// JSON response. Admit HTTP ASCII syntax before interpreting any decision.
+func readCaptainStandingReply(ctx context.Context, response *http.Response) ([]byte, error) {
+	if ctx.Err() != nil || response == nil || response.Body == nil || response.Uncompressed {
+		return nil, ErrCaptainStandingOwnerUnavailable
+	}
+	cache := response.Header.Values("Cache-Control")
+	if len(cache) != 1 {
+		return nil, ErrCaptainStandingOwnerUnavailable
+	}
+	directive := strings.Trim(cache[0], " \t")
+	if strings.ContainsFunc(directive, func(r rune) bool { return r < '!' || r > '~' }) ||
+		!strings.EqualFold(directive, "no-store") ||
+		!admitsJSONMedia(response.Header.Values("Content-Type")) ||
+		len(response.Header.Values("Content-Encoding")) != 0 {
+		return nil, ErrCaptainStandingOwnerUnavailable
+	}
+
+	const limit int64 = 4096
+	length := response.ContentLength
+	transfer := response.TransferEncoding
+	if length < -1 || length == 0 || length > limit ||
+		(len(transfer) != 0 && (len(transfer) != 1 || transfer[0] != "chunked" || length != -1)) {
+		return nil, ErrCaptainStandingOwnerUnavailable
+	}
+	ceiling := limit
+	if length >= 0 {
+		ceiling = length
+	}
+	raw, err := io.ReadAll(io.LimitReader(response.Body, ceiling+1))
+	if err != nil || ctx.Err() != nil || len(raw) == 0 || int64(len(raw)) > ceiling ||
+		(length >= 0 && int64(len(raw)) != length) {
+		return nil, ErrCaptainStandingOwnerUnavailable
+	}
+
+	// EOF publishes trailers. No late response control, content-format field
+	// or challenge may redefine the decision.
+	for _, field := range []string{"Cache-Control", "Content-Type", "Content-Encoding", "WWW-Authenticate"} {
+		if _, present := response.Trailer[http.CanonicalHeaderKey(field)]; present {
+			return nil, ErrCaptainStandingOwnerUnavailable
+		}
+	}
+	return raw, nil
 }
