@@ -271,7 +271,24 @@ func verifyOrderPreparationPersistence(t *testing.T, ctx context.Context, db *sq
 			denySQL(t, "23505", insert, checkout, "1 minute", payload, digest)
 			denySQL(t, "P0001", "UPDATE "+prefix+".orders SET agreement_version=2 WHERE order_id=$1", orderID)
 			denySQL(t, "P0001", "DELETE FROM "+prefix+".orders WHERE order_id=$1", orderID)
-			denySQL(t, "23503", "INSERT INTO "+prefix+".order_transitions(order_id,version,acting_actor_id,operation_id,action,stage) VALUES ($1,4,'merchant-a','gap-proof','MARK_READY',$2)", orderID, tc.ready)
+			transitionInsert := "INSERT INTO " + prefix + ".order_transitions(order_id,version,acting_actor_id,operation_id,action,stage) VALUES ($1,$2,'merchant-a',$3,$4,$5)"
+			for _, invalid := range []struct {
+				version       int
+				action, stage string
+			}{
+				{1, "ACCEPT", "MERCHANT_ACCEPTED"},
+				{2, "ACCEPT", "PREPARING"},
+				{2, "START_PREPARATION", "MERCHANT_ACCEPTED"},
+				{2, "MARK_READY", string(tc.ready)},
+				{3, "ACCEPT", "MERCHANT_ACCEPTED"},
+				{3, "START_PREPARATION", string(tc.ready)},
+				{4, "MARK_READY", "PREPARING"},
+				{5, "MARK_READY", string(tc.ready)},
+			} {
+				denySQL(t, "23514", transitionInsert, orderID, invalid.version, "invalid-milestone", invalid.action, invalid.stage)
+			}
+			denySQL(t, "23514", "INSERT INTO "+prefix+".order_transitions(order_id,version,acting_actor_id,operation_id,action,stage,occurred_at) VALUES ($1,2,'merchant-a','invalid-time','ACCEPT','MERCHANT_ACCEPTED','infinity')", orderID)
+			denySQL(t, "23503", transitionInsert, orderID, 4, "gap-proof", "MARK_READY", tc.ready)
 			read := func(actor identityaccess.VerifiedActor, store, id string, isolation sql.IsolationLevel) (orders.Progress, error) {
 				tx, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: isolation})
 				if err != nil {
@@ -437,8 +454,12 @@ func verifyOrderPreparationPersistence(t *testing.T, ctx context.Context, db *sq
 					}
 				})
 				withTx(func(tx *sql.Tx) {
-					// Owner-only corrupt-history fixture proves fail-closed replay;
-					// never committed and never used as commercial evidence.
+					// Reproduce a corrupt retained history from the former baseline
+					// inside a disposable rollback-only transaction. Fresh storage
+					// rejects this tuple; owner replay must also fail closed on it.
+					if _, err := tx.ExecContext(ctx, "ALTER TABLE "+prefix+".order_transitions DROP CONSTRAINT order_transition_milestone"); err != nil {
+						t.Fatal(err)
+					}
 					if _, err := tx.ExecContext(ctx, "INSERT INTO "+prefix+".order_transitions(order_id,version,acting_actor_id,operation_id,action,stage) VALUES ($1,2,'merchant-a','corrupt-stage','ACCEPT','READY_FOR_DISPATCH')", orderID); err != nil {
 						t.Fatal(err)
 					}
@@ -484,6 +505,16 @@ func verifyOrderPreparationPersistence(t *testing.T, ctx context.Context, db *sq
 				t.Fatal(err)
 			}
 			event := "order-ready-" + orderID[len("order-"):]
+			for _, wrongStage := range []orders.Stage{orders.ReadyForDispatch, orders.ReadyForStoreCaptain, orders.ReadyForCustomerPickup} {
+				if wrongStage == tc.ready {
+					continue
+				}
+				denySQL(t, "23514", transitionInsert, orderID, 4, "wrong-ready-mode", "MARK_READY", wrongStage)
+				checkRead(customer, orders.Progress{Mode: tc.mode, Stage: orders.Preparing, Version: 3})
+				if _, err := inbox.MarkRead(ctx, customer, event); !errors.Is(err, notifications.ErrNotFound) {
+					t.Fatalf("wrong-mode readiness leaked into inbox: %v", err)
+				}
+			}
 			check(command(merchant, "store-a", "ready-proof", 3, orders.MarkReady, orders.AdjustmentsResolved, false, sql.LevelReadCommitted), 4, tc.ready, false)
 			if _, err := inbox.MarkRead(ctx, customer, event); !errors.Is(err, notifications.ErrNotFound) {
 				t.Fatalf("rolled back readiness leaked into inbox: %v", err)
