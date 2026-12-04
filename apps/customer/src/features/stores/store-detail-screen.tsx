@@ -1,8 +1,8 @@
-import { DshPublicError, getPublicOffer, getPublicStore, listPublicOffers, normalizePublicSearch, publicStorefrontPath } from "@bthwani/dsh";
+import { DshPublicError, getPublicOffer, getPublicStore, listPublicOffers, normalizePublicSearch } from "@bthwani/dsh";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
-import { type Href, Link, useLocalSearchParams } from "expo-router";
+import { Link, useLocalSearchParams } from "expo-router";
 import * as React from "react";
-import { ActivityIndicator, Pressable, ScrollView, Text, TextInput, View } from "react-native";
+import { ActivityIndicator, Platform, Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useStoreCart } from "../cart/use-store-cart";
 import StoreProducts, { StoreCartBar } from "../catalog/store-products";
@@ -20,7 +20,7 @@ export default function PublicStoreDetail({ storeID, fullPage = false }: Props) 
   const id = storeID ?? (typeof params.id === "string" ? params.id : "");
   const browse = readStoreBrowseScope(params, "");
   const linkedOffer = readLinkedOffer(params.offer);
-  const storefrontPath = publicStorefrontPath(id) ?? "/stores";
+  const browseParams = browse.city ? browse : {};
   const { theme } = useMobileAppearance();
   const api = (process.env.EXPO_PUBLIC_DSH_API_URL ?? "");
   // Route q describes the Store directory, not an Offer search within this Store.
@@ -100,7 +100,10 @@ export default function PublicStoreDetail({ storeID, fullPage = false }: Props) 
       <ScrollView contentContainerStyle={{ padding: 18, maxWidth: fullPage ? 1200 : 800, width: "100%", alignSelf: "center", gap: 14 }}>
         <Link href={browse.city ? { pathname: "/stores", params: browse } : "/stores"}
           style={{ color: theme.interactiveText }}>العودة للمتاجر</Link>
-        {linkedOffer !== undefined ? <Link href={storefrontPath as Href} style={{ color: theme.interactiveText }}>عرض جميع عروض المتجر</Link> : null}
+        {linkedOffer !== undefined ? <Link href={fullPage
+          ? { pathname: "/storefront/[storeId]", params: { ...browseParams, storeId: id } }
+          : { pathname: "/store/[id]", params: { ...browseParams, id } }}
+          style={{ color: theme.interactiveText }}>عرض جميع عروض المتجر</Link> : null}
         {!visible.error && linkedOffer === undefined ? <View style={{ flexDirection: "row", gap: 8, flexWrap: "wrap" }}>
           <TextInput testID="offers-search" accessibilityLabel="البحث في عروض المتجر" placeholder="ابحث في عروض هذا المتجر"
             placeholderTextColor={theme.colorSecondary} value={draft} returnKeyType="search"
@@ -130,10 +133,12 @@ export default function PublicStoreDetail({ storeID, fullPage = false }: Props) 
           </Text> : null}
           <FavoriteStores key={visible.store.id} storeId={visible.store.id} />
           <StoreShareButton key={JSON.stringify([visible.store.id, api])} storeId={visible.store.id} ownerOrigin={api} />
-          {!fullPage && linkedOffer === undefined ? (
-            <Link href={(browse.city ? { pathname: storefrontPath, params: browse } : storefrontPath) as Href}
+          {!fullPage && Platform.OS === "web" && (linkedOffer === undefined || visible.offers.length > 0) ? (
+            <Link href={{ pathname: "/storefront/[storeId]", params: {
+              ...browseParams, storeId: id, ...(linkedOffer ? { offer: linkedOffer } : {}),
+            } }}
               style={{ color: theme.interactiveText }}>
-              عرض موقع المتجر الكامل
+              {linkedOffer ? "عرض المنتج في موقع المتجر الكامل" : "عرض موقع المتجر الكامل"}
             </Link>
           ) : null}
           <Text style={{ ...textStyle, color: theme.colorSecondary }}>المدينة: {serviceCityLabel(visible.store.cityId)}</Text>
