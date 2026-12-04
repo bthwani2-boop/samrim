@@ -16,18 +16,52 @@ import (
 )
 
 func TestCustomerCartDockerOptInRequiresIsolatedContainerAndOwner(t *testing.T) {
+	const address = "addr-00000000000000000000000000000001"
+	const order = "/v1/stores/store-a/orders/order-00000000000000000000000000000001/preparation"
+	// Exercise the serving composition, not only the individual handlers.
+	// Every private read in the Cart/Orders owner group must be absent without
+	// opt-in and require current Identity when the isolated group is admitted.
+	readTargets := []string{
+		"/v1/customers/me/multi-store-checkouts/operation-1",
+		"/v1/carts",
+		"/v1/carts/store-a",
+		"/v1/carts/store-a/merchandise-estimate?expectedVersion=0",
+		"/v1/carts/store-a/serviceability?addressId=" + address,
+		"/v1/carts/store-a/checkout-intents",
+		"/v1/carts/store-a/checkout-intents/operation-1",
+		"/v1/customers/me/favorite-stores",
+		"/v1/customers/me/favorite-stores/store-a",
+		"/v1/addresses",
+		"/v1/addresses/" + address,
+		"/v1/customers/me/orders",
+		"/v1/stores/store-a/orders",
+		order,
+	}
+	assertReads := func(t *testing.T, h http.Handler, status int) {
+		t.Helper()
+		for _, target := range readTargets {
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, target, nil))
+			if rec.Code != status {
+				t.Errorf("GET %s: got %d, want %d", target, rec.Code, status)
+			}
+			if status == http.StatusUnauthorized && (rec.Header().Get("Cache-Control") != "no-store" || rec.Header().Get("WWW-Authenticate") == "") {
+				t.Errorf("GET %s: missing private rejection headers: %v", target, rec.Header())
+			}
+		}
+	}
 	public := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusTeapot)
 	})
-	t.Setenv("DSH_ENABLE_ISOLATED_CUSTOMER_CART", "")
-	h, err := isolatedCustomerCartHandler(nil, "dsh", ":8080", public)
-	if err != nil {
-		t.Fatal(err)
-	}
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest("GET", "/v1/carts/store-a", nil))
-	if rec.Code != http.StatusTeapot {
-		t.Fatal("cart became available without owner opt-in")
+	for _, flag := range []string{"", "false"} {
+		t.Run("disabled="+flag, func(t *testing.T) {
+			t.Setenv("DSH_ENABLE_ISOLATED_CUSTOMER_CART", flag)
+			h, err := isolatedCustomerCartHandler(nil, "dsh", ":8080", public)
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertReads(t, h, http.StatusTeapot)
+		})
 	}
 
 	db, err := sql.Open("postgres", "postgres://fake:fake@127.0.0.1:1/synthetic?sslmode=disable")
@@ -59,38 +93,28 @@ func TestCustomerCartDockerOptInRequiresIsolatedContainerAndOwner(t *testing.T) 
 				t.Setenv("DSH_IDENTITY_VERIFIER_URL", "https://outside.example")
 			}
 			h, err := isolatedCustomerCartHandler(db, tc.schema, tc.addr, public)
-			if tc.allowed && err != nil {
-				t.Fatalf("safe Cart opt-in refused: %v", err)
-			}
-			if !tc.allowed && err == nil {
-				t.Fatalf("unsafe Cart opt-in accepted")
-			}
-			if tc.allowed {
-				rec := httptest.NewRecorder()
-				h.ServeHTTP(rec, httptest.NewRequest("GET", "/v1/carts/store-a", nil))
-				if rec.Code != http.StatusUnauthorized {
-					t.Fatalf("Cart route did not enforce current Identity: %d", rec.Code)
+			if !tc.allowed {
+				if err == nil || h != nil {
+					t.Fatal("unsafe Cart/Orders opt-in accepted")
 				}
-				rec = httptest.NewRecorder()
-				h.ServeHTTP(rec, httptest.NewRequest("GET", "/v1/carts", nil))
-				if rec.Code != http.StatusUnauthorized {
-					t.Fatalf("Cart directory mount did not enforce Identity: %d", rec.Code)
-				}
-				const preparation = "/v1/stores/store-a/orders/order-00000000000000000000000000000001/preparation"
-				for _, request := range []struct {
-					method, target string
-					status         int
-				}{
-					{http.MethodGet, preparation, http.StatusUnauthorized},
-					{http.MethodHead, preparation, http.StatusMethodNotAllowed},
-					{http.MethodPost, preparation, http.StatusMethodNotAllowed},
-					{http.MethodGet, preparation + "?after=unexpected", http.StatusBadRequest},
-				} {
+				return
+			}
+			if err != nil || h == nil {
+				t.Fatalf("safe Cart/Orders opt-in refused: %v", err)
+			}
+			assertReads(t, h, http.StatusUnauthorized)
+			for _, target := range []string{order, "/v1/customers/me/orders", "/v1/stores/store-a/orders"} {
+				for _, method := range []string{http.MethodHead, http.MethodPost} {
 					rec := httptest.NewRecorder()
-					h.ServeHTTP(rec, httptest.NewRequest(request.method, request.target, nil))
-					if rec.Code != request.status || rec.Header().Get("Cache-Control") != "no-store" {
-						t.Fatalf("Order preparation mount %s: %d %q", request.method, rec.Code, rec.Header().Get("Cache-Control"))
+					h.ServeHTTP(rec, httptest.NewRequest(method, target, nil))
+					if rec.Code != http.StatusMethodNotAllowed || rec.Header().Get("Cache-Control") != "no-store" {
+						t.Errorf("%s %s: got %d %q", method, target, rec.Code, rec.Header().Get("Cache-Control"))
 					}
+				}
+				rec := httptest.NewRecorder()
+				h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, target+"?after=unexpected", nil))
+				if rec.Code != http.StatusBadRequest || rec.Header().Get("Cache-Control") != "no-store" {
+					t.Errorf("GET %s invalid cursor: got %d %q", target, rec.Code, rec.Header().Get("Cache-Control"))
 				}
 			}
 		})
