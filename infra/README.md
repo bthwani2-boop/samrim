@@ -262,7 +262,9 @@ before its consumer starts:
    source for a verified fresh isolated schema when run from the DSH owner
    directory. Use one path per namespace. The daily image excludes the
    baseline from its build context. `verify-development-db` checks the dedicated
-   role. To preflight Customer Cart storage, set
+   runtime role and the same configured public discovery projections as startup
+   and `/health`, without serving or changing storage. A missing projection
+   refuses admission even when Customer Cart is disabled. To preflight Customer Cart storage, set
    `DSH_ENABLE_ISOLATED_CUSTOMER_CART=true` for the verification process and
    require `DSH_CUSTOMER_CART_DATABASE_PASS` alongside the general database
    marker. Verify current image provenance and owner behavior separately. Start DSH

@@ -105,7 +105,7 @@ function Assert-WltRuntimeAdmission([string]$Expected) {
         $container,'sh','-ec','export BTHWANI_CI_DISPOSABLE_PASSWORD="$PGPASSWORD"; exec /tmp/wlt-runtime-proof -test.v -test.run "^TestFreshWalletRuntimeAdmission$"')
     Add-NativePassEvidence $wltPackage 'TestFreshWalletRuntimeAdmission' $proof
 }
-function Assert-OwnerRuntimeAdmission([string]$Owner,[string]$Expected) {
+function Assert-OwnerRuntimeAdmission([string]$Owner,[string]$Expected,[bool]$DshCart=$true,[bool]$DshSchedule=$false) {
     if ($Owner -eq 'wlt') {
         Assert-WltRuntimeAdmission $Expected
         return
@@ -116,7 +116,7 @@ function Assert-OwnerRuntimeAdmission([string]$Owner,[string]$Expected) {
                 'sh','-ec','export IDENTITY_TEST_DATABASE_URL="host=127.0.0.1 dbname=bthwani_identity_dev user=bthwani_identity_runtime password=$PGPASSWORD sslmode=disable"; exec /tmp/identity-db-proof verify-development-db')
         }
         'dsh' {
-            @('exec','-e','BTHWANI_ISOLATED_TEST_MODE=true','-e','DSH_ENABLE_ISOLATED_CUSTOMER_CART=true','-e','REF_POSTGRES_DB=bthwani_dsh_dev','-e','REF_POSTGRES_USER=bthwani_dsh_runtime','-e',"DSH_DB_SCHEMA=$dshSchema",'-e','DSH_DB_HOST=127.0.0.1',$container,
+            @('exec','-e','BTHWANI_ISOLATED_TEST_MODE=true','-e',"DSH_ENABLE_ISOLATED_CUSTOMER_CART=$($DshCart.ToString().ToLowerInvariant())",'-e',"DSH_ENABLE_ISOLATED_STORE_AVAILABILITY=$($DshSchedule.ToString().ToLowerInvariant())",'-e','REF_POSTGRES_DB=bthwani_dsh_dev','-e','REF_POSTGRES_USER=bthwani_dsh_runtime','-e',"DSH_DB_SCHEMA=$dshSchema",'-e','DSH_DB_HOST=127.0.0.1',$container,
                 'sh','-ec','export REF_POSTGRES_PASSWORD=$PGPASSWORD; exec /tmp/dsh-serving-proof -mode verify-development-db')
         }
         default { throw "Unknown owner: $Owner" }
@@ -126,11 +126,11 @@ function Assert-OwnerRuntimeAdmission([string]$Owner,[string]$Expected) {
     $output = ($result -join [Environment]::NewLine).Trim()
     if ($Expected -eq 'admit') {
         $expectedOutput = $Owner.ToUpperInvariant()+'_DEVELOPMENT_DATABASE_PASS'
-        if ($Owner -eq 'dsh') { $expectedOutput += [Environment]::NewLine + 'DSH_CUSTOMER_CART_DATABASE_PASS' }
+        if ($Owner -eq 'dsh' -and $DshCart) { $expectedOutput += [Environment]::NewLine + 'DSH_CUSTOMER_CART_DATABASE_PASS' }
         if ($exitCode -ne 0 -or $output -cne $expectedOutput) {
             $reason = switch -Regex ($output) {
                 '^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} DSH Customer Cart cannot start: (Customer Cart requires its owner schema, PostGIS and serving privileges(?:: [a-z_]+:(?:missing|SELECT|INSERT|UPDATE|DELETE|USAGE|EXECUTE)(?:, [a-z_]+:(?:missing|SELECT|INSERT|UPDATE|DELETE|USAGE|EXECUTE))*| \(SQLSTATE [A-Z0-9]{5}\))?)$' { $Matches[1] }
-                '^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} (DSH development runtime requires its dedicated database and limited role)$' { $Matches[1] }
+                '^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} (DSH public discovery readiness: DSH development runtime requires its dedicated database and limited role|DSH public discovery readiness \(SQLSTATE [A-Z0-9]{5}\))$' { $Matches[1] }
                 default { 'unexpected verifier response' }
             }
             throw "Owner runtime did not admit ($Owner, exit $exitCode): $reason"
@@ -138,6 +138,10 @@ function Assert-OwnerRuntimeAdmission([string]$Owner,[string]$Expected) {
     } elseif ($Expected -eq 'deny') {
         if ($exitCode -ne 1 -or $output -notmatch 'development runtime requires its dedicated database and limited role') {
             throw "Owner runtime did not reject invalid privileges: $Owner"
+        }
+    } elseif ($Expected -eq 'deny-discovery') {
+        if ($Owner -ne 'dsh' -or $exitCode -ne 1 -or $output -cnotmatch '^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} DSH public discovery readiness \(SQLSTATE 42P01\)$') {
+            throw "DSH did not reject missing configured public projection: exit=$exitCode"
         }
     } else { throw "Unknown admission expectation: $Expected" }
 }
@@ -570,6 +574,28 @@ GRANT SELECT ON $dshSchema.public_revision,$dshSchema.service_cities TO bthwani_
     $null = Invoke-Docker @('cp',$wltBinary,"${container}:/tmp/wlt-runtime-proof")
     $null = Invoke-Docker @('cp',$dshServingBinary,"${container}:/tmp/dsh-serving-proof")
     $null = Invoke-Docker @('exec',$container,'chmod','755','/tmp/wlt-runtime-proof','/tmp/dsh-serving-proof')
+
+    # Public discovery must refuse the same missing projection in preflight
+    # that HTTP readiness refuses, independently of the optional Cart feature.
+    Assert-OwnerRuntimeAdmission 'dsh' 'admit' $false $false
+    Assert-OwnerRuntimeAdmission 'dsh' 'admit' $false $true
+    $null = Invoke-Pg $dshDb $admin "SET ROLE bthwani_dsh_owner; ALTER VIEW $dshSchema.customer_offer_states RENAME TO missing_public_offers;"
+    try {
+        Assert-OwnerRuntimeAdmission 'dsh' 'deny-discovery' $false $false
+        Assert-OwnerRuntimeAdmission 'dsh' 'deny-discovery' $false $true
+    } finally {
+        $null = Invoke-Pg $dshDb $admin "SET ROLE bthwani_dsh_owner; ALTER VIEW $dshSchema.missing_public_offers RENAME TO customer_offer_states;"
+    }
+    Assert-OwnerRuntimeAdmission 'dsh' 'admit' $false $false
+    $null = Invoke-Pg $dshDb $admin "SET ROLE bthwani_dsh_owner; ALTER TABLE $dshSchema.store_operational_weekly_hours RENAME TO missing_public_schedule;"
+    try {
+        Assert-OwnerRuntimeAdmission 'dsh' 'admit' $false $false
+        Assert-OwnerRuntimeAdmission 'dsh' 'deny-discovery' $false $true
+    } finally {
+        $null = Invoke-Pg $dshDb $admin "SET ROLE bthwani_dsh_owner; ALTER TABLE $dshSchema.missing_public_schedule RENAME TO store_operational_weekly_hours;"
+    }
+    Assert-OwnerRuntimeAdmission 'dsh' 'admit' $false $true
+    Write-Output 'PG_DSH_PUBLIC_PREFLIGHT_PASS missing_offer_denied=yes configured_schedule_denied=yes recovered=yes'
 
     # Real connection matrix and native readiness rejection for every directed
     # cross-owner grant. This is the isolated fixture, never retained ACLs.

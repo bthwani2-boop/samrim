@@ -288,21 +288,6 @@ func runDSH(ctx context.Context, mode, seedProfile string) error {
 	}
 
 	switch mode {
-	case "verify-development-db":
-		if os.Getenv("BTHWANI_ISOLATED_TEST_MODE") != "true" {
-			return errors.New("DSH development database verification requires isolated mode")
-		}
-		if err := storeavailability.VerifyDevelopmentRuntime(startup, db, schema); err != nil {
-			return err
-		}
-		cartVerified, err := verifyConfiguredCustomerCart(startup, db, schema)
-		if err != nil {
-			return err
-		}
-		fmt.Println("DSH_DEVELOPMENT_DATABASE_PASS")
-		if cartVerified {
-			fmt.Println("DSH_CUSTOMER_CART_DATABASE_PASS")
-		}
 	case "bootstrap":
 		if err := owner.BootstrapFresh(startup, "database/schema"); err != nil {
 			return fmt.Errorf("fresh DSH baseline denied: %w", err)
@@ -321,17 +306,12 @@ func runDSH(ctx context.Context, mode, seedProfile string) error {
 			return err
 		}
 		fmt.Println("DSH_ISOLATED_OWNER_IMPORT_PASS schema=" + schema)
-	case "serve":
-		if os.Getenv("BTHWANI_ISOLATED_CONTAINER_MODE") == "true" || os.Getenv("REF_POSTGRES_DB") == storeavailability.DevelopmentDatabase {
-			if os.Getenv("BTHWANI_ISOLATED_TEST_MODE") != "true" {
-				return errors.New("DSH development runtime requires isolated mode")
-			}
-			if err := storeavailability.VerifyDevelopmentRuntime(startup, db, schema); err != nil {
-				return err
-			}
-		}
-		if _, err := verifyConfiguredCustomerCart(startup, db, schema); err != nil {
-			return err
+	case "verify-development-db", "serve":
+		verifyOnly := mode == "verify-development-db"
+		requireDedicatedRuntime := verifyOnly || os.Getenv("BTHWANI_ISOLATED_CONTAINER_MODE") == "true" ||
+			os.Getenv("REF_POSTGRES_DB") == storeavailability.DevelopmentDatabase
+		if requireDedicatedRuntime && os.Getenv("BTHWANI_ISOLATED_TEST_MODE") != "true" {
+			return errors.New("DSH development runtime requires isolated mode")
 		}
 		origins := map[string]bool{}
 		for _, origin := range strings.Split(os.Getenv("DSH_PUBLIC_CORS_ORIGINS"), ",") {
@@ -342,6 +322,24 @@ func runDSH(ctx context.Context, mode, seedProfile string) error {
 		public := &discovery.Server{
 			Owner: owner, AllowedOrigins: origins,
 			StoreAvailabilityEnabled: os.Getenv("DSH_ENABLE_ISOLATED_STORE_AVAILABILITY") == "true",
+		}
+		if err := public.VerifyPublicReadiness(startup, requireDedicatedRuntime); err != nil {
+			var cause interface{ SQLState() string }
+			if errors.As(err, &cause) {
+				return fmt.Errorf("DSH public discovery readiness (SQLSTATE %s)", cause.SQLState())
+			}
+			return fmt.Errorf("DSH public discovery readiness: %w", err)
+		}
+		cartVerified, err := verifyConfiguredCustomerCart(startup, db, schema)
+		if err != nil {
+			return err
+		}
+		if verifyOnly {
+			fmt.Println("DSH_DEVELOPMENT_DATABASE_PASS")
+			if cartVerified {
+				fmt.Println("DSH_CUSTOMER_CART_DATABASE_PASS")
+			}
+			return nil
 		}
 		handler, err := isolatedStoreAvailabilityHandler(db, schema, public, origins)
 		if err != nil {

@@ -271,19 +271,23 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// Readiness rechecks the dedicated runtime's actual database and principal
-// before reading the configured owner projections. An earlier startup check
-// cannot authorize a role after its effective privileges have changed.
-func (s *Server) verifyPublicReadiness(ctx context.Context) error {
-	owner := s.Owner
-	if owner == nil || owner.DB == nil {
+// VerifyPublicReadiness is the single read-only storage admission for public
+// discovery at preflight, startup and HTTP readiness. Explicit development
+// admission requires the dedicated database and restricted principal; HTTP
+// readiness also rechecks that principal when connected to that database.
+func (s *Server) VerifyPublicReadiness(ctx context.Context, requireDedicatedRuntime bool) error {
+	if s == nil || s.Owner == nil || s.Owner.DB == nil {
 		return errors.New("DSH owner unavailable")
 	}
-	var database string
-	if err := owner.DB.QueryRowContext(ctx, "SELECT pg_catalog.current_database()").Scan(&database); err != nil {
-		return err
+	owner := s.Owner
+	if !requireDedicatedRuntime {
+		var database string
+		if err := owner.DB.QueryRowContext(ctx, "SELECT pg_catalog.current_database()").Scan(&database); err != nil {
+			return err
+		}
+		requireDedicatedRuntime = database == storeavailability.DevelopmentDatabase
 	}
-	if database == storeavailability.DevelopmentDatabase {
+	if requireDedicatedRuntime {
 		if err := storeavailability.VerifyDevelopmentRuntime(ctx, owner.DB, owner.Schema); err != nil {
 			return err
 		}
@@ -334,7 +338,7 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 	defer cancel()
-	if err := s.verifyPublicReadiness(ctx); err != nil {
+	if err := s.VerifyPublicReadiness(ctx, false); err != nil {
 		errorJSON(w, http.StatusServiceUnavailable, "OWNER_UNAVAILABLE")
 		return
 	}
