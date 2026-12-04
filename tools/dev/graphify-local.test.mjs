@@ -67,9 +67,24 @@ test("native index, native outcomes, safe source admission and isolated current 
   const script = "tools/dev/graphify-local.mjs";
   const native = process.platform === "win32" ? "graphify.exe" : "graphify";
   const gitExe = process.platform === "win32" ? "git.exe" : "git";
-  const env = { ...process.env, TEMP: proofTemp, TMP: proofTemp, TMPDIR: proofTemp };
+  const home = join(base, "home");
+  const skill = join(home, ".codex", "skills", "graphify");
+  mkdirSync(skill, { recursive: true });
+  const skillFile = join(skill, "SKILL.md"), stamp = join(skill, ".graphify_version");
+  writeFileSync(skillFile, "isolated old skill\n");
+  writeFileSync(stamp, "0.0.1\n");
+  const env = {
+    ...process.env, TEMP: proofTemp, TMP: proofTemp, TMPDIR: proofTemp,
+    HOME: home, USERPROFILE: home, CODEX_HOME: join(home, ".codex"),
+    CLAUDE_CONFIG_DIR: join(home, ".claude"), LOCALAPPDATA: join(home, "AppData", "Local"),
+  };
   for (const name of Object.keys(env)) if (name.toUpperCase().startsWith("GRAPHIFY_")) delete env[name];
+  env.GRAPHIFY_NO_AUTO_REFRESH = "1";
   const options = { cwd: dir, env, encoding: "utf8", windowsHide: true, timeout: 90000 };
+  const unchangedSkill = () => {
+    assert.equal(readFileSync(skillFile, "utf8"), "isolated old skill\n");
+    assert.equal(readFileSync(stamp, "utf8"), "0.0.1\n");
+  };
   const run = (command, args, expected = 0) => {
     const result = spawnSync(command, args, options);
     assert.ifError(result.error);
@@ -126,6 +141,7 @@ test("native index, native outcomes, safe source admission and isolated current 
     git("commit", "-m", "isolated native graph fixture");
 
     assert.match(cli([]).stderr, /DIAGNOSTIC: native incremental index/);
+    unchangedSkill();
     const initial = readFileSync(graph);
     assert.ok(JSON.parse(initial).nodes.some(node => node.label === "OldFixture()"));
     for (const [args, code] of [
@@ -173,6 +189,7 @@ test("native index, native outcomes, safe source admission and isolated current 
     assert.equal(actual.nativeQueryExit, 0);
     assert.deepEqual(readFileSync(graph), diagnosticBefore, "current proof must not write the development index");
     cleanProofTemp();
+    unchangedSkill();
     const missing = evidence(cli(["prove", "example.go", "--", "explain", "OldFixture"], 4));
     assert.equal(missing.currentGraphEvidence, "NOT_ESTABLISHED");
     assert.equal(missing.nativeQueryExit, 4);
@@ -181,6 +198,7 @@ test("native index, native outcomes, safe source admission and isolated current 
     assert.equal(excluded.currentGraphEvidence, "NOT_ESTABLISHED");
     cli(["prove", "../outside.go", "--", "query", "NewFixture"], 2);
     cleanProofTemp();
+    unchangedSkill();
 
     // Source change after the explicit proof's before-snapshot, observed at
     // its native disposable output reservation, must invalidate the result.
@@ -200,6 +218,7 @@ test("native index, native outcomes, safe source admission and isolated current 
     assert.doesNotMatch(drift.stderr, /"currentGraphEvidence":"PASS"/);
     assert.deepEqual(readFileSync(graph), diagnosticBefore);
     cleanProofTemp();
+    unchangedSkill();
 
     // A native writer can follow output links; the original security owner
     // remains necessary. Do not write through or query a linked graph.
@@ -223,6 +242,7 @@ test("native index, native outcomes, safe source admission and isolated current 
     git("switch", "fixture-a");
     assert.deepEqual(readFileSync(graph), saved);
     cleanProofTemp();
+    unchangedSkill();
   } finally {
     try {
       if (fixture !== undefined) closeSync(fixture);

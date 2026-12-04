@@ -16,11 +16,13 @@ const readActions = new Set(["query", "path", "explain", "affected", "god-nodes"
 
 function invoke(args, live = false) {
   const env = canonicalGitEnvironment();
-  // The authorized local corpus and explicit native output arguments own the
-  // run. Never inherit a provider, forced rebuild or redirected output override.
+  // Native analysis owns only the admitted corpus and explicit output.
+  // Ignore inherited Graphify overrides; tool/skill installation is a separate
+  // operation, never an implicit side effect of update, query or proof.
   for (const name of Object.keys(env)) {
     if (name.toUpperCase().startsWith("GRAPHIFY_")) delete env[name];
   }
+  env.GRAPHIFY_NO_AUTO_REFRESH = "1";
   const result = spawnSync(graphify, args, {
     cwd: root, env, encoding: "buffer", shell: false, windowsHide: true,
     maxBuffer: graphLimit,
