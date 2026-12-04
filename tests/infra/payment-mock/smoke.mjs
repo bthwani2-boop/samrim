@@ -2,7 +2,7 @@
 // service, follow a redirect, or treat a transport failure as a provider deadline.
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -271,6 +271,56 @@ async function verifyStatefulFunding(request, admin, cases) {
   }
 }
 
+const platform = "linux/amd64";
+const digest = /^sha256:[a-f0-9]{64}$/;
+
+function readPaymentImage(run, image) {
+  const id = run(["image", "inspect", "--format", "{{.Id}}", image]);
+  assert.match(id, digest, "PAYMENT_IMAGE_ID");
+  const content = JSON.parse(run(["image", "inspect", "--platform", platform, "--format", "{{json .}}", id]));
+  assert.equal(content.Os, "linux", "PAYMENT_IMAGE_OS");
+  assert.equal(content.Architecture, "amd64", "PAYMENT_IMAGE_ARCH");
+  assert.match(content.Descriptor?.digest ?? "", digest, "PAYMENT_IMAGE_MANIFEST");
+  return { id, content, manifest: content.Descriptor.digest };
+}
+
+// Native lifetime stays bounded even if the host process is killed.
+export function paymentFixtureSpec(candidate, token) {
+  assert.match(candidate.id, digest, "PAYMENT_IMAGE_ID");
+  assert.match(candidate.manifest, digest, "PAYMENT_IMAGE_MANIFEST");
+  assert.match(token, /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/, "PAYMENT_FIXTURE_TOKEN");
+  const { Entrypoint, Cmd } = candidate.content.Config;
+  assert.ok(Array.isArray(Entrypoint) && Entrypoint.length && Entrypoint.every(value => typeof value === "string" && value.length), "PAYMENT_IMAGE_ENTRYPOINT");
+  assert.ok(Cmd === undefined || Cmd === null || Array.isArray(Cmd) && Cmd.every(value => typeof value === "string"), "PAYMENT_IMAGE_COMMAND");
+  const name = "bthwani-payment-proof-" + token;
+  const label = "com.bthwani.smoke-run";
+  const command = ["timeout", "-s", "TERM", "-k", "10", "600", ...Entrypoint, ...(Cmd ?? [])];
+  return {
+    name, label, token, manifest: candidate.manifest, imageId: candidate.id, command,
+    launch: ["run", "--rm", "-d", "--pull", "never", "--platform", platform, "--name", name,
+      "--label", label + "=" + token, "--network", "none", "--cap-drop", "ALL",
+      "--security-opt", "no-new-privileges", "--entrypoint", "/bin/busybox", candidate.id, ...command],
+  };
+}
+
+export function verifyPaymentFixture(actual, spec, id) {
+  assert.match(id, /^[a-f0-9]{64}$/, "PAYMENT_CONTAINER_ID");
+  assert.equal(actual.Id, id, "PAYMENT_CONTAINER_IDENTITY");
+  assert.equal(actual.Name, "/" + spec.name, "PAYMENT_CONTAINER_NAME");
+  assert.equal(actual.Config.Labels[spec.label], spec.token, "PAYMENT_CLEANUP_OWNER");
+  assert.equal(actual.Config.Image, spec.imageId, "PAYMENT_CONTAINER_IMAGE");
+  assert.equal(actual.ImageManifestDescriptor?.digest, spec.manifest, "PAYMENT_CONTAINER_MANIFEST");
+  assert.equal(actual.HostConfig.AutoRemove, true, "PAYMENT_AUTOREMOVE");
+  assert.equal(actual.HostConfig.NetworkMode, "none", "PAYMENT_NETWORK");
+  assert.equal(Object.keys(actual.HostConfig.PortBindings ?? {}).length, 0, "PAYMENT_PORTS");
+  assert.equal(actual.Mounts.length, 0, "PAYMENT_MOUNTS");
+  assert.deepEqual(actual.HostConfig.CapDrop, ["ALL"], "PAYMENT_CAPABILITIES");
+  assert.ok(actual.HostConfig.SecurityOpt.includes("no-new-privileges"), "PAYMENT_PRIVILEGES");
+  assert.equal(actual.Config.User, "1000:1000", "PAYMENT_CONTAINER_USER");
+  assert.equal(actual.Path, "/bin/busybox", "PAYMENT_CONTAINER_ENTRYPOINT");
+  assert.deepEqual(actual.Args, spec.command, "PAYMENT_CONTAINER_EXPIRY");
+}
+
 async function runDockerSmoke() {
   const context = "bthwani-lenovo";
   assert.notEqual(process.env.GITHUB_ACTIONS, "true", "PAYMENT_LOCAL_ONLY");
@@ -280,38 +330,27 @@ async function runDockerSmoke() {
   const image = "bthwani/payment-mock:dev";
   const proof = capturePaymentProof(root);
   const run = args => docker(["--context", context, ...args]);
-  const imageId = run(["image", "inspect", "--format", "{{.Id}}", image]);
-  assert.match(imageId, /^sha256:[a-f0-9]{64}$/, "PAYMENT_IMAGE_ID");
-  const actualImage = JSON.parse(run(["image", "inspect", "--format", "{{json .}}", imageId]));
-  const base = JSON.parse(run(["image", "inspect", "--format", "{{json .}}", proof.base]));
-  verifyPaymentImage(actualImage, base);
-  const token = randomUUID();
-  const name = "bthwani-payment-proof-" + token;
-  const label = "com.bthwani.smoke-run";
-  const containers = () => run(["container", "ls", "-aq", "--no-trunc", "--filter", "name=^/" + name + "$"]);
+  const candidate = readPaymentImage(run, image);
+  const base = readPaymentImage(run, proof.base);
+  verifyPaymentImage(candidate.content, base.content);
+  const spec = paymentFixtureSpec(candidate, randomUUID());
+  const containers = () => run(["container", "ls", "-aq", "--no-trunc", "--filter", "name=^/" + spec.name + "$"]);
+  const inspect = id => JSON.parse(run(["container", "inspect", "--format", "{{json .}}", id]));
   assert.equal(containers(), "", "PAYMENT_CONTAINER_ALREADY_EXISTS");
+  const failures = [];
   try {
-    const container = run(["run", "--rm", "-d", "--pull", "never", "--name", name,
-      "--label", label + "=" + token, "--network", "none", "--cap-drop", "ALL",
-      "--security-opt", "no-new-privileges", imageId]);
-    assert.match(container, /^[a-f0-9]{64}$/, "PAYMENT_CONTAINER_ID");
+    const container = run(spec.launch);
     assert.equal(containers(), container, "PAYMENT_CONTAINER_IDENTITY");
-    const actual = JSON.parse(run(["container", "inspect", "--format", "{{json .}}", container]));
-    assert.equal(actual.Image, imageId, "PAYMENT_CONTAINER_IMAGE");
-    assert.equal(actual.HostConfig.NetworkMode, "none", "PAYMENT_NETWORK");
-    assert.equal(Object.keys(actual.HostConfig.PortBindings ?? {}).length, 0, "PAYMENT_PORTS");
-    assert.equal(actual.Mounts.length, 0, "PAYMENT_MOUNTS");
-    assert.deepEqual(actual.HostConfig.CapDrop, ["ALL"], "PAYMENT_CAPABILITIES");
-    assert.ok(actual.HostConfig.SecurityOpt.includes("no-new-privileges"), "PAYMENT_PRIVILEGES");
+    verifyPaymentFixture(inspect(container), spec, container);
     assert.equal(run(["exec", container, "id", "-u"]), "1000", "PAYMENT_CONTAINER_USER");
     const names = run(["exec", container, "ls", "-1A", "/home/wiremock/mappings"]).split(/\r?\n/).sort();
     assert.deepEqual(names, [...proof.mappings.keys()].map(path => path.slice("mappings/".length)).sort(),
       "PAYMENT_IMAGE_MAPPING_NAMES");
-    for (const [path, bytes] of proof.mappings) {
-      const actualBytes = execFileSync("docker", ["--context", context, "exec", container, "cat", "/home/wiremock/" + path],
-        { windowsHide: true, timeout: 10000, maxBuffer: 4 * 1024 * 1024 });
-      assert.deepEqual(actualBytes, bytes, "PAYMENT_IMAGE_MAPPING_BYTES " + path);
-    }
+    const mappingPaths = [...proof.mappings.keys()].map(path => "/home/wiremock/" + path);
+    const expectedHashes = [...proof.mappings].map(([path, bytes]) =>
+      createHash("sha256").update(bytes).digest("hex") + "  /home/wiremock/" + path).sort();
+    assert.deepEqual(run(["exec", container, "sha256sum", ...mappingPaths]).split(/\r?\n/).sort(),
+      expectedHashes, "PAYMENT_IMAGE_MAPPING_BYTES");
     const curl = (args, timeout) => execute("docker", ["--context", context, "exec", container, "curl", ...args],
       { encoding: "buffer", windowsHide: true, timeout, maxBuffer: 256 * 1024 });
     const request = (reference, timeout, method) => requestWithCurl(curl, 8080, reference, timeout, method);
@@ -330,21 +369,36 @@ async function runDockerSmoke() {
       assert.equal(stdout.toString("ascii"), String(expected), "PAYMENT_SCENARIO_ADMIN " + path);
     };
     await verifyStatefulFunding(request, admin, proof.cases);
-  } finally {
+  } catch (error) {
+    failures.push(error);
+  }
+  try {
     const owned = containers();
     if (owned) {
-      assert.match(owned, /^[a-f0-9]{64}$/, "PAYMENT_CLEANUP_CONTAINER_ID");
-      const labels = JSON.parse(run(["container", "inspect", "--format", "{{json .Config.Labels}}", owned]));
-      assert.equal(labels[label], token, "PAYMENT_CLEANUP_OWNER");
-      run(["container", "rm", "-f", owned]);
+      // Native expiry may win the inspect/removal race. Only verified absence
+      // resolves it; identity or isolation mismatches must never permit removal.
+      let actual;
+      try { actual = inspect(owned); }
+      catch (error) { if (containers()) throw error; }
+      if (actual) {
+        verifyPaymentFixture(actual, spec, owned);
+        try { run(["container", "rm", "-f", owned]); }
+        catch (error) { if (containers()) throw error; }
+      }
     }
     assert.equal(containers(), "", "PAYMENT_CONTAINER_RETAINED");
+  } catch (error) {
+    failures.push(error);
   }
+  if (failures.length === 1) throw failures[0];
+  if (failures.length > 1) throw new AggregateError(failures, "PAYMENT_PROOF_AND_CLEANUP_FAILED");
   proof.verifyCurrent();
-  assert.equal(run(["image", "inspect", "--format", "{{.Id}}", image]), imageId, "PAYMENT_IMAGE_CHANGED");
-  console.log("PAYMENT_MOCK_DOCKER_SMOKE_PASS image=" + imageId +
+  const observed = readPaymentImage(run, image);
+  assert.equal(observed.id, candidate.id, "PAYMENT_IMAGE_CHANGED");
+  assert.equal(observed.manifest, candidate.manifest, "PAYMENT_MANIFEST_CHANGED");
+  console.log("PAYMENT_MOCK_DOCKER_SMOKE_PASS image=" + candidate.id + " manifest=" + candidate.manifest +
     " source=local-worktree mappings=verified base=" + proof.base +
-    " network=none ports=none mounts=none cases=20 cash_in=9 receipts=8 statements=3 mutation_denied=true missing=404 connected_timeout=true recovery=true stateful=2 independent_refs=true");
+    " network=none ports=none mounts=none expiry=600 cases=20 cash_in=9 receipts=8 statements=3 mutation_denied=true missing=404 connected_timeout=true recovery=true stateful=2 independent_refs=true");
 }
 
 if (import.meta.main) await runDockerSmoke();

@@ -457,10 +457,14 @@ node tests/infra/payment-mock/smoke.mjs
 ```
 
 The probe uses native curl and Docker exec in a disposable network-none
-container. It checks the exact image ID, admitted local fixture bytes and
-source stability, 20 synthetic cases (nine Cash-In, eight receipt outcomes and three statement batches), rejection, connected timeout
-and recovery without building images, publishing ports, installing a host
-runtime on Lenovo or touching the shared Compose service. The provider
+container with native automatic removal and a 600-second lifetime plus a
+10-second termination grace, independent of the host process. It checks the
+exact image ID and linux/amd64 manifest, ownership and isolation, all local
+fixture bytes in one native SHA-256 batch, source stability, 20 synthetic
+cases (nine Cash-In, eight receipt outcomes and three statement batches),
+rejection, connected timeout and recovery without building images,
+publishing ports, installing a host runtime on Lenovo or touching the
+shared Compose service. The provider
 fixture checks and local image admission remain separate. Hosted owner
 integration reuses the same WireMock release and tracked mappings through
 the existing disposable PostgreSQL test stage. The local Dockerfile uses the

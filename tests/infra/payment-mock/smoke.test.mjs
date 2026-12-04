@@ -5,7 +5,50 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
-import { capturePaymentProof, requestFunding, verifyPaymentImage, verifyProvider } from "./smoke.mjs";
+import { capturePaymentProof, paymentFixtureSpec, requestFunding, verifyPaymentFixture, verifyPaymentImage, verifyProvider } from "./smoke.mjs";
+
+test("native fixture admission binds ownership, platform, isolation and bounded lifetime", () => {
+  const id = "a".repeat(64);
+  const candidate = { id: "sha256:" + "b".repeat(64), manifest: "sha256:" + "c".repeat(64),
+    content: { Config: { Entrypoint: ["/docker-entrypoint.sh"], Cmd: null } } };
+  const token = "11111111-1111-4111-8111-111111111111";
+  const spec = paymentFixtureSpec(candidate, token);
+  assert.deepEqual(spec.command, ["timeout", "-s", "TERM", "-k", "10", "600", "/docker-entrypoint.sh"]);
+  assert.deepEqual(spec.launch, ["run", "--rm", "-d", "--pull", "never", "--platform", "linux/amd64",
+    "--name", spec.name, "--label", "com.bthwani.smoke-run=" + token, "--network", "none",
+    "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--entrypoint", "/bin/busybox",
+    candidate.id, ...spec.command]);
+  const omittedCmd = structuredClone(candidate);
+  delete omittedCmd.content.Config.Cmd;
+  assert.deepEqual(paymentFixtureSpec(omittedCmd, token), spec);
+  const actual = { Id: id, Name: "/" + spec.name, Path: "/bin/busybox", Args: spec.command,
+    Config: { Image: candidate.id, Labels: { [spec.label]: token }, User: "1000:1000" },
+    ImageManifestDescriptor: { digest: candidate.manifest }, Mounts: [],
+    HostConfig: { AutoRemove: true, NetworkMode: "none", PortBindings: {}, CapDrop: ["ALL"], SecurityOpt: ["no-new-privileges"] } };
+  verifyPaymentFixture(actual, spec, id);
+  for (const mutate of [
+    x => { x.Id = "d".repeat(64); },
+    x => { x.Name = "/another"; },
+    x => { x.Config.Labels[spec.label] = "other"; },
+    x => { x.Config.Image = "another"; },
+    x => { x.ImageManifestDescriptor.digest = "another"; },
+    x => { x.HostConfig.AutoRemove = false; },
+    x => { x.HostConfig.NetworkMode = "bridge"; },
+    x => { x.HostConfig.PortBindings = { "8080/tcp": [{}] }; },
+    x => { x.Mounts.push({ Type: "volume" }); },
+    x => { x.HostConfig.CapDrop = []; },
+    x => { x.HostConfig.SecurityOpt = []; },
+    x => { x.Config.User = "0:0"; },
+    x => { x.Path = "/docker-entrypoint.sh"; },
+    x => { x.Args = ["/docker-entrypoint.sh"]; },
+  ]) {
+    const changed = structuredClone(actual);
+    mutate(changed);
+    assert.throws(() => verifyPaymentFixture(changed, spec, id), /PAYMENT_/);
+  }
+  assert.throws(() => paymentFixtureSpec(candidate, "invalid"), /PAYMENT_/);
+  assert.throws(() => paymentFixtureSpec({ ...candidate, content: { Config: { Entrypoint: [], Cmd: null } } }, token), /PAYMENT_/);
+});
 
 test("image admission preserves upstream ancestry and requires exactly the package and fixture layers", () => {
   const base = { Os: "linux", Architecture: "amd64", RootFS: { Layers: ["a", "b"] },
