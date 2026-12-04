@@ -734,7 +734,7 @@ test("background cancellation cannot discard an acknowledged persistent rotation
         assert.equal(rotatedFlag, true);
         committed = credentials;
         return true;
-      }), 0, "OWNER_RESPONSE_STALE");
+      }, principal().actorId), 0, "OWNER_RESPONSE_STALE");
     assert.deepEqual(committed, rotated);
     assert.equal(rotations, 1);
   });
@@ -871,7 +871,7 @@ for (const rotated of [false, true]) {
       if (rotated) return response({ ...admission(), refreshToken: next, refreshExpiresAt: expires() });
       return response({ refreshToken: next, refreshExpiresAt: expires() }, 201);
     }, () => assert.rejects(() => readPersistentIdentityRole(origin, bearer, rotated ? previous : null, "customer",
-      new AbortController().signal, async () => {}, async () => { throw storageFailure; }),
+      new AbortController().signal, async () => {}, async () => { throw storageFailure; }, principal().actorId),
     error => error === storageFailure));
     assert.deepEqual(revoked, ["Bearer " + next]);
   });
@@ -1024,6 +1024,7 @@ test("rotation reads the exact actor and role; disagreement never exposes the re
       }
       trace.push("rotate");
       assert.equal(auth, "Bearer " + previous);
+      assert.equal(options.headers["X-Session-Context"], "customer:" + encodeURIComponent(current.actorId));
       return response({ ...admission(), refreshToken: next, refreshExpiresAt: expires() });
     }, async () => {
       const run = () => readPersistentIdentityRole(origin, bearer, previous, "customer", new AbortController().signal,
@@ -1033,11 +1034,28 @@ test("rotation reads the exact actor and role; disagreement never exposes the re
           assert.equal(before, bearer);
           assert.equal(rotated, true);
           return true;
-        });
+        }, result === "expired access" ? current.actorId : undefined);
       if (valid) assert.deepEqual(await run(), { session: verified, bearer: rotatedBearer });
       else await rejectsAs(run, 502, "OWNER_RESPONSE_INVALID");
     });
     assert.deepEqual(trace, ["current", "quarantine", "rotate", "readback", ...(valid ? ["handoff"] : ["revoke"])]);
+  }
+});
+
+test("persistent renewal requires a verified actor expectation before any credential mutation", async () => {
+  for (const role of ["customer", "merchant", "captain", "operator"]) {
+    const methods = [];
+    let prepared = 0;
+    let handedOff = 0;
+    await withFetch(async (_url, options) => {
+      methods.push(options.method);
+      return response({ error: "UNAUTHORIZED" }, 401);
+    }, () => rejectsAs(() => readPersistentIdentityRole(origin, bearer, rotatedBearer, role,
+      new AbortController().signal, async () => { prepared++; },
+      async () => { handedOff++; return false; }), 401, "UNAUTHORIZED"));
+    assert.deepEqual(methods, ["GET"], role);
+    assert.equal(prepared, 0, role);
+    assert.equal(handedOff, 0, role);
   }
 });
 
@@ -1059,7 +1077,7 @@ test("a rejected storage handoff remains rejected during cleanup outage; failed 
     return response({ error: "UNAUTHORIZED" }, 401);
   }, () => rejectsAs(() => readPersistentIdentityRole(origin, bearer, refresh, "customer", signal,
     async () => { throw new IdentityClientError(0, "OWNER_RESPONSE_STALE"); },
-    async () => assert.fail("unexpected handoff")), 0, "OWNER_RESPONSE_STALE"));
+    async () => assert.fail("unexpected handoff"), principal().actorId), 0, "OWNER_RESPONSE_STALE"));
 });
 
 test("an unresponsive rotation times out once without retry or credential handoff", async (t) => {
@@ -1074,7 +1092,7 @@ test("an unresponsive rotation times out once without retry or credential handof
     return new Promise(() => {});
   }, async () => {
     const result = rejectsAs(() => readPersistentIdentityRole(origin, bearer, refresh, "customer",
-      new AbortController().signal, async () => {}, async () => assert.fail("unexpected handoff")),
+      new AbortController().signal, async () => {}, async () => assert.fail("unexpected handoff"), principal().actorId),
     0, "OPERATION_RESULT_UNKNOWN");
     await started.promise;
     t.mock.timers.tick(10_000);
@@ -2111,7 +2129,7 @@ test("rotation publishes only the earliest owner access deadline and preserves a
             committed++;
             if (elapsed) Date.now = () => now + 1001;
             return true;
-          });
+          }, readback.actorId);
         if (elapsed) await rejectsAs(read, 0, "OWNER_RESPONSE_STALE");
         else assert.deepEqual(await read(), { bearer: rotatedBearer,
           session: { ...readback, sessionExpiresAt: issuedExpiry } });

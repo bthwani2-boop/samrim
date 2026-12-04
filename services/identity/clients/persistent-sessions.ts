@@ -129,18 +129,16 @@ async function enrollCurrent(
 }
 
 async function rotateVerified(
-  origin: string, bearer: string, refreshToken: string, role: IdentityRole,
-  expectedActorId: string | undefined, signal: AbortSignal,
-  prepare: () => Promise<void>, commit: CredentialHandoff,
+  origin: string, bearer: string, refreshToken: string, context: FamilyContext,
+  signal: AbortSignal, prepare: () => Promise<void>, commit: CredentialHandoff,
 ): Promise<VerifiedRead> {
-  // Quarantine precedes dispatch. After preparation, reconcile the receipt
-  // independently of the view; a lost/unknown rotation is never replayed.
+  // A verified actor and role constrain the owner mutation itself, not only
+  // its receipt. Quarantine precedes dispatch; a lost rotation is not replayed.
   await prepare();
-  const received = await rotatePersistentIdentitySession(origin, refreshToken, undefined,
-    expectedActorId === undefined ? undefined : { actorId: expectedActorId, role });
+  const received = await rotatePersistentIdentitySession(origin, refreshToken, undefined, context);
   const session = await acknowledgeGrant(origin, received, received, bearer, true, async () => {
     const verified = await readVerifiedIdentitySession(origin, received.accessToken);
-    if (verified.role !== role || (expectedActorId !== undefined && verified.actorId !== expectedActorId)) {
+    if (verified.role !== context.role || verified.actorId !== context.actorId) {
       throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
     }
     return verified;
@@ -148,8 +146,9 @@ async function rotateVerified(
   return publishRead(session, received.accessToken, signal);
 }
 
-// Identity owns actor, role and family. The application owns serialized
-// secure storage, quarantine and account switching.
+// Identity owns actor, role and family. Installed-session renewal requires
+// either the current verified actor or an independently retained expectation.
+// Owner denial without that expectation authorizes no credential mutation.
 export async function readPersistentIdentityRole(
   origin: string, bearer: string, refreshToken: string | null, role: IdentityRole,
   signal: AbortSignal, prepareRotation: () => Promise<void>, commit: CredentialHandoff,
@@ -160,7 +159,7 @@ export async function readPersistentIdentityRole(
   try {
     current = await readVerifiedIdentitySession(origin, bearer, signal);
   } catch (error) {
-    if (!(refreshToken && isIdentitySessionDenied(error))) throw error;
+    if (!(refreshToken && expectedActorId !== undefined && isIdentitySessionDenied(error))) throw error;
     current = null;
   }
   if (signal.aborted) throw staleView();
@@ -171,7 +170,7 @@ export async function readPersistentIdentityRole(
     const expiry = sessionExpiryMilliseconds(current.sessionExpiresAt);
     if (expiry !== null && expiry - Date.now() > 120_000) return publishRead(current, bearer, signal);
   }
-  if (!refreshToken) throw staleView();
-  return rotateVerified(origin, bearer, refreshToken, role, expectedActorId ?? current?.actorId,
-    signal, prepareRotation, commit);
+  const actorId = expectedActorId ?? current?.actorId;
+  if (!refreshToken || actorId === undefined) throw staleView();
+  return rotateVerified(origin, bearer, refreshToken, { actorId, role }, signal, prepareRotation, commit);
 }

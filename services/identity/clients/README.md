@@ -64,9 +64,12 @@ Role admission and re-entry use the canonical owner endpoints; a rendered
 screen cannot create standing or a Store grant. An uncertain versioned
 permission command is recovered with the same operation identity and payload.
 
-`readPersistentIdentityRole` checks the current owner role, verifies an
-unexpired receipt and principal before storage handoff, and quarantines the
-previous refresh credential before dispatching rotation. An acknowledged
+`readPersistentIdentityRole` checks the current owner role and requires either
+a current verified actor or an independently retained actor expectation before
+rotation. Identity receives the exact actor and role before any family mutation.
+A denied access credential without that expectation cannot authorize renewal.
+The SDK verifies the unexpired receipt and principal before storage handoff and
+quarantines the previous refresh credential before dispatching rotation. An acknowledged
 rotation is reconciled even when the view disappears; it cannot publish
 into an abandoned view. The application owns serialized secure storage and
 account switching. A rejected handoff remains rejected, with bounded
