@@ -191,7 +191,14 @@ export default function PublicStoresScreen({ variant = "directory" }: Props) {
   const openCity = () => {
     scrollRef.current?.scrollTo({ y: 0, animated: true });
     setShowCityPicker(true);
-    if (chooseCity) router.setParams({ chooseCity: undefined });
+  };
+  const closeCityPicker = (nextCity?: string) => {
+    if (nextCity !== undefined && nextCity !== cityId) {
+      router.setParams({ city: nextCity, vertical: undefined, chooseCity: undefined });
+    } else if (chooseCity) {
+      router.setParams({ chooseCity: undefined });
+    }
+    setShowCityPicker(false);
   };
   const clearFilters = () => {
     setDraft({ query, value: "" });
@@ -220,12 +227,8 @@ export default function PublicStoresScreen({ variant = "directory" }: Props) {
         <Card p={14} gap={12} rounded={16} borderWidth={1} borderColor="border-color" backgroundColor="surface">
           {showCityPicker ? <>
             <Text role="heading" fontSize={18} fontWeight="700" color="color">اختر مدينة التسوّق</Text>
-            <ServiceCityScope key={api} origin={api} currentCity={cityId} onApply={nextCity => {
-              if (nextCity !== cityId) router.setParams({ city: nextCity, vertical: undefined, chooseCity: undefined });
-              else if (chooseCity) router.setParams({ chooseCity: undefined });
-              setShowCityPicker(false);
-            }} />
-            <Button variant="quiet" minH={44} color="interactive-text" onPress={() => { setShowCityPicker(false); }}>العودة للبحث</Button>
+            <ServiceCityScope key={api} origin={api} currentCity={cityId} onApply={closeCityPicker} />
+            <Button variant="quiet" minH={44} color="interactive-text" onPress={() => closeCityPicker()}>العودة للبحث</Button>
           </> : <>
             <Text role="heading" fontSize={20} fontWeight="700" color="color">ماذا تبحث عنه اليوم؟</Text>
             <XStack gap={8} flexWrap="wrap">
