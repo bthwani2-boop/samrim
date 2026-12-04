@@ -110,6 +110,8 @@ func TestMerchantSharedCatalogAdmission(t *testing.T) {
 		{"operator", base, "test", catalogTestIdentity{actor: VerifiedActor{Subject: "operator-a", Role: OperatorRole}}, 403},
 		{"outage", base, "test", catalogTestIdentity{failure: ErrIdentityUnavailable}, 503},
 		{"foreign status", base + "?status=published", "test", merchant, 400},
+		{"malformed offer filter", base + "?status=offered&status=not-offered", "test", merchant, 400},
+		{"foreign role with offer filter", base + "?status=offered", "test", catalogTestIdentity{actor: VerifiedActor{Subject: "operator-a", Role: OperatorRole}}, 403},
 		{"duplicate", base + "?q=a&q=b", "test", merchant, 400},
 		{"invalid UTF8", base + "?q=%FF", "test", merchant, 400},
 		{"NUL", base + "?q=%00", "test", merchant, 400},
@@ -179,7 +181,7 @@ func testMerchantSharedCatalogRealPostgres(t *testing.T) {
 		if err = pool.QueryRowContext(ctx, "SHOW search_path").Scan(&before); err != nil {
 			t.Fatal(err)
 		}
-		if _, err = readMerchantSharedCatalog(ctx, pool, schema, "merchant-a", "store-a", 1, "", ""); err != nil {
+		if _, err = readMerchantSharedCatalog(ctx, pool, schema, "merchant-a", "store-a", 1, "", "", ""); err != nil {
 			t.Fatal(err)
 		}
 		if err = pool.QueryRowContext(ctx, "SHOW search_path").Scan(&after); err != nil || after != before {
@@ -188,7 +190,7 @@ func testMerchantSharedCatalogRealPostgres(t *testing.T) {
 		if _, err = pool.ExecContext(ctx, "CREATE TEMP TABLE owner_scope_probe (id integer)"); err != nil {
 			t.Fatal(err)
 		}
-		if _, err = readMerchantSharedCatalog(ctx, pool, schema, "merchant-a", "store-a", 1, "", ""); !errors.Is(err, ErrStoreOwnerUnavailable) {
+		if _, err = readMerchantSharedCatalog(ctx, pool, schema, "merchant-a", "store-a", 1, "", "", ""); !errors.Is(err, ErrStoreOwnerUnavailable) {
 			t.Fatalf("expected contaminated pooled connection to fail closed, got %v", err)
 		}
 		if err = pool.QueryRowContext(ctx, "SHOW search_path").Scan(&after); err != nil || after != before {
@@ -204,6 +206,15 @@ func testMerchantSharedCatalogRealPostgres(t *testing.T) {
 	if len(second.Items) != 1 || second.Items[0].VariantID != "variant-b" || second.Items[0].OfferID != nil || second.NextCursor != "" {
 		t.Fatalf("second page %+v", second)
 	}
+	if offered := get(merchant, base+"?q=rice&status=offered&limit=1", 200); len(offered.Items) != 1 ||
+		offered.Items[0].OfferID == nil || *offered.Items[0].OfferID != "offer-a" || offered.NextCursor != "" {
+		t.Fatalf("offered inventory scope %+v", offered)
+	}
+	if available := get(merchant, base+"?q=rice&status=not-offered&limit=1", 200); len(available.Items) != 1 ||
+		available.Items[0].VariantID != "variant-b" || available.Items[0].OfferID != nil || available.NextCursor != "" {
+		t.Fatalf("unoffered result excludes eligible variant from a later unfiltered page: %+v", available)
+	}
+	get(merchant, "/v1/stores/store-b/catalog/shared-variants?status=offered", 403)
 	if empty := get(merchant, base+"?q=%25", 200); len(empty.Items) != 0 || empty.Items == nil {
 		t.Fatalf("literal wildcard or empty shape: %+v", empty)
 	}
@@ -333,6 +344,18 @@ func testMerchantSharedCatalogRealPostgres(t *testing.T) {
 		created.ProductScope != "SHARED" || created.StoreID != "store-a" || created.Published || created.Available ||
 		created.PriceYER != "125" || created.StockUnits != 7 || !created.ProductActive || !created.VariantSellable || !created.RequiredAttributesValid {
 		t.Fatalf("unexpected receipt %+v", winner.receipt)
+	}
+	offered := get(merchant, base+"?status=offered&limit=1", 200)
+	if len(offered.Items) != 1 || offered.NextCursor != "variant-a" {
+		t.Fatalf("offered first page %+v", offered)
+	}
+	attached := get(merchant, base+"?status=offered&limit=1&cursor="+offered.NextCursor, 200)
+	if len(attached.Items) != 1 || attached.Items[0].VariantID != "variant-b" ||
+		attached.Items[0].OfferID == nil || *attached.Items[0].OfferID != created.ID || attached.NextCursor != "" {
+		t.Fatalf("offered write readback %+v", attached)
+	}
+	if available := get(merchant, base+"?status=not-offered", 200); len(available.Items) != 0 || available.Items == nil {
+		t.Fatalf("attachment did not remove the variant from the unoffered view: %+v", available)
 	}
 	changed := winner.command
 	changed.PriceYER = "126"

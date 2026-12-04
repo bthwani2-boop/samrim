@@ -125,9 +125,8 @@ func newMerchantCatalogReadHandler(identity IdentitySessions, db *sql.DB, schema
 				publicid.Valid(r.PathValue("storeID")) && publicid.Valid(r.PathValue("offerID")) &&
 				before <= maxCatalogVersion
 		} else {
-			limit, cursor, query, status, valid = merchantCatalogPageParameters(r)
-			valid = valid && (kind != merchantInventoryRead || r.URL.RawQuery == "") &&
-				(kind != merchantSharedVariantRead || status == "")
+			limit, cursor, query, status, valid = merchantCatalogPageParameters(r, kind)
+			valid = valid && (kind != merchantInventoryRead || r.URL.RawQuery == "")
 		}
 		if !valid {
 			writeFailure(w, ErrInvalidChange)
@@ -154,7 +153,7 @@ func newMerchantCatalogReadHandler(identity IdentitySessions, db *sql.DB, schema
 		case merchantDraftHistoryRead:
 			result, err = readMerchantCatalogDraftHistory(ctx, db, schema, actor.Subject, r.PathValue("storeID"), r.PathValue("offerID"), limit, before)
 		case merchantSharedVariantRead:
-			result, err = readMerchantSharedCatalog(ctx, db, schema, actor.Subject, r.PathValue("storeID"), limit, cursor, query)
+			result, err = readMerchantSharedCatalog(ctx, db, schema, actor.Subject, r.PathValue("storeID"), limit, cursor, query, status)
 		default:
 			result, err = readMerchantCatalog(ctx, db, schema, actor.Subject, r.PathValue("storeID"), limit, cursor, query, status)
 		}
@@ -175,7 +174,7 @@ func newMerchantCatalogReadHandler(identity IdentitySessions, db *sql.DB, schema
 	}), nil
 }
 
-func merchantCatalogPageParameters(r *http.Request) (int, string, string, string, bool) {
+func merchantCatalogPageParameters(r *http.Request, kind merchantCatalogReadKind) (int, string, string, string, bool) {
 	if !publicid.Valid(r.PathValue("storeID")) ||
 		r.URL.ForceQuery || r.ContentLength != 0 || len(r.TransferEncoding) > 0 {
 		return 0, "", "", "", false
@@ -219,7 +218,15 @@ func merchantCatalogPageParameters(r *http.Request) (int, string, string, string
 			query = strings.TrimSpace(raw)
 		case "status":
 			switch values[0] {
+			case "offered", "not-offered":
+				if kind != merchantSharedVariantRead {
+					return 0, "", "", "", false
+				}
+				status = values[0]
 			case "published", "unpublished", "available", "unavailable", "stockout":
+				if kind == merchantSharedVariantRead {
+					return 0, "", "", "", false
+				}
 				status = values[0]
 			default:
 				return 0, "", "", "", false

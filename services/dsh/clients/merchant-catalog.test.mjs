@@ -598,15 +598,22 @@ test("shared variants use owner-bound keyset, never a Store peer's offer", async
   ]) assert.throws(()=>parse(invalid,{limit:invalid.items.length}),{code:"OWNER_RESPONSE_INVALID"});
   assert.throws(()=>parse(first,{limit:1,cursor:"variant-a"}),{code:"OWNER_RESPONSE_INVALID"});
   assert.throws(()=>parse(first,{limit:1,status:"published"}),{code:"OWNER_RESPONSE_INVALID"});
+  const attached = {...first,items:[{...row,offerId:"offer-a"}]};
+  assert.deepEqual(parse(first,{limit:1,status:"not-offered"}),first);
+  assert.deepEqual(parse(attached,{limit:1,status:"offered"}),attached);
+  assert.throws(()=>parse(first,{limit:1,status:"offered"}),{code:"OWNER_RESPONSE_INVALID"});
+  assert.throws(()=>parse(attached,{limit:1,status:"not-offered"}),{code:"OWNER_RESPONSE_INVALID"});
   let calls=0;
   t.mock.method(globalThis,"fetch",async (url,init)=>{
     calls++;
     assert.equal(new URL(url).pathname,"/v1/stores/store-a/catalog/shared-variants");
     assert.equal(new URL(url).searchParams.get("q"),"Rice%_");
+    assert.equal(new URL(url).searchParams.get("status"),"not-offered");
     assert.equal(init.credentials,"omit");
     return Response.json(first,{headers:{"Cache-Control":"no-store"}});
   });
-  assert.deepEqual(await listMerchantSharedVariants("http://127.0.0.1:3202","store-a","merchant-a",fixtureBearer,{query:"Rice%_",limit:1}),first);
+  assert.deepEqual(await listMerchantSharedVariants("http://127.0.0.1:3202","store-a","merchant-a",fixtureBearer,
+    {query:"Rice%_",limit:1,status:"not-offered"}),first);
   await assert.rejects(()=>listMerchantSharedVariants("http://127.0.0.1:3202","store-a","merchant-a",fixtureBearer,{status:"published"}),{code:"INVALID_REQUEST"});
   assert.equal(calls,1);
 });

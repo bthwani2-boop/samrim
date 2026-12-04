@@ -31,7 +31,7 @@ type MerchantSharedCatalogPage struct {
 // No Store publication or orderability assertion is made here. An unpublished
 // Store may prepare its assortment. Attachment must recheck the identity and
 // eligibility in its own owner transaction; lookup cannot grant mutation.
-func readMerchantSharedCatalog(ctx context.Context, db *sql.DB, schema, actor, store string, limit int, cursor, query string) (MerchantSharedCatalogPage, error) {
+func readMerchantSharedCatalog(ctx context.Context, db *sql.DB, schema, actor, store string, limit int, cursor, query, status string) (MerchantSharedCatalogPage, error) {
 	page := MerchantSharedCatalogPage{ActorID: actor, StoreID: store, Items: []MerchantSharedCatalogVariant{}}
 	tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
@@ -44,7 +44,7 @@ func readMerchantSharedCatalog(ctx context.Context, db *sql.DB, schema, actor, s
 	if err := ownerschema.BindTransaction(ctx, tx, schema); err != nil {
 		return page, ErrStoreOwnerUnavailable
 	}
-	rows, err := querySharedVariants(ctx, tx, store, cursor, query, "", limit+1)
+	rows, err := querySharedVariants(ctx, tx, store, cursor, query, "", status, limit+1)
 	if err != nil {
 		return page, ErrStoreOwnerUnavailable
 	}
@@ -67,7 +67,7 @@ func readMerchantSharedCatalog(ctx context.Context, db *sql.DB, schema, actor, s
 }
 
 // Shared lookup and attachment use one complete, fixed candidate query.
-func querySharedVariants(ctx context.Context, tx *sql.Tx, store, cursor, query, variant string, limit int) (*sql.Rows, error) {
+func querySharedVariants(ctx context.Context, tx *sql.Tx, store, cursor, query, variant, status string, limit int) (*sql.Rows, error) {
 	return tx.QueryContext(ctx, `SELECT p.id,v.id,p.name,o.id FROM stores s
 		JOIN verticals cv ON cv.id=s.vertical_id AND cv.active
 		JOIN products p ON p.shared_vertical_id=cv.id AND p.active
@@ -76,7 +76,8 @@ func querySharedVariants(ctx context.Context, tx *sql.Tx, store, cursor, query, 
 		WHERE s.id=$1 AND v.id COLLATE "C">$2 COLLATE "C"
 		  AND ($3='' OR strpos(lower(p.name),lower($3))>0)
 		  AND ($4='' OR v.id=$4)
-		ORDER BY v.id COLLATE "C" LIMIT $5`, store, cursor, query, variant, limit)
+		  AND ($5='' OR ($5='offered' AND o.id IS NOT NULL) OR ($5='not-offered' AND o.id IS NULL))
+		ORDER BY v.id COLLATE "C" LIMIT $6`, store, cursor, query, variant, status, limit)
 }
 
 func scanSharedVariant(rows *sql.Rows) (MerchantSharedCatalogVariant, error) {
@@ -104,7 +105,7 @@ func lockedSharedVariant(ctx context.Context, tx *sql.Tx, store, variant, name s
 	if err != nil || !publicid.Valid(productID) || !publicid.Valid(vertical) {
 		return "", "", ErrStoreOwnerUnavailable
 	}
-	rows, err := querySharedVariants(ctx, tx, store, "", "", variant, 1)
+	rows, err := querySharedVariants(ctx, tx, store, "", "", variant, "", 1)
 	if err != nil {
 		return "", "", ErrStoreOwnerUnavailable
 	}

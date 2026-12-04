@@ -78,11 +78,11 @@ function matchesStatus(offer: MerchantCatalogOffer, status: MerchantCatalogStatu
   }
 }
 
-type CatalogPageOptions = {
+type CatalogPageOptions<Status extends string = MerchantCatalogStatus> = {
   cursor?: string;
   limit?: number;
   query?: string;
-  status?: MerchantCatalogStatus;
+  status?: Status;
 };
 
 const defaultCatalogPageSize = 20;
@@ -95,31 +95,33 @@ export function validMerchantCatalogSearch(query: string): boolean {
   return typeof query === "string" && Array.from(query).length <= 80 && !query.includes("\u0000") && !/[\uD800-\uDFFF]/u.test(query);
 }
 
-function validCatalogPageScope(actorId: string, storeId: string, options: CatalogPageOptions): boolean {
+function validCatalogPageScope<Status extends string>(actorId: string, storeId: string, options: CatalogPageOptions<Status>,
+  validStatus: (value: unknown) => value is Status): boolean {
   return isIdentityActorId(actorId) && isPublicId(storeId) &&
     (options.query === undefined || validMerchantCatalogSearch(options.query)) &&
-    (options.status === undefined || validMerchantCatalogStatus(options.status)) &&
+    (options.status === undefined || validStatus(options.status)) &&
     (options.cursor === undefined || isPublicId(options.cursor)) &&
     (options.limit === undefined || (Number.isInteger(options.limit) && options.limit >= 1 && options.limit <= maxCatalogPageSize));
 }
 
-type CatalogRequestOptions = CatalogPageOptions & { signal?: AbortSignal };
+type CatalogRequestOptions<Status extends string = MerchantCatalogStatus> = CatalogPageOptions<Status> & { signal?: AbortSignal };
 
-function captureCatalogPageOptions(actorId: string, storeId: string, options: unknown): Readonly<CatalogRequestOptions> | undefined {
+function captureCatalogPageOptions<Status extends string>(actorId: string, storeId: string, options: unknown,
+  validStatus: (value: unknown) => value is Status): Readonly<CatalogRequestOptions<Status>> | undefined {
   const fields = ownerRecord(options);
   if (!fields || Object.keys(fields).some(key => !["cursor", "limit", "query", "status", "signal"].includes(key))) return;
-  const captured = { ...fields } as CatalogRequestOptions;
-  return validCatalogPageScope(actorId, storeId, captured) ? Object.freeze(captured) : undefined;
+  const captured = { ...fields } as CatalogRequestOptions<Status>;
+  return validCatalogPageScope(actorId, storeId, captured, validStatus) ? Object.freeze(captured) : undefined;
 }
 
 export function prepareMerchantCatalogPage(actorId: string, storeId: string, options: CatalogRequestOptions = {}): Readonly<CatalogRequestOptions> {
-  const captured = captureCatalogPageOptions(actorId, storeId, options);
+  const captured = captureCatalogPageOptions(actorId, storeId, options, validMerchantCatalogStatus);
   if (!captured) throw new DshPublicError(400, "INVALID_REQUEST");
   return captured;
 }
 
 function parseCatalogPage<T>(
-  payload: unknown, actorId: string, storeId: string, captured: Readonly<CatalogRequestOptions> | undefined,
+  payload: unknown, actorId: string, storeId: string, captured: Readonly<CatalogRequestOptions<string>> | undefined,
   admit: (raw: unknown) => { item: T; key: string } | undefined,
 ): Readonly<{ actorId: string; storeId: string; items: T[]; nextCursor?: string }> {
   const value = ownerRecord(payload);
@@ -148,7 +150,7 @@ function parseCatalogPage<T>(
 export function parseMerchantCatalogPage(
   payload: unknown, actorId: string, storeId: string, options: CatalogPageOptions = {},
 ): MerchantCatalogPage {
-  const captured = captureCatalogPageOptions(actorId, storeId, options);
+  const captured = captureCatalogPageOptions(actorId, storeId, options, validMerchantCatalogStatus);
   return parseCatalogPage(payload, actorId, storeId, captured, raw => {
     const item = parseOffer(raw, storeId);
     if (!item || (captured?.status !== undefined && !matchesStatus(item, captured.status))) return;
@@ -156,7 +158,7 @@ export function parseMerchantCatalogPage(
   });
 }
 
-function catalogPagePath(template: string, storeId: string, captured: Readonly<CatalogRequestOptions>): string {
+function catalogPagePath(template: string, storeId: string, captured: Readonly<CatalogRequestOptions<string>>): string {
   const path = template.replace("{storeID}", storeId);
   const params = new URLSearchParams();
   if (captured.limit !== undefined) params.set("limit", String(captured.limit));
@@ -178,26 +180,28 @@ export async function listMerchantCatalog(
 
 export type MerchantSharedCatalogVariant = Readonly<{ productId: string; variantId: string; name: string; offerId: string | null }>;
 export type MerchantSharedCatalogPage = Readonly<{ actorId: string; storeId: string; items: MerchantSharedCatalogVariant[]; nextCursor?: string }>;
-type SharedCatalogOptions = Omit<CatalogRequestOptions, "status">;
+type MerchantSharedCatalogStatus = "offered" | "not-offered";
+type SharedCatalogOptions = CatalogRequestOptions<MerchantSharedCatalogStatus>;
 
-function captureSharedCatalogOptions(actorId: string, storeId: string, input: unknown): Readonly<SharedCatalogOptions> | undefined {
-  const captured = captureCatalogPageOptions(actorId, storeId, input);
-  return captured && !Object.hasOwn(captured, "status") ? captured : undefined;
+function validSharedCatalogStatus(value: unknown): value is MerchantSharedCatalogStatus {
+  return value === "offered" || value === "not-offered";
 }
 export function prepareMerchantSharedCatalogPage(actorId: string, storeId: string, options: SharedCatalogOptions = {}): Readonly<SharedCatalogOptions> {
-  const captured = captureSharedCatalogOptions(actorId, storeId, options);
+  const captured = captureCatalogPageOptions(actorId, storeId, options, validSharedCatalogStatus);
   if (!captured) throw new DshPublicError(400, "INVALID_REQUEST");
   return captured;
 }
 
 export function parseMerchantSharedCatalogPage(payload: unknown, actorId: string, storeId: string, options: SharedCatalogOptions = {}): MerchantSharedCatalogPage {
-  const captured = captureSharedCatalogOptions(actorId, storeId, options);
+  const captured = captureCatalogPageOptions(actorId, storeId, options, validSharedCatalogStatus);
   const offers = new Set<string>();
   return parseCatalogPage(payload, actorId, storeId, captured, raw => {
     const row = ownerRecord(raw);
     if (!row || !exactOwnerKeys(row, ["productId", "variantId", "name", "offerId"]) ||
       !isPublicId(row.productId) || !isPublicId(row.variantId) || !catalogText(row.name, 160) ||
-      (row.offerId !== null && (!isPublicId(row.offerId) || offers.has(row.offerId)))) return;
+      (row.offerId !== null && (!isPublicId(row.offerId) || offers.has(row.offerId))) ||
+      (captured?.status === "offered" && row.offerId === null) ||
+      (captured?.status === "not-offered" && row.offerId !== null)) return;
     if (row.offerId !== null) offers.add(row.offerId);
     return { item: { productId: row.productId, variantId: row.variantId, name: row.name, offerId: row.offerId }, key: row.variantId };
   });

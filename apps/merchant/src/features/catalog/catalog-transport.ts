@@ -106,7 +106,7 @@ export async function readMerchantCatalogDraftHistory(
 // Shared selection uses direct owner transport only. Browser admission has
 // not yet been transferred to the owner, so do not expand the existing BFF.
 export async function readMerchantSharedCatalog(storeId: string, actorId: string, signal: AbortSignal,
-  options: { limit?: number; cursor?: string; query?: string } = {}): Promise<MerchantSharedCatalogPage> {
+  options: Parameters<typeof prepareMerchantSharedCatalogPage>[2] = {}): Promise<MerchantSharedCatalogPage> {
   if (Platform.OS === "web") throw new DshPublicError(503, "OWNER_UNAVAILABLE");
   if (signal.aborted) throw new DshPublicError(400, "INVALID_REQUEST");
   const captured = prepareMerchantSharedCatalogPage(actorId, storeId, options);

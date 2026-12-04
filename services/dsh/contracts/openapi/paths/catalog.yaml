@@ -99,6 +99,7 @@ paths:
         and eligible Variants in the Store's active vertical. The existing Offer identity
         is Store-local. This is not publication, orderability, or mutation authorization.
         Bounded literal case-insensitive name search and exclusive Variant ID keyset.
+        Optional Offer existence filters apply before pagination and include unpublished Offers.
       security:
         - OpaqueSession: []
       parameters:
@@ -106,6 +107,7 @@ paths:
         - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 50, default: 20 } }
         - { name: cursor, in: query, schema: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' } }
         - { name: q, in: query, schema: { type: string, maxLength: 80 } }
+        - { name: status, in: query, schema: { type: string, enum: [offered, not-offered] } }
       responses:
         '200':
           description: Current actor and Store-bound shared Variant page
