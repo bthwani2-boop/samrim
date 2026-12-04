@@ -76,7 +76,7 @@ test("malformed history cursors are rejected as invalid input before owner HTTP 
   const token = Buffer.alloc(32, 9).toString("base64url");
   for (const cursor of malformed) {
     await assert.rejects(
-      () => readCurrentCustomerWalletTransactions(origin, token, AbortSignal.timeout(1000), cursor),
+      () => readCurrentCustomerWalletTransactions(origin, token, "customer-one", AbortSignal.timeout(1000), cursor),
       { status: 400 },
     );
   }
@@ -98,7 +98,7 @@ test("canonical cursor reaches a real isolated HTTP owner and constrains the rec
   await once(server, "listening");
   try {
     const origin = "http://127.0.0.1:" + server.address().port;
-    const read = key => readCurrentCustomerWalletTransactions(origin, bearer, AbortSignal.timeout(2000), key);
+    const read = key => readCurrentCustomerWalletTransactions(origin, bearer, "customer-one", AbortSignal.timeout(2000), key);
     assert.deepEqual(await read(cursor), result);
     assert.deepEqual(sent, [["GET", "/v1/wallets/me/transactions?cursor=" + cursor, "Bearer " + bearer]]);
     result = page([{ ...older, postedAt: stamp, fundingId: id }]);
@@ -224,4 +224,41 @@ test("funding accumulation rejects forged continuation boundaries and repeated k
   // The owner asserted that at least one older immutable entry exists.
   // An empty response cannot complete this known continuation.
   assert.throws(() => mergeCustomerFundingHistory(first, page([])), { status: 502 });
+});
+
+
+test("wallet balance and history require the verified actor before dispatch and reject foreign owner results", async () => {
+  const { createServer } = await import("node:http");
+  const { once } = await import("node:events");
+  const { readCurrentCustomerWallet } = await import("./wallet-balance.ts");
+  const token = Buffer.alloc(32, 9).toString("base64url");
+  const balance = actorId => ({ actorId, currency: "YER", balanceYer: "12", availableYer: "12" });
+  const history = actorId => ({ ...page([]), actorId });
+  let replyActor = "other-customer";
+  let calls = 0;
+  const server = createServer((req, res) => {
+    calls++;
+    res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+    res.end(JSON.stringify(req.url.includes("/transactions") ? history(replyActor) : balance(replyActor)));
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  try {
+    const origin = "http://127.0.0.1:" + server.address().port;
+    for (const [read, expected] of [[readCurrentCustomerWallet, balance], [readCurrentCustomerWalletTransactions, history]]) {
+      for (const actor of [undefined, null, "", {}, ["customer-one"], "customer-one\n"]) {
+        const before = calls;
+        await assert.rejects(() => read(origin, token, actor, AbortSignal.timeout(2000)), { status: 400 });
+        assert.equal(calls, before);
+      }
+      replyActor = "other-customer";
+      await assert.rejects(() => read(origin, token, "customer-one", AbortSignal.timeout(2000)), { status: 502 });
+      replyActor = "customer-one";
+      assert.deepEqual(await read(origin, token, "customer-one", AbortSignal.timeout(2000)), expected("customer-one"));
+    }
+    assert.equal(calls, 4);
+  } finally {
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+  }
 });

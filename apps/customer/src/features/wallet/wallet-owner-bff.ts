@@ -82,8 +82,8 @@ export async function handleWalletOwnerRead(request: Request, kind: keyof typeof
         const readback = await readCurrentCustomerOrderPaymentAllocation(origin, bearer, expected, payment.checkoutId, signal);
         if (!readback.allocation || readback.allocation.storeId === payment.storeId) value = readback;
       } else {
-        value = kind === "transactions" ? await readCurrentCustomerWalletTransactions(origin, bearer, signal, cursor)
-          : await readCurrentCustomerWallet(origin, bearer, signal);
+        value = kind === "transactions" ? await readCurrentCustomerWalletTransactions(origin, bearer, expected, signal, cursor)
+          : await readCurrentCustomerWallet(origin, bearer, expected, signal);
       }
     } catch (cause) {
       invalidRequest = cause instanceof WltReadError && cause.status === 400;

@@ -33,8 +33,11 @@ export async function readCurrentCaptainPersonalFunding(
 }
 
 export async function readCurrentCustomerWallet(
-  origin: string, bearer: string, signal: AbortSignal,
+  origin: string, bearer: string, expectedActorId: string, signal: AbortSignal,
 ): Promise<CustomerWalletBalance> {
+  if (!isIdentityActorId(expectedActorId)) throw new WltReadError(400);
   const operation = wltOperations.getCurrentCustomerWalletBalance;
-  return parseCustomerWalletBalance(await readOwner(origin, bearer, operation.method, operation.path, signal));
+  const balance = parseCustomerWalletBalance(await readOwner(origin, bearer, operation.method, operation.path, signal));
+  if (balance.actorId !== expectedActorId) throw new WltReadError(502);
+  return balance;
 }

@@ -361,7 +361,7 @@ test("WLT verifies declared UTF-8 length rather than JavaScript string length", 
   t.mock.method(globalThis,"fetch",async()=>response);
   for (const length of [payload.length, Buffer.byteLength(payload)]) {
     response = fragmentedReply(payload, {...opts.headers,"Content-Length":String(length)});
-    const read = () => readCurrentCustomerWallet(origin,token,new AbortController().signal);
+    const read = () => readCurrentCustomerWallet(origin,token,reply.actorId,new AbortController().signal);
     if (length === payload.length) await assert.rejects(read,{status:502});
     else assert.deepEqual(await read(),reply);
   }
@@ -450,8 +450,8 @@ test("actual loopback WLT read rejects contradictory financial evidence and reco
   await new Promise((resolve, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", resolve); });
   const url = "http://127.0.0.1:" + server.address().port;
   try {
-    await assert.rejects(() => readCurrentCustomerWallet(url, token, AbortSignal.timeout(2000)), { status: 502 });
-    assert.deepEqual(await readCurrentCustomerWallet(url, token, AbortSignal.timeout(2000)), valid);
+    await assert.rejects(() => readCurrentCustomerWallet(url, token, "wallet-one", AbortSignal.timeout(2000)), { status: 502 });
+    assert.deepEqual(await readCurrentCustomerWallet(url, token, "wallet-one", AbortSignal.timeout(2000)), valid);
     assert.equal(requests, 2);
   } finally {
     server.closeAllConnections();
@@ -469,8 +469,8 @@ test("all WLT reads require primitive connection fields without coercion or disp
   const credential = { toString() { coercions++; return token; } };
   const fetch = t.mock.method(globalThis, "fetch", async () => Response.json(agreement, opts));
   const reads = [
-    (base, bearer) => sdk.readCurrentCustomerWallet(base, bearer, signal),
-    (base, bearer) => sdk.readCurrentCustomerWalletTransactions(base, bearer, signal),
+    (base, bearer) => sdk.readCurrentCustomerWallet(base, bearer, "wallet-one", signal),
+    (base, bearer) => sdk.readCurrentCustomerWalletTransactions(base, bearer, "wallet-one", signal),
     (base, bearer) => sdk.readCurrentCustomerOrderPaymentAllocation(base, bearer, "wallet-one", "checkout-0001", signal),
     (base, bearer) => sdk.readOwnedMerchantCommercialAgreementReview(base, bearer, "store-a", signal),
     (base, bearer) => sdk.readOperatorCommercialAgreementReview(base, bearer, "store-a", signal),
@@ -521,9 +521,9 @@ test("all nine WLT financial operations require the owner's authentication chall
     collector: "STORE_MANAGED", commissionBasisPoints: 0, fulfillmentModes: ["CUSTOMER_PICKUP"],
     proposedEffectiveAt: "2027-01-01T00:00:00Z", reason: "proposal" };
   const operations = [
-    [() => sdk.readCurrentCustomerWallet(url, token, signal()), false],
+    [() => sdk.readCurrentCustomerWallet(url, token, "wallet-one", signal()), false],
     [() => sdk.readCurrentCaptainPersonalFunding(url, token, "wallet-one", signal()), false],
-    [() => sdk.readCurrentCustomerWalletTransactions(url, token, signal()), false],
+    [() => sdk.readCurrentCustomerWalletTransactions(url, token, "wallet-one", signal()), false],
     [() => sdk.readCurrentCustomerOrderPaymentAllocation(url, token, "wallet-one", "checkout-0001", signal()), false],
     [() => sdk.readOperatorCommercialAgreementReview(url, token, "store-a", signal()), false],
     [() => sdk.readOwnedMerchantCommercialAgreementReview(url, token, "store-a", signal()), false],
@@ -576,9 +576,9 @@ test("all six WLT read operations require exact admitted rejection evidence", as
   const url = "http://127.0.0.1:" + server.address().port;
   const signal = () => AbortSignal.timeout(2000);
   const reads = [
-    () => sdk.readCurrentCustomerWallet(url, token, signal()),
+    () => sdk.readCurrentCustomerWallet(url, token, "wallet-one", signal()),
     () => sdk.readCurrentCaptainPersonalFunding(url, token, "wallet-one", signal()),
-    () => sdk.readCurrentCustomerWalletTransactions(url, token, signal()),
+    () => sdk.readCurrentCustomerWalletTransactions(url, token, "wallet-one", signal()),
     () => sdk.readCurrentCustomerOrderPaymentAllocation(url, token, "wallet-one", "checkout-0001", signal()),
     () => sdk.readOperatorCommercialAgreementReview(url, token, "store-a", signal()),
     () => sdk.readOwnedMerchantCommercialAgreementReview(url, token, "store-a", signal()),
@@ -658,11 +658,11 @@ test("financial owner byte admission rejects invalid UTF-8 without normalizing i
   t.mock.method(globalThis, "fetch", async () => response);
   for (const bytes of [[0xff], [0xc0,0xaf], [0xed,0xa0,0x80], [0xe2,0x82]]) {
     response = new Response(Buffer.concat([prefix,Buffer.from(bytes),suffix]),opts);
-    await assert.rejects(() => readCurrentCustomerWallet(origin,token,AbortSignal.timeout(2000)), {status:502});
+    await assert.rejects(() => readCurrentCustomerWallet(origin,token,"wallet-one",AbortSignal.timeout(2000)), {status:502});
     assert.equal(response.body.locked,false);
   }
   response = Response.json(valid,opts);
-  assert.deepEqual(await readCurrentCustomerWallet(origin,token,AbortSignal.timeout(2000)),valid);
+  assert.deepEqual(await readCurrentCustomerWallet(origin,token,"wallet-one",AbortSignal.timeout(2000)),valid);
 });
 
 test("WLT reader finalization cannot replace established success, denial or cancellation", async t => {

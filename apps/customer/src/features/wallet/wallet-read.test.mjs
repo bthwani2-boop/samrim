@@ -581,7 +581,7 @@ test("native finance never dispatches after abort, including a delayed Identity 
   const run = readNativeFinance(async (lifetime, read) => {
     await waiting;
     assert.equal(lifetime.aborted, true);
-    return { kind: "ready", value: await read(token), expiresAt: Date.now() + 60000 };
+    return { kind: "ready", value: await read(token, actorId), expiresAt: Date.now() + 60000 };
   }, controller.signal, async () => { calls++; return payment; }, actorId);
   controller.abort();
   await assert.rejects(run, { name: "AbortError" });
@@ -594,8 +594,9 @@ test("native finance never dispatches after abort, including a delayed Identity 
   const successor = await readNativeFinance(async (lifetime, read, actor) => {
     assert.equal(lifetime.aborted, false);
     assert.equal(actor, actorId);
-    return { kind: "ready", value: await read(token), expiresAt: Date.now() + 60000 };
-  }, new AbortController().signal, async (_bearer, lifetime) => {
+    return { kind: "ready", value: await read(token, actorId), expiresAt: Date.now() + 60000 };
+  }, new AbortController().signal, async (_bearer, lifetime, verifiedActor) => {
+    assert.equal(verifiedActor, actorId);
     assert.equal(lifetime.aborted, false);
     return payment;
   }, actorId);

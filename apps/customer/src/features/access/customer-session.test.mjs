@@ -482,7 +482,8 @@ test("native verified read returns an exact current result and withholds it afte
   assert.deepEqual(await native.withRead(signal(), () => assert.fail("signed out")), {kind:"signed-out"});
   await native.verify(ticket,"123456",signal());
   assert.deepEqual(await native.withRead(signal(), () => assert.fail("foreign actor"),"foreign"), {kind:"signed-out"});
-  const result = await native.withRead(signal(), async bearer => {assert.equal(bearer,access);return {actorId:actor};},actor);
+  const result = await native.withRead(signal(), async (bearer, verifiedActor) => {assert.equal(bearer,access);assert.equal(verifiedActor,actor);return {actorId:actor};},actor);
+  assert.equal((await native.withRead(signal(), async (bearer, verifiedActor) => {assert.equal(bearer,access);assert.equal(verifiedActor,actor);return {actorId:actor};})).kind,"ready");
   assert.equal(result.kind,"ready");
   assert.deepEqual(result.value,{actorId:actor});
   assert.ok(result.expiresAt > Date.now());

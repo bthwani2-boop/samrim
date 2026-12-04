@@ -160,10 +160,13 @@ export function parseCustomerFundingHistory(value: unknown, requestedCursor?: st
 }
 
 export async function readCurrentCustomerWalletTransactions(
-  origin: string, bearer: string, signal: AbortSignal, cursor?: string,
+  origin: string, bearer: string, expectedActorId: string, signal: AbortSignal, cursor?: string,
 ): Promise<CustomerFundingHistory> {
+  if (!isIdentityActorId(expectedActorId)) throw new WltReadError(400);
   const boundary = cursor === undefined ? null : decodeCursor(cursor, 400);
   const operation = wltOperations.listCurrentCustomerWalletTransactions;
   const value = await readOwner(origin, bearer, operation.method, operation.path, signal, cursor);
-  return parsePage(value, boundary);
+  const history = parsePage(value, boundary);
+  if (history.actorId !== expectedActorId) throw new WltReadError(502);
+  return history;
 }

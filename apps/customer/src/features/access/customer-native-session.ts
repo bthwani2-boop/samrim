@@ -5,7 +5,7 @@ export function createCustomerNativeSession(store: NativeIdentityStore, rawOrigi
   const native = createNativeIdentitySession(store, rawOrigin, "customer");
   const stale = () => new IdentityClientError(0, "OWNER_RESPONSE_STALE");
   async function withRead<T extends { actorId: string }>(
-    signal: AbortSignal, readOwner: (bearer: string) => Promise<T>, expectedActorId?: string,
+    signal: AbortSignal, readOwner: (bearer: string, actorId: string) => Promise<T>, expectedActorId?: string,
   ): Promise<{ kind: "ready"; value: T; expiresAt: number } | { kind: "signed-out" | "unavailable" }> {
     if (!configuredOrigin || (expectedActorId !== undefined && !isIdentityActorId(expectedActorId))) {
       return { kind: "unavailable" };
@@ -21,7 +21,7 @@ export function createCustomerNativeSession(store: NativeIdentityStore, rawOrigi
     // native Identity boundary has independently reverified the session.
     let outcome: { kind: "value"; value: T } | { kind: "error"; error: unknown };
     try {
-      outcome = { kind: "value", value: await readOwner(before.bearer) };
+      outcome = { kind: "value", value: await readOwner(before.bearer, before.session.actorId) };
     } catch (error) {
       outcome = { kind: "error", error };
     }

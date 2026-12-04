@@ -44,12 +44,12 @@ export async function runWalletRead<T>(
 
 export function readNativeFinance<T extends { actorId: string }>(
   withRead: NativeRead, caller: AbortSignal,
-  read: (bearer: string, lifetime: AbortSignal) => Promise<T>, expectedActorId?: string,
+  read: (bearer: string, lifetime: AbortSignal, actorId: string) => Promise<T>, expectedActorId?: string,
 ): Promise<WalletReadResult<T>> {
   return runWalletRead(caller, async (signal, check) => {
-    const result = await withRead(signal, bearer => {
+    const result = await withRead(signal, (bearer, actorId) => {
       check();
-      return read(bearer, signal);
+      return read(bearer, signal, actorId);
     }, expectedActorId);
     check();
     if (result.kind === "ready" && expectedActorId !== undefined && result.value.actorId !== expectedActorId) {
