@@ -54,7 +54,7 @@ func TestPreparationDeniesUnprovenOrIllegalProgress(t *testing.T) {
 	}{
 		{"unknown mode", Progress{Mode: "OTHER", Stage: Created, Version: 1}, 1, Accept, AdjustmentsResolved, ErrInvalidProgress},
 		{"invalid version", Progress{Mode: CustomerPickup, Stage: Created}, 0, Accept, AdjustmentsResolved, ErrInvalidProgress},
-		{"version exhaustion", Progress{Mode: CustomerPickup, Stage: Created, Version: maxVersion}, maxVersion, Accept, AdjustmentsResolved, ErrVersion},
+		{"impossible exhausted milestone", Progress{Mode: CustomerPickup, Stage: Created, Version: maxVersion}, maxVersion, Accept, AdjustmentsResolved, ErrInvalidProgress},
 		{"stale version", Progress{Mode: CustomerPickup, Stage: MerchantAccepted, Version: 2}, 1, StartPreparation, AdjustmentsResolved, ErrVersion},
 		{"future version", Progress{Mode: CustomerPickup, Stage: MerchantAccepted, Version: 2}, 3, StartPreparation, AdjustmentsResolved, ErrVersion},
 		{"skip accept", Progress{Mode: CustomerPickup, Stage: Created, Version: 1}, 1, StartPreparation, AdjustmentsResolved, ErrTransition},
@@ -71,6 +71,39 @@ func TestPreparationDeniesUnprovenOrIllegalProgress(t *testing.T) {
 				t.Fatalf("rejected transition changed progress: %+v %v; want %v", next, err, tc.want)
 			}
 		})
+	}
+}
+
+func TestPreparationRequiresCanonicalMilestoneVersion(t *testing.T) {
+	for _, tc := range []struct {
+		mode  FulfillmentMode
+		ready Stage
+	}{
+		{BthwaniCaptain, ReadyForDispatch},
+		{PartnerCaptain, ReadyForStoreCaptain},
+		{CustomerPickup, ReadyForCustomerPickup},
+	} {
+		for _, step := range []struct {
+			stage   Stage
+			version int64
+			action  PreparationAction
+		}{
+			{Created, 1, Accept},
+			{MerchantAccepted, 2, StartPreparation},
+			{Preparing, 3, MarkReady},
+			{tc.ready, 4, MarkReady},
+		} {
+			for _, version := range []int64{0, 1, 2, 3, 4, 5, maxVersion, maxVersion + 1} {
+				if version == step.version {
+					continue
+				}
+				p := Progress{Mode: tc.mode, Stage: step.stage, Version: version}
+				got, err := p.AdvancePreparation(version, step.action, AdjustmentsResolved)
+				if !errors.Is(err, ErrInvalidProgress) || got != p {
+					t.Errorf("impossible preparation milestone %+v: got %+v, %v", p, got, err)
+				}
+			}
+		}
 	}
 }
 

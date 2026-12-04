@@ -83,14 +83,21 @@ func (p Progress) valid() bool {
 		return false
 	}
 	switch p.Stage {
-	case Created, MerchantAccepted, Preparing, Rejected, Cancelled:
+	case Created:
+		return p.Version == 1
+	case MerchantAccepted:
+		return p.Version == 2
+	case Preparing:
+		return p.Version == 3
+	case Rejected, Cancelled:
+		// Terminal states are recognized only to deny further preparation.
 		return true
 	case Delivered:
 		return p.Mode != CustomerPickup
 	case PickedUp:
 		return p.Mode == CustomerPickup
 	default:
-		return p.Stage == ready
+		return p.Stage == ready && p.Version == 4
 	}
 }
 
