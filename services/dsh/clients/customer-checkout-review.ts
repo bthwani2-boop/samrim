@@ -1,5 +1,5 @@
 import { isIdentityActorId } from "@bthwani/identity";
-import { DshPublicError, isPublicId } from "./client-core.ts";
+import { DshPublicError, isDateTime, isPublicId, ownerTimestampFitsStorage } from "./client-core.ts";
 import { type DeliveryServiceability, type DistanceFeeEstimate, isCustomerAddressId, parseDeliveryServiceability, parseDistanceFeeEstimate } from "./customer-addresses.ts";
 import { type CustomerCartMerchandiseEstimate, parseCustomerCartMerchandiseEstimate } from "./customer-cart.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
@@ -98,15 +98,11 @@ function scheduleFrom(raw: unknown): CustomerCheckoutReview["storeSchedule"] {
     exactOwnerKeys(value, ["status", "version"])) return { status, version: scheduleVersion };
   if (status === "PAUSED" && exactOwnerKeys(value, ["status", "version", "pausedUntil"])) {
     const { pausedUntil } = value;
-    if (typeof pausedUntil === "string" && !pausedUntil.startsWith("0000-") &&
-      /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/.test(pausedUntil)) {
-      // Keep owner precision on the wire. Validate the calendar using standard millisecond ISO syntax.
-      const wholeSecond = `${pausedUntil.slice(0, 19)}.000Z`;
-      const expiry = new Date(wholeSecond);
-      if (Number.isFinite(expiry.getTime()) && expiry.toISOString() === wholeSecond) {
-        return { status, version: scheduleVersion, pausedUntil };
-      }
-    }
+    // This is current persisted Store evidence, not a historical command
+    // receipt. Preserve UTC and bounded wire precision without rounding.
+    if (isDateTime(pausedUntil) && pausedUntil.endsWith("Z") &&
+      !pausedUntil.startsWith("0000-") && pausedUntil.length <= 30 &&
+      ownerTimestampFitsStorage(pausedUntil)) return { status, version: scheduleVersion, pausedUntil };
   }
   return invalid();
 }

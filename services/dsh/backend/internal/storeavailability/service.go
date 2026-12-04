@@ -78,6 +78,20 @@ type Change struct {
 	Reason             string
 }
 
+// Wire precision must be checked before Go's time parser truncates fractional
+// digits. PostgreSQL timestamptz retains at most six significant digits.
+// Callers must also admit the timestamp with the native RFC3339 parser.
+func pauseWireFitsStorage(raw string) bool {
+	if i := strings.IndexAny(raw, ".,"); i >= 0 {
+		fraction := raw[i+1:]
+		if end := strings.IndexAny(fraction, "Z+-"); end >= 0 {
+			fraction = fraction[:end]
+		}
+		return len(strings.TrimRight(fraction, "0")) <= 6
+	}
+	return true
+}
+
 // New pauses must survive the PostgreSQL timestamptz representation exactly.
 func (c Change) pauseFitsStorage() bool {
 	return !c.pausePrecisionLost && (c.PausedUntil == nil || c.PausedUntil.Nanosecond()%1000 == 0)

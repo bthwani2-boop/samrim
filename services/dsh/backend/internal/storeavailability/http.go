@@ -6,7 +6,6 @@ import (
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
@@ -83,15 +82,7 @@ func NewHandler(service *Service) (http.Handler, error) {
 				return
 			}
 			pausedUntil = &parsed
-			// Go parses only nine fractional digits; inspect the original wire
-			// value before any significant digits can disappear.
-			if i := strings.IndexAny(raw, ".,"); i >= 0 {
-				fraction := raw[i+1:]
-				if end := strings.IndexAny(fraction, "Z+-"); end >= 0 {
-					fraction = fraction[:end]
-				}
-				precisionLost = len(strings.TrimRight(fraction, "0")) > 6
-			}
+			precisionLost = !pauseWireFitsStorage(raw)
 		}
 		snapshot, replay, err := service.Change(r.Context(), token, Change{
 			StoreID: r.PathValue("storeID"), OperationID: input.OperationID,

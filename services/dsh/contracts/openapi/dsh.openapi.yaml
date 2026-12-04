@@ -804,8 +804,8 @@ components:
             pausedUntil:
               type: string
               format: date-time
-              pattern: '^(?!0000-)\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?Z$'
-              description: DSH pause expiry in UTC at review time. Weekly hours and checkout requirements still apply after expiry.
+              pattern: '^(?!0000-)\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6}0{0,3})?Z$'
+              description: DSH persisted pause expiry in UTC at review time, exact to PostgreSQL microseconds with optional zero padding up to nine fractional digits. Weekly hours and checkout requirements still apply after expiry.
           dependentSchemas:
             pausedUntil:
               properties:

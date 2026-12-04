@@ -163,6 +163,14 @@ export function ownerDateTimeParts(stamp: string): { wholeSecond: string; fracti
   return { wholeSecond: stamp.slice(0, 19) + offset, fraction, significantFraction: fraction.slice(0, end) };
 }
 
+/** Persisted PostgreSQL timestamps have microsecond precision. Historical
+ * command receipts may use a wider domain and must not call this predicate.
+ * Callers first admit the original timestamp with isDateTime.
+ */
+export function ownerTimestampFitsStorage(stamp: string | null | undefined): boolean {
+  return !stamp || ownerDateTimeParts(stamp).significantFraction.length <= 6;
+}
+
 const bodyDeadlineMs = 5_000;
 
 // Header acquisition and the separately documented body-read phase retain

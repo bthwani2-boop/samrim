@@ -59,7 +59,7 @@ func EvaluateCustomerSchedule(now time.Time, raw []byte) CustomerScheduleEvidenc
 	unavailable := CustomerScheduleEvidence{Status: "UNAVAILABLE"}
 	var hours struct {
 		Version     int64          `json:"version"`
-		PausedUntil *time.Time     `json:"pausedUntil"`
+		PausedUntil *string        `json:"pausedUntil"`
 		Timezone    string         `json:"timezone"`
 		Weekly      []WeeklyWindow `json:"weekly"`
 	}
@@ -67,7 +67,17 @@ func EvaluateCustomerSchedule(now time.Time, raw []byte) CustomerScheduleEvidenc
 		return unavailable
 	}
 	if hours.PausedUntil != nil {
-		expires := hours.PausedUntil.UTC()
+		// SQL emits a persisted timestamptz. Reject any inconsistent projection
+		// before a lossy time parse could make it appear representable.
+		rawPause := *hours.PausedUntil
+		if !pauseWireFitsStorage(rawPause) {
+			return unavailable
+		}
+		parsed, err := time.Parse(time.RFC3339Nano, rawPause)
+		if err != nil {
+			return unavailable
+		}
+		expires := parsed.UTC()
 		if !expires.After(now) || expires.Year() < 1 || expires.Year() > 9999 {
 			return unavailable
 		}

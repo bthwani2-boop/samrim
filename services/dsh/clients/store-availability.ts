@@ -1,5 +1,5 @@
 import { isIdentityActorId } from "@bthwani/identity";
-import { DshPublicError, isDateTime, isPublicId, ownerDateTimeParts, trimOwnerWhitespace } from "./client-core.ts";
+import { DshPublicError, isDateTime, isPublicId, ownerDateTimeParts, ownerTimestampFitsStorage, trimOwnerWhitespace } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { exactOwnerKeys, ownerList, ownerRecord } from "./owner-data.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
@@ -117,15 +117,10 @@ export function prepareStoreOperationalChange(value: unknown): StoreOperationalC
 }
 export function parseStoreOperationalAvailability(value: unknown, storeId: string): StoreOperationalAvailability {
   const availability = availabilitySnapshot(value, storeId);
-  if (!availability || !fitsStorage(availability.pausedUntil)) throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
+  if (!availability || !ownerTimestampFitsStorage(availability.pausedUntil)) throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
   return availability;
 }
 
-/** PostgreSQL preserves microseconds; historical receipts may contain the
- * original Go nanosecond timestamp, so do not narrow historical replay. */
-function fitsStorage(stamp: string | null | undefined): boolean {
-  return !stamp || ownerDateTimeParts(stamp).significantFraction.length <= 6;
-}
 function sameWeekly(actual: StoreWeeklyWindow[], expected: StoreWeeklyWindow[]): boolean {
   if (actual.length !== expected.length) return false;
   const order = (a: StoreWeeklyWindow, b: StoreWeeklyWindow) =>
@@ -155,7 +150,7 @@ export function confirmStoreOperationalResult(
     availability.preparationMinutes !== command.preparationMinutes ||
     availability.reason !== trimOwnerWhitespace(command.reason) ||
     (actorId !== undefined && (!isIdentityActorId(actorId) || availability.actingActorId !== actorId)) ||
-    (!result.replay && (!fitsStorage(command.pausedUntil) || !fitsStorage(availability.pausedUntil))) ||
+    (!result.replay && (!ownerTimestampFitsStorage(command.pausedUntil) || !ownerTimestampFitsStorage(availability.pausedUntil))) ||
     !samePause(availability.pausedUntil, command.pausedUntil) ||
     !sameWeekly(weekly, command.weekly)) {
     throw new DshPublicError(502, "OPERATION_RESULT_UNKNOWN");
