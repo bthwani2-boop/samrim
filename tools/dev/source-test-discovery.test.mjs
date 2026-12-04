@@ -53,6 +53,31 @@ test("test.tsx, test.ts and spec.tsx cannot silently escape CI coverage", () => 
   }
 });
 
+test("native default test names cannot silently escape the canonical test format", () => {
+  for (const name of ["test.mjs", "orders-test.mjs", "orders_test.mjs", "test-orders.mjs", "test/orders.mjs", "orders-test.mts"]) {
+    fixture(({ root, folder, add }) => {
+      add(name, 'import test from "node:test"; test("native discovery sentinel", () => { throw new Error("NATIVE_DISCOVERY_SENTINEL"); });');
+      const env = { ...process.env };
+      delete env.NODE_TEST_CONTEXT;
+      const native = spawnSync(process.execPath, ["--test", "--test-reporter=tap"], {
+        cwd: root, env, encoding: "utf8", timeout: 15000,
+      });
+      assert.equal(native.status, 1, native.stdout + native.stderr);
+      assert.match(native.stdout, /NATIVE_DISCOVERY_SENTINEL/);
+      assert.throws(() => discoverNodeSourceTests(root, folder),
+        error => error.message.includes("UNSUPPORTED_SOURCE_TEST_FORMAT") && error.message.includes(name));
+    });
+  }
+});
+
+test("native default tests outside owner roots cannot escape source admission", () => coverageFixture(({ add, run }) => {
+  add("test.mjs", 'import test from "node:test"; test("must not be omitted", () => {});');
+  const result = run("--check-discovery");
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.match(result.stderr, /SOURCE_TEST_NOT_DISCOVERED test\.mjs/);
+  assert.doesNotMatch(result.stdout, /SOURCE_TEST_DISCOVERY_PASS/);
+}));
+
 test("a newly discovered failing Node test fails the underlying test process", () => fixture(({ root, folder, add }) => {
   const file = add("orders/failure.test.mjs",
     'import test from "node:test"; import assert from "node:assert/strict"; test("bad", () => assert.equal(1, 2));');

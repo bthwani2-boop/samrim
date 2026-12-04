@@ -9,7 +9,19 @@ const generated = new Set([
   "node_modules", ".git", ".nx", ".expo", ".next", ".next-dev",
   "coverage", "dist", "build", "graphify-out", ".cache", ".tmp", ".artifacts",
 ]);
-const testCandidate = /\.(?:test|spec)\.(?:mjs|cjs|js|jsx|ts|tsx|mts|cts)$/i;
+const testSourceExtension = /\.(?:[cm]?[jt]s|[jt]sx)$/i;
+
+// Node 24's default discovery also admits test-name variants and every
+// JS/TS file under a singular test/ directory. Detect these at both the
+// filesystem and admitted-source boundaries; only .test.mjs is executable
+// in this workspace. Other candidates must be reconciled, not omitted.
+function isTestCandidate(file) {
+  const stem = file.replace(testSourceExtension, "");
+  if (stem === file) return false;
+  const name = stem.slice(stem.lastIndexOf("/") + 1);
+  return /(?:[._-]test|\.spec)$/i.test(name) ||
+    /^test(?:-.*)?$/i.test(name) || /(?:^|\/)test\//i.test(file);
+}
 const operatorRuntimeRoot = "tests/operator-runtime/";
 const localDeveloperTests = new Set(["tools/dev/graphify-local.test.mjs"]);
 
@@ -70,7 +82,7 @@ function discover(checkout, folders) {
         walk(file);
         continue;
       }
-      if (!testCandidate.test(entry.name)) continue;
+      if (!isTestCandidate(name)) continue;
       if (!entry.name.endsWith(".test.mjs")) {
         throw new Error("UNSUPPORTED_SOURCE_TEST_FORMAT " + name);
       }
@@ -113,7 +125,7 @@ export function discoverNodeSourceTests(root, folder, suites) {
 export function discoverWorkspaceTestSuites(root, admittedFiles) {
   const files = discover(root, roots.map(area => join(resolve(root), area)));
   if (admittedFiles !== undefined) {
-    const admitted = new Set(admittedFiles.filter(file => testCandidate.test(file)));
+    const admitted = new Set(admittedFiles.filter(isTestCandidate));
     const discovered = new Set(files);
     for (const file of files) {
       if (!admitted.has(file)) throw new Error("TEST_SOURCE_NOT_ADMITTED " + file);
