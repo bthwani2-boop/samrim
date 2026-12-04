@@ -149,13 +149,15 @@ Apply [commerce](commerce.md). Test private contact/media access, sender/designa
 
 JOURNEY_ID: FIRST_THREE_ORDER_CONTACT
 CAPABILITIES: ORDER_LIFECYCLE
-SURFACES: OPERATOR, CUSTOMER
+SURFACES: OPERATOR, CUSTOMER, MERCHANT (ordinary Order visibility and preparation)
 OWNERS: DSH (Identity authorization)
 ENTRY: Authorized Operations employee opens an eligible Order contact task.
 EXIT: Factual spoken confirmation plus separate completed delivery/pickup proof, or explicit unresolved/no-answer/denied outcome.
 READBACK: Claim owner/expiry, actual attempts/result, distinct qualifying Order count and separate fulfillment proof.
 
-Apply [commerce](commerce.md#order-scoped-contact-and-operational-exceptions). Prove one exclusive claim, renewal/release/reclaim and denial of simultaneous actor recording; PENDING at first claim has zero attempts and no call timestamp. Verify actual contact, truthful migration of old placeholders, duplicate/replayed result, wrong account, wrong role and unproven completion cannot advance count. Previously qualified Customers are exempt only from routine calls. The initial non-gating mode preserves Merchant's ordinary orderability/visibility and payment/custody invariants; prove neither call nor claim changes those owner facts. No call-audio recording, duplicated sensitive profile, public trust label or automatic cancellation. Any later preparation gate needs its own admitted cross-owner proof, not a UI-only restriction.
+Apply [commerce](commerce.md#order-scoped-contact-and-operational-exceptions). Prove one exclusive claim, renewal, release and expiry/reclaim without advancing the decision version. Verify that first claim and retained zero-attempt placeholders do not create a call and that a stale claimant cannot record an outcome. Exercise a lost response and identical replay with one durable call, and reject conflicting reuse, wrong account, wrong role and revoked authority.
+
+Prove the qualification count from independently completed delivery and pickup, including denial of duplicate, wrong-Customer or unproven completion. For the historical exemption, compare proven completions just before, exactly at and after the applicable adoption boundary, including an Order created before but completed after that boundary. Verify Customer order visibility and Merchant preparation during a pending claim and after a negative call. Check both surfaces for private Operations-detail leakage and verify unchanged payment, custody and cancellation facts at their owners.
 
 ## ORDER_SCOPED_OPERATIONS_EXCEPTION — Evidence-based case resolution
 
