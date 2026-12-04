@@ -2,7 +2,8 @@ import { DshPublicError, isOrderId, type MerchantOrderDirectory, type OrderPrepa
 import { identitySessionExpiryMilliseconds } from "@bthwani/identity";
 import { type MerchantWorkspaceAccess, merchantWorkspaceAdmitted } from "../access/entry-access.ts";
 
-type Target = { kind: "list"; after?: string } | { kind: "detail"; orderId: string; after?: string };
+type DirectoryPage = Readonly<{ kind: "list"; after?: string; previous?: DirectoryPage }>;
+type Target = DirectoryPage | Readonly<{ kind: "detail"; orderId: string; returnTo: DirectoryPage }>;
 export type OrderContent = { kind: "list"; page: MerchantOrderDirectory } | { kind: "detail"; preparation: OrderPreparation };
 type View = { kind: "hidden" | "loading" } | { kind: "unavailable"; target: Target; notFound?: true } |
   { kind: "ready"; target: Target; content: OrderContent };
@@ -106,9 +107,10 @@ export function createMerchantOrders(actorId: string, storeId: string, read: (ta
     }
   }
   function openDetail(expected: View, orderId: string, fromDirectoryRow: boolean) {
-    if (getSnapshot() !== expected || expected.kind !== "ready" || expected.content.kind !== "list" || !isOrderId(orderId)) return;
+    if (getSnapshot() !== expected || expected.kind !== "ready" || expected.target.kind !== "list" ||
+      expected.content.kind !== "list" || !isOrderId(orderId)) return;
     if (fromDirectoryRow && !expected.content.page.orders.some(order => order.orderId === orderId)) return;
-    load({ kind: "detail", orderId, ...(expected.target.after ? { after: expected.target.after } : {}) });
+    load({ kind: "detail", orderId, returnTo: expected.target });
   }
   return {
     getSnapshot,
@@ -139,9 +141,14 @@ export function createMerchantOrders(actorId: string, storeId: string, read: (ta
       load(snapshot.kind === "ready" || snapshot.kind === "unavailable" ? snapshot.target : { kind: "list" });
     },
     next(expected: View) {
-      if (getSnapshot() !== expected || expected.kind !== "ready" || expected.content.kind !== "list") return;
+      if (getSnapshot() !== expected || expected.kind !== "ready" || expected.target.kind !== "list" || expected.content.kind !== "list") return;
       const after = expected.content.page.nextCursor;
-      if (after) load({ kind: "list", after });
+      if (after) load({ kind: "list", after, previous: expected.target });
+    },
+    previous(expected: View) {
+      if (getSnapshot() !== expected || (expected.kind !== "ready" && expected.kind !== "unavailable") ||
+        expected.target.kind !== "list" || !expected.target.previous) return;
+      load(expected.target.previous);
     },
     open(expected: View, orderId: string) {
       openDetail(expected, orderId, true);
@@ -152,7 +159,7 @@ export function createMerchantOrders(actorId: string, storeId: string, read: (ta
     back(expected: View) {
       if (getSnapshot() !== expected || (expected.kind !== "ready" && expected.kind !== "unavailable") ||
         expected.target.kind !== "detail") return;
-      load({ kind: "list", ...(expected.target.after ? { after: expected.target.after } : {}) });
+      load(expected.target.returnTo);
     },
   };
 }

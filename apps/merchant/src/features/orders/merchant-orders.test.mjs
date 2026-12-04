@@ -5,6 +5,8 @@ import { createMerchantOrders } from "./merchant-orders.ts";
 
 const id = "order-" + "a".repeat(32);
 const other = "order-" + "b".repeat(32);
+const firstTarget = { kind: "list" };
+const secondTarget = { kind: "list", after: id, previous: firstTarget };
 function fixture() {
   const session = { actorId: "actor-a", role: "merchant", sessionExpiresAt: new Date(Date.now() + 120000).toISOString() };
   const admitted = { foreground: true, enabled: true, busy: false, visit: {}, session,
@@ -43,11 +45,11 @@ test("exact lookup reads orders outside the current page and returns to the same
   owner.lookup(second, other);
   owner.lookup(second, id);
   assert.equal(calls.length, 3);
-  assert.deepEqual(calls[2].target, { kind: "detail", orderId: other, after: id });
+  assert.deepEqual(calls[2].target, { kind: "detail", orderId: other, returnTo: secondTarget });
   calls[2].resolve(detail(other)); await settle();
   assert.equal(owner.getSnapshot().content.preparation.orderId, other);
   owner.back(owner.getSnapshot());
-  assert.deepEqual(calls[3].target, { kind: "list", after: id });
+  assert.deepEqual(calls[3].target, secondTarget);
 });
 
 test("lookup distinguishes the owner's scoped miss from outage and conceals revoked results", async t => {
@@ -57,7 +59,7 @@ test("lookup distinguishes the owner's scoped miss from outage and conceals revo
   calls[0].resolve(page()); await settle();
   owner.lookup(owner.getSnapshot(), other);
   calls[1].reject(new DshPublicError(404, "NOT_FOUND")); await settle();
-  assert.deepEqual(owner.getSnapshot(), { kind: "unavailable", target: { kind: "detail", orderId: other }, notFound: true });
+  assert.deepEqual(owner.getSnapshot(), { kind: "unavailable", target: { kind: "detail", orderId: other, returnTo: firstTarget }, notFound: true });
   owner.back(owner.getSnapshot());
   calls[2].resolve(page()); await settle();
   owner.lookup(owner.getSnapshot(), other);
@@ -65,7 +67,7 @@ test("lookup distinguishes the owner's scoped miss from outage and conceals revo
   assert.equal(owner.getSnapshot().kind, "unavailable");
   assert.equal(owner.getSnapshot().notFound, undefined);
   owner.refresh();
-  assert.deepEqual(calls[4].target, { kind: "detail", orderId: other });
+  assert.deepEqual(calls[4].target, { kind: "detail", orderId: other, returnTo: firstTarget });
   f.publish({ ...admitted, foreground: false });
   assert.equal(calls[4].signal.aborted, true);
   calls[4].reject(new DshPublicError(404, "NOT_FOUND")); await settle();
@@ -89,19 +91,19 @@ test("selected Store owner reads, pagination, detail and return use only verifie
   owner.open(first, other);
   assert.equal(calls.length, 1);
   owner.next(first);
-  assert.deepEqual(calls[1].target, { kind: "list", after: id });
+  assert.deepEqual(calls[1].target, secondTarget);
   owner.open(first, id);
   assert.equal(calls.length, 2);
   calls[1].resolve(page([other], null)); await settle();
   const second = owner.getSnapshot();
   owner.next(second); assert.equal(calls.length, 2);
   owner.open(second, other);
-  assert.deepEqual(calls[2].target, { kind: "detail", orderId: other, after: id });
+  assert.deepEqual(calls[2].target, { kind: "detail", orderId: other, returnTo: secondTarget });
   calls[2].resolve(detail(other)); await settle();
   const selected = owner.getSnapshot();
   assert.equal(selected.content.preparation.orderId, other);
   owner.back(selected);
-  assert.deepEqual(calls[3].target, { kind: "list", after: id });
+  assert.deepEqual(calls[3].target, secondTarget);
   calls[3].resolve(page([], null)); await settle();
   assert.equal(owner.getSnapshot().content.page.orders.length, 0);
   assert.ok(observed.includes("loading"));
@@ -167,15 +169,45 @@ test("retry preserves the failed page or detail and recovery can return to that 
   owner.next(owner.getSnapshot());
   calls[1].reject(new Error("unavailable")); await settle();
   owner.refresh();
-  assert.deepEqual(calls[2].target, { kind: "list", after: id });
+  assert.deepEqual(calls[2].target, secondTarget);
   calls[2].resolve(page([other], null)); await settle();
   owner.open(owner.getSnapshot(), other);
   calls[3].reject(new Error("unavailable")); await settle();
   owner.refresh();
-  assert.deepEqual(calls[4].target, { kind: "detail", orderId: other, after: id });
+  assert.deepEqual(calls[4].target, { kind: "detail", orderId: other, returnTo: secondTarget });
   calls[4].reject(new Error("unavailable")); await settle();
   owner.back(owner.getSnapshot());
-  assert.deepEqual(calls[5].target, { kind: "list", after: id });
+  assert.deepEqual(calls[5].target, secondTarget);
+});
+
+test("previous page rechecks the owner from a current verified or failed page", async t => {
+  const f = fixture(); t.after(f.close);
+  const { owner, calls } = f;
+  f.publish(f.admitted);
+  calls[0].resolve(page()); await settle();
+  const first = owner.getSnapshot();
+  owner.previous(first);
+  assert.equal(calls.length, 1);
+  owner.next(first);
+  calls[1].resolve(page([other], null)); await settle();
+  const second = owner.getSnapshot();
+  owner.previous(second);
+  owner.previous(second);
+  assert.deepEqual(calls[2].target, firstTarget);
+  assert.equal(calls.length, 3);
+  assert.equal(owner.getSnapshot().kind, "loading");
+  calls[2].resolve(page()); await settle();
+  owner.next(owner.getSnapshot());
+  calls[3].reject(new Error("owner unavailable")); await settle();
+  const failedPage = owner.getSnapshot();
+  owner.previous(failedPage);
+  assert.deepEqual(calls[4].target, firstTarget);
+  f.publish({ ...f.admitted, foreground: false });
+  assert.equal(calls[4].signal.aborted, true);
+  calls[4].resolve(page()); await settle();
+  owner.previous(failedPage);
+  assert.equal(calls.length, 5);
+  assert.equal(owner.getSnapshot().kind, "hidden");
 });
 
 test("request timeout hides noncooperative results and permits a fresh owner read", async t => {
@@ -234,7 +266,7 @@ test("subscription failure, rebind and obsolete cleanup fail closed", async t =>
   assert.equal(f.owner.getSnapshot().kind, "ready");
   f.owner.back(f.owner.getSnapshot());
   f.owner.open(f.owner.getSnapshot(), id);
-  assert.deepEqual(f.calls[1].target, { kind: "detail", orderId: id });
+  assert.deepEqual(f.calls[1].target, { kind: "detail", orderId: id, returnTo: firstTarget });
   f.calls[1].resolve(detail()); await settle();
   f.owner.next(f.owner.getSnapshot());
   f.owner.open(f.owner.getSnapshot(), id);

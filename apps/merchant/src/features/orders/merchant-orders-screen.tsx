@@ -45,6 +45,7 @@ function StoreOrders({ access, actorId, storeId }: Readonly<{ access: MerchantWo
   const view = useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getServerSnapshot);
   useLayoutEffect(() => controller.bindWorkspace(access), [controller, access]);
   const button = { minHeight: 44, justifyContent: "center" as const, paddingHorizontal: 12, borderWidth: 1, borderRadius: 10, borderColor: theme.borderColor };
+  const previous = (view.kind === "ready" || view.kind === "unavailable") && view.target.kind === "list" && view.target.previous;
   return <View testID="merchant-orders-directory" style={{ gap: 12 }}>
     {view.kind === "ready" || (view.kind === "unavailable" && !view.notFound) ? <Pressable accessibilityRole="button" onPress={controller.refresh} style={button}>
       <Text style={{ color: theme.interactiveText }}>{view.kind === "unavailable" ? "إعادة المحاولة" :
@@ -78,6 +79,9 @@ function StoreOrders({ access, actorId, storeId }: Readonly<{ access: MerchantWo
         <Text style={{ color: theme.interactiveText }}>العودة إلى الطلبات</Text>
       </Pressable> : null}
     </>}
+    {previous ? <Pressable accessibilityRole="button" onPress={() => controller.previous(view)} style={button}>
+      <Text style={{ color: theme.interactiveText }}>الصفحة السابقة</Text>
+    </Pressable> : null}
   </View>;
 }
 
