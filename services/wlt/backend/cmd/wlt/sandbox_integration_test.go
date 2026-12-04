@@ -478,7 +478,9 @@ func testSandboxFunding(t *testing.T, ctx context.Context, reader, owner, identi
 	t.Run("confirmed synthetic provider funding only", func(t *testing.T) {
 		testVerifiedSandboxProviderFunding(t, ctx, owner, sandboxDSN, identity, wallet, customer, revoked, merchant)
 	})
-	t.Log("WLT sandbox funding, reversal and provider-confirmed credit: Identity binding, least privilege, concurrency, lost confirmations and durable HTTP readback passed")
+	if !t.Failed() {
+		t.Log("WLT sandbox funding, reversal and provider-confirmed credit: Identity binding, least privilege, concurrency, lost confirmations and durable HTTP readback passed")
+	}
 }
 
 // Fault injection for an incomplete CLI delivery, not a replacement writer.

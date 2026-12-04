@@ -191,7 +191,7 @@ func testVerifiedSandboxProviderFunding(t *testing.T, ctx context.Context, owner
 			return env[key]
 		})
 	if err == nil || !strings.Contains(err.Error(), "provider actor changed") || identityReads.Load() != 2 {
-		t.Fatalf("provider funding accepted inconsistent Identity actor or failed for another reason: %v", err)
+		t.Fatalf("provider funding accepted inconsistent Identity actor or failed for another reason: reads=%d context=%v err=%v", identityReads.Load(), ctx.Err(), err)
 	}
 	assertBalance := func(want string) {
 		t.Helper()

@@ -66,7 +66,10 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 	assertWalletFixturePrincipal(t, owner, "bthwani_wlt_dev", "bthwani_wlt_owner", "bthwani_wlt_owner")
 	assertWalletFixturePrincipal(t, reader, "bthwani_wlt_dev", "bthwani_wlt_runtime", "bthwani_wlt_owner")
 	assertWalletFixturePrincipal(t, identity, "bthwani_identity_dev", "bthwani_identity_fixture", "bthwani_identity_fixture")
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	// The native owner runner permits 180s for this multi-stage integration test.
+	// Reserve the final minute for cleanup and diagnostics; the cumulative 30s
+	// budget expired during provider reconciliation after earlier stages passed.
+	ctx, cancel := context.WithTimeout(t.Context(), 120*time.Second)
 	defer cancel()
 	apply := func(dir, name string) {
 		t.Helper()
@@ -88,13 +91,22 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 		verifyCommercialAgreementProposals(t, ctx, owner, reader, executor)
 		verifyAgreementDecisions(t, ctx, owner, reader, executor)
 	})
-	// Post only from the isolated fixture owner; the HTTP runtime cannot post synthetic funding.
-	// Preserve this exact posting while installing the separate sandbox.
+	// Prepare the canonical synthetic intent before an original journal write.
+	// The HTTP runtime has no synthetic posting authority. Keep the exact
+	// baseline posting across the optional sandbox installation.
 	const post = `INSERT INTO wlt.wallet_funding_journal
 		(funding_id,actor_id,beneficiary_role,provider_id,provider_reference,amount_yer,provider_fee_yer,currency)
 		VALUES ($1,$2,'customer','synthetic',$3,$4,0,$5)`
-	executeFixture(t, ctx, owner, fundingIntentFixture, "funding-0001", "wallet-one", "SYNTHETIC", "synthetic", "synthetic-a", int64(9007199254740993))
-	executeFixture(t, ctx, owner, post, "funding-0001", "wallet-one", "synthetic-a", int64(9007199254740993), "YER")
+	prepare := func(id, actor, reference string, amount int64) {
+		t.Helper()
+		executeFixture(t, ctx, owner, fundingIntentFixture, id, actor, "SYNTHETIC", "synthetic", reference, amount)
+	}
+	postPrepared := func(id, actor, reference string, amount int64) {
+		t.Helper()
+		executeFixture(t, ctx, owner, post, id, actor, reference, amount, "YER")
+	}
+	prepare("funding-0001", "wallet-one", "synthetic-a", 9007199254740993)
+	postPrepared("funding-0001", "wallet-one", "synthetic-a", 9007199254740993)
 	var baselineBalance string
 	err := reader.QueryRowContext(ctx,
 		"SELECT balance_yer::text FROM wlt.customer_wallet_balances WHERE actor_id = $1", "wallet-one").Scan(&baselineBalance)
@@ -314,9 +326,12 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 	empty, merchant := session("wallet-empty", "customer", 3), session("wallet-one", "merchant", 4)
 	captain := session("wallet-two", "captain", 5)
 
-	// Add postings after sandbox setup and verify they coexist with the original one.
-	executeFixture(t, ctx, owner, post, "funding-0002", "wallet-two", "synthetic-b", int64(41), "YER")
+	// Every original fixture posting consumes a matching immutable intent.
+	// Prepare once, then contend on the actual journal unique keys.
+	prepare("funding-0002", "wallet-two", "synthetic-b", 41)
+	postPrepared("funding-0002", "wallet-two", "synthetic-b", 41)
 	t.Run("order wallet reservations", func(t *testing.T) { verifyOrderFundingReservations(t, ctx, owner, reader) })
+	prepare("funding-0003", "wallet-one", "synthetic-c", 57)
 	const attempts = 8
 	results := make(chan error, attempts)
 	var contenders sync.WaitGroup
@@ -339,16 +354,33 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 	if winners != 1 {
 		t.Fatalf("duplicate postings committed: %d", winners)
 	}
+	// The intent claims the operation ID and external reference before the
+	// journal; neither can be reassigned to a different operation or actor.
+	_, err = owner.ExecContext(ctx, fundingIntentFixture, "funding-0004", "wallet-two", "SYNTHETIC", "synthetic", "synthetic-c", int64(99))
+	assertSQLState(t, err, "23505")
+	_, err = owner.ExecContext(ctx, fundingIntentFixture, "funding-0001", "wallet-two", "SYNTHETIC", "synthetic", "synthetic-d", int64(99))
+	assertSQLState(t, err, "23505")
+	// Independently reject nonmatching original postings at the journal boundary.
 	_, err = owner.ExecContext(ctx, post, "funding-0004", "wallet-two", "synthetic-c", int64(99), "YER")
-	assertSQLState(t, err, "23505")
-	_, err = owner.ExecContext(ctx, post, "funding-0004", "wallet-two", "synthetic-d", int64(99), "USD")
 	assertSQLState(t, err, "23514")
-	// A different actor cannot reuse a posted provider reference or funding ID.
+	_, err = owner.ExecContext(ctx, post, "funding-0002", "wallet-two", "synthetic-b", int64(41), "USD")
+	assertSQLState(t, err, "23514")
 	_, err = owner.ExecContext(ctx, post, "funding-0001", "wallet-two", "synthetic-d", int64(99), "YER")
-	assertSQLState(t, err, "23505")
+	assertSQLState(t, err, "23514")
 	for _, amount := range []int64{0, -1} {
-		_, err = owner.ExecContext(ctx, post, "funding-0004", "wallet-two", "synthetic-d", amount, "YER")
+		_, err = owner.ExecContext(ctx, fundingIntentFixture, "funding-0004", "wallet-two", "SYNTHETIC", "synthetic", "synthetic-d", amount)
 		assertSQLState(t, err, "23514")
+		_, err = owner.ExecContext(ctx, post, "funding-0002", "wallet-two", "synthetic-b", amount, "YER")
+		assertSQLState(t, err, "23514")
+	}
+	var intentCount, exactIntentCount int
+	if err = owner.QueryRowContext(ctx, `SELECT count(*), count(j.funding_id)
+		FROM wlt.funding_intents i LEFT JOIN wlt.wallet_funding_journal j
+		ON j.funding_id=i.intent_id AND j.actor_id=i.actor_id AND j.beneficiary_role='customer'
+		AND j.provider_id=i.provider_id AND j.provider_reference=i.provider_reference
+		AND j.amount_yer=i.amount_yer AND j.currency=i.currency
+		WHERE i.intent_id IN ('funding-0001','funding-0002','funding-0003','funding-0004')`).Scan(&intentCount, &exactIntentCount); err != nil || intentCount != 3 || exactIntentCount != 3 {
+		t.Fatalf("canonical funding intents=%d matched journals=%d err=%v", intentCount, exactIntentCount, err)
 	}
 	_, err = owner.ExecContext(ctx, "DELETE FROM wlt.wallet_funding_journal WHERE funding_id = 'funding-0001'")
 	assertSQLState(t, err, "23514")
@@ -868,7 +900,9 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 	t.Run("captain personal funding uses the same role scoped journal", func(t *testing.T) {
 		verifyCaptainPersonalFunding(t, ctx, owner, reader, sandboxDSN, origin, server.URL, two, captain)
 	})
-	t.Log("WLT durable wallet readback, in-flight revocation, balanced journal, duplicate rejection and least privilege verified")
+	if !t.Failed() {
+		t.Log("WLT durable wallet readback, in-flight revocation, balanced journal, duplicate rejection and least privilege verified")
+	}
 }
 
 // The disposable owner fixture intentionally introduces a duplicate row
