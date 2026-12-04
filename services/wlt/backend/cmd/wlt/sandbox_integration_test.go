@@ -91,7 +91,6 @@ func testSandboxFunding(t *testing.T, ctx context.Context, reader, owner, identi
 	_, err := reader.ExecContext(ctx, command)
 	assertSQLState(t, err, "42501")
 	sandbox := openTestDB(t, sandboxDSN)
-	verifySandboxIntentConcurrency(t, ctx, owner, sandbox)
 	_, err = sandbox.ExecContext(ctx, "SELECT provider_reference FROM wlt.wallet_funding_journal")
 	assertSQLState(t, err, "42501")
 	_, err = sandbox.ExecContext(ctx, "UPDATE wlt.wallet_funding_journal SET amount_yer = 9")
@@ -215,6 +214,18 @@ func testSandboxFunding(t *testing.T, ctx context.Context, reader, owner, identi
 		}
 	}
 
+	// Start an older transaction before the competing commands claim the
+	// intent. Its replay must not manufacture an earlier journal instant.
+	older, err := sandbox.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer older.Rollback()
+	var olderStart string
+	if err := older.QueryRowContext(ctx, "SELECT transaction_timestamp()::text").Scan(&olderStart); err != nil {
+		t.Fatal(err)
+	}
+
 	const attempts = 8
 	results := make(chan string, attempts)
 	var group sync.WaitGroup
@@ -242,6 +253,25 @@ func testSandboxFunding(t *testing.T, ctx context.Context, reader, owner, identi
 	if postings != 1 {
 		t.Fatalf("expected one posting, got %d", postings)
 	}
+	var newer bool
+	if err := owner.QueryRowContext(ctx, "SELECT recorded_at > $1::timestamptz FROM wlt.funding_intents WHERE intent_id='sandbox-concurrent-credit'", olderStart).Scan(&newer); err != nil || !newer {
+		t.Fatalf("older transaction fixture: %v %v", newer, err)
+	}
+	var receipt string
+	if err := older.QueryRowContext(ctx, "SELECT wlt.apply_sandbox_wallet_funding('concurrent-credit','wallet-two',7,0,'customer','POST_SYNTHETIC')").Scan(&receipt); err != nil || receipt != "REPLAYED" {
+		t.Fatalf("older transaction replay: %q %v", receipt, err)
+	}
+	if err := older.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := sandbox.QueryRowContext(ctx, "SELECT wlt.apply_sandbox_wallet_funding('concurrent-credit','wallet-two',7,0,'customer','PREPARE_PROVIDER')").Scan(&receipt); err != nil || receipt != "CONFLICT" {
+		t.Fatalf("source substitution: %q %v", receipt, err)
+	}
+	var count int
+	if err := owner.QueryRowContext(ctx, "SELECT count(*) FROM wlt.wallet_funding_journal WHERE funding_id='sandbox-concurrent-credit'").Scan(&count); err != nil || count != 1 {
+		t.Fatalf("single posting: %d %v", count, err)
+	}
+	t.Log("WLT_FUNDING_INTENT_CONCURRENCY_PASS older_transaction_replay=true source_substitution_denied=true one_posting=true")
 	for _, input := range []struct{ token, amount string }{{other, "7"}, {customer, "8"}} {
 		if err := run(input.token, "concurrent-credit", input.amount, io.Discard); err == nil ||
 			!strings.Contains(err.Error(), "conflicts") {
