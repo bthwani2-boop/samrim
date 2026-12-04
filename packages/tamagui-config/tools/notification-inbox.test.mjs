@@ -286,3 +286,45 @@ test("publishing busy state cannot dispatch a synchronously retired operation", 
   assert.equal(state.view, null);
   assert.equal(state.busy, false);
 });
+
+test("a focused inbox retains its admitted recipient across manual refresh, backgrounding and uncertain acknowledgement", async t => {
+  for (const recovery of ["refresh", "foreground", "uncertain-ack"]) {
+    let recipient = actor;
+    const expectedActors = [];
+    let writes = 0;
+    const f = fixture(t, {
+      read: async (_signal, expected) => {
+        expectedActors.push(expected);
+        return receipt(false, recipient);
+      },
+      acknowledge: async (_signal, expected, event) => {
+        assert.equal(expected, actor);
+        assert.equal(event, id);
+        writes++;
+        throw new Error("lost acknowledgement");
+      },
+    });
+    f.inbox.sync();
+    await turn();
+    assert.equal(f.state().view.page.actorId, actor);
+    if (recovery === "uncertain-ack") await f.inbox.mark(f.state().view, id);
+    recipient = "recipient-b";
+    if (recovery === "foreground") {
+      f.active(false);
+      f.inbox.hide();
+      f.active(true);
+      f.inbox.sync();
+      await turn();
+    } else {
+      await f.inbox.refresh();
+    }
+    assert.deepEqual(expectedActors, [undefined, actor], recovery);
+    assert.equal(f.state().view, null, recovery);
+    assert.ok(f.state().message, recovery);
+    assert.equal(writes, recovery === "uncertain-ack" ? 1 : 0);
+    recipient = actor;
+    await f.inbox.refresh();
+    assert.equal(expectedActors.at(-1), actor);
+    assert.equal(f.state().view.page.actorId, actor);
+  }
+});

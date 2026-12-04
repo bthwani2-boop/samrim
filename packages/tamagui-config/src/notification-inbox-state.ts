@@ -28,6 +28,10 @@ export function createNotificationInbox<K extends string>(owner: Owner<K>, publi
   let state: InboxState<K> = emptyNotificationInbox;
   let entry: Entry | undefined;
   let stopped = false;
+  // A focused inbox is one recipient scope. Backgrounding, a failed read or
+  // an uncertain acknowledgement withdraws the view, not its identity.
+  // Only a new route lifecycle may admit a different recipient.
+  let recipient = owner.actorId;
 
   function update(next: InboxState<K>) {
     state = next;
@@ -50,11 +54,12 @@ export function createNotificationInbox<K extends string>(owner: Owner<K>, publi
   }
   function isCurrent(view: View<K> | null): view is View<K> {
     return entry?.phase === "visible" && current(entry) && view !== null &&
-      state.view === view && live(view.expiresAt);
+      state.view === view && view.page.actorId === recipient && live(view.expiresAt);
   }
 
-  async function load(expected = owner.actorId, after?: string, id?: string) {
+  async function load(after?: string, id?: string) {
     if (stopped || !owner.active()) return;
+    const expected = recipient;
     const duration = id ? 2 * ownerReadDeadlineMs : ownerReadDeadlineMs;
     const scope: Entry = {
       controller: new AbortController(),
@@ -98,14 +103,17 @@ export function createNotificationInbox<K extends string>(owner: Owner<K>, publi
       const result = await owner.read(signal, expected, after);
       if (!admitPending()) return;
       const expiresAt = Math.min(receiptExpiry, result.expiresAt);
-      if (!live(expiresAt) || (expected !== undefined && result.value.actorId !== expected)) throw new Error("INVALID_RECEIPT");
+      const actor = result.value.actorId;
+      if (!live(expiresAt) || typeof actor !== "string" || actor.length === 0 ||
+          (expected !== undefined && actor !== expected)) throw new Error("INVALID_RECEIPT");
+      recipient = actor;
 
       // Transfer the single timer from operation cancellation to receipt renewal
       // before publishing, so synchronous retirement always clears the timer.
       clearTimeout(scope.timer);
       scope.phase = "visible";
       scope.timer = setTimeout(() => {
-        if (current(scope)) void load(result.value.actorId, after);
+        if (current(scope)) void load(after);
       }, Math.min(15000, Math.max(0, expiresAt - Date.now())));
       update({ view: { page: result.value, expiresAt, after }, busy: false, message: "" });
     } catch {
@@ -116,11 +124,11 @@ export function createNotificationInbox<K extends string>(owner: Owner<K>, publi
     isCurrent,
     sync() { if (!owner.active()) hide(); else if (!entry && !stopped) void load(); },
     refresh() { if (!state.busy) return load(); },
-    more(view: View<K>) { if (isCurrent(view) && view.page.nextCursor) return load(view.page.actorId, view.page.nextCursor); },
-    latest(view: View<K>) { if (isCurrent(view)) return load(view.page.actorId); },
+    more(view: View<K>) { if (isCurrent(view) && view.page.nextCursor) return load(view.page.nextCursor); },
+    latest(view: View<K>) { if (isCurrent(view)) return load(); },
     mark(view: View<K>, id: string) {
       if (isCurrent(view) && view.page.items.some(item => item.id === id && !item.read)) {
-        return load(view.page.actorId, view.after, id);
+        return load(view.after, id);
       }
     },
     hide: () => hide(),
