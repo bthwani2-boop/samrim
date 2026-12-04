@@ -27,7 +27,7 @@ function catalogCommands<C, R>(actor: string, key: string, prepare: (id: string,
   }
   function read(storage: StorageAccess): Attempt<C> | null {
     const raw = storage.getItem(key);
-    return raw === null ? null : attemptFrom(JSON.parse(raw));
+    return raw === null ? null : attemptFrom(parseJSONDocument(raw, "integer"));
   }
   function retain(storage: StorageAccess, input: Attempt<C>): Attempt<C> {
     const attempt = attemptFrom(input);

@@ -5,6 +5,7 @@ import { Alert, Button, Input, InputNumber, Space, Typography } from "antd";
 import { useEffect, useRef, useState } from "react";
 
 import { requestPolicyOwner } from "./policy-owner-web.ts";
+import { clearPendingDeliveryPolicy, readPendingDeliveryPolicy, savePendingDeliveryPolicy } from "./delivery-policy-command.ts";
 
 type Band = { draftId: string; upToMeters: number | null; ratePerKmMinor: number | null };
 
@@ -22,24 +23,20 @@ export default function DeliveryPolicyPreview({ policy, actorId, disabled, onDen
   const [reason, setReason] = useState("");
   const [pending, setPending] = useState<CityDeliveryPolicyChange | null>(null);
   const active = useRef<AbortController | null>(null);
-  const recoveryKey = `bthwani:delivery-policy:pending:${encodeURIComponent(actorId)}:${policy.cityId}`;
   const [recoveryReady,setRecoveryReady] = useState(false);
   useEffect(() => {
+    setRecoveryReady(false);
     try {
-      const raw = window.sessionStorage.getItem(recoveryKey);
-      if (raw !== null) {
-        const restored:unknown=JSON.parse(raw);
-        if (!isCityDeliveryPolicyChange(restored)) throw new Error("invalid pending command");
-        setPending(restored);
-        onLockChange(true);
-      }
+      const restored = readPendingDeliveryPolicy(window.sessionStorage, policy.cityId, actorId);
+      setPending(restored);
+      if (restored) onLockChange(true);
       setRecoveryReady(true);
     } catch {
       setError("تعذر استرداد عملية الحفظ في جلسة المتصفح. لن تُرسل عملية جديدة قبل التحقق.");
     }
-  }, [recoveryKey,onLockChange]);
-  function clearPending() {
-    window.sessionStorage.removeItem(recoveryKey);
+  }, [actorId,policy.cityId,onLockChange]);
+  function clearPending(candidate: CityDeliveryPolicyChange) {
+    clearPendingDeliveryPolicy(window.sessionStorage, policy.cityId, actorId, candidate);
     setPending(null);
     onLockChange(false);
   }
@@ -79,11 +76,12 @@ export default function DeliveryPolicyPreview({ policy, actorId, disabled, onDen
   }
   async function save() {
     if (disabled || busy || active.current || stale || !recoveryReady) return;
-    const candidate = pending ?? { operationId: crypto.randomUUID(), expectedVersion: policy.version,
+    const proposed = pending ?? { operationId: crypto.randomUUID(), expectedVersion: policy.version,
       radiusMetres: radius, distanceBands, reason };
-    if (!isCityDeliveryPolicyChange(candidate) || (!pending && !result)) return;
+    if (!isCityDeliveryPolicyChange(proposed) || (!pending && !result)) return;
+    let candidate: CityDeliveryPolicyChange;
     try {
-      window.sessionStorage.setItem(recoveryKey, JSON.stringify(candidate));
+      candidate = savePendingDeliveryPolicy(window.sessionStorage, policy.cityId, actorId, proposed);
     } catch {
       setError("تعذر حفظ معرّف العملية في جلسة المتصفح. لم يُرسل التعديل.");
       return;
@@ -96,7 +94,7 @@ export default function DeliveryPolicyPreview({ policy, actorId, disabled, onDen
       const response = await requestPolicyOwner(endpoint, actorId, "PATCH", candidate, controller.signal);
       if (controller.signal.aborted || active.current !== controller) return;
       if (!pending && [400,401,403,409].includes(response.status)) {
-        clearPending();
+        clearPending(candidate);
         if (response.status === 401 || response.status === 403) { onDenied(); return; }
         setStale(response.status === 409); setError("رفض DSH التعديل أو تغير الإصدار. أعد قراءة السياسة قبل المحاولة.");
         return;
@@ -114,7 +112,7 @@ export default function DeliveryPolicyPreview({ policy, actorId, disabled, onDen
       if (controller.signal.aborted || active.current !== controller) return;
       if (!isCityDeliveryPolicy(current, policy.cityId) || current.version < candidate.expectedVersion + 1 ||
           (current.version === candidate.expectedVersion + 1 && (!matchesCityDeliveryPolicy(current, candidate) || current.updatedAt !== saved.policy.updatedAt))) throw new Error("unknown");
-      clearPending(); onCommitted(current);
+      clearPending(candidate); onCommitted(current);
     } catch {
       if (!controller.signal.aborted && active.current === controller)
         setError("لم تتأكد نتيجة الحفظ. أعد إرسال نفس العملية دون تغيير معرّفها أو قيمها.");

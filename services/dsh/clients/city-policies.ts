@@ -283,6 +283,11 @@ function deliverySubmission(value: unknown): CityDeliveryPolicyChange | null {
 export function isCityDeliveryPolicyChange(value: unknown): value is CityDeliveryPolicyChange {
   return deliverySubmission(value) !== null;
 }
+export function prepareCityDeliveryPolicyChange(value: unknown): CityDeliveryPolicyChange {
+  const submitted = deliverySubmission(value);
+  if (!submitted) invalid();
+  return submitted;
+}
 export function matchesCityDeliveryPolicy(policy: CityDeliveryPolicy, change: CityDeliveryPolicyChange): boolean {
   return policy.version === change.expectedVersion + 1 && policy.radiusMetres === change.radiusMetres &&
     !!policy.distanceBands && policy.distanceBands.length === change.distanceBands.length &&
@@ -310,8 +315,8 @@ export async function previewCityDeliveryPolicy(
 export async function replaceCityDeliveryPolicy(
   baseUrl: string, cityId: string, bearer: string, change: CityDeliveryPolicyChange, signal?: AbortSignal,
 ): Promise<CityDeliveryPolicyResult> {
-  const submitted = deliverySubmission(change);
-  if (!isPublicId(cityId) || !submitted) invalid();
+  if (!isPublicId(cityId)) invalid();
+  const submitted = prepareCityDeliveryPolicyChange(change);
   const value = await privateOwnerRequest(baseUrl, cityPath("replaceCityDeliveryPolicy", cityId), bearer, "PATCH", submitted, signal);
   return admitWrite(value, (body): body is CityDeliveryPolicyResult => isCityDeliveryPolicyResult(body, cityId, submitted), signal);
 }

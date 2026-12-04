@@ -1,5 +1,6 @@
 import { isOperatorStoreRegistrationPolicy, isPublicId, isStoreRegistrationPolicyHistoryPage, matchesOperatorStoreRegistrationChange, type OperatorStoreRegistrationChange, type OperatorStoreRegistrationPolicy, type OperatorStoreRegistrationPolicyHistoryPage, prepareOperatorStoreRegistrationChange, type StoreRegistrationRelation } from "@bthwani/dsh";
 import { isIdentityActorId } from "@bthwani/identity";
+import { parseJSONDocument } from "@bthwani/http-json";
 import { policyRecord, requestPolicyOwner } from "./policy-owner-web.ts";
 
 export type RegistrationPolicyResult =
@@ -138,7 +139,7 @@ function pendingSnapshot(value: unknown): PendingRegistrationPolicy {
 }
 export function readPendingRegistrationPolicy(storage: RecoveryStorage, actorId: string): PendingRegistrationPolicy | null {
   const raw = storage.getItem(recoveryKey(actorId));
-  return raw === null ? null : pendingSnapshot(JSON.parse(raw));
+  return raw === null ? null : pendingSnapshot(parseJSONDocument(raw, "integer"));
 }
 function samePending(a: PendingRegistrationPolicy, b: PendingRegistrationPolicy): boolean {
   return a.cityId === b.cityId && a.relation === b.relation

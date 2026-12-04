@@ -1,5 +1,6 @@
 import { type CityStoreOperationalPolicy as CityPolicy, type CityStoreOperationalPolicyChange as CityPolicyChange, type CityStoreOperationalPolicyHistoryPage, isCityStoreOperationalPolicyHistoryPage, isPublicId, matchesCityStoreOperationalPolicyChange, prepareCityStoreOperationalPolicyChange } from "@bthwani/dsh";
 import { isIdentityActorId } from "@bthwani/identity";
+import { parseJSONDocument } from "@bthwani/http-json";
 import { policyRecord, requestPolicyOwner } from "./policy-owner-web.ts";
 
 export type { CityStoreOperationalPolicy as CityPolicy, CityStoreOperationalPolicyChange as CityPolicyChange } from "@bthwani/dsh";
@@ -38,7 +39,7 @@ function pendingSnapshot(value: unknown): PendingCityPolicy {
 }
 export function readPendingCityPolicy(storage: RecoveryStorage, actorId: string): PendingCityPolicy | null {
   const raw = storage.getItem(recoveryKey(actorId));
-  return raw === null ? null : pendingSnapshot(JSON.parse(raw));
+  return raw === null ? null : pendingSnapshot(parseJSONDocument(raw, "integer"));
 }
 function samePending(left: PendingCityPolicy, right: PendingCityPolicy): boolean {
   return left.cityId === right.cityId &&

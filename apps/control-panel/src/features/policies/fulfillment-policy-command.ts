@@ -1,5 +1,6 @@
 import { type CityFulfillmentPolicy, type CityFulfillmentPolicyChange, type CityFulfillmentRelation, isCityFulfillmentPolicy, isPublicId, prepareCityFulfillmentPolicyChange } from "@bthwani/dsh";
 import { isIdentityActorId } from "@bthwani/identity";
+import { parseJSONDocument } from "@bthwani/http-json";
 import { policyRecord, requestPolicyOwner } from "./policy-owner-web.ts";
 
 type RecoveryStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
@@ -22,7 +23,7 @@ function key(city: string, relation: CityFulfillmentRelation, actor: string) {
 
 export function readPendingFulfillment(storage: RecoveryStorage, city: string, relation: CityFulfillmentRelation, actor: string) {
   const raw = storage.getItem(key(city, relation, actor));
-  return raw === null ? null : prepareCityFulfillmentPolicyChange(JSON.parse(raw));
+  return raw === null ? null : prepareCityFulfillmentPolicyChange(parseJSONDocument(raw, "integer"));
 }
 export function savePendingFulfillment(storage: RecoveryStorage, city: string, relation: CityFulfillmentRelation, actor: string,
   value: CityFulfillmentPolicyChange): CityFulfillmentPolicyChange {
