@@ -1,7 +1,7 @@
-import { listCurrentMerchantStoreOrders, type MerchantDSHStanding, type OrderPreparation, readOrderPreparation } from "@bthwani/dsh";
+import { isOrderId, listCurrentMerchantStoreOrders, type MerchantDSHStanding, type OrderPreparation, readOrderPreparation } from "@bthwani/dsh";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { useLayoutEffect, useMemo, useState, useSyncExternalStore } from "react";
-import { Pressable, Text, View } from "react-native";
+import { Pressable, Text, TextInput, View } from "react-native";
 import { withNativeMerchantSession } from "../access/admission-transport";
 import type { MerchantWorkspaceAccess } from "../access/entry-access";
 import { createMerchantOrders, type OrderContent } from "./merchant-orders";
@@ -15,6 +15,27 @@ const stageLabels: Record<OrderPreparation["stage"], string> = {
   READY_FOR_PICKUP: "جاهز للاستلام",
 };
 
+function OrderLookup({ onLookup }: Readonly<{ onLookup: (orderId: string) => void }>) {
+  const { theme } = useMobileAppearance();
+  const [orderId, setOrderId] = useState("");
+  const valid = isOrderId(orderId);
+  const submit = () => { if (valid) onLookup(orderId); };
+  const control = { minHeight: 44, borderWidth: 1, borderColor: theme.borderColor, borderRadius: 10, paddingHorizontal: 12 };
+  return <View style={{ gap: 6 }}>
+    <Text style={{ color: theme.color }}>رقم الطلب</Text>
+    <TextInput testID="merchant-order-lookup" accessibilityLabel="رقم الطلب الكامل" value={orderId} onChangeText={setOrderId}
+      autoCapitalize="none" autoCorrect={false} returnKeyType="search" maxLength={39} onSubmitEditing={submit}
+      style={{ ...control, color: theme.color, writingDirection: "ltr", textAlign: "left" }} />
+    {orderId !== "" && !valid ? <Text accessibilityLiveRegion="polite" style={{ color: theme.warningText }}>
+      أدخل رقم الطلب كاملًا كما يظهر في الطلب.
+    </Text> : null}
+    <Pressable accessibilityRole="button" accessibilityState={{ disabled: !valid }} disabled={!valid} onPress={submit}
+      style={{ ...control, justifyContent: "center" }}>
+      <Text style={{ color: theme.interactiveText }}>البحث برقم الطلب</Text>
+    </Pressable>
+  </View>;
+}
+
 function StoreOrders({ access, actorId, storeId }: Readonly<{ access: MerchantWorkspaceAccess; actorId: string; storeId: string }>) {
   const { theme } = useMobileAppearance();
   const controller = useMemo(() => createMerchantOrders(actorId, storeId, (target, signal) =>
@@ -25,11 +46,12 @@ function StoreOrders({ access, actorId, storeId }: Readonly<{ access: MerchantWo
   useLayoutEffect(() => controller.bindWorkspace(access), [controller, access]);
   const button = { minHeight: 44, justifyContent: "center" as const, paddingHorizontal: 12, borderWidth: 1, borderRadius: 10, borderColor: theme.borderColor };
   return <View testID="merchant-orders-directory" style={{ gap: 12 }}>
-    {view.kind === "ready" || view.kind === "unavailable" ? <Pressable accessibilityRole="button" onPress={controller.refresh} style={button}>
+    {view.kind === "ready" || (view.kind === "unavailable" && !view.notFound) ? <Pressable accessibilityRole="button" onPress={controller.refresh} style={button}>
       <Text style={{ color: theme.interactiveText }}>{view.kind === "unavailable" ? "إعادة المحاولة" :
         view.target.kind === "detail" ? "تحديث تفاصيل الطلب" : "تحديث الطلبات"}</Text>
     </Pressable> : null}
     {view.kind === "ready" ? view.content.kind === "list" ? <>
+      <OrderLookup onLookup={orderId => controller.lookup(view, orderId)} />
       {view.content.page.orders.length === 0 ? <Text style={{ color: theme.colorSecondary }}>لا توجد طلبات في هذه الصفحة.</Text> : null}
       {view.content.page.orders.map(order => <Pressable key={order.orderId} accessibilityRole="button" style={button}
         onPress={() => controller.open(view, order.orderId)}>
@@ -47,7 +69,9 @@ function StoreOrders({ access, actorId, storeId }: Readonly<{ access: MerchantWo
       </Pressable>
     </View> : <>
       <Text accessibilityLiveRegion="polite" style={{ color: theme.colorSecondary }}>
-        {view.kind === "loading" ? "جارٍ قراءة الطلبات" : view.kind === "unavailable" ? "تعذرت القراءة من خدمة الطلبات." : "تتطلب قراءة الطلبات جلسة متجر مؤكدة."}
+        {view.kind === "loading" ? "جارٍ قراءة الطلبات" : view.kind === "unavailable"
+          ? view.notFound ? "لم يُعثر على هذا الطلب في المتجر المحدد." : "تعذرت القراءة من خدمة الطلبات."
+          : "تتطلب قراءة الطلبات جلسة متجر مؤكدة."}
       </Text>
       {view.kind === "unavailable" && view.target.kind === "detail" ? <Pressable accessibilityRole="button" style={button}
         onPress={() => controller.back(view)}>

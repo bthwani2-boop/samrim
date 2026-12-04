@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { DshPublicError } from "@bthwani/dsh";
 import { createMerchantOrders } from "./merchant-orders.ts";
 
 const id = "order-" + "a".repeat(32);
@@ -25,6 +26,51 @@ const detail = (orderId = id) => ({ kind: "detail", preparation: {
   orderId, storeId: "store-a", fulfillmentMode: "CUSTOMER_PICKUP", stage: "CREATED", version: 1,
 } });
 const settle = async () => { await Promise.resolve(); await Promise.resolve(); };
+
+test("exact lookup reads orders outside the current page and returns to the same directory position", async t => {
+  const f = fixture(); t.after(f.close);
+  const { owner, calls, admitted } = f;
+  f.publish(admitted);
+  calls[0].resolve(page()); await settle();
+  const first = owner.getSnapshot();
+  owner.next(first);
+  calls[1].resolve(page([], null)); await settle();
+  const second = owner.getSnapshot();
+  owner.lookup(first, other);
+  owner.lookup(second, `${other}x`);
+  owner.open(second, other);
+  assert.equal(calls.length, 2);
+  owner.lookup(second, other);
+  owner.lookup(second, id);
+  assert.equal(calls.length, 3);
+  assert.deepEqual(calls[2].target, { kind: "detail", orderId: other, after: id });
+  calls[2].resolve(detail(other)); await settle();
+  assert.equal(owner.getSnapshot().content.preparation.orderId, other);
+  owner.back(owner.getSnapshot());
+  assert.deepEqual(calls[3].target, { kind: "list", after: id });
+});
+
+test("lookup distinguishes the owner's scoped miss from outage and conceals revoked results", async t => {
+  const f = fixture(); t.after(f.close);
+  const { owner, calls, admitted } = f;
+  f.publish(admitted);
+  calls[0].resolve(page()); await settle();
+  owner.lookup(owner.getSnapshot(), other);
+  calls[1].reject(new DshPublicError(404, "NOT_FOUND")); await settle();
+  assert.deepEqual(owner.getSnapshot(), { kind: "unavailable", target: { kind: "detail", orderId: other }, notFound: true });
+  owner.back(owner.getSnapshot());
+  calls[2].resolve(page()); await settle();
+  owner.lookup(owner.getSnapshot(), other);
+  calls[3].reject(new DshPublicError(503, "OWNER_UNAVAILABLE")); await settle();
+  assert.equal(owner.getSnapshot().kind, "unavailable");
+  assert.equal(owner.getSnapshot().notFound, undefined);
+  owner.refresh();
+  assert.deepEqual(calls[4].target, { kind: "detail", orderId: other });
+  f.publish({ ...admitted, foreground: false });
+  assert.equal(calls[4].signal.aborted, true);
+  calls[4].reject(new DshPublicError(404, "NOT_FOUND")); await settle();
+  assert.deepEqual(owner.getSnapshot(), { kind: "hidden" });
+});
 
 test("selected Store owner reads, pagination, detail and return use only verified current results", async t => {
   const f = fixture(); t.after(f.close);

@@ -1,10 +1,10 @@
-import type { MerchantOrderDirectory, OrderPreparation } from "@bthwani/dsh";
+import { DshPublicError, isOrderId, type MerchantOrderDirectory, type OrderPreparation } from "@bthwani/dsh";
 import { identitySessionExpiryMilliseconds } from "@bthwani/identity";
 import { type MerchantWorkspaceAccess, merchantWorkspaceAdmitted } from "../access/entry-access.ts";
 
 type Target = { kind: "list"; after?: string } | { kind: "detail"; orderId: string; after?: string };
 export type OrderContent = { kind: "list"; page: MerchantOrderDirectory } | { kind: "detail"; preparation: OrderPreparation };
-type View = { kind: "hidden" | "loading" } | { kind: "unavailable"; target: Target } |
+type View = { kind: "hidden" | "loading" } | { kind: "unavailable"; target: Target; notFound?: true } |
   { kind: "ready"; target: Target; content: OrderContent };
 const hidden: View = Object.freeze({ kind: "hidden" });
 const budgetMs = 20_000;
@@ -85,9 +85,12 @@ export function createMerchantOrders(actorId: string, storeId: string, read: (ta
         if (!retire() || current()?.visit !== owner.visit) return;
         armExpiry(expiry);
         publish({ kind: "ready", target, content });
-      } catch {
+      } catch (error) {
         if (request !== controller) return;
-        if (retire()) publish(current() ? { kind: "unavailable", target } : hidden);
+        const latest = active();
+        const notFound = latest && performance.now() < deadline && Math.min(owner.expiry, latest.expiry) > Date.now() &&
+          target.kind === "detail" && error instanceof DshPublicError && error.status === 404 && error.code === "NOT_FOUND";
+        if (retire()) publish(current() ? { kind: "unavailable", target, ...(notFound ? { notFound: true } : {}) } : hidden);
       }
     })();
   }
@@ -101,6 +104,11 @@ export function createMerchantOrders(actorId: string, storeId: string, read: (ta
     } else if (owner && view.kind === "ready" && owner.expiry < validUntil) {
       armExpiry(owner.expiry);
     }
+  }
+  function openDetail(expected: View, orderId: string, fromDirectoryRow: boolean) {
+    if (getSnapshot() !== expected || expected.kind !== "ready" || expected.content.kind !== "list" || !isOrderId(orderId)) return;
+    if (fromDirectoryRow && !expected.content.page.orders.some(order => order.orderId === orderId)) return;
+    load({ kind: "detail", orderId, ...(expected.target.after ? { after: expected.target.after } : {}) });
   }
   return {
     getSnapshot,
@@ -136,9 +144,10 @@ export function createMerchantOrders(actorId: string, storeId: string, read: (ta
       if (after) load({ kind: "list", after });
     },
     open(expected: View, orderId: string) {
-      if (getSnapshot() !== expected || expected.kind !== "ready" || expected.content.kind !== "list" ||
-        !expected.content.page.orders.some(order => order.orderId === orderId)) return;
-      load({ kind: "detail", orderId, ...(expected.target.after ? { after: expected.target.after } : {}) });
+      openDetail(expected, orderId, true);
+    },
+    lookup(expected: View, orderId: string) {
+      openDetail(expected, orderId, false);
     },
     back(expected: View) {
       if (getSnapshot() !== expected || (expected.kind !== "ready" && expected.kind !== "unavailable") ||
