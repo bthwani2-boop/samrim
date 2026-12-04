@@ -132,7 +132,7 @@ export default function CaptainInterestWorkspace({ filter, page, contact, error 
         <Button disabled={unavailable} onClick={() => search(city, vehicle, contacted)}>بحث</Button>
         <a href="/captains">الكباتن المعتمدون</a>
       </Space>
-      {(error || message) && <Alert type="error" showIcon message={message || error} style={{ marginBottom: 16 }}
+      {(error || message) && <Alert type="error" showIcon title={message || error} style={{ marginBottom: 16 }}
         action={<Button disabled={pending || updating !== null} onClick={() => { if (first) window.location.replace(first); }}>إعادة المحاولة</Button>} />}
       {pending && <p role="status">جارٍ تحميل التسجيلات…</p>}
       {updating !== null && <p role="status">جارٍ تأكيد تحديث التسجيل…</p>}

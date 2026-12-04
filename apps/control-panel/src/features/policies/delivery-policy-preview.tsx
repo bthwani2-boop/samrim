@@ -3,9 +3,8 @@
 import { type CityDeliveryPolicy, type CityDeliveryPolicyChange, type CityDeliveryPolicyPreview, type CityDeliveryPolicyState, isCityDeliveryPolicy, isCityDeliveryPolicyChange, isCityDeliveryPolicyPreview, isCityDeliveryPolicyPreviewInput, isCityDeliveryPolicyResult, matchesCityDeliveryPolicy } from "@bthwani/dsh";
 import { Alert, Button, Input, InputNumber, Space, Typography } from "antd";
 import { useEffect, useRef, useState } from "react";
-
-import { requestPolicyOwner } from "./policy-owner-web.ts";
 import { clearPendingDeliveryPolicy, readPendingDeliveryPolicy, savePendingDeliveryPolicy } from "./delivery-policy-command.ts";
+import { requestPolicyOwner } from "./policy-owner-web.ts";
 
 type Band = { draftId: string; upToMeters: number | null; ratePerKmMinor: number | null };
 
@@ -121,13 +120,13 @@ export default function DeliveryPolicyPreview({ policy, actorId, disabled, onDen
     }
   }
   if (pending) return <section aria-label="استرداد عملية سياسة التوصيل">
-    <Alert type="warning" message="عملية حفظ بانتظار التحقق من DSH" description={pending.operationId} />
+    <Alert type="warning" title="عملية حفظ بانتظار التحقق من DSH" description={pending.operationId} />
     <Typography.Paragraph>الإصدار السابق: {pending.expectedVersion} — النطاق: {pending.radiusMetres} متر</Typography.Paragraph>
     {pending.distanceBands.map(band => <Typography.Paragraph key={band.upToMeters ?? "open"}>
       {band.upToMeters === null ? "المسافة المتبقية" : `حتى ${band.upToMeters} متر`}: {band.ratePerKmMinor} ريال/كم
     </Typography.Paragraph>)}
     <Typography.Paragraph>سبب التعديل: {pending.reason}</Typography.Paragraph>
-    {error && <Alert type="error" message={error} role="alert" />}
+    {error && <Alert type="error" title={error} role="alert" />}
     <Button disabled={busy || disabled} loading={busy} onClick={() => void save()}>إعادة نفس العملية والتحقق</Button>
   </section>;
   return <section aria-label="معاينة سياسة رسوم التوصيل" style={{ marginBlockStart: 16 }}>
@@ -136,7 +135,7 @@ export default function DeliveryPolicyPreview({ policy, actorId, disabled, onDen
       {policy.distanceBands.map(band => <Typography.Paragraph key={band.upToMeters ?? "open"}>
         {band.upToMeters === null ? "المسافة المتبقية" : "حتى " + band.upToMeters + " متر"}: {band.ratePerKmMinor} ريال/كم
       </Typography.Paragraph>)}
-    </section> : <Alert type="info" message="لا توجد تعرفة مسافة معتمدة لهذه المدينة." />}
+    </section> : <Alert type="info" title="لا توجد تعرفة مسافة معتمدة لهذه المدينة." />}
     <Typography.Paragraph>معاينة تغيير النطاق والشرائح — الإصدار الحالي {policy.version}. الحساب تراكمي حسب سعر كل شريحة.</Typography.Paragraph>
     <Space direction="vertical" style={{ width: "100%" }}>
       <label htmlFor="delivery-policy-radius">النطاق المقترح (متر)<InputNumber id="delivery-policy-radius" aria-label="النطاق المقترح" min={1} max={2147483647} precision={0} value={radius} disabled={blocked}
@@ -152,8 +151,8 @@ export default function DeliveryPolicyPreview({ policy, actorId, disabled, onDen
       <label htmlFor="delivery-policy-distance">مسافة المعاينة (متر)<InputNumber id="delivery-policy-distance" aria-label="مسافة المعاينة" min={0} max={radius ?? 2147483647} precision={0}
         value={distance} disabled={blocked} onChange={v => { clear(); setDistance(v); }} style={{ width: "100%" }} /></label>
       <Button type="primary" disabled={blocked || !valid} loading={busy} onClick={() => void preview()}>معاينة الحساب من DSH</Button>
-      {error && <Alert type="error" message={error} role="alert" />}
-      {result && <Alert type="info" role="status" message={"تقدير الرسوم: " + new Intl.NumberFormat("ar-YE").format(BigInt(result.feeYer)) + " ريال يمني"}
+      {error && <Alert type="error" title={error} role="alert" />}
+      {result && <Alert type="info" role="status" title={"تقدير الرسوم: " + new Intl.NumberFormat("ar-YE").format(BigInt(result.feeYer)) + " ريال يمني"}
         description="معاينة فقط — لا تحفظ السياسة ولا تسمح بالدفع أو تحصيل الأموال." />}
       <label htmlFor="delivery-policy-reason">سبب تغيير السياسة<Input id="delivery-policy-reason" aria-label="سبب تغيير سياسة التوصيل" maxLength={300} value={reason} disabled={blocked} onChange={event => setReason(event.target.value)} /></label>
       <Button disabled={blocked || !result || !reason.trim()} loading={busy} onClick={() => void save()}>حفظ سياسة التوصيل لدى DSH</Button>

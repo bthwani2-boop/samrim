@@ -47,14 +47,14 @@ export default function VerticalEditor({ page }: Readonly<{ page: CatalogVertica
         <Button type="primary" disabled={locked || !draft} onClick={() => void save()}>حفظ المجال لدى DSH</Button>
       </>}
       {pending && <>
-        <Alert type="warning" message="عملية مجال تجاري تنتظر تأكيد المالك" />
+        <Alert type="warning" title="عملية مجال تجاري تنتظر تأكيد المالك" />
         <Typography.Paragraph><bdi>{pending.id}</bdi> — {pending.change.active ? "مفعّل" : "غير مفعّل"}</Typography.Paragraph>
         <Typography.Paragraph>السبب: {pending.change.reason}</Typography.Paragraph>
         <Button disabled={!ready || busy} loading={busy} onClick={() => void save()}>إعادة نفس العملية للتحقق</Button>
       </>}
       {needsRead && <a href="/catalog/categories">إعادة قراءة المجالات</a>}
-      {message && <Alert type="success" role="status" message={message} />}
-      {failure && <Alert type="error" role="alert" message={failure} />}
+      {message && <Alert type="success" role="status" title={message} />}
+      {failure && <Alert type="error" role="alert" title={failure} />}
     </Space>
   </Card>;
 }

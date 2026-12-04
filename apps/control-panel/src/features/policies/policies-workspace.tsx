@@ -292,9 +292,9 @@ export default function PoliciesWorkspace({ actorId, directory }: Readonly<{
               placeholder="اختر مدينة الخدمة" onChange={value => selectCity(value ?? "")} />
           </Form.Item>
           {directory.status === "unavailable" && <Alert type="warning" showIcon
-            message="تعذر تحميل المدن من الخدمة المالكة. أعد تحميل الصفحة أو اقرأ مدينة معروفة." />}
+            title="تعذر تحميل المدن من الخدمة المالكة. أعد تحميل الصفحة أو اقرأ مدينة معروفة." />}
           {directory.status === "current" && directory.cities.length === 0 && <Alert type="info"
-            message="لا توجد مدن خدمة نشطة حاليًا." />}
+            title="لا توجد مدن خدمة نشطة حاليًا." />}
           <details style={{ marginBlockEnd: 12 }}>
             <summary>قراءة مدينة معروفة أو مراجعة سجل تاريخي</summary>
             <Input aria-label="معرّف المدينة" value={city} maxLength={64}
@@ -305,9 +305,9 @@ export default function PoliciesWorkspace({ actorId, directory }: Readonly<{
         {delivery && (
           <section aria-label="نطاق التوصيل الحالي" style={{ marginBlockStart: 16 }}>
             <Typography.Title level={4}>نطاق التوصيل — DSH</Typography.Title>
-            {delivery === "unavailable" ? <Alert type="warning" message="تعذر التحقق من نطاق التوصيل الفعلي. لا توجد قيمة افتراضية." /> : (
+            {delivery === "unavailable" ? <Alert type="warning" title="تعذر التحقق من نطاق التوصيل الفعلي. لا توجد قيمة افتراضية." /> : (
               <>
-                {delivery.version === 0 ? <Alert type="info" message="لم تُنشأ سياسة توصيل لهذه المدينة بعد. أدخل النطاق والتعرفة صراحةً." /> : <>
+                {delivery.version === 0 ? <Alert type="info" title="لم تُنشأ سياسة توصيل لهذه المدينة بعد. أدخل النطاق والتعرفة صراحةً." /> : <>
                   <Typography.Paragraph>المسافة الجغرافية القصوى: <strong>{delivery.radiusMetres}</strong> متر — الإصدار {delivery.version}</Typography.Paragraph>
                   <Typography.Paragraph>آخر تحديث: {delivery.updatedAt}</Typography.Paragraph>
                 </>}
@@ -361,7 +361,7 @@ export default function PoliciesWorkspace({ actorId, directory }: Readonly<{
         actorId={actorId} city={city} endpoint={endpoint} current={requiresRead ? null : policy}
         onDraft={policy && !pending && !requiresRead ? draftHistoricalLimits : undefined} />}
       <Card title="تغيير سياسة إتاحة المتاجر" style={{ marginBlockEnd: 16 }}>
-        <Alert type="info" showIcon message="أثر القرار" style={{ marginBlockEnd: 12 }}
+        <Alert type="info" showIcon title="أثر القرار" style={{ marginBlockEnd: 12 }}
           description="يحدد القرار حدود التشغيل للمدينة المحددة؛ لا يغير العقود أو الطلبات السابقة ولا ينشر المتاجر." />
         {policy && maxPause !== null && maxPreparation !== null && <section aria-label="مقارنة القيم الحالية والمقترحة">
           <Typography.Paragraph>الإيقاف: {policy.maxPauseSeconds} ← {maxPause} ثانية</Typography.Paragraph>
@@ -410,8 +410,8 @@ export default function PoliciesWorkspace({ actorId, directory }: Readonly<{
         </Typography.Paragraph>}
       </Card>
       </section>
-      {message && <Alert type="success" showIcon message={message} role="status" />}
-      {errorMessage && <Alert type="error" showIcon message={errorMessage} role="alert" />}
+      {message && <Alert type="success" showIcon title={message} role="status" />}
+      {errorMessage && <Alert type="error" showIcon title={errorMessage} role="alert" />}
     </main>
   );
 }

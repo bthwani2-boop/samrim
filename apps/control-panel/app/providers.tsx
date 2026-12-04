@@ -1,8 +1,9 @@
 "use client";
-import { isThemePreference, resolveThemeName, type ThemePreference, themePreferences, themes } from "@bthwani/design-system/theme";
-import { theme as antTheme, Button, ConfigProvider, Segmented } from "antd";
+import { isThemePreference, resolveThemeName, type ThemePreference, themePreferences } from "@bthwani/design-system/theme";
+import { Button, ConfigProvider, Segmented } from "antd";
 import arEG from "antd/locale/ar_EG";
-import { createContext, type ReactNode, useContext, useEffect, useState } from "react";
+import { createContext, type ReactNode, useContext, useLayoutEffect, useState } from "react";
+import { operatorTheme } from "./operator-theme";
 
 type StoredAppearance = {
   actorId: string;
@@ -63,7 +64,7 @@ export function Providers({ children, cspNonce, operatorActorId }: Readonly<{
   const pref = current?.value ?? "system";
   const [systemDark, setSystemDark] = useState(false);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     setStored(operatorActorId ? restoreAppearance(operatorActorId) : null);
   }, [operatorActorId]);
 
@@ -86,7 +87,7 @@ export function Providers({ children, cspNonce, operatorActorId }: Readonly<{
     }
   }
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const media = window.matchMedia("(prefers-color-scheme: dark)");
     const update = () => setSystemDark(media.matches);
     update();
@@ -95,15 +96,12 @@ export function Providers({ children, cspNonce, operatorActorId }: Readonly<{
   }, []);
 
   const themeName = resolveThemeName(pref, systemDark ? "dark" : "light");
-  const colors = themes[themeName];
-  useEffect(() => {
+
+  useLayoutEffect(() => {
     document.documentElement.dataset.theme = themeName;
   }, [themeName]);
 
-  return <ConfigProvider direction="rtl" locale={arEG} csp={{ nonce: cspNonce }} theme={{
-    algorithm: themeName === "dark" ? antTheme.darkAlgorithm : antTheme.defaultAlgorithm,
-    token: { colorPrimary: colors.actionBackground, colorText: colors.color, colorBgBase: colors.background, colorBorder: colors.borderColor },
-  }}>
+  return <ConfigProvider direction="rtl" locale={arEG} csp={{ nonce: cspNonce }} theme={operatorTheme(themeName)}>
     <AppearanceContext.Provider value={operatorActorId ? {
       preference: pref, ready: current !== null, error: current?.error ?? null, onChange: selectPreference, onRestore: retryRestore,
     } : null}>

@@ -76,7 +76,7 @@ export default function StorePauseForm({ snapshot, actorId }: Props) {
   return (
     <section aria-labelledby="store-pause-heading">
       <h2 id="store-pause-heading">التدخل التشغيلي</h2>
-      {notice ? <Alert type="warning" showIcon message={notice} /> : null}
+      {notice ? <Alert type="warning" showIcon title={notice} /> : null}
       <Form layout="vertical" onFinish={save} style={{ maxWidth: 480 }}>
         {!paused ? (
           <Form.Item label="مدة الإيقاف بالدقائق" htmlFor="store-pause-minutes">

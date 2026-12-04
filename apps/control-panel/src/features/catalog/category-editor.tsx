@@ -53,14 +53,14 @@ export default function CategoryEditor({ page }: Readonly<{ page: CatalogCategor
         <Button type="primary" disabled={locked || !draft} onClick={() => void save()}>حفظ التصنيف لدى DSH</Button>
       </>}
       {pending && <>
-        <Alert type="warning" message="عملية تصنيف تنتظر تأكيد المالك" />
+        <Alert type="warning" title="عملية تصنيف تنتظر تأكيد المالك" />
         <Typography.Paragraph>{pending.change.name} — <bdi>{pending.id}</bdi> — {pending.change.active ? "مفعّل" : "غير مفعّل"}</Typography.Paragraph>
         <Typography.Paragraph>السبب: {pending.change.reason}</Typography.Paragraph>
         <Button disabled={!ready || busy} loading={busy} onClick={() => void save()}>إعادة نفس العملية للتحقق</Button>
       </>}
       {needsRead && <a href={`/catalog/categories?vertical=${verticalId}`}>إعادة قراءة التصنيفات</a>}
-      {message && <Alert type="success" role="status" message={message} />}
-      {failure && <Alert type="error" role="alert" message={failure} />}
+      {message && <Alert type="success" role="status" title={message} />}
+      {failure && <Alert type="error" role="alert" title={failure} />}
     </Space>
   </Card>;
 }

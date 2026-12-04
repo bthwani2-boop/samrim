@@ -15,7 +15,7 @@ export default function WorkspaceUnavailable({ title, description, owner }: Read
         <Typography.Title id="workspace-title" level={1}>{title}</Typography.Title>
         <Typography.Paragraph className={styles.description ?? ""}>{description}</Typography.Paragraph>
         <Alert showIcon type="warning" className={styles.warning ?? ""}
-          message="البيانات والإجراءات غير مفعّلة"
+          title="البيانات والإجراءات غير مفعّلة"
           description={`يتطلب هذا القسم جلسة مشغّل متحققة وتكاملًا مباشرًا مع المالك القانوني (${owner}). لا تُعرض بيانات تجريبية ولا تُنفّذ عمليات دون اعتماد.`} />
         <div className={styles.footer}>
           <Typography.Paragraph>لا توجد إجراءات متاحة في هذا القسم حاليًا.</Typography.Paragraph>

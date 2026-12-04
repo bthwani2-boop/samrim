@@ -139,8 +139,8 @@ export default function CaptainStandingDetail({ actorId, operatorId }: Readonly<
       <Typography.Title level={2} id="captain-detail-heading">ملف الكابتن</Typography.Title>
       <Typography.Paragraph>حالة الكابتن تُقرأ وتُراجع لدى DSH. قرارات المراجعة تسجل سببًا وإصدارًا، ولا تمنح دور Identity تلقائيًا.</Typography.Paragraph>
       {loading && <Spin tip="جارٍ قراءة الحالة" size="large"><div style={{ minHeight: 80 }} /></Spin>}
-      {error && <Alert type="error" showIcon message={error} />}
-      {writeError && <Alert type="error" showIcon message={writeError} style={{ marginBottom: 16 }} />}
+      {error && <Alert type="error" showIcon title={error} />}
+      {writeError && <Alert type="error" showIcon title={writeError} style={{ marginBottom: 16 }} />}
       {(error || writeBlocked) && <Button onClick={() => { if (!submittingRef.current) void load(); }}
         disabled={loading || submitting} style={{ marginBottom: 16 }}>
         {writeBlocked ? "التحقق من الحالة لدى DSH" : "إعادة المحاولة"}

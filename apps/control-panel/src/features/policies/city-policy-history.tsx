@@ -48,7 +48,7 @@ export default function CityPolicyHistory({ actorId, city, endpoint, current, on
       {olderCursor && <Button disabled={busy}
         onClick={() => void read([...cursors, olderCursor])}>الإصدارات الأقدم</Button>}
     </Space>
-    {error && <Alert showIcon type="error" role="alert" message="تعذرت قراءة السجل من DSH أو لم تعد الصلاحية متاحة."
+    {error && <Alert showIcon type="error" role="alert" title="تعذرت قراءة السجل من DSH أو لم تعد الصلاحية متاحة."
       action={<Button onClick={() => void read(cursors)}>إعادة قراءة الصفحة</Button>} />}
     {page && (page.entries.length === 0 ? <p role="status">لا توجد إصدارات موثقة في هذه الصفحة.</p> :
       <ol aria-label="الإصدارات التاريخية">

@@ -16,7 +16,7 @@ export default async function RootLayout({ children }: Readonly<{ children: Reac
   ]);
   const nonce = requestHeaders.get("x-nonce") ?? "";
   return (
-    <html lang="ar" dir="rtl">
+    <html lang="ar" dir="rtl" data-theme="light">
       <body style={{ margin: 0 }}>
         <AntdRegistry>
           <Providers cspNonce={nonce} operatorActorId={verifiedOperator?.actorId ?? null}>

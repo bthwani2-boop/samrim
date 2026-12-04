@@ -238,7 +238,7 @@ export default function StoreRegistrationPolicyEditor({ actorId, directory = { c
         لا يستطيع تغييرها إلا مشغّل مفوّض بصلاحية <code>platform_policies</code>.
       </Typography.Paragraph>
       <Alert type="info" showIcon style={{ marginBlockEnd: 16 }}
-        message="نموذجان، سياسة قبول مستقلة لكل منهما"
+        title="نموذجان، سياسة قبول مستقلة لكل منهما"
         description="المباشر: ظهور صفحة المتجر عبر الرابط بعد النشر. السوق: أهلية الظهور في سوق بثواني بعد المراجعة. فتح التسجيل لا يوافق تلقائيًا على نشر المتجر أو اتفاقية WLT؛ العمولة والاشتراك والتحصيل والتوصيل ليست مشتقة من النموذج." />
       <Card title="تحديد المدينة وطريقة عمل المتجر" style={{ marginBlockEnd: 16 }}>
         <Form layout="vertical" onFinish={() => void refresh()}>
@@ -255,9 +255,9 @@ export default function StoreRegistrationPolicyEditor({ actorId, directory = { c
               }} />
           </Form.Item>
           {directory.status === "unavailable" && <Alert type="warning" showIcon
-            message="تعذر تحميل المدن من الخدمة المالكة. أعد تحميل الصفحة أو اقرأ مدينة معروفة." />}
+            title="تعذر تحميل المدن من الخدمة المالكة. أعد تحميل الصفحة أو اقرأ مدينة معروفة." />}
           {directory.status === "current" && directory.cities.length === 0 && <Alert type="info"
-            message="لا توجد مدن خدمة نشطة حاليًا." />}
+            title="لا توجد مدن خدمة نشطة حاليًا." />}
           <details style={{ marginBlockEnd: 12 }}>
             <summary>قراءة مدينة معروفة أو مراجعة سجل تاريخي</summary>
             <Input aria-label="معرّف مدينة قبول المتاجر" value={city} maxLength={64}
@@ -364,7 +364,7 @@ export default function StoreRegistrationPolicyEditor({ actorId, directory = { c
             )}
           </section>
         )}
-        {historyError && <Alert type="error" showIcon role="alert" message={historyError}
+        {historyError && <Alert type="error" showIcon role="alert" title={historyError}
           style={{ marginBlockStart: 12 }} />}
       </Card>
       <Card title="تحديث سياسة التسجيل">
@@ -373,7 +373,7 @@ export default function StoreRegistrationPolicyEditor({ actorId, directory = { c
             "لا يمكن تعديل السياسة قبل قراءة إصدارها الحالي. اضغط قراءة السياسة من DSH لإعادة المحاولة."}
         </Typography.Paragraph>}
         <Alert type="info" showIcon style={{ marginBlockEnd: 16 }}
-          message="نطاق أثر القرار"
+          title="نطاق أثر القرار"
           description="يسري القرار على تسجيل المتاجر الجديدة في المدينة وطريقة العمل المحددتين فقط. لا يغير النشر الحالي أو شروط الاتفاقيات القائمة أو الطلبات السابقة." />
         <Form layout="vertical" onFinish={() => void save()}>
           <Form.Item label="حالة قبول متاجر جديدة">
@@ -424,8 +424,8 @@ export default function StoreRegistrationPolicyEditor({ actorId, directory = { c
           )}
         </Form>
       </Card>
-      {message && <Alert type="success" showIcon role="status" message={message} style={{ marginBlockStart: 12 }} />}
-      {error && <Alert type="error" showIcon role="alert" message={error} style={{ marginBlockStart: 12 }} />}
+      {message && <Alert type="success" showIcon role="status" title={message} style={{ marginBlockStart: 12 }} />}
+      {error && <Alert type="error" showIcon role="alert" title={error} style={{ marginBlockStart: 12 }} />}
     </main>
   );
 }

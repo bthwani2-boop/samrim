@@ -96,8 +96,8 @@ export default function OperatorPermissionForm({ actorId, originalActorId, permi
     <section aria-labelledby="operator-permission-change-heading">
       <h2 id="operator-permission-change-heading">تغيير صلاحية</h2>
       <p>بعد اعتماد التغيير، يحتاج المشغّل المستهدف إلى تسجيل الدخول مجددًا.</p>
-      {notice && <Alert type="warning" showIcon message={notice} />}
-      {!revisionAvailable && !pending && <Alert type="warning" showIcon message="بلغت الصلاحية حد إصدارها. لا يمكن منحها مجددًا عبر هذا العقد." />}
+      {notice && <Alert type="warning" showIcon title={notice} />}
+      {!revisionAvailable && !pending && <Alert type="warning" showIcon title="بلغت الصلاحية حد إصدارها. لا يمكن منحها مجددًا عبر هذا العقد." />}
       <Form layout="vertical" onFinish={save} style={{ maxWidth: 480 }}>
         <Form.Item label="الصلاحية" htmlFor="operator-permission-change-scope">
           <Select id="operator-permission-change-scope" options={choices} value={permission}

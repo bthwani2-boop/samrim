@@ -151,7 +151,7 @@ export default function FulfillmentPolicyEditor({ actorId, city, relation, disab
       </Button>}
       {policy && !pending && <>
         <Typography.Paragraph>الإصدار الحالي: {policy.version}</Typography.Paragraph>
-        {policy.version === 0 ? <Alert type="info" message="لا توجد سياسة مهيأة؛ لا توجد طرق مسموحة حاليًا." /> :
+        {policy.version === 0 ? <Alert type="info" title="لا توجد سياسة مهيأة؛ لا توجد طرق مسموحة حاليًا." /> :
           <>
             <Typography.Paragraph>آخر تعديل: {policy.changedByActor} — {policy.updatedAt}</Typography.Paragraph>
             <Typography.Paragraph>السبب: {policy.reason}</Typography.Paragraph>
@@ -159,20 +159,20 @@ export default function FulfillmentPolicyEditor({ actorId, city, relation, disab
         <Typography.Text strong>طرق التنفيذ المسموح بها في المدينة</Typography.Text>
         <Checkbox.Group options={[...options]} value={modes} disabled={!canEdit}
           onChange={value => setModes(value)} />
-        {modes.length === 0 && <Alert type="warning" message="الحفظ بقائمة فارغة يعني عدم السماح بأي طريقة لهذه العلاقة." />}
+        {modes.length === 0 && <Alert type="warning" title="الحفظ بقائمة فارغة يعني عدم السماح بأي طريقة لهذه العلاقة." />}
         <Input.TextArea aria-label="سبب تعديل طرق التنفيذ" value={reason} rows={2}
           disabled={!canEdit} onChange={event => setReason(event.target.value)} />
         <Button type="primary" disabled={!canSave} onClick={() => void save()}>اعتماد طرق التنفيذ لدى DSH</Button>
       </>}
       {pending && <>
-        <Alert type="warning" message="عملية سابقة بانتظار التحقق من المالك" description={pending.operationId} />
+        <Alert type="warning" title="عملية سابقة بانتظار التحقق من المالك" description={pending.operationId} />
         <Typography.Paragraph>الإصدار السابق: {pending.expectedVersion}</Typography.Paragraph>
         <Typography.Paragraph>الطرق: {pending.allowedModes.length ? pending.allowedModes.map(modeLabel).join("، ") : "لا توجد طرق مسموحة"}</Typography.Paragraph>
         <Typography.Paragraph>السبب: {pending.reason}</Typography.Paragraph>
         <Button disabled={disabled || busy || !recoveryReady} loading={busy} onClick={() => void save()}>إعادة نفس العملية والتحقق</Button>
       </>}
-      {message && <Alert type="success" role="status" message={message} />}
-      {failure && <Alert type="error" role="alert" message={failure} />}
+      {message && <Alert type="success" role="status" title={message} />}
+      {failure && <Alert type="error" role="alert" title={failure} />}
     </Space>
   </Card>;
 }

@@ -129,7 +129,7 @@ export default function CaptainsWorkspace({ operatorId, title = "الكباتن"
         </Space>
         {lookupError && <Typography.Paragraph role="alert" type="danger">أدخل معرّف كابتن صالحًا وكاملًا.</Typography.Paragraph>}
       </form>
-      {error && <Alert type="error" showIcon message={error} style={{ marginBottom: 16 }}
+      {error && <Alert type="error" showIcon title={error} style={{ marginBottom: 16 }}
         action={<Button onClick={refresh} disabled={loading}>إعادة المحاولة</Button>} />}
       {(loading || (page !== null && !error)) && <Card title="سجل أهلية الكباتن">
         <Table<Standing> rowKey="actorId" size="middle" loading={loading} dataSource={page?.items ?? []}

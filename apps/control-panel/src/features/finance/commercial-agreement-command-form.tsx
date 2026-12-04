@@ -74,7 +74,7 @@ export default function CommercialAgreementCommandForm(scope: AgreementCommandSc
   return (
     <section aria-labelledby={heading} style={{ marginBlockStart: 20 }}>
       <h2 id={heading}>{scope.kind === "proposals" ? "مقترح اتفاقية جديد" : `قرار المالية للإصدار ${scope.version}`}</h2>
-      {message && <Alert type={status === "readback" ? "info" : "warning"} showIcon message={message} />}
+      {message && <Alert type={status === "readback" ? "info" : "warning"} showIcon title={message} />}
       <form onSubmit={submit}>
         <fieldset disabled={busy || status === "readback"} style={{ display: "grid", gap: 12, maxWidth: 460, border: 0, padding: 0 }}>
           {scope.kind === "proposals" ? <>
