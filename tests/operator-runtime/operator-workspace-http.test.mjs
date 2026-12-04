@@ -503,6 +503,23 @@ test("production Operator UI rechecks isolated Identity grants on every document
     assert.ok(merchantHtml.includes('href="/merchants/public-stores"'));
     assert.ok(!merchantHtml.includes('href="/finance"'));
 
+    // Mix priority and non-priority grants: the retired priority-only projection
+    // dropped Marketing, Studio and HR even though Identity admitted them.
+    allowed.add("marketing");
+    allowed.add("hr");
+    try {
+      const multipleGrantHome = await read("/workspace");
+      const multipleGrantMain = multipleGrantHome.match(/<main\b[^>]*aria-labelledby="operator-home-title"[^>]*>[\s\S]*?<\/main>/u)?.[0] ?? "";
+      for (const href of ["/operations", "/captains", "/merchants", "/marketing", "/studio", "/hr"]) {
+        assert.equal(multipleGrantMain.split(`href="${href}"`).length - 1, 1, `Home retains exactly one authorized destination: ${href}`);
+      }
+      for (const href of ["/finance", "/access", "/policies"]) {
+        assert.ok(!multipleGrantMain.includes(`href="${href}"`), `Home hides unauthorized destination: ${href}`);
+      }
+    } finally {
+      allowed.delete("marketing");
+      allowed.delete("hr");
+    }
     const marketHtml = await read(marketRoute);
     assert.match(marketHtml, /لمحة السوق المنشور/);
     assert.match(marketHtml, /متجر الاختبار المنشور/);

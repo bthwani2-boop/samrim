@@ -6,6 +6,23 @@ export type OperatorIconName =
   | "search" | "help" | "chevron" | "menu" | "close" | "arrow"
   | "activity" | "chart" | "check" | "clock" | "layers";
 
+// Shared presentation metadata for the same canonical workspace destinations.
+export const workspaceEntryIcons: Readonly<Record<string, OperatorIconName>> = Object.freeze({
+  "/workspace": "home",
+  "/operations": "operations",
+  "/captains": "captain",
+  "/merchants": "store",
+  "/catalog": "catalog",
+  "/marketing": "marketing",
+  "/studio": "studio",
+  "/customers": "people",
+  "/finance": "finance",
+  "/hr": "people",
+  "/access": "shield",
+  "/notifications": "bell",
+  "/policies": "policy",
+});
+
 export function OperatorIcon({ name, ...props }: SVGProps<SVGSVGElement> & { name: OperatorIconName }) {
   const paths: Record<OperatorIconName, React.ReactNode> = {
     home: <><path d="m3 11 9-7 9 7"/><path d="M5 10v10h14V10M9 20v-6h6v6"/></>,

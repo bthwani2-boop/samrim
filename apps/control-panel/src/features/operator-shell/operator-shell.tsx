@@ -7,25 +7,9 @@ import { findWorkspaceEntry, workspaceGroupLabels, workspaceSubsections } from "
 import { endOperatorBrowserSession, notifyOperatorSessionChanged } from "../session/operator-browser-session";
 import { canEnterOperatorWorkspace, type OperatorPermission, visibleWorkspaceEntries } from "../session/operator-permissions";
 import { type OperatorWorkspacePresentation, observeOperatorWorkspace } from "../session/operator-workspace-lifecycle";
-import { OperatorIcon, type OperatorIconName } from "./operator-icon";
+import { OperatorIcon, workspaceEntryIcons } from "./operator-icon";
 import OperatorNavigationSearch from "./operator-navigation-search";
 import styles from "./operator-shell.module.css";
-
-const entryIcons: Record<string, OperatorIconName> = {
-  "/workspace": "home",
-  "/operations": "operations",
-  "/captains": "captain",
-  "/merchants": "store",
-  "/catalog": "catalog",
-  "/marketing": "marketing",
-  "/studio": "studio",
-  "/customers": "people",
-  "/finance": "finance",
-  "/hr": "people",
-  "/access": "shield",
-  "/notifications": "bell",
-  "/policies": "policy",
-};
 
 export default function OperatorShell({ children, verifiedGrants, originalOperator, verifiedActorId, verifiedExpiresAt, appearanceControl }: Readonly<{
   children: ReactNode;
@@ -87,7 +71,7 @@ export default function OperatorShell({ children, verifiedGrants, originalOperat
       {/* Full document requests re-verify Identity when switching protected areas. */}
       <a href={href} aria-current={selectedHref === href ? "page" : undefined}
         onClick={() => setSidebarOpen(false)}>
-        <OperatorIcon name={entryIcons[href] ?? "layers"} />
+        <OperatorIcon name={workspaceEntryIcons[href] ?? "layers"} />
         <span>{label}</span>
       </a>
     </li>

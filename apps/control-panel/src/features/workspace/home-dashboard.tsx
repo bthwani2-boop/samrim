@@ -1,21 +1,21 @@
 import { Alert, Button, Card, Tag } from "antd";
 import type { ReactNode } from "react";
-import { OperatorIcon, type OperatorIconName } from "../operator-shell/operator-icon";
+import { OperatorIcon, workspaceEntryIcons } from "../operator-shell/operator-icon";
 import { type OperatorPermission, visibleWorkspaceEntries } from "../session/operator-permissions";
 import styles from "./home-dashboard.module.css";
 
-const jobs: Readonly<Record<string, { description: string; icon: OperatorIconName }>> = {
-  "/operations": { description: "متابعة الطلبات ومراجعة حالاتها", icon: "operations" },
-  "/captains": { description: "متابعة الكباتن وطلبات الانضمام", icon: "captain" },
-  "/merchants": { description: "مراجعة التجار والمتاجر وحالة النشر", icon: "store" },
-  "/catalog": { description: "استعراض المنتجات والفئات والعروض", icon: "catalog" },
-  "/marketing": { description: "مراجعة المحتوى والتسويق", icon: "marketing" },
-  "/studio": { description: "مساحة التصميم والنشر", icon: "studio" },
-  "/customers": { description: "مراجعة بيانات العملاء المصرح بها", icon: "people" },
-  "/finance": { description: "مراجعة الاتفاقيات والالتزامات المالية", icon: "finance" },
-  "/hr": { description: "إدارة الموظفين ونطاق العمل", icon: "people" },
-  "/access": { description: "مراجعة الوصول والصلاحيات", icon: "shield" },
-  "/policies": { description: "إدارة السياسات حسب نطاقها", icon: "policy" },
+const descriptions: Readonly<Record<string, string>> = {
+  "/operations": "متابعة الطلبات ومراجعة حالاتها",
+  "/captains": "متابعة الكباتن وطلبات الانضمام",
+  "/merchants": "مراجعة التجار والمتاجر وحالة النشر",
+  "/catalog": "استعراض المنتجات والفئات والعروض",
+  "/marketing": "مراجعة المحتوى والتسويق",
+  "/studio": "مساحة التصميم والنشر",
+  "/customers": "مراجعة بيانات العملاء المصرح بها",
+  "/finance": "مراجعة الاتفاقيات والالتزامات المالية",
+  "/hr": "إدارة الموظفين ونطاق العمل",
+  "/access": "مراجعة الوصول والصلاحيات",
+  "/policies": "إدارة السياسات حسب نطاقها",
 };
 
 export default function HomeDashboard({ grants, originalOperator = false, marketOverview }: Readonly<{
@@ -25,6 +25,7 @@ export default function HomeDashboard({ grants, originalOperator = false, market
 }>) {
   const entries = visibleWorkspaceEntries(grants, originalOperator).filter(entry => entry.href !== "/workspace" && entry.href !== "/notifications");
   const priority = entries.filter(entry => ["/operations", "/captains", "/merchants", "/finance", "/policies"].includes(entry.href));
+  const orderedEntries = [...priority, ...entries.filter(entry => !priority.includes(entry))];
   const date = new Intl.DateTimeFormat("ar-YE", {
     timeZone: "Asia/Aden", weekday: "long", day: "numeric", month: "long", year: "numeric",
   }).format(new Date());
@@ -46,20 +47,21 @@ export default function HomeDashboard({ grants, originalOperator = false, market
             <h2 id="attention-title">الأعمال اليومية</h2>
             <Tag>حسب صلاحياتك</Tag>
           </div>
-          <div className={styles.jobs}>
-            {(priority.length ? priority : entries).map(entry => (
-              <Card size="small" key={entry.href} className={styles.job ?? ""}>
-                <div className={styles.jobContent}>
-                  <span className={styles.jobIcon}><OperatorIcon name={jobs[entry.href]?.icon ?? "layers"} /></span>
-                  <div>
-                    <h3>{entry.label}</h3>
-                    <p>{jobs[entry.href]?.description ?? "فتح مساحة العمل المصرح بها"}</p>
-                  </div>
-                </div>
-                <Button href={entry.href} type="link" aria-label={"فتح " + entry.label} className={styles.action ?? ""}>فتح مساحة العمل</Button>
-              </Card>
-            ))}
-          </div>
+          <Card size="small">
+            <ul className={styles.jobs}>
+              {orderedEntries.map(entry => (
+                <li key={entry.href}>
+                  <a href={entry.href} className={styles.job}>
+                    <span className={styles.jobIcon}><OperatorIcon name={workspaceEntryIcons[entry.href] ?? "layers"} /></span>
+                    <span className={styles.jobContent}>
+                      <strong>{entry.label}</strong>
+                      <span>{descriptions[entry.href] ?? "فتح مساحة العمل المصرح بها"}</span>
+                    </span>
+                  </a>
+                </li>
+              ))}
+            </ul>
+          </Card>
         </section>
         <div className={styles.overview}>
           {marketOverview && <Card className={styles.market ?? ""} size="small">{marketOverview}</Card>}
