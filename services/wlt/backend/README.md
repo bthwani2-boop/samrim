@@ -199,5 +199,6 @@ establish cluster-role or retained-production recovery.
 Check the exact source/image/effective configuration against the candidate.
 A passing test, health endpoint, isolated restore or HTTP denial alone
 does not establish durable environment provisioning, full application
-journeys, hosted CI acceptance or production readiness. Record evidence
-and remaining WLT work in the existing private owner issue #20.
+journeys, hosted CI acceptance or production readiness. Route evidence and
+remaining work to the applicable financial outcome's existing owner issue
+under the [work-management law](../../../governance/engineering.md#autonomous-lean-work-management).
