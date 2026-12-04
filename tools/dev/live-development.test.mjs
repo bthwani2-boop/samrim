@@ -166,6 +166,40 @@ test("native inspector observations distinguish matching, missing, ambiguous and
   assert.deepEqual(result, { missing: "inspector not connected", connected: "inspector connected", ambiguous: "inspector ambiguous", unavailable: "inspector unavailable" });
 });
 
+test("Android reconciliation reuses attached apps and never replays an uncertain launch", () => {
+  const result = runPowerShell(String.raw`
+    $s=New-AndroidLaunchSession
+    $app=@(Get-AppDefinitions)[0]
+    $script:calls=0
+    $script:fail=$false
+    function Open-AndroidApp { param($Adb,$Device,$App) $script:calls++; if($script:fail){throw 'unknown launch outcome'} }
+    Set-AndroidLaunchDevice $s 'first'
+    $states=@(
+      (Sync-AndroidLaunch $s 'adb' 'first' $app '1' 'inspector connected'),
+      (Sync-AndroidLaunch $s 'adb' 'first' $app '1' 'inspector not connected'),
+      (Sync-AndroidLaunch $s 'adb' 'first' $app '2' 'inspector ambiguous'),
+      (Sync-AndroidLaunch $s 'adb' 'first' $app '2' 'inspector unavailable'),
+      (Sync-AndroidLaunch $s 'adb' 'foreign' $app '2' 'inspector not connected'),
+      (Sync-AndroidLaunch $s 'adb' 'first' $app '' 'inspector not connected'),
+      (Sync-AndroidLaunch $s 'adb' 'first' $app '2' 'inspector not connected'),
+      (Sync-AndroidLaunch $s 'adb' 'first' $app '2' 'inspector not connected')
+    )
+    $script:fail=$true
+    $states+=Sync-AndroidLaunch $s 'adb' 'first' $app '3' 'inspector not connected'
+    $states+=Sync-AndroidLaunch $s 'adb' 'first' $app '3' 'inspector not connected'
+    $script:fail=$false
+    Set-AndroidLaunchDevice $s ''
+    Set-AndroidLaunchDevice $s 'first'
+    $states+=Sync-AndroidLaunch $s 'adb' 'first' $app '3' 'inspector not connected'
+    [pscustomobject]@{states=$states;calls=$script:calls}|ConvertTo-Json -Compress
+  `);
+  assert.deepEqual(result, {states:[
+    "existing runtime reused", "launch already reconciled", "inspector observation inconclusive",
+    "inspector observation inconclusive", "transport not ready", "transport not ready",
+    "requested", "launch already reconciled", "unknown launch outcome", "launch already reconciled", "requested",
+  ],calls:3});
+});
+
 test("Compose Watch reuses one native client/plugin pair and refuses partial or competing watchers", () => {
   const result = runPowerShell(String.raw`$docker='C:\Docker\docker.exe'; $tail=(Get-ComposeWatchArguments)-join ' '; $client=[pscustomobject]@{Name='docker.exe';ExecutablePath=$docker;CommandLine='"'+$docker+'" '+$tail;ProcessId=30}; $plugin=[pscustomobject]@{Name='docker-compose.exe';CommandLine='docker-compose.exe '+$tail;ProcessId=31;ParentProcessId=30}; $states=@((Get-ComposeWatchState @() $docker),(Get-ComposeWatchState @($client) $docker),(Get-ComposeWatchState @($client,$plugin) $docker),(Get-ComposeWatchState @($plugin) $docker),(Get-ComposeWatchState @($client,$plugin,$client) $docker)); $plugin.ParentProcessId=999; $states+=Get-ComposeWatchState @($client,$plugin) $docker; $client.CommandLine=$client.CommandLine.Replace('identity dsh wlt','identity'); $states+=Get-ComposeWatchState @($client) $docker; ConvertTo-Json -InputObject $states -Compress`);
   assert.deepEqual(result, ["missing", "starting", "ready", "conflict", "conflict", "conflict", "conflict"]);

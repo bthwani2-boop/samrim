@@ -324,6 +324,28 @@ function Set-AndroidLaunchDevice($Session, [string]$Device) {
     }
 }
 
+# One launch decision per selected device and admitted Metro generation.
+# Existing Inspector attachment is evidence that an additional intent is unnecessary.
+# Ambiguous/unavailable observations establish no authority to foreground an app.
+function Sync-AndroidLaunch($Session, $Adb, $Device, $App, [string]$Generation, [string]$Inspector) {
+    $key = $App.Folder
+    if (!$Generation -or !$Device -or $Session.Device -cne $Device) { return 'transport not ready' }
+    if ($Inspector -eq 'inspector connected') {
+        $Session.Requested[$key] = $Generation
+        return 'existing runtime reused'
+    }
+    if ($Inspector -ne 'inspector not connected') { return 'inspector observation inconclusive' }
+    if ($Session.Requested[$key] -ceq $Generation) { return 'launch already reconciled' }
+
+    # An intent may have reached Android even if its response was lost.
+    # Never replay an uncertain request merely because Inspector is absent.
+    $Session.Requested[$key] = $Generation
+    try {
+        Open-AndroidApp $Adb $Device $App
+        return 'requested'
+    } catch { return $_.Exception.Message }
+}
+
 function Get-ComposeArguments {
     '--context'; 'bthwani-lenovo'; 'compose'; '--project-name'; 'bthwani-live'
     '--env-file'; 'infra/.env.live'; '-f'; 'infra/compose.yaml'
@@ -624,15 +646,8 @@ function Start-LiveDevelopment {
                                 }
                                 $inspector = Get-AndroidInspectorState $app
                                 Report-State "$key Android" $inspector
-                                if ($android.Requested[$key] -ceq $generation) { continue }
-                                # A fresh connection or Metro lifetime permits one native
-                                # launch request. A missing inspector alone does not permit
-                                # repeatedly foregrounding or restarting a running app.
-                                $android.Requested[$key] = $generation
-                                try {
-                                    Open-AndroidApp $adb $device $app
-                                    Report-State "$key Android launch" 'requested'
-                                } catch { Report-State "$key Android launch" $_.Exception.Message }
+                                $launchState = Sync-AndroidLaunch $android $adb $device $app $generation $inspector
+                                Report-State "$key Android launch" $launchState
                             }
                         } else {
                             $android.Requested.Clear()
