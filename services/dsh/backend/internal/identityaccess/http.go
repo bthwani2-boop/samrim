@@ -126,25 +126,49 @@ type permissionReply struct {
 }
 
 // The Identity contract is the authority for both successful decisions and
-// denials. An incomplete or invalid response is owner unavailability, not a
-// confirmed rejection. Admit one bounded, unencoded JSON document.
+// denials. Admit one complete, uncached, unencoded JSON representation before
+// exposing a principal, grant or refusal. HTTP field syntax uses ASCII, not
+// Unicode case folding or Unicode whitespace normalization.
 func decodeOwnerReply(ctx context.Context, response *http.Response, destination any) error {
-	cache, media := response.Header.Values("Cache-Control"), response.Header.Values("Content-Type")
+	if ctx.Err() != nil || response == nil || response.Body == nil || response.Uncompressed {
+		return ErrIdentityUnavailable
+	}
+
+	cache := response.Header.Values("Cache-Control")
+	if len(cache) != 1 {
+		return ErrIdentityUnavailable
+	}
+	directive := strings.Trim(cache[0], " \t")
+	if strings.ContainsFunc(directive, func(r rune) bool { return r < '!' || r > '~' }) ||
+		!strings.EqualFold(directive, "no-store") ||
+		!jsonwire.MediaType(response.Header.Values("Content-Type")) ||
+		len(response.Header.Values("Content-Encoding")) != 0 {
+		return ErrIdentityUnavailable
+	}
+
 	length := response.ContentLength
-	if len(cache) != 1 || !strings.EqualFold(strings.TrimSpace(cache[0]), "no-store") ||
-		!jsonwire.MediaType(media) || len(response.Header.Values("Content-Encoding")) != 0 ||
-		response.Uncompressed || length < -1 || length == 0 || length > maxIdentityReplyBytes {
+	if length < -1 || length == 0 || length > maxIdentityReplyBytes {
 		return ErrIdentityUnavailable
 	}
-	if enc := response.TransferEncoding; len(enc) != 0 &&
-		(len(enc) != 1 || enc[0] != "chunked" || length != -1) {
+	transfer := response.TransferEncoding
+	if len(transfer) != 0 && (len(transfer) != 1 || transfer[0] != "chunked" || length != -1) {
 		return ErrIdentityUnavailable
 	}
-	body, err := io.ReadAll(io.LimitReader(response.Body, maxIdentityReplyBytes+1))
-	if err != nil || len(body) == 0 || len(body) > maxIdentityReplyBytes ||
+
+	// Native net/http owns message framing. For a declared length, read no
+	// more than that representation plus one byte; otherwise use the owner cap.
+	ceiling := int64(maxIdentityReplyBytes)
+	if length >= 0 {
+		ceiling = length
+	}
+	body, err := io.ReadAll(io.LimitReader(response.Body, ceiling+1))
+	if err != nil || len(body) == 0 || int64(len(body)) > ceiling ||
 		(length >= 0 && int64(len(body)) != length) || ctx.Err() != nil {
 		return ErrIdentityUnavailable
 	}
+
+	// EOF publishes trailers. They cannot redefine representation controls or
+	// provide a late authentication challenge for either success or denial.
 	for _, name := range []string{"Cache-Control", "Content-Type", "Content-Encoding", "WWW-Authenticate"} {
 		if _, present := response.Trailer[http.CanonicalHeaderKey(name)]; present {
 			return ErrIdentityUnavailable
