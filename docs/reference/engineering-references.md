@@ -16,7 +16,7 @@ P0 = critical correctness, security, data, money, contracts; P1 = architecture, 
 
 | Task | Consult first |
 | --- | --- |
-| Auth, sessions, privacy, native security | [Security](#p0-security-and-supply-chain) |
+| Auth, sessions, passkeys/WebAuthn, privacy, native security | [Security](#p0-security-and-supply-chain) |
 | Optional model-assisted product features, tools, privacy, cost and failure | [Security](#p0-security-and-supply-chain), [Data and finance](#p0-data-and-financial-integrity) |
 | API design, wire encoding, schema and exact value domains, compatibility, errors | [Contracts](#p0-service-contracts) |
 | Money, ledger, transactions, retry, concurrency | [Data and finance](#p0-data-and-financial-integrity) |
@@ -33,6 +33,7 @@ P0 = critical correctness, security, data, money, contracts; P1 = architecture, 
 | Source / type | When and practical value | Boundary |
 | --- | --- | --- |
 | [OWASP ASVS](https://asvs.owasp.org/) — verification standard | API/Web security, auth, sessions, validation, cryptography; derive testable controls. | Select applicable version/requirements; not certification. |
+| [W3C Web Authentication (WebAuthn)](https://www.w3.org/TR/webauthn-3/) — Recommendation, Level 3 (25 August 2026) | Public-key credential registration and authentication, browser JSON conversion, signed client data, challenge, RP ID/origin, user verification and extension handling; verify the actual relying-party ceremony and rejection behavior. | Select the applicable specification and implemented browser/library capabilities; preserve original signed bytes and owner authorization, no custom cryptographic engine, permissive fallback or production activation. |
 | [OWASP MASVS](https://masvs.owasp.org/) — mobile verification standard | Native storage, network, auth, privacy, platform interactions; test device behavior. | Does not replace backend authorization or native platform guidance. |
 | [NIST SSDF](https://csrc.nist.gov/pubs/sp/800/218/final) — secure development framework | Threats, dependency and vulnerability handling, secure releases; integrate into existing lifecycle. | Risk-proportionate, not another administrative lifecycle. |
 | [SLSA](https://slsa.dev/spec/) — supply-chain specification | CI/build provenance, artifact integrity and trust; verify actual provenance. | Do not claim a level without evidence or add a build service without need. |
