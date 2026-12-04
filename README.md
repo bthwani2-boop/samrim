@@ -62,17 +62,24 @@ Run `pnpm --dir apps/control-panel dev` on Surface and open `http://localhost:13
 
 ### Application owner endpoints
 
-Supply the admitted environment configuration to Expo from the application root (the shell or the app's local environment file). Expo SDK 58 inlines statically named `process.env.EXPO_PUBLIC_*` references into client bundles. Use the same explicitly selected environment for the corresponding build/update; reload or rebuild to verify the effective configuration. Public values are visible to users and must never contain credentials, bearer tokens, private keys or personal data.
+Supply configuration at the Expo application root (shell or local environment file). [Expo environment-variable resolution](https://docs.expo.dev/guides/environment-variables/) inlines statically named `process.env.EXPO_PUBLIC_*` references into the client bundle; use a full reload to verify changed values. Public values must never contain secrets, credentials, bearer tokens or personal data.
+
+The application-local configuration is consumed from [Customer](apps/customer/src/features/access/owner-configuration.ts), [Merchant](apps/merchant/src/features/access/owner-configuration.ts) and [Captain](apps/captain/src/features/access/owner-configuration.ts). The original service clients own endpoint and operation admission.
 
 | Configuration | Responsibility |
 | --- | --- |
-| `EXPO_PUBLIC_DSH_API_URL` | DSH public discovery, Store and city reads in Customer; the same public owner contract is required for Merchant's publication recheck. Merchant's consumer transition remains open under issue #18 until verified. |
-| `EXPO_PUBLIC_BTHWANI_ISOLATED_DSH_ORIGIN` | Explicit isolated DSH owner endpoint for the admitted Captain synthetic flow, including its contact intake and authenticated standing. Not a public discovery fallback or production credential destination. |
-| `EXPO_PUBLIC_BTHWANI_CUSTOMER_WEB_ORIGIN` | Customer Web storefront destination for sharing links; not a DSH API endpoint. Customer Web can use its own current origin for its own storefront when the explicit destination is absent; native and Merchant sharing need the explicit destination. |
+| `EXPO_PUBLIC_DSH_API_URL` | Customer public discovery, Store and city reads. Not a private operation or credential destination. |
+| `EXPO_PUBLIC_DSH_CITY_ID` | Customer initial discovery city; defaults to `sanaa` when absent. Not an authoritative serviceability or availability decision. |
+| `EXPO_PUBLIC_BTHWANI_ISOLATED_IDENTITY_ORIGIN` | Explicit isolated Identity endpoint for native sessions in Customer, Merchant and Captain. |
+| `EXPO_PUBLIC_BTHWANI_ISOLATED_DSH_ORIGIN` | Explicit isolated DSH endpoint for admitted Customer, Merchant and Captain operations. |
+| `EXPO_PUBLIC_BTHWANI_ISOLATED_WLT_ORIGIN` | Explicit isolated WLT endpoint for admitted native financial reads. WLT retains operation-specific command admission; native Merchant consent currently admits only the emulator path. |
+| `EXPO_PUBLIC_BTHWANI_CUSTOMER_WEB_ORIGIN` | Customer Web storefront destination for sharing links, not an API endpoint. Customer Web can use its own origin when absent; native and Merchant sharing require an explicit destination. |
 
-An endpoint is an origin (scheme, host and optional port), not a path or embedded credential. Retain the DSH SDK's existing origin admission and exact owner route contracts. Do not introduce per-app aliases or fallback from a private owner request to the public discovery origin. Missing or invalid owner configuration must remain an explicit unavailable state, not a fabricated successful read. The isolated owner namespaces must not be repointed across trust domains. These are configuration responsibilities, not proof of an admitted runtime.
+An endpoint is an origin, not a path or embedded credential. The assigned local Android USB listeners are documented in [native development infrastructure](infra/README.md). Transport reachability does not grant an actor role or operation. Do not introduce endpoint aliases, fallback to a public origin for a private request or repoint credentials across trust domains. Missing or invalid required configuration remains explicitly unavailable.
 
-See [native development infrastructure](infra/README.md) for the actual Surface/Lenovo boundary. Docker's SSH context and Lenovo's loopback service ports do not establish application reachability from Surface or Android. Verify an authorized transport, effective destination, TLS/firewall policy and public/private route access before admitting a runtime. No production activation or retained session migration is implied.
+Web host credential boundaries are transitional debt under [direct owner access](governance/architecture.md#cross-owner-consistency-and-boundaries). Public Expo configuration neither replaces HttpOnly session protection nor authorizes a browser to use native bearer credentials. Preserve protections until the owner-native transition and affected consumers are proven.
+
+Docker's SSH context and Lenovo's loopback listeners alone do not establish application access from Surface or Android. Verify the effective origin, transport, TLS/firewall policy and actual owner requests. No production activation or retained session migration is implied.
 
 Expo configuration obtains mobile keys from explicitly provided variables or the authorized BTHWANI_SECRETS_ROOT\env\mobile.env source. Use BTHWANI_ENFORCE_NATIVE_KEYS=1 for a separately authorized native build. Do not infer donor secrets or initiate signing, EAS or release effects without authorization.
 
