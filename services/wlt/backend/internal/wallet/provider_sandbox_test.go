@@ -35,7 +35,7 @@ func TestSandboxProviderOriginIsLoopbackOnly(t *testing.T) {
 
 func TestSandboxProviderEvidenceRejectsUnconfirmedOrMismatchedFunding(t *testing.T) {
 	const reference, actor, amount = "cash-in-accepted-01", "wallet-one", int64(17)
-	valid := `{"reference":"cash-in-accepted-01","actorId":"wallet-one","amountYer":"17","feeYer":"3","currency":"YER","status":"SUCCEEDED"}`
+	valid := `{"reference":"cash-in-accepted-01","actorId":"wallet-one","purpose":"CUSTOMER_BALANCE_FUNDING","amountYer":"17","feeYer":"3","currency":"YER","status":"SUCCEEDED"}`
 	for _, tc := range []struct {
 		name, body, mediaType string
 		code                  int
@@ -57,6 +57,11 @@ func TestSandboxProviderEvidenceRejectsUnconfirmedOrMismatchedFunding(t *testing
 		{"failed", strings.Replace(valid, "SUCCEEDED", "FAILED", 1), "application/json", 200, false},
 		{"unrecognized", strings.Replace(valid, "SUCCEEDED", "REFUNDED", 1), "application/json", 200, false},
 		{"wrong-actor", strings.Replace(valid, "wallet-one", "wallet-two", 1), "application/json", 200, false},
+		{"missing purpose", strings.Replace(valid, `"purpose":"CUSTOMER_BALANCE_FUNDING",`, "", 1), "application/json", 200, false},
+		{"wrong purpose", strings.Replace(valid, "CUSTOMER_BALANCE_FUNDING", "CAPTAIN_BALANCE_FUNDING", 1), "application/json", 200, false},
+		{"empty purpose", strings.Replace(valid, "CUSTOMER_BALANCE_FUNDING", "", 1), "application/json", 200, false},
+		{"non-string purpose", strings.Replace(valid, `"CUSTOMER_BALANCE_FUNDING"`, "null", 1), "application/json", 200, false},
+		{"duplicate purpose", strings.Replace(valid, `"purpose":"CUSTOMER_BALANCE_FUNDING"`, `"purpose":"CAPTAIN_BALANCE_FUNDING","purpose":"CUSTOMER_BALANCE_FUNDING"`, 1), "application/json", 200, false},
 		{"wrong-amount", strings.Replace(valid, "\"17\"", "\"18\"", 1), "application/json", 200, false},
 		{"wrong-currency", strings.Replace(valid, "YER", "USD", 1), "application/json", 200, false},
 		{"wrong-reference", strings.Replace(valid, reference, "cash-in-other-01", 1), "application/json", 200, false},
@@ -139,7 +144,7 @@ func TestSandboxProviderFundingRejectsActorChangeBeforeDatabase(t *testing.T) {
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
-		_, _ = fmt.Fprint(w, `{"reference":"actor-change-01","actorId":"wallet-one","amountYer":"17","feeYer":"3","currency":"YER","status":"SUCCEEDED"}`)
+		_, _ = fmt.Fprint(w, `{"reference":"actor-change-01","actorId":"wallet-one","purpose":"CUSTOMER_BALANCE_FUNDING","amountYer":"17","feeYer":"3","currency":"YER","status":"SUCCEEDED"}`)
 	}))
 	defer provider.Close()
 	db, err := sql.Open("postgres", "postgres://127.0.0.1:1/bthwani_wlt_dev?sslmode=disable")
@@ -186,7 +191,7 @@ func TestSandboxProviderRejectsUnrecognizedEncoding(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Content-Encoding", "unknown")
-		_, _ = fmt.Fprint(w, `{"reference":"cash-in-accepted-01","actorId":"wallet-one","amountYer":"17","feeYer":"3","currency":"YER","status":"SUCCEEDED"}`)
+		_, _ = fmt.Fprint(w, `{"reference":"cash-in-accepted-01","actorId":"wallet-one","purpose":"CUSTOMER_BALANCE_FUNDING","amountYer":"17","feeYer":"3","currency":"YER","status":"SUCCEEDED"}`)
 	}))
 	defer provider.Close()
 	if _, err := verifySandboxProviderEvidence(t.Context(), provider.URL, "cash-in-accepted-01", "wallet-one", 17); err == nil {
@@ -249,7 +254,7 @@ func TestSandboxProviderRequiresCurrentUncachedEvidence(t *testing.T) {
 				for _, value := range tc.cache {
 					w.Header().Add("Cache-Control", value)
 				}
-				_, _ = fmt.Fprint(w, "{\"reference\":\"cash-in-accepted-01\",\"actorId\":\"wallet-one\",\"amountYer\":\"17\",\"feeYer\":\"3\",\"currency\":\"YER\",\"status\":\"SUCCEEDED\"}")
+				_, _ = fmt.Fprint(w, "{\"reference\":\"cash-in-accepted-01\",\"actorId\":\"wallet-one\",\"purpose\":\"CUSTOMER_BALANCE_FUNDING\",\"amountYer\":\"17\",\"feeYer\":\"3\",\"currency\":\"YER\",\"status\":\"SUCCEEDED\"}")
 			}))
 			defer provider.Close()
 			fee, err := verifySandboxProviderEvidence(t.Context(), provider.URL, reference, "wallet-one", 17)

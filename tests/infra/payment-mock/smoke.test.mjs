@@ -176,6 +176,7 @@ test("all synthetic cases, actual connected deadline and recovery are required",
 test("adverse fixture responses reject status, identity, money, headers, redirect and delay drift", async t => {
   const cases = [
     response => { if (response.jsonBody?.reference === "cash-in-accepted-01") response.jsonBody.actorId = "wrong"; return response; },
+    response => { if (response.jsonBody?.reference === "cash-in-accepted-01") response.jsonBody.purpose = "CAPTAIN_BALANCE_FUNDING"; return response; },
     response => { if (response.jsonBody?.reference === "cash-in-accepted-01") response.jsonBody.amountYer = "18"; return response; },
     response => { if (response.jsonBody?.reference === "cash-in-accepted-01") response.jsonBody.currency = "USD"; return response; },
     response => { if (response.jsonBody?.reference === "cash-in-accepted-01") response.headers["Cache-Control"] = "public"; return response; },

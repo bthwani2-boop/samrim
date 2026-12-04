@@ -125,7 +125,9 @@ never arguments or logs.
 
 Customer-only provider verification requires an explicit admitted loopback
 WLT_SANDBOX_PROVIDER_ORIGIN and the synthetic provider funding endpoint.
-Successful evidence includes exact decimal whole-YER gross and fee amounts;
+Successful evidence must match CUSTOMER_BALANCE_FUNDING, the exact actor
+and reference; absent or foreign purpose is denied even for multi-role actors.
+Evidence includes exact decimal whole-YER gross and fee amounts;
 the fee must be explicit, nonnegative and no greater than the gross in this
 isolated model. Unknown, pending, failed, mismatched, redirected, malformed,
 oversized or unreachable evidence is rejected. This is not real-provider

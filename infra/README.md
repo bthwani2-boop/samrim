@@ -462,8 +462,8 @@ The probe uses native curl and Docker exec in a disposable network-none
 container with native automatic removal and a 600-second lifetime plus a
 10-second termination grace, independent of the host process. It checks the
 exact image ID and linux/amd64 manifest, ownership and isolation, all local
-fixture bytes in one native SHA-256 batch, source stability, 20 synthetic
-cases (nine Cash-In, eight receipt outcomes and three statement batches),
+fixture bytes in one native SHA-256 batch, source stability, 21 synthetic
+cases (ten Cash-In, including a wrong-purpose case, eight receipt outcomes and three statement batches),
 rejection, connected timeout and recovery without building images,
 publishing ports, installing a host runtime on Lenovo or touching the
 shared Compose service. The provider

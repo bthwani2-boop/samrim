@@ -16,6 +16,7 @@ const expected = new Map([
   ["cash-in-wrong-actor", [200, "wallet-one", "11", "YER", "SUCCEEDED"]],
   ["cash-in-wrong-amount", [200, "wallet-two", "12", "YER", "SUCCEEDED"]],
   ["cash-in-wrong-currency", [200, "wallet-two", "11", "USD", "SUCCEEDED"]],
+  ["cash-in-wrong-purpose", [200, "wallet-two", "11", "YER", "SUCCEEDED"]],
 ]);
 
 function allMappings() {
@@ -43,7 +44,7 @@ test("synthetic payment mappings are exactly the admitted evidence fixtures", ()
     assert.deepEqual(mapping.response, {
       status,
       headers,
-      jsonBody: { reference, actorId, amountYer, feeYer: reference === "cash-in-accepted-01" ? "3" : "0", currency, status: state },
+      jsonBody: { reference, actorId, purpose: reference === "cash-in-wrong-purpose" ? "CAPTAIN_BALANCE_FUNDING" : "CUSTOMER_BALANCE_FUNDING", amountYer, feeYer: reference === "cash-in-accepted-01" ? "3" : "0", currency, status: state },
       ...(reference === "cash-in-delayed-01" ? { fixedDelayMilliseconds: 2500 } : {}),
     });
   }
@@ -59,6 +60,7 @@ test("only the explicitly confirmed fixture can credit the authorized synthetic 
       evidence.status === "SUCCEEDED" &&
       evidence.currency === "YER" &&
       evidence.actorId === "wallet-two" &&
+      evidence.purpose === "CUSTOMER_BALANCE_FUNDING" &&
       evidence.amountYer === "17" &&
       request.url === funding + evidence.reference;
   });

@@ -14,6 +14,7 @@
     "jsonBody": {
       "reference": "cash-in-accepted-01",
       "actorId": "wallet-two",
+      "purpose": "CUSTOMER_BALANCE_FUNDING",
       "amountYer": "17",
       "feeYer": "3",
       "currency": "YER",

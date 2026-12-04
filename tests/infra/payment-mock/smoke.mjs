@@ -15,6 +15,8 @@ const root = fileURLToPath(new URL("./", import.meta.url));
 const funding = "/sandbox/v1/funding/";
 const evidenceRoot = "/sandbox/v1/evidence/";
 const fixtureName = /^(?:cash-in|receipt|statement)-[a-z0-9-]+$/;
+const fixtureGroups = Object.freeze([["cash-in-", 10], ["receipt-", 8], ["statement-", 3]]);
+const fixtureCount = fixtureGroups.reduce((total, [, count]) => total + count, 0);
 const fixturePath = reference => reference.startsWith("receipt-") ? evidenceRoot + "receipts/" + reference
   : reference.startsWith("statement-") ? evidenceRoot + "statements/" + reference : funding + reference;
 const accepted = "cash-in-accepted-01";
@@ -120,8 +122,8 @@ function fixtureCases(mappings) {
     return [reference, mapping.response];
   });
   const result = new Map(cases);
-  assert.equal(cases.length, 20, "PAYMENT_FIXTURE_COUNT");
-  for (const [prefix, count] of [["cash-in-", 9], ["receipt-", 8], ["statement-", 3]]) {
+  assert.equal(cases.length, fixtureCount, "PAYMENT_FIXTURE_COUNT");
+  for (const [prefix, count] of fixtureGroups) {
     assert.equal(cases.filter(([reference]) => reference.startsWith(prefix)).length, count, "PAYMENT_FIXTURE_GROUP");
   }
   assert.equal(result.size, cases.length, "PAYMENT_FIXTURE_DUPLICATE");
@@ -201,7 +203,7 @@ function docker(args, timeout = 30000) {
 export function capturePaymentProof(directory, nodeVersion = join(directory, "../../../.node-version")) {
   const snapshot = () => {
     const names = readdirSync(join(directory, "mappings")).sort();
-    assert.ok(names.length === 20 && names.every(name => name.endsWith(".json") && fixtureName.test(name.slice(0, -5))),
+    assert.ok(names.length === fixtureCount && names.every(name => name.endsWith(".json") && fixtureName.test(name.slice(0, -5))),
       "PAYMENT_FIXTURE_PATH");
     const files = new Map(["Dockerfile", ".dockerignore", "smoke.mjs", ...names.map(name => "mappings/" + name)]
       .map(path => [path, readVerifiedFile(join(directory, path), 4 * 1024 * 1024).bytes]));
@@ -398,7 +400,9 @@ async function runDockerSmoke() {
   assert.equal(observed.manifest, candidate.manifest, "PAYMENT_MANIFEST_CHANGED");
   console.log("PAYMENT_MOCK_DOCKER_SMOKE_PASS image=" + candidate.id + " manifest=" + candidate.manifest +
     " source=local-worktree mappings=verified base=" + proof.base +
-    " network=none ports=none mounts=none expiry=600 cases=20 cash_in=9 receipts=8 statements=3 mutation_denied=true missing=404 connected_timeout=true recovery=true stateful=2 independent_refs=true");
+    " network=none ports=none mounts=none expiry=600 cases=" + proof.cases.size +
+    " cash_in=" + fixtureGroups[0][1] + " receipts=" + fixtureGroups[1][1] + " statements=" + fixtureGroups[2][1] +
+    " mutation_denied=true missing=404 connected_timeout=true recovery=true stateful=2 independent_refs=true");
 }
 
 if (import.meta.main) await runDockerSmoke();

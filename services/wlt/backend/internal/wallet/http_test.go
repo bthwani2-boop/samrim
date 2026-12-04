@@ -783,7 +783,7 @@ func TestOwnerRepresentationTrailers(t *testing.T) {
 						case "/health":
 							body = "{\"status\":\"ok\"}"
 						case "/sandbox/v1/funding/cash-in-accepted-01":
-							body = "{\"reference\":\"cash-in-accepted-01\",\"actorId\":\"wallet-one\",\"amountYer\":\"17\",\"feeYer\":\"3\",\"currency\":\"YER\",\"status\":\"SUCCEEDED\"}"
+							body = "{\"reference\":\"cash-in-accepted-01\",\"actorId\":\"wallet-one\",\"purpose\":\"CUSTOMER_BALANCE_FUNDING\",\"amountYer\":\"17\",\"feeYer\":\"3\",\"currency\":\"YER\",\"status\":\"SUCCEEDED\"}"
 						default:
 							t.Errorf("unexpected route %s", r.URL.Path)
 							w.WriteHeader(404)

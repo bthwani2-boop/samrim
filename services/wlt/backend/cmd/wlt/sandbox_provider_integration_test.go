@@ -156,6 +156,7 @@ func testVerifiedSandboxProviderFunding(t *testing.T, ctx context.Context, owner
 		{customerToken, "cash-in-wrong-actor", "11"},
 		{customerToken, "cash-in-wrong-amount", "11"},
 		{customerToken, "cash-in-wrong-currency", "11"},
+		{customerToken, "cash-in-wrong-purpose", "11"},
 		{customerToken, "cash-in-server-error", "11"},
 		{customerToken, "cash-in-redirect-01", "11"},
 		{customerToken, "cash-in-delayed-01", "11"},
