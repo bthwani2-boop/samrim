@@ -1,6 +1,6 @@
 import { listMarketplaceOffers, listPublicStores, listPublicVerticals, type MarketplaceOffer, normalizePublicSearch, type PublicPage, type PublicStore, type PublicVertical } from "@bthwani/dsh";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
-import { Link, useLocalSearchParams } from "expo-router";
+import { Link, useLocalSearchParams, useRouter } from "expo-router";
 import * as React from "react";
 import { ActivityIndicator, Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
@@ -35,28 +35,17 @@ type Props = Readonly<{ variant?: "home" | "directory" }>;
 export default function PublicStoresScreen({ variant = "directory" }: Props) {
   const { theme } = useMobileAppearance();
   const api = (process.env.EXPO_PUBLIC_DSH_API_URL ?? "");
+  const router = useRouter();
   const params = useLocalSearchParams<{ city?: string | string[]; q?: string | string[]; vertical?: string | string[]; mode?: string | string[]; chooseCity?: string | string[] }>();
-  const initial = readStoreBrowseScope(params, INITIAL_CITY);
-  const initialMode = initial.mode ?? "stores";
-  const [mode, setMode] = React.useState<"stores" | "offers">(initialMode);
-  const [cityId, setCityId] = React.useState(initial.city);
+  const { city: cityId, q: query, vertical = "", mode = "stores" } = readStoreBrowseScope(params, INITIAL_CITY);
   const chooseCity = params.chooseCity === "1";
   const [showCityPicker, setShowCityPicker] = React.useState(chooseCity);
-  const [showSearch, setShowSearch] = React.useState(!chooseCity && (variant === "directory" || Boolean(initial.q)));
-  const [draftQuery, setDraftQuery] = React.useState(initial.q);
-  const [query, setQuery] = React.useState(initial.q);
-  const [vertical, setVertical] = React.useState(initial.vertical ?? "");
-  const routeScope = JSON.stringify([initial.city, initial.q, initial.vertical ?? "", initialMode]);
-  const [appliedRouteScope, setAppliedRouteScope] = React.useState(routeScope);
+  const [showSearch, setShowSearch] = React.useState(!chooseCity && (variant === "directory" || Boolean(query)));
+  const [draft, setDraft] = React.useState({ query, value: query });
+  const draftQuery = draft.query === query ? draft.value : query;
   React.useEffect(() => {
-    if (appliedRouteScope === routeScope) return;
-    setMode(initialMode);
-    setCityId(initial.city);
-    setDraftQuery(initial.q);
-    setQuery(initial.q);
-    setVertical(initial.vertical ?? "");
-    setAppliedRouteScope(routeScope);
-  }, [appliedRouteScope, routeScope, initial.city, initial.q, initial.vertical, initialMode]);
+    setDraft(previous => previous.query === query ? previous : { query, value: query });
+  }, [query]);
   React.useEffect(() => {
     if (chooseCity) { setShowCityPicker(true); setShowSearch(false); }
   }, [chooseCity]);
@@ -88,7 +77,7 @@ export default function PublicStoresScreen({ variant = "directory" }: Props) {
       });
     return () => { verticalGeneration.current++; verticalAbort.current?.abort(); };
   }, [api, cityId, verticalScope, verticalRetry]);
-  const visibleVerticals: VerticalState = appliedRouteScope === routeScope && verticalState.scope === verticalScope ? verticalState :
+  const visibleVerticals: VerticalState = verticalState.scope === verticalScope ? verticalState :
     { scope: verticalScope, loading: true, loadingMore: false, items: [] };
   const renderedVerticalGeneration = verticalGeneration.current;
   const loadMoreVerticals = async () => {
@@ -145,7 +134,7 @@ export default function PublicStoresScreen({ variant = "directory" }: Props) {
       });
     return () => { generation.current++; pageAbort.current?.abort(); };
   }, [api, cityId, query, vertical, mode, scope, retry]);
-  const visible: PageState = appliedRouteScope === routeScope && state.scope === scope
+  const visible: PageState = state.scope === scope
     ? state : { scope, loading: true, loadingMore: false, items: [] };
   const renderedGeneration = generation.current;
   const loadMore = async () => {
@@ -189,7 +178,7 @@ export default function PublicStoresScreen({ variant = "directory" }: Props) {
   const browseParams = { city: cityId, ...(mode === "offers" ? { mode } : {}), ...(query ? { q: query } : {}), ...(vertical ? { vertical } : {}) };
   const admittedDraft = normalizePublicSearch(draftQuery);
   const submitSearch = () => {
-    if (admittedDraft !== null) setQuery(admittedDraft);
+    if (admittedDraft !== null) router.setParams({ q: admittedDraft || undefined });
   };
   const refresh = () => {
     if (renderedGeneration !== generation.current || renderedVerticalGeneration !== verticalGeneration.current) return;
@@ -216,7 +205,11 @@ export default function PublicStoresScreen({ variant = "directory" }: Props) {
             <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
               <Pressable accessibilityRole="button" accessibilityLabel={mode === "offers" ? "البحث عن منتج" : "البحث عن متجر"}
                 accessibilityState={{ expanded: showSearch }} style={headerAction}
-                onPress={() => { setShowSearch(value => !value); setShowCityPicker(false); }}>
+                onPress={() => {
+                  setShowSearch(value => !value);
+                  setShowCityPicker(false);
+                  if (chooseCity) router.setParams({ chooseCity: undefined });
+                }}>
                 <Text style={{ color: theme.interactiveText, fontWeight: "700" }}>بحث</Text>
               </Pressable>
               <Pressable testID="stores-refresh" accessibilityRole="button"
@@ -233,7 +226,11 @@ export default function PublicStoresScreen({ variant = "directory" }: Props) {
           <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 12, alignItems: "center" }}>
             <Pressable accessibilityRole="button" accessibilityState={{ expanded: showCityPicker }}
               accessibilityLabel={`تغيير مدينة التسوّق، ${serviceCityLabel(cityId)}`}
-              onPress={() => { setShowCityPicker(value => !value); setShowSearch(false); }}
+              onPress={() => {
+                setShowCityPicker(value => !value);
+                setShowSearch(false);
+                if (chooseCity) router.setParams({ chooseCity: undefined });
+              }}
               style={{ minHeight: 44, justifyContent: "center" }}>
               <Text style={{ color: theme.interactiveText, fontWeight: "600" }}>
                 مدينة التسوّق: {serviceCityLabel(cityId)}
@@ -243,25 +240,26 @@ export default function PublicStoresScreen({ variant = "directory" }: Props) {
               <Link href={{ pathname: "/", params: browseParams }} style={{ color: theme.interactiveText }}>الرئيسية</Link>
             ) : null}
             {query ? <Pressable accessibilityRole="button" style={{ minHeight: 44, justifyContent: "center" }}
-              onPress={() => { setDraftQuery(""); setQuery(""); }}>
+              onPress={() => { setDraft({ query, value: "" }); router.setParams({ q: undefined }); }}>
               <Text style={{ color: theme.interactiveText }}>مسح البحث</Text>
             </Pressable> : null}
           </View>
           {showCityPicker ? <ServiceCityScope key={api} origin={api} currentCity={cityId}
             onApply={nextCity => {
-              if (nextCity !== cityId) { setCityId(nextCity); setVertical(""); }
+              if (nextCity !== cityId) router.setParams({ city: nextCity, vertical: undefined, chooseCity: undefined });
+              else if (chooseCity) router.setParams({ chooseCity: undefined });
               setShowCityPicker(false);
             }} /> : null}
           {showSearch ? (
             <View style={{ gap: 6 }}>
               <View style={{ flexDirection: "row", gap: 8 }}>
-                {(["stores", "offers"] as const).map(value => <Pressable key={value} accessibilityRole="button" accessibilityState={{ selected: mode === value }} onPress={() => setMode(value)} style={{ ...buttonStyle, backgroundColor: mode === value ? theme.actionSoft : theme.surface }}><Text style={textStyle}>{value === "stores" ? "متاجر" : "منتجات"}</Text></Pressable>)}
+                {(["stores", "offers"] as const).map(value => <Pressable key={value} accessibilityRole="button" accessibilityState={{ selected: mode === value }} onPress={() => router.setParams({ mode: value === "offers" ? value : undefined })} style={{ ...buttonStyle, backgroundColor: mode === value ? theme.actionSoft : theme.surface }}><Text style={textStyle}>{value === "stores" ? "متاجر" : "منتجات"}</Text></Pressable>)}
               </View>
               <View style={{ flexDirection: "row", gap: 8 }}>
                 <TextInput testID="stores-search" accessibilityLabel={mode === "offers" ? "البحث باسم المنتج" : "البحث باسم المتجر"} placeholder={mode === "offers" ? "ابحث باسم المنتج" : "ابحث باسم المتجر"}
                   placeholderTextColor={theme.colorSecondary} value={draftQuery}
-                  autoFocus={variant === "home" && !initial.q}
-                  onChangeText={value => setDraftQuery(capturePublicSearchDraft(value))}
+                  autoFocus={variant === "home" && !query}
+                  onChangeText={value => setDraft({ query, value: capturePublicSearchDraft(value) })}
                   returnKeyType="search" onSubmitEditing={submitSearch}
                   style={{ ...buttonStyle, flex: 1, minWidth: 0, color: theme.color }} />
                 <Pressable accessibilityRole="button" onPress={submitSearch}
@@ -280,7 +278,7 @@ export default function PublicStoresScreen({ variant = "directory" }: Props) {
             <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
               <Pressable testID="vertical-filter-clear" accessibilityRole="button"
                 accessibilityState={{ selected: !vertical }} accessibilityLabel="كل أنواع المتاجر"
-                onPress={() => setVertical("")}
+                onPress={() => router.setParams({ vertical: undefined })}
                 style={{ ...buttonStyle, backgroundColor: !vertical ? theme.actionSoft : theme.surface }}>
                 <Text style={{ color: !vertical ? theme.interactiveText : theme.color }}>الكل</Text>
               </Pressable>
@@ -288,7 +286,7 @@ export default function PublicStoresScreen({ variant = "directory" }: Props) {
                 <Pressable key={item.id} testID={`vertical-option-${item.id}`}
                   accessibilityRole="button" accessibilityState={{ selected: vertical === item.id }}
                   accessibilityLabel={`عرض متاجر ${publicVerticalLabel(item.id)}`}
-                  onPress={() => setVertical(item.id)}
+                  onPress={() => router.setParams({ vertical: item.id })}
                   style={{ ...buttonStyle, backgroundColor: vertical === item.id ? theme.actionSoft : theme.surface }}>
                   <Text style={{ color: vertical === item.id ? theme.interactiveText : theme.color }}>
                     {publicVerticalLabel(item.id)} ({item.storeCount})
@@ -334,7 +332,7 @@ export default function PublicStoresScreen({ variant = "directory" }: Props) {
                 : "لا توجد متاجر منشورة لهذه المدينة حاليًا."}
             </Text>
             {query && vertical ? <Pressable testID="stores-clear-empty-filters" accessibilityRole="button"
-              onPress={() => { setDraftQuery(""); setQuery(""); setVertical(""); }}
+              onPress={() => { setDraft({ query, value: "" }); router.setParams({ q: undefined, vertical: undefined }); }}
               style={{ ...buttonStyle, alignSelf: "flex-start" }}>
               <Text style={{ color: theme.interactiveText }}>مسح البحث والتصنيف</Text>
             </Pressable> : null}
