@@ -1,13 +1,13 @@
 import { type CheckoutCompositionChild, captureCheckoutCompositionChildren, parseCustomerCheckoutComposition, parseRegistrationAttempt } from "@bthwani/dsh";
 import { isIdentityActorId } from "@bthwani/identity";
-import { type CheckoutRecoveryPort, recoveryHash, runCheckoutRecovery } from "../checkout/checkout-recovery-core.ts";
+import { type MutationRecoveryPort, recoveryHash, runMutationRecovery } from "../mutation-recovery/recovery-core.ts";
 import type { CompositionResult } from "./checkout-composition-core.ts";
 
 type Owner = (actor: string, operation: string, selection: readonly CheckoutCompositionChild[] | undefined, signal: AbortSignal) => Promise<CompositionResult>;
 type Attempt = { operationId: string; fingerprint: string };
 export type CompositionRecovery = CompositionResult | { kind: "no-attempt" | "selection-changed" };
 
-export function createCheckoutCompositionRecovery(port: CheckoutRecoveryPort, owner: Owner) {
+export function createCheckoutCompositionRecovery(port: MutationRecoveryPort, owner: Owner) {
   const fingerprint = (operation: string, children: readonly CheckoutCompositionChild[]) =>
     recoveryHash(port, JSON.stringify([operation, children.map(child => [child.storeId, child.operationId])]));
 
@@ -28,8 +28,8 @@ export function createCheckoutCompositionRecovery(port: CheckoutRecoveryPort, ow
     if (!isIdentityActorId(actor) || caller.aborted) return { kind: "unavailable" };
     const children = captureCheckoutCompositionChildren(selection);
     if (selection !== undefined && children === undefined) return { kind: "unavailable" };
-    return runCheckoutRecovery<CompositionRecovery>(caller, async ({ signal, check, admit, dispatch }) => {
-      const key = "bthwani.customer.multi-store-checkout.v1." + await recoveryHash(port, actor);
+    return runMutationRecovery<CompositionRecovery>(caller, async ({ signal, check, admit, dispatch }) => {
+      const key = `bthwani.customer.multi-store-checkout.v1.${await recoveryHash(port, actor)}`;
       check();
       return port.lock(key, signal, async () => {
         check();

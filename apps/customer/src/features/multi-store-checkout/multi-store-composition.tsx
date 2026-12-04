@@ -6,11 +6,11 @@ import { Pressable, Text, View } from "react-native";
 import type { CartDisplayScope } from "../cart/cart-session";
 import { listCheckoutIntents } from "../checkout/checkout-intent-transport";
 import CheckoutPaymentReadback from "../checkout/checkout-payment-readback";
-import { checkoutRecoveryStorage } from "../checkout/checkout-recovery-storage";
+import { mutationRecoveryStorage } from "../mutation-recovery/recovery-storage";
 import { exchangeCheckoutComposition } from "./checkout-composition-exchange";
 import { type CompositionRecovery, createCheckoutCompositionRecovery } from "./checkout-composition-recovery";
 
-const recover = createCheckoutCompositionRecovery(checkoutRecoveryStorage, exchangeCheckoutComposition);
+const recover = createCheckoutCompositionRecovery(mutationRecoveryStorage, exchangeCheckoutComposition);
 const messages: Record<CompositionRecovery["kind"], string> = {
   "recorded": "سُجّلت المحاولة المجمّعة لدى DSH.",
   "not-found": "لم يظهر السجل بعد. أعد اختيار المحاولات الأصلية لمتابعتها بالمعرّف نفسه.",

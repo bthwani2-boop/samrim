@@ -3,14 +3,14 @@ import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { useEffect, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import type { CartDisplayScope } from "../cart/cart-session";
+import { mutationRecoveryStorage } from "../mutation-recovery/recovery-storage";
 import { type CheckoutRecoveryState, createCheckoutIntentRecovery } from "./checkout-intent-recovery";
 import { listCheckoutIntents, readCheckoutIntent, recordCheckoutIntent } from "./checkout-intent-transport";
 import type { CheckoutIntentDirectoryState } from "./checkout-intent-transport-core";
 import CheckoutPaymentReadback from "./checkout-payment-readback";
-import { checkoutRecoveryStorage } from "./checkout-recovery-storage";
 import { checkoutConflictRecovery } from "./checkout-review-read";
 
-const recover = createCheckoutIntentRecovery(checkoutRecoveryStorage, { readCheckoutIntent, recordCheckoutIntent });
+const recover = createCheckoutIntentRecovery(mutationRecoveryStorage, { readCheckoutIntent, recordCheckoutIntent });
 
 const messages: Record<Exclude<CheckoutRecoveryState["kind"], "selection-conflict">, string> = {
   "recorded": "سُجلت المحاولة الأصلية لدى DSH. ليست طلباً مؤكداً أو دفعاً.",

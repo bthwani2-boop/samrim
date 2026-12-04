@@ -1,7 +1,7 @@
 import { type CustomerCheckoutReviewInput, captureCustomerCheckoutReviewInput, isPublicId, parseCustomerCheckoutIntentReceipt, parseRegistrationAttempt } from "@bthwani/dsh";
 import { isIdentityActorId } from "@bthwani/identity";
+import { type MutationRecoveryPort, recoveryHash, runMutationRecovery } from "../mutation-recovery/recovery-core.ts";
 import type { CheckoutIntentState } from "./checkout-intent-transport-core.ts";
-import { type CheckoutRecoveryPort, recoveryHash, runCheckoutRecovery } from "./checkout-recovery-core.ts";
 
 type Owner = {
   readCheckoutIntent: (actor: string, store: string, operation: string, signal: AbortSignal) => Promise<CheckoutIntentState>;
@@ -12,14 +12,14 @@ export type CheckoutRecoveryState = CheckoutIntentState | { kind: "no-attempt" |
 // Persist only the opaque generation and salted fingerprint; no credential,
 // receipt or recipient fields. Store and Customer bind the recovery namespace,
 // not the currently displayed cart version. Only the owner may resolve it.
-export function createCheckoutIntentRecovery(port: CheckoutRecoveryPort, owner: Owner) {
+export function createCheckoutIntentRecovery(port: MutationRecoveryPort, owner: Owner) {
   return async function recover(actor: string, store: string, input: CustomerCheckoutReviewInput | undefined,
     caller: AbortSignal): Promise<CheckoutRecoveryState> {
     if (!isIdentityActorId(actor) || !isPublicId(store) || caller.aborted) return { kind: "unavailable" };
     const submitted = captureCustomerCheckoutReviewInput(input);
     if (input !== undefined && submitted === undefined) return { kind: "unavailable" };
-    return runCheckoutRecovery<CheckoutRecoveryState>(caller, async ({ signal, check, admit, dispatch }) => {
-      const key = "bthwani.customer.checkout-attempt.v1." + await recoveryHash(port, JSON.stringify([actor, store]));
+    return runMutationRecovery<CheckoutRecoveryState>(caller, async ({ signal, check, admit, dispatch }) => {
+      const key = `bthwani.customer.checkout-attempt.v1.${await recoveryHash(port, JSON.stringify([actor, store]))}`;
       check();
       return port.lock(key, signal, async () => {
         check();

@@ -1,5 +1,5 @@
 import { bindRouteForeground } from "@bthwani/device-readiness/route-foreground";
-import { type CustomerAddress, type CustomerAddressChange, DshPublicError, isCustomerAddressId, matchesCustomerAddressChange, normalizeCustomerAddressChange } from "@bthwani/dsh";
+import { type CustomerAddress, type CustomerAddressChange, DshPublicError, isCustomerAddressId, normalizeCustomerAddressChange } from "@bthwani/dsh";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { randomUUID } from "expo-crypto";
 import { Link, useFocusEffect, useLocalSearchParams } from "expo-router";
@@ -8,17 +8,33 @@ import { AppState, Platform, Pressable, ScrollView, Text, TextInput, View } from
 import { SafeAreaView } from "react-native-safe-area-context";
 import ServiceCityScope from "../location/service-city-scope";
 import { serviceCityLabel } from "../location/serviceability";
+import { mutationRecoveryStorage } from "../mutation-recovery/recovery-storage";
 import AddressEditor from "./address-editor";
 import { parseDraftCoordinates } from "./address-location-selection";
+import { createAddressRecovery } from "./address-recovery";
 import { readVerifiedAddress, readVerifiedAddresses, verifyAddressSession, writeVerifiedAddress } from "./address-transport";
+
+const recoverAddress = createAddressRecovery(mutationRecoveryStorage, {
+  read: async (actor, id, signal) => {
+    try {
+      return { kind: "found", ...await readVerifiedAddress(signal, actor, id) };
+    } catch (error) {
+      if (!(error instanceof DshPublicError) || error.status !== 404 || error.code !== "ADDRESS_NOT_FOUND") throw error;
+      const session = await verifyAddressSession(signal, actor);
+      return { kind: "missing", expiresAt: Date.parse(session.sessionExpiresAt) };
+    }
+  },
+  write: writeVerifiedAddress,
+});
 
 type Draft = { id:string; expectedVersion:number; cityId:string; label:string; details:string; latitude:string; longitude:string };
 type ReadState = {actor:string;items:CustomerAddress[];next?:string|undefined};
-type Pending = {actor:string;id:string;change:CustomerAddressChange};
-type Retained = {actor:string;routeId:string|undefined;draft:Draft;pending:Pending|null};
+type Pending = {id:string;expectedVersion:number};
+type Retained = {actor:string;routeId:string|undefined;draft:Draft};
 const toDraft = (a:CustomerAddress):Draft => ({id:a.id,expectedVersion:a.version,cityId:a.cityId,label:a.label,details:a.details,
   latitude:String(a.latitude),longitude:String(a.longitude)});
-const fresh = ():Draft => ({id:`addr-${randomUUID().replaceAll("-","")}`,expectedVersion:0,cityId:"",label:"",details:"",latitude:"",longitude:""});
+const fresh = (id = `addr-${randomUUID().replaceAll("-","")}`, expectedVersion = 0):Draft =>
+  ({id,expectedVersion,cityId:"",label:"",details:"",latitude:"",longitude:""});
 function toChange(d:Draft):CustomerAddressChange|undefined {
   const pin = parseDraftCoordinates(d.latitude,d.longitude);
   if (!pin) return undefined;
@@ -33,6 +49,8 @@ export default function AddressesScreen() {
   const [view,setView]=useState<ReadState|null>(null);
   const [draft,setDraft]=useState<Draft|null>(null);
   const [pending,setPending]=useState<Pending|null>(null);
+  const [recoveryBlocked,setRecoveryBlocked]=useState(false);
+  const notice=useRef<{actor:string;message:string}|null>(null);
   const [message,setMessage]=useState("");
   const [retry,setRetry]=useState(0);
   const [busy,setBusy]=useState(false);
@@ -47,7 +65,7 @@ export default function AddressesScreen() {
   },[]);
   const clear=useCallback(()=>{
     scope.current?.abort();scope.current=null;active.current?.abort();active.current=null;
-    clearTimeout(expires.current);deadline.current=0;setView(null);setDraft(null);setPending(null);setMap(false);setBusy(false);
+    clearTimeout(expires.current);deadline.current=0;setView(null);setDraft(null);setPending(null);setRecoveryBlocked(false);setMap(false);setBusy(false);
   },[]);
   const reload=useCallback(()=>{clear();setRetry(v=>v+1);},[clear]);
   const admitExpiry=useCallback((controller:AbortController,expiresAt:number)=>{
@@ -69,9 +87,12 @@ export default function AddressesScreen() {
     const controller=new AbortController();
     scope.current=controller;
     void (async()=>{
-      const result=await readVerifiedAddresses(controller.signal);
+      let result=await readVerifiedAddresses(controller.signal);
       admitExpiry(controller,result.expiresAt);
       const actor=result.page.actorId;
+      const previousNotice=notice.current?.actor===actor?notice.current.message:"";
+      notice.current=null;
+      setMessage(previousNotice);
       if(retained.current&&retained.current.actor!==actor)retained.current=null;
       const find=async(addressId:string)=>{
         const known=result.page.items.find(address=>address.id===addressId);
@@ -87,25 +108,49 @@ export default function AddressesScreen() {
           return undefined;
         }
       };
-      const selected=typeof id==="string"&&isCustomerAddressId(id)?await find(id):undefined;
-      const saved=retained.current;
-      let selection=selected;
-      if(saved){
-        const owner=saved.draft.id===id?selected:await find(saved.draft.id);
+      const recovery=await recoverAddress(actor,undefined,controller.signal);
+      admitExpiry(controller,"expiresAt" in recovery?recovery.expiresAt:deadline.current);
+      if(recovery.kind==="confirmed"||recovery.kind==="conflict"){
+        retained.current=null;
+        setMessage(recovery.kind==="confirmed"?"تم التحقق من حفظ العنوان لدى DSH.":"تغيّر العنوان لدى DSH؛ لم يثبت حفظ العملية السابقة.");
+        result=await readVerifiedAddresses(controller.signal,actor);
+        admitExpiry(controller,result.expiresAt);
+      }
+      if(recovery.kind==="retry"){
+        const pendingScope=recovery.scope;
+        const saved=retained.current;
+        const owner=await find(pendingScope.id);
+        const restored=saved?.draft.id===pendingScope.id&&saved.draft.expectedVersion===pendingScope.expectedVersion
+          ?saved.draft:owner?.version===pendingScope.expectedVersion?toDraft(owner):fresh(pendingScope.id,pendingScope.expectedVersion);
         admitExpiry(controller,deadline.current);
-        if(saved.pending&&owner&&matchesCustomerAddressChange(owner,saved.pending.id,saved.pending.change)){
-          retained.current=null;setMessage("تم التحقق من حفظ العنوان لدى DSH.");
-          if(id===owner.id)selection=owner;
-        }else if(owner?owner.version===saved.draft.expectedVersion:saved.draft.expectedVersion===0){
-          setDraft(saved.draft);setPending(saved.pending);
-        }else{
-          retained.current=null;setMessage("تغيّر العنوان لدى DSH؛ أعد إدخال التعديلات على النسخة الحالية.");
+        retained.current={actor,routeId:id,draft:restored};
+        setDraft(restored);setPending(pendingScope);
+        setMessage([previousNotice,"نتيجة حفظ سابق غير مؤكدة. أعد إدخال البيانات نفسها ثم أعد الحفظ، أو حدّث العناوين للتحقق من DSH."].filter(Boolean).join(" "));
+      }else if(recovery.kind==="no-attempt"||recovery.kind==="confirmed"||recovery.kind==="conflict"){
+        const selected=typeof id==="string"&&isCustomerAddressId(id)?await find(id):undefined;
+        const saved=retained.current;
+        if(saved){
+          const owner=saved.draft.id===id?selected:await find(saved.draft.id);
+          admitExpiry(controller,deadline.current);
+          if(owner?owner.version===saved.draft.expectedVersion:saved.draft.expectedVersion===0){
+            setDraft(saved.draft);
+          }else{
+            retained.current=null;
+            setMessage("تغيّر العنوان لدى DSH؛ أعد إدخال التعديلات على النسخة الحالية.");
+          }
         }
+        if(!retained.current&&selected)setDraft(toDraft(selected));
+        if(id!==undefined&&!selected&&recovery.kind==="no-attempt")setMessage("هذا العنوان غير متاح في حسابك.");
+      }else{
+        // Recovery may have observed a revoked or switched session. Keep the
+        // independent read surface only after renewed Identity verification.
+        const session=await verifyAddressSession(controller.signal,actor);
+        admitExpiry(controller,Date.parse(session.sessionExpiresAt));
+        setRecoveryBlocked(true);
+        setMessage("تعذّر التحقق من استرداد الحفظ السابق. لا يمكن إرسال عملية جديدة قبل التحقق.");
       }
       admitExpiry(controller,deadline.current);
       setView({actor,items:result.page.items,next:result.page.nextCursor});
-      if(!retained.current&&selection)setDraft(toDraft(selection));
-      if(id!==undefined&&!selection)setMessage("هذا العنوان غير متاح في حسابك.");
     })().catch(error=>{
       if(!controller.signal.aborted){discardOnDenial(error);clear();setMessage("تعذّر التحقق من عناوين حسابك. تحقق من الدخول والاتصال ثم أعد المحاولة.");}
     });
@@ -139,17 +184,18 @@ export default function AddressesScreen() {
     return controller;
   }
   function updateDraft(update:(old:Draft|null)=>Draft|null){
-    if(!view||!currentScope()||active.current||pending)return;
+    if(!view||!currentScope()||active.current||recoveryBlocked)return;
     const previous=retained.current?.actor===view.actor&&retained.current.routeId===id?retained.current.draft:draft;
     const next=update(previous);
-    retained.current=next?{actor:view.actor,routeId:id,draft:next,pending:null}:null;
+    if(pending&&(!next||next.id!==pending.id||next.expectedVersion!==pending.expectedVersion))return;
+    retained.current=next?{actor:view.actor,routeId:id,draft:next}:null;
     setDraft(next);
   }
   const button={minHeight:44,borderWidth:1,borderColor:theme.borderColor,borderRadius:10,padding:12,justifyContent:"center" as const};
   const input={...button,color:theme.color,textAlign:"auto" as const};
   async function more() {
     const controller=currentScope();
-    if(!controller||!view?.next||active.current||pending)return;
+    if(!controller||!view?.next||active.current)return;
     const c=new AbortController();active.current=c;setBusy(true);
     try{
       const result=await readVerifiedAddresses(c.signal,view.actor,view.next);
@@ -161,34 +207,39 @@ export default function AddressesScreen() {
   }
   async function save() {
     const controller=currentScope();
-    if(!controller||!view||!draft||active.current)return;
+    if(!controller||!view||!draft||active.current||recoveryBlocked)return;
     const change=toChange(draft);
-    const command=pending??(change?{actor:view.actor,id:draft.id,change}:null);
-    if(!command||command.actor!==view.actor){setMessage("تحقق من المدينة واسم العنوان وتفاصيله والإحداثيات.");return;}
-    retained.current={actor:view.actor,routeId:id,draft,pending:command};
-    const c=new AbortController();active.current=c;setBusy(true);setPending(command);setMessage("");
+    if(!change||(pending&&(pending.id!==draft.id||pending.expectedVersion!==draft.expectedVersion))){
+      setMessage("تحقق من المدينة واسم العنوان وتفاصيله والإحداثيات.");return;
+    }
+    retained.current={actor:view.actor,routeId:id,draft};
+    const c=new AbortController();active.current=c;setBusy(true);setMessage("");
     try{
-      await writeVerifiedAddress(command.actor,command.id,command.change,c.signal);
+      const result=await recoverAddress(view.actor,{id:draft.id,change},c.signal);
       if(c.signal.aborted)return;
-      retained.current=null;reload();
-    }catch(e){
-      if(c.signal.aborted)return;
-      if(e instanceof DshPublicError&&[400,404,409].includes(e.status)){
-        setPending(null);setMessage(e.status===409?"تغيّر العنوان لدى DSH. أعد قراءة العناوين قبل تعديل جديد.":"رفض DSH البيانات أو المدينة المختارة.");
-        if(e.status===409){retained.current=null;clear();}
-        else retained.current={actor:view.actor,routeId:id,draft,pending:null};
-      }else {
-        try{
-          const session=await verifyAddressSession(c.signal,command.actor);
-          admitExpiry(controller,Date.parse(session.sessionExpiresAt));
-          if(!c.signal.aborted)setMessage("لم تتأكد نتيجة الحفظ. أعد إرسال نفس العملية أو أعد قراءة العناوين للتحقق.");
-        }catch(error){if(!c.signal.aborted){discardOnDenial(error);clear();setMessage("لم تتأكد نتيجة الحفظ. أعد التحقق من الحساب ثم اقرأ العناوين.");}}
+      if("expiresAt" in result)admitExpiry(controller,result.expiresAt);
+      if(result.kind==="confirmed"||result.kind==="conflict"){
+        retained.current=null;
+        notice.current={actor:view.actor,message:result.kind==="confirmed"?"تم التحقق من حفظ العنوان لدى DSH.":"تغيّر العنوان لدى DSH؛ لم يثبت حفظ العملية السابقة."};
+        reload();
+      }else if(result.kind==="rejected"){
+        setPending(null);
+        if(result.status===409){
+          retained.current=null;notice.current={actor:view.actor,message:"تغيّر العنوان لدى DSH. أعد قراءة العناوين قبل تعديل جديد."};reload();
+        }else setMessage("رفض DSH البيانات أو المدينة المختارة.");
+      }else{
+        // Never guess which generation exists after a storage/transport failure.
+        // A fresh owner reconciliation also restores the correct draft scope.
+        notice.current={actor:view.actor,message:result.kind==="mismatch"?"البيانات تختلف عن عملية الحفظ الأصلية.":"لم تتأكد نتيجة الحفظ؛ جارٍ التحقق من العملية الأصلية."};
+        reload();
       }
+    }catch(error){
+      if(!c.signal.aborted){discardOnDenial(error);clear();setMessage("لم تتأكد نتيجة الحفظ. أعد التحقق من الحساب ثم اقرأ العناوين.");}
     }finally{if(active.current===c){active.current=null;setBusy(false);}}
   }
   const field=(name:keyof Pick<Draft,"label"|"details"|"latitude"|"longitude">,label:string,limit:number)=>
     draft?<TextInput key={name} accessibilityLabel={label} placeholder={label} placeholderTextColor={theme.colorSecondary}
-      value={draft[name]} maxLength={limit} editable={!busy&&!pending} onChangeText={value=>updateDraft(old=>old?{...old,[name]:value}:null)}
+      value={draft[name]} maxLength={limit} editable={!busy&&!recoveryBlocked} onChangeText={value=>updateDraft(old=>old?{...old,[name]:value}:null)}
       style={input}/>:null;
   return <SafeAreaView style={{flex:1,backgroundColor:theme.background}}>
     <ScrollView contentContainerStyle={{padding:16,gap:12,maxWidth:720,width:"100%",alignSelf:"center"}}>
@@ -198,22 +249,22 @@ export default function AddressesScreen() {
       {message?<Text accessibilityRole="alert" style={{color:theme.warningText}}>{message}</Text>:null}
       {!view?<Link href={{ pathname: "/login", params: { returnTo: "/addresses" } }} style={{color:theme.interactiveText}}>التحقق من الحساب</Link>:<>
         {view.items.length===0?<Text style={{color:theme.color}}>لا توجد عناوين مسجلة.</Text>:view.items.map(a=><Pressable key={a.id} accessibilityRole="button"
-          disabled={busy||!!pending} style={button} onPress={()=>{updateDraft(()=>toDraft(a));setMap(false);}}>
+          disabled={busy||!!pending||recoveryBlocked} style={button} onPress={()=>{updateDraft(()=>toDraft(a));setMap(false);}}>
           <Text style={{color:theme.color,fontWeight:"700"}}>{a.label}</Text><Text style={{color:theme.colorSecondary}}>{serviceCityLabel(a.cityId)} · {a.details}</Text>
         </Pressable>)}
-        {view.next?<Pressable accessibilityRole="button" disabled={busy||!!pending} style={button} onPress={()=>void more()}><Text style={{color:theme.interactiveText}}>المزيد من العناوين</Text></Pressable>:null}
-        <Pressable accessibilityRole="button" disabled={busy||!!pending} style={button} onPress={()=>{updateDraft(()=>fresh());setMap(false);}}><Text style={{color:theme.interactiveText}}>إضافة عنوان</Text></Pressable>
+        {view.next?<Pressable accessibilityRole="button" disabled={busy} style={button} onPress={()=>void more()}><Text style={{color:theme.interactiveText}}>المزيد من العناوين</Text></Pressable>:null}
+        <Pressable accessibilityRole="button" disabled={busy||!!pending||recoveryBlocked} style={button} onPress={()=>{updateDraft(()=>fresh());setMap(false);}}><Text style={{color:theme.interactiveText}}>إضافة عنوان</Text></Pressable>
         {draft?<View key={draft.id} style={{gap:10}}>
           <Text style={{color:theme.color,fontWeight:"700"}}>{draft.expectedVersion?"تعديل العنوان":"عنوان جديد"}</Text>
           <Text style={{color:theme.color}}>مدينة الخدمة</Text>
           {draft.cityId?<Text style={{color:theme.colorSecondary}}>المدينة المختارة: {serviceCityLabel(draft.cityId)}</Text>:null}
-          <ServiceCityScope origin={(process.env.EXPO_PUBLIC_DSH_API_URL ?? "")} currentCity={draft.cityId} disabled={busy||!!pending}
+          <ServiceCityScope origin={(process.env.EXPO_PUBLIC_DSH_API_URL ?? "")} currentCity={draft.cityId} disabled={busy||recoveryBlocked}
             onApply={city=>updateDraft(old=>old?{...old,cityId:city}:null)}/>
           {field("label","اسم العنوان",80)}{field("details","تفاصيل الوصول",300)}
           {field("latitude","خط العرض",24)}{field("longitude","خط الطول",24)}
-          {!pending?<Pressable testID="address-location-open" accessibilityRole="button" accessibilityState={{expanded:map}} disabled={busy} style={button} onPress={()=>setMap(v=>!v)}><Text style={{color:theme.interactiveText}}>{map?"إغلاق محدد الموقع":Platform.OS==="web"?"تحديد الموقع الحالي":"اختيار الموقع على الخريطة"}</Text></Pressable>:null}
-          {map&&!pending?<View style={Platform.OS==="web"?undefined:{height:460}}><AddressEditor key={JSON.stringify([draft.id,draft.latitude,draft.longitude])} initialPin={parseDraftCoordinates(draft.latitude,draft.longitude)} onSelect={pin=>{updateDraft(old=>old?{...old,latitude:String(pin.latitude),longitude:String(pin.longitude)}:null);setMap(false);}}/></View>:null}
-          <Pressable accessibilityRole="button" disabled={busy||(!pending&&!toChange(draft))} style={button} onPress={()=>void save()}>
+          {!recoveryBlocked?<Pressable testID="address-location-open" accessibilityRole="button" accessibilityState={{expanded:map}} disabled={busy} style={button} onPress={()=>setMap(v=>!v)}><Text style={{color:theme.interactiveText}}>{map?"إغلاق محدد الموقع":Platform.OS==="web"?"تحديد الموقع الحالي":"اختيار الموقع على الخريطة"}</Text></Pressable>:null}
+          {map&&!recoveryBlocked?<View style={Platform.OS==="web"?undefined:{height:460}}><AddressEditor key={JSON.stringify([draft.id,draft.latitude,draft.longitude])} initialPin={parseDraftCoordinates(draft.latitude,draft.longitude)} onSelect={pin=>{updateDraft(old=>old?{...old,latitude:String(pin.latitude),longitude:String(pin.longitude)}:null);setMap(false);}}/></View>:null}
+          <Pressable accessibilityRole="button" disabled={busy||recoveryBlocked||!toChange(draft)} style={button} onPress={()=>void save()}>
             <Text style={{color:theme.interactiveText}}>{busy?"جارٍ التحقق…":pending?"إعادة نفس الحفظ":"حفظ لدى DSH"}</Text>
           </Pressable>
         </View>:null}
