@@ -6,7 +6,8 @@ import { identityOperations } from "@bthwani/identity";
 import { GET as getEstimate } from "../../../app/api/customer-auth/cart-estimate+api.ts";
 import { GET as getCart, PUT as putCart } from "../../../app/api/customer-auth/cart+api.ts";
 import { customerCookieName } from "../access/customer-session-cookie.ts";
-import { pendingCartChange } from "./cart-session.ts";
+import { cartRecoveryFixture } from "./cart-recovery-test-support.mjs";
+import { createCartRecovery } from "./cart-session.ts";
 import { readVerifiedCart, readVerifiedCartMerchandiseEstimate, replaceVerifiedCart } from "./cart-transport.web.ts";
 import { createCartTransport } from "./cart-transport-core.ts";
 
@@ -22,6 +23,7 @@ const estimate = { actorId, storeId, cartVersion: 1, lines: [{ offerId: "offer-a
 const session = () => ({ actorId, role: "customer", sessionExpiresAt: new Date(Date.now() + 120000).toISOString() });
 const json = (value, status = 200) => Response.json(value, { status, headers: { "Cache-Control": "no-store" } });
 const signal = () => AbortSignal.timeout(5000);
+const readPending = (port, actor, store) => createCartRecovery(port).read(actor, store, signal(), async pending => pending);
 function request(method = "GET", path = route + "?storeId=store-a", body, extra = {}) {
   return new Request(browser + path, { method, headers: {
     Host: new URL(browser).host, Origin: browser, "Sec-Fetch-Site": "same-origin", Cookie: customerCookieName(cookieOwner()) + "=" + token + "|" + encodeURIComponent(cookieOwner()) + "|" + encodeURIComponent(actorId),
@@ -88,9 +90,13 @@ test("cart routes reject foreign context and malformed input, never admit revoke
 });
 test("browser recovers the exact uncertain command, refuses a different command while retained", async t => {
   const state = await owners(t);
-  const old = Object.getOwnPropertyDescriptor(globalThis, "navigator");
-  Object.defineProperty(globalThis, "navigator", { configurable: true, value: { locks: { request: (_name, _options, run) => run() } } });
-  t.after(() => { if (old) Object.defineProperty(globalThis, "navigator", old); else delete globalThis.navigator; });
+  const { port, storage } = cartRecoveryFixture();
+  const old = Object.getOwnPropertyDescriptor(globalThis, "window");
+  Object.defineProperty(globalThis, "window", { configurable: true, value: {
+    localStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value), removeItem: key => storage.delete(key) },
+    navigator: { locks: { request: (key, options, run) => port.lock(key, options.signal, run) } },
+  } });
+  t.after(() => { if (old) Object.defineProperty(globalThis, "window", old); else delete globalThis.window; });
   const realFetch = globalThis.fetch;
   const admittedSession = session();
   const expiresAt = Date.parse(admittedSession.sessionExpiresAt);
@@ -107,15 +113,17 @@ test("browser recovers the exact uncertain command, refuses a different command 
   assert.deepEqual(await readVerifiedCartMerchandiseEstimate(storeId, 1, actorId, signal()), { kind: "ready", estimate, expiresAt });
   state.fail(503);
   await assert.rejects(replaceVerifiedCart(storeId, change, actorId, signal()), e => e instanceof DshCartError && e.code === "OPERATION_RESULT_UNKNOWN");
-  assert.deepEqual(pendingCartChange(actorId, storeId), change);
+  state.fail(0);
+  assert.deepEqual((await readVerifiedCart(storeId, signal())).pending, change);
   await assert.rejects(replaceVerifiedCart(storeId, { ...change, operationId: "cart-test-0002" }, actorId, signal()), e => e instanceof DshCartError && e.code === "CART_PENDING_RECONCILIATION");
   state.fail(0);
   assert.deepEqual(await replaceVerifiedCart(storeId, change, actorId, signal()), { ...receipt, expiresAt });
-  assert.equal(pendingCartChange(actorId, storeId), undefined);
+  assert.equal((await readVerifiedCart(storeId, signal())).pending, undefined);
   assert.deepEqual(state.calls.filter(c => c[0] === "PUT").map(c => c[2]), [change, change]);
 });
 
-test("transport admission and cancellation before dispatch do not retain a new command", async () => {
+test("transport admission failure retires fresh operation and cancellation fails closed", async () => {
+  const { port } = cartRecoveryFixture();
   const actor = "customer-transport-preflight";
   const store = "store-b";
   const admit = async () => ({ enabled: true, session: { ...session(), actorId: actor } });
@@ -123,9 +131,9 @@ test("transport admission and cancellation before dispatch do not retain a new c
   const transport = createCartTransport({
     admit, cart: unexpected, estimate: unexpected,
     replace: async () => { throw new DshCartError(503, "OWNER_UNAVAILABLE"); },
-  });
+  }, port);
   await assert.rejects(transport.replaceVerifiedCart(store, change, actor, signal()), { code: "OWNER_UNAVAILABLE" });
-  assert.equal(pendingCartChange(actor, store), undefined);
+  assert.equal(await readPending(port, actor, store), undefined);
   const controller = new AbortController();
   let resume;
   const waiting = new Promise(resolve => { resume = resolve; });
@@ -138,11 +146,10 @@ test("transport admission and cancellation before dispatch do not retain a new c
       try { dispatch(); } catch (error) { late = error; }
       throw new Error("no owner call");
     },
-  });
+  }, port);
   await assert.rejects(cancelled.replaceVerifiedCart(store, change, actor, controller.signal));
-  assert.equal(pendingCartChange(actor, store), undefined);
   resume();
-  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(await readPending(port, actor, store), change);
   assert.ok(late);
 });
 
@@ -167,6 +174,7 @@ test("owner read denial is unavailable while Identity remains admitted; revocati
 });
 
 test("cart and estimate readbacks distinguish Identity from failed owner exchanges", async () => {
+  const { port } = cartRecoveryFixture();
   for (const kind of ["cart", "estimate"]) {
     for (const status of [401, 403, 503]) {
       for (const [after, expected] of [
@@ -180,7 +188,7 @@ test("cart and estimate readbacks distinguish Identity from failed owner exchang
         const transport = createCartTransport({
           admit: async () => ++admissions === 1 ? { enabled: true, session: session() } : after,
           cart: fail, estimate: fail, replace: async () => assert.fail("unexpected write"),
-        });
+        }, port);
         const result = kind === "cart" ? await transport.readVerifiedCart(storeId, signal())
           : await transport.readVerifiedCartMerchandiseEstimate(storeId, 1, actorId, signal());
         assert.deepEqual(result, { kind: expected }, kind + "/" + status);
@@ -190,6 +198,7 @@ test("cart and estimate readbacks distinguish Identity from failed owner exchang
   }
 });
 test("cart, estimate and replacement preserve the earlier verified Identity expiry", async () => {
+  const { port } = cartRecoveryFixture();
   const before = new Date(Date.now() + 60000).toISOString();
   const after = new Date(Date.now() + 30000).toISOString();
   for (const pair of [[before, after], [after, before]]) {
@@ -199,7 +208,7 @@ test("cart, estimate and replacement preserve the earlier verified Identity expi
       cart: async () => cart,
       estimate: async () => estimate,
       replace: async (_store, _actor, _change, _signal, dispatch) => { dispatch(); return receipt; },
-    });
+    }, port);
     const expiresAt = Date.parse(after);
     assert.deepEqual(await transport.readVerifiedCart(storeId, signal()), { kind: "ready", cart, expiresAt });
     assert.deepEqual(await transport.readVerifiedCartMerchandiseEstimate(storeId, 1, actorId, signal()), { kind: "ready", estimate, expiresAt });
@@ -208,6 +217,7 @@ test("cart, estimate and replacement preserve the earlier verified Identity expi
 });
 
 test("expired and malformed Identity evidence fails closed before owner dispatch", async t => {
+  const { port } = cartRecoveryFixture();
   t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-01T00:00:00Z") });
   const actor = "customer-cart-expiry";
   const good = { actorId: actor, role: "customer", sessionExpiresAt: "2026-12-01T00:01:00Z" };
@@ -216,10 +226,10 @@ test("expired and malformed Identity evidence fails closed before owner dispatch
     { ...good, sessionExpiresAt: "2026-12-01T00:00:00Z" }]) {
     const transport = createCartTransport({
       admit: async () => ({ enabled: true, session: value }), cart: unread, estimate: unread, replace: unread,
-    });
+    }, port);
     assert.deepEqual(await transport.readVerifiedCart(storeId, signal()), { kind: "signed-out" });
     await assert.rejects(transport.replaceVerifiedCart(storeId, change, actor, signal()), { code: "UNAUTHORIZED" });
-    assert.equal(pendingCartChange(actor, storeId), undefined);
+    assert.equal(await readPending(port, actor, storeId), undefined);
   }
   const first = { ...good, sessionExpiresAt: "2026-12-01T00:00:01Z" };
   let calls = 0;
@@ -232,20 +242,20 @@ test("expired and malformed Identity evidence fails closed before owner dispatch
       t.mock.timers.setTime(Date.parse("2026-12-01T00:00:02Z"));
       return { ...receipt, cart: { ...receipt.cart, actorId: actor } };
     },
-  });
+  }, port);
   assert.deepEqual(await transport.readVerifiedCart(storeId, signal()), { kind: "signed-out" });
   t.mock.timers.setTime(Date.parse("2026-12-01T00:00:00Z"));
   await assert.rejects(transport.replaceVerifiedCart(storeId, change, actor, signal()), { code: "OPERATION_RESULT_UNKNOWN" });
-  assert.deepEqual(pendingCartChange(actor, storeId), change);
+  assert.deepEqual(await readPending(port, actor, storeId), change);
   const recovery = createCartTransport({
     admit: async () => ({ enabled: true, session: good }), cart: unread, estimate: unread,
     replace: async (_store, _actor, _change, _signal, dispatch) => {
       dispatch();
       return { ...receipt, cart: { ...receipt.cart, actorId: actor }, replay: true };
     },
-  });
+  }, port);
   assert.equal((await recovery.replaceVerifiedCart(storeId, change, actor, signal())).replay, true);
-  assert.equal(pendingCartChange(actor, storeId), undefined);
+  assert.equal(await readPending(port, actor, storeId), undefined);
 });
 
 test("cart command admits all twenty full escaped offer IDs without weakening rejection", async t => {

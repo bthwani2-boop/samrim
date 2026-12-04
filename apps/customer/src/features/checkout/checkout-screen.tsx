@@ -61,7 +61,7 @@ export default function CheckoutScreen() {
         if (view.kind === "signed-out") draftCache.current = null;
         if (view.kind === "ready") {
           const scope = JSON.stringify([view.cart.actorId, view.cart.storeId, view.cart.version]);
-          if (view.cart.storeId !== storeId || !view.cart.lines.length || !view.cart.lines.every(line => line.previewAvailable)) {
+          if (view.pending || view.cart.storeId !== storeId || !view.cart.lines.length || !view.cart.lines.every(line => line.previewAvailable)) {
             draftCache.current = null;
           } else {
             const draft = draftCache.current?.scope === scope ? draftCache.current.draft : undefined;
@@ -69,7 +69,7 @@ export default function CheckoutScreen() {
           }
         }
         setResult({ scope, storeId, view });
-        if (view.kind !== "ready") return;
+        if (view.kind !== "ready" || view.pending) return;
         const actorId = view.cart.actorId;
         const cartVersion = view.cart.version;
         // This is the DSH-owned, version-bound merchandise read, not a
@@ -136,6 +136,7 @@ export default function CheckoutScreen() {
   // readVerifiedCart independently verifies Identity before and after each DSH read.
   const view = result && result.scope === displayScope.current && result.storeId === storeId ? result.view : null;
   const cart = view?.kind === "ready" && view.cart.storeId === storeId && displayScope.current?.isCurrent() ? view.cart : null;
+  const pending = view?.kind === "ready" && cart ? view.pending : undefined;
   const preview = cart ? summarizeCartPreview(cart.lines) : null;
   const currentFunding = cart && funding && funding.scope === displayScope.current && funding.storeId === storeId && funding.actorId === cart.actorId
     ? funding.proof : null;
@@ -181,6 +182,8 @@ export default function CheckoutScreen() {
           <Text accessibilityRole="alert" style={{ color: theme.warningText }}>
             تعذر التحقق من السلة لدى Identity أو DSH. لا توجد أسعار معتمدة حاليًا.
           </Text>
+        ) : pending ? (
+          <Text accessibilityRole="alert" style={{ color: theme.warningText }}>تحقق من نتيجة آخر تعديل في سلة المتجر قبل متابعة مراجعة الطلب.</Text>
         ) : cart.lines.length === 0 ? (
           <Text accessibilityLiveRegion="polite" style={{ color: theme.color }}>
             السلة فارغة؛ أضف عروضًا من صفحة المتجر أولًا.
@@ -298,7 +301,7 @@ export default function CheckoutScreen() {
             تأكيد الطلب والدفع غير متاحين
           </Text>
           <View style={{ gap: 10 }}>
-            {cart && cart.lines.length > 0 && cart.lines.every(line => line.previewAvailable) ? (
+            {cart && !pending && cart.lines.length > 0 && cart.lines.every(line => line.previewAvailable) ? (
               <CheckoutReviewForm key={JSON.stringify([cart.actorId, storeId, cart.version])}
                 actorId={cart.actorId} storeId={storeId} cartVersion={cart.version}
                 initialDraft={draftCache.current?.scope === JSON.stringify([cart.actorId, storeId, cart.version]) ? draftCache.current.draft : undefined}

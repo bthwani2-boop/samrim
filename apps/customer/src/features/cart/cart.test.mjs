@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { DshCartError } from "@bthwani/dsh";
-import { createCartDisplayLifetime, pendingCartChange, withPendingCartChange } from "./cart-session.ts";
+import { cartRecoveryFixture } from "./cart-recovery-test-support.mjs";
+import { createCartDisplayLifetime, createCartRecovery } from "./cart-session.ts";
 
 const command = () => ({
   operationId: "cart-original-001",
@@ -10,14 +11,19 @@ const command = () => ({
 });
 const unknown = () => new DshCartError(0, "OPERATION_RESULT_UNKNOWN");
 const unexpectedSend = async () => assert.fail("inadmissible command dispatched");
+const signal = () => new AbortController().signal;
+const readPending = (recovery, actor, store) => recovery.read(actor, store, signal(), async pending => pending);
+const sendPending = (recovery, actor, store, change, exchange) => recovery.send(actor, store, change, signal(), exchange);
 
 test("unknown result preserves immutable operation for exactly one Customer and Store", async () => {
+  const { port } = cartRecoveryFixture();
+  const recovery = createCartRecovery(port);
   const actor = "customer-a";
   const store = "store-a";
   const input = command();
   const original = structuredClone(input);
   const failure = unknown();
-  await assert.rejects(withPendingCartChange(actor, store, input, async (payload, dispatch) => {
+  await assert.rejects(sendPending(recovery, actor, store, input, async (payload, dispatch) => {
     dispatch();
     assert.ok(Object.isFrozen(payload));
     assert.ok(Object.isFrozen(payload.lines));
@@ -28,11 +34,11 @@ test("unknown result preserves immutable operation for exactly one Customer and 
   input.expectedVersion = 5;
   input.lines[0].quantity = 99;
   input.lines.push({ offerId: "offer-b", quantity: 1 });
-  const retained = pendingCartChange(actor, store);
+  const retained = await readPending(createCartRecovery(port), actor, store);
   assert.deepEqual(retained, original);
   assert.throws(() => { retained.lines[0].quantity = 5; }, TypeError);
-  assert.equal(pendingCartChange("customer-b", store), undefined);
-  assert.equal(pendingCartChange(actor, "store-b"), undefined);
+  assert.equal(await readPending(recovery, "customer-b", store), undefined);
+  assert.equal(await readPending(recovery, actor, "store-b"), undefined);
   for (const changed of [
     input,
     { ...original, operationId: "cart-different-001" },
@@ -42,97 +48,119 @@ test("unknown result preserves immutable operation for exactly one Customer and 
     { ...original, lines: [{ offerId: "offer-a", quantity: 4 }] },
     { ...original, lines: new Array(1) },
   ]) {
-    await assert.rejects(withPendingCartChange(actor, store, changed, unexpectedSend), {
+    await assert.rejects(sendPending(recovery, actor, store, changed, unexpectedSend), {
       code: "CART_PENDING_RECONCILIATION",
     });
-    assert.equal(pendingCartChange(actor, store), retained);
+    assert.deepEqual(await readPending(recovery, actor, store), retained);
   }
-  assert.deepEqual(await withPendingCartChange(actor, store, original, async (payload, dispatch) => {
+  assert.deepEqual(await sendPending(recovery, actor, store, original, async (payload, dispatch) => {
     dispatch();
-    assert.equal(payload, retained);
+    assert.deepEqual(payload, retained);
     return { replay: true };
   }), { replay: true });
-  assert.equal(pendingCartChange(actor, store), undefined);
+  assert.equal(await readPending(recovery, actor, store), undefined);
 });
 
-test("concurrent commands for the same scope cannot dispatch while independent scopes can", async () => {
-  const actor = "customer-concurrent";
-  const store = "store-a";
-  const change = command();
-  let finish;
-  const first = withPendingCartChange(actor, store, change,
-    (_payload, dispatch) => { dispatch(); return new Promise(resolve => { finish = resolve; }); });
+test("same scope serializes across controllers and rejects competing payload after uncertain dispatch", async () => {
+  const { port } = cartRecoveryFixture();
+  const recovery = createCartRecovery(port), resumed = createCartRecovery(port);
+  const actor = "customer-concurrent", store = "store-a", change = command();
+  let finish, entered;
+  const started = new Promise(resolve => { entered = resolve; });
+  const waiting = new Promise(resolve => { finish = resolve; });
+  const first = assert.rejects(sendPending(recovery, actor, store, change, async (_payload, dispatch) => {
+    dispatch(); entered(); await waiting; throw unknown();
+  }), { code: "OPERATION_RESULT_UNKNOWN" });
+  await started;
+  const second = assert.rejects(sendPending(resumed, actor, store, { ...change, operationId: "cart-competing-001" }, unexpectedSend), { code: "CART_PENDING_RECONCILIATION" });
   try {
-    await assert.rejects(withPendingCartChange(actor, store, change, unexpectedSend), {
-      code: "CART_PENDING_RECONCILIATION",
-    });
-    assert.deepEqual(pendingCartChange(actor, store), change);
     for (const [otherActor, otherStore] of [[actor, "store-b"], ["customer-other", store]]) {
-      assert.equal(await withPendingCartChange(otherActor, otherStore, change, async (_payload, dispatch) => { dispatch(); return "accepted"; }), "accepted");
-      assert.equal(pendingCartChange(otherActor, otherStore), undefined);
+      assert.equal(await sendPending(resumed, otherActor, otherStore, change, async (_payload, dispatch) => { dispatch(); return "accepted"; }), "accepted");
+      assert.equal(await readPending(resumed, otherActor, otherStore), undefined);
     }
-  } finally {
-    finish({ replay: false });
-    assert.deepEqual(await first, { replay: false });
-  }
-  assert.equal(pendingCartChange(actor, store), undefined);
+  } finally { finish(); }
+  await Promise.all([first, second]);
+  assert.deepEqual(await readPending(resumed, actor, store), change);
+  await sendPending(resumed, actor, store, change, async (_payload, dispatch) => { dispatch(); });
+  assert.equal(await readPending(recovery, actor, store), undefined);
 });
 
 test("uncertain or unauthorized failures retain the command; definitive owner rejection releases it", async () => {
+  const { port } = cartRecoveryFixture();
+  const recovery = createCartRecovery(port);
   for (const [status, code] of [[400, "INVALID_REQUEST"], [404, "STORE_OR_OFFER_NOT_AVAILABLE"],
     [409, "CART_VERSION_OR_OPERATION_CONFLICT"]]) {
     const actor = "customer-rejection";
     const store = "store-" + status;
     const change = { ...command(), lines: [] };
     for (const failure of [unknown(), new DshCartError(401, "UNAUTHORIZED"), new Error("lost response")]) {
-      await assert.rejects(withPendingCartChange(actor, store, change, async (_payload, dispatch) => {
+      await assert.rejects(sendPending(recovery, actor, store, change, async (_payload, dispatch) => {
         dispatch();
         throw failure;
       }), error => error === failure);
-      assert.deepEqual(pendingCartChange(actor, store), change);
+      assert.deepEqual(await readPending(recovery, actor, store), change);
     }
-    await assert.rejects(withPendingCartChange(actor, store, change, async (_payload, dispatch) => {
+    await assert.rejects(sendPending(recovery, actor, store, change, async (_payload, dispatch) => {
       dispatch();
       throw new DshCartError(status, code);
     }), { code });
-    assert.equal(pendingCartChange(actor, store), undefined);
-    assert.equal(await withPendingCartChange(actor, store, {
+    assert.equal(await readPending(recovery, actor, store), undefined);
+    assert.equal(await sendPending(recovery, actor, store, {
       ...change, operationId: "cart-next-001",
     }, async (_payload, dispatch) => { dispatch(); return "accepted"; }), "accepted");
-    assert.equal(pendingCartChange(actor, store), undefined);
+    assert.equal(await readPending(recovery, actor, store), undefined);
   }
 });
 
 test("invalid first command is rejected without opening a pending lease", async () => {
+  const { port } = cartRecoveryFixture();
+  const recovery = createCartRecovery(port);
   const actor = "customer-invalid";
   const store = "store-a";
-  await assert.rejects(withPendingCartChange(actor, store, {
+  await assert.rejects(sendPending(recovery, actor, store, {
     ...command(), lines: new Array(1),
   }, unexpectedSend), { code: "INVALID_REQUEST" });
-  assert.equal(pendingCartChange(actor, store), undefined);
+  assert.equal(await readPending(recovery, actor, store), undefined);
 });
 
 test("pre-dispatch failure cannot reserve a fresh command or release an uncertain command", async () => {
+  const { port } = cartRecoveryFixture();
+  const recovery = createCartRecovery(port);
   const actor = "customer-predispatch";
   const store = "store-a";
   const change = command();
   const refusal = new DshCartError(400, "INVALID_REQUEST");
   const preflight = async () => { throw refusal; };
-  await assert.rejects(withPendingCartChange(actor, store, change, preflight), { code: "INVALID_REQUEST" });
-  assert.equal(pendingCartChange(actor, store), undefined);
-  await assert.rejects(withPendingCartChange(actor, store, change, async (_payload, dispatch) => {
+  await assert.rejects(sendPending(recovery, actor, store, change, preflight), { code: "INVALID_REQUEST" });
+  assert.equal(await readPending(recovery, actor, store), undefined);
+  await assert.rejects(sendPending(recovery, actor, store, change, async (_payload, dispatch) => {
     dispatch();
     throw unknown();
   }), { code: "OPERATION_RESULT_UNKNOWN" });
-  await assert.rejects(withPendingCartChange(actor, store, change, preflight), { code: "INVALID_REQUEST" });
-  assert.deepEqual(pendingCartChange(actor, store), change);
-  await assert.rejects(withPendingCartChange(actor, store, change, async (_payload, dispatch) => {
+  await assert.rejects(sendPending(recovery, actor, store, change, preflight), { code: "INVALID_REQUEST" });
+  assert.deepEqual(await readPending(recovery, actor, store), change);
+  await assert.rejects(sendPending(recovery, actor, store, change, async (_payload, dispatch) => {
     dispatch();
     throw new DshCartError(409, "UNRECOGNIZED");
   }), { code: "UNRECOGNIZED" });
-  assert.deepEqual(pendingCartChange(actor, store), change);
-  await withPendingCartChange(actor, store, change, async (_payload, dispatch) => { dispatch(); });
-  assert.equal(pendingCartChange(actor, store), undefined);
+  assert.deepEqual(await readPending(recovery, actor, store), change);
+  await sendPending(recovery, actor, store, change, async (_payload, dispatch) => { dispatch(); });
+  assert.equal(await readPending(recovery, actor, store), undefined);
+});
+
+test("storage write and removal verification fail closed without replacing the operation", async () => {
+  const { port, storage } = cartRecoveryFixture();
+  const recovery = createCartRecovery(port);
+  const actor = "customer-storage", store = "store-a", change = command();
+  await assert.rejects(sendPending(createCartRecovery({ ...port, write: async () => {} }), actor, store, change, unexpectedSend), { code: "OWNER_UNAVAILABLE" });
+  await assert.rejects(sendPending(recovery, actor, store, change, async (_payload, dispatch) => { dispatch(); throw unknown(); }), { code: "OPERATION_RESULT_UNKNOWN" });
+  const [key] = storage.keys();
+  storage.set(key, "{broken");
+  await assert.rejects(readPending(recovery, actor, store), { code: "OWNER_UNAVAILABLE" });
+  await assert.rejects(sendPending(recovery, actor, store, change, unexpectedSend), { code: "OWNER_UNAVAILABLE" });
+  storage.set(key, JSON.stringify(change));
+  await assert.rejects(sendPending(createCartRecovery({ ...port, remove: async () => {} }), actor, store, change, async (_payload, dispatch) => { dispatch(); return "accepted"; }), { code: "OWNER_UNAVAILABLE" });
+  assert.deepEqual(await readPending(recovery, actor, store), change);
 });
 
 test("private cart lifetime hides and cancels at the earliest owner expiry before renewing", t => {

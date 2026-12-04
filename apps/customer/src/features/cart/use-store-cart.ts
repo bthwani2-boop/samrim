@@ -1,7 +1,7 @@
 import { type CustomerCart, type CustomerCartChange, DshCartError, type PublicOffer } from "@bthwani/dsh";
 import { randomUUID } from "expo-crypto";
 import { useCallback, useRef, useState } from "react";
-import { type CartDisplayScope, pendingCartChange } from "./cart-session";
+import type { CartDisplayScope } from "./cart-session";
 import { readVerifiedCart, replaceVerifiedCart } from "./cart-transport";
 import { useCartForeground } from "./use-cart-foreground";
 
@@ -10,12 +10,13 @@ type CartView = Readonly<{
   status: "idle" | "loading" | "ready" | "signed-out" | "unavailable";
   cart: CustomerCart | null;
   expiresAt: number | null;
+  pending: CustomerCartChange | undefined;
   busy: boolean;
   message: string;
 }>;
 
 function emptyView(storeId: string | undefined, status: CartView["status"], message = ""): CartView {
-  return { storeId, status, cart: null, expiresAt: null, busy: false, message };
+  return { storeId, status, cart: null, expiresAt: null, pending: undefined, busy: false, message };
 }
 
 export function useStoreCart(storeId: string | undefined) {
@@ -27,7 +28,7 @@ export function useStoreCart(storeId: string | undefined) {
   const displayScope = useRef<CartDisplayScope | null>(null);
   const view = snapshot === current.current && snapshot.storeId === storeId && (snapshot.expiresAt === null || displayScope.current?.isCurrent()) ? snapshot : emptyView(storeId, storeId ? "loading" : "idle");
   const { cart, status, busy, message } = view;
-  const pending = cart && pendingCartChange(cart.actorId, cart.storeId);
+  const pending = view.pending;
 
   const publish = useCallback((next: CartView) => {
     current.current = next;
@@ -51,7 +52,7 @@ export function useStoreCart(storeId: string | undefined) {
       void readVerifiedCart(currentStoreId, controller.signal).then(result => {
         if (controller.signal.aborted || read.current !== controller) return;
         if (result.kind === "ready" && result.cart.storeId === currentStoreId) {
-          if (scope.admitExpiry(result.expiresAt)) publish({ ...emptyView(currentStoreId, "ready"), cart: result.cart, expiresAt: result.expiresAt });
+          if (scope.admitExpiry(result.expiresAt)) publish({ ...emptyView(currentStoreId, "ready", message), cart: result.cart, expiresAt: result.expiresAt, pending: result.pending });
         } else {
           publish(emptyView(currentStoreId, result.kind === "signed-out" ? "signed-out" : "unavailable"));
         }
@@ -84,7 +85,7 @@ export function useStoreCart(storeId: string | undefined) {
     try {
       const result = await replaceVerifiedCart(cart.storeId, change, cart.actorId, controller.signal);
       if (!controller.signal.aborted && request.current === controller && displayScope.current?.admitExpiry(result.expiresAt)) {
-        publish({ ...sending, cart: result.cart, expiresAt: result.expiresAt, busy: false });
+        publish({ ...sending, cart: result.cart, expiresAt: result.expiresAt, pending: undefined, busy: false });
       }
     } catch (reason) {
       if (controller.signal.aborted || request.current !== controller) return;
@@ -97,12 +98,10 @@ export function useStoreCart(storeId: string | undefined) {
           refresh.current?.("تغيّرت السلة. جارٍ تحديثها من DSH.");
           break;
         case "STORE_OR_OFFER_NOT_AVAILABLE":
-          publish(emptyView(cart.storeId, "unavailable", "المنتج أو الكمية المطلوبة غير متاحة الآن."));
+          refresh.current?.("المنتج أو الكمية المطلوبة غير متاحة الآن.");
           break;
         default:
-          publish({ ...sending, busy: false, message: pendingCartChange(cart.actorId, cart.storeId)
-            ? "لم تتأكد نتيجة التعديل. تحقّق منها قبل تعديل السلة مرة أخرى."
-            : "تعذّر تحديث السلة. حاول مجددًا." });
+          refresh.current?.("لم تتأكد نتيجة التعديل. تحقّق من العملية الأصلية قبل تعديل السلة مرة أخرى.");
       }
     } finally {
       if (request.current === controller) request.current = null;
@@ -111,7 +110,7 @@ export function useStoreCart(storeId: string | undefined) {
 
   function adjust(offer: PublicOffer, direction: -1 | 1) {
     if (!cart || current.current !== view || request.current || read.current || offer.storeId !== cart.storeId || !offer.available ||
-      pendingCartChange(cart.actorId, cart.storeId)) return;
+      pending) return;
     const line = cart.lines.find(item => item.offerId === offer.id);
     if (line && line.variantId !== offer.variantId) return;
     const quantity = (line?.quantity ?? 0) + direction;

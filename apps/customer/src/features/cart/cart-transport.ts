@@ -5,6 +5,7 @@ import {
 import { isDevice } from "expo-device";
 import { Platform } from "react-native";
 import { readCustomerAdmission, withVerifiedNativeCustomerRead } from "../access/customer-session-transport";
+import { mutationRecoveryStorage } from "../mutation-recovery/recovery-storage";
 import { createCartTransport } from "./cart-transport-core";
 
 export type { CartReadState, MerchandiseEstimateReadState } from "./cart-transport-core";
@@ -38,4 +39,4 @@ export const { readVerifiedCart, readVerifiedCartMerchandiseEstimate, replaceVer
     dispatch();
     return replaceCurrentCustomerCart(owner, bearer, store, actor, change, signal);
   }, value => value.cart.actorId),
-});
+}, mutationRecoveryStorage);

@@ -3,6 +3,7 @@ import {
 } from "@bthwani/dsh";
 import { discardResponse, readBoundedJSON } from "@bthwani/http-json";
 import { readCustomerAdmission } from "../access/customer-session-transport.web.ts";
+import { mutationRecoveryStorage } from "../mutation-recovery/recovery-storage.web.ts";
 import { createCartTransport } from "./cart-transport-core.ts";
 
 export type { CartReadState, MerchandiseEstimateReadState } from "./cart-transport-core.ts";
@@ -44,4 +45,4 @@ export const { readVerifiedCart, readVerifiedCartMerchandiseEstimate, replaceVer
     value => parseCustomerCartMerchandiseEstimate(value, store, actor, version)),
   replace: (store, actor, change, signal, dispatch) => request(path(store), actor, signal,
     value => parseCustomerCartResult(value, store, actor, change), change, dispatch),
-});
+}, mutationRecoveryStorage);
