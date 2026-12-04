@@ -288,13 +288,21 @@ test("all isolated PostgreSQL stages require SCRAM for TCP and socket connection
   }
 });
 
-test("disposable container cleanup is single-owner, explicit and verified", () => {
-  const runner = readFileSync(new URL("../../tests/infra/verify-owner-postgres-ci.sh", import.meta.url), "utf8");
+test("fresh PostgreSQL fixture has bounded native lifetime and owned cleanup", () => {
   const fresh = readFileSync(new URL("../../tests/infra/verify-isolated-postgres.ps1", import.meta.url), "utf8");
-  for (const source of [runner, fresh]) assert.doesNotMatch(source, /--rm\b/);
-  assert.match(fresh, /\$container = Invoke-Docker @\('create'/);
-  assert.match(fresh, /Invoke-Docker @\('start',\$container\)/);
-  assert.match(fresh, /Invoke-Docker @\('rm','-f',\$container\)/);
+  assert.match(fresh, /\$fixtureCommand = @\('timeout','-s','TERM','-k','10','1800','docker-entrypoint\.sh','postgres'\)/);
+  assert.match(fresh, /\$container = Invoke-Docker \(@\('run','--detach','--rm','--name',\$name,'--network','none'/);
+  assert.match(fresh, /'--entrypoint','\/bin\/busybox',\$image\) \+ \$fixtureCommand\)/);
+  assert.match(fresh, /\$details\.HostConfig\.AutoRemove/);
+  assert.match(fresh, /function Find-DisposableFixture/);
+  assert.match(fresh, /function Read-DisposableFixture/);
+  assert.match(fresh, /function Remove-DisposableFixture/);
+  assert.match(fresh, /if \(\$creationAttempted\) \{ Remove-DisposableFixture \}/);
+  assert.doesNotMatch(fresh, /Invoke-Docker @\('(?:create|start)'/);
+});
+test("hosted disposable container cleanup is single-owner, explicit and verified", () => {
+  const runner = readFileSync(new URL("../../tests/infra/verify-owner-postgres-ci.sh", import.meta.url), "utf8");
+  assert.doesNotMatch(runner, /--rm\b/);
   const fixture = (mode, id = "a".repeat(64)) => run(
     'source tests/infra/verify-owner-postgres-ci.sh\n' +
     'GITHUB_RUN_ID=123; removed=no\n' +

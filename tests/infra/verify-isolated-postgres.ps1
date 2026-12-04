@@ -19,6 +19,9 @@ $name = "bthwani-fresh-pg-$nonce"
 $label = "com.bthwani.fresh-proof=$nonce"
 $container = $null
 $creationAttempted = $false
+# Bound the fixture to the hosted proof's 30-minute execution envelope.
+# Docker removes it on exit even if the initiating process is killed.
+$fixtureCommand = @('timeout','-s','TERM','-k','10','1800','docker-entrypoint.sh','postgres')
 # One ephemeral credential for the existing disposable development role fixture's
 # principals. No retained credential or application connection is used.
 $fixturePassword = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32)).ToLowerInvariant()
@@ -33,6 +36,52 @@ function Invoke-Docker([string[]]$Arguments) {
     $result = & docker --context $DockerContext @Arguments
     if ($LASTEXITCODE -ne 0) { throw "Native Docker failed: $($Arguments[0])" }
     return ($result -join [Environment]::NewLine).Trim()
+}
+function Find-DisposableFixture {
+    $id = Invoke-Docker @('ps','-aq','--no-trunc','--filter',"label=$label")
+    if (!$id) { return }
+    if ($id -cnotmatch '^[a-f0-9]{64}$' -or ($container -and $id -cne $container)) {
+        throw 'Disposable identity is ambiguous'
+    }
+    return $id
+}
+function Read-DisposableFixture([string]$Id) {
+    $details = (Invoke-Docker @('inspect',$Id)) | ConvertFrom-Json
+    if ($details.Id -cne $Id -or $details.Name -cne "/$name" -or
+        $details.Config.Labels.'com.bthwani.fresh-proof' -cne $nonce -or
+        !$details.HostConfig.AutoRemove -or $details.Path -cne '/bin/busybox' -or
+        ($details.Args -join [char]0) -cne ($fixtureCommand -join [char]0) -or
+        $details.HostConfig.NetworkMode -ne 'none' -or
+        @($details.HostConfig.PortBindings.PSObject.Properties).Count -gt 0 -or
+        $details.HostConfig.Binds -or !$details.HostConfig.Tmpfs.'/var/lib/postgresql' -or
+        @($details.Mounts | Where-Object Type -ne 'tmpfs').Count -ne 0) {
+        throw 'Disposable ownership, isolation or bounded lifetime not proven'
+    }
+    return $details
+}
+function Remove-DisposableFixture {
+    # Recover a lost run response by the unique nonce, not by a name prefix.
+    $id = Find-DisposableFixture
+    if (!$id) {
+        if ($container -and (Invoke-Docker @('ps','-aq','--no-trunc','--filter',"id=$container"))) {
+            throw 'Disposable label missing from the original container'
+        }
+        return
+    }
+    try {
+        $null = Read-DisposableFixture $id
+    } catch {
+        # Auto-removal may win the race with inspection. Only accept
+        # independently verified absence; never remove an unverified resource.
+        if ((Find-DisposableFixture) -or (Invoke-Docker @('ps','-aq','--no-trunc','--filter',"id=$id"))) { throw }
+        return
+    }
+    $null = & docker --context $DockerContext rm -f $id
+    $removeExit = $LASTEXITCODE
+    if ((Find-DisposableFixture) -or (Invoke-Docker @('ps','-aq','--no-trunc','--filter',"id=$id"))) {
+        throw "Disposable cleanup incomplete: $id"
+    }
+    if ($removeExit -ne 0) { Write-Warning 'Removal returned an error; exact disposable absence independently verified' }
 }
 function Add-NativePassEvidence([string]$Package,[string]$Test,[string]$Output) {
     if (!$Package -or $Package -match '\s') { throw 'Missing native Go package identity' }
@@ -313,21 +362,17 @@ try {
         $env:POSTGRES_PASSWORD = $fixturePassword
         $env:PGPASSWORD = $fixturePassword
         $creationAttempted = $true
-        $container = Invoke-Docker @('create','--name',$name,'--network','none',
+        $container = Invoke-Docker (@('run','--detach','--rm','--name',$name,'--network','none',
             '--tmpfs','/var/lib/postgresql:rw,size=536870912','--label',$label,'--pull',$pullPolicy,
             '--env','POSTGRES_INITDB_ARGS=--auth-local=scram-sha-256 --auth-host=scram-sha-256','--env','POSTGRES_HOST_AUTH_METHOD=scram-sha-256',
-            '--env','POSTGRES_PASSWORD','--env','PGPASSWORD','--env',"POSTGRES_USER=$admin",'--env','POSTGRES_DB=postgres',$image)
+            '--env','POSTGRES_PASSWORD','--env','PGPASSWORD','--env',"POSTGRES_USER=$admin",'--env','POSTGRES_DB=postgres',
+            '--entrypoint','/bin/busybox',$image) + $fixtureCommand)
     } finally {
         $env:POSTGRES_PASSWORD = $previousPostgresPassword
         $env:PGPASSWORD = $previousPgPassword
     }
     if ($container -cnotmatch '^[a-f0-9]{64}$') { throw 'Unknown disposable container identity' }
-    $null = Invoke-Docker @('start',$container)
-    $details = (Invoke-Docker @('inspect',$container)) | ConvertFrom-Json
-    if ($details.Id -cne $container -or $details.Config.Labels.'com.bthwani.fresh-proof' -cne $nonce -or
-        $details.HostConfig.NetworkMode -ne 'none' -or @($details.HostConfig.PortBindings.PSObject.Properties).Count -gt 0 -or
-        $details.HostConfig.Binds -or !$details.HostConfig.Tmpfs.'/var/lib/postgresql' -or
-        @($details.Mounts | Where-Object Type -ne 'tmpfs').Count -ne 0) { throw 'Disposable isolation not proven' }
+    $details = Read-DisposableFixture $container
     if ($details.Image -cne (Invoke-Docker @('image','inspect',$image,'--format','{{.Id}}'))) { throw 'Image identity mismatch' }
     $ready = $false
     for ($attempt=0;$attempt -lt 45;$attempt++) {
@@ -570,21 +615,7 @@ GRANT SELECT ON $dshSchema.public_revision,$dshSchema.service_cities TO bthwani_
     Write-Output 'PG_FRESH_WLT_BASELINE=PASS dedicated_database=yes scoped_runtime=yes sandbox_dormant=yes'
 } finally {
     try {
-        if ($container -cmatch '^[a-f0-9]{64}$') {
-            $present = Invoke-Docker @('ps','-aq','--no-trunc','--filter',"id=$container")
-            if ($present) {
-                if ($present -cne $container -or
-                    (Invoke-Docker @('inspect',$container,'--format','{{.Id}} {{index .Config.Labels "com.bthwani.fresh-proof"}}')) -cne "$container $nonce") {
-                    throw 'Disposable ownership not proven; no cleanup attempted'
-                }
-                # Explicit removal is synchronous; no automatic-removal race.
-                $null = Invoke-Docker @('rm','-f',$container)
-                if (Invoke-Docker @('ps','-aq','--no-trunc','--filter',"id=$container")) { throw "Disposable cleanup incomplete: $container" }
-            }
-        }
-        if ($creationAttempted -and (Invoke-Docker @('ps','-aq','--no-trunc','--filter',"label=$label"))) {
-            throw "Disposable cleanup incomplete: $name"
-        }
+        if ($creationAttempted) { Remove-DisposableFixture }
     } finally {
         if ([IO.File]::Exists($binary)) { [IO.File]::Delete($binary) }
         if ([IO.File]::Exists($cartBinary)) { [IO.File]::Delete($cartBinary) }

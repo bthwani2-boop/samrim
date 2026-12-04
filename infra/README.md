@@ -507,7 +507,11 @@ and restore scope, not acceptance of the persistent serving project.
 The fresh baseline, restricted ACL, restore and connection matrix use the
 same PowerShell proof in both local development and hosted CI. The local
 proof also runs the native Cart test; hosted CI executes it once in the
-measured owner integration runner.
+measured owner integration runner. The fresh PostgreSQL fixture has a native
+30-minute lifetime (the hosted proof job's execution envelope) and Docker
+auto-removal, even if the initiating process is forcibly terminated. Normal
+cleanup verifies the exact nonce, identity and isolation and confirms absence;
+it never deletes by a shared name prefix or touches retained storage.
 
 Follow the [repository CI operating guide](../README.md) for current
 automatic and manual check scopes. A development push validates source
