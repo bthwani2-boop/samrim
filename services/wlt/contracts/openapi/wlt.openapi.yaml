@@ -10,6 +10,8 @@ paths:
     $ref: './paths/wallets.yaml#/paths/~1v1~1wallets~1me'
   /v1/captains/me/personal-funding:
     $ref: './paths/wallets.yaml#/paths/~1v1~1captains~1me~1personal-funding'
+  /v1/captains/me/personal-funding/transactions:
+    $ref: './paths/wallets.yaml#/paths/~1v1~1captains~1me~1personal-funding~1transactions'
   /v1/wallets/me/transactions:
     $ref: './paths/wallets.yaml#/paths/~1v1~1wallets~1me~1transactions'
   /v1/wallets/me/order-payment-allocations/{checkoutID}:
@@ -83,7 +85,7 @@ components:
         postedPersonalFundingYer:
           $ref: '#/components/schemas/NonnegativeAggregateYer'
           description: Exact posted personal funding only; not available COD coverage, earnings, or withdrawal entitlement.
-    CustomerFundingTransaction:
+    FundingTransaction:
       type: object
       additionalProperties: false
       required: [fundingId, amountYer, postedAt]
@@ -103,7 +105,7 @@ components:
           type: string
           pattern: '^[A-Za-z0-9._-]{8,128}$'
           description: Original posting ID when this entry reverses isolated sandbox funding.
-    CustomerFundingHistory:
+    FundingHistory:
       type: object
       additionalProperties: false
       required: [actorId, currency, items, hasMore, nextCursor]
@@ -113,7 +115,7 @@ components:
         items:
           type: array
           maxItems: 10
-          items: { $ref: '#/components/schemas/CustomerFundingTransaction' }
+          items: { $ref: '#/components/schemas/FundingTransaction' }
         hasMore: { type: boolean }
         nextCursor:
           description: Canonical keyset cursor for older posted transactions; null at the end.

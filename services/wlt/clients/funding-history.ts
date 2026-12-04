@@ -2,7 +2,7 @@ import { isIdentityActorId } from "@bthwani/identity";
 import { WltReadError } from "./errors.ts";
 import { wltOperations } from "./generated/wlt-operations.ts";
 import { readOwner } from "./transport.ts";
-import type { CustomerFundingHistory, CustomerFundingTransaction } from "./types.ts";
+import type { FundingHistory, FundingTransaction } from "./types.ts";
 import { exactArray, exactRecord, fundingIdValid, int64YerValid, postgresUtcInstant } from "./validation.ts";
 
 type FundingKey = Readonly<{ timestamp: string; fundingId: string }>;
@@ -63,7 +63,7 @@ function decodeCursor(cursor: unknown, status: 400 | 502): FundingKey {
   return key;
 }
 
-function admitTransaction(value: unknown): { transaction: CustomerFundingTransaction; key: FundingKey } {
+function admitTransaction(value: unknown): { transaction: FundingTransaction; key: FundingKey } {
   const entry = exactRecord(value, ["fundingId", "amountYer", "postedAt"], ["reversesFundingId"]);
   const { fundingId, amountYer, postedAt } = entry;
   const key = fundingKey(postedAt, fundingId);
@@ -79,8 +79,8 @@ function admitTransaction(value: unknown): { transaction: CustomerFundingTransac
 
 // One relationship rule for wire pages and the accumulated Customer history.
 // A partial history may omit the original, a complete history may not.
-function assertFundingRelationships(items: readonly CustomerFundingTransaction[], complete: boolean): void {
-  const byID = new Map<string, CustomerFundingTransaction>();
+function assertFundingRelationships(items: readonly FundingTransaction[], complete: boolean): void {
+  const byID = new Map<string, FundingTransaction>();
   const reversed = new Set<string>();
   for (const item of items) {
     if (byID.has(item.fundingId)) throw new WltReadError(502);
@@ -109,7 +109,7 @@ function assertFundingRelationships(items: readonly CustomerFundingTransaction[]
 }
 
 // One sequence admission for bounded owner pages and accumulated history.
-function admitHistory(value: unknown, boundary: FundingKey | null, accumulated: boolean): CustomerFundingHistory {
+function admitHistory(value: unknown, boundary: FundingKey | null, accumulated: boolean): FundingHistory {
   const { actorId, currency, items: rawItems, hasMore, nextCursor } =
     exactRecord(value, ["actorId", "currency", "items", "hasMore", "nextCursor"]);
   if (!isIdentityActorId(actorId) || currency !== "YER" || typeof hasMore !== "boolean") throw new WltReadError(502);
@@ -118,7 +118,7 @@ function admitHistory(value: unknown, boundary: FundingKey | null, accumulated: 
     ? typeof nextCursor !== "string" || entries.length === 0 || entries.length % 10 !== 0
     : nextCursor !== null) throw new WltReadError(502);
 
-  const items: CustomerFundingTransaction[] = [];
+  const items: FundingTransaction[] = [];
   let previous = boundary;
   for (const raw of entries) {
     const { transaction, key } = admitTransaction(raw);
@@ -137,7 +137,7 @@ function admitHistory(value: unknown, boundary: FundingKey | null, accumulated: 
 // lookahead proves an older immutable entry exists; an empty response to that
 // known cursor contradicts the prior evidence, even if a standalone cursor
 // request may legitimately return an empty page.
-export function mergeCustomerFundingHistory(current: CustomerFundingHistory, next: CustomerFundingHistory): CustomerFundingHistory {
+export function mergeFundingHistory(current: FundingHistory, next: FundingHistory): FundingHistory {
   const prefix = admitHistory(current, null, true);
   if (!prefix.hasMore || prefix.nextCursor === null) throw new WltReadError(502);
   const continuation = admitHistory(next, decodeCursor(prefix.nextCursor, 502), false);
@@ -148,25 +148,48 @@ export function mergeCustomerFundingHistory(current: CustomerFundingHistory, nex
   return { ...continuation, items };
 }
 
-function parsePage(value: unknown, boundary: FundingKey | null): CustomerFundingHistory {
+function parsePage(value: unknown, boundary: FundingKey | null): FundingHistory {
   const result = admitHistory(value, boundary, false);
   assertFundingRelationships(result.items, boundary === null && !result.hasMore);
   return result;
 }
 
-export function parseCustomerFundingHistory(value: unknown, requestedCursor?: string): CustomerFundingHistory {
+export function parseFundingHistory(value: unknown, requestedCursor?: string): FundingHistory {
   const boundary = requestedCursor === undefined ? null : decodeCursor(requestedCursor, 502);
   return parsePage(value, boundary);
 }
 
-export async function readCurrentCustomerWalletTransactions(
+export function sameFundingHistoryPage(a: FundingHistory, b: FundingHistory) {
+  return a.actorId === b.actorId && a.currency === b.currency &&
+    a.hasMore === b.hasMore && a.nextCursor === b.nextCursor &&
+    a.items.length === b.items.length && a.items.every((entry, index) => {
+      const other = b.items[index];
+      return other !== undefined && entry.fundingId === other.fundingId &&
+        entry.amountYer === other.amountYer && entry.postedAt === other.postedAt &&
+        entry.reversesFundingId === other.reversesFundingId;
+    });
+}
+
+async function readFundingHistory(
+  operation: typeof wltOperations.listCurrentCustomerWalletTransactions | typeof wltOperations.listCurrentCaptainPersonalFundingTransactions,
   origin: string, bearer: string, expectedActorId: string, signal: AbortSignal, cursor?: string,
-): Promise<CustomerFundingHistory> {
+): Promise<FundingHistory> {
   if (!isIdentityActorId(expectedActorId)) throw new WltReadError(400);
   const boundary = cursor === undefined ? null : decodeCursor(cursor, 400);
-  const operation = wltOperations.listCurrentCustomerWalletTransactions;
   const value = await readOwner(origin, bearer, operation.method, operation.path, signal, cursor);
   const history = parsePage(value, boundary);
   if (history.actorId !== expectedActorId) throw new WltReadError(502);
   return history;
+}
+
+export function readCurrentCustomerWalletTransactions(
+  origin: string, bearer: string, expectedActorId: string, signal: AbortSignal, cursor?: string,
+): Promise<FundingHistory> {
+  return readFundingHistory(wltOperations.listCurrentCustomerWalletTransactions, origin, bearer, expectedActorId, signal, cursor);
+}
+
+export function readCurrentCaptainPersonalFundingTransactions(
+  origin: string, bearer: string, expectedActorId: string, signal: AbortSignal, cursor?: string,
+): Promise<FundingHistory> {
+  return readFundingHistory(wltOperations.listCurrentCaptainPersonalFundingTransactions, origin, bearer, expectedActorId, signal, cursor);
 }

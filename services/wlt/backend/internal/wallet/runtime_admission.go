@@ -46,6 +46,7 @@ WITH
       ('customer_wallet_balances','v',true),
       ('customer_wallet_availability','v',true),
       ('customer_funding_history','v',true),
+      ('captain_funding_history','v',true),
       ('store_commercial_agreement_proposals','r',false),
       ('store_commercial_agreement_decisions','r',false),
       ('commercial_agreement_review_states','v',false),

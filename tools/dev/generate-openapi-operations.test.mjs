@@ -211,6 +211,7 @@ const retainedOperations = {
     ["getOperatorCommercialAgreementReview", "GET", "/v1/operators/stores/{storeID}/commercial-agreement"],
     ["getOwnedMerchantCommercialAgreementReview", "GET", "/v1/merchants/stores/{storeID}/commercial-agreement"],
     ["getWltDevelopmentHealth", "GET", "/health"],
+    ["listCurrentCaptainPersonalFundingTransactions", "GET", "/v1/captains/me/personal-funding/transactions"],
     ["listCurrentCustomerWalletTransactions", "GET", "/v1/wallets/me/transactions"],
     ["recordIsolatedFinanceAgreementDecision", "POST", "/v1/operators/stores/{storeID}/commercial-agreement/decisions"],
     ["recordIsolatedFinanceAgreementProposal", "POST", "/v1/operators/stores/{storeID}/commercial-agreement/proposals"],
@@ -312,7 +313,7 @@ test("WLT exact YER domains distinguish individual bigint amounts from aggregate
   const nonnegativeRef = "#/components/schemas/NonnegativeInt64Yer";
   const aggregateRef = "#/components/schemas/NonnegativeAggregateYer";
   const subscriptionRef = "#/components/schemas/AgreementSubscriptionAmountYer";
-  assert.equal(schemas.CustomerFundingTransaction.properties.amountYer.$ref, positiveRef);
+  assert.equal(schemas.FundingTransaction.properties.amountYer.$ref, positiveRef);
   assert.equal(schemas.OrderPaymentAllocation.properties.totalYer.$ref, positiveRef);
   for (const name of ["walletYer", "cashYer"]) {
     assert.equal(schemas.OrderPaymentAllocation.properties[name].$ref, nonnegativeRef);

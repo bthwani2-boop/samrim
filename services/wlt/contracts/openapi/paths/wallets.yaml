@@ -96,7 +96,7 @@ paths:
               schema: { type: string, const: no-store }
           content:
             application/json:
-              schema: { $ref: '../wlt.openapi.yaml#/components/schemas/CustomerFundingHistory' }
+              schema: { $ref: '../wlt.openapi.yaml#/components/schemas/FundingHistory' }
         '400':
           description: Request contained a body or query
           content:
@@ -105,6 +105,50 @@ paths:
         '401': { $ref: '../wlt.openapi.yaml#/components/responses/Unauthorized' }
         '403':
           description: The session does not carry the Customer role
+          content:
+            application/json:
+              schema: { $ref: '../wlt.openapi.yaml#/components/schemas/Error' }
+        '405':
+          description: This read-only wallet resource permits GET only
+          content:
+            application/json:
+              schema: { $ref: '../wlt.openapi.yaml#/components/schemas/Error' }
+        '503':
+          description: Identity or WLT could not verify the current transaction history
+          content:
+            application/json:
+              schema: { $ref: '../wlt.openapi.yaml#/components/schemas/Error' }
+
+  /v1/captains/me/personal-funding/transactions:
+    get:
+      operationId: listCurrentCaptainPersonalFundingTransactions
+      summary: Read a bounded page of the current Captain's posted personal funding history
+      description: Read-only isolated development projection of Captain personal funding credits and their reversals, not earnings, COD coverage or settlement. Identity is checked before and after the actor-scoped SQL read. The response excludes external provider identifiers; nextCursor permits older pages without choosing an account. Only a canonical cursor query is accepted; unknown keys and bodies are rejected.
+      security:
+        - OpaqueSession: []
+      parameters:
+        - name: cursor
+          in: query
+          required: false
+          description: Canonical base64url keyset cursor issued by WLT for an earlier page. Its UTC timestamp is an exact nonzero PostgreSQL microsecond instant in years 0001 through 9999; excess precision is rejected, never rounded.
+          schema: { type: string, minLength: 20, maxLength: 240 }
+      responses:
+        '200':
+          description: Bounded posted funding page for the current Captain only
+          headers:
+            Cache-Control:
+              schema: { type: string, const: no-store }
+          content:
+            application/json:
+              schema: { $ref: '../wlt.openapi.yaml#/components/schemas/FundingHistory' }
+        '400':
+          description: Request contained a body or query
+          content:
+            application/json:
+              schema: { $ref: '../wlt.openapi.yaml#/components/schemas/Error' }
+        '401': { $ref: '../wlt.openapi.yaml#/components/responses/Unauthorized' }
+        '403':
+          description: The session does not carry the Captain role
           content:
             application/json:
               schema: { $ref: '../wlt.openapi.yaml#/components/schemas/Error' }

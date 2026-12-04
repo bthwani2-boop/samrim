@@ -4,7 +4,7 @@ import { createServer } from "node:http";
 import test from "node:test";
 import {
   isolatedNativeWltOrigin,
-  parseCustomerFundingHistory,
+  parseFundingHistory,
   parseCustomerOrderPaymentReadback,
   parseCustomerWalletBalance,
   readCurrentCustomerOrderPaymentAllocation,
@@ -71,9 +71,9 @@ test("all financial read projections reject substituted required fields", () => 
   const history = { actorId, currency: "YER", items: [entry], hasMore: false, nextCursor: null };
   for (const [original, parser] of [
     [balance, parseCustomerWalletBalance],
-    [history, parseCustomerFundingHistory],
+    [history, parseFundingHistory],
     [result, parse],
-    [entry, (value) => parseCustomerFundingHistory({ ...history, items: [value] })],
+    [entry, (value) => parseFundingHistory({ ...history, items: [value] })],
     [allocation, (value) => parse({ ...result, allocation: value })],
   ]) {
     assert.deepEqual(parser(original), parser({ ...original }));

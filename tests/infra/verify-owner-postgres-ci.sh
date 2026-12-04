@@ -567,7 +567,7 @@ SQL
   local relation
   # Required owner relations must exist even if both compared databases are empty.
   for relation in wallet_funding_journal wallet_funding_entries wallet_funding_balances captain_personal_funding_balances customer_wallet_balances \
-    customer_funding_history store_commercial_agreement_proposals store_commercial_agreement_decisions \
+    customer_funding_history captain_funding_history store_commercial_agreement_proposals store_commercial_agreement_decisions \
     commercial_agreement_review_states latest_commercial_agreement_reviews \
     order_payment_allocations order_payment_releases customer_wallet_availability customer_order_payment_readback; do
     if ! grep -Fq -- "\"relation\": \"$relation\"" "$destination"; then
@@ -698,6 +698,12 @@ verify_wlt_restoration() {
        FROM wlt.wallet_funding_entries WHERE beneficiary_role='captain';"
     wlt_expect bthwani_wlt_runtime "$db" captain-history-isolation '0' \
       "SELECT count(*) FROM wlt.customer_funding_history WHERE funding_id LIKE '%captain-personal-%';"
+    wlt_expect bthwani_wlt_runtime "$db" captain-history-read '3:29' \
+      "SELECT count(*) || ':' || sum(CASE WHEN reverses_funding_id IS NULL THEN amount_yer ELSE -amount_yer END)
+       FROM wlt.captain_funding_history WHERE actor_id='wallet-two';"
+    wlt_expect bthwani_wlt_runtime "$db" customer-history-excluded-from-captain '0' \
+      "SELECT count(*) FROM wlt.captain_funding_history WHERE funding_id NOT LIKE '%captain-personal-%';"
+    wlt_expect_denied bthwani_wlt_runtime "$db" captain-history-write 'DELETE FROM wlt.captain_funding_history;'
     wlt_expect bthwani_wlt_runtime "$db" captain-personal-funding-read 'wallet-two:29' \
       "SELECT string_agg(actor_id || ':' || balance_yer, ',' ORDER BY actor_id) FROM wlt.captain_personal_funding_balances;"
     wlt_expect_denied bthwani_wlt_runtime "$db" private-role-balances 'SELECT * FROM wlt.wallet_funding_balances;'

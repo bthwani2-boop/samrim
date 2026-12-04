@@ -372,6 +372,7 @@ test("every WLT owner read rejects ambiguous JSON documents across whole and fra
   const paths = [
     "/v1/wallets/me",
     "/v1/wallets/me/transactions",
+    "/v1/captains/me/personal-funding/transactions",
     "/v1/wallets/me/order-payment-allocations/checkout-0001",
     "/v1/merchants/stores/store-a/commercial-agreement",
     "/v1/operators/stores/store-a/commercial-agreement",
@@ -497,7 +498,7 @@ test("all WLT reads require primitive connection fields without coercion or disp
   assert.equal(fetch.mock.callCount(), 0);
 });
 
-test("all nine WLT financial operations require the owner's authentication challenge", async () => {
+test("all ten WLT financial operations require the owner's authentication challenge", async () => {
   const sdk = await import("./index.ts");
   let challenge;
   let requests = 0;
@@ -523,6 +524,7 @@ test("all nine WLT financial operations require the owner's authentication chall
   const operations = [
     [() => sdk.readCurrentCustomerWallet(url, token, "wallet-one", signal()), false],
     [() => sdk.readCurrentCaptainPersonalFunding(url, token, "wallet-one", signal()), false],
+    [() => sdk.readCurrentCaptainPersonalFundingTransactions(url, token, "wallet-one", signal()), false],
     [() => sdk.readCurrentCustomerWalletTransactions(url, token, "wallet-one", signal()), false],
     [() => sdk.readCurrentCustomerOrderPaymentAllocation(url, token, "wallet-one", "checkout-0001", signal()), false],
     [() => sdk.readOperatorCommercialAgreementReview(url, token, "store-a", signal()), false],
@@ -555,7 +557,7 @@ test("all nine WLT financial operations require the owner's authentication chall
   }
 });
 
-test("all six WLT read operations require exact admitted rejection evidence", async () => {
+test("all seven WLT read operations require exact admitted rejection evidence", async () => {
   const sdk = await import("./index.ts");
   let current;
   let requests = 0;
@@ -578,6 +580,7 @@ test("all six WLT read operations require exact admitted rejection evidence", as
   const reads = [
     () => sdk.readCurrentCustomerWallet(url, token, "wallet-one", signal()),
     () => sdk.readCurrentCaptainPersonalFunding(url, token, "wallet-one", signal()),
+    () => sdk.readCurrentCaptainPersonalFundingTransactions(url, token, "wallet-one", signal()),
     () => sdk.readCurrentCustomerWalletTransactions(url, token, "wallet-one", signal()),
     () => sdk.readCurrentCustomerOrderPaymentAllocation(url, token, "wallet-one", "checkout-0001", signal()),
     () => sdk.readOperatorCommercialAgreementReview(url, token, "store-a", signal()),

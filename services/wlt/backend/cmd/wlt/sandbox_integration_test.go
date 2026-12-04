@@ -476,6 +476,14 @@ func verifyCaptainPersonalFunding(t *testing.T, ctx context.Context, owner, read
 	beforeHistory := string(readWallet(t, ctx, walletOrigin, customer, "/v1/wallets/me/transactions", 200))
 	readWallet(t, ctx, walletOrigin, captain, "/v1/wallets/me", 403)
 	readWallet(t, ctx, walletOrigin, customer, "/v1/captains/me/personal-funding", 403)
+	const historyPath = "/v1/captains/me/personal-funding/transactions"
+	readWallet(t, ctx, walletOrigin, captain, "/v1/wallets/me/transactions", 403)
+	readWallet(t, ctx, walletOrigin, customer, historyPath, 403)
+	readWallet(t, ctx, walletOrigin, captain, historyPath+"?actorId=wallet-one", 400)
+	readWallet(t, ctx, walletOrigin, captain, historyPath+"?cursor=invalid", 400)
+	if got := string(readWallet(t, ctx, walletOrigin, captain, historyPath, 200)); !strings.Contains(got, `"items":[]`) {
+		t.Fatalf("Captain initially has foreign funding history: %s", got)
+	}
 	readWallet(t, ctx, walletOrigin, captain, "/v1/captains/me/personal-funding?actorId=wallet-one", 400)
 	const ref = "captain-personal-proof"
 	for _, denied := range []struct{ command, token string }{
@@ -559,6 +567,33 @@ func verifyCaptainPersonalFunding(t *testing.T, ctx context.Context, owner, read
 		t.Fatalf("second Captain posting=%q err=%v", got, err)
 	}
 	checkBalance("29")
+	var history struct {
+		ActorID  string
+		Currency string
+		Items    []struct {
+			FundingID         string
+			AmountYer         string
+			PostedAt          time.Time
+			ReversesFundingID string
+		}
+		HasMore    bool
+		NextCursor *string
+	}
+	raw := readWallet(t, ctx, walletOrigin, captain, historyPath, 200)
+	if err := json.Unmarshal(raw, &history); err != nil || history.ActorID != "wallet-two" || history.Currency != "YER" ||
+		len(history.Items) != 3 || history.HasMore || history.NextCursor != nil {
+		t.Fatalf("Captain exact own history invalid: %s, %v", raw, err)
+	}
+	want := map[string]string{"sandbox-captain-personal-proof": "100", "sandbox_reversal-captain-personal-proof": "100", "sandbox-captain-personal-retained": "29"}
+	for _, item := range history.Items {
+		if want[item.FundingID] != item.AmountYer || (item.FundingID == "sandbox_reversal-captain-personal-proof" && item.ReversesFundingID != "sandbox-captain-personal-proof") {
+			t.Fatalf("foreign or invalid Captain history item: %+v", item)
+		}
+		delete(want, item.FundingID)
+	}
+	if len(want) != 0 || strings.Contains(string(raw), "providerReference") {
+		t.Fatalf("incomplete or private history: %s", raw)
+	}
 	if got := string(readWallet(t, ctx, walletOrigin, captain, "/v1/captains/me/personal-funding", 200)); !strings.Contains(got, `"postedPersonalFundingYer":"29"`) {
 		t.Fatalf("Captain personal funding HTTP result=%s", got)
 	}

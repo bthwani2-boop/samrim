@@ -1,6 +1,6 @@
 import { discardResponse, readBoundedJSON } from "@bthwani/http-json";
 import type { VerifiedIdentitySession } from "@bthwani/identity";
-import { parseCustomerFundingHistory, parseCustomerOrderPaymentReadback, parseCustomerWalletBalance } from "@bthwani/wlt";
+import { parseFundingHistory, parseCustomerOrderPaymentReadback, parseCustomerWalletBalance } from "@bthwani/wlt";
 import { readCustomerAdmission } from "../access/customer-session-transport.web.ts";
 import { orderPaymentQuery } from "./order-payment-selector.ts";
 import { runWalletRead, type WalletReadResult } from "./wallet-read-lifetime.ts";
@@ -69,7 +69,7 @@ export async function readVerifiedWalletTransactions(admission: Admission, signa
   }
   const path = "/api/customer-auth/wallet-transactions" +
     (cursor === undefined ? "" : "?cursor=" + encodeURIComponent(cursor));
-  const result = await verifiedRead(admission, signal, actor, path, 8192, body => parseCustomerFundingHistory(body, cursor));
+  const result = await verifiedRead(admission, signal, actor, path, 8192, body => parseFundingHistory(body, cursor));
   return result.kind === "ready"
     ? { kind: "ready" as const, history: result.value, expiresAt: result.expiresAt } : result;
 }

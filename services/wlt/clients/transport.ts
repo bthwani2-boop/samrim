@@ -59,7 +59,8 @@ function admitRequest(origin: unknown, bearer: unknown, method: "GET" | "POST", 
   const { root, token } = method === "POST" ? admitAgreementCommandConnection(origin, bearer, path)
     : admitOwnerConnection(origin, bearer, "read");
   const parts = path.split("/");
-  const history = path === wltOperations.listCurrentCustomerWalletTransactions.path;
+  const history = path === wltOperations.listCurrentCustomerWalletTransactions.path ||
+    path === wltOperations.listCurrentCaptainPersonalFundingTransactions.path;
   const checkout = parts.at(-1);
   const readStore = parts.at(-2);
 

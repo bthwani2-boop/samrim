@@ -1,8 +1,8 @@
-import { type CustomerFundingHistory, type CustomerWalletBalance, mergeCustomerFundingHistory } from "@bthwani/wlt";
+import { type FundingHistory, type CustomerWalletBalance, mergeFundingHistory, sameFundingHistoryPage } from "@bthwani/wlt";
 
 type Denied = { kind: "signed-out" | "unavailable" };
 type Balance = { kind: "ready"; balance: CustomerWalletBalance; expiresAt: number } | Denied;
-type History = { kind: "ready"; history: CustomerFundingHistory; expiresAt: number } | Denied;
+type History = { kind: "ready"; history: FundingHistory; expiresAt: number } | Denied;
 export type WalletView = Readonly<{
   balance: Balance | null;
   history: History | null;
@@ -25,21 +25,10 @@ const signedOutView: WalletView = Object.freeze({ ...emptyWalletView, balance: {
 const readBudget = 12_000;
 const pollInterval = 30_000;
 
-function sameFirstPage(a: CustomerFundingHistory, b: CustomerFundingHistory) {
-  return a.actorId === b.actorId && a.currency === b.currency &&
-    a.hasMore === b.hasMore && a.nextCursor === b.nextCursor &&
-    a.items.length === b.items.length && a.items.every((entry, index) => {
-      const other = b.items[index];
-      return other !== undefined && entry.fundingId === other.fundingId &&
-        entry.amountYer === other.amountYer && entry.postedAt === other.postedAt &&
-        entry.reversesFundingId === other.reversesFundingId;
-    });
-}
-
 // One presentation owner for the balance and its confirmed history.
 export function createWalletLifecycle(readers: Readers, publish: (view: WalletView) => void) {
   let view = emptyWalletView;
-  let firstPage: CustomerFundingHistory | undefined;
+  let firstPage: FundingHistory | undefined;
   let stopped = false;
   let current: Work | undefined;
   let expiry: Timer | undefined;
@@ -161,7 +150,7 @@ export function createWalletLifecycle(readers: Readers, publish: (view: WalletVi
         const retain = silent && firstPage !== undefined && prior?.kind === "ready" &&
           (prior.history.items.length > firstPage.items.length ||
             prior.history.nextCursor !== firstPage.nextCursor) &&
-          sameFirstPage(firstPage, history.history);
+          sameFundingHistoryPage(firstPage, history.history);
         const confirmed = retain
           ? { ...prior, expiresAt: Math.min(prior.expiresAt, history.expiresAt) }
           : history;
@@ -208,7 +197,7 @@ export function createWalletLifecycle(readers: Readers, publish: (view: WalletVi
           hide("signed-out");
           return;
         }
-        const combined = mergeCustomerFundingHistory(history.history, next.history);
+        const combined = mergeFundingHistory(history.history, next.history);
         if (!admit(work, failed)) return;
         retire(work);
         scheduleExpiry(until);

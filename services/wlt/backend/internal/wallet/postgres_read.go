@@ -157,9 +157,9 @@ func newWalletHandler(db *sql.DB, identityOrigin string, containerMode bool, dsh
 			err := scanUniqueOwnerRow(ctx, tx, balanceSQL, []any{actorID}, &balance.Posted, &balance.Available)
 			return balance, err
 		})
-	}, func(ctx context.Context, actorID string, cursor *historyCursor) (fundingHistory, error) {
+	}, func(ctx context.Context, actorID, role string, cursor *historyCursor) (fundingHistory, error) {
 		return readAdmittedRuntime(ctx, db, func(tx *sql.Tx) (fundingHistory, error) {
-			return readFundingHistory(ctx, tx, actorID, cursor)
+			return readFundingHistory(ctx, tx, actorID, role, cursor)
 		})
 	}, func(ctx context.Context, storeID string) (agreementResult, error) {
 		return readAdmittedRuntime(ctx, db, func(tx *sql.Tx) (agreementResult, error) {

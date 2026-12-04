@@ -9,16 +9,16 @@ export interface CaptainPersonalFundingBalance {
   currency: "YER";
   postedPersonalFundingYer: string;
 }
-export interface CustomerFundingTransaction {
+export interface FundingTransaction {
   fundingId: string;
   amountYer: string;
   postedAt: string;
   reversesFundingId?: string;
 }
-export interface CustomerFundingHistory {
+export interface FundingHistory {
   actorId: string;
   currency: "YER";
-  items: CustomerFundingTransaction[];
+  items: FundingTransaction[];
   hasMore: boolean;
   nextCursor: string | null;
 }

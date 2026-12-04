@@ -16,7 +16,7 @@ var decimalYER = regexp.MustCompile(`^(0|[1-9][0-9]{0,37})$`)
 type walletAmounts struct{ Posted, Available string }
 type balanceReader func(context.Context, string) (walletAmounts, error)
 type captainFundingReader func(context.Context, string) (string, error)
-type historyReader func(context.Context, string, *historyCursor) (fundingHistory, error)
+type historyReader func(context.Context, string, string, *historyCursor) (fundingHistory, error)
 
 func newHandler(origin string, balance balanceReader) (http.Handler, error) {
 	return newHandlerWithHistory(origin, balance, nil)
@@ -88,34 +88,42 @@ func newHandlerWithHistoryMode(origin string, balance balanceReader, history his
 			}{actorID, "YER", posted}, nil
 		}, false)
 	})
-	mux.HandleFunc("/v1/wallets/me/transactions", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodGet {
-			if r.URL.ForceQuery {
-				failure(w, http.StatusBadRequest, "INVALID_REQUEST")
-				return
-			}
-			cursor, err := parseHistoryCursor(r.URL.RawQuery)
-			if err != nil {
-				failure(w, http.StatusBadRequest, "INVALID_REQUEST")
-				return
-			}
-			serveAuthorizedRead(w, r, identity.read, func(ctx context.Context, actorID string) (any, error) {
-				if history == nil {
-					return nil, errors.New("funding history unavailable")
-				}
-				page, err := history(ctx, actorID, cursor)
-				if err != nil {
-					return nil, err
-				}
-				if !page.validFor(actorID, cursor) {
-					return nil, errors.New("invalid funding history")
-				}
-				return page, nil
-			}, true)
-			return
+	for _, scope := range []struct{ path, role string }{
+		{"/v1/wallets/me/transactions", "customer"},
+		{"/v1/captains/me/personal-funding/transactions", "captain"},
+	} {
+		verify := func(ctx context.Context, auth string) (principal, int) {
+			return identity.readRole(ctx, auth, scope.role)
 		}
-		serveAuthorizedRead(w, r, identity.read, nil, false)
-	})
+		mux.HandleFunc(scope.path, func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodGet {
+				if r.URL.ForceQuery {
+					failure(w, http.StatusBadRequest, "INVALID_REQUEST")
+					return
+				}
+				cursor, err := parseHistoryCursor(r.URL.RawQuery)
+				if err != nil {
+					failure(w, http.StatusBadRequest, "INVALID_REQUEST")
+					return
+				}
+				serveAuthorizedRead(w, r, verify, func(ctx context.Context, actorID string) (any, error) {
+					if history == nil {
+						return nil, errors.New("funding history unavailable")
+					}
+					page, err := history(ctx, actorID, scope.role, cursor)
+					if err != nil {
+						return nil, err
+					}
+					if !page.validFor(actorID, cursor) {
+						return nil, errors.New("invalid funding history")
+					}
+					return page, nil
+				}, true)
+				return
+			}
+			serveAuthorizedRead(w, r, verify, nil, false)
+		})
+	}
 	mux.HandleFunc("/v1/wallets/me/order-payment-allocations/{checkoutID}", func(w http.ResponseWriter, r *http.Request) {
 		checkout := r.PathValue("checkoutID")
 		if !fundingIDPattern.MatchString(checkout) {

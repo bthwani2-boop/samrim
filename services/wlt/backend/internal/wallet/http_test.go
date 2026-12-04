@@ -175,20 +175,27 @@ func TestWalletDiscardsBalanceOnOwnerChangeDuringRead(t *testing.T) {
 	}
 }
 
-func TestFundingHistoryRequiresCurrentCustomerAndNeverLeaksOnChange(t *testing.T) {
+func TestFundingHistoryRequiresCurrentRoleAndNeverLeaksOnChange(t *testing.T) {
 	token := "Bearer " + base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{8}, 32))
 	const customer = `{"actorId":"wallet-one","role":"customer","sessionExpiresAt":"2099-01-01T00:00:00Z"}`
 	const another = `{"actorId":"wallet-two","role":"customer","sessionExpiresAt":"2099-01-01T00:00:00Z"}`
 	const merchant = `{"actorId":"wallet-one","role":"merchant","sessionExpiresAt":"2099-01-01T00:00:00Z"}`
+	const captain = `{"actorId":"wallet-one","role":"captain","sessionExpiresAt":"2099-01-01T00:00:00Z"}`
+	const otherCaptain = `{"actorId":"wallet-two","role":"captain","sessionExpiresAt":"2099-01-01T00:00:00Z"}`
 	for _, tc := range []struct {
-		name, first, next string
-		want              int
-		reads             int
+		name, role, path, first, next string
+		want, reads                   int
 	}{
-		{"authorized", customer, customer, 200, 1},
-		{"switch actor", customer, another, 401, 1},
-		{"switch role", customer, merchant, 403, 1},
-		{"merchant first", merchant, merchant, 403, 0},
+		{"customer authorized", "customer", "/v1/wallets/me/transactions", customer, customer, 200, 1},
+		{"customer switch actor", "customer", "/v1/wallets/me/transactions", customer, another, 401, 1},
+		{"customer switch role", "customer", "/v1/wallets/me/transactions", customer, captain, 403, 1},
+		{"merchant first", "customer", "/v1/wallets/me/transactions", merchant, merchant, 403, 0},
+		{"captain on customer route", "customer", "/v1/wallets/me/transactions", captain, captain, 403, 0},
+		{"captain authorized", "captain", "/v1/captains/me/personal-funding/transactions", captain, captain, 200, 1},
+		{"captain switch actor", "captain", "/v1/captains/me/personal-funding/transactions", captain, otherCaptain, 401, 1},
+		{"captain switch role", "captain", "/v1/captains/me/personal-funding/transactions", captain, customer, 403, 1},
+		{"customer on captain route", "captain", "/v1/captains/me/personal-funding/transactions", customer, customer, 403, 0},
+		{"merchant on captain route", "captain", "/v1/captains/me/personal-funding/transactions", merchant, merchant, 403, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var calls atomic.Int32
@@ -205,10 +212,10 @@ func TestFundingHistoryRequiresCurrentCustomerAndNeverLeaksOnChange(t *testing.T
 			reads := 0
 			handler, err := newHandlerWithHistory(owner.URL,
 				func(context.Context, string) (walletAmounts, error) { return walletAmounts{"0", "0"}, nil },
-				func(_ context.Context, actor string, _ *historyCursor) (fundingHistory, error) {
+				func(_ context.Context, actor, role string, _ *historyCursor) (fundingHistory, error) {
 					reads++
-					if actor != "wallet-one" {
-						t.Errorf("wrong actor: %s", actor)
+					if actor != "wallet-one" || role != tc.role {
+						t.Errorf("wrong actor or role: %s %s", actor, role)
 					}
 					return fundingHistory{ActorID: actor, Currency: "YER", Items: []fundingTransaction{
 						{FundingID: "funding-0001", AmountYER: "9", PostedAt: time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC)},
@@ -217,7 +224,7 @@ func TestFundingHistoryRequiresCurrentCustomerAndNeverLeaksOnChange(t *testing.T
 			if err != nil {
 				t.Fatal(err)
 			}
-			request := httptest.NewRequest(http.MethodGet, "/v1/wallets/me/transactions", nil)
+			request := httptest.NewRequest(http.MethodGet, tc.path, nil)
 			request.Header.Set("Authorization", token)
 			request.Header.Set("X-Actor-ID", "wallet-two")
 			response := httptest.NewRecorder()
@@ -245,7 +252,7 @@ func TestFundingHistoryRejectsActorSelectionAndWrites(t *testing.T) {
 	defer identity.Close()
 	handler, err := newHandlerWithHistory(identity.URL,
 		func(context.Context, string) (walletAmounts, error) { return walletAmounts{"0", "0"}, nil },
-		func(context.Context, string, *historyCursor) (fundingHistory, error) {
+		func(context.Context, string, string, *historyCursor) (fundingHistory, error) {
 			t.Fatal("untrusted history input reached the owner")
 			return fundingHistory{}, nil
 		})
@@ -916,7 +923,7 @@ func TestFundingHistoryRejectsNoncanonicalQueryAtAdmission(t *testing.T) {
 	h, err := newHandlerWithHistory("http://127.0.0.1:1", func(context.Context, string) (walletAmounts, error) {
 		t.Fatal("unexpected balance read")
 		return walletAmounts{}, nil
-	}, func(context.Context, string, *historyCursor) (fundingHistory, error) {
+	}, func(context.Context, string, string, *historyCursor) (fundingHistory, error) {
 		t.Fatal("unexpected history read")
 		return fundingHistory{}, nil
 	})
@@ -1280,8 +1287,8 @@ func TestFundingHistoryAdmitsExactOwnerPage(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			page := fundingHistory{ActorID: actor, Currency: "YER", Items: []fundingTransaction{first}}
 			tc.change(&page)
-			h, err := newHandlerWithHistory(identity.URL, nil, func(_ context.Context, a string, c *historyCursor) (fundingHistory, error) {
-				if a != actor || (tc.query == "") != (c == nil) {
+			h, err := newHandlerWithHistory(identity.URL, nil, func(_ context.Context, a, role string, c *historyCursor) (fundingHistory, error) {
+				if a != actor || role != "customer" || (tc.query == "") != (c == nil) {
 					t.Error("incorrect requested owner scope")
 				}
 				return page, nil
@@ -1338,6 +1345,7 @@ func TestAllProtectedWalletRoutesEmitCanonicalAuthenticationChallenge(t *testing
 	for _, route := range []struct{ method, path, body string }{
 		{http.MethodGet, "/v1/wallets/me", ""},
 		{http.MethodGet, "/v1/captains/me/personal-funding", ""},
+		{http.MethodGet, "/v1/captains/me/personal-funding/transactions", ""},
 		{http.MethodGet, "/v1/wallets/me/transactions", ""},
 		{http.MethodGet, "/v1/wallets/me/order-payment-allocations/checkout-0001", ""},
 		{http.MethodGet, "/v1/merchants/stores/store-a/commercial-agreement", ""},
@@ -1426,7 +1434,7 @@ func TestWalletCompleteRequestAdmission(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, route := range []string{"/v1/wallets/me", "/v1/captains/me/personal-funding", "/v1/wallets/me/transactions", "/v1/wallets/me/order-payment-allocations/checkout-0001", "/v1/merchants/stores/store-a/commercial-agreement", "/v1/operators/stores/store-a/commercial-agreement"} {
+	for _, route := range []string{"/v1/wallets/me", "/v1/captains/me/personal-funding", "/v1/captains/me/personal-funding/transactions", "/v1/wallets/me/transactions", "/v1/wallets/me/order-payment-allocations/checkout-0001", "/v1/merchants/stores/store-a/commercial-agreement", "/v1/operators/stores/store-a/commercial-agreement"} {
 		t.Run(route, func(t *testing.T) {
 			for _, tc := range []struct {
 				name   string

@@ -12,9 +12,8 @@ import (
 
 const historyPageSize = 10
 
-const historySQL = `SELECT funding_id, amount_yer::text, posted_at, reverses_funding_id
-    FROM wlt.customer_funding_history
-    WHERE actor_id = $1 AND ($2::timestamptz IS NULL OR
+const historySelect = `SELECT funding_id, amount_yer::text, posted_at, reverses_funding_id FROM `
+const historyPageSQL = ` WHERE actor_id = $1 AND ($2::timestamptz IS NULL OR
         (posted_at, funding_id COLLATE "C") < ($2::timestamptz, $3::text COLLATE "C"))
     ORDER BY posted_at DESC, funding_id COLLATE "C" DESC LIMIT 11`
 
@@ -141,14 +140,23 @@ func makeHistoryCursor(entry fundingTransaction) string {
 
 // SQL provides one actor-scoped snapshot with a single lookahead row.
 // Only the actual eleventh valid older row can establish continuation.
-func readFundingHistory(ctx context.Context, db *sql.Tx, actor string, boundary *historyCursor) (fundingHistory, error) {
+func readFundingHistory(ctx context.Context, db *sql.Tx, actor, role string, boundary *historyCursor) (fundingHistory, error) {
 	page := fundingHistory{ActorID: actor, Currency: "YER", Items: make([]fundingTransaction, 0, historyPageSize)}
 	var dateArg any
 	var idArg string
 	if boundary != nil {
 		dateArg, idArg = boundary.postedAt, boundary.fundingID
 	}
-	rows, err := db.QueryContext(ctx, historySQL, actor, dateArg, idArg)
+	var projection string
+	switch role {
+	case "customer":
+		projection = "wlt.customer_funding_history"
+	case "captain":
+		projection = "wlt.captain_funding_history"
+	default:
+		return page, errors.New("invalid funding history role")
+	}
+	rows, err := db.QueryContext(ctx, historySelect+projection+historyPageSQL, actor, dateArg, idArg)
 	if err != nil {
 		return page, err
 	}
