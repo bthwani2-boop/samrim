@@ -20,7 +20,7 @@ export type OrderPreparation = Readonly<{
   version: number;
 }>;
 
-function isOrderId(value: unknown): value is string {
+export function isOrderId(value: unknown): value is string {
   return typeof value === "string" && value.length === 38 && /^order-[a-f0-9]{32}$/.test(value);
 }
 

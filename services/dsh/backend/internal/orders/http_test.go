@@ -84,3 +84,47 @@ func TestOrderReadMissingOwnerConfiguration(t *testing.T) {
 		})
 	}
 }
+
+type operationsIdentity struct {
+	orderIdentity
+	check func(string, string, string) error
+}
+
+func (i operationsIdentity) RequireOperatorPermission(_ context.Context, token, actor, permission string) error {
+	return i.check(token, actor, permission)
+}
+
+func TestOrderPreparationRequiresCurrentOperationsPermission(t *testing.T) {
+	token := base64.RawURLEncoding.EncodeToString(make([]byte, 32))
+	for _, tc := range []struct {
+		name   string
+		err    error
+		status int
+	}{
+		{"denied", identityaccess.ErrForbidden, http.StatusForbidden},
+		{"revoked", identityaccess.ErrUnauthorized, http.StatusUnauthorized},
+		{"unavailable", identityaccess.ErrIdentityUnavailable, http.StatusServiceUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checks := 0
+			identity := operationsIdentity{orderIdentity: func(context.Context, string) (identityaccess.VerifiedActor, error) {
+				return identityaccess.VerifiedActor{Subject: "ops-a", Role: identityaccess.OperatorRole}, nil
+			}, check: func(gotToken, actor, permission string) error {
+				checks++
+				if gotToken != token || actor != "ops-a" || permission != "operations" {
+					t.Fatalf("wrong permission query for %s, %s", actor, permission)
+				}
+				return tc.err
+			}}
+			mux := http.NewServeMux()
+			mux.Handle(PreparationPath, NewPreparationHandler(new(sql.DB), "dsh_test_proof", identity))
+			r := httptest.NewRequest(http.MethodGet, "/v1/stores/store-a/orders/order-"+strings.Repeat("0", 32)+"/preparation", nil)
+			r.Header.Set("Authorization", "Bearer "+token)
+			w := httptest.NewRecorder()
+			mux.ServeHTTP(w, r)
+			if w.Code != tc.status || checks != 1 || w.Header().Get("Cache-Control") != "no-store" {
+				t.Fatalf("got %d %s, permission checks %d", w.Code, w.Body, checks)
+			}
+		})
+	}
+}

@@ -1,11 +1,11 @@
+import type { ReactNode } from "react";
 import styles from "../operator-shell/operator-shell.module.css";
 
-export default function OrdersWorkspace({ title = "العمليات والطلبات" }: Readonly<{ title?: string }>) {
+export default function OrdersWorkspace({ children }: Readonly<{ children: ReactNode }>) {
   return (
     <main className={styles.workspace} aria-labelledby="operations-heading">
-      <h1 id="operations-heading">{title}</h1>
-      <p>أدوات التشغيل مرتبطة بصلاحية operations الحالية لدى Identity وحقائق DSH.</p>
-      <h2>القدرات المتصلة</h2>
+      <h1 id="operations-heading">العمليات والطلبات</h1>
+      {children}
       <ul className={styles.sectionGrid}>
         <li>
           <a className={styles.sectionCard} href="/operations/store-availability">

@@ -59,13 +59,20 @@ func validOrderSelector(orderID, storeID string, actor identityaccess.VerifiedAc
 // A read is bound to the purchasing Customer or current owning Merchant.
 // The writer locks both the immutable Order and its current Store authority
 // before observing any transition. There is no independent mutable state.
-func scopedOrderMode(ctx context.Context, tx *sql.Tx, prefix, orderID, storeID string, actor identityaccess.VerifiedActor, lock bool) (FulfillmentMode, error) {
+func scopedOrderMode(ctx context.Context, tx *sql.Tx, prefix, orderID, storeID string, actor identityaccess.VerifiedActor, lock, operationsAuthorized bool) (FulfillmentMode, error) {
 	query := "SELECT i.fulfillment_mode FROM " + prefix + ".orders o JOIN " + prefix + ".checkout_intents i USING(checkout_id) JOIN " + prefix + ".stores s ON s.id=i.store_id WHERE o.order_id=$1 AND i.store_id=$2"
+	args := []any{orderID, storeID}
 	switch actor.Role {
 	case identityaccess.CustomerRole:
 		query += " AND i.actor_id=$3"
+		args = append(args, actor.Subject)
 	case identityaccess.MerchantRole:
 		query += " AND s.owner_actor_id=$3"
+		args = append(args, actor.Subject)
+	case identityaccess.OperatorRole:
+		if lock || !operationsAuthorized {
+			return "", ErrInvalidCommand
+		}
 	default:
 		return "", ErrInvalidCommand
 	}
@@ -73,7 +80,7 @@ func scopedOrderMode(ctx context.Context, tx *sql.Tx, prefix, orderID, storeID s
 		query += " FOR UPDATE OF o FOR SHARE OF s"
 	}
 	var mode FulfillmentMode
-	err := tx.QueryRowContext(ctx, query, orderID, storeID, actor.Subject).Scan(&mode)
+	err := tx.QueryRowContext(ctx, query, args...).Scan(&mode)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", ErrOrderScope
 	}
@@ -120,15 +127,21 @@ func readPreparationHistory(ctx context.Context, tx *sql.Tx, prefix, orderID str
 // The enclosing owner transport must verify current Identity before and after
 // the transaction. No quote, payment, contact or custody authority is exposed.
 func ReadProgress(ctx context.Context, tx *sql.Tx, schema, orderID, storeID string, actor identityaccess.VerifiedActor) (Progress, error) {
-	if !validOrderSelector(orderID, storeID, actor) ||
-		(actor.Role != identityaccess.CustomerRole && actor.Role != identityaccess.MerchantRole) {
+	if actor.Role != identityaccess.CustomerRole && actor.Role != identityaccess.MerchantRole {
+		return Progress{}, ErrInvalidCommand
+	}
+	return readPreparationProgress(ctx, tx, schema, orderID, storeID, actor, false)
+}
+
+func readPreparationProgress(ctx context.Context, tx *sql.Tx, schema, orderID, storeID string, actor identityaccess.VerifiedActor, opsAuthorized bool) (Progress, error) {
+	if !validOrderSelector(orderID, storeID, actor) {
 		return Progress{}, ErrInvalidCommand
 	}
 	if err := admitOrderTransaction(ctx, tx, schema, false); err != nil {
 		return Progress{}, err
 	}
 	prefix := pq.QuoteIdentifier(schema)
-	mode, err := scopedOrderMode(ctx, tx, prefix, orderID, storeID, actor, false)
+	mode, err := scopedOrderMode(ctx, tx, prefix, orderID, storeID, actor, false, opsAuthorized)
 	if err != nil {
 		return Progress{}, err
 	}
@@ -149,7 +162,7 @@ func RecordPreparation(ctx context.Context, tx *sql.Tx, schema, orderID, storeID
 		return PreparationReceipt{}, err
 	}
 	prefix := pq.QuoteIdentifier(schema)
-	mode, err := scopedOrderMode(ctx, tx, prefix, orderID, storeID, actor, true)
+	mode, err := scopedOrderMode(ctx, tx, prefix, orderID, storeID, actor, true, false)
 	if err != nil {
 		return PreparationReceipt{}, err
 	}

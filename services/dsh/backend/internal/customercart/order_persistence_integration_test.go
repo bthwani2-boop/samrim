@@ -25,6 +25,18 @@ func (resolve orderProofIdentity) ResolveCurrentSession(context.Context, string)
 	return resolve()
 }
 
+type preparationOperationsIdentity struct {
+	orderProofIdentity
+	permission func() error
+}
+
+func (i preparationOperationsIdentity) RequireOperatorPermission(_ context.Context, _, actor, scope string) error {
+	if actor != "order-proof-operator" || scope != "operations" {
+		return identityaccess.ErrForbidden
+	}
+	return i.permission()
+}
+
 func verifyOrderDirectoryHTTP(t *testing.T, db *sql.DB, schema string, customer identityaccess.VerifiedActor) {
 	t.Helper()
 	id := func(i int) string { return fmt.Sprintf("order-%032x", i) }
@@ -155,6 +167,54 @@ func verifyPreparationHTTP(t *testing.T, db *sql.DB, schema, orderID string, pro
 				t.Fatalf("preparation response %d %s, verification calls %d", response.Code, response.Body, calls)
 			}
 			want := map[string]any{"error": tc.code}
+			if tc.status == http.StatusOK {
+				want = map[string]any{"orderId": orderID, "storeId": tc.store, "fulfillmentMode": string(progress.Mode), "stage": string(progress.Stage), "version": float64(progress.Version)}
+			}
+			var got map[string]any
+			if err := json.Unmarshal(response.Body.Bytes(), &got); err != nil || !reflect.DeepEqual(got, want) {
+				t.Fatalf("preparation payload %v, want %v (%v)", got, want, err)
+			}
+		})
+	}
+}
+
+func verifyOperationsPreparationHTTP(t *testing.T, db *sql.DB, schema, orderID string, progress orders.Progress) {
+	t.Helper()
+	for _, tc := range []struct {
+		name, store string
+		status      int
+		denyAt      int
+		checks      int
+	}{
+		{"authorized operations", "store-a", 200, 0, 2},
+		{"wrong Store", "store-b", 404, 0, 2},
+		{"no operations permission", "store-a", 403, 1, 1},
+		{"grant revoked before response", "store-a", 403, 2, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checks := 0
+			identity := preparationOperationsIdentity{orderProofIdentity: func() (identityaccess.VerifiedActor, error) {
+				return identityaccess.VerifiedActor{Subject: "order-proof-operator", Role: identityaccess.OperatorRole}, nil
+			}, permission: func() error {
+				checks++
+				if checks == tc.denyAt {
+					return identityaccess.ErrForbidden
+				}
+				return nil
+			}}
+			mux := http.NewServeMux()
+			mux.Handle(orders.PreparationPath, orders.NewPreparationHandler(db, schema, identity))
+			request := httptest.NewRequest(http.MethodGet, "/v1/stores/"+tc.store+"/orders/"+orderID+"/preparation", nil)
+			request.Header.Set("Authorization", "Bearer "+base64.RawURLEncoding.EncodeToString(make([]byte, 32)))
+			response := httptest.NewRecorder()
+			mux.ServeHTTP(response, request)
+			if response.Code != tc.status || checks != tc.checks || response.Header().Get("Cache-Control") != "no-store" {
+				t.Fatalf("got %d %s, operations checks %d", response.Code, response.Body, checks)
+			}
+			want := map[string]any{"error": "FORBIDDEN"}
+			if tc.status == http.StatusNotFound {
+				want["error"] = "NOT_FOUND"
+			}
 			if tc.status == http.StatusOK {
 				want = map[string]any{"orderId": orderID, "storeId": tc.store, "fulfillmentMode": string(progress.Mode), "stage": string(progress.Stage), "version": float64(progress.Version)}
 			}
@@ -423,6 +483,7 @@ func verifyOrderPreparationPersistence(t *testing.T, ctx context.Context, db *sq
 				checkRead(actor, orders.Progress{Mode: tc.mode, Stage: tc.ready, Version: 4})
 			}
 			verifyPreparationHTTP(t, db, schema, orderID, orders.Progress{Mode: tc.mode, Stage: tc.ready, Version: 4})
+			verifyOperationsPreparationHTTP(t, db, schema, orderID, orders.Progress{Mode: tc.mode, Stage: tc.ready, Version: 4})
 
 			check(run("accept-proof", 1, orders.Accept, orders.AdjustmentsPending), 2, orders.MerchantAccepted, true)
 			checkError(run("repeat-ready", 4, orders.MarkReady, orders.AdjustmentsResolved), orders.ErrTransition)

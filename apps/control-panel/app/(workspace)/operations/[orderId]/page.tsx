@@ -1,5 +1,17 @@
-import WorkspaceUnavailable from "../../../../src/features/operator-shell/workspace-unavailable";
+import { isOrderId, isPublicId } from "@bthwani/dsh";
+import { notFound, redirect } from "next/navigation";
+import { admitsRouteQuery } from "../../../../src/features/route-admission/query";
 
-export default function Page() {
-  return <WorkspaceUnavailable title="تفاصيل الطلب" description="عرض تفاصيل الطلب واستثناءاته بعد تحقق صلاحيات المشغّل ونطاق البيانات." owner="DSH" />;
+export default async function Page({ params, searchParams }: Readonly<{
+  params: Promise<{ orderId: string }>;
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}>) {
+  const [{ orderId }, query] = await Promise.all([params, searchParams]);
+  if (!isOrderId(orderId) || !admitsRouteQuery(query, ["storeId"])) notFound();
+  const selection = new URLSearchParams({ orderId });
+  if (Object.hasOwn(query, "storeId")) {
+    if (!isPublicId(query.storeId)) notFound();
+    selection.set("storeId", query.storeId);
+  }
+  redirect(`/operations?${selection}`);
 }
