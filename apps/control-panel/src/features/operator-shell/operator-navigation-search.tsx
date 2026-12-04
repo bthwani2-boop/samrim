@@ -1,5 +1,6 @@
 "use client";
 
+import { Input, type InputRef } from "antd";
 import { useEffect, useRef, useState } from "react";
 import type { WorkspaceEntry } from "../navigation/workspace-registry";
 import { OperatorIcon } from "./operator-icon";
@@ -7,13 +8,13 @@ import styles from "./operator-shell.module.css";
 
 export default function OperatorNavigationSearch({ entries }: Readonly<{ entries: readonly WorkspaceEntry[] }>) {
   const [query, setQuery] = useState("");
-  const input = useRef<HTMLInputElement>(null);
+  const input = useRef<InputRef>(null);
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
         event.preventDefault();
         input.current?.focus();
-      } else if (event.key === "Escape" && document.activeElement === input.current) {
+      } else if (event.key === "Escape" && document.activeElement === input.current?.input) {
         setQuery("");
         input.current?.blur();
       }
@@ -35,11 +36,10 @@ export default function OperatorNavigationSearch({ entries }: Readonly<{ entries
           event.preventDefault();
           if (matches[0]) window.location.assign(matches[0].href);
         }}>
-        <OperatorIcon name="search" />
-        <input ref={input} type="search" value={query}
-          aria-label="بحث عن قسم أو وظيفة مسموح بها" placeholder="ابحث في لوحة التحكم..."
+        <Input ref={input} type="search" size="large" value={query}
+          aria-label="بحث عن قسم أو وظيفة مسموح بها" placeholder="ابحث في أقسام العمل"
+          prefix={<OperatorIcon name="search" />} suffix={<kbd>Ctrl K</kbd>}
           onChange={event => setQuery(event.target.value)} autoComplete="off" />
-        <kbd>Ctrl K</kbd>
       </form>
       {normalized && (
         <div className={styles.searchResults} role="status">

@@ -4,24 +4,34 @@ import { test } from "node:test";
 
 const css = readFileSync(new URL("./operator-shell.module.css", import.meta.url), "utf8");
 
-// The shared shell must default to one column. Only a non-public shell
-// may acquire a sidebar column, and only above the drawer breakpoint.
+const shell = readFileSync(new URL("./operator-shell.tsx", import.meta.url), "utf8");
+
 test("public shell never inherits the desktop workspace grid", () => {
   const shared = [...css.matchAll(/^\.shell\s*\{([^}]+)\}/gm)];
   assert.equal(shared.length, 1);
   assert.match(shared[0][1], /grid-template-columns:\s*minmax\(0, 1fr\);/);
-  const desktop = [...css.matchAll(/grid-template-columns:\s*16(?:\.5)?rem\s+minmax\(0, 1fr\);/g)];
-  assert.equal(desktop.length, 1);
-  assert.match(css, /@media \(width > 73rem\)\s*\{\s*\.shell:not\(\.publicShell\)\s*\{\s*grid-template-columns: 16\.5rem minmax\(0, 1fr\);/);
+  assert.match(css, /@media \(min-width: 64rem\)\s*\{\s*\.shell:not\(\.publicShell\)\s*\{\s*grid-template-columns: 15rem minmax\(0, 1fr\);/);
 });
 
-test("the vertical drawer has no superseded horizontal navigation mode", () => {
-  assert.doesNotMatch(css, /@media \(width < 64rem\)/);
-  assert.doesNotMatch(css, /\.groupLabel\b|\.sessionMark\b/);
-  assert.match(css, /@media \(max-width: 73rem\)\s*\{\s*\.sidebar\s*\{\s*position: fixed;/);
+test("compact navigation uses native Drawer with modal focus and no retired scrim", () => {
+  assert.match(css, /@media \(width < 64rem\)\s*\{\s*\.sidebar\s*\{\s*display: none;/);
+  assert.match(shell, /<Drawer[^>]*placement="right"[\s\S]*?focusable=\{\{ trap: true, focusTriggerAfterClose: true \}\}/s);
+  assert.match(shell, /destroyOnHidden/);
+  assert.match(shell, /afterOpenChange=\{open => \{[\s\S]*?menuTrigger\.current\?\.querySelector\("button"\)\?\.focus\(\)/);
+  assert.match(shell, /<div className=\{styles\.mainColumn\} inert=\{sidebarOpen\}>/);
+  assert.match(shell, /<aside[^>]*inert=\{sidebarOpen\}/);
+  assert.match(shell, /matchMedia\("\(min-width: 64rem\)"\)/);
+  assert.doesNotMatch(css, /\.mobileScrim\b|\.sidebarOpen\b|\.lockedNavigationItem\b/);
+  assert.doesNotMatch(shell, /styles\.mobileScrim|styles\.sidebarOpen|styles\.lockedNavigationItem/);
 });
 
-const shell = readFileSync(new URL("./operator-shell.tsx", import.meta.url), "utf8");
+test("both navigation surfaces use the same permission-scoped destination tree", () => {
+  assert.match(shell, /const permitted = visibleWorkspaceEntries\(verifiedGrants \?\? \[\], originalOperator\)/);
+  assert.match(shell, /const entries = permitted\.filter\(entry => entry\.group === group\)/);
+  assert.match(shell, /<aside[^>]*>\s*\{brand\}\s*\{navigation\}/s);
+  assert.match(shell, /<div className=\{styles\.drawerNavigation\}>\{navigation\}\{logout\}<\/div>/);
+  assert.doesNotMatch(shell, /workspaceRegistry\.filter/);
+});
 
 test("transient verification retains the admitted workspace frame and conceals only private content", () => {
   assert.doesNotMatch(shell, /<aside[^>]*(?:hidden|inert)=\{!sessionVisible\}/s);
