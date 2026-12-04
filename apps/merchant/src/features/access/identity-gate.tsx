@@ -51,9 +51,12 @@ export default function MerchantIdentityGate({ mode = "login" }: Readonly<{ mode
           <Text accessibilityRole="header" style={{ color: theme.color, fontSize: 27, fontWeight: "700" }}>
             {session ? "متاجر حسابك" : mode === "join" ? "الانضمام كتاجر" : "تسجيل الدخول أو الانضمام"}
           </Text>
-          {busy ? <Text accessibilityLiveRegion="polite" style={{ color: theme.colorSecondary }}>جارٍ التحقق…</Text> : null}
+          {busy || (enabled === null && !error) ? (
+            <Text accessibilityLiveRegion="polite" style={{ color: theme.colorSecondary }}>جارٍ التحقق…</Text>
+          ) : null}
           {message ? <Text accessibilityRole="alert" style={{ color: theme.warningText }}>{message}</Text> : null}
-          {enabled === null && !busy && entryState !== "unbound" && !recoveryAvailable ? button("إعادة المحاولة", refresh) : null}
+          {enabled === null && !busy && error && entryState !== "unbound" && !recoveryAvailable
+            ? button("إعادة المحاولة", refresh) : null}
           {enabled === false ? (
             <>
               <Text accessibilityRole="alert" style={{ color: theme.warningText }}>تعذّر تهيئة الاتصال بخدمة الهوية في هذه البيئة.</Text>

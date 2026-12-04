@@ -13,6 +13,8 @@ import {
   verifyCustomerCode,
 } from "./customer-session-transport";
 
+const identityUnavailableMessage = "تعذّر تأكيد الهوية لدى الخدمة. حاول مجددًا.";
+
 function friendlyError(error: unknown): string {
   if (error instanceof IdentityClientError) {
     if (error.code === "PHONE_CHALLENGE_LIMIT") return error.retryAfterSeconds === undefined
@@ -24,7 +26,7 @@ function friendlyError(error: unknown): string {
     if (error.code === "INVALID_REQUEST") return "تحقّق من صيغة الرقم أو الرمز.";
     if (error.code === "OPERATION_RESULT_UNKNOWN") return "تعذّر تأكيد النتيجة؛ أعد قراءة الجلسة قبل إعادة المحاولة.";
   }
-  return "تعذّر تأكيد الهوية لدى الخدمة. حاول مجددًا.";
+  return identityUnavailableMessage;
 }
 
 /** Customer's synthetic first-factor prerequisite, never a Merchant/Captain/Operator grant. */
@@ -72,6 +74,7 @@ export default function CustomerIdentityGate() {
         // remain serialized by the native or browser session transport.
         if (releaseReadOnTimeout) {
           active.current = null;
+          setMessage(identityUnavailableMessage);
           setBusy(false);
         }
       }
@@ -101,7 +104,7 @@ export default function CustomerIdentityGate() {
         if (signal.aborted || !foreground.current()) return;
         if (state.session && !(Date.parse(state.session.sessionExpiresAt) > Date.now())) {
           conceal();
-          return;
+          throw new IdentityClientError(0, "OWNER_RESPONSE_STALE");
         }
         setEnabled(state.enabled);
         setSession(state.enabled ? state.session : null);
@@ -121,7 +124,10 @@ export default function CustomerIdentityGate() {
     foreground.current = isActive;
     return {
       sync: () => refresh(),
-      hide: invalidate,
+      hide: () => {
+        invalidate();
+        setMessage("");
+      },
       stop: () => {
         invalidate();
         setTicket("");
@@ -182,7 +188,7 @@ export default function CustomerIdentityGate() {
     });
   };
 
-  const waitingForIdentity = busy && !session;
+  const waitingForIdentity = !session && (busy || (enabled === null && !message));
   const identityConfirmed = Boolean(enabled && session);
   const field = { color: theme.color, borderColor: theme.borderColor,
     borderWidth: 1, borderRadius: 10, padding: 12, minHeight: 48, fontSize: 17 } as const;
@@ -214,7 +220,7 @@ export default function CustomerIdentityGate() {
             </View>
           </View>
           {message ? <Text accessibilityRole="alert" style={{ color: theme.warningText }}>{message}</Text> : null}
-          {enabled === null && !busy ? button("إعادة التحقق", () => refresh()) : null}
+          {enabled === null && !busy && message ? button("إعادة التحقق", () => refresh()) : null}
           {enabled === false ? <Text accessibilityRole="alert" style={{ color: theme.warningText }}>
             تسجيل الدخول غير متاح في هذه البيئة.
           </Text> : null}
