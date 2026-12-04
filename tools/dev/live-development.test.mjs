@@ -114,9 +114,56 @@ test("app recovery retries bounded failures, resets after readiness, and never d
   });
 });
 
-test("Android open state belongs to the current connection and clears on disconnect or change", () => {
-  const result = runPowerShell(String.raw`$s=New-AndroidLaunchSession; Set-AndroidLaunchDevice $s 'first'; $s.Opened['customer']=$true; Set-AndroidLaunchDevice $s 'first'; $same=$s.Opened.Count; Set-AndroidLaunchDevice $s ''; $disconnected=$s.Opened.Count; Set-AndroidLaunchDevice $s 'first'; $reconnected=$s.Opened.Count; $s.Opened['merchant']=$true; Set-AndroidLaunchDevice $s 'second'; [pscustomobject]@{same=$same;disconnected=$disconnected;reconnected=$reconnected;changed=$s.Opened.Count;device=$s.Device}|ConvertTo-Json -Compress`);
-  assert.deepEqual(result, { same: 1, disconnected: 0, reconnected: 0, changed: 0, device: "second" });
+test("Android launch requests belong to the selected device and exact Metro process generation", () => {
+  const result = runPowerShell(String.raw`
+    $s=New-AndroidLaunchSession
+    $app=@(Get-AppDefinitions)[0]
+    $start=[datetime]::UtcNow
+    $owner=[pscustomobject]@{ProcessId=10;CreationDate=$start}
+    $listener=[pscustomobject]@{LocalPort=$app.Port;LocalAddress='127.0.0.1';OwningProcess=10}
+    $first=Get-AndroidMetroGeneration $app @($owner) @($listener)
+    Set-AndroidLaunchDevice $s 'first'
+    $s.Requested[$app.Folder]=$first
+    Set-AndroidLaunchDevice $s 'first'
+    $same=$s.Requested[$app.Folder] -ceq $first
+    $owner.CreationDate=$start.AddSeconds(1)
+    $next=Get-AndroidMetroGeneration $app @($owner) @($listener)
+    $changed=$next -cne $s.Requested[$app.Folder]
+    $owner.ProcessId=11
+    $listener.OwningProcess=11
+    $replacement=(Get-AndroidMetroGeneration $app @($owner) @($listener)) -cne $next
+    $missing=$null -eq (Get-AndroidMetroGeneration $app @() @($listener))
+    $ambiguous=$null -eq (Get-AndroidMetroGeneration $app @($owner) @($listener,$listener))
+    $listener.LocalAddress='0.0.0.0'
+    $foreign=$null -eq (Get-AndroidMetroGeneration $app @($owner) @($listener))
+    Set-AndroidLaunchDevice $s ''
+    $disconnected=$s.Requested.Count
+    Set-AndroidLaunchDevice $s 'first'
+    $s.Requested[$app.Folder]=$first
+    Set-AndroidLaunchDevice $s 'second'
+    [pscustomobject]@{same=$same;changed=$changed;replacement=$replacement;missing=$missing;ambiguous=$ambiguous;foreign=$foreign;disconnected=$disconnected;switched=$s.Requested.Count;device=$s.Device}|ConvertTo-Json -Compress
+  `);
+  assert.deepEqual(result, { same: true, changed: true, replacement: true, missing: true, ambiguous: true, foreign: true, disconnected: 0, switched: 0, device: "second" });
+});
+
+test("native inspector observations distinguish matching, missing, ambiguous and unavailable targets", () => {
+  const result = runPowerShell(String.raw`
+    $app=@(Get-AppDefinitions)[0]
+    function Invoke-RestMethod { param($Uri,$TimeoutSec,[switch]$NoProxy) if ($script:fail) {throw 'unavailable'}; return ,$script:targets }
+    $matching=[pscustomobject]@{appId=$app.AppId;type='node'}
+    $foreign=[pscustomobject]@{appId='foreign';type='node'}
+    $wrongType=[pscustomobject]@{appId=$app.AppId;type='page'}
+    $script:targets=@($foreign,$wrongType)
+    $missing=Get-AndroidInspectorState $app
+    $script:targets=@($matching,$foreign)
+    $connected=Get-AndroidInspectorState $app
+    $script:targets=@($matching,$matching)
+    $ambiguous=Get-AndroidInspectorState $app
+    $script:fail=$true
+    $unavailable=Get-AndroidInspectorState $app
+    [pscustomobject]@{missing=$missing;connected=$connected;ambiguous=$ambiguous;unavailable=$unavailable}|ConvertTo-Json -Compress
+  `);
+  assert.deepEqual(result, { missing: "inspector not connected", connected: "inspector connected", ambiguous: "inspector ambiguous", unavailable: "inspector unavailable" });
 });
 
 test("Compose Watch reuses one native client/plugin pair and refuses partial or competing watchers", () => {

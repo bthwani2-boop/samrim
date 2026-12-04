@@ -292,13 +292,34 @@ function Test-AppLaunchAllowed([string]$State, [bool]$LauncherActive, $Recovery,
         $Recovery.Failures -lt $maxAppLaunchAttempts -and $Now -ge $Recovery.NextAttempt)
 }
 
+# A successful Android intent is a launch request, not a connected JS runtime.
+# Bind each request to the actual Metro listener process lifetime, not a port
+# alone: a replacement can bind between two inventory observations.
+function Get-AndroidMetroGeneration($App, $Processes, $Listeners) {
+    $bound = @($Listeners | Where-Object LocalPort -eq $App.Port)
+    if ($bound.Count -ne 1 -or $bound[0].LocalAddress -ne '127.0.0.1') { return }
+    $owners = @($Processes | Where-Object ProcessId -eq $bound[0].OwningProcess)
+    if ($owners.Count -ne 1 -or !$owners[0].CreationDate) { return }
+    return ('{0}:{1}' -f $owners[0].ProcessId, ([datetime]$owners[0].CreationDate).ToUniversalTime().Ticks)
+}
+
+function Get-AndroidInspectorState($App) {
+    try {
+        $targets = Invoke-RestMethod -Uri "http://127.0.0.1:$($App.Port)/json/list" -TimeoutSec 3 -NoProxy
+        $matching = @($targets | Where-Object { $_.appId -ceq $App.AppId -and $_.type -ceq 'node' })
+        if ($matching.Count -eq 1) { return 'inspector connected' }
+        if ($matching.Count -gt 1) { return 'inspector ambiguous' }
+        return 'inspector not connected'
+    } catch { return 'inspector unavailable' }
+}
+
 function New-AndroidLaunchSession {
-    [pscustomobject]@{ Device = $null; Opened = @{} }
+    [pscustomobject]@{ Device = $null; Requested = @{} }
 }
 
 function Set-AndroidLaunchDevice($Session, [string]$Device) {
     if ($Session.Device -cne $Device) {
-        $Session.Opened.Clear()
+        $Session.Requested.Clear()
         $Session.Device = $Device
     }
 }
@@ -577,7 +598,7 @@ function Start-LiveDevelopment {
                         # permission to replace another owner's binding.
                         foreach ($app in $mobileApps) {
                             if ($states[$app.Folder] -ne 'ready' -or @($initialPlan | Where-Object { $_.Port -in (@($app.Port) + $apiPorts) -and $_.State -ne 'ready' }).Count) {
-                                $android.Opened.Remove($app.Folder)
+                                $android.Requested.Remove($app.Folder)
                             }
                         }
                         foreach ($item in $initialPlan) {
@@ -590,21 +611,35 @@ function Start-LiveDevelopment {
                             $plan = @(Get-ReversePlan $lines $ports)
                             foreach ($item in $plan) { Report-State "ADB $($item.Port)" $item.State }
                             foreach ($app in $mobileApps) {
-                                if ($android.Opened[$app.Folder] -or $states[$app.Folder] -ne 'ready' -or
-                                    @($plan | Where-Object { $_.Port -in (@($app.Port) + $apiPorts) -and $_.State -ne 'ready' }).Count) { continue }
-                                if (!(Get-HttpReady $app.Port '/status')) { continue }
+                                $key = $app.Folder
+                                if ($states[$key] -ne 'ready' -or
+                                    @($plan | Where-Object { $_.Port -in (@($app.Port) + $apiPorts) -and $_.State -ne 'ready' }).Count) {
+                                    Report-State "$key Android" 'transport not ready'
+                                    continue
+                                }
+                                $generation = Get-AndroidMetroGeneration $app $processes $listeners
+                                if (!$generation -or !(Get-HttpReady $app.Port '/status')) {
+                                    Report-State "$key Android" 'Metro not ready'
+                                    continue
+                                }
+                                $inspector = Get-AndroidInspectorState $app
+                                Report-State "$key Android" $inspector
+                                if ($android.Requested[$key] -ceq $generation) { continue }
+                                # A fresh connection or Metro lifetime permits one native
+                                # launch request. A missing inspector alone does not permit
+                                # repeatedly foregrounding or restarting a running app.
+                                $android.Requested[$key] = $generation
                                 try {
                                     Open-AndroidApp $adb $device $app
-                                    $android.Opened[$app.Folder] = $true
-                                    Report-State "$($app.Folder) Android" 'opened'
-                                } catch { Report-State "$($app.Folder) Android" $_.Exception.Message }
+                                    Report-State "$key Android launch" 'requested'
+                                } catch { Report-State "$key Android launch" $_.Exception.Message }
                             }
                         } else {
-                            $android.Opened.Clear()
+                            $android.Requested.Clear()
                             Report-State 'ADB forwards' 'unavailable'
                         }
                     } else {
-                        $android.Opened.Clear()
+                        $android.Requested.Clear()
                         Report-State 'ADB forwards' 'unavailable'
                     }
                 } else { Report-State 'Android' 'waiting for authorized selected device' }
