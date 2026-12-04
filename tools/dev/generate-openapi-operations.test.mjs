@@ -672,3 +672,21 @@ test("Identity opaque 256-bit wire fields share the canonical base64url schema",
   }
   assert.equal(count, 14);
 });
+
+test("Identity persistent session contract distinguishes isolated original Operator policy from ordinary sessions", () => {
+  const folder = path.join(root, "services", "identity", "contracts", "openapi");
+  const session = YAML.parse(readFileSync(path.join(folder, "paths", "session.yaml"), "utf8")).paths;
+  const start = session["/v1/sessions/persistent"].post.description;
+  const rotate = session["/v1/sessions/refresh"].post.description;
+  const revoke = session["/v1/sessions/refresh"].delete.description;
+  assert.match(start, /original bootstrapped Operator.*admitted isolated development.*24-hour idle and absolute/);
+  assert.match(start, /ordinary Operators.*8-hour idle and 12-hour absolute/);
+  assert.match(start, /Customer, Merchant and Captain.*30-day idle and 90-day absolute/);
+  assert.match(start, /existing families.*absolute deadline/);
+  assert.match(rotate, /original absolute deadline/);
+  assert.match(rotate, /5 minutes for Operators and 15 minutes for other roles/);
+  assert.match(rotate, /earlier of the renewed idle and original absolute deadlines/);
+  assert.match(rotate, /one-minute race window/);
+  assert.match(revoke, /just-consumed refresh credential.*one-minute race window/);
+  assert.match(revoke, /without renewing or reviving/);
+});
