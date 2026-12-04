@@ -106,7 +106,7 @@ DSH verifies Identity at `https://identity:3343` with trusted TLS; WLT uses
 the existing isolated HTTP contracts `http://identity:3302` and
 `http://dsh:8080`. Do not publish the database or private verifier.
 
-The daily `pnpm dev` entrypoint uses [one local connection integration](../tools/dev/live-development.ps1) to reuse verified native app listeners, launch missing workspaces through pnpm, open the three installed Android development clients and Operator Web, and restore lost SSH and ADB connectivity while the command is running. A workspace gets up to three consecutive startup attempts. Its verified listener resets that budget for the next outage. Android app launches are reconciled when the current device reconnects or a required port mapping is restored. Backend provisioning and the Docker lifecycle follow the native Compose procedure below.
+The daily `pnpm dev` entrypoint uses [one local connection integration](../tools/dev/live-development.ps1) to reuse verified native app listeners, launch missing workspaces through pnpm, open the three installed Android development clients and Operator Web, and restore lost SSH and ADB connectivity while the command is running. A workspace gets up to three consecutive startup attempts. Its verified listener resets that budget for the next outage. Android app launches are reconciled when the current device reconnects or a required port mapping is restored. It also integrates the native Compose lifecycle below: reuse admitted healthy containers, resume stopped existing containers when no Watch owns a possible recreation, and reuse or launch one native Watch. Provisioning, incompatible changes and missed edits remain explicit owner operations. Stop the launcher and Watch before maintenance.
 
 For independent native SSH diagnosis, the same three owner API ports are forwarded in one session:
 
@@ -308,7 +308,7 @@ docker @live start --wait
 docker @live logs --tail 100 dsh
 ```
 
-Start resumes existing containers. Optional profiles (`phone`, `payment-test`)
+The daily pnpm dev entrypoint integrates this native start and Watch operation. Start resumes existing containers. Optional profiles (`phone`, `payment-test`)
 remain opt-in for initial creation. Start the apps independently with their
 native pnpm dev commands. No AI process, graph, Git delivery or CI is a
 daily runtime prerequisite.
@@ -340,7 +340,7 @@ docker @live build dsh
 docker @live up -d --no-build --no-deps --pull never --wait dsh
 ```
 
-Once all watched owners are admitted, running and aligned, start one native
+Once all watched owners are admitted, running and aligned, pnpm dev reuses or starts one native
 foreground Watch session:
 
 ```powershell

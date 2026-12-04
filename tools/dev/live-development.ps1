@@ -1,8 +1,8 @@
 #Requires -Version 7.2
 param([switch]$Once)
 
-# pnpm/Expo/Next.js own the runtimes. This file integrates Surface launch,
-# the three owner API forwards and Android reconnect only.
+# Native pnpm/Expo/Next.js and Compose own the runtimes. This file integrates Surface launch,
+# existing backend containers, native Watch, owner API forwards and Android reconnect.
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
@@ -259,6 +259,162 @@ function Set-AndroidLaunchDevice($Session, [string]$Device) {
     }
 }
 
+function Get-ComposeArguments {
+    '--context'; 'bthwani-lenovo'; 'compose'; '--project-name'; 'bthwani-live'
+    '--env-file'; 'infra/.env.live'; '-f'; 'infra/compose.yaml'
+}
+
+function Get-ComposeWatchArguments {
+    Get-ComposeArguments
+    'watch'; '--no-up'; '--prune=false'; 'identity'; 'dsh'; 'wlt'
+}
+
+function Get-ComposeWatchState($Processes, [string]$Docker) {
+    $related = @($Processes | Where-Object {
+        $_.Name -in 'docker.exe','docker-compose.exe' -and
+        $_.CommandLine -match '(?i)bthwani-live|infra[\\/]compose\.yaml' -and
+        $_.CommandLine -match '(?:^|\s)(?:watch|--watch)(?:\s|$)'
+    })
+    if (!$related.Count) { return 'missing' }
+    $tail = (Get-ComposeWatchArguments) -join ' '
+    $native = @($related | Where-Object {
+        $_.Name -ieq 'docker.exe' -and $_.ExecutablePath -ieq $Docker -and
+        ([regex]::Match([string]$_.CommandLine, '^(?:"[^"]+"|\S+)\s+(.+)$').Groups[1].Value) -ceq $tail
+    })
+    if ($native.Count -ne 1) { return 'conflict' }
+    if ($related.Count -eq 1) { return 'starting' }
+    $plugin = @($related | Where-Object {
+        $_.Name -ieq 'docker-compose.exe' -and $_.ParentProcessId -eq $native[0].ProcessId -and
+        ([regex]::Match([string]$_.CommandLine, '^(?:"[^"]+"|\S+)\s+(.+)$').Groups[1].Value) -ceq $tail
+    })
+    if ($related.Count -eq 2 -and $plugin.Count -eq 1) { return 'ready' }
+    return 'conflict'
+}
+
+function Get-ComposeStartPlan($Rows, [string]$Directory) {
+    $required = @('postgres','identity','dsh','wlt')
+    $optional = @('mailpit','payment-mock')
+    $rows = @($Rows | Where-Object { 'com.docker.compose.oneoff=True' -notin ($_.Labels -split ',') })
+    $start = @()
+    $waiting = $false
+    foreach ($row in $rows) {
+        if ($row.Project -cne 'bthwani-live' -or $row.Service -cnotin ($required + $optional) -or
+            $row.Name -cne "bthwani-live-$($row.Service)-1" -or
+            "com.docker.compose.project.working_dir=$Directory" -notin ($row.Labels -split ',') -or
+            'com.docker.compose.oneoff=False' -notin ($row.Labels -split ',') -or
+            @($rows | Where-Object Service -ceq $row.Service).Count -ne 1) {
+            return [pscustomobject]@{ State = 'conflict'; Start = @() }
+        }
+        if ($row.State -eq 'running' -and $row.Health -eq 'healthy') { continue }
+        if ($row.State -eq 'exited' -and $row.ExitCode -in 0,143) { $start += $row.Service; continue }
+        if ($row.State -eq 'restarting' -or ($row.State -eq 'running' -and $row.Health -eq 'starting')) {
+            $waiting = $true; continue
+        }
+        return [pscustomobject]@{ State = 'needs native diagnosis'; Start = @() }
+    }
+    if (@($required | Where-Object { $_ -cnotin $rows.Service }).Count) {
+        return [pscustomobject]@{ State = 'missing provisioned container; explicit owner procedure required'; Start = @() }
+    }
+    if ($waiting) { return [pscustomobject]@{ State = 'waiting for native readiness'; Start = @() } }
+    [pscustomobject]@{ State = $(if ($start.Count) { 'start' } else { 'ready' }); Start = $start }
+}
+
+function Start-NativeCompose($Docker, [string[]]$Arguments, [switch]$Capture) {
+    $info = [Diagnostics.ProcessStartInfo]::new($Docker)
+    $info.WorkingDirectory = $root
+    $info.UseShellExecute = $false
+    $info.RedirectStandardOutput = [bool]$Capture
+    $info.RedirectStandardError = [bool]$Capture
+    foreach ($arg in $Arguments) { $info.ArgumentList.Add($arg) }
+    $process = [Diagnostics.Process]::Start($info)
+    [pscustomobject]@{
+        Process = $process; Since = [datetime]::UtcNow
+        Output = $(if ($Capture) { $process.StandardOutput.ReadToEndAsync() })
+        ErrorRead = $(if ($Capture) { $process.StandardError.ReadToEndAsync() })
+    }
+}
+
+function New-ComposeSession {
+    [pscustomobject]@{ Inventory = $null; Startup = $null; Watch = $null; NextProbe = [datetime]::MinValue; Blocked = $false; State = 'not checked' }
+}
+
+function Update-ComposeSession($Session, $Processes, [string]$Docker) {
+    if (!$Docker -or !(Test-Path -LiteralPath (Join-Path $root 'infra/.env.live') -PathType Leaf)) {
+        $Session.State = 'Docker CLI or private live configuration unavailable'; return
+    }
+    $watchState = Get-ComposeWatchState $Processes $Docker
+    if ($Session.Watch -and $Session.Watch.Process.HasExited) {
+        $Session.Watch.Process.Dispose(); $Session.Watch = $null
+        $Session.Blocked = $true
+        $Session.State = 'Watch exited; inspect native output and reconcile missed changes before restarting pnpm dev'
+    }
+    if ($Session.Startup) {
+        if (!$Session.Startup.Process.HasExited) { $Session.State = 'starting existing containers'; return }
+        $code = $Session.Startup.Process.ExitCode
+        $Session.Startup.Process.Dispose(); $Session.Startup = $null
+        if ($code -ne 0) {
+            $Session.Blocked = $true; $Session.State = 'Compose start failed; inspect native output'; return
+        }
+        $Session.NextProbe = [datetime]::MinValue
+    }
+    if ($Session.Blocked) { return }
+    if ($watchState -eq 'conflict') { $Session.State = 'conflicting Watch; no duplicate started'; return }
+    if ($Session.Inventory) {
+        $job = $Session.Inventory
+        if (!$job.Process.HasExited) {
+            if (([datetime]::UtcNow - $job.Since).TotalSeconds -lt 15) { return }
+            # Read-only observation timed out. Do not terminate a mutating command.
+            $job.Process.Kill($true)
+            $job.Process.Dispose(); $Session.Inventory = $null
+            $Session.State = 'Docker inventory timed out'; $Session.NextProbe = [datetime]::UtcNow.AddSeconds(15); return
+        }
+        $code = $job.Process.ExitCode
+        $output = $job.Output.GetAwaiter().GetResult()
+        $errorText = $job.ErrorRead.GetAwaiter().GetResult()
+        $job.Process.Dispose(); $Session.Inventory = $null
+        $Session.NextProbe = [datetime]::UtcNow.AddSeconds(15)
+        if ($code -ne 0) {
+            $Session.State = 'Docker inventory unavailable'
+            if ($errorText -match '(?i)permission denied|host key verification failed|host identification has changed|administratively prohibited' -or
+                $errorText -notmatch '(?i)timed out|connection refused|connection reset|connection closed|broken pipe|network is unreachable|no route to host|connection aborted') {
+                $Session.Blocked = $true; $Session.State = 'Docker inventory rejected; inspect native CLI before restarting pnpm dev'
+            }
+            return
+        }
+        try {
+            $rows = @(($output -split '\r?\n') | Where-Object { $_.Trim() } | ForEach-Object { $_ | ConvertFrom-Json })
+            $plan = Get-ComposeStartPlan $rows (Join-Path $root 'infra')
+        } catch { $Session.Blocked = $true; $Session.State = 'Invalid native Compose inventory'; return }
+        $Session.State = $plan.State
+        if ($plan.State -in 'start','ready' -and $watchState -eq 'missing') {
+            $mutations = @($Processes | Where-Object {
+                $_.Name -in 'docker.exe','docker-compose.exe' -and
+                $_.CommandLine -match '(?i)bthwani-live|infra[\\/]compose\.yaml' -and
+                $_.CommandLine -match '(?:^|\s)(?:up|start|stop|down|build|restart|rm|create)(?:\s|$)'
+            })
+            if ($mutations.Count) { $Session.State = 'Native Compose operation active; no competing mutation'; return }
+        }
+        if ($plan.State -eq 'start') {
+            # Watch owns any in-flight recreation; never race it.
+            if ($watchState -ne 'missing') { $Session.State = 'Watch active; stopped service requires native diagnosis'; return }
+            $Session.Startup = Start-NativeCompose $Docker ((Get-ComposeArguments) + @('--profile','*','start','--wait','--wait-timeout','45') + $plan.Start)
+            $Session.State = 'starting existing containers'; return
+        }
+        if ($plan.State -eq 'ready') {
+            if ($watchState -eq 'missing' -and !$Session.Watch) {
+                # No initial build or replacement: ordinary startup reuses admitted
+                # containers. Missed edits and incompatible SQL/config stay explicit.
+                Write-Warning 'Watch --no-up monitors future edits; reconcile source changes missed while Watch was absent using the native owner procedure.'
+                $Session.Watch = Start-NativeCompose $Docker (Get-ComposeWatchArguments)
+                $Session.State = 'starting native Watch'
+            } else { $Session.State = "containers ready; Watch $watchState" }
+        }
+        return
+    }
+    if ([datetime]::UtcNow -ge $Session.NextProbe) {
+        $Session.Inventory = Start-NativeCompose $Docker ((Get-ComposeArguments) + @('--profile','*','ps','--all','--format','json')) -Capture
+    }
+}
 function Start-LiveDevelopment {
     if (!$IsWindows) { throw 'The daily connected-device development environment is on Surface (Windows).' }
     $apps = @(Get-AppDefinitions)
@@ -270,10 +426,12 @@ function Start-LiveDevelopment {
     $ssh = (Get-Command ssh.exe -ErrorAction SilentlyContinue).Source
     $pnpm = (Get-Command pnpm.cmd -ErrorAction Stop).Source
     $node = (Get-Command node.exe -ErrorAction Stop).Source
+    $docker = (Get-Command docker.exe -ErrorAction SilentlyContinue).Source
     $mutex = [Threading.Mutex]::new($false, 'Local\BThwaniSurfaceLiveDevelopment')
     $acquired = $false
     $launchers = @{}
     $forward = $null
+    $compose = New-ComposeSession
     try {
         try { $acquired = $mutex.WaitOne(0) } catch [Threading.AbandonedMutexException] { $acquired = $true }
         if (!$acquired) { Write-Host 'The live development connection session is already active.'; return }
@@ -409,6 +567,14 @@ function Start-LiveDevelopment {
                     }
                 } else { Report-State 'Android' 'waiting for authorized selected device' }
             } else { Report-State 'Android' 'adb.exe not installed; independent Web development continues' }
+            # Native Compose commands run independently of app/SSH/ADB startup.
+            try {
+                Update-ComposeSession $compose $processes $docker
+                Report-State 'Docker' $compose.State
+            } catch {
+                $compose.Blocked = $true
+                Report-State 'Docker' 'native integration failed; inspect native CLI'
+            }
             # Health is observational and does not block starting independent apps.
             foreach ($port in $apiPorts) {
                 Report-State "API $port" $(if ($forwardState -eq 'ready' -and (Get-HttpReady $port '/health')) { 'HTTP 200' } else { 'unavailable' })
@@ -416,9 +582,13 @@ function Start-LiveDevelopment {
             if (!$Once) { Start-Sleep -Seconds 5 }
         } while (!$Once)
     } finally {
-        # Dispose only process handles, not the native app/SSH processes.
+        # Dispose process handles; do not stop healthy native runtimes.
         foreach ($handle in $launchers.Values) { $handle.Dispose() }
         if ($forward) { $forward.Process.Dispose() }
+        if ($compose.Inventory -and !$compose.Inventory.Process.HasExited) { $compose.Inventory.Process.Kill($true) }
+        foreach ($job in @($compose.Inventory, $compose.Startup, $compose.Watch)) {
+            if ($job) { $job.Process.Dispose() }
+        }
         if ($acquired) { $mutex.ReleaseMutex() }
         $mutex.Dispose()
     }

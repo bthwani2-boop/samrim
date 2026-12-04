@@ -106,3 +106,20 @@ test("Android open state belongs to the current connection and clears on disconn
   const result = runPowerShell(String.raw`$s=New-AndroidLaunchSession; Set-AndroidLaunchDevice $s 'first'; $s.Opened['customer']=$true; Set-AndroidLaunchDevice $s 'first'; $same=$s.Opened.Count; Set-AndroidLaunchDevice $s ''; $disconnected=$s.Opened.Count; Set-AndroidLaunchDevice $s 'first'; $reconnected=$s.Opened.Count; $s.Opened['merchant']=$true; Set-AndroidLaunchDevice $s 'second'; [pscustomobject]@{same=$same;disconnected=$disconnected;reconnected=$reconnected;changed=$s.Opened.Count;device=$s.Device}|ConvertTo-Json -Compress`);
   assert.deepEqual(result, { same: 1, disconnected: 0, reconnected: 0, changed: 0, device: "second" });
 });
+
+test("Compose Watch reuses one native client/plugin pair and refuses partial or competing watchers", () => {
+  const result = runPowerShell(String.raw`$docker='C:\Docker\docker.exe'; $tail=(Get-ComposeWatchArguments)-join ' '; $client=[pscustomobject]@{Name='docker.exe';ExecutablePath=$docker;CommandLine='"'+$docker+'" '+$tail;ProcessId=30}; $plugin=[pscustomobject]@{Name='docker-compose.exe';CommandLine='docker-compose.exe '+$tail;ProcessId=31;ParentProcessId=30}; $states=@((Get-ComposeWatchState @() $docker),(Get-ComposeWatchState @($client) $docker),(Get-ComposeWatchState @($client,$plugin) $docker),(Get-ComposeWatchState @($plugin) $docker),(Get-ComposeWatchState @($client,$plugin,$client) $docker)); $plugin.ParentProcessId=999; $states+=Get-ComposeWatchState @($client,$plugin) $docker; $client.CommandLine=$client.CommandLine.Replace('identity dsh wlt','identity'); $states+=Get-ComposeWatchState @($client) $docker; ConvertTo-Json -InputObject $states -Compress`);
+  assert.deepEqual(result, ["missing", "starting", "ready", "conflict", "conflict", "conflict", "conflict"]);
+});
+
+test("Compose start plan preserves running services and does not create missing or failed containers", () => {
+  const result = runPowerShell(String.raw`$dir='D:\samrim\infra'; $rows=@(foreach($s in 'postgres','identity','dsh','wlt','mailpit'){[pscustomobject]@{Project='bthwani-live';Service=$s;Name="bthwani-live-$s-1";Labels="com.docker.compose.oneoff=False,com.docker.compose.project.working_dir=$dir";State='running';Health='healthy';ExitCode=0}}); $ready=Get-ComposeStartPlan $rows $dir; $rows[2].State='exited';$rows[2].Health='';$start=Get-ComposeStartPlan $rows $dir; $rows[2].ExitCode=1;$failed=Get-ComposeStartPlan $rows $dir; $rows[2].ExitCode=0;$missing=Get-ComposeStartPlan @($rows|Where-Object Service -ne 'identity') $dir; $duplicate=Get-ComposeStartPlan ($rows+@($rows[0])) $dir; $foreign=Get-ComposeStartPlan $rows 'C:\foreign'; ConvertTo-Json -InputObject @($ready,$start,$failed,$missing,$duplicate,$foreign) -Depth 4 -Compress`);
+  assert.deepEqual(result, [
+    { State: "ready", Start: [] },
+    { State: "start", Start: ["dsh"] },
+    { State: "needs native diagnosis", Start: [] },
+    { State: "missing provisioned container; explicit owner procedure required", Start: [] },
+    { State: "conflict", Start: [] },
+    { State: "conflict", Start: [] },
+  ]);
+});
