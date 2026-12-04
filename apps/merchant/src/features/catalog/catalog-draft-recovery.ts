@@ -1,4 +1,5 @@
 import { isPublicId } from "@bthwani/dsh";
+import { parseJSONDocument } from "@bthwani/http-json";
 
 export type DraftMode = "private" | "edit" | "shared";
 export type DraftAttempt = Readonly<{
@@ -25,7 +26,7 @@ export function draftRecoveryPayload(mode: DraftMode, name: string, priceYer: st
 
 export function parseDraftAttempt(raw: string | null, mode: DraftMode): DraftAttempt | null {
   if (raw === null) return null;
-  const record: unknown = JSON.parse(raw);
+  const record: unknown = parseJSONDocument(raw, "integer");
   if (!record || typeof record !== "object" || Array.isArray(record)) throw new Error("Invalid draft recovery metadata");
   const value = record as Record<string, unknown>;
   const keys = mode === "shared" ? ["operationId", "fingerprint", "expectedVersion", "variantId"] :

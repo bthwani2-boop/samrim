@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { canSettleDraftConflict, draftRecoveryPayload, draftRecoveryScope, parseDraftAttempt } from "./catalog-draft-recovery.ts";
+import { parseImportAttempt } from "./catalog-import-recovery.ts";
 
 const base = { operationId:"catalog-op-0001",fingerprint:"a".repeat(64),expectedVersion:null };
 const parse = (record,mode) => parseDraftAttempt(JSON.stringify(record),mode);
@@ -46,4 +47,45 @@ test("only the exact no-effect owner conflict may settle an attempt",()=>{
   for(const code of ["IDEMPOTENCY_KEY_REUSED","OPERATION_RESULT_UNKNOWN","INVALID_STORE_DRAFT","FORBIDDEN"]){
     assert.equal(canSettleDraftConflict("shared",409,code),false);
   }
+});
+
+test("all catalog draft recovery modes reject ambiguous durable command identity", () => {
+  for (const [mode, record] of [
+    ["private", base], ["edit", { ...base, expectedVersion: 1 }],
+    ["shared", { ...base, variantId: "variant-a" }],
+  ]) {
+    const raw = JSON.stringify(record);
+    for (const invalid of [
+      raw.replace('"operationId":', '"operationId":"different-op", "operationId":'),
+      raw.replace('"operationId":', '"\\u006fperationId":"different-op", "operationId":'),
+      raw.replace('"fingerprint":', '"fingerprint":"' + "b".repeat(64) + '","fingerprint":'),
+      raw + " {}",
+      ...(mode === "edit" ? [
+        raw.replace('"expectedVersion":1', '"expectedVersion":1.00000000000000001'),
+        raw.replace('"expectedVersion":1', '"expectedVersion":0.99999999999999999'),
+      ] : []),
+      ...(mode === "shared" ? [raw.replace('"variantId":', '"variantId":"variant-b","variantId":')] : []),
+    ]) {
+      assert.notEqual(invalid, raw);
+      assert.throws(() => parseDraftAttempt(invalid, mode));
+    }
+    assert.deepEqual(parseDraftAttempt(raw.replace('"operationId":', '"\\u006fperationId":'), mode), record);
+  }
+});
+
+test("import recovery admits one exact run and fingerprint, never an ambiguous receipt", () => {
+  const attempt = { runId: "fixture-run-001", fingerprint: "a".repeat(64) };
+  const raw = JSON.stringify(attempt);
+  assert.equal(parseImportAttempt(null), null);
+  assert.deepEqual(parseImportAttempt(raw), attempt);
+  for (const invalid of [
+    raw.replace('"runId":', '"runId":"different-run","runId":'),
+    raw.replace('"runId":', '"\\u0072unId":"different-run","runId":'),
+    raw.replace('"fingerprint":', '"fingerprint":"' + "b".repeat(64) + '","fingerprint":'),
+    raw + " {}",
+    ...[null, [], {}, { ...attempt, extra: true }, { ...attempt, runId: 123 }, { ...attempt, fingerprint: "invalid" }].map(JSON.stringify),
+  ]) {
+    assert.throws(() => parseImportAttempt(invalid));
+  }
+  assert.deepEqual(parseImportAttempt(raw.replace('"runId":', '"\\u0072unId":')), attempt);
 });

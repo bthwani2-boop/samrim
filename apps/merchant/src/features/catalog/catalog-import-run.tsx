@@ -6,22 +6,17 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { Platform, Pressable, Text, View } from "react-native";
 import { withMutationRecoveryLock } from "../mutation-recovery/recovery-lock";
 import { buildImportManifest, type previewCatalogCsv } from "./catalog-import-data";
+import { parseImportAttempt, type ImportAttempt } from "./catalog-import-recovery";
 import { requestCatalogImport } from "./catalog-import-transport";
 import type { CatalogVisit } from "./catalog-visit";
 
 const digest=(value:string)=>digestStringAsync(CryptoDigestAlgorithm.SHA256,value);
 const options={keychainAccessible:SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY};
-type Attempt={runId:string;fingerprint:string};
-
-async function read(key:string):Promise<Attempt|null>{
+async function read(key:string):Promise<ImportAttempt|null>{
   const raw=Platform.OS==="web"?window.localStorage.getItem(key):await SecureStore.getItemAsync(key,options);
-  if(raw===null)return null;
-  const a=JSON.parse(raw) as Attempt;
-  if(!a||Object.keys(a).length!==2||typeof a.runId!=="string"||!/^[A-Za-z0-9._-]{8,128}$/.test(a.runId)||
-    typeof a.fingerprint!=="string"||!/^[a-f0-9]{64}$/.test(a.fingerprint))throw new Error("INVALID_RECOVERY");
-  return a;
+  return parseImportAttempt(raw);
 }
-async function write(key:string,a:Attempt|null){
+async function write(key:string,a:ImportAttempt|null){
   if(Platform.OS==="web"){if(a)window.localStorage.setItem(key,JSON.stringify(a));else window.localStorage.removeItem(key);}
   else if(a)await SecureStore.setItemAsync(key,JSON.stringify(a),options);
   else await SecureStore.deleteItemAsync(key,options);
@@ -32,7 +27,7 @@ export default function CatalogImportRun({visit,actorId,storeId,rows,sourceSha25
   visit:CatalogVisit;actorId:string;storeId:string;rows:Rows;sourceSha256:string;onChanged?:(()=>void)|undefined;blocked:boolean;running:boolean;beginRun:()=> (()=>void)|null;
 }>){
   const {theme}=useMobileAppearance();
-  const [recovery,setRecovery]=useState<{key:string;attempt:Attempt|null}|null>(null);
+  const [recovery,setRecovery]=useState<{key:string;attempt:ImportAttempt|null}|null>(null);
   const [selected,setSelected]=useState<ReadonlySet<number>>(new Set());
   const [result,setResult]=useState<MerchantCatalogImportResult|null>(null);
   const disabled=blocked||running;
