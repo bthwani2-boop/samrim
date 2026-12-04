@@ -39,6 +39,7 @@ WITH
   ),
   required_relations(name, kind, readable) AS (
     VALUES
+      ('funding_intents','r',false),
       ('wallet_funding_journal','r',false),
       ('wallet_funding_entries','v',false),
       ('wallet_funding_balances','v',false),
@@ -78,7 +79,7 @@ WITH
   ),
   sandbox_commands AS (
     SELECT p.oid FROM owner_routines p WHERE p.oid IN (
-      to_regprocedure('wlt.post_sandbox_wallet_funding(text,text,bigint,bigint,text)'),
+      to_regprocedure('wlt.apply_sandbox_wallet_funding(text,text,bigint,bigint,text,text)'),
       to_regprocedure('wlt.reverse_sandbox_wallet_funding(text,text,text)')
     )
   ),
@@ -126,6 +127,8 @@ WITH
   -- predicates identically on the pinned major version.
   required_triggers(relation, name, signature, event_mask, when_clause) AS (
     VALUES
+      ('funding_intents','funding_intents_immutable','wlt.reject_funding_rewrite()',58,NULL::text),
+      ('wallet_funding_journal','wallet_funding_matches_intent','wlt.verify_funding_intent()',7,' WHEN ((new.reverses_funding_id IS NULL)) EXECUTE FUNCTION '),
       ('wallet_funding_journal','wallet_funding_immutable','wlt.reject_funding_rewrite()',58,NULL::text),
       ('wallet_funding_journal','wallet_funding_reversal_matches_original','wlt.verify_funding_reversal()',7,' WHEN ((new.reverses_funding_id IS NOT NULL)) EXECUTE FUNCTION '),
       ('wallet_funding_journal','wallet_funding_reservation_guard','wlt.guard_reserved_funding_reversal()',7,' WHEN ((new.reverses_funding_id IS NOT NULL)) EXECUTE FUNCTION '),
@@ -139,6 +142,10 @@ WITH
   -- referenced identity and supporting immediate, valid unique index.
   required_checks(relation, names) AS (
     VALUES
+      ('funding_intents', ARRAY[
+        'funding_intent_actor_domain','funding_intent_recorded_at_domain','funding_intents_amount_yer_check',
+        'funding_intents_currency_check','funding_intents_evidence_kind_check','funding_intents_intent_id_check',
+        'funding_intents_provider_id_check','funding_intents_provider_reference_check','funding_intents_purpose_check']),
       ('wallet_funding_journal', ARRAY[
         'wallet_funding_actor_domain','wallet_funding_role_domain','wallet_funding_fee_domain','wallet_funding_journal_amount_yer_check',
         'wallet_funding_journal_currency_check','wallet_funding_journal_funding_id_check',
@@ -164,6 +171,7 @@ WITH
   ),
   required_not_null(relation, column_names) AS (
     VALUES
+      ('funding_intents', ARRAY['intent_id','actor_id','purpose','evidence_kind','provider_id','provider_reference','amount_yer','currency','recorded_at']),
       ('wallet_funding_journal', ARRAY['funding_id','actor_id','beneficiary_role','provider_id','provider_reference','amount_yer','provider_fee_yer','currency','posted_at']),
       ('store_commercial_agreement_proposals', ARRAY['store_id','version','operation_id','store_relation','fee_model','collector','currency','fulfillment_modes','proposed_effective_at','proposed_by_actor','change_reason','recorded_at']),
       ('store_commercial_agreement_decisions', ARRAY['store_id','version','operation_id','decision','stage','actor_id','reason','recorded_at']),
@@ -172,6 +180,8 @@ WITH
   ),
   required_keys(relation, name, kind, column_names, referenced_relation, referenced_columns) AS (
     VALUES
+      ('funding_intents','funding_intents_pkey','p',ARRAY['intent_id'],NULL::text,NULL::text[]),
+      ('funding_intents','funding_intents_provider_id_provider_reference_key','u',ARRAY['provider_id','provider_reference'],NULL,NULL),
       ('wallet_funding_journal','wallet_funding_journal_pkey','p',ARRAY['funding_id'],NULL::text,NULL::text[]),
       ('wallet_funding_journal','wallet_funding_journal_provider_id_provider_reference_key','u',ARRAY['provider_id','provider_reference'],NULL,NULL),
       ('wallet_funding_journal','wallet_funding_journal_reverses_funding_id_key','u',ARRAY['reverses_funding_id'],NULL,NULL),

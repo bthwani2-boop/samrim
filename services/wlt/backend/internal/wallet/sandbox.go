@@ -23,6 +23,7 @@ const (
 	sandboxSyntheticPost sandboxFundingKind = iota + 1
 	sandboxProviderPost
 	sandboxReverse
+	sandboxProviderPrepare // Internal transaction stage, never an external command.
 )
 
 // A command has exactly one existing isolated owner operation, not an
@@ -99,13 +100,21 @@ func checkSandboxDatabase(ctx context.Context, tx *sql.Tx) error {
 func (c sandboxFundingCommand) apply(ctx context.Context, tx *sql.Tx, actor string) (string, error) {
 	var state string
 	var err error
-	switch c.kind {
-	case sandboxSyntheticPost, sandboxProviderPost:
-		err = tx.QueryRowContext(ctx, "SELECT wlt.post_sandbox_wallet_funding($1, $2, $3, $4, $5)", c.reference, actor, c.amount, c.providerFee, c.role).Scan(&state)
-	case sandboxReverse:
+	if c.kind == sandboxReverse {
 		err = tx.QueryRowContext(ctx, "SELECT wlt.reverse_sandbox_wallet_funding($1, $2, $3)", c.reference, actor, c.role).Scan(&state)
-	default:
-		return "", errSandboxUnconfirmed
+	} else {
+		action := ""
+		switch c.kind {
+		case sandboxSyntheticPost:
+			action = "POST_SYNTHETIC"
+		case sandboxProviderPrepare:
+			action = "PREPARE_PROVIDER"
+		case sandboxProviderPost:
+			action = "POST_PROVIDER"
+		default:
+			return "", errSandboxUnconfirmed
+		}
+		err = tx.QueryRowContext(ctx, "SELECT wlt.apply_sandbox_wallet_funding($1, $2, $3, $4, $5, $6)", c.reference, actor, c.amount, c.providerFee, c.role, action).Scan(&state)
 	}
 	if err != nil {
 		return "", errSandboxUnconfirmed
@@ -113,35 +122,34 @@ func (c sandboxFundingCommand) apply(ctx context.Context, tx *sql.Tx, actor stri
 	return state, nil
 }
 
-// Admit the exact outcome for the specific operation. A denial is not a
-// committed receipt; unexpected owner evidence remains unconfirmed.
+// A prepared intent is not money or a posting receipt. Every operation
+// admits only its own exact result, including denials under current authority.
 func (c sandboxFundingCommand) admitOutcome(state string) error {
-	if state == "REPLAYED" {
-		return nil
-	}
 	switch c.kind {
-	case sandboxSyntheticPost, sandboxProviderPost:
-		switch state {
-		case "POSTED":
+	case sandboxProviderPrepare:
+		if state == "PREPARED" {
 			return nil
-		case "CONFLICT":
-			return errors.New("sandbox reference conflicts with an existing posting")
+		}
+	case sandboxSyntheticPost, sandboxProviderPost:
+		if state == "POSTED" || state == "REPLAYED" {
+			return nil
 		}
 	case sandboxReverse:
-		switch state {
-		case "REVERSED":
+		if state == "REVERSED" || state == "REPLAYED" {
 			return nil
-		case "UNAVAILABLE":
+		}
+		if state == "UNAVAILABLE" {
 			return errors.New("original sandbox funding unavailable for this wallet role")
 		}
+	}
+	if state == "CONFLICT" && (c.kind == sandboxProviderPrepare || c.kind == sandboxSyntheticPost || c.kind == sandboxProviderPost) {
+		return errors.New("sandbox reference conflicts with an existing funding intent or posting")
 	}
 	return errSandboxUnconfirmed
 }
 
-// All three existing commands share the authority and transaction boundary.
-// No receipt (including conflict or unavailable) may escape stale authority.
-// After COMMIT, losing authority or delivery never recasts a durable effect
-// as a definite rejection: reconcile the same reference.
+// Commit an immutable intent under the current actor before provider inquiry.
+// Timeout or refusal retains that identity, never a credit or alternate rail.
 func executeSandboxFunding(ctx context.Context, db *sql.DB, origin, token string, command sandboxFundingCommand) (string, error) {
 	auth := "Bearer " + token
 	if !command.valid() || !validBearer(auth) {
@@ -155,10 +163,23 @@ func executeSandboxFunding(ctx context.Context, db *sql.DB, origin, token string
 	if status != http.StatusOK {
 		return "", sandboxAuthorityFailure(status)
 	}
-
+	if db == nil {
+		return "", errSandboxUnconfirmed
+	}
 	if command.kind == sandboxProviderPost {
-		fee, evidenceErr := verifySandboxProviderEvidence(ctx, command.providerOrigin, command.reference, actor.ActorID, command.amount)
-		current, err := confirmSandboxPrincipal(ctx, identity, auth, actor)
+		prepare := command
+		prepare.kind = sandboxProviderPrepare
+		_, preparedActor, err := runSandboxTransaction(ctx, db, identity, auth, actor, prepare)
+		if errors.Is(err, errSandboxActorChanged) {
+			return "", fmt.Errorf("sandbox funding provider actor changed: %w", err)
+		}
+		if err != nil {
+			return "", err
+		}
+		inquiryCtx, cancel := context.WithDeadline(ctx, preparedActor.Expires)
+		fee, evidenceErr := verifySandboxProviderEvidence(inquiryCtx, command.providerOrigin, command.reference, preparedActor.ActorID, command.amount)
+		cancel()
+		current, err := confirmSandboxPrincipal(ctx, identity, auth, preparedActor)
 		if errors.Is(err, errSandboxActorChanged) {
 			return "", fmt.Errorf("sandbox funding provider actor changed: %w", err)
 		}
@@ -171,32 +192,35 @@ func executeSandboxFunding(ctx context.Context, db *sql.DB, origin, token string
 		command.providerFee = fee
 		actor = current
 	}
-	if db == nil {
-		return "", errSandboxUnconfirmed
-	}
+	state, _, err := runSandboxTransaction(ctx, db, identity, auth, actor, command)
+	return state, err
+}
+
+// Preparation, posting and reversal share the authority/catalog/transaction
+// boundary. Every phase narrows the original expiry. After commit any lost
+// observation is uncertain; reconciliation retains the original intent.
+func runSandboxTransaction(ctx context.Context, db *sql.DB, identity identityReader, auth string, actor principal, command sandboxFundingCommand) (string, principal, error) {
 	ctx, cancelExpiry := context.WithDeadline(ctx, actor.Expires)
 	defer cancelExpiry()
 	tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
-		return "", errSandboxUnconfirmed
+		return "", principal{}, errSandboxUnconfirmed
 	}
 	defer tx.Rollback()
 	if err := checkSandboxDatabase(ctx, tx); err != nil {
-		return "", err
+		return "", principal{}, err
 	}
 	state, err := command.apply(ctx, tx, actor.ActorID)
 	if err != nil {
-		return "", err
+		return "", principal{}, err
 	}
 	current, err := confirmSandboxPrincipal(ctx, identity, auth, actor)
 	if err != nil {
-		return "", err
+		return "", principal{}, err
 	}
 	if err := command.admitOutcome(state); err != nil {
-		return "", err
+		return "", principal{}, err
 	}
-	// Identity verification can outlive the initial ACL observation. Recheck
-	// the actual owner catalog before any durable synthetic financial effect.
 	if err := commitFinancialTransaction(ctx, current,
 		func(ctx context.Context) error { return checkSandboxDatabase(ctx, tx) },
 		func() error {
@@ -206,12 +230,13 @@ func executeSandboxFunding(ctx context.Context, db *sql.DB, origin, token string
 			return nil
 		}); err != nil {
 		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
-			return "", errSandboxUnconfirmed
+			return "", principal{}, errSandboxUnconfirmed
 		}
-		return "", err
+		return "", principal{}, err
 	}
-	if _, err := confirmSandboxPrincipal(ctx, identity, auth, current); err != nil {
-		return "", errSandboxUnconfirmed
+	confirmed, err := confirmSandboxPrincipal(ctx, identity, auth, current)
+	if err != nil {
+		return "", principal{}, errSandboxUnconfirmed
 	}
-	return state, nil
+	return state, confirmed, nil
 }

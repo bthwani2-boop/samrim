@@ -87,10 +87,11 @@ func testSandboxFunding(t *testing.T, ctx context.Context, reader, owner, identi
 		}
 	}
 
-	command := "SELECT wlt.post_sandbox_wallet_funding('denied-command', 'wallet-two', 9, 0, 'customer')"
+	command := "SELECT wlt.apply_sandbox_wallet_funding('denied-command', 'wallet-two', 9, 0, 'customer', 'POST_SYNTHETIC')"
 	_, err := reader.ExecContext(ctx, command)
 	assertSQLState(t, err, "42501")
 	sandbox := openTestDB(t, sandboxDSN)
+	verifySandboxIntentConcurrency(t, ctx, owner, sandbox)
 	_, err = sandbox.ExecContext(ctx, "SELECT provider_reference FROM wlt.wallet_funding_journal")
 	assertSQLState(t, err, "42501")
 	_, err = sandbox.ExecContext(ctx, "UPDATE wlt.wallet_funding_journal SET amount_yer = 9")
@@ -423,7 +424,7 @@ func testSandboxFunding(t *testing.T, ctx context.Context, reader, owner, identi
 	if _, err := lock.ExecContext(ctx, "LOCK TABLE wlt.wallet_funding_journal IN SHARE MODE"); err != nil {
 		t.Fatal(err)
 	}
-	done := blockedWalletOperation(t, ctx, sandbox, lock, "wlt.post_sandbox_wallet_funding", func(operationCtx context.Context) error {
+	done := blockedWalletOperation(t, ctx, sandbox, lock, "wlt.apply_sandbox_wallet_funding", func(operationCtx context.Context) error {
 		return runSandboxFunding(operationCtx, "post-sandbox-funding", []string{"revoked-in-flight", "9"}, strings.NewReader(other+"\r\n"), io.Discard,
 			func(key string) string { return env[key] })
 	})

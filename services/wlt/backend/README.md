@@ -79,7 +79,7 @@ disposable integration fixture applies the following baseline in order:
 
 | File | Responsibility |
 | --- | --- |
-| 00_ledger.sql | Immutable Customer funding journal, exact UTC instant domain and reversal integrity |
+| 00_ledger.sql | Immutable funding intent and journal, exact UTC instant domain and reversal integrity |
 | 10_projections.sql | Ledger, balance and history projections |
 | 20_permissions.sql | Restricted read projections |
 | 30_commercial_agreements.sql | Proposal, decision, review and scoped grants |
@@ -140,6 +140,12 @@ legs are omitted. Both roles use one journal and one balance derivation;
 Captain personal funding is neither earnings nor admitted cash cover. Direct synthetic funding
 explicitly supplies zero fee; a missing provider fee is never treated as zero.
 Reversal copies and reverses all original legs without rewriting them.
+
+The sandbox provider inquiry commits the exact immutable intent before querying.
+An unconfirmed intent is private and never a balance credit. Direct synthetic
+posting claims its own intent atomically and cannot substitute for a provider
+intent, even with the same actor/reference/amount. Original journal rows must
+match their intent; reversals preserve it.
 
 Funding reports POSTED or REPLAYED; reversal reports REVERSED or REPLAYED.
 After uncertainty, reconcile with the original owner and preserve the same

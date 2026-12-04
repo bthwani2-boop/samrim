@@ -93,6 +93,7 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 	const post = `INSERT INTO wlt.wallet_funding_journal
 		(funding_id,actor_id,beneficiary_role,provider_id,provider_reference,amount_yer,provider_fee_yer,currency)
 		VALUES ($1,$2,'customer','synthetic',$3,$4,0,$5)`
+	executeFixture(t, ctx, owner, fundingIntentFixture, "funding-0001", "wallet-one", "SYNTHETIC", "synthetic", "synthetic-a", int64(9007199254740993))
 	executeFixture(t, ctx, owner, post, "funding-0001", "wallet-one", "synthetic-a", int64(9007199254740993), "YER")
 	var baselineBalance string
 	err := reader.QueryRowContext(ctx,
@@ -103,6 +104,7 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 	// Core journal integrity cannot depend on optional synthetic commands.
 	t.Run("core journal admission independent of sandbox", func(t *testing.T) {
 		verifyCoreJournalAdmission(t, ctx, owner, reader)
+		verifyCoreFundingIntent(t, ctx, owner, reader)
 	})
 	apply("sandbox", "10_test_funding.sql")
 	if err := checkDatabase(ctx, reader); err != nil {
@@ -730,6 +732,7 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 		if i == 3 {
 			id = "funding-PAGE-03" // Mixed case must use the same bytewise collation as the SDK.
 		}
+		executeFixture(t, ctx, owner, fundingIntentFixture, id, "wallet-one", "SYNTHETIC", "synthetic", fmt.Sprintf("page-%02d", i), int64(1))
 		executeFixture(t, ctx, owner, tiedPost, id,
 			"wallet-one", fmt.Sprintf("page-%02d", i), int64(1), "YER", tiedAt)
 	}
@@ -1159,13 +1162,15 @@ func readWallet(t *testing.T, ctx context.Context, origin, token, route string, 
 func verifyCoreJournalAdmission(t *testing.T, ctx context.Context, owner, reader *sql.DB) {
 	t.Helper()
 	var absent bool
-	if err := owner.QueryRowContext(ctx, "SELECT to_regprocedure('wlt.post_sandbox_wallet_funding(text,text,bigint,bigint,text)') IS NULL AND to_regprocedure('wlt.reverse_sandbox_wallet_funding(text,text,text)') IS NULL").Scan(&absent); err != nil || !absent {
+	if err := owner.QueryRowContext(ctx, "SELECT to_regprocedure('wlt.apply_sandbox_wallet_funding(text,text,bigint,bigint,text,text)') IS NULL AND to_regprocedure('wlt.reverse_sandbox_wallet_funding(text,text,text)') IS NULL").Scan(&absent); err != nil || !absent {
 		t.Fatalf("core proof requires no sandbox command: %t %v", absent, err)
 	}
 	if err := checkDatabase(ctx, reader); err != nil {
 		t.Fatal("complete core baseline refused without sandbox commands", err)
 	}
 	for _, trigger := range []struct{ relation, name string }{
+		{"funding_intents", "funding_intents_immutable"},
+		{"wallet_funding_journal", "wallet_funding_matches_intent"},
 		{"wallet_funding_journal", "wallet_funding_immutable"},
 		{"wallet_funding_journal", "wallet_funding_reversal_matches_original"},
 		{"wallet_funding_journal", "wallet_funding_reservation_guard"},
@@ -1192,6 +1197,7 @@ func verifyCoreJournalAdmission(t *testing.T, ctx context.Context, owner, reader
 		})
 	}
 	for _, trigger := range []struct{ name, function string }{
+		{"wallet_funding_matches_intent", "wlt.verify_funding_intent()"},
 		{"wallet_funding_reversal_matches_original", "wlt.verify_funding_reversal()"},
 		{"wallet_funding_reservation_guard", "wlt.guard_reserved_funding_reversal()"},
 	} {
@@ -1231,6 +1237,9 @@ func verifyCoreJournalAdmission(t *testing.T, ctx context.Context, owner, reader
 					t.Fatal(err)
 				}
 				defer tx.Rollback()
+				if _, err := tx.ExecContext(ctx, fundingIntentFixture, "core-proof-time", "core-proof-time-actor", "SYNTHETIC", "synthetic", "core-proof-time", int64(19)); err != nil {
+					t.Fatal(err)
+				}
 				_, err = tx.ExecContext(ctx, insert, tc.stamp)
 				if !tc.valid {
 					assertSQLState(t, err, "23514")
@@ -1276,6 +1285,18 @@ func verifyCoreJournalAdmission(t *testing.T, ctx context.Context, owner, reader
 					t.Fatal(err)
 				}
 				defer tx.Rollback()
+				if _, err := tx.ExecContext(ctx, "SAVEPOINT actor_intent"); err != nil {
+					t.Fatal(err)
+				}
+				_, intentErr := tx.ExecContext(ctx, fundingIntentFixture, "actor-domain-check", tc.actor, "SYNTHETIC", "synthetic", "actor-domain-check", int64(1))
+				if !tc.valid {
+					assertSQLState(t, intentErr, "23514")
+					if _, err := tx.ExecContext(ctx, "ROLLBACK TO SAVEPOINT actor_intent"); err != nil {
+						t.Fatal(err)
+					}
+				} else if intentErr != nil {
+					t.Fatal(intentErr)
+				}
 				var actor string
 				err = tx.QueryRowContext(ctx, "INSERT INTO wlt.wallet_funding_journal(funding_id,actor_id,beneficiary_role,provider_id,provider_reference,amount_yer,provider_fee_yer) VALUES('actor-domain-check',$1,'customer','synthetic','actor-domain-check',1,0) RETURNING actor_id", tc.actor).Scan(&actor)
 				if !tc.valid {
@@ -1411,6 +1432,9 @@ func verifyCoreJournalAdmission(t *testing.T, ctx context.Context, owner, reader
 			}
 			defer tx.Rollback()
 			at := time.Now().UTC().Truncate(time.Microsecond)
+			if _, err := tx.ExecContext(ctx, fundingIntentFixture, "core-proof-original", "core-proof-actor", "SYNTHETIC", tc.originalProvider, "core-proof-reference", int64(19)); err != nil {
+				t.Fatal(err)
+			}
 			if _, err := tx.ExecContext(ctx, post, "core-proof-original", "core-proof-actor", tc.originalProvider, "core-proof-reference", int64(19), at, nil); err != nil {
 				t.Fatal(err)
 			}
@@ -1441,6 +1465,9 @@ func verifyCoreJournalAdmission(t *testing.T, ctx context.Context, owner, reader
 		const post = `INSERT INTO wlt.wallet_funding_journal
 			(funding_id,actor_id,beneficiary_role,provider_id,provider_reference,amount_yer,provider_fee_yer,reverses_funding_id)
 			VALUES($1,'core-fee-actor','customer',$2,'core-fee-reference',17,$3,$4)`
+		if _, err := tx.ExecContext(ctx, fundingIntentFixture, "core-fee-original", "core-fee-actor", "PROVIDER", "sandbox", "core-fee-reference", int64(17)); err != nil {
+			t.Fatal(err)
+		}
 		if _, err := tx.ExecContext(ctx, post, "core-fee-original", "sandbox", 3, nil); err != nil {
 			t.Fatal(err)
 		}
@@ -1493,6 +1520,9 @@ func verifyCoreJournalAdmission(t *testing.T, ctx context.Context, owner, reader
 					t.Fatal(err)
 				}
 				defer tx.Rollback()
+				if _, err := tx.ExecContext(ctx, fundingIntentFixture, "core-fee-domain", "core-fee-actor", "PROVIDER", "synthetic", "core-fee-domain", int64(17)); err != nil {
+					t.Fatal(err)
+				}
 				_, err = tx.ExecContext(ctx, prefix+tc.tail)
 				if tc.state != "" {
 					assertSQLState(t, err, tc.state)

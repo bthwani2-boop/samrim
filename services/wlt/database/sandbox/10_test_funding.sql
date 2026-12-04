@@ -1,4 +1,4 @@
--- Isolated sandbox posting, never regular runtime authority.
+-- Isolated sandbox intent and posting; never regular runtime authority.
 DO $isolation$
 BEGIN
     IF current_database() <> 'bthwani_wlt_dev' OR current_user <> 'bthwani_wlt_owner' THEN
@@ -7,35 +7,66 @@ BEGIN
 END;
 $isolation$;
 
-CREATE FUNCTION wlt.post_sandbox_wallet_funding(reference text, beneficiary text, whole_yer bigint, fee_yer bigint, funding_role text)
+-- One command owns intent admission and the only sandbox journal insertion.
+-- PREPARE_PROVIDER commits an intent without money; POST_PROVIDER requires
+-- that exact prior intent. Direct synthetic posting claims and posts atomically.
+CREATE FUNCTION wlt.apply_sandbox_wallet_funding(reference text, beneficiary text, whole_yer bigint, fee_yer bigint, funding_role text, action text)
 RETURNS text
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $posting$
 DECLARE
+    original_id text := 'sandbox-' || reference;
+    funding_purpose text;
+    source_kind text;
+    intent wlt.funding_intents%ROWTYPE;
     prior wlt.wallet_funding_journal%ROWTYPE;
 BEGIN
-    IF current_database() <> 'bthwani_wlt_dev' OR session_user <> 'bthwani_wlt_sandbox' THEN
+    IF current_database() <> 'bthwani_wlt_dev' OR session_user <> 'bthwani_wlt_sandbox'
+       OR current_setting('transaction_isolation') <> 'read committed' THEN
         RAISE EXCEPTION 'sandbox funding is isolated' USING ERRCODE = '42501';
     END IF;
-    IF wlt.valid_actor_id(beneficiary) IS NOT TRUE OR funding_role IS NULL OR funding_role NOT IN ('customer','captain') OR reference IS NULL OR reference !~ '^[a-z0-9-]{8,64}$'
-       OR whole_yer IS NULL OR whole_yer < 1 OR fee_yer IS NULL OR fee_yer < 0 OR fee_yer > whole_yer THEN
-        RAISE EXCEPTION 'invalid synthetic posting' USING ERRCODE = '23514';
+    IF wlt.valid_actor_id(beneficiary) IS NOT TRUE OR funding_role IS NULL OR funding_role NOT IN ('customer','captain')
+       OR reference IS NULL OR reference !~ '^[a-z0-9-]{8,64}$'
+       OR whole_yer IS NULL OR whole_yer < 1 OR fee_yer IS NULL OR fee_yer < 0 OR fee_yer > whole_yer
+       OR action IS NULL OR action NOT IN ('PREPARE_PROVIDER','POST_PROVIDER','POST_SYNTHETIC')
+       OR (action <> 'POST_PROVIDER' AND fee_yer <> 0)
+       OR (action <> 'POST_SYNTHETIC' AND funding_role <> 'customer') THEN
+        RAISE EXCEPTION 'invalid synthetic funding operation' USING ERRCODE = '23514';
+    END IF;
+    funding_purpose := CASE funding_role WHEN 'customer' THEN 'CUSTOMER_BALANCE_FUNDING'
+                                       ELSE 'CAPTAIN_BALANCE_FUNDING' END;
+    source_kind := CASE action WHEN 'POST_SYNTHETIC' THEN 'SYNTHETIC' ELSE 'PROVIDER' END;
+
+    IF action <> 'POST_PROVIDER' THEN
+        INSERT INTO wlt.funding_intents(intent_id, actor_id, purpose, evidence_kind, provider_id, provider_reference, amount_yer)
+        VALUES (original_id, beneficiary, funding_purpose, source_kind, 'sandbox', reference, whole_yer)
+        ON CONFLICT DO NOTHING;
+    END IF;
+    -- READ COMMITTED sees the committed winner after the unique-key conflict.
+    SELECT * INTO intent FROM wlt.funding_intents
+    WHERE intent_id = original_id AND provider_id = 'sandbox' AND provider_reference = reference;
+    IF NOT FOUND OR intent.actor_id <> beneficiary OR intent.purpose <> funding_purpose
+       OR intent.evidence_kind <> source_kind OR intent.amount_yer <> whole_yer OR intent.currency <> 'YER' THEN
+        RETURN 'CONFLICT';
+    END IF;
+    IF action = 'PREPARE_PROVIDER' THEN
+        RETURN 'PREPARED';
     END IF;
 
-    INSERT INTO wlt.wallet_funding_journal (funding_id, actor_id, beneficiary_role, provider_id, provider_reference, amount_yer, provider_fee_yer)
-    VALUES ('sandbox-' || reference, beneficiary, funding_role, 'sandbox', reference, whole_yer, fee_yer)
+    INSERT INTO wlt.wallet_funding_journal(funding_id, actor_id, beneficiary_role, provider_id, provider_reference, amount_yer, provider_fee_yer, posted_at)
+    VALUES (original_id, beneficiary, funding_role, 'sandbox', reference, whole_yer, fee_yer, GREATEST(clock_timestamp(), intent.recorded_at))
     ON CONFLICT DO NOTHING;
     IF FOUND THEN
         RETURN 'POSTED';
     END IF;
-
     SELECT * INTO prior FROM wlt.wallet_funding_journal
-    WHERE funding_id = 'sandbox-' || reference AND provider_id = 'sandbox' AND provider_reference = reference;
-    IF FOUND AND prior.actor_id = beneficiary AND prior.beneficiary_role = funding_role AND prior.amount_yer = whole_yer AND prior.provider_fee_yer = fee_yer THEN
+    WHERE funding_id = original_id AND provider_id = 'sandbox' AND provider_reference = reference;
+    IF FOUND AND prior.actor_id = beneficiary AND prior.beneficiary_role = funding_role
+       AND prior.amount_yer = whole_yer AND prior.provider_fee_yer = fee_yer AND prior.currency = 'YER' THEN
         RETURN 'REPLAYED';
     END IF;
     RETURN 'CONFLICT';
 END;
 $posting$;
-REVOKE ALL ON FUNCTION wlt.post_sandbox_wallet_funding(text, text, bigint, bigint, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION wlt.apply_sandbox_wallet_funding(text, text, bigint, bigint, text, text) FROM PUBLIC;
 GRANT USAGE ON SCHEMA wlt TO bthwani_wlt_sandbox;
-GRANT EXECUTE ON FUNCTION wlt.post_sandbox_wallet_funding(text, text, bigint, bigint, text) TO bthwani_wlt_sandbox;
+GRANT EXECUTE ON FUNCTION wlt.apply_sandbox_wallet_funding(text, text, bigint, bigint, text, text) TO bthwani_wlt_sandbox;

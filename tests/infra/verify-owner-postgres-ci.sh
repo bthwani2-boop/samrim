@@ -566,7 +566,7 @@ SQL
   fi
   local relation
   # Required owner relations must exist even if both compared databases are empty.
-  for relation in wallet_funding_journal wallet_funding_entries wallet_funding_balances captain_personal_funding_balances customer_wallet_balances \
+  for relation in funding_intents wallet_funding_journal wallet_funding_entries wallet_funding_balances captain_personal_funding_balances customer_wallet_balances \
     customer_funding_history captain_funding_history store_commercial_agreement_proposals store_commercial_agreement_decisions \
     commercial_agreement_review_states latest_commercial_agreement_reviews \
     order_payment_allocations order_payment_releases customer_wallet_availability customer_order_payment_readback; do
@@ -656,7 +656,7 @@ verify_wlt_restoration() {
        AND NOT has_any_column_privilege('wlt.store_commercial_agreement_decisions','SELECT,INSERT,UPDATE')
        AND has_function_privilege('wlt.append_commercial_agreement_proposal(text,bigint,text,text,text,text,integer,bigint,integer,text[],timestamptz,text,text)','EXECUTE')
        AND has_function_privilege('wlt.record_commercial_agreement_decision(text,bigint,text,text,text,text,text)','EXECUTE')
-       AND NOT has_function_privilege('wlt.post_sandbox_wallet_funding(text,text,bigint,bigint,text)','EXECUTE');"
+       AND NOT has_function_privilege('wlt.apply_sandbox_wallet_funding(text,text,bigint,bigint,text,text)','EXECUTE');"
     wlt_expect bthwani_wlt_owner "$db" reservation-history '4:4:9007199254741080:105' \
       "SELECT count(*) || ':' || count(r.checkout_id) || ':' || sum(h.wallet_yer) || ':' || sum(h.cash_yer)
        FROM wlt.order_payment_allocations h LEFT JOIN wlt.order_payment_releases r USING(checkout_id);"
@@ -717,7 +717,7 @@ verify_wlt_restoration() {
        FROM wlt.customer_funding_history WHERE actor_id='wallet-two' AND reverses_funding_id IS NOT NULL;"
   done
   wlt_expect_denied bthwani_wlt_sandbox bthwani_wlt_restore sandbox-post \
-    "SELECT wlt.post_sandbox_wallet_funding('restore-denial','wallet-two',9,0,'customer')"
+    "SELECT wlt.apply_sandbox_wallet_funding('restore-denial','wallet-two',9,0,'customer','POST_SYNTHETIC')"
   wlt_expect_denied bthwani_wlt_sandbox bthwani_wlt_restore sandbox-reversal \
     "SELECT wlt.reverse_sandbox_wallet_funding('concurrent-credit','wallet-two','customer')"
   capture_wlt_snapshot bthwani_wlt_restore "$restored"

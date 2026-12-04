@@ -89,3 +89,56 @@ CREATE TRIGGER wallet_funding_reversal_matches_original
 BEFORE INSERT ON wlt.wallet_funding_journal
 FOR EACH ROW WHEN (NEW.reverses_funding_id IS NOT NULL)
 EXECUTE FUNCTION wlt.verify_funding_reversal();
+
+-- The immutable intent fixes the operation before any posting or provider
+-- inquiry. Its identity is the original funding_id; a reversal keeps the
+-- original intent through reverses_funding_id. No second balance.
+CREATE TABLE wlt.funding_intents (
+    intent_id text PRIMARY KEY CHECK (intent_id ~ '^[a-zA-Z0-9._-]{8,128}$'),
+    actor_id text NOT NULL CONSTRAINT funding_intent_actor_domain CHECK (wlt.valid_actor_id(actor_id)),
+    purpose text NOT NULL CHECK (purpose IN ('CUSTOMER_BALANCE_FUNDING','CAPTAIN_BALANCE_FUNDING')),
+    evidence_kind text NOT NULL CHECK (evidence_kind IN ('SYNTHETIC','PROVIDER')),
+    provider_id text NOT NULL CHECK (provider_id ~ '^[a-z0-9-]{1,64}$' AND provider_id <> 'sandbox-reversal'),
+    provider_reference text NOT NULL CHECK (char_length(provider_reference) BETWEEN 1 AND 128 AND btrim(provider_reference) = provider_reference),
+    amount_yer bigint NOT NULL CHECK (amount_yer > 0),
+    currency text NOT NULL DEFAULT 'YER' CHECK (currency = 'YER'),
+    recorded_at timestamptz NOT NULL DEFAULT transaction_timestamp()
+        CONSTRAINT funding_intent_recorded_at_domain
+        CHECK (recorded_at > TIMESTAMPTZ '0001-01-01 00:00:00+00'
+           AND recorded_at < TIMESTAMPTZ '10000-01-01 00:00:00+00'),
+    UNIQUE (provider_id, provider_reference)
+);
+REVOKE ALL ON wlt.funding_intents FROM PUBLIC;
+
+CREATE TRIGGER funding_intents_immutable
+BEFORE UPDATE OR DELETE OR TRUNCATE ON wlt.funding_intents
+FOR EACH STATEMENT EXECUTE FUNCTION wlt.reject_funding_rewrite();
+
+-- The intent's immutability makes the cross-relation match stable; the
+-- journal's unique keys arbitrate the one durable financial effect.
+CREATE FUNCTION wlt.verify_funding_intent() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $intent$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM wlt.funding_intents i
+        WHERE i.intent_id = NEW.funding_id
+          AND i.actor_id = NEW.actor_id
+          AND i.purpose = CASE NEW.beneficiary_role
+              WHEN 'customer' THEN 'CUSTOMER_BALANCE_FUNDING'
+              WHEN 'captain' THEN 'CAPTAIN_BALANCE_FUNDING' END
+          AND i.provider_id = NEW.provider_id
+          AND i.provider_reference = NEW.provider_reference
+          AND i.amount_yer = NEW.amount_yer
+          AND i.currency = NEW.currency
+          AND i.recorded_at <= NEW.posted_at
+    ) THEN
+        RAISE EXCEPTION 'Original funding must match its immutable intent' USING ERRCODE = '23514';
+    END IF;
+    RETURN NEW;
+END;
+$intent$;
+REVOKE ALL ON FUNCTION wlt.verify_funding_intent() FROM PUBLIC;
+CREATE TRIGGER wallet_funding_matches_intent
+BEFORE INSERT ON wlt.wallet_funding_journal
+FOR EACH ROW WHEN (NEW.reverses_funding_id IS NULL)
+EXECUTE FUNCTION wlt.verify_funding_intent();

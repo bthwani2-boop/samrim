@@ -26,7 +26,7 @@ type sandboxProviderEvidence struct {
 var sandboxProviderClient = ownerHTTPClient(500*time.Millisecond, 1500*time.Millisecond, false)
 
 // VerifySandboxProviderFunding admits synthetic inquiry evidence through the
-// existing isolated posting boundary, not a real transfer or FundingIntent.
+// existing isolated FundingIntent and posting boundary, not a real transfer.
 func VerifySandboxProviderFunding(ctx context.Context, db *sql.DB, identityOrigin, providerOrigin, token, reference string, amount int64) (string, error) {
 	return executeSandboxFunding(ctx, db, identityOrigin, token, sandboxFundingCommand{
 		kind: sandboxProviderPost, role: "customer", reference: reference, amount: amount, providerOrigin: providerOrigin,

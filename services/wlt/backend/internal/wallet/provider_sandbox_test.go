@@ -123,40 +123,41 @@ func TestSandboxProviderNetworkAmbiguityFailsClosed(t *testing.T) {
 	}
 }
 
-func TestSandboxProviderFundingRejectsActorChangeBeforeDatabase(t *testing.T) {
+func TestSandboxProviderFundingRequiresDurableIntentBeforeInquiry(t *testing.T) {
 	token := base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{4}, 32))
-	var reads atomic.Int32
+	var reads, inquiries atomic.Int32
 	identity := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer "+token {
 			t.Error("unexpected session token")
 		}
-		actor := "wallet-one"
-		if reads.Add(1) > 1 {
-			actor = "wallet-two"
-		}
+		reads.Add(1)
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
 		_ = json.NewEncoder(w).Encode(map[string]string{
-			"actorId": actor, "role": "customer", "sessionExpiresAt": "2099-01-01T00:00:00Z",
+			"actorId": "wallet-one", "role": "customer", "sessionExpiresAt": "2099-01-01T00:00:00Z",
 		})
 	}))
 	defer identity.Close()
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.Header().Set("Cache-Control", "no-store")
-		_, _ = fmt.Fprint(w, `{"reference":"actor-change-01","actorId":"wallet-one","purpose":"CUSTOMER_BALANCE_FUNDING","amountYer":"17","feeYer":"3","currency":"YER","status":"SUCCEEDED"}`)
+		inquiries.Add(1)
+		w.WriteHeader(http.StatusServiceUnavailable)
 	}))
 	defer provider.Close()
 	db, err := sql.Open("postgres", "postgres://127.0.0.1:1/bthwani_wlt_dev?sslmode=disable")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = db.Close(); err != nil {
+	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	state, err := VerifySandboxProviderFunding(t.Context(), db, identity.URL, provider.URL, token, "actor-change-01", 17)
-	if state != "" || err == nil || !strings.Contains(err.Error(), "provider actor changed") || reads.Load() != 2 {
-		t.Fatalf("expected actor change denial before database access: state=%q err=%v reads=%d", state, err, reads.Load())
+	for _, target := range []*sql.DB{nil, db} {
+		state, err := VerifySandboxProviderFunding(t.Context(), target, identity.URL, provider.URL, token, "intent-before-query", 17)
+		if state != "" || err == nil || !strings.Contains(err.Error(), "unconfirmed") || inquiries.Load() != 0 {
+			t.Fatalf("inquiry escaped without durable intent: state=%q err=%v calls=%d", state, err, inquiries.Load())
+		}
+	}
+	if reads.Load() != 2 {
+		t.Fatalf("identity reads=%d", reads.Load())
 	}
 }
 
@@ -204,6 +205,7 @@ func TestSandboxCommandAdmissionAndOutcomeDomain(t *testing.T) {
 	for _, c := range []sandboxFundingCommand{
 		{}, {kind: sandboxSyntheticPost, role: "merchant", reference: reference, amount: 1},
 		{kind: sandboxProviderPost, role: "captain", reference: reference, amount: 1, providerOrigin: "http://127.0.0.1:1"},
+		{kind: sandboxProviderPrepare, role: "customer", reference: reference, amount: 1, providerOrigin: "http://127.0.0.1:1"},
 		{kind: sandboxSyntheticPost, role: "customer", reference: reference, amount: 0},
 		{kind: sandboxReverse, role: "customer", reference: reference, amount: 1},
 		{kind: sandboxReverse, role: "customer", reference: reference, providerOrigin: "http://127.0.0.1:1"},
@@ -224,11 +226,20 @@ func TestSandboxCommandAdmissionAndOutcomeDomain(t *testing.T) {
 		if !c.valid() {
 			t.Fatalf("valid sandbox command denied: %+v", c)
 		}
-		for _, state := range []string{"POSTED", "REVERSED", "REPLAYED", "CONFLICT", "UNAVAILABLE", "", "unexpected"} {
+		for _, state := range []string{"PREPARED", "POSTED", "REVERSED", "REPLAYED", "CONFLICT", "UNAVAILABLE", "", "unexpected"} {
 			allowed := state == "REPLAYED" || (c.kind == sandboxReverse && state == "REVERSED") || (c.kind != sandboxReverse && state == "POSTED")
 			if (c.admitOutcome(state) == nil) != allowed {
 				t.Errorf("kind=%d state=%q allowed=%t", c.kind, state, allowed)
 			}
+		}
+	}
+}
+
+func TestSandboxPreparedOutcomeCannotBecomePostingReceipt(t *testing.T) {
+	prepare := sandboxFundingCommand{kind: sandboxProviderPrepare}
+	for _, state := range []string{"PREPARED", "POSTED", "REPLAYED", "REVERSED", "CONFLICT", "UNAVAILABLE", ""} {
+		if (prepare.admitOutcome(state) == nil) != (state == "PREPARED") {
+			t.Fatalf("prepare admitted %q", state)
 		}
 	}
 }
