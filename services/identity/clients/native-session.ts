@@ -1,0 +1,295 @@
+import { isolatedIdentityStorageOrigin } from "./isolated-session-storage.ts";
+import { establishPersistentIdentitySession, readPersistentIdentityRole, revokePersistentIdentitySession } from "./persistent-sessions.ts";
+import { issueCustomerPhoneChallenge, verifyCustomerPhoneChallenge } from "./phone-challenge.ts";
+import { verifyMerchantAdmission } from "./role-admission.ts";
+import { confirmIdentityRevocation, isIdentitySessionDenied, readVerifiedIdentitySession, revokeVerifiedIdentitySession } from "./sessions.ts";
+import { IdentityClientError, sessionExpiryMilliseconds as identitySessionExpiryMilliseconds, isIdentityActorId, isIdentityCredential } from "./transport.ts";
+import type { VerifiedIdentitySession } from "./types.ts";
+
+export type NativeIdentityStore = Readonly<{
+  get(key: string): Promise<string | null>;
+  put(key: string, value: string): Promise<void>;
+  remove(key: string): Promise<void>;
+}>;
+type Binding = Readonly<{ origin: string; actorId: string }>;
+type Current = Awaited<ReturnType<typeof readPersistentIdentityRole>>;
+const unavailable = () => new IdentityClientError(503, "OWNER_UNAVAILABLE");
+const stale = () => new IdentityClientError(0, "OWNER_RESPONSE_STALE");
+const signOutRequired = () => new IdentityClientError(409, "SIGN_OUT_REQUIRED");
+const unknown = () => new IdentityClientError(0, "OPERATION_RESULT_UNKNOWN");
+
+// Device credential handoff is app-owned; session verification and rotation are Identity-owned.
+export function createNativeIdentitySession(store: NativeIdentityStore, rawOrigin: string | null | undefined, role: "customer" | "merchant") {
+  const configuredOrigin = isolatedIdentityStorageOrigin(rawOrigin, role === "merchant" ? "http" : "http-or-https");
+  const accessKey = role === "customer" ? "bthwani.customer.synthetic-identity.v1" : "bthwani.merchant.synthetic-admission.v1";
+  const refreshKey = accessKey + ".refresh.v1";
+  const pendingKey = accessKey + ".pending.v1";
+  const bindingKey = accessKey + ".binding.v1";
+  const changed = () => new IdentityClientError(409, role === "customer" ? "CUSTOMER_CONTEXT_CHANGED" : "MERCHANT_CONTEXT_CHANGED");
+  const unverified = () => role === "customer" ? unavailable() : new IdentityClientError(409, "SESSION_BINDING_UNVERIFIED");
+  let tail: Promise<void> = Promise.resolve();
+  function serial<T>(operation: () => Promise<T>): Promise<T> {
+    const result = tail.then(operation);
+    tail = result.then(() => undefined, () => undefined);
+    return result;
+  }
+  function owner(): string {
+    if (!configuredOrigin) throw unavailable();
+    return configuredOrigin;
+  }
+  async function snapshot() {
+    const [access, refresh, pending, raw] = await Promise.all([
+      store.get(accessKey), store.get(refreshKey), store.get(pendingKey), store.get(bindingKey),
+    ]);
+    let binding: Binding | null = null;
+    if (raw !== null) {
+      try {
+        const value = JSON.parse(raw) as Partial<Binding> | null;
+        if (value && Object.keys(value).length === 2 && typeof value.origin === "string" &&
+          value.origin === configuredOrigin && isIdentityActorId(value.actorId)) {
+          binding = { origin: value.origin, actorId: value.actorId };
+        }
+      } catch { /* Preserve unrecognized stored state; never send it to another owner. */ }
+    }
+    if (raw !== null && !binding) throw unverified();
+    if ((access !== null || refresh !== null) && (!binding ||
+      (access !== null && !isIdentityCredential(access)) || (refresh !== null && !isIdentityCredential(refresh)))) {
+      throw unverified();
+    }
+    if (pending !== null && !["issuing", "refreshing", "sign-out", "owner-denied", ...(role === "merchant" ? ["in-flight"] : [])].includes(pending)) {
+      throw role === "merchant" ? unverified() : signOutRequired();
+    }
+    return { access, refresh, pending, binding };
+  }
+  async function mark(marker: "issuing" | "refreshing" | "sign-out" | "owner-denied") {
+    await store.put(pendingKey, marker).catch(() => undefined);
+    if (await store.get(pendingKey) !== marker) throw unknown();
+  }
+  async function removeConfirmed(key: string) {
+    await store.remove(key).catch(() => undefined);
+    if (await store.get(key) !== null) throw unknown();
+  }
+  async function clear() {
+    // Keep the owner binding and recovery marker until credentials are gone.
+    await removeConfirmed(refreshKey);
+    await removeConfirmed(accessKey);
+    await removeConfirmed(bindingKey);
+    await removeConfirmed(pendingKey);
+  }
+  async function release(access: string, refresh: string, actor: string, marker: "issuing" | "refreshing") {
+    const saved = await snapshot();
+    if (saved.pending !== marker || saved.access !== access || saved.refresh !== refresh ||
+        saved.binding?.actorId !== actor) throw unknown();
+    await removeConfirmed(pendingKey);
+  }
+  function sameCredentials(before: Awaited<ReturnType<typeof snapshot>>, after: Awaited<ReturnType<typeof snapshot>>) {
+    return before.access === after.access && before.refresh === after.refresh &&
+      before.binding?.actorId === after.binding?.actorId && before.binding?.origin === after.binding?.origin;
+  }
+  async function recover(signal: AbortSignal, logout?: Awaited<ReturnType<typeof snapshot>>) {
+    const saved = await snapshot();
+    if (logout && (saved.pending !== "sign-out" || !sameCredentials(logout, saved))) throw stale();
+    if (!saved.pending) return;
+    signal.throwIfAborted();
+    const { access, refresh, binding } = saved;
+    let active = false;
+    if (access) {
+      try {
+        const verified = await readVerifiedIdentitySession(owner(), access, signal);
+        if (verified.role !== role || verified.actorId !== binding?.actorId) throw stale();
+        active = true;
+      } catch (error) {
+        if (!isIdentitySessionDenied(error)) throw error;
+      }
+    }
+    async function requireUnchanged() {
+      const observed = await snapshot();
+      if (saved.pending !== observed.pending || !sameCredentials(saved, observed)) throw stale();
+      signal.throwIfAborted();
+    }
+    // Every installed recovery marker uses the same scoped retirement.
+    // Only newly received, uninstalled receipts use unbound compensation.
+    await requireUnchanged();
+    let familyEnded = false;
+    if (refresh && binding) {
+      try {
+        await revokePersistentIdentitySession(owner(), refresh, signal, { actorId: binding.actorId, role });
+        familyEnded = true;
+      } catch (cause) {
+        if (cause instanceof IdentityClientError && cause.code === "SESSION_CONTEXT_CHANGED") {
+          throw changed();
+        }
+        if (!isIdentitySessionDenied(cause)) throw cause;
+      }
+    }
+    if (!familyEnded && active && access) {
+      await requireUnchanged();
+      await confirmIdentityRevocation(() => revokeVerifiedIdentitySession(owner(), access, signal));
+    }
+    await requireUnchanged();
+    await clear();
+  }
+  async function readCurrent(signal: AbortSignal): Promise<Current | null> {
+    signal.throwIfAborted();
+    await recover(signal);
+    const saved = await snapshot();
+    if (!saved.access && !saved.refresh) return null;
+    if (!saved.access || !saved.binding || !saved.refresh) throw signOutRequired();
+    const actor = saved.binding.actorId;
+    try {
+      const result = await readPersistentIdentityRole(owner(), saved.access, saved.refresh, role, signal,
+        async () => {
+          signal.throwIfAborted();
+          const before = await snapshot();
+          if (before.pending || before.access !== saved.access || before.refresh !== saved.refresh ||
+              before.binding?.actorId !== actor) throw stale();
+          await mark("refreshing");
+        },
+        async (issued, previous, rotated) => {
+          const now = await snapshot();
+          if (now.access !== previous || now.refresh !== saved.refresh || now.binding?.actorId !== actor ||
+            (rotated ? now.pending !== "refreshing" : Boolean(now.pending) || signal.aborted)) return false;
+          // Rotation after access expiry must not change the device's bound actor.
+          const verified = await readVerifiedIdentitySession(owner(), issued.accessToken);
+          if (verified.role !== role || verified.actorId !== actor) return false;
+          await store.put(refreshKey, issued.refreshToken);
+          if (rotated) {
+            await store.put(accessKey, issued.accessToken);
+            await release(issued.accessToken, issued.refreshToken, actor, "refreshing");
+          }
+          return true;
+        }, actor);
+      signal.throwIfAborted();
+      const final = await snapshot();
+      signal.throwIfAborted();
+      const expiresAt = identitySessionExpiryMilliseconds(result.session.sessionExpiresAt);
+      if (expiresAt === null || expiresAt <= Date.now() ||
+        result.session.role !== role || result.session.actorId !== actor ||
+        final.pending || final.access !== result.bearer || final.binding?.actorId !== actor) throw stale();
+      return result;
+    } catch (cause) {
+      if (!isIdentitySessionDenied(cause) || signal.aborted) throw cause;
+      await mark("owner-denied");
+      await recover(signal);
+      return null;
+    }
+  }
+
+  async function read(signal: AbortSignal) {
+    if (!configuredOrigin) return { enabled: false, session: null };
+    return serial(async () => ({ enabled: true, session: (await readCurrent(signal))?.session ?? null }));
+  }
+  async function requestCode(phone: string, signal: AbortSignal) {
+    return serial(async () => {
+      owner();
+      await recover(signal);
+      const saved = await snapshot();
+      if (saved.access || saved.refresh) throw signOutRequired();
+      signal.throwIfAborted();
+      return issueCustomerPhoneChallenge(owner(), phone, signal);
+    });
+  }
+  async function verify(ticket: string, code: string, signal: AbortSignal): Promise<VerifiedIdentitySession> {
+    return serial(async () => {
+      owner();
+      await recover(signal);
+      const saved = await snapshot();
+      if (saved.access || saved.refresh) throw signOutRequired();
+      signal.throwIfAborted();
+      await mark("issuing");
+      let bearer: string | undefined;
+      let refresh: string | undefined;
+      let binding: Binding | undefined;
+      try {
+        let verified: VerifiedIdentitySession;
+        if (role === "merchant") {
+          const issued = await verifyMerchantAdmission(owner(), ticket, code, signal);
+          bearer = issued.bearer;
+          verified = issued.session;
+        } else {
+          const issued = await verifyCustomerPhoneChallenge(owner(), ticket, code, signal);
+          bearer = issued.accessToken;
+          verified = await readVerifiedIdentitySession(owner(), bearer, signal);
+        }
+        if (verified.role !== role) throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
+        binding = { origin: owner(), actorId: verified.actorId };
+        const grant = await establishPersistentIdentitySession(owner(), bearer, signal);
+        refresh = grant.refreshToken;
+        signal.throwIfAborted();
+        await store.put(bindingKey, JSON.stringify(binding));
+        await store.put(accessKey, bearer);
+        await store.put(refreshKey, refresh);
+        signal.throwIfAborted();
+        if (Date.parse(verified.sessionExpiresAt) <= Date.now()) throw role === "merchant" ? unknown() : stale();
+        await release(bearer, refresh, verified.actorId, "issuing");
+        signal.throwIfAborted();
+        return verified;
+      } catch (cause) {
+        // Preserve quarantine and any received family when cleanup is uncertain.
+        // Never retry an OTP automatically.
+        const receivedAccess = bearer;
+        const receivedRefresh = refresh;
+        let confirmed = true;
+        try {
+          if (receivedRefresh) await confirmIdentityRevocation(() => revokePersistentIdentitySession(owner(), receivedRefresh, AbortSignal.timeout(2000)));
+          if (receivedAccess) await confirmIdentityRevocation(() => revokeVerifiedIdentitySession(owner(), receivedAccess, AbortSignal.timeout(2000)));
+        } catch { confirmed = false; }
+        if (confirmed && receivedAccess) await clear();
+        else if (binding && receivedAccess) {
+          await mark("issuing");
+          await store.put(bindingKey, JSON.stringify(binding));
+          await store.put(accessKey, receivedAccess);
+          if (receivedRefresh) await store.put(refreshKey, receivedRefresh);
+        }
+        throw cause;
+      }
+    });
+  }
+  async function signOut(signal: AbortSignal, expectedActorId: string | null) {
+    return serial(async () => {
+      owner();
+      if (expectedActorId === null ? role !== "merchant" : !isIdentityActorId(expectedActorId)) throw changed();
+      signal.throwIfAborted();
+      const saved = await snapshot();
+      if (!saved.access && !saved.refresh && !saved.pending && !saved.binding) return;
+      if (expectedActorId !== null && (saved.binding?.actorId !== expectedActorId ||
+        (role === "merchant" ? !saved.access : !saved.access && !saved.refresh))) throw changed();
+      if (saved.access) {
+        try {
+          const verified = await readVerifiedIdentitySession(owner(), saved.access, signal);
+          if (verified.role !== role || verified.actorId !== saved.binding?.actorId ||
+            expectedActorId === null || verified.actorId !== expectedActorId) throw changed();
+        } catch (cause) {
+          if (!isIdentitySessionDenied(cause) ||
+            (role === "merchant" ? expectedActorId !== null : !saved.refresh)) throw cause;
+        }
+      }
+      const before = await snapshot();
+      if (!sameCredentials(saved, before) || saved.pending !== before.pending) throw changed();
+      signal.throwIfAborted();
+      await mark("sign-out");
+      await recover(signal, before);
+    });
+  }
+
+  async function confirmCurrent(before: Current, signal: AbortSignal): Promise<number> {
+    return serial(async () => {
+      signal.throwIfAborted();
+      const saved = await snapshot();
+      const actor = before.session.actorId;
+      const initialExpiry = identitySessionExpiryMilliseconds(before.session.sessionExpiresAt);
+      if (initialExpiry === null || initialExpiry <= Date.now() || saved.pending ||
+        saved.access !== before.bearer || saved.binding?.actorId !== actor) throw stale();
+      const verified = await readVerifiedIdentitySession(owner(), before.bearer, signal);
+      const latestExpiry = identitySessionExpiryMilliseconds(verified.sessionExpiresAt);
+      if (verified.role !== role || verified.actorId !== actor || latestExpiry === null) throw stale();
+      const installed = await snapshot();
+      if (installed.pending || !sameCredentials(saved, installed)) throw stale();
+      signal.throwIfAborted();
+      const expiresAt = Math.min(initialExpiry, latestExpiry);
+      if (expiresAt <= Date.now()) throw stale();
+      return expiresAt;
+    });
+  }
+  return { read, requestCode, verify, signOut, current: (signal: AbortSignal) => serial(() => readCurrent(signal)), confirmCurrent };
+}

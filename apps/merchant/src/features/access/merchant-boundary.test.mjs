@@ -1122,6 +1122,27 @@ test("Merchant installed retirement refuses another actor or role at Identity wi
   }
 });
 
+test("installed recovery cannot revoke a replaced snapshot after owner verification", async t => {
+  const f = await fixture(t);
+  const bindingKey = key + ".binding.v1";
+  const refreshKey = key + ".refresh.v1";
+  const pendingKey = key + ".pending.v1";
+  const saved = storage([[key, access], [refreshKey, refresh],
+    [bindingKey, JSON.stringify({ origin: f.origin, actorId: actor })], [pendingKey, "refreshing"]]);
+  f.onVerified(() => {
+    saved.values.set(key, nextAccess);
+    saved.values.set(refreshKey, nextRefresh);
+    saved.values.set(bindingKey, JSON.stringify({ origin: f.origin, actorId: other }));
+  });
+  await assert.rejects(createMerchantNativeSession(saved, f.origin, f.dsh).read(signal()), { code: "OWNER_RESPONSE_STALE" });
+  assert.equal(saved.values.get(key), nextAccess);
+  assert.equal(saved.values.get(refreshKey), nextRefresh);
+  assert.equal(saved.values.get(pendingKey), "refreshing");
+  assert.equal(f.family(), refresh);
+  assert.equal(f.live(), access);
+  assert.equal(f.calls.filter(call => call.method === "DELETE").length, 0);
+});
+
 test("Merchant refresh-only installed recovery refuses a mismatched owner family", async t => {
   const f = await fixture(t);
   f.familyContext(other, "merchant");
