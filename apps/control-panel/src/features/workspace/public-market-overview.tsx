@@ -1,5 +1,5 @@
 import type { PublicPage, PublicStore, PublicVertical } from "@bthwani/dsh";
-import { isPublicId, listPublicCities, listPublicStores, listPublicVerticals, publicSearchInputPattern } from "@bthwani/dsh";
+import { isPublicId, listPublicCities, listPublicStores, listPublicVerticals, publicIdInputPattern, publicSearchInputPattern } from "@bthwani/dsh";
 import { isolatedOperatorOrigin } from "../../server/operator-passkey-config";
 import styles from "../operator-shell/operator-shell.module.css";
 import { parseOperatorHomeCity, publicSearchInputTitle, type StoreBrowse } from "../stores/public-store-query";
@@ -144,7 +144,7 @@ export default async function PublicMarketOverview(props: MarketOverviewProps) {
         <label style={{ display: "grid", gap: "0.25rem" }}>
           مدينة منشورة
           <input type="text" name="city" list="operator-home-cities" defaultValue={city ?? ""}
-            required pattern="[a-z0-9\-]{1,64}" maxLength={64} placeholder="sanaa"
+            required pattern={publicIdInputPattern} maxLength={64} placeholder="sanaa"
             style={{ minHeight: 44, paddingInline: "0.75rem" }} />
           {cities && <datalist id="operator-home-cities">
             {cities.items.map(item => <option key={item} value={item} />)}

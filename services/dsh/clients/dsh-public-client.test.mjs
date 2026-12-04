@@ -5,6 +5,24 @@ import {
   isPublicId, listPublicCities, listPublicOffers, listPublicStores, listPublicVerticals, normalizePublicSearch, parseOfferEstimateQuantity, publicSearchInputPattern, publicStorefrontOfferUrl, publicStorefrontPath, publicStorefrontUrl,
 } from "./index.ts";
 
+test("HTML UnicodeSets PublicId pattern matches the owner admission", async () => {
+  const { publicIdInputPattern } = await import("./index.ts");
+  assert.equal(typeof publicIdInputPattern, "string");
+  const htmlPattern = new RegExp("^(?:" + publicIdInputPattern + ")$", "v");
+  for (const id of ["a", "-", "sanaa", "market-sanaa", "a".repeat(64)]) {
+    assert.equal(htmlPattern.test(id), true, JSON.stringify(id));
+    assert.equal(isPublicId(id), true);
+  }
+  for (const id of ["", "a".repeat(65), "a/b", "A", "a\\b", "a\n", "\u00E9", "\uD800"]) {
+    assert.equal(htmlPattern.test(id), false, JSON.stringify(id));
+    assert.equal(isPublicId(id), false);
+  }
+  for (let code = 0; code < 128; code++) {
+    const id = "a" + String.fromCharCode(code) + "9";
+    assert.equal(htmlPattern.test(id), isPublicId(id), JSON.stringify(id));
+  }
+});
+
 test("canonical public Store path and URL use the owner string contract without private context", () => {
   for (const id of ["market-sanaa", "shop-42", "store-1", "a", "-", "a".repeat(64)]) {
     assert.equal(isPublicId(id), true);

@@ -1,4 +1,4 @@
-import { getStoreOperationalAvailability, type StoreOperationalAvailability } from "@bthwani/dsh";
+import { getStoreOperationalAvailability, publicIdInputPattern, type StoreOperationalAvailability } from "@bthwani/dsh";
 import { isIdentityCredential } from "@bthwani/identity";
 import { parseStoreAvailabilityQuery } from "../../../../src/features/operations/store-availability-query";
 import StorePauseForm from "../../../../src/features/operations/store-pause-form";
@@ -54,7 +54,7 @@ export default async function StoreOperationalInspector({
         <label style={{ display: "grid", gap: "0.25rem", flex: "1 1 15rem" }}>
           معرّف المتجر في DSH
           <input name="storeId" aria-label="معرّف المتجر" required
-            maxLength={64} pattern="[a-z0-9\-]{1,64}"
+            maxLength={64} pattern={publicIdInputPattern}
             defaultValue={storeId ?? ""} placeholder="معرّف متجر فعلي"
             style={{ minHeight: 44, width: "100%" }} />
         </label>

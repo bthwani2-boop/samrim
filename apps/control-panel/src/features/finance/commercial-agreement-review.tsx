@@ -1,4 +1,4 @@
-import { DshPublicError, isPublicId, type OperatorStoreFinancialStanding, readOperatorStoreFinancialStanding } from "@bthwani/dsh";
+import { DshPublicError, isPublicId, type OperatorStoreFinancialStanding, publicIdInputPattern, readOperatorStoreFinancialStanding } from "@bthwani/dsh";
 import { type CommercialAgreementReview, readOperatorCommercialAgreementReview, WltReadError } from "@bthwani/wlt";
 import { currentOperatorAccess, currentOperatorCredential } from "../../server/current-operator-access";
 import { isolatedOperatorOrigin } from "../../server/operator-passkey-config";
@@ -81,7 +81,7 @@ export default async function CommercialAgreementReviewPage({ title, query }: Re
       <form action="/finance/merchant-store-commissions" method="get" style={{ display: "flex", gap: "0.75rem", flexWrap: "wrap", alignItems: "end", marginBlock: "1rem" }}>
         <label style={{ display: "grid", gap: "0.25rem", flex: "1 1 15rem" }}>
           معرّف المتجر
-          <input name="storeId" required maxLength={64} pattern="[a-z0-9\-]{1,64}" defaultValue={storeId} style={{ minHeight: 44, width: "100%" }} />
+          <input name="storeId" required maxLength={64} pattern={publicIdInputPattern} defaultValue={storeId} style={{ minHeight: 44, width: "100%" }} />
         </label>
         <button type="submit" style={{ minHeight: 44, paddingInline: "1rem", cursor: "pointer" }}>قراءة الاتفاقية</button>
       </form>

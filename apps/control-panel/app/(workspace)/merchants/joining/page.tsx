@@ -1,4 +1,4 @@
-import { listPublicCities } from "@bthwani/dsh";
+import { listPublicCities, publicIdInputPattern } from "@bthwani/dsh";
 import styles from "../../../../src/features/operator-shell/operator-shell.module.css";
 import WorkspaceUnavailable from "../../../../src/features/operator-shell/workspace-unavailable";
 import { parsePublicationReviewScope, publicationReviewHref } from "../../../../src/features/stores/publication-review-query";
@@ -29,7 +29,7 @@ export default async function Page({ searchParams }: Readonly<{ searchParams: Pr
     <h1>مراجعة المتاجر غير المنشورة</h1>
     <p>قائمة من DSH للمتاجر المسجلة وغير المنشورة، وليست سجل طلبات موافقة أو قرارات نشر. تعرض حقائق التأسيس فقط؛ الاتفاق المالي والتحقق القانوني واعتماد الكتالوج والتوصيل ما زالت شروطًا مستقلة.</p>
     <form action="/merchants/joining" method="get" style={{ display: "flex", flexWrap: "wrap", gap: 12, alignItems: "end" }}>
-      <label>المدينة <input name="city" required pattern="[a-z0-9\-]{1,64}" maxLength={64}
+      <label>المدينة <input name="city" required pattern={publicIdInputPattern} maxLength={64}
         list={cityOptionsId} aria-describedby="publication-review-city-help" dir="ltr"
         defaultValue={scope?.city ?? ""} style={{ minHeight: 44 }} /></label>
       {cityOptionsId && <datalist id={cityOptionsId}>

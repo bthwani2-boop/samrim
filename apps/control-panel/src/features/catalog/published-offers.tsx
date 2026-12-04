@@ -1,4 +1,4 @@
-import { getPublicStore, listMarketplaceOffers, listPublicCities, listPublicOffers, listPublicVerticals, type MarketplaceOffer, type PublicOffer, type PublicPage, type PublicStore, type PublicVertical, publicSearchInputPattern } from "@bthwani/dsh";
+import { getPublicStore, listMarketplaceOffers, listPublicCities, listPublicOffers, listPublicVerticals, type MarketplaceOffer, type PublicOffer, type PublicPage, type PublicStore, type PublicVertical, publicIdInputPattern, publicSearchInputPattern } from "@bthwani/dsh";
 import { currentOperatorAccess } from "../../server/current-operator-access";
 import { isolatedOperatorOrigin } from "../../server/operator-passkey-config";
 import styles from "../operator-shell/operator-shell.module.css";
@@ -95,12 +95,12 @@ export default async function PublishedOffers({ searchParams, pathname = "/catal
         <input type="hidden" name="mode" value="marketplace" />
         <label className={catalogStyles.field}>
           المدينة
-          <input name="city" required pattern="[a-z0-9\\-]{1,64}" maxLength={64} list="market-offer-cities" defaultValue={marketScope?.city ?? ""} />
+          <input name="city" required pattern={publicIdInputPattern} maxLength={64} list="market-offer-cities" defaultValue={marketScope?.city ?? ""} />
           <datalist id="market-offer-cities">{cities?.items.map(id => <option key={id} value={id} />)}</datalist>
         </label>
         <label className={catalogStyles.field}>
           نوع النشاط (اختياري)
-          <input name="vertical" pattern="[a-z0-9\\-]{1,64}" maxLength={64} list="market-offer-verticals" defaultValue={marketScope?.vertical ?? ""} />
+          <input name="vertical" pattern={publicIdInputPattern} maxLength={64} list="market-offer-verticals" defaultValue={marketScope?.vertical ?? ""} />
           <datalist id="market-offer-verticals">{verticals?.items.map(item => <option key={item.id} value={item.id} />)}</datalist>
         </label>
         <label className={catalogStyles.field}>
@@ -112,7 +112,7 @@ export default async function PublishedOffers({ searchParams, pathname = "/catal
         <label className={catalogStyles.field}>
           معرّف المتجر المنشور
           <input name="store" aria-label="معرّف المتجر المنشور" required
-            pattern="[a-z0-9\-]{1,64}" maxLength={64} placeholder="market-sanaa"
+            pattern={publicIdInputPattern} maxLength={64} placeholder="market-sanaa"
             defaultValue={scope?.storeId ?? ""} autoComplete="off" />
         </label>
         <label className={catalogStyles.field}>

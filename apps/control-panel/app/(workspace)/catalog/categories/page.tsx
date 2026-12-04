@@ -1,4 +1,4 @@
-import { type CatalogCategoryPage, type CatalogVerticalPage, listOperatorCatalogCategories, listOperatorCatalogVerticals, listPublicCities, listPublicVerticals, type PublicPage, type PublicVertical } from "@bthwani/dsh";
+import { type CatalogCategoryPage, type CatalogVerticalPage, listOperatorCatalogCategories, listOperatorCatalogVerticals, listPublicCities, listPublicVerticals, type PublicPage, type PublicVertical, publicIdInputPattern } from "@bthwani/dsh";
 import CategoryEditor from "../../../../src/features/catalog/category-editor";
 import VerticalEditor from "../../../../src/features/catalog/vertical-editor";
 import styles from "../../../../src/features/operator-shell/operator-shell.module.css";
@@ -106,7 +106,7 @@ export default async function Page({ searchParams }: Readonly<{
         <label style={{ display: "grid", gap: "0.25rem" }}>
           معرف المدينة المعتمدة
           <input name="city" aria-label="معرف المدينة" required
-            list="operator-catalog-city-options" pattern="[a-z0-9\-]{1,64}"
+            list="operator-catalog-city-options" pattern={publicIdInputPattern}
             maxLength={64} defaultValue={scope?.city ?? ""} placeholder="sanaa"
             style={{ minHeight: 44 }} />
           {cities ? <datalist id="operator-catalog-city-options">

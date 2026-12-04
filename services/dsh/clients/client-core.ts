@@ -118,9 +118,13 @@ export function trimOwnerWhitespace(value: string): string {
   return value.slice(start, end);
 }
 
-/** DSH OpenAPI PublicId: primitive ASCII identifier, not resource authorization. */
+/** DSH OpenAPI PublicId, also valid in HTML pattern UnicodeSets mode. */
+export const publicIdInputPattern = String.raw`[a-z0-9\-]{1,64}`;
+const publicIdPattern = new RegExp("^(?:" + publicIdInputPattern + ")$");
+
+/** Primitive ASCII identifier, not resource authorization. */
 export function isPublicId(value: unknown): value is string {
-  return typeof value === "string" && /^[a-z0-9-]{1,64}$/.test(value);
+  return typeof value === "string" && publicIdPattern.test(value);
 }
 
 /** Validate the DSH advisory tariff envelope without recalculating the owner tariff.
