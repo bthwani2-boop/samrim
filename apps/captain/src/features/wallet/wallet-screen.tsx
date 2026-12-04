@@ -5,23 +5,16 @@ import { useFocusEffect } from "expo-router";
 import { useCallback, useState, useSyncExternalStore } from "react";
 import { AppState, Platform, Pressable, ScrollView, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { captainIdentityOrigin, withVerifiedCaptainOwner } from "../access/admission-transport";
+import { withVerifiedCaptainOwner } from "../access/admission-transport";
+import { captainOwnerConfiguration } from "../access/owner-configuration";
 import { useCaptainWorkspace } from "../access/protected-route";
 import { createCaptainWalletAccess, readCaptainWallet, readCaptainFundingPage } from "./wallet-access";
 
 function CaptainFunding({ standing }: Readonly<{ standing: CaptainStanding }>) {
   const { theme } = useMobileAppearance();
-  const [owner] = useState(() => {
-    const config = {
-      platform: Platform.OS,
-      development: __DEV__,
-      identityOrigin: captainIdentityOrigin ?? undefined,
-      wltOrigin: process.env.EXPO_PUBLIC_BTHWANI_ISOLATED_WLT_ORIGIN,
-    };
-    return createCaptainWalletAccess(standing,
-      (expected, signal) => readCaptainWallet(expected, signal, config, withVerifiedCaptainOwner),
-      (expected, cursor, signal) => readCaptainFundingPage(expected, cursor, signal, config, withVerifiedCaptainOwner));
-  });
+  const [owner] = useState(() => createCaptainWalletAccess(standing,
+    (expected, signal) => readCaptainWallet(expected, signal, captainOwnerConfiguration, withVerifiedCaptainOwner),
+    (expected, cursor, signal) => readCaptainFundingPage(expected, cursor, signal, captainOwnerConfiguration, withVerifiedCaptainOwner)));
   const view = useSyncExternalStore(owner.subscribe, owner.getSnapshot, owner.getServerSnapshot);
   useFocusEffect(useCallback(() => bindNativeDeviceFocus(Platform.OS, AppState, owner), [owner]));
 

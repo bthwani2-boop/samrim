@@ -5,6 +5,7 @@ import { Link } from "expo-router";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { Platform, Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
+import { captainOwnerConfiguration } from "../access/owner-configuration";
 import { createCaptainInterestForm } from "./captain-interest-form";
 
 type Choice<T> = Readonly<{ value: T; label: string }>;
@@ -23,12 +24,11 @@ const yesNo: readonly Choice<boolean>[] = [
   { value: true, label: "نعم" },
   { value: false, label: "لا" },
 ];
-const dshOrigin = process.env.EXPO_PUBLIC_BTHWANI_ISOLATED_DSH_ORIGIN ?? "";
 
 /** Public contact intake only; DSH owns validation, storage and the receipt. */
 export default function CaptainInterestScreen() {
   const { theme } = useMobileAppearance();
-  const [form] = useState(() => createCaptainInterestForm(dshOrigin));
+  const [form] = useState(() => createCaptainInterestForm(captainOwnerConfiguration.dshOrigin));
   const { draft, kind, message, needsPlate, canSubmit } =
     useSyncExternalStore(form.subscribe, form.getSnapshot, form.getServerSnapshot);
   useEffect(() => form.cancel, [form]);
@@ -138,7 +138,7 @@ export default function CaptainInterestScreen() {
                 ? "تم تجاوز عدد المحاولات المسموح. حاول لاحقًا."
                 : "تعذّر إرسال البيانات. تحقق من الحقول."}
             </Text> : null}
-            {!dshOrigin ? (
+            {!captainOwnerConfiguration.dshOrigin ? (
               <Text style={{ color: theme.warningText }}>استمارة التسجيل غير متاحة في هذه البيئة حاليًا.</Text>
             ) : null}
             <Pressable accessibilityRole="button"
