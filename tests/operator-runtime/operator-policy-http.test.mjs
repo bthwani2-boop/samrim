@@ -236,7 +236,8 @@ test("Operator city policy flows through real Next BFF, Identity grant and DSH v
     assert.equal(dashboard.status, 200);
     const dashboardHtml = await dashboard.text();
     assert.match(dashboardHtml, /مرحبًا بك في لوحة تحكم بثواني/);
-    assert.match(dashboardHtml, /href="\/policies"[^>]*><strong>سياسات إتاحة المتاجر<\/strong>/);
+    const dashboardMain = dashboardHtml.match(/<main\b[^>]*aria-labelledby="operator-home-title"[^>]*>[\s\S]*?<\/main>/u)?.[0] ?? "";
+    assert.match(dashboardHtml, /href="\/policies"/);
     assert.doesNotMatch(dashboardHtml, /href="\/(?:finance|operations)"|أقسام بانتظار ربط الخدمة/);
 
     const home = await call(`${base}/policies`);

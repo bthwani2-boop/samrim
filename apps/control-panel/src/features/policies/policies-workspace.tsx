@@ -1,7 +1,7 @@
 "use client";
 
 import { type CityDeliveryPolicyState, isCityDeliveryPolicyState, isPublicId } from "@bthwani/dsh";
-import { Alert, Button, Card, Checkbox, Form, Input, InputNumber, Select, Space, Typography } from "antd";
+import { Alert, Button, Card, Checkbox, Form, Input, InputNumber, Select, Space } from "antd";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import {
@@ -10,6 +10,7 @@ import {
 import CityPolicyHistory from "./city-policy-history";
 import DeliveryPolicyPreview from "./delivery-policy-preview";
 import FulfillmentPolicyEditor from "./fulfillment-policy-editor";
+import styles from "./policies-workspace.module.css";
 import type { PolicyCityDirectory } from "./policy-city-directory";
 import { requestPolicyOwner } from "./policy-owner-web.ts";
 import { type RegistrationOverview, readRegistrationOverview } from "./store-registration-command";
@@ -229,189 +230,180 @@ export default function PoliciesWorkspace({ actorId, directory }: Readonly<{
   }
 
   return (
-    <main style={{ maxWidth: 900, marginInline: "auto", paddingBlock: 24 }}>
-      <Typography.Title level={1}>السياسات</Typography.Title>
-      <Typography.Paragraph>
-        مركز إدارة السياسات التشغيلية والتجارية. تعرض هذه الصفحة نطاقات السياسات المتاحة للتحرير
-        والنطاقات التي لم تكتمل بعد؛ ولا يغيّر مجرد عرضها أي طلب أو اتفاقية مالية.
-      </Typography.Paragraph>
-      <section aria-label="مجالات السياسات وحالة توفرها" style={{
-        display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))",
-        gap: 12, marginBlockEnd: 22,
-      }}>
-        <Card title="الانضمام والمتاجر" extra={<Typography.Text type="success">محرّر متاح</Typography.Text>}>
-          <Typography.Paragraph>
-            قبول المتاجر المباشرة ومتاجر السوق مستقل لكل مدينة ونموذج، مع شروط وإصدار
-            وتسجيل من غيّر السياسة. الإتاحة لا تعني النشر أو إبرام اتفاق مالي.
-          </Typography.Paragraph>
-          <Link href="/policies/store-registration">إدارة قبول المتاجر: المباشر والسوق</Link>
-          <Typography.Paragraph style={{ marginBlockStart: 8 }}>
-            <Link href="/merchants/joining">مراجعة حقائق المتاجر غير المنشورة (صلاحية إدارة التجار)</Link>
-          </Typography.Paragraph>
+    <section className={styles.workspace} aria-labelledby="policies-title">
+      <header className={styles.header}>
+        <div>
+          <span className={styles.eyebrow}>إدارة المنصة</span>
+          <h1 id="policies-title">السياسات</h1>
+          <p>اضبط شروط التشغيل والقبول والتوصيل حسب مدينة الخدمة، وراجع أثر كل قرار قبل اعتماده.</p>
+        </div>
+        <div className={styles.scope}>
+          <span>مدن الخدمة</span>
+          <strong>{directory.status === "unavailable" ? "تعذر التحقق" : directory.cities.length === 0 ? "لا توجد مدن نشطة" : new Intl.NumberFormat("ar-YE").format(directory.cities.length)}</strong>
+        </div>
+      </header>
+      <section id="city-availability-policy" aria-labelledby="city-policy-title" className={styles.anchor}>
+        <Card size="small" className={styles.selection ?? ""}>
+          <h2 id="city-policy-title">حدد نطاق العمل</h2>
+          <p className={styles.muted}>اختر المدينة ثم اقرأ سياساتها الحالية قبل تعديلها.</p>
+          <Form layout="vertical" onFinish={() => void readCurrent()}>
+            <div className={styles.cityControls}>
+              <Form.Item label="المدينة">
+                <Select aria-label="اختيار المدينة" showSearch optionFilterProp="label"
+                  value={city || null} options={[...directory.cities]}
+                  disabled={draftLocked || directory.cities.length === 0}
+                  placeholder="اختر مدينة الخدمة" onChange={value => selectCity(value ?? "")} />
+              </Form.Item>
+              <Button type="primary" htmlType="submit" disabled={!recoveryReady || !endpoint || busy || deliveryLocked} loading={busy}>قراءة سياسات المدينة الحالية</Button>
+            </div>
+            {directory.status === "unavailable" && <Alert type="warning" showIcon
+              title="تعذر تحميل المدن من الخدمة المالكة. أعد تحميل الصفحة أو اقرأ مدينة معروفة." />}
+            {directory.status === "current" && directory.cities.length === 0 && <Alert type="info" showIcon
+              title="لا توجد مدن خدمة نشطة حاليًا." description="يمكنك مراجعة سياسة مدينة معروفة أو العودة بعد تفعيل المدن." />}
+            <details className={styles.advanced}>
+              <summary>خيارات متقدمة: قراءة مدينة معروفة أو سجل تاريخي</summary>
+              <Input aria-label="معرّف المدينة" value={city} maxLength={64}
+                disabled={draftLocked} onChange={event => selectCity(event.target.value)} />
+            </details>
+          </Form>
         </Card>
-        <Card title="التشغيل والأهلية" extra={<Typography.Text type="success">محرّر متاح</Typography.Text>}>
-          <Typography.Paragraph>
-            سياسة توقف المتاجر ووقت التحضير حسب المدينة، دون منح المتجر صلاحية نشر جديدة.
-          </Typography.Paragraph>
-          <Link href="#city-availability-policy">إدارة سياسة إتاحة المتاجر أدناه</Link>
-        </Card>
-        <Card title="الطلبات والتوصيل" extra={<Typography.Text type="warning">غير مكتمل</Typography.Text>}>
-          <Typography.Paragraph>
-            أزمنة مراحل الطلبات لم تُوصل بعد إلى مالك تنفيذي. رسوم التوصيل
-            وطريقة الإسناد ليستا جزءًا من سياسة تسجيل المتجر.
-          </Typography.Paragraph>
-          <Link href="#city-fulfillment-policy">إدارة طرق الاستلام والتوصيل حسب المدينة</Link>
-          <Typography.Paragraph><Link href="/policies/stage-sla">حالة توفر سياسات أزمنة مراحل الطلبات</Link></Typography.Paragraph>
-        </Card>
-        <Card title="المالية والاتفاقيات" extra={<Typography.Text type="warning">غير متاح للتحرير</Typography.Text>}>
-          <Typography.Paragraph>
-            العمولة والاشتراك والتحصيل والتسويات يملكها WLT، ولا يحددها
-            اختيار DIRECT أو MARKETPLACE. لم تُوصل هنا واجهة تحرير مالية معتمدة؛
-            لا يمكن إنشاء اتفاق أو تغيير مستحقات من إعداد قبول المتاجر.
-          </Typography.Paragraph>
-        </Card>
-        <Card title="نطاق التغطية والخدمة" extra={<Typography.Text type="warning">تحرير تطويري</Typography.Text>}>
-          <Typography.Paragraph>
-            نطاق المدينة والتعرفة التقديرية يملكهما DSH؛ اقرأ السياسة الحالية لتعديلهما في بيئة التطوير. أهلية طرق التوصيل والدفع تبقى مستقلة.
-          </Typography.Paragraph>
-        </Card>
-        <Card title="السريان وسجل التغييرات">
-          <Typography.Paragraph>
-            راجع الإصدار والمشغّل والسبب وتاريخ التحديث في شاشة السياسة نفسها.
-            لا توجد في هذه الصفحة واجهة لتعديل الأثر المالي أو استرجاع تاريخ محذوف.
-          </Typography.Paragraph>
-        </Card>
-      </section>
-      <section id="city-availability-policy" aria-label="سياسة إتاحة المتاجر حسب المدينة">
-      <Card title="قراءة سياسة المدينة" style={{ marginBlockEnd: 16 }}>
-        <Form layout="vertical" onFinish={() => void readCurrent()}>
-          <Form.Item label="المدينة">
-            <Select aria-label="اختيار المدينة" showSearch optionFilterProp="label"
-              value={city || null} options={[...directory.cities]}
-              disabled={draftLocked || directory.cities.length === 0}
-              placeholder="اختر مدينة الخدمة" onChange={value => selectCity(value ?? "")} />
-          </Form.Item>
-          {directory.status === "unavailable" && <Alert type="warning" showIcon
-            title="تعذر تحميل المدن من الخدمة المالكة. أعد تحميل الصفحة أو اقرأ مدينة معروفة." />}
-          {directory.status === "current" && directory.cities.length === 0 && <Alert type="info"
-            title="لا توجد مدن خدمة نشطة حاليًا." />}
-          <details style={{ marginBlockEnd: 12 }}>
-            <summary>قراءة مدينة معروفة أو مراجعة سجل تاريخي</summary>
-            <Input aria-label="معرّف المدينة" value={city} maxLength={64}
-              disabled={draftLocked} onChange={event => selectCity(event.target.value)} />
-          </details>
-          <Button htmlType="submit" disabled={!recoveryReady || !endpoint || busy || deliveryLocked} loading={busy}>قراءة سياسات المدينة الحالية</Button>
-        </Form>
-        {delivery && (
-          <section aria-label="نطاق التوصيل الحالي" style={{ marginBlockStart: 16 }}>
-            <Typography.Title level={4}>نطاق التوصيل — DSH</Typography.Title>
-            {delivery === "unavailable" ? <Alert type="warning" title="تعذر التحقق من نطاق التوصيل الفعلي. لا توجد قيمة افتراضية." /> : (
-              <>
-                {delivery.version === 0 ? <Alert type="info" title="لم تُنشأ سياسة توصيل لهذه المدينة بعد. أدخل النطاق والتعرفة صراحةً." /> : <>
-                  <Typography.Paragraph>المسافة الجغرافية القصوى: <strong>{delivery.radiusMetres}</strong> متر — الإصدار {delivery.version}</Typography.Paragraph>
-                  <Typography.Paragraph>آخر تحديث: {delivery.updatedAt}</Typography.Paragraph>
+        <div className={styles.feedback}>
+          {message && <Alert type="success" showIcon title={message} role="status" />}
+          {errorMessage && <Alert type="error" showIcon title={errorMessage} role="alert" />}
+        </div>
+        <div className={styles.columns}>
+          <section className={styles.editorColumn} aria-label="السياسات التشغيلية للمدينة">
+            <Card size="small" title="إتاحة المتاجر ووقت التحضير">
+              {policy && <section aria-label="السياسة الحالية">
+                <dl className={styles.facts}>
+                  <div><dt>حد الإيقاف الحالي</dt><dd>{policy.maxPauseSeconds} ثانية</dd></div>
+                  <div><dt>حد التحضير الحالي</dt><dd>{policy.maxPreparationMinutes} دقيقة</dd></div>
+                </dl>
+                <details className={styles.advanced}>
+                  <summary>تفاصيل الإصدار والتدقيق</summary>
+                  <p>الإصدار: {policy.version} — المدينة: {policy.cityId}</p>
+                  <p>آخر تعديل بواسطة: {policy.changedByActor} — <time dateTime={policy.updatedAt}>{policy.updatedAt}</time></p>
+                  <p>سبب التعديل الأخير: {policy.changeReason}</p>
+                </details>
+              </section>}
+              {!policy && !pending && <p className={styles.muted}>اقرأ سياسة المدينة لعرض القيم الحالية. لا تُفترض قيم عند تعذر التحقق.</p>}
+              <Alert type="info" showIcon title="أثر القرار"
+                description="يحدد حدود التشغيل للمدينة المحددة؛ لا يغير العقود أو الطلبات السابقة ولا ينشر المتاجر." />
+              {policy && maxPause !== null && maxPreparation !== null && <section className={styles.comparison} aria-label="مقارنة القيم الحالية والمقترحة">
+                <strong>مقارنة قبل الاعتماد</strong>
+                <p>الإيقاف: {policy.maxPauseSeconds} ← {maxPause} ثانية</p>
+                <p>التحضير: {policy.maxPreparationMinutes} ← {maxPreparation} دقيقة</p>
+              </section>}
+              {!policy && <div className={styles.advanced}>
+                <Checkbox checked={provision} disabled={draftLocked || requiresRead} onChange={event => {
+                  if (draftLocked || active.current) return;
+                  setProvision(event.target.checked);
+                  resetCommand();
+                }}>تهيئة أول إصدار لمدينة نشطة عمدًا. تعذر القراءة لا يثبت غياب السياسة.</Checkbox>
+              </div>}
+              <Form layout="vertical" className={styles.editForm} onFinish={() => void apply()}>
+                <div className={styles.fields}>
+                  <Form.Item label="الحد الأعلى لإيقاف المتجر بالثواني">
+                    <InputNumber aria-label="حد الإيقاف بالثواني" style={{ width: "100%" }}
+                      min={0} max={31536000} precision={0} value={maxPause}
+                      disabled={draftLocked || (!policy && !provision)}
+                      onChange={value => { if (draftLocked || active.current) return; setMaxPause(value); resetCommand(); }} />
+                  </Form.Item>
+                  <Form.Item label="الحد الأعلى لوقت التحضير بالدقائق">
+                    <InputNumber aria-label="حد التحضير بالدقائق" style={{ width: "100%" }}
+                      min={0} max={1440} precision={0} value={maxPreparation}
+                      disabled={draftLocked || (!policy && !provision)}
+                      onChange={value => { if (draftLocked || active.current) return; setMaxPreparation(value); resetCommand(); }} />
+                  </Form.Item>
+                </div>
+                <Form.Item label="سبب التغيير (يُسجّل في سجل السياسة)">
+                  <Input.TextArea aria-label="سبب تغيير السياسة" value={reason} maxLength={300}
+                    disabled={draftLocked || (!policy && !provision)} rows={3}
+                    onChange={event => { if (draftLocked || active.current) return; setReason(event.target.value); resetCommand(); }} />
+                </Form.Item>
+                <Space wrap>
+                  <Button type="primary" htmlType="submit" loading={busy}
+                    disabled={!recoveryReady || busy || deliveryLocked || (!pending && !readyForChange)}>
+                    {uncertain ? "إعادة إرسال نفس العملية للتحقق" : "اعتماد سياسة المدينة"}
+                  </Button>
+                  {uncertain && <Button disabled={!recoveryReady || busy} onClick={() => void readCurrent()}>
+                    قراءة الحالة الحالية
+                  </Button>}
+                </Space>
+              </Form>
+              {pending && <details className={styles.advanced}>
+                <summary>مرجع العملية قيد التحقق</summary>
+                <p className={styles.reference}><code>{pending.operationId}</code></p>
+                {uncertain && <p>لا تغير الأمر إلى أن تتضح النتيجة.</p>}
+              </details>}
+            </Card>
+            {delivery && <Card size="small" title="نطاق التوصيل والتعرفة">
+              {delivery === "unavailable" ? <Alert type="warning" showIcon title="تعذر التحقق من نطاق التوصيل الفعلي." /> : <>
+                {delivery.version === 0 ? <Alert type="info" title="لم تُنشأ سياسة توصيل لهذه المدينة بعد." /> : <>
+                  <dl className={styles.facts}>
+                    <div><dt>المسافة الجغرافية القصوى</dt><dd>{delivery.radiusMetres} متر</dd></div>
+                    <div><dt>الإصدار</dt><dd>{delivery.version}</dd></div>
+                  </dl>
+                  <p className={styles.muted}>آخر تحديث: <time dateTime={delivery.updatedAt}>{delivery.updatedAt}</time></p>
                 </>}
-                <DeliveryPolicyPreview key={actorId + ":" + city + ":" + delivery.version}
+                <DeliveryPolicyPreview key={JSON.stringify([actorId, city, delivery.version])}
                   policy={delivery} actorId={actorId} disabled={busy || uncertain || !!pending}
-                  onLockChange={setDeliveryLocked} onCommitted={current => { setDelivery(current); setMessage("تم حفظ سياسة التوصيل وقراءة الإصدار من DSH."); }}
+                  onLockChange={setDeliveryLocked} onCommitted={current => { setDelivery(current); setMessage("تم حفظ سياسة التوصيل والتحقق من الإصدار الحالي."); }}
                   onDenied={() => { setDelivery(null); setAdmission(null); setPolicy(null); setRequiresRead(true); }} />
-              </>
-            )}
-            <Typography.Paragraph type="secondary">تعديل النطاق والتعرفة التقديرية لدى DSH في بيئة التطوير. تفعيل التسعيرة القابلة للدفع يتطلب إثبات توافق WLT.</Typography.Paragraph>
+              </>}
+              <p className={styles.muted}>التعرفة هنا تقديرية في بيئة التطوير؛ لا تعني تفعيل تسعيرة الدفع.</p>
+            </Card>}
+            <section id="city-fulfillment-policy" aria-labelledby="fulfillment-title" className={styles.anchor}>
+              <h2 id="fulfillment-title">طرق الاستلام والتوصيل</h2>
+              {recoveryReady && endpoint ? <>
+                <p className={styles.muted}>تُضبط لكل علاقة متجر. لا تمنح تفويضًا أو تفعّل الدفع.</p>
+                <div className={styles.editorColumn}>
+                  {(["MARKETPLACE", "DIRECT"] as const).map(relation =>
+                    <FulfillmentPolicyEditor key={JSON.stringify([actorId, city, relation])}
+                      actorId={actorId} city={city} relation={relation} disabled={draftLocked} />)}
+                </div>
+              </> : <p className={styles.muted}>حدد مدينة لعرض خياراتها.</p>}
+            </section>
+            {recoveryReady && endpoint && !draftLocked && <CityPolicyHistory key={JSON.stringify([actorId, city, policy?.version ?? 0])}
+              actorId={actorId} city={city} endpoint={endpoint} current={requiresRead ? null : policy}
+              onDraft={policy && !pending && !requiresRead ? draftHistoricalLimits : undefined} />}
           </section>
-        )}
-        {admission && (
-          <section aria-label="قبول المتاجر حسب النموذج" style={{ marginBlockStart: 16 }}>
-            <Typography.Title level={4}>قبول المتاجر الجديدة — DSH</Typography.Title>
-            {(["MARKETPLACE", "DIRECT"] as const).map(relation => {
-              const entry = admission[relation];
-              return <Typography.Paragraph key={relation}>
-                <strong>{relation === "MARKETPLACE" ? "متاجر السوق" : "المتاجر المباشرة"}:</strong>{" "}
-                {entry.status === "unavailable" ? "تعذر التحقق من المالك" :
-                  entry.policy.version === 0 ? "غير مهيأة — القبول غير متاح" :
-                  (entry.policy.enabled ? "القبول متاح" : "القبول مغلق") + " — الإصدار " + entry.policy.version}
-              </Typography.Paragraph>;
-            })}
-            <Link href="/policies/store-registration">إدارة سياسة القبول وسجلها</Link>
-          </section>
-        )}
-        {policy && (
-          <section aria-label="السياسة الحالية" style={{ marginBlockStart: 16 }}>
-            <Typography.Paragraph>الإصدار: <strong>{policy.version}</strong> — المدينة: {policy.cityId}</Typography.Paragraph>
-            <Typography.Paragraph>أقصى مدة إيقاف: {policy.maxPauseSeconds} ثانية؛ أقصى تحضير: {policy.maxPreparationMinutes} دقيقة.</Typography.Paragraph>
-            <Typography.Paragraph>آخر تعديل بواسطة: {policy.changedByActor} — {policy.updatedAt}</Typography.Paragraph>
-            <Typography.Paragraph>سبب التعديل الأخير: {policy.changeReason}</Typography.Paragraph>
-          </section>
-        )}
-      </Card>
-      {recoveryReady && endpoint && (
-        <section id="city-fulfillment-policy" aria-label="طرق الاستلام والتوصيل حسب المدينة" style={{ marginBlockEnd: 16 }}>
-          <Typography.Title level={3}>طرق الاستلام والتوصيل — DSH</Typography.Title>
-          <Typography.Paragraph type="secondary">
-            هذه سياسة المدينة لكل علاقة متجر، وليست تفويضًا للتوصيل أو قبولًا لاتفاقية مالية أو تفعيلًا للدفع.
-          </Typography.Paragraph>
-          <Space direction="vertical" style={{ width: "100%" }}>
-            {(["MARKETPLACE", "DIRECT"] as const).map(relation =>
-              <FulfillmentPolicyEditor key={JSON.stringify([actorId, city, relation])}
-                actorId={actorId} city={city} relation={relation} disabled={draftLocked} />)}
-          </Space>
-        </section>
-      )}
-      {recoveryReady && endpoint && !draftLocked && <CityPolicyHistory key={actorId + ":" + city + ":" + (policy?.version ?? 0)}
-        actorId={actorId} city={city} endpoint={endpoint} current={requiresRead ? null : policy}
-        onDraft={policy && !pending && !requiresRead ? draftHistoricalLimits : undefined} />}
-      <Card title="تغيير سياسة إتاحة المتاجر" style={{ marginBlockEnd: 16 }}>
-        <Alert type="info" showIcon title="أثر القرار" style={{ marginBlockEnd: 12 }}
-          description="يحدد القرار حدود التشغيل للمدينة المحددة؛ لا يغير العقود أو الطلبات السابقة ولا ينشر المتاجر." />
-        {policy && maxPause !== null && maxPreparation !== null && <section aria-label="مقارنة القيم الحالية والمقترحة">
-          <Typography.Paragraph>الإيقاف: {policy.maxPauseSeconds} ← {maxPause} ثانية</Typography.Paragraph>
-          <Typography.Paragraph>التحضير: {policy.maxPreparationMinutes} ← {maxPreparation} دقيقة</Typography.Paragraph>
-        </section>}
-        {!policy && (
-          <Checkbox checked={provision} disabled={draftLocked || requiresRead} onChange={event => {
-            if (draftLocked || active.current) return;
-            setProvision(event.target.checked);
-            resetCommand();
-          }}>
-            تهيئة أول إصدار لمدينة نشطة عمدًا (expectedVersion=0). لا تعني حالة 503 غياب سياسة.
-          </Checkbox>
-        )}
-        <Form layout="vertical" style={{ marginBlockStart: 16 }} onFinish={() => void apply()}>
-          <Form.Item label="الحد الأعلى لإيقاف المتجر بالثواني">
-            <InputNumber aria-label="حد الإيقاف بالثواني" style={{ width: "100%" }}
-              min={0} max={31536000} precision={0} value={maxPause}
-              disabled={draftLocked || (!policy && !provision)}
-              onChange={value => { if (draftLocked || active.current) return; setMaxPause(value); resetCommand(); }} />
-          </Form.Item>
-          <Form.Item label="الحد الأعلى لوقت التحضير بالدقائق">
-            <InputNumber aria-label="حد التحضير بالدقائق" style={{ width: "100%" }}
-              min={0} max={1440} precision={0} value={maxPreparation}
-              disabled={draftLocked || (!policy && !provision)}
-              onChange={value => { if (draftLocked || active.current) return; setMaxPreparation(value); resetCommand(); }} />
-          </Form.Item>
-          <Form.Item label="سبب التغيير (يُسجّل عند المالك)">
-            <Input.TextArea aria-label="سبب تغيير السياسة" value={reason} maxLength={300}
-              disabled={draftLocked || (!policy && !provision)} rows={3}
-              onChange={event => { if (draftLocked || active.current) return; setReason(event.target.value); resetCommand(); }} />
-          </Form.Item>
-          <Space wrap>
-            <Button type="primary" htmlType="submit" loading={busy}
-              disabled={!recoveryReady || busy || deliveryLocked || (!pending && !readyForChange)}>
-              {uncertain ? "إعادة إرسال نفس العملية" : "اعتماد سياسة المدينة في DSH"}
-            </Button>
-            {uncertain && <Button type="default" disabled={!recoveryReady || busy} onClick={() => void readCurrent()}>
-              قراءة الحالة لدى المالك
-            </Button>}
-          </Space>
-        </Form>
-        {pending && <Typography.Paragraph style={{ marginBlockStart: 12 }}>
-          معرّف العملية الثابت للمصالحة: <code>{pending.operationId}</code>
-          {uncertain ? " — احتفظ به؛ لا تغير الأمر إلى أن تتضح النتيجة." : null}
-        </Typography.Paragraph>}
-      </Card>
+          <aside className={styles.directory} aria-labelledby="policy-directory-title">
+            <h2 id="policy-directory-title">مجالات السياسات</h2>
+            <ul className={styles.policyList}>
+              <li>
+                <strong>قبول المتاجر الجديدة</strong>
+                <p>شروط قبول المتاجر المباشرة ومتاجر السوق، لكل مدينة على حدة.</p>
+                {admission && <dl className={styles.admission}>
+                  {(["MARKETPLACE", "DIRECT"] as const).map(relation => {
+                    const entry = admission[relation];
+                    return <div key={relation}>
+                      <dt>{relation === "MARKETPLACE" ? "متاجر السوق" : "المتاجر المباشرة"}</dt>
+                      <dd>{entry.status === "unavailable" ? "تعذر التحقق" : entry.policy.version === 0 ? "غير مهيأة" : (entry.policy.enabled ? "القبول متاح" : "القبول مغلق") + " — الإصدار " + entry.policy.version}</dd>
+                    </div>;
+                  })}
+                </dl>}
+                <Link href="/policies/store-registration">إدارة القبول وسجله</Link>
+                <Link href="/merchants/joining">مراجعة المتاجر غير المنشورة (بصلاحية إدارة التجار)</Link>
+              </li>
+              <li>
+                <strong>أزمنة مراحل الطلبات</strong>
+                <p>لم تتوفر إدارة أزمنة المراحل بعد.</p>
+                <Link href="/policies/stage-sla">عرض حالة التوفر</Link>
+              </li>
+              <li>
+                <strong>المالية والاتفاقيات</strong>
+                <p>لا يمكن تحرير العمولة أو الاشتراك أو التسويات من هذه الصفحة. إعداد قبول المتاجر لا ينشئ اتفاقًا ماليًا.</p>
+              </li>
+              <li>
+                <strong>نطاق الخدمة وطرق الاستلام</strong>
+                <p>يُضبط النطاق والتوصيل حسب المدينة، بصورة مستقلة عن قبول المتجر.</p>
+                <Link href="#city-fulfillment-policy">الانتقال إلى طرق الاستلام والتوصيل</Link>
+              </li>
+            </ul>
+          </aside>
+        </div>
       </section>
-      {message && <Alert type="success" showIcon title={message} role="status" />}
-      {errorMessage && <Alert type="error" showIcon title={errorMessage} role="alert" />}
-    </main>
+    </section>
   );
 }

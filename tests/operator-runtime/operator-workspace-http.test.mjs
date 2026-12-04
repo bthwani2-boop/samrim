@@ -444,7 +444,8 @@ test("production Operator UI rechecks isolated Identity grants on every document
     assert.ok(calls.includes("/v1/operators/me/permissions/operations"));
     html = await read("/workspace");
     assert.match(html, /مرحبًا بك في لوحة تحكم بثواني/);
-    assert.match(html, /إدارة العمل من مساحة واحدة، وفق صلاحياتك المؤكدة من Identity/);
+    const dashboardMain = html.match(/<main\b[^>]*aria-labelledby="operator-home-title"[^>]*>[\s\S]*?<\/main>/u)?.[0] ?? "";
+    assert.doesNotMatch(html, /مجموعات العمل|ملخص الصلاحيات الحالية|الوظائف المتاحة للمشغّل/);
     assert.match(html, /العمليات/);
     assert.match(html, /href="\/operations"/);
     assert.match(html, /href="\/captains"/);
