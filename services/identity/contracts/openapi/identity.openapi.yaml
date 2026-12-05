@@ -4,7 +4,11 @@ info:
   version: 0.2.0
   description: >
     Isolated Identity phone and passkey verification, session and role admission,
-    credential recovery and Operator permission administration. Identity session,
+    credential recovery and Operator permission administration. Except the explicitly
+    admitted anonymous browser phone challenge and health, operations use native
+    or server transport: browser Origin, Cookie, Fetch Metadata site/destination/user
+    and CORS request headers are rejected with 403 before owner access. This is
+    transport admission, never authentication. Identity session,
     role and permission operations without a requestBody, and passkey authentication
     options, admit only a complete empty request: no query component (including an
     empty delimiter), fragment, transfer coding, Content-Type, Content-Encoding

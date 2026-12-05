@@ -101,15 +101,9 @@ func (h *customerPhoneHandler) admitBrowser(w http.ResponseWriter, r *http.Reque
 		return deny()
 	}
 	if len(origin) == 0 {
-		if len(method) != 0 || len(fields) != 0 ||
-			len(r.Header.Values("Sec-Fetch-Site")) != 0 ||
-			len(r.Header.Values("Sec-Fetch-Dest")) != 0 ||
-			len(r.Header.Values("Sec-Fetch-User")) != 0 {
+		if !nativeRequestMetadata(r) {
 			return deny()
 		}
-		// Node/Undici sends Sec-Fetch-Mode even for server-side fetch.
-		// Header absence does not authenticate a native client. The owner
-		// still enforces allowlist, proof, expiry and single-use semantics.
 		return true
 	}
 	if len(origin) != 1 || target != PhoneChallengePath {

@@ -7,6 +7,13 @@ paths:
       description: >
         Only the explicitly opted-in synthetic Identity owner exposes this route. It creates a four-minute, one-time PostgreSQL ceremony nonce using the signed WebAuthn library. No Operator role, credential, permission or session is created by requesting options.
       responses:
+        '403':
+          description: Browser transport is not admitted for this native operation; no owner access.
+          content:
+            application/json:
+              schema: {$ref: '../identity.openapi.yaml#/components/schemas/Error'}
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
         '200':
           description: Session-bound WebAuthn request options and opaque ceremony ID
           headers:
@@ -82,6 +89,13 @@ paths:
                     type: {type: string, const: public-key}
                     response: {type: object}
       responses:
+        '403':
+          description: Browser transport is not admitted for this native operation; no owner access.
+          content:
+            application/json:
+              schema: {$ref: '../identity.openapi.yaml#/components/schemas/Error'}
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
         '200':
           description: Verified current Operator role and one-use session issued
           headers:
@@ -136,6 +150,13 @@ paths:
               properties:
                 proof: {$ref: '../identity.openapi.yaml#/components/schemas/Opaque256'}
       responses:
+        '403':
+          description: Browser transport is not admitted for this native operation; no owner access.
+          content:
+            application/json:
+              schema: {$ref: '../identity.openapi.yaml#/components/schemas/Error'}
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
         '200':
           description: User-verified resident WebAuthn registration options
           headers:
@@ -206,6 +227,13 @@ paths:
                   additionalProperties: true
                   description: A real browser PublicKeyCredential.toJSON registration response
       responses:
+        '403':
+          description: Browser transport is not admitted for this native operation; no owner access.
+          content:
+            application/json:
+              schema: {$ref: '../identity.openapi.yaml#/components/schemas/Error'}
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
         '201':
           description: First Operator enrolled; independent Passkey login still required
           headers:

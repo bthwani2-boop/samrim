@@ -41,6 +41,29 @@ func noStore(w http.ResponseWriter) {
 	w.Header().Set("Referrer-Policy", "no-referrer")
 }
 
+// Native credentials are never admitted through a browser transport. The
+// absence of these fields is not authentication; each operation independently
+// verifies its credential and authority. Undici sends Sec-Fetch-Mode alone
+// for native server-side fetch; retain that existing transport.
+func nativeRequestMetadata(r *http.Request) bool {
+	for _, field := range []string{"Origin", "Cookie", "Sec-Fetch-Site", "Sec-Fetch-Dest", "Sec-Fetch-User",
+		"Access-Control-Request-Method", "Access-Control-Request-Headers", "Access-Control-Request-Private-Network"} {
+		if len(r.Header.Values(field)) != 0 {
+			return false
+		}
+	}
+	return true
+}
+
+func admitNativeTransport(w http.ResponseWriter, r *http.Request) bool {
+	noStore(w)
+	if !nativeRequestMetadata(r) {
+		respond(w, http.StatusForbidden, map[string]string{"error": "FORBIDDEN"})
+		return false
+	}
+	return true
+}
+
 // admitsJSONMedia admits only the HTTP JSON profile shared by the owner contracts:
 // one media value, ASCII whitespace and at most one explicit UTF-8 charset.
 func admitsJSONMedia(values []string) bool {
@@ -118,7 +141,9 @@ func readJSONRequest(w http.ResponseWriter, r *http.Request, maxBody int64) ([]b
 }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	noStore(w)
+	if !admitNativeTransport(w, r) {
+		return
+	}
 	const permissionPath = "/v1/operators/me/permissions/"
 	isSession := r.URL.Path == "/v1/sessions/current"
 	isMerchantAdmission := r.URL.Path == "/v1/actors/me/merchant-role"

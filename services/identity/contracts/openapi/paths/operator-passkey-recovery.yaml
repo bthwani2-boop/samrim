@@ -17,6 +17,13 @@ paths:
               properties:
                 proof: {$ref: '../identity.openapi.yaml#/components/schemas/Opaque256'}
       responses:
+        '403':
+          description: Browser transport is not admitted for this native operation; no owner access.
+          content:
+            application/json:
+              schema: {$ref: '../identity.openapi.yaml#/components/schemas/Error'}
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
         '200':
           description: User-verified resident WebAuthn registration options and opaque ceremony ID
           headers:
@@ -84,6 +91,13 @@ paths:
                 ceremonyId: {$ref: '../identity.openapi.yaml#/components/schemas/Opaque256'}
                 credential: {type: object, additionalProperties: true}
       responses:
+        '403':
+          description: Browser transport is not admitted for this native operation; no owner access.
+          content:
+            application/json:
+              schema: {$ref: '../identity.openapi.yaml#/components/schemas/Error'}
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
         '200':
           description: Authenticator recovered; a separate passkey login is required
           headers:

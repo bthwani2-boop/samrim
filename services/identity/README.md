@@ -2,6 +2,11 @@
 
 Identity alone owns actors, verification, roles, sessions, Operator permissions and credentials. DSH owns Store grants and Captain operational standing; WLT owns financial authority. See [Identity policy](../../governance/identity.md), [engineering policy](../../governance/engineering.md) and [journey acceptance](../../governance/journeys.md). This guide describes source, not live state or production admission.
 
+Native credential operations reject browser Origin, Cookie, site/destination/user
+Fetch Metadata and CORS request headers before owner access. Only explicitly
+admitted anonymous phone challenges support direct browser transport.
+This does not establish a browser session or substitute for authorization.
+
 ## Implementation
 
 The [Go entrypoint](backend/cmd/identity/main.go) composes the [session domain](backend/internal/session/); the [OpenAPI entrypoint](contracts/openapi/identity.openapi.yaml) defines its HTTP operations. The [public client](clients/README.md) describes the consumer transport.

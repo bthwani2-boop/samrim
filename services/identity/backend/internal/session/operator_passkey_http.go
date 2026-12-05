@@ -21,7 +21,9 @@ func NewOperatorPasskeyHandler(owner *OperatorPasskeyAuth) http.Handler {
 }
 
 func (h *operatorPasskeyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	noStore(w)
+	if !admitNativeTransport(w, r) {
+		return
+	}
 	start := r.URL.Path == OperatorPasskeyOptionsPath
 	finish := r.URL.Path == OperatorPasskeyFinishPath
 	if !start && !finish {

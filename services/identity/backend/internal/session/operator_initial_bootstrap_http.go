@@ -55,7 +55,9 @@ func parseInitialRegistrationBody(raw []byte, finish bool) (string, string, json
 }
 
 func (h *operatorInitialRegistrationHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	noStore(w)
+	if !admitNativeTransport(w, r) {
+		return
+	}
 	start := r.URL.Path == OperatorInitialRegistrationOptionsPath
 	finish := r.URL.Path == OperatorInitialRegistrationFinishPath
 	if !start && !finish {

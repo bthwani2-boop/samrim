@@ -95,7 +95,9 @@ func (r *PostgresReader) ReviewOperatorPermissions(
 
 func NewOperatorPermissionReviewHandler(owner *PostgresReader, allowOtherOperators bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		noStore(w)
+		if !admitNativeTransport(w, r) {
+			return
+		}
 		if r.Method != http.MethodGet {
 			w.Header().Set("Allow", "GET")
 			respond(w, http.StatusMethodNotAllowed, map[string]string{"error": "METHOD_NOT_ALLOWED"})

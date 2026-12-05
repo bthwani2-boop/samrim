@@ -45,7 +45,9 @@ func decodeOperatorPermissionPayload(body []byte, target, permission string) (Op
 	return command, nil
 }
 func (h *OperatorPermissionManagementHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	noStore(w)
+	if !admitNativeTransport(w, r) {
+		return
+	}
 	// A valid 500-character Unicode reason can be JSON-escaped as 12 bytes
 	// per code point (surrogate pairs); the decoded 10–500-char limit remains
 	// enforced by the canonical command validator.

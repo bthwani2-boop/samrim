@@ -43,7 +43,9 @@ func persistentFamilyContext(r *http.Request) (*SessionContext, bool) {
 }
 
 func (h *persistentHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	noStore(w)
+	if !admitNativeTransport(w, r) {
+		return
+	}
 	w.Header().Set("Pragma", "no-cache")
 	w.Header().Set("X-Frame-Options", "DENY")
 	if r.URL.Path != PersistentStartPath && r.URL.Path != PersistentRefreshPath {

@@ -7,6 +7,13 @@ paths:
       security:
         - OpaqueSession: []
       responses:
+        '403':
+          description: Browser transport is not admitted for this native operation; no owner access.
+          content:
+            application/json:
+              schema: {$ref: '../identity.openapi.yaml#/components/schemas/Error'}
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
         '200':
           description: Verified Identity principal only, never a Store grant
           headers:
@@ -51,6 +58,13 @@ paths:
       security:
         - OpaqueSession: []
       responses:
+        '403':
+          description: Browser transport is not admitted for this native operation; no owner access.
+          content:
+            application/json:
+              schema: {$ref: '../identity.openapi.yaml#/components/schemas/Error'}
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
         '204':
           description: The current bearer and its matching persistent device family, when present, were durably revoked; no response body
           headers:
@@ -94,6 +108,13 @@ paths:
       security:
         - OpaqueSession: []
       responses:
+        '403':
+          description: Browser transport is not admitted for this native operation; no owner access.
+          content:
+            application/json:
+              schema: {$ref: '../identity.openapi.yaml#/components/schemas/Error'}
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
         '201':
           description: Initial refresh credential and the earlier of its idle and absolute deadlines, returned only once and never placed in a URL
           headers:
@@ -153,6 +174,13 @@ paths:
           description: Role followed by a colon and the URI-component-encoded expected Identity actor ID (UTF-8, 1–128 bytes). Both must match the locked family; no credential or authority is supplied by this header.
           schema: {type: string, maxLength: 400, pattern: "^(customer|merchant|captain|operator):(?:[A-Za-z0-9_.!~*'()-]|%[0-9A-F]{2})+$"}
       responses:
+        '403':
+          description: Browser transport is not admitted for this native operation; no owner access.
+          content:
+            application/json:
+              schema: {$ref: '../identity.openapi.yaml#/components/schemas/Error'}
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
         '200':
           description: Newly issued access and rotating refresh pair
           headers:
@@ -211,6 +239,13 @@ paths:
           description: Role followed by a colon and the URI-component-encoded expected Identity actor ID (UTF-8, 1–128 bytes). Both must match the locked family; no credential or authority is supplied by this header.
           schema: {type: string, maxLength: 400, pattern: "^(customer|merchant|captain|operator):(?:[A-Za-z0-9_.!~*'()-]|%[0-9A-F]{2})+$"}
       responses:
+        '403':
+          description: Browser transport is not admitted for this native operation; no owner access.
+          content:
+            application/json:
+              schema: {$ref: '../identity.openapi.yaml#/components/schemas/Error'}
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
         '204':
           description: Session family revoked
           headers:

@@ -22,7 +22,9 @@ func NewOperatorPasskeyRecoveryHandler(owner *OperatorPasskeyAuth) http.Handler 
 // bearer. A separate, owner-authorized offline issuance must precede this
 // proof-bound ceremony.
 func (h *operatorPasskeyRecoveryHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	noStore(w)
+	if !admitNativeTransport(w, r) {
+		return
+	}
 	start := r.URL.Path == OperatorPasskeyRecoveryOptionsPath
 	finish := r.URL.Path == OperatorPasskeyRecoveryFinishPath
 	if !start && !finish {

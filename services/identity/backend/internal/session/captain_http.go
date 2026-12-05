@@ -19,7 +19,9 @@ func NewCaptainHandler(admission *CaptainAdmission) http.Handler {
 }
 
 func (h *captainHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	noStore(w)
+	if !admitNativeTransport(w, r) {
+		return
+	}
 	admit := r.URL.Path == CaptainAdmitPath
 	resume := r.URL.Path == CaptainReentryPath
 	if !admit && !resume {
