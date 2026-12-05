@@ -84,7 +84,8 @@ WITH
     SELECT p.oid FROM owner_routines p WHERE p.oid IN (
       to_regprocedure('wlt.apply_sandbox_wallet_funding(text,text,bigint,bigint,text,text,bigint)'),
       to_regprocedure('wlt.record_sandbox_captain_financial_relationship(text,bigint,text,text,text,text,bigint)'),
-      to_regprocedure('wlt.reverse_sandbox_wallet_funding(text,text,text)')
+      to_regprocedure('wlt.reverse_sandbox_wallet_funding(text,text,text)'),
+      to_regprocedure('wlt.read_sandbox_funding_status(text,text,bigint,text,text)')
     )
   ),
   -- Compare ACL rows independently of effective checks. Only the owner can
@@ -406,5 +407,5 @@ const RuntimeAdmissionSQL = ownerAdmissionSQL + `
 // All isolated commands must exist; the serving role never executes them.
 const sandboxAdmissionSQL = ownerAdmissionSQL + `
   AND principal.rolname='bthwani_wlt_sandbox'
-  AND (SELECT count(*) FROM sandbox_commands)=3
+  AND (SELECT count(*) FROM sandbox_commands)=4
 `

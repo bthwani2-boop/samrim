@@ -656,7 +656,8 @@ verify_wlt_restoration() {
        AND NOT has_any_column_privilege('wlt.store_commercial_agreement_decisions','SELECT,INSERT,UPDATE')
        AND has_function_privilege('wlt.append_commercial_agreement_proposal(text,bigint,text,text,text,text,integer,bigint,integer,text[],timestamptz,text,text)','EXECUTE')
        AND has_function_privilege('wlt.record_commercial_agreement_decision(text,bigint,text,text,text,text,text)','EXECUTE')
-       AND NOT has_function_privilege('wlt.apply_sandbox_wallet_funding(text,text,bigint,bigint,text,text,bigint)','EXECUTE');"
+       AND NOT has_function_privilege('wlt.apply_sandbox_wallet_funding(text,text,bigint,bigint,text,text,bigint)','EXECUTE')
+       AND NOT has_function_privilege('wlt.read_sandbox_funding_status(text,text,bigint,text,text)','EXECUTE');"
     wlt_expect bthwani_wlt_owner "$db" reservation-history '4:4:9007199254741080:105' \
       "SELECT count(*) || ':' || count(r.checkout_id) || ':' || sum(h.wallet_yer) || ':' || sum(h.cash_yer)
        FROM wlt.order_payment_allocations h LEFT JOIN wlt.order_payment_releases r USING(checkout_id);"
@@ -725,6 +726,8 @@ verify_wlt_restoration() {
     "SELECT wlt.apply_sandbox_wallet_funding('restore-denial','wallet-two',9,0,'customer','POST_SYNTHETIC',NULL)"
   wlt_expect_denied bthwani_wlt_sandbox bthwani_wlt_restore sandbox-reversal \
     "SELECT wlt.reverse_sandbox_wallet_funding('concurrent-credit','wallet-two','customer')"
+  wlt_expect_denied bthwani_wlt_sandbox bthwani_wlt_restore sandbox-status \
+    "SELECT wlt.read_sandbox_funding_status('concurrent-credit','wallet-two',7,'customer','SYNTHETIC')"
   capture_wlt_snapshot bthwani_wlt_restore "$restored"
   assert_wlt_snapshot_equal "$original" "$restored" denied-operations-left-state-unchanged
   echo 'WLT_DISPOSABLE_RESTORE_PASS real_postgresql=true complete_owner_snapshot=true restored_balance=true reader_scope=true'

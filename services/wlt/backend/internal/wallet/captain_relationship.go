@@ -130,6 +130,6 @@ func RecordSandboxCaptainRelationship(ctx context.Context, db *sql.DB, origin, d
 			return "", err
 		}
 	}
-	state, _, err := runSandboxTransaction(ctx, db, identity, auth, p, command)
+	state, _, err := runSandboxTransaction(ctx, db, identity, auth, p, command, false)
 	return state, err
 }

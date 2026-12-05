@@ -60,6 +60,17 @@ func verifyCaptainFinancialRelationship(t *testing.T, ctx context.Context, owner
 	decision(finance, "ACTIVATE", "6", "relationship-reactivate", digest, "RECORDED")
 	cash(captain, "cash-in-captain-accepted-01", "19", "")
 	decision(finance, "END_FINANCE", "7", "relationship-close", digest, "RECORDED")
+	// Ending authority to post does not erase the historical funding fact.
+	for _, tc := range []struct{ token, command, ref, amount, want string }{
+		{captain, "read-sandbox-captain-funding-status", "cash-in-captain-accepted-01", "19", "POSTED"},
+		{captain, "read-sandbox-captain-funding-status", "cash-in-captain-failed-01", "13", "UNCONFIRMED"},
+		{customer, "read-sandbox-funding-status", "cash-in-captain-accepted-01", "19", "UNAVAILABLE"},
+	} {
+		state, err := run(tc.token, tc.command, tc.ref, tc.amount, "PROVIDER")
+		if err != nil || state != tc.want {
+			t.Fatalf("historical Captain funding status: %q %v want %q", state, err, tc.want)
+		}
+	}
 	var events, posts, fee, net int64
 	if err := owner.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM wlt.captain_financial_relationship_events WHERE actor_id='wallet-two'),
        (SELECT count(*) FROM wlt.wallet_funding_journal WHERE provider_reference='cash-in-captain-accepted-01'),

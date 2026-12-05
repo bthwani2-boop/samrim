@@ -158,6 +158,9 @@ func TestSandboxRejectsBeforeSessionOrDatabase(t *testing.T) {
 		{"noncanonical amount", "true", dsn, "verify-sandbox-provider-funding", []string{"fixture-reference", "09"}, "positive whole YER"},
 		{"missing reversal reference", "true", dsn, "reverse-sandbox-funding", nil, "usage:"},
 		{"unknown command", "true", dsn, "unknown", nil, "unknown WLT command"},
+		{"status missing source", "true", dsn, "read-sandbox-funding-status", []string{"fixture-reference", "9"}, "usage:"},
+		{"status invalid source", "true", dsn, "read-sandbox-funding-status", []string{"fixture-reference", "9", "unknown"}, "invalid funding evidence kind"},
+		{"captain status invalid amount", "true", dsn, "read-sandbox-captain-funding-status", []string{"fixture-reference", "0", "PROVIDER"}, "positive whole YER"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var output strings.Builder

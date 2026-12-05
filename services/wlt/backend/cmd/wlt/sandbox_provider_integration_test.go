@@ -149,7 +149,21 @@ func testVerifiedSandboxProviderFunding(t *testing.T, ctx context.Context, owner
 		return runSandboxFunding(ctx, "verify-sandbox-provider-funding", []string{reference, amount},
 			strings.NewReader(token+"\n"), output, func(key string) string { return env[key] })
 	}
+	status := func(ref, amount, want string) {
+		t.Helper()
+		var out strings.Builder
+		err := runSandboxFunding(ctx, "read-sandbox-funding-status", []string{ref, amount, "PROVIDER"}, strings.NewReader(customerToken+"\n"), &out, func(key string) string {
+			if key == "WLT_SANDBOX_PROVIDER_ORIGIN" {
+				return "" // Historical owner read must not consult the provider.
+			}
+			return env[key]
+		})
+		if err != nil || out.String() != want+"\n" {
+			t.Fatalf("provider funding status %s: %q %v want %s", ref, out.String(), err, want)
+		}
+	}
 	const reference = "cash-in-accepted-01"
+	status(reference, "17", "UNAVAILABLE")
 	for _, tc := range []struct{ token, ref, amount string }{
 		{customerToken, "cash-in-pending-01", "11"},
 		{customerToken, "cash-in-failed-01", "11"},
@@ -236,6 +250,7 @@ func testVerifiedSandboxProviderFunding(t *testing.T, ctx context.Context, owner
 	for range 2 {
 		denyUnconfirmed(reference, "17")
 		assertIntent(reference, 17, 1)
+		status(reference, "17", "UNCONFIRMED")
 		denyUnconfirmed("cash-in-failed-01", "11")
 		assertIntent("cash-in-failed-01", 11, 1)
 	}
@@ -355,6 +370,7 @@ func testVerifiedSandboxProviderFunding(t *testing.T, ctx context.Context, owner
 	// Outage after a committed but lost receipt must neither invent success
 	// nor create another journal when the original provider becomes available.
 	unknown()
+	status(reference, "17", "POSTED")
 	assertJournal(1)
 	assertBalance("58")
 	var recovered strings.Builder

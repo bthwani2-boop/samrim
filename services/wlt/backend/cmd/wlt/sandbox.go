@@ -18,8 +18,10 @@ func runSandboxFunding(ctx context.Context, command string, args []string, input
 		return errors.New("sandbox funding requires the dedicated isolated loopback database role")
 	}
 	var amount, revision int64
+	var evidenceKind string
 	role := "customer"
-	if command == "post-sandbox-captain-funding" || command == "reverse-sandbox-captain-funding" {
+	switch command {
+	case "post-sandbox-captain-funding", "reverse-sandbox-captain-funding", "verify-sandbox-captain-provider-funding", "read-sandbox-captain-funding-status":
 		role = "captain"
 	}
 	switch command {
@@ -32,15 +34,29 @@ func runSandboxFunding(ctx context.Context, command string, args []string, input
 			return errors.New("invalid relationship revision")
 		}
 		revision = value
-	case "post-sandbox-funding", "post-sandbox-captain-funding", "verify-sandbox-provider-funding", "verify-sandbox-captain-provider-funding":
-		if len(args) != 2 {
-			return errors.New("usage: wlt " + command + " <reference> <whole-yemeni-riyals>; provide the session token on stdin")
+	case "post-sandbox-funding", "post-sandbox-captain-funding", "verify-sandbox-provider-funding", "verify-sandbox-captain-provider-funding",
+		"read-sandbox-funding-status", "read-sandbox-captain-funding-status":
+		status := command == "read-sandbox-funding-status" || command == "read-sandbox-captain-funding-status"
+		expected := 2
+		usage := "usage: wlt " + command + " <reference> <whole-yemeni-riyals>"
+		if status {
+			expected = 3
+			usage += " <SYNTHETIC|PROVIDER>"
+		}
+		if len(args) != expected {
+			return errors.New(usage + "; provide the session token on stdin")
 		}
 		value, err := strconv.ParseInt(args[1], 10, 64)
 		if err != nil || value < 1 || strconv.FormatInt(value, 10) != args[1] {
 			return errors.New("sandbox funding amount must be positive whole YER")
 		}
 		amount = value
+		if status {
+			evidenceKind = args[2]
+			if evidenceKind != "SYNTHETIC" && evidenceKind != "PROVIDER" {
+				return errors.New("invalid funding evidence kind")
+			}
+		}
 	case "reverse-sandbox-funding", "reverse-sandbox-captain-funding":
 		if len(args) != 1 {
 			return errors.New("usage: wlt " + command + " <original-reference>; provide the session token on stdin")
@@ -60,15 +76,18 @@ func runSandboxFunding(ctx context.Context, command string, args []string, input
 	defer db.Close()
 	origin := getenv("WLT_IDENTITY_ORIGIN")
 	var state string
-	if command == "reverse-sandbox-funding" || command == "reverse-sandbox-captain-funding" {
+	switch command {
+	case "reverse-sandbox-funding", "reverse-sandbox-captain-funding":
 		state, err = wallet.ReverseSandboxFunding(ctx, db, origin, token, role, args[0])
-	} else if command == "record-sandbox-captain-financial-relationship" {
+	case "record-sandbox-captain-financial-relationship":
 		state, err = wallet.RecordSandboxCaptainRelationship(ctx, db, origin, getenv("WLT_DSH_ORIGIN"), token, args[0], revision, args[2], args[3], args[4])
-	} else if command == "verify-sandbox-captain-provider-funding" {
+	case "verify-sandbox-captain-provider-funding":
 		state, err = wallet.VerifySandboxCaptainProviderFunding(ctx, db, origin, getenv("WLT_DSH_ORIGIN"), getenv("WLT_SANDBOX_PROVIDER_ORIGIN"), token, args[0], amount)
-	} else if command == "verify-sandbox-provider-funding" {
+	case "verify-sandbox-provider-funding":
 		state, err = wallet.VerifySandboxProviderFunding(ctx, db, origin, getenv("WLT_SANDBOX_PROVIDER_ORIGIN"), token, args[0], amount)
-	} else {
+	case "read-sandbox-funding-status", "read-sandbox-captain-funding-status":
+		state, err = wallet.ReadSandboxFundingStatus(ctx, db, origin, token, role, args[0], amount, evidenceKind)
+	default:
 		state, err = wallet.PostSandboxFunding(ctx, db, origin, token, role, args[0], amount)
 	}
 	if err != nil {

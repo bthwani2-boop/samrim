@@ -1209,7 +1209,7 @@ func readWallet(t *testing.T, ctx context.Context, origin, token, route string, 
 func verifyCoreJournalAdmission(t *testing.T, ctx context.Context, owner, reader *sql.DB) {
 	t.Helper()
 	var absent bool
-	if err := owner.QueryRowContext(ctx, "SELECT to_regprocedure('wlt.apply_sandbox_wallet_funding(text,text,bigint,bigint,text,text,bigint)') IS NULL AND to_regprocedure('wlt.reverse_sandbox_wallet_funding(text,text,text)') IS NULL AND to_regprocedure('wlt.record_sandbox_captain_financial_relationship(text,bigint,text,text,text,text,bigint)') IS NULL").Scan(&absent); err != nil || !absent {
+	if err := owner.QueryRowContext(ctx, "SELECT to_regprocedure('wlt.apply_sandbox_wallet_funding(text,text,bigint,bigint,text,text,bigint)') IS NULL AND to_regprocedure('wlt.reverse_sandbox_wallet_funding(text,text,text)') IS NULL AND to_regprocedure('wlt.record_sandbox_captain_financial_relationship(text,bigint,text,text,text,text,bigint)') IS NULL AND to_regprocedure('wlt.read_sandbox_funding_status(text,text,bigint,text,text)') IS NULL").Scan(&absent); err != nil || !absent {
 		t.Fatalf("core proof requires no sandbox command: %t %v", absent, err)
 	}
 	if err := checkDatabase(ctx, reader); err != nil {

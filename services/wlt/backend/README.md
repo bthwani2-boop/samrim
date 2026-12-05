@@ -136,6 +136,8 @@ never arguments or logs.
 | reverse-sandbox-funding | Original Customer reference; offsetting entry without deleting the original |
 | post-sandbox-captain-funding | Reference and positive whole-YER amount; personal Captain funding only |
 | reverse-sandbox-captain-funding | Original Captain reference; exact offsetting entry |
+| read-sandbox-funding-status | Exact Customer reference, positive whole-YER amount and SYNTHETIC or PROVIDER; historical owner state |
+| read-sandbox-captain-funding-status | Same input for the Captain role; no new financial or standing authority |
 | record-sandbox-captain-financial-relationship | Actor, expected revision, terms SHA-256, operation ID, decision; authenticated Finance proposal/activation/end or own Captain acceptance/end |
 | verify-sandbox-captain-provider-funding | Reference and positive whole-YER amount; requires the original active WLT relationship and unchanged DSH standing |
 
@@ -174,7 +176,15 @@ intent, even with the same actor/reference/amount. Original journal rows must
 match their intent; reversals preserve it.
 
 Funding reports POSTED or REPLAYED; reversal reports REVERSED or REPLAYED.
-After uncertainty, reconcile with the original owner and preserve the same
+The status commands use one read-only transaction over the original intent and
+journal, without contacting the provider, creating a new intent or posting money.
+UNAVAILABLE covers absent or foreign references; UNCONFIRMED means the exact
+intent exists without an observed original posting, not provider failure.
+POSTED and REVERSED describe durable historical entries, not fresh authority,
+spendability or a provider receipt. A changed amount or evidence kind is denied.
+An ended Captain relationship does not erase the historical read. No status
+permits a new reference to bypass uncertainty. After uncertainty, reconcile
+with the original owner and preserve the same
 authorized operation identity, actor, beneficiary role, gross and evidenced
 fee (original reference, actor and role for reversal). A changed actor,
 role, amount or fee is denied. Session validity is rechecked before commit. Verify the durable balance and linked history

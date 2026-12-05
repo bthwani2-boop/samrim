@@ -59,6 +59,14 @@ func testSandboxFunding(t *testing.T, ctx context.Context, reader, owner, identi
 		return runSandboxFunding(ctx, "reverse-sandbox-funding", []string{reference}, strings.NewReader(token+"\r\n"), output,
 			func(key string) string { return env[key] })
 	}
+	status := func(token, reference, amount, kind, want string) {
+		t.Helper()
+		var out strings.Builder
+		err := runSandboxFunding(ctx, "read-sandbox-funding-status", []string{reference, amount, kind}, strings.NewReader(token+"\n"), &out, func(key string) string { return env[key] })
+		if (want == "" && (err == nil || out.Len() != 0)) || (want != "" && (err != nil || out.String() != want+"\n")) {
+			t.Fatalf("funding status %s: got %q %v want %q", reference, out.String(), err, want)
+		}
+	}
 	// Exercise the command's externally observable receipt, including denials,
 	// with the same operation identity and the real owner database.
 	fault := func(command string, args []string, failAt int32, status int, switched bool, expected string) {
@@ -90,6 +98,9 @@ func testSandboxFunding(t *testing.T, ctx context.Context, reader, owner, identi
 	command := "SELECT wlt.apply_sandbox_wallet_funding('denied-command', 'wallet-two', 9, 0, 'customer', 'POST_SYNTHETIC',NULL)"
 	_, err := reader.ExecContext(ctx, command)
 	assertSQLState(t, err, "42501")
+	_, err = reader.ExecContext(ctx, "SELECT wlt.read_sandbox_funding_status('denied-command','wallet-two',9,'customer','SYNTHETIC')")
+	assertSQLState(t, err, "42501")
+	status(customer, "missing-credit", "9", "SYNTHETIC", "UNAVAILABLE")
 	sandbox := openTestDB(t, sandboxDSN)
 	_, err = sandbox.ExecContext(ctx, "SELECT provider_reference FROM wlt.wallet_funding_journal")
 	assertSQLState(t, err, "42501")
@@ -271,6 +282,14 @@ func testSandboxFunding(t *testing.T, ctx context.Context, reader, owner, identi
 	if err := owner.QueryRowContext(ctx, "SELECT count(*) FROM wlt.wallet_funding_journal WHERE funding_id='sandbox-concurrent-credit'").Scan(&count); err != nil || count != 1 {
 		t.Fatalf("single posting: %d %v", count, err)
 	}
+	status(customer, "concurrent-credit", "7", "SYNTHETIC", "POSTED")
+	status(other, "concurrent-credit", "7", "SYNTHETIC", "UNAVAILABLE")
+	status(customer, "concurrent-credit", "8", "SYNTHETIC", "")
+	status(customer, "concurrent-credit", "7", "PROVIDER", "")
+	status(revoked, "concurrent-credit", "7", "SYNTHETIC", "")
+	status(merchant, "concurrent-credit", "7", "SYNTHETIC", "")
+	fault("read-sandbox-funding-status", []string{"concurrent-credit", "7", "SYNTHETIC"}, 2, http.StatusUnauthorized, false, "current session for the requested wallet role")
+	fault("read-sandbox-funding-status", []string{"concurrent-credit", "7", "SYNTHETIC"}, 3, http.StatusUnauthorized, false, "unconfirmed")
 	t.Log("WLT_FUNDING_INTENT_CONCURRENCY_PASS older_transaction_replay=true source_substitution_denied=true one_posting=true")
 	for _, input := range []struct{ token, amount string }{{other, "7"}, {customer, "8"}} {
 		if err := run(input.token, "concurrent-credit", input.amount, io.Discard); err == nil ||
@@ -384,6 +403,7 @@ func testSandboxFunding(t *testing.T, ctx context.Context, reader, owner, identi
 	if err := owner.QueryRowContext(ctx, "SELECT count(*) FROM wlt.wallet_funding_journal WHERE funding_id='sandbox_reversal-interrupted-credit' AND reverses_funding_id='sandbox-interrupted-credit'").Scan(&authorityCount); err != nil || authorityCount != 1 {
 		t.Fatalf("postcommit unknown must preserve one reversal: %d %v", authorityCount, err)
 	}
+	status(customer, "interrupted-credit", "9", "SYNTHETIC", "REVERSED")
 	fault("reverse-sandbox-funding", []string{"interrupted-credit"}, 3, http.StatusOK, true, "unconfirmed")
 	fault("reverse-sandbox-funding", []string{"interrupted-credit"}, 3, http.StatusServiceUnavailable, false, "unconfirmed")
 

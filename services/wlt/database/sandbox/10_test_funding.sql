@@ -123,3 +123,39 @@ $posting$;
 REVOKE ALL ON FUNCTION wlt.apply_sandbox_wallet_funding(text, text, bigint, bigint, text, text, bigint) FROM PUBLIC;
 GRANT USAGE ON SCHEMA wlt TO bthwani_wlt_sandbox;
 GRANT EXECUTE ON FUNCTION wlt.apply_sandbox_wallet_funding(text, text, bigint, bigint, text, text, bigint) TO bthwani_wlt_sandbox;
+
+-- A historical owner read, not a provider inquiry or authority to post.
+-- Missing and foreign references are deliberately indistinguishable.
+CREATE FUNCTION wlt.read_sandbox_funding_status(p_reference text, p_beneficiary text, p_whole_yer bigint, p_role text, p_kind text)
+RETURNS text LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $status$
+DECLARE
+    result text;
+BEGIN
+    IF current_database() <> 'bthwani_wlt_dev' OR session_user <> 'bthwani_wlt_sandbox'
+       OR current_setting('transaction_isolation') <> 'read committed' THEN
+        RAISE EXCEPTION 'sandbox funding status is isolated' USING ERRCODE = '42501';
+    END IF;
+    IF wlt.valid_actor_id(p_beneficiary) IS NOT TRUE
+       OR p_reference IS NULL OR p_reference !~ '^[a-z0-9-]{8,64}$'
+       OR p_whole_yer IS NULL OR p_whole_yer < 1
+       OR p_role IS NULL OR p_role NOT IN ('customer','captain')
+       OR p_kind IS NULL OR p_kind NOT IN ('SYNTHETIC','PROVIDER') THEN
+        RAISE EXCEPTION 'invalid synthetic funding status request' USING ERRCODE = '23514';
+    END IF;
+    SELECT CASE
+        WHEN i.amount_yer <> p_whole_yer OR i.evidence_kind <> p_kind THEN 'CONFLICT'
+        WHEN j.funding_id IS NULL THEN 'UNCONFIRMED'
+        WHEN reversal.funding_id IS NOT NULL THEN 'REVERSED'
+        ELSE 'POSTED'
+    END INTO result
+    FROM wlt.funding_intents i
+    LEFT JOIN wlt.wallet_funding_journal j ON j.funding_id = i.intent_id
+    LEFT JOIN wlt.wallet_funding_journal reversal ON reversal.reverses_funding_id = j.funding_id
+    WHERE i.intent_id = 'sandbox-' || p_reference AND i.provider_id = 'sandbox'
+      AND i.provider_reference = p_reference AND i.actor_id = p_beneficiary
+      AND i.purpose = CASE p_role WHEN 'customer' THEN 'CUSTOMER_BALANCE_FUNDING' ELSE 'CAPTAIN_BALANCE_FUNDING' END;
+    RETURN COALESCE(result, 'UNAVAILABLE');
+END;
+$status$;
+REVOKE ALL ON FUNCTION wlt.read_sandbox_funding_status(text,text,bigint,text,text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION wlt.read_sandbox_funding_status(text,text,bigint,text,text) TO bthwani_wlt_sandbox;

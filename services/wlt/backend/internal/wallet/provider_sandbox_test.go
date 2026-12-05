@@ -208,6 +208,10 @@ func TestSandboxCommandAdmissionAndOutcomeDomain(t *testing.T) {
 		{kind: sandboxProviderPrepare, role: "customer", reference: reference, amount: 1, providerOrigin: "http://127.0.0.1:1"},
 		{kind: sandboxSyntheticPost, role: "customer", reference: reference, amount: 0},
 		{kind: sandboxReverse, role: "customer", reference: reference, amount: 1},
+		{kind: sandboxStatus, role: "merchant", reference: reference, amount: 1, evidenceKind: "PROVIDER"},
+		{kind: sandboxStatus, role: "customer", reference: reference, amount: 1},
+		{kind: sandboxStatus, role: "captain", reference: reference, amount: 0, evidenceKind: "SYNTHETIC"},
+		{kind: sandboxStatus, role: "customer", reference: reference, amount: 1, evidenceKind: "PROVIDER", providerOrigin: "http://127.0.0.1:1"},
 		{kind: sandboxReverse, role: "customer", reference: reference, providerOrigin: "http://127.0.0.1:1"},
 		{kind: sandboxProviderPost, role: "customer", reference: reference, amount: 1, providerOrigin: "http://example.invalid"},
 		{kind: sandboxSyntheticPost, role: "customer", reference: reference, amount: 1, providerOrigin: "http://127.0.0.1:1"},
@@ -222,12 +226,22 @@ func TestSandboxCommandAdmissionAndOutcomeDomain(t *testing.T) {
 		{kind: sandboxReverse, role: "customer", reference: reference},
 		{kind: sandboxSyntheticPost, role: "captain", reference: reference, amount: 1},
 		{kind: sandboxReverse, role: "captain", reference: reference},
+		{kind: sandboxStatus, role: "customer", reference: reference, amount: 1, evidenceKind: "PROVIDER"},
+		{kind: sandboxStatus, role: "captain", reference: reference, amount: 1, evidenceKind: "SYNTHETIC"},
 	} {
 		if !c.valid() {
 			t.Fatalf("valid sandbox command denied: %+v", c)
 		}
-		for _, state := range []string{"PREPARED", "POSTED", "REVERSED", "REPLAYED", "CONFLICT", "UNAVAILABLE", "", "unexpected"} {
-			allowed := state == "REPLAYED" || (c.kind == sandboxReverse && state == "REVERSED") || (c.kind != sandboxReverse && state == "POSTED")
+		for _, state := range []string{"PREPARED", "POSTED", "REVERSED", "REPLAYED", "CONFLICT", "UNAVAILABLE", "UNCONFIRMED", "", "unexpected"} {
+			var allowed bool
+			switch c.kind {
+			case sandboxStatus:
+				allowed = state == "POSTED" || state == "REVERSED" || state == "UNAVAILABLE" || state == "UNCONFIRMED"
+			case sandboxReverse:
+				allowed = state == "REVERSED" || state == "REPLAYED"
+			default:
+				allowed = state == "POSTED" || state == "REPLAYED"
+			}
 			if (c.admitOutcome(state) == nil) != allowed {
 				t.Errorf("kind=%d state=%q allowed=%t", c.kind, state, allowed)
 			}
