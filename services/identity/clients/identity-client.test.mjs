@@ -550,6 +550,50 @@ test("browser cart grant admits only the exact contracted owner refusal", async 
   }
 });
 
+test("browser family commands capture the initiating context before waiting for the native lock", async t => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "location");
+  Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: "http://customer.bthwani.localhost:8081" } });
+  t.after(() => previous ? Object.defineProperty(globalThis, "location", previous) : Reflect.deleteProperty(globalThis, "location"));
+  const familyId = "01234567-89ab-4def-8123-456789abcdef";
+  const otherFamily = "11234567-89ab-4def-8123-456789abcdef";
+  const session = principal();
+  const signal = new AbortController().signal;
+  const client = createBrowserIdentitySession("http://identity.bthwani.localhost:3211", "customer");
+  for (const operation of ["observe", "renew", "leave", "authorizeCart"]) {
+    const expected = { actorId: session.actorId, familyId };
+    let calls = 0;
+    await withFetch(async (_url, options) => {
+      calls++;
+      assert.equal(options.method, "GET");
+      expected.familyId = otherFamily;
+      return response({ enabled: true, session, familyId: otherFamily, renewalRequired: true });
+    }, () => rejectsAs(() => client[operation](signal, expected), 409, "SESSION_CONTEXT_CHANGED"));
+    assert.equal(calls, 1);
+  }
+});
+
+test("browser grant receipts cannot extend the observed family or thirty-second grant lifetime", async t => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "location");
+  Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: "http://customer.bthwani.localhost:8081" } });
+  t.after(() => previous ? Object.defineProperty(globalThis, "location", previous) : Reflect.deleteProperty(globalThis, "location"));
+  const familyId = "01234567-89ab-4def-8123-456789abcdef";
+  const now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const client = createBrowserIdentitySession("http://identity.bthwani.localhost:3211", "customer");
+  const signal = new AbortController().signal;
+  const grant = Buffer.alloc(68, 9).toString("base64url");
+  for (const [sessionMs, grantMs, valid] of [[60000, 30000, true], [60000, 30001, false], [10000, 10001, false], [10000, 10000, true], [60000, 0, false]]) {
+    const session = { ...principal(), sessionExpiresAt: new Date(now + sessionMs).toISOString() };
+    const receipt = { grant, expiresAt: new Date(now + grantMs).toISOString() };
+    await withFetch(async (_url, options) => options.method === "GET"
+      ? response({ enabled: true, session, familyId, renewalRequired: false }) : response(receipt), async () => {
+      const call = () => client.authorizeCart(signal, { actorId: session.actorId, familyId });
+      if (valid) assert.deepEqual(await call(), { grant, expiresAt: now + grantMs });
+      else await rejectsAs(call, 502, "OWNER_RESPONSE_INVALID");
+    });
+  }
+});
+
 test("phone client rejects noncanonical input before any owner dispatch", async () => {
   const ticket = "a".repeat(48);
   await withFetch(async () => assert.fail("invalid phone proof dispatched"), async () => {
