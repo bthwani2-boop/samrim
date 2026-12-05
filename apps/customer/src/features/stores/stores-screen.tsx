@@ -2,9 +2,9 @@ import { listMarketplaceOffers, listPublicStores, listPublicVerticals, type Mark
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { Link, useLocalSearchParams, useRouter } from "expo-router";
 import * as React from "react";
-import { ActivityIndicator, Pressable, ScrollView } from "react-native";
+import { ActivityIndicator, Text as NativeText, Pressable, ScrollView } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { Button, Card, Input, Text, XStack, YStack } from "tamagui";
+import { Button, Card, Input, RadioGroup, Text, XStack, YStack } from "tamagui";
 import { formatExactYer } from "../../components/format-exact-yer";
 import { customerOwnerConfiguration } from "../access/owner-configuration";
 import { mergePublicPage, publicFailureCode, retainsPublicContinuation } from "../discovery/public-page";
@@ -211,7 +211,7 @@ export default function PublicStoresScreen({ variant = "directory" }: Props) {
       <ScrollView ref={scrollRef} keyboardShouldPersistTaps="handled" contentContainerStyle={{ width: "100%", maxWidth: 1120, alignSelf: "center", padding: 16, gap: 16 }}>
         <XStack justify="space-between" items="center" flexWrap="wrap" gap={8}>
           <YStack flex={1} minW={140}>
-            <Text role="heading" fontSize={26} fontWeight="800" color="color">{variant === "home" ? "بثواني" : "تصفّح السوق"}</Text>
+            <Text role="heading" aria-level={1} fontSize={26} fontWeight="800" color="color">{variant === "home" ? "بثواني" : "تصفّح السوق"}</Text>
             <Button variant="quiet" minH={44} h="auto" self="flex-start" px={0}
               color="interactive-text" aria-label={`تغيير مدينة التسوّق، ${serviceCityLabel(cityId)}`}
               aria-expanded={showCityPicker} onPress={openCity}>{`${serviceCityLabel(cityId)} ▾`}</Button>
@@ -226,19 +226,29 @@ export default function PublicStoresScreen({ variant = "directory" }: Props) {
         </XStack>
         <Card p={14} gap={12} rounded={16} borderWidth={1} borderColor="border-color" backgroundColor="surface">
           {showCityPicker ? <>
-            <Text role="heading" fontSize={18} fontWeight="700" color="color">اختر مدينة التسوّق</Text>
+            <Text role="heading" aria-level={2} fontSize={18} fontWeight="700" color="color">اختر مدينة التسوّق</Text>
             <ServiceCityScope key={api} origin={api} currentCity={cityId} onApply={closeCityPicker} />
             <Button variant="quiet" minH={44} color="interactive-text" onPress={() => closeCityPicker()}>العودة للبحث</Button>
           </> : <>
-            <Text role="heading" fontSize={20} fontWeight="700" color="color">ماذا تبحث عنه اليوم؟</Text>
-            <XStack gap={8} flexWrap="wrap">
-              {(["stores", "offers"] as const).map(value => <Button key={value} flex={1} variant="outlined" minH={44}
-                backgroundColor={mode === value ? "action-soft" : "surface"} color={mode === value ? "interactive-text" : "color"}
-                borderColor={mode === value ? "interactive-text" : "border-color"} aria-selected={mode === value}
-                onPress={() => { router.setParams({ mode: value === "offers" ? value : undefined }); }}>
-                {`${mode === value ? "✓ " : ""}${value === "stores" ? "متاجر" : "منتجات"}`}
-              </Button>)}
-            </XStack>
+            <Text role="heading" aria-level={2} fontSize={20} fontWeight="700" color="color">ماذا تبحث عنه اليوم؟</Text>
+            <RadioGroup orientation="horizontal" aria-label="نوع نتائج البحث" value={mode} w="100%"
+              onValueChange={value => {
+                if (value === "stores" || value === "offers") router.setParams({ mode: value === "offers" ? value : undefined });
+              }}>
+              <XStack w="100%" gap={8} flexWrap="wrap">
+              {(["stores", "offers"] as const).map(value => {
+                const label = value === "stores" ? "متاجر" : "منتجات";
+                return <RadioGroup.Item key={value} value={value} aria-label={label} flex={1} minW={112} minH={44} px={12} rounded={10}
+                  borderWidth={1} borderColor={mode === value ? "interactive-text" : "border-color"}
+                  backgroundColor={mode === value ? "action-soft" : "surface"}>
+                  <XStack items="center" gap={6}>
+                    <RadioGroup.Indicator w={10} h={10} rounded={5} backgroundColor="interactive-text" />
+                    <NativeText style={{ color: mode === value ? theme.interactiveText : theme.color, fontWeight: "600", textAlign: "center", flexShrink: 1 }}>{label}</NativeText>
+                  </XStack>
+                </RadioGroup.Item>;
+              })}
+              </XStack>
+            </RadioGroup>
             <YStack gap={8}>
               <Input testID="stores-search" aria-label={mode === "offers" ? "البحث باسم المنتج" : "البحث باسم المتجر"}
                 placeholder={mode === "offers" ? "ابحث باسم المنتج" : "ابحث باسم المتجر"} placeholderTextColor="text-secondary"
@@ -254,29 +264,47 @@ export default function PublicStoresScreen({ variant = "directory" }: Props) {
           </>}
         </Card>
         <YStack gap={8}>
-          <Text role="heading" fontSize={18} fontWeight="700" color="color">تصفّح حسب النشاط</Text>
+          <Text role="heading" aria-level={2} fontSize={18} fontWeight="700" color="color">تصفّح حسب النشاط</Text>
           {visibleVerticals.loading ? <ActivityIndicator aria-label="جاري تحميل أنواع المتاجر" color={theme.actionBackground} /> : null}
-          <XStack flexWrap="wrap" gap={8}>
-            <Button testID="vertical-filter-clear" variant="outlined" minH={44} aria-selected={!vertical}
-              aria-label="كل أنواع المتاجر" color={!vertical ? "interactive-text" : "color"}
-              backgroundColor={!vertical ? "action-soft" : "surface"} onPress={() => router.setParams({ vertical: undefined })}>{!vertical ? "✓ الكل" : "الكل"}</Button>
-            {visibleVerticals.items.map(item => <Button key={item.id} testID={`vertical-option-${item.id}`} variant="outlined" minH={44}
-              aria-selected={vertical === item.id} aria-label={`عرض متاجر ${publicVerticalLabel(item.id)}`}
-              backgroundColor={vertical === item.id ? "action-soft" : "surface"} color={vertical === item.id ? "interactive-text" : "color"}
-              onPress={() => router.setParams({ vertical: item.id })}>{`${vertical === item.id ? "✓ " : ""}${publicVerticalLabel(item.id)} (${item.storeCount})`}</Button>)}
-            {visibleVerticals.cursor && !visibleVerticals.error ? <Button testID="vertical-options-more" variant="quiet" minH={44}
-              disabled={visibleVerticals.loadingMore} onPress={loadMoreVerticals}>{visibleVerticals.loadingMore ? "جاري التحميل" : "أنواع أخرى"}</Button> : null}
-          </XStack>
+          <RadioGroup orientation="horizontal" aria-label="نوع النشاط" value={vertical} w="100%"
+            onValueChange={value => {
+              if (!value || visibleVerticals.items.some(item => item.id === value)) router.setParams({ vertical: value || undefined });
+            }}>
+            <XStack w="100%" gap={8} flexWrap="wrap">
+            <RadioGroup.Item value="" testID="vertical-filter-clear" aria-label="كل أنواع المتاجر" minW={88} minH={44} px={12} rounded={10}
+              borderWidth={1} borderColor={!vertical ? "interactive-text" : "border-color"} backgroundColor={!vertical ? "action-soft" : "surface"}>
+              <XStack items="center" gap={6}>
+                <RadioGroup.Indicator w={10} h={10} rounded={5} backgroundColor="interactive-text" />
+                <NativeText style={{ color: !vertical ? theme.interactiveText : theme.color, fontWeight: "600", textAlign: "center", flexShrink: 1 }}>الكل</NativeText>
+              </XStack>
+            </RadioGroup.Item>
+            {visibleVerticals.items.map(item => {
+              const label = `${publicVerticalLabel(item.id)} (${item.storeCount})`;
+              return <RadioGroup.Item key={item.id} value={item.id} testID={`vertical-option-${item.id}`} aria-label={label}
+                minW={88} minH={44} px={12} rounded={10} borderWidth={1} borderColor={vertical === item.id ? "interactive-text" : "border-color"}
+                backgroundColor={vertical === item.id ? "action-soft" : "surface"}>
+                <XStack items="center" gap={6}>
+                  <RadioGroup.Indicator w={10} h={10} rounded={5} backgroundColor="interactive-text" />
+                  <NativeText style={{ color: vertical === item.id ? theme.interactiveText : theme.color, fontWeight: "600", textAlign: "center", flexShrink: 1 }}>{label}</NativeText>
+                </XStack>
+              </RadioGroup.Item>;
+            })}
+            </XStack>
+          </RadioGroup>
+          {visibleVerticals.cursor && !visibleVerticals.error ? <Button testID="vertical-options-more" variant="quiet" minH={44}
+            disabled={visibleVerticals.loadingMore} onPress={loadMoreVerticals}>{visibleVerticals.loadingMore ? "جاري التحميل" : "أنواع أخرى"}</Button> : null}
           {visibleVerticals.error ? <Button testID="vertical-options-retry" variant="outlined" minH={44} color="interactive-text"
             onPress={() => setVerticalRetry(value => value + 1)}>تعذّر تحميل الأنواع — إعادة المحاولة</Button> : null}
           {!visibleVerticals.loading && !visibleVerticals.error && !visibleVerticals.items.length ? <Text color="text-secondary">لا توجد أنواع متاجر متاحة لهذه المدينة حاليًا.</Text> : null}
         </YStack>
         <XStack justify="space-between" items="center" flexWrap="wrap" gap={8}>
-          <Text role="heading" fontSize={20} fontWeight="700" color="color">{resultTitle}</Text>
+          <Text role="heading" aria-level={2} fontSize={20} fontWeight="700" color="color">{resultTitle}</Text>
           <Link href={variant === "home" ? { pathname: "/stores", params: browseParams } : { pathname: "/", params: browseParams }} asChild>
-            <Pressable accessibilityRole="link"><YStack minH={44} justify="center">
-              <Text color="interactive-text" fontWeight="700">{variant === "home" ? `جميع ${resultTitle}` : "الرئيسية"}</Text>
-            </YStack></Pressable>
+            <Pressable accessibilityRole="link" style={{ minHeight: 44, minWidth: 112, justifyContent: "center", flexShrink: 0, paddingHorizontal: 8 }}>
+              <NativeText style={{ color: theme.interactiveText, fontWeight: "700", textAlign: "center", alignSelf: "stretch" }}>
+                {variant === "home" ? (mode === "offers" ? "جميع المنتجات" : "جميع المتاجر") : "الرئيسية"}
+              </NativeText>
+            </Pressable>
           </Link>
         </XStack>
         {visible.loading ? <ActivityIndicator aria-label={`جارٍ تحميل ${resultTitle}`} color={theme.actionBackground} /> : null}
