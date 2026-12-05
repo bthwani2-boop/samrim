@@ -14,7 +14,8 @@ const policy = development => [
   "default-src 'self'",
   "script-src 'self' 'nonce-" + nonce + "' 'strict-dynamic'" + (development ? " 'unsafe-eval'" : ""),
   "style-src 'self' 'unsafe-inline'", "img-src 'self' data: blob:", "font-src 'self' data:",
-  "connect-src 'self'" + (development ? " ws:" : ""), "object-src 'none'", "base-uri 'self'",
+  "connect-src 'self'" + (development ? " ws: http://identity.bthwani.localhost:3211 http://dsh.bthwani.localhost:3212 http://wlt.bthwani.localhost:3213" : ""),
+  "object-src 'none'", "base-uri 'self'",
   "form-action 'self'", "frame-ancestors 'none'", "frame-src 'none'",
   ...(!development ? ["upgrade-insecure-requests"] : []),
 ].join("; ");
@@ -27,6 +28,25 @@ test("exact independent production and development policy admits one canonical n
     assert.equal(assertOperatorPolicy(response(policy(development)), route, development), nonce);
   }
   assert.equal(assertOperatorPolicy(response(policy(false).split("; ").reverse().join("; ")), route, false), nonce);
+});
+
+test("development admits exactly the three documented owner destinations and never extends production", () => {
+  const good = policy(true);
+  for (const owner of ["http://identity.bthwani.localhost:3211",
+    "http://dsh.bthwani.localhost:3212", "http://wlt.bthwani.localhost:3213"]) {
+    for (const invalid of [
+      good.replace(" " + owner, ""),
+      good.replace(owner, owner.replace(/:\d+$/, ":*")),
+      good.replace(owner, owner.replace(".localhost", ".localhost.invalid")),
+      good.replace(owner, "http://*.bthwani.localhost:*"),
+      good.replace(owner, "http:"),
+      good.replace(owner, owner + " " + owner),
+    ]) assert.throws(() => assertOperatorPolicy(response(invalid), route, true), /CSP directive connect-src/);
+    assert.throws(() => assertOperatorPolicy(response(policy(false).replace("connect-src 'self'",
+      "connect-src 'self' " + owner)), route, false), /CSP directive connect-src/);
+  }
+  assert.throws(() => assertOperatorPolicy(response(good.replace("connect-src 'self'",
+    "connect-src 'self' http://foreign.invalid")), route, true), /CSP directive connect-src/);
 });
 
 test("rejects weakened, duplicate, overriding and multiple CSP policies", () => {

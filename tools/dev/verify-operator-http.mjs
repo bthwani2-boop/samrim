@@ -53,7 +53,10 @@ export function assertOperatorPolicy(response, route, development) {
     ["style-src", ["'self'", "'unsafe-inline'"]],
     ["img-src", ["'self'", "data:", "blob:"]],
     ["font-src", ["'self'", "data:"]],
-    ["connect-src", ["'self'", ...(development ? ["ws:"] : [])]],
+    ["connect-src", ["'self'", ...(development ? [
+      "ws:", "http://identity.bthwani.localhost:3211", "http://dsh.bthwani.localhost:3212",
+      "http://wlt.bthwani.localhost:3213",
+    ] : [])]],
     ["object-src", ["'none'"]],
     ["base-uri", ["'self'"]],
     ["form-action", ["'self'"]],

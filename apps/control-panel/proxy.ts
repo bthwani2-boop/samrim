@@ -6,6 +6,12 @@ import { NextResponse } from "next/server.js";
 export async function proxy(request: NextRequest) {
   const nonce = Buffer.from(crypto.randomUUID()).toString("base64");
   const development = process.env.NODE_ENV === "development";
+  // Only the canonical isolated development owner destinations are admitted.
+  // Production remains fail-closed until its own direct-owner topology is admitted.
+  const connections = development
+    ? "'self' ws: http://identity.bthwani.localhost:3211 http://dsh.bthwani.localhost:3212 http://wlt.bthwani.localhost:3213"
+    : "'self'";
+
   const policy = [
     "default-src 'self'",
     `script-src 'self' 'nonce-${nonce}' 'strict-dynamic'${development ? " 'unsafe-eval'" : ""}`,
@@ -14,7 +20,7 @@ export async function proxy(request: NextRequest) {
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data: blob:",
     "font-src 'self' data:",
-    `connect-src 'self'${development ? " ws:" : ""}`,
+    `connect-src ${connections}`,
     "object-src 'none'",
     "base-uri 'self'",
     "form-action 'self'",
