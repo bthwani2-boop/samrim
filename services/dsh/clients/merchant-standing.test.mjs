@@ -149,12 +149,12 @@ test("browser Merchant directory binds its exact owner grant and refuses foreign
   Object.defineProperty(globalThis,"location",{configurable:true,value:{origin:"http://merchant.bthwani.localhost:8082"}});
   t.after(()=>prior?Object.defineProperty(globalThis,"location",prior):Reflect.deleteProperty(globalThis,"location"));
   const session = {actorId,role:"merchant",sessionExpiresAt:new Date(Date.now()+60000).toISOString()};
-  let familyId=first, response=standing, swap=false;
+  let familyId=first, response=standing, swap=false, renewal=false, renewalOnReply=false, denied=false;
   const requests=[];
   const reply = value => Response.json(value,{headers:{"Cache-Control":"no-store"}});
   t.mock.method(globalThis,"fetch",async(raw,init)=>{
     const url=String(raw);
-    if(url===identity+"/v1/browser/sessions/current") return reply({enabled:true,renewalRequired:false,session,familyId});
+    if(url===identity+"/v1/browser/sessions/current") return reply({enabled:true,renewalRequired:renewal,session,familyId});
     if(url===identity+"/v1/browser/sessions/owner-grant"){
       assert.equal(init.headers["X-Bthwani-Owner-Operation"],"listCurrentMerchantStores");
       assert.equal(init.headers["X-Session-Context"],"merchant:"+actorId+":"+first);
@@ -166,7 +166,8 @@ test("browser Merchant directory binds its exact owner grant and refuses foreign
     assert.equal(init.headers.Authorization,"Bearer "+grant);
     requests.push(url);
     if(swap) familyId=second;
-    return reply(response);
+    if(renewalOnReply) renewal=true;
+    return denied ? Response.json({code:"STORE_OPERATION_FORBIDDEN"},{status:403,headers:{"Cache-Control":"no-store"}}) : reply(response);
   });
   const signal=()=>new AbortController().signal;
   const read=()=>readBrowserMerchantDSHStanding(identity,dsh,{...session,familyId:first},signal());
@@ -174,8 +175,17 @@ test("browser Merchant directory binds its exact owner grant and refuses foreign
   response={...standing,actorId:"foreign"};
   await assert.rejects(read(),{code:"OWNER_RESPONSE_INVALID"});
   response=standing;
+  renewalOnReply=true;
+  await assert.rejects(read(),{code:"UNAUTHORIZED"});
+  renewal=false;
+  denied=true;
+  await assert.rejects(read(),{code:"UNAUTHORIZED"});
+  renewal=false;
+  denied=false;
+  renewalOnReply=false;
+  assert.deepEqual((await read()).value,standing);
   swap=true;
   await assert.rejects(read(),{code:"SESSION_CONTEXT_CHANGED"});
   await assert.rejects(read(),{code:"SESSION_CONTEXT_CHANGED"});
-  assert.equal(requests.length,3);
+  assert.equal(requests.length,6);
 });
