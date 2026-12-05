@@ -7,15 +7,16 @@ import CaptainDeviceLocationReadiness from "../../src/features/location/device-l
 export default function CaptainHomeRoute() {
   const { theme } = useMobileAppearance();
   return (
-    <CaptainHomeScreen>
-      <CaptainDeviceLocationReadiness />
+    <CaptainHomeScreen notifications={
       <Link href="/notifications" asChild>
         <Pressable testID="captain-notifications-link" accessibilityRole="link"
-          style={{ minHeight: 48, justifyContent: "center", paddingHorizontal: 14, alignSelf: "flex-start",
+          style={{ minHeight: 48, justifyContent: "center", paddingHorizontal: 12,
             borderRadius: 10, borderWidth: 1, borderColor: theme.borderColor }}>
           <Text style={{ color: theme.interactiveText, fontWeight: "600" }}>الإشعارات</Text>
         </Pressable>
       </Link>
+    }>
+      <CaptainDeviceLocationReadiness />
     </CaptainHomeScreen>
   );
 }
