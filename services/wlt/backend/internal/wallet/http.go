@@ -43,8 +43,14 @@ func newHandlerWithHistoryMode(origin string, balance balanceReader, history his
 	if dsh != "" {
 		merchantEndpoint = dsh + merchantStandingPath
 	}
-	mux := http.NewServeMux()
 	peers := agreementPeers{identity: identity, dshOrigin: dsh, merchantEndpoint: merchantEndpoint, containerMode: containerMode}
+	return newHandlerWithPeers(peers, balance, history, agreement, allocation, captainFunding)
+}
+
+// Both reads and commands use the same configured owner verifier.
+func newHandlerWithPeers(peers agreementPeers, balance balanceReader, history historyReader, agreement agreementReader, allocation allocationReader, captainFunding captainFundingReader) (*http.ServeMux, error) {
+	identity := peers.identity
+	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/merchants/stores/{storeID}/commercial-agreement", agreementReadHandler(peers, merchantReview, agreement))
 	mux.HandleFunc("GET /v1/operators/stores/{storeID}/commercial-agreement", agreementReadHandler(peers, financeReview, agreement))
 	mux.HandleFunc("GET /v1/wallets/me", func(w http.ResponseWriter, r *http.Request) {

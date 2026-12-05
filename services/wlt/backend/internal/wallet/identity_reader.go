@@ -3,8 +3,11 @@ package wallet
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
 	json "encoding/json/v2"
+	"encoding/pem"
 	"errors"
 	"io"
 	"net"
@@ -31,8 +34,10 @@ type principal struct {
 }
 
 type identityReader struct {
-	endpoint string
-	client   *http.Client
+	endpoint      string
+	client        *http.Client
+	grantEndpoint string
+	grantClient   *http.Client
 }
 
 // The caller selects its actual owner contract, not a guessed contract from
@@ -90,7 +95,59 @@ func newIdentityReader(origin string, containerMode bool) (identityReader, error
 	} else if !validLoopbackOwnerOrigin(origin) {
 		return identityReader{}, errors.New("WLT requires the isolated Identity loopback origin")
 	}
-	return identityReader{endpoint: origin + sessionPath, client: isolatedOwnerClient}, nil
+	reader := identityReader{endpoint: origin + sessionPath, client: isolatedOwnerClient}
+	// Only native loopback fixtures mount grant verification on HTTP.
+	// Containers must never resolve grants on the public/native listener.
+	if !containerMode {
+		reader.grantEndpoint = origin + "/v1/internal/browser/owner-session"
+		reader.grantClient = isolatedOwnerClient
+	}
+	return reader, nil
+}
+
+// The container-only grant channel trusts an explicit public certificate.
+// No ambient trust, proxy, HTTP fallback or other owner's private keys.
+func (identity identityReader) withGrantVerifier(publicCA string, required bool, containerMode bool) (identityReader, error) {
+	if !containerMode {
+		if publicCA != "" {
+			return identityReader{}, errors.New("WLT container grant trust is not admitted in loopback mode")
+		}
+		return identity, nil
+	}
+	if publicCA == "" {
+		if required {
+			return identityReader{}, errors.New("WLT isolated browser grant verifier trust is required")
+		}
+		return identity, nil
+	}
+	if len(publicCA) > 16384 {
+		return identityReader{}, errors.New("WLT grant verifier trust rejected")
+	}
+	raw := []byte(strings.TrimSpace(publicCA))
+	if !bytes.HasPrefix(raw, []byte("-----BEGIN CERTIFICATE-----")) || bytes.Count(raw, []byte("-----BEGIN ")) != 1 {
+		return identityReader{}, errors.New("WLT grant verifier trust rejected")
+	}
+	block, rest := pem.Decode(raw)
+	if block == nil || block.Type != "CERTIFICATE" || len(block.Headers) != 0 || len(bytes.TrimSpace(rest)) != 0 {
+		return identityReader{}, errors.New("WLT grant verifier trust rejected")
+	}
+	certificate, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return identityReader{}, errors.New("WLT grant verifier trust rejected")
+	}
+	roots := x509.NewCertPool()
+	roots.AddCert(certificate)
+	client := ownerHTTPClient(2*time.Second, 2*time.Second, true)
+	transport := client.Transport.(*http.Transport)
+	transport.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots, ServerName: "identity"}
+	transport.TLSHandshakeTimeout = 2 * time.Second
+	identity.grantEndpoint = "https://identity:3343/v1/internal/browser/owner-session"
+	identity.grantClient = client
+	return identity, nil
+}
+
+func (identity identityReader) readGrant(ctx context.Context, auth, operation string, destination any, contract ownerDocumentContract) (int, error) {
+	return requestOwnerDocument(ctx, identity.grantClient, identity.grantEndpoint, auth, destination, identityReplyLimit, contract, operation)
 }
 
 func validOwnerGrant(header string) bool {
@@ -142,8 +199,7 @@ func (identity identityReader) readOperation(ctx context.Context, auth, role, op
 		if operation == "" {
 			return principal{}, http.StatusUnauthorized
 		}
-		endpoint := strings.TrimSuffix(identity.endpoint, sessionPath) + "/v1/internal/browser/owner-session"
-		code, err := requestOwnerDocument(ctx, identity.client, endpoint, auth, &actor, identityReplyLimit, identitySessionDocument, operation)
+		code, err := identity.readGrant(ctx, auth, operation, &actor, identitySessionDocument)
 		if err != nil {
 			return principal{}, http.StatusServiceUnavailable
 		}
@@ -465,8 +521,7 @@ func (identity identityReader) merchantAgreement(ctx context.Context, auth, oper
 		principal
 		StandingGrant string `json:"standingGrant"`
 	}
-	endpoint := strings.TrimSuffix(identity.endpoint, sessionPath) + "/v1/internal/browser/owner-session"
-	status, err := requestOwnerDocument(ctx, identity.client, endpoint, auth, &receipt, identityReplyLimit, identitySessionDocument, operation)
+	status, err := identity.readGrant(ctx, auth, operation, &receipt, identitySessionDocument)
 	if err != nil {
 		return principal{}, "", http.StatusServiceUnavailable
 	}
@@ -495,8 +550,7 @@ func (identity identityReader) financeAgreement(ctx context.Context, auth string
 		Permission    string `json:"permission"`
 		StandingGrant string `json:"standingGrant"`
 	}
-	endpoint := strings.TrimSuffix(identity.endpoint, sessionPath) + "/v1/internal/browser/owner-session"
-	status, err := requestOwnerDocument(ctx, identity.client, endpoint, auth, &receipt, identityReplyLimit, identityFinanceDocument, string(operation))
+	status, err := identity.readGrant(ctx, auth, string(operation), &receipt, identityFinanceDocument)
 	if err != nil {
 		return principal{}, "", http.StatusServiceUnavailable
 	}

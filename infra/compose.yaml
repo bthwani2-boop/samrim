@@ -173,6 +173,7 @@ services:
       WLT_IDENTITY_ORIGIN: http://identity:3302
       WLT_DSH_ORIGIN: http://dsh:8080
       WLT_BROWSER_ORIGINS: ${WLT_BROWSER_ORIGINS:-}
+      WLT_IDENTITY_GRANT_CA_PEM: ${WLT_IDENTITY_GRANT_CA_PEM:-}
     ports:
       - "127.0.0.1:3213:8080"
     healthcheck:

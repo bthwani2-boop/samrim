@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -82,7 +83,7 @@ func validFinancialInstant(at time.Time) bool {
 // NewHandler mounts one canonical read/write serving mux in either isolated mode.
 // The entrypoint supplies the existing readiness callback; its database
 // admission remains independent of financial authorization.
-func NewHandler(db *sql.DB, identityOrigin, dshOrigin string, containerMode bool, health http.HandlerFunc, browserOrigins string) (http.Handler, error) {
+func NewHandler(db *sql.DB, identityOrigin, dshOrigin string, containerMode bool, health http.HandlerFunc, browserOrigins, grantCA string) (http.Handler, error) {
 	origins, err := parseBrowserOrigins(browserOrigins)
 	if err != nil {
 		return nil, err
@@ -91,7 +92,17 @@ func NewHandler(db *sql.DB, identityOrigin, dshOrigin string, containerMode bool
 	if err != nil {
 		return nil, err
 	}
-	mux, err := newWalletHandler(db, identityOrigin, containerMode, dshOrigin)
+	requiresGrantVerifier := false
+	for origin := range origins {
+		if strings.Contains(origin, ".bthwani.localhost:") {
+			requiresGrantVerifier = true
+		}
+	}
+	peers.identity, err = peers.identity.withGrantVerifier(grantCA, requiresGrantVerifier, containerMode)
+	if err != nil {
+		return nil, err
+	}
+	mux, err := newWalletHandler(db, peers)
 	if err != nil {
 		return nil, err
 	}
@@ -151,11 +162,11 @@ func readAdmittedRuntime[T any](ctx context.Context, db *sql.DB, read func(*sql.
 	return result, nil
 }
 
-func newWalletHandler(db *sql.DB, identityOrigin string, containerMode bool, dshOrigin ...string) (*http.ServeMux, error) {
+func newWalletHandler(db *sql.DB, peers agreementPeers) (*http.ServeMux, error) {
 	if db == nil {
 		return nil, errors.New("WLT financial reader unavailable")
 	}
-	return newHandlerWithHistoryMode(identityOrigin, func(ctx context.Context, actorID string) (walletAmounts, error) {
+	return newHandlerWithPeers(peers, func(ctx context.Context, actorID string) (walletAmounts, error) {
 		return readAdmittedRuntime(ctx, db, func(tx *sql.Tx) (walletAmounts, error) {
 			var balance walletAmounts
 			err := scanUniqueOwnerRow(ctx, tx, balanceSQL, []any{actorID}, &balance.Posted, &balance.Available)
@@ -179,5 +190,5 @@ func newWalletHandler(db *sql.DB, identityOrigin string, containerMode bool, dsh
 			err := scanUniqueOwnerRow(ctx, tx, captainPersonalFundingSQL, []any{actorID}, &posted)
 			return posted, err
 		})
-	}, containerMode, dshOrigin...)
+	})
 }

@@ -29,11 +29,16 @@ development database. This does not admit production or additional write roles.
 | WLT_IDENTITY_ORIGIN | Explicit admitted HTTP loopback origin | http://identity:3302 |
 | WLT_DSH_ORIGIN | Required admitted HTTP loopback origin | http://dsh:8080 |
 | WLT_BROWSER_ORIGINS | Default empty; comma-separated exact HTTP loopback origins with explicit nondefault ports | Same; explicitly configured only |
+| WLT_IDENTITY_GRANT_CA_PEM | Must be empty | Explicit public Identity verifier trust anchor (single PEM certificate); required for isolated browser aliases |
 
 The database URL must use the postgres scheme, the exact runtime role and
 database, and the query sslmode=disable. This is an isolated network
 contract, not production TLS admission. Credentials remain private.
-Both Identity and DSH configuration are required.
+Both Identity and DSH configuration are required. Container browser grants
+use only the private HTTPS Identity owner-session route at identity:3343,
+with verified DNS identity, explicit trust and TLS 1.2 or newer. The native
+loopback fixture retains its HTTP owner route. No ambient proxy, HTTP
+fallback or other owner's private credentials are admitted.
 Invalid peer or browser origins are rejected before database access. The
 browser transport admits only the actual mounted financial route and method.
 Preflight carries no credentials; cookie-bearing requests and foreign origins
