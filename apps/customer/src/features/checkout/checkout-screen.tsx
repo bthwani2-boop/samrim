@@ -74,7 +74,7 @@ export default function CheckoutScreen() {
         const cartVersion = view.cart.version;
         // This is the DSH-owned, version-bound merchandise read, not a
         // payable quote. A late response cannot survive focus/account changes.
-        void readVerifiedCartMerchandiseEstimate(storeId, cartVersion, actorId, controller.signal)
+        void readVerifiedCartMerchandiseEstimate(storeId, cartVersion, actorId, controller.signal, view.familyId)
           .then(read => {
             if (controller.signal.aborted || generation.current !== epoch) return;
             if (read.kind === "signed-out") {

@@ -278,3 +278,30 @@ test("cart command admits all twenty full escaped offer IDs without weakening re
   assert.equal((await send(JSON.stringify({ ...command, lines: [...command.lines, { offerId: "extra", quantity: 1 }] }))).status, 400);
   assert.equal(state.calls.length, 2);
 });
+
+test("browser cart follow-up requires the family observed by its visible cart", async () => {
+  const { port } = cartRecoveryFixture();
+  const first = "12345678-1234-4234-8234-123456789abc";
+  const replacement = "12345678-1234-4234-8234-123456789abd";
+  let familyId = first, writes = 0, estimates = 0;
+  const transport = createCartTransport({
+    admit: async () => ({ enabled: true, session: { ...session(), familyId } }),
+    cart: async () => cart,
+    estimate: async () => { estimates++; return estimate; },
+    replace: async (_store, _actor, _change, _signal, dispatch) => { writes++; dispatch(); return receipt; },
+  }, port);
+  const view = await transport.readVerifiedCart(storeId, signal());
+  assert.equal(view.familyId, first);
+  familyId = replacement;
+  assert.deepEqual(await transport.readVerifiedCartMerchandiseEstimate(storeId, 1, actorId, signal()), { kind: "signed-out" });
+  await assert.rejects(transport.replaceVerifiedCart(storeId, change, actorId, signal()), { code: "UNAUTHORIZED" });
+  assert.deepEqual(await transport.readVerifiedCartMerchandiseEstimate(storeId, 1, actorId, signal(), first), { kind: "signed-out" });
+  await assert.rejects(transport.replaceVerifiedCart(storeId, change, actorId, signal(), first), { code: "UNAUTHORIZED" });
+  assert.equal(estimates, 0);
+  assert.equal(writes, 0);
+  assert.equal(await readPending(port, actorId, storeId), undefined);
+  const fresh = await transport.readVerifiedCart(storeId, signal());
+  assert.equal(fresh.familyId, replacement);
+  assert.equal((await transport.readVerifiedCartMerchandiseEstimate(storeId, 1, actorId, signal(), fresh.familyId)).kind, "ready");
+  assert.equal((await transport.replaceVerifiedCart(storeId, change, actorId, signal(), fresh.familyId)).cart.version, 2);
+});

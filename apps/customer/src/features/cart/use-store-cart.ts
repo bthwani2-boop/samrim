@@ -10,13 +10,14 @@ type CartView = Readonly<{
   status: "idle" | "loading" | "ready" | "signed-out" | "unavailable";
   cart: CustomerCart | null;
   expiresAt: number | null;
+  familyId: string | undefined;
   pending: CustomerCartChange | undefined;
   busy: boolean;
   message: string;
 }>;
 
 function emptyView(storeId: string | undefined, status: CartView["status"], message = ""): CartView {
-  return { storeId, status, cart: null, expiresAt: null, pending: undefined, busy: false, message };
+  return { storeId, status, cart: null, expiresAt: null, familyId: undefined, pending: undefined, busy: false, message };
 }
 
 export function useStoreCart(storeId: string | undefined) {
@@ -52,7 +53,7 @@ export function useStoreCart(storeId: string | undefined) {
       void readVerifiedCart(currentStoreId, controller.signal).then(result => {
         if (controller.signal.aborted || read.current !== controller) return;
         if (result.kind === "ready" && result.cart.storeId === currentStoreId) {
-          if (scope.admitExpiry(result.expiresAt)) publish({ ...emptyView(currentStoreId, "ready", message), cart: result.cart, expiresAt: result.expiresAt, pending: result.pending });
+          if (scope.admitExpiry(result.expiresAt)) publish({ ...emptyView(currentStoreId, "ready", message), cart: result.cart, expiresAt: result.expiresAt, familyId: result.familyId, pending: result.pending });
         } else {
           publish(emptyView(currentStoreId, result.kind === "signed-out" ? "signed-out" : "unavailable"));
         }
@@ -83,16 +84,16 @@ export function useStoreCart(storeId: string | undefined) {
     const sending = { ...view, busy: true, message: "" };
     publish(sending);
     try {
-      const result = await replaceVerifiedCart(cart.storeId, change, cart.actorId, controller.signal);
+      const result = await replaceVerifiedCart(cart.storeId, change, cart.actorId, controller.signal, view.familyId);
       if (!controller.signal.aborted && request.current === controller && displayScope.current?.admitExpiry(result.expiresAt)) {
-        publish({ ...sending, cart: result.cart, expiresAt: result.expiresAt, pending: undefined, busy: false });
+        publish({ ...sending, cart: result.cart, expiresAt: result.expiresAt, familyId: result.familyId, pending: undefined, busy: false });
       }
     } catch (reason) {
       if (controller.signal.aborted || request.current !== controller) return;
       const code = reason instanceof DshCartError ? reason.code : undefined;
       switch (code) {
         case "UNAUTHORIZED":
-          refresh.current?.("تغيّر الحساب. جارٍ التحقق من السلة الحالية.");
+          publish(emptyView(cart.storeId, "signed-out", "انتهى سياق الجلسة. أعد فتح المتجر بعد التحقق من الحساب."));
           break;
         case "CART_VERSION_OR_OPERATION_CONFLICT":
           refresh.current?.("تغيّرت السلة. جارٍ تحديثها من DSH.");

@@ -2,8 +2,8 @@ import {
   type CustomerCartChange, createBrowserCustomerCart, DshCartError, isDefinitiveCustomerCartRejection, parseCustomerCart, parseCustomerCartMerchandiseEstimate, parseCustomerCartResult,
 } from "@bthwani/dsh";
 import { discardResponse, readBoundedJSON } from "@bthwani/http-json";
-import type { VerifiedIdentitySession } from "@bthwani/identity";
-import { directCustomerOwnerOrigins, readCustomerAdmission, usesDirectCustomerSession } from "../access/customer-session-transport.web.ts";
+import { IdentityClientError, type VerifiedIdentitySession } from "@bthwani/identity";
+import { directCustomerOwnerOrigins, directCustomerSession, readCustomerAdmission, usesDirectCustomerSession } from "../access/customer-session-transport.web.ts";
 import { mutationRecoveryStorage } from "../mutation-recovery/recovery-storage.web.ts";
 import { createCartTransport } from "./cart-transport-core.ts";
 
@@ -47,7 +47,18 @@ function directCart(session: VerifiedIdentitySession & { familyId?: string }) {
 export const cartCheckoutAvailable = () => !usesDirectCustomerSession();
 
 export const { readVerifiedCart, readVerifiedCartMerchandiseEstimate, replaceVerifiedCart } = createCartTransport({
-  admit: readCustomerAdmission,
+  async admit(signal, expected) {
+    if (!expected) return readCustomerAdmission(signal);
+    if (!usesDirectCustomerSession()) {
+      if (expected.familyId !== undefined) throw new IdentityClientError(409, "SESSION_CONTEXT_CHANGED");
+      return readCustomerAdmission(signal);
+    }
+    if (expected.familyId === undefined) throw new IdentityClientError(409, "SESSION_CONTEXT_CHANGED");
+    const { enabled, session } = await directCustomerSession().renew(signal, {
+      actorId: expected.actorId, familyId: expected.familyId,
+    });
+    return { enabled, session };
+  },
   cart: (store, actor, signal, session) => usesDirectCustomerSession()
     ? directCart(session).read(store, signal)
     : request(path(store), actor, signal, value => parseCustomerCart(value, store, actor)),
