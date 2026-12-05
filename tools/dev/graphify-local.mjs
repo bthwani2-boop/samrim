@@ -1,20 +1,51 @@
 // Local diagnostics use Graphify's own index and writer lifecycle.
 // Current evidence is a fresh native extraction in a disposable directory.
 import { spawnSync } from "node:child_process";
-import { lstatSync, mkdtempSync, readdirSync, realpathSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { canonicalGitEnvironment, forbiddenName, openRepositoryReader, readVerifiedFile, samePath } from "../security/verify-secrets.mjs";
 import { captureSourceSnapshot, sha256 } from "./source-snapshot.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
-const outputDir = join(root, "graphify-out");
 const graphify = process.platform === "win32" ? "graphify.exe" : "graphify";
 const graphLimit = 512 * 1024 * 1024;
 const readActions = new Set(["query", "path", "explain", "affected", "god-nodes", "cycles"]);
 
-function invoke(args, live = false) {
+// Each physical checkout has one native diagnostic index outside its source.
+// Neither a branch change nor an inherited override selects another writer.
+export function diagnosticOutputFor(checkout, home) {
+  const identity = realpathSync.native(checkout);
+  const canonicalHome = realpathSync.native(home);
+  const key = sha256(process.platform === "win32" ? identity.toLowerCase() : identity);
+  const output = join(canonicalHome, ".graphify", "bthwani", key, "graphify-out");
+  const inside = (parent, child) => {
+    const path = relative(parent, child);
+    return !path || (!isAbsolute(path) && path !== ".." && !path.startsWith(".." + sep));
+  };
+  if (inside(identity, output) || inside(output, identity)) {
+    throw new Error("BLOCKED: Graphify output must be outside the checkout");
+  }
+  return output;
+}
+
+function diagnosticOutput(create = false) {
+  const home = realpathSync.native(homedir());
+  const output = diagnosticOutputFor(root, home);
+  let parent = home;
+  for (const part of relative(home, output).split(sep)) {
+    parent = join(parent, part);
+    if (create) {
+      try { mkdirSync(parent); }
+      catch (error) { if (error.code !== "EEXIST") throw error; }
+    }
+    assertRealDirectory(parent);
+  }
+  return output;
+}
+
+function invoke(args, live = false, output) {
   const env = canonicalGitEnvironment();
   // Native analysis owns only the admitted corpus and explicit output.
   // Ignore inherited Graphify overrides; tool/skill installation is a separate
@@ -23,6 +54,7 @@ function invoke(args, live = false) {
     if (name.toUpperCase().startsWith("GRAPHIFY_")) delete env[name];
   }
   env.GRAPHIFY_NO_AUTO_REFRESH = "1";
+  if (output) env.GRAPHIFY_OUT = output;
   const result = spawnSync(graphify, args, {
     cwd: root, env, encoding: "buffer", shell: false, windowsHide: true,
     maxBuffer: graphLimit,
@@ -97,7 +129,7 @@ function readAction(action, args) {
 
 function runQuery(folder, action, args, bytes = graphBytes(folder)) {
   readAction(action, args);
-  const result = invoke([action, ...args, "--graph", join(folder, "graph.json")]);
+  const result = invoke([action, ...args, "--graph", join(folder, "graph.json")], false, folder);
   if (sha256(graphBytes(folder)) !== sha256(bytes)) {
     throw new Error("INVALIDATED: graph changed during query");
   }
@@ -112,13 +144,11 @@ function emitNative(result) {
 
 function sync() {
   admitSource();
-  if (lstatSync(outputDir, { throwIfNoEntry: false })) {
-    assertRealDirectory(outputDir);
-    assertNativeOutput(outputDir);
-  }
+  const outputDir = diagnosticOutput(true);
+  assertNativeOutput(outputDir);
   // The native update serializes its own writers and publishes its own files.
   // No pre/post mutation of its manifest, cache, graph or lock.
-  const result = invoke(["update", ".", "--no-cluster"], true);
+  const result = invoke(["update", ".", "--no-cluster"], true, outputDir);
   process.stderr.write("DIAGNOSTIC: native incremental index; current source evidence is not established.\n");
   process.exitCode = result.status;
 }
@@ -129,7 +159,7 @@ function query(action, args) {
   if (git("rev-parse", "--abbrev-ref", "HEAD").toString("utf8").trim().startsWith("archive/")) {
     throw new Error("BLOCKED: source branch is not admitted");
   }
-  const result = runQuery(outputDir, action, args);
+  const result = runQuery(diagnosticOutput(), action, args);
   process.stderr.write("DIAGNOSTIC: native local graph; current source freshness and provenance are not established.\n");
   emitNative(result);
 }

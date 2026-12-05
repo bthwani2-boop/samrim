@@ -4,7 +4,7 @@ import { closeSync, existsSync, fstatSync, futimesSync, linkSync, lstatSync, mkd
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { measureFileCoverage } from "./graphify-local.mjs";
+import { diagnosticOutputFor, measureFileCoverage } from "./graphify-local.mjs";
 
 test("coverage is exact authored file membership, not a label or relationship", () => {
   const authored = new Set(["tools/a.mjs", "tools/b.mjs"]);
@@ -101,7 +101,8 @@ test("native index, native outcomes, safe source admission and isolated current 
     child.on("error", reject);
     child.on("close", (status, signal) => resolve({ status, signal, stdout, stderr }));
   });
-  const output = join(dir, "graphify-out"), graph = join(output, "graph.json");
+  const output = diagnosticOutputFor(dir, home), graph = join(output, "graph.json");
+  const legacyOutput = join(dir, "graphify-out");
   const source = join(dir, "example.go");
   const evidence = result => JSON.parse(result.stderr.split(/\r?\n/).find(line => line.startsWith("{")));
   const cleanProofTemp = () => assert.deepEqual(readdirSync(proofTemp).filter(name => name.startsWith("bthwani-graphify-proof-")), []);
@@ -141,6 +142,8 @@ test("native index, native outcomes, safe source admission and isolated current 
     git("commit", "-m", "isolated native graph fixture");
 
     assert.match(cli([]).stderr, /DIAGNOSTIC: native incremental index/);
+    assert.equal(existsSync(legacyOutput), false, "native diagnostic output must remain outside the checkout");
+    assert.throws(() => diagnosticOutputFor(dir, dir), /outside the checkout/);
     unchangedSkill();
     const initial = readFileSync(graph);
     assert.ok(JSON.parse(initial).nodes.some(node => node.label === "OldFixture()"));
@@ -243,6 +246,7 @@ test("native index, native outcomes, safe source admission and isolated current 
     assert.deepEqual(readFileSync(graph), saved);
     cleanProofTemp();
     unchangedSkill();
+    assert.equal(existsSync(legacyOutput), false, "proof and queries must not recreate repository output");
   } finally {
     try {
       if (fixture !== undefined) closeSync(fixture);
