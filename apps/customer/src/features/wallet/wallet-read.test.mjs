@@ -677,3 +677,79 @@ test("direct Web financial reads retain the initiating browser family and never 
   assert.deepEqual(await readVerifiedWallet(admission, signal(), actorId), { kind: "signed-out" });
   assert.equal(calls.length, count);
 });
+
+test("stale Web financial reads never renew a replacement browser family", async t => {
+  const { readCustomerAdmission } = await import("../access/customer-session-transport.web.ts");
+  const identity = "http://identity.bthwani.localhost:3211";
+  const first = "12345678-1234-4234-8234-123456789abc";
+  const replacement = "12345678-1234-4234-8234-123456789abd";
+  const prior = Object.getOwnPropertyDescriptor(globalThis, "location");
+  Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: "http://customer.bthwani.localhost:8081" } });
+  t.after(() => prior ? Object.defineProperty(globalThis, "location", prior) : Reflect.deleteProperty(globalThis, "location"));
+  const observed = session();
+  let renewalRequired = true;
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (raw, init) => {
+    const url = String(raw);
+    calls.push([url, init.method]);
+    if (url === identity + "/v1/browser/sessions/refresh") renewalRequired = false;
+    assert.ok(url === identity + "/v1/browser/sessions/current" || url === identity + "/v1/browser/sessions/refresh");
+    return Response.json({ enabled: true, session: observed, familyId: replacement, renewalRequired },
+      { headers: { "Cache-Control": "no-store" } });
+  });
+  for (const read of [
+    () => readVerifiedWallet(readCustomerAdmission, signal(), actorId, first),
+    () => readVerifiedWalletTransactions(readCustomerAdmission, signal(), cursor, actorId, first),
+    () => readOrderPayment(actorId, "store-a", checkoutId, signal(), first),
+  ]) {
+    renewalRequired = true;
+    calls.length = 0;
+    assert.deepEqual(await read(), { kind: "signed-out" });
+    assert.deepEqual(calls, [[identity + "/v1/browser/sessions/current", "GET"]]);
+  }
+});
+
+test("financial read settlement observes the initiating family without rotating its replacement", async t => {
+  const { readCustomerAdmission } = await import("../access/customer-session-transport.web.ts");
+  const identity = "http://identity.bthwani.localhost:3211";
+  const wlt = "http://wlt.bthwani.localhost:3213";
+  const first = "12345678-1234-4234-8234-123456789abc";
+  const replacement = "12345678-1234-4234-8234-123456789abd";
+  const prior = Object.getOwnPropertyDescriptor(globalThis, "location");
+  Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: "http://customer.bthwani.localhost:8081" } });
+  t.after(() => prior ? Object.defineProperty(globalThis, "location", prior) : Reflect.deleteProperty(globalThis, "location"));
+  const admitted = session();
+  const grant = Buffer.alloc(68, 7).toString("base64url");
+  const headers = { "Cache-Control": "no-store" };
+  let familyId = first;
+  let refreshes = 0, dispatches = 0;
+  t.mock.method(globalThis, "fetch", async (raw, init) => {
+    const url = String(raw);
+    if (url === identity + "/v1/browser/sessions/refresh") {
+      refreshes++;
+      return Response.json({ enabled: true, session: admitted, familyId, renewalRequired: false }, { headers });
+    }
+    if (url === identity + "/v1/browser/sessions/current") {
+      return Response.json({ enabled: true, session: admitted, familyId, renewalRequired: familyId === replacement }, { headers });
+    }
+    if (url === identity + "/v1/browser/sessions/owner-grant") {
+      assert.equal(init.headers["X-Session-Context"], "customer:" + actorId + ":" + first);
+      return Response.json({ grant, expiresAt: new Date(Date.now() + 15000).toISOString() }, { headers });
+    }
+    assert.ok(url.startsWith(wlt + "/v1/wallets/me"));
+    assert.equal(init.credentials, "omit");
+    dispatches++;
+    familyId = replacement;
+    return Response.json(url.includes("transactions") ? history : url.includes("order-payment-allocations") ? payment : balance, { headers });
+  });
+  for (const read of [
+    () => readVerifiedWallet(readCustomerAdmission, signal(), actorId, first),
+    () => readVerifiedWalletTransactions(readCustomerAdmission, signal(), cursor, actorId, first),
+    () => readOrderPayment(actorId, "store-a", checkoutId, signal(), first),
+  ]) {
+    familyId = first;
+    assert.deepEqual(await read(), { kind: "signed-out" });
+  }
+  assert.equal(dispatches, 3);
+  assert.equal(refreshes, 0);
+});
