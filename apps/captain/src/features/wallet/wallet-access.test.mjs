@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createCaptainWalletAccess, readCaptainFundingPage, readCaptainWallet } from "./wallet-access.ts";
+import { createCaptainWalletAccess } from "./wallet-access.ts";
+import { readCaptainFundingPage, readCaptainWallet } from "./wallet-transport.ts";
 
 const now = Date.parse("2026-12-03T00:00:00Z");
 const standing = { actorId: "captain-a", version: 3, status: "APPROVED" };

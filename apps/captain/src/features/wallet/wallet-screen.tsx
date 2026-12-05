@@ -6,15 +6,18 @@ import { useCallback, useState, useSyncExternalStore } from "react";
 import { AppState, Platform, Pressable, ScrollView, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { withVerifiedCaptainOwner } from "../access/admission-transport";
+import type { CaptainSessionView } from "../access/captain-session";
 import { captainOwnerConfiguration } from "../access/owner-configuration";
 import { useCaptainWorkspace } from "../access/protected-route";
-import { createCaptainWalletAccess, readCaptainFundingPage, readCaptainWallet } from "./wallet-access";
+import { createCaptainWalletAccess } from "./wallet-access";
+import { createCaptainWalletReaders } from "./wallet-transport";
 
-function CaptainFunding({ standing }: Readonly<{ standing: CaptainStanding }>) {
+function CaptainFunding({ standing, session, familyId }: Readonly<{ standing: CaptainStanding; session: CaptainSessionView; familyId: string | undefined }>) {
   const { theme } = useMobileAppearance();
-  const [owner] = useState(() => createCaptainWalletAccess(standing,
-    (expected, signal) => readCaptainWallet(expected, signal, captainOwnerConfiguration, withVerifiedCaptainOwner),
-    (expected, cursor, signal) => readCaptainFundingPage(expected, cursor, signal, captainOwnerConfiguration, withVerifiedCaptainOwner)));
+  const [owner] = useState(() => {
+    const readers = createCaptainWalletReaders(session, familyId, captainOwnerConfiguration, withVerifiedCaptainOwner);
+    return createCaptainWalletAccess(standing, readers.read, readers.page);
+  });
   const view = useSyncExternalStore(owner.subscribe, owner.getSnapshot, owner.getServerSnapshot);
   useFocusEffect(useCallback(() => bindRouteFocus(Platform.OS, AppState, owner), [owner]));
 
@@ -100,7 +103,7 @@ export default function CaptainWalletScreen() {
     <SafeAreaView edges={["top", "left", "right"]} style={{ flex: 1, backgroundColor: theme.background }}>
       <ScrollView contentContainerStyle={{ padding: 20, gap: 16, maxWidth: 760, width: "100%", alignSelf: "center" }}>
         <Text accessibilityRole="header" style={{ color: theme.color, fontSize: 28, fontWeight: "700" }}>المحفظة</Text>
-        <CaptainFunding key={JSON.stringify([standing.actorId, standing.version])} standing={standing} />
+        <CaptainFunding key={JSON.stringify([standing.actorId, workspace.familyId, standing.version, workspace.session.sessionExpiresAt])} standing={standing} session={workspace.session} familyId={workspace.familyId} />
         <View style={{ padding: 18, gap: 8, borderWidth: 1, borderColor: theme.borderColor,
           borderRadius: 14, backgroundColor: theme.surface }}>
           <Text accessibilityRole="header" style={{ color: theme.color, fontSize: 18, fontWeight: "700" }}>العمليات المالية</Text>
