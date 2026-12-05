@@ -10,7 +10,7 @@ import type { Metadata } from "expo-router/server";
 import { useCallback, useRef, useState } from "react";
 import { AppState, Platform, ScrollView, Text } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { acknowledgeNotification, readNotifications } from "../../src/features/notifications/inbox-transport";
+import { createCustomerNotificationTransport } from "../../src/features/notifications/inbox-transport";
 
 const titles: Record<NotificationKind, string> = {
   CAPTAIN_STANDING_APPROVED: "تم اعتماد طلب الكابتن",
@@ -30,7 +30,8 @@ export default function NotificationsInbox() {
   const [state, setState] = useState<InboxState<NotificationKind>>(emptyNotificationInbox);
   const lifecycle = useRef<ReturnType<typeof createNotificationInbox<NotificationKind>> | null>(null);
   useFocusEffect(useCallback(() => bindRouteForeground(Platform.OS, AppState, active => {
-    const owner = createNotificationInbox({ active, read: readNotifications, acknowledge: acknowledgeNotification }, setState);
+    const transport = createCustomerNotificationTransport();
+    const owner = createNotificationInbox({ active, ...transport }, setState);
     lifecycle.current = owner;
     return {
       sync: owner.sync,
