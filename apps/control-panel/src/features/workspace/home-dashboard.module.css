@@ -75,22 +75,6 @@
 .market :global(h2) { font-size: 1.1rem; margin: 0 0 0.5rem; }
 .market :global(h3) { font-size: 1rem; margin-block: 1rem 0.5rem; }
 .market :global(p) { color: var(--color-secondary); line-height: 1.7; }
-.market :global(input) {
-  max-inline-size: 100%;
-  min-inline-size: 0;
-  border: 1px solid var(--border-strong);
-  border-radius: 0.5rem;
-  background: var(--surface-base);
-  color: var(--color-primary);
-}
-.market :global(button[type="submit"]) {
-  border: 0;
-  border-radius: 0.5rem;
-  color: var(--color-on-action);
-  background: var(--action-bg);
-  font: inherit;
-  font-weight: 700;
-}
 .market :global(a) { color: var(--interactive-text); }
 .dashboard :global(a:focus-visible), .dashboard :global(button:focus-visible), .dashboard :global(input:focus-visible) {
   outline: 2px solid var(--focus-ring);

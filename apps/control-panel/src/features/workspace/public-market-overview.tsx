@@ -1,5 +1,6 @@
 import type { PublicPage, PublicStore, PublicVertical } from "@bthwani/dsh";
 import { isPublicId, listPublicCities, listPublicStores, listPublicVerticals, publicIdInputPattern, publicSearchInputPattern } from "@bthwani/dsh";
+import { Alert, Button, Flex, Input, Tag } from "antd";
 import { isolatedOperatorOrigin } from "../../server/operator-passkey-config";
 import styles from "../operator-shell/operator-shell.module.css";
 import { parseOperatorHomeCity, publicSearchInputTitle, type StoreBrowse } from "../stores/public-store-query";
@@ -50,9 +51,9 @@ function marketFacts(city: string, reads: MarketReads) {
     }, { OPEN_FOR_ORDERS: 0, CLOSED_BY_SCHEDULE: 0, PAUSED: 0, OPERATIONALLY_UNAVAILABLE: 0 }),
   } : null;
   return (
-    <section aria-label="مؤشرات السوق من DSH">
+    <section aria-label="مؤشرات السوق من DSH" style={{ paddingBlock: 8 }}>
       <h3>مؤشرات السوق المنشور</h3>
-      <dl>
+      <dl style={{ margin: 0 }}>
         <dt>إجمالي متاجر السوق المنشورة في المدينة</dt>
         <dd data-testid="market-published-total">{total.value ?? "غير متاح"}</dd>
       </dl>
@@ -60,11 +61,11 @@ function marketFacts(city: string, reads: MarketReads) {
       {page ? <>
         <p data-testid="market-page-scope">حالات المتاجر في الصفحة المعروضة: {page.size} — مراجعة DSH: {page.revision}.
           {page.partial ? " توجد صفحات أخرى." : " لا توجد صفحة تالية."} هذه الأعداد تخص نتائج الصفحة ولا تثبت أهلية إتمام الطلب.</p>
-        <dl>
-          <dt>متاح وفق حالة DSH</dt><dd data-testid="market-page-open">{page.counts.OPEN_FOR_ORDERS}</dd>
-          <dt>مغلق حسب الجدول</dt><dd>{page.counts.CLOSED_BY_SCHEDULE}</dd>
-          <dt>موقوف مؤقتًا</dt><dd data-testid="market-page-paused">{page.counts.PAUSED}</dd>
-          <dt>غير متاح تشغيليًا</dt><dd>{page.counts.OPERATIONALLY_UNAVAILABLE}</dd>
+        <dl style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 9rem), 1fr))", gap: 12 }}>
+          <div><dt>متاح وفق حالة DSH</dt><dd data-testid="market-page-open">{page.counts.OPEN_FOR_ORDERS}</dd></div>
+          <div><dt>مغلق حسب الجدول</dt><dd>{page.counts.CLOSED_BY_SCHEDULE}</dd></div>
+          <div><dt>موقوف مؤقتًا</dt><dd data-testid="market-page-paused">{page.counts.PAUSED}</dd></div>
+          <div><dt>غير متاح تشغيليًا</dt><dd>{page.counts.OPERATIONALLY_UNAVAILABLE}</dd></div>
         </dl>
         {verticals && verticals.revision !== page.revision &&
           <p role="status">مراجعتا قائمة المتاجر والتصنيفات مختلفتان؛ لا تُدمج القراءتان في نسبة أو نتيجة واحدة.</p>}
@@ -137,35 +138,39 @@ export default async function PublicMarketOverview(props: MarketOverviewProps) {
   const { cities, stores, verticals } = reads;
 
   return (
-    <section aria-labelledby="operator-public-market-heading">
+    <section aria-labelledby="operator-public-market-heading" style={{ minWidth: 0 }}>
       <h2 id="operator-public-market-heading">{products ? "اختيار متجر منشور" : "لمحة السوق المنشور"}</h2>
-      {!products && <p>حقائق عامة للقراءة فقط من DSH. يوضح كل مؤشر نطاقه ومراجعته، دون احتساب الطلبات أو الإيرادات من صفحات المتاجر.</p>}
-      <form method="get" action={action} style={{ display: "flex", flexWrap: "wrap", alignItems: "end", gap: "0.75rem" }}>
-        <label style={{ display: "grid", gap: "0.25rem" }}>
-          مدينة منشورة
-          <input type="text" name="city" list="operator-home-cities" defaultValue={city ?? ""}
-            required pattern={publicIdInputPattern} maxLength={64} placeholder="sanaa"
-            style={{ minHeight: 44, paddingInline: "0.75rem" }} />
-          {cities && <datalist id="operator-home-cities">
-            {cities.items.map(item => <option key={item} value={item} />)}
-          </datalist>}
-        </label>
-        {products && <label style={{ display: "grid", gap: "0.25rem" }}>
-          اسم المتجر
-          <input name="storeQ" pattern={publicSearchInputPattern} title={publicSearchInputTitle} defaultValue={productStores?.query ?? ""}
-            style={{ minHeight: 44, paddingInline: "0.75rem" }} />
-        </label>}
-        <button type="submit" style={{ minHeight: 44, paddingInline: "1rem", cursor: "pointer" }}>
-          {products ? "البحث عن متجر" : "قراءة السوق من DSH"}
-        </button>
+      {!products && <p style={{ color: "var(--color-secondary)" }}>بيانات المتاجر المنشورة للقراءة فقط، وليست مؤشرات الطلبات أو الإيرادات.</p>}
+      <form method="get" action={action}>
+        <Flex wrap="wrap" align="end" gap={12}>
+          <label htmlFor="operator-market-city" style={{ display: "grid", gap: 6, flex: "1 1 180px", minWidth: 0 }}>
+            مدينة منشورة
+            <Input id="operator-market-city" type="text" name="city" list="operator-home-cities" defaultValue={city ?? ""}
+              required pattern={publicIdInputPattern} maxLength={64} placeholder="اختر مدينة أو أدخل معرّفها"
+              size="large" dir="ltr" />
+            {cities && <datalist id="operator-home-cities">
+              {cities.items.map(item => <option key={item} value={item} />)}
+            </datalist>}
+          </label>
+          {products && <label htmlFor="operator-market-store-query" style={{ display: "grid", gap: 6, flex: "1 1 180px", minWidth: 0 }}>
+            اسم المتجر
+            <Input id="operator-market-store-query" name="storeQ" pattern={publicSearchInputPattern} title={publicSearchInputTitle}
+              defaultValue={productStores?.query ?? ""} size="large" />
+          </label>}
+          <Button htmlType="submit" type="primary" size="large">
+            {products ? "البحث عن متجر" : "عرض السوق"}
+          </Button>
+        </Flex>
       </form>
-      {citiesError && <p role="alert">{citiesError}</p>}
-      {cities && <p role="status">مدن الصفحة: {cities.items.length}
-        {cities.nextCursor ? " — توجد صفحات أخرى؛ القائمة ليست شاملة." : ""}
-      </p>}
-      {city && storesError && <p role="alert">{storesError}</p>}
-      {city && storesError && products && productStores?.cursor && <a href={productStoresHref()}>أول صفحة</a>}
-      {city && verticalsError && <p role="alert">{verticalsError}</p>}
+      <Flex vertical gap={8} style={{ marginBlock: 12 }}>
+        {citiesError && <Alert type="error" showIcon title={citiesError} />}
+        {cities && <span role="status" style={{ color: "var(--color-secondary)" }}>مدن الصفحة: {cities.items.length}
+          {cities.nextCursor ? " — توجد صفحات أخرى؛ القائمة ليست شاملة." : ""}
+        </span>}
+        {city && storesError && <Alert type="error" showIcon title={storesError} />}
+        {city && storesError && products && productStores?.cursor && <Button href={productStoresHref()}>أول صفحة</Button>}
+        {city && verticalsError && <Alert type="error" showIcon title={verticalsError} />}
+      </Flex>
       {city && !products && marketFacts(city, reads)}
       {city && stores && (
         <div>
@@ -175,12 +180,12 @@ export default async function PublicMarketOverview(props: MarketOverviewProps) {
             <ul className={styles.sectionGrid}>
               {stores.items.map(store => <li className={styles.sectionCard} key={store.id}>
                 <strong>{store.name}</strong>
-                <span>{orderabilityLabels[store.orderabilityStatus]}</span>
+                <span><Tag>{orderabilityLabels[store.orderabilityStatus]}</Tag></span>
                 <span>نوع النشاط: {store.verticalId}</span>
                 {canVisitCatalog && isPublicId(store.id) && (
-                  <a className={styles.primaryLink} href={`${action === "/catalog/products" ? action : "/catalog"}?store=${encodeURIComponent(store.id)}`}>
+                  <Button href={`${action === "/catalog/products" ? action : "/catalog"}?store=${encodeURIComponent(store.id)}`}>
                     عرض العروض المنشورة
-                  </a>
+                  </Button>
                 )}
               </li>)}
             </ul>}
