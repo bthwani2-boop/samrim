@@ -489,3 +489,61 @@ test("manual refresh from a verified view remains bound to its actor", async t =
   assert.deepEqual(h.view(), { ...emptyWalletView, balance: denied("signed-out") });
   assert.equal(h.historyCalls.length, 1);
 });
+
+test("active wallet synchronization cannot rebind a verified foreground actor", async t => {
+  const foreign = "fixture-customer-b";
+  const h = harness(t, [balance(), balance(foreign), balance()],
+    [history(["funding-0001"]), history(["funding-fresh"])]);
+  await h.refresh();
+  const previous = h.view();
+  h.controller.sync();
+  await settle();
+  assert.equal(h.balanceCalls[1].expectedActor, actor);
+  assert.deepEqual(h.view(), { ...emptyWalletView, balance: denied("signed-out") });
+  assert.equal(h.historyCalls.length, 1);
+  assert.equal(h.controller.visible(previous), emptyWalletView);
+  await h.refresh();
+  assert.equal(h.balanceCalls[2].expectedActor, actor);
+  assert.equal(h.view().balance.balance.actorId, actor);
+  assert.equal(h.view().history.history.items[0].fundingId, "funding-fresh");
+});
+
+test("wallet retries and polling preserve the foreground actor after private evidence is withdrawn", async t => {
+  const foreign = "fixture-customer-b";
+  const h = harness(t, [balance(), denied("unavailable"), balance(foreign), balance(foreign), balance()],
+    [history(["funding-0001"]), history(["funding-fresh"])]);
+  await h.refresh();
+  await h.refresh();
+  assert.deepEqual(h.view(), { ...emptyWalletView, balance: denied("unavailable") });
+  h.tick(30000);
+  await settle();
+  assert.equal(h.balanceCalls[2].expectedActor, actor);
+  assert.deepEqual(h.view(), { ...emptyWalletView, balance: denied("signed-out") });
+  await h.refresh();
+  assert.equal(h.balanceCalls[3].expectedActor, actor);
+  assert.deepEqual(h.view(), { ...emptyWalletView, balance: denied("signed-out") });
+  assert.equal(h.historyCalls.length, 1);
+  await h.refresh();
+  assert.equal(h.balanceCalls[4].expectedActor, actor);
+  assert.equal(h.view().balance.balance.actorId, actor);
+});
+
+test("foreground withdrawal permits a newly verified actor without reusing private views", async t => {
+  const foreign = "fixture-customer-b";
+  const h = harness(t, [balance(), balance(foreign)],
+    [history(["funding-0001"]), history(["funding-fresh"], false, foreign)]);
+  await h.refresh();
+  const previous = h.view();
+  h.setActive(false);
+  h.controller.hide();
+  h.setActive(true);
+  h.controller.sync();
+  await settle();
+  assert.equal(h.balanceCalls[1].expectedActor, undefined);
+  assert.equal(h.view().balance.balance.actorId, foreign);
+  assert.equal(h.controller.visible(previous), emptyWalletView);
+  h.controller.refresh(previous);
+  h.controller.loadMore(previous);
+  assert.equal(h.balanceCalls.length, 2);
+  assert.equal(h.historyCalls.length, 2);
+});
