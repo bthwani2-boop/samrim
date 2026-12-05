@@ -57,17 +57,6 @@ func freezeAgreementProposal(input AgreementProposal) (AgreementProposal, bool) 
 	return input, true
 }
 
-// RecordFinanceAgreementProposal appends proposed terms for a current
-// Finance Operator and an existing Store. Consent, review and activation
-// follow separate WLT transitions.
-func RecordFinanceAgreementProposal(ctx context.Context, db *sql.DB, identityOrigin, dshOrigin, token string, input AgreementProposal, containerMode bool) (AgreementProposalReceipt, error) {
-	peers, err := newAgreementPeers(identityOrigin, dshOrigin, containerMode)
-	if err != nil {
-		return AgreementProposalReceipt{}, err
-	}
-	return recordAgreementProposal(ctx, db, peers, token, input)
-}
-
 func recordAgreementProposal(ctx context.Context, db *sql.DB, peers agreementPeers, token string, input AgreementProposal) (AgreementProposalReceipt, error) {
 	proposal, valid := freezeAgreementProposal(input)
 	if db == nil || !valid {

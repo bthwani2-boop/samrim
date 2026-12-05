@@ -6,7 +6,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -34,40 +33,13 @@ func verifyFinanceCommandAuthority(t *testing.T, ctx context.Context, owner, rea
 	defer deniedServer.Close()
 	call := func(serverURL, role, token string, d wallet.AgreementDecision, expected int, state string) {
 		t.Helper()
-		payload, err := json.Marshal(map[string]any{
-			"version": d.Version, "proposalOperationId": d.ProposalOperationID,
-			"operationId": d.OperationID, "decision": d.Decision, "reason": d.Reason,
-		})
-		if err != nil {
-			t.Fatal(err)
+		want, ok := map[int]error{200: nil, 400: wallet.ErrAgreementInvalid, 401: wallet.ErrAgreementUnauthorized, 403: wallet.ErrAgreementForbidden, 409: wallet.ErrAgreementConflict, 503: wallet.ErrAgreementUnconfirmed}[expected]
+		if !ok {
+			t.Fatalf("unsupported decision status %d", expected)
 		}
-		request, err := http.NewRequestWithContext(ctx, http.MethodPost,
-			serverURL+"/v1/"+role+"/stores/"+d.StoreID+"/commercial-agreement/decisions", bytes.NewReader(payload))
-		if err != nil {
-			t.Fatal(err)
-		}
-		request.Header.Set("Authorization", "Bearer "+token)
-		request.Header.Set("Content-Type", "application/json")
-		response, err := http.DefaultClient.Do(request)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer response.Body.Close()
-		body, err := io.ReadAll(io.LimitReader(response.Body, 4097))
-		if err != nil || response.StatusCode != expected || response.Header.Get("Cache-Control") != "no-store" {
-			t.Fatalf("decision HTTP %d want %d: %s %v", response.StatusCode, expected, body, err)
-		}
-		var result map[string]any
-		if err := json.Unmarshal(body, &result); err != nil {
-			t.Fatal(err)
-		}
-		if expected == 200 {
-			if len(result) != 5 || result["storeId"] != d.StoreID || result["version"] != float64(d.Version) ||
-				result["proposalOperationId"] != d.ProposalOperationID || result["operationId"] != d.OperationID || result["state"] != state {
-				t.Fatalf("wrong decision receipt: %s", body)
-			}
-		} else if len(result) != 1 || result["error"] == nil {
-			t.Fatalf("decision denial leaked information: %s", body)
+		got, err := decisionHTTP(ctx, serverURL, role, token, d)
+		if got != state || !errors.Is(err, want) {
+			t.Fatalf("decision %s: %q %v want %q %v", d.StoreID, got, err, state, want)
 		}
 	}
 	points := int32(375)
@@ -181,7 +153,7 @@ func verifyFinanceCommandAuthority(t *testing.T, ctx context.Context, owner, rea
 		err   error
 	}
 	results := blockedWalletOperation(t, ctx, executor, lock, "pg_advisory_xact_lock", func(operationCtx context.Context) outcome {
-		state, err := wallet.RecordFinanceAgreementDecision(operationCtx, executor, origin, dshOrigin, revoked, decision("finance-revoked", "FINANCE_APPROVED"), false)
+		state, err := decisionHTTP(operationCtx, commandServer.URL, "operators", revoked, decision("finance-revoked", "FINANCE_APPROVED"))
 		return outcome{state, err}
 	})
 	executeFixture(t, ctx, identity, "UPDATE identity_test_wlt.operator_permissions SET state='REVOKED' WHERE actor_id='finance-command-revoked' AND permission='finance'")
@@ -208,7 +180,7 @@ func verifyFinanceCommandAuthority(t *testing.T, ctx context.Context, owner, rea
 		t.Fatal(err)
 	}
 	transfer := blockedWalletOperation(t, ctx, executor, transferLock, "pg_advisory_xact_lock", func(operationCtx context.Context) outcome {
-		state, err := wallet.RecordFinanceAgreementDecision(operationCtx, executor, origin, dshOrigin, finance, decision("finance-transfer", "FINANCE_APPROVED"), false)
+		state, err := decisionHTTP(operationCtx, commandServer.URL, "operators", finance, decision("finance-transfer", "FINANCE_APPROVED"))
 		return outcome{state, err}
 	})
 	executeFixture(t, ctx, dsh, "UPDATE dsh_test_wlt_agreement.stores SET owner_actor_id='wallet-two' WHERE id='finance-transfer'")

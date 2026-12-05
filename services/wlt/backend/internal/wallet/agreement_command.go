@@ -193,27 +193,6 @@ func (a agreementAuthority) current(ctx context.Context) (principal, financialSt
 	return verified, standing, nil
 }
 
-// RecordMerchantAgreementDecision requires current Store ownership and relation.
-// It cannot approve on behalf of Finance or activate terms.
-func RecordMerchantAgreementDecision(ctx context.Context, db *sql.DB, identityOrigin, dshOrigin, token string, d AgreementDecision, containerMode bool) (string, error) {
-	peers, err := newAgreementPeers(identityOrigin, dshOrigin, containerMode)
-	if err != nil {
-		return "", err
-	}
-	return recordAgreementDecision(ctx, db, peers, token, d, merchantStage)
-}
-
-// RecordFinanceAgreementDecision requires the current explicit Finance grant,
-// actual DSH Store standing and distinct accepted consent on the exact proposal.
-// Review approval is not activation, a payment authorization or a ledger write.
-func RecordFinanceAgreementDecision(ctx context.Context, db *sql.DB, identityOrigin, dshOrigin, token string, d AgreementDecision, containerMode bool) (string, error) {
-	peers, err := newAgreementPeers(identityOrigin, dshOrigin, containerMode)
-	if err != nil {
-		return "", err
-	}
-	return recordAgreementDecision(ctx, db, peers, token, d, financeStage)
-}
-
 // Both stages share the same isolated command principal, owner lock, durable
 // operation identity and authority recheck. Unknown commit results are retried
 // only using the original operation ID and identical payload.

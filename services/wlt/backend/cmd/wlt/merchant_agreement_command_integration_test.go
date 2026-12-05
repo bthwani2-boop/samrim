@@ -98,8 +98,24 @@ func verifyMerchantCommandAuthority(t *testing.T, ctx context.Context, owner, re
 	decision := func(store string) wallet.AgreementDecision {
 		return wallet.AgreementDecision{StoreID: store, Version: 1, ProposalOperationID: "proposal-" + store, OperationID: "decision-" + store, Decision: "ACCEPTED", Reason: "synthetic consent"}
 	}
+	commandHandler, err := (servingConfiguration{identityOrigin: origin, dshOrigin: dshOrigin}).handler(executor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	commandServer := httptest.NewServer(commandHandler)
+	defer commandServer.Close()
+	deniedHandler, err := (servingConfiguration{identityOrigin: origin, dshOrigin: dshOrigin}).handler(owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deniedServer := httptest.NewServer(deniedHandler)
+	defer deniedServer.Close()
 	run := func(db *sql.DB, token string, d wallet.AgreementDecision) (string, error) {
-		return wallet.RecordMerchantAgreementDecision(ctx, db, origin, dshOrigin, token, d, false)
+		server := commandServer.URL
+		if db == owner {
+			server = deniedServer.URL
+		}
+		return decisionHTTP(ctx, server, "merchants", token, d)
 	}
 	assert := func(db *sql.DB, token string, d wallet.AgreementDecision, want string, wantErr error) {
 		t.Helper()
@@ -131,7 +147,7 @@ func verifyMerchantCommandAuthority(t *testing.T, ctx context.Context, owner, re
 		err   error
 	}
 	result := blockedWalletOperation(t, ctx, executor, lock, "pg_advisory_xact_lock", func(operationCtx context.Context) outcome {
-		state, err := wallet.RecordMerchantAgreementDecision(operationCtx, executor, origin, dshOrigin, merchant, decision("command-rollback"), false)
+		state, err := decisionHTTP(operationCtx, commandServer.URL, "merchants", merchant, decision("command-rollback"))
 		return outcome{state, err}
 	})
 	executeFixture(t, ctx, dsh, "UPDATE dsh_test_wlt_agreement.stores SET owner_actor_id='wallet-two' WHERE id='command-rollback'")
@@ -192,7 +208,7 @@ func verifyMerchantCommandAuthority(t *testing.T, ctx context.Context, owner, re
 	if err := owner.QueryRowContext(ctx, "SELECT count(*) FROM wlt.store_commercial_agreement_decisions WHERE store_id LIKE 'command-%'").Scan(&count); err != nil || count != 5 {
 		t.Fatalf("durable exact decision count %d %v", count, err)
 	}
-	t.Log("WLT_MERCHANT_COMMAND_AUTHORITY_PASS real_dsh=true current_identity=true ownership_recheck=true rollback=true replay=true acl_denial=true concurrent=true decline=true")
+	t.Log("WLT_MERCHANT_COMMAND_AUTHORITY_PASS real_http=true real_dsh=true current_identity=true ownership_recheck=true rollback=true replay=true acl_denial=true concurrent=true decline=true")
 	t.Run("Merchant agreement real owner read authority", func(t *testing.T) {
 		verifyMerchantAgreementReadAuthority(t, ctx, owner, reader, dsh, dshOrigin, origin, merchant, customer)
 	})
