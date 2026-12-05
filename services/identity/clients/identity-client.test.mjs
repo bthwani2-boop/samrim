@@ -2184,7 +2184,8 @@ test("rotation narrows the installed refresh family before any receipt or handof
   assert.equal(calls,1);
 });
 
-test("direct phone receipts distinguish confirmed origin denial from uncertain mutation", async () => {
+test("Identity transport receipts distinguish confirmed origin denial from uncertain mutation", async () => {
+  const { ownerRequest } = await import("./transport.ts");
   const issue = () => issueCustomerPhoneChallenge(origin, "+967770000001");
   const verify = () => verifyCustomerPhoneChallenge(origin, "a".repeat(48), "123456");
   for (const run of [issue, verify]) {
@@ -2198,8 +2199,24 @@ test("direct phone receipts distinguish confirmed origin denial from uncertain m
     await withFetch(async () => {throw new TypeError("Failed to fetch");},
       () => rejectsAs(run,0,"OPERATION_RESULT_UNKNOWN"));
   }
+  for (const run of [
+    () => readVerifiedIdentitySession(origin,bearer),
+    () => revokeVerifiedIdentitySession(origin,bearer),
+    () => establishPersistentIdentitySession(origin,bearer),
+    () => rotatePersistentIdentitySession(origin,bearer),
+    () => revokePersistentIdentitySession(origin,bearer),
+    () => admitCurrentCustomerAsMerchant(origin,bearer),
+    () => resumeCurrentCustomerMerchantSession(origin,bearer),
+    () => admitCurrentCustomerAsCaptain(origin,bearer),
+    () => resumeCurrentCustomerCaptainSession(origin,bearer),
+  ]) {
+    await withFetch(async () => response({error:"FORBIDDEN"},403), async () => {
+      await assert.rejects(run, error => error instanceof IdentityClientError &&
+        error.status === 403 && error.code === "FORBIDDEN" && !isIdentitySessionDenied(error));
+    });
+  }
   await withFetch(async () => response({error:"FORBIDDEN"},403),
-    () => rejectsAs(() => readVerifiedIdentitySession(origin,bearer),502,"OWNER_RESPONSE_INVALID"));
+    () => rejectsAs(() => ownerRequest(origin,"/v1/unknown",bearer,"GET",200),502,"OWNER_RESPONSE_INVALID"));
 });
 
 test("Identity bearer refusal requires the exact contracted challenge", async () => {

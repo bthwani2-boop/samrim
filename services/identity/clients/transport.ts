@@ -48,7 +48,6 @@ function confirmedOwnerError(path: string, method: Method, status: number, value
   };
 
   const phoneIssue = matches("issueCustomerPhoneChallenge");
-  const phoneVerify = matches("verifyCustomerPhoneChallenge");
   const merchantAdmit = matches("admitVerifiedCurrentCustomerAsMerchant");
   const merchantResume = matches("resumeVerifiedCurrentCustomerMerchantSession");
   const captainAdmit = matches("admitVerifiedCustomerAsApprovedCaptain");
@@ -65,7 +64,12 @@ function confirmedOwnerError(path: string, method: Method, status: number, value
 
   switch (code) {
     case "FORBIDDEN":
-      return status === 403 && (phoneIssue || phoneVerify || permissionRead || permissionWrite) ? code : undefined;
+      // Exact transport rejection is contracted for every mounted Identity
+      // operation except health. It never confirms session retirement.
+      return status === 403 && (permissionRead || permissionWrite ||
+        Object.values(identityOperations).some(operation =>
+          operation.path !== identityOperations.getIdentityDevelopmentHealth.path &&
+          operation.method === method && operation.path === path)) ? code : undefined;
     case "VERIFICATION_REQUIRED":
       return status === 403 && (merchantAdmit || merchantResume || captainAdmit || captainResume) ? code : undefined;
     case "MERCHANT_NOT_ACTIVE":
