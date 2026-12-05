@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { bindRouteFocus } from "@bthwani/device-readiness/route-foreground";
 import { createCaptainInterestForm } from "./captain-interest-form.ts";
 
 const origin = "https://dsh.example.invalid";
@@ -288,4 +289,54 @@ test("a dispatched attempt interrupted by native blur never replays on restorati
   assert.equal(network.mock.callCount(), 1);
   assert.equal(form.getSnapshot().kind, "unknown");
   assert.equal(form.getSnapshot().draft.phone, "");
+});
+
+test("browser visit withdraws stale edits and cannot replay an interrupted submission", async t => {
+  const win = new EventTarget(), doc = new EventTarget();
+  doc.visibilityState = "visible";
+  doc.hasFocus = () => true;
+  const native = { currentState: "active", addEventListener() { assert.fail("Web subscribed to native AppState"); } };
+  globalThis.window = win;
+  globalThis.document = doc;
+  const form = createCaptainInterestForm(origin);
+  let stop;
+  try {
+    stop = bindRouteFocus("web", native, form);
+    const set = (key, value) => form.setField(form.getSnapshot().interaction, key, value);
+    set("name", "اسم تجريبي");
+    set("phone", "+967771234567");
+    set("city", "صنعاء");
+    set("district", "حي تجريبي");
+    set("plate", false);
+    const before = form.getSnapshot();
+    assert.equal(before.canSubmit, true);
+    win.dispatchEvent(new Event("blur"));
+    assert.equal(form.getSnapshot().canSubmit, false);
+    assert.equal(form.getSnapshot().draft, before.draft);
+    let resolve;
+    const network = t.mock.method(globalThis, "fetch", async () => new Promise(done => { resolve = done; }));
+    await form.submit(before);
+    assert.equal(network.mock.callCount(), 0);
+    doc.dispatchEvent(new Event("visibilitychange"));
+    assert.equal(form.getSnapshot().canSubmit, false);
+    win.dispatchEvent(new Event("focus"));
+    const fresh = form.getSnapshot();
+    assert.equal(fresh.canSubmit, true);
+    assert.notEqual(fresh.interaction, before.interaction);
+    form.setField(before.interaction, "name", "stale");
+    assert.equal(form.getSnapshot().draft.name, before.draft.name);
+    const pending = form.submit(fresh);
+    win.dispatchEvent(new Event("pagehide"));
+    resolve(receipt({ received: true }, 202));
+    await pending;
+    win.dispatchEvent(new Event("pageshow"));
+    assert.equal(form.getSnapshot().kind, "unknown");
+    assert.equal(form.getSnapshot().draft.phone, "");
+    await form.submit(form.getSnapshot());
+    assert.equal(network.mock.callCount(), 1);
+  } finally {
+    stop?.();
+    delete globalThis.window;
+    delete globalThis.document;
+  }
 });

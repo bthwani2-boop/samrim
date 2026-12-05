@@ -1,4 +1,4 @@
-import { bindNativeDeviceFocus } from "@bthwani/device-readiness/route-foreground";
+import { bindRouteFocus } from "@bthwani/device-readiness/route-foreground";
 import type { CaptainPhoneType, CaptainVehicleType } from "@bthwani/dsh";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { createRadioGroup } from "@bthwani/tamagui-config/radio-group";
@@ -32,7 +32,7 @@ export default function CaptainInterestScreen() {
   const [form] = useState(() => createCaptainInterestForm(captainOwnerConfiguration.dshOrigin));
   const reading = useSyncExternalStore(form.subscribe, form.getSnapshot, form.getServerSnapshot);
   const { draft, kind, message, needsPlate, canSubmit, interaction } = reading;
-  useFocusEffect(useCallback(() => bindNativeDeviceFocus(Platform.OS, AppState, form), [form]));
+  useFocusEffect(useCallback(() => bindRouteFocus(Platform.OS, AppState, form), [form]));
   const { name, phone, city, district, vehicle, plate, phoneType, experienced, details } = draft;
   const busy = kind === "pending";
   const editable = kind === "editing" && interaction !== null;

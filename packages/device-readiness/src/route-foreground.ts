@@ -5,7 +5,7 @@ type NativeState = {
   addEventListener(type: "blur" | "focus", listener: () => void): Subscription;
 };
 type ForegroundOwner = Readonly<{ sync(): void; hide(): void; stop(): void }>;
-type NativeFocusOwner = {
+type RouteFocusOwner = {
   focus(active: boolean): { setActive(active: boolean): void; dispose(): void };
 };
 
@@ -127,9 +127,8 @@ export function bindRouteForeground(
   } catch (error) { fail(error); }
 }
 
-/** Native readiness and native-only access do not admit Web at all. */
-export function bindNativeDeviceFocus(platform: string, native: NativeState, owner: NativeFocusOwner): () => void {
-  if (platform !== "android" && platform !== "ios") return () => {};
+/** Adapt a route-scoped interaction owner to the single foreground boundary. */
+export function bindRouteFocus(platform: string, native: NativeState, owner: RouteFocusOwner): () => void {
   return bindRouteForeground(platform, native, () => {
     const scope = owner.focus(false);
     return {
@@ -138,4 +137,10 @@ export function bindNativeDeviceFocus(platform: string, native: NativeState, own
       stop: () => scope.dispose(),
     };
   });
+}
+
+/** Native device capabilities do not admit Web interaction. */
+export function bindNativeDeviceFocus(platform: string, native: NativeState, owner: RouteFocusOwner): () => void {
+  if (platform !== "android" && platform !== "ios") return () => {};
+  return bindRouteFocus(platform, native, owner);
 }

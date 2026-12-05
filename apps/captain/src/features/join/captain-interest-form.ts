@@ -63,7 +63,7 @@ type FormView = Readonly<{
 }>;
 type Request = { controller: AbortController; dispatched: boolean };
 
-/** One native route visit. DSH owns commands and receipts; this owner
+/** One route visit on Web or Native. DSH owns commands and receipts; this owner
  * withdraws interaction authority before retiring an unsubmitted draft. */
 export function createCaptainInterestForm(origin: string) {
   let interaction: object | null = null;
@@ -135,7 +135,7 @@ export function createCaptainInterestForm(origin: string) {
     const kind = request ? request.dispatched ? "unknown" : "editing" : state.kind;
     const draft = kind === "editing" && !dispose ? state.draft : emptyDraft;
     // A dispatched attempt cannot be replayed on return. Unsent drafts survive
-    // temporary native blur only; leaving the route retires their contact data.
+    // temporary interaction loss only; leaving the route retires their contact data.
     try { publish(snapshot(draft, kind, dispose || request ? null : state.message)); }
     finally { request?.controller.abort(); }
   }
