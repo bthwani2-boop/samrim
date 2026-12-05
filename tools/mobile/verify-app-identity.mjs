@@ -160,7 +160,7 @@ function verifyAppConfig(source, name, slug) {
 	);
 	const approved = name === "customer" ? { locationMode: "foreground", maps: true, web: true }
 		: name === "merchant" ? { cameraMode: "barcode", maps: true, web: true }
-		: { locationMode: "background", maps: true };
+		: { locationMode: "background", maps: true, web: true };
 	const options = {};
 	for (const property of call.arguments[1].properties) {
 		const key = propertyName(property);
@@ -205,8 +205,7 @@ function verifyMetro(source, name) {
 	const config = assignment?.right;
 	const [defaults, folders] = config?.properties ?? [];
 	const defaultCall = defaults?.argument;
-	const roots = ["../../packages", "../../services/dsh/clients", "../../services/identity/clients"];
-	if (name !== "captain") roots.push("../../services/wlt/clients");
+	const roots = ["../../packages", "../../services/dsh/clients", "../../services/identity/clients", "../../services/wlt/clients"];
 	const isDirectory = node => node?.type === "Identifier" && node.name === "__dirname";
 	assert.ok(
 		body.length === 3 &&
@@ -316,12 +315,11 @@ function verifyMobile(read, name, checkout) {
 			pkg.dependencies["expo-router"],
 		name + " missing native renderer",
 	);
-	if (name !== "captain")
-		assert.notEqual(
-			pkg.type,
-			"module",
-			name + " Expo SSR renderer requires CommonJS package semantics",
-		);
+	assert.notEqual(
+		pkg.type,
+		"module",
+		name + " Expo SSR renderer requires CommonJS package semantics",
+	);
 	verifyAppConfig(read.text(base + "/app.config.ts"), name, manifest.slug);
 	verifyArchiveExclusions(read.text(base + "/.easignore"), name);
 	verifyMetro(read.text(base + "/metro.config.cjs"), name);
@@ -458,16 +456,12 @@ export function resolvedConfigIssues(name, manifest, config, base = root) {
   }
   require(!Object.hasOwn(config, "entryPoint"), "duplicate Expo entryPoint override");
   require(exactJson(config.runtimeVersion, { policy: "appVersion" }), "EAS update runtime policy drift");
-  const platforms = name === "captain" ? ["android", "ios"] : ["android", "ios", "web"];
+  const platforms = ["android", "ios", "web"];
   require(exactSet(config.platforms, platforms), "unapproved presentation platform");
-  if (name === "captain") {
-    require(config.web === undefined, "Captain must not start an unapproved Expo Web host");
-  } else {
-    require(exactKeys(config.web, ["bundler", "output", "favicon"]) &&
-      config.web.bundler === "metro" && config.web.output === "server", "Expo Web must retain the approved server renderer");
-    require(config.icon === "./assets/icon.png" && config.web?.favicon === config.icon,
-      "Expo Web favicon must use the registered app icon");
-  }
+  require(exactKeys(config.web, ["bundler", "output", "favicon"]) &&
+    config.web.bundler === "metro" && config.web.output === "server", "Expo Web must retain the approved server renderer");
+  require(config.icon === "./assets/icon.png" && config.web?.favicon === config.icon,
+    "Expo Web favicon must use the registered app icon");
   verifyLocalization(config, report);
   return issues;
 }
@@ -528,7 +522,7 @@ function evaluatedConfig(name, checkout, pkg) {
 	assert.equal(installed.bin.expo, "bin/cli", "Unexpected native Expo entry");
 	const { resolveEntryPoint } = createRequire(packagePath)("@expo/config/paths");
 	const canonicalEntry = realpathSync(require.resolve(pkg.main));
-	const platforms = name === "captain" ? ["android", "ios"] : ["android", "ios", "web"];
+	const platforms = ["android", "ios", "web"];
 	for (const platform of platforms) {
 		assert.equal(realpathSync(resolveEntryPoint(cwd, { platform })), canonicalEntry,
 			name + " native Expo Router entry mismatch: " + platform);

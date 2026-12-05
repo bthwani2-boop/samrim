@@ -123,7 +123,7 @@ test("actual Metro configs keep shared source watch coverage without crawling th
     const base = join(root, "apps", name);
     const config = createRequire(join(base, "package.json"))("./metro.config.cjs");
     const expected = [join(root, "packages"), join(root, "services/dsh/clients"), join(root, "services/identity/clients")];
-    if (name !== "captain") expected.push(join(root, "services/wlt/clients"));
+    expected.push(join(root, "services/wlt/clients"));
     assert.deepEqual(config.watchFolders, expected);
     assert.equal(config.projectRoot, base);
   }
@@ -226,9 +226,9 @@ function resolvedFixture(name) {
     android: { package: manifest.androidPackage }, ios: { bundleIdentifier: manifest.iosBundleIdentifier },
     extra: { eas: { projectId: manifest.projectId }, appKey: manifest.slug, sourceRepo: "samrim" },
     updates: { url: "https://u.expo.dev/" + manifest.projectId }, runtimeVersion: { policy: "appVersion" },
-    platforms: name === "captain" ? ["ios", "android"] : ["ios", "android", "web"],
+    platforms: ["ios", "android", "web"],
     icon: "./assets/icon.png",
-    ...(name === "captain" ? {} : { web: { bundler: "metro", output: "server", favicon: "./assets/icon.png" } }),
+    web: { bundler: "metro", output: "server", favicon: "./assets/icon.png" },
     plugins: [["expo-localization", { supportedLocales: { ios: ["ar"], android: ["ar"] },
       forcesRTL: true, allowDynamicLocaleChangesAndroid: false }]],
   } };
@@ -276,7 +276,7 @@ test("resolved identity rejects contract drift and malformed configuration", () 
   }
   const captain = resolvedFixture("captain");
   captain.config.web = { output: "server" };
-  assert.match(resolvedConfigIssues("captain", captain.manifest, captain.config).join("; "), /Captain must not start/);
+  assert.match(resolvedConfigIssues("captain", captain.manifest, captain.config).join("; "), /approved server renderer/);
 });
 test("EAS profile validation rejects malformed and unapproved build overrides", () => {
   const config = JSON.parse(readFileSync(join(root, "apps/customer/eas.json"), "utf8"));

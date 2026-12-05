@@ -12,7 +12,7 @@ The command reuses the admitted Lenovo containers and native Compose Watch sessi
 
 On Surface, use the existing native Chrome task and persistent development profile described in the [connection owner](infra/README.md#connection-boundaries). The daily launcher and trusted development tools share its local CDP endpoint; no account is stored in Git. Keep the development session running for automatic restoration of the native SSH owner-API forwarding and missing ADB reverse mappings. Select the intended authorized device using `ANDROID_SERIAL` when several are connected. Missing Android, a failed native app or backend unavailability does not require stopping healthy applications. A conflicting listener or reverse mapping is reported, never overwritten. See the [connection owner](infra/README.md#connection-boundaries) for the local integration, recovery, and limitations. Native pnpm, Metro and Next.js still own application execution and Fast Refresh; Compose owns backend lifecycle. No AI agent, source mirror, credential change, initial full-stack build or database reset is implicit. Source edits trigger the native selective Watch rebuild. Missing provisioned containers, incompatible configuration/schema, missed edits while Watch was absent, and failed starts use the explicit owner procedure; stop the launcher and Watch before maintenance.
 
-For independent development use `pnpm --dir apps/customer dev` (replace `customer` with `merchant`, `captain`, or `control-panel`). For explicit Web work, use `pnpm --dir apps/customer web` or `pnpm --dir apps/merchant web` without a conflicting listener. Protected data and serving operations remain governed by [engineering law](governance/engineering.md#local-development-data-lifecycle).
+For independent development use `pnpm --dir apps/customer dev` (replace `customer` with `merchant`, `captain`, or `control-panel`). For explicit Web work, use `pnpm --dir apps/customer web` or `pnpm --dir apps/merchant web` or `pnpm --dir apps/captain web` without a conflicting listener. Protected data and serving operations remain governed by [engineering law](governance/engineering.md#local-development-data-lifecycle).
 
 ## Pinned toolchain and verification
 
@@ -45,7 +45,7 @@ Pre-commit checks the actual commit index, including Git's alternate index for p
 
 ## Applications and design
 
-The [repository structure](REPOSITORY-STRUCTURE.md) owns renderer and application placement. The design system owns brand/semantic colors; Expo uses Tamagui and Operator uses Ant Design. Customer/Merchant use Expo Web SSR and native Android/iOS; Captain uses native Android/iOS; Operator uses Next.js Web. Customer/Merchant intentionally omit type: module for the CommonJS SSR renderer. Expo localization and Web document boundaries own Arabic RTL.
+The [repository structure](REPOSITORY-STRUCTURE.md) owns renderer and application placement. The design system owns brand/semantic colors; Expo uses Tamagui and Operator uses Ant Design. Customer/Merchant/Captain use the same app source for native Android/iOS and the Expo Web SSR renderer; Captain Web is development-only and protected Captain admission remains native until browser-session integration is verified. Operator uses Next.js Web. The Expo apps intentionally omit type: module for the CommonJS SSR renderer. Expo localization and Web document boundaries own Arabic RTL.
 
     pnpm check:design
     pnpm check:apps:source

@@ -77,7 +77,8 @@ test("only the actual exported Arabic document root owns explicit direction", ()
     rootDocument + '\nI18nManager.forceRTL(true);',
   ]) rejected(source, document);
   rejected(rootDocument, "apps/customer/src/features/copied/app/+html.tsx");
-  rejected(rootDocument, "apps/captain/app/+html.tsx");
+  assert.deepEqual(sourceViolations(rootDocument, "apps/captain/app/+html.tsx"), []);
+  rejected(rootDocument, "apps/captain/src/features/copied/app/+html.tsx");
 });
 
 test("canonical document attributes admit either order, but reject duplicates and late spreads", () => {
@@ -129,7 +130,7 @@ function fixture(t) {
     return target;
   };
   for (const app of ["customer", "merchant", "captain"]) mkdirSync(join(root,"apps",app,"app"), { recursive: true });
-  for (const app of ["customer", "merchant"]) put("apps/"+app+"/app/+html.tsx", rootDocument);
+  for (const app of ["customer", "merchant", "captain"]) put("apps/"+app+"/app/+html.tsx", rootDocument);
   for (const pkg of ["design-system","tamagui-config"]) mkdirSync(join(root,"packages",pkg,"src"), { recursive: true });
   return {root,put};
 }
@@ -143,7 +144,7 @@ test("source inventory covers all authored app and shared rendering formats but 
   put("packages/design-system/src/shared.ts", 'document.documentElement.dir="ltr";');
   put("apps/customer/src/features/layout.test.mjs", 'I18nManager.forceRTL(true);');
   const result=verifyRtl(root);
-  assert.equal(result.filesChecked,7);
+  assert.equal(result.filesChecked,8);
   for (const name of ["src/build/layout.mts","layout.MJS","tamagui-config/src/shared.tsx","design-system/src/shared.ts"]) {
     assert.ok(result.issues.some(issue=>issue.includes(name)),name);
   }
@@ -209,8 +210,8 @@ test("source inventory rejects wrong roots, generated trees and invalid bytes", 
   rmSync(join(root,"apps/captain/app"),{recursive:true});
   rmSync(join(root,"packages/design-system"),{recursive:true});
   const {issues}=verifyRtl(root);
-  for(const expected of ["malformed.ts", ".expo", "apps/merchant/src", "apps/captain/app", "packages/design-system"]) assert.ok(issues.some(issue=>issue.includes(expected)),expected);
-  assert.equal(issues.length,5);
+  for(const expected of ["malformed.ts", ".expo", "apps/merchant/src", "apps/captain/app", "apps/captain/app/+html.tsx", "packages/design-system"]) assert.ok(issues.some(issue=>issue.includes(expected)),expected);
+  assert.equal(issues.length,6);
   assert.ok(verifyRtl(join(root,"missing")).issues.length);
   assert.ok(verifyRtl(join(root,"apps/merchant/src")).issues.length);
 });

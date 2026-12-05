@@ -83,10 +83,10 @@ function readDesignSystemSurfaceColors() {
 
 const designSystemSurfaceColors = readDesignSystemSurfaceColors();
 
-function buildPlugins(appKey, { cameraMode, locationMode }) {
+function buildPlugins(appKey, { cameraMode, locationMode, web }) {
   const plugins = [
     // SDK 58 Web route splitting stays enabled in production; use synchronous routes in dev.
-    appKey === "customer" || appKey === "merchant"
+    web
       ? ["expo-router", {
           asyncRoutes: { web: "production" },
           ...(appKey === "merchant" ? {
@@ -290,7 +290,7 @@ function defineBthwaniExpoApp(appKey, options = {}) {
     android,
     ios: { bundleIdentifier: app.iosBundleIdentifier, supportsTablet: false },
     plugins: [
-      ...buildPlugins(appKey, { cameraMode, locationMode }),
+      ...buildPlugins(appKey, { cameraMode, locationMode, web: options.web }),
       ...(options.maps && (androidMapsApiKey || iosMapsApiKey) ? [["react-native-maps", {
         ...(androidMapsApiKey ? { androidGoogleMapsApiKey: androidMapsApiKey } : {}),
         ...(iosMapsApiKey ? { iosGoogleMapsApiKey: iosMapsApiKey } : {}),

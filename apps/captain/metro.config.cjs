@@ -8,5 +8,6 @@ module.exports = {
     resolve(__dirname, "../../packages"),
     resolve(__dirname, "../../services/dsh/clients"),
     resolve(__dirname, "../../services/identity/clients"),
+    resolve(__dirname, "../../services/wlt/clients"),
   ],
 };

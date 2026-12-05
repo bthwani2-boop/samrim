@@ -10,7 +10,7 @@ import { readVerifiedFile, samePath } from "../security/verify-secrets.mjs";
 const traverse = babelTraverse.default;
 const checkoutRoot = resolve(fileURLToPath(new URL("../..", import.meta.url)));
 const apps = ["customer", "merchant", "captain"];
-const documents = new Set(["apps/customer/app/+html.tsx", "apps/merchant/app/+html.tsx"]);
+const documents = new Set(apps.map(app => "apps/" + app + "/app/+html.tsx"));
 const extensions = new Set([".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts"]);
 const generated = new Set(["node_modules", ".git", ".expo", ".next", ".nx"]);
 const mutationNames = new Set(["forceRTL", "allowRTL", "swapLeftAndRightInRTL"]);

@@ -17,15 +17,14 @@ const apps = [
 
 for (const [key, slug, packageName, easId] of apps) {
   test(`${key} uses its registered native and EAS identity without mock APIs`, () => {
-    const web = key !== "app-captain";
-    const value = defineBthwaniExpoApp(key, { web });
+    const value = defineBthwaniExpoApp(key, { web: true });
     assert.equal(value.slug, slug);
     assert.equal(value.android.package, packageName);
     assert.equal(value.ios.bundleIdentifier, packageName);
     assert.equal(value.extra.eas.projectId, easId);
     assert.equal(value.extra.sourceRepo, "samrim");
-    assert.deepEqual(value.platforms, web ? ["ios", "android", "web"] : ["ios", "android"]);
-    assert.deepEqual(value.web, web ? { bundler: "metro", output: "server", favicon: value.icon } : undefined);
+    assert.deepEqual(value.platforms, ["ios", "android", "web"]);
+    assert.deepEqual(value.web, { bundler: "metro", output: "server", favicon: value.icon });
     assert.equal(value.updates.url, `https://u.expo.dev/${easId}`);
     assert.equal(value.runtimeVersion.policy, "appVersion");
     assert.ok(!Object.hasOwn(value, "entryPoint"), "package main is the only Expo entry owner");
@@ -453,7 +452,8 @@ test("each Expo surface retains its exact route-loading and navigation contract"
         { source: "/setup", destination: "/", methods: ["GET", "HEAD"] },
       ],
     }]]);
-  assert.deepEqual(routerPlugins(defineBthwaniExpoApp("app-captain")), ["expo-router"]);
+  assert.deepEqual(routerPlugins(defineBthwaniExpoApp("app-captain", { web: true })),
+    [["expo-router", { asyncRoutes: { web: "production" } }]]);
 });
 
 test("registered native IDs are protected independently of historical dependency manifests", async () => {
