@@ -182,7 +182,7 @@ function Get-HttpReady([int]$Port, [string]$Path) {
 }
 
 # Native Windows Task Scheduler owns Chrome startup at logon and on demand.
-function Get-OperatorChromeConfiguration($Operator) {
+function Get-DevelopmentChromeConfiguration($Operator) {
     $chrome = Join-Path $env:ProgramFiles 'Google\Chrome\Application\chrome.exe'
     $profile = Join-Path $env:LOCALAPPDATA 'BThwani\Chrome-Development'
     $url = "http://localhost:$($Operator.Port)/"
@@ -197,7 +197,7 @@ function Get-OperatorChromeConfiguration($Operator) {
     }
 }
 
-function Get-OperatorChromeState($Config, $Task, $Processes, $Listeners, [int]$SessionId) {
+function Get-DevelopmentChromeState($Config, $Task, $Processes, $Listeners, [int]$SessionId) {
     if (!$Task) { return 'task missing; explicit setup required' }
     if ($Task.Actions.Count -ne 1 -or
         $Task.Actions[0].Execute -ine $Config.Executable -or
@@ -228,10 +228,28 @@ function Get-OperatorChromeState($Config, $Task, $Processes, $Listeners, [int]$S
     return 'ready'
 }
 
-function Sync-OperatorChrome($Config, $Processes, $Listeners, [int]$SessionId, [bool]$OperatorReady, $Recovery) {
+function Get-WebDocumentReady([int]$Port) {
+    try {
+        $response = Invoke-WebRequest -Uri "http://localhost:$Port/" -Headers @{ Accept = 'text/html' } -TimeoutSec 8 -SkipHttpErrorCheck -NoProxy
+        return $response.StatusCode -eq 200 -and ([string]$response.Headers['Content-Type']) -match '^text/html(?:;|$)'
+    } catch { return $false }
+}
+
+function Get-MissingWebApps($Apps, $States, $Pages) {
+    foreach ($app in $Apps) {
+        if ($States[$app.Folder] -ne 'ready') { continue }
+        $origin = "http://localhost:$($app.Port)"
+        if (!(@($Pages | Where-Object {
+            $_.type -eq 'page' -and $_.url -and ($_.url -ceq $origin -or $_.url.StartsWith("$origin/", [StringComparison]::Ordinal))
+        }).Count)) { $app }
+    }
+}
+
+function Sync-DevelopmentChrome($Config, $Processes, $Listeners, [int]$SessionId, $Apps, $States, $Recovery) {
     $task = Get-ScheduledTask -TaskName $Config.TaskName -TaskPath '\' -ErrorAction SilentlyContinue
-    $state = Get-OperatorChromeState $Config $task $Processes $Listeners $SessionId
-    if ($state -eq 'missing' -and $OperatorReady -and (Test-AppLaunchAllowed $state $false $Recovery ([datetime]::UtcNow))) {
+    $state = Get-DevelopmentChromeState $Config $task $Processes $Listeners $SessionId
+    $ready = @($Apps | Where-Object { $States[$_.Folder] -eq 'ready' })
+    if ($state -eq 'missing' -and $ready.Count -and (Test-AppLaunchAllowed $state $false $Recovery ([datetime]::UtcNow))) {
         Register-AppLaunchAttempt $Recovery ([datetime]::UtcNow)
         Start-ScheduledTask -InputObject $task
         return 'starting'
@@ -242,17 +260,18 @@ function Sync-OperatorChrome($Config, $Processes, $Listeners, [int]$SessionId, [
         return 'CDP identity not confirmed'
     }
     Reset-AppRecoveryState $Recovery
-    if (!$OperatorReady) { return 'CDP ready; waiting for Operator' }
     $pages = Invoke-RestMethod "$($Config.Endpoint)/json/list" -NoProxy -MaximumRedirection 0 -TimeoutSec 3
-    $origin = ([uri]$Config.Url).GetLeftPart([System.UriPartial]::Authority)
-    if (!(@($pages | Where-Object {
-        $_.type -eq 'page' -and $_.url -and ($_.url -eq $origin -or $_.url.StartsWith("$origin/", [StringComparison]::Ordinal))
-    }).Count)) {
-        $new = Invoke-RestMethod "$($Config.Endpoint)/json/new?$([uri]::EscapeDataString($Config.Url))" -Method Put -NoProxy -MaximumRedirection 0 -TimeoutSec 3
-        if (!$new.id -or $new.type -ne 'page') { return 'Operator tab not confirmed' }
-        return 'CDP ready; Operator tab opened'
+    $results = @()
+    foreach ($app in (Get-MissingWebApps $Apps $States $pages)) {
+        try {
+            if (!(Get-WebDocumentReady $app.Port)) { $results += "$($app.Folder): Web not ready"; continue }
+            $url = "http://localhost:$($app.Port)/"
+            $new = Invoke-RestMethod "$($Config.Endpoint)/json/new?$([uri]::EscapeDataString($url))" -Method Put -NoProxy -MaximumRedirection 0 -TimeoutSec 3
+            $results += if ($new.id -and $new.type -eq 'page') { "$($app.Folder): tab opened" } else { "$($app.Folder): tab not confirmed" }
+        } catch { $results += "$($app.Folder): Web unavailable" }
     }
-    return 'CDP ready; Operator tab reused'
+    if ($results.Count) { return 'CDP ready; ' + ($results -join '; ') }
+    return 'CDP ready; available app tabs reused'
 }
 
 function New-AppRecoveryState {
@@ -508,7 +527,7 @@ function Start-LiveDevelopment {
     $apps = @(Get-AppDefinitions)
     $mobileApps = @($apps | Where-Object Mobile)
     $ports = @($mobileApps.Port) + $apiPorts
-    $browserConfig = Get-OperatorChromeConfiguration ($apps | Where-Object Folder -eq 'control-panel')
+    $browserConfig = Get-DevelopmentChromeConfiguration ($apps | Where-Object Folder -eq 'control-panel')
     $browserSession = (Get-Process -Id $PID).SessionId
     $allPorts = @($apps.Port) + $apiPorts + @($browserConfig.Port)
     if (@($allPorts | Select-Object -Unique).Count -ne $allPorts.Count) { throw 'Duplicate development port' }
@@ -604,9 +623,9 @@ function Start-LiveDevelopment {
             }
             # Reconcile one native Chrome task without restarting a healthy browser.
             try {
-                $browserState = Sync-OperatorChrome $browserConfig $processes $listeners $browserSession ($states['control-panel'] -eq 'ready') $browserRecovery
-                Report-State 'Operator Web' $browserState
-            } catch { Report-State 'Operator Web' 'CDP unavailable; inspect the native Chrome task' }
+                $browserState = Sync-DevelopmentChrome $browserConfig $processes $listeners $browserSession $apps $states $browserRecovery
+                Report-State 'Development Web' $browserState
+            } catch { Report-State 'Development Web' 'CDP unavailable; inspect the native Chrome task' }
             if ($adb) {
                 $deviceLines = @(& $adb devices 2>$null)
                 $device = if ($LASTEXITCODE -eq 0) { Get-AndroidDevice $deviceLines $selectedDevice }
