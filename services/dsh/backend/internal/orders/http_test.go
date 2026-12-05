@@ -128,3 +128,86 @@ func TestOrderPreparationRequiresCurrentOperationsPermission(t *testing.T) {
 		})
 	}
 }
+
+type orderBrowserIdentity struct {
+	orderIdentity
+	resolve func(context.Context, string, string) (identityaccess.VerifiedActor, error)
+}
+
+func (i orderBrowserIdentity) ResolveBrowserOwnerGrant(ctx context.Context, token, operation string) (identityaccess.VerifiedActor, error) {
+	return i.resolve(ctx, token, operation)
+}
+
+func TestBrowserOrderReadsUseOnlyExactCustomerGrant(t *testing.T) {
+	token := base64.RawURLEncoding.EncodeToString(make([]byte, 68))
+	for _, route := range []struct {
+		path, pattern, operation string
+		handler                  func(*sql.DB, string, sessionResolver) http.Handler
+	}{
+		{CustomerDirectoryPath, CustomerDirectoryPath, "listCurrentCustomerOrders", NewCustomerDirectoryHandler},
+		{"/v1/stores/store-a/orders/order-" + strings.Repeat("0", 32) + "/preparation", PreparationPath, "readOrderPreparation", NewPreparationHandler},
+		{"/v1/stores/store-a/orders", MerchantDirectoryPath, "", NewMerchantDirectoryHandler},
+	} {
+		t.Run(route.path, func(t *testing.T) {
+			for _, decision := range []struct {
+				name   string
+				actor  identityaccess.VerifiedActor
+				err    error
+				status int
+			}{
+				{name: "revoked", err: identityaccess.ErrUnauthorized, status: 401},
+				{name: "forbidden", err: identityaccess.ErrForbidden, status: 403},
+				{name: "unavailable", err: identityaccess.ErrIdentityUnavailable, status: 503},
+				{name: "foreign role", actor: identityaccess.VerifiedActor{Subject: "merchant-a", Role: identityaccess.MerchantRole}, status: 403},
+				{name: "malformed principal", actor: identityaccess.VerifiedActor{Role: identityaccess.CustomerRole}, status: 503},
+			} {
+				t.Run(decision.name, func(t *testing.T) {
+					calls := 0
+					identity := orderBrowserIdentity{
+						orderIdentity: func(context.Context, string) (identityaccess.VerifiedActor, error) {
+							t.Fatal("browser grant entered native resolver")
+							return identityaccess.VerifiedActor{}, identityaccess.ErrUnauthorized
+						},
+						resolve: func(_ context.Context, got, operation string) (identityaccess.VerifiedActor, error) {
+							calls++
+							if got != token || operation != route.operation {
+								t.Fatal("wrong browser grant purpose", operation)
+							}
+							return decision.actor, decision.err
+						},
+					}
+					mux := http.NewServeMux()
+					mux.Handle(route.pattern, route.handler(new(sql.DB), "dsh_test_proof", identity))
+					req := httptest.NewRequest(http.MethodGet, route.path, nil)
+					req.Header.Set("Authorization", "Bearer "+token)
+					req.Header.Set("X-Bthwani-Owner-Operation", "replaceCurrentCustomerCart")
+					rec := httptest.NewRecorder()
+					mux.ServeHTTP(rec, req)
+					want, callsWant := decision.status, 1
+					if route.operation == "" {
+						want, callsWant = 401, 0
+					}
+					if rec.Code != want || calls != callsWant || rec.Header().Get("Cache-Control") != "no-store" {
+						t.Fatalf("status=%d calls=%d want=%d/%d", rec.Code, calls, want, callsWant)
+					}
+				})
+			}
+			t.Run("ambiguous credential", func(t *testing.T) {
+				identity := orderIdentity(func(context.Context, string) (identityaccess.VerifiedActor, error) {
+					t.Fatal("ambiguous credentials reached native resolver")
+					return identityaccess.VerifiedActor{}, identityaccess.ErrUnauthorized
+				})
+				mux := http.NewServeMux()
+				mux.Handle(route.pattern, route.handler(new(sql.DB), "dsh_test_proof", identity))
+				req := httptest.NewRequest(http.MethodGet, route.path, nil)
+				req.Header.Add("Authorization", "Bearer "+token)
+				req.Header.Add("Authorization", "Bearer "+base64.RawURLEncoding.EncodeToString(make([]byte, 32)))
+				rec := httptest.NewRecorder()
+				mux.ServeHTTP(rec, req)
+				if rec.Code != 401 {
+					t.Fatalf("ambiguous credential admitted: %d", rec.Code)
+				}
+			})
+		})
+	}
+}

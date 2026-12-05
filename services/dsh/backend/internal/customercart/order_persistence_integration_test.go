@@ -26,6 +26,42 @@ func (resolve orderProofIdentity) ResolveCurrentSession(context.Context, string)
 	return resolve()
 }
 
+type orderHTTPIdentity interface {
+	ResolveCurrentSession(context.Context, string) (identityaccess.VerifiedActor, error)
+}
+
+type orderBrowserProofIdentity struct {
+	t                *testing.T
+	resolve          orderProofIdentity
+	operation, token string
+}
+
+func (i orderBrowserProofIdentity) ResolveCurrentSession(context.Context, string) (identityaccess.VerifiedActor, error) {
+	i.t.Fatal("browser grant entered the native resolver")
+	return identityaccess.VerifiedActor{}, identityaccess.ErrUnauthorized
+}
+
+func (i orderBrowserProofIdentity) ResolveBrowserOwnerGrant(_ context.Context, token, operation string) (identityaccess.VerifiedActor, error) {
+	if token != i.token || operation != i.operation {
+		i.t.Fatal("order read selected a different grant purpose")
+	}
+	return i.resolve()
+}
+
+// The fixture supplies only Identity decisions. All order scope, pagination,
+// preparation history and post-read withdrawal use the real DSH database.
+func orderReadProof(t *testing.T, resolve orderProofIdentity, operation string, browser bool) (orderHTTPIdentity, string) {
+	size := 32
+	if browser {
+		size = 68
+	}
+	token := base64.RawURLEncoding.EncodeToString(make([]byte, size))
+	if browser {
+		return orderBrowserProofIdentity{t: t, resolve: resolve, operation: operation, token: token}, token
+	}
+	return resolve, token
+}
+
 type preparationOperationsIdentity struct {
 	orderProofIdentity
 	permission func() error
@@ -40,6 +76,15 @@ func (i preparationOperationsIdentity) RequireOperatorPermission(_ context.Conte
 
 func verifyOrderDirectoryHTTP(t *testing.T, db *sql.DB, schema string, customer identityaccess.VerifiedActor) {
 	t.Helper()
+	for _, browser := range []bool{false, true} {
+		t.Run(fmt.Sprintf("directory-browser-%t", browser), func(t *testing.T) {
+			verifyOrderDirectoryHTTPTransport(t, db, schema, customer, browser)
+		})
+	}
+}
+
+func verifyOrderDirectoryHTTPTransport(t *testing.T, db *sql.DB, schema string, customer identityaccess.VerifiedActor, browser bool) {
+	t.Helper()
 	id := func(i int) string { return fmt.Sprintf("order-%032x", i) }
 	read := func(actor identityaccess.VerifiedActor, after string, revoke bool, wantStatus int) (body struct {
 		ActorID    string
@@ -48,15 +93,15 @@ func verifyOrderDirectoryHTTP(t *testing.T, db *sql.DB, schema string, customer 
 	}) {
 		t.Helper()
 		calls := 0
-		identity := orderProofIdentity(func() (identityaccess.VerifiedActor, error) {
+		identity, token := orderReadProof(t, func() (identityaccess.VerifiedActor, error) {
 			calls++
 			if revoke && calls > 1 {
 				return identityaccess.VerifiedActor{}, identityaccess.ErrUnauthorized
 			}
 			return actor, nil
-		})
+		}, "listCurrentCustomerOrders", browser)
 		request := httptest.NewRequest(http.MethodGet, orders.CustomerDirectoryPath+after, nil)
-		request.Header.Set("Authorization", "Bearer "+base64.RawURLEncoding.EncodeToString(make([]byte, 32)))
+		request.Header.Set("Authorization", "Bearer "+token)
 		response := httptest.NewRecorder()
 		orders.NewCustomerDirectoryHandler(db, schema, identity).ServeHTTP(response, request)
 		if response.Code != wantStatus || response.Header().Get("Cache-Control") != "no-store" {
@@ -99,11 +144,12 @@ func verifyOrderDirectoryHTTP(t *testing.T, db *sql.DB, schema string, customer 
 	// A missing but syntactically admitted namespace must not fall back to
 	// any relation visible through the pooled connection's default search path.
 	request := httptest.NewRequest(http.MethodGet, orders.CustomerDirectoryPath, nil)
-	request.Header.Set("Authorization", "Bearer "+base64.RawURLEncoding.EncodeToString(make([]byte, 32)))
-	response := httptest.NewRecorder()
-	orders.NewCustomerDirectoryHandler(db, "dsh_test_absent_order_schema", orderProofIdentity(func() (identityaccess.VerifiedActor, error) {
+	identity, token := orderReadProof(t, func() (identityaccess.VerifiedActor, error) {
 		return customer, nil
-	})).ServeHTTP(response, request)
+	}, "listCurrentCustomerOrders", browser)
+	request.Header.Set("Authorization", "Bearer "+token)
+	response := httptest.NewRecorder()
+	orders.NewCustomerDirectoryHandler(db, "dsh_test_absent_order_schema", identity).ServeHTTP(response, request)
 	if response.Code != 503 || response.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("missing directory namespace admitted: %d %s", response.Code, response.Body)
 	}
@@ -116,6 +162,15 @@ func verifyOrderDirectoryHTTP(t *testing.T, db *sql.DB, schema string, customer 
 }
 
 func verifyPreparationHTTP(t *testing.T, db *sql.DB, schema, orderID string, progress orders.Progress) {
+	t.Helper()
+	for _, browser := range []bool{false, true} {
+		t.Run(fmt.Sprintf("preparation-browser-%t", browser), func(t *testing.T) {
+			verifyPreparationHTTPTransport(t, db, schema, orderID, progress, browser)
+		})
+	}
+}
+
+func verifyPreparationHTTPTransport(t *testing.T, db *sql.DB, schema, orderID string, progress orders.Progress, browser bool) {
 	t.Helper()
 	customer := identityaccess.VerifiedActor{Subject: "order-proof-customer", Role: identityaccess.CustomerRole}
 	merchant := identityaccess.VerifiedActor{Subject: "merchant-a", Role: identityaccess.MerchantRole}
@@ -131,13 +186,21 @@ func verifyPreparationHTTP(t *testing.T, db *sql.DB, schema, orderID string, pro
 		{"merchant", "store-a", merchant, merchant, false, false, 200, ""},
 		{"foreign customer", "store-a", foreign, foreign, false, false, 404, "NOT_FOUND"},
 		{"wrong Store", "store-b", merchant, merchant, false, false, 404, "NOT_FOUND"},
+		{"customer wrong Store", "store-b", customer, customer, false, false, 404, "NOT_FOUND"},
 		{"role changed during read", "store-a", customer, merchant, false, false, 401, "UNAUTHORIZED"},
+		{"actor changed during read", "store-a", customer, foreign, false, false, 401, "UNAUTHORIZED"},
 		{"revoked during out-of-scope read", "store-a", foreign, foreign, true, false, 401, "UNAUTHORIZED"},
 		{"Store transferred during read", "store-a", merchant, merchant, false, true, 404, "NOT_FOUND"},
 	} {
+		if browser && tc.before.Role != identityaccess.CustomerRole {
+			continue
+		}
+		if browser && tc.after.Role != identityaccess.CustomerRole {
+			tc.status, tc.code = http.StatusForbidden, "FORBIDDEN"
+		}
 		t.Run(tc.name, func(t *testing.T) {
 			calls := 0
-			identity := orderProofIdentity(func() (identityaccess.VerifiedActor, error) {
+			identity, token := orderReadProof(t, func() (identityaccess.VerifiedActor, error) {
 				calls++
 				if calls == 1 {
 					return tc.before, nil
@@ -157,11 +220,11 @@ func verifyPreparationHTTP(t *testing.T, db *sql.DB, schema, orderID string, pro
 					})
 				}
 				return tc.after, nil
-			})
+			}, "readOrderPreparation", browser)
 			mux := http.NewServeMux()
 			mux.Handle(orders.PreparationPath, orders.NewPreparationHandler(db, schema, identity))
 			request := httptest.NewRequest(http.MethodGet, "/v1/stores/"+tc.store+"/orders/"+orderID+"/preparation", nil)
-			request.Header.Set("Authorization", "Bearer "+base64.RawURLEncoding.EncodeToString(make([]byte, 32)))
+			request.Header.Set("Authorization", "Bearer "+token)
 			response := httptest.NewRecorder()
 			mux.ServeHTTP(response, request)
 			if response.Code != tc.status || response.Header().Get("Cache-Control") != "no-store" || calls != 2 {

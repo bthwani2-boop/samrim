@@ -21,6 +21,10 @@ type sessionResolver interface {
 	ResolveCurrentSession(context.Context, string) (identityaccess.VerifiedActor, error)
 }
 
+type browserOrderResolver interface {
+	ResolveBrowserOwnerGrant(context.Context, string, string) (identityaccess.VerifiedActor, error)
+}
+
 type operationsPermissionReader interface {
 	RequireOperatorPermission(context.Context, string, string, string) error
 }
@@ -82,8 +86,43 @@ func admitOrderIdentityResult(ctx context.Context, w http.ResponseWriter, err er
 	return false
 }
 
-func verifyOrderViewer(ctx context.Context, w http.ResponseWriter, identity sessionResolver, token string, kind orderReadKind) (identityaccess.VerifiedActor, bool) {
-	actor, err := identity.ResolveCurrentSession(ctx, token)
+// The matched order route selects the only acceptable browser grant purpose.
+// Native credentials keep their original role and permission semantics.
+type orderReadCredential struct {
+	token, operation string
+}
+
+func orderCredential(r *http.Request, kind orderReadKind) (orderReadCredential, bool) {
+	if token, ok := identityaccess.Bearer(r.Header); ok {
+		return orderReadCredential{token: token}, true
+	}
+	token, ok := identityaccess.BrowserOwnerGrant(r.Header)
+	if !ok {
+		return orderReadCredential{}, false
+	}
+	switch kind {
+	case customerDirectoryRead:
+		return orderReadCredential{token, "listCurrentCustomerOrders"}, true
+	case preparationRead:
+		return orderReadCredential{token, "readOrderPreparation"}, true
+	default:
+		return orderReadCredential{}, false
+	}
+}
+
+func verifyOrderViewer(ctx context.Context, w http.ResponseWriter, identity sessionResolver, credential orderReadCredential, kind orderReadKind) (identityaccess.VerifiedActor, bool) {
+	var actor identityaccess.VerifiedActor
+	var err error
+	if credential.operation == "" {
+		actor, err = identity.ResolveCurrentSession(ctx, credential.token)
+	} else if resolver, ok := identity.(browserOrderResolver); ok {
+		actor, err = resolver.ResolveBrowserOwnerGrant(ctx, credential.token, credential.operation)
+		if err == nil && actor.Role != identityaccess.CustomerRole {
+			err = identityaccess.ErrForbidden
+		}
+	} else {
+		err = identityaccess.ErrIdentityUnavailable
+	}
 	if err == nil && !identityaccess.ValidActorID(actor.Subject) {
 		err = identityaccess.ErrIdentityUnavailable
 	}
@@ -100,7 +139,7 @@ func verifyOrderViewer(ctx context.Context, w http.ResponseWriter, identity sess
 				orderReadFailure(w, http.StatusServiceUnavailable, "OWNER_UNAVAILABLE")
 				return identityaccess.VerifiedActor{}, false
 			}
-			return actor, admitOrderIdentityResult(ctx, w, permissions.RequireOperatorPermission(ctx, token, actor.Subject, "operations"))
+			return actor, admitOrderIdentityResult(ctx, w, permissions.RequireOperatorPermission(ctx, credential.token, actor.Subject, "operations"))
 		}
 	}
 	orderReadFailure(w, http.StatusForbidden, "FORBIDDEN")
@@ -153,7 +192,7 @@ func newOrderReadHandler(db *sql.DB, schema string, identity sessionResolver, ki
 			orderReadFailure(w, http.StatusBadRequest, "INVALID_REQUEST")
 			return
 		}
-		token, ok := identityaccess.Bearer(r.Header)
+		credential, ok := orderCredential(r, kind)
 		if !ok {
 			orderReadFailure(w, http.StatusUnauthorized, "UNAUTHORIZED")
 			return
@@ -164,7 +203,7 @@ func newOrderReadHandler(db *sql.DB, schema string, identity sessionResolver, ki
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
 		defer cancel()
-		actor, ok := verifyOrderViewer(ctx, w, identity, token, kind)
+		actor, ok := verifyOrderViewer(ctx, w, identity, credential, kind)
 		if !ok {
 			return
 		}
@@ -183,7 +222,7 @@ func newOrderReadHandler(db *sql.DB, schema string, identity sessionResolver, ki
 			orderReadFailure(w, http.StatusServiceUnavailable, "OWNER_UNAVAILABLE")
 			return
 		}
-		current, ok := verifyOrderViewer(ctx, w, identity, token, kind)
+		current, ok := verifyOrderViewer(ctx, w, identity, credential, kind)
 		if !ok {
 			return
 		}
