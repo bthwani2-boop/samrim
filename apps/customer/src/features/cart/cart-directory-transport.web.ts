@@ -1,14 +1,24 @@
 import { type CustomerCartDirectory, customerCartDirectoryMaxBytes, DshPublicError, listBrowserCustomerCarts, parseCustomerCartDirectory } from "@bthwani/dsh";
 import { discardResponse, readBoundedJSON } from "@bthwani/http-json";
 import { IdentityClientError } from "@bthwani/identity";
-import { directCustomerOwnerOrigins, readCustomerAdmission, usesDirectCustomerSession } from "../access/customer-session-transport.web.ts";
+import { directCustomerOwnerOrigins, directCustomerSession, readCustomerAdmission, usesDirectCustomerSession } from "../access/customer-session-transport.web.ts";
 import { createCartDirectoryTransport } from "./cart-directory-session.ts";
 
 export const cartDirectoryConfigured = true;
 export const cartDirectoryReadOnly = usesDirectCustomerSession;
 
 export const { verifyCartDirectorySession, readVerifiedCartDirectory } = createCartDirectoryTransport(
-  readCustomerAdmission,
+  async (signal, actor, familyId, renew) => {
+    if (!usesDirectCustomerSession()) {
+      if (familyId !== undefined) throw new DshPublicError(401, "UNAUTHORIZED");
+      return readCustomerAdmission(signal);
+    }
+    if ((actor === undefined) !== (familyId === undefined)) throw new DshPublicError(401, "UNAUTHORIZED");
+    const expected = actor !== undefined && familyId !== undefined ? { actorId: actor, familyId } : undefined;
+    const identity = directCustomerSession();
+    const state = renew ? await identity.renew(signal, expected) : await identity.observe(signal, expected);
+    return { enabled: state.enabled, session: state.renewalRequired ? null : state.session };
+  },
   async (before, after, signal, verify, ensureCurrent) => {
     ensureCurrent();
     if (usesDirectCustomerSession()) {

@@ -671,3 +671,23 @@ test("directory session poll settles a stalled Identity response at five seconds
   await rejected;
   assert.equal(caller.signal.aborted, false);
 });
+
+
+test("directory follow-up and visibility poll never renew a replacement browser family", async t => {
+  browserSession(t);
+  const original = Object.getOwnPropertyDescriptor(globalThis, "location");
+  Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: "http://customer.bthwani.localhost:8081" } });
+  t.after(() => { if (original) Object.defineProperty(globalThis, "location", original); else delete globalThis.location; });
+  const first = "12345678-1234-4234-8234-123456789abc";
+  const replacement = "12345678-1234-4234-8234-123456789abd";
+  const identity = "http://identity.bthwani.localhost:3211";
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    calls.push([url, init.method]);
+    return json({ enabled: true, session: session(), familyId: replacement, renewalRequired: init.method === "GET" });
+  });
+  await assert.rejects(readVerifiedCartDirectory(signal(), undefined, actorId, first), { code: "UNAUTHORIZED" });
+  await assert.rejects(verifyCartDirectorySession(signal(), actorId, first), { code: "UNAUTHORIZED" });
+  await assert.rejects(readVerifiedCartDirectory(signal(), undefined, actorId), { code: "UNAUTHORIZED" });
+  assert.deepEqual(calls, Array.from({length: 2}, () => [identity + "/v1/browser/sessions/current", "GET"]));
+});

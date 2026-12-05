@@ -4,7 +4,7 @@ import { IdentityClientError, identitySessionExpiryMilliseconds, type VerifiedId
 import type { createCustomerNativeSession } from "../access/customer-native-session.ts";
 
 type CartSession = VerifiedIdentitySession & { familyId?: string };
-type Admission = (signal: AbortSignal) => Promise<{ enabled: boolean; session: CartSession | null }>;
+type Admission = (signal: AbortSignal, expected?: string, familyId?: string, renew?: boolean) => Promise<{ enabled: boolean; session: CartSession | null }>;
 type DirectoryResult = { value: CustomerCartDirectory; expiresAt: number; familyId?: string };
 type VerifiedAdmission = { session: CartSession; expiresAt: number };
 type Checkpoint = () => void;
@@ -51,15 +51,15 @@ async function withinRead<T>(caller: AbortSignal, timeoutMs: number, run: (signa
 // Both platforms use one bounded admission and expiry policy; the platform
 // exchange must establish a fresh owner-bound result before returning.
 export function createCartDirectoryTransport(admit: Admission, exchange: Exchange) {
-  async function verify(signal: AbortSignal, ensureCurrent: Checkpoint, expected?: string, familyId?: string): Promise<VerifiedAdmission> {
+  async function verify(signal: AbortSignal, ensureCurrent: Checkpoint, expected?: string, familyId?: string, renew = false): Promise<VerifiedAdmission> {
     ensureCurrent();
     try {
-      const state = await admit(signal);
+      const state = await admit(signal, expected, familyId, renew);
       ensureCurrent();
       if (!state.enabled) throw unavailable();
       if (state.session?.role !== "customer" ||
           (expected !== undefined && state.session.actorId !== expected) ||
-          (familyId !== undefined && state.session.familyId !== familyId)) throw denied();
+          ((expected !== undefined || familyId !== undefined) && state.session.familyId !== familyId)) throw denied();
       const expiresAt = identitySessionExpiryMilliseconds(state.session.sessionExpiresAt);
       if (expiresAt === null || expiresAt <= Date.now()) throw denied();
       return { session: state.session, expiresAt };
@@ -67,7 +67,8 @@ export function createCartDirectoryTransport(admit: Admission, exchange: Exchang
       ensureCurrent();
       if (error instanceof IdentityClientError &&
         ((error.status === 401 && error.code === "UNAUTHORIZED") ||
-         (error.status === 403 && error.code === "FORBIDDEN"))) throw denied();
+         (error.status === 403 && error.code === "FORBIDDEN") ||
+         (error.status === 409 && error.code === "SESSION_CONTEXT_CHANGED"))) throw denied();
       throw error;
     }
   }
@@ -80,7 +81,7 @@ export function createCartDirectoryTransport(admit: Admission, exchange: Exchang
     return withinRead(caller, directoryReadTimeoutMs, async (signal, ensureCurrent) => {
       if (after !== undefined && !isPublicId(after)) throw new DshPublicError(400, "INVALID_REQUEST");
       const verifyCurrent: Verify = (expected, family) => verify(signal, ensureCurrent, expected, family);
-      const before = await verifyCurrent(actor, familyId);
+      const before = await verify(signal, ensureCurrent, actor, familyId, true);
       ensureCurrent();
       const result = await exchange(before.session, after, signal, verifyCurrent, ensureCurrent);
       ensureCurrent();
