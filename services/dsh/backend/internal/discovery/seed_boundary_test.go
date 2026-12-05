@@ -117,7 +117,7 @@ func TestOwnerBackedPersistentSyntheticRegistrationSeed(t *testing.T) {
 		checkExecute(true)
 		// Orders are not writable by the serving role until the actual
 		// checkout and preparation command admission is implemented.
-		for _, relation := range []string{"orders", "order_transitions"} {
+		for _, relation := range []string{"orders", "order_transitions", "order_stage_target_versions"} {
 			for _, privilege := range []string{"SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER"} {
 				var allowed bool
 				err := db.QueryRowContext(ctx, "SELECT pg_catalog.has_table_privilege($1,$2,$3)", storeavailability.DevelopmentRuntimeRole, pq.QuoteIdentifier(owner.Schema)+"."+relation, privilege).Scan(&allowed)

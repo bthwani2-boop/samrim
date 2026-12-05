@@ -606,6 +606,7 @@ func verifyOrderPreparationPersistence(t *testing.T, ctx context.Context, db *sq
 		payload, digest, customer.Subject)
 	verifyOrderDirectoryHTTP(t, db, schema, customer)
 	verifyMerchantOrderDirectoryHTTP(t, db, schema)
+	t.Run("StageTargets", func(t *testing.T) { verifyStageTargetPersistence(t, ctx, db, schema) })
 }
 
 func verifyMerchantOrderDirectoryHTTP(t *testing.T, db *sql.DB, schema string) {
