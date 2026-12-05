@@ -1,10 +1,10 @@
-import { type BrowserIdentitySession, createBrowserIdentitySession, isIdentityActorId } from "@bthwani/identity";
+import { isIdentityActorId } from "@bthwani/identity";
 import { DshPublicError, isDateTime, isPublicId, ownerTimestampFitsStorage } from "./client-core.ts";
 import { type DeliveryServiceability, type DistanceFeeEstimate, isCustomerAddressId, parseDeliveryServiceability, parseDistanceFeeEstimate } from "./customer-addresses.ts";
 import { type CustomerCartMerchandiseEstimate, parseCustomerCartMerchandiseEstimate } from "./customer-cart.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { exactOwnerKeys, ownerList, ownerRecord } from "./owner-data.ts";
-import { browserOwnerRequest, privateOwnerRequest } from "./private-owner-request.ts";
+import { privateOwnerRequest } from "./private-owner-request.ts";
 
 // Owner wire budget includes maximum escaped recipient and delivery text.
 export const customerCheckoutReviewMaxBytes = 8 * 1024;
@@ -284,40 +284,6 @@ export async function listCurrentCustomerCheckoutIntents(origin: string, bearer:
   const value = await privateOwnerRequest(origin, path, bearer, operation.method, undefined, signal, [200], customerCheckoutIntentPageMaxBytes);
   if (signal?.aborted) throw new DshPublicError(0, "OWNER_RESPONSE_STALE");
   return parseCustomerCheckoutIntentPage(value, actorId, storeId, after);
-}
-
-export function createBrowserCustomerCheckoutIntents(identityOrigin: string, origin: string, session: BrowserIdentitySession) {
-  const identity = createBrowserIdentitySession(identityOrigin, "customer");
-  async function request(operation: "listCurrentCustomerCheckoutIntents" | "readCurrentCustomerCheckoutIntent" | "recordCurrentCustomerCheckoutIntent",
-    store: string, operationId: string | undefined, after: string | undefined, signal: AbortSignal,
-    submitted?: CustomerCheckoutReviewInput, dispatch?: () => void): Promise<unknown> {
-    if (!isPublicId(store) || (operationId !== undefined && !intentOperation(operationId)) ||
-        (after !== undefined && !intentOperation(after))) throw new DshPublicError(400, "INVALID_REQUEST");
-    const route = dshOperations[operation];
-    const path = route.path.replace("{storeID}", store).replace("{operationID}", operationId ?? "") +
-      (after === undefined ? "" : "?after=" + encodeURIComponent(after));
-    const { grant } = await identity.authorizeOwner(signal, session, operation);
-    signal.throwIfAborted();
-    dispatch?.();
-    return browserOwnerRequest(origin, path, grant, route.method, submitted, signal,
-      operation === "listCurrentCustomerCheckoutIntents" ? customerCheckoutIntentPageMaxBytes : 4096);
-  }
-  return {
-    async list(store: string, after: string | undefined, signal: AbortSignal) {
-      const value = await request("listCurrentCustomerCheckoutIntents", store, undefined, after, signal);
-      return parseCustomerCheckoutIntentPage(value, session.actorId, store, after);
-    },
-    async read(store: string, operationId: string, signal: AbortSignal) {
-      const value = await request("readCurrentCustomerCheckoutIntent", store, operationId, undefined, signal);
-      return parseCustomerCheckoutIntentReceipt(value, session.actorId, store, operationId);
-    },
-    async record(store: string, operationId: string, input: CustomerCheckoutReviewInput, signal: AbortSignal, dispatch: () => void) {
-      const submitted = submission(input);
-      if (!submitted) throw new DshPublicError(400, "INVALID_REQUEST");
-      const value = await request("recordCurrentCustomerCheckoutIntent", store, operationId, undefined, signal, submitted, dispatch);
-      return parseCustomerCheckoutIntentReceipt(value, session.actorId, store, operationId, submitted);
-    },
-  };
 }
 
 export type CheckoutCompositionChild = Readonly<{ storeId: string; operationId: string }>;

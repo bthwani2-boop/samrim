@@ -274,3 +274,27 @@ test("direct checkout exact read and write require the initiating family before 
   assert.deepEqual(await readCheckoutIntent(actor, store, operation, signal(), originalFamily), { kind: "signed-out" });
   assert.equal(calls.length, count);
 });
+
+test("stale intent directory and exact operations do not renew a replacement family", async t => {
+  const old = Object.getOwnPropertyDescriptor(globalThis, "location");
+  Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: "http://customer.bthwani.localhost:8081" } });
+  t.after(() => old ? Object.defineProperty(globalThis, "location", old) : Reflect.deleteProperty(globalThis, "location"));
+  const family = "11111111-1111-4111-a111-111111111111";
+  const replacement = "22222222-2222-4222-a222-222222222222";
+  const principal = { actorId: actor, role: "customer", sessionExpiresAt: new Date(Date.now() + 60000).toISOString() };
+  const identity = "http://identity.bthwani.localhost:3211/v1/browser/sessions/";
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    calls.push([url, init.method]);
+    return json({ enabled: true, renewalRequired: url === identity + "current", familyId: replacement, session: principal });
+  });
+  for (const read of [
+    () => listCheckoutIntents(actor, store, undefined, signal(), family),
+    () => readCheckoutIntent(actor, store, operation, signal(), family),
+    () => recordCheckoutIntent(actor, store, operation, input, signal(), family),
+  ]) {
+    calls.length = 0;
+    assert.deepEqual(await read(), { kind: "signed-out" });
+    assert.deepEqual(calls, [[identity + "current", "GET"]]);
+  }
+});

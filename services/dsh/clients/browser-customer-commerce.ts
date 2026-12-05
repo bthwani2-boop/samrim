@@ -1,7 +1,7 @@
 import { type BrowserIdentitySession, createBrowserIdentitySession, identitySessionExpiryMilliseconds, isIdentityActorId } from "@bthwani/identity";
 import { DshPublicError, isPublicId } from "./client-core.ts";
 import { type CustomerAddressChange, customerAddressPageMaxBytes, isCustomerAddressId, normalizeCustomerAddressChange, parseCustomerAddress, parseCustomerAddressPage, parseCustomerAddressResult, parseDeliveryServiceability } from "./customer-addresses.ts";
-import { type CheckoutCompositionChild, type CustomerCheckoutReviewInput, captureCheckoutCompositionChildren, captureCustomerCheckoutReviewInput, checkoutCompositionMaxBytes, customerCheckoutReviewMaxBytes, parseCustomerCheckoutComposition, parseCustomerCheckoutReview } from "./customer-checkout-review.ts";
+import { type CheckoutCompositionChild, type CustomerCheckoutReviewInput, captureCheckoutCompositionChildren, captureCustomerCheckoutReviewInput, checkoutCompositionMaxBytes, customerCheckoutIntentPageMaxBytes, customerCheckoutReviewMaxBytes, parseCustomerCheckoutComposition, parseCustomerCheckoutIntentPage, parseCustomerCheckoutIntentReceipt, parseCustomerCheckoutReview } from "./customer-checkout-review.ts";
 import { parseFavoriteStorePage, parseFavoriteStoreState } from "./favorite-stores.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { browserOwnerRequest } from "./private-owner-request.ts";
@@ -9,11 +9,12 @@ import { browserOwnerRequest } from "./private-owner-request.ts";
 const invalid = () => new DshPublicError(400, "INVALID_REQUEST");
 const unknown = () => new DshPublicError(503, "OPERATION_RESULT_UNKNOWN");
 const denied = () => new DshPublicError(401, "UNAUTHENTICATED");
-const operationId = (value: unknown): value is string => typeof value === "string" && /^[A-Za-z0-9._-]{8,128}$/.test(value);
+const operationId = (value: unknown): value is string => typeof value === "string" && value.length >= 8 && value.length <= 128 && !/[^A-Za-z0-9._-]/.test(value);
 
 type Operation = "listCurrentCustomerAddresses" | "getCurrentCustomerAddress" | "saveCurrentCustomerAddress" |
   "evaluateCurrentCustomerDeliveryAddress" | "reviewCurrentCustomerCheckout" | "readCurrentCustomerCheckoutComposition" |
-  "recordCurrentCustomerCheckoutComposition" | "listCurrentCustomerFavoriteStores" | "getCurrentCustomerFavoriteStore" | "setCurrentCustomerFavoriteStore";
+  "recordCurrentCustomerCheckoutComposition" | "listCurrentCustomerCheckoutIntents" |
+  "readCurrentCustomerCheckoutIntent" | "recordCurrentCustomerCheckoutIntent" | "listCurrentCustomerFavoriteStores" | "getCurrentCustomerFavoriteStore" | "setCurrentCustomerFavoriteStore";
 
 /** The owner remains responsible for pricing, eligibility, persistence and
  * idempotency. The browser never carries the native credential. */
@@ -27,7 +28,7 @@ export function createBrowserCustomerCommerce(identityOrigin: string, origin: st
   async function execute<T>(signal: AbortSignal, operation: Operation, path: string, change: unknown,
     parse: (value: unknown) => T, limit?: number, dispatch: () => void = () => {}) {
     const mutation = operation === "saveCurrentCustomerAddress" || operation === "recordCurrentCustomerCheckoutComposition" ||
-      operation === "setCurrentCustomerFavoriteStore";
+      operation === "setCurrentCustomerFavoriteStore" || operation === "recordCurrentCustomerCheckoutIntent";
     if (initialExpiry === null || initialExpiry <= Date.now()) throw denied();
     if (!identity.configured() || !/^http:\/\/dsh\.bthwani\.localhost:[1-9][0-9]{0,4}$/.test(origin)) throw new DshPublicError(503, "OWNER_UNAVAILABLE");
     signal.throwIfAborted();
@@ -92,6 +93,26 @@ export function createBrowserCustomerCommerce(identityOrigin: string, origin: st
       const id = "reviewCurrentCustomerCheckout";
       return execute(signal, id, dshOperations[id].path.replace("{storeID}", store), command,
         raw => parseCustomerCheckoutReview(raw, store, actorId, command), customerCheckoutReviewMaxBytes);
+    },
+    listIntents(signal: AbortSignal, store: string, after?: string) {
+      if (!isPublicId(store) || (after !== undefined && !operationId(after))) throw invalid();
+      const id = "listCurrentCustomerCheckoutIntents";
+      const path = dshOperations[id].path.replace("{storeID}", store) + (after === undefined ? "" : "?after=" + encodeURIComponent(after));
+      return execute(signal, id, path, undefined,
+        raw => parseCustomerCheckoutIntentPage(raw, actorId, store, after), customerCheckoutIntentPageMaxBytes);
+    },
+    readIntent(signal: AbortSignal, store: string, operation: string) {
+      if (!isPublicId(store) || !operationId(operation)) throw invalid();
+      const id = "readCurrentCustomerCheckoutIntent";
+      const path = dshOperations[id].path.replace("{storeID}", store).replace("{operationID}", operation);
+      return execute(signal, id, path, undefined, raw => parseCustomerCheckoutIntentReceipt(raw, actorId, store, operation), 4096);
+    },
+    recordIntent(signal: AbortSignal, store: string, operation: string, input: CustomerCheckoutReviewInput, dispatch?: () => void) {
+      const command = captureCustomerCheckoutReviewInput(input);
+      if (!isPublicId(store) || !operationId(operation) || !command) throw invalid();
+      const id = "recordCurrentCustomerCheckoutIntent";
+      const path = dshOperations[id].path.replace("{storeID}", store).replace("{operationID}", operation);
+      return execute(signal, id, path, command, raw => parseCustomerCheckoutIntentReceipt(raw, actorId, store, operation, command), 4096, dispatch);
     },
     readComposition(signal: AbortSignal, operation: string) {
       if (!operationId(operation)) throw invalid();

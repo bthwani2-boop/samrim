@@ -1,26 +1,66 @@
-import { createBrowserCustomerCheckoutIntents, customerCheckoutIntentPageMaxBytes, DshPublicError, parseCustomerCheckoutIntentPage, parseCustomerCheckoutIntentReceipt } from "@bthwani/dsh";
+import { createBrowserCustomerCommerce, customerCheckoutIntentPageMaxBytes, DshPublicError, parseCustomerCheckoutIntentPage, parseCustomerCheckoutIntentReceipt } from "@bthwani/dsh";
 import { discardResponse, readBoundedJSON } from "@bthwani/http-json";
-import { directCustomerOwnerOrigins, readCustomerAdmission, usesDirectCustomerSession } from "../access/customer-session-transport.web.ts";
+import { IdentityClientError, identitySessionExpiryMilliseconds } from "@bthwani/identity";
+import { directCustomerOwnerOrigins, directCustomerSession, readCustomerAdmission, usesDirectCustomerSession } from "../access/customer-session-transport.web.ts";
 import { createCheckoutIntentTransport, intentFailure } from "./checkout-intent-transport-core.ts";
 
+function sessionChanged(error: unknown) {
+  return error instanceof IdentityClientError &&
+    ((error.status === 409 && error.code === "SESSION_CONTEXT_CHANGED") ||
+      (error.status === 401 && error.code === "UNAUTHORIZED"));
+}
+
 export const { recordCheckoutIntent, readCheckoutIntent, listCheckoutIntents } = createCheckoutIntentTransport(async (actor, store, operation, input, signal, dispatch, directory, familyId) => {
+  const expected = directory ? directory.familyId : familyId;
+  if (usesDirectCustomerSession()) {
+    if (!expected) return { kind: "signed-out" };
+    const family = Object.freeze({ actorId: actor, familyId: expected });
+    const identity = directCustomerSession();
+    try {
+      const before = await identity.renew(signal, family);
+      signal.throwIfAborted();
+      if (!before.enabled) return { kind: "unavailable" };
+      if (!before.session || before.renewalRequired) return { kind: "signed-out" };
+      const initial = identitySessionExpiryMilliseconds(before.session.sessionExpiresAt);
+      if (initial === null || initial <= Date.now()) return { kind: "signed-out" };
+      const origins = directCustomerOwnerOrigins();
+      const owner = createBrowserCustomerCommerce(origins.identity, origins.dsh, before.session);
+      try {
+        if (directory) {
+          const result = await owner.listIntents(signal, store, directory.after);
+          return { outcome: { kind: "directory", page: result.value }, expiresAt: result.expiresAt };
+        }
+        const result = input === undefined ? await owner.readIntent(signal, store, operation)
+          : await owner.recordIntent(signal, store, operation, input, dispatch);
+        return { outcome: { kind: "recorded", receipt: result.value }, expiresAt: result.expiresAt };
+      } catch (error) {
+        // A failed owner exchange is not proof of session loss. Reconcile only
+        // the initiating family, without renewing the replacement.
+        signal.throwIfAborted();
+        const after = await identity.observe(signal, family);
+        signal.throwIfAborted();
+        if (!after.enabled || after.renewalRequired) return { kind: "unavailable" };
+        if (!after.session) return { kind: "signed-out" };
+        const expiry = identitySessionExpiryMilliseconds(after.session.sessionExpiresAt);
+        if (expiry === null || expiry <= Date.now()) return { kind: "signed-out" };
+        return { outcome: intentFailure(error), expiresAt: Math.min(initial, expiry) };
+      }
+    } catch (error) {
+      signal.throwIfAborted();
+      if (sessionChanged(error)) return { kind: "signed-out" };
+      throw error;
+    }
+  }
+
+  // Only the isolated transition origin uses the application relay. A direct
+  // session family cannot be transferred to the old credential boundary.
+  if (expected !== undefined) return { kind: "signed-out" };
   const before = await readCustomerAdmission(signal);
   if (!before.enabled) return { kind: "unavailable" };
-  if (before.session?.actorId !== actor || Date.parse(before.session.sessionExpiresAt) <= Date.now()) return { kind: "signed-out" };
-  const initial = before.session;
-  const direct = usesDirectCustomerSession();
-  const expectedFamily = directory ? directory.familyId : familyId;
-  if (direct ? !expectedFamily || initial.familyId !== expectedFamily : expectedFamily !== undefined) return { kind: "signed-out" };
+  if (before.session?.role !== "customer" || before.session.actorId !== actor ||
+      !(Date.parse(before.session.sessionExpiresAt) > Date.now())) return { kind: "signed-out" };
   const exchange = async () => {
     try {
-      if (direct && initial.familyId) {
-        const owners = directCustomerOwnerOrigins();
-        const intents = createBrowserCustomerCheckoutIntents(owners.identity, owners.dsh, { ...initial, familyId: initial.familyId });
-        if (directory) return { kind: "directory", page: await intents.list(store, directory.after, signal) } as const;
-        const receipt = input === undefined ? await intents.read(store, operation, signal)
-          : await intents.record(store, operation, input, signal, dispatch);
-        return { kind: "recorded", receipt } as const;
-      }
       signal.throwIfAborted();
       if (input !== undefined) dispatch();
       const response = await fetch("/api/customer-auth/checkout-intent?" + new URLSearchParams(directory ? { storeId: store, ...(directory.after === undefined ? {} : { after: directory.after }) } : { storeId: store, operationId: operation }), {
@@ -42,8 +82,9 @@ export const { recordCheckoutIntent, readCheckoutIntent, listCheckoutIntents } =
     } catch (error) { return intentFailure(error); }
   };
   const outcome = await exchange();
+  signal.throwIfAborted();
   const after = await readCustomerAdmission(signal);
   if (!after.enabled) return { kind: "unavailable" };
-  if (after.session?.actorId !== actor || (direct && after.session.familyId !== initial.familyId)) return { kind: "signed-out" };
+  if (after.session?.role !== "customer" || after.session.actorId !== actor) return { kind: "signed-out" };
   return { outcome, expiresAt: Math.min(Date.parse(before.session.sessionExpiresAt), Date.parse(after.session.sessionExpiresAt)) };
 });

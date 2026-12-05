@@ -45,7 +45,7 @@ function setup(t) {
   return {actorId:actor,role:"customer",familyId,sessionExpiresAt:new Date(Date.now()+60000).toISOString()};
 }
 
-test("all ten browser commerce operations use exact grants, body and owner projection", async t=>{
+test("all thirteen browser commerce operations use exact grants, body and owner projection", async t=>{
   const session=setup(t);
   const sdk=createBrowserCustomerCommerce(identity,dsh,session);
   let sent=0, dispatched=0, observations=0, current=familyId, mode="valid";
@@ -55,6 +55,9 @@ test("all ten browser commerce operations use exact grants, body and owner proje
     ["saveCurrentCustomerAddress","PUT","/v1/addresses/"+id,change,receipt,()=>sdk.saveAddress(signal(),id,change,()=>dispatched++)],
     ["evaluateCurrentCustomerDeliveryAddress","GET","/v1/carts/"+store+"/serviceability?addressId="+id,undefined,eligibility,()=>sdk.serviceability(signal(),store,id)],
     ["reviewCurrentCustomerCheckout","POST","/v1/carts/"+store+"/checkout-review",input,review,()=>sdk.review(signal(),store,input)],
+    ["listCurrentCustomerCheckoutIntents","GET","/v1/carts/"+store+"/checkout-intents",undefined,{actorId:actor,storeId:store,intents:[child]},()=>sdk.listIntents(signal(),store)],
+    ["readCurrentCustomerCheckoutIntent","GET","/v1/carts/"+store+"/checkout-intents/"+child.operationId,undefined,child,()=>sdk.readIntent(signal(),store,child.operationId)],
+    ["recordCurrentCustomerCheckoutIntent","POST","/v1/carts/"+store+"/checkout-intents/"+child.operationId,input,child,()=>sdk.recordIntent(signal(),store,child.operationId,input,()=>dispatched++)],
     ["readCurrentCustomerCheckoutComposition","GET","/v1/customers/me/multi-store-checkouts/"+parent,undefined,composition,()=>sdk.readComposition(signal(),parent)],
     ["recordCurrentCustomerCheckoutComposition","POST","/v1/customers/me/multi-store-checkouts/"+parent,{children:selection},composition,()=>sdk.recordComposition(signal(),parent,selection.slice().reverse(),()=>dispatched++)],
     ["listCurrentCustomerFavoriteStores","GET","/v1/customers/me/favorite-stores",undefined,favorites,()=>sdk.listFavorites(signal())],
@@ -90,12 +93,12 @@ test("all ten browser commerce operations use exact grants, body and owner proje
     assert.deepEqual(result.value,row[4]);
     assert.ok(result.expiresAt>Date.now()&&result.expiresAt<=Date.parse(session.sessionExpiresAt));
   }
-  assert.equal(sent,10);
-  assert.equal(dispatched,3);
-  assert.equal(observations,20);
+  assert.equal(sent,13);
+  assert.equal(dispatched,4);
+  assert.equal(observations,26);
   row=rows[0]; mode="foreign";
   await assert.rejects(row[5](),{code:"OWNER_RESPONSE_INVALID"});
-  row=rows[9];mode="lost";
+  row=rows.find(item=>item[0]==="recordCurrentCustomerCheckoutIntent");mode="lost";
   await assert.rejects(row[5](),{code:"OPERATION_RESULT_UNKNOWN"});
   mode="replaced";
   await assert.rejects(row[5](),{code:"OPERATION_RESULT_UNKNOWN"});
@@ -104,6 +107,10 @@ test("all ten browser commerce operations use exact grants, body and owner proje
   assert.equal(sent,count);
   assert.throws(()=>sdk.getAddress(signal(),"foreign"),{status:400});
   assert.throws(()=>sdk.recordComposition(signal(),parent,[]),{status:400});
+  assert.throws(()=>sdk.readIntent(signal(),store,child.operationId+"\n"),{status:400});
+  assert.throws(()=>sdk.listIntents(signal(),store,"invalid-cursor\n"),{status:400});
+  assert.throws(()=>sdk.readComposition(signal(),parent+"\n"),{status:400});
+  assert.throws(()=>createBrowserCustomerCommerce(identity,dsh,{...session,role:"merchant"}),{status:401});
 });
 test("foreign role, credential and route cannot dispatch commerce",async t=>{
   setup(t);
