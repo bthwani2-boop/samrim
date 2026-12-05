@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"database/sql"
+	"fmt"
+	"strings"
 	"testing"
 )
 
@@ -53,6 +55,55 @@ func verifyCoreFundingIntent(t *testing.T, ctx context.Context, owner, runtime *
 				t.Fatalf("intent-backed funding=%d %v", posted, err)
 			}
 		})
+	}
+	// The ledger owner must enforce evidence kind for either beneficiary role,
+	// not rely on the sandbox command having supplied a zero fee.
+	for _, role := range []string{"customer", "captain"} {
+		for _, kind := range []string{"SYNTHETIC", "PROVIDER"} {
+			// Provider Captain posting requires a separate relationship contract.
+			// Do not turn absent financial authority into an accepted fixture.
+			if role == "captain" && kind == "PROVIDER" {
+				continue
+			}
+			for _, fee := range []int64{0, 2, 19} {
+				t.Run(fmt.Sprintf("intent evidence %s %s fee=%d", role, kind, fee), func(t *testing.T) {
+					tx, err := owner.BeginTx(ctx, nil)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer tx.Rollback()
+					const key = "intent-core-evidence"
+					purpose := strings.ToUpper(role) + "_BALANCE_FUNDING"
+					if _, err := tx.ExecContext(ctx, `INSERT INTO wlt.funding_intents
+						(intent_id,actor_id,purpose,evidence_kind,provider_id,provider_reference,amount_yer)
+						VALUES($1,$2,$3,$4,'sandbox',$1,19)`, key, actor, purpose, kind); err != nil {
+						t.Fatal(err)
+					}
+					_, err = tx.ExecContext(ctx, `INSERT INTO wlt.wallet_funding_journal
+						(funding_id,actor_id,beneficiary_role,provider_id,provider_reference,amount_yer,provider_fee_yer)
+						VALUES($1,$2,$3,'sandbox',$1,19,$4)`, key, actor, role, fee)
+					if kind == "SYNTHETIC" && fee != 0 {
+						assertSQLState(t, err, "23514")
+						return
+					}
+					if err != nil {
+						t.Fatal(err)
+					}
+					var gross, clearing, expense, net int64
+					if err := tx.QueryRowContext(ctx, `SELECT
+						COALESCE(sum(amount_yer) FILTER (WHERE account = $2),0),
+						COALESCE(sum(amount_yer) FILTER (WHERE account = 'funding_clearing'),0),
+						COALESCE(sum(amount_yer) FILTER (WHERE account = 'platform_cash_in_provider_fee_expense'),0),
+						COALESCE(sum(CASE side WHEN 'debit' THEN amount_yer ELSE -amount_yer END),0)
+						FROM wlt.wallet_funding_entries WHERE funding_id=$1`, key, map[string]string{
+						"customer": "customer_wallet_liability", "captain": "captain_personal_funding_liability",
+					}[role]).Scan(&gross, &clearing, &expense, &net); err != nil ||
+						gross != 19 || clearing != 19-fee || expense != fee || net != 0 {
+						t.Fatalf("funding projection gross=%d clearing=%d expense=%d net=%d err=%v", gross, clearing, expense, net, err)
+					}
+				})
+			}
+		}
 	}
 	for _, command := range []string{
 		"UPDATE wlt.funding_intents SET amount_yer=99",

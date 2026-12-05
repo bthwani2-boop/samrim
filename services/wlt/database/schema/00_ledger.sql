@@ -114,25 +114,37 @@ CREATE TRIGGER funding_intents_immutable
 BEFORE UPDATE OR DELETE OR TRUNCATE ON wlt.funding_intents
 FOR EACH STATEMENT EXECUTE FUNCTION wlt.reject_funding_rewrite();
 
--- The intent's immutability makes the cross-relation match stable; the
--- journal's unique keys arbitrate the one durable financial effect.
+-- A posting must match one complete immutable source fact. Its economic
+-- admission includes the evidence kind: a direct synthetic operation never
+-- incurs a provider charge, while provider evidence may carry an exact fee.
+-- No independent writer or projection may infer a different funding source.
 CREATE FUNCTION wlt.verify_funding_intent() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $intent$
+DECLARE
+    admitted wlt.funding_intents%ROWTYPE;
+    expected_purpose text := CASE NEW.beneficiary_role
+        WHEN 'customer' THEN 'CUSTOMER_BALANCE_FUNDING'
+        WHEN 'captain' THEN 'CAPTAIN_BALANCE_FUNDING'
+        ELSE NULL END;
 BEGIN
-    IF NOT EXISTS (
-        SELECT 1 FROM wlt.funding_intents i
-        WHERE i.intent_id = NEW.funding_id
-          AND i.actor_id = NEW.actor_id
-          AND i.purpose = CASE NEW.beneficiary_role
-              WHEN 'customer' THEN 'CUSTOMER_BALANCE_FUNDING'
-              WHEN 'captain' THEN 'CAPTAIN_BALANCE_FUNDING' END
-          AND i.provider_id = NEW.provider_id
-          AND i.provider_reference = NEW.provider_reference
-          AND i.amount_yer = NEW.amount_yer
-          AND i.currency = NEW.currency
-          AND i.recorded_at <= NEW.posted_at
-    ) THEN
-        RAISE EXCEPTION 'Original funding must match its immutable intent' USING ERRCODE = '23514';
+    SELECT * INTO admitted
+    FROM wlt.funding_intents
+    WHERE intent_id = NEW.funding_id;
+
+    IF NOT FOUND OR (
+        admitted.actor_id = NEW.actor_id
+        AND admitted.purpose = expected_purpose
+        AND admitted.provider_id = NEW.provider_id
+        AND admitted.provider_reference = NEW.provider_reference
+        AND admitted.amount_yer = NEW.amount_yer
+        AND admitted.currency = NEW.currency
+        AND admitted.recorded_at <= NEW.posted_at
+        AND CASE admitted.evidence_kind
+            WHEN 'SYNTHETIC' THEN NEW.provider_fee_yer = 0
+            WHEN 'PROVIDER' THEN TRUE
+            ELSE FALSE END
+    ) IS NOT TRUE THEN
+        RAISE EXCEPTION 'Original funding must match its immutable intent and evidence kind' USING ERRCODE = '23514';
     END IF;
     RETURN NEW;
 END;
