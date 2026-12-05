@@ -33,7 +33,7 @@ function consumers(stamp) {
       changedByActor: actor, reason: "Reviewed modes", updatedAt: stamp }, city, relation),
     isCityStoreOperationalPolicyHistoryPage({ cityId: city, entries: [operational] }, city, 20),
     isOperatorStoreRegistrationPolicy({ ...history, cityId: city, relation, termsText: "Fixture terms" }, city, relation),
-    isStoreRegistrationPolicyHistoryPage({ entries: [history] }),
+    isStoreRegistrationPolicyHistoryPage({ cityId: city, relation, entries: [history] }, city, relation),
     isOperatorCaptainInterest({ name: "Test Captain", phone: "771234567", city: "Sanaa", district: "Test District",
       vehicleType: "MOTORCYCLE", plateRegistered: true, phoneType: "SMART", experienced: false,
       id: 13, contacted: false, createdAt: stamp }),

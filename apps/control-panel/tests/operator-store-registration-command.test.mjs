@@ -172,10 +172,14 @@ test("response admission cancels rejected body and handles an unavailable reader
 test("audit accepts exclusive int64 cursor and rejects malformed page", async t => {
   const { readRegistrationHistory } = await import("../src/features/policies/store-registration-command.ts");
   const entries = [{ version: 1, enabled: true, termsVersion: "terms-v1", changedByActor: actor, changeReason: "Reviewed", updatedAt: policy.updatedAt }];
-  let body = { entries };
+  let body = { cityId: city, relation, entries };
   t.mock.method(globalThis, "fetch", async () => reply(body));
   assert.deepEqual(await readRegistrationHistory(endpoint, city, relation, actor, "9223372036854775807"), body);
-  body = { entries: [null] };
+  for (const invalid of [{ entries }, { cityId: "aden", relation, entries }, { cityId: city, relation: relation === "DIRECT" ? "MARKETPLACE" : "DIRECT", entries }]) {
+    body = invalid;
+    await assert.rejects(readRegistrationHistory(endpoint, city, relation, actor), /audit owner response invalid/);
+  }
+  body = { cityId: city, relation, entries: [null] };
   await assert.rejects(readRegistrationHistory(endpoint, city, relation, actor), /audit owner response invalid/);
 });
 
@@ -363,12 +367,12 @@ test("Operator policy audit pages bind the request to current city and relation"
     assert.equal(init.method, "GET");
     assert.equal(init.credentials, "same-origin");
     assert.equal(init.headers["X-BThwani-Operator"], "operator-1");
-    return reply({ entries });
+    return reply({ cityId: "sanaa", relation: "MARKETPLACE", entries });
   });
   assert.deepEqual(await readRegistrationHistory(
     "/api/policies/cities/sanaa/store-registration/MARKETPLACE",
     "sanaa", "MARKETPLACE", "operator-1",
-  ), { entries });
+  ), { cityId: "sanaa", relation: "MARKETPLACE", entries });
   assert.equal(fetch.mock.callCount(), 1);
 });
 
@@ -376,7 +380,7 @@ test("Operator policy audit reader refuses bad cursors, mismatched pages and den
   const endpoint = "/api/policies/cities/sanaa/store-registration/DIRECT";
   const fetch = t.mock.method(globalThis, "fetch", async url => {
     assert.equal(url, `${endpoint}?history=1&limit=10&beforeVersion=2`);
-    return reply({ entries: [{
+    return reply({ cityId: "sanaa", relation: "DIRECT", entries: [{
       version: 2, enabled: true, termsVersion: "merchant-terms-v1",
       changedByActor: "operator-1", changeReason: "Invalid non-descending cursor",
       updatedAt: "2026-11-23T00:00:00Z",

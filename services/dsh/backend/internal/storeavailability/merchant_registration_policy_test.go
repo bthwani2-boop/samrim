@@ -259,17 +259,17 @@ func TestStoreRegistrationPolicyRealPostgresAuthorizationAndReconciliation(t *te
 	// The immutable audit rows must be visible through the same owner with
 	// scoped keyset pagination. Replay and rejected writes add no history.
 	newest, err := operator.ReadRegistrationPolicyHistory(ctx, "sanaa", "MARKETPLACE", 1, 0)
-	if err != nil || len(newest.Entries) != 1 || newest.Entries[0].Version != 2 ||
+	if err != nil || newest.CityID != "sanaa" || newest.Relation != "MARKETPLACE" || len(newest.Entries) != 1 || newest.Entries[0].Version != 2 ||
 		newest.Entries[0].Enabled || newest.NextBeforeVersion != "2" {
 		t.Fatalf("bad latest policy history: %+v %v", newest, err)
 	}
 	older, err := operator.ReadRegistrationPolicyHistory(ctx, "sanaa", "MARKETPLACE", 1, 2)
-	if err != nil || len(older.Entries) != 1 || older.Entries[0].Version != 1 ||
+	if err != nil || older.CityID != "sanaa" || older.Relation != "MARKETPLACE" || len(older.Entries) != 1 || older.Entries[0].Version != 1 ||
 		!older.Entries[0].Enabled || older.NextBeforeVersion != "" {
 		t.Fatalf("bad older policy history: %+v %v", older, err)
 	}
 	unrelated, err := operator.ReadRegistrationPolicyHistory(ctx, "sanaa", "DIRECT", 10, 0)
-	if err != nil || len(unrelated.Entries) != 0 {
+	if err != nil || unrelated.CityID != "sanaa" || unrelated.Relation != "DIRECT" || len(unrelated.Entries) != 0 {
 		t.Fatalf("history crossed Store relation: %+v %v", unrelated, err)
 	}
 	historyRequest := httptest.NewRequest("GET", endpoint+"/history?limit=1", nil)
@@ -277,7 +277,9 @@ func TestStoreRegistrationPolicyRealPostgresAuthorizationAndReconciliation(t *te
 	historyResponse := httptest.NewRecorder()
 	handler.ServeHTTP(historyResponse, historyRequest)
 	if historyResponse.Code != 200 || historyResponse.Header().Get("Cache-Control") != "no-store" ||
-		!bytes.Contains(historyResponse.Body.Bytes(), []byte(`"nextBeforeVersion":"2"`)) {
+		!bytes.Contains(historyResponse.Body.Bytes(), []byte(`"nextBeforeVersion":"2"`)) ||
+		!bytes.Contains(historyResponse.Body.Bytes(), []byte(`"cityId":"sanaa"`)) ||
+		!bytes.Contains(historyResponse.Body.Bytes(), []byte(`"relation":"MARKETPLACE"`)) {
 		t.Fatalf("Operator policy history GET failed: %d %s", historyResponse.Code, historyResponse.Body.String())
 	}
 	var enabled bool

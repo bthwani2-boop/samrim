@@ -1,6 +1,6 @@
 import { isOperatorStoreRegistrationPolicy, isPublicId, isStoreRegistrationPolicyHistoryPage, matchesOperatorStoreRegistrationChange, type OperatorStoreRegistrationChange, type OperatorStoreRegistrationPolicy, type OperatorStoreRegistrationPolicyHistoryPage, prepareOperatorStoreRegistrationChange, type StoreRegistrationRelation } from "@bthwani/dsh";
-import { isIdentityActorId } from "@bthwani/identity";
 import { parseJSONDocument } from "@bthwani/http-json";
+import { isIdentityActorId } from "@bthwani/identity";
 import { policyRecord, requestPolicyOwner } from "./policy-owner-web.ts";
 
 export type RegistrationPolicyResult =
@@ -81,7 +81,7 @@ export async function readRegistrationHistory(
   const query = new URLSearchParams({ history: "1", limit: String(historyLimit) });
   if (beforeVersion !== undefined) query.set("beforeVersion", beforeVersion);
   const result = await readPrivateReply(endpoint + "?" + query.toString(), actorId, "DSH policy audit unavailable");
-  if (!isStoreRegistrationPolicyHistoryPage(result, historyLimit, beforeVersion)) {
+  if (!isStoreRegistrationPolicyHistoryPage(result, cityId, relation, historyLimit, beforeVersion)) {
     throw new Error("DSH policy audit owner response invalid or cursor mismatch");
   }
   return result;

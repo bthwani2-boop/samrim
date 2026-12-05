@@ -10,14 +10,15 @@ const row = (version, enabled = true) => ({
   changedByActor: "operator-a", changeReason: "Reviewed policy change",
   updatedAt: "2026-11-23T10:00:00Z",
 });
-const page = { entries: [row(3), row(2, false)], nextBeforeVersion: "2" };
+const scope = { cityId: "sanaa", relation: "DIRECT" };
+const page = { ...scope, entries: [row(3), row(2, false)], nextBeforeVersion: "2" };
 const reply = body => Response.json(body, { headers: { "Cache-Control": "no-store" } });
 
 test("history accepts bounded descending audit including maximum safe version", () => {
-  assert.equal(isStoreRegistrationPolicyHistoryPage(page, 2), true);
-  assert.equal(isStoreRegistrationPolicyHistoryPage({ entries: [] }), true);
-  assert.equal(isStoreRegistrationPolicyHistoryPage({ entries: [row(1)] }, 1), true);
-  assert.equal(isStoreRegistrationPolicyHistoryPage({ entries: [row(Number.MAX_SAFE_INTEGER, false)] }, 1), true);
+  assert.equal(isStoreRegistrationPolicyHistoryPage(page, scope.cityId, scope.relation, 2), true);
+  assert.equal(isStoreRegistrationPolicyHistoryPage({ ...scope, entries: [] }, scope.cityId, scope.relation), true);
+  assert.equal(isStoreRegistrationPolicyHistoryPage({ ...scope, entries: [row(1)] }, scope.cityId, scope.relation, 1), true);
+  assert.equal(isStoreRegistrationPolicyHistoryPage({ ...scope, entries: [row(Number.MAX_SAFE_INTEGER, false)] }, scope.cityId, scope.relation, 1), true);
 });
 
 test("history rejects malformed rows and impossible continuation", () => {
@@ -41,8 +42,24 @@ test("history rejects malformed rows and impossible continuation", () => {
     { entries: [], nextBeforeVersion: "1" },
     { entries: [row(2), row(1)], nextBeforeVersion: "1" },
     { entries: [row(3), row(2)], nextBeforeVersion: 2 },
-  ]) assert.equal(isStoreRegistrationPolicyHistoryPage(bad, 2), false, JSON.stringify(bad));
-  for (const limit of [0, 51, 1.5]) assert.equal(isStoreRegistrationPolicyHistoryPage(page, limit), false);
+  ]) {
+    const scoped = bad && !Array.isArray(bad) ? { ...scope, ...bad } : bad;
+    assert.equal(isStoreRegistrationPolicyHistoryPage(scoped, scope.cityId, scope.relation, 2), false, JSON.stringify(bad));
+  }
+  for (const limit of [0, 51, 1.5]) assert.equal(isStoreRegistrationPolicyHistoryPage(page, scope.cityId, scope.relation, limit), false);
+});
+
+test("history SDK refuses absent, foreign-city and foreign-relation response scope", async t => {
+  let body = { entries: [row(1)] };
+  t.mock.method(globalThis, "fetch", async () => reply(body));
+  const read = () => listOperatorStoreRegistrationPolicyHistory(origin, "sanaa", "DIRECT", bearer);
+  await assert.rejects(read(), { code: "OWNER_RESPONSE_INVALID" });
+  body = { cityId: "aden", relation: "DIRECT", entries: [row(1)] };
+  await assert.rejects(read(), { code: "OWNER_RESPONSE_INVALID" });
+  body = { cityId: "sanaa", relation: "MARKETPLACE", entries: [row(1)] };
+  await assert.rejects(read(), { code: "OWNER_RESPONSE_INVALID" });
+  body = { cityId: "sanaa", relation: "DIRECT", entries: [row(1)] };
+  assert.deepEqual(await read(), body);
 });
 
 test("history SDK builds exact read-only route, bearer and bounded keyset", async t => {
@@ -82,13 +99,13 @@ test("history SDK rejects rows at or above requested cursor", async t => {
   const fetch = t.mock.method(globalThis, "fetch", async () => reply(body));
   await assert.rejects(listOperatorStoreRegistrationPolicyHistory(origin, "sanaa", "DIRECT", bearer, 2, "3"), { code: "OWNER_RESPONSE_INVALID" });
   await assert.rejects(listOperatorStoreRegistrationPolicyHistory(origin, "sanaa", "DIRECT", bearer, 2, "2"), { code: "OWNER_RESPONSE_INVALID" });
-  body = { entries: [row(1)] };
+  body = { ...scope, entries: [row(1)] };
   assert.deepEqual(await listOperatorStoreRegistrationPolicyHistory(origin, "sanaa", "DIRECT", bearer, 2, "2"), body);
   assert.equal(fetch.mock.callCount(), 3);
 });
 
 test("history supports full owner cursor range", async t => {
-  const body = { entries: [row(Number.MAX_SAFE_INTEGER, false)] };
+  const body = { ...scope, entries: [row(Number.MAX_SAFE_INTEGER, false)] };
   const fetch = t.mock.method(globalThis, "fetch", async url => {
     assert.ok(String(url).endsWith("beforeVersion=9223372036854775807"));
     return reply(body);
@@ -98,10 +115,10 @@ test("history supports full owner cursor range", async t => {
 });
 
 test("history SDK rejects forged/cacheable reply", async t => {
-  const fetch = t.mock.method(globalThis, "fetch", async () => reply({ entries: [{ ...row(1), ownerToken: "forged" }] }));
+  const fetch = t.mock.method(globalThis, "fetch", async () => reply({ ...scope, entries: [{ ...row(1), ownerToken: "forged" }] }));
   await assert.rejects(listOperatorStoreRegistrationPolicyHistory(origin, "sanaa", "DIRECT", bearer), { code: "OWNER_RESPONSE_INVALID" });
   fetch.mock.restore();
-  t.mock.method(globalThis, "fetch", async () => Response.json({ entries: [row(1)] }));
+  t.mock.method(globalThis, "fetch", async () => Response.json({ ...scope, entries: [row(1)] }));
   await assert.rejects(listOperatorStoreRegistrationPolicyHistory(origin, "sanaa", "DIRECT", bearer), { code: "OWNER_RESPONSE_INVALID" });
 });
 
@@ -111,7 +128,7 @@ test("history SDK propagates denied read", async t => {
 });
 
 test("history admits a complete owner-bounded page, including Go HTML-escaped Unicode text", async t => {
-  const full = {entries: Array.from({length:50},(_,i)=>({
+  const full = {...scope, entries: Array.from({length:50},(_,i)=>({
     ...row(51-i), changedByActor:"<".repeat(128),
     termsVersion:"a".repeat(80), changeReason:"&".repeat(300),
   })),nextBeforeVersion:"2"};
@@ -125,17 +142,17 @@ test("history admits a complete owner-bounded page, including Go HTML-escaped Un
 
 test("history actor and reason obey the persisted Go owner constraints",()=>{
   for(const changedByActor of [" actor-a","actor-a\u0085","a\u0000b","😀".repeat(33),"\ud800"]) {
-    assert.equal(isStoreRegistrationPolicyHistoryPage({entries:[{...row(1),changedByActor}]}),false);
+    assert.equal(isStoreRegistrationPolicyHistoryPage({...scope,entries:[{...row(1),changedByActor}]}, scope.cityId, scope.relation),false);
   }
   for(const changeReason of [" reason","reason\u00a0","a\u0085b","\ud800","a\u0000b"]) {
-    assert.equal(isStoreRegistrationPolicyHistoryPage({entries:[{...row(1),changeReason}]}),false);
+    assert.equal(isStoreRegistrationPolicyHistoryPage({...scope,entries:[{...row(1),changeReason}]}, scope.cityId, scope.relation),false);
   }
-  assert.equal(isStoreRegistrationPolicyHistoryPage({entries:[{...row(1),changedByActor:"😀".repeat(32),changeReason:"\uFEFF"}]}),true);
+  assert.equal(isStoreRegistrationPolicyHistoryPage({...scope,entries:[{...row(1),changedByActor:"😀".repeat(32),changeReason:"\uFEFF"}]}, scope.cityId, scope.relation),true);
 });
 
 test("history rejects oversized declared and streamed pages using the requested limit", async t=>{
   const read=()=>listOperatorStoreRegistrationPolicyHistory(origin,"sanaa","DIRECT",bearer,1);
-  const budget=3200;
+  const budget=3328;
   let cancelled=0;
   let reply=new Response(new ReadableStream({cancel(){cancelled++;}}),{
     headers:{"Content-Type":"application/json","Cache-Control":"no-store","Content-Length":String(budget+1)},
@@ -154,7 +171,7 @@ test("history rejects oversized declared and streamed pages using the requested 
 });
 
 test("registration policy history rejects a noncanonical Identity credential before dispatch", async t => {
-  const fetch = t.mock.method(globalThis, "fetch", async () => reply({ entries: [] }));
+  const fetch = t.mock.method(globalThis, "fetch", async () => reply({ ...scope, entries: [] }));
   const invalid = bearer.slice(0, -1) + "B";
   await assert.rejects(listOperatorStoreRegistrationPolicyHistory(origin, "sanaa", "DIRECT", invalid), { status: 401, code: "UNAUTHENTICATED" });
   assert.equal(fetch.mock.callCount(), 0);

@@ -947,8 +947,10 @@ components:
     StoreRegistrationPolicyHistoryPage:
       type: object
       additionalProperties: false
-      required: [entries]
+      required: [cityId, relation, entries]
       properties:
+        cityId: { $ref: '#/components/schemas/PublicId' }
+        relation: { type: string, enum: [MARKETPLACE, DIRECT] }
         entries:
           type: array
           maxItems: 50

@@ -27,6 +27,8 @@ type StoreRegistrationPolicyHistoryEntry struct {
 }
 
 type StoreRegistrationPolicyHistoryPage struct {
+	CityID            string                                `json:"cityId"`
+	Relation          string                                `json:"relation"`
 	Entries           []StoreRegistrationPolicyHistoryEntry `json:"entries"`
 	NextBeforeVersion string                                `json:"nextBeforeVersion,omitempty"`
 }
@@ -80,7 +82,7 @@ func (s *MerchantStoreRegistrar) ReadRegistrationPolicyHistory(
 		limit < 1 || limit > 50 || before < 0 {
 		return StoreRegistrationPolicyHistoryPage{}, ErrRegistrationInvalid
 	}
-	rows, err := s.grants.db.QueryContext(ctx, `SELECT c.result_version,c.enabled,c.terms_version,
+	rows, err := s.grants.db.QueryContext(ctx, `SELECT c.city_id,c.relation,c.result_version,c.enabled,c.terms_version,
 			c.actor_id,c.change_reason,c.applied_at
 		FROM `+pq.QuoteIdentifier(s.grants.schema)+`.store_registration_policy_commands c
 		WHERE c.city_id=$1 AND c.relation=$2
@@ -90,15 +92,17 @@ func (s *MerchantStoreRegistrar) ReadRegistrationPolicyHistory(
 		return StoreRegistrationPolicyHistoryPage{}, ErrStoreOwnerUnavailable
 	}
 	result := StoreRegistrationPolicyHistoryPage{
+		CityID: cityID, Relation: relation,
 		Entries: make([]StoreRegistrationPolicyHistoryEntry, 0, limit),
 	}
 	for rows.Next() {
 		var entry StoreRegistrationPolicyHistoryEntry
-		if err = rows.Scan(&entry.Version, &entry.Enabled, &entry.TermsVersion,
+		var rowCity, rowRelation string
+		if err = rows.Scan(&rowCity, &rowRelation, &entry.Version, &entry.Enabled, &entry.TermsVersion,
 			&entry.ChangedByActor, &entry.ChangeReason, &entry.UpdatedAt); err != nil {
 			break
 		}
-		if !validRegistrationRevision(entry.Version, entry.Enabled) {
+		if rowCity != cityID || rowRelation != relation || !validRegistrationRevision(entry.Version, entry.Enabled) {
 			err = ErrStoreOwnerUnavailable
 			break
 		}

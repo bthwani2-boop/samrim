@@ -14,6 +14,8 @@ export type OperatorStoreRegistrationPolicyHistoryEntry = {
 };
 
 export type OperatorStoreRegistrationPolicyHistoryPage = {
+  cityId: string;
+  relation: StoreRegistrationRelation;
   entries: OperatorStoreRegistrationPolicyHistoryEntry[];
   nextBeforeVersion?: string;
 };
@@ -51,10 +53,12 @@ function validEntry(value: unknown): value is OperatorStoreRegistrationPolicyHis
 }
 
 export function isStoreRegistrationPolicyHistoryPage(
-  value: unknown, limit = 20, beforeVersion?: string,
+  value: unknown, cityId: string, relation: StoreRegistrationRelation, limit = 20, beforeVersion?: string,
 ): value is OperatorStoreRegistrationPolicyHistoryPage {
-  if (!validLimit(limit) || (beforeVersion !== undefined && !validCursor(beforeVersion))
-    || !record(value) || !onlyKeys(value, ["entries", "nextBeforeVersion"])
+  if (!isPublicId(cityId) || (relation !== "DIRECT" && relation !== "MARKETPLACE")
+    || !validLimit(limit) || (beforeVersion !== undefined && !validCursor(beforeVersion))
+    || !record(value) || !onlyKeys(value, ["cityId", "relation", "entries", "nextBeforeVersion"])
+    || value.cityId !== cityId || value.relation !== relation
     || !Array.isArray(value.entries) || value.entries.length > limit) return false;
 
   let previous = beforeVersion === undefined ? maxOwnerVersion + 1n : BigInt(beforeVersion);
@@ -87,10 +91,10 @@ export async function listOperatorStoreRegistrationPolicyHistory(
   // Per row: 300 reason scalars and 128 actor bytes may each require six
   // JSON escape bytes; 80 terms-version bytes and metadata fit in 3 KiB.
   // Scale with the actual requested page, with room for its envelope.
-  const replyBytes = 128 + 3072 * limit;
+  const replyBytes = 256 + 3072 * limit;
   const result = await privateOwnerRequest(origin, path + "?" + query.toString(),
     bearer, "GET", undefined, signal, [200], replyBytes);
-  if (!isStoreRegistrationPolicyHistoryPage(result, limit, beforeVersion)) {
+  if (signal?.aborted || !isStoreRegistrationPolicyHistoryPage(result, cityId, relation, limit, beforeVersion)) {
     throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
   }
   return result;

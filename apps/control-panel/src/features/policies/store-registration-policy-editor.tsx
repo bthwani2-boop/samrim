@@ -147,6 +147,7 @@ export default function StoreRegistrationPolicyEditor({ actorId, directory = { c
     try {
       const page = await readRegistrationHistory(endpoint, city, relation, actorId, cursor);
       setHistory(older && history ? {
+        cityId: page.cityId, relation: page.relation,
         entries: [...history.entries, ...page.entries],
         ...(page.nextBeforeVersion ? { nextBeforeVersion: page.nextBeforeVersion } : {}),
       } : page);
