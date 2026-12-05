@@ -21,7 +21,7 @@ export default async function Page({ searchParams }: Readonly<{
   // Layout metadata never grants access; verify Identity again before reading DSH.
   const access = await currentOperatorAccess();
   if (!access?.grants.includes("catalog")) {
-    return <WorkspaceUnavailable title="الفئات" description="تحتاج هذه الصفحة صلاحية الكتالوج الحالية من Identity." owner="Identity" />;
+    return <WorkspaceUnavailable title="الفئات" description="تحتاج هذه الصفحة صلاحية الكتالوج الحالية." reason="access-unverified" />;
   }
 
   const params = await searchParams;

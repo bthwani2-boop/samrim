@@ -71,8 +71,8 @@ export default async function Page({ searchParams }: Readonly<{ searchParams: Pr
   const owner = await connection(false);
   if (owner.status !== "available") {
     return <WorkspaceUnavailable title="تسجيلات الكباتن" description={owner.status === "denied"
-      ? "تتطلب مراجعة التسجيلات جلسة تشغيل وصلاحية العمليات لدى Identity."
-      : "الاتصال بخدمة التسجيلات غير متاح حاليًا."} owner={owner.status === "denied" ? "Identity" : "DSH"} />;
+      ? "تتطلب مراجعة التسجيلات جلسة سارية وصلاحية العمليات."
+      : "الاتصال بخدمة التسجيلات غير متاح حاليًا."} reason={owner.status === "denied" ? "access-unverified" : "read-unavailable"} />;
   }
   const filter = parseCaptainInterestQuery(await searchParams);
   if (!filter) return <main><h1>تسجيلات الكباتن</h1><p role="alert">معاملات البحث غير صالحة.</p><a href={route}>الصفحة الأولى</a></main>;

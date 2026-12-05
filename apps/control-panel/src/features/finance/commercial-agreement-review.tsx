@@ -29,7 +29,7 @@ type Query = Record<string, string | string[] | undefined>;
 export default async function CommercialAgreementReviewPage({ title, query }: Readonly<{ title: string; query: Query }>) {
   const access = await currentOperatorAccess();
   if (!access?.grants.includes("finance")) {
-    return <WorkspaceUnavailable title={title} description="تتطلب مراجعة الشروط المالية صلاحية finance الحالية." owner="Identity" />;
+    return <WorkspaceUnavailable title={title} description="تتطلب مراجعة الشروط المالية صلاحية العمليات المالية الحالية." reason="access-unverified" />;
   }
   const admitted = admitsRouteQuery(query, ["storeId"]);
   const raw = admitted && Object.hasOwn(query, "storeId") ? query.storeId : undefined;

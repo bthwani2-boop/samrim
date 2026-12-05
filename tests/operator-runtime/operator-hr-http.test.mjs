@@ -153,7 +153,11 @@ test("production Operator HR documents preserve scope, paging and final authoriz
       const outage = await document(route);
       noPrivate(outage);
       assert.ok(link(outage, `${path}?endState=NO_END_DATE`));
-      noPrivate(await document(path));
+      const firstPageOutage = await document(path);
+      noPrivate(firstPageOutage);
+      assert.match(firstPageOutage.text, /تعذّر تحميل البيانات/);
+      assert.doesNotMatch(firstPageOutage.text, /البيانات والإجراءات غير مفعّلة|لم تُثبت صلاحية الوصول/);
+      assert.ok(firstPageOutage.nodes.some(node => htmlElement(node, "button") && bodyText(node).trim() === "إعادة المحاولة"));
       listFailure = [403, { error: "FORBIDDEN" }];
       const malformed = await document(route);
       noPrivate(malformed);
@@ -161,6 +165,8 @@ test("production Operator HR documents preserve scope, paging and final authoriz
       listFailure = [403, { code: "EMPLOYEE_SCOPE_FORBIDDEN" }];
       const denied = await document(route);
       noPrivate(denied);
+      assert.match(denied.text, /لم تُثبت صلاحية الوصول/);
+      assert.doesNotMatch(denied.text, /البيانات والإجراءات غير مفعّلة|تعذّر تحميل البيانات/);
       assert.equal(link(denied, `${path}?endState=NO_END_DATE`), undefined);
       listFailure = null;
       requestPaths([read(directory, { cursor: employeeId(30), endState: "NO_END_DATE" }), read(directory),

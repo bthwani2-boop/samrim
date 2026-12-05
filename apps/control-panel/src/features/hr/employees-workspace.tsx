@@ -12,9 +12,9 @@ export default async function EmployeesWorkspace({
 }: Readonly<{ searchParams: Promise<Record<string, string | string[] | undefined>> }>) {
   const owner = await employeeOwner();
   if (owner.status !== "available") {
-    const description = owner.status === "denied" ? "تتطلب سجلات الموظفين صلاحية الموارد البشرية من Identity."
+    const description = owner.status === "denied" ? "تتطلب سجلات الموظفين صلاحية الموارد البشرية الحالية."
       : "الاتصال بخدمة سجلات الموظفين غير متاح حاليًا.";
-    return <WorkspaceUnavailable title="الموظفون" description={description} owner={owner.status === "denied" ? "Identity" : "DSH"} />;
+    return <WorkspaceUnavailable title="الموظفون" description={description} reason={owner.status === "denied" ? "access-unverified" : "read-unavailable"} />;
   }
   const query = await searchParams;
   const admitted = admitsRouteQuery(query, ["cursor", "endState"]);
@@ -46,7 +46,7 @@ export default async function EmployeesWorkspace({
         <a href={pageHref()}>صفحة الموظفين الأولى</a>
       </main>;
     }
-    return <WorkspaceUnavailable title="الموظفون" owner={denied ? "Identity" : "DSH"}
+    return <WorkspaceUnavailable title="الموظفون" reason={denied ? "access-unverified" : "read-unavailable"}
       description={description} />;
   }
   const submit = registerEmployee.bind(null, owner.actorId);

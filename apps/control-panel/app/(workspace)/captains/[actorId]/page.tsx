@@ -6,7 +6,7 @@ export default async function Page({ params }: Readonly<{ params: Promise<{ acto
   const { actorId } = await params;
   const access = await currentOperatorAccess();
   if (!access?.grants.includes("operations")) {
-    return <WorkspaceUnavailable title="ملف الكابتن" description="تتطلب مراجعة الكابتن صلاحية العمليات لدى Identity." owner="Identity" />;
+    return <WorkspaceUnavailable title="ملف الكابتن" description="تتطلب مراجعة الكابتن صلاحية العمليات الحالية." reason="access-unverified" />;
   }
   return <CaptainStandingDetail key={JSON.stringify([access.actorId, actorId])}
     actorId={actorId} operatorId={access.actorId} />;

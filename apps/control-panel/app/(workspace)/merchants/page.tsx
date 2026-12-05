@@ -11,7 +11,7 @@ export default async function MerchantWorkspacePage({ searchParams }: Readonly<{
   const access = await currentOperatorAccess();
   if (!access?.grants.includes("merchant")) {
     return <WorkspaceUnavailable title="التجار والمتاجر"
-      description="يتطلب هذا العرض صلاحية إدارة التجار الحالية من Identity." owner="Identity" />;
+      description="يتطلب هذا العرض صلاحية إدارة التجار الحالية." reason="access-unverified" />;
   }
   return <StoresWorkspace title="إدارة التجار والمتاجر" marketOverview={
     <PublicMarketOverview searchParams={searchParams} canVisitStores={true}

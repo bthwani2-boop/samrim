@@ -255,6 +255,14 @@ test("Operator city policy flows through real Next BFF, Identity grant and DSH v
     assert.ok(html.includes('href="/policies/stage-sla"'));
     assert.ok(!html.includes('href="/finance"'));
 
+    const stageSla = await call(`${base}/policies/stage-sla`);
+    assert.equal(stageSla.status, 200);
+    const stageHtml = await stageSla.text();
+    assert.match(stageHtml, /البيانات والإجراءات غير مفعّلة/);
+    assert.doesNotMatch(stageHtml, /لم تُثبت صلاحية الوصول|تعذّر تحميل البيانات|إعادة المحاولة/);
+    assert.match(stageHtml, /العودة إلى مساحة العمل/);
+    assert.doesNotMatch(stageHtml, /id="city-availability-policy"/);
+
     let res = await call(api);
     assert.equal(res.status, 200);
     assert.match(res.headers.get("cache-control") ?? "", /no-store/);

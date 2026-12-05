@@ -14,7 +14,7 @@ export default async function PublishedOffers({ searchParams, pathname = "/catal
   // A route-group layout alone is not a data authorization boundary during RSC rendering.
   const access = await currentOperatorAccess();
   if (!access?.grants.includes("catalog")) {
-    return <WorkspaceUnavailable title="الكتالوج المركزي" description="يلزم تصريح الكتالوج الحالي من Identity." owner="Identity" />;
+    return <WorkspaceUnavailable title="الكتالوج المركزي" description="تتطلب هذه الصفحة صلاحية الكتالوج الحالية." reason="access-unverified" />;
   }
 
   const products = pathname === "/catalog/products";

@@ -24,7 +24,7 @@ export default async function PublicStoreOffers({
 }>) {
   const access = await currentOperatorAccess();
   if (!access?.grants.includes("merchant")) {
-    return <WorkspaceUnavailable title="العروض العامة" description="تتطلب هذه القراءة صلاحية إدارة التجار الحالية من Identity." owner="Identity" />;
+    return <WorkspaceUnavailable title="العروض العامة" description="تتطلب هذه القراءة صلاحية إدارة التجار الحالية." reason="access-unverified" />;
   }
 
   const { storeId } = await params;

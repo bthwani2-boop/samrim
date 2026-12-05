@@ -13,7 +13,7 @@ export default async function Page({ params, searchParams }: Readonly<{
   const { storeId } = await params;
   const review = await readOperatorPublicationReview(await searchParams, storeId);
   if (review.kind === "denied") return <WorkspaceUnavailable title="ملف المتجر"
-    description="تتطلب القراءة صلاحية إدارة التجار الحالية من Identity." owner="Identity" />;
+    description="تتطلب القراءة صلاحية إدارة التجار الحالية." reason="access-unverified" />;
 
   const store = review.kind === "ready" ? review.page.items.find(item => item.id === storeId) : undefined;
   return <main className={styles.workspace}>

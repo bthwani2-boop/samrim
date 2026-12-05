@@ -1,5 +1,5 @@
 import WorkspaceUnavailable from "../../../src/features/operator-shell/workspace-unavailable";
 
 export default function Page() {
-  return <WorkspaceUnavailable title="استوديو التصميم" description="المسودات والمراجعة والنشر والإرجاع من عقد واحد؛ دون ناشر موازٍ." owner="DSH" />;
+  return <WorkspaceUnavailable title="استوديو التصميم" description="إنشاء التصاميم ومراجعتها ونشرها غير متاح في هذا القسم." reason="not-enabled" />;
 }

@@ -19,7 +19,7 @@ export default async function Page({ searchParams }: Readonly<{
 }>) {
   const access = await currentOperatorAccess();
   if (!access?.grants.includes("catalog")) {
-    return <WorkspaceUnavailable title="المنتجات المشتركة" description="يلزم تصريح الكتالوج الحالي من Identity." owner="Identity" />;
+    return <WorkspaceUnavailable title="المنتجات المشتركة" description="تتطلب هذه الصفحة صلاحية الكتالوج الحالية." reason="access-unverified" />;
   }
   const { vertical, after, ...unexpected } = await searchParams;
   const origin = isolatedOperatorOrigin(process.env.OPERATOR_POLICY_DSH_ORIGIN);

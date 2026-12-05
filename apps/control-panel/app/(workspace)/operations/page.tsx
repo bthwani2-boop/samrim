@@ -21,7 +21,7 @@ export default async function Page({ searchParams }: Readonly<{
 }>) {
   const access = await currentOperatorAccess();
   if (!access?.grants.includes("operations")) {
-    return <WorkspaceUnavailable title="العمليات والطلبات" description="تتطلب قراءة الطلبات صلاحية العمليات من Identity." owner="Identity" />;
+    return <WorkspaceUnavailable title="العمليات والطلبات" description="تتطلب قراءة الطلبات صلاحية العمليات الحالية." reason="access-unverified" />;
   }
 
   const query = await searchParams;

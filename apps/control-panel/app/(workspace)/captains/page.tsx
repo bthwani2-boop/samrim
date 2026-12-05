@@ -5,7 +5,7 @@ import { currentOperatorAccess } from "../../../src/server/current-operator-acce
 export default async function Page() {
   const access = await currentOperatorAccess();
   if (!access?.grants.includes("operations")) {
-    return <WorkspaceUnavailable title="الكباتن" description="تتطلب مراجعة الكابتن صلاحية العمليات لدى Identity." owner="Identity" />;
+    return <WorkspaceUnavailable title="الكباتن" description="تتطلب مراجعة الكابتن صلاحية العمليات الحالية." reason="access-unverified" />;
   }
   return <CaptainsWorkspace key={access.actorId} operatorId={access.actorId} title="الكباتن" />;
 }

@@ -9,9 +9,9 @@ import styles from "./employees.module.css";
 export default async function EmployeeDetail({ id, beforeVersion }: Readonly<{ id: string; beforeVersion?: string }>) {
   const owner = await employeeOwner();
   if (owner.status !== "available") {
-    const description = owner.status === "denied" ? "تتطلب سجلات الموظفين صلاحية الموارد البشرية من Identity."
+    const description = owner.status === "denied" ? "تتطلب سجلات الموظفين صلاحية الموارد البشرية الحالية."
       : "الاتصال بخدمة سجلات الموظفين غير متاح حاليًا.";
-    return <WorkspaceUnavailable title="ملف الموظف" description={description} owner={owner.status === "denied" ? "Identity" : "DSH"} />;
+    return <WorkspaceUnavailable title="ملف الموظف" description={description} reason={owner.status === "denied" ? "access-unverified" : "read-unavailable"} />;
   }
   if (!isCompanyEmployeeId(id)) return <UnavailableRecord message="معرّف سجل الموظف غير صالح." />;
   // Read the optional event first. The final employee read must re-establish

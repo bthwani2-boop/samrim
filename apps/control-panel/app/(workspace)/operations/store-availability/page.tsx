@@ -18,7 +18,7 @@ export default async function StoreOperationalInspector({
 }: Readonly<{ searchParams: Promise<Record<string, string | string[] | undefined>> }>) {
   const access = await currentOperatorAccess();
   if (!access?.grants.includes("operations")) {
-    return <WorkspaceUnavailable title="إتاحة المتجر التشغيلية" description="تتطلب بيانات التشغيل الخاصة صلاحية operations من Identity." owner="Identity" />;
+    return <WorkspaceUnavailable title="إتاحة المتجر التشغيلية" description="تتطلب قراءة بيانات التشغيل صلاحية العمليات الحالية." reason="access-unverified" />;
   }
 
   const storeId = parseStoreAvailabilityQuery(await searchParams);

@@ -9,8 +9,8 @@ export default async function Page() {
   const access = await currentOperatorAccess();
   if (!access?.grants.includes("platform_policies")) {
     return <WorkspaceUnavailable title="سياسة قبول المتاجر"
-      description="يتطلب تعديل قبول المتاجر جلسة مشغّل فعّالة وصلاحية platform_policies مثبتة في Identity."
-      owner="Identity" />;
+      description="يتطلب تعديل قبول المتاجر جلسة سارية وصلاحية إدارة السياسات."
+      reason="access-unverified" />;
   }
   const directory = await loadPolicyCities();
   return <StoreRegistrationPolicyEditor key={access.actorId} actorId={access.actorId} directory={directory} />;

@@ -11,7 +11,7 @@ export default async function MarketingPage({ searchParams }: Readonly<{
   const access = await currentOperatorAccess();
   if (!access?.grants.includes("marketing")) {
     return <WorkspaceUnavailable title="التسويق"
-      description="يتطلب عرض التسويق جلسة مشغّل وصلاحية marketing الحالية من Identity." owner="Identity" />;
+      description="يتطلب عرض التسويق جلسة سارية وصلاحية التسويق." reason="access-unverified" />;
   }
   return (
     <main>

@@ -12,7 +12,7 @@ export default async function Page({ searchParams }: Readonly<{ searchParams: Pr
   const input = await searchParams;
   const review = await readOperatorPublicationReview(input);
   if (review.kind === "denied") return <WorkspaceUnavailable title="مراجعة المتاجر"
-    description="تتطلب القراءة صلاحية إدارة التجار الحالية من Identity." owner="Identity" />;
+    description="تتطلب القراءة صلاحية إدارة التجار الحالية." reason="access-unverified" />;
 
   const restartScope = review.kind === "invalid" && input.after !== undefined
     ? parsePublicationReviewScope({ ...input, after: undefined })
