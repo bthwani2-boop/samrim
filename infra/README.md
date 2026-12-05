@@ -307,7 +307,7 @@ not prove an empty database. Do not replay a baseline over retained data.
 | DSH | `bthwani_dsh_dev` | `bthwani_dsh_runtime` | [DSH baseline](../services/dsh/database/schema/) |
 | WLT | `bthwani_wlt_dev` | `bthwani_wlt_runtime` | [WLT baseline](../services/wlt/database/schema/) |
 
-All local development data is synthetic. The persistent development databases
+Only verified synthetic data is admitted for ordinary local development under the [owner data lifecycle](../governance/engineering.md#local-development-data-lifecycle); resource names do not prove the actual classification of stored records. The persistent development databases
 use the canonical owner names above. Automated tests exercise the same
 database identity contracts in separate disposable PostgreSQL instances;
 they must never target the persistent development cluster.
