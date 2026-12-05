@@ -1,4 +1,4 @@
-import { bindNativeDeviceFocus } from "@bthwani/device-readiness/route-foreground";
+import { bindRouteFocus } from "@bthwani/device-readiness/route-foreground";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { type Href, Link, Redirect, useFocusEffect } from "expo-router";
 import { useCallback, useState, useSyncExternalStore } from "react";
@@ -15,9 +15,9 @@ export default function CaptainIdentityGate() {
   const [owner] = useState(() => createCaptainEntryAccess({
     read: readCaptainAdmission, requestCode: requestCaptainPhoneCode,
     verify: verifyCaptainCode, leave: leaveCaptainAdmission,
-  }, Platform.OS === "android" || Platform.OS === "ios"));
+  }));
   const access = useSyncExternalStore(owner.subscribe, owner.getSnapshot, owner.getServerSnapshot);
-  useFocusEffect(useCallback(() => bindNativeDeviceFocus(Platform.OS, AppState, owner), [owner]));
+  useFocusEffect(useCallback(() => bindRouteFocus(Platform.OS, AppState, owner), [owner]));
 
   const { admission, busy, error, phone, ticket, code, pending } = access;
   const enabled = admission?.enabled ?? null;

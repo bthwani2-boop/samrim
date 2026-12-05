@@ -1,4 +1,4 @@
-import { bindNativeDeviceFocus } from "@bthwani/device-readiness/route-foreground";
+import { bindRouteFocus } from "@bthwani/device-readiness/route-foreground";
 import type { CaptainStanding } from "@bthwani/dsh";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { useFocusEffect } from "expo-router";
@@ -8,7 +8,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { withVerifiedCaptainOwner } from "../access/admission-transport";
 import { captainOwnerConfiguration } from "../access/owner-configuration";
 import { useCaptainWorkspace } from "../access/protected-route";
-import { createCaptainWalletAccess, readCaptainWallet, readCaptainFundingPage } from "./wallet-access";
+import { createCaptainWalletAccess, readCaptainFundingPage, readCaptainWallet } from "./wallet-access";
 
 function CaptainFunding({ standing }: Readonly<{ standing: CaptainStanding }>) {
   const { theme } = useMobileAppearance();
@@ -16,7 +16,7 @@ function CaptainFunding({ standing }: Readonly<{ standing: CaptainStanding }>) {
     (expected, signal) => readCaptainWallet(expected, signal, captainOwnerConfiguration, withVerifiedCaptainOwner),
     (expected, cursor, signal) => readCaptainFundingPage(expected, cursor, signal, captainOwnerConfiguration, withVerifiedCaptainOwner)));
   const view = useSyncExternalStore(owner.subscribe, owner.getSnapshot, owner.getServerSnapshot);
-  useFocusEffect(useCallback(() => bindNativeDeviceFocus(Platform.OS, AppState, owner), [owner]));
+  useFocusEffect(useCallback(() => bindRouteFocus(Platform.OS, AppState, owner), [owner]));
 
   return (
     <View style={{ padding: 18, gap: 12, borderWidth: 1, borderColor: theme.borderColor,

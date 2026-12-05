@@ -10,9 +10,9 @@ type Operation<T> = {
   timeoutReached: () => void;
 };
 
-// One feature-local owner for the two Captain presentation lifetimes.
-// No credential, admission, logout or business authority belongs here.
-export function createCaptainAccessLifetime(enabled: boolean, reset: () => void,
+// One feature-local owner for Captain presentation lifetimes.
+// The platform foreground binder owns interaction admission; this owner never decides credentials or business authority.
+export function createCaptainAccessLifetime(reset: () => void,
   activated: (visit: Visit) => void, poll: (visit: Visit) => void) {
   let binding: object | undefined;
   let visit: Visit | undefined;
@@ -61,7 +61,7 @@ export function createCaptainAccessLifetime(enabled: boolean, reset: () => void,
     finally { request?.controller.abort(); }
   }
   function activate(token: object) {
-    if (!enabled || binding !== token || visit) return;
+    if (binding !== token || visit) return;
     const next = {};
     visit = next;
     periodic = setInterval(() => { if (owns(next)) poll(next); }, 30_000);

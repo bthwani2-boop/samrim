@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { bindNativeDeviceFocus } from "@bthwani/device-readiness/route-foreground";
+import { bindRouteFocus } from "@bthwani/device-readiness/route-foreground";
 import { CaptainStandingError } from "@bthwani/dsh";
 import { IdentityClientError } from "@bthwani/identity";
 import { captainEntryErrorMessage, createCaptainEntryAccess } from "./entry-access.ts";
@@ -26,7 +26,7 @@ function harness(t, initial = "active", platform = "android") {
     requestCode: (phone, signal) => defer(signal, [phone], codes),
     verify: (ticket, code, signal) => defer(signal, [ticket, code], verifies),
     leave: (signal, actor) => defer(signal, [actor], leaves),
-  }, platform !== "web");
+  });
   const native = {
     currentState: initial,
     addEventListener(name, callback) {
@@ -34,7 +34,7 @@ function harness(t, initial = "active", platform = "android") {
       return { remove() { listeners.delete(name); } };
     },
   };
-  const focus = () => bindNativeDeviceFocus(platform, native, owner);
+  const focus = () => bindRouteFocus(platform, native, owner);
   const stop = focus();
   t.after(stop);
   return {
@@ -264,7 +264,7 @@ test("read expiration and polling withdraw old actor; invalid standing or role c
   assert.equal(h.state().admission, null);
 });
 
-test("standing outage permits local form entry but no command; disabled web never dispatches", async t => {
+test("standing outage permits local form entry but no command", async t => {
   const h = harness(t);
   await h.answer({ ...guest, standingReady: false });
   h.owner.setPhone(h.state(), "771234567");
@@ -272,15 +272,6 @@ test("standing outage permits local form entry but no command; disabled web neve
   h.owner.requestCode(h.state());
   assert.equal(h.codes.length, 0);
   h.stop();
-  const noCall = () => { assert.fail("web owner dispatch"); };
-  const web = createCaptainEntryAccess({ read: noCall, requestCode: noCall, verify: noCall, leave: noCall }, false);
-  const scope = web.focus(true);
-  assert.equal(web.getSnapshot().admission.enabled, false);
-  web.refresh(web.getSnapshot());
-  web.signOut(web.getSnapshot());
-  web.setPhone(web.getSnapshot(), "771234567");
-  assert.equal(web.getSnapshot().phone, "");
-  scope.dispose();
 });
 
 test("subscribers observe stable snapshots and an elapsed rendered session cannot authorize logout", async t => {
@@ -437,4 +428,41 @@ test("verification reconciliation reserves the matching actor before publishing 
   await h.answer(approved("captain-b"));
   assert.equal(h.state().admission, null);
   assert.equal(h.state().error.cause.code, "CAPTAIN_CONTEXT_CHANGED");
+});
+
+test("browser entry uses the canonical foreground scope and owner denial, not a platform exclusion", async t => {
+  const window = new EventTarget(), document = new EventTarget();
+  document.visibilityState = "visible";
+  document.hasFocus = () => true;
+  globalThis.window = window;
+  globalThis.document = document;
+  t.after(() => { delete globalThis.window; delete globalThis.document; });
+  const reads = [], commands = [];
+  const owner = createCaptainEntryAccess({
+    read: signal => new Promise(resolve => reads.push({signal, resolve})),
+    requestCode: async () => { commands.push("request"); },
+    verify: async () => { commands.push("verify"); },
+    leave: async () => { commands.push("leave"); },
+  });
+  const dispose = bindRouteFocus("web", {currentState: null, addEventListener() { assert.fail("native listener"); }}, owner);
+  t.after(dispose);
+  assert.equal(reads.length, 1);
+  window.dispatchEvent(new Event("blur"));
+  assert.equal(reads[0].signal.aborted, true);
+  reads[0].resolve(guest);
+  await settle();
+  assert.equal(owner.getSnapshot().admission, null);
+  window.dispatchEvent(new Event("focus"));
+  assert.equal(reads.length, 2);
+  reads[1].resolve({ ...guest, enabled: false, standingReady: false });
+  await settle();
+  const denied = owner.getSnapshot();
+  assert.equal(denied.admission.enabled, false);
+  owner.setPhone(denied, "771234567");
+  owner.requestCode(denied);
+  owner.verify(denied);
+  owner.signOut(denied);
+  assert.deepEqual(commands, []);
+  assert.equal(owner.getSnapshot().phone, "");
+  dispose();
 });

@@ -1,4 +1,4 @@
-import { bindNativeDeviceFocus } from "@bthwani/device-readiness/route-foreground";
+import { bindRouteFocus } from "@bthwani/device-readiness/route-foreground";
 import type { CaptainStanding } from "@bthwani/dsh";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { Redirect, useFocusEffect } from "expo-router";
@@ -26,9 +26,9 @@ export default function CaptainProtectedRoute({ children }: PropsWithChildren) {
     read: readCaptainAdmission, leave: leaveCaptainAdmission,
   }));
   const access = useSyncExternalStore(owner.subscribe, owner.getSnapshot, owner.getServerSnapshot);
-  useFocusEffect(useCallback(() => bindNativeDeviceFocus(Platform.OS, AppState, owner), [owner]));
+  useFocusEffect(useCallback(() => bindRouteFocus(Platform.OS, AppState, owner), [owner]));
 
-  if (Platform.OS === "web" || access.kind === "denied") return <Redirect href="/" />;
+  if (access.kind === "denied") return <Redirect href="/" />;
 
   if (access.kind === "allowed") {
     // Only a still-current actor and DSH revision preserve the navigator

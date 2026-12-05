@@ -67,7 +67,7 @@ export function createCaptainWalletAccess(standing: CaptainStanding, read: Reade
   const expected = Object.freeze(captainStandingFrom(standing, standing.actorId));
   let snapshot: CaptainWalletView = checking;
   const listeners = new Set<() => void>();
-  const lifetime = createCaptainAccessLifetime(true, () => {
+  const lifetime = createCaptainAccessLifetime(() => {
     publish(checking);
   }, visit => { void check(visit); }, visit => { void check(visit); });
 

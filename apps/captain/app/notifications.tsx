@@ -1,4 +1,4 @@
-import { bindNativeDeviceFocus } from "@bthwani/device-readiness/route-foreground";
+import { bindRouteFocus } from "@bthwani/device-readiness/route-foreground";
 import { type CaptainStanding, listActorNotifications, markActorNotificationRead, type NotificationKind } from "@bthwani/dsh";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { NotificationInboxPanel } from "@bthwani/tamagui-config/notification-inbox";
@@ -33,7 +33,7 @@ function CaptainInbox({ standing }: Readonly<{ standing: CaptainStanding }>) {
         (origin, bearer, actor, lifetime) => markActorNotificationRead(origin, bearer, actor, id, lifetime)),
     }, setState);
     owner.current = inbox;
-    const dispose = bindNativeDeviceFocus(Platform.OS, AppState, {
+    const dispose = bindRouteFocus(Platform.OS, AppState, {
       focus(initial) {
         function setActive(next: boolean) {
           active = next;

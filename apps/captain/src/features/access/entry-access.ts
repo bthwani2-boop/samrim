@@ -29,9 +29,7 @@ export type EntryAccess = Readonly<{
 const initial: EntryAccess = Object.freeze({
   admission: null, busy: false, error: null, phone: "", ticket: "", code: "", pending: false,
 });
-const disabled: EntryAccess = Object.freeze({
-  ...initial, admission: Object.freeze({ enabled: false, standingReady: false, recoveryRequired: false, session: null }),
-});
+
 type Outcome = { change: Partial<EntryAccess>; expiresAt?: number; reconcile?: { actor?: string } };
 
 export function captainEntryErrorMessage(error: EntryAccess["error"]): string {
@@ -68,10 +66,10 @@ export function captainEntryErrorMessage(error: EntryAccess["error"]): string {
 }
 
 // Entry owns the unsubmitted phone form and presentation, not credentials.
-export function createCaptainEntryAccess(port: Port, native: boolean) {
-  let snapshot = native ? initial : disabled;
+export function createCaptainEntryAccess(port: Port) {
+  let snapshot = initial;
   const listeners = new Set<() => void>();
-  const lifetime = createCaptainAccessLifetime(native, () => publish(native ? initial : disabled), visit => {
+  const lifetime = createCaptainAccessLifetime(() => publish(initial), visit => {
     void read(visit);
   }, visit => {
     if (snapshot.admission?.session || (!snapshot.admission && !snapshot.error)) void read(visit);
@@ -181,7 +179,7 @@ export function createCaptainEntryAccess(port: Port, native: boolean) {
   }
   return {
     getSnapshot,
-    getServerSnapshot: () => native ? initial : disabled,
+    getServerSnapshot: () => initial,
     subscribe(notify: () => void) {
       listeners.add(notify);
       return () => { listeners.delete(notify); };

@@ -16,7 +16,7 @@ export function createCaptainProtectedAccess(port: Port) {
   let snapshot: CaptainRouteAccess = initial;
   const listeners = new Set<() => void>();
   let pendingActor: string | undefined;
-  const lifetime = createCaptainAccessLifetime(true, () => publish(initial), visit => {
+  const lifetime = createCaptainAccessLifetime(() => publish(initial), visit => {
     if (pendingActor !== undefined) publish({ kind: "sign-out-unconfirmed" });
     else void check(visit);
   }, visit => { void check(visit); });

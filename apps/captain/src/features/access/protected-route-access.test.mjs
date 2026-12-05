@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { bindNativeDeviceFocus } from "@bthwani/device-readiness/route-foreground";
+import { bindRouteFocus } from "@bthwani/device-readiness/route-foreground";
 import { createCaptainProtectedAccess } from "./protected-route-access.ts";
 
 const now = Date.parse("2026-12-01T00:00:00Z");
@@ -27,7 +27,7 @@ function harness(t, initial = "active", platform = "android") {
       return { remove() { listeners.delete(name); } };
     },
   };
-  const focus = () => bindNativeDeviceFocus(platform, native, owner);
+  const focus = () => bindRouteFocus(platform, native, owner);
   const stop = focus();
   t.after(stop);
   return { owner, reads, leaves, listeners, native, stop, focus,
@@ -201,4 +201,42 @@ test("protected snapshot withdraws elapsed authority before expiry timer deliver
   await settle();
   t.mock.timers.setTime(now + 10000);
   assert.equal(h.owner.getSnapshot().kind, "checking");
+});
+
+test("browser protected route admits only fresh owner standing and withdraws it on page departure", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"], now });
+  const window = new EventTarget(), document = new EventTarget();
+  document.visibilityState = "visible";
+  document.hasFocus = () => true;
+  globalThis.window = window;
+  globalThis.document = document;
+  t.after(() => { delete globalThis.window; delete globalThis.document; });
+  const reads = [];
+  const owner = createCaptainProtectedAccess({
+    read: signal => new Promise(resolve => reads.push({signal, resolve})),
+    leave: async () => assert.fail("unexpected logout"),
+  });
+  const dispose = bindRouteFocus("web", {currentState: null, addEventListener() { assert.fail("native listener"); }}, owner);
+  t.after(dispose);
+  assert.equal(reads.length, 1);
+  window.dispatchEvent(new Event("pagehide"));
+  assert.equal(reads[0].signal.aborted, true);
+  reads[0].resolve(admitted());
+  await settle();
+  assert.equal(owner.getSnapshot().kind, "checking");
+  window.dispatchEvent(new Event("pageshow"));
+  assert.equal(reads.length, 2);
+  reads[1].resolve({ ...admitted(), standing: undefined });
+  await settle();
+  assert.equal(owner.getSnapshot().kind, "denied");
+  window.dispatchEvent(new Event("blur"));
+  window.dispatchEvent(new Event("focus"));
+  assert.equal(reads.length, 3);
+  reads[2].resolve(admitted());
+  await settle();
+  assert.equal(owner.getSnapshot().kind, "allowed");
+  document.visibilityState = "hidden";
+  document.dispatchEvent(new Event("visibilitychange"));
+  assert.equal(owner.getSnapshot().kind, "checking");
+  dispose();
 });
