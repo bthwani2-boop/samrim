@@ -1,4 +1,4 @@
-import { IdentityClientError, isIdentityActorId, isIdentityCredential } from "./transport.ts";
+import { IdentityClientError, isIdentityActorId, isIdentityCredential, isolatedRoleBrowserOrigins } from "./transport.ts";
 
 type Storage = Readonly<{
   get(key: string): Promise<string | null>;
@@ -27,6 +27,8 @@ export function isolatedIdentityStorageOrigin(
 export function isolatedIdentityBrowserOrigins(
   rawBrowser: unknown, rawIdentity: unknown,
 ): Readonly<{ browser: string; identity: string }> | null {
+  const roleHosts = isolatedRoleBrowserOrigins(rawBrowser, rawIdentity);
+  if (roleHosts !== null) return roleHosts;
   const browser = isolatedIdentityStorageOrigin(rawBrowser, "http");
   const identity = isolatedIdentityStorageOrigin(rawIdentity, "http");
   if (browser === null || identity === null) return null;

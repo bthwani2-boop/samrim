@@ -437,6 +437,50 @@ test("phone proof carries exact JSON without credentials and logout requires a n
     () => rejectsAs(() => revokeVerifiedIdentitySession(origin, bearer), 502, "OPERATION_RESULT_UNKNOWN"));
 });
 
+test("role-host browser phone challenge admits only anonymous transport to Identity", async () => {
+  const owner = "http://identity.bthwani.localhost:3211";
+  const phone = "+967770000033";
+  const ticket = "a".repeat(48);
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "location");
+  let calls = 0;
+  try {
+    await withFetch(async (url, options) => {
+      calls++;
+      assert.equal(url, owner + "/v1/customer-auth/phone-challenges");
+      assert.equal(options.method, "POST");
+      assert.equal(options.credentials, "omit");
+      assert.equal(options.redirect, "error");
+      assert.equal(options.headers.Authorization, undefined);
+      assert.deepEqual(JSON.parse(options.body), { phone });
+      return response({ ticket }, 201);
+    }, async () => {
+      for (const role of ["customer", "merchant", "captain"]) {
+        Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: "http://" + role + ".bthwani.localhost:8081" } });
+        assert.equal(await issueCustomerPhoneChallenge(owner, phone), ticket);
+        await rejectsAs(() => verifyCustomerPhoneChallenge(owner, ticket, "123456"), 0, "IDENTITY_ENDPOINT_UNSAFE");
+        await rejectsAs(() => readVerifiedIdentitySession(owner, bearer), 0, "IDENTITY_ENDPOINT_UNSAFE");
+      }
+      for (const app of ["http://operator.bthwani.localhost:13000", "http://evil.bthwani.localhost:8081",
+        "http://customer.bthwani.localhost.evil.invalid:8081", "http://localhost:8081", "http://customer.bthwani.localhost:3211"]) {
+        Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: app } });
+        await rejectsAs(() => issueCustomerPhoneChallenge(owner, phone), 0, "IDENTITY_ENDPOINT_UNSAFE");
+      }
+      Reflect.deleteProperty(globalThis, "location");
+      await rejectsAs(() => issueCustomerPhoneChallenge(owner, phone), 0, "IDENTITY_ENDPOINT_UNSAFE");
+      Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: "http://captain.bthwani.localhost:8083" } });
+      for (const bad of [owner + "/", owner + "/other", "http://identity.bthwani.localhost:03211",
+        "http://identity.bthwani.localhost:0", "http://dsh.bthwani.localhost:3211", "http://identity.bthwani.localhost.evil.invalid:3211"]) {
+        await rejectsAs(() => issueCustomerPhoneChallenge(bad, phone), 0, "IDENTITY_ENDPOINT_UNSAFE");
+      }
+      await rejectsAs(() => readVerifiedIdentitySession("https://identity.bthwani.localhost:3211", bearer), 0, "IDENTITY_ENDPOINT_UNSAFE");
+      await rejectsAs(() => issueCustomerPhoneChallenge("https://identity.bthwani.localhost:3211", phone), 0, "IDENTITY_ENDPOINT_UNSAFE");
+      assert.equal(calls, 3);
+    });
+  } finally {
+    if (previous) Object.defineProperty(globalThis, "location", previous);
+    else Reflect.deleteProperty(globalThis, "location");
+  }
+});
 test("phone client rejects noncanonical input before any owner dispatch", async () => {
   const ticket = "a".repeat(48);
   await withFetch(async () => assert.fail("invalid phone proof dispatched"), async () => {

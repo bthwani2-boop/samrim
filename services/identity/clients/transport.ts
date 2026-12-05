@@ -94,7 +94,28 @@ function confirmedOwnerError(path: string, method: Method, status: number, value
   }
 }
 
-function endpoint(origin: string, path: string): URL {
+/** The isolated browser topology uses distinct role and owner hosts.
+ * These origins never admit native credential storage or bearer transport.
+ */
+export function isolatedRoleBrowserOrigins(
+  rawBrowser: unknown, rawIdentity: unknown,
+): Readonly<{ browser: string; identity: string }> | null {
+  if (typeof rawBrowser !== "string" || typeof rawIdentity !== "string") return null;
+  try {
+    const browser = new URL(rawBrowser);
+    const identity = new URL(rawIdentity);
+    const exact = (raw: string, parsed: URL) =>
+      raw === parsed.origin && parsed.protocol === "http:" && Number(parsed.port) > 0;
+    if (!exact(rawBrowser, browser) || !exact(rawIdentity, identity) ||
+        !["customer.bthwani.localhost", "merchant.bthwani.localhost", "captain.bthwani.localhost"].includes(browser.hostname) ||
+        identity.hostname !== "identity.bthwani.localhost" || browser.port === identity.port) return null;
+    return { browser: rawBrowser, identity: rawIdentity };
+  } catch {
+    return null;
+  }
+}
+
+function endpoint(origin: string, path: string, method: Method, bearer: string | null): URL {
   if (typeof origin !== "string") {
     throw new IdentityClientError(0, "IDENTITY_ENDPOINT_INVALID");
   }
@@ -108,7 +129,15 @@ function endpoint(origin: string, path: string): URL {
   // Admit the configured origin as written, not a normalized alias.
   const localHttp = base.protocol === "http:" &&
     ["localhost", "127.0.0.1", "10.0.2.2"].includes(base.hostname);
-  if (base.port === "0" || !(base.protocol === "https:" || localHttp) ||
+  // The role-host transition is admitted only for the already contracted
+  // anonymous challenge. Never expose native proof verification or a bearer
+  // to the new browser origin through this transport.
+  const anonymousBrowserChallenge = method === "POST" && bearer === null &&
+    path === identityOperations.issueCustomerPhoneChallenge.path &&
+    isolatedRoleBrowserOrigins(globalThis.location?.origin, origin) !== null;
+  const reservedBrowserHost = base.hostname === "identity.bthwani.localhost";
+  if (base.port === "0" || (reservedBrowserHost && !anonymousBrowserChallenge) ||
+      !(base.protocol === "https:" || localHttp || anonymousBrowserChallenge) ||
       (origin !== base.origin && origin !== base.origin + "/")) {
     throw new IdentityClientError(0, "IDENTITY_ENDPOINT_UNSAFE");
   }
@@ -319,7 +348,7 @@ export async function ownerRequest(
   if (sessionContext !== undefined && (path !== identityOperations.revokePersistentIdentitySession.path || (method !== "DELETE" && method !== "POST"))) {
     throw new IdentityClientError(400, "INVALID_REQUEST");
   }
-  const target = endpoint(baseUrl, path);
+  const target = endpoint(baseUrl, path, method, bearer);
   const lifetime = new AbortController();
   const budget = requestBudget(method, path, cleanup);
   const scope: RequestScope = {

@@ -83,6 +83,24 @@ test("isolated browser session origins reject endpoint aliases and unusable list
   assert.equal(isolatedIdentityBrowserOrigins(browser, browser), null);
 });
 
+test("role-specific browser hosts accept the exact distinct Identity origin without admitting native storage", () => {
+  const owner = "http://identity.bthwani.localhost:3211";
+  for (const role of ["customer", "merchant", "captain"]) {
+    const browser = "http://" + role + ".bthwani.localhost:8081";
+    assert.deepEqual(isolatedIdentityBrowserOrigins(browser, owner), { browser, identity: owner });
+    assert.equal(isolatedIdentityStorageOrigin(browser), null);
+    assert.equal(isolatedIdentityBrowserOrigins(browser, "http://localhost:3211"), null);
+    assert.equal(isolatedIdentityBrowserOrigins(browser, owner + "/"), null);
+    assert.equal(isolatedIdentityBrowserOrigins(browser, "http://dsh.bthwani.localhost:3211"), null);
+  }
+  for (const browser of ["http://localhost:8081", "http://operator.bthwani.localhost:13000",
+    "http://unknown.bthwani.localhost:8081", "http://customer.bthwani.localhost:3211",
+    "http://customer.bthwani.localhost:08081", "https://customer.bthwani.localhost:8081",
+    "http://customer.bthwani.localhost.evil.invalid:8081"]) {
+    assert.equal(isolatedIdentityBrowserOrigins(browser, owner), null);
+  }
+  assert.equal(isolatedIdentityStorageOrigin(owner), null);
+});
 test("canonical cookie binding rejects aliases, mixed actors and non-text values", () => {
   const origin = "http://127.0.0.1:3211";
   const token = Buffer.alloc(32, 11).toString("base64url");
