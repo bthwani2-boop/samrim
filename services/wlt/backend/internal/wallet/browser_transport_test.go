@@ -268,3 +268,199 @@ func TestIsolatedBrowserWalletGrantsUseExactRouteRoleAndRecheck(t *testing.T) {
 		}
 	}
 }
+
+// Exercise every currently mounted private WLT operation against each
+// direct browser role. Preflight never grants authority; the exact origin
+// rejects native bearers as well as unrelated financial resources.
+func TestDirectBrowserRoleRouteMatrix(t *testing.T) {
+	origins := []string{
+		"http://customer.bthwani.localhost:8081",
+		"http://captain.bthwani.localhost:8083",
+		"http://merchant.bthwani.localhost:8082",
+		"http://localhost:13000",
+	}
+	routes := []struct {
+		role         int
+		method, path string
+	}{
+		{0, "GET", "/v1/wallets/me"},
+		{0, "GET", "/v1/wallets/me/transactions"},
+		{0, "GET", "/v1/wallets/me/order-payment-allocations/checkout-0001"},
+		{1, "GET", "/v1/captains/me/personal-funding"},
+		{1, "GET", "/v1/captains/me/personal-funding/transactions"},
+		{2, "GET", "/v1/merchants/stores/store-a/commercial-agreement"},
+		{2, "POST", merchantDecisionPath},
+		{3, "GET", "/v1/operators/stores/store-a/commercial-agreement"},
+		{3, "POST", proposalPath},
+		{3, "POST", financeDecisionPath},
+	}
+	h, err := NewHandler(new(sql.DB), "http://127.0.0.1:1", "http://127.0.0.1:2", false, nil, strings.Join(origins, ","), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, origin := range origins {
+		for _, route := range routes {
+			t.Run(origin+"/"+route.method+route.path, func(t *testing.T) {
+				for _, mode := range []string{"preflight", "missing", "native", "cookie"} {
+					method := route.method
+					if mode == "preflight" {
+						method = "OPTIONS"
+					}
+					r := httptest.NewRequest(method, route.path, nil)
+					r.Header.Set("Origin", origin)
+					if mode == "preflight" {
+						r.Header.Set("Access-Control-Request-Method", route.method)
+						r.Header.Set("Access-Control-Request-Headers", "authorization,content-type")
+					}
+					if mode == "native" {
+						r.Header.Set("Authorization", "Bearer "+strings.Repeat("A", 43))
+					}
+					if mode == "cookie" {
+						r.Header.Set("Cookie", "synthetic=value")
+					}
+					rec := httptest.NewRecorder()
+					h.ServeHTTP(rec, r)
+					want, allow := 403, ""
+					if i == route.role && mode != "cookie" {
+						want, allow = 401, origin
+						if mode == "preflight" {
+							want = 204
+						}
+					}
+					if rec.Code != want || rec.Header().Get("Access-Control-Allow-Origin") != allow || rec.Header().Get("Access-Control-Allow-Credentials") != "" {
+						t.Fatalf("%s: status=%d expected=%d headers=%v", mode, rec.Code, want, rec.Header())
+					}
+				}
+			})
+		}
+	}
+}
+
+// The Operator's original relying-party origin may invoke only the three
+// Finance routes, and the receiving owner still verifies each grant and
+// distinct DSH standing. These executor callbacks prove dispatch, not SQL.
+func TestDirectOperatorBrowserAgreementGrants(t *testing.T) {
+	const origin = "http://localhost:13000"
+	grant := "Bearer " + strings.Repeat("A", 91)
+	delegated := "B" + strings.Repeat("A", 90)
+	for _, op := range []struct {
+		operation          agreementOperation
+		method, path, body string
+	}{
+		{financeReview, "GET", "/v1/operators/stores/store-a/commercial-agreement", ""},
+		{financeProposal, "POST", proposalPath, proposalBody},
+		{financeDecision, "POST", financeDecisionPath, strings.Replace(validDecisionBody, "ACCEPTED", "FINANCE_APPROVED", 1)},
+	} {
+		for _, mode := range []string{"admitted", "revoked", "wrong-operation", "permission-denied", "foreign-origin"} {
+			t.Run(string(op.operation)+"/"+mode, func(t *testing.T) {
+				checks, standings, effects := 0, 0, 0
+				peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					w.Header().Set("Cache-Control", "no-store")
+					switch r.URL.Path {
+					case "/v1/internal/browser/owner-session":
+						checks++
+						if r.Header.Get("Authorization") != grant || r.Header.Get("X-Bthwani-Owner-Operation") != string(op.operation) {
+							t.Error("incorrect Finance grant")
+						}
+						if mode == "wrong-operation" || (mode == "revoked" && checks > 1) {
+							writeIdentityRejectionFixture(w, 401)
+							return
+						}
+						if mode == "permission-denied" {
+							w.WriteHeader(403)
+							fmt.Fprint(w, "{\"error\":\"FORBIDDEN\"}")
+							return
+						}
+						fmt.Fprintf(w, "{\"actorId\":\"operator-one\",\"role\":\"operator\",\"permission\":\"finance\",\"sessionExpiresAt\":%q,\"standingGrant\":%q}", time.Now().Add(20*time.Second).UTC().Format(time.RFC3339Nano), delegated)
+					case "/v1/operators/stores/store-a/financial-standing":
+						standings++
+						if r.Header.Get("Authorization") != "Bearer "+delegated || r.Header.Get("X-Bthwani-Owner-Operation") != "" {
+							t.Error("incorrect delegated standing")
+						}
+						fmt.Fprint(w, "{\"actorId\":\"operator-one\",\"storeId\":\"store-a\",\"relation\":\"DIRECT\",\"ownerActorId\":\"merchant-one\"}")
+					default:
+						t.Error("unexpected owner route")
+						w.WriteHeader(404)
+					}
+				}))
+				defer peer.Close()
+				peers, err := newAgreementPeers(peer.URL, peer.URL, false)
+				if err != nil {
+					t.Fatal(err)
+				}
+				mux, err := newHandlerWithPeers(peers, nil, nil, func(_ context.Context, store string) (agreementResult, error) {
+					effects++
+					if store != "store-a" {
+						t.Fatal("foreign Store")
+					}
+					return agreementResult{StoreID: store}, nil
+				}, nil, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				verify := func(ctx context.Context, token, store string, operation agreementOperation) error {
+					authority, err := agreementCommandAuthority(peers, token, store, operation)
+					if err != nil {
+						return err
+					}
+					actor, standing, err := authority.current(ctx)
+					if err != nil {
+						return err
+					}
+					if actor.ActorID != "operator-one" || standing.StoreID != "store-a" || standing.OwnerActorID != "merchant-one" {
+						t.Fatal("foreign authority")
+					}
+					effects++
+					return nil
+				}
+				mountAgreementCommandRoutes(mux, nil, func(ctx context.Context, token string, d AgreementDecision) (string, error) {
+					if err := verify(ctx, token, d.StoreID, financeDecision); err != nil {
+						return "", err
+					}
+					return "RECORDED", nil
+				}, func(ctx context.Context, token string, p AgreementProposal) (AgreementProposalReceipt, error) {
+					if err := verify(ctx, token, p.StoreID, financeProposal); err != nil {
+						return AgreementProposalReceipt{}, err
+					}
+					return AgreementProposalReceipt{Version: p.ExpectedVersion + 1}, nil
+				})
+				origins, err := parseBrowserOrigins(origin + ",http://merchant.bthwani.localhost:8082")
+				if err != nil {
+					t.Fatal(err)
+				}
+				r := httptest.NewRequest(op.method, op.path, strings.NewReader(op.body))
+				if op.method == "POST" {
+					r.Header.Set("Content-Type", "application/json")
+				}
+				r.Header.Set("Authorization", grant)
+				r.Header.Set("Origin", origin)
+				if mode == "foreign-origin" {
+					r.Header.Set("Origin", "http://merchant.bthwani.localhost:8082")
+				}
+				rec := httptest.NewRecorder()
+				walletTransport(mux, origins).ServeHTTP(rec, r)
+				want := 200
+				switch mode {
+				case "revoked", "wrong-operation":
+					want = 401
+				case "permission-denied", "foreign-origin":
+					want = 403
+				}
+				if rec.Code != want {
+					t.Fatalf("status=%d want=%d: %s", rec.Code, want, rec.Body.String())
+				}
+				if mode == "admitted" {
+					if effects != 1 || checks < 2 || standings < 1 {
+						t.Fatalf("effect=%d checks=%d standing=%d", effects, checks, standings)
+					}
+				} else if effects != 0 {
+					t.Fatal("denied authority reached financial executor")
+				}
+				if mode == "foreign-origin" && checks != 0 {
+					t.Fatal("foreign transport reached Identity")
+				}
+			})
+		}
+	}
+}

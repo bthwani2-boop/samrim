@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"net/http"
-	"strings"
 	"time"
 )
 
@@ -93,8 +92,8 @@ func NewHandler(db *sql.DB, identityOrigin, dshOrigin string, containerMode bool
 		return nil, err
 	}
 	requiresGrantVerifier := false
-	for origin := range origins {
-		if strings.Contains(origin, ".bthwani.localhost:") {
+	for _, role := range origins {
+		if role != browserLegacy {
 			requiresGrantVerifier = true
 		}
 	}

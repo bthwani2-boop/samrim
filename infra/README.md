@@ -107,10 +107,10 @@ the existing isolated native HTTP contracts `http://identity:3302` and
 `http://dsh:8080`. WLT browser owner grants are verified only through the
 private Identity TLS listener at `https://identity:3343`. Configure the
 approved public Identity verifier CA (or explicit certificate trust anchor)
-in `WLT_IDENTITY_GRANT_CA_PEM` before admitting isolated browser aliases
+in `WLT_IDENTITY_GRANT_CA_PEM` before admitting direct browser origins (including the original Operator relying-party origin)
 through `WLT_BROWSER_ORIGINS`. Never supply a private key or mount another
 owner's private trust volume into WLT. Empty trust disables container grant
-verification and rejects startup with isolated browser aliases; no HTTP
+verification and rejects startup with direct browser origins; no HTTP
 fallback is allowed. Do not publish the database or private verifier.
 
 The daily `pnpm dev` entrypoint uses [one local connection integration](../tools/dev/live-development.ps1) to observe native application and Chrome listeners and restore lost SSH and ADB connectivity while running. It does not start application servers, open browser pages, foreground Android activities or replay application launch requests on reconnect. Native workspace commands and platform tools own on-demand execution and Fast Refresh. It reuses admitted healthy containers, resumes stopped existing containers when no Watch owns a possible recreation, and reuses or launches one native Watch. Provisioning, incompatible changes and missed edits remain explicit owner operations. Stop the connection integration and Watch before maintenance.

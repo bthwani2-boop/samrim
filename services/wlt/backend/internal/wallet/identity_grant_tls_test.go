@@ -56,6 +56,8 @@ func TestContainerBrowserGrantTrustAdmission(t *testing.T) {
 		{"container customer without trust", "http://customer.bthwani.localhost:8081", "", true, false},
 		{"container merchant without trust", "http://merchant.bthwani.localhost:8082", "", true, false},
 		{"container captain without trust", "http://captain.bthwani.localhost:8083", "", true, false},
+		{"container Operator without trust", "http://localhost:13000", "", true, false},
+		{"container Operator trusted", "http://localhost:13000", ca, true, true},
 		{"container trusted aliases", "http://customer.bthwani.localhost:8081,http://merchant.bthwani.localhost:8082,http://captain.bthwani.localhost:8083", ca, true, true},
 		{"container malformed trust", "http://customer.bthwani.localhost:8081", "invalid", true, false},
 		{"container extra material", "http://customer.bthwani.localhost:8081", ca + ca, true, false},

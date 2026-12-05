@@ -29,7 +29,7 @@ development database. This does not admit production or additional write roles.
 | WLT_IDENTITY_ORIGIN | Explicit admitted HTTP loopback origin | http://identity:3302 |
 | WLT_DSH_ORIGIN | Required admitted HTTP loopback origin | http://dsh:8080 |
 | WLT_BROWSER_ORIGINS | Default empty; comma-separated exact HTTP loopback origins with explicit nondefault ports | Same; explicitly configured only |
-| WLT_IDENTITY_GRANT_CA_PEM | Must be empty | Explicit public Identity verifier trust anchor (single PEM certificate); required for isolated browser aliases |
+| WLT_IDENTITY_GRANT_CA_PEM | Must be empty | Explicit public Identity verifier trust anchor (single PEM certificate); required for direct browser origins including http://localhost:13000 |
 
 The database URL must use the postgres scheme, the exact runtime role and
 database, and the query sslmode=disable. This is an isolated network
