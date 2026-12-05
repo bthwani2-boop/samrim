@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/browseraccess"
 	"math"
 	"net/http"
 	"regexp"
@@ -433,8 +434,7 @@ func NewMerchantRegistrationHandler(service *MerchantStoreRegistrar) http.Handle
 	})
 	mux.HandleFunc("POST /v1/stores", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		if r.URL.RawQuery != "" || r.Header.Get("Origin") != "" ||
-			r.Header.Get("Sec-Fetch-Site") == "cross-site" {
+		if r.URL.RawQuery != "" || !browseraccess.NativeOrAdmitted(r) {
 			writeRegistrationFailure(w, ErrForbidden)
 			return
 		}

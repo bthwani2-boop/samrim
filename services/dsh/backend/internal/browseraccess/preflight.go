@@ -20,6 +20,15 @@ func Origin(r *http.Request, origins map[string]bool) string {
 	return ""
 }
 
+// MuxAllowsMethod uses the actual method-qualified native route registration,
+// not an executed handler or implicit HEAD/redirect/fallback route.
+func MuxAllowsMethod(mux *http.ServeMux, r *http.Request, method string) bool {
+	probe := r.Clone(r.Context())
+	probe.Method = method
+	_, pattern := mux.Handler(probe)
+	return strings.HasPrefix(pattern, method+" ")
+}
+
 // Preflight admits the credential-free, bodyless CORS request representation.
 // The caller supplies its own allowed header names and verifies the actual
 // mounted route/method before granting CORS. Never dispatch an owner command.

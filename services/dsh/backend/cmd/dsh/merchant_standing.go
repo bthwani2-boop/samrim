@@ -3,6 +3,7 @@ package main
 import (
 	"database/sql"
 	"fmt"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/browseraccess"
 	"net/http"
 	"os"
 
@@ -13,7 +14,7 @@ import (
 
 const isolatedDSHVerifierURL = "https://identity:3343"
 
-func isolatedMerchantStandingHandler(db *sql.DB, schema, listen string, existing http.Handler) (http.Handler, error) {
+func isolatedMerchantStandingHandler(db *sql.DB, schema, listen string, existing http.Handler, origins map[string]bool) (http.Handler, error) {
 	if os.Getenv("DSH_ENABLE_ISOLATED_MERCHANT_STANDING") != "true" {
 		return existing, nil
 	}
@@ -82,7 +83,11 @@ func isolatedMerchantStandingHandler(db *sql.DB, schema, listen string, existing
 	if err != nil {
 		return nil, err
 	}
-	routes.Handle("/v1/stores/{storeID}/catalog-imports/{runID}", importer)
+	const importPath = "/v1/stores/{storeID}/catalog-imports/{runID}"
+	for _, method := range []string{http.MethodGet, http.MethodPut, http.MethodPatch} {
+		routes.Handle(method+" "+importPath, importer)
+	}
+	routes.Handle(importPath, importer)
 	registration := storeavailability.NewMerchantRegistrationHandler(registrar)
 	routes.Handle("GET /v1/stores/registration-options", registration)
 	routes.Handle("GET /v1/store-registration-receipts/{operationID}", registration)
@@ -106,5 +111,5 @@ func isolatedMerchantStandingHandler(db *sql.DB, schema, listen string, existing
 	routes.Handle("PATCH "+policyPath, operatorRegistrationPolicy)
 	routes.Handle("GET "+policyPath+"/history", operatorRegistrationPolicy)
 	routes.Handle("/", existing)
-	return routes, nil
+	return browseraccess.PrivateMux(routes, origins), nil
 }

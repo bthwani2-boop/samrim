@@ -56,7 +56,7 @@ func TestCustomerCartDockerOptInRequiresIsolatedContainerAndOwner(t *testing.T) 
 	for _, flag := range []string{"", "false"} {
 		t.Run("disabled="+flag, func(t *testing.T) {
 			t.Setenv("DSH_ENABLE_ISOLATED_CUSTOMER_CART", flag)
-			h, err := isolatedCustomerCartHandler(nil, "dsh", ":8080", public)
+			h, err := isolatedCustomerCartHandler(nil, "dsh", ":8080", public, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -92,7 +92,7 @@ func TestCustomerCartDockerOptInRequiresIsolatedContainerAndOwner(t *testing.T) 
 			if tc.name == "untrusted Docker verifier" {
 				t.Setenv("DSH_IDENTITY_VERIFIER_URL", "https://outside.example")
 			}
-			h, err := isolatedCustomerCartHandler(db, tc.schema, tc.addr, public)
+			h, err := isolatedCustomerCartHandler(db, tc.schema, tc.addr, public, nil)
 			if !tc.allowed {
 				if err == nil || h != nil {
 					t.Fatal("unsafe Cart/Orders opt-in accepted")
@@ -256,7 +256,7 @@ func TestCustomerCartContainerRejectsUnverifiedDatabaseTransport(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("DSH_DB_HOST", tc.host)
 			t.Setenv("REF_POSTGRES_DB", tc.database)
-			h, err := isolatedCustomerCartHandler(db, "dsh_test_cart", "0.0.0.0:8080", fallback)
+			h, err := isolatedCustomerCartHandler(db, "dsh_test_cart", "0.0.0.0:8080", fallback, nil)
 			if h != nil || err == nil {
 				t.Fatal("unverified database transport admitted cart, address and favorite routes")
 			}

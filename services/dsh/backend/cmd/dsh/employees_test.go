@@ -19,7 +19,7 @@ import (
 func TestEmployeeDirectoryExplicitIsolatedTransport(t *testing.T) {
 	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTeapot) })
 	t.Setenv("DSH_ENABLE_ISOLATED_EMPLOYEES", "false")
-	h, err := isolatedEmployeeHandler(t.Context(), nil, "dsh", "0.0.0.0:8080", next)
+	h, err := isolatedEmployeeHandler(t.Context(), nil, "dsh", "0.0.0.0:8080", next, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,7 +59,7 @@ func TestEmployeeDirectoryExplicitIsolatedTransport(t *testing.T) {
 			t.Setenv("REF_POSTGRES_DB", tc.database)
 			// No live database is supplied. An admitted transport must still fail
 			// independently at the owner's mandatory database/Identity readiness guard.
-			_, err := isolatedEmployeeHandler(t.Context(), nil, tc.schema, tc.listen, next)
+			_, err := isolatedEmployeeHandler(t.Context(), nil, tc.schema, tc.listen, next, nil)
 			const ownerGuard = "employee directory requires an isolated DSH schema and Identity"
 			if err == nil {
 				t.Fatal("nil database was admitted")
@@ -107,7 +107,7 @@ func TestEmployeeDirectoryMountPostgres(t *testing.T) {
 	fallback := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTeapot) })
 	t.Setenv("DSH_ENABLE_ISOLATED_EMPLOYEES", "true")
 	t.Setenv("DSH_IDENTITY_VERIFIER_URL", "http://127.0.0.1:3302")
-	if _, err := isolatedEmployeeHandler(t.Context(), db, schema, "127.0.0.1:8080", fallback); err == nil || err.Error() != "isolated employee directory migration unavailable" {
+	if _, err := isolatedEmployeeHandler(t.Context(), db, schema, "127.0.0.1:8080", fallback, nil); err == nil || err.Error() != "isolated employee directory migration unavailable" {
 		t.Fatalf("missing owner baseline accepted: %v", err)
 	}
 	if err := owner.BootstrapFresh(t.Context(), filepath.Join("..", "..", "..", "database", "schema")); err != nil {
@@ -118,7 +118,7 @@ func TestEmployeeDirectoryMountPostgres(t *testing.T) {
 	if _, err := db.ExecContext(t.Context(), "ALTER TABLE "+schema+".employees RENAME COLUMN job_title TO unavailable_job_title"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := isolatedEmployeeHandler(t.Context(), db, schema, "127.0.0.1:8080", fallback); err == nil {
+	if _, err := isolatedEmployeeHandler(t.Context(), db, schema, "127.0.0.1:8080", fallback, nil); err == nil {
 		t.Error("employee directory admitted a baseline missing the job title column")
 	}
 	if err := verifyConfiguredEmployeeStorage(t.Context(), db, schema); err == nil {
@@ -132,19 +132,49 @@ func TestEmployeeDirectoryMountPostgres(t *testing.T) {
 	}
 	// A valid loopback listener does not permit an invalid Identity origin.
 	t.Setenv("DSH_IDENTITY_VERIFIER_URL", "http://outside.invalid")
-	if _, err := isolatedEmployeeHandler(t.Context(), db, schema, "127.0.0.1:8080", fallback); !errors.Is(err, identityaccess.ErrInvalidOrigin) {
+	if _, err := isolatedEmployeeHandler(t.Context(), db, schema, "127.0.0.1:8080", fallback, nil); !errors.Is(err, identityaccess.ErrInvalidOrigin) {
 		t.Fatalf("invalid Identity origin accepted: %v", err)
 	}
 	t.Setenv("DSH_IDENTITY_VERIFIER_URL", "http://127.0.0.1:3302")
-	h, err := isolatedEmployeeHandler(t.Context(), db, schema, "127.0.0.1:8080", fallback)
+	const browser = "http://localhost:8082"
+	h, err := isolatedEmployeeHandler(t.Context(), db, schema, "127.0.0.1:8080", fallback, map[string]bool{browser: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	const id = "00000000-0000-4000-8000-000000000001"
+	for _, root := range []string{"/v1/operators/employees", "/v1/stores/store-a/employees"} {
+		for _, route := range []struct{ method, path string }{
+			{"GET", root}, {"POST", root}, {"GET", root + "/" + id}, {"PATCH", root + "/" + id},
+			{"GET", root + "/" + id + "/registration-audit"}, {"GET", root + "/" + id + "/profile-changes"},
+		} {
+			for _, origin := range []string{browser, "http://foreign.invalid"} {
+				req := httptest.NewRequest(http.MethodOptions, route.path, nil)
+				req.Header.Set("Origin", origin)
+				req.Header.Set("Access-Control-Request-Method", route.method)
+				req.Header.Set("Access-Control-Request-Headers", "authorization, content-type")
+				w := httptest.NewRecorder()
+				h.ServeHTTP(w, req)
+				if origin == browser {
+					if w.Code != 204 || w.Header().Get("Access-Control-Allow-Origin") != browser ||
+						w.Header().Get("Access-Control-Allow-Methods") != route.method ||
+						w.Header().Get("Access-Control-Allow-Credentials") != "" {
+						t.Fatalf("employee preflight %s %s: %d %v", route.method, route.path, w.Code, w.Header())
+					}
+				} else if w.Code != 403 || w.Header().Get("Access-Control-Allow-Origin") != "" {
+					t.Fatalf("foreign employee preflight: %d %v", w.Code, w.Header())
+				}
+			}
+		}
+	}
 	for _, path := range []string{"/v1/operators/employees", "/v1/operators/employees/" + id, "/v1/operators/employees/" + id + "/registration-audit", "/v1/stores/store-a/employees", "/v1/stores/store-a/employees/" + id, "/v1/stores/store-a/employees/" + id + "/registration-audit"} {
 		t.Run(path, func(t *testing.T) {
 			w := httptest.NewRecorder()
-			h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
+			req := httptest.NewRequest(http.MethodGet, path, nil)
+			req.Header.Set("Origin", browser)
+			h.ServeHTTP(w, req)
+			if w.Header().Get("Access-Control-Allow-Origin") != browser || w.Header().Get("Access-Control-Allow-Credentials") != "" {
+				t.Fatal("employee owner lost browser rejection envelope")
+			}
 			if w.Code != http.StatusUnauthorized || w.Header().Get("Cache-Control") != "no-store" {
 				t.Fatalf("unprotected route: %d %v", w.Code, w.Header())
 			}

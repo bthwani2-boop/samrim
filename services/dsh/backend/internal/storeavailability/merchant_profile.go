@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/browseraccess"
 	"net/http"
 	"strings"
 	"time"
@@ -190,7 +191,7 @@ func NewMerchantStoreProfileHandler(service *MerchantStoreRegistrar) http.Handle
 		}
 
 		storeID := r.PathValue("storeID")
-		if !publicid.Valid(storeID) || r.URL.RawQuery != "" || r.URL.ForceQuery || r.Header.Get("Origin") != "" || r.Header.Get("Sec-Fetch-Site") == "cross-site" ||
+		if !publicid.Valid(storeID) || r.URL.RawQuery != "" || r.URL.ForceQuery || !browseraccess.NativeOrAdmitted(r) ||
 			(r.Method == http.MethodGet && (r.ContentLength != 0 || len(r.TransferEncoding) != 0)) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"code": "INVALID_STORE_PROFILE"})
 			return

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/browseraccess"
 	"math"
 	"net/http"
 	"net/url"
@@ -182,7 +183,7 @@ func (h *Handler) getAddress(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) saveAddress(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("addressID")
 	if !addressIDRule.MatchString(id) || r.URL.RawQuery != "" || r.URL.ForceQuery ||
-		r.Header.Get("Origin") != "" || r.Header.Get("Sec-Fetch-Site") == "cross-site" {
+		!browseraccess.NativeOrAdmitted(r) {
 		fail(w, 400, "INVALID_REQUEST")
 		return
 	}

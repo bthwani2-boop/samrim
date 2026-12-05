@@ -3,6 +3,7 @@ package main
 import (
 	"database/sql"
 	"fmt"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/browseraccess"
 	"net"
 	"net/http"
 	"os"
@@ -40,7 +41,7 @@ func isolatedCaptainStandingHandler(db *sql.DB, schema string, next http.Handler
 		return nil, err
 	}
 	handler := captainstanding.NewHTTPHandler(captainstanding.NewService(identity, repo))
-	private := privateOwnerCORS(handler, origins)
+	private := browseraccess.Private(handler, origins)
 	mux := http.NewServeMux()
 	notificationIdentity, err := identityaccess.NewIdentitySessionHTTP(os.Getenv("DSH_IDENTITY_VERIFIER_URL"))
 	if err != nil {
@@ -50,7 +51,7 @@ func isolatedCaptainStandingHandler(db *sql.DB, schema string, next http.Handler
 	if err != nil {
 		return nil, err
 	}
-	inbox := privateOwnerCORS(notifications.NewHandler(notificationIdentity, notificationStore), origins)
+	inbox := browseraccess.Private(notifications.NewHandler(notificationIdentity, notificationStore), origins)
 	mux.Handle(notifications.InboxPath, inbox)
 	mux.Handle(notifications.InboxPath+"/", inbox)
 	// One-way public intake is an independent, explicit isolated opt-in.
@@ -60,7 +61,7 @@ func isolatedCaptainStandingHandler(db *sql.DB, schema string, next http.Handler
 		if err != nil {
 			return nil, err
 		}
-		interest := privateOwnerCORS(
+		interest := browseraccess.Private(
 			captainstanding.NewInterestHTTPHandler(captainstanding.NewInterestService(identity, interestRepo)), origins)
 		mux.Handle(captainstanding.CaptainInterestPath, interest)
 		mux.Handle(captainstanding.OperatorCaptainInterestPath, interest)

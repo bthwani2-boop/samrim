@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/browseraccess"
 	"log"
 	"net"
 	"net/http"
@@ -79,9 +80,10 @@ func isolatedStoreAvailabilityHandler(db *sql.DB, schema string, public http.Han
 		return nil, err
 	}
 	mux := http.NewServeMux()
-	mux.Handle("/v1/stores/", privateOwnerCORS(private, allowedOrigins))
-	mux.Handle("/v1/operators/cities/", privateOwnerCORS(policyRead, allowedOrigins))
-	mux.Handle("/v1/operators/stores/{storeID}/financial-standing", storeavailability.NewOperatorFinancialStandingHandler(identity, grants))
+	mux.Handle("/v1/stores/", browseraccess.Private(private, allowedOrigins))
+	mux.Handle("/v1/operators/cities/", browseraccess.Private(policyRead, allowedOrigins))
+	const financialStandingPath = "/v1/operators/stores/{storeID}/financial-standing"
+	mux.Handle(financialStandingPath, browseraccess.PrivateReadRoute(financialStandingPath, storeavailability.NewOperatorFinancialStandingHandler(identity, grants), allowedOrigins))
 	mux.Handle("/", public)
 	return mux, nil
 }
@@ -90,7 +92,7 @@ func isolatedStoreAvailabilityHandler(db *sql.DB, schema string, public http.Han
 // exposed only on verified development loopback (including host-only Docker
 // publishing) with the same current Identity session verifier.
 // No Cart request is an Order, checkout or financial mutation.
-func isolatedCustomerCartHandler(db *sql.DB, schema, address string, public http.Handler) (http.Handler, error) {
+func isolatedCustomerCartHandler(db *sql.DB, schema, address string, public http.Handler, origins map[string]bool) (http.Handler, error) {
 	if os.Getenv("DSH_ENABLE_ISOLATED_CUSTOMER_CART") != "true" {
 		return public, nil
 	}
@@ -107,16 +109,17 @@ func isolatedCustomerCartHandler(db *sql.DB, schema, address string, public http
 		return nil, err
 	}
 	mux := http.NewServeMux()
-	mux.Handle("/v1/customers/me/multi-store-checkouts/", cart)
-	mux.Handle(orders.PreparationPath, orders.NewPreparationHandler(db, schema, identity))
-	mux.Handle(orders.CustomerDirectoryPath, orders.NewCustomerDirectoryHandler(db, schema, identity))
-	mux.Handle(orders.MerchantDirectoryPath, orders.NewMerchantDirectoryHandler(db, schema, identity))
-	mux.Handle("/v1/carts", cart)
-	mux.Handle("/v1/carts/", cart)
-	mux.Handle("/v1/customers/me/favorite-stores", cart)
-	mux.Handle("/v1/customers/me/favorite-stores/", cart)
-	mux.Handle("/v1/addresses", cart)
-	mux.Handle("/v1/addresses/", cart)
+	privateCart := browseraccess.Private(cart, origins)
+	mux.Handle("/v1/customers/me/multi-store-checkouts/", privateCart)
+	mux.Handle(orders.PreparationPath, browseraccess.PrivateReadRoute(orders.PreparationPath, orders.NewPreparationHandler(db, schema, identity), origins))
+	mux.Handle(orders.CustomerDirectoryPath, browseraccess.PrivateReadRoute(orders.CustomerDirectoryPath, orders.NewCustomerDirectoryHandler(db, schema, identity), origins))
+	mux.Handle(orders.MerchantDirectoryPath, browseraccess.PrivateReadRoute(orders.MerchantDirectoryPath, orders.NewMerchantDirectoryHandler(db, schema, identity), origins))
+	mux.Handle("/v1/carts", privateCart)
+	mux.Handle("/v1/carts/", privateCart)
+	mux.Handle("/v1/customers/me/favorite-stores", privateCart)
+	mux.Handle("/v1/customers/me/favorite-stores/", privateCart)
+	mux.Handle("/v1/addresses", privateCart)
+	mux.Handle("/v1/addresses/", privateCart)
 	mux.Handle("/", public)
 	return mux, nil
 }
@@ -352,15 +355,15 @@ func runDSH(ctx context.Context, mode, seedProfile string) error {
 		if err != nil {
 			return fmt.Errorf("DSH protected Captain standing cannot start: %w", err)
 		}
-		handler, err = isolatedMerchantStandingHandler(db, schema, addr, handler)
+		handler, err = isolatedMerchantStandingHandler(db, schema, addr, handler, origins)
 		if err != nil {
 			return fmt.Errorf("DSH protected Merchant standing cannot start: %w", err)
 		}
-		handler, err = isolatedCustomerCartHandler(db, schema, addr, handler)
+		handler, err = isolatedCustomerCartHandler(db, schema, addr, handler, origins)
 		if err != nil {
 			return fmt.Errorf("DSH Customer Cart cannot start: %w", err)
 		}
-		handler, err = isolatedEmployeeHandler(startup, db, schema, addr, handler)
+		handler, err = isolatedEmployeeHandler(startup, db, schema, addr, handler, origins)
 		if err != nil {
 			return fmt.Errorf("DSH employee directory cannot start: %w", err)
 		}

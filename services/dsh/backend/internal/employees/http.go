@@ -12,6 +12,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/browseraccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerschema"
@@ -72,6 +73,20 @@ func (a employeeAccess) confirmHTTP(w http.ResponseWriter, r *http.Request) bool
 	return true
 }
 
+type employeeHTTPHandler struct {
+	mux *http.ServeMux
+}
+
+func (h *employeeHTTPHandler) AllowsMethod(r *http.Request, method string) bool {
+	return browseraccess.MuxAllowsMethod(h.mux, r, method)
+}
+
+func (h *employeeHTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	h.mux.ServeHTTP(w, r)
+}
+
 func NewHandler(ctx context.Context, db *sql.DB, schema string, identity identitySessions) (http.Handler, error) {
 	if db == nil || !ownerschema.Isolated(schema) || identity == nil {
 		return nil, errors.New("employee directory requires an isolated DSH schema and Identity")
@@ -124,11 +139,7 @@ func NewHandler(ctx context.Context, db *sql.DB, schema string, identity identit
 		mux.HandleFunc("PATCH "+route.root+"/{id}", authorize(route.merchant, employeeAccess.changeProfile))
 		mux.HandleFunc("POST "+route.root, authorize(route.merchant, employeeAccess.register))
 	}
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		mux.ServeHTTP(w, r)
-	}), nil
+	return &employeeHTTPHandler{mux: mux}, nil
 }
 
 // All directory reads reject content. Only list admits query selectors.

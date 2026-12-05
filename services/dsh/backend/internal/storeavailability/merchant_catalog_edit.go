@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/browseraccess"
 	"net/http"
 	"strconv"
 	"strings"
@@ -204,7 +205,7 @@ func NewMerchantCatalogEditHandler(service *MerchantStoreRegistrar) (http.Handle
 		if !publicid.Valid(r.PathValue("storeID")) ||
 			!publicid.Valid(r.PathValue("offerID")) ||
 			r.URL.RawQuery != "" || r.URL.ForceQuery ||
-			r.Header.Get("Origin") != "" || r.Header.Get("Sec-Fetch-Site") == "cross-site" {
+			!browseraccess.NativeOrAdmitted(r) {
 			writeRegistrationFailure(w, ErrRegistrationInvalid)
 			return
 		}

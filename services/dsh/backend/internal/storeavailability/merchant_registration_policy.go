@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/browseraccess"
 	"net/http"
 	"strings"
 	"time"
@@ -282,7 +283,7 @@ func NewStoreRegistrationPolicyHandler(s *MerchantStoreRegistrar) (http.Handler,
 		if !ok {
 			return
 		}
-		if r.Header.Get("Origin") != "" || r.Header.Get("Sec-Fetch-Site") == "cross-site" {
+		if !browseraccess.NativeOrAdmitted(r) {
 			writeFailure(w, ErrForbidden)
 			return
 		}

@@ -1,0 +1,143 @@
+package browseraccess
+
+import (
+	"context"
+	"net/http"
+	"path"
+	"strings"
+)
+
+// Browser admission is transport metadata local to this DSH request, never
+// actor authority. Only Private creates it, after checking the owner route
+// and the explicitly configured origin.
+type admissionKey struct{}
+type admission struct {
+	origin string
+	method string
+	target string
+}
+
+// NativeOrAdmitted replaces the domain-specific BFF-only origin guards.
+// An unmounted domain handler still fails closed for browser requests.
+// No request header can manufacture this request-scoped admission.
+func NativeOrAdmitted(r *http.Request) bool {
+	origins := r.Header.Values("Origin")
+	site := r.Header.Values("Sec-Fetch-Site")
+	if len(site) > 1 {
+		return false
+	}
+	if len(origins) == 0 {
+		return len(site) == 0 || !strings.EqualFold(site[0], "cross-site")
+	}
+	value, ok := r.Context().Value(admissionKey{}).(admission)
+	return ok && len(origins) == 1 && origins[0] == value.origin &&
+		r.Method == value.method && r.URL.RequestURI() == value.target &&
+		len(r.Header.Values("Cookie")) == 0
+}
+
+type ownerRouteAdmission interface {
+	AllowsMethod(*http.Request, string) bool
+}
+
+var privateMethods = [...]string{http.MethodGet, http.MethodPost, http.MethodPatch, http.MethodPut}
+
+// Determine admission from the actual mounted routes, never by executing an
+// owner handler. Implicit HEAD, unsupported methods and fallbacks are denied.
+func admitsOwnerMethod(next http.Handler, r *http.Request, method string) bool {
+	switch method {
+	case http.MethodGet, http.MethodPost, http.MethodPatch, http.MethodPut:
+	default:
+		return false
+	}
+	switch owner := next.(type) {
+	case *http.ServeMux:
+		return MuxAllowsMethod(owner, r, method)
+	case ownerRouteAdmission:
+		return owner.AllowsMethod(r, method)
+	default:
+		return false
+	}
+}
+
+// PrivateMux preserves the native fallback's separate policy. Selection is
+// derived solely from the original mux; no second registry or owner relay.
+func PrivateMux(mux *http.ServeMux, origins map[string]bool) http.Handler {
+	private := Private(mux, origins)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, pattern := mux.Handler(r)
+		if pattern != "" && pattern != "/" {
+			private.ServeHTTP(w, r)
+			return
+		}
+		for _, method := range privateMethods {
+			if admitsOwnerMethod(mux, r, method) {
+				private.ServeHTTP(w, r)
+				return
+			}
+		}
+		mux.ServeHTTP(w, r)
+	})
+}
+
+// PrivateReadRoute retains the domain's native method rejection and PathValue
+// behavior. Its explicit GET registration supplies the preflight route.
+func PrivateReadRoute(route string, handler http.Handler, origins map[string]bool) http.Handler {
+	mux := http.NewServeMux()
+	mux.Handle("GET "+route, handler)
+	mux.Handle(route, handler)
+	return Private(mux, origins)
+}
+
+// Private is the owner-local bearer-only browser boundary. It grants no
+// cookie access, actor or resource authority. Domain handlers continue to
+// verify the bearer, current role, operation and resource at the owner.
+func Private(next http.Handler, origins map[string]bool) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		headers := w.Header()
+		headers.Set("Cache-Control", "no-store")
+		headers.Set("Vary", PreflightVary)
+		supplied := r.Header.Values("Origin")
+		requested := r.Header.Values("Access-Control-Request-Method")
+		fields := r.Header.Values("Access-Control-Request-Headers")
+		privateNetwork := r.Header.Values("Access-Control-Request-Private-Network")
+		deny := func() { w.WriteHeader(http.StatusForbidden) }
+
+		if len(supplied) == 0 {
+			if len(requested)+len(fields)+len(privateNetwork) != 0 {
+				deny()
+				return
+			}
+			next.ServeHTTP(w, r)
+			return
+		}
+		origin := Origin(r, origins)
+		if origin == "" || len(r.Header.Values("Cookie")) != 0 || len(privateNetwork) != 0 ||
+			len(r.Header.Values("Sec-Fetch-Site")) > 1 ||
+			r.URL.RawPath != "" || r.URL.Path != path.Clean(r.URL.Path) || r.URL.ForceQuery ||
+			r.URL.Fragment != "" {
+			deny()
+			return
+		}
+		if r.Method == http.MethodOptions {
+			method, ok := Preflight(r, "authorization", "content-type")
+			if !ok || !admitsOwnerMethod(next, r, method) {
+				deny()
+				return
+			}
+			headers.Set("Access-Control-Allow-Origin", origin)
+			headers.Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
+			headers.Set("Access-Control-Allow-Methods", method)
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		if len(requested)+len(fields) != 0 || !admitsOwnerMethod(next, r, r.Method) {
+			deny()
+			return
+		}
+		headers.Set("Access-Control-Allow-Origin", origin)
+		ctx := context.WithValue(r.Context(), admissionKey{}, admission{
+			origin: origin, method: r.Method, target: r.URL.RequestURI(),
+		})
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
+}

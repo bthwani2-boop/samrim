@@ -9,6 +9,7 @@ import (
 	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
 	"errors"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/browseraccess"
 	"io"
 	"net/http"
 	"net/url"
@@ -416,7 +417,7 @@ func NewMerchantCatalogImportHandler(service *MerchantStoreRegistrar) (http.Hand
 			writeRegistrationFailure(w, ErrRegistrationInvalid)
 			return
 		}
-		if r.URL.ForceQuery || r.Header.Get("Origin") != "" || r.Header.Get("Sec-Fetch-Site") == "cross-site" {
+		if r.URL.ForceQuery || !browseraccess.NativeOrAdmitted(r) {
 			writeRegistrationFailure(w, ErrRegistrationInvalid)
 			return
 		}

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/browseraccess"
 	"net/http"
 	"os"
 
@@ -23,7 +24,7 @@ func verifyConfiguredEmployeeStorage(ctx context.Context, db *sql.DB, schema str
 	return nil
 }
 
-func isolatedEmployeeHandler(ctx context.Context, db *sql.DB, schema, listen string, existing http.Handler) (http.Handler, error) {
+func isolatedEmployeeHandler(ctx context.Context, db *sql.DB, schema, listen string, existing http.Handler, origins map[string]bool) (http.Handler, error) {
 	if os.Getenv("DSH_ENABLE_ISOLATED_EMPLOYEES") != "true" {
 		return existing, nil
 	}
@@ -41,12 +42,13 @@ func isolatedEmployeeHandler(ctx context.Context, db *sql.DB, schema, listen str
 		return nil, err
 	}
 	mux := http.NewServeMux()
-	mux.Handle("/v1/operators/employees", handler)
-	mux.Handle("/v1/operators/employees/", handler)
-	mux.Handle("/v1/stores/{storeID}/employees", handler)
-	mux.Handle("/v1/stores/{storeID}/employees/{id}", handler)
-	mux.Handle("/v1/stores/{storeID}/employees/{id}/registration-audit", handler)
-	mux.Handle("/v1/stores/{storeID}/employees/{id}/profile-changes", handler)
+	private := browseraccess.Private(handler, origins)
+	mux.Handle("/v1/operators/employees", private)
+	mux.Handle("/v1/operators/employees/", private)
+	mux.Handle("/v1/stores/{storeID}/employees", private)
+	mux.Handle("/v1/stores/{storeID}/employees/{id}", private)
+	mux.Handle("/v1/stores/{storeID}/employees/{id}/registration-audit", private)
+	mux.Handle("/v1/stores/{storeID}/employees/{id}/profile-changes", private)
 	mux.Handle("/", existing)
 	return mux, nil
 }
