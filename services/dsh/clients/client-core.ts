@@ -15,9 +15,9 @@ export class DshPublicError extends Error {
 }
 
 /** Admit a serialized HTTP(S) origin, optionally followed by one root slash.
- * URL parsing alone is insufficient: it silently removes syntax such as dot
- * segments, empty userinfo, whitespace and alternate IPv4 spellings.
- * Storefront destinations must not use the Android emulator bridge.
+ * Preserve the original wire form and distinguish owner transport from a
+ * public Customer link. The canonical Customer development site is a link
+ * destination only; it must never receive DSH requests or native credentials.
  */
 export function configuredOrigin(value: unknown, audience: "owner" | "storefront" = "owner"): URL {
   if (value === "") throw new DshPublicError(0, "DSH_ENDPOINT_NOT_CONFIGURED");
@@ -28,10 +28,13 @@ export function configuredOrigin(value: unknown, audience: "owner" | "storefront
   } catch {
     throw new DshPublicError(0, "DSH_ENDPOINT_INVALID");
   }
-  const local = root.hostname === "localhost" || root.hostname === "127.0.0.1" ||
-    (audience === "owner" && root.hostname === "10.0.2.2");
-  const secure = root.protocol === "https:" || (root.protocol === "http:" && local);
-  if (!secure || root.port === "0" || (value !== root.origin && value !== `${root.origin}/`)) {
+  const canonical = value === root.origin || value === `${root.origin}/`;
+  const local = root.hostname === "localhost" || root.hostname === "127.0.0.1";
+  const development = audience === "owner"
+    ? local || root.hostname === "10.0.2.2"
+    : local || root.origin === "http://customer.bthwani.localhost:8081";
+  const admitted = root.protocol === "https:" || (root.protocol === "http:" && development);
+  if (!canonical || root.port === "0" || !admitted) {
     throw new DshPublicError(0, "DSH_ENDPOINT_UNSAFE");
   }
   return root;

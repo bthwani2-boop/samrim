@@ -223,3 +223,16 @@ test("a ready owner response cannot hand off after the monotonic deadline even b
     }
   }
 });
+
+test("canonical Customer browser Store and Offer links retain the verified handoff", async t => {
+  const canonical = "http://customer.bthwani.localhost:8081";
+  const store = harness(t, { origin: canonical });
+  await store.action.start();
+  assert.deepEqual(store.handoffs, [canonical + "/storefront/store-a"]);
+  assert.equal(store.states.at(-1), "copied");
+  const offer = harness(t, { origin: canonical, offerId: "offer-a",
+    read: async () => ({ id: "offer-a", storeId: "store-a" }) });
+  await offer.action.start();
+  assert.deepEqual(offer.handoffs, [canonical + "/storefront/store-a?offer=offer-a"]);
+  assert.equal(offer.states.at(-1), "copied");
+});

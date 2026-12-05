@@ -308,3 +308,23 @@ test("native development admits the assigned Android ADB owner pair only", () =>
     ["android", undefined, identity, owner, true],
   ]) assert.equal(isolatedNativeDshOrigin(platform, physical, i, d, development), null);
 });
+
+test("canonical Customer browser origin is a public storefront destination only", () => {
+  const origin = "http://customer.bthwani.localhost:8081";
+  assert.equal(publicStorefrontUrl("store-a", origin), origin + "/storefront/store-a");
+  assert.equal(publicStorefrontUrl("store-a", origin + "/"), origin + "/storefront/store-a");
+  denied(() => endpoint(origin, "/v1/public/stores"));
+  assert.equal(isIsolatedDshOrigin(origin, "local"), false);
+  for (const rejected of [
+    "http://customer.bthwani.localhost", "http://customer.bthwani.localhost:8082",
+    "http://customer.bthwani.localhost:08081", "http://customer.bthwani.localhost:0",
+    "http://customer.bthwani.localhost.:8081", "http://CUSTOMER.bthwani.localhost:8081",
+    "http://customer.bthwani.localhost.evil.invalid:8081",
+    "http://merchant.bthwani.localhost:8082", "http://dsh.bthwani.localhost:3212",
+    "http://user@customer.bthwani.localhost:8081",
+    origin + "/private", origin + "/?", origin + "/#", origin + "/a/..",
+  ]) {
+    assert.equal(publicStorefrontUrl("store-a", rejected), null, rejected);
+    denied(() => endpoint(rejected, "/v1/public/stores"));
+  }
+});

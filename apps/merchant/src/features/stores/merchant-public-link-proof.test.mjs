@@ -21,6 +21,9 @@ test("public link requires public visibility and owned publication", async t=>{
   const verify=(over={})=>verifyMerchantPublicLink({...input,...over},read,new AbortController().signal);
   assert.equal(await verify(),`${customerOrigin}/storefront/store-a`);
   assert.deepEqual(calls,[["/v1/public/stores/store-a",undefined],["/v1/stores/store-a/profile","Bearer " + Buffer.alloc(32, 7).toString("base64url")]]);
+  const canonical = "http://customer.bthwani.localhost:8081";
+  assert.equal(await verify({customerOrigin:canonical}), canonical + "/storefront/store-a");
+  assert.deepEqual(calls.slice(-2), calls.slice(0, 2));
   for(const next of ["denied","foreign","unpublished","withdrawn"]){mode=next;await assert.rejects(verify());}
   const before=calls.length;
   await assert.rejects(verify({customerOrigin:"javascript:alert(1)"}));
@@ -66,6 +69,10 @@ test("offer links require public visibility of the exact Store Offer and current
     ["/v1/public/stores/store-a/offers/offer-a", undefined],
     ["/v1/stores/store-a/profile", "Bearer " + Buffer.alloc(32, 7).toString("base64url")],
   ]);
+  const canonical = "http://customer.bthwani.localhost:8081";
+  assert.equal(await verifyMerchantPublicLink({...input, customerOrigin: canonical}, read, new AbortController().signal),
+    canonical + "/storefront/store-a?offer=offer-a");
+  assert.deepEqual(calls.slice(-2), calls.slice(0, 2));
   for (const rejected of ["withdrawn", "foreign", "changed-variant"]) {
     mode = rejected;
     const before = calls.length;
