@@ -101,6 +101,36 @@ create a custom lifecycle coordinator to compensate for missing admission.
 | WLT HTTP (container 8080) | Lenovo loopback 3213 |
 | Mailpit UI (optional) | Lenovo loopback 3236 |
 
+### Direct browser owner topology
+
+The native HTTP forwards above are shared by all local surfaces, but browser
+authority is origin-specific. Use the following exact development origins for
+the direct owner SDKs; do not substitute generic localhost or a native bearer.
+The same Metro process serves its Expo Web and Android consumers.
+
+| Surface / owner | Direct browser origin |
+| --- | --- |
+| Customer | `http://customer.bthwani.localhost:8081` |
+| Merchant | `http://merchant.bthwani.localhost:8082` |
+| Captain | `http://captain.bthwani.localhost:8083` |
+| Operator (original Passkey relying party) | `http://localhost:13000` |
+| Identity | `http://identity.bthwani.localhost:3211` |
+| DSH | `http://dsh.bthwani.localhost:3212` |
+| WLT | `http://wlt.bthwani.localhost:3213` |
+
+In an explicitly admitted isolated serving configuration, Identity uses
+`IDENTITY_BROWSER_SESSION_ORIGIN` for the Identity owner above and derives
+its Customer, Merchant and Captain browser session scopes from their exact
+origins in `IDENTITY_PHONE_CHALLENGE_BROWSER_ORIGINS`. Operator admission
+retains its separately configured original Passkey relying party and origin.
+DSH uses its existing `DSH_PUBLIC_CORS_ORIGINS` configuration for admitted
+public and private owner routes; WLT uses `WLT_BROWSER_ORIGINS` for its own
+exact role- and operation-specific admission. Admit only the necessary
+origins for the authorized scope; an origin is not a user, permission or
+financial authorization. Retain still-required transitional localhost
+consumers only until their owner cutover is proven; never treat those
+origins as equivalent to the direct owner origins. Do not add wildcards.
+
 Each owner uses its distinct database and role on internal `postgres:5432`.
 DSH verifies Identity at `https://identity:3343` with trusted TLS; WLT retains
 the existing isolated native HTTP contracts `http://identity:3302` and
@@ -110,8 +140,20 @@ approved public Identity verifier CA (or explicit certificate trust anchor)
 in `WLT_IDENTITY_GRANT_CA_PEM` before admitting direct browser origins (including the original Operator relying-party origin)
 through `WLT_BROWSER_ORIGINS`. Never supply a private key or mount another
 owner's private trust volume into WLT. Empty trust disables container grant
-verification and rejects startup with direct browser origins; generic localhost/127.0.0.1 browser access is retired. Native and server-side requests retain their owner contracts; no HTTP
-fallback is allowed. Do not publish the database or private verifier.
+verification and rejects startup with direct browser origins. Generic Expo
+localhost and 127.0.0.1 browser origins are not admitted by WLT; the original
+Operator origin above remains the explicit exception. Native and server-side
+requests retain their owner contracts; no HTTP fallback is allowed. Do not
+publish the database or private verifier.
+
+For authorized configuration changes, verify the exact effective origin sets
+and public verifier trust without printing secrets. Read back the running
+configuration and test the actual browser preflight, guest/session admission,
+role- and operation-bound owner grant, authorized read and write, foreign
+origin/role/operation denial and durable owner outcome. A healthy container
+or a mounted POST route is not proof of browser admission. Follow the
+protected serving transition and writer coordination rules before changing
+shared runtime configuration; the blank example remains deny-by-default.
 
 The daily `pnpm dev` entrypoint uses [one local connection integration](../tools/dev/live-development.ps1) to observe native application and Chrome listeners and restore lost SSH and ADB connectivity while running. It does not start application servers, open browser pages, foreground Android activities or replay application launch requests on reconnect. Native workspace commands and platform tools own on-demand execution and Fast Refresh. It reuses admitted healthy containers, resumes stopped existing containers when no Watch owns a possible recreation, and reuses or launches one native Watch. Provisioning, incompatible changes and missed edits remain explicit owner operations. Stop the connection integration and Watch before maintenance.
 
@@ -143,7 +185,7 @@ adb reverse --no-rebind tcp:8082 tcp:8082
 adb reverse --list
 ```
 
-The daily command selects one authorized connected device (or the explicit `ANDROID_SERIAL`), retains that selection during reconnect, and reconciles only missing same-port mappings using ADB's `--no-rebind`. Open only the requested installed development client, using the actual app identity and the native Expo Android action ([CLI open endpoint](https://docs.expo.dev/more/expo-cli/#open-endpoint)) or device UI. Inspect the exact selected device and app before interaction; do not replay an uncertain launch or infer a foreground need from a missing Inspector. All Web surfaces use the single Windows user-logon task `BThwani-Chrome-Development`, which runs native Chrome with `--remote-debugging-port=9222`, `--user-data-dir="<LOCALAPPDATA>\BThwani\Chrome-Development"`, `--no-first-run`, `--no-default-browser-check` and the Operator URL from the app manifest. Provision this task once explicitly in Windows Task Scheduler: run interactively as the current Windows user with limited privileges, no execution time limit and `IgnoreNew`. The daily integration observes the exact task and local Chrome listener ownership. If Chrome is required and absent, invoke the existing admitted task with native Task Scheduler. Open only required pages from the executor’s own browser context using native Playwright or the approved browser; do not auto-open every application. The task’s existing initial Operator URL is not evidence that Operator is running. A native Metro status or HTTP 200 without HTML is not Web readiness. Customer, Merchant, Captain and Operator use localhost ports 8081, 8082, 8083 and 13000 respectively. Use one Metro per Expo application for Web and Android; if its running configuration lacks Web support, reconcile the actual owner without interrupting peer work. Use `http://127.0.0.1:9222` for Playwright CLI and Chrome DevTools MCP; never expose CDP on the LAN or use it for personal/production profiles. Preserve the designated development profile and valid authentication state; no account or credentials enter Git. For parallel execution, connect with native Playwright chromium.connectOverCDP, create an independent browser.newContext() per work session and context.newPage() for each needed application. Close only owned contexts; do not close the shared Chrome process, modify another executor’s pages, reuse user authentication, or assume CDP provides an authorization boundary. Use distinct synthetic actor/resource ownership for conflicting writes. Keep the USB phone available; do not concurrently control its single foreground. Web and native tool selection and affected-platform acceptance follow the engineering owner. Missing, conflicting or unverified task/endpoint is reported without opening another browser. Transport recovery never foregrounds or reloads applications. Missing or conflicting mappings are not treated as readiness. Authentication sessions remain with Identity and the installed clients; do not clear app data, extend authorization or treat transport health as authenticated journey acceptance. Verify actual device access to Metro `/status` and owner `/health`, routes, reconnect and Fast Refresh. Native Windows reconnect checks belong to the existing Windows test suite.
+The daily command selects one authorized connected device (or the explicit `ANDROID_SERIAL`), retains that selection during reconnect, and reconciles only missing same-port mappings using ADB's `--no-rebind`. Open only the requested installed development client, using the actual app identity and the native Expo Android action ([CLI open endpoint](https://docs.expo.dev/more/expo-cli/#open-endpoint)) or device UI. Inspect the exact selected device and app before interaction; do not replay an uncertain launch or infer a foreground need from a missing Inspector. All Web surfaces use the single Windows user-logon task `BThwani-Chrome-Development`, which runs native Chrome with `--remote-debugging-port=9222`, `--user-data-dir="<LOCALAPPDATA>\BThwani\Chrome-Development"`, `--no-first-run`, `--no-default-browser-check` and the Operator URL from the app manifest. Provision this task once explicitly in Windows Task Scheduler: run interactively as the current Windows user with limited privileges, no execution time limit and `IgnoreNew`. The daily integration observes the exact task and local Chrome listener ownership. If Chrome is required and absent, invoke the existing admitted task with native Task Scheduler. Open only required pages from the executor’s own browser context using native Playwright or the approved browser; do not auto-open every application. The task’s existing initial Operator URL is not evidence that Operator is running. A native Metro status or HTTP 200 without HTML is not Web readiness. Use the exact [direct browser origins](#direct-browser-owner-topology) when exercising direct owner operations; the underlying application listeners remain 8081, 8082, 8083 and 13000. Use one Metro per Expo application for Web and Android; if its running configuration lacks Web support, reconcile the actual owner without interrupting peer work. Use `http://127.0.0.1:9222` for Playwright CLI and Chrome DevTools MCP; never expose CDP on the LAN or use it for personal/production profiles. Preserve the designated development profile and valid authentication state; no account or credentials enter Git. For parallel execution, connect with native Playwright chromium.connectOverCDP, create an independent browser.newContext() per work session and context.newPage() for each needed application. Close only owned contexts; do not close the shared Chrome process, modify another executor’s pages, reuse user authentication, or assume CDP provides an authorization boundary. Use distinct synthetic actor/resource ownership for conflicting writes. Keep the USB phone available; do not concurrently control its single foreground. Web and native tool selection and affected-platform acceptance follow the engineering owner. Missing, conflicting or unverified task/endpoint is reported without opening another browser. Transport recovery never foregrounds or reloads applications. Missing or conflicting mappings are not treated as readiness. Authentication sessions remain with Identity and the installed clients; do not clear app data, extend authorization or treat transport health as authenticated journey acceptance. Verify actual device access to Metro `/status` and owner `/health`, routes, reconnect and Fast Refresh. Native Windows reconnect checks belong to the existing Windows test suite.
 
 ## Configuration and image admission
 
