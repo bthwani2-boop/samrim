@@ -90,18 +90,6 @@ export default function MerchantWorkspace({ access, actorId, stores, onRefresh, 
     );
   };
 
-  const metric = (title: string, value: number, publication: MerchantPublicationFilter, label: string) => (
-    <Pressable key={title} accessibilityRole="button" accessibilityLabel={label}
-      accessibilityHint={`عدد المتاجر: ${value}`} onPress={() => openStores(publication)} style={{
-      flexGrow: 1, flexBasis: 120, minWidth: 110, padding: 16, gap: 8,
-      borderColor: theme.borderColor, borderWidth: 1, borderRadius: 14,
-      backgroundColor: theme.surface,
-    }}>
-      <Text style={{ color: theme.colorSecondary, textAlign: "auto" }}>{title}</Text>
-      <Text style={{ color: theme.color, fontSize: 27, fontWeight: "700", textAlign: "auto" }}>{value}</Text>
-    </Pressable>
-  );
-
   const showStores = (
     <Pressable accessibilityRole="button" onPress={() => openStores("all")}
       style={{ alignSelf: "flex-start", minHeight: 44, justifyContent: "center",
@@ -172,22 +160,24 @@ export default function MerchantWorkspace({ access, actorId, stores, onRefresh, 
           {section === "home" ? (
             <>
               {stores.length > 0 ? (
-                <>
-                  <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 10 }}>
-                    {metric("متاجري", summary.total, "all", "عرض جميع المتاجر")}
-                    {metric("المتاجر المنشورة", summary.published, "published", "عرض المتاجر المنشورة")}
-                    {metric("غير المنشورة", summary.unpublished, "unpublished", "عرض المتاجر غير المنشورة")}
+                <View style={{ backgroundColor: theme.surface, borderWidth: 1, borderColor: theme.borderColor, borderRadius: 14, padding: 14, gap: 8 }}>
+                  <Text accessibilityRole="header" style={{ color: theme.color, fontSize: 18, fontWeight: "700" }}>متاجري</Text>
+                  <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+                    {([
+                      ["all", "الكل", summary.total, "عرض جميع المتاجر"],
+                      ["published", "منشورة", summary.published, "عرض المتاجر المنشورة"],
+                      ["unpublished", "غير منشورة", summary.unpublished, "عرض المتاجر غير المنشورة"],
+                    ] as const).map(([publication, label, count, accessibleLabel]) => (
+                      <Pressable key={publication} accessibilityRole="button" accessibilityLabel={accessibleLabel}
+                        accessibilityHint={`عدد المتاجر: ${count}`} onPress={() => openStores(publication)}
+                        style={{ flexGrow: 1, flexBasis: 88, minHeight: 48, padding: 8, borderRadius: 8,
+                          backgroundColor: theme.background, gap: 2, justifyContent: "center" }}>
+                        <Text style={{ color: theme.color, fontSize: 21, fontWeight: "700", textAlign: "center" }}>{count}</Text>
+                        <Text style={{ color: theme.colorSecondary, textAlign: "center" }}>{label}</Text>
+                      </Pressable>
+                    ))}
                   </View>
-                  <View style={{ flexDirection: "row", gap: 8, flexWrap: "wrap" }}>
-                    {showStores}
-                    <Pressable accessibilityRole="button" accessibilityLabel="إدارة المنتجات"
-                      onPress={() => openSection("products")}
-                      style={{ minHeight: 44, paddingHorizontal: 16, justifyContent: "center",
-                        borderWidth: 1, borderColor: theme.borderColor, borderRadius: 10 }}>
-                      <Text style={{ color: theme.interactiveText, fontWeight: "700" }}>إدارة المنتجات</Text>
-                    </Pressable>
-                  </View>
-                </>
+                </View>
               ) : null}
               {stores.length === 0 ? (
                 <View testID="merchant-onboarding-next-step" style={{ gap: 20 }}>
@@ -228,48 +218,44 @@ export default function MerchantWorkspace({ access, actorId, stores, onRefresh, 
                 </View>
               ) : (
                 <View style={{ gap: 12 }}>
-                  <Text accessibilityRole="header" style={{ color: theme.color, fontSize: 20, fontWeight: "700" }}>إدارة متاجرك</Text>
-                  <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 10 }}>
+                  <Text accessibilityRole="header" style={{ color: theme.color, fontSize: 20, fontWeight: "700" }}>إدارة المتاجر</Text>
+                  <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 12 }}>
                     {stores.slice(0, 4).map(store => (
                       <View key={store.id} style={{
-                        flexGrow: 1, flexBasis: desktop ? 240 : "100%", minWidth: 0,
+                        flexGrow: 1, flexBasis: desktop ? 280 : "100%", minWidth: 0,
                         borderWidth: 1, borderColor: theme.borderColor, borderRadius: 14,
-                        backgroundColor: theme.surface, padding: 16, gap: 10,
+                        backgroundColor: theme.surface, padding: 14, gap: 10,
                       }}>
                         <Text style={{ color: theme.color, fontSize: 18, fontWeight: "700" }}>{store.name}</Text>
-                        <Text style={{ color: theme.colorSecondary }}>
-                          {store.relation === "MARKETPLACE" ? "سوق بثواني" : "متجر مباشر"} · {store.published ? "منشور" : "غير منشور"}
-                        </Text>
+                        <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
+                          <Text style={{ color: theme.colorSecondary }}>{store.relation === "MARKETPLACE" ? "سوق بثواني" : "متجر مباشر"}</Text>
+                          <Text style={{ color: store.published ? theme.successText : theme.warningText, fontWeight: "600" }}>
+                            {store.published ? "منشور" : "غير منشور"}
+                          </Text>
+                        </View>
+                        <Pressable accessibilityRole="button" accessibilityLabel={`فتح متجر ${store.name}`}
+                          onPress={() => openStore(store.id)}
+                          style={{ minHeight: 48, justifyContent: "center", padding: 10, borderRadius: 10, backgroundColor: theme.actionBackground }}>
+                          <Text style={{ color: theme.onAction, fontWeight: "700", textAlign: "center" }}>إدارة المتجر</Text>
+                        </Pressable>
                         <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-                          <Pressable accessibilityRole="button" accessibilityLabel={`فتح متجر ${store.name}`}
-                            onPress={() => openStore(store.id)}
-                            style={{ minHeight: 44, justifyContent: "center", paddingHorizontal: 12, borderRadius: 8, backgroundColor: theme.actionBackground }}>
-                            <Text style={{ color: theme.onAction, fontWeight: "700" }}>إدارة المتجر</Text>
-                          </Pressable>
-                          <Pressable accessibilityRole="button" accessibilityLabel={`منتجات متجر ${store.name}`}
-                            onPress={() => openCatalog(store.id)}
-                            style={{ minHeight: 44, justifyContent: "center", paddingHorizontal: 12, borderRadius: 8, borderWidth: 1, borderColor: theme.borderColor }}>
-                            <Text style={{ color: theme.interactiveText }}>المنتجات</Text>
-                          </Pressable>
-                          <Pressable accessibilityRole="button" accessibilityLabel={`أسعار ومخزون متجر ${store.name}`}
-                            onPress={() => openCatalog(store.id, true)}
-                            style={{ minHeight: 44, justifyContent: "center", paddingHorizontal: 12, borderRadius: 8, borderWidth: 1, borderColor: theme.borderColor }}>
-                            <Text style={{ color: theme.interactiveText }}>أسعار ومخزون المسودات</Text>
-                          </Pressable>
-                          <Pressable accessibilityRole="button" accessibilityLabel={`تقرير مخزون متجر ${store.name}`}
-                            onPress={() => openReport(store.id)}
-                            style={{ minHeight: 44, justifyContent: "center", paddingHorizontal: 12, borderRadius: 8, borderWidth: 1, borderColor: theme.borderColor }}>
-                            <Text style={{ color: theme.interactiveText }}>تقرير المخزون</Text>
-                          </Pressable>
-                          <Pressable accessibilityRole="button" accessibilityLabel={`موظفو متجر ${store.name}`}
-                            onPress={() => openStaff(store.id)}
-                            style={{ minHeight: 44, justifyContent: "center", paddingHorizontal: 12, borderRadius: 8, borderWidth: 1, borderColor: theme.borderColor }}>
-                            <Text style={{ color: theme.interactiveText }}>الموظفون</Text>
-                          </Pressable>
+                          {([
+                            ["المنتجات", `منتجات متجر ${store.name}`, () => openCatalog(store.id)],
+                            ["أسعار ومخزون المسودات", `أسعار ومخزون متجر ${store.name}`, () => openCatalog(store.id, true)],
+                            ["تقرير المخزون", `تقرير مخزون متجر ${store.name}`, () => openReport(store.id)],
+                            ["الموظفون", `موظفو متجر ${store.name}`, () => openStaff(store.id)],
+                          ] as const).map(([label, accessibleLabel, action]) => (
+                            <Pressable key={label} accessibilityRole="button" accessibilityLabel={accessibleLabel} onPress={action}
+                              style={{ flexGrow: 1, flexBasis: "44%", minWidth: 120, minHeight: 48, padding: 8,
+                                justifyContent: "center", borderWidth: 1, borderColor: theme.borderColor, borderRadius: 10 }}>
+                              <Text style={{ color: theme.interactiveText, fontWeight: "600", textAlign: "center" }}>{label}</Text>
+                            </Pressable>
+                          ))}
                         </View>
                       </View>
                     ))}
                   </View>
+                  {stores.length > 4 ? showStores : null}
                 </View>
               )}
             </>
