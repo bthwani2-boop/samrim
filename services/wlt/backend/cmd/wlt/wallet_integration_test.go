@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -402,6 +403,9 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 	}
 	origin := startIdentity(t, ctx, filepath.Join(fixtureRoot, "bin", "identity"), identityDSN, identitySchema)
 	dshDB, dshOrigin := startAgreementDSH(t, ctx, fixtureRoot, origin, merchant, password)
+	t.Run("Operator browser financial read and write through real owners", func(t *testing.T) {
+		verifyBrowserFinanceAuthority(t, ctx, owner, executor, identity, origin, dshOrigin, merchant)
+	})
 	t.Run("Merchant agreement command authority", func(t *testing.T) {
 		verifyMerchantCommandAuthority(t, ctx, owner, reader, executor, dshDB, dshOrigin, origin, merchant, one)
 	})
@@ -1159,7 +1163,9 @@ func startIdentity(t *testing.T, ctx context.Context, binary, dsn, schema string
 	_ = listener.Close()
 	command := exec.CommandContext(ctx, binary)
 	command.Env = []string{"BTHWANI_ISOLATED_TEST_MODE=true", "IDENTITY_DEV_LISTEN_ADDR=" + addr,
-		"IDENTITY_DB_SCHEMA=" + schema, "IDENTITY_TEST_DATABASE_URL=" + dsn}
+		"IDENTITY_DB_SCHEMA=" + schema, "IDENTITY_TEST_DATABASE_URL=" + dsn,
+		"IDENTITY_ENABLE_ISOLATED_OPERATOR_PASSKEY_AUTH=true", "IDENTITY_OPERATOR_PASSKEY_RPID=localhost",
+		"IDENTITY_OPERATOR_PASSKEY_ORIGINS=" + operatorBrowserOrigin, "IDENTITY_BROWSER_SESSION_ORIGIN=http://identity.bthwani.localhost:" + strconv.Itoa(listener.Addr().(*net.TCPAddr).Port)}
 	if err = command.Start(); err != nil {
 		t.Fatal(err)
 	}
