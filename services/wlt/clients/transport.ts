@@ -1,6 +1,6 @@
 import { isPublicId } from "@bthwani/dsh";
 import { decodeHTTPText, discardResponse, HttpBodyError, parseJSONDocument, readBoundedBody } from "@bthwani/http-json";
-import { isIdentityCredential } from "@bthwani/identity";
+import { type BrowserIdentitySession, createBrowserIdentitySession, identitySessionExpiryMilliseconds, isIdentityActorId, isIdentityCredential } from "@bthwani/identity";
 import { WltReadError } from "./errors.ts";
 import { wltOperations } from "./generated/wlt-operations.ts";
 import { exactRecord, fundingIdValid, isolatedWltAddress } from "./validation.ts";
@@ -66,6 +66,81 @@ export function browserWalletOriginAdmitted(origin: unknown, role: "customer" | 
   const caller = role === "operator" ? globalThis.location?.origin === "http://localhost:13000"
     : isolated(globalThis.location?.origin, role + ".bthwani.localhost");
   return caller && isolated(origin, "wlt.bthwani.localhost");
+}
+
+type FinancialOperation = Exclude<keyof typeof wltOperations, "getWltDevelopmentHealth">;
+type FinancialCommandBoundary = Readonly<{
+  admitted: () => boolean;
+  notSent: () => Error;
+  unconfirmed: () => Error;
+}>;
+
+/** A single browser financial exchange: bind the originating family, acquire
+ * one exact operation grant, dispatch once, and settle only against current
+ * Identity evidence. A denied owner response is not itself session loss. */
+export function createBrowserFinancialAccess(identityOrigin: string, origin: string,
+  session: BrowserIdentitySession, role: BrowserIdentitySession["role"]) {
+  const { actorId, familyId, sessionExpiresAt } = session;
+  if (!isIdentityActorId(actorId) || session.role !== role) throw new WltReadError(401);
+  const family = Object.freeze({ actorId, familyId });
+  const expiry = identitySessionExpiryMilliseconds(sessionExpiresAt);
+  const identity = createBrowserIdentitySession(identityOrigin, role);
+
+  return async function execute<T>(operation: FinancialOperation, caller: AbortSignal,
+    exchange: (grant: string, signal: AbortSignal) => Promise<T>, command?: FinancialCommandBoundary): Promise<{ value: T; expiresAt: number }> {
+    const deadline = new AbortController();
+    const cutoff = performance.now() + readBudgetMs;
+    const signal = AbortSignal.any([caller, deadline.signal]);
+    const check = () => {
+      if (performance.now() >= cutoff) deadline.abort();
+      signal.throwIfAborted();
+    };
+    const timer = setTimeout(() => deadline.abort(), readBudgetMs);
+    function admit(grantExpiry?: number) {
+      check();
+      if (expiry === null || expiry <= Date.now()) throw new WltReadError(401);
+      if (!identity.configured() || !browserWalletOriginAdmitted(origin, role)) throw new WltReadError(503);
+      if (grantExpiry !== undefined && grantExpiry <= Date.now()) throw new WltReadError(503);
+      if (command && !command.admitted()) throw new WltReadError(403);
+    }
+    try {
+      let authorization: Awaited<ReturnType<typeof identity.authorizeOwner>>;
+      try {
+        admit();
+        authorization = await identity.authorizeOwner(signal, family, operation);
+        admit(authorization.expiresAt);
+      } catch (error) {
+        if (command) throw command.notSent();
+        throw error;
+      }
+      let result: { ok: true; value: T } | { ok: false; error: unknown };
+      try { result = { ok: true, value: await exchange(authorization.grant, signal) }; }
+      catch (error) { result = { ok: false, error }; }
+
+      let expiresAt: number;
+      try {
+        check();
+        const state = await identity.observe(signal, family);
+        check();
+        if (!state.enabled) throw new WltReadError(503);
+        if (!state.session || state.renewalRequired) throw new WltReadError(401);
+        const observedExpiry = identitySessionExpiryMilliseconds(state.session.sessionExpiresAt);
+        if (observedExpiry === null || authorization.expiresAt <= Date.now()) throw new WltReadError(503);
+        if (expiry === null) throw new WltReadError(401);
+        expiresAt = Math.min(expiry, observedExpiry);
+        if (expiresAt <= Date.now()) throw new WltReadError(401);
+        if (command && !command.admitted()) throw new WltReadError(401);
+      } catch (error) {
+        if (command) throw command.unconfirmed();
+        throw error;
+      }
+      if (!result.ok) throw result.error;
+      return { value: result.value, expiresAt };
+    } finally {
+      clearTimeout(timer);
+      if (performance.now() >= cutoff) deadline.abort();
+    }
+  };
 }
 
 function admitBrowserConnection(origin: unknown, grant: unknown, method: "GET" | "POST", path: string, role: "customer" | "captain" | "merchant" | "operator") {

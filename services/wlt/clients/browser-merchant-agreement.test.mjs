@@ -26,13 +26,13 @@ function setup(t, role = "merchant") {
 
 test("Merchant browser uses exact grants, same immutable decision and current family", async t => {
   const session = setup(t);
-  let currentFamily = familyId, mode = "valid", allowed = true;
+  let currentFamily = familyId, mode = "valid", allowed = true, renew = false;
   const operations = [], writes = [];
   t.mock.method(globalThis, "fetch", async (url, init) => {
     const address = String(url);
     if (address === identity + "/v1/browser/sessions/current") {
       assert.equal(init.credentials, "include");
-      return json({ enabled: true, renewalRequired: false, session: { actorId, role: "merchant", sessionExpiresAt: session.sessionExpiresAt }, familyId: currentFamily });
+      return json({ enabled: true, renewalRequired: renew, session: { actorId, role: "merchant", sessionExpiresAt: session.sessionExpiresAt }, familyId: currentFamily });
     }
     if (address === identity + "/v1/browser/sessions/owner-grant") {
       operations.push(init.headers["X-Bthwani-Owner-Operation"]);
@@ -45,6 +45,7 @@ test("Merchant browser uses exact grants, same immutable decision and current fa
     assert.equal(init.redirect, "error");
     if (address === wlt + path) {
       assert.equal(init.method, "GET");
+      if (mode === "renew-read") renew = true;
       return json({ storeId, proposal: null });
     }
     assert.equal(address, wlt + path + "/decisions");
@@ -52,6 +53,7 @@ test("Merchant browser uses exact grants, same immutable decision and current fa
     writes.push(JSON.parse(init.body));
     if (mode === "lost") throw new Error("response lost");
     if (mode === "replaced") currentFamily = replacement;
+    if (mode === "renew-write") renew = true;
     if (mode === "conflict") return json({ error: "DECISION_CONFLICT" }, 409);
     return json({ ...receipt, state: mode === "retry" ? "REPLAYED" : "RECORDED" });
   });
@@ -70,13 +72,24 @@ test("Merchant browser uses exact grants, same immutable decision and current fa
   await assert.rejects(decide(), { outcome: "NOT_SENT" });
   assert.equal(writes.length, 4);
   allowed = true;
+  mode = "renew-read";
+  await assert.rejects(owner.review(storeId, signal()), { status: 401 });
+  renew = false;
+  mode = "renew-write";
+  await assert.rejects(decide(), { outcome: "UNCONFIRMED" });
+  renew = false;
   mode = "replaced";
   await assert.rejects(decide(), { outcome: "UNCONFIRMED" });
   const sent = writes.length;
   await assert.rejects(decide(), { outcome: "NOT_SENT" });
   assert.equal(writes.length, sent);
-  assert.equal(operations[0], "getOwnedMerchantCommercialAgreementReview");
-  assert.ok(operations.slice(1).every(op => op === "recordIsolatedMerchantAgreementDecision"));
+  assert.deepEqual(operations, [
+    "getOwnedMerchantCommercialAgreementReview",
+    ...Array(5).fill("recordIsolatedMerchantAgreementDecision"),
+    "getOwnedMerchantCommercialAgreementReview",
+    "recordIsolatedMerchantAgreementDecision",
+    "recordIsolatedMerchantAgreementDecision",
+  ]);
 });
 
 test("Merchant browser rejects unauthorized route and native token before financial dispatch", async t => {
@@ -102,13 +115,13 @@ test("Finance browser uses the same owner agreement engine for review, proposal 
   const decided = { ...receipt, proposalOperationId: proposal.operationId };
   const prepared = prepareFinanceAgreementProposal(proposal);
   assert.ok(Object.isFrozen(prepared) && Object.isFrozen(prepared.fulfillmentModes));
-  let currentFamily = familyId, mode = "normal", allowed = true;
+  let currentFamily = familyId, mode = "normal", allowed = true, renew = false;
   const operations = [], writes = [];
   t.mock.method(globalThis, "fetch", async (raw, init) => {
     const url = String(raw);
     if (url === identity + "/v1/browser/sessions/current") {
       assert.equal(init.credentials, "include");
-      return json({ enabled: true, renewalRequired: false, session: {
+      return json({ enabled: true, renewalRequired: renew, session: {
         actorId: operator, role: "operator", sessionExpiresAt: session.sessionExpiresAt,
       }, familyId: currentFamily });
     }
@@ -125,6 +138,7 @@ test("Finance browser uses the same owner agreement engine for review, proposal 
     assert.equal(init.redirect, "error");
     if (url === wlt + route) {
       assert.equal(init.method, "GET");
+      if (mode === "renew-read") renew = true;
       if (mode === "replace-read") {
         currentFamily = replacement;
         return json({ error: "FORBIDDEN" }, 403);
@@ -136,6 +150,7 @@ test("Finance browser uses the same owner agreement engine for review, proposal 
     writes.push(JSON.parse(init.body));
     if (mode === "lost") throw Error("response lost");
     if (mode === "replace-write") currentFamily = replacement;
+    if (mode === "renew-write") renew = true;
     if (mode === "conflict") return json({ error: url.endsWith("proposals") ? "PROPOSAL_CONFLICT" : "DECISION_CONFLICT" }, 409);
     return json({ ...(url.endsWith("proposals") ? proposed : decided), state: mode === "retry" ? "REPLAYED" : "RECORDED" });
   });
@@ -159,6 +174,14 @@ test("Finance browser uses the same owner agreement engine for review, proposal 
   await assert.rejects(decide(), { outcome: "NOT_SENT" });
   assert.equal(writes.length, 6);
   allowed = true;
+  mode = "renew-read";
+  await assert.rejects(owner.review(storeId, signal()), { status: 401 });
+  renew = false;
+  mode = "renew-write";
+  await assert.rejects(propose(), { outcome: "UNCONFIRMED" });
+  renew = false;
+  await assert.rejects(decide(), { outcome: "UNCONFIRMED" });
+  renew = false;
   mode = "replace-write";
   await assert.rejects(decide(), { outcome: "UNCONFIRMED" });
   const sent = writes.length;

@@ -10,20 +10,28 @@ agreements or settle payments.
 
 | Module | Responsibility |
 | --- | --- |
+| `browser-wallet.ts` | Customer/Captain direct browser reads through the same family-bound financial exchange |
 | `wallet-balance.ts` | Current Customer posted and available exact-YER balance; current Captain posted personal funding, not COD coverage, earnings or payout |
 | `funding-history.ts` | Current Customer funding history, reversals and bounded UTC keyset cursor (at most ten entries per page) |
 | `order-payment-readback.ts` | Actor- and checkout-bound allocation/release or explicit absence |
 | `commercial-agreement.ts` | Operator and owned Merchant Store agreement proposal/review readback |
 | `types.ts`, `errors.ts`, `validation.ts` | Shared DTOs, bounded errors and field/native-origin validation |
 | `isolated-agreement-command.ts` | Isolated development Finance proposals and Merchant and Finance decisions with verified receipts and explicit uncertain outcomes |
-| `transport.ts` | Contract-bound reads and isolated agreement command exchange with verified response framing, one 12-second budget and cancellation |
+| `transport.ts` | Contract-bound reads and isolated agreement commands; one browser grant, dispatch and same-family settlement lifetime across all four roles; verified response framing and cancellation |
 | `generated/wlt-operations.ts` | Contract-derived method/path metadata; never edit manually |
 
 ## Admission and financial meaning
 
-The shared transport admits only configured isolated HTTP origins on
-`127.0.0.1` or `10.0.2.2` with an explicit valid port. It sends the opaque
-bearer without cookies, rejects redirects and requires HTTP 200, JSON and
+Native transport admits configured isolated HTTP origins on `127.0.0.1`
+or `10.0.2.2` with an explicit valid port. Browser transport admits the exact
+role-specific isolated application origin and WLT origin `wlt.bthwani.localhost`.
+Identity issues the operation-scoped grant for the initiating family; no native
+bearer enters browser code. Reads and commands share one 12-second browser
+lifetime across grant issuance, owner exchange and observe-only Identity
+settlement. A renewal-required or replaced session never confirms an owner
+result. A lost dispatched command remains unconfirmed. The transport sends
+the native bearer or scoped browser grant without cookies, rejects redirects
+and requires HTTP 200, JSON and
 `Cache-Control: no-store` for successful reads. The direct owner sends
 uncompressed JSON: contradictory length/transfer metadata and unsupported
 encodings are rejected. A declared positive byte length must equal the

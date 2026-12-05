@@ -26,17 +26,20 @@ for (const role of ["customer", "captain"]) {
     const path = role === "customer" ? "/v1/wallets/me" : "/v1/captains/me/personal-funding";
     const page = { actorId, currency: "YER", items: [], hasMore: false, nextCursor: null };
     const allocation = { actorId, checkoutId, allocation: null };
-    let current = familyId, mode = "valid";
+    let current = familyId, mode = "valid", renew = false, enabled = true;
+    let now = 0;
+    t.mock.method(performance, "now", () => now);
     const operations = [], routes = [];
     t.mock.method(globalThis, "fetch", async (url, init) => {
       const address = String(url);
       if (address === identity + "/v1/browser/sessions/current") {
         assert.equal(init.credentials, "include");
-        return json({ enabled: true, renewalRequired: false, session: { actorId, role, sessionExpiresAt: session.sessionExpiresAt }, familyId: current });
+        return json({ enabled, renewalRequired: renew, session: enabled ? { actorId, role, sessionExpiresAt: session.sessionExpiresAt } : null, familyId: enabled ? current : null });
       }
       if (address === identity + "/v1/browser/sessions/owner-grant") {
         operations.push(init.headers["X-Bthwani-Owner-Operation"]);
         assert.equal(init.headers["X-Session-Context"], role + ":" + actorId + ":" + familyId);
+        if (mode === "deadline") now += 7000;
         return json({ grant, expiresAt: new Date(Date.now() + 15000).toISOString() });
       }
       assert.equal(init.credentials, "omit");
@@ -45,6 +48,9 @@ for (const role of ["customer", "captain"]) {
       assert.equal(init.body, undefined);
       routes.push(address);
       if (mode === "replaced") current = replaced;
+      if (mode === "renew") renew = true;
+      if (mode === "disabled") enabled = false;
+      if (mode === "deadline") now += 6000;
       if (mode === "denied") return json({ error: "UNAUTHORIZED" }, 401, { "WWW-Authenticate": 'Bearer realm="wlt"' });
       if (address === wallet + path + "/transactions") return json(page);
       if (address === wallet + "/v1/wallets/me/order-payment-allocations/" + checkoutId) return json(allocation);
@@ -60,6 +66,15 @@ for (const role of ["customer", "captain"]) {
     assert.throws(() => owner.history(signal(), "bad"), { status: 400 });
     assert.throws(() => role === "customer" ? owner.captainFunding(signal()) : owner.customerBalance(signal()), { status: 403 });
     assert.deepEqual(operations, role === "customer" ? ["getCurrentCustomerWalletBalance", "listCurrentCustomerWalletTransactions", "getCurrentCustomerOrderPaymentAllocation"] : ["getCurrentCaptainPersonalFundingBalance", "listCurrentCaptainPersonalFundingTransactions"]);
+    mode = "disabled";
+    await assert.rejects(read(), { status: 503 });
+    enabled = true;
+    mode = "deadline";
+    await assert.rejects(read(), { name: "AbortError" });
+    now = 0;
+    mode = "renew";
+    await assert.rejects(read(), { status: 401 });
+    renew = false;
     mode = "foreign";
     await assert.rejects(read(), { status: 502 });
     mode = "denied";
