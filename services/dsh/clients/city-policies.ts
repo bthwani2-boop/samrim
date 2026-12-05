@@ -87,6 +87,7 @@ export interface CityStoreOperationalPolicy {
   changeReason: string;
   updatedAt: string;
 }
+export type CityStoreOperationalPolicyState = CityStoreOperationalPolicy | { cityId: string; version: 0 };
 export interface CityStoreOperationalPolicyChange {
   operationId: string;
   expectedVersion: number;
@@ -104,11 +105,16 @@ export interface CityStoreOperationalPolicyHistoryPage {
   nextBeforeVersion?: string;
 }
 
-function isStorePolicy(value: unknown, city: string): value is CityStoreOperationalPolicy {
+export function isCityStoreOperationalPolicy(value: unknown, city: string): value is CityStoreOperationalPolicy {
   return isPublicId(city) && record(value) && fields(value, ["cityId", "version", "maxPauseSeconds", "maxPreparationMinutes",
     "changedByActor", "changeReason", "updatedAt"]) && value.cityId === city && integer(value.version, 1) &&
     integer(value.maxPauseSeconds, 0, 31536000) && integer(value.maxPreparationMinutes, 0, 1440) &&
     isIdentityActorId(value.changedByActor) && reasonValid(value.changeReason) && trimOwnerWhitespace(value.changeReason) === value.changeReason && isDateTime(value.updatedAt);
+}
+export function isCityStoreOperationalPolicyState(value: unknown, city: string): value is CityStoreOperationalPolicyState {
+  return isCityStoreOperationalPolicy(value, city) ||
+    (isPublicId(city) && record(value) && fields(value, ["cityId", "version"]) &&
+      value.cityId === city && value.version === 0);
 }
 function storeSubmission(value: unknown): Readonly<CityStoreOperationalPolicyChange> | null {
   const input = captureFields(value, ["operationId", "expectedVersion", "maxPauseSeconds", "maxPreparationMinutes", "reason"]);
@@ -134,10 +140,10 @@ export function matchesCityStoreOperationalPolicyChange(
 }
 export async function getCityStoreOperationalPolicy(
   baseUrl: string, cityID: string, bearer: string, signal?: AbortSignal,
-): Promise<CityStoreOperationalPolicy> {
+): Promise<CityStoreOperationalPolicyState> {
   if (!isPublicId(cityID)) throw new DshPublicError(0, "CITY_ID_INVALID");
   const value = await privateOwnerRequest(baseUrl, cityPath("getCityStoreOperationalPolicy", cityID), bearer, "GET", undefined, signal);
-  return admitRead(value, (body): body is CityStoreOperationalPolicy => isStorePolicy(body, cityID), signal);
+  return admitRead(value, (body): body is CityStoreOperationalPolicyState => isCityStoreOperationalPolicyState(body, cityID), signal);
 }
 /** The same operationId must be retained for reconciliation after an unknown result. */
 export async function replaceCityStoreOperationalPolicy(
@@ -147,7 +153,7 @@ export async function replaceCityStoreOperationalPolicy(
   const submitted = prepareCityStoreOperationalPolicyChange(change);
   const value = await privateOwnerRequest(baseUrl, cityPath("replaceCityStoreOperationalPolicy", cityID), bearer, "PATCH", submitted, signal);
   return admitWrite(value, (body): body is CityStoreOperationalPolicyResult =>
-    envelope(body) && isStorePolicy(body.policy, cityID) &&
+    envelope(body) && isCityStoreOperationalPolicy(body.policy, cityID) &&
     matchesCityStoreOperationalPolicyChange(body.policy, submitted), signal);
 }
 function validHistoryVersion(value: unknown): value is string {
@@ -162,7 +168,7 @@ export function isCityStoreOperationalPolicyHistoryPage(
     !Array.isArray(value.entries) || value.entries.length > limit) return false;
   let previous = beforeVersion === undefined ? Number.POSITIVE_INFINITY : Number(beforeVersion);
   for (const entry of value.entries) {
-    if (!isStorePolicy(entry, cityId) || entry.version >= previous) return false;
+    if (!isCityStoreOperationalPolicy(entry, cityId) || entry.version >= previous) return false;
     previous = entry.version;
   }
   return value.nextBeforeVersion === undefined || (value.entries.length === limit &&

@@ -86,12 +86,19 @@ func TestCityPolicyProjectionFailsClosed(t *testing.T) {
 		if w.Code != want {
 			t.Errorf("%s %s status=%d want=%d body=%s", method, target, w.Code, want, w.Body.String())
 		}
+		if method == "GET" && target == path && o.value.Version == 0 && want == 200 && strings.TrimSpace(w.Body.String()) != `{"cityId":"city-a","version":0}` {
+			t.Errorf("absence must expose only the city and zero version: %s", w.Body.String())
+		}
 		if want != 200 && strings.Contains(w.Body.String(), `"changedByActor"`) {
 			t.Error("invalid projection exposed")
 		}
 	}
 	request(t, exactCityPolicyOwner{value: valid}, "GET", path, 200)
 	request(t, exactCityPolicyOwner{value: valid}, "PATCH", path, 200)
+	empty := CityPolicy{CityID: "city-a"}
+	request(t, exactCityPolicyOwner{value: empty}, "GET", path, 200)
+	request(t, exactCityPolicyOwner{value: empty}, "PATCH", path, 503)
+	request(t, exactCityPolicyOwner{page: CityPolicyHistoryPage{CityID: "city-a", Entries: []CityPolicy{empty}}}, "GET", path+"/history", 503)
 	for name, alter := range map[string]func(*CityPolicy){
 		"foreign city":    func(p *CityPolicy) { p.CityID = "city-b" },
 		"malformed actor": func(p *CityPolicy) { p.ChangedByActor = "operator\u0085x" },

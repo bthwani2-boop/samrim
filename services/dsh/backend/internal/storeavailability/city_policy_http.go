@@ -43,6 +43,13 @@ func NewCityPolicyHandler(identity IdentitySessions, policies CityPolicyReader, 
 			writeFailure(w, err)
 			return
 		}
+		if current == (CityPolicy{CityID: r.PathValue("cityID")}) {
+			writeJSON(w, http.StatusOK, struct {
+				CityID  string `json:"cityId"`
+				Version int64  `json:"version"`
+			}{current.CityID, 0})
+			return
+		}
 		if !validCityPolicyProjection(current, r.PathValue("cityID")) {
 			writeFailure(w, ErrPolicyUnavailable)
 			return

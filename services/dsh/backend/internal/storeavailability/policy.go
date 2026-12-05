@@ -63,8 +63,8 @@ type CityPolicyReader interface {
 	ReadCityPolicy(context.Context, string) (CityPolicy, error)
 }
 
-// ReadCityPolicy reads only an active city with an explicitly provisioned DSH
-// policy. No migration defaults and no direct Operator writes are introduced.
+// ReadCityPolicy returns the current policy or verified absence for an active
+// city. Absence is not a policy and never grants Store operational limits.
 func (source *PostgresPolicySource) ReadCityPolicy(ctx context.Context, cityID string) (CityPolicy, error) {
 	if source == nil || source.db == nil {
 		return CityPolicy{}, ErrPolicyUnavailable
@@ -72,12 +72,32 @@ func (source *PostgresPolicySource) ReadCityPolicy(ctx context.Context, cityID s
 	if !publicid.Valid(cityID) {
 		return CityPolicy{}, ErrInvalidChange
 	}
-	current, err := scanCityPolicyRow(source.db.QueryRowContext(ctx, `SELECT p.city_id, p.version, p.max_pause_seconds,
+	var current CityPolicy
+	var version, pause, preparation sql.NullInt64
+	var actor, reason sql.NullString
+	var updated sql.NullTime
+	err := source.db.QueryRowContext(ctx, `SELECT city.id, p.version, p.max_pause_seconds,
 		p.max_preparation_minutes, p.changed_by_actor, p.change_reason, p.updated_at
 		FROM `+pq.QuoteIdentifier(source.schema)+`.service_cities AS city
-		JOIN `+pq.QuoteIdentifier(source.schema)+`.store_operational_limits AS p ON p.city_id=city.id
-		WHERE city.id=$1 AND city.active`, cityID))
+		LEFT JOIN `+pq.QuoteIdentifier(source.schema)+`.store_operational_limits AS p ON p.city_id=city.id
+		WHERE city.id=$1 AND city.active`, cityID).Scan(&current.CityID, &version, &pause, &preparation, &actor, &reason, &updated)
 	if err != nil || current.CityID != cityID {
+		return CityPolicy{}, ErrPolicyUnavailable
+	}
+	if !version.Valid {
+		if pause.Valid || preparation.Valid || actor.Valid || reason.Valid || updated.Valid {
+			return CityPolicy{}, ErrPolicyUnavailable
+		}
+		return current, nil
+	}
+	if !pause.Valid || !preparation.Valid || !actor.Valid || !reason.Valid || !updated.Valid ||
+		pause.Int64 < 0 || pause.Int64 > 31536000 || preparation.Int64 < 0 || preparation.Int64 > 1440 {
+		return CityPolicy{}, ErrPolicyUnavailable
+	}
+	current.Version = version.Int64
+	current.MaxPauseSeconds, current.MaxPreparationMinutes = int(pause.Int64), int(preparation.Int64)
+	current.ChangedByActor, current.ChangeReason, current.UpdatedAt = actor.String, reason.String, updated.Time.UTC()
+	if !validCityPolicyProjection(current, cityID) {
 		return CityPolicy{}, ErrPolicyUnavailable
 	}
 	return current, nil

@@ -1,6 +1,6 @@
 "use client";
 
-import { type CityDeliveryPolicyState, isCityDeliveryPolicyState, isPublicId } from "@bthwani/dsh";
+import { type CityDeliveryPolicyState, isCityDeliveryPolicyState, isCityStoreOperationalPolicyState, isPublicId } from "@bthwani/dsh";
 import { Alert, Button, Card, Checkbox, Form, Input, InputNumber, Select, Space } from "antd";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
@@ -28,6 +28,7 @@ export default function PoliciesWorkspace({ actorId, directory }: Readonly<{
   const [maxPreparation, setMaxPreparation] = useState<number | null>(null);
   const [reason, setReason] = useState("");
   const [provision, setProvision] = useState(false);
+  const [unconfigured, setUnconfigured] = useState(false);
   const [pending, setPending] = useState<CityPolicyChange | null>(null);
   const [uncertain, setUncertain] = useState(false);
   const [requiresRead, setRequiresRead] = useState(false);
@@ -60,7 +61,7 @@ export default function PoliciesWorkspace({ actorId, directory }: Readonly<{
   }, [actorId]);
 
   const endpoint = isPublicId(city) ? "/api/policies/cities/" + city : null;
-  const readyForChange = recoveryReady && !requiresRead && endpoint && (policy !== null || provision) &&
+  const readyForChange = recoveryReady && !requiresRead && endpoint && (policy !== null || (unconfigured && provision)) &&
     maxPause !== null && Number.isSafeInteger(maxPause) && maxPause >= 0 && maxPause <= 31536000 &&
     maxPreparation !== null && Number.isSafeInteger(maxPreparation) &&
     maxPreparation >= 0 && maxPreparation <= 1440 &&
@@ -76,6 +77,7 @@ export default function PoliciesWorkspace({ actorId, directory }: Readonly<{
     if (draftLocked || active.current) return;
     setCity(value);
     setPolicy(null);
+    setUnconfigured(false);
     setAdmission(null);
     setDelivery(null);
     setRequiresRead(false);
@@ -93,6 +95,15 @@ export default function PoliciesWorkspace({ actorId, directory }: Readonly<{
     const isCurrent = () => active.current === controller && !controller.signal.aborted;
     setBusy(true);
     resetCommand();
+    setPolicy(null);
+    setUnconfigured(false);
+    setProvision(false);
+    setRequiresRead(true);
+    if (!pending) {
+      setMaxPause(null);
+      setMaxPreparation(null);
+      setReason("");
+    }
     setAdmission(null);
     setDelivery(null);
     try {
@@ -115,11 +126,19 @@ export default function PoliciesWorkspace({ actorId, directory }: Readonly<{
         if (overview.status === "fulfilled") setAdmission(overview.value);
         setDelivery(radius.status === "fulfilled" && radius.value !== "denied" ? radius.value : "unavailable");
       }
-      if (response.status === "rejected") throw response.reason;
+      if (response.status === "rejected") throw new Error("تعذر التحقق من سياسة إتاحة المتاجر لدى DSH. أعد القراءة قبل التعديل.");
       if (response.value.status !== 200) {
         throw new Error("تعذر قراءة سياسة إتاحة المتاجر من DSH. لا توجد قيم افتراضية مفترضة؛ لا تعتبر 503 دليلًا على غياب السياسة.");
       }
-      const current = parseCityPolicy(response.value.document, city);
+      const document = response.value.document;
+      if (!isCityStoreOperationalPolicyState(document, city)) throw new Error("أعاد DSH بيانات سياسة غير معتمدة.");
+      if (document.version === 0) {
+        setUnconfigured(true);
+        setRequiresRead(false);
+        setMessage("تم التحقق من أن المدينة نشطة ولم تُهيأ سياسة الإتاحة بعد.");
+        return;
+      }
+      const current = parseCityPolicy(document, city);
       if (!current) throw new Error("أعاد DSH بيانات سياسة غير معتمدة.");
       setPolicy(current);
       setRequiresRead(false);
@@ -132,7 +151,9 @@ export default function PoliciesWorkspace({ actorId, directory }: Readonly<{
     } catch (error) {
       if (!isCurrent()) return;
       setPolicy(null);
+      setUnconfigured(false);
       setProvision(false);
+      setRequiresRead(true);
       setErrorMessage(error instanceof Error ? error.message : "تعذر قراءة السياسة.");
     } finally {
       if (isCurrent()) { active.current = null; setBusy(false); }
@@ -183,6 +204,7 @@ export default function PoliciesWorkspace({ actorId, directory }: Readonly<{
       if (result.status === "confirmed") {
         clearPendingCityPolicy(window.sessionStorage, actorId, attempt);
         setPolicy(result.current);
+        setUnconfigured(false);
         setMaxPause(result.current.maxPauseSeconds);
         setMaxPreparation(result.current.maxPreparationMinutes);
         setReason("");
@@ -200,6 +222,7 @@ export default function PoliciesWorkspace({ actorId, directory }: Readonly<{
         setDelivery(null);
         setAdmission(null);
         setPolicy(null);
+        setUnconfigured(false);
         setProvision(false);
         setRequiresRead(true);
       }
@@ -214,6 +237,7 @@ export default function PoliciesWorkspace({ actorId, directory }: Readonly<{
       setUncertain(false);
       if (result.status === "conflict") {
         setPolicy(null);
+        setUnconfigured(false);
         setProvision(false);
         setRequiresRead(true);
         setErrorMessage("تعارض إصدار السياسة أو معرّف العملية. اقرأ السياسة الحالية قبل التعديل.");
@@ -286,7 +310,9 @@ export default function PoliciesWorkspace({ actorId, directory }: Readonly<{
                   <p>سبب التعديل الأخير: {policy.changeReason}</p>
                 </details>
               </section>}
-              {!policy && !pending && <p className={styles.muted}>اقرأ سياسة المدينة لعرض القيم الحالية. لا تُفترض قيم عند تعذر التحقق.</p>}
+              {!policy && !pending && (unconfigured
+                ? <Alert type="info" showIcon title="لم تُهيأ سياسة إتاحة المتاجر لهذه المدينة بعد." description="لا توجد حدود نافذة. يجب اعتماد أول إصدار صراحةً." />
+                : <p className={styles.muted}>اقرأ سياسة المدينة لعرض القيم الحالية. لا تُفترض قيم عند تعذر التحقق.</p>)}
               <Alert type="info" showIcon title="أثر القرار"
                 description="يحدد حدود التشغيل للمدينة المحددة؛ لا يغير العقود أو الطلبات السابقة ولا ينشر المتاجر." />
               {policy && maxPause !== null && maxPreparation !== null && <section className={styles.comparison} aria-label="مقارنة القيم الحالية والمقترحة">
@@ -294,12 +320,12 @@ export default function PoliciesWorkspace({ actorId, directory }: Readonly<{
                 <p>الإيقاف: {policy.maxPauseSeconds} ← {maxPause} ثانية</p>
                 <p>التحضير: {policy.maxPreparationMinutes} ← {maxPreparation} دقيقة</p>
               </section>}
-              {!policy && <div className={styles.advanced}>
+              {unconfigured && !policy && !pending && <div className={styles.advanced}>
                 <Checkbox checked={provision} disabled={draftLocked || requiresRead} onChange={event => {
                   if (draftLocked || active.current) return;
                   setProvision(event.target.checked);
                   resetCommand();
-                }}>تهيئة أول إصدار لمدينة نشطة عمدًا. تعذر القراءة لا يثبت غياب السياسة.</Checkbox>
+                }}>تهيئة أول إصدار للمدينة بعد التحقق من عدم وجود سياسة.</Checkbox>
               </div>}
               <Form layout="vertical" className={styles.editForm} onFinish={() => void apply()}>
                 <div className={styles.fields}>
@@ -349,7 +375,7 @@ export default function PoliciesWorkspace({ actorId, directory }: Readonly<{
                 <DeliveryPolicyPreview key={JSON.stringify([actorId, city, delivery.version])}
                   policy={delivery} actorId={actorId} disabled={busy || uncertain || !!pending}
                   onLockChange={setDeliveryLocked} onCommitted={current => { setDelivery(current); setMessage("تم حفظ سياسة التوصيل والتحقق من الإصدار الحالي."); }}
-                  onDenied={() => { setDelivery(null); setAdmission(null); setPolicy(null); setRequiresRead(true); }} />
+                  onDenied={() => { setDelivery(null); setAdmission(null); setPolicy(null); setUnconfigured(false); setProvision(false); setRequiresRead(true); }} />
               </>}
               <p className={styles.muted}>التعرفة هنا تقديرية في بيئة التطوير؛ لا تعني تفعيل تسعيرة الدفع.</p>
             </Card>}

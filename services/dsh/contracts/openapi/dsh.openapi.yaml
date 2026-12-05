@@ -1145,6 +1145,16 @@ components:
         changedByActor: { $ref: '#/components/schemas/IdentityActorId' }
         changeReason: { type: string, minLength: 1, maxLength: 300 }
         updatedAt: { type: string, format: date-time }
+    CityStoreOperationalPolicyState:
+      oneOf:
+        - $ref: '#/components/schemas/CityStoreOperationalPolicy'
+        - type: object
+          additionalProperties: false
+          required: [cityId, version]
+          properties:
+            cityId: { $ref: '#/components/schemas/PublicId' }
+            version: { type: integer, const: 0 }
+          description: Verified active city without an operational policy; no default limits or Store eligibility.
     CityStoreOperationalPolicyHistoryPage:
       type: object
       additionalProperties: false

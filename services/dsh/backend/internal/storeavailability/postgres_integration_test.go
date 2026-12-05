@@ -126,8 +126,8 @@ func TestRealPostgresVersionIdempotencyAuditAndReadback(t *testing.T) {
 	if _, err = policy.CurrentLimits(ctx, noPolicyID); !errors.Is(err, ErrPolicyUnavailable) {
 		t.Fatalf("existing Store without city policy was admitted: %v", err)
 	}
-	if _, err = policy.ReadCityPolicy(ctx, "sanaa-no-policy"); !errors.Is(err, ErrPolicyUnavailable) {
-		t.Fatalf("active city without an authorized policy returned a default: %v", err)
+	if empty, readErr := policy.ReadCityPolicy(ctx, "sanaa-no-policy"); readErr != nil || empty != (CityPolicy{CityID: "sanaa-no-policy"}) {
+		t.Fatalf("active city without policy must expose verified absence only: %+v %v", empty, readErr)
 	}
 	repo, err := NewPostgresRepository(db, schema)
 	if err != nil {

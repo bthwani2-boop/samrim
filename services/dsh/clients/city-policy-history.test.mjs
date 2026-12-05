@@ -9,6 +9,22 @@ const policy = { cityId: "sanaa", version: 3, maxPauseSeconds: 900,
   changeReason: "Reviewed limits", updatedAt: "2026-11-23T12:00:00Z" };
 const page = { cityId: "sanaa", entries: [policy, { ...policy, version: 2 }], nextBeforeVersion: "2" };
 
+test("operational read admits only exact verified absence, never a zero-valued policy", async t => {
+  const { getCityStoreOperationalPolicy } = await import("./city-policies.ts");
+  let body = { cityId: "sanaa", version: 0 };
+  let status = 200;
+  t.mock.method(globalThis, "fetch", async () => Response.json(body, { status, headers: { "Cache-Control": "no-store" } }));
+  assert.deepEqual(await getCityStoreOperationalPolicy(origin, "sanaa", bearer), body);
+  for (const bad of [{ ...body, maxPauseSeconds: 0 }, { ...body, cityId: "aden" }, { ...policy, version: 0 }]) {
+    body = bad;
+    await assert.rejects(getCityStoreOperationalPolicy(origin, "sanaa", bearer));
+  }
+  body = { code: "OPERATIONAL_POLICY_UNAVAILABLE" };
+  status = 503;
+  await assert.rejects(getCityStoreOperationalPolicy(origin, "sanaa", bearer), { status: 503 });
+  assert.equal(isCityStoreOperationalPolicyHistoryPage({ cityId: "sanaa", entries: [{ cityId: "sanaa", version: 0 }] }, "sanaa", 2), false);
+});
+
 test("city history verifies city, descending versions, exact cursor and allowed fields", () => {
   assert.equal(isCityStoreOperationalPolicyHistoryPage(page, "sanaa", 2), true);
   assert.equal(isCityStoreOperationalPolicyHistoryPage(page, "sanaa", 2, "4"), true);

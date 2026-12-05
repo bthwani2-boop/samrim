@@ -25,8 +25,8 @@ func TestRealPostgresVersionedCityPolicyWriterAndConcurrency(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = owner.ReadCityPolicy(ctx, city); !errors.Is(err, ErrPolicyUnavailable) {
-		t.Fatalf("missing initial policy was not unavailable: %v", err)
+	if empty, readErr := owner.ReadCityPolicy(ctx, city); readErr != nil || empty != (CityPolicy{CityID: city}) {
+		t.Fatalf("missing initial policy must expose verified absence only: %+v %v", empty, readErr)
 	}
 	if empty, e := owner.ReadCityDeliveryPolicy(ctx, city); e != nil || empty.CityID != city || empty.Version != 0 || empty.RadiusMetres != 0 || !empty.UpdatedAt.IsZero() {
 		t.Fatalf("missing radius not explicitly unconfigured: %+v %v", empty, e)

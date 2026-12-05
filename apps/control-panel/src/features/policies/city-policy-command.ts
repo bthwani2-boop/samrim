@@ -1,13 +1,12 @@
-import { type CityStoreOperationalPolicy as CityPolicy, type CityStoreOperationalPolicyChange as CityPolicyChange, type CityStoreOperationalPolicyHistoryPage, isCityStoreOperationalPolicyHistoryPage, isPublicId, matchesCityStoreOperationalPolicyChange, prepareCityStoreOperationalPolicyChange } from "@bthwani/dsh";
-import { isIdentityActorId } from "@bthwani/identity";
+import { type CityStoreOperationalPolicy as CityPolicy, type CityStoreOperationalPolicyChange as CityPolicyChange, type CityStoreOperationalPolicyHistoryPage, isCityStoreOperationalPolicy, isCityStoreOperationalPolicyHistoryPage, isPublicId, matchesCityStoreOperationalPolicyChange, prepareCityStoreOperationalPolicyChange } from "@bthwani/dsh";
 import { parseJSONDocument } from "@bthwani/http-json";
+import { isIdentityActorId } from "@bthwani/identity";
 import { policyRecord, requestPolicyOwner } from "./policy-owner-web.ts";
 
 export type { CityStoreOperationalPolicy as CityPolicy, CityStoreOperationalPolicyChange as CityPolicyChange } from "@bthwani/dsh";
 
 export function parseCityPolicy(value: unknown, cityId: string): CityPolicy | null {
-  const page = { cityId, entries: [value] };
-  return isCityStoreOperationalPolicyHistoryPage(page, cityId, 1) ? page.entries[0] ?? null : null;
+  return isCityStoreOperationalPolicy(value, cityId) ? value : null;
 }
 type CommandResult =
   | { status: "confirmed"; current: CityPolicy; replay: boolean; superseded: boolean }
