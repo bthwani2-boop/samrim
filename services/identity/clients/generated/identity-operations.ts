@@ -1,14 +1,16 @@
 // GENERATED - do not edit. Run: node tools/dev/generate-openapi-operations.mjs
 // Owner contract is services/identity/contracts/openapi/identity.openapi.yaml.
-// Normalized OpenAPI SHA-256: 8150b742c1a31d62ac4957286fdbdb39361479df66b1e30afe5748ee552b813a
+// Normalized OpenAPI SHA-256: 0e84cdbe467eae15f5856abbb26da9927cb263823810a9fbc0f48daf82ca26d3
 // DTO and runtime validation remain the owner's responsibility.
 export const identityOperations = {
   admitVerifiedCurrentCustomerAsMerchant: { method: "POST", path: "/v1/actors/me/merchant-role" },
   admitVerifiedCustomerAsApprovedCaptain: { method: "POST", path: "/v1/actors/me/captain-role" },
+  beginBrowserOperatorPasskey: { method: "POST", path: "/v1/browser/sessions/passkey/options" },
   beginExistingOperatorPasskeyRecovery: { method: "POST", path: "/v1/operators/passkey/recovery/options" },
   beginInitialOperatorPasskeyRegistration: { method: "POST", path: "/v1/operators/passkey/bootstrap/options" },
   beginOperatorPasskeyAuthentication: { method: "POST", path: "/v1/operators/passkey/authentication/options" },
   establishPersistentIdentitySession: { method: "POST", path: "/v1/sessions/persistent" },
+  finishBrowserOperatorPasskey: { method: "POST", path: "/v1/browser/sessions/passkey" },
   finishExistingOperatorPasskeyRecovery: { method: "POST", path: "/v1/operators/passkey/recovery" },
   finishInitialOperatorPasskeyRegistration: { method: "POST", path: "/v1/operators/passkey/bootstrap" },
   finishOperatorPasskeyAuthentication: { method: "POST", path: "/v1/operators/passkey/authentication" },

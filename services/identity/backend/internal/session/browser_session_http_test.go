@@ -28,7 +28,7 @@ func browserTestRequest(method, path, origin, body string) *http.Request {
 }
 
 func TestBrowserSessionAdmission(t *testing.T) {
-	h, err := NewBrowserSessionHandler(&customerPhoneHandler{owner: &PostgresReader{}, browserOrigins: map[string]struct{}{browserTestOrigin: {}}}, nil, browserTestOwner)
+	h, err := NewBrowserSessionHandler(&customerPhoneHandler{owner: &PostgresReader{}, browserOrigins: map[string]struct{}{browserTestOrigin: {}}}, nil, nil, browserTestOwner)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,7 +139,7 @@ func testBrowserOwnerPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	phone := &customerPhoneHandler{owner: owner, key: key, browserOrigins: map[string]struct{}{browserTestOrigin: {}, merchantOrigin: {}, captainOrigin: {}}}
-	h, err := NewBrowserSessionHandler(phone, NewCaptainAdmission(owner, standing), browserTestOwner)
+	h, err := NewBrowserSessionHandler(phone, NewCaptainAdmission(owner, standing), nil, browserTestOwner)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -519,7 +519,7 @@ func testBrowserOwnerPostgres(t *testing.T) {
 }
 
 func TestOwnerGrantPreflightRequiresExactSelectorAndFamily(t *testing.T) {
-	h, err := NewBrowserSessionHandler(&customerPhoneHandler{owner: &PostgresReader{}, browserOrigins: map[string]struct{}{browserTestOrigin: {}}}, nil, browserTestOwner)
+	h, err := NewBrowserSessionHandler(&customerPhoneHandler{owner: &PostgresReader{}, browserOrigins: map[string]struct{}{browserTestOrigin: {}}}, nil, nil, browserTestOwner)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -549,5 +549,81 @@ func TestOwnerGrantPreflightRequiresExactSelectorAndFamily(t *testing.T) {
 	h.ServeHTTP(w, r)
 	if w.Code != 403 {
 		t.Fatal("Customer origin admitted Captain standing purpose", w.Code)
+	}
+}
+
+func TestOperatorBrowserTransportExactOriginAndPartition(t *testing.T) {
+	owner := &PostgresReader{}
+	passkey := &OperatorPasskeyAuth{owner: owner, rpID: "localhost", initialRootOrigin: localOperatorOrigin}
+	phone := &customerPhoneHandler{owner: owner, browserOrigins: map[string]struct{}{browserTestOrigin: {}}}
+	h, err := NewBrowserSessionHandler(phone, nil, passkey, browserTestOwner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, origin, site, path, method, fields string
+		status                                   int
+	}{
+		{"operator guest", localOperatorOrigin, "cross-site", BrowserSessionPath, "GET", "", 200},
+		{"operator preflight", localOperatorOrigin, "cross-site", BrowserPasskeyOptionsPath, "POST", "x-bthwani-session", 204},
+		{"operator proof preflight", localOperatorOrigin, "cross-site", BrowserPasskeyFinishPath, "POST", "x-bthwani-session,content-type", 204},
+		{"missing proof content type", localOperatorOrigin, "cross-site", BrowserPasskeyFinishPath, "POST", "x-bthwani-session", 403},
+		{"wrong operator metadata", localOperatorOrigin, "same-site", BrowserSessionPath, "GET", "", 403},
+		{"foreign localhost port", "http://localhost:13001", "cross-site", BrowserSessionPath, "GET", "", 403},
+		{"foreign operator alias", "http://operator.bthwani.localhost:13000", "same-site", BrowserSessionPath, "GET", "", 403},
+		{"phone proof for operator", localOperatorOrigin, "cross-site", BrowserPhoneVerifyPath, "POST", "x-bthwani-session,content-type", 403},
+		{"passkey for customer", browserTestOrigin, "same-site", BrowserPasskeyOptionsPath, "POST", "x-bthwani-session", 403},
+		{"cross-site customer", browserTestOrigin, "cross-site", BrowserSessionPath, "GET", "", 403},
+		{"native header for operator", localOperatorOrigin, "cross-site", BrowserPasskeyOptionsPath, "POST", "x-bthwani-session,authorization", 403},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := browserTestRequest(tc.method, tc.path, tc.origin, "")
+			r.Header.Set("Sec-Fetch-Site", tc.site)
+			if tc.fields != "" {
+				r.Method = "OPTIONS"
+				r.Header.Del("X-Bthwani-Session")
+				r.Header.Set("Access-Control-Request-Method", tc.method)
+				r.Header.Set("Access-Control-Request-Headers", tc.fields)
+			}
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+			if w.Code != tc.status {
+				t.Fatalf("status %d want %d", w.Code, tc.status)
+			}
+			if tc.status == 403 && w.Header().Get("Access-Control-Allow-Origin") != "" {
+				t.Fatal("foreign origin admitted")
+			}
+			if tc.status == 204 && (w.Header().Get("Access-Control-Allow-Origin") != tc.origin || w.Header().Get("Access-Control-Allow-Credentials") != "true") {
+				t.Fatal("exact origin preflight missing")
+			}
+		})
+	}
+	if _, err := NewBrowserSessionHandler(phone, nil, &OperatorPasskeyAuth{owner: &PostgresReader{}, rpID: "localhost", initialRootOrigin: localOperatorOrigin}, browserTestOwner); err == nil {
+		t.Fatal("competing Identity writer admitted")
+	}
+	scope, err := newBrowserSessionScope(localOperatorOrigin, browserTestOwner, "operator")
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, _, err := mintSessionToken(&scope, browserAccessPurpose)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rotation := range []PersistentRotation{{token, time.Now().Add(time.Minute), token, time.Now().Add(time.Hour)}, {}} {
+		w := httptest.NewRecorder()
+		scope.setCookies(w, rotation)
+		cookies := w.Result().Cookies()
+		if len(cookies) != 2 {
+			t.Fatal("cookie pair missing")
+		}
+		for _, c := range cookies {
+			if !c.Partitioned || !c.HttpOnly || !c.Secure || c.SameSite != http.SameSiteNoneMode || c.Domain != "" || c.Path != "/" || (rotation.AccessToken == "" && c.MaxAge >= 0) {
+				t.Fatal("unsafe Operator cookie or deletion")
+			}
+		}
+	}
+	id := bytes.Repeat([]byte{7}, 32)
+	if bytes.Equal(operatorCeremonyKey(id, &scope), operatorCeremonyKey(id, nil)) {
+		t.Fatal("native and browser ceremony crossed")
 	}
 }

@@ -10,12 +10,16 @@ import (
 )
 
 const (
-	BrowserPhoneVerifyPath = "/v1/browser/sessions/phone-verification"
-	BrowserSessionPath     = "/v1/browser/sessions/current"
-	BrowserRefreshPath     = "/v1/browser/sessions/refresh"
+	BrowserPhoneVerifyPath    = "/v1/browser/sessions/phone-verification"
+	BrowserPasskeyOptionsPath = "/v1/browser/sessions/passkey/options"
+	BrowserPasskeyFinishPath  = "/v1/browser/sessions/passkey"
+	BrowserSessionPath        = "/v1/browser/sessions/current"
+	BrowserRefreshPath        = "/v1/browser/sessions/refresh"
 )
 
 type browserSessionHTTP struct {
+	owner       *PostgresReader
+	passkey     *OperatorPasskeyAuth
 	phone       *customerPhoneHandler
 	captain     *CaptainAdmission
 	host        string
@@ -25,29 +29,41 @@ type browserSessionHTTP struct {
 
 // Register only on the isolated browser-facing owner listener. The original
 // native proof handler and persistent owner remain the only credential writers.
-func NewBrowserSessionHandler(phone http.Handler, captain *CaptainAdmission, ownerOrigin string) (http.Handler, error) {
-	original, ok := phone.(*customerPhoneHandler)
-	if !ok || original == nil || original.owner == nil ||
-		!isolatedBrowserOrigin(ownerOrigin, "identity.bthwani.localhost") {
-		return nil, errors.New("browser session requires the original isolated phone owner")
+func NewBrowserSessionHandler(phone http.Handler, captain *CaptainAdmission, passkey *OperatorPasskeyAuth, ownerOrigin string) (http.Handler, error) {
+	if !isolatedBrowserOrigin(ownerOrigin, "identity.bthwani.localhost") {
+		return nil, errors.New("browser session requires an isolated Identity host")
 	}
-	h := &browserSessionHTTP{phone: original, captain: captain, host: strings.TrimPrefix(ownerOrigin, "http://"), scopes: make(map[string]browserSessionScope)}
-	roles := make(map[string]bool)
-	for origin := range original.browserOrigins {
-		for _, role := range []string{"customer", "merchant", "captain"} {
-			if !isolatedBrowserOrigin(origin, role+".bthwani.localhost") {
-				continue
-			}
-			if roles[role] || (role == "captain" && captain == nil) {
-				return nil, errors.New("ambiguous browser role or missing Captain admission owner")
-			}
-			scope, err := newBrowserSessionScope(origin, ownerOrigin, role)
-			if err != nil {
-				return nil, err
-			}
-			h.scopes[origin] = scope
-			roles[role] = true
+	h := &browserSessionHTTP{captain: captain, passkey: passkey, host: strings.TrimPrefix(ownerOrigin, "http://"), scopes: make(map[string]browserSessionScope)}
+	if phone != nil {
+		original, ok := phone.(*customerPhoneHandler)
+		if !ok || original == nil || original.owner == nil {
+			return nil, errors.New("invalid browser phone owner")
 		}
+		h.phone, h.owner = original, original.owner
+		roles := make(map[string]bool)
+		for origin := range original.browserOrigins {
+			for _, role := range []string{"customer", "merchant", "captain"} {
+				if !isolatedBrowserOrigin(origin, role+".bthwani.localhost") {
+					continue
+				}
+				if roles[role] || (role == "captain" && captain == nil) {
+					return nil, errors.New("ambiguous browser role or missing Captain admission owner")
+				}
+				scope, err := newBrowserSessionScope(origin, ownerOrigin, role)
+				if err != nil {
+					return nil, err
+				}
+				h.scopes[origin], roles[role] = scope, true
+			}
+		}
+	}
+	if passkey != nil {
+		scope, err := newBrowserSessionScope(localOperatorOrigin, ownerOrigin, "operator")
+		if err != nil || !passkey.browserScopeAllowed(scope) || passkey.owner == nil ||
+			(h.owner != nil && h.owner != passkey.owner) {
+			return nil, errors.New("invalid original Operator browser owner")
+		}
+		h.owner, h.scopes[scope.origin] = passkey.owner, scope
 	}
 	if len(h.scopes) == 0 {
 		return nil, errors.New("no exact isolated browser session origins")
@@ -62,7 +78,7 @@ func NewBrowserSessionHandler(phone http.Handler, captain *CaptainAdmission, own
 
 func browserMethods(path string) string {
 	switch path {
-	case BrowserPhoneVerifyPath, BrowserRefreshPath, BrowserOwnerGrantPath:
+	case BrowserPhoneVerifyPath, BrowserPasskeyOptionsPath, BrowserPasskeyFinishPath, BrowserRefreshPath, BrowserOwnerGrantPath:
 		return "POST"
 	case BrowserSessionPath:
 		return "GET, DELETE"
@@ -71,8 +87,13 @@ func browserMethods(path string) string {
 	}
 }
 func browserMethod(path, method string) bool {
-	return (path == BrowserSessionPath && (method == http.MethodGet || method == http.MethodDelete)) ||
-		((path == BrowserPhoneVerifyPath || path == BrowserRefreshPath || path == BrowserOwnerGrantPath) && method == http.MethodPost)
+	return (path == BrowserSessionPath && (method == http.MethodGet || method == http.MethodDelete)) || (browserMethods(path) == "POST" && method == http.MethodPost)
+}
+func browserPasskeyPath(path string) bool {
+	return path == BrowserPasskeyOptionsPath || path == BrowserPasskeyFinishPath
+}
+func browserJSONPath(path string) bool {
+	return path == BrowserPhoneVerifyPath || path == BrowserPasskeyFinishPath
 }
 func exactBrowserHeader(h http.Header, name, value string) bool {
 	v := h.Values(name)
@@ -91,7 +112,8 @@ func (h *browserSessionHTTP) admit(w http.ResponseWriter, r *http.Request) (brow
 		return deny()
 	}
 	scope, allowed := h.scopes[origin[0]]
-	if !allowed {
+	if !allowed || (scope.role == "operator" && r.URL.Path == BrowserPhoneVerifyPath) ||
+		(scope.role != "operator" && browserPasskeyPath(r.URL.Path)) {
 		return deny()
 	}
 	if r.URL.Path != BrowserOwnerGrantPath && len(r.Header.Values(ownerOperationHeader)) != 0 {
@@ -102,7 +124,11 @@ func (h *browserSessionHTTP) admit(w http.ResponseWriter, r *http.Request) (brow
 			return deny()
 		}
 	}
-	if !exactBrowserHeader(r.Header, "Sec-Fetch-Site", "same-site") ||
+	site := "same-site"
+	if scope.role == "operator" {
+		site = "cross-site"
+	}
+	if !exactBrowserHeader(r.Header, "Sec-Fetch-Site", site) ||
 		!exactBrowserHeader(r.Header, "Sec-Fetch-Mode", "cors") ||
 		!exactBrowserHeader(r.Header, "Sec-Fetch-Dest", "empty") {
 		return deny()
@@ -124,14 +150,14 @@ func (h *browserSessionHTTP) admit(w http.ResponseWriter, r *http.Request) (brow
 		for _, part := range strings.Split(fields[0], ",") {
 			name := strings.ToLower(strings.Trim(part, " \t"))
 			if seen[name] || (name != "x-bthwani-session" && name != "cache-control" &&
-				!(name == "content-type" && r.URL.Path == BrowserPhoneVerifyPath) &&
+				!(name == "content-type" && browserJSONPath(r.URL.Path)) &&
 				!(name == "x-bthwani-owner-operation" && r.URL.Path == BrowserOwnerGrantPath) &&
 				!(name == "x-session-context" && (r.URL.Path == BrowserRefreshPath || r.URL.Path == BrowserOwnerGrantPath || requested[0] == http.MethodDelete))) {
 				return deny()
 			}
 			seen[name] = true
 		}
-		if !seen["x-bthwani-session"] || (r.URL.Path == BrowserPhoneVerifyPath && !seen["content-type"]) || (r.URL.Path == BrowserOwnerGrantPath && (!seen["x-bthwani-owner-operation"] || !seen["x-session-context"])) {
+		if !seen["x-bthwani-session"] || (browserJSONPath(r.URL.Path) && !seen["content-type"]) || (r.URL.Path == BrowserOwnerGrantPath && (!seen["x-bthwani-owner-operation"] || !seen["x-session-context"])) {
 			return deny()
 		}
 		cors()
@@ -193,7 +219,12 @@ func (s browserSessionScope) setCookies(w http.ResponseWriter, rotation Persiste
 			seconds = -1
 			part.value = ""
 		}
-		http.SetCookie(w, &http.Cookie{Name: s.cookieName(part.purpose), Value: part.value, Path: "/", Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode, MaxAge: seconds})
+		cookie := &http.Cookie{Name: s.cookieName(part.purpose), Value: part.value, Path: "/", Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode, MaxAge: seconds}
+		if s.role == "operator" {
+			cookie.SameSite = http.SameSiteNoneMode
+			cookie.Partitioned = true
+		}
+		http.SetCookie(w, cookie)
 	}
 }
 
@@ -247,7 +278,7 @@ func browserFailure(w http.ResponseWriter, err error) {
 func (h *browserSessionHTTP) deliver(w http.ResponseWriter, ctx context.Context, scope browserSessionScope, rotation PersistentRotation) {
 	credentials, err := scope.credentials(rotation.AccessToken, rotation.RefreshToken)
 	if err == nil && credentials.access != nil && credentials.refresh != nil {
-		principal, familyID, err := h.phone.owner.observeBrowserSession(ctx, scope, credentials)
+		principal, familyID, err := h.owner.observeBrowserSession(ctx, scope, credentials)
 		if err == nil && ctx.Err() == nil && time.Until(rotation.SessionExpiresAt) > time.Second &&
 			time.Until(rotation.RefreshExpiresAt) > time.Second {
 			scope.setCookies(w, rotation)
@@ -259,7 +290,7 @@ func (h *browserSessionHTTP) deliver(w http.ResponseWriter, ctx context.Context,
 	if credentials.refresh != nil {
 		cleanup, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
-		_ = h.phone.owner.retireBrowserSession(cleanup, scope, credentials, nil, "")
+		_ = h.owner.retireBrowserSession(cleanup, scope, credentials, nil, "")
 	}
 	phoneError(w, 503, "OWNER_UNAVAILABLE")
 }
@@ -291,8 +322,8 @@ func (h *browserSessionHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
-	owner := h.phone.owner
-	if r.URL.Path == BrowserPhoneVerifyPath {
+	owner := h.owner
+	if r.URL.Path == BrowserPhoneVerifyPath || browserPasskeyPath(r.URL.Path) {
 		if credentials.refresh != nil {
 			phoneError(w, 409, "SIGN_OUT_REQUIRED")
 			return
@@ -307,6 +338,33 @@ func (h *browserSessionHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				browserFailure(w, err)
 				return
 			}
+		}
+		if browserPasskeyPath(r.URL.Path) {
+			if r.URL.Path == BrowserPasskeyOptionsPath {
+				if !admitEmptyRequest(r) {
+					phoneError(w, 400, "INVALID_REQUEST")
+					return
+				}
+				options, err := h.passkey.begin(ctx, &scope)
+				if err != nil {
+					browserFailure(w, err)
+					return
+				}
+				respond(w, http.StatusOK, options)
+				return
+			}
+			ceremonyID, credential, ok := readOperatorAssertion(w, r)
+			if !ok {
+				phoneError(w, 400, "INVALID_REQUEST")
+				return
+			}
+			rotation, err := h.passkey.finishBrowser(ctx, scope, ceremonyID, credential)
+			if err != nil {
+				browserFailure(w, err)
+				return
+			}
+			h.deliver(w, ctx, scope, rotation)
+			return
 		}
 		raw, ok := readJSONRequest(w, r, 512)
 		if !ok {
@@ -409,7 +467,7 @@ func (h *browserSessionHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // Clear an installed pair only when its access is independently denied.
 func (h *browserSessionHTTP) deniedAccess(w http.ResponseWriter, ctx context.Context, scope browserSessionScope, credentials browserSessionCredentials) bool {
-	_, _, err := h.phone.owner.observeBrowserSession(ctx, scope, browserSessionCredentials{access: credentials.access})
+	_, _, err := h.owner.observeBrowserSession(ctx, scope, browserSessionCredentials{access: credentials.access})
 	if errors.Is(err, ErrUnauthorized) {
 		return true
 	}

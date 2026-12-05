@@ -124,6 +124,7 @@ func runIdentity(verifyOnly bool) error {
 	var browserPhone http.Handler
 	var captainAdmission *session.CaptainAdmission
 	var browserSession http.Handler
+	var operatorPasskey *session.OperatorPasskeyAuth
 	if os.Getenv("IDENTITY_SYNTHETIC_PHONE_AUTH") == "true" {
 		ca, err := os.ReadFile(os.Getenv("IDENTITY_SYNTHETIC_PHONE_SMTP_CA"))
 		if err != nil {
@@ -156,20 +157,6 @@ func runIdentity(verifyOnly bool) error {
 		routes.Handle(session.CaptainAdmitPath, captain)
 		routes.Handle(session.CaptainReentryPath, captain)
 	}
-	if origin := os.Getenv("IDENTITY_BROWSER_SESSION_ORIGIN"); origin != "" {
-		browser, err := session.NewBrowserSessionHandler(browserPhone, captainAdmission, origin)
-		if err != nil {
-			return err
-		}
-		routes.Handle(session.BrowserPhoneVerifyPath, browser)
-		routes.Handle(session.BrowserSessionPath, browser)
-		routes.Handle(session.BrowserRefreshPath, browser)
-		routes.Handle(session.BrowserOwnerGrantPath, browser)
-		browserSession = browser
-		if tlsConfig == nil {
-			routes.Handle(session.OwnerGrantReadPath, browser)
-		}
-	}
 	// Session verification needs the original Operator's own read even when
 	// cross-actor review and permission changes are disabled.
 	operatorPermissionAdmin := os.Getenv("IDENTITY_ENABLE_ISOLATED_OPERATOR_PERMISSION_ADMIN") == "true"
@@ -187,6 +174,9 @@ func runIdentity(verifyOnly bool) error {
 		auth, err := session.NewOperatorPasskeyAuth(reader, policy, true)
 		if err != nil {
 			return errors.New("Operator WebAuthn isolated relying-party configuration rejected")
+		}
+		if policy.AllowsInitialOperatorBootstrap() {
+			operatorPasskey = auth
 		}
 		handler := session.NewOperatorPasskeyHandler(auth)
 		routes.Handle(session.OperatorPasskeyOptionsPath, handler)
@@ -224,6 +214,22 @@ func runIdentity(verifyOnly bool) error {
 	} else if os.Getenv("IDENTITY_ENABLE_ISOLATED_OPERATOR_BOOTSTRAP") == "true" ||
 		os.Getenv("IDENTITY_ENABLE_ISOLATED_OPERATOR_PASSKEY_RECOVERY") == "true" {
 		return errors.New("Operator bootstrap/recovery requires the isolated WebAuthn owner")
+	}
+	if origin := os.Getenv("IDENTITY_BROWSER_SESSION_ORIGIN"); origin != "" {
+		browser, err := session.NewBrowserSessionHandler(browserPhone, captainAdmission, operatorPasskey, origin)
+		if err != nil {
+			return err
+		}
+		routes.Handle(session.BrowserPhoneVerifyPath, browser)
+		routes.Handle(session.BrowserPasskeyOptionsPath, browser)
+		routes.Handle(session.BrowserPasskeyFinishPath, browser)
+		routes.Handle(session.BrowserSessionPath, browser)
+		routes.Handle(session.BrowserRefreshPath, browser)
+		routes.Handle(session.BrowserOwnerGrantPath, browser)
+		browserSession = browser
+		if tlsConfig == nil {
+			routes.Handle(session.OwnerGrantReadPath, browser)
+		}
 	}
 	// Persistent device sessions are issued and rotated only by canonical Identity.
 	persistent := session.NewPersistentSessionHandler(reader)

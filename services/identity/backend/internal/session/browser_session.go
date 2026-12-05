@@ -35,8 +35,11 @@ func isolatedBrowserOrigin(raw, host string) bool {
 }
 
 func newBrowserSessionScope(origin, owner, role string) (browserSessionScope, error) {
-	if !validSessionContext("scope", role) ||
-		!isolatedBrowserOrigin(origin, role+".bthwani.localhost") ||
+	caller := isolatedBrowserOrigin(origin, role+".bthwani.localhost")
+	if role == "operator" {
+		caller = origin == localOperatorOrigin
+	}
+	if !validSessionContext("scope", role) || !caller ||
 		!isolatedBrowserOrigin(owner, "identity.bthwani.localhost") {
 		return browserSessionScope{}, errors.New("invalid isolated browser session scope")
 	}
@@ -216,12 +219,18 @@ func (r *PostgresReader) issueBrowserSessionTx(ctx context.Context, tx *sql.Tx, 
 	var expires time.Time
 	err = tx.QueryRowContext(ctx, `INSERT INTO auth_sessions
 		(token_digest,actor_id,role,actor_version,role_version,issued_at,expires_at)
-		VALUES($1,$2,$3,$4,$5,clock_timestamp(),clock_timestamp()+interval '15 minutes')
+		VALUES($1,$2,$3,$4,$5,clock_timestamp(),clock_timestamp()+CASE WHEN $3='operator' THEN interval '30 minutes' ELSE interval '15 minutes' END)
 		RETURNING expires_at`, digest[:], actorID, scope.role, actorVersion, roleVersion).Scan(&expires)
 	if err != nil {
 		return PersistentRotation{}, err
 	}
-	idle, absolute := persistentLifetime(scope.role, false)
+	var original bool
+	if scope.role == "operator" {
+		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM operator_bootstrap WHERE singleton AND actor_id=$1)", actorID).Scan(&original); err != nil {
+			return PersistentRotation{}, err
+		}
+	}
+	idle, absolute := persistentLifetime(scope.role, original && IsIsolatedTestSchema(r.schema))
 	grant, err := createSessionFamilyTx(ctx, tx, &scope, digest, actorID, scope.role, actorVersion, roleVersion, idle, absolute)
 	if err != nil {
 		return PersistentRotation{}, err

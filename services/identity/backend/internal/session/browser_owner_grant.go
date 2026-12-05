@@ -120,7 +120,7 @@ func (h *browserSessionHTTP) issueOwnerGrant(w http.ResponseWriter, ctx context.
 		browserFailure(w, ErrForbidden)
 		return
 	}
-	principal, family, err := h.phone.owner.observeBrowserSession(ctx, scope, credentials)
+	principal, family, err := h.owner.observeBrowserSession(ctx, scope, credentials)
 	if err != nil {
 		browserFailure(w, err)
 		return
@@ -130,7 +130,7 @@ func (h *browserSessionHTTP) issueOwnerGrant(w http.ResponseWriter, ctx context.
 		return
 	}
 	if scope.role == "operator" {
-		permission, err := h.phone.owner.LookupPermission(ctx, *credentials.access, "finance")
+		permission, err := h.owner.LookupPermission(ctx, *credentials.access, "finance")
 		if err != nil {
 			browserFailure(w, err)
 			return
@@ -206,7 +206,7 @@ func (h *browserSessionHTTP) resolveOwnerGrant(w http.ResponseWriter, r *http.Re
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 	defer cancel()
-	principal, _, err := h.phone.owner.observeBrowserSession(ctx, browserSessionScope{role: role}, browserSessionCredentials{access: &digest})
+	principal, _, err := h.owner.observeBrowserSession(ctx, browserSessionScope{role: role}, browserSessionCredentials{access: &digest})
 	if errors.Is(err, ErrUnauthorized) || !expires.After(time.Now()) {
 		deny()
 		return
@@ -216,7 +216,7 @@ func (h *browserSessionHTTP) resolveOwnerGrant(w http.ResponseWriter, r *http.Re
 		return
 	}
 	if role == "operator" {
-		permission, err := h.phone.owner.LookupPermission(ctx, digest, "finance")
+		permission, err := h.owner.LookupPermission(ctx, digest, "finance")
 		if errors.Is(err, ErrUnauthorized) {
 			deny()
 			return

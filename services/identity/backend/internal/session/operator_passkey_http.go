@@ -60,10 +60,26 @@ func (h *operatorPasskeyHandler) ServeHTTP(w http.ResponseWriter, r *http.Reques
 		respond(w, http.StatusOK, options)
 		return
 	}
-	raw, ok := readJSONRequest(w, r, 65536)
+	ceremonyID, credential, ok := readOperatorAssertion(w, r)
 	if !ok {
 		respond(w, http.StatusBadRequest, map[string]string{"error": "INVALID_REQUEST"})
 		return
+	}
+	issued, err := h.owner.Finish(ctx, ceremonyID, credential)
+	switch {
+	case errors.Is(err, ErrUnauthorized):
+		respond(w, http.StatusUnauthorized, map[string]string{"error": "UNAUTHORIZED"})
+	case err != nil:
+		respond(w, http.StatusServiceUnavailable, map[string]string{"error": "OWNER_UNAVAILABLE"})
+	default:
+		respond(w, http.StatusOK, issued)
+	}
+}
+
+func readOperatorAssertion(w http.ResponseWriter, r *http.Request) (string, jsontext.Value, bool) {
+	raw, ok := readJSONRequest(w, r, 65536)
+	if !ok {
+		return "", nil, false
 	}
 	// Decode the full bounded document with the native strict decoder, including
 	// nested credential JSON. Preserve its exact bytes for WebAuthn verification.
@@ -73,20 +89,10 @@ func (h *operatorPasskeyHandler) ServeHTTP(w http.ResponseWriter, r *http.Reques
 	}
 	if err := jsonv2.Unmarshal(raw, &body, jsonv2.RejectUnknownMembers(true)); err != nil ||
 		body.Credential.Kind() != '{' {
-		respond(w, http.StatusBadRequest, map[string]string{"error": "INVALID_REQUEST"})
-		return
+		return "", nil, false
 	}
 	if _, ok := decodeInitialProof(body.CeremonyID); !ok {
-		respond(w, http.StatusBadRequest, map[string]string{"error": "INVALID_REQUEST"})
-		return
+		return "", nil, false
 	}
-	issued, err := h.owner.Finish(ctx, body.CeremonyID, body.Credential)
-	switch {
-	case errors.Is(err, ErrUnauthorized):
-		respond(w, http.StatusUnauthorized, map[string]string{"error": "UNAUTHORIZED"})
-	case err != nil:
-		respond(w, http.StatusServiceUnavailable, map[string]string{"error": "OWNER_UNAVAILABLE"})
-	default:
-		respond(w, http.StatusOK, issued)
-	}
+	return body.CeremonyID, body.Credential, true
 }

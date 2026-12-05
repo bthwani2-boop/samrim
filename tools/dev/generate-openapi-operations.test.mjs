@@ -635,11 +635,17 @@ test("a redirected generated output directory is rejected without creating or ch
   assert.deepEqual(readdirSync(external), [path.basename(target)]);
 });
 
-test("Identity owner contract preserves no-store and verified bearer challenge on every admitted response", () => {
+test("Identity owner contract preserves no-store and verified bearer challenge on every admitted response", t => {
   const contract = path.join(root, "services", "identity", "contracts", "openapi");
-  const main = YAML.parse(readFileSync(path.join(contract, "identity.openapi.yaml"), "utf8"));
-  const resolveHeader = header => header?.$ref?.startsWith("../identity.openapi.yaml#/components/headers/")
-    ? main.components.headers?.[header.$ref.split("/").at(-1)] : header;
+  const directory = mkdtempSync(path.join(tmpdir(), "bthwani-identity-contract-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const output = path.join(directory, "identity.json");
+  const cli = path.join(root, "node_modules", "@redocly", "cli", "bin", "cli.js");
+  // Inspect native OpenAPI resolution, including shared response references.
+  // A reference must not exempt any operation from its mandatory headers.
+  execFileSync(process.execPath, [cli, "bundle", path.join(contract, "identity.openapi.yaml"),
+    "--dereferenced", "--output", output], { cwd: root, stdio: "pipe", timeout: 30000 });
+  const main = JSON.parse(readFileSync(output, "utf8"));
   const protectedMethods = {
     "/v1/sessions/current": "GET, DELETE",
     "/v1/browser/sessions/current": "GET, DELETE",
@@ -649,31 +655,25 @@ test("Identity owner contract preserves no-store and verified bearer challenge o
     "/v1/operators/me/permissions/{permission}": "GET",
   };
   const gaps = [];
-  for (const file of readdirSync(path.join(contract, "paths"))) {
-    const doc = YAML.parse(readFileSync(path.join(contract, "paths", file), "utf8"));
-    for (const [route, item] of Object.entries(doc.paths)) {
-      for (const operation of Object.values(item)) {
-        if (!operation.operationId) continue;
-        for (const [status, response] of Object.entries(operation.responses)) {
-          const cache = resolveHeader(response.headers?.["Cache-Control"]);
-          if (cache?.required !== true || cache.schema?.const !== "no-store") gaps.push(operation.operationId + " " + status + " no-store");
-        }
-        if (operation.security.some(requirement => Object.hasOwn(requirement, "OpaqueSession") || Object.hasOwn(requirement, "BrowserOwnerGrant")) && operation.responses["401"]) {
-          const challenge = resolveHeader(operation.responses["401"].headers?.["WWW-Authenticate"]);
-          if (challenge?.required !== true || challenge.schema?.const !== 'Bearer realm="identity"') gaps.push(operation.operationId + " bearer challenge");
-        }
-        // Method-specific outer Operator routes use mux routing; do not
-        // invent a JSON refusal for an unsupported method on those paths.
-        if (route === "/health" || route.startsWith("/v1/operators/{actorId}")) continue;
-        const refusal = operation.responses["405"];
-        const allowed = protectedMethods[route] ?? "POST";
-        const schema = refusal?.content?.["application/json"]?.schema;
-        const error = schema?.$ref === "../identity.openapi.yaml#/components/schemas/MethodNotAllowed"
-          ? main.components.schemas.MethodNotAllowed : schema;
-        if (refusal?.headers?.Allow?.schema?.const !== allowed || refusal.headers.Allow.required !== true ||
-          error?.additionalProperties !== false || !error.required?.includes("error") ||
-          error.properties?.error?.const !== "METHOD_NOT_ALLOWED") gaps.push(operation.operationId + " method refusal");
+  for (const [route, item] of Object.entries(main.paths)) {
+    for (const operation of Object.values(item)) {
+      if (!operation.operationId) continue;
+      for (const [status, response] of Object.entries(operation.responses)) {
+        const cache = response.headers?.["Cache-Control"];
+        if (cache?.required !== true || cache.schema?.const !== "no-store") gaps.push(operation.operationId + " " + status + " no-store");
       }
+      if (operation.security.some(requirement => Object.hasOwn(requirement, "OpaqueSession") || Object.hasOwn(requirement, "BrowserOwnerGrant")) && operation.responses["401"]) {
+        const challenge = operation.responses["401"].headers?.["WWW-Authenticate"];
+        if (challenge?.required !== true || challenge.schema?.const !== 'Bearer realm="identity"') gaps.push(operation.operationId + " bearer challenge");
+      }
+      // Method-specific outer Operator routes use mux routing.
+      if (route === "/health" || route.startsWith("/v1/operators/{actorId}")) continue;
+      const refusal = operation.responses["405"];
+      const allowed = protectedMethods[route] ?? "POST";
+      const error = refusal?.content?.["application/json"]?.schema;
+      if (refusal?.headers?.Allow?.schema?.const !== allowed || refusal.headers.Allow.required !== true ||
+        error?.additionalProperties !== false || !error.required?.includes("error") ||
+        error.properties?.error?.const !== "METHOD_NOT_ALLOWED") gaps.push(operation.operationId + " method refusal");
     }
   }
   assert.deepEqual(gaps, []);

@@ -23,6 +23,10 @@ paths:
     $ref: './paths/browser-sessions.yaml#/paths/~1v1~1browser~1sessions~1owner-grant'
   /v1/internal/browser/owner-session:
     $ref: './paths/browser-sessions.yaml#/paths/~1v1~1internal~1browser~1owner-session'
+  /v1/browser/sessions/passkey/options:
+    $ref: './paths/browser-sessions.yaml#/paths/~1v1~1browser~1sessions~1passkey~1options'
+  /v1/browser/sessions/passkey:
+    $ref: './paths/browser-sessions.yaml#/paths/~1v1~1browser~1sessions~1passkey'
   /v1/browser/sessions/phone-verification:
     $ref: './paths/browser-sessions.yaml#/paths/~1v1~1browser~1sessions~1phone-verification'
   /v1/browser/sessions/current:
@@ -107,6 +111,16 @@ components:
       in: cookie
       name: __Host-bthwani-captain-refresh
       description: Isolated Identity host-only HttpOnly Secure SameSite Strict Captain refresh credential.
+    BrowserOperatorAccess:
+      type: apiKey
+      in: cookie
+      name: __Host-bthwani-operator-access
+      description: Host-only HttpOnly Secure SameSite None Partitioned Operator access credential, bound to the exact original Operator origin.
+    BrowserOperatorRefresh:
+      type: apiKey
+      in: cookie
+      name: __Host-bthwani-operator-refresh
+      description: Host-only HttpOnly Secure SameSite None Partitioned Operator refresh credential, bound to the exact original Operator origin.
   schemas:
     BrowserSessionState:
       type: object
