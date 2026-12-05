@@ -121,6 +121,18 @@ func NewHandler(db *sql.DB, identityOrigin, dshOrigin string, containerMode bool
 				failure(w, http.StatusBadRequest, "INVALID_REQUEST")
 				return
 			}
+			if len(origins) != 0 {
+				// The configured browser resolver and existing owner checks
+				// share the original bounded readiness lifetime.
+				ctx, cancel := context.WithTimeout(r.Context(), time.Second)
+				defer cancel()
+				if peers.identity.checkGrantReadiness(ctx) != nil {
+					w.Header().Set("Cache-Control", "no-store")
+					w.WriteHeader(http.StatusServiceUnavailable)
+					return
+				}
+				r = r.WithContext(ctx)
+			}
 			health(w, r)
 		})
 	}

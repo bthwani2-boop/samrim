@@ -48,6 +48,7 @@ type ownerDocumentContract uint8
 const (
 	identitySessionDocument ownerDocumentContract = iota + 1
 	identityFinanceDocument
+	identityGrantReadinessDocument
 	dshStandingDocument
 	identityHealthDocument
 	dshHealthDocument
@@ -148,6 +149,16 @@ func (identity identityReader) withGrantVerifier(publicCA string, required bool,
 
 func (identity identityReader) readGrant(ctx context.Context, auth, operation string, destination any, contract ownerDocumentContract) (int, error) {
 	return requestOwnerDocument(ctx, identity.grantClient, identity.grantEndpoint, auth, destination, identityReplyLimit, contract, operation)
+}
+
+// The existing private owner resolver must reject an unauthenticated
+// contracted request. This checks connectivity and admission, not authority.
+func (identity identityReader) checkGrantReadiness(ctx context.Context) error {
+	status, err := identity.readGrant(ctx, "", "getCurrentCustomerWalletBalance", nil, identityGrantReadinessDocument)
+	if err != nil || status != http.StatusUnauthorized {
+		return errors.New("Identity browser grant verifier unavailable")
+	}
+	return nil
 }
 
 func validOwnerGrant(header string) bool {
@@ -336,9 +347,15 @@ func requestOwnerDocument(ctx context.Context, client *http.Client, endpoint, au
 	if auth != "" {
 		request.Header.Set("Authorization", auth)
 	}
-	if len(operation) != 0 {
-		if len(operation) != 1 || !validOwnerGrant(auth) || (contract != identitySessionDocument && contract != identityFinanceDocument) ||
-			!strings.HasSuffix(endpoint, "/v1/internal/browser/owner-session") || operation[0] == "" {
+	if len(operation) != 0 || contract == identityGrantReadinessDocument {
+		if len(operation) != 1 || operation[0] == "" || !strings.HasSuffix(endpoint, "/v1/internal/browser/owner-session") {
+			return 0, errors.New("invalid owner grant request")
+		}
+		if contract == identityGrantReadinessDocument {
+			if auth != "" || operation[0] != "getCurrentCustomerWalletBalance" || destination != nil {
+				return 0, errors.New("invalid owner readiness request")
+			}
+		} else if !validOwnerGrant(auth) || (contract != identitySessionDocument && contract != identityFinanceDocument) {
 			return 0, errors.New("invalid owner grant request")
 		}
 		request.Header.Set("X-Bthwani-Owner-Operation", operation[0])
@@ -353,6 +370,9 @@ func requestOwnerDocument(ctx context.Context, client *http.Client, endpoint, au
 	// cannot establish the current provider state required for posting.
 	if !admitsOwnerToken(response.Header.Values("Cache-Control"), "no-store") {
 		return 0, errors.New("invalid owner cache policy")
+	}
+	if contract == identityGrantReadinessDocument && response.StatusCode != http.StatusUnauthorized {
+		return 0, errors.New("unexpected grant readiness result")
 	}
 	if response.StatusCode == http.StatusOK {
 		err = decodeBoundedOwnerReply(response, destination, limit)
@@ -374,7 +394,7 @@ func requestOwnerDocument(ctx context.Context, client *http.Client, endpoint, au
 func decodeOwnerDenial(response *http.Response, contract ownerDocumentContract, limit int64) error {
 	field, code := "", ""
 	switch contract {
-	case identitySessionDocument, identityFinanceDocument:
+	case identitySessionDocument, identityFinanceDocument, identityGrantReadinessDocument:
 		field = "error"
 		switch response.StatusCode {
 		case http.StatusUnauthorized:

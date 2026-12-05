@@ -207,3 +207,137 @@ func TestAllContainerGrantOperationsUsePrivateTLSWithoutFallback(t *testing.T) {
 		})
 	}
 }
+
+// Readiness proves reachability of the same resolver, including its TLS
+// trust and rejection contract. It never obtains a credential or proves a
+// user's authority or financial readiness.
+func TestGrantReadinessRequiresExactUnauthenticatedDenial(t *testing.T) {
+	for _, mode := range []string{"valid", "wrong-dns", "untrusted", "redirect", "success", "missing", "wrong-realm", "extra-field", "cacheable", "absent"} {
+		t.Run(mode, func(t *testing.T) {
+			var nativeCalls atomic.Int32
+			native := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				nativeCalls.Add(1)
+				w.WriteHeader(200)
+			}))
+			defer native.Close()
+			reader, err := newIdentityReader("http://identity:3302", true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			reader.endpoint = native.URL + sessionPath
+			if mode != "absent" {
+				dns := "identity"
+				if mode == "wrong-dns" {
+					dns = "foreign"
+				}
+				ca, pair := grantVerifierFixture(t, dns)
+				if mode == "untrusted" {
+					ca, _ = grantVerifierFixture(t, "identity")
+				}
+				reader, err = reader.withGrantVerifier(ca, true, true)
+				if err != nil {
+					t.Fatal(err)
+				}
+				peer := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.Method != "GET" || r.URL.Path != "/v1/internal/browser/owner-session" || r.Header.Get("X-Bthwani-Owner-Operation") != "getCurrentCustomerWalletBalance" ||
+						r.Header.Get("Authorization") != "" || r.Header.Get("Origin") != "" || r.Header.Get("Cookie") != "" || r.TLS == nil {
+						t.Error("readiness sent wrong request or credentials")
+					}
+					w.Header().Set("Content-Type", "application/json")
+					w.Header().Set("Cache-Control", "no-store")
+					w.Header().Set("WWW-Authenticate", "Bearer realm=\"identity\"")
+					status, body := 401, "{\"error\":\"UNAUTHORIZED\"}"
+					switch mode {
+					case "redirect":
+						http.Redirect(w, r, native.URL, 302)
+						return
+					case "success":
+						status, body = 200, "{}"
+					case "missing":
+						status, body = 404, "{}"
+					case "wrong-realm":
+						w.Header().Set("WWW-Authenticate", "Bearer realm=\"other\"")
+					case "extra-field":
+						body = "{\"error\":\"UNAUTHORIZED\",\"actorId\":\"foreign\"}"
+					case "cacheable":
+						w.Header().Set("Cache-Control", "public")
+					}
+					w.WriteHeader(status)
+					fmt.Fprint(w, body)
+				}))
+				peer.TLS = &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{pair}}
+				peer.StartTLS()
+				defer peer.Close()
+				transport := reader.grantClient.Transport.(*http.Transport)
+				defer transport.CloseIdleConnections()
+				transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+					if addr != "identity:3343" {
+						return nil, fmt.Errorf("unexpected dial %s", addr)
+					}
+					return (&net.Dialer{}).DialContext(ctx, network, peer.Listener.Addr().String())
+				}
+			}
+			err = reader.checkGrantReadiness(t.Context())
+			if (err == nil) != (mode == "valid") {
+				t.Fatalf("readiness %s: %v", mode, err)
+			}
+			if nativeCalls.Load() != 0 {
+				t.Fatal("readiness used native fallback")
+			}
+		})
+	}
+}
+
+func TestBrowserHealthChecksGrantResolverOnlyWhenConfigured(t *testing.T) {
+	for _, mode := range []string{"native-only", "direct-ready", "direct-unavailable", "direct-owner-unavailable"} {
+		t.Run(mode, func(t *testing.T) {
+			var resolverCalls, healthCalls atomic.Int32
+			peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				resolverCalls.Add(1)
+				if r.URL.Path != "/v1/internal/browser/owner-session" || r.Header.Get("Authorization") != "" {
+					t.Error("wrong health resolver request")
+				}
+				if mode == "direct-unavailable" {
+					w.WriteHeader(404)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("Cache-Control", "no-store")
+				w.Header().Set("WWW-Authenticate", "Bearer realm=\"identity\"")
+				w.WriteHeader(401)
+				fmt.Fprint(w, "{\"error\":\"UNAUTHORIZED\"}")
+			}))
+			defer peer.Close()
+			origins := "http://customer.bthwani.localhost:8081"
+			if mode == "native-only" {
+				origins = ""
+			}
+			h, err := NewHandler(new(sql.DB), peer.URL, peer.URL, false, func(w http.ResponseWriter, r *http.Request) {
+				healthCalls.Add(1)
+				w.Header().Set("Cache-Control", "no-store")
+				if mode == "direct-owner-unavailable" {
+					w.WriteHeader(503)
+					return
+				}
+				w.WriteHeader(200)
+			}, origins, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, httptest.NewRequest("GET", "/health", nil))
+			want, wantResolver, wantHealth := 200, 1, 1
+			switch mode {
+			case "native-only":
+				wantResolver = 0
+			case "direct-unavailable":
+				want, wantHealth = 503, 0
+			case "direct-owner-unavailable":
+				want = 503
+			}
+			if rec.Code != want || int(resolverCalls.Load()) != wantResolver || int(healthCalls.Load()) != wantHealth || rec.Header().Get("Cache-Control") != "no-store" {
+				t.Fatalf("health status=%d resolver=%d owner=%d", rec.Code, resolverCalls.Load(), healthCalls.Load())
+			}
+		})
+	}
+}

@@ -39,6 +39,10 @@ use only the private HTTPS Identity owner-session route at identity:3343,
 with verified DNS identity, explicit trust and TLS 1.2 or newer. The native
 loopback fixture retains its HTTP owner route. No ambient proxy, HTTP
 fallback or other owner's private credentials are admitted.
+When direct browser origins are configured, the existing readiness route also
+requires the private grant resolver to return its exact unauthenticated
+denial within the same bounded readiness lifetime; no credential is sent.
+This proves resolver connectivity and rejection, not user or monetary authority.
 Invalid peer or browser origins are rejected before database access. The
 browser transport admits only the actual mounted financial route and method.
 Preflight carries no credentials; cookie-bearing requests and foreign origins
