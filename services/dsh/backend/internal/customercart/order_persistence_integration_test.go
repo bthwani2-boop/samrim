@@ -605,7 +605,7 @@ func verifyOrderPreparationPersistence(t *testing.T, ctx context.Context, db *sq
 		"SELECT checkout_id,1,statement_timestamp()+interval '1 minute',1,'OPERATIONS_ONLY',$1,$2 FROM "+prefix+".checkout_intents WHERE actor_id=$3 AND operation_id LIKE 'directory-proof-%'",
 		payload, digest, customer.Subject)
 	verifyOrderDirectoryHTTP(t, db, schema, customer)
-	verifyMerchantOrderDirectoryHTTP(t, db, schema)
+	t.Run("MerchantDirectory", func(t *testing.T) { verifyMerchantOrderDirectoryHTTP(t, db, schema) })
 	t.Run("StageTargets", func(t *testing.T) { verifyStageTargetPersistence(t, ctx, db, schema) })
 }
 
