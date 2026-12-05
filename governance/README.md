@@ -27,6 +27,7 @@ This is the single active durable governance root. Each decision has one semanti
 | [experience.md](experience.md) | Surface design, Arabic RTL, accessibility and recovery |
 | [safety.md](safety.md) | Security, privacy, financial/data integrity, migration and risk assurance |
 | [engineering.md](engineering.md) | Engineering law, refoundation, work lifecycle and acceptance |
+| [instruction-architecture.md](instruction-architecture.md) | Instruction composition, authority routing, maintenance and effectiveness standard |
 | [journeys.md](journeys.md) | Cross-owner integration outcomes, handoffs and recovery proof |
 
 [AGENTS.md](../AGENTS.md) is the execution entry and owns tool applicability; [repository structure](../REPOSITORY-STRUCTURE.md) owns placement; [engineering references](../docs/reference/engineering-references.md) owns the external reference catalog. Mandatory evidence and acceptance remain with their live owners. Specifications describe implementation; CI verifies evidence. Neither creates alternative Product authority. No separate capability/journey census or status register.

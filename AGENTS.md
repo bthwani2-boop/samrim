@@ -15,6 +15,7 @@ Read these owners before making applicable decisions:
 | [REPOSITORY-STRUCTURE.md](REPOSITORY-STRUCTURE.md) | Placement, imports, generated source and consumer cutover |
 | [Governance index](governance/README.md) | Canonical Product/domain ownership, authority and cutover |
 | [Engineering law](governance/engineering.md) | Mandatory refoundation, acceptance and work lifecycle |
+| [Instruction architecture](governance/instruction-architecture.md) | Composition, ownership and effectiveness of instructions and governance; apply when changing them |
 | [Safety](governance/safety.md) | Protected effects, data, security, privacy and risk |
 | [Engineering references](docs/reference/engineering-references.md) | Required task-based selection of external engineering sources |
 | [Documentation index](docs/README.md) | Historical provenance and relevant donor evidence |
