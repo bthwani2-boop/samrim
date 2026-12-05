@@ -39,15 +39,15 @@ const cart = "/v1/carts/{storeID}";
 const address = "/v1/addresses/{addressID}";
 const favorites = "/v1/customers/me/favorite-stores";
 
-for (const [route, method, id, errors, alternateSecurity] of [
-  ["/v1/carts", "get", "listCurrentCustomerCarts", read, { BrowserOwnerGrant: [] }],
-  [cart, "get", "getCurrentCustomerCart", read, { BrowserOwnerGrant: [] }],
+for (const [route, method, id, errors] of [
+  ["/v1/carts", "get", "listCurrentCustomerCarts", read],
+  [cart, "get", "getCurrentCustomerCart", read],
   [cart, "put", "replaceCurrentCustomerCart", {
     ...write, 404: ["STORE_OR_OFFER_NOT_AVAILABLE"], 409: ["CART_VERSION_OR_OPERATION_CONFLICT"],
-  }, { BrowserOwnerGrant: [] }],
+  }],
   [cart + "/merchandise-estimate", "get", "estimateCurrentCustomerCartMerchandise", {
     ...read, 409: merchandiseConflict,
-  }, { BrowserOwnerGrant: [] }],
+  }],
   [cart + "/checkout-review", "post", "reviewCurrentCustomerCheckout", {
     ...read, 409: [...merchandiseConflict, "ADDRESS_OR_SERVICEABILITY_UNAVAILABLE",
       "ADDRESS_VERSION_CONFLICT", "SALES_CHANNEL_NOT_ELIGIBLE"],
@@ -55,13 +55,13 @@ for (const [route, method, id, errors, alternateSecurity] of [
   [cart + "/checkout-intents/{operationID}", "post", "recordCurrentCustomerCheckoutIntent", {
     ...read, 503: writeUnavailable, 409: [...merchandiseConflict, "ADDRESS_OR_SERVICEABILITY_UNAVAILABLE",
       "ADDRESS_VERSION_CONFLICT", "ADDRESS_UNSERVICEABLE", "SALES_CHANNEL_NOT_ELIGIBLE", "CHECKOUT_INTENT_CONFLICT"],
-  }, { BrowserOwnerGrant: [] }],
+  }],
   ["/v1/customers/me/multi-store-checkouts/{operationID}", "post", "recordCurrentCustomerCheckoutComposition", { ...read, 503: writeUnavailable, 409: ["CHECKOUT_COMPOSITION_CONFLICT"] }],
   ["/v1/customers/me/multi-store-checkouts/{operationID}", "get", "readCurrentCustomerCheckoutComposition", { ...read, 404: ["CHECKOUT_COMPOSITION_NOT_FOUND"] }],
-  [cart + "/checkout-intents", "get", "listCurrentCustomerCheckoutIntents", read, { BrowserOwnerGrant: [] }],
+  [cart + "/checkout-intents", "get", "listCurrentCustomerCheckoutIntents", read],
   [cart + "/checkout-intents/{operationID}", "get", "readCurrentCustomerCheckoutIntent", {
     ...read, 404: ["CHECKOUT_INTENT_NOT_FOUND"],
-  }, { BrowserOwnerGrant: [] }],
+  }],
   [cart + "/serviceability", "get", "evaluateCurrentCustomerDeliveryAddress", read],
   ["/v1/addresses", "get", "listCurrentCustomerAddresses", read],
   [address, "get", "getCurrentCustomerAddress", { ...read, 404: ["ADDRESS_NOT_FOUND"] }],
@@ -79,7 +79,7 @@ for (const [route, method, id, errors, alternateSecurity] of [
     const operation = group.value[method];
     assert.equal(operation.operationId, id);
     assert.deepEqual(dshOperations[id], { method: method.toUpperCase(), path: route });
-    assert.deepEqual(operation.security, [{ OpaqueSession: [] }, ...(alternateSecurity ? [alternateSecurity] : [])]);
+    assert.deepEqual(operation.security, [{ OpaqueSession: [] }, { BrowserOwnerGrant: [] }]);
     assert.deepEqual(Object.keys(operation.responses).sort(), ["200", ...Object.keys(errors)].sort());
     for (const [status, item] of Object.entries(operation.responses)) {
       const response = resolve(item, group.file);

@@ -33,7 +33,7 @@ func (h *Handler) listCarts(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
-	token := cartCredential(r)
+	token := customerCredential(r)
 	actor, status := h.actor(ctx, token)
 	if status != 200 {
 		fail(w, status, "UNAUTHORIZED_OR_OWNER_UNAVAILABLE")

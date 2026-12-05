@@ -7,40 +7,39 @@ import (
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 )
 
-type browserCartOperation string
+type browserCustomerOperation string
 
 const (
-	directoryGrant    browserCartOperation = "listCurrentCustomerCarts"
-	detailGrant       browserCartOperation = "getCurrentCustomerCart"
-	estimateGrant     browserCartOperation = "estimateCurrentCustomerCartMerchandise"
-	replaceGrant      browserCartOperation = "replaceCurrentCustomerCart"
-	listIntentsGrant  browserCartOperation = "listCurrentCustomerCheckoutIntents"
-	readIntentGrant   browserCartOperation = "readCurrentCustomerCheckoutIntent"
-	recordIntentGrant browserCartOperation = "recordCurrentCustomerCheckoutIntent"
+	directoryGrant    browserCustomerOperation = "listCurrentCustomerCarts"
+	detailGrant       browserCustomerOperation = "getCurrentCustomerCart"
+	estimateGrant     browserCustomerOperation = "estimateCurrentCustomerCartMerchandise"
+	replaceGrant      browserCustomerOperation = "replaceCurrentCustomerCart"
+	listIntentsGrant  browserCustomerOperation = "listCurrentCustomerCheckoutIntents"
+	readIntentGrant   browserCustomerOperation = "readCurrentCustomerCheckoutIntent"
+	recordIntentGrant browserCustomerOperation = "recordCurrentCustomerCheckoutIntent"
 )
 
-type browserCartContext struct{}
-type browserCartCredential struct {
-	operation browserCartOperation
+type browserCustomerContext struct{}
+type browserCustomerCredential struct {
+	operation browserCustomerOperation
 	token     string
 }
-type browserCartResolver interface {
+type browserCustomerResolver interface {
 	ResolveBrowserOwnerGrant(context.Context, string, string) (identityaccess.VerifiedActor, error)
 }
 
-func browserCartRequest(method string, operation browserCartOperation, handler http.HandlerFunc) http.HandlerFunc {
+func browserCustomerRequest(method string, operation browserCustomerOperation, handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if token, ok := identityaccess.BrowserOwnerGrant(r.Header); ok && r.Method == method {
-			// Only the matched owner route chooses the authenticated purpose.
-			ctx := context.WithValue(r.Context(), browserCartContext{}, browserCartCredential{operation, token})
+			ctx := context.WithValue(r.Context(), browserCustomerContext{}, browserCustomerCredential{operation, token})
 			r = r.WithContext(ctx)
 		}
 		handler(w, r)
 	}
 }
 
-func cartCredential(r *http.Request) string {
-	if grant, ok := r.Context().Value(browserCartContext{}).(browserCartCredential); ok {
+func customerCredential(r *http.Request) string {
+	if grant, ok := r.Context().Value(browserCustomerContext{}).(browserCustomerCredential); ok {
 		return grant.token
 	}
 	token, _ := identityaccess.Bearer(r.Header)

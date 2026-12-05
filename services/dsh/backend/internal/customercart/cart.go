@@ -78,26 +78,26 @@ func NewHandler(db *sql.DB, schema string, identity Identity) (http.Handler, err
 			handler(w, r)
 		})
 	}
-	readCart := func(pattern string, operation browserCartOperation, handler http.HandlerFunc) {
-		read(pattern, browserCartRequest(http.MethodGet, operation, handler))
+	readCustomer := func(pattern string, operation browserCustomerOperation, handler http.HandlerFunc) {
+		read(pattern, browserCustomerRequest(http.MethodGet, operation, handler))
 	}
-	read("GET /v1/customers/me/multi-store-checkouts/{operationID}", h.getCheckoutComposition)
-	mux.HandleFunc("POST /v1/customers/me/multi-store-checkouts/{operationID}", h.createCheckoutComposition)
-	readCart("GET /v1/carts", directoryGrant, h.listCarts)
-	readCart("GET /v1/carts/{storeID}", detailGrant, h.get)
-	readCart("GET /v1/carts/{storeID}/merchandise-estimate", estimateGrant, h.merchandiseEstimate)
-	read("GET /v1/carts/{storeID}/serviceability", h.deliveryServiceability)
-	mux.HandleFunc("POST /v1/carts/{storeID}/checkout-review", h.checkoutReview)
-	readCart("GET /v1/carts/{storeID}/checkout-intents", listIntentsGrant, h.listCheckoutIntents)
-	readCart("GET /v1/carts/{storeID}/checkout-intents/{operationID}", readIntentGrant, h.getCheckoutIntent)
-	mux.HandleFunc("POST /v1/carts/{storeID}/checkout-intents/{operationID}", browserCartRequest(http.MethodPost, recordIntentGrant, h.createCheckoutIntent))
-	mux.HandleFunc("PUT /v1/carts/{storeID}", browserCartRequest(http.MethodPut, replaceGrant, h.put))
-	read("GET /v1/customers/me/favorite-stores", h.favorites)
-	read("GET /v1/customers/me/favorite-stores/{storeID}", h.favorites)
-	mux.HandleFunc("PUT /v1/customers/me/favorite-stores/{storeID}", h.favorites)
-	read("GET /v1/addresses", h.listAddresses)
-	read("GET /v1/addresses/{addressID}", h.getAddress)
-	mux.HandleFunc("PUT /v1/addresses/{addressID}", h.saveAddress)
+	readCustomer("GET /v1/customers/me/multi-store-checkouts/{operationID}", "readCurrentCustomerCheckoutComposition", h.getCheckoutComposition)
+	mux.HandleFunc("POST /v1/customers/me/multi-store-checkouts/{operationID}", browserCustomerRequest("POST", "recordCurrentCustomerCheckoutComposition", h.createCheckoutComposition))
+	readCustomer("GET /v1/carts", directoryGrant, h.listCarts)
+	readCustomer("GET /v1/carts/{storeID}", detailGrant, h.get)
+	readCustomer("GET /v1/carts/{storeID}/merchandise-estimate", estimateGrant, h.merchandiseEstimate)
+	readCustomer("GET /v1/carts/{storeID}/serviceability", "evaluateCurrentCustomerDeliveryAddress", h.deliveryServiceability)
+	mux.HandleFunc("POST /v1/carts/{storeID}/checkout-review", browserCustomerRequest("POST", "reviewCurrentCustomerCheckout", h.checkoutReview))
+	readCustomer("GET /v1/carts/{storeID}/checkout-intents", listIntentsGrant, h.listCheckoutIntents)
+	readCustomer("GET /v1/carts/{storeID}/checkout-intents/{operationID}", readIntentGrant, h.getCheckoutIntent)
+	mux.HandleFunc("POST /v1/carts/{storeID}/checkout-intents/{operationID}", browserCustomerRequest(http.MethodPost, recordIntentGrant, h.createCheckoutIntent))
+	mux.HandleFunc("PUT /v1/carts/{storeID}", browserCustomerRequest(http.MethodPut, replaceGrant, h.put))
+	readCustomer("GET /v1/customers/me/favorite-stores", "listCurrentCustomerFavoriteStores", h.favorites)
+	readCustomer("GET /v1/customers/me/favorite-stores/{storeID}", "getCurrentCustomerFavoriteStore", h.favorites)
+	mux.HandleFunc("PUT /v1/customers/me/favorite-stores/{storeID}", browserCustomerRequest("PUT", "setCurrentCustomerFavoriteStore", h.favorites))
+	readCustomer("GET /v1/addresses", "listCurrentCustomerAddresses", h.listAddresses)
+	readCustomer("GET /v1/addresses/{addressID}", "getCurrentCustomerAddress", h.getAddress)
+	mux.HandleFunc("PUT /v1/addresses/{addressID}", browserCustomerRequest("PUT", "saveCurrentCustomerAddress", h.saveAddress))
 	return mux, nil
 }
 func fail(w http.ResponseWriter, status int, code string) {
@@ -130,8 +130,8 @@ func (h *Handler) actor(ctx context.Context, token string) (string, int) {
 	if token == "" {
 		return "", http.StatusUnauthorized
 	}
-	if grant, ok := ctx.Value(browserCartContext{}).(browserCartCredential); ok && grant.token == token {
-		owner, ok := h.identity.(browserCartResolver)
+	if grant, ok := ctx.Value(browserCustomerContext{}).(browserCustomerCredential); ok && grant.token == token {
+		owner, ok := h.identity.(browserCustomerResolver)
 		if !ok {
 			return "", http.StatusServiceUnavailable
 		}
@@ -243,7 +243,7 @@ func (h *Handler) get(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "INVALID_REQUEST")
 		return
 	}
-	token := cartCredential(r)
+	token := customerCredential(r)
 	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
 	defer cancel()
 	actor, status := h.actor(ctx, token)
@@ -293,7 +293,7 @@ func (h *Handler) put(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "INVALID_REQUEST")
 		return
 	}
-	token := cartCredential(r)
+	token := customerCredential(r)
 	ctx, cancel := context.WithTimeout(r.Context(), 6*time.Second)
 	defer cancel()
 	actor, status := h.actor(ctx, token)

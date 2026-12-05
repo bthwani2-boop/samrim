@@ -39,6 +39,16 @@ func TestOwnerGrantSealing(t *testing.T) {
 		roles []string
 	}{
 		{"listCurrentCustomerCarts", []string{"customer"}},
+		{"listCurrentCustomerAddresses", []string{"customer"}},
+		{"getCurrentCustomerAddress", []string{"customer"}},
+		{"saveCurrentCustomerAddress", []string{"customer"}},
+		{"evaluateCurrentCustomerDeliveryAddress", []string{"customer"}},
+		{"reviewCurrentCustomerCheckout", []string{"customer"}},
+		{"readCurrentCustomerCheckoutComposition", []string{"customer"}},
+		{"recordCurrentCustomerCheckoutComposition", []string{"customer"}},
+		{"listCurrentCustomerFavoriteStores", []string{"customer"}},
+		{"getCurrentCustomerFavoriteStore", []string{"customer"}},
+		{"setCurrentCustomerFavoriteStore", []string{"customer"}},
 		{"getCurrentCustomerCart", []string{"customer"}},
 		{"estimateCurrentCustomerCartMerchandise", []string{"customer"}},
 		{"replaceCurrentCustomerCart", []string{"customer"}},

@@ -20,10 +20,14 @@ const intentSelection = `{"expectedCartVersion":1,"salesChannel":"DIRECT","recip
 type browserIntentResolver struct {
 	testSession
 	operation string
+	admitted  bool
 }
 
 func (owner *browserIntentResolver) ResolveBrowserOwnerGrant(_ context.Context, _, operation string) (identityaccess.VerifiedActor, error) {
 	owner.operation = operation
+	if owner.admitted {
+		return identityaccess.VerifiedActor{Subject: "customer-a", Role: identityaccess.CustomerRole}, nil
+	}
 	return identityaccess.VerifiedActor{}, identityaccess.ErrIdentityUnavailable
 }
 
@@ -41,10 +45,10 @@ func TestBrowserIntentGrantUsesMatchedOwnerOperation(t *testing.T) {
 		{"GET", path, "", "listCurrentCustomerCheckoutIntents", 503},
 		{"GET", path + "/intent-test-01", "", "readCurrentCustomerCheckoutIntent", 503},
 		{"POST", path + "/intent-test-01", intentSelection, "recordCurrentCustomerCheckoutIntent", 503},
-		{"POST", "/v1/carts/store-a/checkout-review", intentSelection, "", 401},
+		{"POST", "/v1/carts/store-a/checkout-review", intentSelection, "reviewCurrentCustomerCheckout", 503},
 	} {
 		t.Run(tc.method+tc.path, func(t *testing.T) {
-			owner := &browserIntentResolver{}
+			owner := &browserIntentResolver{admitted: tc.status == 400 && tc.operation == "saveCurrentCustomerAddress"}
 			h, err := NewHandler(db, "dsh_test_checkout", owner)
 			if err != nil {
 				t.Fatal(err)
@@ -298,5 +302,52 @@ func verifyCheckoutIntentDirectory(t *testing.T, h http.Handler) {
 		if len(result.Intents) != 0 || result.NextCursor != "" {
 			t.Fatal("foreign scope exposed")
 		}
+	}
+}
+
+func TestBrowserCustomerCommerceGrantRouteSelection(t *testing.T) {
+	db, err := sql.Open("postgres", "postgres://synthetic@127.0.0.1:1/unused?sslmode=disable")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	addressBody, _ := json.Marshal(addressInput())
+	for _, tc := range []struct {
+		method, path, body, operation string
+		status                        int
+	}{
+		{"GET", "/v1/addresses", "", "listCurrentCustomerAddresses", 503},
+		{"GET", "/v1/addresses/" + addressID, "", "getCurrentCustomerAddress", 503},
+		{"PUT", "/v1/addresses/" + addressID, string(addressBody), "saveCurrentCustomerAddress", 503},
+		{"GET", "/v1/carts/store-a/serviceability?addressId=" + addressID, "", "evaluateCurrentCustomerDeliveryAddress", 503},
+		{"POST", "/v1/carts/store-a/checkout-review", intentSelection, "reviewCurrentCustomerCheckout", 503},
+		{"GET", "/v1/customers/me/multi-store-checkouts/compose-test-01", "", "readCurrentCustomerCheckoutComposition", 503},
+		{"POST", "/v1/customers/me/multi-store-checkouts/compose-test-01", "{\"children\":[{\"storeId\":\"store-a\",\"operationId\":\"intent-test-01\"},{\"storeId\":\"store-b\",\"operationId\":\"intent-test-02\"}]}", "recordCurrentCustomerCheckoutComposition", 503},
+		{"GET", "/v1/customers/me/favorite-stores", "", "listCurrentCustomerFavoriteStores", 503},
+		{"GET", "/v1/customers/me/favorite-stores/store-a", "", "getCurrentCustomerFavoriteStore", 503},
+		{"PUT", "/v1/customers/me/favorite-stores/store-a", "{\"favorite\":true}", "setCurrentCustomerFavoriteStore", 503},
+		{"GET", "/v1/addresses?actorId=foreign", "", "", 400},
+		{"PUT", "/v1/addresses/" + addressID, "{\"actorId\":\"foreign\"}", "saveCurrentCustomerAddress", 400},
+		{"GET", "/v1/carts/store-a/serviceability?addressId=foreign", "", "", 400},
+		{"POST", "/v1/customers/me/multi-store-checkouts/compose-test-01", "{\"children\":[]}", "", 400},
+	} {
+		t.Run(tc.method+tc.path+tc.body, func(t *testing.T) {
+			owner := &browserIntentResolver{admitted: tc.status == 400 && tc.operation == "saveCurrentCustomerAddress"}
+			h, err := NewHandler(db, "dsh_test_checkout", owner)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
+			if tc.body != "" {
+				req.Header.Set("Content-Type", "application/json")
+			}
+			req.Header.Set("Authorization", "Bearer "+strings.Repeat("A", 91))
+			req.Header.Set("X-Bthwani-Owner-Operation", "recordCurrentCustomerCheckoutIntent")
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if rec.Code != tc.status || owner.operation != tc.operation {
+				t.Fatalf("status=%d operation=%q want %d %q: %s", rec.Code, owner.operation, tc.status, tc.operation, rec.Body.String())
+			}
+		})
 	}
 }

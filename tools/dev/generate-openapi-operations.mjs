@@ -51,6 +51,16 @@ const publicOperations = new Map(Object.entries({
 const browserAccess = ["Customer", "Merchant", "Captain"].map(role => ({ ["Browser" + role + "Access"]: [] }));
 const browserRefresh = ["Customer", "Merchant", "Captain"].map(role => ({ ["Browser" + role + "Refresh"]: [] }));
 const dshBrowserOwnerOperations = new Set([
+  ["GET", "/v1/addresses", "listCurrentCustomerAddresses"],
+  ["GET", "/v1/addresses/{addressID}", "getCurrentCustomerAddress"],
+  ["PUT", "/v1/addresses/{addressID}", "saveCurrentCustomerAddress"],
+  ["GET", "/v1/carts/{storeID}/serviceability", "evaluateCurrentCustomerDeliveryAddress"],
+  ["POST", "/v1/carts/{storeID}/checkout-review", "reviewCurrentCustomerCheckout"],
+  ["GET", "/v1/customers/me/multi-store-checkouts/{operationID}", "readCurrentCustomerCheckoutComposition"],
+  ["POST", "/v1/customers/me/multi-store-checkouts/{operationID}", "recordCurrentCustomerCheckoutComposition"],
+  ["GET", "/v1/customers/me/favorite-stores", "listCurrentCustomerFavoriteStores"],
+  ["GET", "/v1/customers/me/favorite-stores/{storeID}", "getCurrentCustomerFavoriteStore"],
+  ["PUT", "/v1/customers/me/favorite-stores/{storeID}", "setCurrentCustomerFavoriteStore"],
   ["GET", "/v1/stores/mine", "listCurrentMerchantStores"],
   ["GET", "/v1/carts", "listCurrentCustomerCarts"],
   ["GET", "/v1/customers/me/orders", "listCurrentCustomerOrders"],

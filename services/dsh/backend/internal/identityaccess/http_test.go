@@ -15,7 +15,7 @@ import (
 func fixtureBearer() string { return base64.RawURLEncoding.EncodeToString(make([]byte, 32)) }
 
 func TestCustomerGrantUsesOnlyItsOwnerDecision(t *testing.T) {
-	for _, operation := range []string{"listCurrentCustomerCarts", "listCurrentCustomerOrders", "readOrderPreparation"} {
+	for _, operation := range []string{"listCurrentCustomerCarts", "listCurrentCustomerOrders", "readOrderPreparation", "listCurrentCustomerAddresses", "getCurrentCustomerAddress", "saveCurrentCustomerAddress", "evaluateCurrentCustomerDeliveryAddress", "reviewCurrentCustomerCheckout", "readCurrentCustomerCheckoutComposition", "recordCurrentCustomerCheckoutComposition", "listCurrentCustomerFavoriteStores", "getCurrentCustomerFavoriteStore", "setCurrentCustomerFavoriteStore"} {
 		t.Run(operation, func(t *testing.T) {
 			grant := base64.RawURLEncoding.EncodeToString(make([]byte, 68))
 			var calls atomic.Int64

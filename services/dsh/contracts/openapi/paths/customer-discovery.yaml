@@ -4,7 +4,7 @@ paths:
       operationId: listCurrentCustomerFavoriteStores
       summary: List the current Customer's published favorite Stores
       description: Bounded live keyset traversal. Withdrawn Stores are excluded; no actor selector or checkout entitlement.
-      security: [{ OpaqueSession: [] }]
+      security: [{ OpaqueSession: [] }, { BrowserOwnerGrant: [] }]
       parameters:
         - name: after
           in: query
@@ -46,7 +46,7 @@ paths:
       operationId: getCurrentCustomerFavoriteStore
       summary: Read one Store favorite for the current Customer
       description: Returns false for a missing, withdrawn or unsaved Store without revealing private Store facts.
-      security: [{ OpaqueSession: [] }]
+      security: [{ OpaqueSession: [] }, { BrowserOwnerGrant: [] }]
       responses:
         '200': { $ref: '#/components/responses/FavoriteState' }
         '400': { $ref: '../dsh.openapi.yaml#/components/responses/CustomerInvalidRequest' }
@@ -57,7 +57,7 @@ paths:
       operationId: setCurrentCustomerFavoriteStore
       summary: Set one Store favorite to the requested boolean state
       description: Adding requires current public eligibility; removing is always scoped to the current Customer. Repeated identical requests converge. After an unknown result read the owner before another write.
-      security: [{ OpaqueSession: [] }]
+      security: [{ OpaqueSession: [] }, { BrowserOwnerGrant: [] }]
       requestBody:
         required: true
         content:

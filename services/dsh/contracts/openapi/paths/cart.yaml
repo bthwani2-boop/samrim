@@ -153,6 +153,7 @@ paths:
         reservation, WLT allocation, or Order confirmation.
       security:
         - OpaqueSession: []
+        - BrowserOwnerGrant: []
       parameters:
         - name: storeID
           in: path
@@ -305,6 +306,7 @@ paths:
         The JSON representation is limited to 32768 bytes.
       security:
         - OpaqueSession: []
+        - BrowserOwnerGrant: []
       requestBody:
         required: true
         content:
@@ -334,6 +336,7 @@ paths:
         in-flight write.
       security:
         - OpaqueSession: []
+        - BrowserOwnerGrant: []
       responses:
         '200':
           description: Original immutable composition

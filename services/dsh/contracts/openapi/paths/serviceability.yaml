@@ -13,6 +13,7 @@ paths:
         evidence. Re-evaluate at confirmation.
       security:
         - OpaqueSession: []
+        - BrowserOwnerGrant: []
       parameters:
         - name: storeID
           in: path
