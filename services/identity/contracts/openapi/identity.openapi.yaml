@@ -143,6 +143,15 @@ components:
         actorId: { $ref: '#/components/schemas/IdentityActorId' }
         role: {type: string, enum: [customer, merchant, captain, operator]}
         sessionExpiresAt: {type: string, format: date-time}
+    MerchantAgreementPrincipal:
+      type: object
+      additionalProperties: false
+      required: [actorId, role, sessionExpiresAt, standingGrant]
+      properties:
+        actorId: {$ref: '#/components/schemas/IdentityActorId'}
+        role: {type: string, const: merchant}
+        sessionExpiresAt: {type: string, format: date-time}
+        standingGrant: {type: string, pattern: '^[A-Za-z0-9_-]{90}[AEIMQUYcgkosw048]$'}
     MerchantAdmission:
       $ref: '#/components/schemas/IssuedRoleSession'
     IssuedRoleSession:

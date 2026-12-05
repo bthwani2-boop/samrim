@@ -43,6 +43,10 @@ func ownerOperationFrom(headers http.Header) (ownerGrantOperation, bool) {
 		destination, roles = "wlt", []string{"customer"}
 	case "getCurrentCaptainPersonalFundingBalance", "listCurrentCaptainPersonalFundingTransactions":
 		destination, roles = "wlt", []string{"captain"}
+	case "listCurrentMerchantStores":
+		roles = []string{"merchant"}
+	case "getOwnedMerchantCommercialAgreementReview", "recordIsolatedMerchantAgreementDecision":
+		destination, roles = "wlt", []string{"merchant"}
 	case "getCurrentCaptainStanding":
 		roles = []string{"captain"}
 	case "listCurrentActorNotifications", "markCurrentActorNotificationRead":
@@ -194,6 +198,18 @@ func (h *browserSessionHTTP) resolveOwnerGrant(w http.ResponseWriter, r *http.Re
 	}
 	if expires.Before(principal.ExpiresAt) {
 		principal.ExpiresAt = expires
+	}
+	// The WLT decision may need a current DSH Store ownership projection.
+	// Issue a distinct read-only DSH grant from the very same access digest,
+	// without forwarding the WLT grant to DSH or extending its lifetime.
+	if operation.destination == "wlt" && role == "merchant" {
+		standing := ownerGrantOperation{destination: "dsh", id: "listCurrentMerchantStores", roles: []string{"merchant"}}
+		purpose, _ := standing.purpose(role)
+		respond(w, http.StatusOK, struct {
+			Principal
+			StandingGrant string `json:"standingGrant"`
+		}{principal, h.ownerGrants.issue(digest, principal.ExpiresAt, purpose)})
+		return
 	}
 	respond(w, http.StatusOK, principal)
 }

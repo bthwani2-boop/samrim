@@ -218,7 +218,7 @@ const retainedOperations = {
     ["recordIsolatedMerchantAgreementDecision", "POST", "/v1/merchants/stores/{storeID}/commercial-agreement/decisions"],
   ],
 };
-const samplePaths = { identity: "/v1/sessions/current:", dsh: "/v1/stores/mine:", wlt: "/v1/merchants/stores/{storeID}/commercial-agreement:" };
+const samplePaths = { identity: "/v1/sessions/current:", dsh: "/v1/stores/{storeID}/profile:", wlt: "/v1/operators/stores/{storeID}/commercial-agreement:" };
 for (const owner of Object.keys(retainedOperations)) {
   test(owner + " operations are exactly reproducible and match owner OpenAPI", () => {
     const first = generatedOperationSource(owner);
@@ -733,7 +733,7 @@ test("Identity persistent session contract distinguishes isolated original Opera
 });
 
 
-test("Identity cart grant contracts enumerate exact owner refusal codes", () => {
+test("Identity scoped grant contracts enumerate exact owner refusal codes", () => {
   const folder = path.join(root, "services", "identity", "contracts", "openapi");
   const { paths } = YAML.parse(readFileSync(path.join(folder, "paths", "browser-sessions.yaml"), "utf8"));
   const cases = [

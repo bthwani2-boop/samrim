@@ -169,9 +169,9 @@ func agreementReadHandler(peers agreementPeers, stage decisionStage, reader agre
 			failure(w, http.StatusBadRequest, "INVALID_REQUEST")
 			return
 		}
-		authority := agreementReadAuthority{scope: agreementAuthority{agreementPeers: peers, stage: stage, store: store}}
+		authority := agreementReadAuthority{scope: agreementAuthority{agreementPeers: peers, stage: stage, store: store, operation: "getOwnedMerchantCommercialAgreementReview"}}
 		serveAuthorizedRead(w, r, authority.verify, func(ctx context.Context, _ string) (any, error) {
 			return authority.read(ctx, reader)
-		}, false)
+		}, false, stage == merchantStage)
 	}
 }

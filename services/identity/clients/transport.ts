@@ -34,6 +34,9 @@ const browserOwnerOperations = {
   listCurrentCustomerOrders: ["customer"],
   readOrderPreparation: ["customer"],
   getCurrentCaptainStanding: ["captain"],
+  listCurrentMerchantStores: ["merchant"],
+  getOwnedMerchantCommercialAgreementReview: ["merchant"],
+  recordIsolatedMerchantAgreementDecision: ["merchant"],
   getCurrentCustomerWalletBalance: ["customer"],
   listCurrentCustomerWalletTransactions: ["customer"],
   getCurrentCustomerOrderPaymentAllocation: ["customer"],
@@ -41,7 +44,7 @@ const browserOwnerOperations = {
   listCurrentCaptainPersonalFundingTransactions: ["captain"],
   listCurrentActorNotifications: ["customer", "captain"],
   markCurrentActorNotificationRead: ["customer", "captain"],
-} as const satisfies Record<string, readonly ("customer" | "captain")[]>;
+} as const satisfies Record<string, readonly ("customer" | "captain" | "merchant")[]>;
 export type BrowserOwnerOperation = keyof typeof browserOwnerOperations;
 export function browserOwnerOperationAdmits(value: unknown, role: BrowserIdentityRole): boolean {
   if (typeof value !== "string" || !Object.hasOwn(browserOwnerOperations, value)) return false;

@@ -281,11 +281,13 @@ func (identity *IdentitySessionHTTP) ResolveBrowserOwnerGrant(ctx context.Contex
 	if identity == nil || identity.client == nil || identity.ownerGrantEndpoint == "" {
 		return VerifiedActor{}, ErrIdentityUnavailable
 	}
-	var customer, captain bool
+	var customer, captain, merchant bool
 	switch operation {
 	case "listCurrentCustomerCarts", "getCurrentCustomerCart", "estimateCurrentCustomerCartMerchandise", "replaceCurrentCustomerCart",
 		"listCurrentCustomerCheckoutIntents", "readCurrentCustomerCheckoutIntent", "recordCurrentCustomerCheckoutIntent", "listCurrentCustomerOrders", "readOrderPreparation":
 		customer = true
+	case "listCurrentMerchantStores":
+		merchant = true
 	case "getCurrentCaptainStanding":
 		captain = true
 	case "listCurrentActorNotifications", "markCurrentActorNotificationRead":
@@ -306,6 +308,8 @@ func (identity *IdentitySessionHTTP) ResolveBrowserOwnerGrant(ctx context.Contex
 	switch {
 	case customer && reply.Role == "customer":
 		return VerifiedActor{Subject: reply.ActorID, Role: CustomerRole}, nil
+	case merchant && reply.Role == "merchant":
+		return VerifiedActor{Subject: reply.ActorID, Role: MerchantRole}, nil
 	case captain && reply.Role == "captain":
 		return VerifiedActor{Subject: reply.ActorID, Role: CaptainRole}, nil
 	default:

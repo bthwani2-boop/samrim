@@ -113,9 +113,10 @@ func newAgreementPeers(identityOrigin, dshOrigin string, containerMode bool) (ag
 
 type agreementAuthority struct {
 	agreementPeers
-	stage decisionStage
-	auth  string
-	store string
+	stage     decisionStage
+	auth      string
+	store     string
+	operation string
 }
 
 func (a agreementAuthority) current(ctx context.Context) (principal, financialStanding, error) {
@@ -129,12 +130,13 @@ func (a agreementAuthority) current(ctx context.Context) (principal, financialSt
 		}
 		standing, status = financeStoreStanding(ctx, a.identity, a.dshOrigin, a.auth, actor.ActorID, a.store, a.containerMode)
 	} else {
-		actor, status = a.identity.readRole(ctx, a.auth, "merchant")
+		var standingAuth string
+		actor, standingAuth, status = a.identity.merchantAgreement(ctx, a.auth, a.operation)
 		if status != http.StatusOK {
 			return principal{}, financialStanding{}, agreementAuthorityError(status)
 		}
 		var relation string
-		relation, status = ownedStoreRelation(ctx, a.identity, a.merchantEndpoint, a.auth, actor.ActorID, a.store)
+		relation, status = ownedStoreRelation(ctx, a.identity, a.merchantEndpoint, standingAuth, actor.ActorID, a.store)
 		standing = financialStanding{ActorID: actor.ActorID, StoreID: a.store, Relation: relation, OwnerActorID: actor.ActorID}
 	}
 	if status != http.StatusOK {
@@ -145,7 +147,7 @@ func (a agreementAuthority) current(ctx context.Context) (principal, financialSt
 	if a.stage == financeStage {
 		verified, status = a.identity.finance(ctx, a.auth)
 	} else {
-		verified, status = a.identity.readRole(ctx, a.auth, "merchant")
+		verified, _, status = a.identity.merchantAgreement(ctx, a.auth, a.operation)
 	}
 	if status != http.StatusOK {
 		return principal{}, financialStanding{}, agreementAuthorityError(status)
@@ -183,10 +185,10 @@ func RecordFinanceAgreementDecision(ctx context.Context, db *sql.DB, identityOri
 // only using the original operation ID and identical payload.
 func agreementCommandAuthority(peers agreementPeers, token, store string, stage decisionStage) (agreementAuthority, error) {
 	auth := "Bearer " + token
-	if !validBearer(auth) {
+	if !validBearer(auth) && !(stage == merchantStage && validOwnerGrant(auth)) {
 		return agreementAuthority{}, ErrAgreementUnauthorized
 	}
-	return agreementAuthority{agreementPeers: peers, stage: stage, auth: auth, store: store}, nil
+	return agreementAuthority{agreementPeers: peers, stage: stage, auth: auth, store: store, operation: "recordIsolatedMerchantAgreementDecision"}, nil
 }
 
 func confirmAgreementRuntime(ctx context.Context, tx *sql.Tx) error {

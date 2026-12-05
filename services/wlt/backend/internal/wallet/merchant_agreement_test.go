@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -484,6 +485,145 @@ func TestFinanceAgreementReadRequiresCurrentStoreStanding(t *testing.T) {
 				if json.Unmarshal(rec.Body.Bytes(), &denial) != nil || len(denial) != 1 || denial["error"] == "" {
 					t.Fatal("private proposal escaped denial")
 				}
+			}
+		})
+	}
+}
+
+func TestBrowserMerchantAgreementUsesSeparateScopedDirectoryGrant(t *testing.T) {
+	const origin = "http://merchant.bthwani.localhost:8082"
+	const reviewPath = "/v1/merchants/stores/store-a/commercial-agreement"
+	for _, tc := range []struct {
+		mode                  string
+		status, reads, writes int
+	}{
+		{"review", 200, 1, 0}, {"decide", 200, 0, 1}, {"replay", 200, 0, 1},
+		{"foreign-store", 403, 0, 0}, {"revoked", 401, 0, 0}, {"wrong-operation", 401, 0, 0},
+		{"missing-peer", 503, 0, 0}, {"same-peer", 503, 0, 0},
+		{"foreign-role", 403, 0, 0}, {"native", 401, 0, 0}, {"finance-route", 403, 0, 0},
+		{"preflight", 204, 0, 0},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			const writeGrant = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+			const standingGrant = "BAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+			var identityCalls, standingCalls atomic.Int32
+			operation := "recordIsolatedMerchantAgreementDecision"
+			if tc.mode == "review" {
+				operation = "getOwnedMerchantCommercialAgreementReview"
+			}
+			peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("Cache-Control", "no-store")
+				switch r.URL.Path {
+				case "/v1/internal/browser/owner-session":
+					call := identityCalls.Add(1)
+					if r.Header.Get("Authorization") != "Bearer "+writeGrant || r.Header.Get("X-Bthwani-Owner-Operation") != operation {
+						t.Error("operation grant changed")
+					}
+					if tc.mode == "wrong-operation" || (tc.mode == "revoked" && call > 1) {
+						writeIdentityRejectionFixture(w, 401)
+						return
+					}
+					grant := standingGrant
+					if tc.mode == "missing-peer" {
+						grant = ""
+					}
+					if tc.mode == "same-peer" {
+						grant = writeGrant
+					}
+					fmt.Fprintf(w, "{\"actorId\":\"merchant-one\",\"role\":\"merchant\",\"sessionExpiresAt\":%q,\"standingGrant\":%q}", time.Now().Add(20*time.Second).UTC().Format(time.RFC3339Nano), grant)
+				case merchantStandingPath:
+					standingCalls.Add(1)
+					if r.Header.Get("Authorization") != "Bearer "+standingGrant || r.Header.Get("X-Bthwani-Owner-Operation") != "" {
+						t.Error("WLT grant or caller operation leaked to DSH")
+					}
+					if tc.mode == "foreign-store" {
+						fmt.Fprint(w, "{\"actorId\":\"merchant-one\",\"stores\":[]}")
+						return
+					}
+					fmt.Fprint(w, "{\"actorId\":\"merchant-one\",\"stores\":[{\"id\":\"store-a\",\"name\":\"Shop\",\"relation\":\"DIRECT\",\"published\":true}]}")
+				default:
+					t.Error("uncontracted owner request")
+					w.WriteHeader(404)
+				}
+			}))
+			defer peer.Close()
+			reads, writes := 0, 0
+			mux, err := newHandlerWithHistoryMode(peer.URL, nil, nil, func(_ context.Context, store string) (agreementResult, error) {
+				reads++
+				return agreementResult{StoreID: store}, nil
+			}, nil, nil, false, peer.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			peers, err := newAgreementPeers(peer.URL, peer.URL, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			mountAgreementCommandRoutes(mux, func(ctx context.Context, token string, d AgreementDecision) (string, error) {
+				authority, err := agreementCommandAuthority(peers, token, d.StoreID, merchantStage)
+				if err != nil {
+					return "", err
+				}
+				actor, standing, err := authority.current(ctx)
+				if err != nil {
+					return "", err
+				}
+				if actor.ActorID != "merchant-one" || standing.OwnerActorID != actor.ActorID || standing.StoreID != "store-a" || d.OperationID != "decision-001" {
+					t.Fatal("wrong owner effect")
+				}
+				writes++
+				// The synthetic executor proves the authority and receipt path,
+				// not a durable PostgreSQL mutation.
+				if tc.mode == "replay" {
+					return "REPLAYED", nil
+				}
+				return "RECORDED", nil
+			}, nil, nil)
+			origins, err := parseBrowserOrigins(origin + ",http://customer.bthwani.localhost:8081")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var r *http.Request
+			switch tc.mode {
+			case "review":
+				r = httptest.NewRequest("GET", reviewPath, nil)
+			case "finance-route":
+				r = decisionRequest(financeDecisionPath, validDecisionBody)
+			case "preflight":
+				r = httptest.NewRequest("OPTIONS", merchantDecisionPath, nil)
+				r.Header.Set("Access-Control-Request-Method", "POST")
+				r.Header.Set("Access-Control-Request-Headers", "authorization,content-type")
+			default:
+				r = decisionRequest(merchantDecisionPath, validDecisionBody)
+			}
+			source := origin
+			if tc.mode == "foreign-role" {
+				source = "http://customer.bthwani.localhost:8081"
+			}
+			r.Header.Set("Origin", source)
+			if r.Method != "OPTIONS" {
+				r.Header.Set("Authorization", "Bearer "+writeGrant)
+			}
+			if tc.mode == "native" {
+				r.Header.Set("Authorization", "Bearer AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
+			}
+			rec := httptest.NewRecorder()
+			walletTransport(mux, origins).ServeHTTP(rec, r)
+			if rec.Code != tc.status || reads != tc.reads || writes != tc.writes {
+				t.Fatalf("status=%d reads=%d writes=%d body=%s", rec.Code, reads, writes, rec.Body.String())
+			}
+			if tc.mode == "review" && (identityCalls.Load() != 4 || standingCalls.Load() != 2) {
+				t.Fatal("read lacked authority recheck")
+			}
+			if (tc.mode == "decide" || tc.mode == "replay") && (identityCalls.Load() != 2 || standingCalls.Load() != 1) {
+				t.Fatal("command lacked authority recheck")
+			}
+			if (tc.mode == "foreign-role" || tc.mode == "native" || tc.mode == "finance-route" || tc.mode == "preflight") && identityCalls.Load() != 0 {
+				t.Fatal("foreign transport reached Identity")
+			}
+			if rec.Code != 200 && (strings.Contains(rec.Body.String(), "merchant-one") || strings.Contains(rec.Body.String(), standingGrant)) {
+				t.Fatal("denial disclosed authority")
 			}
 		})
 	}

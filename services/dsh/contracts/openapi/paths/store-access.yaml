@@ -3,9 +3,10 @@ paths:
     get:
       operationId: listCurrentMerchantStores
       summary: Read Stores currently owned by the verified Merchant from DSH
-      description: Requires a live Identity Merchant session. Returns only canonical DSH rows whose owner_actor_id equals the verified actor. A Merchant session alone never provisions a Store or a delegated Store permission. Bounded to at most 100 owned Stores; a larger result fails closed.
+      description: Requires a live Identity Merchant session. Returns only canonical DSH rows whose owner_actor_id equals the verified actor. A Merchant session alone never provisions a Store or a delegated Store permission. Bounded to at most 100 owned Stores; a larger result fails closed. Only bodyless GET without query parameters is admitted. The exact Merchant directory grant conveys no financial write authority.
       security:
         - OpaqueSession: []
+        - BrowserOwnerGrant: []
       responses:
         '200':
           description: Current Merchant Store ownership and publication state
@@ -15,6 +16,8 @@ paths:
           content:
             application/json:
               schema: { $ref: '../dsh.openapi.yaml#/components/schemas/MerchantStoreStanding' }
+        '400':
+          $ref: '../dsh.openapi.yaml#/components/responses/StoreInvalidChange'
         '401':
           $ref: '../dsh.openapi.yaml#/components/responses/StoreUnauthorized'
         '403':

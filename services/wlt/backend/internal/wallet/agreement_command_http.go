@@ -64,7 +64,7 @@ func decodeAgreementDecision(w http.ResponseWriter, r *http.Request, stage decis
 }
 
 func agreementDecisionHandler(stage decisionStage, execute agreementDecisionExecutor) http.HandlerFunc {
-	return agreementCommandHandler("DECISION_CONFLICT", "DECISION_UNCONFIRMED",
+	return agreementCommandHandler("DECISION_CONFLICT", "DECISION_UNCONFIRMED", stage == merchantStage,
 		func(w http.ResponseWriter, r *http.Request) (AgreementDecision, bool) {
 			return decodeAgreementDecision(w, r, stage)
 		},
@@ -84,7 +84,7 @@ func agreementDecisionHandler(stage decisionStage, execute agreementDecisionExec
 		})
 }
 
-func agreementCommandHandler[I, R any](conflict, unconfirmed string,
+func agreementCommandHandler[I, R any](conflict, unconfirmed string, grantAllowed bool,
 	decode func(http.ResponseWriter, *http.Request) (I, bool),
 	execute func(context.Context, string, I) (R, error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -97,7 +97,7 @@ func agreementCommandHandler[I, R any](conflict, unconfirmed string,
 			failure(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED")
 			return
 		}
-		auth, admitted := admitAuthorization(r.Header)
+		auth, admitted := admitAuthorization(r.Header, grantAllowed)
 		if !admitted {
 			failure(w, http.StatusUnauthorized, "UNAUTHORIZED")
 			return

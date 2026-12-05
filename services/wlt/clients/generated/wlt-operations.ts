@@ -1,6 +1,6 @@
 // GENERATED - do not edit. Run: node tools/dev/generate-openapi-operations.mjs
 // Owner contract is services/wlt/contracts/openapi/wlt.openapi.yaml.
-// Normalized OpenAPI SHA-256: f4fbb106edf9f5655f36bb52f03dafa4bea925eae5136dd579a7a6c59d8d9e5d
+// Normalized OpenAPI SHA-256: 7ac9cc58d2c05cee0f9b38ea0910d827403407b506f86a88ea9489e751aa3254
 // DTO and runtime validation remain the owner's responsibility.
 export const wltOperations = {
   getCurrentCaptainPersonalFundingBalance: { method: "GET", path: "/v1/captains/me/personal-funding" },

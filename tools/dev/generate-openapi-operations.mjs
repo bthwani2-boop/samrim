@@ -51,6 +51,7 @@ const publicOperations = new Map(Object.entries({
 const browserAccess = ["Customer", "Merchant", "Captain"].map(role => ({ ["Browser" + role + "Access"]: [] }));
 const browserRefresh = ["Customer", "Merchant", "Captain"].map(role => ({ ["Browser" + role + "Refresh"]: [] }));
 const dshBrowserOwnerOperations = new Set([
+  ["GET", "/v1/stores/mine", "listCurrentMerchantStores"],
   ["GET", "/v1/carts", "listCurrentCustomerCarts"],
   ["GET", "/v1/customers/me/orders", "listCurrentCustomerOrders"],
   ["GET", "/v1/stores/{storeID}/orders/{orderID}/preparation", "readOrderPreparation"],
@@ -65,6 +66,8 @@ const dshBrowserOwnerOperations = new Set([
   ["POST", "/v1/carts/{storeID}/checkout-intents/{operationID}", "recordCurrentCustomerCheckoutIntent"],
 ].map(row => JSON.stringify(row)));
 const wltBrowserOwnerOperations = new Set([
+  ["GET", "/v1/merchants/stores/{storeID}/commercial-agreement", "getOwnedMerchantCommercialAgreementReview"],
+  ["POST", "/v1/merchants/stores/{storeID}/commercial-agreement/decisions", "recordIsolatedMerchantAgreementDecision"],
   ["GET", "/v1/wallets/me", "getCurrentCustomerWalletBalance"],
   ["GET", "/v1/wallets/me/transactions", "listCurrentCustomerWalletTransactions"],
   ["GET", "/v1/wallets/me/order-payment-allocations/{checkoutID}", "getCurrentCustomerOrderPaymentAllocation"],
@@ -72,7 +75,7 @@ const wltBrowserOwnerOperations = new Set([
   ["GET", "/v1/captains/me/personal-funding/transactions", "listCurrentCaptainPersonalFundingTransactions"],
 ].map(row => JSON.stringify(row)));
 const browserSecurity = new Map([
-  [JSON.stringify(["POST", "/v1/browser/sessions/owner-grant", "issueBrowserOwnerGrant"]), [{ BrowserCustomerAccess: [] }, { BrowserCaptainAccess: [] }]],
+  [JSON.stringify(["POST", "/v1/browser/sessions/owner-grant", "issueBrowserOwnerGrant"]), [{ BrowserCustomerAccess: [] }, { BrowserCaptainAccess: [] }, { BrowserMerchantAccess: [] }]],
   [JSON.stringify(["GET", "/v1/browser/sessions/current", "getBrowserSession"]), [{}, ...browserAccess]],
   [JSON.stringify(["DELETE", "/v1/browser/sessions/current", "revokeBrowserSession"]), [...browserAccess, ...browserRefresh]],
   [JSON.stringify(["POST", "/v1/browser/sessions/refresh", "renewBrowserSession"]), browserRefresh],

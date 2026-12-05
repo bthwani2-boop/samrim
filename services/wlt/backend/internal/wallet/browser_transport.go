@@ -20,7 +20,7 @@ func parseBrowserOrigins(raw string) (map[string]bool, error) {
 		u, err := url.Parse(origin)
 		if err != nil || u.Scheme != "http" || u.User != nil || u.Path != "" ||
 			u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.RawFragment != "" ||
-			u.Opaque != "" || (u.Hostname() != "localhost" && u.Hostname() != "127.0.0.1" && u.Hostname() != "customer.bthwani.localhost" && u.Hostname() != "captain.bthwani.localhost") {
+			u.Opaque != "" || (u.Hostname() != "localhost" && u.Hostname() != "127.0.0.1" && u.Hostname() != "customer.bthwani.localhost" && u.Hostname() != "captain.bthwani.localhost" && u.Hostname() != "merchant.bthwani.localhost") {
 			return nil, errors.New("WLT browser origin rejected")
 		}
 		port, err := strconv.ParseUint(u.Port(), 10, 16)
@@ -43,23 +43,24 @@ func mountedMethod(mux *http.ServeMux, r *http.Request, method string) bool {
 	return strings.HasPrefix(pattern, method+" ")
 }
 
-func admittedBrowserRead(mux *http.ServeMux, r *http.Request, origin, method string) bool {
+func admittedBrowserOperation(mux *http.ServeMux, r *http.Request, origin, method string) bool {
 	source, err := url.Parse(origin)
 	if err != nil {
 		return false
 	}
 	// Legacy development origins retain their existing native transition
-	// behavior. The isolated app aliases admit only exact scoped reads.
+	// behavior. Isolated aliases admit only exact role-scoped operations.
 	if source.Hostname() == "localhost" || source.Hostname() == "127.0.0.1" {
 		return true
 	}
-	if method != http.MethodGet {
-		return false
-	}
+
 	probe := r.Clone(r.Context())
 	probe.Method = method
 	_, pattern := mux.Handler(probe)
 	switch source.Hostname() {
+	case "merchant.bthwani.localhost":
+		return pattern == "GET /v1/merchants/stores/{storeID}/commercial-agreement" ||
+			pattern == "POST /v1/merchants/stores/{storeID}/commercial-agreement/decisions"
 	case "customer.bthwani.localhost":
 		return pattern == "GET /v1/wallets/me" || pattern == "GET /v1/wallets/me/transactions" ||
 			pattern == "GET /v1/wallets/me/order-payment-allocations/{checkoutID}"
@@ -117,7 +118,7 @@ func walletTransport(mux *http.ServeMux, origins map[string]bool) http.Handler {
 			}
 			if r.Method == http.MethodOptions {
 				method, ok := admittedPreflight(r, mux)
-				if !ok || !admittedBrowserRead(mux, r, source[0], method) {
+				if !ok || !admittedBrowserOperation(mux, r, source[0], method) {
 					failure(w, http.StatusForbidden, "FORBIDDEN")
 					return
 				}
@@ -128,7 +129,7 @@ func walletTransport(mux *http.ServeMux, origins map[string]bool) http.Handler {
 				w.WriteHeader(http.StatusNoContent)
 				return
 			}
-			if !mountedMethod(mux, r, r.Method) || !admittedBrowserRead(mux, r, source[0], r.Method) {
+			if !mountedMethod(mux, r, r.Method) || !admittedBrowserOperation(mux, r, source[0], r.Method) {
 				failure(w, http.StatusForbidden, "FORBIDDEN")
 				return
 			}

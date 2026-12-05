@@ -45,9 +45,10 @@ paths:
     get:
       operationId: getOwnedMerchantCommercialAgreementReview
       summary: Read the latest proposal for a Store owned by the current Merchant
-      description: Read-only isolated development. Requires a current Merchant session and canonical DSH Store ownership and relation before and after the WLT read. Missing proposal is null only for an owned Store. No acceptance, activation, delegated permission or financial mutation is implied.
+      description: Read-only isolated development. Requires a current Merchant session or exact Merchant review grant and canonical DSH Store ownership and relation before and after the WLT read. Missing proposal is null only for an owned Store. No acceptance, activation, delegated permission or financial mutation is implied.
       security:
         - OpaqueSession: []
+        - BrowserOwnerGrant: []
       parameters:
         - name: storeID
           in: path
@@ -87,10 +88,11 @@ paths:
     post:
       operationId: recordIsolatedMerchantAgreementDecision
       summary: Record isolated Merchant consent or refusal
-      description: Isolated development serving command. Requires current Merchant session and owned DSH Store relation for the exact proposal. Retry an uncertain result only with the identical operation ID and payload. Does not activate terms, allocate money or create an Order.
+      description: Isolated development serving command. Requires current Merchant session or exact Merchant decision grant and owned DSH Store relation for the exact proposal. Retry an uncertain result only with the identical operation ID and payload. Does not activate terms, allocate money or create an Order.
       x-bthwani-isolated-only: true
       security:
         - OpaqueSession: []
+        - BrowserOwnerGrant: []
       parameters:
         - name: storeID
           in: path

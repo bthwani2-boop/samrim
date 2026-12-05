@@ -253,3 +253,61 @@ func TestMerchantStandingRechecksAuthorityAfterRead(t *testing.T) {
 		})
 	}
 }
+
+type scopedMerchantDirectoryIdentity struct {
+	fakeIdentity
+	resolutions int
+	revoke      bool
+}
+
+func (i *scopedMerchantDirectoryIdentity) ResolveBrowserOwnerGrant(_ context.Context, token, operation string) (VerifiedActor, error) {
+	i.resolutions++
+	if token != strings.Repeat("A", 91) || operation != "listCurrentMerchantStores" {
+		return VerifiedActor{}, ErrUnauthorized
+	}
+	if i.revoke && i.resolutions == 2 {
+		return VerifiedActor{}, ErrUnauthorized
+	}
+	return i.actor, nil
+}
+
+func TestMerchantDirectoryGrantRechecksOwnerAndCannotSelectActor(t *testing.T) {
+	for _, tc := range []struct {
+		mode                       string
+		status, resolutions, reads int
+	}{
+		{"valid", 200, 2, 1}, {"revoked", 401, 2, 1}, {"foreign-role", 403, 1, 0},
+		{"foreign-query", 400, 0, 0}, {"cookie", 403, 0, 0}, {"foreign-origin", 403, 0, 0},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			identity := &scopedMerchantDirectoryIdentity{fakeIdentity: fakeIdentity{actor: VerifiedActor{Subject: "merchant-a", Role: MerchantRole}}, revoke: tc.mode == "revoked"}
+			if tc.mode == "foreign-role" {
+				identity.actor.Role = OperatorRole
+			}
+			reader := &merchantStoreListFake{}
+			url := "/v1/stores/mine"
+			if tc.mode == "foreign-query" {
+				url += "?actorId=other"
+			}
+			req := httptest.NewRequest("GET", url, nil)
+			req.Header.Set("Authorization", "Bearer "+strings.Repeat("A", 91))
+			if tc.mode == "cookie" {
+				req.Header.Set("Cookie", "session=synthetic")
+			}
+			if tc.mode == "foreign-origin" {
+				req.Header.Set("Origin", "http://foreign.invalid")
+			}
+			rec := httptest.NewRecorder()
+			NewMerchantStandingHandler(identity, reader).ServeHTTP(rec, req)
+			if rec.Code != tc.status || identity.resolutions != tc.resolutions || reader.calls != tc.reads {
+				t.Fatalf("status=%d resolutions=%d reads=%d body=%s", rec.Code, identity.resolutions, reader.calls, rec.Body.String())
+			}
+			if rec.Code == 200 && reader.owner != "merchant-a" {
+				t.Fatal("directory scope changed")
+			}
+			if rec.Code != 200 && strings.Contains(rec.Body.String(), "store-one") {
+				t.Fatal("denial leaked directory")
+			}
+		})
+	}
+}

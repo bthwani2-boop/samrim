@@ -1,8 +1,9 @@
 import { isPublicId } from "@bthwani/dsh";
-import { type AgreementCollector, agreementCollectors, agreementFulfillmentFrom, agreementMember, type FulfillmentMode } from "./commercial-agreement.ts";
+import { type BrowserIdentitySession, createBrowserIdentitySession, identitySessionExpiryMilliseconds, isIdentityActorId } from "@bthwani/identity";
+import { type AgreementCollector, agreementCollectors, agreementFulfillmentFrom, agreementMember, type FulfillmentMode, parseCommercialAgreementReview } from "./commercial-agreement.ts";
 import { WltReadError } from "./errors.ts";
 import { wltOperations } from "./generated/wlt-operations.ts";
-import { admitAgreementCommandConnection, commonOwnerRejectionCode, requestIsolatedAgreementCommand } from "./transport.ts";
+import { admitAgreementCommandConnection, browserWalletOriginAdmitted, commonOwnerRejectionCode, readBrowserOwner, requestIsolatedAgreementCommand } from "./transport.ts";
 import { exactRecord, fundingIdValid, int64YerValid } from "./validation.ts";
 
 type MerchantDecision = "ACCEPTED" | "DECLINED";
@@ -175,12 +176,12 @@ function admitConnection(origin: string, bearer: string, storeId: string, operat
 async function submit<T extends Omit<AgreementReceipt, "state">>(
   operation: CommandOperation, origin: string, bearer: string, expected: T,
   command: AgreementDecisionInput | AgreementProposalInput, signal: AbortSignal,
-  ErrorType: CommandError, conflict: string,
+  ErrorType: CommandError, conflict: string, browserRole?: "merchant",
 ): Promise<Readonly<T & Pick<AgreementReceipt, "state">>> {
   if (signal.aborted) throw new ErrorType("NOT_SENT", 503);
   try {
     const { status, value } = await requestIsolatedAgreementCommand(
-      origin, bearer, operation.path.replace("{storeID}", expected.storeId), JSON.stringify(command), signal,
+      origin, bearer, operation.path.replace("{storeID}", expected.storeId), JSON.stringify(command), signal, browserRole,
     );
 
     if (status === 200) {
@@ -252,4 +253,65 @@ export function recordIsolatedFinanceAgreementDecision(
 
 export function prepareFinanceAgreementDecision(input: unknown): AgreementDecisionInput<"FINANCE_APPROVED" | "FINANCE_REJECTED"> {
   return admitDecision(input, ["FINANCE_APPROVED", "FINANCE_REJECTED"]);
+}
+
+/** Direct WLT Merchant review and consent. Never expose a receipt after the
+ * initiating family changes. An interrupted write retains its original ID. */
+export function createBrowserMerchantAgreement(identityOrigin: string, wltOrigin: string, session: BrowserIdentitySession) {
+  const { actorId, role, familyId, sessionExpiresAt } = session;
+  if (!isIdentityActorId(actorId) || role !== "merchant") throw new WltReadError(401);
+  const family = Object.freeze({ actorId, familyId });
+  const identity = createBrowserIdentitySession(identityOrigin, "merchant");
+  const expiry = identitySessionExpiryMilliseconds(sessionExpiresAt);
+  const configured = () => expiry !== null && expiry > Date.now() && identity.configured() && browserWalletOriginAdmitted(wltOrigin, "merchant");
+
+  async function current(signal: AbortSignal, grantExpiry: number) {
+    signal.throwIfAborted();
+    const observed = await identity.observe(signal, family);
+    signal.throwIfAborted();
+    const observedExpiry = observed.session && identitySessionExpiryMilliseconds(observed.session.sessionExpiresAt);
+    if (!observed.enabled || !observedExpiry || observedExpiry <= Date.now() ||
+        expiry === null || expiry <= Date.now() || grantExpiry <= Date.now()) throw new WltReadError(401);
+  }
+
+  return {
+    async review(storeId: string, signal: AbortSignal) {
+      if (!isPublicId(storeId)) throw new WltReadError(400);
+      if (!configured()) throw new WltReadError(503);
+      const operation = "getOwnedMerchantCommercialAgreementReview";
+      const { grant, expiresAt } = await identity.authorizeOwner(signal, family, operation);
+      const value = parseCommercialAgreementReview(await readBrowserOwner(wltOrigin, grant, "merchant",
+        wltOperations[operation].path.replace("{storeID}", storeId), signal), storeId);
+      await current(signal, expiresAt);
+      return value;
+    },
+    async decide(storeId: string, input: AgreementDecisionInput<MerchantDecision>, signal: AbortSignal, admitted: () => boolean) {
+      if (!isPublicId(storeId)) throw new WltDecisionError("NOT_SENT", 400);
+      const command = prepareMerchantAgreementDecision(input);
+      const operation = "recordIsolatedMerchantAgreementDecision";
+      let grant: string, expiresAt: number;
+      try {
+        if (!configured() || signal.aborted || !admitted()) throw new WltReadError(503);
+        ({ grant, expiresAt } = await identity.authorizeOwner(signal, family, operation));
+        if (!configured() || signal.aborted || !admitted() || expiresAt <= Date.now()) throw new WltReadError(503);
+      } catch {
+        throw new WltDecisionError("NOT_SENT", 503);
+      }
+      let receipt: AgreementDecisionReceipt;
+      try {
+        receipt = await submit(wltOperations[operation], wltOrigin, grant,
+          { storeId, version: command.version, proposalOperationId: command.proposalOperationId, operationId: command.operationId },
+          command, signal, WltDecisionError, "DECISION_CONFLICT", "merchant");
+      } catch (error) {
+        // Even a refusal belongs to the initiating family; do not disclose it
+        // to a replacement workspace. Preserve the original operation identity.
+        try { await current(signal, expiresAt); if (!admitted()) throw new WltReadError(401); }
+        catch { throw new WltDecisionError("UNCONFIRMED", 503); }
+        throw error;
+      }
+      try { await current(signal, expiresAt); if (!admitted()) throw new WltReadError(401); }
+      catch { throw new WltDecisionError("UNCONFIRMED", 503); }
+      return receipt;
+    },
+  };
 }

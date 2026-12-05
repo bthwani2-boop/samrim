@@ -2,12 +2,14 @@ package storeavailability
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"net/http"
 	"time"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/browseraccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
 )
@@ -106,12 +108,33 @@ func NewHandler(service *Service) (http.Handler, error) {
 func NewMerchantStandingHandler(identity IdentitySessions, reader MerchantStoreLister) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		token, ok := identityaccess.Bearer(r.Header)
-		if !ok {
+		if r.Method != http.MethodGet || r.URL.RawQuery != "" || r.URL.ForceQuery || r.URL.RawPath != "" || !jsonwire.ReadEmpty(r) {
+			writeFailure(w, ErrInvalidChange)
+			return
+		}
+		if !browseraccess.NativeOrAdmitted(r) || len(r.Header.Values("Cookie")) != 0 {
+			writeFailure(w, ErrForbidden)
+			return
+		}
+		var standing MerchantStoreStanding
+		var err error
+		if token, ok := identityaccess.Bearer(r.Header); ok {
+			standing, err = listMerchantStores(r.Context(), token, identity, reader)
+		} else if token, ok := identityaccess.BrowserOwnerGrant(r.Header); ok {
+			resolver, available := identity.(interface {
+				ResolveBrowserOwnerGrant(context.Context, string, string) (VerifiedActor, error)
+			})
+			if !available {
+				writeFailure(w, ErrIdentityUnavailable)
+				return
+			}
+			standing, err = readMerchantStores(r.Context(), func(ctx context.Context) (VerifiedActor, error) {
+				return resolver.ResolveBrowserOwnerGrant(ctx, token, "listCurrentMerchantStores")
+			}, reader)
+		} else {
 			writeFailure(w, ErrUnauthorized)
 			return
 		}
-		standing, err := listMerchantStores(r.Context(), token, identity, reader)
 		if err != nil {
 			writeFailure(w, err)
 			return

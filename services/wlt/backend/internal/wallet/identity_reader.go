@@ -450,3 +450,32 @@ func (identity identityReader) operationRead(role, operation string) func(contex
 		return identity.readOperation(ctx, auth, role, operation)
 	}
 }
+
+// The same Identity access digest authorizes WLT and a narrower DSH read.
+// The DSH grant has no ability to invoke a WLT operation.
+func (identity identityReader) merchantAgreement(ctx context.Context, auth, operation string) (principal, string, int) {
+	if !validOwnerGrant(auth) {
+		actor, status := identity.readRole(ctx, auth, "merchant")
+		return actor, auth, status
+	}
+	if operation != "getOwnedMerchantCommercialAgreementReview" && operation != "recordIsolatedMerchantAgreementDecision" {
+		return principal{}, "", http.StatusUnauthorized
+	}
+	var receipt struct {
+		principal
+		StandingGrant string `json:"standingGrant"`
+	}
+	endpoint := strings.TrimSuffix(identity.endpoint, sessionPath) + "/v1/internal/browser/owner-session"
+	status, err := requestOwnerDocument(ctx, identity.client, endpoint, auth, &receipt, identityReplyLimit, identitySessionDocument, operation)
+	if err != nil {
+		return principal{}, "", http.StatusServiceUnavailable
+	}
+	if status != http.StatusOK {
+		return principal{}, "", status
+	}
+	if !validActorID(receipt.ActorID) || receipt.Role != "merchant" || !receipt.Expires.After(time.Now()) ||
+		!validOwnerGrant("Bearer "+receipt.StandingGrant) || "Bearer "+receipt.StandingGrant == auth {
+		return principal{}, "", http.StatusServiceUnavailable
+	}
+	return receipt.principal, "Bearer " + receipt.StandingGrant, http.StatusOK
+}

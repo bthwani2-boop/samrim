@@ -258,10 +258,59 @@ func testBrowserOwnerPostgres(t *testing.T) {
 	}
 	first, p := login(browserTestOrigin, "+967770000011")
 	second, _ := login(browserTestOrigin, "+967770000012")
-	_, merchant := login(merchantOrigin, "+967770000013")
+	merchantCookies, merchant := login(merchantOrigin, "+967770000013")
 	_, resumed := login(merchantOrigin, "+967770000013")
 	if resumed.ActorID != merchant.ActorID || resumed.Role != "merchant" {
 		t.Fatal("merchant re-entry changed the actor or role")
+	}
+	merchantRequest := func(method, path, operation, expected string) *httptest.ResponseRecorder {
+		r := browserTestRequest(method, path, merchantOrigin, "")
+		for _, cookie := range merchantCookies {
+			r.AddCookie(cookie)
+		}
+		if operation != "" {
+			r.Header.Set(ownerOperationHeader, operation)
+		}
+		if expected != "" {
+			r.Header.Set("X-Session-Context", expected)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w
+	}
+	var merchantState browserState
+	if w := merchantRequest("GET", BrowserSessionPath, "", ""); w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &merchantState) != nil || merchantState.FamilyID == nil {
+		t.Fatal("Merchant family missing")
+	}
+	merchantContext := "merchant:" + merchant.ActorID + ":" + *merchantState.FamilyID
+	type merchantReceipt struct {
+		Principal
+		StandingGrant string `json:"standingGrant"`
+	}
+	var merchantProofs []struct{ operation, grant, standing string }
+	for _, operation := range []string{"getOwnedMerchantCommercialAgreementReview", "recordIsolatedMerchantAgreementDecision"} {
+		var grant struct{ Grant string }
+		w := merchantRequest("POST", BrowserOwnerGrantPath, operation, merchantContext)
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &grant) != nil || grant.Grant == "" {
+			t.Fatal("Merchant grant not issued", operation, w.Code)
+		}
+		w = resolveScopedGrant(grant.Grant, operation)
+		var receipt merchantReceipt
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &receipt) != nil || receipt.ActorID != merchant.ActorID || receipt.Role != "merchant" || receipt.StandingGrant == "" || receipt.StandingGrant == grant.Grant {
+			t.Fatal("Merchant delegated read missing", operation, w.Code)
+		}
+		w = resolveScopedGrant(receipt.StandingGrant, "listCurrentMerchantStores")
+		var directory Principal
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &directory) != nil || directory.ActorID != merchant.ActorID || directory.ExpiresAt.After(receipt.ExpiresAt) {
+			t.Fatal("DSH directory scope invalid", w.Code)
+		}
+		if w := resolveScopedGrant(receipt.StandingGrant, "recordIsolatedMerchantAgreementDecision"); w.Code != 401 {
+			t.Fatal("Directory read authorized WLT decision", w.Code)
+		}
+		if w := resolveScopedGrant(grant.Grant, "listCurrentMerchantStores"); w.Code != 401 {
+			t.Fatal("WLT grant crossed DSH destination", w.Code)
+		}
+		merchantProofs = append(merchantProofs, struct{ operation, grant, standing string }{operation, grant.Grant, receipt.StandingGrant})
 	}
 	readback, err := sql.Open("postgres", fixtureURL)
 	if err != nil {
@@ -278,6 +327,19 @@ func testBrowserOwnerPostgres(t *testing.T) {
 			check.actor, check.role).Scan(&accesses, &families)
 		if err != nil || accesses != check.count || families != check.count {
 			t.Fatalf("%s issuance created unexpected access or family rows: access=%d families=%d error=%v", check.role, accesses, families, err)
+		}
+	}
+	// A same-actor renewal must retire both the operation and the delegated
+	// directory grant before they can be used on a different request.
+	if w := merchantRequest("POST", BrowserRefreshPath, "", merchantContext); w.Code != 200 {
+		t.Fatal("Merchant renewal failed", w.Code)
+	}
+	for _, proof := range merchantProofs {
+		if w := resolveScopedGrant(proof.grant, proof.operation); w.Code != 401 {
+			t.Fatal("WLT grant survived rotation", w.Code)
+		}
+		if w := resolveScopedGrant(proof.standing, "listCurrentMerchantStores"); w.Code != 401 {
+			t.Fatal("delegated DSH grant survived rotation", w.Code)
 		}
 	}
 	request := func(method, path, expected string, cookies []*http.Cookie) *httptest.ResponseRecorder {

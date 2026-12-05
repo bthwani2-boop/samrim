@@ -67,7 +67,15 @@ func listMerchantStores(ctx context.Context, token string, identity IdentitySess
 	if identity == nil || token == "" || strings.TrimSpace(token) != token {
 		return MerchantStoreStanding{}, ErrUnauthorized
 	}
-	actor, err := identity.ResolveCurrentSession(ctx, token)
+	return readMerchantStores(ctx, func(ctx context.Context) (VerifiedActor, error) {
+		return identity.ResolveCurrentSession(ctx, token)
+	}, reader)
+}
+
+// Both native sessions and exact Merchant directory grants use one DSH
+// ownership projection and recheck the same authority before disclosure.
+func readMerchantStores(ctx context.Context, resolve func(context.Context) (VerifiedActor, error), reader MerchantStoreLister) (MerchantStoreStanding, error) {
+	actor, err := resolve(ctx)
 	if errors.Is(err, ErrIdentityUnavailable) {
 		return MerchantStoreStanding{}, ErrIdentityUnavailable
 	}
@@ -86,7 +94,7 @@ func listMerchantStores(ctx context.Context, token string, identity IdentitySess
 	}
 	// The ownership query may outlive the authenticated session. Do not
 	// release its private projection until the same actor and role are current.
-	current, err := identity.ResolveCurrentSession(ctx, token)
+	current, err := resolve(ctx)
 	if errors.Is(err, ErrIdentityUnavailable) {
 		return MerchantStoreStanding{}, ErrIdentityUnavailable
 	}

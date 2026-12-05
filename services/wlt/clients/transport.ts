@@ -53,8 +53,8 @@ export function admitAgreementCommandConnection(origin: unknown, bearer: unknown
   throw new WltReadError(503);
 }
 
-export function browserWalletOriginAdmitted(origin: unknown, role: "customer" | "captain"): boolean {
-  if (role !== "customer" && role !== "captain") return false;
+export function browserWalletOriginAdmitted(origin: unknown, role: "customer" | "captain" | "merchant"): boolean {
+  if (role !== "customer" && role !== "captain" && role !== "merchant") return false;
   function isolated(value: unknown, host: string): boolean {
     if (typeof value !== "string") return false;
     try {
@@ -66,24 +66,28 @@ export function browserWalletOriginAdmitted(origin: unknown, role: "customer" | 
   return isolated(globalThis.location?.origin, role + ".bthwani.localhost") && isolated(origin, "wlt.bthwani.localhost");
 }
 
-function admitBrowserReadConnection(origin: unknown, grant: unknown, method: "GET" | "POST", path: string, role: "customer" | "captain") {
-  if (method !== "GET" || typeof origin !== "string" || !browserWalletOriginAdmitted(origin, role)) throw new WltReadError(503);
+function admitBrowserConnection(origin: unknown, grant: unknown, method: "GET" | "POST", path: string, role: "customer" | "captain" | "merchant") {
+  if (typeof origin !== "string" || !browserWalletOriginAdmitted(origin, role)) throw new WltReadError(503);
   const checkout = path.split("/").at(-1);
   const customer = path === wltOperations.getCurrentCustomerWalletBalance.path ||
     path === wltOperations.listCurrentCustomerWalletTransactions.path ||
     (fundingIdValid(checkout) && path === wltOperations.getCurrentCustomerOrderPaymentAllocation.path.replace("{checkoutID}", checkout));
   const captain = path === wltOperations.getCurrentCaptainPersonalFundingBalance.path ||
     path === wltOperations.listCurrentCaptainPersonalFundingTransactions.path;
-  if (role === "customer" ? !customer : !captain) throw new WltReadError(403);
+  const store = path.split("/")[4];
+  const merchant = isPublicId(store) && (method === "GET"
+    ? path === wltOperations.getOwnedMerchantCommercialAgreementReview.path.replace("{storeID}", store)
+    : path === wltOperations.recordIsolatedMerchantAgreementDecision.path.replace("{storeID}", store));
+  if (!(role === "merchant" ? merchant : method === "GET" && (role === "customer" ? customer : captain))) throw new WltReadError(403);
   if (typeof grant !== "string" || grant.length !== 91 || !/^[A-Za-z0-9_-]{90}[AEIMQUYcgkosw048]$/.test(grant)) throw new WltReadError(401);
   return { root: new URL(origin), token: grant };
 }
 
 function admitRequest(origin: unknown, bearer: unknown, method: "GET" | "POST", path: unknown,
-  cursor?: string, body?: string, browserRole?: "customer" | "captain") {
+  cursor?: string, body?: string, browserRole?: "customer" | "captain" | "merchant") {
   if (typeof path !== "string" || (method !== "GET" && method !== "POST")) throw new WltReadError(503);
   const { root, token } = browserRole !== undefined
-    ? admitBrowserReadConnection(origin, bearer, method, path, browserRole)
+    ? admitBrowserConnection(origin, bearer, method, path, browserRole)
     : method === "POST" ? admitAgreementCommandConnection(origin, bearer, path)
     : admitOwnerConnection(origin, bearer, "read");
   const parts = path.split("/");
@@ -175,7 +179,7 @@ export async function readOwner(origin: string, bearer: string, method: "GET", p
   return readAdmittedOwner(admitRequest(origin, bearer, "GET", path, cursor), signal);
 }
 
-export async function readBrowserOwner(origin: string, grant: string, role: "customer" | "captain",
+export async function readBrowserOwner(origin: string, grant: string, role: "customer" | "captain" | "merchant",
   path: string, signal: AbortSignal, cursor?: string): Promise<unknown> {
   return readAdmittedOwner(admitRequest(origin, grant, "GET", path, cursor, undefined, role), signal);
 }
@@ -197,8 +201,8 @@ async function readAdmittedOwner({ url, token, maxBytes }: ReturnType<typeof adm
 // Only generated authenticated development agreement commands are admitted.
 // No command is retried by the transport; no activation is implied.
 export async function requestIsolatedAgreementCommand(origin: string, bearer: string, path: string,
-  body: string, signal: AbortSignal): Promise<{ status: number; value: unknown }> {
-  const { url, token, maxBytes } = admitRequest(origin, bearer, "POST", path, undefined, body);
+  body: string, signal: AbortSignal, browserRole?: "merchant"): Promise<{ status: number; value: unknown }> {
+  const { url, token, maxBytes } = admitRequest(origin, bearer, "POST", path, undefined, body, browserRole);
   return exchangeOwner(url, token, "POST", signal, maxBytes, commandStatuses, body);
 }
 
