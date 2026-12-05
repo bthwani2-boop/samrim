@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { realpathSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -12,6 +13,11 @@ function runPowerShell(body) {
   const result = spawnSync("pwsh", ["-NoProfile", "-NonInteractive", "-Command", "$ErrorActionPreference='Stop'; . '" + quoted + "'; " + body], {
     encoding: "utf8",
     timeout: 30000,
+    env: {
+      ...process.env,
+      ProgramFiles: resolve(tmpdir(), "bthwani-test-program-files"),
+      LOCALAPPDATA: resolve(tmpdir(), "bthwani-test-local-app-data"),
+    },
   });
   assert.ifError(result.error);
   assert.equal(result.status, 0, result.stdout + result.stderr);
@@ -53,7 +59,7 @@ test("Chrome uses the persistent development directory and one native task; reje
     $listener.OwningProcess=10; $task.Actions[0].Arguments+=' --remote-debugging-port=9999'; $states+=Get-DevelopmentChromeState $c $task @($owner) @($listener) 1
     $task.Actions[0].Arguments=$c.Arguments; $task.State='Running'; $states+=Get-DevelopmentChromeState $c $task @() @() 1
     $task.State='Ready'; $task.Settings.MultipleInstances='Parallel'; $states+=Get-DevelopmentChromeState $c $task @($owner) @($listener) 1
-    [pscustomobject]@{states=$states;profile=$c.Profile.EndsWith('BThwani\Chrome-Development');port=$c.Port;url=$c.Url}|ConvertTo-Json -Compress
+    [pscustomobject]@{states=$states;profile=$c.Profile -ceq (Join-Path $env:LOCALAPPDATA 'BThwani/Chrome-Development');port=$c.Port;url=$c.Url}|ConvertTo-Json -Compress
 `);
   assert.deepEqual(result, {states:["task missing; explicit setup required","missing","conflict","starting","ready","conflict","conflict","conflict","conflict","conflict","starting","conflict"],profile:true,port:9222,url:"http://localhost:13000/"});
 });
