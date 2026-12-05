@@ -195,6 +195,15 @@ export function browserOwnerRequest(origin: string, path: string, grant: string,
   const url = new URL(path, origin);
   const cart = /^http:\/\/customer\.bthwani\.localhost:/.test(here ?? "") &&
     /^\/v1\/carts(?:\/[a-z0-9-]+(?:\/merchandise-estimate|\/checkout-intents(?:\/[A-Za-z0-9._-]{8,128})?)?)?$/.test(url.pathname);
+  const customerCommerce = /^http:\/\/customer\.bthwani\.localhost:/.test(here ?? "") && (
+    (url.pathname === "/v1/addresses" && method === "GET" && change === undefined && (url.search === "" || /^\?after=addr-[a-f0-9]{32}$/.test(url.search))) ||
+    (/^\/v1\/addresses\/addr-[a-f0-9]{32}$/.test(url.pathname) && url.search === "" && ((method === "GET" && change === undefined) || (method === "PUT" && change !== undefined))) ||
+    (/^\/v1\/carts\/[a-z0-9-]+\/serviceability$/.test(url.pathname) && method === "GET" && change === undefined && /^\?addressId=addr-[a-f0-9]{32}$/.test(url.search)) ||
+    (/^\/v1\/carts\/[a-z0-9-]+\/checkout-review$/.test(url.pathname) && method === "POST" && change !== undefined && url.search === "") ||
+    (/^\/v1\/customers\/me\/multi-store-checkouts\/[A-Za-z0-9._-]{8,128}$/.test(url.pathname) && url.search === "" && ((method === "GET" && change === undefined) || (method === "POST" && change !== undefined))) ||
+    (url.pathname === "/v1/customers/me/favorite-stores" && method === "GET" && change === undefined && (url.search === "" || /^\?after=[a-z0-9-]+$/.test(url.search))) ||
+    (/^\/v1\/customers\/me\/favorite-stores\/[a-z0-9-]+$/.test(url.pathname) && url.search === "" && ((method === "GET" && change === undefined) || (method === "PUT" && change !== undefined)))
+  );
   const standing = /^http:\/\/captain\.bthwani\.localhost:/.test(here ?? "") &&
     method === "GET" && url.pathname === dshOperations.getCurrentCaptainStanding.path && url.search === "" && change === undefined;
   const merchantStanding = /^http:\/\/merchant\.bthwani\.localhost:/.test(here ?? "") &&
@@ -208,7 +217,7 @@ export function browserOwnerRequest(origin: string, path: string, grant: string,
     ((url.pathname === dshOperations.listCurrentCustomerOrders.path &&
       (url.search === "" || /^\?after=order-[a-f0-9]{32}$/.test(url.search))) ||
       (/^\/v1\/stores\/[a-z0-9-]+\/orders\/order-[a-f0-9]{32}\/preparation$/.test(url.pathname) && url.search === ""));
-  if (url.origin !== origin || (!cart && !standing && !merchantStanding && !inbox && !acknowledgement && !orderRead) ||
+  if (url.origin !== origin || (!cart && !customerCommerce && !standing && !merchantStanding && !inbox && !acknowledgement && !orderRead) ||
       !/^[A-Za-z0-9_-]{90}[AEIMQUYcgkosw048]$/.test(grant)) {
     throw new DshPublicError(0, "DSH_ENDPOINT_UNSAFE");
   }
