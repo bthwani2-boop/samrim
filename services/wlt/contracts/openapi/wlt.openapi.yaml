@@ -85,6 +85,17 @@ components:
         postedPersonalFundingYer:
           $ref: '#/components/schemas/NonnegativeAggregateYer'
           description: Exact posted personal funding only; not available COD coverage, earnings, or withdrawal entitlement.
+    FinancialUtcInstant:
+      type: string
+      format: date-time
+      pattern: '^(?!0000-)(?!0001-01-01T00:00:00([.]0{1,6})?Z$)[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]{1,6})?Z$'
+      description: Exact nonzero UTC financial instant, year 0001 through 9999, with at most six fractional digits. The owner validates the calendar date and preserves PostgreSQL microsecond precision.
+    FundingHistoryCursor:
+      type: string
+      minLength: 39
+      maxLength: 208
+      pattern: '^(?:[A-Za-z0-9_-]{4})*(?:[A-Za-z0-9_-][AQgw]|[A-Za-z0-9_-]{2}[AEIMQUYcgkosw048])?$'
+      description: Canonical unpadded base64url encoding of the WLT-issued UTC microsecond timestamp and funding ID key. WLT validates the decoded key, canonical spelling and ordered continuation; a cursor never selects an actor.
     FundingTransaction:
       type: object
       additionalProperties: false
@@ -96,11 +107,7 @@ components:
         amountYer:
           $ref: '#/components/schemas/PositiveInt64Yer'
           description: Positive magnitude in whole YER. Entries with reversesFundingId debit the wallet.
-        postedAt:
-          type: string
-          format: date-time
-          pattern: '^(?!0000-)(?!0001-01-01T00:00:00([.]0{1,6})?Z$)[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]{1,6})?Z$'
-          description: Exact nonzero UTC funding instant, year 0001 through 9999, with at most six fractional digits.
+        postedAt: { $ref: '#/components/schemas/FinancialUtcInstant' }
         reversesFundingId:
           type: string
           pattern: '^[A-Za-z0-9._-]{8,128}$'
@@ -119,9 +126,19 @@ components:
         hasMore: { type: boolean }
         nextCursor:
           description: Canonical keyset cursor for older posted transactions; null at the end.
-          type: [string, 'null']
-          minLength: 20
-          maxLength: 240
+          oneOf:
+            - { $ref: '#/components/schemas/FundingHistoryCursor' }
+            - { type: 'null' }
+      if:
+        properties:
+          hasMore: { const: true }
+      then:
+        properties:
+          items: { minItems: 10 }
+          nextCursor: { type: string }
+      else:
+        properties:
+          nextCursor: { type: 'null' }
     CustomerOrderPaymentReadback:
       type: object
       additionalProperties: false
@@ -176,7 +193,7 @@ components:
           maxItems: 3
           uniqueItems: true
           items: { type: string, enum: [BTHWANI_CAPTAIN, PARTNER_CAPTAIN, CUSTOMER_PICKUP] }
-        proposedEffectiveAt: { type: string, format: date-time }
+        proposedEffectiveAt: { $ref: '#/components/schemas/FinancialUtcInstant' }
         reviewState:
           type: string
           enum: [AWAITING_MERCHANT_CONSENT, AWAITING_FINANCE_REVIEW, DECLINED, FINANCE_REJECTED, REVIEW_APPROVED_PENDING_ACTIVATION]

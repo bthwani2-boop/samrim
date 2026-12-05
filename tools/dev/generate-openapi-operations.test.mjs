@@ -365,6 +365,44 @@ test("WLT proposal contract admits only time text exact at microsecond precision
   }
 });
 
+test("WLT funding continuation and financial readback instants match owner admission", () => {
+  const folder = path.join(root, "services", "wlt", "contracts", "openapi");
+  const { schemas } = YAML.parse(readFileSync(path.join(folder, "wlt.openapi.yaml"), "utf8")).components;
+  const walletPaths = YAML.parse(readFileSync(path.join(folder, "paths", "wallets.yaml"), "utf8")).paths;
+  const cursorRef = "#/components/schemas/FundingHistoryCursor";
+  const instantRef = "#/components/schemas/FinancialUtcInstant";
+  assert.deepEqual(schemas.FundingTransaction.properties.postedAt, { $ref: instantRef });
+  assert.deepEqual(schemas.CommercialAgreementProposalReview.properties.proposedEffectiveAt, { $ref: instantRef });
+  const instant = schemas.FinancialUtcInstant;
+  assert.equal(instant.format, "date-time");
+  const timePattern = new RegExp(instant.pattern);
+  for (const value of ["0001-01-01T00:00:00.000001Z", "2026-12-05T00:00:00Z", "9999-12-31T23:59:59.999999Z"]) assert.match(value, timePattern);
+  for (const value of ["0000-01-01T00:00:00Z", "0001-01-01T00:00:00.000000Z", "2026-12-05T00:00:00.0000001Z", "2026-12-05T00:00:00+03:00"]) assert.doesNotMatch(value, timePattern);
+  const cursor = schemas.FundingHistoryCursor;
+  const cursorPattern = new RegExp(cursor.pattern);
+  assert.equal(cursor.minLength, 39);
+  assert.equal(cursor.maxLength, 208);
+  for (let length = 8; length <= 128; length++) {
+    for (const stamp of ["2026-12-05T00:00:00Z", "2026-12-05T00:00:00.123456Z"]) {
+      const encoded = Buffer.from(`${stamp}|${"a".repeat(length)}`).toString("base64url");
+      assert.ok(encoded.length >= cursor.minLength && encoded.length <= cursor.maxLength);
+      assert.match(encoded, cursorPattern);
+    }
+  }
+  for (const malformed of ["!".repeat(40), `${"A".repeat(39)}=`, `${"A".repeat(39)}/`, "A".repeat(41), `${"A".repeat(38)}B`, `${"A".repeat(37)}B`]) assert.doesNotMatch(malformed, cursorPattern);
+  for (const route of ["/v1/wallets/me/transactions", "/v1/captains/me/personal-funding/transactions"]) {
+    const parameter = walletPaths[route].get.parameters.find(p => p.name === "cursor");
+    assert.deepEqual(parameter.schema, { $ref: `../wlt.openapi.yaml${cursorRef}` });
+  }
+  const history = schemas.FundingHistory;
+  assert.equal(history.properties.items.maxItems, 10);
+  assert.deepEqual(history.properties.nextCursor.oneOf, [{ $ref: cursorRef }, { type: "null" }]);
+  assert.equal(history.if.properties.hasMore.const, true);
+  assert.equal(history.then.properties.items.minItems, 10);
+  assert.equal(history.then.properties.nextCursor.type, "string");
+  assert.equal(history.else.properties.nextCursor.type, "null");
+});
+
 // Negative cases preserve the previous admission obligations and verify the
 // complete local owner boundary before native validation can follow references.
 for (const [label, mutate, reason] of [

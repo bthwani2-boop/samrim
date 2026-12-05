@@ -87,7 +87,7 @@ paths:
           in: query
           required: false
           description: Canonical base64url keyset cursor issued by WLT for an earlier page. Its UTC timestamp is an exact nonzero PostgreSQL microsecond instant in years 0001 through 9999; excess precision is rejected, never rounded.
-          schema: { type: string, minLength: 20, maxLength: 240 }
+          schema: { $ref: '../wlt.openapi.yaml#/components/schemas/FundingHistoryCursor' }
       responses:
         '200':
           description: Bounded posted funding page for the current Customer only
@@ -131,7 +131,7 @@ paths:
           in: query
           required: false
           description: Canonical base64url keyset cursor issued by WLT for an earlier page. Its UTC timestamp is an exact nonzero PostgreSQL microsecond instant in years 0001 through 9999; excess precision is rejected, never rounded.
-          schema: { type: string, minLength: 20, maxLength: 240 }
+          schema: { $ref: '../wlt.openapi.yaml#/components/schemas/FundingHistoryCursor' }
       responses:
         '200':
           description: Bounded posted funding page for the current Captain only
