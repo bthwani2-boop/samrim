@@ -38,7 +38,7 @@ export async function establishPersistentIdentitySession(
     accessToken, "POST", 201, signal));
 }
 
-function encodeFamilyContext(expected?: FamilyContext): string | undefined {
+export function encodeFamilyContext(expected?: FamilyContext): string | undefined {
   if (expected === undefined) return undefined;
   if (!expected || !isIdentityActorId(expected.actorId) || !["customer", "merchant", "captain", "operator"].includes(expected.role)) {
     throw new IdentityClientError(400, "INVALID_REQUEST");

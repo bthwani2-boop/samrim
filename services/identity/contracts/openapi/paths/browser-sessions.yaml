@@ -2,7 +2,7 @@ paths:
   /v1/browser/sessions/phone-verification:
     post:
       operationId: verifyBrowserPhoneSession
-      description: Only an exact configured isolated browser origin and Identity host are admitted; requires same-site CORS fetch metadata and the CSRF marker. No native bearer fallback. Consumes the phone proof through the existing role admission owner and installs the scoped access and refresh cookies. Existing credentials require sign-out.
+      description: Only an exact configured isolated browser origin and Identity host are admitted; requires same-site CORS fetch metadata and the CSRF marker. No native bearer fallback. Consumes the phone proof through the existing role admission owner and installs the scoped access and refresh cookies. A current access credential or any installed refresh credential requires sign-out. An access-only credential that Identity denies does not block login.
       security: []
       parameters:
         - {name: X-Bthwani-Session, in: header, required: true, schema: {type: string, const: "1"}}
@@ -104,7 +104,7 @@ paths:
       security: [{"BrowserCustomerAccess":[]},{"BrowserMerchantAccess":[]},{"BrowserCaptainAccess":[]},{"BrowserCustomerRefresh":[]},{"BrowserMerchantRefresh":[]},{"BrowserCaptainRefresh":[]}]
       parameters:
         - {name: X-Bthwani-Session, in: header, required: true, schema: {type: string, const: "1"}}
-        - {name: X-Session-Context, in: header, required: false, description: Expected installed actor and role using the canonical encoded context., schema: {type: string}}
+        - {name: X-Session-Context, in: header, required: false, description: "Expected family using role, percent-encoded actor, and lowercase UUID separated by colons.", schema: {type: string}}
       responses:
         '204':
           description: Installed family retired or already absent; no response body.
@@ -148,7 +148,7 @@ paths:
       security: [{"BrowserCustomerRefresh":[]},{"BrowserMerchantRefresh":[]},{"BrowserCaptainRefresh":[]}]
       parameters:
         - {name: X-Bthwani-Session, in: header, required: true, schema: {type: string, const: "1"}}
-        - {name: X-Session-Context, in: header, required: false, description: Expected installed actor and role using the canonical encoded context., schema: {type: string}}
+        - {name: X-Session-Context, in: header, required: false, description: "Expected family using role, percent-encoded actor, and lowercase UUID separated by colons.", schema: {type: string}}
       responses:
         '200':
           description: Current session state, without secrets in JSON.

@@ -103,7 +103,7 @@ components:
     BrowserSessionState:
       type: object
       additionalProperties: false
-      required: [enabled, session, renewalRequired]
+      required: [enabled, session, renewalRequired, familyId]
       properties:
         enabled: {type: boolean}
         session:
@@ -111,6 +111,10 @@ components:
             - {$ref: "#/components/schemas/Principal"}
             - {type: "null"}
         renewalRequired: {type: boolean}
+        familyId:
+          type: [string, "null"]
+          format: uuid
+          description: Non-secret Identity family identifier present only with an observed current session.
     Opaque256:
       type: string
       minLength: 43

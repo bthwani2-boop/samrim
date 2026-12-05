@@ -22,9 +22,18 @@ and WLT owns financial authority. See the [owner guide](../README.md) and
 ## One bounded owner transport
 
 All public SDK HTTP operations use the same transport. It rejects unsafe
-origins and malformed credentials, omits cookies, rejects redirects and
+origins and malformed credentials, rejects redirects and
 requires `Cache-Control: no-store` for accepted responses. HTTPS is required
 except for explicit local HTTP hosts localhost, 127.0.0.1 and 10.0.2.2.
+Native and anonymous operations omit credentials. The browser session SDK
+uses only the exact isolated role/Identity hosts, credentialed CORS and the
+owner CSRF marker on generated browser operations. It never transports a
+  native bearer through this boundary. Observe is read-only. Pass the observed
+  session to renewal and sign-out so Identity can compare its family ID,
+  including when another family belongs to the same actor and role.
+Native Web Locks serialize all credential changes until bounded settlement;
+a retired view cannot publish the result. The SDK does not retry unknown
+mutations, and the owner alone manages cookies and durable families.
 The configured URL must match its serialized origin, optionally followed by
 one root slash. Normalized aliases are rejected before dispatch. Operation
 paths use literal ASCII segments; query strings, fragments, dot segments,

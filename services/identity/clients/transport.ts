@@ -1,6 +1,6 @@
 import { decodeHTTPText, discardResponse, parseJSONDocument, readBoundedBody } from "@bthwani/http-json";
 import { identityOperations } from "./generated/identity-operations.ts";
-import type { IssuedRoleSession, VerifiedIdentitySession } from "./types.ts";
+import type { IdentityRole, IssuedRoleSession, VerifiedIdentitySession } from "./types.ts";
 
 export class IdentityClientError extends Error {
   readonly status: number;
@@ -22,6 +22,8 @@ export class IdentityClientError extends Error {
 type Method = "GET" | "POST" | "PATCH" | "DELETE";
 type Payload = Record<string, string | number>;
 type Representation = "json" | "empty";
+type BrowserOperation = "getBrowserSession" | "verifyBrowserPhoneSession" | "renewBrowserSession" | "revokeBrowserSession";
+export type BrowserIdentityRole = Exclude<IdentityRole, "operator">;
 type RequestScope = Readonly<{
   signal: AbortSignal;
   caller: AbortSignal | undefined;
@@ -48,6 +50,10 @@ function confirmedOwnerError(path: string, method: Method, status: number, value
   };
 
   const phoneIssue = matches("issueCustomerPhoneChallenge");
+  const browserVerify = matches("verifyBrowserPhoneSession");
+  const browserRenew = matches("renewBrowserSession");
+  const browserRevoke = matches("revokeBrowserSession");
+  const browserRead = matches("getBrowserSession");
   const merchantAdmit = matches("admitVerifiedCurrentCustomerAsMerchant");
   const merchantResume = matches("resumeVerifiedCurrentCustomerMerchantSession");
   const captainAdmit = matches("admitVerifiedCustomerAsApprovedCaptain");
@@ -71,22 +77,25 @@ function confirmedOwnerError(path: string, method: Method, status: number, value
           operation.path !== identityOperations.getIdentityDevelopmentHealth.path &&
           operation.method === method && operation.path === path)) ? code : undefined;
     case "VERIFICATION_REQUIRED":
-      return status === 403 && (merchantAdmit || merchantResume || captainAdmit || captainResume) ? code : undefined;
+      return status === 403 && (merchantAdmit || merchantResume || captainAdmit || captainResume || browserVerify) ? code : undefined;
     case "MERCHANT_NOT_ACTIVE":
-      return status === 403 && merchantResume ? code : undefined;
+      return status === 403 && (merchantResume || browserVerify) ? code : undefined;
     case "CAPTAIN_NOT_APPROVED":
-      return status === 403 && (captainAdmit || captainResume) ? code : undefined;
+      return status === 403 && (captainAdmit || captainResume || browserVerify) ? code : undefined;
     case "CAPTAIN_NOT_ACTIVE":
-      return status === 403 && captainResume ? code : undefined;
+      return status === 403 && (captainResume || browserVerify) ? code : undefined;
     case "NOT_FOUND":
       return status === 404 && (permissionRead || permissionWrite) ? code : undefined;
     case "SESSION_CONTEXT_CHANGED":
-      return status === 409 && contextBound && (matches("revokePersistentIdentitySession") || matches("rotatePersistentIdentitySession")) ? code : undefined;
+      return status === 409 && (browserRead || browserRenew || browserRevoke ||
+        (contextBound && (matches("revokePersistentIdentitySession") || matches("rotatePersistentIdentitySession")))) ? code : undefined;
+    case "SIGN_OUT_REQUIRED":
+      return status === 409 && browserVerify ? code : undefined;
     case "ALREADY_PROVISIONED":
       return status === 409 && (merchantAdmit || captainAdmit) ? code : undefined;
     case "CONFLICT":
       return status === 409 && (permissionWrite || matches("establishPersistentIdentitySession") ||
-        matches("rotatePersistentIdentitySession")) ? code : undefined;
+        matches("rotatePersistentIdentitySession") || browserVerify || browserRenew || browserRevoke) ? code : undefined;
     case "PHONE_CHALLENGE_LIMIT":
       return status === 429 && phoneIssue ? code : undefined;
     default:
@@ -266,7 +275,8 @@ async function receive(
 }
 
 async function dispatch(
-  target: URL, method: Method, bearer: string | null, payload: Payload | undefined, scope: RequestScope, sessionContext?: string,
+  target: URL, method: Method, bearer: string | null, payload: Payload | undefined, scope: RequestScope,
+  sessionContext?: string, browser = false,
 ): Promise<Response> {
   assertCurrent(scope);
   let stop: (() => void) | undefined;
@@ -280,9 +290,11 @@ async function dispatch(
       // Expo's installed native global uses expo/fetch; explicit request
       // metadata also reaches transports which do not implement Request.cache.
       const response = await fetch(target.toString(), {
-        method, signal: scope.signal, redirect: "error", credentials: "omit", cache: "no-store",
+        method, signal: scope.signal, redirect: "error", credentials: browser ? "include" : "omit", cache: "no-store",
+        ...(browser ? { mode: "cors" as const } : {}),
         headers: {
           Accept: "application/json", "Cache-Control": "no-store",
+          ...(browser ? { "X-Bthwani-Session": "1" } : {}),
           ...(bearer === null ? {} : { Authorization: "Bearer " + bearer }),
           ...(sessionContext === undefined ? {} : { "X-Session-Context": sessionContext }),
           ...(payload === undefined ? {} : { "Content-Type": "application/json" }),
@@ -348,7 +360,42 @@ export async function ownerRequest(
   if (sessionContext !== undefined && (path !== identityOperations.revokePersistentIdentitySession.path || (method !== "DELETE" && method !== "POST"))) {
     throw new IdentityClientError(400, "INVALID_REQUEST");
   }
-  const target = endpoint(baseUrl, path, method, bearer);
+  if (typeof path === "string" && path.startsWith("/v1/browser/")) throw new IdentityClientError(0, "IDENTITY_ENDPOINT_UNSAFE");
+  return exchange(endpoint(baseUrl, path, method, bearer), path, bearer, method, expectedStatus, caller, payload, cleanup, sessionContext);
+}
+
+export function browserRoleOrigin(baseUrl: string, role: BrowserIdentityRole): string | null {
+  if (role !== "customer" && role !== "merchant" && role !== "captain") return null;
+  const origins = isolatedRoleBrowserOrigins(globalThis.location?.origin, baseUrl);
+  return origins && new URL(origins.browser).hostname === role + ".bthwani.localhost" ? origins.identity : null;
+}
+
+/** Cookie transport selects only the generated browser operations on the
+ * exact current role host. Native ownerRequest cannot select this transport.
+ */
+export function browserSessionOwnerRequest(
+  baseUrl: string, role: BrowserIdentityRole, operation: BrowserOperation, caller?: AbortSignal,
+  payload?: Payload, sessionContext?: string,
+): Promise<unknown> {
+  const origin = browserRoleOrigin(baseUrl, role);
+  if (origin === null) throw new IdentityClientError(0, "IDENTITY_ENDPOINT_UNSAFE");
+  if (operation !== "getBrowserSession" && operation !== "verifyBrowserPhoneSession" &&
+      operation !== "renewBrowserSession" && operation !== "revokeBrowserSession") {
+    throw new IdentityClientError(400, "INVALID_REQUEST");
+  }
+  if ((payload !== undefined) !== (operation === "verifyBrowserPhoneSession") ||
+      (sessionContext !== undefined && operation !== "renewBrowserSession" && operation !== "revokeBrowserSession")) {
+    throw new IdentityClientError(400, "INVALID_REQUEST");
+  }
+  const { method, path } = identityOperations[operation];
+  return exchange(new URL(path, origin), path, null, method, operation === "revokeBrowserSession" ? 204 : 200,
+    caller, payload, false, sessionContext, true);
+}
+
+async function exchange(
+  target: URL, path: string, bearer: string | null, method: Method, expectedStatus: number, caller?: AbortSignal,
+  payload?: Payload, cleanup = false, sessionContext?: string, browser = false,
+): Promise<unknown> {
   const lifetime = new AbortController();
   const budget = requestBudget(method, path, cleanup);
   const scope: RequestScope = {
@@ -359,7 +406,7 @@ export async function ownerRequest(
   if (caller?.aborted) stop();
   const deadline = setTimeout(stop, budget);
   try {
-    const value = await admit(await dispatch(target, method, bearer, payload, scope, sessionContext), expectedStatus, scope, path, method, bearer !== null, sessionContext !== undefined);
+    const value = await admit(await dispatch(target, method, bearer, payload, scope, sessionContext, browser), expectedStatus, scope, path, method, bearer !== null, sessionContext !== undefined);
     assertCurrent(scope);
     return value;
   } finally {

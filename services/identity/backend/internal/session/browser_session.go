@@ -90,57 +90,57 @@ func (s browserSessionScope) credentials(access, refresh string) (browserSession
 	return result, nil
 }
 
-func (r *PostgresReader) observeBrowserSession(ctx context.Context, scope browserSessionScope, credentials browserSessionCredentials) (Principal, error) {
+func (r *PostgresReader) observeBrowserSession(ctx context.Context, scope browserSessionScope, credentials browserSessionCredentials) (Principal, string, error) {
 	if credentials.access == nil {
-		return Principal{}, ErrUnauthorized
+		return Principal{}, "", ErrUnauthorized
 	}
 	tx, err := r.beginRead(ctx)
 	if err != nil {
-		return Principal{}, err
+		return Principal{}, "", err
 	}
 	defer tx.Rollback()
 	p, err := lookupPrincipal(ctx, tx, *credentials.access)
 	if err != nil {
-		return Principal{}, err
+		return Principal{}, "", err
 	}
 	if p.Role != scope.role || !validPrincipal(p) {
-		return Principal{}, ErrUnauthorized
+		return Principal{}, "", ErrUnauthorized
 	}
 	var family string
 	err = tx.QueryRowContext(ctx, `SELECT id::text FROM auth_session_families
 		WHERE current_access_digest=$1 AND actor_id=$2 AND role=$3 AND revoked_at IS NULL
 		  AND idle_expires_at>clock_timestamp() AND absolute_expires_at>clock_timestamp()`, credentials.access[:], p.ActorID, p.Role).Scan(&family)
 	if errors.Is(err, sql.ErrNoRows) {
-		return Principal{}, ErrUnauthorized
+		return Principal{}, "", ErrUnauthorized
 	}
 	if err != nil {
-		return Principal{}, err
+		return Principal{}, "", err
 	}
 	if credentials.refresh != nil {
 		var paired bool
 		err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM auth_refresh_tokens
 			WHERE token_digest=$1 AND family_id=$2::uuid AND consumed_at IS NULL)`, credentials.refresh[:], family).Scan(&paired)
 		if err != nil {
-			return Principal{}, err
+			return Principal{}, "", err
 		}
 		if !paired {
-			return Principal{}, ErrPersistentContextChanged
+			return Principal{}, "", ErrPersistentContextChanged
 		}
 	}
 	if err = tx.Commit(); err != nil {
-		return Principal{}, err
+		return Principal{}, "", err
 	}
-	return p, nil
+	return p, family, nil
 }
 
-func (r *PostgresReader) renewBrowserSession(ctx context.Context, scope browserSessionScope, credentials browserSessionCredentials, expected *SessionContext) (PersistentRotation, error) {
+func (r *PostgresReader) renewBrowserSession(ctx context.Context, scope browserSessionScope, credentials browserSessionCredentials, expected *SessionContext, family string) (PersistentRotation, error) {
 	if credentials.refresh == nil || (expected != nil && expected.Role != scope.role) {
 		return PersistentRotation{}, ErrUnauthorized
 	}
-	return r.rotatePersistent(ctx, *credentials.refresh, expected, &scope, credentials.access)
+	return r.rotatePersistent(ctx, *credentials.refresh, expected, &scope, credentials.access, family)
 }
 
-func (r *PostgresReader) retireBrowserSession(ctx context.Context, scope browserSessionScope, credentials browserSessionCredentials, expected *SessionContext) error {
+func (r *PostgresReader) retireBrowserSession(ctx context.Context, scope browserSessionScope, credentials browserSessionCredentials, expected *SessionContext, family string) error {
 	if expected != nil && expected.Role != scope.role {
 		return ErrPersistentContextChanged
 	}
@@ -150,9 +150,9 @@ func (r *PostgresReader) retireBrowserSession(ctx context.Context, scope browser
 		if credentials.access == nil || expected == nil {
 			return ErrUnauthorized
 		}
-		return r.revokeExpected(ctx, *credentials.access, expected)
+		return r.revokeExpected(ctx, *credentials.access, expected, family)
 	}
-	return r.endPersistent(ctx, *credentials.refresh, expected, &scope, credentials.access)
+	return r.endPersistent(ctx, *credentials.refresh, expected, &scope, credentials.access, family)
 }
 
 func phoneBrowserAppHost(host string) bool {

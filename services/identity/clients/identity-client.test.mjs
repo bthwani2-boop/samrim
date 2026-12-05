@@ -5,6 +5,7 @@ import {
   admitCurrentCustomerAsMerchant,
   changeOriginalOperatorPermission,
   confirmIdentityRevocation,
+  createBrowserIdentitySession,
   establishPersistentIdentitySession,
   IdentityClientError,
   isIdentitySessionDenied,
@@ -481,6 +482,40 @@ test("role-host browser phone challenge admits only anonymous transport to Ident
     else Reflect.deleteProperty(globalThis, "location");
   }
 });
+test("browser session commands constrain the owner family even for the same actor", async () => {
+  const owner = "http://identity.bthwani.localhost:3211";
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "location");
+  Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: "http://customer.bthwani.localhost:8081" } });
+  const familyId = "01234567-89ab-4def-8123-456789abcdef";
+  const otherFamily = "11234567-89ab-4def-8123-456789abcdef";
+  const session = principal();
+  const current = { enabled: true, renewalRequired: true, session, familyId };
+  const client = createBrowserIdentitySession(owner, "customer");
+  const signal = new AbortController().signal;
+  try {
+    await withFetch(async (_url, options) => {
+      assert.equal(options.method, "GET");
+      assert.equal(options.credentials, "include");
+      return response(current);
+    }, async () => {
+      const observed = await client.observe(signal);
+      assert.equal(observed.session.familyId, familyId);
+      const stale = { actorId: session.actorId, familyId: otherFamily };
+      await rejectsAs(() => client.renew(signal, stale), 409, "SESSION_CONTEXT_CHANGED");
+      await rejectsAs(() => client.leave(signal, stale), 409, "SESSION_CONTEXT_CHANGED");
+    });
+    await withFetch(async (url, options) => {
+      if (options.method === "GET") return response(current);
+      assert.equal(url, owner + "/v1/browser/sessions/refresh");
+      assert.equal(options.headers["X-Session-Context"], session.role + ":" + encodeURIComponent(session.actorId) + ":" + familyId);
+      return response({ ...current, renewalRequired: false, familyId: otherFamily });
+    }, () => rejectsAs(() => client.renew(signal, { actorId: session.actorId, familyId }), 502, "OPERATION_RESULT_UNKNOWN"));
+  } finally {
+    if (previous) Object.defineProperty(globalThis, "location", previous);
+    else Reflect.deleteProperty(globalThis, "location");
+  }
+});
+
 test("phone client rejects noncanonical input before any owner dispatch", async () => {
   const ticket = "a".repeat(48);
   await withFetch(async () => assert.fail("invalid phone proof dispatched"), async () => {

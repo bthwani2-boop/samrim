@@ -209,9 +209,28 @@ func testBrowserOwnerPostgres(t *testing.T) {
 	if w.Code != 200 || !strings.Contains(w.Body.String(), "\"session\":null") {
 		t.Fatal("retired access still active", w.Code)
 	}
+	observed := request("GET", BrowserSessionPath, "", rotated)
+	var rotatedState browserState
+	if err := json.Unmarshal(observed.Body.Bytes(), &rotatedState); err != nil || rotatedState.FamilyID == nil {
+		t.Fatal("observed family missing")
+	}
 	replacement, replacementPrincipal := login(browserTestOrigin, "+967770000011", first[0])
 	if replacementPrincipal.ActorID != p.ActorID {
 		t.Fatal("access-only stale cookie prevented same-actor re-entry")
+	}
+	staleFamily := "customer:" + p.ActorID + ":" + *rotatedState.FamilyID
+	for _, operation := range []struct{ method, path string }{
+		{"POST", BrowserRefreshPath}, {"DELETE", BrowserSessionPath},
+	} {
+		for _, replacementCookies := range [][]*http.Cookie{replacement, replacement[:1]} {
+			if operation.method == "POST" && len(replacementCookies) == 1 {
+				continue // renewal requires its refresh credential
+			}
+			w := request(operation.method, operation.path, staleFamily, replacementCookies)
+			if w.Code != 409 || len(w.Result().Cookies()) != 0 {
+				t.Fatalf("%s accepted a stale family of the same actor: %d", operation.method, w.Code)
+			}
+		}
 	}
 	// Recovery with refresh only is scoped to the same installed family.
 	w = request("DELETE", BrowserSessionPath, "", rotated[1:])

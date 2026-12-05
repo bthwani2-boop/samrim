@@ -1,5 +1,7 @@
 /** Public contract-derived Identity client API; implementations remain owner-local. */
 export { identityOperations } from "./generated/identity-operations.ts";
+export { createBrowserIdentitySession, type BrowserIdentitySession, type BrowserSessionState } from "./browser-sessions.ts";
+export type { BrowserIdentityRole } from "./transport.ts";
 export { bindIsolatedIdentityStorage, encodeIsolatedIdentityCookieCredential, isolatedIdentityBrowserOrigins, isolatedIdentityCredentialKey, isolatedIdentityStorageOrigin, parseIdentityActorExpectation, parseIsolatedIdentityCookieCredential } from "./isolated-session-storage.ts";
 export { createNativeIdentitySession, parseNativeIdentityBinding, type NativeIdentityStore } from "./native-session.ts";
 export { canChangeOperatorPermissionRevision, changeOriginalOperatorPermission, isOperatorActorId, normalizeOperatorPermissionReason, readEffectiveOperatorPermission, reviewOriginalOperatorPermissions } from "./operator-permissions.ts";

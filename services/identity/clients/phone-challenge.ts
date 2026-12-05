@@ -36,13 +36,17 @@ export async function issueCustomerPhoneChallenge(
     "POST", 201, signal, { phone }));
 }
 
-export async function verifyCustomerPhoneChallenge(
-  baseUrl: string, ticket: string, code: string, signal?: AbortSignal,
-): Promise<IssuedRoleSession> {
+export function validatePhoneProof(ticket: unknown, code: unknown): void {
   if (typeof ticket !== "string" || !phoneTicket.test(ticket) ||
       typeof code !== "string" || !phoneCode.test(code)) {
     throw new IdentityClientError(400, "INVALID_REQUEST");
   }
+}
+
+export async function verifyCustomerPhoneChallenge(
+  baseUrl: string, ticket: string, code: string, signal?: AbortSignal,
+): Promise<IssuedRoleSession> {
+  validatePhoneProof(ticket, code);
   return issuedSessionFrom(await ownerRequest(baseUrl, identityOperations.verifyCustomerPhoneChallenge.path, null,
     "POST", 200, signal, { ticket, code }));
 }

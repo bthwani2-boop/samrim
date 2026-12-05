@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -187,6 +188,24 @@ type browserState struct {
 	Enabled         bool       `json:"enabled"`
 	Session         *Principal `json:"session"`
 	RenewalRequired bool       `json:"renewalRequired"`
+	FamilyID        *string    `json:"familyId"`
+}
+
+var browserFamilyID = regexp.MustCompile(`^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$`)
+
+func parseBrowserContext(values []string) (*SessionContext, string, bool) {
+	if len(values) == 0 {
+		return nil, "", true
+	}
+	if len(values) != 1 || len(values[0]) <= 37 {
+		return nil, "", false
+	}
+	i := len(values[0]) - 37
+	if values[0][i] != ':' || !browserFamilyID.MatchString(values[0][i+1:]) {
+		return nil, "", false
+	}
+	expected, ok := parsePersistentContext([]string{values[0][:i]})
+	return expected, values[0][i+1:], ok
 }
 
 func browserFailure(w http.ResponseWriter, err error) {
@@ -215,12 +234,11 @@ func browserFailure(w http.ResponseWriter, err error) {
 func (h *browserSessionHTTP) deliver(w http.ResponseWriter, ctx context.Context, scope browserSessionScope, rotation PersistentRotation) {
 	credentials, err := scope.credentials(rotation.AccessToken, rotation.RefreshToken)
 	if err == nil && credentials.access != nil && credentials.refresh != nil {
-		var principal Principal
-		principal, err = h.phone.owner.observeBrowserSession(ctx, scope, credentials)
+		principal, familyID, err := h.phone.owner.observeBrowserSession(ctx, scope, credentials)
 		if err == nil && ctx.Err() == nil && time.Until(rotation.SessionExpiresAt) > time.Second &&
 			time.Until(rotation.RefreshExpiresAt) > time.Second {
 			scope.setCookies(w, rotation)
-			respond(w, http.StatusOK, browserState{true, &principal, false})
+			respond(w, http.StatusOK, browserState{true, &principal, false, &familyID})
 			return
 		}
 	}
@@ -228,7 +246,7 @@ func (h *browserSessionHTTP) deliver(w http.ResponseWriter, ctx context.Context,
 	if credentials.refresh != nil {
 		cleanup, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
-		_ = h.phone.owner.retireBrowserSession(cleanup, scope, credentials, nil)
+		_ = h.phone.owner.retireBrowserSession(cleanup, scope, credentials, nil, "")
 	}
 	phoneError(w, 503, "OWNER_UNAVAILABLE")
 }
@@ -249,7 +267,7 @@ func (h *browserSessionHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		phoneError(w, 400, "INVALID_REQUEST")
 		return
 	}
-	expected, valid := parsePersistentContext(contextValues)
+	expected, expectedFamily, valid := parseBrowserContext(contextValues)
 	if !valid || (expected != nil && expected.Role != scope.role) {
 		phoneError(w, 400, "INVALID_REQUEST")
 		return
@@ -263,7 +281,7 @@ func (h *browserSessionHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if credentials.access != nil {
-			_, err := owner.observeBrowserSession(ctx, scope, credentials)
+			_, _, err := owner.observeBrowserSession(ctx, scope, credentials)
 			if err == nil {
 				phoneError(w, 409, "SIGN_OUT_REQUIRED")
 				return
@@ -297,22 +315,22 @@ func (h *browserSessionHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case r.Method == http.MethodGet:
-		p, err := owner.observeBrowserSession(ctx, scope, credentials)
+		p, familyID, err := owner.observeBrowserSession(ctx, scope, credentials)
 		if errors.Is(err, ErrUnauthorized) {
-			respond(w, 200, browserState{true, nil, credentials.refresh != nil})
+			respond(w, 200, browserState{true, nil, credentials.refresh != nil, nil})
 			return
 		}
 		if err != nil {
 			browserFailure(w, err)
 			return
 		}
-		respond(w, 200, browserState{true, &p, credentials.refresh != nil && time.Until(p.ExpiresAt) <= 120*time.Second})
+		respond(w, 200, browserState{true, &p, credentials.refresh != nil && time.Until(p.ExpiresAt) <= 120*time.Second, &familyID})
 	case r.URL.Path == BrowserRefreshPath:
 		if credentials.refresh == nil {
 			phoneError(w, 401, "UNAUTHORIZED")
 			return
 		}
-		rotation, err := owner.renewBrowserSession(ctx, scope, credentials, expected)
+		rotation, err := owner.renewBrowserSession(ctx, scope, credentials, expected, expectedFamily)
 		if errors.Is(err, ErrUnauthorized) {
 			// A denied refresh must not discard a still-current access credential.
 			if !h.deniedAccess(w, ctx, scope, credentials) {
@@ -340,7 +358,7 @@ func (h *browserSessionHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if credentials.access != nil {
-				p, e := owner.observeBrowserSession(ctx, scope, browserSessionCredentials{access: credentials.access})
+				p, _, e := owner.observeBrowserSession(ctx, scope, browserSessionCredentials{access: credentials.access})
 				if e == nil && validPrincipal(p) {
 					phoneError(w, 409, "SESSION_CONTEXT_CHANGED")
 					return
@@ -351,7 +369,7 @@ func (h *browserSessionHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
-		err := owner.retireBrowserSession(ctx, scope, credentials, expected)
+		err := owner.retireBrowserSession(ctx, scope, credentials, expected, expectedFamily)
 		if errors.Is(err, ErrUnauthorized) {
 			if !h.deniedAccess(w, ctx, scope, credentials) {
 				return
@@ -367,7 +385,7 @@ func (h *browserSessionHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // Clear an installed pair only when its access is independently denied.
 func (h *browserSessionHTTP) deniedAccess(w http.ResponseWriter, ctx context.Context, scope browserSessionScope, credentials browserSessionCredentials) bool {
-	_, err := h.phone.owner.observeBrowserSession(ctx, scope, browserSessionCredentials{access: credentials.access})
+	_, _, err := h.phone.owner.observeBrowserSession(ctx, scope, browserSessionCredentials{access: credentials.access})
 	if errors.Is(err, ErrUnauthorized) {
 		return true
 	}
