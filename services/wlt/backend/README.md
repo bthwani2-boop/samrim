@@ -28,12 +28,17 @@ development database. This does not admit production or additional write roles.
 | WLT_DATABASE_URL | PostgreSQL URL on 127.0.0.1 with explicit port | PostgreSQL URL on postgres:5432 |
 | WLT_IDENTITY_ORIGIN | Explicit admitted HTTP loopback origin | http://identity:3302 |
 | WLT_DSH_ORIGIN | Required admitted HTTP loopback origin | http://dsh:8080 |
+| WLT_BROWSER_ORIGINS | Default empty; comma-separated exact HTTP loopback origins with explicit nondefault ports | Same; explicitly configured only |
 
 The database URL must use the postgres scheme, the exact runtime role and
 database, and the query sslmode=disable. This is an isolated network
 contract, not production TLS admission. Credentials remain private.
 Both Identity and DSH configuration are required.
-Invalid peer origins are rejected before database access.
+Invalid peer or browser origins are rejected before database access. The
+browser transport admits only the actual mounted financial route and method.
+Preflight carries no credentials; cookie-bearing requests and foreign origins
+are rejected. This setting does not issue browser credentials, enable
+credentialed CORS, establish a browser session or replace owner authorization.
 
 The [environment owner](../../../infra/README.md) owns native Compose,
 image provenance and fresh provisioning. Compose publishes WLT only on

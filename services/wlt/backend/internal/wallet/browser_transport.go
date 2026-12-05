@@ -24,7 +24,7 @@ func parseBrowserOrigins(raw string) (map[string]bool, error) {
 			return nil, errors.New("WLT browser origin rejected")
 		}
 		port, err := strconv.ParseUint(u.Port(), 10, 16)
-		if err != nil || port == 0 || origin != "http://"+u.Hostname()+":"+strconv.FormatUint(port, 10) || origins[origin] {
+		if err != nil || port == 0 || port == 80 || origin != "http://"+u.Hostname()+":"+strconv.FormatUint(port, 10) || origins[origin] {
 			return nil, errors.New("WLT browser origin rejected")
 		}
 		origins[origin] = true

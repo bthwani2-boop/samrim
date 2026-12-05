@@ -84,8 +84,9 @@ validate_compose_model() {
     (.services.wlt |
       owner("wlt";8080;"3213";["postgres","identity","dsh"]) and
       (.volumes // [] | length) == 0 and
-      (.environment | exact_keys(["BTHWANI_ISOLATED_TEST_MODE","BTHWANI_ISOLATED_CONTAINER_MODE","WLT_DEV_LISTEN_ADDR","WLT_DATABASE_URL","WLT_IDENTITY_ORIGIN","WLT_DSH_ORIGIN"])) and
+      (.environment | exact_keys(["BTHWANI_ISOLATED_TEST_MODE","BTHWANI_ISOLATED_CONTAINER_MODE","WLT_DEV_LISTEN_ADDR","WLT_DATABASE_URL","WLT_IDENTITY_ORIGIN","WLT_DSH_ORIGIN","WLT_BROWSER_ORIGINS"])) and
       .environment.WLT_DATABASE_URL != null and
+      .environment.WLT_BROWSER_ORIGINS == "" and
       .environment.WLT_IDENTITY_ORIGIN == "http://identity:3302" and
       .environment.WLT_DSH_ORIGIN == "http://dsh:8080") and
     (.services.mailpit |
@@ -328,6 +329,9 @@ if [[ $# -eq 1 && ( "$1" == --development-compose || "$1" == --development-model
     'del(.services.dsh.environment.DSH_LOCAL_DEVELOPMENT_PROJECT)'
     '.services.dsh.environment.DSH_LOCAL_DEVELOPMENT_PROJECT = "retained"'
     '.services.wlt.environment.UNEXPECTED = "enabled"'
+    'del(.services.wlt.environment.WLT_BROWSER_ORIGINS)'
+    '.services.wlt.environment.WLT_BROWSER_ORIGINS = "*"'
+    '.services.wlt.environment.WLT_BROWSER_ORIGINS = "http://localhost:8081"'
     '.services.dsh.build.args = {"UNEXPECTED":"enabled"}'
     '.services.wlt.develop.watch[0].ignore = ["backend/"]'
     '.services.identity.develop.watch[0].exec = {"command":["unexpected"]}'

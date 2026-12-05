@@ -129,7 +129,7 @@ func TestBrowserTransportDenials(t *testing.T) {
 }
 
 func TestBrowserOriginsRejectNoncanonicalConfiguration(t *testing.T) {
-	for _, raw := range []string{"*", "null", "https://example.invalid:8081", "http://example.invalid:8081", "http://localhost", "http://localhost:0", "http://localhost:65536", "http://localhost:08081", "http://localhost:8081/", "http://localhost:8081?", "http://localhost:8081#", "http://user@localhost:8081", "http://localhost:8081,http://localhost:8081", "http://localhost:8081,", " http://localhost:8081"} {
+	for _, raw := range []string{"*", "null", "https://example.invalid:8081", "http://example.invalid:8081", "http://localhost", "http://localhost:0", "http://localhost:80", "http://127.0.0.1:80", "http://localhost:65536", "http://localhost:08081", "http://localhost:8081/", "http://localhost:8081?", "http://localhost:8081#", "http://user@localhost:8081", "http://localhost:8081,http://localhost:8081", "http://localhost:8081,", " http://localhost:8081"} {
 		if h, err := NewHandler(new(sql.DB), "http://127.0.0.1:3302", "http://127.0.0.1:8080", false, nil, raw); err == nil || h != nil {
 			t.Errorf("admitted %q", raw)
 		}
