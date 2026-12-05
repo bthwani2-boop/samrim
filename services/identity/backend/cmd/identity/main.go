@@ -121,6 +121,8 @@ func runIdentity(verifyOnly bool) error {
 	}
 	routes := http.NewServeMux()
 	routes.Handle("/health", isolatedHealthHandler(probe))
+	var browserPhone http.Handler
+	var captainAdmission *session.CaptainAdmission
 	if os.Getenv("IDENTITY_SYNTHETIC_PHONE_AUTH") == "true" {
 		ca, err := os.ReadFile(os.Getenv("IDENTITY_SYNTHETIC_PHONE_SMTP_CA"))
 		if err != nil {
@@ -135,6 +137,7 @@ func runIdentity(verifyOnly bool) error {
 		}
 		routes.Handle(session.PhoneChallengePath, phone)
 		routes.Handle(session.PhoneVerifyPath, phone)
+		browserPhone = phone
 	}
 	if os.Getenv("IDENTITY_ENABLE_ISOLATED_CAPTAIN_ADMISSION") == "true" {
 		var standing *session.CaptainStandingHTTP
@@ -147,9 +150,19 @@ func runIdentity(verifyOnly bool) error {
 		if err != nil {
 			return fmt.Errorf("Captain role admission requires a verified DSH standing owner: %w", err)
 		}
-		captain := session.NewCaptainHandler(session.NewCaptainAdmission(reader, standing))
+		captainAdmission = session.NewCaptainAdmission(reader, standing)
+		captain := session.NewCaptainHandler(captainAdmission)
 		routes.Handle(session.CaptainAdmitPath, captain)
 		routes.Handle(session.CaptainReentryPath, captain)
+	}
+	if origin := os.Getenv("IDENTITY_BROWSER_SESSION_ORIGIN"); origin != "" {
+		browser, err := session.NewBrowserSessionHandler(browserPhone, captainAdmission, origin)
+		if err != nil {
+			return err
+		}
+		routes.Handle(session.BrowserPhoneVerifyPath, browser)
+		routes.Handle(session.BrowserSessionPath, browser)
+		routes.Handle(session.BrowserRefreshPath, browser)
 	}
 	// Session verification needs the original Operator's own read even when
 	// cross-actor review and permission changes are disabled.

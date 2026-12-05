@@ -3,9 +3,7 @@
 Identity alone owns actors, verification, roles, sessions, Operator permissions and credentials. DSH owns Store grants and Captain operational standing; WLT owns financial authority. See [Identity policy](../../governance/identity.md), [engineering policy](../../governance/engineering.md) and [journey acceptance](../../governance/journeys.md). This guide describes source, not live state or production admission.
 
 Native credential operations reject browser Origin, Cookie, site/destination/user
-Fetch Metadata and CORS request headers before owner access. Only explicitly
-admitted anonymous phone challenges support direct browser transport.
-This does not establish a browser session or substitute for authorization.
+Fetch Metadata and CORS request headers before owner access. Explicit anonymous phone challenges and opt-in isolated browser session operations use separate wire admission to the same Identity owner. CORS does not substitute for authorization.
 
 ## Implementation
 
@@ -32,6 +30,7 @@ The Go process requires BTHWANI_ISOLATED_TEST_MODE=true, an admitted identity_te
 | Capability | Source gate |
 | --- | --- |
 | Synthetic phone | IDENTITY_SYNTHETIC_PHONE_AUTH; separate HMAC key, approved synthetic Yemen phone allowlist and isolated Mailpit SMTP. IDENTITY_PHONE_CHALLENGE_BROWSER_ORIGINS is an explicit, default-empty comma-separated list of exact isolated HTTP loopback origins for anonymous direct challenge requests only; no credentialed CORS, no browser verification or protected session operation is enabled by it. |
+| Browser session | IDENTITY_BROWSER_SESSION_ORIGIN (default empty); isolated exact Identity alias and explicitly admitted Customer, Merchant or Captain host origins. Same persistent family writer, purpose-bound digests, host-only Secure HttpOnly Strict cookies, CSRF marker and exact CORS. No browser secrets in JSON and no native fallback. This root transport alone does not admit DSH/WLT or Operator browser journeys. |
 | Captain | IDENTITY_ENABLE_ISOLATED_CAPTAIN_ADMISSION; verified DSH standing endpoint and container TLS trust |
 | Operator permissions | IDENTITY_ENABLE_ISOLATED_OPERATOR_PERMISSION_ADMIN; current original-Operator authority |
 | Operator Passkey | IDENTITY_ENABLE_ISOLATED_OPERATOR_PASSKEY_AUTH; matching RP ID and permitted origins |

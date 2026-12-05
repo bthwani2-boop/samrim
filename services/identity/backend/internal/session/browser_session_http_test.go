@@ -1,0 +1,198 @@
+package session
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+)
+
+const browserTestOrigin = "http://customer.bthwani.localhost:8081"
+const browserTestOwner = "http://identity.bthwani.localhost:3211"
+
+func browserTestRequest(method, path, origin, body string) *http.Request {
+	r := httptest.NewRequest(method, browserTestOwner+path, strings.NewReader(body))
+	r.Header.Set("Origin", origin)
+	r.Header.Set("Sec-Fetch-Site", "same-site")
+	r.Header.Set("Sec-Fetch-Mode", "cors")
+	r.Header.Set("Sec-Fetch-Dest", "empty")
+	r.Header.Set("X-Bthwani-Session", "1")
+	if body != "" {
+		r.Header.Set("Content-Type", "application/json")
+	}
+	return r
+}
+
+func TestBrowserSessionAdmission(t *testing.T) {
+	h, err := NewBrowserSessionHandler(&customerPhoneHandler{owner: &PostgresReader{}, browserOrigins: map[string]struct{}{browserTestOrigin: {}}}, nil, browserTestOwner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name   string
+		change func(*http.Request)
+		status int
+	}{
+		{"guest", func(r *http.Request) {}, 200},
+		{"origin", func(r *http.Request) { r.Header.Set("Origin", "http://customer.bthwani.localhost:8082") }, 403},
+		{"other host", func(r *http.Request) { r.Host = "127.0.0.1:3211" }, 403},
+		{"marker", func(r *http.Request) { r.Header.Del("X-Bthwani-Session") }, 403},
+		{"native bearer", func(r *http.Request) { r.Header.Set("Authorization", "Bearer x") }, 403},
+		{"duplicate origin", func(r *http.Request) { r.Header.Add("Origin", browserTestOrigin) }, 403},
+		{"cross site", func(r *http.Request) { r.Header.Set("Sec-Fetch-Site", "cross-site") }, 403},
+		{"preflight", func(r *http.Request) {
+			r.Method = "OPTIONS"
+			r.Header.Del("X-Bthwani-Session")
+			r.Header.Set("Access-Control-Request-Method", "GET")
+			r.Header.Set("Access-Control-Request-Headers", "x-bthwani-session")
+		}, 204},
+		{"bad preflight", func(r *http.Request) {
+			r.Method = "OPTIONS"
+			r.Header.Del("X-Bthwani-Session")
+			r.Header.Set("Access-Control-Request-Method", "GET")
+			r.Header.Set("Access-Control-Request-Headers", "authorization,x-bthwani-session")
+		}, 403},
+		{"duplicate cookie", func(r *http.Request) {
+			r.Header.Set("Cookie", "__Host-bthwani-customer-access=a; __Host-bthwani-customer-access=b")
+		}, 400},
+		{"missing logout cookie", func(r *http.Request) { r.Method = "DELETE" }, 401},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := browserTestRequest("GET", BrowserSessionPath, browserTestOrigin, "")
+			tc.change(r)
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+			if w.Code != tc.status {
+				t.Fatalf("status %d want %d", w.Code, tc.status)
+			}
+			if tc.status == 403 && w.Header().Get("Access-Control-Allow-Origin") != "" {
+				t.Fatal("denied transport granted CORS")
+			}
+		})
+	}
+}
+
+func TestBrowserCredentialPurpose(t *testing.T) {
+	s, err := newBrowserSessionScope(browserTestOrigin, browserTestOwner, "customer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	secret, d, err := mintSessionToken(&s, browserAccessPurpose)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := newBrowserSessionScope("http://merchant.bthwani.localhost:8082", browserTestOwner, "merchant")
+	if err != nil {
+		t.Fatal(err)
+	}
+	native, _ := bearerDigest("Bearer " + secret)
+	refresh, _ := s.credential(secret, browserRefreshPurpose)
+	foreign, _ := other.credential(secret, browserAccessPurpose)
+	if d == native || d == refresh || d == foreign {
+		t.Fatal("credential purpose collapsed")
+	}
+	w := httptest.NewRecorder()
+	s.setCookies(w, PersistentRotation{secret, time.Now().Add(time.Minute), secret, time.Now().Add(time.Hour)})
+	if len(w.Result().Cookies()) != 2 {
+		t.Fatal("missing cookies")
+	}
+	for _, c := range w.Result().Cookies() {
+		if !c.HttpOnly || !c.Secure || c.SameSite != http.SameSiteStrictMode || c.Path != "/" || c.Domain != "" || c.MaxAge <= 0 {
+			t.Fatal("unsafe cookie")
+		}
+	}
+}
+
+func testBrowserOwnerPostgres(t *testing.T) {
+	db, ctx, schema, _ := freshIdentityFixture(t, identityRefreshFixture)
+	owner, err := NewPostgresReader(db, schema)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := bytes.Repeat([]byte{9}, 32)
+	phone := &customerPhoneHandler{owner: owner, key: key, browserOrigins: map[string]struct{}{browserTestOrigin: {}}}
+	h, err := NewBrowserSessionHandler(phone, nil, browserTestOwner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	login := func(number string) ([]*http.Cookie, Principal) {
+		ticket, code, err := owner.issuePhoneChallenge(ctx, key, number)
+		if err != nil {
+			t.Fatal(err)
+		}
+		payload, _ := json.Marshal(map[string]string{"ticket": ticket, "code": code})
+		r := browserTestRequest("POST", BrowserPhoneVerifyPath, browserTestOrigin, string(payload))
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != 200 {
+			t.Fatalf("verification status %d", w.Code)
+		}
+		var state browserState
+		if err = json.Unmarshal(w.Body.Bytes(), &state); err != nil || state.Session == nil {
+			t.Fatal("principal missing")
+		}
+		cookies := w.Result().Cookies()
+		if len(cookies) != 2 {
+			t.Fatal("cookie pair missing")
+		}
+		for _, c := range cookies {
+			if strings.Contains(w.Body.String(), c.Value) {
+				t.Fatal("secret disclosed in JSON")
+			}
+			native, _ := bearerDigest("Bearer " + c.Value)
+			if _, err = owner.Lookup(ctx, native); err == nil {
+				t.Fatal("browser credential accepted as native")
+			}
+		}
+		return cookies, *state.Session
+	}
+	first, p := login("+967770000011")
+	second, _ := login("+967770000012")
+	request := func(method, path, expected string, cookies []*http.Cookie) *httptest.ResponseRecorder {
+		r := browserTestRequest(method, path, browserTestOrigin, "")
+		for _, c := range cookies {
+			r.AddCookie(c)
+		}
+		if expected != "" {
+			r.Header.Set("X-Session-Context", expected)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w
+	}
+	if w := request("GET", BrowserSessionPath, "", first); w.Code != 200 || !strings.Contains(w.Body.String(), p.ActorID) {
+		t.Fatal("reload denied", w.Code)
+	}
+	mixed := []*http.Cookie{first[0], second[1]}
+	if w := request("POST", BrowserRefreshPath, "", mixed); w.Code != 409 || len(w.Result().Cookies()) != 0 {
+		t.Fatal("mixed family accepted", w.Code)
+	}
+	w := request("POST", BrowserRefreshPath, "", first)
+	if w.Code != 200 {
+		t.Fatal("renew denied", w.Code)
+	}
+	rotated := w.Result().Cookies()
+	if len(rotated) != 2 || rotated[0].Value == first[0].Value || rotated[1].Value == first[1].Value {
+		t.Fatal("rotation did not replace both credentials")
+	}
+	w = request("GET", BrowserSessionPath, "", first)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "\"session\":null") {
+		t.Fatal("retired access still active", w.Code)
+	}
+	// Recovery with refresh only is scoped to the same installed family.
+	w = request("DELETE", BrowserSessionPath, "", rotated[1:])
+	if w.Code != 204 {
+		t.Fatal("recovery denied", w.Code)
+	}
+	w = request("GET", BrowserSessionPath, "", rotated)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "\"session\":null") {
+		t.Fatal("retired family still active")
+	}
+	w = request("GET", BrowserSessionPath, "", second)
+	if w.Code != 200 || strings.Contains(w.Body.String(), "\"session\":null") {
+		t.Fatal("other family retired")
+	}
+}

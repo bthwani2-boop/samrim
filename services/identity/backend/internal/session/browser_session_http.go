@@ -1,0 +1,368 @@
+package session
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"strings"
+	"time"
+)
+
+const (
+	BrowserPhoneVerifyPath = "/v1/browser/sessions/phone-verification"
+	BrowserSessionPath     = "/v1/browser/sessions/current"
+	BrowserRefreshPath     = "/v1/browser/sessions/refresh"
+)
+
+type browserSessionHTTP struct {
+	phone   *customerPhoneHandler
+	captain *CaptainAdmission
+	host    string
+	scopes  map[string]browserSessionScope
+}
+
+// Register only on the isolated browser-facing owner listener. The original
+// native proof handler and persistent owner remain the only credential writers.
+func NewBrowserSessionHandler(phone http.Handler, captain *CaptainAdmission, ownerOrigin string) (http.Handler, error) {
+	original, ok := phone.(*customerPhoneHandler)
+	if !ok || original == nil || original.owner == nil ||
+		!isolatedBrowserOrigin(ownerOrigin, "identity.bthwani.localhost") {
+		return nil, errors.New("browser session requires the original isolated phone owner")
+	}
+	h := &browserSessionHTTP{phone: original, captain: captain, host: strings.TrimPrefix(ownerOrigin, "http://"), scopes: make(map[string]browserSessionScope)}
+	roles := make(map[string]bool)
+	for origin := range original.browserOrigins {
+		for _, role := range []string{"customer", "merchant", "captain"} {
+			if !isolatedBrowserOrigin(origin, role+".bthwani.localhost") {
+				continue
+			}
+			if roles[role] || (role == "captain" && captain == nil) {
+				return nil, errors.New("ambiguous browser role or missing Captain admission owner")
+			}
+			scope, err := newBrowserSessionScope(origin, ownerOrigin, role)
+			if err != nil {
+				return nil, err
+			}
+			h.scopes[origin] = scope
+			roles[role] = true
+		}
+	}
+	if len(h.scopes) == 0 {
+		return nil, errors.New("no exact isolated browser session origins")
+	}
+	return h, nil
+}
+
+func browserMethods(path string) string {
+	switch path {
+	case BrowserPhoneVerifyPath, BrowserRefreshPath:
+		return "POST"
+	case BrowserSessionPath:
+		return "GET, DELETE"
+	default:
+		return ""
+	}
+}
+func browserMethod(path, method string) bool {
+	return (path == BrowserSessionPath && (method == http.MethodGet || method == http.MethodDelete)) ||
+		((path == BrowserPhoneVerifyPath || path == BrowserRefreshPath) && method == http.MethodPost)
+}
+func exactBrowserHeader(h http.Header, name, value string) bool {
+	v := h.Values(name)
+	return len(v) == 1 && v[0] == value
+}
+func (h *browserSessionHTTP) admit(w http.ResponseWriter, r *http.Request) (browserSessionScope, bool) {
+	header := w.Header()
+	header.Set("Vary", "Origin, Access-Control-Request-Method, Access-Control-Request-Headers")
+	deny := func() (browserSessionScope, bool) {
+		phoneError(w, 403, "FORBIDDEN")
+		return browserSessionScope{}, false
+	}
+	origin := r.Header.Values("Origin")
+	if len(origin) != 1 || r.Host != h.host || r.TLS != nil ||
+		r.URL.RawPath != "" || !admitsRequestEnvelope(r) || browserMethods(r.URL.Path) == "" {
+		return deny()
+	}
+	scope, allowed := h.scopes[origin[0]]
+	if !allowed {
+		return deny()
+	}
+	for _, name := range []string{"Authorization", "Forwarded", "X-Forwarded-Host", "X-Forwarded-Proto", "X-Actor-ID", "X-Role", "X-Operator-Role", "Access-Control-Request-Private-Network", "Sec-Fetch-User"} {
+		if len(r.Header.Values(name)) != 0 {
+			return deny()
+		}
+	}
+	if !exactBrowserHeader(r.Header, "Sec-Fetch-Site", "same-site") ||
+		!exactBrowserHeader(r.Header, "Sec-Fetch-Mode", "cors") ||
+		!exactBrowserHeader(r.Header, "Sec-Fetch-Dest", "empty") {
+		return deny()
+	}
+	requested := r.Header.Values("Access-Control-Request-Method")
+	fields := r.Header.Values("Access-Control-Request-Headers")
+	cors := func() {
+		header.Set("Access-Control-Allow-Origin", scope.origin)
+		header.Set("Access-Control-Allow-Credentials", "true")
+	}
+	if r.Method == http.MethodOptions {
+		if len(requested) != 1 || !browserMethod(r.URL.Path, requested[0]) ||
+			len(fields) != 1 || len(r.Header.Values("Cookie")) != 0 ||
+			len(r.Header.Values("X-Bthwani-Session")) != 0 ||
+			len(r.Header.Values("X-Session-Context")) != 0 || !admitEmptyRequest(r) {
+			return deny()
+		}
+		seen := make(map[string]bool)
+		for _, part := range strings.Split(fields[0], ",") {
+			name := strings.ToLower(strings.Trim(part, " \t"))
+			if seen[name] || (name != "x-bthwani-session" && name != "cache-control" &&
+				!(name == "content-type" && r.URL.Path == BrowserPhoneVerifyPath) &&
+				!(name == "x-session-context" && (r.URL.Path == BrowserRefreshPath || requested[0] == http.MethodDelete))) {
+				return deny()
+			}
+			seen[name] = true
+		}
+		if !seen["x-bthwani-session"] || (r.URL.Path == BrowserPhoneVerifyPath && !seen["content-type"]) {
+			return deny()
+		}
+		cors()
+		header.Set("Access-Control-Allow-Methods", requested[0])
+		header.Set("Access-Control-Allow-Headers", "X-Bthwani-Session, Cache-Control, Content-Type, X-Session-Context")
+		w.WriteHeader(http.StatusNoContent)
+		return browserSessionScope{}, false
+	}
+	if len(requested)+len(fields) != 0 || !exactBrowserHeader(r.Header, "X-Bthwani-Session", "1") {
+		return deny()
+	}
+	cors()
+	header.Set("Allow", browserMethods(r.URL.Path))
+	if !browserMethod(r.URL.Path, r.Method) {
+		phoneError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED")
+		return browserSessionScope{}, false
+	}
+	return scope, true
+}
+
+func (s browserSessionScope) cookieName(purpose string) string {
+	return "__Host-bthwani-" + s.role + "-" + purpose
+}
+
+func (s browserSessionScope) readCookies(r *http.Request) (browserSessionCredentials, error) {
+	headers := r.Header.Values("Cookie")
+	if len(headers) == 0 {
+		return browserSessionCredentials{}, nil
+	}
+	if len(headers) != 1 || len(headers[0]) > 8192 {
+		return browserSessionCredentials{}, ErrUnauthorized
+	}
+	values := map[string]string{}
+	for _, part := range strings.Split(headers[0], ";") {
+		name, value, ok := strings.Cut(strings.Trim(part, " \t"), "=")
+		if name != s.cookieName(browserAccessPurpose) && name != s.cookieName(browserRefreshPurpose) {
+			continue
+		}
+		if _, duplicate := values[name]; duplicate || !ok || value == "" {
+			return browserSessionCredentials{}, ErrUnauthorized
+		}
+		values[name] = value
+	}
+	return s.credentials(values[s.cookieName(browserAccessPurpose)], values[s.cookieName(browserRefreshPurpose)])
+}
+func (s browserSessionScope) setCookies(w http.ResponseWriter, rotation PersistentRotation) {
+	for _, part := range []struct {
+		purpose, value string
+		expiry         time.Time
+	}{
+		{browserAccessPurpose, rotation.AccessToken, rotation.SessionExpiresAt},
+		{browserRefreshPurpose, rotation.RefreshToken, rotation.RefreshExpiresAt},
+	} {
+		seconds := int(time.Until(part.expiry) / time.Second)
+		if part.value == "" || seconds <= 0 {
+			seconds = -1
+			part.value = ""
+		}
+		http.SetCookie(w, &http.Cookie{Name: s.cookieName(part.purpose), Value: part.value, Path: "/", Secure: true, HttpOnly: true, SameSite: http.SameSiteStrictMode, MaxAge: seconds})
+	}
+}
+
+type browserState struct {
+	Enabled         bool       `json:"enabled"`
+	Session         *Principal `json:"session"`
+	RenewalRequired bool       `json:"renewalRequired"`
+}
+
+func browserFailure(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, ErrUnauthorized):
+		phoneError(w, 401, "UNAUTHORIZED")
+	case errors.Is(err, ErrPersistentContextChanged):
+		phoneError(w, 409, "SESSION_CONTEXT_CHANGED")
+	case errors.Is(err, ErrRecentRefreshConflict), errors.Is(err, ErrPersistenceExists):
+		phoneError(w, 409, "CONFLICT")
+	case errors.Is(err, ErrVerificationRequired):
+		phoneError(w, 403, "VERIFICATION_REQUIRED")
+	case errors.Is(err, ErrMerchantNotActive):
+		phoneError(w, 403, "MERCHANT_NOT_ACTIVE")
+	case errors.Is(err, ErrCaptainStandingNotApproved):
+		phoneError(w, 403, "CAPTAIN_NOT_APPROVED")
+	case errors.Is(err, ErrCaptainRoleNotActive):
+		phoneError(w, 403, "CAPTAIN_NOT_ACTIVE")
+	case errors.Is(err, ErrForbidden):
+		phoneError(w, 403, "FORBIDDEN")
+	default:
+		phoneError(w, 503, "OWNER_UNAVAILABLE")
+	}
+}
+
+func (h *browserSessionHTTP) deliver(w http.ResponseWriter, ctx context.Context, scope browserSessionScope, rotation PersistentRotation) {
+	credentials, err := scope.credentials(rotation.AccessToken, rotation.RefreshToken)
+	if err == nil && credentials.access != nil && credentials.refresh != nil {
+		var principal Principal
+		principal, err = h.phone.owner.observeBrowserSession(ctx, scope, credentials)
+		if err == nil && ctx.Err() == nil && time.Until(rotation.SessionExpiresAt) > time.Second &&
+			time.Until(rotation.RefreshExpiresAt) > time.Second {
+			scope.setCookies(w, rotation)
+			respond(w, http.StatusOK, browserState{true, &principal, false})
+			return
+		}
+	}
+	// No cookie has been delivered. Compensate only this exact family.
+	if credentials.refresh != nil {
+		cleanup, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = h.phone.owner.retireBrowserSession(cleanup, scope, credentials, nil)
+	}
+	phoneError(w, 503, "OWNER_UNAVAILABLE")
+}
+
+func (h *browserSessionHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	noStore(w)
+	scope, admitted := h.admit(w, r)
+	if !admitted {
+		return
+	}
+	credentials, err := scope.readCookies(r)
+	if err != nil {
+		phoneError(w, 400, "INVALID_REQUEST")
+		return
+	}
+	contextValues := r.Header.Values("X-Session-Context")
+	if len(contextValues) != 0 && r.URL.Path != BrowserRefreshPath && r.Method != http.MethodDelete {
+		phoneError(w, 400, "INVALID_REQUEST")
+		return
+	}
+	expected, valid := parsePersistentContext(contextValues)
+	if !valid || (expected != nil && expected.Role != scope.role) {
+		phoneError(w, 400, "INVALID_REQUEST")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+	owner := h.phone.owner
+	if r.URL.Path == BrowserPhoneVerifyPath {
+		if credentials.access != nil || credentials.refresh != nil {
+			phoneError(w, 409, "SIGN_OUT_REQUIRED")
+			return
+		}
+		raw, ok := readJSONRequest(w, r, 512)
+		if !ok {
+			phoneError(w, 400, "INVALID_REQUEST")
+			return
+		}
+		proof, ok := parsePhoneProof(raw)
+		if !ok {
+			phoneError(w, 400, "INVALID_REQUEST")
+			return
+		}
+		rotation, _, err := h.phone.browserLogin(ctx, scope, proof, h.captain)
+		if err != nil {
+			browserFailure(w, err)
+			return
+		}
+		h.deliver(w, ctx, scope, rotation)
+		return
+	}
+	if !admitEmptyRequest(r) {
+		phoneError(w, 400, "INVALID_REQUEST")
+		return
+	}
+	switch {
+	case r.Method == http.MethodGet:
+		p, err := owner.observeBrowserSession(ctx, scope, credentials)
+		if errors.Is(err, ErrUnauthorized) {
+			respond(w, 200, browserState{true, nil, credentials.refresh != nil})
+			return
+		}
+		if err != nil {
+			browserFailure(w, err)
+			return
+		}
+		respond(w, 200, browserState{true, &p, credentials.refresh != nil && time.Until(p.ExpiresAt) <= 120*time.Second})
+	case r.URL.Path == BrowserRefreshPath:
+		if credentials.refresh == nil {
+			phoneError(w, 401, "UNAUTHORIZED")
+			return
+		}
+		rotation, err := owner.renewBrowserSession(ctx, scope, credentials, expected)
+		if errors.Is(err, ErrUnauthorized) {
+			// A denied refresh must not discard a still-current access credential.
+			if !h.deniedAccess(w, ctx, scope, credentials) {
+				return
+			}
+			scope.setCookies(w, PersistentRotation{})
+			phoneError(w, 401, "UNAUTHORIZED")
+			return
+		}
+		if err != nil {
+			browserFailure(w, err)
+			return
+		}
+		h.deliver(w, ctx, scope, rotation)
+	default:
+		if credentials.access == nil && credentials.refresh == nil {
+			phoneError(w, 401, "UNAUTHORIZED")
+			return
+		}
+		if expected == nil {
+			// Explicit installed-family recovery, never an alternative to
+			// ordinary logout of a live observed actor.
+			if credentials.refresh == nil {
+				phoneError(w, 400, "INVALID_REQUEST")
+				return
+			}
+			if credentials.access != nil {
+				p, e := owner.observeBrowserSession(ctx, scope, browserSessionCredentials{access: credentials.access})
+				if e == nil && validPrincipal(p) {
+					phoneError(w, 409, "SESSION_CONTEXT_CHANGED")
+					return
+				}
+				if e != nil && !errors.Is(e, ErrUnauthorized) {
+					browserFailure(w, e)
+					return
+				}
+			}
+		}
+		err := owner.retireBrowserSession(ctx, scope, credentials, expected)
+		if errors.Is(err, ErrUnauthorized) {
+			if !h.deniedAccess(w, ctx, scope, credentials) {
+				return
+			}
+		} else if err != nil {
+			browserFailure(w, err)
+			return
+		}
+		scope.setCookies(w, PersistentRotation{})
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
+// Clear an installed pair only when its access is independently denied.
+func (h *browserSessionHTTP) deniedAccess(w http.ResponseWriter, ctx context.Context, scope browserSessionScope, credentials browserSessionCredentials) bool {
+	_, err := h.phone.owner.observeBrowserSession(ctx, scope, browserSessionCredentials{access: credentials.access})
+	if errors.Is(err, ErrUnauthorized) {
+		return true
+	}
+	if err == nil {
+		err = ErrPersistentContextChanged
+	}
+	browserFailure(w, err)
+	return false
+}

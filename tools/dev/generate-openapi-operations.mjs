@@ -23,6 +23,7 @@ const publicOperations = new Map(Object.entries({
     ["GET", "/health", "getIdentityDevelopmentHealth"],
     ["POST", "/v1/customer-auth/phone-challenges", "issueCustomerPhoneChallenge"],
     ["POST", "/v1/customer-auth/phone-verification", "verifyCustomerPhoneChallenge"],
+    ["POST", "/v1/browser/sessions/phone-verification", "verifyBrowserPhoneSession"],
     ["POST", "/v1/operators/passkey/authentication/options", "beginOperatorPasskeyAuthentication"],
     ["POST", "/v1/operators/passkey/authentication", "finishOperatorPasskeyAuthentication"],
     ["POST", "/v1/operators/passkey/bootstrap/options", "beginInitialOperatorPasskeyRegistration"],
@@ -44,6 +45,16 @@ const publicOperations = new Map(Object.entries({
   ],
   wlt: [["GET", "/health", "getWltDevelopmentHealth"]],
 }).map(([owner, rows]) => [owner, new Set(rows.map(row => JSON.stringify(row)))]));
+
+// Only these exact Identity operations admit browser-cookie authority. Native
+// operations retain the bearer compatibility floor.
+const browserAccess = ["Customer", "Merchant", "Captain"].map(role => ({ ["Browser" + role + "Access"]: [] }));
+const browserRefresh = ["Customer", "Merchant", "Captain"].map(role => ({ ["Browser" + role + "Refresh"]: [] }));
+const browserSecurity = new Map([
+  [JSON.stringify(["GET", "/v1/browser/sessions/current", "getBrowserSession"]), [{}, ...browserAccess]],
+  [JSON.stringify(["DELETE", "/v1/browser/sessions/current", "revokeBrowserSession"]), [...browserAccess, ...browserRefresh]],
+  [JSON.stringify(["POST", "/v1/browser/sessions/refresh", "renewBrowserSession"]), browserRefresh],
+]);
 
 function realDirectory(directory) {
   const stat = lstatSync(directory, { bigint: true });
@@ -148,7 +159,13 @@ function readOwnerContract(owner, base) {
       ids.add(id);
       const verb = method.toUpperCase();
       const publicRoute = publicOperations.get(owner).has(JSON.stringify([verb, route, id]));
-      assert.deepEqual(operation.security, publicRoute ? [] : [{ OpaqueSession: [] }], "Explicit owner security: " + id);
+      const scopedBrowser = owner === "identity" ? browserSecurity.get(JSON.stringify([verb, route, id])) : undefined;
+      assert.deepEqual(operation.security, scopedBrowser ?? (publicRoute ? [] : [{ OpaqueSession: [] }]), "Explicit owner security: " + id);
+      if (scopedBrowser) for (const requirement of scopedBrowser) for (const name of Object.keys(requirement)) {
+        const scheme = main.components.securitySchemes[name];
+        const parts = /^Browser(Customer|Merchant|Captain)(Access|Refresh)$/.exec(name);
+        assert.ok(parts && scheme?.type === "apiKey" && scheme.in === "cookie" && scheme.name === "__Host-bthwani-" + parts[1].toLowerCase() + "-" + parts[2].toLowerCase(), "Invalid browser cookie scheme: " + name);
+      }
       const responses = operation.responses;
       assert.ok(isObject(responses) && Object.keys(responses).some(code => /^2(?:[0-9]{2}|XX)$/.test(code)), "Missing successful response: " + id);
       if (!publicRoute) assert.ok(Object.hasOwn(responses, "401"), "Protected operation missing 401: " + id);

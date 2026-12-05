@@ -30,7 +30,17 @@ func persistentFamilyContext(r *http.Request) (*SessionContext, bool) {
 	if len(values) == 0 {
 		return nil, true
 	}
-	if r.URL.Path != PersistentRefreshPath || (r.Method != http.MethodDelete && r.Method != http.MethodPost) || len(values) != 1 ||
+	if r.URL.Path != PersistentRefreshPath || (r.Method != http.MethodDelete && r.Method != http.MethodPost) {
+		return nil, false
+	}
+	return parsePersistentContext(values)
+}
+
+func parsePersistentContext(values []string) (*SessionContext, bool) {
+	if len(values) == 0 {
+		return nil, true
+	}
+	if len(values) != 1 ||
 		len(values[0]) > 400 || strings.ContainsFunc(values[0], func(c rune) bool { return c < 33 || c > 126 }) {
 		return nil, false
 	}

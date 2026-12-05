@@ -12,6 +12,7 @@ import (
 )
 
 func TestPersistentIdentityPostgres(t *testing.T) {
+	t.Run("browser-owner-family", testBrowserOwnerPostgres)
 	db, ctx, schema, _ := freshIdentityFixture(t, identityRefreshFixture)
 	owner, e := NewPostgresReader(db, schema)
 	if e != nil {

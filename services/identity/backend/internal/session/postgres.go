@@ -130,6 +130,13 @@ func retireRoleSessionsTx(ctx context.Context, tx *sql.Tx, actor, role string) e
 // One conditional SQL update guarantees that a suspended/stale/revoked bearer
 // cannot act, and it cannot revoke another actor's credential.
 func (r *PostgresReader) Revoke(ctx context.Context, digest [32]byte) error {
+	return r.revokeExpected(ctx, digest, nil)
+}
+
+func (r *PostgresReader) revokeExpected(ctx context.Context, digest [32]byte, expected *SessionContext) error {
+	if expected != nil && !validSessionContext(expected.ActorID, expected.Role) {
+		return ErrPersistentContextChanged
+	}
 	tx, err := r.begin(ctx, false)
 	if err != nil {
 		return err
@@ -138,24 +145,32 @@ func (r *PostgresReader) Revoke(ctx context.Context, digest [32]byte) error {
 	// Lock the presented session before checking expiry. A concurrent writer
 	// may hold this row past the credential deadline: CURRENT_TIMESTAMP
 	// would still represent this transaction's earlier start time.
-	var lockedDigest []byte
+	var lockedActor, lockedRole string
 	err = tx.QueryRowContext(ctx,
-		"SELECT token_digest FROM auth_sessions WHERE token_digest=$1 FOR UPDATE", digest[:],
-	).Scan(&lockedDigest)
+		"SELECT actor_id,role FROM auth_sessions WHERE token_digest=$1 FOR UPDATE", digest[:],
+	).Scan(&lockedActor, &lockedRole)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrUnauthorized
 	}
 	if err != nil {
 		return err
 	}
+	var expectedActor, expectedRole any
+	if expected != nil {
+		if lockedActor != expected.ActorID || lockedRole != expected.Role {
+			return ErrPersistentContextChanged
+		}
+		expectedActor, expectedRole = expected.ActorID, expected.Role
+	}
 	result, err := tx.ExecContext(ctx, `UPDATE auth_sessions AS s
         SET revoked_at=GREATEST(s.issued_at,clock_timestamp())
         FROM actors AS a, actor_roles AS ar
         WHERE s.token_digest=$1 AND s.revoked_at IS NULL
+          AND ($2::text IS NULL OR (s.actor_id=$2 AND s.role=$3))
           AND s.issued_at<=clock_timestamp() AND s.expires_at>clock_timestamp()
           AND s.actor_id=a.id AND a.status='ACTIVE' AND s.actor_version=a.auth_version
           AND ar.actor_id=s.actor_id AND ar.role=s.role
-          AND ar.status='ACTIVE' AND s.role_version=ar.version`, digest[:])
+          AND ar.status='ACTIVE' AND s.role_version=ar.version`, digest[:], expectedActor, expectedRole)
 	if err != nil {
 		return err
 	}

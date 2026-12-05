@@ -1,6 +1,6 @@
 // GENERATED - do not edit. Run: node tools/dev/generate-openapi-operations.mjs
 // Owner contract is services/identity/contracts/openapi/identity.openapi.yaml.
-// Normalized OpenAPI SHA-256: ece26c46462349025ca11df58c9749ada7eacb9f953f178f8359666f96aa9522
+// Normalized OpenAPI SHA-256: 0cb72b4ba844704a470c79cd51d6e7545b99b3a272ebc28378013c746e4984e9
 // DTO and runtime validation remain the owner's responsibility.
 export const identityOperations = {
   admitVerifiedCurrentCustomerAsMerchant: { method: "POST", path: "/v1/actors/me/merchant-role" },
@@ -12,16 +12,20 @@ export const identityOperations = {
   finishExistingOperatorPasskeyRecovery: { method: "POST", path: "/v1/operators/passkey/recovery" },
   finishInitialOperatorPasskeyRegistration: { method: "POST", path: "/v1/operators/passkey/bootstrap" },
   finishOperatorPasskeyAuthentication: { method: "POST", path: "/v1/operators/passkey/authentication" },
+  getBrowserSession: { method: "GET", path: "/v1/browser/sessions/current" },
   getEffectiveOperatorPermission: { method: "GET", path: "/v1/operators/me/permissions/{permission}" },
   getIdentityDevelopmentHealth: { method: "GET", path: "/health" },
   getVerifiedIdentitySession: { method: "GET", path: "/v1/sessions/current" },
   issueCustomerPhoneChallenge: { method: "POST", path: "/v1/customer-auth/phone-challenges" },
   manageOriginalOperatorPermission: { method: "PATCH", path: "/v1/operators/{actorId}/permissions/{permission}" },
+  renewBrowserSession: { method: "POST", path: "/v1/browser/sessions/refresh" },
   resumeApprovedCaptainRoleSession: { method: "POST", path: "/v1/actors/me/captain-session" },
   resumeVerifiedCurrentCustomerMerchantSession: { method: "POST", path: "/v1/actors/me/merchant-session" },
   reviewOriginalOperatorPermissions: { method: "GET", path: "/v1/operators/{actorId}/permissions" },
+  revokeBrowserSession: { method: "DELETE", path: "/v1/browser/sessions/current" },
   revokeCurrentIdentitySession: { method: "DELETE", path: "/v1/sessions/current" },
   revokePersistentIdentitySession: { method: "DELETE", path: "/v1/sessions/refresh" },
   rotatePersistentIdentitySession: { method: "POST", path: "/v1/sessions/refresh" },
+  verifyBrowserPhoneSession: { method: "POST", path: "/v1/browser/sessions/phone-verification" },
   verifyCustomerPhoneChallenge: { method: "POST", path: "/v1/customer-auth/phone-verification" },
 } as const;

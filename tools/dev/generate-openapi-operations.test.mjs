@@ -636,6 +636,7 @@ test("Identity owner contract preserves no-store and verified bearer challenge o
     ? main.components.headers?.[header.$ref.split("/").at(-1)] : header;
   const protectedMethods = {
     "/v1/sessions/current": "GET, DELETE",
+    "/v1/browser/sessions/current": "GET, DELETE",
     "/v1/sessions/persistent": "POST",
     "/v1/sessions/refresh": "POST, DELETE",
     "/v1/operators/me/permissions/{permission}": "GET",
@@ -650,7 +651,7 @@ test("Identity owner contract preserves no-store and verified bearer challenge o
           const cache = resolveHeader(response.headers?.["Cache-Control"]);
           if (cache?.required !== true || cache.schema?.const !== "no-store") gaps.push(operation.operationId + " " + status + " no-store");
         }
-        if (operation.security.length && operation.responses["401"]) {
+        if (operation.security.some(requirement => Object.hasOwn(requirement, "OpaqueSession")) && operation.responses["401"]) {
           const challenge = resolveHeader(operation.responses["401"].headers?.["WWW-Authenticate"]);
           if (challenge?.required !== true || challenge.schema?.const !== 'Bearer realm="identity"') gaps.push(operation.operationId + " bearer challenge");
         }
@@ -727,4 +728,14 @@ test("Identity persistent session contract distinguishes isolated original Opera
   assert.match(rotate, /one-minute race window/);
   assert.match(revoke, /just-consumed refresh credential.*one-minute race window/);
   assert.match(revoke, /without renewing or reviving/);
+});
+
+
+test("Identity browser transport cannot replace native authority or broaden cookie scope", t => {
+  const { base, contract } = fixture(t, "identity");
+  const entry = path.join(contract, "identity.openapi.yaml");
+  const main = YAML.parse(readFileSync(entry, "utf8"));
+  main.components.securitySchemes.BrowserCustomerRefresh.name = "__Host-bthwani-merchant-refresh";
+  writeFileSync(entry, YAML.stringify(main));
+  assert.throws(() => operationRows("identity", base), /Invalid browser cookie scheme/);
 });
