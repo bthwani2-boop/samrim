@@ -20,5 +20,5 @@ export const customerNativeDshOrigin = isolatedNativeDshOrigin(
   config.platform, config.isDevice, config.identityOrigin, config.dshOrigin, config.development,
 );
 export const customerNativeWalletOrigin = isolatedNativeWltOrigin(
-  config.platform, config.isDevice, config.identityOrigin, config.wltOrigin, config.development, "read",
+  config.platform, config.isDevice, config.identityOrigin, config.wltOrigin, config.development,
 );

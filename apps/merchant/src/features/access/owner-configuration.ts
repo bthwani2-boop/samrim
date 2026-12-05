@@ -14,9 +14,6 @@ export const merchantOwnerConfiguration = Object.freeze({
   customerWebOrigin: process.env.EXPO_PUBLIC_BTHWANI_CUSTOMER_WEB_ORIGIN,
 });
 const config = merchantOwnerConfiguration;
-export const merchantNativeWalletOrigin = isolatedNativeWltOrigin(
-  config.platform, config.isDevice, config.identityOrigin, config.wltOrigin, config.development, "read",
-);
-export const merchantNativeConsentOrigin = isolatedNativeWltOrigin(
-  config.platform, config.isDevice, config.identityOrigin, config.wltOrigin, config.development, "merchant-consent",
+export const merchantNativeWltOrigin = isolatedNativeWltOrigin(
+  config.platform, config.isDevice, config.identityOrigin, config.wltOrigin, config.development,
 );

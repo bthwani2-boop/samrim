@@ -150,7 +150,7 @@ test("isolated SDK exposes both exact decision routes, never retries automatical
 
 test("configured Android host loopback admits only Merchant consent, with the same exact request and receipt", async t => {
   const bridge = "http://10.0.2.2:3203";
-  assert.equal(sdk.isolatedNativeWltOrigin("android", false, "http://10.0.2.2:3201", bridge, true, "merchant-consent"), bridge);
+  assert.equal(sdk.isolatedNativeWltOrigin("android", false, "http://10.0.2.2:3201", bridge, true), bridge);
   const request = t.mock.method(globalThis, "fetch", async () => reply(receipt));
   const signal = AbortSignal.timeout(2000);
   assert.deepEqual(await sdk.recordIsolatedMerchantAgreementDecision(bridge, token, store, input, signal), receipt);
@@ -166,6 +166,33 @@ test("configured Android host loopback admits only Merchant consent, with the sa
   await assert.rejects(sdk.recordIsolatedFinanceAgreementDecision(bridge, token, store, { ...input, decision: "FINANCE_APPROVED" }, signal),
     { outcome: "NOT_SENT", status: 503 });
   assert.equal(request.mock.callCount(), 1);
+});
+
+test("connected Android Merchant consent uses the same admitted WLT owner as reads", async t => {
+  const hostIdentity = "http://127.0.0.1:3211";
+  const hostWallet = "http://127.0.0.1:3213";
+  const origin = sdk.isolatedNativeWltOrigin("android", true, hostIdentity, hostWallet, true);
+  assert.equal(origin, hostWallet);
+  const requests = [];
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    requests.push([String(url), options]);
+    return reply(options.method === "GET" ? { storeId: store, proposal: null } : receipt);
+  });
+  const signal = AbortSignal.timeout(2000);
+  assert.deepEqual(await sdk.readOwnedMerchantCommercialAgreementReview(origin, token, store, signal), { storeId: store, proposal: null });
+  assert.deepEqual(await sdk.recordIsolatedMerchantAgreementDecision(origin, token, store, input, signal), receipt);
+  assert.deepEqual(requests.map(([url, options]) => [url, options.method]), [
+    [hostWallet + "/v1/merchants/stores/store-a/commercial-agreement", "GET"],
+    [hostWallet + "/v1/merchants/stores/store-a/commercial-agreement/decisions", "POST"],
+  ]);
+  for (const [, options] of requests) {
+    assert.equal(options.credentials, "omit");
+    assert.equal(options.redirect, "error");
+    assert.equal(options.headers.Authorization, "Bearer " + token);
+  }
+  assert.deepEqual(JSON.parse(requests[1][1].body), input);
+  assert.equal(sdk.isolatedNativeWltOrigin("android", true, hostIdentity, "http://127.0.0.1:3212", true), null);
+  assert.equal(sdk.isolatedNativeWltOrigin("android", true, hostIdentity, hostWallet, false), null);
 });
 
 test("invalid local configuration, role, fields and pre-abort dispatch nothing", async t => {

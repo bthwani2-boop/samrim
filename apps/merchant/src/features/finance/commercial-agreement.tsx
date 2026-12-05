@@ -7,7 +7,7 @@ import MerchantCapabilityScreen from "../../components/merchant-capability-scree
 import { withNativeMerchantSession } from "../access/admission-transport";
 import type { MerchantSession, MerchantWorkspaceAccess } from "../access/entry-access";
 import { directMerchantAgreement, requestMerchantOwnerDocument, usesDirectMerchantSession } from "../access/merchant-owner-web.ts";
-import { merchantNativeWalletOrigin } from "../access/owner-configuration";
+import { merchantNativeWltOrigin } from "../access/owner-configuration";
 import { createCommercialAgreementController } from "./commercial-agreement-controller";
 import { submitMerchantAgreementDecision } from "./commercial-agreement-decision";
 
@@ -17,7 +17,7 @@ async function readMerchantCommercialAgreement(actorId: string, storeId: string,
   if (!actorId || !isPublicId(storeId)) throw new WltReadError(400);
   signal.throwIfAborted();
   if (Platform.OS !== "web") {
-    const origin = merchantNativeWalletOrigin;
+    const origin = merchantNativeWltOrigin;
     if (!origin) throw new WltReadError(503);
     return withNativeMerchantSession(signal, bearer =>
       readOwnedMerchantCommercialAgreementReview(origin, bearer, storeId, signal), actorId);

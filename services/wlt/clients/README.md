@@ -56,12 +56,12 @@ Parsers validate scope, response shape and exact whole-YER decimal amounts. Fund
 An empty standalone cursor response may be valid. An empty continuation of an accumulated page with `hasMore: true` contradicts the owner's immutable journal lookahead; merging rejects it and preserves the caller's confirmed prefix and retry cursor.
 An absent allocation is not permission to replay an uncertain write.
 
-Native financial reads require an explicitly configured Android development
+Native financial reads and admitted Merchant consent require an explicitly configured Android development
 build before session access. The approved [ADB reverse transport](../../../infra/README.md#connected-android-development-device)
 admits only `http://127.0.0.1:3211` (Identity) and `http://127.0.0.1:3213`
 (WLT). The emulator host alias still requires positive emulator evidence
 (`isDevice === false`) and distinct configured ports on `10.0.2.2`.
-Native Merchant agreement consent retains its emulator-only restriction.
+Merchant agreement reads and consent use the same verified owner address on both the connected Android device and emulator. WLT still independently authorizes the operation and Store.
 Release builds, iOS, mismatched owners and invalid or absent configuration
 are not admitted. Web and admitted native consumers preserve current Identity
 binding before and after the read; the owner independently verifies actor/role

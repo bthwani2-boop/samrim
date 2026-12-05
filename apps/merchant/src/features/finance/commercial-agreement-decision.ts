@@ -6,7 +6,7 @@ import { Platform } from "react-native";
 import { withNativeMerchantSession } from "../access/admission-transport";
 import type { MerchantSession } from "../access/entry-access";
 import { directMerchantAgreement, requestMerchantOwnerDocument, usesDirectMerchantSession } from "../access/merchant-owner-web";
-import { merchantNativeConsentOrigin } from "../access/owner-configuration";
+import { merchantNativeWltOrigin } from "../access/owner-configuration";
 import { withMutationRecoveryLock } from "../mutation-recovery/recovery-lock";
 import { type DecisionDraft, type MerchantDecision, submitAgreementDecision } from "./commercial-agreement-recovery";
 
@@ -24,7 +24,7 @@ const port = {
 
 async function send(actorId: string, storeId: string, command: MerchantDecision, signal: AbortSignal, admitted: () => boolean, session?: MerchantSession) {
   if (Platform.OS !== "web") {
-    const origin = merchantNativeConsentOrigin;
+    const origin = merchantNativeWltOrigin;
     if (!origin) throw new WltDecisionError("NOT_SENT", 503);
     await withNativeMerchantSession(signal, bearer => {
       if (!admitted()) throw new WltDecisionError("NOT_SENT", 403);

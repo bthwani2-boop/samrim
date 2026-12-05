@@ -14,7 +14,7 @@ type NativeConfig = Readonly<{
 function requireOrigin(config: NativeConfig, signal: AbortSignal) {
   signal.throwIfAborted();
   const origin = isolatedNativeWltOrigin(config.platform, undefined,
-    config.identityOrigin, config.wltOrigin, config.development, "read");
+    config.identityOrigin, config.wltOrigin, config.development);
   if (!origin) throw new WltReadError(503);
   return origin;
 }

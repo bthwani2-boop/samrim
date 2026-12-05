@@ -72,7 +72,7 @@ The application-local configuration is consumed from [Customer](apps/customer/sr
 | `EXPO_PUBLIC_DSH_CITY_ID` | Customer initial discovery city; defaults to `sanaa` when absent. Not an authoritative serviceability or availability decision. |
 | `EXPO_PUBLIC_BTHWANI_ISOLATED_IDENTITY_ORIGIN` | Explicit isolated Identity endpoint for native sessions in Customer, Merchant and Captain. |
 | `EXPO_PUBLIC_BTHWANI_ISOLATED_DSH_ORIGIN` | Explicit isolated DSH endpoint for admitted Customer, Merchant and Captain operations. |
-| `EXPO_PUBLIC_BTHWANI_ISOLATED_WLT_ORIGIN` | Explicit isolated WLT endpoint for admitted native financial reads. WLT retains operation-specific command admission; native Merchant consent currently admits only the emulator path. |
+| `EXPO_PUBLIC_BTHWANI_ISOLATED_WLT_ORIGIN` | Explicit isolated WLT endpoint for admitted native financial reads and Merchant consent over the approved Android connection. WLT retains operation-specific authorization. |
 | `EXPO_PUBLIC_BTHWANI_CUSTOMER_WEB_ORIGIN` | Customer Web storefront destination for sharing links, not an API endpoint. Customer Web can use its own origin when absent; native and Merchant sharing require an explicit destination. |
 
 An endpoint is an origin, not a path or embedded credential. The assigned local Android USB listeners are documented in [native development infrastructure](infra/README.md). Transport reachability does not grant an actor role or operation. Do not introduce endpoint aliases, fallback to a public origin for a private request or repoint credentials across trust domains. Missing or invalid required configuration remains explicitly unavailable.
