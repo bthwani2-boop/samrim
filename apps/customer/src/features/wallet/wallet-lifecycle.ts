@@ -1,4 +1,4 @@
-import { type FundingHistory, type CustomerWalletBalance, mergeFundingHistory, sameFundingHistoryPage } from "@bthwani/wlt";
+import { type CustomerWalletBalance, type FundingHistory, mergeFundingHistory, reconcileFundingHistory } from "@bthwani/wlt";
 
 type Denied = { kind: "signed-out" | "unavailable" };
 type Balance = { kind: "ready"; balance: CustomerWalletBalance; expiresAt: number } | Denied;
@@ -30,7 +30,6 @@ const pollInterval = 30_000;
 export function createWalletLifecycle(readers: Readers, publish: (view: WalletView) => void) {
   let foregroundActor: string | undefined;
   let view = emptyWalletView;
-  let firstPage: FundingHistory | undefined;
   let stopped = false;
   let current: Work | undefined;
   let expiry: Timer | undefined;
@@ -54,7 +53,6 @@ export function createWalletLifecycle(readers: Readers, publish: (view: WalletVi
   function withdraw(kind?: Denied["kind"]) {
     const previous = current;
     if (previous) retire(previous);
-    firstPage = undefined;
     clearExpiry();
     // Remove private evidence before callbacks can re-enter; keep the actor bound.
     try { update(kind ? { ...emptyWalletView, balance: { kind } } : emptyWalletView); }
@@ -109,6 +107,7 @@ export function createWalletLifecycle(readers: Readers, publish: (view: WalletVi
     if (!readers.active()) { suspend(); return; }
     if (silent && current) return;
     const actor = foregroundActor;
+    const prior = view.history?.kind === "ready" && validExpiry(verifiedUntil()) ? view.history : undefined;
     const retainPrevious = silent && view.balance?.kind === "ready";
     if (retainPrevious && !validExpiry(verifiedUntil())) {
       withdraw("signed-out");
@@ -121,7 +120,6 @@ export function createWalletLifecycle(readers: Readers, publish: (view: WalletVi
     try {
       if (!silent) {
         clearExpiry();
-        firstPage = undefined;
         update(emptyWalletView);
       }
     } finally {
@@ -155,19 +153,17 @@ export function createWalletLifecycle(readers: Readers, publish: (view: WalletVi
           withdraw("signed-out");
           return;
         }
-        const prior = view.history;
-        const retain = silent && firstPage !== undefined && prior?.kind === "ready" &&
-          (prior.history.items.length > firstPage.items.length ||
-            prior.history.nextCursor !== firstPage.nextCursor) &&
-          sameFundingHistoryPage(firstPage, history.history);
-        const confirmed = retain
-          ? { ...prior, expiresAt: Math.min(prior.expiresAt, history.expiresAt) }
-          : history;
+        const reconciled = prior
+          ? reconcileFundingHistory(prior.history, history.history, silent && validExpiry(prior.expiresAt))
+          : { history: history.history, retained: false };
+        const confirmed: History = {
+          kind: "ready", history: reconciled.history,
+          expiresAt: reconciled.retained && prior ? Math.min(prior.expiresAt, history.expiresAt) : history.expiresAt,
+        };
         if (!admit(work, timeout)) return;
         retire(work);
-        firstPage = history.history;
         scheduleExpiry(Math.min(balance.expiresAt, confirmed.expiresAt));
-        update({ balance, history: confirmed, loadingMore: false, moreError: retain && view.moreError });
+        update({ balance, history: confirmed, loadingMore: false, moreError: reconciled.retained && view.moreError });
       } catch {
         timeout(work);
       }

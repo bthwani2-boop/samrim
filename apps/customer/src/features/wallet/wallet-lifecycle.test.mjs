@@ -46,6 +46,11 @@ const firstCursor = firstPage.nextCursor;
 const secondCursor = secondPage.nextCursor;
 const firstIds = firstPage.items.map(item => item.fundingId);
 const secondIds = secondPage.items.map(item => item.fundingId);
+const freshItem = { fundingId: "funding-fresh", amountYer: "5", postedAt: "2026-11-29T00:00:00Z" };
+function shiftedHead(expiresAt = now + 180000) {
+  const items = [freshItem, ...firstPage.items.slice(0, 9)];
+  return { kind: "ready", history: { ...firstPage, items, nextCursor: cursorFor(items) }, expiresAt };
+}
 function harness(t, balances = [balance()], histories = [history(["funding-0001"], true)]) {
   t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"], now });
   let active = true;
@@ -114,7 +119,7 @@ test("stalled page releases its lease, permits retry and rejects late completion
 test("stalled continuation permits the next foreground poll", async t => {
   const stalled = deferred();
   const h = harness(t, [balance(), balance(actor, now + 180000)],
-    [history(["funding-0001"], true), stalled.promise, history(["funding-fresh"], false, actor, now + 180000)]);
+    [history(["funding-0001"], true), stalled.promise, shiftedHead()]);
   await h.refresh();
   await h.more();
   h.tick(12000);
@@ -185,9 +190,10 @@ test("poll retains valid same-actor evidence only until both new reads settle", 
   h.tick(30000);
   await settle();
   assert.equal(h.view().history.history.items[0].fundingId, "funding-0001");
-  pending.resolve(history(["funding-0002"], false, actor, now + 180000));
+  const previous = history(["funding-0001"]).history;
+  pending.resolve({ kind: "ready", history: { ...previous, items: [freshItem, ...previous.items] }, expiresAt: now + 180000 });
   await settle();
-  assert.equal(h.view().history.history.items[0].fundingId, "funding-0002");
+  assert.equal(h.view().history.history.items[0].fundingId, "funding-fresh");
   assert.equal(h.view().history.expiresAt, now + 180000);
 });
 test("foreground deadline clears data, rejects late balance and permits refresh", async t => {
@@ -279,7 +285,7 @@ test("unchanged head poll retains older verified pages, cursor and original expi
 });
 
 for (const field of ["amountYer", "postedAt", "reversesFundingId", "cursor", "items"]) {
-  test("changed first-page " + field + " discards old continuation", async t => {
+  test("contradictory first-page " + field + " withdraws untrusted funding evidence", async t => {
     const next = history(["funding-0001"], true, actor, now + 180000);
     if (field === "cursor") {
       next.history.items.at(-1).fundingId = "a-000000";
@@ -294,9 +300,22 @@ for (const field of ["amountYer", "postedAt", "reversesFundingId", "cursor", "it
     await h.more();
     h.tick(30000);
     await settle();
-    assert.deepEqual(h.view().history, next);
+    assert.deepEqual(h.view(), { ...emptyWalletView, balance: denied("unavailable") });
   });
 }
+
+test("a newly posted entry shifts the head and retires the old continuation", async t => {
+  const next = shiftedHead();
+  const h = harness(t, [balance(), balance(actor, now + 180000)], [
+    history(["funding-0001"], true), history(["funding-0002"]), next,
+  ]);
+  await h.refresh();
+  await h.more();
+  h.tick(30000);
+  await settle();
+  assert.deepEqual(h.view().history, next);
+});
+
 test("explicit refresh clears older pages even when first page matches", async t => {
   const h = harness(t, [balance(), balance()], [
     history(["funding-0001"], true), history(["funding-0002"]), history(["funding-0001"], true),
@@ -546,4 +565,14 @@ test("foreground withdrawal permits a newly verified actor without reusing priva
   h.controller.loadMore(previous);
   assert.equal(h.balanceCalls.length, 2);
   assert.equal(h.historyCalls.length, 2);
+});
+
+test("a refresh cannot rewrite an immutable funding amount under the same identity", async t => {
+  const original = history(["funding-0001"]);
+  const contradictory = history(["funding-0001"]);
+  contradictory.history.items[0].amountYer = "1";
+  const h = harness(t, [balance(), balance()], [original, contradictory]);
+  await h.refresh();
+  await h.refresh();
+  assert.deepEqual(h.view(), { ...emptyWalletView, balance: denied("unavailable") });
 });

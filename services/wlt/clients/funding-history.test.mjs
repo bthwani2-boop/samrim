@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { isIdentityActorId } from "@bthwani/identity";
-import { mergeFundingHistory, parseFundingHistory, readCurrentCaptainPersonalFundingTransactions, readCurrentCustomerWalletTransactions } from "./funding-history.ts";
+import { mergeFundingHistory, parseFundingHistory, readCurrentCaptainPersonalFundingTransactions, readCurrentCustomerWalletTransactions, reconcileFundingHistory } from "./funding-history.ts";
 import { parseCustomerWalletBalance } from "./wallet-balance.ts";
 
 const id = "funding-boundary";
@@ -261,4 +261,38 @@ test("wallet balance and history require the verified actor before dispatch and 
     server.closeAllConnections();
     await new Promise(resolve => server.close(resolve));
   }
+});
+
+test("fresh funding head reconciles immutable rows and rejects omissions in its covered range", () => {
+  const items = Array.from({ length: 10 }, (_, i) => ({ fundingId: "funding-" + (19 - i), amountYer: "1", postedAt: stamp }));
+  const nextCursor = Buffer.from(stamp + "|" + items.at(-1).fundingId).toString("base64url");
+  const head = { ...page(items), hasMore: true, nextCursor };
+  const previous = mergeFundingHistory(head, page([older]));
+  const inserted = { ...items[0], fundingId: "funding-new", postedAt: "2026-11-21T00:00:00Z" };
+  const shifted = [inserted, ...items.slice(0, 9)];
+  const fresh = { ...page(shifted), hasMore: true, nextCursor: Buffer.from(stamp + "|" + shifted.at(-1).fundingId).toString("base64url") };
+  assert.deepEqual(reconcileFundingHistory(previous, head, true), { history: previous, retained: true });
+  assert.deepEqual(reconcileFundingHistory(previous, head, false), { history: head, retained: false });
+  assert.deepEqual(reconcileFundingHistory(previous, fresh, true), { history: fresh, retained: false });
+  for (const changed of [
+    { ...items[0], amountYer: "2" },
+    { ...items[0], postedAt: "2026-11-21T00:00:00Z" },
+    { ...items[0], reversesFundingId: "funding-other" },
+    inserted,
+  ]) {
+    assert.throws(() => reconcileFundingHistory(previous, { ...head, items: [changed, ...items.slice(1)] }, true), { status: 502 });
+  }
+  assert.throws(() => reconcileFundingHistory(previous, page([]), true), { status: 502 });
+  assert.throws(() => reconcileFundingHistory(head, page(items), true), { status: 502 });
+  assert.throws(() => reconcileFundingHistory(previous, { ...head, actorId: "customer-other" }, true), { status: 502 });
+});
+
+test("refresh admits newly posted reversals without mutating their original", () => {
+  const original = { ...older, fundingId: "funding-original" };
+  const reversal = { ...original, fundingId: "funding-reversal", postedAt: stamp, reversesFundingId: original.fundingId };
+  const previous = page([original]);
+  const next = page([reversal, original]);
+  assert.deepEqual(reconcileFundingHistory(previous, next, true), { history: next, retained: false });
+  assert.throws(() => reconcileFundingHistory(next, previous, true), { status: 502 });
+  assert.throws(() => reconcileFundingHistory(next, page([{ ...reversal, amountYer: "1" }, { ...original, amountYer: "1" }]), true), { status: 502 });
 });

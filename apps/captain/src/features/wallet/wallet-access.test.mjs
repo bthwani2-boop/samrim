@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createCaptainWalletAccess, readCaptainWallet, readCaptainFundingPage } from "./wallet-access.ts";
+import { createCaptainWalletAccess, readCaptainFundingPage, readCaptainWallet } from "./wallet-access.ts";
 
 const now = Date.parse("2026-12-03T00:00:00Z");
 const standing = { actorId: "captain-a", version: 3, status: "APPROVED" };
@@ -214,9 +214,13 @@ test("Captain history continuation binds the current view, preserves earliest ex
   assert.equal(owner.getSnapshot().history.items.length, 11);
   assert.equal(owner.getSnapshot().expiresAt, now + 60_000);
   owner.refresh(owner.getSnapshot());
-  requests[2].resolve({ value: wallet(balance(), history()), expiresAt: now + 120_000 });
+  const items = [{ ...fundingItems[0], fundingId: "funding-new", postedAt: "2026-12-04T00:00:00Z" },
+    ...fundingItems.slice(0, 9)];
+  const nextCursor = Buffer.from(items.at(-1).postedAt + "|" + items.at(-1).fundingId).toString("base64url");
+  const next = history(standing.actorId, items, nextCursor);
+  requests[2].resolve({ value: wallet(balance(), next), expiresAt: now + 120_000 });
   await settle();
-  assert.equal(owner.getSnapshot().history.items.length, 0);
+  assert.deepEqual(owner.getSnapshot().history, next);
   assert.equal(owner.getSnapshot().expiresAt, now + 120_000);
 });
 
@@ -249,6 +253,18 @@ test("Captain history never publishes a continuation after the prior authority e
   t.mock.timers.tick(1000);
   assert.deepEqual(owner.getSnapshot(), { kind: "checking" });
   pages[0].resolve({ value: olderFundingPage, expiresAt: now + 90_000 });
+  await settle();
+  assert.deepEqual(owner.getSnapshot(), { kind: "unavailable" });
+});
+test("Captain rejects a contradictory immutable funding fact on refresh", async t => {
+  const { owner, requests, focus } = harness(t);
+  const original = history(standing.actorId, [fundingItems[0]]);
+  const contradiction = history(standing.actorId, [{ ...fundingItems[0], amountYer: "2" }]);
+  focus.setActive(true);
+  requests[0].resolve({ value: wallet(balance(), original), expiresAt: now + 60_000 });
+  await settle();
+  owner.refresh(owner.getSnapshot());
+  requests[1].resolve({ value: wallet(balance(), contradiction), expiresAt: now + 60_000 });
   await settle();
   assert.deepEqual(owner.getSnapshot(), { kind: "unavailable" });
 });

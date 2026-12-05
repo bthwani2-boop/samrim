@@ -3,7 +3,7 @@ import {
   type CaptainPersonalFundingBalance, type FundingHistory, isolatedNativeWltOrigin,
   mergeFundingHistory, parseCaptainPersonalFundingBalance, parseFundingHistory,
   readCurrentCaptainPersonalFunding, readCurrentCaptainPersonalFundingTransactions,
-  sameFundingHistoryPage, WltReadError,
+  reconcileFundingHistory, WltReadError,
 } from "@bthwani/wlt";
 import { createCaptainAccessLifetime } from "../access/access-lifetime.ts";
 import type { withVerifiedCaptainOwner } from "../access/admission-transport";
@@ -66,10 +66,8 @@ const checking = Object.freeze({ kind: "checking" } as const);
 export function createCaptainWalletAccess(standing: CaptainStanding, read: Reader, readPage: PageReader) {
   const expected = Object.freeze(captainStandingFrom(standing, standing.actorId));
   let snapshot: CaptainWalletView = checking;
-  let firstPage: FundingHistory | undefined;
   const listeners = new Set<() => void>();
   const lifetime = createCaptainAccessLifetime(true, () => {
-    firstPage = undefined;
     publish(checking);
   }, visit => { void check(visit); }, visit => { void check(visit); });
 
@@ -85,20 +83,19 @@ export function createCaptainWalletAccess(standing: CaptainStanding, read: Reade
     return snapshot.kind === "ready" && !currentExpiry(snapshot.expiresAt) ? checking : snapshot;
   }
   function rejectRead() {
-    firstPage = undefined;
     lifetime.clearExpiry();
     publish(Object.freeze({ kind: "unavailable" }));
   }
   function publishReady(visit: object, next: Ready) {
     lifetime.scheduleExpiry(visit, next.expiresAt, () => {
       if (snapshot !== next) return;
-      firstPage = undefined;
       publish(checking);
       void check(visit);
     });
     publish(next);
   }
   function check(visit: object) {
+    const previous = getSnapshot();
     return lifetime.run(visit, {
       timeout: 20_000,
       start() {
@@ -106,7 +103,6 @@ export function createCaptainWalletAccess(standing: CaptainStanding, read: Reade
         if (prior.kind === "ready") {
           publishReady(visit, Object.freeze({ ...prior, refreshing: true, loadingMore: false }));
         } else {
-          firstPage = undefined;
           lifetime.clearExpiry();
           publish(checking);
         }
@@ -118,17 +114,19 @@ export function createCaptainWalletAccess(standing: CaptainStanding, read: Reade
         const history = parseFundingHistory(result.value.history);
         if (result.value.actorId !== expected.actorId || balance.actorId !== expected.actorId ||
             history.actorId !== expected.actorId || !currentExpiry(result.expiresAt)) throw new WltReadError(502);
-        return { balance, history, expiresAt: result.expiresAt };
+        const reconciled = previous.kind === "ready"
+          ? reconcileFundingHistory(previous.history, history, currentExpiry(previous.expiresAt))
+          : { history, retained: false };
+        return {
+          balance, history: reconciled.history,
+          expiresAt: reconciled.retained && previous.kind === "ready"
+            ? Math.min(previous.expiresAt, result.expiresAt) : result.expiresAt,
+        };
       },
       success(next) {
         if (!currentExpiry(next.expiresAt)) { rejectRead(); return; }
-        const prior = getSnapshot();
-        const retain = prior.kind === "ready" && firstPage !== undefined &&
-          prior.history.items.length > firstPage.items.length && sameFundingHistoryPage(firstPage, next.history);
-        firstPage = next.history;
         publishReady(visit, Object.freeze({
-          kind: "ready", balance: next.balance, history: retain ? prior.history : next.history,
-          expiresAt: retain ? Math.min(prior.expiresAt, next.expiresAt) : next.expiresAt,
+          kind: "ready", ...next,
           refreshing: false, loadingMore: false,
         }));
       },

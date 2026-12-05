@@ -77,7 +77,7 @@ function admitTransaction(value: unknown): { transaction: FundingTransaction; ke
   return { transaction: { ...transaction, reversesFundingId: original }, key };
 }
 
-// One relationship rule for wire pages and the accumulated Customer history.
+// One relationship rule for wire pages and accumulated funding history.
 // A partial history may omit the original, a complete history may not.
 function assertFundingRelationships(items: readonly FundingTransaction[], complete: boolean): void {
   const byID = new Map<string, FundingTransaction>();
@@ -159,15 +159,45 @@ export function parseFundingHistory(value: unknown, requestedCursor?: string): F
   return parsePage(value, boundary);
 }
 
-export function sameFundingHistoryPage(a: FundingHistory, b: FundingHistory) {
-  return a.actorId === b.actorId && a.currency === b.currency &&
-    a.hasMore === b.hasMore && a.nextCursor === b.nextCursor &&
-    a.items.length === b.items.length && a.items.every((entry, index) => {
-      const other = b.items[index];
-      return other !== undefined && entry.fundingId === other.fundingId &&
-        entry.amountYer === other.amountYer && entry.postedAt === other.postedAt &&
-        entry.reversesFundingId === other.reversesFundingId;
+// Compare two admitted observations of the same immutable journal. A fresh
+// head may contain newly posted entries and displace older rows, but it cannot
+// rewrite a known identity or omit a row covered by the fresh keyset range.
+// This is presentation admission, not a local ledger or persisted history.
+export function reconcileFundingHistory(previous: FundingHistory, incoming: FundingHistory,
+  retainContinuation: boolean): { history: FundingHistory; retained: boolean } {
+  const prior = admitHistory(previous, null, true);
+  assertFundingRelationships(prior.items, !prior.hasMore);
+  const next = parsePage(incoming, null);
+  if (prior.actorId !== next.actorId || prior.currency !== next.currency ||
+      (prior.hasMore && !next.hasMore)) throw new WltReadError(502);
+
+  const byID = new Map(next.items.map(item => [item.fundingId, item]));
+  const tail = next.items.at(-1);
+  const boundary = tail ? fundingKey(tail.postedAt, tail.fundingId) : null;
+  const sameFact = (a: FundingTransaction, b: FundingTransaction) =>
+    a.fundingId === b.fundingId && a.amountYer === b.amountYer &&
+    postgresUtcInstant(a.postedAt) === postgresUtcInstant(b.postedAt) &&
+    a.reversesFundingId === b.reversesFundingId;
+  for (const known of prior.items) {
+    const observed = byID.get(known.fundingId);
+    if (observed) {
+      if (!sameFact(known, observed)) throw new WltReadError(502);
+      continue;
+    }
+    const key = fundingKey(known.postedAt, known.fundingId);
+    if (!next.hasMore || !boundary || !key || !strictlyOlder(key, boundary)) throw new WltReadError(502);
+    byID.set(known.fundingId, known);
+  }
+  // Visible cross-observation reversal links must agree even if one row was
+  // displaced from the fresh head. A partial union does not prove absence.
+  assertFundingRelationships([...byID.values()], false);
+
+  const retained = retainContinuation && prior.items.length > next.items.length &&
+    next.hasMore && next.items.every((item, i) => {
+      const known = prior.items[i];
+      return known !== undefined && sameFact(known, item);
     });
+  return { history: retained ? prior : next, retained };
 }
 
 async function readFundingHistory(
