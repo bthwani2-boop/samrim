@@ -33,7 +33,7 @@ export default async function EmployeeDetail({ id, beforeVersion }: Readonly<{ i
   }
   let history: EmployeeProfileHistory | undefined;
   const cursor = beforeVersion === undefined ? undefined : Number(beforeVersion);
-  if (beforeVersion !== undefined && (!/^[1-9][0-9]*$/.test(beforeVersion) || !Number.isSafeInteger(cursor) || cursor! < 2)) return <UnavailableRecord message="مؤشر سجل التغييرات غير صالح." />;
+  if (beforeVersion !== undefined && (!/^[1-9][0-9]*$/.test(beforeVersion) || cursor === undefined || !Number.isSafeInteger(cursor) || cursor < 2)) return <UnavailableRecord message="مؤشر سجل التغييرات غير صالح." />;
   try {
     history = await listCompanyEmployeeProfileChanges(owner.origin, owner.bearer, id, cursor, AbortSignal.timeout(8000));
   } catch (error) {

@@ -271,8 +271,12 @@ export function parseEmployeeProfileHistory(input: unknown, id: string, beforeVe
     (beforeVersion !== undefined && (!validVersion(beforeVersion) || beforeVersion < 2))) throw invalidReceipt();
   const items = rows.map(row => parseEmployeeProfileEvent(row, id));
   const last = items.at(-1);
-  if (items.some((row, index) => (beforeVersion !== undefined && row.version >= beforeVersion) ||
-    (index > 0 && (row.version !== items[index - 1]!.version - 1 || !sameProfile(row.after, items[index - 1]!.before)))) ||
+  if (items.some((row, index) => {
+    if (beforeVersion !== undefined && row.version >= beforeVersion) return true;
+    if (index === 0) return false;
+    const previous = items[index - 1];
+    return !previous || row.version !== previous.version - 1 || !sameProfile(row.after, previous.before);
+  }) ||
     (page.nextBeforeVersion !== null && (items.length !== pageSize || !last || last.version <= 2 || page.nextBeforeVersion !== last.version)) ||
     (page.nextBeforeVersion === null && last && last.version !== 2)) throw invalidReceipt();
   return { items, nextBeforeVersion: page.nextBeforeVersion as number | null };

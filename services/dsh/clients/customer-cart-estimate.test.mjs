@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import test from "node:test";
 import {
-  DshCartError, parseCustomerCart, parseCustomerCartMerchandiseEstimate,
+  parseCustomerCart, parseCustomerCartMerchandiseEstimate,
   parseCustomerCartResult, prepareCustomerCartChange, readCurrentCustomerCart,
   readCurrentCustomerCartMerchandiseEstimate, replaceCurrentCustomerCart,
 } from "./customer-cart.ts";
