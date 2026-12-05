@@ -36,7 +36,7 @@ func ownerOperationFrom(headers http.Header) (ownerGrantOperation, bool) {
 	var roles []string
 	switch values[0] {
 	case "listCurrentCustomerCarts", "getCurrentCustomerCart", "estimateCurrentCustomerCartMerchandise", "replaceCurrentCustomerCart",
-		"listCurrentCustomerCheckoutIntents", "readCurrentCustomerCheckoutIntent", "recordCurrentCustomerCheckoutIntent":
+		"listCurrentCustomerCheckoutIntents", "readCurrentCustomerCheckoutIntent", "recordCurrentCustomerCheckoutIntent", "listCurrentCustomerOrders", "readOrderPreparation":
 		roles = []string{"customer"}
 	case "getCurrentCaptainStanding":
 		roles = []string{"captain"}

@@ -1,9 +1,9 @@
-import { isIdentityActorId, isIdentityCredential } from "@bthwani/identity";
+import { type BrowserIdentitySession, createBrowserIdentitySession, identitySessionExpiryMilliseconds, isIdentityActorId, isIdentityCredential } from "@bthwani/identity";
 import { DshPublicError, isDateTime, isIsolatedDshOrigin, isPublicId, ownerDateTimeParts } from "./client-core.ts";
 import type { CheckoutFulfillmentMode } from "./customer-checkout-review.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { exactOwnerKeys, ownerList, ownerRecord } from "./owner-data.ts";
-import { privateOwnerRequest } from "./private-owner-request.ts";
+import { browserOwnerRequest, privateOwnerRequest } from "./private-owner-request.ts";
 
 const stages = ["CREATED", "MERCHANT_ACCEPTED", "PREPARING"] as const;
 const readyStages = {
@@ -82,11 +82,22 @@ async function requestOrderDirectory(origin: string, bearer: string, actorId: st
     throw new DshPublicError(400, "INVALID_REQUEST");
   }
   if (!isIsolatedDshOrigin(origin)) throw new DshPublicError(503, "OWNER_UNAVAILABLE");
-  const operation = storeId === undefined ? dshOperations.listCurrentCustomerOrders : dshOperations.listCurrentMerchantStoreOrders;
-  const route = storeId === undefined ? operation.path : operation.path.replace("{storeID}", storeId);
-  const path = after === undefined ? route : route + "?after=" + after;
-  const value = ownerRecord(await privateOwnerRequest(origin, path, bearer, operation.method, undefined, signal, [200], 8192));
+  const value = await privateOwnerRequest(origin, directoryPath(storeId, after), bearer, "GET", undefined, signal, [200], 8192);
   if (signal?.aborted) throw new DshPublicError(0, "OWNER_RESPONSE_STALE");
+  return parseDirectory(value, actorId, storeId, after);
+}
+
+function directoryPath(storeId: string | undefined, after?: string) {
+  if ((storeId !== undefined && !isPublicId(storeId)) || (after !== undefined && !isOrderId(after))) {
+    throw new DshPublicError(400, "INVALID_REQUEST");
+  }
+  const route = storeId === undefined ? dshOperations.listCurrentCustomerOrders.path :
+    dshOperations.listCurrentMerchantStoreOrders.path.replace("{storeID}", storeId);
+  return after === undefined ? route : route + "?after=" + after;
+}
+
+function parseDirectory(raw: unknown, actorId: string, storeId: string | undefined, after?: string): CustomerOrderDirectory {
+  const value = ownerRecord(raw);
   const invalid = () => new DshPublicError(502, "OWNER_RESPONSE_INVALID");
   if (!value || value.actorId !== actorId || (storeId !== undefined && value.storeId !== storeId)) throw invalid();
   const hasCursor = Object.hasOwn(value, "nextCursor");
@@ -124,10 +135,18 @@ export async function readOrderPreparation(origin: string, bearer: string, store
     throw new DshPublicError(400, "INVALID_REQUEST");
   }
   if (!isIsolatedDshOrigin(origin)) throw new DshPublicError(503, "OWNER_UNAVAILABLE");
-  const operation = dshOperations.readOrderPreparation;
-  const path = operation.path.replace("{storeID}", storeId).replace("{orderID}", orderId);
-  const record = ownerRecord(await privateOwnerRequest(origin, path, bearer, operation.method, undefined, signal, [200], 4096));
+  const raw = await privateOwnerRequest(origin, preparationPath(storeId, orderId), bearer, "GET", undefined, signal, [200], 4096);
   if (signal?.aborted) throw new DshPublicError(0, "OWNER_RESPONSE_STALE");
+  return parsePreparation(raw, storeId, orderId);
+}
+
+function preparationPath(storeId: string, orderId: string) {
+  if (!isPublicId(storeId) || !isOrderId(orderId)) throw new DshPublicError(400, "INVALID_REQUEST");
+  return dshOperations.readOrderPreparation.path.replace("{storeID}", storeId).replace("{orderID}", orderId);
+}
+
+function parsePreparation(raw: unknown, storeId: string, orderId: string): OrderPreparation {
+  const record = ownerRecord(raw);
   if (!record || !exactOwnerKeys(record, ["storeId", "orderId", "fulfillmentMode", "stage", "version"]) ||
       record.storeId !== storeId || record.orderId !== orderId) throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
   const { fulfillmentMode, stage, version } = record;
@@ -139,4 +158,49 @@ export async function readOrderPreparation(origin: string, bearer: string, store
   const expectedStage = version === 4 ? readyStages[mode] : stages[version - 1];
   if (!expectedStage || stage !== expectedStage) throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
   return { storeId, orderId, fulfillmentMode: mode, stage: expectedStage, version };
+}
+
+
+/** The same owner projections and validation serve native and browser reads.
+ * Browser grants are role-, destination-, operation- and family-bound. */
+export function createBrowserCustomerOrders(identityOrigin: string, dshOrigin: string, session: BrowserIdentitySession) {
+  const { actorId, familyId, role, sessionExpiresAt } = session;
+  if (role !== "customer" || !isIdentityActorId(actorId)) throw new DshPublicError(401, "UNAUTHENTICATED");
+  const family = Object.freeze({ actorId, familyId });
+  const initialExpiry = identitySessionExpiryMilliseconds(sessionExpiresAt);
+  const identity = createBrowserIdentitySession(identityOrigin, "customer");
+
+  async function execute<T>(signal: AbortSignal, operation: "listCurrentCustomerOrders" | "readOrderPreparation",
+    path: string, parse: (raw: unknown) => T, maxBytes: number): Promise<{ value: T; expiresAt: number }> {
+    if (initialExpiry === null || initialExpiry <= Date.now()) throw new DshPublicError(401, "UNAUTHENTICATED");
+    const { grant, expiresAt: grantExpiry } = await identity.authorizeOwner(signal, family, operation);
+    signal.throwIfAborted();
+    if (Math.min(initialExpiry, grantExpiry) <= Date.now()) throw new DshPublicError(401, "UNAUTHENTICATED");
+    let result: { value: T } | undefined;
+    let failure: unknown;
+    try {
+      result = { value: parse(await browserOwnerRequest(dshOrigin, path, grant, "GET", undefined, signal, maxBytes)) };
+    } catch (error) { failure = error; }
+    signal.throwIfAborted();
+    const current = await identity.observe(signal, family);
+    signal.throwIfAborted();
+    if (!current.enabled || !current.session) throw new DshPublicError(401, "UNAUTHENTICATED");
+    const currentExpiry = identitySessionExpiryMilliseconds(current.session.sessionExpiresAt);
+    if (currentExpiry === null || grantExpiry <= Date.now()) throw new DshPublicError(503, "OWNER_UNAVAILABLE");
+    const expiresAt = Math.min(initialExpiry, currentExpiry);
+    if (expiresAt <= Date.now()) throw new DshPublicError(401, "UNAUTHENTICATED");
+    if (!result) throw failure;
+    return { value: result.value, expiresAt };
+  }
+
+  return {
+    list(signal: AbortSignal, after?: string) {
+      return execute(signal, "listCurrentCustomerOrders", directoryPath(undefined, after),
+        raw => parseDirectory(raw, actorId, undefined, after), 8192);
+    },
+    preparation(signal: AbortSignal, storeId: string, orderId: string) {
+      return execute(signal, "readOrderPreparation", preparationPath(storeId, orderId),
+        raw => parsePreparation(raw, storeId, orderId), 4096);
+    },
+  };
 }

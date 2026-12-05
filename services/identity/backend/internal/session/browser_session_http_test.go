@@ -307,7 +307,8 @@ func testBrowserOwnerPostgres(t *testing.T) {
 	if w := request("POST", grantPath, firstContext, second); w.Code != 409 {
 		t.Fatal("grant accepted another family", w.Code)
 	}
-	for _, operation := range []string{"listCurrentActorNotifications", "markCurrentActorNotificationRead"} {
+	ownerGrants := map[string]string{}
+	for _, operation := range []string{"listCurrentActorNotifications", "markCurrentActorNotificationRead", "listCurrentCustomerOrders", "readOrderPreparation"} {
 		r := browserTestRequest("POST", grantPath, browserTestOrigin, "")
 		r.Header.Set(ownerOperationHeader, operation)
 		r.Header.Set("X-Session-Context", firstContext)
@@ -318,10 +319,11 @@ func testBrowserOwnerPostgres(t *testing.T) {
 		h.ServeHTTP(w, r)
 		var receipt struct{ Grant string }
 		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &receipt) != nil || receipt.Grant == "" {
-			t.Fatal("Customer notification grant issuance", operation, w.Code)
+			t.Fatal("Customer owner grant issuance", operation, w.Code)
 		}
+		ownerGrants[operation] = receipt.Grant
 		if w := resolveNotification(receipt.Grant, operation); w.Code != 200 || !strings.Contains(w.Body.String(), p.ActorID) || !strings.Contains(w.Body.String(), "customer") {
-			t.Fatal("Customer notification grant resolution", operation, w.Code)
+			t.Fatal("Customer owner grant resolution", operation, w.Code)
 		}
 	}
 	w := request("POST", grantPath, firstContext, first)
@@ -371,6 +373,11 @@ func testBrowserOwnerPostgres(t *testing.T) {
 	}
 	if w := resolve(h, OwnerGrantReadPath, grant.Grant, false); w.Code != 401 {
 		t.Fatal("cart grant survived access rotation", w.Code)
+	}
+	for operation, token := range ownerGrants {
+		if w := resolveNotification(token, operation); w.Code != 401 {
+			t.Fatal("owner grant survived access rotation", operation, w.Code)
+		}
 	}
 	rotated := w.Result().Cookies()
 	if len(rotated) != 2 || rotated[0].Value == first[0].Value || rotated[1].Value == first[1].Value {

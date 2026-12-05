@@ -26,11 +26,11 @@ function harness(t, overrides = {}) {
   const calls = [], verifies = [], queue = [];
   const view = createOrderView({
     target: { kind: "list" }, active: () => active,
-    read(target, signal, expected, after) {
-      calls.push({ target, signal, expected, after });
+    read(target, signal, expected, after, familyId) {
+      calls.push({ target, signal, expected, after, familyId });
       return Promise.resolve(queue.shift() ?? receipt([row(2)], id(2)));
     },
-    verify(signal, expected) { verifies.push({ signal, expected }); return Promise.resolve(session()); },
+    verify(signal, expected, familyId) { verifies.push({ signal, expected, familyId }); return Promise.resolve(session()); },
     ...overrides,
   }, next => { state = next; observer?.(next); });
   t.after(view.stop);
@@ -364,4 +364,35 @@ test("a shortened session without pagination retires at the verified time", asyn
   h.tick(2000);
   await settle();
   assert.equal(h.state().kind, "unavailable");
+});
+
+
+test("same-actor replacement browser families cannot extend or paginate the visible order receipt", async t => {
+  const familyId = "12345678-1234-4234-8234-123456789abc";
+  const successor = "12345678-1234-4234-8234-123456789abd";
+  const bound = (rows, cursor, family) => {
+    const value = receipt(rows, cursor);
+    value.value.familyId = family;
+    return value;
+  };
+  const h = harness(t, { verify: async (_signal, expected, family) => {
+    assert.equal(expected, actor);
+    assert.equal(family, familyId);
+    return { ...session(), familyId: successor };
+  } });
+  h.queue.push(bound([row(2)], id(2), familyId));
+  h.focus(true);
+  await settle();
+  assert.equal(h.state().familyId, familyId);
+  h.tick(15000);
+  await settle();
+  assert.deepEqual(h.state(), { kind: "unavailable" });
+  h.queue.push(bound([row(2)], id(2), familyId));
+  h.view.refresh();
+  await settle();
+  h.queue.push(bound([row(1)], undefined, successor));
+  h.view.more(h.state());
+  await settle();
+  assert.equal(h.calls.at(-1).familyId, familyId);
+  assert.deepEqual(h.state(), { kind: "unavailable" });
 });

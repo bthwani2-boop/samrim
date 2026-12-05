@@ -200,7 +200,12 @@ export function browserOwnerRequest(origin: string, path: string, grant: string,
   const inbox = method === "GET" && url.pathname === dshOperations.listCurrentActorNotifications.path && change === undefined;
   const acknowledgement = method === "POST" && /^\/v1\/actors\/me\/notifications\/[^/]+\/read$/.test(url.pathname) &&
     url.search === "" && change === undefined;
-  if (url.origin !== origin || (!cart && !standing && !inbox && !acknowledgement) ||
+  const orderRead = /^http:\/\/customer\.bthwani\.localhost:/.test(here ?? "") &&
+    method === "GET" && change === undefined &&
+    ((url.pathname === dshOperations.listCurrentCustomerOrders.path &&
+      (url.search === "" || /^\?after=order-[a-f0-9]{32}$/.test(url.search))) ||
+      (/^\/v1\/stores\/[a-z0-9-]+\/orders\/order-[a-f0-9]{32}\/preparation$/.test(url.pathname) && url.search === ""));
+  if (url.origin !== origin || (!cart && !standing && !inbox && !acknowledgement && !orderRead) ||
       !/^[A-Za-z0-9_-]{90}[AEIMQUYcgkosw048]$/.test(grant)) {
     throw new DshPublicError(0, "DSH_ENDPOINT_UNSAFE");
   }

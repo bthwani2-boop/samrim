@@ -115,3 +115,48 @@ func TestOwnerGrantOperationSelection(t *testing.T) {
 	_ = grantPurpose(t, "listCurrentActorNotifications", "customer")
 	_ = grantPurpose(t, "listCurrentActorNotifications", "captain")
 }
+
+func TestCustomerOrderOwnerGrantPurposes(t *testing.T) {
+	codec, err := newOwnerGrantCodec()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, operation := range []string{"listCurrentCustomerOrders", "readOrderPreparation"} {
+		headers := http.Header{}
+		headers.Set(ownerOperationHeader, operation)
+		admitted, ok := ownerOperationFrom(headers)
+		if !ok {
+			t.Fatalf("missing order operation %s", operation)
+		}
+		purpose, allowed := admitted.purpose("customer")
+		if !allowed {
+			t.Fatal("Customer denied")
+		}
+		for _, role := range []string{"captain", "merchant", "operator"} {
+			if _, allowed := admitted.purpose(role); allowed {
+				t.Fatal("foreign role granted", role)
+			}
+		}
+		token := codec.issue([32]byte{5}, time.Now().Add(time.Minute), purpose)
+		if _, _, err := codec.read(token, purpose); err != nil {
+			t.Fatal(err)
+		}
+		for _, other := range []string{"listCurrentCustomerOrders", "readOrderPreparation", "listCurrentCustomerCarts", "listCurrentActorNotifications"} {
+			if other == operation {
+				continue
+			}
+			headers.Set(ownerOperationHeader, other)
+			alternate, ok := ownerOperationFrom(headers)
+			if !ok {
+				t.Fatal("missing purpose", other)
+			}
+			wrong, allowed := alternate.purpose("customer")
+			if !allowed {
+				t.Fatal("missing Customer role", other)
+			}
+			if _, _, err := codec.read(token, wrong); err == nil {
+				t.Fatal("grant crossed operation", other)
+			}
+		}
+	}
+}

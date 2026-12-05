@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { listCurrentCustomerOrders, listCurrentMerchantStoreOrders, orderDirectoryEntryPrecedes, readOrderPreparation } from "./index.ts";
+import { createBrowserCustomerOrders, listCurrentCustomerOrders, listCurrentMerchantStoreOrders, orderDirectoryEntryPrecedes, readOrderPreparation } from "./index.ts";
 
 const origin = "http://127.0.0.1:3212";
 const bearer = Buffer.alloc(32).toString("base64url");
@@ -194,4 +194,63 @@ test("directory boundary comparison admits complete timestamps and retains arbit
   assert.equal(orderDirectoryEntryPrecedes(earlier, equal), true);
   const malformed = make(laterId, "2026-12-03T12:30:01.lettersZ");
   assert.equal(orderDirectoryEntryPrecedes(malformed, earlier), false);
+});
+
+
+test("Customer browser orders use distinct exact grants and never deliver another family", async t => {
+  const identity = "http://identity.bthwani.localhost:3211";
+  const dsh = "http://dsh.bthwani.localhost:3212";
+  const familyId = "12345678-1234-4234-8234-123456789abc";
+  const successor = "12345678-1234-4234-8234-123456789abd";
+  const actorId = "customer-a";
+  const grant = Buffer.alloc(68, 7).toString("base64url");
+  const session = { actorId, role: "customer", sessionExpiresAt: new Date(Date.now() + 60000).toISOString() };
+  const previousLocation = Object.getOwnPropertyDescriptor(globalThis, "location");
+  Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: "http://customer.bthwani.localhost:8081" } });
+  t.after(() => previousLocation ? Object.defineProperty(globalThis, "location", previousLocation) : Reflect.deleteProperty(globalThis, "location"));
+  let family = familyId, replaceAfter = false, denied = false, reads = 0;
+  const calls = [], operations = [];
+  const reply = (value, status = 200) => Response.json(value, { status, headers: { "Cache-Control": "no-store" } });
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (url === identity + "/v1/browser/sessions/current") {
+      reads++;
+      return reply({ enabled: true, renewalRequired: false, session, familyId: family });
+    }
+    if (url === identity + "/v1/browser/sessions/owner-grant") {
+      operations.push(init.headers["X-Bthwani-Owner-Operation"]);
+      assert.equal(init.headers["X-Session-Context"], "customer:" + actorId + ":" + familyId);
+      return reply({ grant, expiresAt: new Date(Date.now() + 15000).toISOString() });
+    }
+    assert.equal(init.method, "GET");
+    assert.equal(init.credentials, "omit");
+    assert.equal(init.headers.Authorization, "Bearer " + grant);
+    assert.equal(init.body, undefined);
+    calls.push(url);
+    if (replaceAfter) family = successor;
+    if (denied) return reply({ error: "NOT_FOUND" }, 404);
+    return reply(url.includes("/preparation") ? pickup : { actorId, orders: [] });
+  });
+  const input = { ...session, familyId };
+  const orders = createBrowserCustomerOrders(identity, dsh, input);
+  // A mutable caller cannot retarget the initiating family.
+  Object.assign(input, { actorId: "customer-b", familyId: successor, sessionExpiresAt: new Date(Date.now()+120000).toISOString() });
+  const signal = new AbortController().signal;
+  assert.deepEqual((await orders.list(signal)).value, { actorId, orders: [] });
+  assert.deepEqual((await orders.preparation(signal, store, order)).value, pickup);
+  assert.deepEqual(operations, ["listCurrentCustomerOrders", "readOrderPreparation"]);
+  assert.deepEqual(calls, [dsh + "/v1/customers/me/orders", dsh + "/v1/stores/" + store + "/orders/" + order + "/preparation"]);
+  assert.equal(reads, 4);
+  assert.throws(() => orders.list(signal, "invalid"), { status: 400 });
+  assert.throws(() => orders.preparation(signal, "foreign/store", order), { status: 400 });
+  assert.throws(() => createBrowserCustomerOrders(identity, dsh, { ...session, familyId, role: "captain" }), { status: 401 });
+  assert.equal(calls.length, 2);
+  denied = true;
+  await assert.rejects(orders.preparation(signal, store, order), { status: 404, code: "NOT_FOUND" });
+  assert.equal(reads, 6);
+  denied = false;
+  replaceAfter = true;
+  await assert.rejects(orders.list(signal, order), { code: "SESSION_CONTEXT_CHANGED" });
+  assert.equal(calls.length, 4);
+  await assert.rejects(orders.list(signal), { code: "SESSION_CONTEXT_CHANGED" });
+  assert.equal(calls.length, 4);
 });

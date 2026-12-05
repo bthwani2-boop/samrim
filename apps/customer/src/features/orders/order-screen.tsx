@@ -1,30 +1,12 @@
 import { bindRouteForeground } from "@bthwani/device-readiness/route-foreground";
-import { listCurrentCustomerOrders, type OrderPreparation, readOrderPreparation } from "@bthwani/dsh";
+import type { OrderPreparation } from "@bthwani/dsh";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { Link, useFocusEffect } from "expo-router";
 import { useCallback, useRef, useState } from "react";
 import { AppState, Platform, Pressable, ScrollView, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { createNativeCustomerOwner } from "../access/customer-owner-session";
-import { readCustomerAdmission, withVerifiedNativeCustomerRead } from "../access/customer-session-transport";
-import { customerOwnerConfiguration } from "../access/owner-configuration";
-import { createOrderView, hiddenOrderView, type OrderReceipt, type OrderTarget, type OrderView } from "./order-view";
-
-const owner = createNativeCustomerOwner({
-  configuration: () => customerOwnerConfiguration,
-  readAdmission: readCustomerAdmission, withRead: withVerifiedNativeCustomerRead,
-});
-
-function read(target: OrderTarget, signal: AbortSignal, actor?: string, after?: string): Promise<OrderReceipt> {
-  return owner.execute<OrderReceipt["value"]>(signal, actor, false, async (origin, bearer, current, lifetime) => {
-    if (target.kind === "list") {
-      const page = await listCurrentCustomerOrders(origin, bearer, current, after, lifetime);
-      return { actorId: page.actorId, content: { kind: "list", page } };
-    }
-    const preparation = await readOrderPreparation(origin, bearer, target.storeId, target.orderId, lifetime);
-    return { actorId: current, content: { kind: "detail", preparation } };
-  });
-}
+import { readOrder, verifyOrderSession } from "./order-transport";
+import { createOrderView, hiddenOrderView, type OrderTarget, type OrderView } from "./order-view";
 
 const stages: Record<OrderPreparation["stage"], string> = {
   CREATED: "تم تأكيد الطلب",
@@ -40,7 +22,7 @@ export default function OrderScreen({ target }: Readonly<{ target: OrderTarget }
   const [state, setState] = useState<OrderView>(hiddenOrderView);
   const lifecycle = useRef<ReturnType<typeof createOrderView> | null>(null);
   useFocusEffect(useCallback(() => bindRouteForeground(Platform.OS, AppState, active => {
-    const controller = createOrderView({ target, active, read, verify: owner.verifySession },
+    const controller = createOrderView({ target, active, read: readOrder, verify: verifyOrderSession },
       next => { if (lifecycle.current === controller) setState(next); });
     lifecycle.current = controller;
     return { sync: controller.sync, hide: controller.hide, stop() {

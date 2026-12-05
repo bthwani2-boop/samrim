@@ -2,16 +2,16 @@ import { type CustomerOrderDirectory, type OrderPreparation, orderDirectoryEntry
 
 export type OrderTarget = { kind: "list" } | { kind: "detail"; storeId: string; orderId: string };
 type Content = { kind: "list"; page: CustomerOrderDirectory } | { kind: "detail"; preparation: OrderPreparation };
-export type OrderReceipt = { value: { actorId: string; content: Content }; expiresAt: number };
-type Ready = Readonly<{ kind: "ready"; actorId: string; content: Content; expiresAt: number; busy: boolean }>;
+export type OrderReceipt = { value: { actorId: string; familyId?: string; content: Content }; expiresAt: number };
+type Ready = Readonly<{ kind: "ready"; actorId: string; familyId?: string; content: Content; expiresAt: number; busy: boolean }>;
 
 export type OrderView = Ready | { kind: "loading" | "unavailable" | "hidden" };
 export const hiddenOrderView: OrderView = Object.freeze({ kind: "hidden" });
 type Readers = {
   target: OrderTarget;
   active: () => boolean;
-  read: (target: OrderTarget, signal: AbortSignal, actor?: string, after?: string) => Promise<OrderReceipt>;
-  verify: (signal: AbortSignal, actor: string) => Promise<{ actorId: string; sessionExpiresAt: string }>;
+  read: (target: OrderTarget, signal: AbortSignal, actor?: string, after?: string, familyId?: string) => Promise<OrderReceipt>;
+  verify: (signal: AbortSignal, actor: string, familyId?: string) => Promise<{ actorId: string; familyId?: string; sessionExpiresAt: string }>;
 };
 type Work = { kind: "read" | "verify"; controller: AbortController };
 
@@ -72,11 +72,11 @@ export function createOrderView(readers: Readers, publish: (state: OrderView) =>
       try {
         if (!current(operation)) return;
         if (previous && !live(previous.expiresAt)) { hide({ kind: "unavailable" }); return; }
-        const receipt = await readers.read(readers.target, operation.controller.signal, previous?.actorId, after);
+        const receipt = await readers.read(readers.target, operation.controller.signal, previous?.actorId, after, previous?.familyId);
         if (!current(operation)) return;
-        const { actorId, content } = receipt.value;
+        const { actorId, familyId, content } = receipt.value;
         const expiresAt = Math.min(receipt.expiresAt, previous?.expiresAt ?? Infinity);
-        if (!live(expiresAt) || (previous && previous.actorId !== actorId) ||
+        if (!live(expiresAt) || (previous && (previous.actorId !== actorId || previous.familyId !== familyId)) ||
             content.kind !== readers.target.kind ||
             (content.kind === "list" && content.page.actorId !== actorId) ||
             (content.kind === "detail" && (readers.target.kind !== "detail" ||
@@ -94,7 +94,7 @@ export function createOrderView(readers: Readers, publish: (state: OrderView) =>
           combined = { kind: "list", page: { ...next, orders: [...prior.orders, ...next.orders] } };
         }
         work = undefined;
-        show({ kind: "ready", actorId, content: combined, expiresAt, busy: false });
+        show({ kind: "ready", actorId, ...(familyId === undefined ? {} : { familyId }), content: combined, expiresAt, busy: false });
       } catch {
         if (current(operation)) hide({ kind: "unavailable" });
       }
@@ -106,10 +106,10 @@ export function createOrderView(readers: Readers, publish: (state: OrderView) =>
     if (!ready(previous) || work) return;
     const operation = start("verify");
     try {
-      const verified = await readers.verify(operation.controller.signal, previous.actorId);
+      const verified = await readers.verify(operation.controller.signal, previous.actorId, previous.familyId);
       if (!current(operation)) return;
       const expiresAt = Math.min(previous.expiresAt, Date.parse(verified.sessionExpiresAt));
-      if (verified.actorId !== previous.actorId || !live(expiresAt)) throw new Error("ORDER_SCOPE_INVALID");
+      if (verified.actorId !== previous.actorId || verified.familyId !== previous.familyId || !live(expiresAt)) throw new Error("ORDER_SCOPE_INVALID");
       // During verification, busy means exactly one continuation was requested.
       // No request escapes a failed check, expiry, refresh or retired scope.
       const continuePage = state.kind === "ready" && state.busy;

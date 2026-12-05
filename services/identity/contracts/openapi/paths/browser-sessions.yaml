@@ -7,7 +7,7 @@ paths:
       parameters:
         - {name: X-Bthwani-Session, in: header, required: true, schema: {type: string, const: "1"}}
         - {name: X-Session-Context, in: header, required: true, schema: {type: string}}
-        - {name: X-Bthwani-Owner-Operation, in: header, required: true, description: Exact role-bound DSH operation. Cart operations require Customer; Captain standing requires Captain; notification operations admit Customer or Captain., schema: {type: string, enum: [listCurrentCustomerCarts, getCurrentCustomerCart, estimateCurrentCustomerCartMerchandise, replaceCurrentCustomerCart, listCurrentCustomerCheckoutIntents, readCurrentCustomerCheckoutIntent, recordCurrentCustomerCheckoutIntent, getCurrentCaptainStanding, listCurrentActorNotifications, markCurrentActorNotificationRead]}}
+        - {name: X-Bthwani-Owner-Operation, in: header, required: true, description: Exact role-bound DSH operation. Cart and Order read operations require Customer; Captain standing requires Captain; notification operations admit Customer or Captain., schema: {type: string, enum: [listCurrentCustomerCarts, getCurrentCustomerCart, estimateCurrentCustomerCartMerchandise, replaceCurrentCustomerCart, listCurrentCustomerCheckoutIntents, readCurrentCustomerCheckoutIntent, recordCurrentCustomerCheckoutIntent, listCurrentCustomerOrders, readOrderPreparation, getCurrentCaptainStanding, listCurrentActorNotifications, markCurrentActorNotificationRead]}}
       responses:
         '200':
           description: Short-lived opaque grant for the requested DSH operation. Keep it only in memory.
@@ -84,7 +84,7 @@ paths:
       description: Resolves the role- and operation-bound DSH grant. The server transport requires the grant in a single Authorization Bearer header and checks the current family before returning the principal.
       security: [{"BrowserOwnerGrant":[]}]
       parameters:
-        - {name: X-Bthwani-Owner-Operation, in: header, required: true, description: Exact role-bound DSH operation. Cart operations require Customer; Captain standing requires Captain; notification operations admit Customer or Captain., schema: {type: string, enum: [listCurrentCustomerCarts, getCurrentCustomerCart, estimateCurrentCustomerCartMerchandise, replaceCurrentCustomerCart, listCurrentCustomerCheckoutIntents, readCurrentCustomerCheckoutIntent, recordCurrentCustomerCheckoutIntent, getCurrentCaptainStanding, listCurrentActorNotifications, markCurrentActorNotificationRead]}}
+        - {name: X-Bthwani-Owner-Operation, in: header, required: true, description: Exact role-bound DSH operation. Cart and Order read operations require Customer; Captain standing requires Captain; notification operations admit Customer or Captain., schema: {type: string, enum: [listCurrentCustomerCarts, getCurrentCustomerCart, estimateCurrentCustomerCartMerchandise, replaceCurrentCustomerCart, listCurrentCustomerCheckoutIntents, readCurrentCustomerCheckoutIntent, recordCurrentCustomerCheckoutIntent, listCurrentCustomerOrders, readOrderPreparation, getCurrentCaptainStanding, listCurrentActorNotifications, markCurrentActorNotificationRead]}}
       responses:
         '200':
           description: Current actor, role and earliest expiry.

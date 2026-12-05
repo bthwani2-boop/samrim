@@ -31,6 +31,8 @@ const browserOwnerOperations = {
   listCurrentCustomerCheckoutIntents: ["customer"],
   readCurrentCustomerCheckoutIntent: ["customer"],
   recordCurrentCustomerCheckoutIntent: ["customer"],
+  listCurrentCustomerOrders: ["customer"],
+  readOrderPreparation: ["customer"],
   getCurrentCaptainStanding: ["captain"],
   listCurrentActorNotifications: ["customer", "captain"],
   markCurrentActorNotificationRead: ["customer", "captain"],
