@@ -373,6 +373,21 @@ func TestIsolatedRealIdentityAndDshAvailability(t *testing.T) {
 	if status, _ := request(http.MethodGet, tokenOperator, nil); status != http.StatusForbidden {
 		t.Fatalf("platform_policies grant revived revoked operations scope: %d", status)
 	}
+	// The current city limit must constrain the actual Merchant command, not
+	// just the Operator policy read. Reject values once allowed by v1.
+	for _, overLimit := range []map[string]any{
+		{"operationId": "joined-prep-denied-" + suffix, "expectedVersion": 2, "weekly": []map[string]int{{"weekday": 1, "opens": 600, "closes": 1200}}, "preparationMinutes": 61, "reason": "Synthetic former preparation bound"},
+		{"operationId": "joined-pause-denied-" + suffix, "expectedVersion": 2, "weekly": []map[string]int{{"weekday": 1, "opens": 600, "closes": 1200}}, "preparationMinutes": 20, "pausedUntil": time.Now().UTC().Add(2800 * time.Second).Format(time.RFC3339), "reason": "Synthetic former pause bound"},
+	} {
+		wire, e := json.Marshal(overLimit)
+		if e != nil {
+			t.Fatal(e)
+		}
+		if code, data := request(http.MethodPatch, tokenA, wire); code != http.StatusBadRequest || !bytes.Contains(data, []byte("INVALID_OPERATIONAL_CHANGE")) {
+			t.Fatalf("new city limit not enforced by Merchant owner: %d %s", code, data)
+		}
+	}
+	assertOtherPoliciesRevoked := verifyJoinedCityPolicies(t, ctx, db, dshSchema, city, operator, tokenOperator, tokenB, tokenCustomer, identity, grants, cityPolicyServer)
 	if _, err = identityDB.ExecContext(ctx, "UPDATE "+identitySchema+".operator_permissions SET state='REVOKED' WHERE actor_id=$1 AND permission='platform_policies'", operator); err != nil {
 		t.Fatal(err)
 	}
@@ -385,6 +400,7 @@ func TestIsolatedRealIdentityAndDshAvailability(t *testing.T) {
 	if code, _ := writeCityPolicy(tokenOperator, city, "a02-policy-denied-"+suffix, 2, 2700, 60); code != http.StatusForbidden {
 		t.Fatalf("revoked platform_policies grant still changed DSH city policy: %d", code)
 	}
+	assertOtherPoliciesRevoked()
 	if _, err = identityDB.ExecContext(ctx, "UPDATE "+identitySchema+".auth_sessions SET revoked_at=now() WHERE token_digest=$1", digestA); err != nil {
 		t.Fatal(err)
 	}
@@ -792,4 +808,224 @@ func verifyVerticalLifecycle(t *testing.T, ctx context.Context, db, identityDB *
 	}
 	t.Log("DSH_SHARED_CATALOG_AUTHORITY_PASS real_identity=true real_postgres=true inactive_product=yes replay=yes revoked_read_and_write_denied=yes")
 	t.Log("DSH_VERTICAL_LIFECYCLE_PASS real_identity=true real_postgres=true exact_replay=true permission_revocation=true")
+}
+
+// Exercise the same policy grant across every admitted policy family, and
+// observe the resulting Store admission through the original Merchant owner.
+// The caller revokes the grant using the existing isolated Identity fixture;
+// the returned assertion checks the still-running owner routes after revocation.
+func verifyJoinedCityPolicies(t *testing.T, ctx context.Context, db *sql.DB, schema, city, operator, operatorToken, merchantToken, customerToken string, identity IdentitySessions, grants *PostgresStoreGrants, cityServer *httptest.Server) func() {
+	t.Helper()
+	registrar, err := NewMerchantStoreRegistrar(identity, grants)
+	if err != nil {
+		t.Fatal(err)
+	}
+	operatorHandler, err := NewStoreRegistrationPolicyHandler(registrar)
+	if err != nil {
+		t.Fatal(err)
+	}
+	routes := http.NewServeMux()
+	routes.Handle("/v1/operators/", operatorHandler)
+	routes.Handle("/", NewMerchantRegistrationHandler(registrar))
+	registration := httptest.NewServer(routes)
+	t.Cleanup(registration.Close)
+	call := func(server *httptest.Server, method, path, token string, payload any, want int) []byte {
+		t.Helper()
+		var body io.Reader
+		if payload != nil {
+			wire, err := json.Marshal(payload)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body = bytes.NewReader(wire)
+		}
+		req, err := http.NewRequestWithContext(ctx, method, server.URL+path, body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		if payload != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		res, err := server.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		data, err := io.ReadAll(res.Body)
+		if err != nil || res.StatusCode != want || res.Header.Get("Cache-Control") != "no-store" {
+			t.Fatalf("%s %s got %d want %d: %s (%v)", method, path, res.StatusCode, want, data, err)
+		}
+		return data
+	}
+	base := "/v1/operators/cities/" + city
+	delivery := base + "/delivery-policy"
+	preview := map[string]any{"expectedVersion": 0, "radiusMetres": 10000, "distanceMetres": 2001, "distanceBands": []map[string]any{{"upToMeters": 2000, "ratePerKmMinor": 300}, {"upToMeters": nil, "ratePerKmMinor": 200}}}
+	deliveryCommand := map[string]any{"operationId": "joined-delivery-001", "expectedVersion": 0, "radiusMetres": 10000, "distanceBands": preview["distanceBands"], "reason": "Reviewed isolated tariff"}
+	type endpoint struct {
+		server  *httptest.Server
+		path    string
+		command any
+	}
+	endpoints := []endpoint{{cityServer, delivery, deliveryCommand}}
+	for _, relation := range []string{"DIRECT", "MARKETPLACE"} {
+		fulfillment := base + "/fulfillment-policy/" + relation
+		modeCommand := map[string]any{"operationId": "joined-modes-" + relation, "expectedVersion": 0, "allowedModes": []string{"BTHWANI_CAPTAIN", "PARTNER_CAPTAIN", "CUSTOMER_PICKUP"}, "reason": "Reviewed isolated modes"}
+		admission := base + "/store-registration-policy/" + relation
+		change := StoreRegistrationPolicyChange{OperationID: "joined-admission-" + relation, Enabled: true, TermsVersion: "joined-terms-v1", TermsText: "Synthetic registration terms", Reason: "Reviewed isolated admission"}
+		endpoints = append(endpoints, endpoint{cityServer, fulfillment, modeCommand}, endpoint{registration, admission, change})
+	}
+	assertDenied := func(token string, want int) {
+		t.Helper()
+		for _, route := range endpoints {
+			call(route.server, "GET", route.path, token, nil, want)
+			call(route.server, "PATCH", route.path, token, route.command, want)
+		}
+		for _, relation := range []string{"DIRECT", "MARKETPLACE"} {
+			call(registration, "GET", base+"/store-registration-policy/"+relation+"/history", token, nil, want)
+		}
+		call(cityServer, "POST", delivery+"/preview", token, preview, want)
+	}
+	assertDenied("", 401)
+	assertDenied(merchantToken, 403)
+	assertDenied(customerToken, 403)
+
+	var absence map[string]any
+	if err := json.Unmarshal(call(cityServer, "GET", delivery, operatorToken, nil, 200), &absence); err != nil || len(absence) != 2 || absence["cityId"] != city || absence["version"] != float64(0) {
+		t.Fatalf("delivery absence %v %v", absence, err)
+	}
+	var estimate struct {
+		CityID  string `json:"cityId"`
+		Version int64  `json:"version"`
+		Fee     string `json:"feeYer"`
+		Payable *bool  `json:"payable"`
+	}
+	if err := json.Unmarshal(call(cityServer, "POST", delivery+"/preview", operatorToken, preview, 200), &estimate); err != nil || estimate.CityID != city || estimate.Version != 0 || estimate.Fee != "601" || estimate.Payable == nil || *estimate.Payable {
+		t.Fatalf("nonpayable preview %v %v", estimate, err)
+	}
+	var deliveryReceipt struct {
+		Policy CityDeliveryPolicy `json:"policy"`
+		Replay bool               `json:"replay"`
+	}
+	if err := json.Unmarshal(call(cityServer, "PATCH", delivery, operatorToken, deliveryCommand, 200), &deliveryReceipt); err != nil || deliveryReceipt.Replay || deliveryReceipt.Policy.Version != 1 || deliveryReceipt.Policy.RadiusMetres != 10000 || deliveryReceipt.Policy.CityID != city || len(deliveryReceipt.Policy.DistanceBands) != 2 {
+		t.Fatalf("delivery write %v %v", deliveryReceipt, err)
+	}
+	var deliveryRead CityDeliveryPolicy
+	if err := json.Unmarshal(call(cityServer, "GET", delivery, operatorToken, nil, 200), &deliveryRead); err != nil || !matchesDeliveryChange(deliveryRead, city, 0, 10000, deliveryReceipt.Policy.DistanceBands) || !deliveryRead.UpdatedAt.Equal(deliveryReceipt.Policy.UpdatedAt) {
+		t.Fatalf("delivery readback %v %v", deliveryRead, err)
+	}
+	call(cityServer, "POST", delivery+"/preview", operatorToken, preview, 409)
+	for _, relation := range []string{"DIRECT", "MARKETPLACE"} {
+		fulfillment := base + "/fulfillment-policy/" + relation
+		var current CityFulfillmentPolicy
+		if err := json.Unmarshal(call(cityServer, "GET", fulfillment, operatorToken, nil, 200), &current); err != nil || current.CityID != city || current.Relation != relation || current.Version != 0 || current.AllowedModes == nil || len(current.AllowedModes) != 0 {
+			t.Fatalf("fulfillment absence %v %v", current, err)
+		}
+		var modeCommand any
+		var admissionCommand StoreRegistrationPolicyChange
+		admission := base + "/store-registration-policy/" + relation
+		for _, route := range endpoints {
+			if route.path == fulfillment {
+				modeCommand = route.command
+			}
+			if route.path == admission {
+				admissionCommand = route.command.(StoreRegistrationPolicyChange)
+			}
+		}
+		var modeReceipt struct {
+			Policy CityFulfillmentPolicy `json:"policy"`
+			Replay bool                  `json:"replay"`
+		}
+		if err := json.Unmarshal(call(cityServer, "PATCH", fulfillment, operatorToken, modeCommand, 200), &modeReceipt); err != nil || modeReceipt.Replay || modeReceipt.Policy.Version != 1 || modeReceipt.Policy.CityID != city || modeReceipt.Policy.Relation != relation || modeReceipt.Policy.ChangedByActor != operator || len(modeReceipt.Policy.AllowedModes) != 3 {
+			t.Fatalf("mode receipt %v %v", modeReceipt, err)
+		}
+		if err := json.Unmarshal(call(cityServer, "GET", fulfillment, operatorToken, nil, 200), &current); err != nil || current.Version != 1 || !matchesFulfillmentChange(current, operator, city, relation, 0, modeReceipt.Policy.AllowedModes, modeReceipt.Policy.Reason) || !current.UpdatedAt.Equal(*modeReceipt.Policy.UpdatedAt) {
+			t.Fatalf("mode readback %v %v", current, err)
+		}
+		options := func(want int64) {
+			t.Helper()
+			var got MerchantRegistrationOptions
+			if err := json.Unmarshal(call(registration, "GET", "/v1/stores/registration-options", merchantToken, nil, 200), &got); err != nil {
+				t.Fatal(err)
+			}
+			var matches int
+			for _, choice := range got.Choices {
+				if choice.CityID == city && choice.Relation == relation {
+					matches++
+					if want == 0 || choice.PolicyVersion != want || choice.TermsVersion != admissionCommand.TermsVersion || choice.TermsText != admissionCommand.TermsText {
+						t.Fatalf("incorrect Merchant admission %v", choice)
+					}
+				}
+			}
+			if (want == 0 && matches != 0) || (want > 0 && matches != 1) {
+				t.Fatalf("Merchant options count %d version %d", matches, want)
+			}
+		}
+		options(0)
+		input := merchantRegisterFixture()
+		input.CityID, input.Relation, input.OperationID, input.TermsVersion = city, relation, "joined-register-"+relation, admissionCommand.TermsVersion
+		if data := call(registration, "POST", "/v1/stores", merchantToken, input, 403); !bytes.Contains(data, []byte("STORE_REGISTRATION_CLOSED")) {
+			t.Fatalf("unconfigured policy rejection: %s", data)
+		}
+		var receipt StoreRegistrationPolicyResult
+		if err := json.Unmarshal(call(registration, "PATCH", admission, operatorToken, admissionCommand, 200), &receipt); err != nil || receipt.Replay || receipt.Policy.CityID != city || receipt.Policy.Relation != relation || receipt.Policy.Version != 1 || !receipt.Policy.Enabled || receipt.Policy.ChangedByActor != operator {
+			t.Fatalf("admission receipt %v %v", receipt, err)
+		}
+		options(1)
+		var registered MerchantRegistrationResult
+		if err := json.Unmarshal(call(registration, "POST", "/v1/stores", merchantToken, input, 201), &registered); err != nil || registered.Replay || registered.Store.ID == "" || registered.Store.Published || registered.Store.Relation != relation {
+			t.Fatalf("Merchant registration %v %v", registered, err)
+		}
+		disabled := admissionCommand
+		disabled.OperationID, disabled.ExpectedVersion, disabled.Enabled, disabled.Reason = "joined-closed-"+relation, 1, false, "Reviewed closure"
+		if err := json.Unmarshal(call(registration, "PATCH", admission, operatorToken, disabled, 200), &receipt); err != nil || receipt.Policy.Version != 2 || receipt.Policy.Enabled {
+			t.Fatalf("closure receipt %v %v", receipt, err)
+		}
+		options(0)
+		newInput := input
+		newInput.OperationID = "joined-denied-" + relation
+		if data := call(registration, "POST", "/v1/stores", merchantToken, newInput, 403); !bytes.Contains(data, []byte("STORE_REGISTRATION_CLOSED")) {
+			t.Fatalf("closed policy rejection: %s", data)
+		}
+		var replay MerchantRegistrationResult
+		if err := json.Unmarshal(call(registration, "POST", "/v1/stores", merchantToken, input, 200), &replay); err != nil || !replay.Replay || replay.Store.ID != registered.Store.ID {
+			t.Fatalf("closed admission lost original receipt %v %v", replay, err)
+		}
+		reopened := admissionCommand
+		reopened.OperationID, reopened.ExpectedVersion = "joined-reopened-"+relation, 2
+		if err := json.Unmarshal(call(registration, "PATCH", admission, operatorToken, reopened, 200), &receipt); err != nil || receipt.Policy.Version != 3 || !receipt.Policy.Enabled {
+			t.Fatalf("reopening receipt %v %v", receipt, err)
+		}
+		options(3)
+		if data := call(registration, "POST", "/v1/stores", merchantToken, newInput, 409); !bytes.Contains(data, []byte("STORE_REGISTRATION_POLICY_CHANGED")) {
+			t.Fatalf("stale registration consent rejection: %s", data)
+		}
+		var history StoreRegistrationPolicyHistoryPage
+		if err := json.Unmarshal(call(registration, "GET", admission+"/history?limit=2", operatorToken, nil, 200), &history); err != nil || history.CityID != city || history.Relation != relation || history.NextBeforeVersion != "2" || len(history.Entries) != 2 || history.Entries[0].Version != 3 || !history.Entries[0].Enabled || history.Entries[1].Version != 2 || history.Entries[1].Enabled {
+			t.Fatalf("scoped history %v %v", history, err)
+		}
+		if err := json.Unmarshal(call(registration, "GET", admission+"/history?limit=2&beforeVersion=2", operatorToken, nil, 200), &history); err != nil || history.CityID != city || history.Relation != relation || len(history.Entries) != 1 || history.Entries[0].Version != 1 || history.NextBeforeVersion != "" {
+			t.Fatalf("older scoped history %v %v", history, err)
+		}
+		var durable int
+		if err := db.QueryRowContext(ctx, "SELECT count(*) FROM "+schema+".stores WHERE id=$1 AND city_id=$2 AND relation=$3 AND NOT published", registered.Store.ID, city, relation).Scan(&durable); err != nil || durable != 1 {
+			t.Fatalf("registration changed existing Store or failed persistence %d %v", durable, err)
+		}
+	}
+	assertDurable := func() {
+		t.Helper()
+		var deliveryRows, modeRows, admissionRows, storeRows int
+		if err := db.QueryRowContext(ctx, "SELECT (SELECT count(*) FROM "+schema+".service_city_delivery_policy_commands WHERE city_id=$1), (SELECT count(*) FROM "+schema+".city_fulfillment_policy_versions WHERE city_id=$1), (SELECT count(*) FROM "+schema+".store_registration_policy_commands WHERE city_id=$1), (SELECT count(*) FROM "+schema+".stores WHERE city_id=$1)", city).Scan(&deliveryRows, &modeRows, &admissionRows, &storeRows); err != nil || deliveryRows != 1 || modeRows != 2 || admissionRows != 6 || storeRows != 3 {
+			t.Fatalf("durable policy/Store counts %d %d %d %d %v", deliveryRows, modeRows, admissionRows, storeRows, err)
+		}
+	}
+	assertDurable()
+	return func() {
+		t.Helper()
+		assertDenied(operatorToken, 403)
+		assertDurable()
+		t.Log("DSH_JOINED_CITY_POLICIES_PASS real_identity=true real_postgres=true delivery_preview=true fulfillment_relations=true registration_effect=true scoped_history=true revoked_all_routes=true")
+	}
 }
