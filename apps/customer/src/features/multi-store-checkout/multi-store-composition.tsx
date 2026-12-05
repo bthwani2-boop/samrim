@@ -23,12 +23,11 @@ const messages: Record<CompositionRecovery["kind"], string> = {
 };
 type Action = { kind: "directory"; store: string; after?: string | undefined } | { kind: "record" | "recover" };
 
-export default function MultiStoreComposition({ page, familyId, current, admitExpiry, onSignedOut, selected, onSelect, readOnly = false }: Readonly<{
+export default function MultiStoreComposition({ page, familyId, current, admitExpiry, onSignedOut, selected, onSelect }: Readonly<{
   page: CustomerCartDirectory; current: () => boolean; admitExpiry: (expiresAt: number) => boolean; onSignedOut: () => void;
   familyId: string | undefined;
   selected: ReadonlyMap<string, CustomerCheckoutIntentReceipt>;
   onSelect: (selection: ReadonlyMap<string, CustomerCheckoutIntentReceipt>) => void;
-  readOnly?: boolean;
 }>) {
   const { theme } = useMobileAppearance();
   const active = useRef<AbortController | null>(null);
@@ -47,7 +46,7 @@ export default function MultiStoreComposition({ page, familyId, current, admitEx
   }
 
   function remove(storeId: string) {
-    if (readOnly || active.current || !current()) return;
+    if (active.current || !current()) return;
     const next = new Map(selected);
     next.delete(storeId);
     onSelect(next);
@@ -55,7 +54,7 @@ export default function MultiStoreComposition({ page, familyId, current, admitEx
   }
 
   async function run(action: Action) {
-    if ((readOnly && action.kind !== "directory") || active.current || !current()) return;
+    if (active.current || !current()) return;
     const controller = new AbortController();
     active.current = controller;
     const signal = controller.signal;
@@ -105,16 +104,13 @@ export default function MultiStoreComposition({ page, familyId, current, admitEx
         </Link>
         {cart.storeName ? <Pressable accessibilityRole="button" disabled={!canChoose} accessibilityState={{ disabled: !canChoose }}
           style={button} onPress={() => void run({ kind: "directory", store: cart.storeId })}>
-          <Text style={{ color: theme.interactiveText }}>{readOnly ? "عرض محاولات الشراء المحفوظة" : choice ? "تغيير المحاولة المختارة" : "اختيار محاولة شراء محفوظة"}</Text>
+          <Text style={{ color: theme.interactiveText }}>{choice ? "تغيير المحاولة المختارة" : "اختيار محاولة شراء محفوظة"}</Text>
         </Pressable> : null}
         {choice ? <Text style={{ color: theme.colorSecondary }}>المحاولة المختارة من نسخة السلة {choice.cartVersion}</Text> : null}
         {directoryError === cart.storeId ? <Text accessibilityRole="alert" style={{ color: theme.warningText }}>تعذّر تحميل محاولات هذا المتجر.</Text> : null}
         {directory?.storeId === cart.storeId ? <View style={{ gap: 8 }}>
           {directory.intents.length === 0 ? <Text style={{ color: theme.colorSecondary }}>لا توجد محاولات شراء محفوظة لهذا المتجر.</Text> : null}
-          {directory.intents.map(receipt => readOnly ? <View key={receipt.checkoutId} style={button}>
-            <Text style={{ color: theme.color }}>محاولة من نسخة السلة {receipt.cartVersion}</Text>
-            <Text style={{ color: theme.colorSecondary }}>{receipt.checkoutId}</Text>
-          </View> : <Pressable key={receipt.checkoutId} accessibilityRole="button" style={button} onPress={() => select(receipt)}>
+          {directory.intents.map(receipt => <Pressable key={receipt.checkoutId} accessibilityRole="button" style={button} onPress={() => select(receipt)}>
             <Text style={{ color: theme.interactiveText }}>اختيار المحاولة من نسخة السلة {receipt.cartVersion}</Text>
             <Text style={{ color: theme.colorSecondary }}>{receipt.checkoutId}</Text>
           </Pressable>)}
@@ -125,7 +121,6 @@ export default function MultiStoreComposition({ page, familyId, current, admitEx
         </View> : null}
       </View>;
     })}
-    {!readOnly ? <>
     {selected.size > 0 ? <View style={{ gap: 6 }}>
       <Text accessibilityRole="header" style={{ color: theme.color }}>المحاولات المختارة ({selected.size} من {checkoutCompositionMaxChildren})</Text>
       {Array.from(selected.values(), receipt => <Pressable key={receipt.checkoutId} accessibilityRole="button" disabled={busy}
@@ -154,6 +149,5 @@ export default function MultiStoreComposition({ page, familyId, current, admitEx
         </View>;
       })}
     </View> : null}
-    </> : null}
   </View>;
 }

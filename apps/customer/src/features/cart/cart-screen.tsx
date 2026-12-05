@@ -8,7 +8,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { formatExactYer } from "../../components/format-exact-yer";
 import { previewLineSubtotalYer, summarizeCartPreview } from "./cart-preview";
 import type { CartDisplayScope } from "./cart-session";
-import { type CartReadState, cartCheckoutAvailable, readVerifiedCart, readVerifiedCartMerchandiseEstimate, replaceVerifiedCart } from "./cart-transport";
+import { type CartReadState, readVerifiedCart, readVerifiedCartMerchandiseEstimate, replaceVerifiedCart } from "./cart-transport";
 import { useCartForeground } from "./use-cart-foreground";
 
 export default function CartScreen() {
@@ -323,7 +323,7 @@ export default function CartScreen() {
         {view?.kind === "signed-out" ? <Link href={{ pathname: "/login", params: { returnTo: "/cart/[storeId]", storeId } }} style={{ color: theme.interactiveText }}>
           الانتقال إلى الحساب
         </Link> : null}
-        {cartCheckoutAvailable() && view?.kind === "ready" && view.cart.lines.length > 0 &&
+        {view?.kind === "ready" && view.cart.lines.length > 0 &&
           !busy && !pending ? (
             <Link href={{ pathname: "/checkout", params: { storeId } }}
               style={{ color: theme.interactiveText }}>

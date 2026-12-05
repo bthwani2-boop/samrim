@@ -1,11 +1,10 @@
-import { type CustomerCartDirectory, customerCartDirectoryMaxBytes, DshPublicError, createBrowserCustomerCommerce, parseCustomerCartDirectory } from "@bthwani/dsh";
+import { type CustomerCartDirectory, createBrowserCustomerCommerce, customerCartDirectoryMaxBytes, DshPublicError, parseCustomerCartDirectory } from "@bthwani/dsh";
 import { discardResponse, readBoundedJSON } from "@bthwani/http-json";
 import { IdentityClientError } from "@bthwani/identity";
 import { directCustomerOwnerOrigins, directCustomerSession, readCustomerAdmission, usesDirectCustomerSession } from "../access/customer-session-transport.web.ts";
 import { createCartDirectoryTransport } from "./cart-directory-session.ts";
 
 export const cartDirectoryConfigured = true;
-export const cartDirectoryReadOnly = usesDirectCustomerSession;
 
 export const { verifyCartDirectorySession, readVerifiedCartDirectory } = createCartDirectoryTransport(
   async (signal, actor, familyId, renew) => {

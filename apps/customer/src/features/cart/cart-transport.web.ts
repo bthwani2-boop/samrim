@@ -51,8 +51,6 @@ async function transition<T>(session: VerifiedIdentitySession, request: Promise<
   return { value, expiresAt };
 }
 
-export const cartCheckoutAvailable = () => !usesDirectCustomerSession();
-
 export const { readVerifiedCart, readVerifiedCartMerchandiseEstimate, replaceVerifiedCart } = createCartTransport({
   async admit(signal, expected, renew = false) {
     if (!expected) return readCustomerAdmission(signal);

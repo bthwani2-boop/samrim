@@ -5,7 +5,7 @@ import { Link, useFocusEffect } from "expo-router";
 import { useCallback, useRef, useState } from "react";
 import { AppState, Platform, Pressable, ScrollView, Text } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { cartDirectoryConfigured, cartDirectoryReadOnly, readVerifiedCartDirectory, verifyCartDirectorySession } from "../cart/cart-directory-transport";
+import { cartDirectoryConfigured, readVerifiedCartDirectory, verifyCartDirectorySession } from "../cart/cart-directory-transport";
 import MultiStoreComposition from "./multi-store-composition";
 
 type Context = { after: string | undefined; actor: string | undefined; familyId: string | undefined };
@@ -52,11 +52,11 @@ function newReadLease(): ReadLease {
   };
 }
 
-/** Read-only DSH cart directory. A page is visible only under its current verified owner lease. */
+/** Cart directory and saved checkout attempts under the current verified DSH lease. */
 export default function MultiStoreCheckoutScreen() {
   const { theme } = useMobileAppearance();
   const [state, setState] = useState<State>({ kind: "hidden" });
-  const [selection, setSelection] = useState<{ actorId: string; expiresAt: number; receipts: ReadonlyMap<string, CustomerCheckoutIntentReceipt> } | null>(null);
+  const [selection, setSelection] = useState<{ actorId: string; familyId: string | undefined; expiresAt: number; receipts: ReadonlyMap<string, CustomerCheckoutIntentReceipt> } | null>(null);
   const current = useRef<State>({ kind: "hidden" });
   const active = useRef<ReadLease | null>(null);
   const focused = useRef(false);
@@ -121,7 +121,7 @@ export default function MultiStoreCheckoutScreen() {
 
     void readVerifiedCartDirectory(signal, after, actor, familyId).then(result => {
       if (!canPublish()) return;
-      if (actor !== undefined && result.value.actorId !== actor) {
+      if (actor !== undefined && (result.value.actorId !== actor || result.familyId !== familyId)) {
         expired();
         return;
       }
@@ -227,11 +227,14 @@ export default function MultiStoreCheckoutScreen() {
           </Text>
         ) : state.kind === "ready" ? <>
           {state.page.carts.length === 0 ? <Text accessibilityLiveRegion="polite" style={{ color: theme.color }}>لا توجد سلال محفوظة في هذه الصفحة.</Text> : null}
-          <MultiStoreComposition page={state.page} familyId={state.familyId} current={currentReady} readOnly={cartDirectoryReadOnly()}
-            selected={selection?.actorId === state.page.actorId && selection.expiresAt > Date.now() ? selection.receipts : emptySelection}
+          <MultiStoreComposition page={state.page} familyId={state.familyId} current={currentReady}
+            selected={selection?.actorId === state.page.actorId && selection.familyId === state.familyId && selection.expiresAt > Date.now()
+              ? selection.receipts : emptySelection}
             onSelect={receipts => {
               const lease = active.current;
-              if (lease && currentReady()) setSelection({ actorId: state.page.actorId, receipts, expiresAt: lease.expiresAt });
+              if (lease && currentReady()) {
+                setSelection({ actorId: state.page.actorId, familyId: state.familyId, receipts, expiresAt: lease.expiresAt });
+              }
             }}
             admitExpiry={expiresAt => currentReady() && active.current?.admitExpiry(expiresAt) === true}
             onSignedOut={() => { if (currentReady()) { stop(); setSelection(null); publish({ kind: "signed-out" }); } }} />
