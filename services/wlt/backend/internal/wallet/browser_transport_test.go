@@ -91,10 +91,37 @@ func TestBrowserTransportDenials(t *testing.T) {
 }
 
 func TestBrowserOriginsRejectNoncanonicalConfiguration(t *testing.T) {
-	for _, raw := range []string{"*", "null", "http://localhost:8081", "http://localhost:8082", "http://localhost:8083", "http://127.0.0.1:8081", "http://127.0.0.1:13000", "http://localhost:13001", "http://customer.bthwani.localhost:8081,http://customer.bthwani.localhost:8081", "https://example.invalid:8081", "http://example.invalid:8081", "http://localhost", "http://localhost:0", "http://localhost:80", "http://127.0.0.1:80", "http://localhost:65536", "http://localhost:08081", "http://localhost:8081/", "http://localhost:8081?", "http://localhost:8081#", "http://user@localhost:8081", "http://localhost:8081,http://localhost:8081", "http://localhost:8081,", " http://localhost:8081"} {
+	for _, raw := range []string{"*", "null", "http://localhost:8081", "http://localhost:8082", "http://localhost:8083", "http://127.0.0.1:8081", "http://127.0.0.1:13000", "http://localhost:13001", "http://customer.bthwani.localhost:8081,http://customer.bthwani.localhost:8081", "https://example.invalid:8081", "http://example.invalid:8081", "http://localhost", "http://localhost:0", "http://localhost:80", "http://127.0.0.1:80", "http://localhost:65536", "http://localhost:08081", "http://localhost:8081/", "http://localhost:8081?", "http://localhost:8081#", "http://user@localhost:8081", "http://localhost:8081,http://localhost:8081", "http://localhost:8081,", " http://localhost:8081",
+		"http://customer.bthwani.localhost:8081,http://customer.bthwani.localhost:9081", "http://merchant.bthwani.localhost:8082,http://merchant.bthwani.localhost:9082", "http://captain.bthwani.localhost:8083,http://captain.bthwani.localhost:9083"} {
 		if h, err := NewHandler(new(sql.DB), "http://127.0.0.1:3302", "http://127.0.0.1:8080", false, nil, raw, ""); err == nil || h != nil {
 			t.Errorf("admitted %q", raw)
 		}
+	}
+}
+
+func TestBrowserOriginsOneScopePerRole(t *testing.T) {
+	const all = "http://customer.bthwani.localhost:8081,http://merchant.bthwani.localhost:8082,http://captain.bthwani.localhost:8083,http://localhost:13000"
+	origins, err := parseBrowserOrigins(all)
+	if err != nil || len(origins) != 4 {
+		t.Fatalf("four-role admission: %v", err)
+	}
+	for _, c := range []struct {
+		origin string
+		role   browserOriginRole
+	}{
+		{"http://customer.bthwani.localhost:8081", browserCustomer}, {"http://merchant.bthwani.localhost:8082", browserMerchant}, {"http://captain.bthwani.localhost:8083", browserCaptain}, {"http://localhost:13000", browserOperator},
+	} {
+		if origins[c.origin] != c.role {
+			t.Fatalf("wrong role for %s", c.origin)
+		}
+	}
+	// A single alternate explicit development port remains valid. It must not
+	// create a second authority scope for the same role alongside the original.
+	if origins, err := parseBrowserOrigins("http://customer.bthwani.localhost:9081"); err != nil || origins["http://customer.bthwani.localhost:9081"] != browserCustomer {
+		t.Fatal("single explicit port rejected", err)
+	}
+	if origins, err := parseBrowserOrigins(""); err != nil || len(origins) != 0 {
+		t.Fatal("default denial changed", err)
 	}
 }
 

@@ -40,23 +40,28 @@ func classifyBrowserOrigin(u *url.URL) browserOriginRole {
 	}
 }
 
+// parseBrowserOrigins admits at most one explicit origin per browser role.
+// Identity issues one browser session scope per role; WLT cannot expand it
+// into additional role-equivalent application origins.
 func parseBrowserOrigins(raw string) (map[string]browserOriginRole, error) {
 	origins := make(map[string]browserOriginRole)
 	if raw == "" {
 		return origins, nil
 	}
+	roles := make(map[browserOriginRole]bool)
 	for _, origin := range strings.Split(raw, ",") {
 		u, err := url.Parse(origin)
 		if err != nil || u.Scheme != "http" || u.User != nil || u.Path != "" ||
-			u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.RawFragment != "" ||
-			u.Opaque != "" {
+			u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.RawFragment != "" || u.Opaque != "" {
 			return nil, errors.New("WLT browser origin rejected")
 		}
 		role := classifyBrowserOrigin(u)
 		port, err := strconv.ParseUint(u.Port(), 10, 16)
-		if err != nil || port == 0 || port == 80 || role == "" || origin != "http://"+u.Hostname()+":"+strconv.FormatUint(port, 10) || origins[origin] != "" {
+		if err != nil || port == 0 || port == 80 || role == "" ||
+			origin != "http://"+u.Hostname()+":"+strconv.FormatUint(port, 10) || roles[role] {
 			return nil, errors.New("WLT browser origin rejected")
 		}
+		roles[role] = true
 		origins[origin] = role
 	}
 	return origins, nil
