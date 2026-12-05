@@ -34,7 +34,7 @@ A role or scope rename is accepted only with all actual SQL constraints and appl
 | --- | --- |
 | Customer | Expo Android/iOS/Web; compact marketplace Store view and one full public Store Web presentation under a governed link |
 | Merchant | One Expo app for Store setup and self-management, across eligible Stores and both relations |
-| Captain | Expo availability, offers, assignment, delivery and own financial readback |
+| Captain | Expo availability, offers, assignment, delivery and authorized financial operations under [WLT owner access](architecture.md#cross-owner-consistency-and-boundaries) |
 | Operator | Next.js/Ant Design Control Panel for bounded policy, operations, finance, security and design authoring |
 | Marketing/site and technical providers | Presentation or technical adapters, never an additional actor authority or business database |
 
