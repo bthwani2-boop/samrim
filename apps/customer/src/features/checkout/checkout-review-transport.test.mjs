@@ -446,10 +446,11 @@ test("direct checkout review preserves the initiating family, exact conflicts an
   const verified = session();
   const expiresAt = Date.parse(verified.sessionExpiresAt);
   let current = family, changed = false, status = 200, body = review;
-  let dispatches = 0, refreshes = 0;
+  let dispatches = 0, refreshes = 0, observations = 0;
   t.mock.method(globalThis, "fetch", async (url, init) => {
     assert.ok(!url.startsWith("/api/"), "direct review used application relay");
     if (url === identity + "/v1/browser/sessions/current") {
+      observations++;
       return json({ enabled: true, session: verified, familyId: current, renewalRequired: current === replacement });
     }
     if (url === identity + "/v1/browser/sessions/refresh") {
@@ -471,6 +472,7 @@ test("direct checkout review preserves the initiating family, exact conflicts an
   });
   const read = () => readCheckoutReview(actorId, storeId, input, signal(), family);
   assert.deepEqual(await read(), { kind: "ready", review, expiresAt });
+  assert.equal(observations, 3, "the SDK performs the only observation after the DSH receipt");
   status = 409; body = { error: "CART_VERSION_CONFLICT" };
   assert.deepEqual(await read(), { kind: "conflict", code: "CART_VERSION_CONFLICT", expiresAt });
   assert.deepEqual(await readCheckoutReview(actorId, storeId, input, signal()), { kind: "signed-out" });

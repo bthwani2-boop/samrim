@@ -1,8 +1,8 @@
-import { createBrowserCustomerCommerce, type CustomerCheckoutReviewInput, parseCustomerCheckoutReview } from "@bthwani/dsh";
+import { type CustomerCheckoutReviewInput, createBrowserCustomerCommerce, parseCustomerCheckoutReview } from "@bthwani/dsh";
 import { discardResponse, readBoundedJSON } from "@bthwani/http-json";
 import { IdentityClientError, identitySessionExpiryMilliseconds } from "@bthwani/identity";
 import { directCustomerOwnerOrigins, directCustomerSession, readCustomerAdmission, usesDirectCustomerSession } from "../access/customer-session-transport.web.ts";
-import { checkoutReviewFailure, type CheckoutReviewOwnerOutcome, parseCheckoutReviewConflict, runCheckoutReview } from "./checkout-review-read.ts";
+import { type CheckoutReviewOwnerOutcome, checkoutReviewFailure, parseCheckoutReviewConflict, runCheckoutReview } from "./checkout-review-read.ts";
 
 function denied(error: unknown) {
   return error instanceof IdentityClientError &&
@@ -25,24 +25,22 @@ async function directReview(actor: string, familyId: string | undefined, store: 
     const initial = identitySessionExpiryMilliseconds(before.session.sessionExpiresAt);
     if (initial === null || initial <= Date.now()) return { kind: "signed-out" } as const;
     const { identity: identityOrigin, dsh } = directCustomerOwnerOrigins();
-    let outcome: CheckoutReviewOwnerOutcome;
-    let expiresAt = initial;
     try {
       const receipt = await createBrowserCustomerCommerce(identityOrigin, dsh, before.session).review(signal, store, submitted);
-      outcome = { kind: "ready", review: receipt.value };
-      expiresAt = Math.min(expiresAt, receipt.expiresAt);
+      signal.throwIfAborted();
+      return { kind: "ready", review: receipt.value, expiresAt: receipt.expiresAt } as const;
     } catch (error) {
-      outcome = checkoutReviewFailure(error);
+      const outcome = checkoutReviewFailure(error);
+      signal.throwIfAborted();
+      const after = await identity.observe(signal, family);
+      signal.throwIfAborted();
+      if (!after.enabled) return { kind: "unavailable" } as const;
+      if (!after.session) return { kind: "signed-out" } as const;
+      const expiry = identitySessionExpiryMilliseconds(after.session.sessionExpiresAt);
+      if (expiry === null || expiry <= Date.now()) return { kind: "signed-out" } as const;
+      if (after.renewalRequired || outcome.kind === "unavailable") return { kind: "unavailable" } as const;
+      return { ...outcome, expiresAt: Math.min(initial, expiry) };
     }
-    signal.throwIfAborted();
-    const after = await identity.observe(signal, family);
-    signal.throwIfAborted();
-    if (!after.enabled) return { kind: "unavailable" } as const;
-    if (!after.session) return { kind: "signed-out" } as const;
-    const expiry = identitySessionExpiryMilliseconds(after.session.sessionExpiresAt);
-    if (expiry === null || expiry <= Date.now()) return { kind: "signed-out" } as const;
-    if (after.renewalRequired || outcome.kind === "unavailable") return { kind: "unavailable" } as const;
-    return { ...outcome, expiresAt: Math.min(expiresAt, expiry) };
   } catch (error) {
     signal.throwIfAborted();
     if (denied(error)) return { kind: "signed-out" } as const;

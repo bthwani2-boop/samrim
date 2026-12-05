@@ -24,22 +24,21 @@ export const exchangeCheckoutComposition = createCompositionExchange(async (acto
       if (initial === null || initial <= Date.now()) return { kind: "signed-out" };
       const origins = directCustomerOwnerOrigins();
       const owner = createBrowserCustomerCommerce(origins.identity, origins.dsh, before.session);
-      let outcome;
-      let expiresAt = initial;
       try {
         const result = children ? await owner.recordComposition(signal, operation, children, dispatch)
           : await owner.readComposition(signal, operation);
-        outcome = { kind: "recorded", receipt: result.value } as const;
-        expiresAt = Math.min(expiresAt, result.expiresAt);
-      } catch (error) { outcome = compositionOwnerFailure(error); }
-      signal.throwIfAborted();
-      const after = await identity.observe(signal, family);
-      signal.throwIfAborted();
-      if (!after.enabled || after.renewalRequired) return { kind: "unavailable" };
-      if (!after.session) return { kind: "signed-out" };
-      const expiry = identitySessionExpiryMilliseconds(after.session.sessionExpiresAt);
-      if (expiry === null || expiry <= Date.now()) return { kind: "signed-out" };
-      return { outcome, expiresAt: Math.min(expiresAt, expiry) };
+        signal.throwIfAborted();
+        return { outcome: { kind: "recorded", receipt: result.value }, expiresAt: result.expiresAt };
+      } catch (error) {
+        signal.throwIfAborted();
+        const after = await identity.observe(signal, family);
+        signal.throwIfAborted();
+        if (!after.enabled || after.renewalRequired) return { kind: "unavailable" };
+        if (!after.session) return { kind: "signed-out" };
+        const expiry = identitySessionExpiryMilliseconds(after.session.sessionExpiresAt);
+        if (expiry === null || expiry <= Date.now()) return { kind: "signed-out" };
+        return { outcome: compositionOwnerFailure(error), expiresAt: Math.min(initial, expiry) };
+      }
     } catch (error) {
       signal.throwIfAborted();
       if (sessionChanged(error)) return { kind: "signed-out" };

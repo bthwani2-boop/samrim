@@ -262,11 +262,14 @@ test("direct composition uses one exact browser family and keeps replacement dur
   t.after(() => previous ? Object.defineProperty(globalThis, "location", previous) : Reflect.deleteProperty(globalThis, "location"));
   const principal = { actorId: actor, role: "customer", sessionExpiresAt: new Date(Date.now() + 120000).toISOString() };
   const calls = [];
-  let current = family, changeOnWrite = false;
+  let current = family, changeOnWrite = false, observations = 0;
   const json = (value, status = 200) => Response.json(value, { status, headers: { "Cache-Control": "no-store" } });
   t.mock.method(globalThis, "fetch", async (url, init) => {
     assert.ok(!url.startsWith("/api/"), "direct composition used an app relay");
-    if (url === identity + "current") return json({ enabled: true, renewalRequired: current === replacement, session: principal, familyId: current });
+    if (url === identity + "current") {
+      observations++;
+      return json({ enabled: true, renewalRequired: current === replacement, session: principal, familyId: current });
+    }
     if (url === identity + "owner-grant") {
       assert.equal(init.headers["X-Session-Context"], "customer:" + actor + ":" + family);
       const op = init.headers["X-Bthwani-Owner-Operation"];
@@ -287,6 +290,7 @@ test("direct composition uses one exact browser family and keeps replacement dur
   assert.deepEqual(await exchangeCheckoutComposition(actor, original, selected, signal), { kind: "signed-out" });
   assert.equal((await exchangeCheckoutComposition(actor, original, selected, signal, family)).kind, "recorded");
   assert.equal((await exchangeCheckoutComposition(actor, original, undefined, signal, family)).kind, "recorded");
+  assert.equal(observations, 6, "each receipt is settled only once by the SDK");
   current = replacement;
   assert.deepEqual(await exchangeCheckoutComposition(actor, original, undefined, signal, family), { kind: "signed-out" });
   current = family; changeOnWrite = true;
