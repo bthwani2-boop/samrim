@@ -230,7 +230,7 @@ async function main(args) {
     const routes = [
       ["/", 200, "دخول المشغّل"],
       ["/workspace", 200, "الوصول إلى هذه المساحة غير متاح"],
-      ["/health", 200, "واجهة لوحة التحكم متاحة. هذه الصفحة تفحص الواجهة فقط."],
+      ["/health", 404, "الصفحة غير موجودة"],
       ["/lab", 404, "الصفحة غير موجودة"],
       ["/nonexistent-operator-route", 404, "الصفحة غير موجودة"],
     ];
@@ -242,11 +242,11 @@ async function main(args) {
     }
     await verifyResponse(await requestSsr(base + "/", { signal: AbortSignal.timeout(7000) }),
       "/ repeated", 200, routes[0][2], development, seenNonces);
-    const forged = await requestSsr(base + "/health", {
+    const forged = await requestSsr(base + "/workspace", {
       signal: AbortSignal.timeout(7000),
       headers: { "x-nonce": "attacker-controlled", "Content-Security-Policy": "script-src 'unsafe-inline'" },
     });
-    const forgedNonce = await verifyResponse(forged, "/health forged request", 200, routes[2][2], development, seenNonces);
+    const forgedNonce = await verifyResponse(forged, "/workspace forged request", 200, routes[1][2], development, seenNonces);
     assert.notEqual(forgedNonce, "attacker-controlled", "client-supplied nonce was accepted");
     return "OPERATOR_" + (development ? "DEVELOPMENT" : "PRODUCTION") + "_HTTP_SMOKE_PASS routes=" + routes.length +
       " nonce_unique=" + seenNonces.size + " forged_header_rejected=true script_csp=enforced unsafe_eval=" +

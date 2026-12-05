@@ -14,11 +14,12 @@ test("Operator routes and the browser session endpoint fail closed on the produc
   await withOperatorHost(process.execPath, [nextCli, mode, "-H", "127.0.0.1", "-p", String(port)],
     { cwd: panel, env: { ...env } }, "http://127.0.0.1:" + port, async () => {
     const health = await fetch(`${base}/health`, { signal: AbortSignal.timeout(10000) });
-    assert.equal(health.status, 200);
-    assert.match(await health.text(), /href="\/"[^>]*>فتح لوحة تحكم بثواني<\/a>/);
+    assert.equal(health.status, 404);
+    assert.match(await health.text(), /الصفحة غير موجودة/);
     const entry = await fetch(`${base}/`, { signal: AbortSignal.timeout(10000) });
     assert.equal(entry.status, 200);
     const entryHtml = await entry.text();
+    assert.doesNotMatch(entryHtml, /href="\/health"/);
     assert.match(entryHtml, /تسجيل دخول المشغّلين غير متاح على هذه النسخة/);
     assert.doesNotMatch(entryHtml, /تسجيل الدخول بمفتاح المرور/);
     assert.doesNotMatch(entryHtml, /الأقسام الرئيسية \(تتطلب تسجيل الدخول\)|معاينة الأقسام غير المتاحة قبل الدخول|aria-label="تبويبات الوظائف"/);
@@ -38,7 +39,7 @@ test("Operator routes and the browser session endpoint fail closed on the produc
       assert.match(html, /الوصول إلى هذه المساحة غير متاح/, route);
       assert.match(html, /href="\/"[^>]*>فتح صفحة دخول المشغّل<\/a>/, route);
       assert.match(html, /aria-label="التنقل الرئيسي"/, route);
-      assert.match(html, /href="\/health"/, route);
+      assert.doesNotMatch(html, /href="\/health"/, route);
       assert.doesNotMatch(html, /href="\/(?:workspace|operations|catalog|finance|access|policies)"/, route);
       assert.doesNotMatch(html, /data-owner-readback="ready"/, route);
     }

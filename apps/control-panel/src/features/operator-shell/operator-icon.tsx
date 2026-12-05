@@ -3,7 +3,7 @@ import type { SVGProps } from "react";
 export type OperatorIconName =
   | "home" | "operations" | "captain" | "store" | "catalog" | "marketing"
   | "studio" | "finance" | "people" | "shield" | "bell" | "policy"
-  | "search" | "help" | "chevron" | "menu" | "close" | "arrow"
+  | "search" | "chevron" | "menu" | "close" | "arrow"
   | "activity" | "chart" | "check" | "clock" | "layers";
 
 // Shared presentation metadata for the same canonical workspace destinations.
@@ -38,7 +38,6 @@ export function OperatorIcon({ name, ...props }: SVGProps<SVGSVGElement> & { nam
     bell: <><path d="M18 8a6 6 0 0 0-12 0c0 7-3 8-3 9h18c0-1-3-2-3-9ZM10 21h4"/></>,
     policy: <><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h5"/></>,
     search: <><circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 5 5"/></>,
-    help: <><circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 1 1 4 2c-1.5 1-1.5 1.5-1.5 3M12 18h.01"/></>,
     chevron: <path d="m7 10 5 5 5-5"/>,
     menu: <path d="M4 7h16M4 12h16M4 17h16"/>,
     close: <path d="M5 5 19 19M19 5 5 19"/>,

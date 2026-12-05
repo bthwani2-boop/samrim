@@ -62,7 +62,7 @@ test("Passkey BFF preserves authoritative Identity rejection, never sets cookies
     owner.closeAllConnections();
   }));
   await withOperatorHost(process.execPath, [nextCli, mode, "-H", "127.0.0.1", "-p", "13000"], {
-    cwd: app, readinessPath: "/health", env: { ...env,
+    cwd: app, readinessPath: "/workspace", env: { ...env,
       BTHWANI_ISOLATED_TEST_MODE: "true",
       OPERATOR_ENABLE_ISOLATED_PASSKEY_BFF: "true",
       OPERATOR_ENABLE_ISOLATED_ROOT_BOOTSTRAP_BFF: "true",

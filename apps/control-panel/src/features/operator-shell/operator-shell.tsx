@@ -46,7 +46,7 @@ export default function OperatorShell({ children, verifiedGrants, originalOperat
   const hasWorkspace = permitted.length > 0;
   const publicLinks = [
     { href: "/", label: verifiedGrants === null ? "دخول المشغّل" : "الوصول إلى اللوحة" },
-    { href: "/health", label: "حالة الواجهة" },
+
   ];
   const activeEntry = pathname ? findWorkspaceEntry(pathname) : null;
   const activeHref = activeEntry?.href;
@@ -157,9 +157,6 @@ export default function OperatorShell({ children, verifiedGrants, originalOperat
               </div>
               <OperatorNavigationSearch entries={permitted} />
               <div className={styles.toolbarActions}>
-                <a href="/health" className={styles.headerIcon} aria-label="مساعدة وحالة الواجهة" title="مساعدة وحالة الواجهة">
-                  <OperatorIcon name="help" />
-                </a>
                 <details className={styles.operatorMenu}>
                   <summary aria-label="حساب المشغّل والمظهر">
                     <span className={styles.avatar}><OperatorIcon name="people" /></span>

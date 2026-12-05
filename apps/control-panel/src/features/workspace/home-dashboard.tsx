@@ -1,4 +1,4 @@
-import { Alert, Button, Card, Tag } from "antd";
+import { Alert, Card, Tag } from "antd";
 import type { ReactNode } from "react";
 import { OperatorIcon, workspaceEntryIcons } from "../operator-shell/operator-icon";
 import { type OperatorPermission, visibleWorkspaceEntries } from "../session/operator-permissions";
@@ -69,7 +69,6 @@ export default function HomeDashboard({ grants, originalOperator = false, market
             <Alert showIcon type="info" title="المؤشرات التشغيلية الكاملة غير متاحة هنا"
               description="لا تُعرض أعداد الطلبات أو الأرصدة أو الإيرادات دون قراءة مؤكدة من مصدرها." />
             <p className={styles.note}>يمكنك الانتقال إلى مساحات العمل لمراجعة المعلومات والإجراءات المتاحة لدورك.</p>
-            <Button href="/health">حالة الواجهة</Button>
           </Card>
         </div>
       </>}
