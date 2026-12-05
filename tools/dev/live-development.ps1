@@ -181,23 +181,6 @@ function Get-HttpReady([int]$Port, [string]$Path) {
     } catch { return $false }
 }
 
-function Open-AndroidApp($Adb, $Device, $App) {
-    # Expo SDK 58 supplies the development-client URL; do not invent a scheme.
-    $link = Invoke-RestMethod -Uri "http://127.0.0.1:$($App.Port)/_expo/open?platform=android&runtime=custom" -TimeoutSec 5 -NoProxy
-    if ($link.appId -cne $App.AppId -or $link.runtime -ne 'custom' -or
-        $link.url -notmatch '^[a-zA-Z][a-zA-Z0-9+.-]*://[^\s''"<>]+$') {
-        throw "Expo launch identity mismatch: $($App.Folder)"
-    }
-    $expectedUrl = [regex]::Escape([uri]::EscapeDataString("http://127.0.0.1:$($App.Port)"))
-    if ($link.url -notmatch "[?&]__expo_url=$expectedUrl(?:&|$)") { throw "Expo launch origin mismatch: $($App.Folder)" }
-    $installed = & $Adb -s $Device shell pm path $App.AppId 2>$null
-    if ($LASTEXITCODE -ne 0 -or !($installed -match '^package:')) { throw "Missing installed development client: $($App.Folder)" }
-    $result = & $Adb -s $Device shell am start -W -a android.intent.action.VIEW -d "'$($link.url)'" -p $App.AppId 2>&1
-    if ($LASTEXITCODE -ne 0 -or !($result -match '^Status:\s+ok\s*$') -or ($result -match 'Error:|Exception')) {
-        throw "Android launch not confirmed: $($App.Folder)"
-    }
-}
-
 # Native Windows Task Scheduler owns Chrome startup at logon and on demand.
 function Get-OperatorChromeConfiguration($Operator) {
     $chrome = Join-Path $env:ProgramFiles 'Google\Chrome\Application\chrome.exe'
@@ -324,9 +307,8 @@ function Set-AndroidLaunchDevice($Session, [string]$Device) {
     }
 }
 
-# One launch decision per selected device and admitted Metro generation.
-# Existing Inspector attachment is evidence that an additional intent is unnecessary.
-# Ambiguous/unavailable observations establish no authority to foreground an app.
+# Reconcile a single launch against the selected device and admitted Metro lifetime.
+# The Expo URL and installed package are read-only preconditions, not a launch.
 function Sync-AndroidLaunch($Session, $Adb, $Device, $App, [string]$Generation, [string]$Inspector) {
     $key = $App.Folder
     if (!$Generation -or !$Device -or $Session.Device -cne $Device) { return 'transport not ready' }
@@ -337,11 +319,30 @@ function Sync-AndroidLaunch($Session, $Adb, $Device, $App, [string]$Generation, 
     if ($Inspector -ne 'inspector not connected') { return 'inspector observation inconclusive' }
     if ($Session.Requested[$key] -ceq $Generation) { return 'launch already reconciled' }
 
-    # An intent may have reached Android even if its response was lost.
-    # Never replay an uncertain request merely because Inspector is absent.
-    $Session.Requested[$key] = $Generation
     try {
-        Open-AndroidApp $Adb $Device $App
+        # Expo SDK 58 supplies the development-client URL; do not invent a scheme.
+        $link = Invoke-RestMethod -Uri "http://127.0.0.1:$($App.Port)/_expo/open?platform=android&runtime=custom" -TimeoutSec 5 -NoProxy
+        if ($link.appId -cne $App.AppId -or $link.runtime -ne 'custom' -or
+            $link.url -isnot [string] -or $link.url -notmatch '^[a-zA-Z][a-zA-Z0-9+.-]*://[^\s''"<>]+$') {
+            throw "Expo launch identity mismatch: $key"
+        }
+        $expectedUrl = [regex]::Escape([uri]::EscapeDataString("http://127.0.0.1:$($App.Port)"))
+        if ([regex]::Matches($link.url, '[?&]__expo_url=').Count -ne 1 -or
+            $link.url -notmatch "[?&]__expo_url=$expectedUrl(?:&|$)") {
+            throw "Expo launch origin mismatch: $key"
+        }
+        $installed = & $Adb -s $Device shell pm path $App.AppId 2>$null
+        if ($LASTEXITCODE -ne 0 -or !($installed -match '^package:')) {
+            throw "Missing installed development client: $key"
+        }
+
+        # Only dispatch can create an uncertain outcome. Preserve its record
+        # even if ADB loses the response; never replay it for this generation.
+        $Session.Requested[$key] = $Generation
+        $result = & $Adb -s $Device shell am start -W -a android.intent.action.VIEW -d "'$($link.url)'" -p $App.AppId 2>&1
+        if ($LASTEXITCODE -ne 0 -or !($result -match '^Status:\s+ok\s*$') -or ($result -match 'Error:|Exception')) {
+            throw "Android launch not confirmed: $key"
+        }
         return 'requested'
     } catch { return $_.Exception.Message }
 }

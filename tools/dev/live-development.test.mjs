@@ -166,13 +166,31 @@ test("native inspector observations distinguish matching, missing, ambiguous and
   assert.deepEqual(result, { missing: "inspector not connected", connected: "inspector connected", ambiguous: "inspector ambiguous", unavailable: "inspector unavailable" });
 });
 
-test("Android reconciliation reuses attached apps and never replays an uncertain launch", () => {
+test("Android reconciliation retries only pre-dispatch failures and never replays an uncertain launch", () => {
   const result = runPowerShell(String.raw`
     $s=New-AndroidLaunchSession
     $app=@(Get-AppDefinitions)[0]
+    $script:preflight='unavailable'
     $script:calls=0
     $script:fail=$false
-    function Open-AndroidApp { param($Adb,$Device,$App) $script:calls++; if($script:fail){throw 'unknown launch outcome'} }
+    function Invoke-RestMethod {
+      param($Uri,$TimeoutSec,[switch]$NoProxy)
+      if($script:preflight -eq 'unavailable'){throw 'Expo not ready'}
+      $origin=[uri]::EscapeDataString("http://127.0.0.1:$($app.Port)")
+      $id=if($script:preflight -eq 'foreign'){'foreign.app'}else{$app.AppId}
+      [pscustomobject]@{appId=$id;runtime='custom';url="test://expo-development-client/?__expo_url=$origin"}
+    }
+    function adb {
+      $global:LASTEXITCODE=0
+      if($args[3] -eq 'pm'){
+        if($script:preflight -eq 'missing'){$global:LASTEXITCODE=1;return}
+        return 'package:/data/app/example/base.apk'
+      }
+      if($args[3] -ne 'am'){throw 'unexpected command'}
+      $script:calls++
+      if($script:fail){$global:LASTEXITCODE=1;return 'Error: unknown'}
+      return 'Status: ok'
+    }
     Set-AndroidLaunchDevice $s 'first'
     $states=@(
       (Sync-AndroidLaunch $s 'adb' 'first' $app '1' 'inspector connected'),
@@ -181,9 +199,15 @@ test("Android reconciliation reuses attached apps and never replays an uncertain
       (Sync-AndroidLaunch $s 'adb' 'first' $app '2' 'inspector unavailable'),
       (Sync-AndroidLaunch $s 'adb' 'foreign' $app '2' 'inspector not connected'),
       (Sync-AndroidLaunch $s 'adb' 'first' $app '' 'inspector not connected'),
-      (Sync-AndroidLaunch $s 'adb' 'first' $app '2' 'inspector not connected'),
       (Sync-AndroidLaunch $s 'adb' 'first' $app '2' 'inspector not connected')
     )
+    $script:preflight='foreign'
+    $states+=Sync-AndroidLaunch $s 'adb' 'first' $app '2' 'inspector not connected'
+    $script:preflight='missing'
+    $states+=Sync-AndroidLaunch $s 'adb' 'first' $app '2' 'inspector not connected'
+    $script:preflight='ready'
+    $states+=Sync-AndroidLaunch $s 'adb' 'first' $app '2' 'inspector not connected'
+    $states+=Sync-AndroidLaunch $s 'adb' 'first' $app '2' 'inspector not connected'
     $script:fail=$true
     $states+=Sync-AndroidLaunch $s 'adb' 'first' $app '3' 'inspector not connected'
     $states+=Sync-AndroidLaunch $s 'adb' 'first' $app '3' 'inspector not connected'
@@ -196,7 +220,8 @@ test("Android reconciliation reuses attached apps and never replays an uncertain
   assert.deepEqual(result, {states:[
     "existing runtime reused", "launch already reconciled", "inspector observation inconclusive",
     "inspector observation inconclusive", "transport not ready", "transport not ready",
-    "requested", "launch already reconciled", "unknown launch outcome", "launch already reconciled", "requested",
+    "Expo not ready", "Expo launch identity mismatch: customer", "Missing installed development client: customer",
+    "requested", "launch already reconciled", "Android launch not confirmed: customer", "launch already reconciled", "requested",
   ],calls:3});
 });
 
