@@ -39,6 +39,7 @@ WITH
   ),
   required_relations(name, kind, readable) AS (
     VALUES
+      ('captain_financial_relationship_events','r',false),
       ('funding_intents','r',false),
       ('wallet_funding_journal','r',false),
       ('wallet_funding_entries','v',false),
@@ -60,6 +61,8 @@ WITH
     VALUES
       ('wlt.append_commercial_agreement_proposal(text,bigint,text,text,text,text,integer,bigint,integer,text[],timestamptz,text,text)',true),
       ('wlt.record_commercial_agreement_decision(text,bigint,text,text,text,text,text)',true),
+      ('wlt.verify_captain_financial_relationship_event()',false),
+      ('wlt.verify_captain_provider_intent()',false),
       ('wlt.allocate_order_payment(text,text,text,text,text,bigint,bigint)',false),
       ('wlt.release_order_payment(text,text,text,text)',false),
       ('wlt.available_order_wallet_yer(text)',false),
@@ -128,6 +131,9 @@ WITH
   -- predicates identically on the pinned major version.
   required_triggers(relation, name, signature, event_mask, when_clause) AS (
     VALUES
+      ('captain_financial_relationship_events','captain_financial_relationship_immutable','wlt.reject_funding_rewrite()',58,NULL::text),
+      ('captain_financial_relationship_events','captain_financial_relationship_transition','wlt.verify_captain_financial_relationship_event()',7,NULL),
+      ('funding_intents','captain_provider_intent_activation','wlt.verify_captain_provider_intent()',7,' WHEN ((new.relationship_revision IS NOT NULL)) EXECUTE FUNCTION '),
       ('funding_intents','funding_intents_immutable','wlt.reject_funding_rewrite()',58,NULL::text),
       ('wallet_funding_journal','wallet_funding_matches_intent','wlt.verify_funding_intent()',7,' WHEN ((new.reverses_funding_id IS NULL)) EXECUTE FUNCTION '),
       ('wallet_funding_journal','wallet_funding_immutable','wlt.reject_funding_rewrite()',58,NULL::text),
@@ -143,8 +149,14 @@ WITH
   -- referenced identity and supporting immediate, valid unique index.
   required_checks(relation, names) AS (
     VALUES
+      ('captain_financial_relationship_events', ARRAY[
+        'captain_financial_relationship_events_action_check','captain_financial_relationship_events_actor_id_check',
+        'captain_financial_relationship_events_check','captain_financial_relationship_events_check1',
+        'captain_financial_relationship_events_dsh_standing_version_check','captain_financial_relationship_events_operation_id_check',
+        'captain_financial_relationship_events_performed_by_check','captain_financial_relationship_events_revision_check',
+        'captain_financial_relationship_events_terms_digest_check']),
       ('funding_intents', ARRAY[
-        'funding_intent_actor_domain','funding_intent_recorded_at_domain','funding_intents_amount_yer_check',
+        'funding_intent_actor_domain','funding_intent_recorded_at_domain','funding_intent_relationship_scope','funding_intents_amount_yer_check',
         'funding_intents_currency_check','funding_intents_evidence_kind_check','funding_intents_intent_id_check',
         'funding_intents_provider_id_check','funding_intents_provider_reference_check','funding_intents_purpose_check']),
       ('wallet_funding_journal', ARRAY[
@@ -172,6 +184,7 @@ WITH
   ),
   required_not_null(relation, column_names) AS (
     VALUES
+      ('captain_financial_relationship_events', ARRAY['actor_id','revision','operation_id','action','terms_digest','performed_by','recorded_at']),
       ('funding_intents', ARRAY['intent_id','actor_id','purpose','evidence_kind','provider_id','provider_reference','amount_yer','currency','recorded_at']),
       ('wallet_funding_journal', ARRAY['funding_id','actor_id','beneficiary_role','provider_id','provider_reference','amount_yer','provider_fee_yer','currency','posted_at']),
       ('store_commercial_agreement_proposals', ARRAY['store_id','version','operation_id','store_relation','fee_model','collector','currency','fulfillment_modes','proposed_effective_at','proposed_by_actor','change_reason','recorded_at']),
@@ -181,6 +194,9 @@ WITH
   ),
   required_keys(relation, name, kind, column_names, referenced_relation, referenced_columns) AS (
     VALUES
+      ('captain_financial_relationship_events','captain_financial_relationship_events_pkey','p',ARRAY['actor_id','revision'],NULL::text,NULL::text[]),
+      ('captain_financial_relationship_events','captain_financial_relationship_events_operation_id_key','u',ARRAY['operation_id'],NULL,NULL),
+      ('funding_intents','funding_intent_relationship_fk','f',ARRAY['actor_id','relationship_revision'],'captain_financial_relationship_events',ARRAY['actor_id','revision']),
       ('funding_intents','funding_intents_pkey','p',ARRAY['intent_id'],NULL::text,NULL::text[]),
       ('funding_intents','funding_intents_provider_id_provider_reference_key','u',ARRAY['provider_id','provider_reference'],NULL,NULL),
       ('wallet_funding_journal','wallet_funding_journal_pkey','p',ARRAY['funding_id'],NULL::text,NULL::text[]),
@@ -391,23 +407,4 @@ const RuntimeAdmissionSQL = ownerAdmissionSQL + `
 const sandboxAdmissionSQL = ownerAdmissionSQL + `
   AND principal.rolname='bthwani_wlt_sandbox'
   AND (SELECT count(*) FROM sandbox_commands)=3
-  AND EXISTS (SELECT 1 FROM owner_objects WHERE relname='captain_financial_relationship_events' AND kind='r')
-  AND EXISTS (SELECT 1 FROM pg_catalog.pg_constraint WHERE conrelid=to_regclass('wlt.funding_intents') AND conname='funding_intent_relationship_fk' AND contype='f' AND conenforced AND convalidated AND confrelid=to_regclass('wlt.captain_financial_relationship_events'))
-  AND EXISTS (SELECT 1 FROM pg_catalog.pg_constraint WHERE conrelid=to_regclass('wlt.funding_intents') AND conname='funding_intent_relationship_scope' AND contype='c' AND conenforced AND convalidated)
-  AND EXISTS (SELECT 1 FROM pg_catalog.pg_trigger t
-    WHERE t.tgrelid=to_regclass('wlt.funding_intents') AND t.tgname='captain_provider_intent_activation'
-      AND t.tgfoid=to_regprocedure('wlt.verify_captain_provider_intent()')
-      AND t.tgtype=7 AND t.tgenabled IN ('O','A') AND NOT t.tgisinternal
-      AND strpos(pg_get_triggerdef(t.oid,false),' WHEN ((new.relationship_revision IS NOT NULL)) EXECUTE FUNCTION ')>0)
-  AND NOT EXISTS (
-    SELECT 1 FROM (VALUES
-      ('captain_financial_relationship_immutable','wlt.reject_funding_rewrite()',58),
-      ('captain_financial_relationship_transition','wlt.verify_captain_financial_relationship_event()',7)
-    ) AS expected(name,signature,kind)
-    WHERE NOT EXISTS (
-      SELECT 1 FROM pg_catalog.pg_trigger t WHERE t.tgrelid=to_regclass('wlt.captain_financial_relationship_events')
-      AND t.tgname=expected.name AND t.tgfoid=to_regprocedure(expected.signature)
-      AND t.tgtype=expected.kind AND t.tgenabled IN ('O','A') AND NOT t.tgisinternal AND t.tgqual IS NULL
-    )
-  )
 `
