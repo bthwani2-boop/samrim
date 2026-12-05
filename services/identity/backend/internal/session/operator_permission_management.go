@@ -74,13 +74,62 @@ func validateOperatorPermissionCommand(command OperatorPermissionCommand) error 
 // bootstrapped Operator. No scope, including finance or platform_policies,
 // delegates grant/revoke authority. Every mutation invalidates target Operator
 // sessions in the same owner SQL transaction as its version and audit.
+type operatorPermissionAuthority struct {
+	nativeAuthorization string
+	browser             *browserPermissionAuthority
+}
+
+type browserPermissionAuthority struct {
+	scope       browserSessionScope
+	credentials browserSessionCredentials
+	expected    SessionContext
+	family      string
+}
+
+func scopedOperatorPermissionAuthority(scope browserSessionScope, credentials browserSessionCredentials, expected *SessionContext, family string) (operatorPermissionAuthority, error) {
+	if scope.role != "operator" || expected == nil || expected.Role != "operator" || family == "" {
+		return operatorPermissionAuthority{}, ErrOperatorAdminInvalid
+	}
+	if credentials.access == nil {
+		return operatorPermissionAuthority{}, ErrUnauthorized
+	}
+	return operatorPermissionAuthority{browser: &browserPermissionAuthority{scope, credentials, *expected, family}}, nil
+}
+func (a operatorPermissionAuthority) accessDigest() ([32]byte, error) {
+	if a.browser != nil {
+		if a.browser.credentials.access == nil {
+			return [32]byte{}, ErrUnauthorized
+		}
+		return *a.browser.credentials.access, nil
+	}
+	return bearerDigest(a.nativeAuthorization)
+}
+func (a operatorPermissionAuthority) lookup(ctx context.Context, tx *sql.Tx, digest [32]byte) (Principal, error) {
+	if a.browser == nil {
+		return lookupPrincipal(ctx, tx, digest)
+	}
+	b := a.browser
+	p, family, err := lookupBrowserSession(ctx, tx, b.scope, b.credentials)
+	if err != nil {
+		return Principal{}, err
+	}
+	if p.ActorID != b.expected.ActorID || family != b.family {
+		return Principal{}, ErrPersistentContextChanged
+	}
+	return p, nil
+}
+
 func (r *PostgresReader) ManageOperatorPermission(
 	ctx context.Context, authorization string, command OperatorPermissionCommand,
 ) (OperatorPermissionResult, error) {
+	return r.manageOperatorPermission(ctx, operatorPermissionAuthority{nativeAuthorization: authorization}, command)
+}
+
+func (r *PostgresReader) manageOperatorPermission(ctx context.Context, authority operatorPermissionAuthority, command OperatorPermissionCommand) (OperatorPermissionResult, error) {
 	if err := validateOperatorPermissionCommand(command); err != nil {
 		return OperatorPermissionResult{}, err
 	}
-	digest, err := bearerDigest(authorization)
+	digest, err := authority.accessDigest()
 	if err != nil {
 		return OperatorPermissionResult{}, err
 	}
@@ -98,6 +147,11 @@ func (r *PostgresReader) ManageOperatorPermission(
 			return OperatorPermissionResult{}, ErrOperatorAdminForbidden
 		}
 		return OperatorPermissionResult{}, err
+	}
+	if authority.browser != nil {
+		if _, err = authority.lookup(ctx, tx, digest); err != nil {
+			return OperatorPermissionResult{}, err
+		}
 	}
 	var adminActor string
 	err = tx.QueryRowContext(ctx, `SELECT a.id FROM auth_sessions s

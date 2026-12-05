@@ -650,6 +650,8 @@ test("Identity owner contract preserves no-store and verified bearer challenge o
     "/v1/sessions/current": "GET, DELETE",
     "/v1/browser/sessions/current": "GET, DELETE",
     "/v1/browser/operators/me/access": "GET",
+    "/v1/browser/operators/{actorId}/permissions": "GET",
+    "/v1/browser/operators/{actorId}/permissions/{permission}": "PATCH",
     "/v1/internal/browser/owner-session": "GET",
     "/v1/sessions/persistent": "POST",
     "/v1/sessions/refresh": "POST, DELETE",

@@ -19,22 +19,23 @@ const (
 )
 
 type browserSessionHTTP struct {
-	owner       *PostgresReader
-	passkey     *OperatorPasskeyAuth
-	phone       *customerPhoneHandler
-	captain     *CaptainAdmission
-	host        string
-	scopes      map[string]browserSessionScope
-	ownerGrants ownerGrantCodec
+	owner           *PostgresReader
+	passkey         *OperatorPasskeyAuth
+	phone           *customerPhoneHandler
+	captain         *CaptainAdmission
+	host            string
+	scopes          map[string]browserSessionScope
+	ownerGrants     ownerGrantCodec
+	permissionAdmin bool
 }
 
 // Register only on the isolated browser-facing owner listener. The original
 // native proof handler and persistent owner remain the only credential writers.
-func NewBrowserSessionHandler(phone http.Handler, captain *CaptainAdmission, passkey *OperatorPasskeyAuth, ownerOrigin string) (http.Handler, error) {
+func NewBrowserSessionHandler(phone http.Handler, captain *CaptainAdmission, passkey *OperatorPasskeyAuth, ownerOrigin string, permissionAdmin bool) (http.Handler, error) {
 	if !isolatedBrowserOrigin(ownerOrigin, "identity.bthwani.localhost") {
 		return nil, errors.New("browser session requires an isolated Identity host")
 	}
-	h := &browserSessionHTTP{captain: captain, passkey: passkey, host: strings.TrimPrefix(ownerOrigin, "http://"), scopes: make(map[string]browserSessionScope)}
+	h := &browserSessionHTTP{permissionAdmin: permissionAdmin, captain: captain, passkey: passkey, host: strings.TrimPrefix(ownerOrigin, "http://"), scopes: make(map[string]browserSessionScope)}
 	if phone != nil {
 		original, ok := phone.(*customerPhoneHandler)
 		if !ok || original == nil || original.owner == nil {
@@ -77,7 +78,24 @@ func NewBrowserSessionHandler(phone http.Handler, captain *CaptainAdmission, pas
 	return h, nil
 }
 
+func browserPermissionRoute(path string) (string, string, bool) {
+	return permissionRoute(path, "/v1/browser/operators/")
+}
+func browserOperatorOnly(path string) bool {
+	_, _, permission := browserPermissionRoute(path)
+	return permission || browserPasskeyPath(path) || path == BrowserOperatorAccessPath
+}
+func browserRequiresFamily(path string) bool {
+	_, _, permission := browserPermissionRoute(path)
+	return permission || path == BrowserOperatorAccessPath || path == BrowserOwnerGrantPath
+}
 func browserMethods(path string) string {
+	if _, permission, ok := browserPermissionRoute(path); ok {
+		if permission == "" {
+			return "GET"
+		}
+		return "PATCH"
+	}
 	switch path {
 	case BrowserPhoneVerifyPath, BrowserPasskeyOptionsPath, BrowserPasskeyFinishPath, BrowserRefreshPath, BrowserOwnerGrantPath:
 		return "POST"
@@ -97,6 +115,8 @@ func browserMethod(path, method string) bool {
 		return method == http.MethodGet
 	case "POST":
 		return method == http.MethodPost
+	case "PATCH":
+		return method == http.MethodPatch
 	default:
 		return false
 	}
@@ -105,7 +125,7 @@ func browserPasskeyPath(path string) bool {
 	return path == BrowserPasskeyOptionsPath || path == BrowserPasskeyFinishPath
 }
 func browserJSONPath(path string) bool {
-	return path == BrowserPhoneVerifyPath || path == BrowserPasskeyFinishPath
+	return path == BrowserPhoneVerifyPath || path == BrowserPasskeyFinishPath || browserMethods(path) == "PATCH"
 }
 func exactBrowserHeader(h http.Header, name, value string) bool {
 	v := h.Values(name)
@@ -125,7 +145,7 @@ func (h *browserSessionHTTP) admit(w http.ResponseWriter, r *http.Request) (brow
 	}
 	scope, allowed := h.scopes[origin[0]]
 	if !allowed || (scope.role == "operator" && r.URL.Path == BrowserPhoneVerifyPath) ||
-		(scope.role != "operator" && (browserPasskeyPath(r.URL.Path) || r.URL.Path == BrowserOperatorAccessPath)) {
+		(scope.role != "operator" && browserOperatorOnly(r.URL.Path)) {
 		return deny()
 	}
 	if r.URL.Path != BrowserOwnerGrantPath && len(r.Header.Values(ownerOperationHeader)) != 0 {
@@ -164,12 +184,12 @@ func (h *browserSessionHTTP) admit(w http.ResponseWriter, r *http.Request) (brow
 			if seen[name] || (name != "x-bthwani-session" && name != "cache-control" &&
 				!(name == "content-type" && browserJSONPath(r.URL.Path)) &&
 				!(name == "x-bthwani-owner-operation" && r.URL.Path == BrowserOwnerGrantPath) &&
-				!(name == "x-session-context" && (r.URL.Path == BrowserRefreshPath || r.URL.Path == BrowserOwnerGrantPath || r.URL.Path == BrowserOperatorAccessPath || requested[0] == http.MethodDelete))) {
+				!(name == "x-session-context" && (r.URL.Path == BrowserRefreshPath || browserRequiresFamily(r.URL.Path) || requested[0] == http.MethodDelete))) {
 				return deny()
 			}
 			seen[name] = true
 		}
-		if !seen["x-bthwani-session"] || (browserJSONPath(r.URL.Path) && !seen["content-type"]) || (r.URL.Path == BrowserOwnerGrantPath && (!seen["x-bthwani-owner-operation"] || !seen["x-session-context"])) || (r.URL.Path == BrowserOperatorAccessPath && !seen["x-session-context"]) {
+		if !seen["x-bthwani-session"] || (browserJSONPath(r.URL.Path) && !seen["content-type"]) || (r.URL.Path == BrowserOwnerGrantPath && !seen["x-bthwani-owner-operation"]) || (browserRequiresFamily(r.URL.Path) && !seen["x-session-context"]) {
 			return deny()
 		}
 		cors()
@@ -287,6 +307,21 @@ func browserFailure(w http.ResponseWriter, err error) {
 	}
 }
 
+func browserPermissionFailure(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, ErrOperatorAdminInvalid):
+		phoneError(w, 400, "INVALID_REQUEST")
+	case errors.Is(err, ErrOperatorAdminForbidden):
+		phoneError(w, 403, "FORBIDDEN")
+	case errors.Is(err, ErrOperatorAdminTargetNotFound):
+		phoneError(w, 404, "NOT_FOUND")
+	case errors.Is(err, ErrOperatorAdminConflict):
+		phoneError(w, 409, "CONFLICT")
+	default:
+		browserFailure(w, err)
+	}
+}
+
 func (h *browserSessionHTTP) deliver(w http.ResponseWriter, ctx context.Context, scope browserSessionScope, rotation PersistentRotation) {
 	credentials, err := scope.credentials(rotation.AccessToken, rotation.RefreshToken)
 	if err == nil && credentials.access != nil && credentials.refresh != nil {
@@ -323,7 +358,7 @@ func (h *browserSessionHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	contextValues := r.Header.Values("X-Session-Context")
-	if len(contextValues) != 0 && r.URL.Path != BrowserRefreshPath && r.URL.Path != BrowserOwnerGrantPath && r.URL.Path != BrowserOperatorAccessPath && r.Method != http.MethodDelete {
+	if len(contextValues) != 0 && r.URL.Path != BrowserRefreshPath && !browserRequiresFamily(r.URL.Path) && r.Method != http.MethodDelete {
 		phoneError(w, 400, "INVALID_REQUEST")
 		return
 	}
@@ -335,6 +370,47 @@ func (h *browserSessionHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
 	owner := h.owner
+	if target, permission, ok := browserPermissionRoute(r.URL.Path); ok {
+		authority, err := scopedOperatorPermissionAuthority(scope, credentials, expected, expectedFamily)
+		if err != nil {
+			browserPermissionFailure(w, err)
+			return
+		}
+		if permission == "" {
+			if !admitEmptyRequest(r) {
+				phoneError(w, 400, "INVALID_REQUEST")
+				return
+			}
+			result, err := owner.reviewOperatorPermissions(ctx, authority, target, h.permissionAdmin)
+			if err != nil {
+				browserPermissionFailure(w, err)
+				return
+			}
+			respond(w, http.StatusOK, result)
+			return
+		}
+		if !h.permissionAdmin {
+			phoneError(w, 403, "FORBIDDEN")
+			return
+		}
+		raw, ok := readJSONRequest(w, r, 8192)
+		if !ok {
+			phoneError(w, 400, "INVALID_REQUEST")
+			return
+		}
+		command, err := decodeOperatorPermissionPayload(raw, target, permission)
+		if err != nil {
+			browserPermissionFailure(w, err)
+			return
+		}
+		result, err := owner.manageOperatorPermission(ctx, authority, command)
+		if err != nil {
+			browserPermissionFailure(w, err)
+			return
+		}
+		respond(w, http.StatusOK, result)
+		return
+	}
 	if r.URL.Path == BrowserPhoneVerifyPath || browserPasskeyPath(r.URL.Path) {
 		if credentials.refresh != nil {
 			phoneError(w, 409, "SIGN_OUT_REQUIRED")

@@ -1,6 +1,6 @@
 // GENERATED - do not edit. Run: node tools/dev/generate-openapi-operations.mjs
 // Owner contract is services/identity/contracts/openapi/identity.openapi.yaml.
-// Normalized OpenAPI SHA-256: 496f13b956b805a74aba2138fc80db129a847d28f62c07243ddb3ee9b3782196
+// Normalized OpenAPI SHA-256: 35beedb24fa554f3a415ec7484b5482309568625cdc27c42e7acafaf2e5dabda
 // DTO and runtime validation remain the owner's responsibility.
 export const identityOperations = {
   admitVerifiedCurrentCustomerAsMerchant: { method: "POST", path: "/v1/actors/me/merchant-role" },
@@ -21,11 +21,13 @@ export const identityOperations = {
   getVerifiedIdentitySession: { method: "GET", path: "/v1/sessions/current" },
   issueBrowserOwnerGrant: { method: "POST", path: "/v1/browser/sessions/owner-grant" },
   issueCustomerPhoneChallenge: { method: "POST", path: "/v1/customer-auth/phone-challenges" },
+  manageBrowserOriginalOperatorPermission: { method: "PATCH", path: "/v1/browser/operators/{actorId}/permissions/{permission}" },
   manageOriginalOperatorPermission: { method: "PATCH", path: "/v1/operators/{actorId}/permissions/{permission}" },
   renewBrowserSession: { method: "POST", path: "/v1/browser/sessions/refresh" },
   resolveBrowserOwnerGrant: { method: "GET", path: "/v1/internal/browser/owner-session" },
   resumeApprovedCaptainRoleSession: { method: "POST", path: "/v1/actors/me/captain-session" },
   resumeVerifiedCurrentCustomerMerchantSession: { method: "POST", path: "/v1/actors/me/merchant-session" },
+  reviewBrowserOriginalOperatorPermissions: { method: "GET", path: "/v1/browser/operators/{actorId}/permissions" },
   reviewOriginalOperatorPermissions: { method: "GET", path: "/v1/operators/{actorId}/permissions" },
   revokeBrowserSession: { method: "DELETE", path: "/v1/browser/sessions/current" },
   revokeCurrentIdentitySession: { method: "DELETE", path: "/v1/sessions/current" },

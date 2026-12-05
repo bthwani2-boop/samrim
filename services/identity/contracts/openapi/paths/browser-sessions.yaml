@@ -245,6 +245,75 @@ paths:
           headers:
             Allow: {required: true, schema: {type: string, const: "POST"}}
             Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
+  /v1/browser/operators/{actorId}/permissions:
+    get:
+      operationId: reviewBrowserOriginalOperatorPermissions
+      description: Read the same canonical Operator permission revisions using the current browser family. Only the original Operator is admitted. Cross-actor review requires the existing isolated administration flag. The target is never the acting principal.
+      security: [{"BrowserOperatorAccess":[]}]
+      parameters:
+        - {$ref: './internal-actor-administration.yaml#/paths/~1v1~1operators~1{actorId}~1permissions/get/parameters/0'}
+        - {name: X-Bthwani-Session, in: header, required: true, schema: {type: string, const: "1"}}
+        - {name: X-Session-Context, in: header, required: true, schema: {type: string}}
+      responses:
+        '200':
+          $ref: './internal-actor-administration.yaml#/paths/~1v1~1operators~1{actorId}~1permissions/get/responses/200'
+        '400':
+          $ref: './internal-actor-administration.yaml#/paths/~1v1~1operators~1{actorId}~1permissions/get/responses/400'
+        '401':
+          $ref: '#/paths/~1v1~1browser~1sessions~1owner-grant/post/responses/401'
+        '403':
+          $ref: './internal-actor-administration.yaml#/paths/~1v1~1operators~1{actorId}~1permissions/get/responses/403'
+        '404':
+          $ref: './internal-actor-administration.yaml#/paths/~1v1~1operators~1{actorId}~1permissions/get/responses/404'
+        '409':
+          description: Initiating browser family changed.
+          content: {application/json: {schema: {$ref: '../identity.openapi.yaml#/components/schemas/Error'}}}
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
+        '405':
+          description: Unsupported method.
+          content: {application/json: {schema: {$ref: '../identity.openapi.yaml#/components/schemas/MethodNotAllowed'}}}
+          headers:
+            Allow: {required: true, schema: {type: string, const: GET}}
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
+        '503':
+          $ref: './internal-actor-administration.yaml#/paths/~1v1~1operators~1{actorId}~1permissions/get/responses/503'
+  /v1/browser/operators/{actorId}/permissions/{permission}:
+    patch:
+      operationId: manageBrowserOriginalOperatorPermission
+      description: The same canonical permission command and SQL writer as native Operator administration, admitted only with the original Operator's current browser family and existing isolated administration flag. Family admission and target mutation share the actor lock and transaction. Self-grant or self-revoke is forbidden. An exact operation retry never adds another audit entry.
+      security: [{"BrowserOperatorAccess":[]}]
+      parameters:
+        - {$ref: './internal-actor-administration.yaml#/paths/~1v1~1operators~1{actorId}~1permissions~1{permission}/patch/parameters/0'}
+        - {$ref: './internal-actor-administration.yaml#/paths/~1v1~1operators~1{actorId}~1permissions~1{permission}/patch/parameters/1'}
+        - {name: X-Bthwani-Session, in: header, required: true, schema: {type: string, const: "1"}}
+        - {name: X-Session-Context, in: header, required: true, schema: {type: string}}
+      requestBody:
+        $ref: './internal-actor-administration.yaml#/paths/~1v1~1operators~1{actorId}~1permissions~1{permission}/patch/requestBody'
+      responses:
+        '200':
+          $ref: './internal-actor-administration.yaml#/paths/~1v1~1operators~1{actorId}~1permissions~1{permission}/patch/responses/200'
+        '400':
+          $ref: './internal-actor-administration.yaml#/paths/~1v1~1operators~1{actorId}~1permissions~1{permission}/patch/responses/400'
+        '401':
+          $ref: '#/paths/~1v1~1browser~1sessions~1owner-grant/post/responses/401'
+        '403':
+          $ref: './internal-actor-administration.yaml#/paths/~1v1~1operators~1{actorId}~1permissions~1{permission}/patch/responses/403'
+        '404':
+          $ref: './internal-actor-administration.yaml#/paths/~1v1~1operators~1{actorId}~1permissions~1{permission}/patch/responses/404'
+        '409':
+          description: Initiating browser family changed or permission command conflict.
+          content: {application/json: {schema: {$ref: '../identity.openapi.yaml#/components/schemas/Error'}}}
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
+        '405':
+          description: Unsupported method.
+          content: {application/json: {schema: {$ref: '../identity.openapi.yaml#/components/schemas/MethodNotAllowed'}}}
+          headers:
+            Allow: {required: true, schema: {type: string, const: PATCH}}
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
+        '503':
+          $ref: './internal-actor-administration.yaml#/paths/~1v1~1operators~1{actorId}~1permissions~1{permission}/patch/responses/503'
   /v1/browser/operators/me/access:
     get:
       operationId: getBrowserOperatorAccess

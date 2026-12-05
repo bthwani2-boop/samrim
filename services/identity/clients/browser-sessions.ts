@@ -1,4 +1,5 @@
 import { parsePasskeyOptions, validAssertion } from "./operator-passkeys.ts";
+import { canonicalOperatorPermissionCommand, isOperatorActorId, parseOperatorPermissionChange, parseOperatorPermissionReview } from "./operator-permissions.ts";
 import { encodeFamilyContext } from "./persistent-sessions.ts";
 import { issueCustomerPhoneChallenge, normalizeYemeniMobile, validatePhoneProof } from "./phone-challenge.ts";
 import {
@@ -6,7 +7,7 @@ import {
   type BrowserOwnerOperation, browserOwnerOperationAdmits, browserRoleOrigin, browserSessionOwnerRequest, exactKeys,
   IdentityClientError, isIdentityActorId, sessionExpiryMilliseconds, sessionFrom,
 } from "./transport.ts";
-import { type IdentityOperatorPermission, identityOperatorPermissions, type VerifiedIdentitySession } from "./types.ts";
+import { type IdentityOperatorPermission, identityOperatorPermissions, type OperatorPermissionChange, type OperatorPermissionRevision, type VerifiedIdentitySession } from "./types.ts";
 
 export type BrowserIdentitySession = Readonly<VerifiedIdentitySession & { familyId: string }>;
 type BrowserFamily = Pick<BrowserIdentitySession, "actorId" | "familyId">;
@@ -138,6 +139,31 @@ export function createBrowserIdentitySession(baseUrl: string, role: BrowserIdent
         if (!state.session) throw invalidReply();
         return Object.freeze({ session: state.session, grants: Object.freeze([...value.grants] as IdentityOperatorPermission[]), originalOperator: value.originalOperator });
       });
+    },
+    async reviewOperatorPermissions(signal: AbortSignal, expected: BrowserFamily, targetActorId: string): Promise<OperatorPermissionRevision[]> {
+      if (role !== "operator" || !isOperatorActorId(targetActorId)) throw invalidRequest();
+      const family = captureFamily(expected);
+      return serial(signal, async () => {
+        const raw = await browserSessionOwnerRequest(baseUrl, role, "reviewBrowserOriginalOperatorPermissions", signal, undefined, context(family), undefined, { actorId: targetActorId });
+        const result = parseOperatorPermissionReview(raw, targetActorId);
+        const current = await observe(signal, family);
+        if (!current.enabled || !current.session || current.renewalRequired) throw changed();
+        return result;
+      });
+    },
+    async changeOperatorPermission(signal: AbortSignal, expected: BrowserFamily, targetActorId: string, permission: IdentityOperatorPermission, command: OperatorPermissionChange): Promise<OperatorPermissionRevision> {
+      const input = canonicalOperatorPermissionCommand(command);
+      if (role !== "operator" || !input || !isOperatorActorId(targetActorId) || !identityOperatorPermissions.includes(permission)) throw invalidRequest();
+      const family = captureFamily(expected);
+      return serial(signal, () => mutate(signal, async () => {
+        const raw = await browserSessionOwnerRequest(baseUrl, role, "manageBrowserOriginalOperatorPermission", undefined, input, context(family), undefined, { actorId: targetActorId, permission });
+        const receipt = parseOperatorPermissionChange(raw, targetActorId, permission, input);
+        try {
+          const current = await observe(signal, family);
+          if (!current.enabled || !current.session || current.renewalRequired) throw unknown();
+          return receipt;
+        } catch { throw unknown(); }
+      }));
     },
     async authorizeOwner(signal: AbortSignal, expected: BrowserFamily, operation: BrowserOwnerOperation) {
       if (!browserOwnerOperationAdmits(operation, role)) throw invalidRequest();

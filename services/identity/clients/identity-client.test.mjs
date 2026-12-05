@@ -2624,3 +2624,57 @@ test("Operator workspace reads one current owner snapshot and never accepts a re
   await withFetch(async () => response({ error: "SESSION_CONTEXT_CHANGED" }, 409), () => rejectsAs(() => client.readOperatorAccess(signal, expected), 409, "SESSION_CONTEXT_CHANGED"));
   await withFetch(async () => assert.fail("foreign role reached owner"), () => rejectsAs(() => createBrowserIdentitySession("http://identity.bthwani.localhost:3211", "customer").readOperatorAccess(signal, expected), 400, "INVALID_REQUEST"));
 });
+test("Operator permission read and write share canonical owner receipts and exact browser family", async t => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "location");
+  Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: "http://localhost:13000" } });
+  t.after(() => previous ? Object.defineProperty(globalThis, "location", previous) : Reflect.deleteProperty(globalThis, "location"));
+  const origin = "http://identity.bthwani.localhost:3211";
+  const client = createBrowserIdentitySession(origin, "operator");
+  const session = { ...principal(), role: "operator" };
+  const familyId = "01234567-89ab-4def-8123-456789abcdef";
+  const expected = { actorId: session.actorId, familyId };
+  const signal = new AbortController().signal;
+  const target = "operator-target";
+  const path = origin + "/v1/browser/operators/" + target + "/permissions";
+  const command = { state: "ACTIVE", expectedVersion: 0, operationId: "permission-test-01", reason: "Explicit synthetic Finance grant" };
+  const receipt = { permission: "finance", state: "ACTIVE", version: 1 };
+  const installed = { enabled: true, session, familyId, renewalRequired: false };
+  const writes = [];
+  let changed = false;
+  const review = () => client.reviewOperatorPermissions(signal, expected, target);
+  const write = () => client.changeOperatorPermission(signal, expected, target, "finance", command);
+  await withFetch(async (url, init) => {
+    assert.equal(init.credentials, "include");
+    assert.equal(init.headers.Authorization, undefined);
+    if (String(url).endsWith("/sessions/current")) {
+      return response(changed ? { ...installed, familyId: "11234567-89ab-4def-8123-456789abcdef" } : installed);
+    }
+    assert.equal(init.headers["X-Session-Context"], "operator:" + session.actorId + ":" + familyId);
+    if (init.method === "GET") {
+      assert.equal(String(url), path);
+      return response({ targetActorId: target, permissions: [receipt] });
+    }
+    assert.equal(init.method, "PATCH");
+    assert.equal(String(url), path + "/finance");
+    writes.push(JSON.parse(init.body));
+    return response({ targetActorId: target, ...receipt });
+  }, async () => {
+    assert.deepEqual(await review(), [receipt]);
+    assert.deepEqual(await write(), receipt);
+    assert.deepEqual(await write(), receipt);
+    changed = true;
+    await rejectsAs(review, 409, "SESSION_CONTEXT_CHANGED");
+    await rejectsAs(write, 0, "OPERATION_RESULT_UNKNOWN");
+  });
+  assert.deepEqual(writes, [command, command, command]);
+  for (const status of [401, 403, 404, 409]) {
+    const error = { 401: "UNAUTHORIZED", 403: "FORBIDDEN", 404: "NOT_FOUND", 409: "CONFLICT" }[status];
+    await withFetch(async () => response({ error }, status), () => rejectsAs(write, status, error));
+  }
+  await withFetch(async () => response({ targetActorId: "foreign", ...receipt }), () => rejectsAs(write, 502, "OPERATION_RESULT_UNKNOWN"));
+  await withFetch(async () => assert.fail("foreign permission command reached owner"), async () => {
+    await rejectsAs(() => client.changeOperatorPermission(signal, expected, target, "admin", command), 400, "INVALID_REQUEST");
+    await rejectsAs(() => client.reviewOperatorPermissions(signal, expected, "../foreign"), 400, "INVALID_REQUEST");
+    await rejectsAs(() => createBrowserIdentitySession(origin, "customer").changeOperatorPermission(signal, expected, target, "finance", command), 400, "INVALID_REQUEST");
+  });
+});

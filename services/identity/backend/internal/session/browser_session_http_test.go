@@ -28,7 +28,7 @@ func browserTestRequest(method, path, origin, body string) *http.Request {
 }
 
 func TestBrowserSessionAdmission(t *testing.T) {
-	h, err := NewBrowserSessionHandler(&customerPhoneHandler{owner: &PostgresReader{}, browserOrigins: map[string]struct{}{browserTestOrigin: {}}}, nil, nil, browserTestOwner)
+	h, err := NewBrowserSessionHandler(&customerPhoneHandler{owner: &PostgresReader{}, browserOrigins: map[string]struct{}{browserTestOrigin: {}}}, nil, nil, browserTestOwner, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,7 +139,7 @@ func testBrowserOwnerPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	phone := &customerPhoneHandler{owner: owner, key: key, browserOrigins: map[string]struct{}{browserTestOrigin: {}, merchantOrigin: {}, captainOrigin: {}}}
-	h, err := NewBrowserSessionHandler(phone, NewCaptainAdmission(owner, standing), nil, browserTestOwner)
+	h, err := NewBrowserSessionHandler(phone, NewCaptainAdmission(owner, standing), nil, browserTestOwner, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -519,7 +519,7 @@ func testBrowserOwnerPostgres(t *testing.T) {
 }
 
 func TestOwnerGrantPreflightRequiresExactSelectorAndFamily(t *testing.T) {
-	h, err := NewBrowserSessionHandler(&customerPhoneHandler{owner: &PostgresReader{}, browserOrigins: map[string]struct{}{browserTestOrigin: {}}}, nil, nil, browserTestOwner)
+	h, err := NewBrowserSessionHandler(&customerPhoneHandler{owner: &PostgresReader{}, browserOrigins: map[string]struct{}{browserTestOrigin: {}}}, nil, nil, browserTestOwner, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -556,7 +556,7 @@ func TestOperatorBrowserTransportExactOriginAndPartition(t *testing.T) {
 	owner := &PostgresReader{}
 	passkey := &OperatorPasskeyAuth{owner: owner, rpID: "localhost", initialRootOrigin: localOperatorOrigin}
 	phone := &customerPhoneHandler{owner: owner, browserOrigins: map[string]struct{}{browserTestOrigin: {}}}
-	h, err := NewBrowserSessionHandler(phone, nil, passkey, browserTestOwner)
+	h, err := NewBrowserSessionHandler(phone, nil, passkey, browserTestOwner, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -565,6 +565,11 @@ func TestOperatorBrowserTransportExactOriginAndPartition(t *testing.T) {
 		status                                   int
 	}{
 		{"operator guest", localOperatorOrigin, "cross-site", BrowserSessionPath, "GET", "", 200},
+		{"permission review preflight", localOperatorOrigin, "cross-site", "/v1/browser/operators/operator-a/permissions", "GET", "x-bthwani-session,x-session-context", 204},
+		{"permission write preflight", localOperatorOrigin, "cross-site", "/v1/browser/operators/operator-a/permissions/finance", "PATCH", "x-bthwani-session,x-session-context,content-type", 204},
+		{"permission write missing context", localOperatorOrigin, "cross-site", "/v1/browser/operators/operator-a/permissions/finance", "PATCH", "x-bthwani-session,content-type", 403},
+		{"permission write wrong role", browserTestOrigin, "same-site", "/v1/browser/operators/operator-a/permissions/finance", "PATCH", "x-bthwani-session,x-session-context,content-type", 403},
+		{"unknown permission", localOperatorOrigin, "cross-site", "/v1/browser/operators/operator-a/permissions/admin", "PATCH", "x-bthwani-session,x-session-context,content-type", 403},
 		{"operator access preflight", localOperatorOrigin, "cross-site", BrowserOperatorAccessPath, "GET", "x-bthwani-session,x-session-context", 204},
 		{"operator access missing family preflight", localOperatorOrigin, "cross-site", BrowserOperatorAccessPath, "GET", "x-bthwani-session", 403},
 		{"operator access missing family", localOperatorOrigin, "cross-site", BrowserOperatorAccessPath, "GET", "", 400},
@@ -602,7 +607,7 @@ func TestOperatorBrowserTransportExactOriginAndPartition(t *testing.T) {
 			}
 		})
 	}
-	if _, err := NewBrowserSessionHandler(phone, nil, &OperatorPasskeyAuth{owner: &PostgresReader{}, rpID: "localhost", initialRootOrigin: localOperatorOrigin}, browserTestOwner); err == nil {
+	if _, err := NewBrowserSessionHandler(phone, nil, &OperatorPasskeyAuth{owner: &PostgresReader{}, rpID: "localhost", initialRootOrigin: localOperatorOrigin}, browserTestOwner, false); err == nil {
 		t.Fatal("competing Identity writer admitted")
 	}
 	scope, err := newBrowserSessionScope(localOperatorOrigin, browserTestOwner, "operator")

@@ -11,6 +11,8 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"sync"
 	"sync/atomic"
@@ -414,10 +416,80 @@ func TestInitialOperatorBootstrapRealPostgresAndWebAuthn(t *testing.T) {
 			t.Fatalf("projected grant %s not authorized: %v", grant, err)
 		}
 	}
+	// Exercise actual browser HTTP on the canonical permission writer with
+	// this enrolled original actor. Never modify the original actor's rights.
+	target := "operator-browser-admin-fixture"
+	if _, err = db.ExecContext(ctx, "INSERT INTO "+q("actors")+" (id,status,verified_at) VALUES($1,'ACTIVE',clock_timestamp())", target); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.ExecContext(ctx, "INSERT INTO "+q("actor_roles")+" (actor_id,role,status) VALUES($1,'operator','ACTIVE')", target); err != nil {
+		t.Fatal(err)
+	}
+	browserHandler, err := NewBrowserSessionHandler(nil, nil, auth, browserTestOwner, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	disabledHandler, err := NewBrowserSessionHandler(nil, nil, auth, browserTestOwner, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := func(handler http.Handler, method, path, body, contextFamily string, want int) *httptest.ResponseRecorder {
+		t.Helper()
+		r := browserTestRequest(method, path, origin, body)
+		r.Header.Set("Sec-Fetch-Site", "cross-site")
+		r.Header.Set("X-Session-Context", "operator:"+rootID+":"+contextFamily)
+		r.AddCookie(&http.Cookie{Name: scope.cookieName(browserAccessPurpose), Value: rotation.AccessToken})
+		r.AddCookie(&http.Cookie{Name: scope.cookieName(browserRefreshPurpose), Value: rotation.RefreshToken})
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		if w.Code != want || w.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("browser permission %s status=%d want=%d", method, w.Code, want)
+		}
+		return w
+	}
+	reviewPath := "/v1/browser/operators/" + target + "/permissions"
+	changePath := reviewPath + "/finance"
+	command := "{\"state\":\"ACTIVE\",\"expectedVersion\":0,\"operationId\":\"browser-admin-grant-01\",\"reason\":\"Synthetic original permission grant\"}"
+	request(disabledHandler, "GET", reviewPath, "", family, 403)
+	request(disabledHandler, "PATCH", changePath, command, family, 403)
+	request(browserHandler, "GET", reviewPath, "", family, 200)
+	request(browserHandler, "PATCH", changePath, command, "00000000-0000-0000-0000-000000000001", 409)
+	request(browserHandler, "PATCH", "/v1/browser/operators/"+rootID+"/permissions/finance", command, family, 403)
+	w := request(browserHandler, "PATCH", changePath, command, family, 200)
+	replay := request(browserHandler, "PATCH", changePath, command, family, 200)
+	if !bytes.Equal(w.Body.Bytes(), replay.Body.Bytes()) {
+		t.Fatal("browser replay changed receipt")
+	}
+	w = request(browserHandler, "GET", reviewPath, "", family, 200)
+	var revision OperatorPermissionReview
+	if json.Unmarshal(w.Body.Bytes(), &revision) != nil || revision.TargetActorID != target || len(revision.Permissions) != 1 || revision.Permissions[0] != (OperatorPermissionRevision{"finance", "ACTIVE", 1}) {
+		t.Fatal("browser readback missing")
+	}
+	var auditCount int
+	if err = independent.QueryRowContext(ctx, "SELECT count(*) FROM "+q("operator_permission_commands")+" WHERE target_actor_id=$1 AND operation_id='browser-admin-grant-01'", target).Scan(&auditCount); err != nil || auditCount != 1 {
+		t.Fatal("browser command audit not exactly once", err)
+	}
+	// The same operation ID cannot record another permission effect, and
+	// the independently read journal must retain both distinct revisions.
+	revokeCommand := "{\"state\":\"REVOKED\",\"expectedVersion\":1,\"operationId\":\"browser-admin-revoke-01\",\"reason\":\"Synthetic original permission revocation\"}"
+	w = request(browserHandler, "PATCH", changePath, revokeCommand, family, 200)
+	replay = request(browserHandler, "PATCH", changePath, revokeCommand, family, 200)
+	if !bytes.Equal(w.Body.Bytes(), replay.Body.Bytes()) {
+		t.Fatal("browser revoke replay changed receipt")
+	}
+	w = request(browserHandler, "GET", reviewPath, "", family, 200)
+	if json.Unmarshal(w.Body.Bytes(), &revision) != nil || revision.TargetActorID != target ||
+		len(revision.Permissions) != 1 || revision.Permissions[0] != (OperatorPermissionRevision{"finance", "REVOKED", 2}) {
+		t.Fatal("browser revocation readback missing")
+	}
+	if err = independent.QueryRowContext(ctx, "SELECT count(*) FROM "+q("operator_permission_commands")+" WHERE target_actor_id=$1", target).Scan(&auditCount); err != nil || auditCount != 2 {
+		t.Fatal("browser grant/revoke audit not exactly once", err)
+	}
 	if err = owner.retireBrowserSession(ctx, scope, browserCredentials, expected, family); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = owner.readBrowserOperatorAccess(ctx, scope, browserCredentials, expected, family); !errors.Is(err, ErrUnauthorized) {
 		t.Fatal("retired original family retained projection", err)
 	}
+	request(browserHandler, "PATCH", changePath, command, family, 401)
 }

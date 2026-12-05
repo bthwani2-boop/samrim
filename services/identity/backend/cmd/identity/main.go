@@ -216,7 +216,7 @@ func runIdentity(verifyOnly bool) error {
 		return errors.New("Operator bootstrap/recovery requires the isolated WebAuthn owner")
 	}
 	if origin := os.Getenv("IDENTITY_BROWSER_SESSION_ORIGIN"); origin != "" {
-		browser, err := session.NewBrowserSessionHandler(browserPhone, captainAdmission, operatorPasskey, origin)
+		browser, err := session.NewBrowserSessionHandler(browserPhone, captainAdmission, operatorPasskey, origin, operatorPermissionAdmin)
 		if err != nil {
 			return err
 		}
@@ -225,6 +225,8 @@ func runIdentity(verifyOnly bool) error {
 		routes.Handle(session.BrowserPasskeyFinishPath, browser)
 		routes.Handle(session.BrowserSessionPath, browser)
 		routes.Handle(session.BrowserOperatorAccessPath, browser)
+		routes.Handle(session.BrowserPermissionReviewPath, browser)
+		routes.Handle(session.BrowserPermissionChangePath, browser)
 		routes.Handle(session.BrowserRefreshPath, browser)
 		routes.Handle(session.BrowserOwnerGrantPath, browser)
 		browserSession = browser

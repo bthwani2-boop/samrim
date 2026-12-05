@@ -29,6 +29,10 @@ paths:
     $ref: './paths/browser-sessions.yaml#/paths/~1v1~1browser~1sessions~1passkey'
   /v1/browser/sessions/phone-verification:
     $ref: './paths/browser-sessions.yaml#/paths/~1v1~1browser~1sessions~1phone-verification'
+  /v1/browser/operators/{actorId}/permissions:
+    $ref: './paths/browser-sessions.yaml#/paths/~1v1~1browser~1operators~1{actorId}~1permissions'
+  /v1/browser/operators/{actorId}/permissions/{permission}:
+    $ref: './paths/browser-sessions.yaml#/paths/~1v1~1browser~1operators~1{actorId}~1permissions~1{permission}'
   /v1/browser/operators/me/access:
     $ref: './paths/browser-sessions.yaml#/paths/~1v1~1browser~1operators~1me~1access'
   /v1/browser/sessions/current:

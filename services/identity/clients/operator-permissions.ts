@@ -1,11 +1,9 @@
 import { identityOperations } from "./generated/identity-operations.ts";
-import { exactKeys, IdentityClientError, isIdentityActorId, ownerRequest } from "./transport.ts";
+import { exactKeys, IdentityClientError, isIdentityActorId, isOperatorActorId, ownerRequest } from "./transport.ts";
 import type { IdentityOperatorPermission, OperatorPermissionChange, OperatorPermissionRevision } from "./types.ts";
 import { identityOperatorPermissions } from "./types.ts";
 
-export function isOperatorActorId(value: unknown): value is string {
-  return typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(value);
-}
+export { isOperatorActorId } from "./transport.ts";
 
 /** Match the Identity Go owner: Unicode scalar count and Unicode White_Space,
  * not ECMAScript trim (which differs for NEL and BOM). Never replace malformed
@@ -36,7 +34,7 @@ export function canChangeOperatorPermissionRevision(state: unknown, expectedVers
     expectedVersion < Number.MAX_SAFE_INTEGER && validPermissionRevision(state, expectedVersion + 1);
 }
 
-function canonicalCommand(value: unknown): OperatorPermissionChange | null {
+export function canonicalOperatorPermissionCommand(value: unknown): OperatorPermissionChange | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const record = value as Record<string, unknown>;
   if (!exactKeys(record, ["state", "expectedVersion", "operationId", "reason"])) return null;
@@ -53,13 +51,17 @@ export async function changeOriginalOperatorPermission(
   baseUrl: string, bearer: string, targetActorId: string, permission: IdentityOperatorPermission,
   command: OperatorPermissionChange, signal?: AbortSignal,
 ): Promise<OperatorPermissionRevision> {
-  const input = canonicalCommand(command);
+  const input = canonicalOperatorPermissionCommand(command);
   if (!input || !isOperatorActorId(targetActorId) || !identityOperatorPermissions.includes(permission)) {
     throw new IdentityClientError(400, "INVALID_REQUEST");
   }
   const operation = identityOperations.manageOriginalOperatorPermission;
   const path = operation.path.replace("{actorId}", targetActorId).replace("{permission}", permission);
   const body = await ownerRequest(baseUrl, path, bearer, operation.method, 200, signal, input);
+  return parseOperatorPermissionChange(body,targetActorId,permission,input);
+}
+
+export function parseOperatorPermissionChange(body: unknown,targetActorId:string,permission:IdentityOperatorPermission,input:OperatorPermissionChange):OperatorPermissionRevision {
   const record = body as Record<string, unknown> | null;
   if (!record || typeof record !== "object" || Array.isArray(record) ||
       !exactKeys(record, ["targetActorId", "permission", "state", "version"]) ||
@@ -78,6 +80,10 @@ export async function reviewOriginalOperatorPermissions(
   const operation = identityOperations.reviewOriginalOperatorPermissions;
   const body = await ownerRequest(baseUrl, operation.path.replace("{actorId}", targetActorId),
     bearer, operation.method, 200, signal);
+  return parseOperatorPermissionReview(body,targetActorId);
+}
+
+export function parseOperatorPermissionReview(body:unknown,targetActorId:string):OperatorPermissionRevision[] {
   if (!body || typeof body !== "object" || Array.isArray(body)) {
     throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
   }

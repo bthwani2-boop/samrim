@@ -24,10 +24,14 @@ type OperatorPermissionReview struct {
 func (r *PostgresReader) ReviewOperatorPermissions(
 	ctx context.Context, authorization, target string, allowOtherOperators bool,
 ) (OperatorPermissionReview, error) {
+	return r.reviewOperatorPermissions(ctx, operatorPermissionAuthority{nativeAuthorization: authorization}, target, allowOtherOperators)
+}
+
+func (r *PostgresReader) reviewOperatorPermissions(ctx context.Context, authority operatorPermissionAuthority, target string, allowOtherOperators bool) (OperatorPermissionReview, error) {
 	if !operatorAdminID.MatchString(target) {
 		return OperatorPermissionReview{}, ErrOperatorAdminInvalid
 	}
-	digest, err := bearerDigest(authorization)
+	digest, err := authority.accessDigest()
 	if err != nil {
 		return OperatorPermissionReview{}, err
 	}
@@ -37,7 +41,7 @@ func (r *PostgresReader) ReviewOperatorPermissions(
 	}
 	defer tx.Rollback()
 
-	principal, err := lookupPrincipal(ctx, tx, digest)
+	principal, err := authority.lookup(ctx, tx, digest)
 	if err != nil {
 		return OperatorPermissionReview{}, err
 	}

@@ -459,7 +459,7 @@ func TestOperatorPasskeyRealWebAuthnSignatureSQL(t *testing.T) {
 	t.Log("ROLE_EPOCH_RECOVERY: actual WebAuthn attestation, exhausted epoch retired, stale and current access/families denied, competing proof and old key rejected, separate same-actor login and grant continuity")
 
 	t.Run("original passkey browser family and current Finance grant", func(t *testing.T) {
-		handler, err := NewBrowserSessionHandler(nil, nil, service, browserTestOwner)
+		handler, err := NewBrowserSessionHandler(nil, nil, service, browserTestOwner, true)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -544,6 +544,8 @@ func TestOperatorPasskeyRealWebAuthnSignatureSQL(t *testing.T) {
 			}
 			return false
 		}
+		request("GET", "/v1/browser/operators/"+actor+"/permissions", nil, cookies, expected, "", 403)
+		request("PATCH", "/v1/browser/operators/"+actor+"/permissions/finance", []byte("{\"state\":\"REVOKED\",\"expectedVersion\":1,\"operationId\":\"nonroot-test-01\",\"reason\":\"Synthetic forbidden self revoke\"}"), cookies, expected, "", 403)
 		if access := readAccess(); len(access.Grants) != 1 || !hasFinance(access) {
 			t.Fatal("current Finance grant missing")
 		}
