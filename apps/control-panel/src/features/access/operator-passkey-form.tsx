@@ -1,10 +1,11 @@
 "use client";
 
+
+import { parsePasskeyOptions } from "@bthwani/identity";
 import { Alert, Button } from "antd";
 import { useEffect, useRef, useState } from "react";
 import { notifyOperatorSessionChanged, readLockedOperatorBrowserSession, withOperatorBrowserSession } from "../session/operator-browser-session";
-
-import { classifyPasskeyReceipt, parsePasskeyOptions, requestOperatorPasskey } from "./operator-passkey-validation";
+import { classifyPasskeyReceipt, requestOperatorPasskey } from "./operator-passkey-validation";
 
 export default function OperatorPasskeyForm({ recoveryOnly = false }: Readonly<{ recoveryOnly?: boolean }>) {
   const [busy, setBusy] = useState(false);

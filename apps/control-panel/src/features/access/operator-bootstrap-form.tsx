@@ -1,10 +1,10 @@
 "use client";
 
+
+import { isIdentityCredential, parseInitialOperatorOptions } from "@bthwani/identity";
 import { Button, Input } from "antd";
 import { useState } from "react";
-
-import { isIdentityCredential } from "@bthwani/identity";
-import { parseInitialOperatorOptions, requestOperatorPasskey, classifyPasskeyReceipt } from "./operator-passkey-validation";
+import { classifyPasskeyReceipt, requestOperatorPasskey } from "./operator-passkey-validation";
 
 export default function OperatorBootstrapForm({ mode = "initial" }: Readonly<{ mode?: "initial" | "recovery" }>) {
   const [proof,setProof]=useState("");

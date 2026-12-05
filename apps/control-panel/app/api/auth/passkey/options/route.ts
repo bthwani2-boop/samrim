@@ -1,6 +1,6 @@
-import { identityOperations } from "@bthwani/identity";
+import { identityOperations, parsePasskeyOptions } from "@bthwani/identity";
 import { NextResponse } from "next/server";
-import { parsePasskeyOptions } from "../../../../../src/features/access/operator-passkey-validation";
+
 import { isTrustedOperatorRequest, resolveIsolatedOperatorConfig } from "../../../../../src/server/operator-passkey-config";
 import { boundedResponseJSON, isEmptyRequestBody, operatorIdentityRequest } from "../../../../../src/server/operator-passkey-transport";
 import { passkeyFailureResponse, privateResponseHeaders, unavailableSessionResponse } from "../../../../../src/server/request-security";

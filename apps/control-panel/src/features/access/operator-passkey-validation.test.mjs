@@ -46,39 +46,7 @@ test('a session that expires during semantic admission cannot be returned',t=>{
  t.mock.method(Date,'now',()=>++calls===1?now:now+600001);
  assert.equal(parseIssuedOperatorToken(issued),null);
 });
-test('Passkey request and option boundaries preserve the current ceremony restrictions',async()=>{
- const {object,parsePasskeyOptions,parseInitialOperatorOptions,validAssertion,validInitialOperatorPayload}=await import('./operator-passkey-validation.ts');
- const cred={type:'public-key',id:'id',rawId:'id',response:{}};
- const auth={ceremonyId:token,credential:cred};
- const reg={proof:token,...auth};
- assert.equal(validAssertion(auth),true);
- assert.equal(validInitialOperatorPayload({proof:token},false),true);
- assert.equal(validInitialOperatorPayload(reg,true),true);
- for(const item of [null,[],{}, {...auth,extra:1},{...auth,ceremonyId:'short'},{...auth,credential:null},{...auth,credential:[]},{...auth,credential:{...cred,type:'bad'}},{...auth,credential:{...cred,id:''}},{...auth,credential:{...cred,rawId:''}},{...auth,credential:{...cred,response:[]}}]) assert.equal(validAssertion(item),false);
- for(const item of [null,[],{}, {...reg,extra:true},{...reg,proof:'short'},{...reg,ceremonyId:'short'},{...reg,credential:null},{...reg,credential:{...cred,type:'bad'}},{...reg,credential:{...cred,id:''}},{...reg,credential:{...cred,rawId:''}},{...reg,credential:{...cred,response:null}}]) assert.equal(validInitialOperatorPayload(item,true),false);
- assert.equal(object(null),null);assert.equal(object([]),null);assert.equal(object('str'),null);assert.deepEqual(object({a:1}),{a:1});
- const authOptions={ceremonyId:token,options:{publicKey:{challenge:token,rpId:'localhost',userVerification:'required'}}};
- assert.deepEqual(parsePasskeyOptions(authOptions),authOptions);
- for(const item of [null,{}, {...authOptions,ceremonyId:'A'.repeat(44)},{...authOptions,options:{publicKey:{...authOptions.options.publicKey,challenge:'short'}}},{...authOptions,options:{publicKey:{...authOptions.options.publicKey,challenge:'A'.repeat(1025)}}},{...authOptions,options:{publicKey:{...authOptions.options.publicKey,challenge:'!'.repeat(43)}}},{...authOptions,options:{publicKey:{...authOptions.options.publicKey,rpId:'other'}}},{...authOptions,options:{publicKey:{...authOptions.options.publicKey,userVerification:'preferred'}}}]) assert.equal(parsePasskeyOptions(item),null);
- const key={challenge:token,rp:{id:'localhost'},authenticatorSelection:{userVerification:'required',residentKey:'required'},user:{id:token}};
- const registration={ceremonyId:token,options:{publicKey:key}};
- assert.deepEqual(parseInitialOperatorOptions(registration),registration);
- for(const item of [null,{}, {...registration,ceremonyId:'bad'},{...registration,options:{publicKey:{...key,challenge:'bad'}}},{...registration,options:{publicKey:{...key,rp:{id:'other'}}}},{...registration,options:{publicKey:{...key,authenticatorSelection:{...key.authenticatorSelection,userVerification:'preferred'}}}},{...registration,options:{publicKey:{...key,authenticatorSelection:{...key.authenticatorSelection,residentKey:'preferred'}}}},{...registration,options:{publicKey:{...key,user:{id:'bad'}}}}]) assert.equal(parseInitialOperatorOptions(item),null);
-});
 
-test("ceremony admission refuses ambiguous envelopes and noncanonical owner random values", async () => {
- const {parsePasskeyOptions,parseInitialOperatorOptions,validAssertion,validInitialOperatorPayload}=await import('./operator-passkey-validation.ts');
- const alias=token.slice(0,-1)+'B';
- const auth={ceremonyId:token,options:{publicKey:{challenge:token,rpId:'localhost',userVerification:'required'}}};
- const key={challenge:token,rp:{id:'localhost'},authenticatorSelection:{userVerification:'required',residentKey:'required'},user:{id:token}};
- const registration={ceremonyId:token,options:{publicKey:key}};
- for (const candidate of [{...auth,extra:true},{...auth,ceremonyId:alias},{...auth,options:{publicKey:{...auth.options.publicKey,challenge:alias}}},{...auth,options:{publicKey:{...auth.options.publicKey,challenge:'A'.repeat(45)}}}]) assert.equal(parsePasskeyOptions(candidate),null);
- for (const candidate of [{...registration,extra:true},{...registration,ceremonyId:alias},{...registration,options:{publicKey:{...key,challenge:alias}}},{...registration,options:{publicKey:{...key,user:{id:alias}}}}]) assert.equal(parseInitialOperatorOptions(candidate),null);
- const credential={type:'public-key',id:'id',rawId:'id',response:{}};
- assert.equal(validAssertion({ceremonyId:alias,credential}),false);
- assert.equal(validInitialOperatorPayload({proof:alias},false),false);
- assert.equal(validInitialOperatorPayload({proof:token,ceremonyId:alias,credential},true),false);
-});
 
 test("browser passkey receipts require exact status, shape, privacy and JSON representation", async () => {
  const {readOperatorPasskeyReply,classifyPasskeyReceipt}=await import('./operator-passkey-validation.ts');
@@ -99,12 +67,4 @@ test("browser passkey receipts require exact status, shape, privacy and JSON rep
  await assert.rejects(read(JSON.stringify({registered:true,extra:"x".repeat(65536)}),201));
  await assert.rejects(readOperatorPasskeyReply(new Response('{"registered":true}',{status:201,headers}),AbortSignal.abort(),performance.now()+2000));
  await assert.rejects(readOperatorPasskeyReply(new Response('{"registered":true}',{status:201,headers}),AbortSignal.timeout(2000),performance.now()-1));
-});
-
-test("browser passkey option admission rejects extra ceremony envelope members", async () => {
- const {parsePasskeyOptions,parseInitialOperatorOptions}=await import('./operator-passkey-validation.ts');
- const auth={ceremonyId:token,options:{publicKey:{challenge:token,rpId:"localhost",userVerification:"required"},extra:true}};
- const registration={ceremonyId:token,options:{publicKey:{challenge:token,rp:{id:"localhost"},authenticatorSelection:{userVerification:"required",residentKey:"required"},user:{id:token}},extra:true}};
- assert.equal(parsePasskeyOptions(auth),null);
- assert.equal(parseInitialOperatorOptions(registration),null);
 });

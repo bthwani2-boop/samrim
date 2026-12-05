@@ -2447,3 +2447,128 @@ test("owner grant refuses missing, foreign-role and unknown operation before any
     }
   });
 });
+
+const passkeyTestToken = "A".repeat(43);
+test('Passkey request and option boundaries preserve the current ceremony restrictions',async()=>{
+ const {parsePasskeyOptions,parseInitialOperatorOptions,validAssertion,validInitialOperatorPayload}=await import('./index.ts');
+ const cred={type:'public-key',id:'id',rawId:'id',response:{}};
+ const auth={ceremonyId:passkeyTestToken,credential:cred};
+ const reg={proof:passkeyTestToken,...auth};
+ assert.equal(validAssertion(auth),true);
+ assert.equal(validInitialOperatorPayload({proof:passkeyTestToken},false),true);
+ assert.equal(validInitialOperatorPayload(reg,true),true);
+ for(const item of [null,[],{}, {...auth,extra:1},{...auth,ceremonyId:'short'},{...auth,credential:null},{...auth,credential:[]},{...auth,credential:{...cred,type:'bad'}},{...auth,credential:{...cred,id:''}},{...auth,credential:{...cred,rawId:''}},{...auth,credential:{...cred,response:[]}}]) assert.equal(validAssertion(item),false);
+ for(const item of [null,[],{}, {...reg,extra:true},{...reg,proof:'short'},{...reg,ceremonyId:'short'},{...reg,credential:null},{...reg,credential:{...cred,type:'bad'}},{...reg,credential:{...cred,id:''}},{...reg,credential:{...cred,rawId:''}},{...reg,credential:{...cred,response:null}}]) assert.equal(validInitialOperatorPayload(item,true),false);
+ const authOptions={ceremonyId:passkeyTestToken,options:{publicKey:{challenge:passkeyTestToken,rpId:'localhost',userVerification:'required'}}};
+ assert.deepEqual(parsePasskeyOptions(authOptions),authOptions);
+ for(const item of [null,{}, {...authOptions,ceremonyId:'A'.repeat(44)},{...authOptions,options:{publicKey:{...authOptions.options.publicKey,challenge:'short'}}},{...authOptions,options:{publicKey:{...authOptions.options.publicKey,challenge:'A'.repeat(1025)}}},{...authOptions,options:{publicKey:{...authOptions.options.publicKey,challenge:'!'.repeat(43)}}},{...authOptions,options:{publicKey:{...authOptions.options.publicKey,rpId:'other'}}},{...authOptions,options:{publicKey:{...authOptions.options.publicKey,userVerification:'preferred'}}}]) assert.equal(parsePasskeyOptions(item),null);
+ const key={challenge:passkeyTestToken,rp:{id:'localhost'},authenticatorSelection:{userVerification:'required',residentKey:'required'},user:{id:passkeyTestToken}};
+ const registration={ceremonyId:passkeyTestToken,options:{publicKey:key}};
+ assert.deepEqual(parseInitialOperatorOptions(registration),registration);
+ for(const item of [null,{}, {...registration,ceremonyId:'bad'},{...registration,options:{publicKey:{...key,challenge:'bad'}}},{...registration,options:{publicKey:{...key,rp:{id:'other'}}}},{...registration,options:{publicKey:{...key,authenticatorSelection:{...key.authenticatorSelection,userVerification:'preferred'}}}},{...registration,options:{publicKey:{...key,authenticatorSelection:{...key.authenticatorSelection,residentKey:'preferred'}}}},{...registration,options:{publicKey:{...key,user:{id:'bad'}}}}]) assert.equal(parseInitialOperatorOptions(item),null);
+});
+
+test("ceremony admission refuses ambiguous envelopes and noncanonical owner random values", async () => {
+ const {parsePasskeyOptions,parseInitialOperatorOptions,validAssertion,validInitialOperatorPayload}=await import('./index.ts');
+ const alias=passkeyTestToken.slice(0,-1)+'B';
+ const auth={ceremonyId:passkeyTestToken,options:{publicKey:{challenge:passkeyTestToken,rpId:'localhost',userVerification:'required'}}};
+ const key={challenge:passkeyTestToken,rp:{id:'localhost'},authenticatorSelection:{userVerification:'required',residentKey:'required'},user:{id:passkeyTestToken}};
+ const registration={ceremonyId:passkeyTestToken,options:{publicKey:key}};
+ for (const candidate of [{...auth,extra:true},{...auth,ceremonyId:alias},{...auth,options:{publicKey:{...auth.options.publicKey,challenge:alias}}},{...auth,options:{publicKey:{...auth.options.publicKey,challenge:'A'.repeat(45)}}}]) assert.equal(parsePasskeyOptions(candidate),null);
+ for (const candidate of [{...registration,extra:true},{...registration,ceremonyId:alias},{...registration,options:{publicKey:{...key,challenge:alias}}},{...registration,options:{publicKey:{...key,user:{id:alias}}}}]) assert.equal(parseInitialOperatorOptions(candidate),null);
+ const credential={type:'public-key',id:'id',rawId:'id',response:{}};
+ assert.equal(validAssertion({ceremonyId:alias,credential}),false);
+ assert.equal(validInitialOperatorPayload({proof:alias},false),false);
+ assert.equal(validInitialOperatorPayload({proof:passkeyTestToken,ceremonyId:alias,credential},true),false);
+});
+
+test("browser passkey option admission rejects extra ceremony envelope members", async () => {
+ const {parsePasskeyOptions,parseInitialOperatorOptions}=await import('./index.ts');
+ const auth={ceremonyId:passkeyTestToken,options:{publicKey:{challenge:passkeyTestToken,rpId:"localhost",userVerification:"required"},extra:true}};
+ const registration={ceremonyId:passkeyTestToken,options:{publicKey:{challenge:passkeyTestToken,rp:{id:"localhost"},authenticatorSelection:{userVerification:"required",residentKey:"required"},user:{id:passkeyTestToken}},extra:true}};
+ assert.equal(parsePasskeyOptions(auth),null);
+ assert.equal(parseInitialOperatorOptions(registration),null);
+});
+
+test("Operator passkey uses direct Identity routes and confirms installed family", async t => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "location");
+  Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: "http://localhost:13000" } });
+  t.after(() => previous ? Object.defineProperty(globalThis, "location", previous) : Reflect.deleteProperty(globalThis, "location"));
+  const owner = "http://identity.bthwani.localhost:3211";
+  const client = createBrowserIdentitySession(owner, "operator");
+  const guest = { enabled: true, session: null, familyId: null, renewalRequired: false };
+  const session = { ...principal(), role: "operator" };
+  const familyId = "01234567-89ab-4def-8123-456789abcdef";
+  const installed = { enabled: true, session, familyId, renewalRequired: false };
+  const options = { ceremonyId: passkeyTestToken, options: { publicKey: { rpId: "localhost", challenge: passkeyTestToken, userVerification: "required" } } };
+  const assertion = { ceremonyId: options.ceremonyId, credential: { id: "id", rawId: "id", type: "public-key", response: { signature: "signed" } } };
+  const signal = new AbortController().signal;
+  let state = guest;
+  const paths = [];
+  await withFetch(async (url, init) => {
+    assert.equal(init.credentials, "include");
+    assert.equal(init.redirect, "error");
+    assert.equal(init.cache, "no-store");
+    assert.equal(init.headers["X-Bthwani-Session"], "1");
+    assert.equal(init.headers.Authorization, undefined);
+    assert.equal(new URL(url).origin, owner);
+    const path = new URL(url).pathname;
+    paths.push(path);
+    if (path === "/v1/browser/sessions/current") {
+      assert.equal(init.method, "GET");
+      assertion.credential.response.signature = "replacement";
+      return response(state);
+    }
+    assert.equal(init.method, "POST");
+    if (path.endsWith("/options")) {
+      assert.equal(init.body, undefined);
+      return response(options);
+    }
+    assert.equal(path, "/v1/browser/sessions/passkey");
+    assert.equal(JSON.parse(init.body).credential.response.signature, "signed");
+    state = installed;
+    return response(installed);
+  }, async () => {
+    assert.deepEqual(await client.beginPasskey(signal), options);
+    assertion.credential.response.signature = "signed";
+    assert.deepEqual(await client.verifyPasskey(assertion, signal), { ...session, familyId });
+    await rejectsAs(() => client.beginPasskey(signal), 409, "SIGN_OUT_REQUIRED");
+    await rejectsAs(() => client.verifyPasskey(assertion, signal), 409, "SIGN_OUT_REQUIRED");
+  });
+  assert.deepEqual(paths, ["/v1/browser/sessions/current", "/v1/browser/sessions/passkey/options", "/v1/browser/sessions/current", "/v1/browser/sessions/passkey", "/v1/browser/sessions/current", "/v1/browser/sessions/current", "/v1/browser/sessions/current"]);
+});
+
+test("Operator passkey rejects foreign authority and missing cookie installation", async t => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "location");
+  Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: "http://localhost:13000" } });
+  t.after(() => previous ? Object.defineProperty(globalThis, "location", previous) : Reflect.deleteProperty(globalThis, "location"));
+  const owner = "http://identity.bthwani.localhost:3211";
+  const client = createBrowserIdentitySession(owner, "operator");
+  const signal = new AbortController().signal;
+  const assertion = { ceremonyId: passkeyTestToken, credential: { id: "id", rawId: "id", type: "public-key", response: {} } };
+  const guest = { enabled: true, session: null, familyId: null, renewalRequired: false };
+  const installed = { enabled: true, session: { ...principal(), role: "operator" }, familyId: "01234567-89ab-4def-8123-456789abcdef", renewalRequired: false };
+  const phone = createBrowserIdentitySession(owner, "customer");
+  await withFetch(async () => assert.fail("invalid request reached Identity"), async () => {
+    await rejectsAs(() => phone.beginPasskey(signal), 400, "INVALID_REQUEST");
+    await rejectsAs(() => phone.verifyPasskey(assertion, signal), 400, "INVALID_REQUEST");
+    await rejectsAs(() => client.verifyPasskey({ ...assertion, extra: true }, signal), 400, "INVALID_REQUEST");
+    await rejectsAs(() => client.verifyPasskey({ ...assertion, credential: { ...assertion.credential, response: { padding: "x".repeat(65536) } } }, signal), 400, "INVALID_REQUEST");
+    for (const origin of ["http://localhost:13001", "http://127.0.0.1:13000", "http://operator.bthwani.localhost:13000"]) {
+      Object.defineProperty(globalThis, "location", { configurable: true, value: { origin } });
+      await rejectsAs(() => client.beginPasskey(signal), 503, "OWNER_UNAVAILABLE");
+    }
+  });
+  Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: "http://localhost:13000" } });
+  let commands = 0;
+  await withFetch(async (_url, init) => {
+    if (init.method === "GET") return response(guest);
+    commands++;
+    return response(installed);
+  }, () => rejectsAs(() => client.verifyPasskey(assertion, signal), 0, "OPERATION_RESULT_UNKNOWN"));
+  assert.equal(commands, 1);
+  await withFetch(async (_url, init) => init.method === "GET" ? response(guest) : response({ error: "SIGN_OUT_REQUIRED" }, 409),
+    () => rejectsAs(() => client.verifyPasskey(assertion, signal), 409, "SIGN_OUT_REQUIRED"));
+  await withFetch(async (_url, init) => init.method === "GET" ? response(guest) : response({ ceremonyId: passkeyTestToken, options: { publicKey: { challenge: passkeyTestToken, rpId: "foreign", userVerification: "required" } } }),
+    () => rejectsAs(() => client.beginPasskey(signal), 502, "OPERATION_RESULT_UNKNOWN"));
+});

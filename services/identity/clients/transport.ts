@@ -21,8 +21,9 @@ export class IdentityClientError extends Error {
 
 type Method = "GET" | "POST" | "PATCH" | "DELETE";
 type Payload = Record<string, string | number>;
+type BrowserPayload = Payload | { ceremonyId: string; credential: Record<string, unknown> };
 type Representation = "json" | "empty";
-type BrowserOperation = "getBrowserSession" | "verifyBrowserPhoneSession" | "renewBrowserSession" | "revokeBrowserSession" | "issueBrowserOwnerGrant";
+type BrowserOperation = "getBrowserSession" | "verifyBrowserPhoneSession" | "beginBrowserOperatorPasskey" | "finishBrowserOperatorPasskey" | "renewBrowserSession" | "revokeBrowserSession" | "issueBrowserOwnerGrant";
 const browserOwnerOperations = {
   listCurrentCustomerCarts: ["customer"],
   getCurrentCustomerCart: ["customer"],
@@ -133,7 +134,7 @@ function confirmedOwnerError(path: string, method: Method, status: number, value
         case "SESSION_CONTEXT_CHANGED":
           return browserFamily || persistentContext || (contextBound && is("issueBrowserOwnerGrant")) ? code : undefined;
         case "SIGN_OUT_REQUIRED":
-          return is("verifyBrowserPhoneSession") ? code : undefined;
+          return is("verifyBrowserPhoneSession", "beginBrowserOperatorPasskey", "finishBrowserOperatorPasskey") ? code : undefined;
         case "ALREADY_PROVISIONED":
           return is("admitVerifiedCurrentCustomerAsMerchant", "admitVerifiedCustomerAsApprovedCaptain") ? code : undefined;
         case "CONFLICT":
@@ -213,7 +214,7 @@ function endpoint(origin: string, path: string, method: Method, bearer: string |
   return target;
 }
 
-function record(value: unknown): Record<string, unknown> | null {
+export function record(value: unknown): Record<string, unknown> | null {
   return value && typeof value === "object" && !Array.isArray(value)
     ? value as Record<string, unknown> : null;
 }
@@ -325,7 +326,7 @@ async function receive(
 }
 
 async function dispatch(
-  target: URL, method: Method, bearer: string | null, payload: Payload | undefined, scope: RequestScope,
+  target: URL, method: Method, bearer: string | null, payload: BrowserPayload | undefined, scope: RequestScope,
   sessionContext?: string, browser = false, grantOperation?: BrowserOwnerOperation,
 ): Promise<Response> {
   assertCurrent(scope);
@@ -433,17 +434,18 @@ export function browserRoleOrigin(baseUrl: string, role: BrowserIdentityRole): s
  */
 export function browserSessionOwnerRequest(
   baseUrl: string, role: BrowserIdentityRole, operation: BrowserOperation, caller?: AbortSignal,
-  payload?: Payload, sessionContext?: string, grantOperation?: BrowserOwnerOperation,
+  payload?: BrowserPayload, sessionContext?: string, grantOperation?: BrowserOwnerOperation,
 ): Promise<unknown> {
   const origin = browserRoleOrigin(baseUrl, role);
   if (origin === null) throw new IdentityClientError(0, "IDENTITY_ENDPOINT_UNSAFE");
   if (operation !== "getBrowserSession" && operation !== "verifyBrowserPhoneSession" &&
       operation !== "renewBrowserSession" && operation !== "revokeBrowserSession" &&
-      operation !== "issueBrowserOwnerGrant") {
+      operation !== "issueBrowserOwnerGrant" && operation !== "beginBrowserOperatorPasskey" && operation !== "finishBrowserOperatorPasskey") {
     throw new IdentityClientError(400, "INVALID_REQUEST");
   }
-  if ((role === "operator" && operation === "verifyBrowserPhoneSession") ||
-      (payload !== undefined) !== (operation === "verifyBrowserPhoneSession") ||
+  const passkey = operation === "beginBrowserOperatorPasskey" || operation === "finishBrowserOperatorPasskey";
+  if ((passkey && role !== "operator") || (role === "operator" && operation === "verifyBrowserPhoneSession") ||
+      (payload !== undefined) !== (operation === "verifyBrowserPhoneSession" || operation === "finishBrowserOperatorPasskey") ||
       (sessionContext !== undefined && operation !== "renewBrowserSession" && operation !== "revokeBrowserSession" &&
         operation !== "issueBrowserOwnerGrant") ||
       (operation === "issueBrowserOwnerGrant" && (sessionContext === undefined || !browserOwnerOperationAdmits(grantOperation, role)))) {
@@ -460,7 +462,7 @@ export function browserSessionOwnerRequest(
 
 async function exchange(
   target: URL, path: string, bearer: string | null, method: Method, expectedStatus: number, caller?: AbortSignal,
-  payload?: Payload, cleanup = false, sessionContext?: string, browser = false, grantOperation?: BrowserOwnerOperation,
+  payload?: BrowserPayload, cleanup = false, sessionContext?: string, browser = false, grantOperation?: BrowserOwnerOperation,
 ): Promise<unknown> {
   const lifetime = new AbortController();
   const budget = requestBudget(method, path, cleanup);

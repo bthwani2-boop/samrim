@@ -1,3 +1,4 @@
+import { parsePasskeyOptions, validAssertion } from "./operator-passkeys.ts";
 import { encodeFamilyContext } from "./persistent-sessions.ts";
 import { issueCustomerPhoneChallenge, normalizeYemeniMobile, validatePhoneProof } from "./phone-challenge.ts";
 import {
@@ -159,6 +160,42 @@ export function createBrowserIdentitySession(baseUrl: string, role: BrowserIdent
         const state = await mutate(signal, async () => stateFrom(
           await browserSessionOwnerRequest(baseUrl, role, "verifyBrowserPhoneSession", undefined, { ticket, code }), role, true));
         return issuedSession(state);
+      });
+    },
+    async beginPasskey(signal: AbortSignal) {
+      if (role !== "operator") throw invalidRequest();
+      return serial(signal, async () => {
+        await requireGuest(signal);
+        return mutate(signal, async () => {
+          const options = parsePasskeyOptions(await browserSessionOwnerRequest(baseUrl, role, "beginBrowserOperatorPasskey"));
+          if (!options) throw invalidReply(true);
+          return options;
+        });
+      });
+    },
+    async verifyPasskey(assertion: unknown, signal: AbortSignal): Promise<BrowserIdentitySession> {
+      if (role !== "operator" || !validAssertion(assertion)) throw invalidRequest();
+      // Detach the signed JSON before waiting for the cross-tab lock.
+      let proof: unknown;
+      try {
+        const body = JSON.stringify(assertion);
+        if (new TextEncoder().encode(body).byteLength > 65536) throw invalidRequest();
+        proof = JSON.parse(body);
+      } catch { throw invalidRequest(); }
+      if (!validAssertion(proof)) throw invalidRequest();
+      const captured = proof;
+      return serial(signal, async () => {
+        await requireGuest(signal);
+        return mutate(signal, async () => {
+          const state = stateFrom(await browserSessionOwnerRequest(baseUrl, role, "finishBrowserOperatorPasskey", undefined, captured), role, true);
+          const issued = issuedSession(state);
+          // A JSON receipt alone does not prove installation of the cookies.
+          try {
+            const installed = await observe(signal, issued);
+            if (!installed.enabled || !installed.session || installed.renewalRequired) throw unknown();
+            return installed.session;
+          } catch { throw unknown(); }
+        });
       });
     },
     /** Null denotes explicit recovery, never ordinary logout of a live actor. */

@@ -1,7 +1,7 @@
 import { admitsJSONMediaType, parseJSONDocument } from "@bthwani/http-json";
-import { identityOperations } from "@bthwani/identity";
+import { identityOperations, validInitialOperatorPayload } from "@bthwani/identity";
 import { NextResponse } from "next/server";
-import { validInitialOperatorPayload } from "../../../../../src/features/access/operator-passkey-validation";
+
 import { isTrustedOperatorRequest, resolveOperatorRecoveryConfig } from "../../../../../src/server/operator-passkey-config";
 import { boundedRequestBody, boundedResponseJSON, operatorIdentityRequest } from "../../../../../src/server/operator-passkey-transport";
 import { passkeyFailureResponse, privateResponseHeaders, unavailableSessionResponse } from "../../../../../src/server/request-security";
