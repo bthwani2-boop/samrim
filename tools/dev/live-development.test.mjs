@@ -83,148 +83,6 @@ test("SSH refuses ambiguous forwarding before a selected listener binds", () => 
   assert.deepEqual(result, ["conflict", "conflict", "missing"]);
 });
 
-// Permanent regression coverage for the owner launcher lifecycle.
-test("app recovery retries bounded failures, resets after readiness, and never duplicates an active owner", () => {
-  const result = runPowerShell(String.raw`
-    $now = [datetime]::UtcNow
-    $recovery = New-AppRecoveryState
-    $initial = Test-AppLaunchAllowed 'missing' $false $recovery $now
-    Register-AppLaunchAttempt $recovery $now
-    $due = $recovery.NextAttempt
-    $beforeRetry = @(Test-AppLaunchAllowed 'missing' $false $recovery $now)
-    $atRetry = @(
-      (Test-AppLaunchAllowed 'missing' $false $recovery $due),
-      (Test-AppLaunchAllowed 'missing' $true $recovery $due),
-      (Test-AppLaunchAllowed 'conflict' $false $recovery $due),
-      (Test-AppLaunchAllowed 'starting' $false $recovery $due)
-    )
-    Register-AppLaunchAttempt $recovery $due
-    $secondDelay = ($recovery.NextAttempt - $due).TotalSeconds
-    Register-AppLaunchAttempt $recovery $recovery.NextAttempt
-    $exhausted = Test-AppLaunchAllowed 'missing' $false $recovery $now.AddHours(1)
-    Reset-AppRecoveryState $recovery
-    $reset = Test-AppLaunchAllowed 'missing' $false $recovery $now
-    [pscustomobject]@{
-      initial=$initial; firstDelay=($due-$now).TotalSeconds; secondDelay=$secondDelay
-      beforeRetry=$beforeRetry; atRetry=$atRetry; exhausted=$exhausted; reset=$reset
-    } | ConvertTo-Json -Compress`);
-  assert.deepEqual(result, {
-    initial: true, firstDelay: 5, secondDelay: 10, beforeRetry: [false],
-    atRetry: [true, false, false, false], exhausted: false, reset: true,
-  });
-});
-
-test("Android launch requests belong to the selected device and exact Metro process generation", () => {
-  const result = runPowerShell(String.raw`
-    $s=New-AndroidLaunchSession
-    $app=@(Get-AppDefinitions)[0]
-    $start=[datetime]::UtcNow
-    $owner=[pscustomobject]@{ProcessId=10;CreationDate=$start}
-    $listener=[pscustomobject]@{LocalPort=$app.Port;LocalAddress='127.0.0.1';OwningProcess=10}
-    $first=Get-AndroidMetroGeneration $app @($owner) @($listener)
-    Set-AndroidLaunchDevice $s 'first'
-    $s.Requested[$app.Folder]=$first
-    Set-AndroidLaunchDevice $s 'first'
-    $same=$s.Requested[$app.Folder] -ceq $first
-    $owner.CreationDate=$start.AddSeconds(1)
-    $next=Get-AndroidMetroGeneration $app @($owner) @($listener)
-    $changed=$next -cne $s.Requested[$app.Folder]
-    $owner.ProcessId=11
-    $listener.OwningProcess=11
-    $replacement=(Get-AndroidMetroGeneration $app @($owner) @($listener)) -cne $next
-    $missing=$null -eq (Get-AndroidMetroGeneration $app @() @($listener))
-    $ambiguous=$null -eq (Get-AndroidMetroGeneration $app @($owner) @($listener,$listener))
-    $listener.LocalAddress='0.0.0.0'
-    $foreign=$null -eq (Get-AndroidMetroGeneration $app @($owner) @($listener))
-    Set-AndroidLaunchDevice $s ''
-    $disconnected=$s.Requested.Count
-    Set-AndroidLaunchDevice $s 'first'
-    $s.Requested[$app.Folder]=$first
-    Set-AndroidLaunchDevice $s 'second'
-    [pscustomobject]@{same=$same;changed=$changed;replacement=$replacement;missing=$missing;ambiguous=$ambiguous;foreign=$foreign;disconnected=$disconnected;switched=$s.Requested.Count;device=$s.Device}|ConvertTo-Json -Compress
-  `);
-  assert.deepEqual(result, { same: true, changed: true, replacement: true, missing: true, ambiguous: true, foreign: true, disconnected: 0, switched: 0, device: "second" });
-});
-
-test("native inspector observations distinguish matching, missing, ambiguous and unavailable targets", () => {
-  const result = runPowerShell(String.raw`
-    $app=@(Get-AppDefinitions)[0]
-    function Invoke-RestMethod { param($Uri,$TimeoutSec,[switch]$NoProxy) if ($script:fail) {throw 'unavailable'}; return ,$script:targets }
-    $matching=[pscustomobject]@{appId=$app.AppId;type='node'}
-    $foreign=[pscustomobject]@{appId='foreign';type='node'}
-    $wrongType=[pscustomobject]@{appId=$app.AppId;type='page'}
-    $script:targets=@($foreign,$wrongType)
-    $missing=Get-AndroidInspectorState $app
-    $script:targets=@($matching,$foreign)
-    $connected=Get-AndroidInspectorState $app
-    $script:targets=@($matching,$matching)
-    $ambiguous=Get-AndroidInspectorState $app
-    $script:fail=$true
-    $unavailable=Get-AndroidInspectorState $app
-    [pscustomobject]@{missing=$missing;connected=$connected;ambiguous=$ambiguous;unavailable=$unavailable}|ConvertTo-Json -Compress
-  `);
-  assert.deepEqual(result, { missing: "inspector not connected", connected: "inspector connected", ambiguous: "inspector ambiguous", unavailable: "inspector unavailable" });
-});
-
-test("Android reconciliation retries only pre-dispatch failures and never replays an uncertain launch", () => {
-  const result = runPowerShell(String.raw`
-    $s=New-AndroidLaunchSession
-    $app=@(Get-AppDefinitions)[0]
-    $script:preflight='unavailable'
-    $script:calls=0
-    $script:fail=$false
-    function Invoke-RestMethod {
-      param($Uri,$TimeoutSec,[switch]$NoProxy)
-      if($script:preflight -eq 'unavailable'){throw 'Expo not ready'}
-      $origin=[uri]::EscapeDataString("http://127.0.0.1:$($app.Port)")
-      $id=if($script:preflight -eq 'foreign'){'foreign.app'}else{$app.AppId}
-      [pscustomobject]@{appId=$id;runtime='custom';url="test://expo-development-client/?__expo_url=$origin"}
-    }
-    function adb {
-      $global:LASTEXITCODE=0
-      if($args[3] -eq 'pm'){
-        if($script:preflight -eq 'missing'){$global:LASTEXITCODE=1;return}
-        return 'package:/data/app/example/base.apk'
-      }
-      if($args[3] -ne 'am'){throw 'unexpected command'}
-      $script:calls++
-      if($script:fail){$global:LASTEXITCODE=1;return 'Error: unknown'}
-      return 'Status: ok'
-    }
-    Set-AndroidLaunchDevice $s 'first'
-    $states=@(
-      (Sync-AndroidLaunch $s 'adb' 'first' $app '1' 'inspector connected'),
-      (Sync-AndroidLaunch $s 'adb' 'first' $app '1' 'inspector not connected'),
-      (Sync-AndroidLaunch $s 'adb' 'first' $app '2' 'inspector ambiguous'),
-      (Sync-AndroidLaunch $s 'adb' 'first' $app '2' 'inspector unavailable'),
-      (Sync-AndroidLaunch $s 'adb' 'foreign' $app '2' 'inspector not connected'),
-      (Sync-AndroidLaunch $s 'adb' 'first' $app '' 'inspector not connected'),
-      (Sync-AndroidLaunch $s 'adb' 'first' $app '2' 'inspector not connected')
-    )
-    $script:preflight='foreign'
-    $states+=Sync-AndroidLaunch $s 'adb' 'first' $app '2' 'inspector not connected'
-    $script:preflight='missing'
-    $states+=Sync-AndroidLaunch $s 'adb' 'first' $app '2' 'inspector not connected'
-    $script:preflight='ready'
-    $states+=Sync-AndroidLaunch $s 'adb' 'first' $app '2' 'inspector not connected'
-    $states+=Sync-AndroidLaunch $s 'adb' 'first' $app '2' 'inspector not connected'
-    $script:fail=$true
-    $states+=Sync-AndroidLaunch $s 'adb' 'first' $app '3' 'inspector not connected'
-    $states+=Sync-AndroidLaunch $s 'adb' 'first' $app '3' 'inspector not connected'
-    $script:fail=$false
-    Set-AndroidLaunchDevice $s ''
-    Set-AndroidLaunchDevice $s 'first'
-    $states+=Sync-AndroidLaunch $s 'adb' 'first' $app '3' 'inspector not connected'
-    [pscustomobject]@{states=$states;calls=$script:calls}|ConvertTo-Json -Compress
-  `);
-  assert.deepEqual(result, {states:[
-    "existing runtime reused", "launch already reconciled", "inspector observation inconclusive",
-    "inspector observation inconclusive", "transport not ready", "transport not ready",
-    "Expo not ready", "Expo launch identity mismatch: customer", "Missing installed development client: customer",
-    "requested", "launch already reconciled", "Android launch not confirmed: customer", "launch already reconciled", "requested",
-  ],calls:3});
-});
-
 test("Compose Watch reuses one native client/plugin pair and refuses partial or competing watchers", () => {
   const result = runPowerShell(String.raw`$docker='C:\Docker\docker.exe'; $tail=(Get-ComposeWatchArguments)-join ' '; $client=[pscustomobject]@{Name='docker.exe';ExecutablePath=$docker;CommandLine='"'+$docker+'" '+$tail;ProcessId=30}; $plugin=[pscustomobject]@{Name='docker-compose.exe';CommandLine='docker-compose.exe '+$tail;ProcessId=31;ParentProcessId=30}; $states=@((Get-ComposeWatchState @() $docker),(Get-ComposeWatchState @($client) $docker),(Get-ComposeWatchState @($client,$plugin) $docker),(Get-ComposeWatchState @($plugin) $docker),(Get-ComposeWatchState @($client,$plugin,$client) $docker)); $plugin.ParentProcessId=999; $states+=Get-ComposeWatchState @($client,$plugin) $docker; $client.CommandLine=$client.CommandLine.Replace('identity dsh wlt','identity'); $states+=Get-ComposeWatchState @($client) $docker; ConvertTo-Json -InputObject $states -Compress`);
   assert.deepEqual(result, ["missing", "starting", "ready", "conflict", "conflict", "conflict", "conflict"]);
@@ -242,7 +100,30 @@ test("Compose start plan preserves running services and does not create missing 
   ]);
 });
 
-test("Chrome opens only missing ready app origins without changing existing routes", () => {
-  const result = runPowerShell(String.raw`$apps=@(Get-AppDefinitions); $states=@{customer='ready';merchant='ready';captain='missing';'control-panel'='ready'}; $pages=@([pscustomobject]@{type='page';url='http://localhost:8081/cart'},[pscustomobject]@{type='page';url='http://localhost:13000/workspace'},[pscustomobject]@{type='worker';url='http://localhost:8082/'},[pscustomobject]@{type='page';url='http://localhost:80820/'}); $first=@(Get-MissingWebApps $apps $states $pages | ForEach-Object Folder); $states.captain='ready'; $second=@(Get-MissingWebApps $apps $states $pages | ForEach-Object Folder); [pscustomobject]@{first=$first;second=$second}|ConvertTo-Json -Compress`);
-  assert.deepEqual(result, {first:["merchant"],second:["merchant","captain"]});
+test("shared connection loop does not start app servers, browser pages or Android activities", () => {
+  const result = runPowerShell(String.raw`
+    $script:adbCalls=@(); $script:unexpected=@()
+    $env:ANDROID_SERIAL='test-device'
+    function Get-Command { param($Name,$ErrorAction); [pscustomobject]@{Source=$Name} }
+    function Get-CimInstance { param($ClassName,$ErrorAction); @() }
+    function Get-NetTCPConnection { param($State,$ErrorAction); @() }
+    function Get-ForwardState { 'ready' }
+    function Get-ScheduledTask { param($TaskName,$TaskPath,$ErrorAction); $null }
+    function Start-ScheduledTask { $script:unexpected+='task'; throw 'implicit task startup' }
+    function Start-Process { $script:unexpected+='process'; throw 'implicit application startup' }
+    function Start-Forward { $script:unexpected+='forward'; throw 'unexpected forward startup' }
+    function Update-ComposeSession { param($Session,$Processes,$Docker); $Session.State='ready' }
+    function Get-HttpReady { $true }
+    function Invoke-RestMethod { $script:unexpected+='http'; throw 'implicit CDP navigation or Expo launch' }
+    function adb.exe {
+      $global:LASTEXITCODE=0
+      $script:adbCalls+=($args -join ' ')
+      if($args[0] -eq 'devices'){return 'test-device device'}
+      if($args[2] -eq 'reverse' -and $args[3] -eq '--list'){return @(8081,8082,8083,3211,3212,3213 | ForEach-Object {"UsbFfs tcp:$_ tcp:$_"})}
+      $script:unexpected+='adb'; throw 'unexpected Android command'
+    }
+    Invoke-LiveConnections -Once 6>$null
+    [pscustomobject]@{calls=$script:adbCalls;unexpected=$script:unexpected}|ConvertTo-Json -Compress
+  `);
+  assert.deepEqual(result, {calls:["devices", "-s test-device reverse --list", "-s test-device reverse --list"],unexpected:[]});
 });
