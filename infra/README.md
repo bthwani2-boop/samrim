@@ -436,8 +436,9 @@ effects remain with the canonical owners. Real provider formats remain
 subject to its approved contract.
 WLT owns all ledger entries and balances. The current provider probe verifies
 the HTTP contract, including delayed confirmation and recovery. Proving a
-financial operation needs an authorized synthetic Customer and an isolated
-WLT ledger. For end-to-end recovery, verify that looking up the same payment
+financial operation needs an authorized synthetic Customer or eligible Captain
+and an isolated WLT ledger. Captain evidence fixtures do not grant posting
+authority; the current external-evidence posting path is Customer-only. For end-to-end recovery, verify that looking up the same payment
 after a lost response and replaying its confirmation produce one funding
 operation and one balance increase. Keep concurrent payment scenarios
 isolated by reference. Use the provider's official sandbox before activation
@@ -462,9 +463,10 @@ The probe uses native curl and Docker exec in a disposable network-none
 container with native automatic removal and a 600-second lifetime plus a
 10-second termination grace, independent of the host process. It checks the
 exact image ID and linux/amd64 manifest, ownership and isolation, all local
-fixture bytes in one native SHA-256 batch, source stability, 21 synthetic
-cases (ten Cash-In, including a wrong-purpose case, eight receipt outcomes and three statement batches),
-rejection, connected timeout and recovery without building images,
+fixture bytes in one native SHA-256 batch, source stability, 23 synthetic
+cases (twelve Cash-In, including separate Captain outcomes and a wrong-purpose
+case, eight receipt outcomes and three statement batches), four independent
+pending-to-terminal Customer/Captain scenarios, rejection, connected timeout and recovery without building images,
 publishing ports, installing a host runtime on Lenovo or touching the
 shared Compose service. The provider
 fixture checks and local image admission remain separate. Hosted owner

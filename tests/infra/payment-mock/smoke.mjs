@@ -15,12 +15,18 @@ const root = fileURLToPath(new URL("./", import.meta.url));
 const funding = "/sandbox/v1/funding/";
 const evidenceRoot = "/sandbox/v1/evidence/";
 const fixtureName = /^(?:cash-in|receipt|statement)-[a-z0-9-]+$/;
-const fixtureGroups = Object.freeze([["cash-in-", 10], ["receipt-", 8], ["statement-", 3]]);
+const fixtureGroups = Object.freeze([["cash-in-", 12], ["receipt-", 8], ["statement-", 3]]);
 const fixtureCount = fixtureGroups.reduce((total, [, count]) => total + count, 0);
 const fixturePath = reference => reference.startsWith("receipt-") ? evidenceRoot + "receipts/" + reference
   : reference.startsWith("statement-") ? evidenceRoot + "statements/" + reference : funding + reference;
 const accepted = "cash-in-accepted-01";
 const delayed = "cash-in-delayed-01";
+const scenarioSources = Object.freeze([
+  [accepted, "CUSTOMER_BALANCE_FUNDING", "SUCCEEDED"],
+  ["cash-in-failed-01", "CUSTOMER_BALANCE_FUNDING", "FAILED"],
+  ["cash-in-captain-accepted-01", "CAPTAIN_BALANCE_FUNDING", "SUCCEEDED"],
+  ["cash-in-captain-failed-01", "CAPTAIN_BALANCE_FUNDING", "FAILED"],
+]);
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const initialMetadata = ["content-type", "cache-control", "content-encoding", "location"];
 
@@ -127,7 +133,7 @@ function fixtureCases(mappings) {
     assert.equal(cases.filter(([reference]) => reference.startsWith(prefix)).length, count, "PAYMENT_FIXTURE_GROUP");
   }
   assert.equal(result.size, cases.length, "PAYMENT_FIXTURE_DUPLICATE");
-  assert.ok(result.has(accepted) && result.has(delayed), "PAYMENT_FIXTURE_MISSING");
+  assert.ok(result.has(delayed) && scenarioSources.every(([reference]) => result.has(reference)), "PAYMENT_FIXTURE_MISSING");
   return result;
 }
 
@@ -243,10 +249,11 @@ export function verifyPaymentImage(actualImage, base) {
 // inquiry is not a payment event. Only the disposable test controls the
 // transition. Derive evidence from the admitted fixtures, not another simulator.
 async function verifyStatefulFunding(request, admin, cases) {
-  const scenarios = ["SUCCEEDED", "FAILED"].map(status => {
-    const source = cases.get(status === "SUCCEEDED" ? accepted : "cash-in-failed-01");
+  const scenarios = scenarioSources.map(([sourceReference, purpose, status]) => {
+    const source = cases.get(sourceReference);
+    assert.equal(source.jsonBody.purpose, purpose, "PAYMENT_SCENARIO_PURPOSE");
     assert.equal(source.jsonBody.status, status, "PAYMENT_SCENARIO_SOURCE");
-    const reference = "cash-in-state-" + status.toLowerCase();
+    const reference = sourceReference.replace(/-01$/, "-state");
     assert.ok(!cases.has(reference), "PAYMENT_SCENARIO_REFERENCE");
     const terminal = { ...source, jsonBody: { ...source.jsonBody, reference } };
     const pending = { ...terminal, jsonBody: { ...terminal.jsonBody, status: "PENDING" } };
@@ -268,8 +275,11 @@ async function verifyStatefulFunding(request, admin, cases) {
     await admin("PUT", "/__admin/scenarios/" + reference + "/state", { state: status }, 200);
     verifyResponse(await request(reference), terminal, reference);
     verifyResponse(await request(reference), terminal, reference);
-    const other = scenarios[1 - index];
-    verifyResponse(await request(other.reference), index === 0 ? other.pending : other.terminal, other.reference);
+    for (const [otherIndex, other] of scenarios.entries()) {
+      if (otherIndex !== index) {
+        verifyResponse(await request(other.reference), otherIndex < index ? other.terminal : other.pending, other.reference);
+      }
+    }
   }
 }
 
@@ -357,7 +367,7 @@ async function runDockerSmoke() {
       { encoding: "buffer", windowsHide: true, timeout, maxBuffer: 256 * 1024 });
     const request = (reference, timeout, method) => requestWithCurl(curl, 8080, reference, timeout, method);
     await verifyRequests(request, proof.cases);
-    for (const reference of ["receipt-merchant-paid-01", "receipt-refund-paid-01", "statement-matched-01"]) {
+    for (const reference of [accepted, "cash-in-captain-accepted-01", "receipt-merchant-paid-01", "receipt-refund-paid-01", "statement-matched-01"]) {
       assert.equal((await request(reference, 6000, "POST")).status, 404, "PAYMENT_MUTATION_ADMITTED");
       verifyResponse(await request(reference), proof.cases.get(reference), reference);
     }
@@ -402,7 +412,7 @@ async function runDockerSmoke() {
     " source=local-worktree mappings=verified base=" + proof.base +
     " network=none ports=none mounts=none expiry=600 cases=" + proof.cases.size +
     " cash_in=" + fixtureGroups[0][1] + " receipts=" + fixtureGroups[1][1] + " statements=" + fixtureGroups[2][1] +
-    " mutation_denied=true missing=404 connected_timeout=true recovery=true stateful=2 independent_refs=true");
+    " mutation_denied=true missing=404 connected_timeout=true recovery=true stateful=" + scenarioSources.length + " independent_refs=true");
 }
 
 if (import.meta.main) await runDockerSmoke();

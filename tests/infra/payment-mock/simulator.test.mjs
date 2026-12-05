@@ -7,16 +7,18 @@ import { fileURLToPath } from "node:url";
 const root = path.dirname(fileURLToPath(import.meta.url));
 const funding = "/sandbox/v1/funding/";
 const expected = new Map([
-  ["cash-in-accepted-01", [200, "wallet-two", "17", "YER", "SUCCEEDED"]],
-  ["cash-in-delayed-01", [200, "wallet-two", "11", "YER", "SUCCEEDED"]],
-  ["cash-in-failed-01", [200, "wallet-two", "11", "YER", "FAILED"]],
-  ["cash-in-pending-01", [200, "wallet-two", "11", "YER", "PENDING"]],
-  ["cash-in-redirect-01", [302, "wallet-two", "11", "YER", "SUCCEEDED"]],
-  ["cash-in-server-error", [503, "wallet-two", "11", "YER", "SUCCEEDED"]],
-  ["cash-in-wrong-actor", [200, "wallet-one", "11", "YER", "SUCCEEDED"]],
-  ["cash-in-wrong-amount", [200, "wallet-two", "12", "YER", "SUCCEEDED"]],
-  ["cash-in-wrong-currency", [200, "wallet-two", "11", "USD", "SUCCEEDED"]],
-  ["cash-in-wrong-purpose", [200, "wallet-two", "11", "YER", "SUCCEEDED"]],
+  ["cash-in-captain-accepted-01", [200, "wallet-two", "CAPTAIN_BALANCE_FUNDING", "19", "2", "YER", "SUCCEEDED"]],
+  ["cash-in-captain-failed-01", [200, "wallet-two", "CAPTAIN_BALANCE_FUNDING", "13", "0", "YER", "FAILED"]],
+  ["cash-in-accepted-01", [200, "wallet-two", "CUSTOMER_BALANCE_FUNDING", "17", "3", "YER", "SUCCEEDED"]],
+  ["cash-in-delayed-01", [200, "wallet-two", "CUSTOMER_BALANCE_FUNDING", "11", "0", "YER", "SUCCEEDED"]],
+  ["cash-in-failed-01", [200, "wallet-two", "CUSTOMER_BALANCE_FUNDING", "11", "0", "YER", "FAILED"]],
+  ["cash-in-pending-01", [200, "wallet-two", "CUSTOMER_BALANCE_FUNDING", "11", "0", "YER", "PENDING"]],
+  ["cash-in-redirect-01", [302, "wallet-two", "CUSTOMER_BALANCE_FUNDING", "11", "0", "YER", "SUCCEEDED"]],
+  ["cash-in-server-error", [503, "wallet-two", "CUSTOMER_BALANCE_FUNDING", "11", "0", "YER", "SUCCEEDED"]],
+  ["cash-in-wrong-actor", [200, "wallet-one", "CUSTOMER_BALANCE_FUNDING", "11", "0", "YER", "SUCCEEDED"]],
+  ["cash-in-wrong-amount", [200, "wallet-two", "CUSTOMER_BALANCE_FUNDING", "12", "0", "YER", "SUCCEEDED"]],
+  ["cash-in-wrong-currency", [200, "wallet-two", "CUSTOMER_BALANCE_FUNDING", "11", "0", "USD", "SUCCEEDED"]],
+  ["cash-in-wrong-purpose", [200, "wallet-two", "CAPTAIN_BALANCE_FUNDING", "11", "0", "YER", "SUCCEEDED"]],
 ]);
 
 function allMappings() {
@@ -38,20 +40,20 @@ test("synthetic payment mappings are exactly the admitted evidence fixtures", ()
     names.add(mapping.name);
     assert.deepEqual(mapping.request, { method: "GET", url: funding + reference });
     assert.equal(mapping.priority, 5);
-    const [status, actorId, amountYer, currency, state] = expected.get(reference);
+    const [status, actorId, purpose, amountYer, feeYer, currency, state] = expected.get(reference);
     const headers = { "Content-Type": "application/json", "Cache-Control": "no-store" };
     if (status === 302) headers.Location = "http://example.invalid/never-follow";
     assert.deepEqual(mapping.response, {
       status,
       headers,
-      jsonBody: { reference, actorId, purpose: reference === "cash-in-wrong-purpose" ? "CAPTAIN_BALANCE_FUNDING" : "CUSTOMER_BALANCE_FUNDING", amountYer, feeYer: reference === "cash-in-accepted-01" ? "3" : "0", currency, status: state },
+      jsonBody: { reference, actorId, purpose, amountYer, feeYer, currency, status: state },
       ...(reference === "cash-in-delayed-01" ? { fixedDelayMilliseconds: 2500 } : {}),
     });
   }
   assert.equal(remaining.size, 0);
 });
 
-test("only the explicitly confirmed fixture can credit the authorized synthetic Customer", () => {
+test("only the explicitly confirmed evidence matches the synthetic Customer inquiry", () => {
   const valid = allMappings().filter(({ request, response }) => {
     const evidence = response.jsonBody;
     if (!request.url.startsWith(funding)) return false;
@@ -101,4 +103,11 @@ test("manual transfer, external refund and statement evidence fixtures are avail
   assert.equal(duplicate.length, 3);
   assert.equal(duplicate[1], duplicate[2]);
   assert.ok(lines.includes(duplicate[1]));
+});
+test("Captain funding evidence has distinct successful and failed references", () => {
+  const cases = allMappings().filter(({ request }) => request.url.startsWith(funding + "cash-in-captain-"));
+  assert.deepEqual(cases.map(({ response }) => response.jsonBody).sort((a, b) => a.reference.localeCompare(b.reference)), [
+    { reference: "cash-in-captain-accepted-01", actorId: "wallet-two", purpose: "CAPTAIN_BALANCE_FUNDING", amountYer: "19", feeYer: "2", currency: "YER", status: "SUCCEEDED" },
+    { reference: "cash-in-captain-failed-01", actorId: "wallet-two", purpose: "CAPTAIN_BALANCE_FUNDING", amountYer: "13", feeYer: "0", currency: "YER", status: "FAILED" },
+  ]);
 });

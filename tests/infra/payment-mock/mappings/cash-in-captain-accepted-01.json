@@ -1,0 +1,24 @@
+{
+  "name": "sandbox cash-in-captain-accepted-01",
+  "priority": 5,
+  "request": {
+    "method": "GET",
+    "url": "/sandbox/v1/funding/cash-in-captain-accepted-01"
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "Content-Type": "application/json",
+      "Cache-Control": "no-store"
+    },
+    "jsonBody": {
+      "reference": "cash-in-captain-accepted-01",
+      "actorId": "wallet-two",
+      "purpose": "CAPTAIN_BALANCE_FUNDING",
+      "amountYer": "19",
+      "feeYer": "2",
+      "currency": "YER",
+      "status": "SUCCEEDED"
+    }
+  }
+}
