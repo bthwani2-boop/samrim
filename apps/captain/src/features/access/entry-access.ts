@@ -1,18 +1,11 @@
 import { CaptainStandingError, captainStandingFrom } from "@bthwani/dsh";
 import { IdentityClientError, identitySessionExpiryMilliseconds, normalizeYemeniMobile } from "@bthwani/identity";
 import { createCaptainAccessLifetime } from "./access-lifetime.ts";
-import type {
-  leaveCaptainAdmission, readCaptainAdmission, requestCaptainPhoneCode, verifyCaptainCode,
-} from "./admission-transport";
+import { type CaptainAdmissionPort, type CaptainAdmissionState, captainFamily } from "./admission-contract.ts";
 import { hasActiveCaptainSession } from "./captain-session.ts";
 
-type Admission = Awaited<ReturnType<typeof readCaptainAdmission>>;
-type Port = Readonly<{
-  read: typeof readCaptainAdmission;
-  requestCode: typeof requestCaptainPhoneCode;
-  verify: typeof verifyCaptainCode;
-  leave: typeof leaveCaptainAdmission;
-}>;
+type Admission = CaptainAdmissionState;
+type Port = CaptainAdmissionPort;
 type EntryOperation = "read" | "request" | "verify" | "leave";
 type EntryFailure = Readonly<{ kind: "input"; field: "phone" | "code" }> |
   Readonly<{ kind: "operation"; operation: EntryOperation; cause: unknown }>;
@@ -30,7 +23,7 @@ const initial: EntryAccess = Object.freeze({
   admission: null, busy: false, error: null, phone: "", ticket: "", code: "", pending: false,
 });
 
-type Outcome = { change: Partial<EntryAccess>; expiresAt?: number; reconcile?: { actor?: string } };
+type Outcome = { change: Partial<EntryAccess>; expiresAt?: number; reconcile?: { actor?: string; familyId?: string } };
 
 export function captainEntryErrorMessage(error: EntryAccess["error"]): string {
   if (!error) return "";
@@ -49,7 +42,7 @@ export function captainEntryErrorMessage(error: EntryAccess["error"]): string {
       case "OPERATION_RESULT_UNKNOWN": return "نتيجة العملية غير مؤكدة. تحقق من حالة الحساب قبل إعادة المحاولة.";
       case "PHONE_CHALLENGE_CONSUMED": return "استخدمت خدمة الهوية الرمز بالفعل، لكن تعذّر إكمال دخول الكابتن. اطلب رمزًا جديدًا.";
       case "SIGN_OUT_REQUIRED": return "توجد جلسة سابقة أو تحقق غير مكتمل. سجّل الخروج أو أعد التحقق من حالة الحساب قبل طلب رمز آخر.";
-      case "CAPTAIN_CONTEXT_CHANGED": return "تغيّرت جلسة الكابتن. أعد التحقق من الحساب الحالي قبل أي إجراء.";
+      case "SESSION_CONTEXT_CHANGED": case "CAPTAIN_CONTEXT_CHANGED": return "تغيّرت جلسة الكابتن. أعد التحقق من الحساب الحالي قبل أي إجراء.";
       case "UNAUTHORIZED": return operation === "verify"
         ? "الرمز غير صالح أو انتهت محاولاته. تحقّق منه أو اطلب رمزًا جديدًا."
         : "انتهت الجلسة أو لم يتم التحقق منها.";
@@ -98,16 +91,20 @@ export function createCaptainEntryAccess(port: Port) {
   }
   function verified(value: Admission) {
     if (!value.session) return null;
-    if (!value.enabled || !value.standingReady || value.recoveryRequired ||
-      !hasActiveCaptainSession(value.session)) throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
-    captainStandingFrom(value.standing, value.session.actorId);
+    if (!value.enabled || !hasActiveCaptainSession(value.session)) throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
+    if (value.recoveryRequired) {
+      if (value.familyId === undefined || value.standing !== undefined) throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
+    } else {
+      if (!value.standingReady) throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
+      captainStandingFrom(value.standing, value.session.actorId);
+    }
     const at = identitySessionExpiryMilliseconds(value.session.sessionExpiresAt);
     if (at === null || at <= Date.now()) throw new IdentityClientError(401, "UNAUTHORIZED");
     return at;
   }
   function consumed(error: unknown) {
     return error instanceof IdentityClientError &&
-      ["PHONE_CHALLENGE_CONSUMED", "OPERATION_RESULT_UNKNOWN", "SIGN_OUT_REQUIRED"].includes(error.code) ||
+      ["PHONE_CHALLENGE_CONSUMED", "OPERATION_RESULT_UNKNOWN", "SIGN_OUT_REQUIRED", "CAPTAIN_NOT_APPROVED", "CAPTAIN_NOT_ACTIVE", "SESSION_CONTEXT_CHANGED", "CAPTAIN_CONTEXT_CHANGED"].includes(error.code) ||
       error instanceof CaptainStandingError &&
       ["CAPTAIN_NOT_ELIGIBLE", "OPERATION_RESULT_UNKNOWN"].includes(error.code);
   }
@@ -125,7 +122,7 @@ export function createCaptainEntryAccess(port: Port) {
       success({ change, expiresAt, reconcile }) {
         // Reserve the actor-bound follow-up before any refreshable publication.
         if (reconcile) {
-          void read(visit, reconcile.actor, true);
+          void read(visit, reconcile.actor, true, reconcile.familyId);
           return;
         }
         const next = { ...snapshot, ...change, busy: false };
@@ -155,12 +152,13 @@ export function createCaptainEntryAccess(port: Port) {
       },
     });
   }
-  function read(visit: object, expectedActor?: string, resetForm = false) {
+  function read(visit: object, expectedActor?: string, resetForm = false, familyId?: string) {
     return run(visit, "read", async signal => {
-      const observed = await port.read(signal);
+      const expected = expectedActor !== undefined && familyId !== undefined ? { actorId: expectedActor, familyId } : undefined;
+      const observed = expected ? await port.read(signal, expected) : await port.read(signal);
       signal.throwIfAborted();
       const at = verified(observed);
-      if (expectedActor !== undefined && observed.session?.actorId !== expectedActor) {
+      if ((expectedActor !== undefined && observed.session?.actorId !== expectedActor) || (familyId !== undefined && observed.familyId !== familyId)) {
         throw new IdentityClientError(409, "CAPTAIN_CONTEXT_CHANGED");
       }
       const admission = Object.freeze({ ...observed,
@@ -219,7 +217,7 @@ export function createCaptainEntryAccess(port: Port) {
           throw new IdentityClientError(502, "PHONE_CHALLENGE_CONSUMED");
         }
         // Only a fresh, matching-actor owner read may publish admission.
-        return { change: initial, reconcile: { actor: result.session.actorId } };
+        return { change: initial, reconcile: { actor: result.session.actorId, ...(result.familyId === undefined ? {} : { familyId: result.familyId }) } };
       });
     },
     signOut(expected: EntryAccess) {
@@ -232,7 +230,9 @@ export function createCaptainEntryAccess(port: Port) {
       }
       if (!session && !expected.admission.recoveryRequired) return;
       void run(visit, "leave", async signal => {
-        await port.leave(signal, session?.actorId);
+        const family = captainFamily(session, expected.admission?.familyId);
+        if (family) await port.leave(signal, family.actorId, family.familyId);
+        else await port.leave(signal, session?.actorId);
         return { change: initial, reconcile: {} };
       }, true);
     },

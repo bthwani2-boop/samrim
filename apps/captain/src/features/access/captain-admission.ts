@@ -1,7 +1,8 @@
 import type * as DshSdk from "@bthwani/dsh";
 import { type CaptainStanding, CaptainStandingError } from "@bthwani/dsh";
 import type * as IdentitySdk from "@bthwani/identity";
-import { confirmIdentityRevocation, IdentityClientError, identitySessionExpiryMilliseconds, isIdentitySessionDenied, isIdentityActorId, parseNativeIdentityBinding, type VerifiedIdentitySession } from "@bthwani/identity";
+import { confirmIdentityRevocation, IdentityClientError, identitySessionExpiryMilliseconds, isIdentityActorId, isIdentitySessionDenied, parseNativeIdentityBinding } from "@bthwani/identity";
+import type { CaptainAdmissionState, CaptainVerifiedResult } from "./admission-contract.ts";
 
 type Binding = Readonly<{
   platform: string;
@@ -30,17 +31,6 @@ type Marker = "in-flight" | "refreshing" | "sign-out" | "owner-denied";
 type InstalledCredentials = Readonly<{ marker: string | null; bearer: string | null; refresh: string | null; binding: string | null }>;
 type Retirement = Readonly<{ kind: "bound"; actorId: string } | { kind: "installed"; receivedRefresh?: string | null }>;
 type Current = Awaited<ReturnType<typeof IdentitySdk.readPersistentIdentityRole>>;
-type CaptainAdmissionState = Readonly<{
-  enabled: boolean;
-  standingReady: boolean;
-  recoveryRequired: boolean;
-  session: VerifiedIdentitySession | null;
-  standing?: CaptainStanding;
-}>;
-type CaptainVerifiedResult = Readonly<
-  { state: "pending" } | { state: "approved"; session: VerifiedIdentitySession }
->;
-
 // Each bound admission owner owns its queues and credential handoff. The native
 // entry supplies the original SDKs and platform storage; no ambient test state.
 export function createCaptainAdmission(binding: Binding) {

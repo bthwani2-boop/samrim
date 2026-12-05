@@ -1,23 +1,31 @@
 import { type CaptainStanding, captainStandingFrom } from "@bthwani/dsh";
 import { identitySessionExpiryMilliseconds } from "@bthwani/identity";
 import { createCaptainAccessLifetime } from "./access-lifetime.ts";
-import type { leaveCaptainAdmission, readCaptainAdmission } from "./admission-transport";
+import { type CaptainAdmissionPort, type CaptainFamily, captainFamily } from "./admission-contract.ts";
 import { type CaptainSessionView, hasActiveCaptainSession } from "./captain-session.ts";
 
-type Verified = Readonly<{ kind: "allowed"; session: CaptainSessionView; standing: CaptainStanding; expiresAt: number }>;
+type Verified = Readonly<{ kind: "allowed"; session: CaptainSessionView; familyId?: string; standing: CaptainStanding; expiresAt: number }>;
 export type CaptainRouteAccess = Verified | Readonly<{
   kind: "checking" | "denied" | "unavailable" | "signing-out" | "sign-out-unconfirmed";
 }>;
-type Port = Readonly<{ read: typeof readCaptainAdmission; leave: typeof leaveCaptainAdmission }>;
+type Port = Pick<CaptainAdmissionPort, "read" | "leave">;
 const initial = Object.freeze({ kind: "checking" } as const);
+function contextChanged(error: unknown) {
+  return error !== null && typeof error === "object" && "code" in error &&
+    ["CAPTAIN_CONTEXT_CHANGED", "SESSION_CONTEXT_CHANGED"].includes(String(error.code));
+}
 
 /** Presentation only: Identity and DSH still own authority. */
 export function createCaptainProtectedAccess(port: Port) {
   let snapshot: CaptainRouteAccess = initial;
   const listeners = new Set<() => void>();
-  let pendingActor: string | undefined;
-  const lifetime = createCaptainAccessLifetime(() => publish(initial), visit => {
-    if (pendingActor !== undefined) publish({ kind: "sign-out-unconfirmed" });
+  let pending: Readonly<{ actorId: string; familyId?: string }> | undefined;
+  let bound: CaptainFamily | undefined;
+  const lifetime = createCaptainAccessLifetime(() => {
+    bound = undefined;
+    publish(initial);
+  }, visit => {
+    if (pending !== undefined) publish({ kind: "sign-out-unconfirmed" });
     else void check(visit);
   }, visit => { void check(visit); });
 
@@ -33,8 +41,13 @@ export function createCaptainProtectedAccess(port: Port) {
     lifetime.clearExpiry();
     publish({ kind: "unavailable" });
   }
+  function denied() {
+    lifetime.clearExpiry();
+    publish({ kind: "denied" });
+  }
   function check(visit: object) {
-    if (pendingActor !== undefined || snapshot.kind === "denied") return;
+    if (pending !== undefined || snapshot.kind === "denied") return;
+    const expected = bound;
     return lifetime.run(visit, {
       timeout: 20_000,
       start() {
@@ -44,14 +57,16 @@ export function createCaptainProtectedAccess(port: Port) {
         }
       },
       async task(signal) {
-        const result = await port.read(signal);
+        const result = expected ? await port.read(signal, expected) : await port.read(signal);
         signal.throwIfAborted();
         const session = result.session;
+        if (expected && (session?.actorId !== expected.actorId || result.familyId !== expected.familyId)) return null;
         const expiresAt = session && identitySessionExpiryMilliseconds(session.sessionExpiresAt);
         if (result.enabled && result.standingReady && !result.recoveryRequired &&
             hasActiveCaptainSession(session) && expiresAt !== null && expiresAt > Date.now()) {
           try {
             return Object.freeze({ kind: "allowed" as const, session: Object.freeze({ ...session }),
+              ...(result.familyId === undefined ? {} : { familyId: result.familyId }),
               standing: Object.freeze(captainStandingFrom(result.standing, session.actorId)), expiresAt });
           } catch {
             // Invalid or absent DSH approval cannot admit an Identity role.
@@ -62,9 +77,10 @@ export function createCaptainProtectedAccess(port: Port) {
       success(grant) {
         lifetime.clearExpiry();
         if (!grant || grant.expiresAt <= Date.now()) {
-          publish({ kind: "denied" });
+          denied();
           return;
         }
+        bound = captainFamily(grant.session, grant.familyId);
         lifetime.scheduleExpiry(visit, grant.expiresAt, () => {
           if (snapshot !== grant) return;
           publish(initial);
@@ -72,13 +88,13 @@ export function createCaptainProtectedAccess(port: Port) {
         });
         publish(grant);
       },
-      failure: unavailable,
+      failure(error) { if (contextChanged(error)) denied(); else unavailable(); },
       timeoutReached: unavailable,
     });
   }
 
-  function leave(visit: object, actorId: string) {
-    if (pendingActor !== actorId) return;
+  function leave(visit: object, target: Readonly<{ actorId: string; familyId?: string }>) {
+    if (pending !== target) return;
     const unconfirmed = () => publish({ kind: "sign-out-unconfirmed" });
     return lifetime.run(visit, {
       timeout: 8_000,
@@ -86,15 +102,15 @@ export function createCaptainProtectedAccess(port: Port) {
         lifetime.clearExpiry();
         publish({ kind: "signing-out" });
       },
-      task: signal => port.leave(signal, actorId),
+      task: signal => target.familyId === undefined ? port.leave(signal, target.actorId) : port.leave(signal, target.actorId, target.familyId),
       success() {
-        pendingActor = undefined;
-        publish({ kind: "denied" });
+        pending = undefined;
+        denied();
       },
       failure(error) {
-        if (error && typeof error === "object" && "code" in error && error.code === "CAPTAIN_CONTEXT_CHANGED") {
-          pendingActor = undefined;
-          publish({ kind: "denied" });
+        if (contextChanged(error)) {
+          pending = undefined;
+          denied();
         } else unconfirmed();
       },
       timeoutReached: unconfirmed,
@@ -112,15 +128,16 @@ export function createCaptainProtectedAccess(port: Port) {
       const visit = lifetime.capture();
       if (!visit || getSnapshot() !== expected) return;
       if (expected.kind === "unavailable") void check(visit);
-      else if (expected.kind === "sign-out-unconfirmed" && pendingActor !== undefined) void leave(visit, pendingActor);
+      else if (expected.kind === "sign-out-unconfirmed" && pending !== undefined) void leave(visit, pending);
     },
     signOut(expected: CaptainRouteAccess) {
       const visit = lifetime.capture();
       if (!visit || getSnapshot() !== expected || expected.kind !== "allowed") return;
-      const actor = expected.session.actorId;
-      pendingActor = actor;
+      const target = Object.freeze({ actorId: expected.session.actorId,
+        ...(expected.familyId === undefined ? {} : { familyId: expected.familyId }) });
+      pending = target;
       lifetime.cancel(visit);
-      void leave(visit, actor);
+      void leave(visit, target);
     },
   };
 }

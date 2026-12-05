@@ -37,7 +37,7 @@ export default function CaptainProtectedRoute({ children }: PropsWithChildren) {
       session: access.session, standing: access.standing,
       signOut: () => owner.signOut(access),
     }}>
-      <View key={JSON.stringify([access.session.actorId, access.standing.version])}
+      <View key={JSON.stringify([access.session.actorId, access.familyId, access.standing.version])}
         style={{ flex: 1, backgroundColor: theme.background }}>
         {children}
       </View>

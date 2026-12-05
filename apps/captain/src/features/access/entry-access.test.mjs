@@ -466,3 +466,40 @@ test("browser entry uses the canonical foreground scope and owner denial, not a 
   assert.equal(owner.getSnapshot().phone, "");
   dispose();
 });
+
+test("browser phone verification reconciles only its issued family, even for the same actor", async t => {
+  const h = harness(t);
+  const familyId = "12345678-1234-4234-8234-123456789abc";
+  await h.answer(guest);
+  await h.enterCode();
+  h.owner.verify(h.state());
+  h.verifies[0].resolve({ state: "approved", session: approved().session, familyId });
+  await settle();
+  await h.answer({ ...approved(), familyId: "12345678-1234-4234-8234-123456789abd" });
+  assert.equal(h.state().admission, null);
+  assert.equal(h.state().error.cause.code, "CAPTAIN_CONTEXT_CHANGED");
+});
+
+test("DSH-denied browser session permits only explicit logout of its exact family", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"], now });
+  const familyId = "12345678-1234-4234-8234-123456789abc";
+  const leaves = [];
+  const owner = createCaptainEntryAccess({
+    read: async () => ({ ...recovery, session: approved().session, familyId }),
+    requestCode: async () => assert.fail("unexpected phone challenge"),
+    verify: async () => assert.fail("unexpected verification"),
+    leave: (signal, actorId, family) => new Promise(resolve => leaves.push({ signal, actorId, family, resolve })),
+  });
+  const scope = owner.focus(true);
+  t.after(scope.dispose);
+  await settle();
+  const state = owner.getSnapshot();
+  assert.equal(state.admission.recoveryRequired, true);
+  assert.equal(state.admission.familyId, familyId);
+  owner.requestCode(state);
+  owner.verify(state);
+  owner.signOut(state);
+  assert.equal(leaves.length, 1);
+  assert.equal(leaves[0].actorId, "captain-a");
+  assert.equal(leaves[0].family, familyId);
+});

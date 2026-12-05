@@ -240,3 +240,49 @@ test("browser protected route admits only fresh owner standing and withdraws it 
   assert.equal(owner.getSnapshot().kind, "checking");
   dispose();
 });
+
+test("protected Captain browser view cannot adopt a replacement family during a focused visit", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"], now });
+  const familyId = "12345678-1234-4234-8234-123456789abc";
+  const requests = [];
+  const owner = createCaptainProtectedAccess({
+    read: (signal, expected) => new Promise(resolve => requests.push({ signal, expected, resolve })),
+    leave: async () => assert.fail("unexpected logout"),
+  });
+  const scope = owner.focus(true);
+  t.after(scope.dispose);
+  requests[0].resolve({ ...admitted(), familyId });
+  await settle();
+  assert.equal(owner.getSnapshot().kind, "allowed");
+  assert.equal(owner.getSnapshot().familyId, familyId);
+  t.mock.timers.tick(30_000);
+  assert.deepEqual(requests[1].expected, { actorId: "captain-a", familyId });
+  requests[1].resolve({ ...admitted(), familyId: "12345678-1234-4234-8234-123456789abd" });
+  await settle();
+  assert.equal(owner.getSnapshot().kind, "denied");
+});
+
+test("interrupted browser logout retries only the initiating family, including after focus loss", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"], now });
+  const familyId = "12345678-1234-4234-8234-123456789abc";
+  const leaves = [];
+  const owner = createCaptainProtectedAccess({
+    read: async () => ({ ...admitted(), familyId }),
+    leave: (signal, actorId, family) => new Promise((resolve, reject) => leaves.push({ signal, actorId, family, resolve, reject })),
+  });
+  const scope = owner.focus(true);
+  t.after(scope.dispose);
+  await settle();
+  owner.signOut(owner.getSnapshot());
+  assert.equal(leaves[0].family, familyId);
+  scope.setActive(false);
+  assert.equal(leaves[0].signal.aborted, true);
+  scope.setActive(true);
+  assert.equal(owner.getSnapshot().kind, "sign-out-unconfirmed");
+  owner.retry(owner.getSnapshot());
+  assert.equal(leaves[1].actorId, "captain-a");
+  assert.equal(leaves[1].family, familyId);
+  leaves[1].reject({ code: "SESSION_CONTEXT_CHANGED" });
+  await settle();
+  assert.equal(owner.getSnapshot().kind, "denied");
+});
