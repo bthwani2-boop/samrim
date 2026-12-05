@@ -53,7 +53,7 @@ export function admitAgreementCommandConnection(origin: unknown, bearer: unknown
   throw new WltReadError(503);
 }
 
-export function browserWalletOriginAdmitted(origin: unknown, role: "customer" | "captain" | "merchant" | "operator"): boolean {
+function browserWalletOriginAdmitted(origin: unknown, role: "customer" | "captain" | "merchant" | "operator"): boolean {
   if (role !== "customer" && role !== "captain" && role !== "merchant" && role !== "operator") return false;
   function isolated(value: unknown, host: string): boolean {
     if (typeof value !== "string") return false;

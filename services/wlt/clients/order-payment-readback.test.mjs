@@ -4,9 +4,9 @@ import { createServer } from "node:http";
 import test from "node:test";
 import {
   isolatedNativeWltOrigin,
-  parseFundingHistory,
   parseCustomerOrderPaymentReadback,
   parseCustomerWalletBalance,
+  parseFundingHistory,
   readCurrentCustomerOrderPaymentAllocation,
 } from "./index.ts";
 
