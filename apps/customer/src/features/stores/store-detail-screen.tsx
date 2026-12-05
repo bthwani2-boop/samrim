@@ -14,22 +14,59 @@ import StoreShareButton from "../sharing/store-share-button";
 import { describeStoreOrderability } from "./orderability";
 import { type PublicStoreDetailState, readLinkedOffer, recoverPublicStoreDetail, resolvePublicStoreDetail } from "./store-detail-loader";
 
-type Props = Readonly<{ storeID?: string; fullPage?: boolean }>;
+type Props = Readonly<{ storeID: string; fullPage?: boolean }>;
+type RouteScope = Readonly<{
+  id: string;
+  fullPage: boolean;
+  browse: ReturnType<typeof readStoreBrowseScope>;
+  linkedOffer: string | undefined;
+}>;
 
-export default function PublicStoreDetail({ storeID, fullPage = false }: Props) {
-  const params = useLocalSearchParams<{ id?: string | string[]; city?: string | string[]; q?: string | string[]; vertical?: string | string[]; mode?: string | string[]; offer?: string | string[] }>();
-  const id = storeID ?? (typeof params.id === "string" ? params.id : "");
+function StoreDetailFrame({ id, fullPage, browse, linkedOffer, children, footer }: Omit<RouteScope, "linkedOffer"> & {
+  linkedOffer: string | null | undefined;
+  children: React.ReactNode;
+  footer?: React.ReactNode;
+}) {
+  const { theme } = useMobileAppearance();
+  const browseParams = browse.city ? browse : {};
+  return (
+    <SafeAreaView style={{ flex: 1, backgroundColor: theme.background }}>
+      <ScrollView contentContainerStyle={{ padding: 18, maxWidth: fullPage ? 1200 : 800, width: "100%", alignSelf: "center", gap: 14 }}>
+        <Link href={browse.city ? { pathname: "/stores", params: browse } : "/stores"}
+          style={{ color: theme.interactiveText }}>العودة للمتاجر</Link>
+        {linkedOffer !== undefined ? <Link href={fullPage
+          ? { pathname: "/storefront/[storeId]", params: { ...browseParams, storeId: id } }
+          : { pathname: "/store/[id]", params: { ...browseParams, id } }}
+          style={{ color: theme.interactiveText }}>عرض جميع عروض المتجر</Link> : null}
+        {children}
+      </ScrollView>
+      {footer}
+    </SafeAreaView>
+  );
+}
+
+export default function PublicStoreDetail({ storeID: id, fullPage = false }: Props) {
+  const params = useLocalSearchParams<{ city?: string | string[]; q?: string | string[]; vertical?: string | string[]; mode?: string | string[]; offer?: string | string[] }>();
   const browse = readStoreBrowseScope(params, "");
   const linkedOffer = readLinkedOffer(params.offer);
+  const { theme } = useMobileAppearance();
+  // A rejected route has no owner-read lifetime and cannot be repaired by retrying it.
+  if (linkedOffer === null) {
+    return <StoreDetailFrame id={id} fullPage={fullPage} browse={browse} linkedOffer={null}>
+      <Text testID="store-error" accessibilityRole="alert" style={{ color: theme.dangerText }}>رابط العرض غير صالح.</Text>
+    </StoreDetailFrame>;
+  }
+  return <AdmittedStoreDetail key={JSON.stringify([id, fullPage, linkedOffer ?? null])}
+    id={id} fullPage={fullPage} browse={browse} linkedOffer={linkedOffer} />;
+}
+
+function AdmittedStoreDetail({ id, fullPage, browse, linkedOffer }: RouteScope) {
   const browseParams = browse.city ? browse : {};
   const { theme } = useMobileAppearance();
   const api = customerOwnerConfiguration.publicDshOrigin;
   // Route q describes the Store directory, not an Offer search within this Store.
-  const [search, setSearch] = React.useState({ storeId: id, draft: "", query: "" });
-  const query = search.storeId === id ? search.query : "";
-  const draft = search.storeId === id ? search.draft : "";
+  const [{ draft, query }, setSearch] = React.useState({ draft: "", query: "" });
   const scope = JSON.stringify([api, id, fullPage, query, linkedOffer !== undefined, linkedOffer]);
-  React.useEffect(() => { setSearch({ storeId: id, draft: "", query: "" }); }, [id]);
   const [retry, setRetry] = React.useState(0);
   const [state, setState] = React.useState<PublicStoreDetailState>({ scope: "", loading: true, offers: [] });
   const revision = React.useRef(0);
@@ -41,10 +78,6 @@ export default function PublicStoreDetail({ storeID, fullPage = false }: Props) 
     pending.current?.abort();
     pending.current = abort;
     setState({ scope, loading: true, offers: [] });
-    if (linkedOffer === null) {
-      setState({ scope, loading: false, offers: [], error: "INVALID_OFFER_LINK" });
-      return () => { revision.current++; abort.abort(); };
-    }
     resolvePublicStoreDetail(
       getPublicStore(api, id, abort.signal, { includeProfile: fullPage }),
       linkedOffer === undefined
@@ -93,22 +126,17 @@ export default function PublicStoreDetail({ storeID, fullPage = false }: Props) 
   const admittedDraft = normalizePublicSearch(draft);
   const submitSearch = () => {
     if (admittedDraft === null) return;
-    setSearch({ storeId: id, draft, query: admittedDraft });
+    setSearch({ draft, query: admittedDraft });
     if (admittedDraft === query) setRetry(value => value + 1);
   };
   return (
-    <SafeAreaView style={{ flex: 1, backgroundColor: theme.background }}>
-      <ScrollView contentContainerStyle={{ padding: 18, maxWidth: fullPage ? 1200 : 800, width: "100%", alignSelf: "center", gap: 14 }}>
-        <Link href={browse.city ? { pathname: "/stores", params: browse } : "/stores"}
-          style={{ color: theme.interactiveText }}>العودة للمتاجر</Link>
-        {linkedOffer !== undefined ? <Link href={fullPage
-          ? { pathname: "/storefront/[storeId]", params: { ...browseParams, storeId: id } }
-          : { pathname: "/store/[id]", params: { ...browseParams, id } }}
-          style={{ color: theme.interactiveText }}>عرض جميع عروض المتجر</Link> : null}
+    <StoreDetailFrame id={id} fullPage={fullPage} browse={browse} linkedOffer={linkedOffer}
+      footer={visible.store ? <StoreCartBar storeId={id} session={cartSession} fullPage={fullPage}
+        offer={linkedOffer} browse={browseParams} /> : null}>
         {!visible.error && linkedOffer === undefined ? <View style={{ flexDirection: "row", gap: 8, flexWrap: "wrap" }}>
           <TextInput testID="offers-search" accessibilityLabel="البحث في عروض المتجر" placeholder="ابحث في عروض هذا المتجر"
             placeholderTextColor={theme.colorSecondary} value={draft} returnKeyType="search"
-            onChangeText={value => setSearch({ storeId: id, draft: capturePublicSearchDraft(value), query })}
+            onChangeText={value => setSearch({ draft: capturePublicSearchDraft(value), query })}
             onSubmitEditing={submitSearch}
             style={{ ...textStyle, flexGrow: 1, minWidth: 160, minHeight: 44, padding: 10,
               borderWidth: 1, borderColor: theme.borderColor, borderRadius: 10 }} />
@@ -118,7 +146,7 @@ export default function PublicStoreDetail({ storeID, fullPage = false }: Props) 
             <Text style={{ color: theme.interactiveText }}>بحث</Text>
           </Pressable>
           {draft || query ? <Pressable accessibilityRole="button" accessibilityLabel="مسح البحث في عروض المتجر"
-            onPress={() => setSearch({ storeId: id, draft: "", query: "" })}
+            onPress={() => setSearch({ draft: "", query: "" })}
             style={{ minHeight: 44, padding: 12, justifyContent: "center" }}>
             <Text style={{ color: theme.interactiveText }}>مسح البحث</Text>
           </Pressable> : null}
@@ -168,16 +196,13 @@ export default function PublicStoreDetail({ storeID, fullPage = false }: Props) 
         </> : null}
         {visible.error ? <>
           <Text testID="store-error" accessibilityRole="alert" style={{ ...textStyle, color: theme.dangerText }}>
-            {visible.error === "INVALID_OFFER_LINK" ? "رابط العرض غير صالح." : visible.error === "NOT_FOUND" ? (linkedOffer === undefined ? "المتجر غير منشور أو غير متاح." : "العرض أو المتجر غير منشور أو غير متاح.") : "تعذّر التحقق من بيانات المتجر. حاول مجددًا."}
+            {visible.error === "NOT_FOUND" ? (linkedOffer === undefined ? "المتجر غير منشور أو غير متاح." : "العرض أو المتجر غير منشور أو غير متاح.") : "تعذّر التحقق من بيانات المتجر. حاول مجددًا."}
           </Text>
           <Pressable accessibilityRole="button" onPress={() => setRetry((v) => v + 1)}
             style={{ padding: 14, borderWidth: 1, borderColor: theme.borderColor, borderRadius: 10 }}>
             <Text style={{ color: theme.interactiveText, textAlign: "center" }}>إعادة المحاولة</Text>
           </Pressable>
         </> : null}
-      </ScrollView>
-      {visible.store ? <StoreCartBar storeId={id} session={cartSession} fullPage={fullPage}
-        offer={linkedOffer ?? undefined} browse={browseParams} /> : null}
-    </SafeAreaView>
+    </StoreDetailFrame>
   );
 }

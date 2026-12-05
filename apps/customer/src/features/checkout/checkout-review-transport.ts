@@ -3,7 +3,7 @@ import { withVerifiedNativeCustomerRead } from "../access/customer-session-trans
 import { customerNativeDshOrigin } from "../access/owner-configuration";
 import { type CheckoutReviewOwnerOutcome, checkoutReviewFailure, runCheckoutReview } from "./checkout-review-read";
 
-export function readCheckoutReview(actor: string, store: string, input: CustomerCheckoutReviewInput, signal: AbortSignal) {
+export function readCheckoutReview(actor: string, store: string, input: CustomerCheckoutReviewInput, signal: AbortSignal, _familyId?: string) {
   return runCheckoutReview(actor, store, input, signal, async (submitted, lifetime) => {
     const origin = customerNativeDshOrigin;
     if (!origin) return { kind: "unavailable" };

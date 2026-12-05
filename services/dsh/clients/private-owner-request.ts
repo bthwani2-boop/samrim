@@ -1,6 +1,6 @@
-import { isIdentityCredential } from "@bthwani/identity";
+import { type BrowserIdentitySession, createBrowserIdentitySession, IdentityClientError, identitySessionExpiryMilliseconds, isIdentityActorId, isIdentityCredential } from "@bthwani/identity";
 /** Shared authenticated DSH transport for fixed owner-authored routes. */
-import { consumeOwnerResponse, DshPublicError, endpoint, fetchOwnerHeaders, readBoundedOwnerJSON } from "./client-core.ts";
+import { consumeOwnerResponse, DshPublicError, endpoint, fetchOwnerHeaders, isPublicId, readBoundedOwnerJSON } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { ownerRecord } from "./owner-data.ts";
 
@@ -179,14 +179,91 @@ export async function privateOwnerRequest(
   return exchangePrivateOwner(endpoint(baseUrl, path), bearer, method, change, signal, acceptedStatuses, responseByteLimit);
 }
 
+type BrowserOperation = Extract<Parameters<ReturnType<typeof createBrowserIdentitySession>["authorizeOwner"]>[2], keyof typeof failurePolicies>;
+type BrowserRole = Parameters<typeof createBrowserIdentitySession>[1];
+
+/** One browser DSH grant and settlement lifecycle, shared by every SDK
+ * projection and command. Neither a replacement family nor a renewal-required
+ * session can publish the owner receipt. Native credentials stay separate. */
+export function createBrowserDshAccess(identityOrigin: string, origin: string, session: BrowserIdentitySession, expectedRole: BrowserRole) {
+  const { actorId, role, familyId, sessionExpiresAt } = session;
+  const denied = () => new DshPublicError(401, "UNAUTHENTICATED");
+  const unknown = () => new DshPublicError(503, "OPERATION_RESULT_UNKNOWN");
+  if (!isIdentityActorId(actorId) || role !== expectedRole) throw denied();
+  const family = Object.freeze({ actorId, familyId });
+  const initialExpiry = identitySessionExpiryMilliseconds(sessionExpiresAt);
+  const identity = createBrowserIdentitySession(identityOrigin, expectedRole);
+
+  return async function execute<T>(signal: AbortSignal, operation: BrowserOperation, path: string, change: unknown,
+    parse: (value: unknown) => T, limit?: number, dispatch: () => void = () => {}): Promise<{ value: T; expiresAt: number }> {
+    const method = dshOperations[operation].method;
+    const policy: FailurePolicy = failurePolicies[operation];
+    if (method !== "GET" && method !== "PUT" && method !== "POST") throw new DshPublicError(400, "INVALID_REQUEST");
+    const mutation = method !== "GET" && !policy.readOnlyPost;
+    if (initialExpiry === null || initialExpiry <= Date.now()) throw denied();
+    if (!identity.configured() || !browserDshOriginAdmitted(origin)) throw new DshPublicError(503, "OWNER_UNAVAILABLE");
+    signal.throwIfAborted();
+    const { grant, expiresAt: grantExpiry } = await identity.authorizeOwner(signal, family, operation);
+    signal.throwIfAborted();
+    if (grantExpiry <= Date.now() || initialExpiry <= Date.now()) throw denied();
+    let sent = false;
+    let result: { value: T } | undefined;
+    let failure: unknown;
+    try {
+      result = { value: parse(await browserOwnerRequest(origin, path, grant, method, change, signal, limit, () => {
+        signal.throwIfAborted();
+        if (grantExpiry <= Date.now() || initialExpiry <= Date.now()) throw denied();
+        dispatch();
+        signal.throwIfAborted();
+        sent = true;
+      })) };
+    } catch (error) { failure = error; }
+    if (!sent) {
+      if (!result) throw failure;
+      throw new DshPublicError(503, "OWNER_UNAVAILABLE");
+    }
+    let expiresAt: number;
+    try {
+      signal.throwIfAborted();
+      const after = await identity.observe(signal, family);
+      signal.throwIfAborted();
+      if (!after.enabled) throw new DshPublicError(503, "OWNER_UNAVAILABLE");
+      if (!after.session || after.renewalRequired) throw new IdentityClientError(401, "UNAUTHORIZED");
+      const expiry = identitySessionExpiryMilliseconds(after.session.sessionExpiresAt);
+      if (expiry === null || grantExpiry <= Date.now()) throw new DshPublicError(503, "OWNER_UNAVAILABLE");
+      expiresAt = Math.min(initialExpiry, expiry);
+      if (expiresAt <= Date.now()) throw new IdentityClientError(401, "UNAUTHORIZED");
+    } catch (error) {
+      if (mutation) throw unknown();
+      throw error;
+    }
+    if (!result) {
+      if (mutation && !(failure instanceof DshPublicError && [400, 401, 403, 404, 409].includes(failure.status))) throw unknown();
+      throw failure;
+    }
+    return { value: result.value, expiresAt };
+  };
+}
+
+function browserDshOriginAdmitted(origin: unknown): origin is string {
+  if (typeof origin !== "string") return false;
+  try {
+    const url = new URL(origin);
+    return url.origin === origin && url.protocol === "http:" && url.hostname === "dsh.bthwani.localhost" &&
+      /^[1-9][0-9]{0,4}$/.test(url.port) && Number(url.port) <= 65535;
+  } catch { return false; }
+}
+
 export function browserOwnerRequest(origin: string, path: string, grant: string, method: "GET" | "PUT" | "POST",
-  change: unknown, signal: AbortSignal | undefined, responseByteLimit: number | undefined): Promise<unknown> {
+  change: unknown, signal: AbortSignal | undefined, responseByteLimit: number | undefined, dispatch?: () => void): Promise<unknown> {
   const here = globalThis.location?.origin;
-  if (!/^http:\/\/(customer|captain|merchant)\.bthwani\.localhost:[1-9][0-9]{0,4}$/.test(here ?? "") ||
-      !/^http:\/\/dsh\.bthwani\.localhost:[1-9][0-9]{0,4}$/.test(origin)) {
+  if ((here !== "http://localhost:13000" &&
+      !/^http:\/\/(customer|captain|merchant)\.bthwani\.localhost:[1-9][0-9]{0,4}$/.test(here ?? "")) ||
+      !browserDshOriginAdmitted(origin)) {
     throw new DshPublicError(0, "DSH_ENDPOINT_UNSAFE");
   }
   const url = new URL(path, origin);
+  if (path !== url.pathname + url.search || url.origin !== origin || url.hash) throw new DshPublicError(0, "DSH_ENDPOINT_UNSAFE");
   const cart = /^http:\/\/customer\.bthwani\.localhost:/.test(here ?? "") && (
     (url.pathname === dshOperations.listCurrentCustomerCarts.path && method === "GET" && change === undefined &&
       (url.search === "" || /^\?after=[a-z0-9-]+$/.test(url.search))) ||
@@ -221,16 +298,20 @@ export function browserOwnerRequest(origin: string, path: string, grant: string,
     ((url.pathname === dshOperations.listCurrentCustomerOrders.path &&
       (url.search === "" || /^\?after=order-[a-f0-9]{32}$/.test(url.search))) ||
       (/^\/v1\/stores\/[a-z0-9-]+\/orders\/order-[a-f0-9]{32}\/preparation$/.test(url.pathname) && url.search === ""));
-  if (url.origin !== origin || (!cart && !customerCommerce && !standing && !merchantStanding && !inbox && !acknowledgement && !orderRead) ||
+  const store = url.pathname.split("/")[4];
+  const financeStanding = here === "http://localhost:13000" && method === "GET" &&
+    isPublicId(store) && url.pathname === dshOperations.getOperatorStoreFinancialStanding.path.replace("{storeID}", store) &&
+    url.search === "" && change === undefined;
+  if (url.origin !== origin || (!cart && !customerCommerce && !standing && !merchantStanding && !inbox && !acknowledgement && !orderRead && !financeStanding) ||
       !/^[A-Za-z0-9_-]{90}[AEIMQUYcgkosw048]$/.test(grant)) {
     throw new DshPublicError(0, "DSH_ENDPOINT_UNSAFE");
   }
-  return exchangePrivateOwner(url, grant, method, change, signal, [200], responseByteLimit);
+  return exchangePrivateOwner(url, grant, method, change, signal, [200], responseByteLimit, dispatch);
 }
 
 async function exchangePrivateOwner(
   url: URL, bearer: string, method: OwnerMethod, change: unknown, signal: AbortSignal | undefined,
-  acceptedStatuses: readonly number[], responseByteLimit: number | undefined,
+  acceptedStatuses: readonly number[], responseByteLimit: number | undefined, dispatch?: () => void,
 ): Promise<unknown> {
   const policy = admitPrivateOperation(url, method);
   // POST can carry read-only owner input. Only a contracted state-changing
@@ -246,6 +327,8 @@ async function exchangePrivateOwner(
   stale();
 
   let response: Response;
+  dispatch?.();
+  stale();
   try {
     response = await fetchOwnerHeaders(url.toString(), {
       method, signal: signal ?? null, redirect: "error", credentials: "omit", cache: "no-store",

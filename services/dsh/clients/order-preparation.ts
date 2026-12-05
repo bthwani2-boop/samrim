@@ -1,9 +1,9 @@
-import { type BrowserIdentitySession, createBrowserIdentitySession, identitySessionExpiryMilliseconds, isIdentityActorId, isIdentityCredential } from "@bthwani/identity";
+import { type BrowserIdentitySession, isIdentityActorId, isIdentityCredential } from "@bthwani/identity";
 import { DshPublicError, isDateTime, isIsolatedDshOrigin, isPublicId, ownerDateTimeParts } from "./client-core.ts";
 import type { CheckoutFulfillmentMode } from "./customer-checkout-review.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { exactOwnerKeys, ownerList, ownerRecord } from "./owner-data.ts";
-import { browserOwnerRequest, privateOwnerRequest } from "./private-owner-request.ts";
+import { createBrowserDshAccess, privateOwnerRequest } from "./private-owner-request.ts";
 
 const stages = ["CREATED", "MERCHANT_ACCEPTED", "PREPARING"] as const;
 const readyStages = {
@@ -164,42 +164,16 @@ function parsePreparation(raw: unknown, storeId: string, orderId: string): Order
 /** The same owner projections and validation serve native and browser reads.
  * Browser grants are role-, destination-, operation- and family-bound. */
 export function createBrowserCustomerOrders(identityOrigin: string, dshOrigin: string, session: BrowserIdentitySession) {
-  const { actorId, familyId, role, sessionExpiresAt } = session;
-  if (role !== "customer" || !isIdentityActorId(actorId)) throw new DshPublicError(401, "UNAUTHENTICATED");
-  const family = Object.freeze({ actorId, familyId });
-  const initialExpiry = identitySessionExpiryMilliseconds(sessionExpiresAt);
-  const identity = createBrowserIdentitySession(identityOrigin, "customer");
-
-  async function execute<T>(signal: AbortSignal, operation: "listCurrentCustomerOrders" | "readOrderPreparation",
-    path: string, parse: (raw: unknown) => T, maxBytes: number): Promise<{ value: T; expiresAt: number }> {
-    if (initialExpiry === null || initialExpiry <= Date.now()) throw new DshPublicError(401, "UNAUTHENTICATED");
-    const { grant, expiresAt: grantExpiry } = await identity.authorizeOwner(signal, family, operation);
-    signal.throwIfAborted();
-    if (Math.min(initialExpiry, grantExpiry) <= Date.now()) throw new DshPublicError(401, "UNAUTHENTICATED");
-    let result: { value: T } | undefined;
-    let failure: unknown;
-    try {
-      result = { value: parse(await browserOwnerRequest(dshOrigin, path, grant, "GET", undefined, signal, maxBytes)) };
-    } catch (error) { failure = error; }
-    signal.throwIfAborted();
-    const current = await identity.observe(signal, family);
-    signal.throwIfAborted();
-    if (!current.enabled || !current.session) throw new DshPublicError(401, "UNAUTHENTICATED");
-    const currentExpiry = identitySessionExpiryMilliseconds(current.session.sessionExpiresAt);
-    if (currentExpiry === null || grantExpiry <= Date.now()) throw new DshPublicError(503, "OWNER_UNAVAILABLE");
-    const expiresAt = Math.min(initialExpiry, currentExpiry);
-    if (expiresAt <= Date.now()) throw new DshPublicError(401, "UNAUTHENTICATED");
-    if (!result) throw failure;
-    return { value: result.value, expiresAt };
-  }
+  const { actorId } = session;
+  const execute = createBrowserDshAccess(identityOrigin, dshOrigin, session, "customer");
 
   return {
     list(signal: AbortSignal, after?: string) {
-      return execute(signal, "listCurrentCustomerOrders", directoryPath(undefined, after),
+      return execute(signal, "listCurrentCustomerOrders", directoryPath(undefined, after), undefined,
         raw => parseDirectory(raw, actorId, undefined, after), 8192);
     },
     preparation(signal: AbortSignal, storeId: string, orderId: string) {
-      return execute(signal, "readOrderPreparation", preparationPath(storeId, orderId),
+      return execute(signal, "readOrderPreparation", preparationPath(storeId, orderId), undefined,
         raw => parsePreparation(raw, storeId, orderId), 4096);
     },
   };

@@ -1,4 +1,4 @@
-import { type BrowserIdentitySession, createBrowserIdentitySession, IdentityClientError, identitySessionExpiryMilliseconds, isIdentityActorId } from "@bthwani/identity";
+import { type BrowserIdentitySession } from "@bthwani/identity";
 import { DshPublicError, isPublicId } from "./client-core.ts";
 import { type CustomerAddressChange, customerAddressPageMaxBytes, isCustomerAddressId, normalizeCustomerAddressChange, parseCustomerAddress, parseCustomerAddressPage, parseCustomerAddressResult, parseDeliveryServiceability } from "./customer-addresses.ts";
 import { type CheckoutCompositionChild, type CustomerCheckoutReviewInput, captureCheckoutCompositionChildren, captureCustomerCheckoutReviewInput, checkoutCompositionMaxBytes, customerCheckoutIntentPageMaxBytes, customerCheckoutReviewMaxBytes, parseCustomerCheckoutComposition, parseCustomerCheckoutIntentPage, parseCustomerCheckoutIntentReceipt, parseCustomerCheckoutReview } from "./customer-checkout-review.ts";
@@ -6,65 +6,16 @@ import { type CustomerCartChange, DshCartError, parseCustomerCart, parseCustomer
 import { customerCartDirectoryMaxBytes, parseCustomerCartDirectory } from "./customer-cart-directory.ts";
 import { parseFavoriteStorePage, parseFavoriteStoreState } from "./favorite-stores.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
-import { browserOwnerRequest } from "./private-owner-request.ts";
+import { createBrowserDshAccess } from "./private-owner-request.ts";
 
 const invalid = () => new DshPublicError(400, "INVALID_REQUEST");
-const unknown = () => new DshPublicError(503, "OPERATION_RESULT_UNKNOWN");
-const denied = () => new DshPublicError(401, "UNAUTHENTICATED");
 const operationId = (value: unknown): value is string => typeof value === "string" && value.length >= 8 && value.length <= 128 && !/[^A-Za-z0-9._-]/.test(value);
-
-type Operation = "listCurrentCustomerCarts" | "getCurrentCustomerCart" | "estimateCurrentCustomerCartMerchandise" | "replaceCurrentCustomerCart" |
-  "listCurrentCustomerAddresses" | "getCurrentCustomerAddress" | "saveCurrentCustomerAddress" |
-  "evaluateCurrentCustomerDeliveryAddress" | "reviewCurrentCustomerCheckout" | "readCurrentCustomerCheckoutComposition" |
-  "recordCurrentCustomerCheckoutComposition" | "listCurrentCustomerCheckoutIntents" |
-  "readCurrentCustomerCheckoutIntent" | "recordCurrentCustomerCheckoutIntent" | "listCurrentCustomerFavoriteStores" | "getCurrentCustomerFavoriteStore" | "setCurrentCustomerFavoriteStore";
 
 /** The owner remains responsible for pricing, eligibility, persistence and
  * idempotency. The browser never carries the native credential. */
 export function createBrowserCustomerCommerce(identityOrigin: string, origin: string, session: BrowserIdentitySession) {
-  const { actorId, role, familyId, sessionExpiresAt } = session;
-  if (!isIdentityActorId(actorId) || role !== "customer") throw denied();
-  const family = Object.freeze({ actorId, familyId });
-  const initialExpiry = identitySessionExpiryMilliseconds(sessionExpiresAt);
-  const identity = createBrowserIdentitySession(identityOrigin, role);
-
-  async function execute<T>(signal: AbortSignal, operation: Operation, path: string, change: unknown,
-    parse: (value: unknown) => T, limit?: number, dispatch: () => void = () => {}) {
-    const mutation = operation === "saveCurrentCustomerAddress" || operation === "recordCurrentCustomerCheckoutComposition" ||
-      operation === "setCurrentCustomerFavoriteStore" || operation === "recordCurrentCustomerCheckoutIntent" || operation === "replaceCurrentCustomerCart";
-    if (initialExpiry === null || initialExpiry <= Date.now()) throw denied();
-    if (!identity.configured() || !/^http:\/\/dsh\.bthwani\.localhost:[1-9][0-9]{0,4}$/.test(origin)) throw new DshPublicError(503, "OWNER_UNAVAILABLE");
-    signal.throwIfAborted();
-    const { grant, expiresAt: grantExpiry } = await identity.authorizeOwner(signal, family, operation);
-    signal.throwIfAborted();
-    if (grantExpiry <= Date.now() || initialExpiry <= Date.now()) throw denied();
-    dispatch();
-    let result: { value: T } | undefined;
-    let failure: unknown;
-    try {
-      result = { value: parse(await browserOwnerRequest(origin, path, grant, dshOperations[operation].method, change, signal, limit)) };
-    } catch (error) { failure = error; }
-    let expiresAt: number;
-    try {
-      signal.throwIfAborted();
-      const after = await identity.observe(signal, family);
-      signal.throwIfAborted();
-      if (!after.enabled) throw new DshPublicError(503, "OWNER_UNAVAILABLE");
-      if (!after.session || after.renewalRequired) throw new IdentityClientError(401, "UNAUTHORIZED");
-      const expiry = identitySessionExpiryMilliseconds(after.session.sessionExpiresAt);
-      if (expiry === null || grantExpiry <= Date.now()) throw new DshPublicError(503, "OWNER_UNAVAILABLE");
-      expiresAt = Math.min(initialExpiry, expiry);
-      if (expiresAt <= Date.now()) throw new IdentityClientError(401, "UNAUTHORIZED");
-    } catch (error) {
-      if (mutation) throw unknown();
-      throw error;
-    }
-    if (!result) {
-      if (mutation && !(failure instanceof DshPublicError && [400, 401, 403, 404, 409].includes(failure.status))) throw unknown();
-      throw failure;
-    }
-    return { value: result.value, expiresAt };
-  }
+  const { actorId } = session;
+  const execute = createBrowserDshAccess(identityOrigin, origin, session, "customer");
 
   // Preserve the Cart feature's existing typed rejection contract without a
   // second browser credential, grant, request or settlement implementation.
@@ -170,7 +121,9 @@ export function createBrowserCustomerCommerce(identityOrigin: string, origin: st
         raw => {
           const receipt = parseCustomerCheckoutComposition(raw, actorId, operation);
           if (receipt.children.length !== children.length || children.some((child, i) =>
-            child.storeId !== receipt.children[i]?.storeId || child.operationId !== receipt.children[i]?.operationId)) throw unknown();
+            child.storeId !== receipt.children[i]?.storeId || child.operationId !== receipt.children[i]?.operationId)) {
+            throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
+          }
           return receipt;
         }, checkoutCompositionMaxBytes, dispatch);
     },
