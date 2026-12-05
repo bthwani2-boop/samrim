@@ -13,7 +13,10 @@ and WLT owns financial authority. See the [owner guide](../README.md) and
 | `phone-challenge.ts` | Canonical Yemeni mobile input and owner challenge/verification |
 | `sessions.ts` | Current verified session read and revocation |
 | `persistent-sessions.ts` | Family establishment, rotation, revocation and verified credential handoff |
-| `browser-sessions.ts` | Browser family observation, renewal, revocation and exact owner-operation grants |
+| `browser-sessions.ts` | Browser family observation, phone/passkey authentication, renewal, revocation, exact owner-operation grants and Operator access/permission commands |
+| `native-session.ts` | Native session lifecycle and verified account binding |
+| `isolated-session-storage.ts` | Isolated session storage coordination |
+| `operator-passkeys.ts` | Canonical Operator ceremony input and receipt validation |
 | `role-admission.ts` | Customer-bound Merchant/Captain admission and re-entry |
 | `operator-permissions.ts` | Original Operator permission read and versioned command |
 | `transport.ts` | Credential/origin admission, request deadline, bounded stream and stable error classification |
@@ -23,22 +26,35 @@ and WLT owns financial authority. See the [owner guide](../README.md) and
 ## One bounded owner transport
 
 All public SDK HTTP operations use the same transport. It rejects unsafe
-origins and malformed credentials, rejects redirects and
-requires `Cache-Control: no-store` for accepted responses. HTTPS is required
-except for explicit local HTTP hosts localhost, 127.0.0.1 and 10.0.2.2.
-Native and anonymous operations omit credentials. The browser session SDK
-uses only the exact isolated role/Identity hosts, credentialed CORS and the
-owner CSRF marker on generated browser operations. It never transports a
-  native bearer through this boundary. Observe is read-only. Pass the observed
-  session to renewal and sign-out so Identity can compare its family ID,
-  including when another family belongs to the same actor and role.
-Native Web Locks serialize all credential changes until bounded settlement;
-a retired view cannot publish the result. The SDK does not retry unknown
-mutations, and the owner alone manages cookies and durable families.
-For a direct DSH operation use the current browser family and the exact
-operation ID with `authorizeOwner`. The grant is valid for at most 30 seconds,
-is scoped to that destination, role and operation, and is invalidated by
-access rotation or revocation. Do not store it or use it as a native bearer.
+origins and malformed credentials, rejects redirects and requires
+`Cache-Control: no-store` for accepted responses. HTTPS is required except
+for the explicit native and isolated browser development HTTP origins.
+Native and anonymous operations omit browser credentials.
+
+The browser session SDK uses the exact role and Identity origins admitted by
+the [owner](../README.md#authentication-admission) and the
+[development topology](../../../infra/README.md#direct-browser-owner-topology).
+It uses credentialed CORS and the owner CSRF marker on contract-derived
+browser session operations; anonymous phone challenge remains a separate
+credential-free operation. Phone roles and the original Operator have
+distinct cookie admission at Identity. The SDK never transports a native
+bearer through this browser boundary.
+
+Observation is read-only. Bind renewal, revocation and protected operations
+to the observed actor, role and family where required; two families of the
+same actor and role are not interchangeable. The browser's Web Locks API
+serializes credential-changing operations through bounded settlement, and a
+retired view cannot publish the result. The SDK does not retry unknown
+mutations. Identity alone manages cookies and durable families.
+
+For a direct DSH or WLT operation, use the observed browser family and the
+exact admitted operation ID with `authorizeOwner`. The grant is valid for
+at most 30 seconds and no later than the observed access expiry. It is
+scoped to destination, role and operation and invalidated by access rotation
+or revocation. Keep it only in memory, never as a native bearer. The receiving
+owner still authorizes the operation; Identity admission does not establish
+DSH or WLT runtime readiness.
+
 The configured URL must match its serialized origin, optionally followed by
 one root slash. Normalized aliases are rejected before dispatch. Operation
 paths use literal ASCII segments; query strings, fragments, dot segments,
