@@ -249,4 +249,26 @@ func testBrowserOwnerPostgres(t *testing.T) {
 	if w.Code != 200 || strings.Contains(w.Body.String(), "\"session\":null") {
 		t.Fatal("recovery retired another family of the same actor")
 	}
+	// Losing a successful rotation response leaves both old cookies installed.
+	// Explicit recovery must revoke the replacement issued for that family.
+	var secondState browserState
+	observed = request("GET", BrowserSessionPath, "", second)
+	if err := json.Unmarshal(observed.Body.Bytes(), &secondState); err != nil || secondState.Session == nil || secondState.FamilyID == nil {
+		t.Fatal("second family's context missing")
+	}
+	next := request("POST", BrowserRefreshPath, "", second)
+	if next.Code != 200 || len(next.Result().Cookies()) != 2 {
+		t.Fatal("rotation for lost-response recovery failed", next.Code)
+	}
+	secondContext := "customer:" + secondState.Session.ActorID + ":" + *secondState.FamilyID
+	if w := request("DELETE", BrowserSessionPath, secondContext, []*http.Cookie{replacement[0], second[1]}); w.Code != 409 || len(w.Result().Cookies()) != 0 {
+		t.Fatal("recovery accepted a current access credential from another family", w.Code)
+	}
+	if w := request("DELETE", BrowserSessionPath, "", second); w.Code != 204 {
+		t.Fatal("recovery rejected the previously installed pair", w.Code)
+	}
+	w = request("GET", BrowserSessionPath, "", next.Result().Cookies())
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "\"session\":null") {
+		t.Fatal("replacement credentials survived recovery", w.Code)
+	}
 }

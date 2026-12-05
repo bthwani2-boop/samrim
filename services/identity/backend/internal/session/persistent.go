@@ -360,8 +360,25 @@ func (r *PostgresReader) endPersistent(ctx context.Context, digest [32]byte, exp
 			return ErrUnauthorized
 		}
 	}
-	if scope != nil && (role != scope.role || (access != nil && !bytes.Equal(access[:], currentAccess))) {
-		return ErrPersistentContextChanged
+	if scope != nil {
+		if role != scope.role {
+			return ErrPersistentContextChanged
+		}
+		if access != nil && !bytes.Equal(access[:], currentAccess) {
+			// If a rotation committed but its response was lost, the browser
+			// can still present both old cookies. Recover through its consumed
+			// refresh record only while it is inside the settlement window and
+			// the accompanying access credential is independently denied.
+			if !consumed.Valid {
+				return ErrPersistentContextChanged
+			}
+			if _, err := lookupPrincipal(ctx, tx, *access); !errors.Is(err, ErrUnauthorized) {
+				if err != nil {
+					return err
+				}
+				return ErrPersistentContextChanged
+			}
+		}
 	}
 	if expected != nil && (expected.ActorID != actor || expected.Role != role || (expectedFamily != "" && expectedFamily != familyID)) {
 		return ErrPersistentContextChanged
