@@ -6,6 +6,12 @@ import { useFocusEffect } from "expo-router";
 import { useCallback, useState, useSyncExternalStore } from "react";
 import { AppState, Linking, Platform, Pressable, Text, View } from "react-native";
 
+const locationActions = {
+  "request-permission": { id: "captain-location-request", label: "منح إذن الموقع" },
+  "permission-settings": { id: "captain-location-settings", label: "فتح إعدادات التطبيق لمنح إذن الموقع" },
+  "service-settings": { id: "captain-location-service-settings", label: "فتح إعدادات خدمات الموقع" },
+} as const;
+
 /** Device readiness only: no position collection, background tracking or dispatch authority. */
 export default function CaptainDeviceLocationReadiness() {
   const { theme } = useMobileAppearance();
@@ -14,6 +20,9 @@ export default function CaptainDeviceLocationReadiness() {
     getServices: Location.hasServicesEnabledAsync,
     requestPermission: Location.requestForegroundPermissionsAsync,
     openSettings: () => Linking.openSettings(),
+    ...(Platform.OS === "android" ? {
+      openServicesSettings: () => Linking.sendIntent("android.settings.LOCATION_SOURCE_SETTINGS"),
+    } : {}),
   }));
   const reading = useSyncExternalStore(owner.subscribe, owner.getSnapshot, owner.getServerSnapshot);
 
@@ -40,16 +49,15 @@ export default function CaptainDeviceLocationReadiness() {
           <Text testID="captain-location-services" style={{ color: reading.servicesEnabled ? theme.successText : theme.warningText }}>
             {reading.servicesEnabled ? "خدمات الموقع مفعّلة" : "خدمات الموقع متوقفة"}
           </Text>
-          {!reading.granted ? (
-            <Pressable accessibilityRole="button"
-              testID={reading.canAskAgain ? "captain-location-request" : "captain-location-settings"}
+          {reading.action ? (
+            <Pressable accessibilityRole="button" testID={locationActions[reading.action].id}
               onPress={() => void owner.command(reading)} style={actionStyle}>
-              <Text style={{ color: theme.interactiveText }}>
-                {reading.canAskAgain ? "منح إذن الموقع" : "فتح إعدادات التطبيق لمنح إذن الموقع"}
-              </Text>
+              <Text style={{ color: theme.interactiveText }}>{locationActions[reading.action].label}</Text>
             </Pressable>
           ) : null}
-          {!reading.servicesEnabled ? <Text style={{ color: theme.colorSecondary }}>فعّل خدمات الموقع من إعدادات الجهاز.</Text> : null}
+          {!reading.servicesEnabled && reading.action !== "service-settings" ? (
+            <Text style={{ color: theme.colorSecondary }}>فعّل خدمات الموقع من إعدادات الجهاز.</Text>
+          ) : null}
         </>
       )}
       {supported && reading.kind !== "checking" && reading.kind !== "opening" ? (
