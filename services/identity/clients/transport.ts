@@ -40,67 +40,71 @@ export function isIdentityCredential(value: unknown): value is string {
 }
 const responseByteLimit = 16_384;
 const responseBodyBudget = 5_000;
-/** The complete operation-specific owner refusal boundary. A received status
- * alone is not a receipt: the original method/path and exact JSON error must
- * agree. A missing or contradictory response never confirms a mutation. */
+type IdentityOperation = keyof typeof identityOperations;
+
+/** Resolve the generated owner operation once, including the admitted
+ * permission path parameters. An unknown method/path has no refusal contract. */
+function refusalOperation(path: string, method: Method): IdentityOperation | undefined {
+  for (const [name, operation] of Object.entries(identityOperations) as [IdentityOperation, (typeof identityOperations)[IdentityOperation]][]) {
+    if (operation.method !== method) continue;
+    const template = operation.path.split("/");
+    const segments = path.split("/");
+    if (template.length === segments.length && template.every((part, index) =>
+      part.startsWith("{") ? /^[A-Za-z0-9_-]+$/.test(segments[index] ?? "") : part === segments[index])) return name;
+  }
+  return undefined;
+}
+
+/** One owner refusal boundary. A status is not a receipt until the generated
+ * operation and exact JSON error agree. Unknown, malformed and contradictory
+ * responses never establish a command rejection or a retired session. */
 function confirmedOwnerError(path: string, method: Method, status: number, value: unknown, contextBound: boolean): string | undefined {
+  const operation = refusalOperation(path, method);
   const failure = record(value);
-  if (!failure || !exactKeys(failure, ["error"]) || typeof failure.error !== "string") return undefined;
+  if (!operation || operation === "getIdentityDevelopmentHealth" ||
+      !failure || !exactKeys(failure, ["error"]) || typeof failure.error !== "string") return undefined;
   const code = failure.error;
-  const matches = (name: keyof typeof identityOperations) => {
-    const operation = identityOperations[name];
-    return operation.method === method && operation.path === path;
-  };
-
-  const phoneIssue = matches("issueCustomerPhoneChallenge");
-  const browserVerify = matches("verifyBrowserPhoneSession");
-  const browserRenew = matches("renewBrowserSession");
-  const browserRevoke = matches("revokeBrowserSession");
-  const browserRead = matches("getBrowserSession");
-  const merchantAdmit = matches("admitVerifiedCurrentCustomerAsMerchant");
-  const merchantResume = matches("resumeVerifiedCurrentCustomerMerchantSession");
-  const captainAdmit = matches("admitVerifiedCustomerAsApprovedCaptain");
-  const captainResume = matches("resumeApprovedCaptainRoleSession");
-  const permissionRead = method === "GET" &&
-    /^\/v1\/operators\/(?:me\/permissions\/[A-Za-z0-9_-]+|[A-Za-z0-9_-]+\/permissions)$/.test(path);
-  const permissionWrite = method === "PATCH" &&
-    /^\/v1\/operators\/[A-Za-z0-9_-]+\/permissions\/[A-Za-z0-9_-]+$/.test(path);
-
-  // Shared envelope/availability failures are still constrained by code.
-  if (status === 400) return code === "INVALID_REQUEST" ? code : undefined;
-  if (status === 401) return !phoneIssue && code === "UNAUTHORIZED" ? code : undefined;
-  if (status === 503) return code === "OWNER_UNAVAILABLE" ? code : undefined;
-
-  switch (code) {
-    case "FORBIDDEN":
-      // Exact transport rejection is contracted for every mounted Identity
-      // operation except health. It never confirms session retirement.
-      return status === 403 && (permissionRead || permissionWrite ||
-        Object.values(identityOperations).some(operation =>
-          operation.path !== identityOperations.getIdentityDevelopmentHealth.path &&
-          operation.method === method && operation.path === path)) ? code : undefined;
-    case "VERIFICATION_REQUIRED":
-      return status === 403 && (merchantAdmit || merchantResume || captainAdmit || captainResume || browserVerify) ? code : undefined;
-    case "MERCHANT_NOT_ACTIVE":
-      return status === 403 && (merchantResume || browserVerify) ? code : undefined;
-    case "CAPTAIN_NOT_APPROVED":
-      return status === 403 && (captainAdmit || captainResume || browserVerify) ? code : undefined;
-    case "CAPTAIN_NOT_ACTIVE":
-      return status === 403 && (captainResume || browserVerify) ? code : undefined;
-    case "NOT_FOUND":
-      return status === 404 && (permissionRead || permissionWrite) ? code : undefined;
-    case "SESSION_CONTEXT_CHANGED":
-      return status === 409 && (browserRead || browserRenew || browserRevoke ||
-        (contextBound && (matches("revokePersistentIdentitySession") || matches("rotatePersistentIdentitySession")))) ? code : undefined;
-    case "SIGN_OUT_REQUIRED":
-      return status === 409 && browserVerify ? code : undefined;
-    case "ALREADY_PROVISIONED":
-      return status === 409 && (merchantAdmit || captainAdmit) ? code : undefined;
-    case "CONFLICT":
-      return status === 409 && (permissionWrite || matches("establishPersistentIdentitySession") ||
-        matches("rotatePersistentIdentitySession") || browserVerify || browserRenew || browserRevoke) ? code : undefined;
-    case "PHONE_CHALLENGE_LIMIT":
-      return status === 429 && phoneIssue ? code : undefined;
+  const is = (...names: IdentityOperation[]) => names.includes(operation);
+  const browserFamily = is("getBrowserSession", "renewBrowserSession", "revokeBrowserSession");
+  const persistentContext = contextBound && is("revokePersistentIdentitySession", "rotatePersistentIdentitySession");
+  switch (status) {
+    case 400:
+      return code === "INVALID_REQUEST" ? code : undefined;
+    case 401:
+      return code === "UNAUTHORIZED" && !is("issueCustomerPhoneChallenge") ? code : undefined;
+    case 403:
+      switch (code) {
+        case "FORBIDDEN": return code;
+        case "VERIFICATION_REQUIRED":
+          return is("admitVerifiedCurrentCustomerAsMerchant", "resumeVerifiedCurrentCustomerMerchantSession",
+            "admitVerifiedCustomerAsApprovedCaptain", "resumeApprovedCaptainRoleSession", "verifyBrowserPhoneSession") ? code : undefined;
+        case "MERCHANT_NOT_ACTIVE":
+          return is("resumeVerifiedCurrentCustomerMerchantSession", "verifyBrowserPhoneSession") ? code : undefined;
+        case "CAPTAIN_NOT_APPROVED":
+          return is("admitVerifiedCustomerAsApprovedCaptain", "resumeApprovedCaptainRoleSession", "verifyBrowserPhoneSession") ? code : undefined;
+        case "CAPTAIN_NOT_ACTIVE":
+          return is("resumeApprovedCaptainRoleSession", "verifyBrowserPhoneSession") ? code : undefined;
+        default: return undefined;
+      }
+    case 404:
+      return code === "NOT_FOUND" && is("getEffectiveOperatorPermission", "reviewOriginalOperatorPermissions", "manageOriginalOperatorPermission") ? code : undefined;
+    case 409:
+      switch (code) {
+        case "SESSION_CONTEXT_CHANGED":
+          return browserFamily || persistentContext || (contextBound && is("issueBrowserCustomerCartGrant")) ? code : undefined;
+        case "SIGN_OUT_REQUIRED":
+          return is("verifyBrowserPhoneSession") ? code : undefined;
+        case "ALREADY_PROVISIONED":
+          return is("admitVerifiedCurrentCustomerAsMerchant", "admitVerifiedCustomerAsApprovedCaptain") ? code : undefined;
+        case "CONFLICT":
+          return is("manageOriginalOperatorPermission", "establishPersistentIdentitySession", "rotatePersistentIdentitySession",
+            "verifyBrowserPhoneSession", "renewBrowserSession", "revokeBrowserSession") ? code : undefined;
+        default: return undefined;
+      }
+    case 429:
+      return code === "PHONE_CHALLENGE_LIMIT" && is("issueCustomerPhoneChallenge") ? code : undefined;
+    case 503:
+      return code === "OWNER_UNAVAILABLE" ? code : undefined;
     default:
       return undefined;
   }

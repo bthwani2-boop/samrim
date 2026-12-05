@@ -516,6 +516,40 @@ test("browser session commands constrain the owner family even for the same acto
   }
 });
 
+test("browser cart grant admits only the exact contracted owner refusal", async () => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "location");
+  Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: "http://customer.bthwani.localhost:8081" } });
+  const session = principal();
+  const familyId = "01234567-89ab-4def-8123-456789abcdef";
+  const client = createBrowserIdentitySession("http://identity.bthwani.localhost:3211", "customer");
+  const signal = new AbortController().signal;
+  try {
+    for (const [status, body, expectedStatus, expectedCode] of [
+      [400, { error: "INVALID_REQUEST" }, 400, "INVALID_REQUEST"],
+      [401, { error: "UNAUTHORIZED" }, 401, "UNAUTHORIZED"],
+      [403, { error: "FORBIDDEN" }, 403, "FORBIDDEN"],
+      [409, { error: "SESSION_CONTEXT_CHANGED" }, 409, "SESSION_CONTEXT_CHANGED"],
+      [409, { error: "CONFLICT" }, 502, "OPERATION_RESULT_UNKNOWN"],
+      [409, { error: "SESSION_CONTEXT_CHANGED", extra: true }, 502, "OPERATION_RESULT_UNKNOWN"],
+      [400, { error: "SESSION_CONTEXT_CHANGED" }, 502, "OPERATION_RESULT_UNKNOWN"],
+      [503, { error: "OWNER_UNAVAILABLE" }, 503, "OPERATION_RESULT_UNKNOWN"],
+    ]) {
+      let calls = 0;
+      await withFetch(async (_url, options) => {
+        calls++;
+        if (options.method === "GET") return response({ enabled: true, renewalRequired: false, session, familyId });
+        assert.equal(options.method, "POST");
+        assert.equal(options.headers["X-Session-Context"], "customer:" + session.actorId + ":" + familyId);
+        return response(body, status);
+      }, () => rejectsAs(() => client.authorizeCart(signal, { actorId: session.actorId, familyId }), expectedStatus, expectedCode));
+      assert.equal(calls, 2);
+    }
+  } finally {
+    if (previous) Object.defineProperty(globalThis, "location", previous);
+    else Reflect.deleteProperty(globalThis, "location");
+  }
+});
+
 test("phone client rejects noncanonical input before any owner dispatch", async () => {
   const ticket = "a".repeat(48);
   await withFetch(async () => assert.fail("invalid phone proof dispatched"), async () => {
@@ -2294,8 +2328,13 @@ test("Identity transport receipts distinguish confirmed origin denial from uncer
         error.status === 403 && error.code === "FORBIDDEN" && !isIdentitySessionDenied(error));
     });
   }
-  await withFetch(async () => response({error:"FORBIDDEN"},403),
-    () => rejectsAs(() => ownerRequest(origin,"/v1/unknown",bearer,"GET",200),502,"OWNER_RESPONSE_INVALID"));
+  for (const [status, code] of [[400,"INVALID_REQUEST"], [401,"UNAUTHORIZED"], [403,"FORBIDDEN"], [503,"OWNER_UNAVAILABLE"]]) {
+    for (const path of ["/v1/unknown", "/v1/customer-auth/phone-challenges"]) {
+      await withFetch(async () => response({ error: code }, status),
+        () => rejectsAs(() => ownerRequest(origin, path, bearer, "GET", 200),
+          status === 503 ? 503 : 502, status === 503 ? "OWNER_REQUEST_FAILED" : "OWNER_RESPONSE_INVALID"));
+    }
+  }
 });
 
 test("Identity bearer refusal requires the exact contracted challenge", async () => {

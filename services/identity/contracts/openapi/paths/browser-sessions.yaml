@@ -22,17 +22,62 @@ paths:
                 properties:
                   grant: {type: string, pattern: '^[A-Za-z0-9_-]{90}[AEIMQUYcgkosw048]$'}
                   expiresAt: {type: string, format: date-time}
-        '401':
-          description: Current Customer access or scoped grant denied.
+        '400':
+          description: Malformed credentials, session context, operation or request envelope.
           headers:
             Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
-          content: {application/json: {schema: {$ref: "../identity.openapi.yaml#/components/schemas/Error"}}}
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '../identity.openapi.yaml#/components/schemas/Error'}
+                  - {properties: {error: {const: INVALID_REQUEST}}}
+        '401':
+          description: Current Customer access denied.
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '../identity.openapi.yaml#/components/schemas/Error'}
+                  - {properties: {error: {const: UNAUTHORIZED}}}
+        '403':
+          description: Browser transport, Customer role or required session context denied.
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '../identity.openapi.yaml#/components/schemas/Error'}
+                  - {properties: {error: {const: FORBIDDEN}}}
         '405':
           description: Unsupported method.
           content: {application/json: {schema: {$ref: '../identity.openapi.yaml#/components/schemas/MethodNotAllowed'}}}
           headers:
             Allow: {required: true, schema: {type: string, const: "POST"}}
             Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
+        '409':
+          description: Observed actor or session family differs from the installed family. No grant issued.
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '../identity.openapi.yaml#/components/schemas/Error'}
+                  - {properties: {error: {const: SESSION_CONTEXT_CHANGED}}}
+        '503':
+          description: Identity owner unavailable; no successful grant established.
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '../identity.openapi.yaml#/components/schemas/Error'}
+                  - {properties: {error: {const: OWNER_UNAVAILABLE}}}
   /v1/internal/browser/customer-cart-session:
     get:
       operationId: resolveBrowserCustomerCartGrant
@@ -46,18 +91,53 @@ paths:
           headers:
             Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
           content: {application/json: {schema: {$ref: "../identity.openapi.yaml#/components/schemas/Principal"}}}
+        '400':
+          description: Malformed request envelope or operation selector.
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '../identity.openapi.yaml#/components/schemas/Error'}
+                  - {properties: {error: {const: INVALID_REQUEST}}}
         '401':
-          description: Customer cart grant denied.
+          description: Customer cart grant denied or expired, or current access no longer authorized.
           headers:
             WWW-Authenticate: {$ref: ../identity.openapi.yaml#/components/headers/BearerChallenge}
             Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
-          content: {application/json: {schema: {$ref: "../identity.openapi.yaml#/components/schemas/Error"}}}
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '../identity.openapi.yaml#/components/schemas/Error'}
+                  - {properties: {error: {const: UNAUTHORIZED}}}
+        '403':
+          description: Native or server transport admission denied.
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '../identity.openapi.yaml#/components/schemas/Error'}
+                  - {properties: {error: {const: FORBIDDEN}}}
         '405':
           description: Unsupported method.
           content: {application/json: {schema: {$ref: '../identity.openapi.yaml#/components/schemas/MethodNotAllowed'}}}
           headers:
             Allow: {required: true, schema: {type: string, const: "GET"}}
             Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
+        '503':
+          description: Identity owner unavailable; no principal established.
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '../identity.openapi.yaml#/components/schemas/Error'}
+                  - {properties: {error: {const: OWNER_UNAVAILABLE}}}
   /v1/browser/sessions/phone-verification:
     post:
       operationId: verifyBrowserPhoneSession

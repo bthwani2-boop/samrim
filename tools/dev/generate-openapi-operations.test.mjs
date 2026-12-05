@@ -732,6 +732,25 @@ test("Identity persistent session contract distinguishes isolated original Opera
 });
 
 
+test("Identity cart grant contracts enumerate exact owner refusal codes", () => {
+  const folder = path.join(root, "services", "identity", "contracts", "openapi");
+  const { paths } = YAML.parse(readFileSync(path.join(folder, "paths", "browser-sessions.yaml"), "utf8"));
+  const cases = [
+    [paths["/v1/browser/sessions/customer-cart-grant"].post, {400: "INVALID_REQUEST", 401: "UNAUTHORIZED", 403: "FORBIDDEN", 409: "SESSION_CONTEXT_CHANGED", 503: "OWNER_UNAVAILABLE"}],
+    [paths["/v1/internal/browser/customer-cart-session"].get, {400: "INVALID_REQUEST", 401: "UNAUTHORIZED", 403: "FORBIDDEN", 503: "OWNER_UNAVAILABLE"}],
+  ];
+  for (const [operation, errors] of cases) {
+    assert.deepEqual(Object.keys(operation.responses).sort(), ["200", "405", ...Object.keys(errors)].sort());
+    for (const [status, code] of Object.entries(errors)) {
+      const schema = operation.responses[status].content["application/json"].schema;
+      assert.deepEqual(schema.allOf, [
+        { $ref: "../identity.openapi.yaml#/components/schemas/Error" },
+        { properties: { error: { const: code } } },
+      ], operation.operationId + " " + status);
+    }
+  }
+});
+
 test("Identity browser transport cannot replace native authority or broaden cookie scope", t => {
   const { base, contract } = fixture(t, "identity");
   const entry = path.join(contract, "identity.openapi.yaml");
