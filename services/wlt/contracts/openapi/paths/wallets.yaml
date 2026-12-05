@@ -6,6 +6,7 @@ paths:
       description: The isolated WLT owner resolves the active Identity Customer, reads that actor's durable posted funding and outstanding reservations in one snapshot, and rechecks the current binding before returning the amounts. Query parameters and request bodies are rejected.
       security:
         - OpaqueSession: []
+        - BrowserOwnerGrant: []
       responses:
         '200':
           description: Posted balance with the verified actor binding
@@ -44,6 +45,7 @@ paths:
       description: WLT reads the current Identity Captain's role-scoped immutable funding projection and rechecks Identity before returning. The result is not available COD coverage, earnings, or withdrawal eligibility. Query parameters and bodies are rejected.
       security:
         - OpaqueSession: []
+        - BrowserOwnerGrant: []
       responses:
         '200':
           description: Posted personal funding for the verified Captain only
@@ -82,6 +84,7 @@ paths:
       description: Read-only isolated development projection of funding credits and their reversals. Identity is checked before and after the actor-scoped SQL read. The response excludes external provider identifiers; nextCursor permits older pages without choosing an account. Only a canonical cursor query is accepted; unknown keys and bodies are rejected.
       security:
         - OpaqueSession: []
+        - BrowserOwnerGrant: []
       parameters:
         - name: cursor
           in: query
@@ -126,6 +129,7 @@ paths:
       description: Read-only isolated development projection of Captain personal funding credits and their reversals, not earnings, COD coverage or settlement. Identity is checked before and after the actor-scoped SQL read. The response excludes external provider identifiers; nextCursor permits older pages without choosing an account. Only a canonical cursor query is accepted; unknown keys and bodies are rejected.
       security:
         - OpaqueSession: []
+        - BrowserOwnerGrant: []
       parameters:
         - name: cursor
           in: query

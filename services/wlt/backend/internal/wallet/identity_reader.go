@@ -93,6 +93,15 @@ func newIdentityReader(origin string, containerMode bool) (identityReader, error
 	return identityReader{endpoint: origin + sessionPath, client: isolatedOwnerClient}, nil
 }
 
+func validOwnerGrant(header string) bool {
+	token, ok := strings.CutPrefix(header, "Bearer ")
+	if !ok || len(token) != 91 {
+		return false
+	}
+	decoded, err := base64.RawURLEncoding.Strict().DecodeString(token)
+	return err == nil && len(decoded) == 68 && base64.RawURLEncoding.EncodeToString(decoded) == token
+}
+
 func validBearer(header string) bool {
 	token, ok := strings.CutPrefix(header, "Bearer ")
 	if !ok || len(token) != 43 || strings.ContainsRune(token, 13) || strings.ContainsRune(token, 10) {
@@ -104,9 +113,9 @@ func validBearer(header string) bool {
 
 // admitAuthorization applies the same unambiguous credential boundary to all
 // HTTP reads and commands. The actual session and authority remain with Identity.
-func admitAuthorization(headers http.Header) (string, bool) {
+func admitAuthorization(headers http.Header, grantAllowed ...bool) (string, bool) {
 	values := headers.Values("Authorization")
-	if len(values) != 1 || !validBearer(values[0]) {
+	if len(values) != 1 || (!validBearer(values[0]) && !(len(grantAllowed) == 1 && grantAllowed[0] && validOwnerGrant(values[0]))) {
 		return "", false
 	}
 	return values[0], true
@@ -123,8 +132,25 @@ func (identity identityReader) read(ctx context.Context, auth string) (principal
 }
 
 func (identity identityReader) readRole(ctx context.Context, auth, role string) (principal, int) {
+	return identity.readOperation(ctx, auth, role, "")
+}
+
+func (identity identityReader) readOperation(ctx context.Context, auth, role, operation string) (principal, int) {
 	var actor principal
-	status := identity.readBoundedOwner(ctx, auth, identity.endpoint, &actor, identityReplyLimit, identitySessionDocument)
+	var status int
+	if validOwnerGrant(auth) {
+		if operation == "" {
+			return principal{}, http.StatusUnauthorized
+		}
+		endpoint := strings.TrimSuffix(identity.endpoint, sessionPath) + "/v1/internal/browser/owner-session"
+		code, err := requestOwnerDocument(ctx, identity.client, endpoint, auth, &actor, identityReplyLimit, identitySessionDocument, operation)
+		if err != nil {
+			return principal{}, http.StatusServiceUnavailable
+		}
+		status = code
+	} else {
+		status = identity.readBoundedOwner(ctx, auth, identity.endpoint, &actor, identityReplyLimit, identitySessionDocument)
+	}
 	if status != http.StatusOK {
 		return principal{}, status
 	}
@@ -240,7 +266,7 @@ func CheckDevelopmentDSHHealth(ctx context.Context, origin string) error {
 // A status is returned without an error only after the complete response
 // representation establishes the selected owner's success or denial.
 // Unconfirmed responses are not evidence of a revoked credential or grant.
-func requestOwnerDocument(ctx context.Context, client *http.Client, endpoint, auth string, destination any, limit int64, contract ownerDocumentContract) (int, error) {
+func requestOwnerDocument(ctx context.Context, client *http.Client, endpoint, auth string, destination any, limit int64, contract ownerDocumentContract, operation ...string) (int, error) {
 	if client == nil || ctx.Err() != nil || contract < identitySessionDocument || contract > sandboxProviderDocument {
 		return 0, errors.New("owner request unavailable")
 	}
@@ -253,6 +279,13 @@ func requestOwnerDocument(ctx context.Context, client *http.Client, endpoint, au
 	request.Header.Set("Cache-Control", "no-store")
 	if auth != "" {
 		request.Header.Set("Authorization", auth)
+	}
+	if len(operation) != 0 {
+		if len(operation) != 1 || !validOwnerGrant(auth) || contract != identitySessionDocument ||
+			!strings.HasSuffix(endpoint, "/v1/internal/browser/owner-session") || operation[0] == "" {
+			return 0, errors.New("invalid owner grant request")
+		}
+		request.Header.Set("X-Bthwani-Owner-Operation", operation[0])
 	}
 	response, err := client.Do(request)
 	if err != nil {
@@ -410,4 +443,10 @@ func decodeBoundedOwnerReply(response *http.Response, destination any, limit int
 	}
 	// JSON v2 rejects duplicate names, invalid Unicode and unknown members.
 	return json.Unmarshal(body, destination, json.RejectUnknownMembers(true))
+}
+
+func (identity identityReader) operationRead(role, operation string) func(context.Context, string) (principal, int) {
+	return func(ctx context.Context, auth string) (principal, int) {
+		return identity.readOperation(ctx, auth, role, operation)
+	}
 }

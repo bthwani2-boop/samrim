@@ -42,7 +42,7 @@ function encodeCursor(key: FundingKey): string {
 // Check the complete caller key before dispatch. Re-encoding also rejects
 // alternate spellings, excess fractional zeros and nonzero unused bits,
 // independent of platform-specific permissive base64 decoding.
-function decodeCursor(cursor: unknown, status: 400 | 502): FundingKey {
+export function decodeCursor(cursor: unknown, status: 400 | 502): FundingKey {
   if (typeof cursor !== "string" || !/^[A-Za-z0-9_-]{20,240}$/.test(cursor)) {
     throw new WltReadError(status);
   }

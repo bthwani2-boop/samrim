@@ -1,10 +1,15 @@
 package wallet
 
 import (
+	"context"
 	"database/sql"
+	"encoding/base64"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestBrowserTransportDefaultDeniesBeforeOwner(t *testing.T) {
@@ -132,6 +137,134 @@ func TestBrowserOriginsRejectNoncanonicalConfiguration(t *testing.T) {
 	for _, raw := range []string{"*", "null", "https://example.invalid:8081", "http://example.invalid:8081", "http://localhost", "http://localhost:0", "http://localhost:80", "http://127.0.0.1:80", "http://localhost:65536", "http://localhost:08081", "http://localhost:8081/", "http://localhost:8081?", "http://localhost:8081#", "http://user@localhost:8081", "http://localhost:8081,http://localhost:8081", "http://localhost:8081,", " http://localhost:8081"} {
 		if h, err := NewHandler(new(sql.DB), "http://127.0.0.1:3302", "http://127.0.0.1:8080", false, nil, raw); err == nil || h != nil {
 			t.Errorf("admitted %q", raw)
+		}
+	}
+}
+
+func TestIsolatedBrowserWalletGrantsUseExactRouteRoleAndRecheck(t *testing.T) {
+	const customer = "http://customer.bthwani.localhost:8081"
+	const captain = "http://captain.bthwani.localhost:8083"
+	grant := "Bearer " + base64.RawURLEncoding.EncodeToString(make([]byte, 68))
+	native := "Bearer " + base64.RawURLEncoding.EncodeToString(make([]byte, 32))
+	for _, tc := range []struct{ origin, path, role, operation string }{
+		{customer, "/v1/wallets/me", "customer", "getCurrentCustomerWalletBalance"},
+		{customer, "/v1/wallets/me/transactions", "customer", "listCurrentCustomerWalletTransactions"},
+		{customer, "/v1/wallets/me/order-payment-allocations/checkout-0001", "customer", "getCurrentCustomerOrderPaymentAllocation"},
+		{captain, "/v1/captains/me/personal-funding", "captain", "getCurrentCaptainPersonalFundingBalance"},
+		{captain, "/v1/captains/me/personal-funding/transactions", "captain", "listCurrentCaptainPersonalFundingTransactions"},
+	} {
+		for _, mode := range []string{"valid", "wrong-operation", "wrong-role", "revoked", "foreign-origin", "native", "preflight"} {
+			t.Run(tc.operation+"/"+mode, func(t *testing.T) {
+				calls, reads := 0, 0
+				peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					calls++
+					if r.URL.Path != "/v1/internal/browser/owner-session" || r.Method != "GET" ||
+						r.Header.Get("Authorization") != grant || r.Header.Get("X-Bthwani-Owner-Operation") != tc.operation ||
+						r.Header.Get("Cookie") != "" || r.Header.Get("Origin") != "" {
+						t.Error("wrong grant peer request")
+					}
+					w.Header().Set("Content-Type", "application/json")
+					w.Header().Set("Cache-Control", "no-store")
+					if mode == "wrong-operation" || (mode == "revoked" && calls == 2) {
+						w.Header().Set("WWW-Authenticate", "Bearer realm=\"identity\"")
+						w.WriteHeader(401)
+						fmt.Fprint(w, "{\"error\":\"UNAUTHORIZED\"}")
+						return
+					}
+					role := tc.role
+					if mode == "wrong-role" {
+						if role == "customer" {
+							role = "captain"
+						} else {
+							role = "customer"
+						}
+					}
+					fmt.Fprintf(w, "{\"actorId\":\"actor-a\",\"role\":%q,\"sessionExpiresAt\":%q}", role, time.Now().Add(time.Minute).UTC().Format(time.RFC3339Nano))
+				}))
+				defer peer.Close()
+				// The balance/history callbacks are synthetic owner read
+				// fixtures: this test proves wire admission, not SQL persistence.
+				mux, err := newHandlerWithHistoryMode(peer.URL,
+					func(_ context.Context, a string) (walletAmounts, error) {
+						reads++
+						if a != "actor-a" {
+							t.Fatal("foreign ledger")
+						}
+						return walletAmounts{"10", "9"}, nil
+					},
+					func(_ context.Context, a, role string, _ *historyCursor) (fundingHistory, error) {
+						reads++
+						if a != "actor-a" || role != tc.role {
+							t.Fatal("foreign ledger history")
+						}
+						return fundingHistory{ActorID: a, Currency: "YER", Items: []fundingTransaction{}}, nil
+					},
+					nil,
+					func(_ context.Context, a, checkout string) (allocationReadback, error) {
+						reads++
+						return allocationReadback{ActorID: a, CheckoutID: checkout}, nil
+					},
+					func(_ context.Context, a string) (string, error) {
+						reads++
+						if a != "actor-a" {
+							t.Fatal("foreign funding")
+						}
+						return "7", nil
+					}, false)
+				if err != nil {
+					t.Fatal(err)
+				}
+				origins, err := parseBrowserOrigins(customer + "," + captain)
+				if err != nil {
+					t.Fatal(err)
+				}
+				method, source, token := "GET", tc.origin, grant
+				want, wantCalls, wantReads := 200, 2, 1
+				switch mode {
+				case "wrong-operation":
+					want, wantCalls, wantReads = 401, 1, 0
+				case "wrong-role":
+					want, wantCalls, wantReads = 403, 1, 0
+				case "revoked":
+					want, wantCalls = 401, 2
+				case "foreign-origin":
+					if source == customer {
+						source = captain
+					} else {
+						source = customer
+					}
+					want, wantCalls, wantReads = 403, 0, 0
+				case "native":
+					token = native
+					want, wantCalls, wantReads = 401, 0, 0
+				case "preflight":
+					method = "OPTIONS"
+					want, wantCalls, wantReads = 204, 0, 0
+				}
+				r := httptest.NewRequest(method, tc.path, nil)
+				r.Header.Set("Origin", source)
+				if method == "OPTIONS" {
+					r.Header.Set("Access-Control-Request-Method", "GET")
+					r.Header.Set("Access-Control-Request-Headers", "authorization")
+				} else {
+					r.Header.Set("Authorization", token)
+					r.Header.Set("X-Bthwani-Owner-Operation", "getCurrentCaptainStanding")
+				}
+				w := httptest.NewRecorder()
+				walletTransport(mux, origins).ServeHTTP(w, r)
+				if w.Code != want || reads != wantReads || calls != wantCalls {
+					t.Fatalf("status=%d calls=%d reads=%d body=%s", w.Code, calls, reads, w.Body.String())
+				}
+				if want != 200 && strings.Contains(w.Body.String(), "actor-a") {
+					t.Fatal("denial disclosed actor")
+				}
+				if mode != "foreign-origin" && w.Header().Get("Access-Control-Allow-Origin") != source {
+					t.Fatal("CORS mismatch")
+				}
+				if method == "GET" && mode != "foreign-origin" && w.Header().Get("Access-Control-Expose-Headers") != "WWW-Authenticate" {
+					t.Fatal("browser cannot verify refusal challenge")
+				}
+			})
 		}
 	}
 }

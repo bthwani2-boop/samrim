@@ -34,10 +34,15 @@ func ownerOperationFrom(headers http.Header) (ownerGrantOperation, bool) {
 		return ownerGrantOperation{}, false
 	}
 	var roles []string
+	destination := "dsh"
 	switch values[0] {
 	case "listCurrentCustomerCarts", "getCurrentCustomerCart", "estimateCurrentCustomerCartMerchandise", "replaceCurrentCustomerCart",
 		"listCurrentCustomerCheckoutIntents", "readCurrentCustomerCheckoutIntent", "recordCurrentCustomerCheckoutIntent", "listCurrentCustomerOrders", "readOrderPreparation":
 		roles = []string{"customer"}
+	case "getCurrentCustomerWalletBalance", "listCurrentCustomerWalletTransactions", "getCurrentCustomerOrderPaymentAllocation":
+		destination, roles = "wlt", []string{"customer"}
+	case "getCurrentCaptainPersonalFundingBalance", "listCurrentCaptainPersonalFundingTransactions":
+		destination, roles = "wlt", []string{"captain"}
 	case "getCurrentCaptainStanding":
 		roles = []string{"captain"}
 	case "listCurrentActorNotifications", "markCurrentActorNotificationRead":
@@ -45,7 +50,7 @@ func ownerOperationFrom(headers http.Header) (ownerGrantOperation, bool) {
 	default:
 		return ownerGrantOperation{}, false
 	}
-	return ownerGrantOperation{destination: "dsh", id: values[0], roles: roles}, true
+	return ownerGrantOperation{destination: destination, id: values[0], roles: roles}, true
 }
 
 func (o ownerGrantOperation) purpose(role string) ([]byte, bool) {

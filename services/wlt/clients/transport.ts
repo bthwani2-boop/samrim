@@ -53,10 +53,38 @@ export function admitAgreementCommandConnection(origin: unknown, bearer: unknown
   throw new WltReadError(503);
 }
 
+export function browserWalletOriginAdmitted(origin: unknown, role: "customer" | "captain"): boolean {
+  if (role !== "customer" && role !== "captain") return false;
+  function isolated(value: unknown, host: string): boolean {
+    if (typeof value !== "string") return false;
+    try {
+      const url = new URL(value);
+      return value === url.origin && url.protocol === "http:" && url.hostname === host &&
+        /^[1-9][0-9]{0,4}$/.test(url.port) && Number(url.port) <= 65535;
+    } catch { return false; }
+  }
+  return isolated(globalThis.location?.origin, role + ".bthwani.localhost") && isolated(origin, "wlt.bthwani.localhost");
+}
+
+function admitBrowserReadConnection(origin: unknown, grant: unknown, method: "GET" | "POST", path: string, role: "customer" | "captain") {
+  if (method !== "GET" || typeof origin !== "string" || !browserWalletOriginAdmitted(origin, role)) throw new WltReadError(503);
+  const checkout = path.split("/").at(-1);
+  const customer = path === wltOperations.getCurrentCustomerWalletBalance.path ||
+    path === wltOperations.listCurrentCustomerWalletTransactions.path ||
+    (fundingIdValid(checkout) && path === wltOperations.getCurrentCustomerOrderPaymentAllocation.path.replace("{checkoutID}", checkout));
+  const captain = path === wltOperations.getCurrentCaptainPersonalFundingBalance.path ||
+    path === wltOperations.listCurrentCaptainPersonalFundingTransactions.path;
+  if (role === "customer" ? !customer : !captain) throw new WltReadError(403);
+  if (typeof grant !== "string" || grant.length !== 91 || !/^[A-Za-z0-9_-]{90}[AEIMQUYcgkosw048]$/.test(grant)) throw new WltReadError(401);
+  return { root: new URL(origin), token: grant };
+}
+
 function admitRequest(origin: unknown, bearer: unknown, method: "GET" | "POST", path: unknown,
-  cursor?: string, body?: string) {
+  cursor?: string, body?: string, browserRole?: "customer" | "captain") {
   if (typeof path !== "string" || (method !== "GET" && method !== "POST")) throw new WltReadError(503);
-  const { root, token } = method === "POST" ? admitAgreementCommandConnection(origin, bearer, path)
+  const { root, token } = browserRole !== undefined
+    ? admitBrowserReadConnection(origin, bearer, method, path, browserRole)
+    : method === "POST" ? admitAgreementCommandConnection(origin, bearer, path)
     : admitOwnerConnection(origin, bearer, "read");
   const parts = path.split("/");
   const history = path === wltOperations.listCurrentCustomerWalletTransactions.path ||
@@ -144,8 +172,16 @@ async function consumeResponse(response: Response, limit: number, lifetime: Exch
 export async function readOwner(origin: string, bearer: string, method: "GET", path: string,
   signal: AbortSignal, cursor?: string): Promise<unknown> {
   if (method !== "GET") throw new WltReadError(503);
-  const { url, token, maxBytes } = admitRequest(origin, bearer, "GET", path, cursor);
-  const { status, value } = await exchangeOwner(url, token, method, signal, maxBytes, readStatuses);
+  return readAdmittedOwner(admitRequest(origin, bearer, "GET", path, cursor), signal);
+}
+
+export async function readBrowserOwner(origin: string, grant: string, role: "customer" | "captain",
+  path: string, signal: AbortSignal, cursor?: string): Promise<unknown> {
+  return readAdmittedOwner(admitRequest(origin, grant, "GET", path, cursor, undefined, role), signal);
+}
+
+async function readAdmittedOwner({ url, token, maxBytes }: ReturnType<typeof admitRequest>, signal: AbortSignal): Promise<unknown> {
+  const { status, value } = await exchangeOwner(url, token, "GET", signal, maxBytes, readStatuses);
   if (status === 200) return value;
 
   // All responses, including denials, pass the same bounded private JSON

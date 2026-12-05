@@ -72,7 +72,7 @@ components:
     BrowserOwnerGrant:
       type: http
       scheme: bearer
-      description: Identity-issued short-lived grant for one admitted role-bound DSH operation.
+      description: Identity-issued short-lived grant for one admitted destination- and role-bound owner operation.
     OpaqueSession:
       type: http
       scheme: bearer

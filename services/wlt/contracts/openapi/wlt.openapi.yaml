@@ -28,6 +28,10 @@ paths:
     $ref: './paths/commercial-agreements.yaml#/paths/~1v1~1operators~1stores~1{storeID}~1commercial-agreement~1proposals'
 components:
   securitySchemes:
+    BrowserOwnerGrant:
+      type: http
+      scheme: bearer
+      description: Identity-issued short-lived grant for one exact role-bound WLT read operation.
     OpaqueSession:
       type: http
       scheme: bearer

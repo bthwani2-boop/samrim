@@ -2,6 +2,7 @@
 // The owner alone selects and writes financial facts.
 
 export { isAgreementRecoveryFingerprint, resolveAgreementRecovery } from "./agreement-recovery.ts";
+export { createBrowserWallet } from "./browser-wallet.ts";
 export { type CommercialAgreementReview, parseCommercialAgreementReview, readOperatorCommercialAgreementReview, readOwnedMerchantCommercialAgreementReview } from "./commercial-agreement.ts";
 export { WltReadError } from "./errors.ts";
 export { mergeFundingHistory, parseFundingHistory, readCurrentCaptainPersonalFundingTransactions, readCurrentCustomerWalletTransactions, reconcileFundingHistory } from "./funding-history.ts";

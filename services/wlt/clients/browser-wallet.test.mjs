@@ -1,0 +1,84 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { createBrowserWallet } from "./browser-wallet.ts";
+import { readBrowserOwner } from "./transport.ts";
+
+const identity = "http://identity.bthwani.localhost:3211";
+const wallet = "http://wlt.bthwani.localhost:3213";
+const familyId = "12345678-1234-4234-8234-123456789abc";
+const replaced = "12345678-1234-4234-8234-123456789abd";
+const actorId = "actor-a";
+const checkoutId = "checkout-0001";
+const grant = Buffer.alloc(68, 7).toString("base64url");
+const native = Buffer.alloc(32, 8).toString("base64url");
+const signal = () => new AbortController().signal;
+const json = (value, status = 200, headers = {}) => Response.json(value, { status, headers: { "Cache-Control": "no-store", ...headers } });
+
+for (const role of ["customer", "captain"]) {
+  test("browser wallet uses exact scoped operation for " + role + " and rejects replaced family", async t => {
+    const old = Object.getOwnPropertyDescriptor(globalThis, "location");
+    Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: "http://" + role + ".bthwani.localhost:" + (role === "customer" ? "8081" : "8083") } });
+    t.after(() => old ? Object.defineProperty(globalThis, "location", old) : Reflect.deleteProperty(globalThis, "location"));
+    const session = { actorId, role, sessionExpiresAt: new Date(Date.now() + 60000).toISOString(), familyId };
+    const balance = role === "customer"
+      ? { actorId, currency: "YER", balanceYer: "9007199254740993", availableYer: "9007199254740992" }
+      : { actorId, currency: "YER", postedPersonalFundingYer: "9007199254740993" };
+    const path = role === "customer" ? "/v1/wallets/me" : "/v1/captains/me/personal-funding";
+    const page = { actorId, currency: "YER", items: [], hasMore: false, nextCursor: null };
+    const allocation = { actorId, checkoutId, allocation: null };
+    let current = familyId, mode = "valid";
+    const operations = [], routes = [];
+    t.mock.method(globalThis, "fetch", async (url, init) => {
+      const address = String(url);
+      if (address === identity + "/v1/browser/sessions/current") {
+        assert.equal(init.credentials, "include");
+        return json({ enabled: true, renewalRequired: false, session: { actorId, role, sessionExpiresAt: session.sessionExpiresAt }, familyId: current });
+      }
+      if (address === identity + "/v1/browser/sessions/owner-grant") {
+        operations.push(init.headers["X-Bthwani-Owner-Operation"]);
+        assert.equal(init.headers["X-Session-Context"], role + ":" + actorId + ":" + familyId);
+        return json({ grant, expiresAt: new Date(Date.now() + 15000).toISOString() });
+      }
+      assert.equal(init.credentials, "omit");
+      assert.equal(init.headers.Authorization, "Bearer " + grant);
+      assert.equal(init.method, "GET");
+      assert.equal(init.body, undefined);
+      routes.push(address);
+      if (mode === "replaced") current = replaced;
+      if (mode === "denied") return json({ error: "UNAUTHORIZED" }, 401, { "WWW-Authenticate": 'Bearer realm="wlt"' });
+      if (address === wallet + path + "/transactions") return json(page);
+      if (address === wallet + "/v1/wallets/me/order-payment-allocations/" + checkoutId) return json(allocation);
+      assert.equal(address, wallet + path);
+      return json(mode === "foreign" ? { ...balance, actorId: "actor-b" } : balance);
+    });
+    const owner = createBrowserWallet(identity, wallet, session);
+    const read = () => role === "customer" ? owner.customerBalance(signal()) : owner.captainFunding(signal());
+    assert.deepEqual((await read()).value, balance);
+    assert.deepEqual((await owner.history(signal())).value, page);
+    if (role === "customer") assert.deepEqual((await owner.customerAllocation(signal(), checkoutId)).value, allocation);
+    else assert.throws(() => owner.customerAllocation(signal(), checkoutId), { status: 403 });
+    assert.throws(() => owner.history(signal(), "bad"), { status: 400 });
+    assert.throws(() => role === "customer" ? owner.captainFunding(signal()) : owner.customerBalance(signal()), { status: 403 });
+    assert.deepEqual(operations, role === "customer" ? ["getCurrentCustomerWalletBalance", "listCurrentCustomerWalletTransactions", "getCurrentCustomerOrderPaymentAllocation"] : ["getCurrentCaptainPersonalFundingBalance", "listCurrentCaptainPersonalFundingTransactions"]);
+    mode = "foreign";
+    await assert.rejects(read(), { status: 502 });
+    mode = "denied";
+    await assert.rejects(read(), { status: 401 });
+    mode = "replaced";
+    await assert.rejects(read(), { code: "SESSION_CONTEXT_CHANGED" });
+    const count = routes.length;
+    await assert.rejects(read(), { code: "SESSION_CONTEXT_CHANGED" });
+    assert.equal(routes.length, count);
+  });
+}
+
+test("financial browser transport rejects native bearer, foreign destination and foreign role route before dispatch", async t => {
+  const old = Object.getOwnPropertyDescriptor(globalThis, "location");
+  Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: "http://customer.bthwani.localhost:8081" } });
+  t.after(() => old ? Object.defineProperty(globalThis, "location", old) : Reflect.deleteProperty(globalThis, "location"));
+  t.mock.method(globalThis, "fetch", async () => assert.fail("invalid transport dispatched"));
+  await assert.rejects(readBrowserOwner(wallet, native, "customer", "/v1/wallets/me", signal()), {status:401});
+  await assert.rejects(readBrowserOwner("http://127.0.0.1:3213", grant, "customer", "/v1/wallets/me", signal()), {status:503});
+  await assert.rejects(readBrowserOwner(wallet, grant, "customer", "/v1/captains/me/personal-funding", signal()), {status:403});
+  await assert.rejects(readBrowserOwner(wallet, grant, "customer", "/v1/operators/stores/store-a/commercial-agreement", signal()), {status:403});
+});

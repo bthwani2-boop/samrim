@@ -2,15 +2,15 @@ paths:
   /v1/browser/sessions/owner-grant:
     post:
       operationId: issueBrowserOwnerGrant
-      description: Issues a grant scoped to one admitted DSH operation for the currently observed role and session family. The grant expires within 30 seconds and is invalidated by access rotation or revocation.
+      description: Issues a grant scoped to one admitted DSH or WLT operation for the currently observed role and session family. The grant expires within 30 seconds and is invalidated by access rotation or revocation.
       security: [{"BrowserCustomerAccess":[]},{"BrowserCaptainAccess":[]}]
       parameters:
         - {name: X-Bthwani-Session, in: header, required: true, schema: {type: string, const: "1"}}
         - {name: X-Session-Context, in: header, required: true, schema: {type: string}}
-        - {name: X-Bthwani-Owner-Operation, in: header, required: true, description: Exact role-bound DSH operation. Cart and Order read operations require Customer; Captain standing requires Captain; notification operations admit Customer or Captain., schema: {type: string, enum: [listCurrentCustomerCarts, getCurrentCustomerCart, estimateCurrentCustomerCartMerchandise, replaceCurrentCustomerCart, listCurrentCustomerCheckoutIntents, readCurrentCustomerCheckoutIntent, recordCurrentCustomerCheckoutIntent, listCurrentCustomerOrders, readOrderPreparation, getCurrentCaptainStanding, listCurrentActorNotifications, markCurrentActorNotificationRead]}}
+        - {name: X-Bthwani-Owner-Operation, in: header, required: true, description: Exact destination- and role-bound operation. Customer cart and order operations plus wallet and allocation reads require Customer; Captain standing and personal funding reads require Captain; notification operations admit Customer or Captain., schema: {type: string, enum: [listCurrentCustomerCarts, getCurrentCustomerCart, estimateCurrentCustomerCartMerchandise, replaceCurrentCustomerCart, listCurrentCustomerCheckoutIntents, readCurrentCustomerCheckoutIntent, recordCurrentCustomerCheckoutIntent, listCurrentCustomerOrders, readOrderPreparation, getCurrentCaptainStanding, listCurrentActorNotifications, markCurrentActorNotificationRead, getCurrentCustomerWalletBalance, listCurrentCustomerWalletTransactions, getCurrentCustomerOrderPaymentAllocation, getCurrentCaptainPersonalFundingBalance, listCurrentCaptainPersonalFundingTransactions]}}
       responses:
         '200':
-          description: Short-lived opaque grant for the requested DSH operation. Keep it only in memory.
+          description: Short-lived opaque grant for the requested owner operation. Keep it only in memory.
           headers:
             Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
           content:
@@ -81,10 +81,10 @@ paths:
   /v1/internal/browser/owner-session:
     get:
       operationId: resolveBrowserOwnerGrant
-      description: Resolves the role- and operation-bound DSH grant. The server transport requires the grant in a single Authorization Bearer header and checks the current family before returning the principal.
+      description: Resolves the destination-, role- and operation-bound owner grant. The server transport requires the grant in a single Authorization Bearer header and checks the current family before returning the principal.
       security: [{"BrowserOwnerGrant":[]}]
       parameters:
-        - {name: X-Bthwani-Owner-Operation, in: header, required: true, description: Exact role-bound DSH operation. Cart and Order read operations require Customer; Captain standing requires Captain; notification operations admit Customer or Captain., schema: {type: string, enum: [listCurrentCustomerCarts, getCurrentCustomerCart, estimateCurrentCustomerCartMerchandise, replaceCurrentCustomerCart, listCurrentCustomerCheckoutIntents, readCurrentCustomerCheckoutIntent, recordCurrentCustomerCheckoutIntent, listCurrentCustomerOrders, readOrderPreparation, getCurrentCaptainStanding, listCurrentActorNotifications, markCurrentActorNotificationRead]}}
+        - {name: X-Bthwani-Owner-Operation, in: header, required: true, description: Exact destination- and role-bound operation. Customer cart and order operations plus wallet and allocation reads require Customer; Captain standing and personal funding reads require Captain; notification operations admit Customer or Captain., schema: {type: string, enum: [listCurrentCustomerCarts, getCurrentCustomerCart, estimateCurrentCustomerCartMerchandise, replaceCurrentCustomerCart, listCurrentCustomerCheckoutIntents, readCurrentCustomerCheckoutIntent, recordCurrentCustomerCheckoutIntent, listCurrentCustomerOrders, readOrderPreparation, getCurrentCaptainStanding, listCurrentActorNotifications, markCurrentActorNotificationRead, getCurrentCustomerWalletBalance, listCurrentCustomerWalletTransactions, getCurrentCustomerOrderPaymentAllocation, getCurrentCaptainPersonalFundingBalance, listCurrentCaptainPersonalFundingTransactions]}}
       responses:
         '200':
           description: Current actor, role and earliest expiry.

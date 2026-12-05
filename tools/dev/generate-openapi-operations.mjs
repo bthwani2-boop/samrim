@@ -64,6 +64,13 @@ const dshBrowserOwnerOperations = new Set([
   ["GET", "/v1/carts/{storeID}/checkout-intents/{operationID}", "readCurrentCustomerCheckoutIntent"],
   ["POST", "/v1/carts/{storeID}/checkout-intents/{operationID}", "recordCurrentCustomerCheckoutIntent"],
 ].map(row => JSON.stringify(row)));
+const wltBrowserOwnerOperations = new Set([
+  ["GET", "/v1/wallets/me", "getCurrentCustomerWalletBalance"],
+  ["GET", "/v1/wallets/me/transactions", "listCurrentCustomerWalletTransactions"],
+  ["GET", "/v1/wallets/me/order-payment-allocations/{checkoutID}", "getCurrentCustomerOrderPaymentAllocation"],
+  ["GET", "/v1/captains/me/personal-funding", "getCurrentCaptainPersonalFundingBalance"],
+  ["GET", "/v1/captains/me/personal-funding/transactions", "listCurrentCaptainPersonalFundingTransactions"],
+].map(row => JSON.stringify(row)));
 const browserSecurity = new Map([
   [JSON.stringify(["POST", "/v1/browser/sessions/owner-grant", "issueBrowserOwnerGrant"]), [{ BrowserCustomerAccess: [] }, { BrowserCaptainAccess: [] }]],
   [JSON.stringify(["GET", "/v1/browser/sessions/current", "getBrowserSession"]), [{}, ...browserAccess]],
@@ -177,7 +184,7 @@ function readOwnerContract(owner, base) {
       const scopedBrowser = owner === "identity" ? browserSecurity.get(JSON.stringify([verb, route, id])) : undefined;
       const ownerGrant = owner === "identity" && verb === "GET" && route === "/v1/internal/browser/owner-session" && id === "resolveBrowserOwnerGrant"
         ? [{ BrowserOwnerGrant: [] }]
-        : owner === "dsh" && dshBrowserOwnerOperations.has(JSON.stringify([verb, route, id]))
+        : ((owner === "dsh" && dshBrowserOwnerOperations.has(JSON.stringify([verb, route, id]))) || (owner === "wlt" && wltBrowserOwnerOperations.has(JSON.stringify([verb, route, id]))))
           ? [{ OpaqueSession: [] }, { BrowserOwnerGrant: [] }]
           : undefined;
       if (ownerGrant) {

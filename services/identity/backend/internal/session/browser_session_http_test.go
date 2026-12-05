@@ -219,8 +219,8 @@ func testBrowserOwnerPostgres(t *testing.T) {
 	if w := resolveCaptain(); w.Code != 200 || !strings.Contains(w.Body.String(), captain.ActorID) {
 		t.Fatal("Captain grant did not resolve", w.Code)
 	}
-	notificationGrants := make(map[string]string)
-	resolveNotification := func(token, operation string) *httptest.ResponseRecorder {
+	captainGrants := make(map[string]string)
+	resolveScopedGrant := func(token, operation string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest("GET", OwnerGrantReadPath, nil)
 		r.Header.Set(ownerOperationHeader, operation)
 		r.Header.Set("Authorization", "Bearer "+token)
@@ -228,21 +228,21 @@ func testBrowserOwnerPostgres(t *testing.T) {
 		h.ServeHTTP(w, r)
 		return w
 	}
-	for _, operation := range []string{"listCurrentActorNotifications", "markCurrentActorNotificationRead"} {
+	for _, operation := range []string{"listCurrentActorNotifications", "markCurrentActorNotificationRead", "getCurrentCaptainPersonalFundingBalance", "listCurrentCaptainPersonalFundingTransactions"} {
 		var receipt struct{ Grant string }
 		w := captainRead("POST", BrowserOwnerGrantPath, captainContext, operation, captainCookies)
 		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &receipt) != nil || receipt.Grant == "" || len(w.Result().Cookies()) != 0 {
 			t.Fatal("notification grant issuance", operation, w.Code)
 		}
-		notificationGrants[operation] = receipt.Grant
-		if w := resolveNotification(receipt.Grant, operation); w.Code != 200 || !strings.Contains(w.Body.String(), captain.ActorID) || !strings.Contains(w.Body.String(), "captain") {
+		captainGrants[operation] = receipt.Grant
+		if w := resolveScopedGrant(receipt.Grant, operation); w.Code != 200 || !strings.Contains(w.Body.String(), captain.ActorID) || !strings.Contains(w.Body.String(), "captain") {
 			t.Fatal("notification grant resolution", operation, w.Code)
 		}
-		if w := resolveNotification(receipt.Grant, "getCurrentCaptainStanding"); w.Code != 401 {
+		if w := resolveScopedGrant(receipt.Grant, "getCurrentCaptainStanding"); w.Code != 401 {
 			t.Fatal("notification grant crossed operation", w.Code)
 		}
 	}
-	if w := resolveNotification(notificationGrants["listCurrentActorNotifications"], "markCurrentActorNotificationRead"); w.Code != 401 {
+	if w := resolveScopedGrant(captainGrants["listCurrentActorNotifications"], "markCurrentActorNotificationRead"); w.Code != 401 {
 		t.Fatal("read grant authorized mutation", w.Code)
 	}
 	if w := captainRead("DELETE", BrowserSessionPath, captainContext, "", captainCookies); w.Code != 204 {
@@ -251,8 +251,8 @@ func testBrowserOwnerPostgres(t *testing.T) {
 	if w := resolveCaptain(); w.Code != 401 {
 		t.Fatal("Captain grant survived logout", w.Code)
 	}
-	for operation, token := range notificationGrants {
-		if w := resolveNotification(token, operation); w.Code != 401 {
+	for operation, token := range captainGrants {
+		if w := resolveScopedGrant(token, operation); w.Code != 401 {
 			t.Fatal("notification grant survived logout", operation, w.Code)
 		}
 	}
@@ -308,7 +308,7 @@ func testBrowserOwnerPostgres(t *testing.T) {
 		t.Fatal("grant accepted another family", w.Code)
 	}
 	ownerGrants := map[string]string{}
-	for _, operation := range []string{"listCurrentActorNotifications", "markCurrentActorNotificationRead", "listCurrentCustomerOrders", "readOrderPreparation"} {
+	for _, operation := range []string{"listCurrentActorNotifications", "markCurrentActorNotificationRead", "listCurrentCustomerOrders", "readOrderPreparation", "getCurrentCustomerWalletBalance", "listCurrentCustomerWalletTransactions", "getCurrentCustomerOrderPaymentAllocation"} {
 		r := browserTestRequest("POST", grantPath, browserTestOrigin, "")
 		r.Header.Set(ownerOperationHeader, operation)
 		r.Header.Set("X-Session-Context", firstContext)
@@ -322,7 +322,12 @@ func testBrowserOwnerPostgres(t *testing.T) {
 			t.Fatal("Customer owner grant issuance", operation, w.Code)
 		}
 		ownerGrants[operation] = receipt.Grant
-		if w := resolveNotification(receipt.Grant, operation); w.Code != 200 || !strings.Contains(w.Body.String(), p.ActorID) || !strings.Contains(w.Body.String(), "customer") {
+		if operation == "getCurrentCustomerWalletBalance" {
+			if wrong := resolveScopedGrant(receipt.Grant, "listCurrentCustomerCarts"); wrong.Code != 401 {
+				t.Fatal("WLT grant crossed DSH destination", wrong.Code)
+			}
+		}
+		if w := resolveScopedGrant(receipt.Grant, operation); w.Code != 200 || !strings.Contains(w.Body.String(), p.ActorID) || !strings.Contains(w.Body.String(), "customer") {
 			t.Fatal("Customer owner grant resolution", operation, w.Code)
 		}
 	}
@@ -375,7 +380,7 @@ func testBrowserOwnerPostgres(t *testing.T) {
 		t.Fatal("cart grant survived access rotation", w.Code)
 	}
 	for operation, token := range ownerGrants {
-		if w := resolveNotification(token, operation); w.Code != 401 {
+		if w := resolveScopedGrant(token, operation); w.Code != 401 {
 			t.Fatal("owner grant survived access rotation", operation, w.Code)
 		}
 	}

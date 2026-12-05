@@ -45,6 +45,13 @@ func TestOwnerGrantSealing(t *testing.T) {
 		{"listCurrentCustomerCheckoutIntents", []string{"customer"}},
 		{"readCurrentCustomerCheckoutIntent", []string{"customer"}},
 		{"recordCurrentCustomerCheckoutIntent", []string{"customer"}},
+		{"listCurrentCustomerOrders", []string{"customer"}},
+		{"readOrderPreparation", []string{"customer"}},
+		{"getCurrentCustomerWalletBalance", []string{"customer"}},
+		{"listCurrentCustomerWalletTransactions", []string{"customer"}},
+		{"getCurrentCustomerOrderPaymentAllocation", []string{"customer"}},
+		{"getCurrentCaptainPersonalFundingBalance", []string{"captain"}},
+		{"listCurrentCaptainPersonalFundingTransactions", []string{"captain"}},
 		{"getCurrentCaptainStanding", []string{"captain"}},
 		{"listCurrentActorNotifications", []string{"customer", "captain"}},
 		{"markCurrentActorNotificationRead", []string{"customer", "captain"}},
@@ -86,7 +93,11 @@ func TestOwnerGrantSealing(t *testing.T) {
 				t.Fatal("cross-purpose grant accepted", from.id, from.role, to.id, to.role)
 			}
 		}
-		if _, _, err := codec.read(grant, []byte("bthwani:v1:wlt:"+from.role+":"+from.id)); err == nil {
+		foreign := "wlt"
+		if grantOperation(t, from.id).destination == "wlt" {
+			foreign = "dsh"
+		}
+		if _, _, err := codec.read(grant, []byte("bthwani:v1:"+foreign+":"+from.role+":"+from.id)); err == nil {
 			t.Fatal("destination crossed")
 		}
 		tampered := "A" + grant[1:]

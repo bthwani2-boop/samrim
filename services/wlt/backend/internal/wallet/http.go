@@ -48,7 +48,7 @@ func newHandlerWithHistoryMode(origin string, balance balanceReader, history his
 	mux.HandleFunc("GET /v1/merchants/stores/{storeID}/commercial-agreement", agreementReadHandler(peers, merchantStage, agreement))
 	mux.HandleFunc("GET /v1/operators/stores/{storeID}/commercial-agreement", agreementReadHandler(peers, financeStage, agreement))
 	mux.HandleFunc("GET /v1/wallets/me", func(w http.ResponseWriter, r *http.Request) {
-		serveAuthorizedRead(w, r, identity.read, func(ctx context.Context, actorID string) (any, error) {
+		serveAuthorizedRead(w, r, identity.operationRead("customer", "getCurrentCustomerWalletBalance"), func(ctx context.Context, actorID string) (any, error) {
 			value, err := balance(ctx, actorID)
 			if err != nil {
 				return nil, err
@@ -64,11 +64,11 @@ func newHandlerWithHistoryMode(origin string, balance balanceReader, history his
 				BalanceYER   string `json:"balanceYer"`
 				AvailableYER string `json:"availableYer"`
 			}{actorID, "YER", value.Posted, value.Available}, nil
-		}, false)
+		}, false, true)
 	})
 	mux.HandleFunc("GET /v1/captains/me/personal-funding", func(w http.ResponseWriter, r *http.Request) {
 		verify := func(ctx context.Context, auth string) (principal, int) {
-			return identity.readRole(ctx, auth, "captain")
+			return identity.readOperation(ctx, auth, "captain", "getCurrentCaptainPersonalFundingBalance")
 		}
 		serveAuthorizedRead(w, r, verify, func(ctx context.Context, actorID string) (any, error) {
 			if captainFunding == nil {
@@ -86,14 +86,14 @@ func newHandlerWithHistoryMode(origin string, balance balanceReader, history his
 				Currency                 string `json:"currency"`
 				PostedPersonalFundingYER string `json:"postedPersonalFundingYer"`
 			}{actorID, "YER", posted}, nil
-		}, false)
+		}, false, true)
 	})
-	for _, scope := range []struct{ path, role string }{
-		{"/v1/wallets/me/transactions", "customer"},
-		{"/v1/captains/me/personal-funding/transactions", "captain"},
+	for _, scope := range []struct{ path, role, operation string }{
+		{"/v1/wallets/me/transactions", "customer", "listCurrentCustomerWalletTransactions"},
+		{"/v1/captains/me/personal-funding/transactions", "captain", "listCurrentCaptainPersonalFundingTransactions"},
 	} {
 		verify := func(ctx context.Context, auth string) (principal, int) {
-			return identity.readRole(ctx, auth, scope.role)
+			return identity.readOperation(ctx, auth, scope.role, scope.operation)
 		}
 		mux.HandleFunc("GET "+scope.path, func(w http.ResponseWriter, r *http.Request) {
 			if r.Method == http.MethodGet {
@@ -118,10 +118,10 @@ func newHandlerWithHistoryMode(origin string, balance balanceReader, history his
 						return nil, errors.New("invalid funding history")
 					}
 					return page, nil
-				}, true)
+				}, true, true)
 				return
 			}
-			serveAuthorizedRead(w, r, verify, nil, false)
+			serveAuthorizedRead(w, r, verify, nil, false, true)
 		})
 	}
 	mux.HandleFunc("GET /v1/wallets/me/order-payment-allocations/{checkoutID}", func(w http.ResponseWriter, r *http.Request) {
@@ -130,7 +130,7 @@ func newHandlerWithHistoryMode(origin string, balance balanceReader, history his
 			failure(w, http.StatusBadRequest, "INVALID_REQUEST")
 			return
 		}
-		serveAuthorizedRead(w, r, identity.read, func(ctx context.Context, actor string) (any, error) {
+		serveAuthorizedRead(w, r, identity.operationRead("customer", "getCurrentCustomerOrderPaymentAllocation"), func(ctx context.Context, actor string) (any, error) {
 			if allocation == nil {
 				return nil, errors.New("allocation read unavailable")
 			}
@@ -142,7 +142,7 @@ func newHandlerWithHistoryMode(origin string, balance balanceReader, history his
 				return nil, errors.New("invalid allocation readback")
 			}
 			return result, nil
-		}, false)
+		}, false, true)
 	})
 	return mux, nil
 }
@@ -171,7 +171,7 @@ func admitWalletRead(r *http.Request, allowCursor bool) bool {
 // The same Identity bearer is verified before and after the PostgreSQL read.
 // No caller-supplied actor, role or other query input can choose the ledger scope.
 func serveAuthorizedRead(w http.ResponseWriter, r *http.Request, verify func(context.Context, string) (principal, int),
-	read func(context.Context, string) (any, error), allowCursor bool,
+	read func(context.Context, string) (any, error), allowCursor bool, grantAllowed ...bool,
 ) {
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", "GET")
@@ -182,7 +182,7 @@ func serveAuthorizedRead(w http.ResponseWriter, r *http.Request, verify func(con
 		failure(w, http.StatusBadRequest, "INVALID_REQUEST")
 		return
 	}
-	auth, admitted := admitAuthorization(r.Header)
+	auth, admitted := admitAuthorization(r.Header, grantAllowed...)
 	if !admitted {
 		failure(w, http.StatusUnauthorized, "UNAUTHORIZED")
 		return

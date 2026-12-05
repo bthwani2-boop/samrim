@@ -34,6 +34,11 @@ const browserOwnerOperations = {
   listCurrentCustomerOrders: ["customer"],
   readOrderPreparation: ["customer"],
   getCurrentCaptainStanding: ["captain"],
+  getCurrentCustomerWalletBalance: ["customer"],
+  listCurrentCustomerWalletTransactions: ["customer"],
+  getCurrentCustomerOrderPaymentAllocation: ["customer"],
+  getCurrentCaptainPersonalFundingBalance: ["captain"],
+  listCurrentCaptainPersonalFundingTransactions: ["captain"],
   listCurrentActorNotifications: ["customer", "captain"],
   markCurrentActorNotificationRead: ["customer", "captain"],
 } as const satisfies Record<string, readonly ("customer" | "captain")[]>;

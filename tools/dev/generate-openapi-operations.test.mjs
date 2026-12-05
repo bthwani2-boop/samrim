@@ -218,7 +218,7 @@ const retainedOperations = {
     ["recordIsolatedMerchantAgreementDecision", "POST", "/v1/merchants/stores/{storeID}/commercial-agreement/decisions"],
   ],
 };
-const samplePaths = { identity: "/v1/sessions/current:", dsh: "/v1/stores/mine:", wlt: "/v1/wallets/me:" };
+const samplePaths = { identity: "/v1/sessions/current:", dsh: "/v1/stores/mine:", wlt: "/v1/merchants/stores/{storeID}/commercial-agreement:" };
 for (const owner of Object.keys(retainedOperations)) {
   test(owner + " operations are exactly reproducible and match owner OpenAPI", () => {
     const first = generatedOperationSource(owner);
@@ -409,6 +409,7 @@ for (const [label, mutate, reason] of [
   ["protected endpoint made public", doc => doc.paths["/v1/wallets/me"].get.security = [], /Explicit owner security/],
   ["bearer scopes changed", doc => doc.paths["/v1/wallets/me"].get.security = [{ OpaqueSession: ["other"] }], /Explicit owner security/],
   ["missing explicit security", doc => delete doc.paths["/v1/wallets/me"].get.security, /Explicit owner security/],
+  ["browser grant removed from admitted wallet", doc => doc.paths["/v1/wallets/me"].get.security = [{ OpaqueSession: [] }], /Explicit owner security/],
   ["missing 401", doc => delete doc.paths["/v1/wallets/me"].get.responses["401"], /missing 401/],
   ["missing JSON error schema", doc => delete doc.paths["/v1/wallets/me"].get.responses["403"].content, /Missing JSON response schema/],
   ["unresolved schema pointer", doc => doc.paths["/v1/wallets/me"].get.responses["403"].content["application/json"].schema.$ref = "../wlt.openapi.yaml#/components/schemas/Unknown", /Unresolved owner reference/],
@@ -758,4 +759,21 @@ test("Identity browser transport cannot replace native authority or broaden cook
   main.components.securitySchemes.BrowserCustomerRefresh.name = "__Host-bthwani-merchant-refresh";
   writeFileSync(entry, YAML.stringify(main));
   assert.throws(() => operationRows("identity", base), /Invalid browser cookie scheme/);
+});
+
+test("WLT rejects moving an exact browser grant to another path", t => {
+  const { base, contract } = fixture(t, "wlt");
+  const route = "/v1/wallets/me";
+  const drift = "/v1/wallets/drift";
+  const mainFile = path.join(contract, "wlt.openapi.yaml");
+  const fragmentFile = path.join(contract, "paths", "wallets.yaml");
+  const main = YAML.parse(readFileSync(mainFile, "utf8"));
+  const fragment = YAML.parse(readFileSync(fragmentFile, "utf8"));
+  main.paths[drift] = { $ref: main.paths[route].$ref.replace("~1v1~1wallets~1me", "~1v1~1wallets~1drift") };
+  delete main.paths[route];
+  fragment.paths[drift] = fragment.paths[route];
+  delete fragment.paths[route];
+  writeFileSync(mainFile, YAML.stringify(main));
+  writeFileSync(fragmentFile, YAML.stringify(fragment));
+  assert.throws(() => operationRows("wlt", base), /Explicit owner security/);
 });
