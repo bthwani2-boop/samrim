@@ -1,6 +1,7 @@
 package session
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
@@ -10,9 +11,9 @@ import (
 	"time"
 )
 
-// The isolated owner-backed suite invokes this after bootstrapping a fresh
-// identity_test_* schema. A request admitted before expiration may not use
-// its transaction-start timestamp after waiting for a competing row lock.
+// Prove the current-session logout actually waits on the exact fixture's
+// database transaction, then refuses the now-expired credential without
+// changing its row. Query text is not a concurrency invariant.
 func verifyExpiredLogoutLockWait(
 	t *testing.T, ctx context.Context, db, independent *sql.DB, reader *PostgresReader,
 	schema string, exec func(string, ...any), issue func(string, string) (string, [32]byte),
@@ -23,99 +24,104 @@ func verifyExpiredLogoutLockWait(
 	exec("INSERT INTO "+actors+"(id,status) VALUES($1,'ACTIVE')", actor)
 	exec("INSERT INTO "+roles+"(actor_id,role,status) VALUES($1,'customer','ACTIVE')", actor)
 	token, digest := issue(actor, "customer")
-	exec("UPDATE "+sessions+" SET expires_at=clock_timestamp()+interval '2200 milliseconds' WHERE token_digest=$1", digest[:])
+	server := httptest.NewServer(NewHandler(NewVerifier(reader)))
+	defer server.Close()
 
+	exec("UPDATE "+sessions+" SET expires_at=clock_timestamp()+interval '2200 milliseconds' WHERE token_digest=$1", digest[:])
 	lockTx, err := independent.BeginTx(ctx, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer lockTx.Rollback()
 	var lockedDigest []byte
-	if err := lockTx.QueryRowContext(ctx,
-		"SELECT token_digest FROM "+sessions+" WHERE token_digest=$1 FOR UPDATE", digest[:],
-	).Scan(&lockedDigest); err != nil || len(lockedDigest) != len(digest) {
-		t.Fatalf("cannot lock synthetic current session: %v", err)
+	var blocker int
+	if err = lockTx.QueryRowContext(ctx,
+		"SELECT token_digest,pg_backend_pid() FROM "+sessions+" WHERE token_digest=$1 FOR UPDATE", digest[:],
+	).Scan(&lockedDigest, &blocker); err != nil || !bytes.Equal(lockedDigest, digest[:]) || blocker <= 0 {
+		t.Fatalf("cannot establish expiry lock: %v", err)
 	}
-
-	server := httptest.NewServer(NewHandler(NewVerifier(reader)))
-	defer server.Close()
 	type result struct {
 		status int
 		err    error
 	}
 	outcome := make(chan result, 1)
 	go func() {
-		req, err := http.NewRequestWithContext(ctx, http.MethodDelete, server.URL+"/v1/sessions/current", nil)
-		if err != nil {
-			outcome <- result{err: err}
+		req, e := http.NewRequestWithContext(ctx, http.MethodDelete, server.URL+"/v1/sessions/current", nil)
+		if e != nil {
+			outcome <- result{err: e}
 			return
 		}
 		req.Header.Set("Authorization", "Bearer "+token)
-		response, err := server.Client().Do(req)
-		if err != nil {
-			outcome <- result{err: err}
+		response, e := server.Client().Do(req)
+		if e != nil {
+			outcome <- result{err: e}
 			return
 		}
 		defer response.Body.Close()
 		outcome <- result{status: response.StatusCode}
 	}()
 
-	observedWait := false
+	// Require a real waiter blocked by this exact backend while the
+	// committed credential remains valid. An unrelated lock cannot satisfy it.
+	observed := false
 	deadline := time.Now().Add(1100 * time.Millisecond)
 	for time.Now().Before(deadline) {
-		var waiters int
-		err := db.QueryRowContext(ctx, `SELECT count(*) FROM pg_catalog.pg_stat_activity
-WHERE datname=current_database() AND wait_event_type='Lock'
-AND (query LIKE '%UPDATE auth_sessions AS s%' OR query LIKE '%SELECT token_digest FROM auth_sessions%')`).Scan(&waiters)
+		var waiting bool
+		err = db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND $1=ANY(pg_blocking_pids(pid))) AND EXISTS(SELECT 1 FROM "+sessions+" WHERE token_digest=$2 AND revoked_at IS NULL AND expires_at>clock_timestamp())", blocker, digest[:]).Scan(&waiting)
 		if err != nil {
-			t.Fatalf("cannot observe synthetic lock wait: %v", err)
+			t.Fatal("cannot observe exact lock wait:", err)
 		}
-		if waiters > 0 {
-			observedWait = true
+		if waiting {
+			observed = true
 			break
 		}
-		time.Sleep(20 * time.Millisecond)
+		select {
+		case got := <-outcome:
+			t.Fatalf("logout returned before lock release: status=%d err=%v", got.status, got.err)
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		case <-time.After(20 * time.Millisecond):
+		}
 	}
-	if !observedWait {
-		t.Fatal("INVALIDATED: logout did not wait for locked session")
+	if !observed {
+		t.Fatal("INVALIDATED: logout was not observed waiting on the exact current session before expiry")
 	}
-
 	expired := false
 	deadline = time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
-		if err := db.QueryRowContext(ctx,
-			"SELECT clock_timestamp()>=expires_at FROM "+sessions+" WHERE token_digest=$1", digest[:],
-		).Scan(&expired); err != nil {
+		if err = db.QueryRowContext(ctx, "SELECT clock_timestamp()>=expires_at FROM "+sessions+" WHERE token_digest=$1", digest[:]).Scan(&expired); err != nil {
 			t.Fatal("cannot check owner clock:", err)
 		}
 		if expired {
 			break
 		}
-		time.Sleep(20 * time.Millisecond)
+		select {
+		case got := <-outcome:
+			t.Fatalf("logout returned while the session remained locked: status=%d err=%v", got.status, got.err)
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		case <-time.After(20 * time.Millisecond):
+		}
 	}
 	if !expired {
 		t.Fatal("INVALIDATED: source bearer did not expire while logout waited")
 	}
-	if err := lockTx.Commit(); err != nil {
-		t.Fatal("failed to release isolated session lock:", err)
+	if err = lockTx.Commit(); err != nil {
+		t.Fatal("failed to release exact session lock:", err)
 	}
-
 	select {
 	case got := <-outcome:
 		if got.err != nil || got.status != http.StatusUnauthorized {
-			t.Fatalf("expired bearer was authorized after lock wait: status=%d err=%v", got.status, got.err)
+			t.Fatalf("expired bearer authorized after lock wait: status=%d err=%v", got.status, got.err)
 		}
 	case <-ctx.Done():
 		t.Fatal("logout did not return after the competing lock was released")
 	}
-	var stillUnrevoked, stillExpired bool
-	if err := independent.QueryRowContext(ctx, `SELECT revoked_at IS NULL,
-clock_timestamp()>=expires_at FROM `+sessions+` WHERE token_digest=$1`, digest[:],
-	).Scan(&stillUnrevoked, &stillExpired); err != nil || !stillUnrevoked || !stillExpired {
-		t.Fatalf("expired logout modified durable session: unrevoked=%t expired=%t err=%v",
-			stillUnrevoked, stillExpired, err)
+	var unrevoked, stillExpired bool
+	if err = independent.QueryRowContext(ctx, "SELECT revoked_at IS NULL,clock_timestamp()>=expires_at FROM "+sessions+" WHERE token_digest=$1", digest[:]).Scan(&unrevoked, &stillExpired); err != nil || !unrevoked || !stillExpired {
+		t.Fatalf("expired logout modified durable state: unrevoked=%t expired=%t err=%v", unrevoked, stillExpired, err)
 	}
-	if _, err := reader.Lookup(ctx, digest); !errors.Is(err, ErrUnauthorized) {
+	if _, err = reader.Lookup(ctx, digest); !errors.Is(err, ErrUnauthorized) {
 		t.Fatalf("expired bearer remained authenticated: %v", err)
 	}
 }
