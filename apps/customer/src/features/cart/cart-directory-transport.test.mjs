@@ -150,11 +150,14 @@ test("isolated Customer login and directory use Identity and DSH directly with o
   });
   const first = "12345678-1234-4234-8234-123456789abc";
   const other = "12345678-1234-4234-8234-123456789abd";
-  const principal = session();
+  let principal = session();
   const grant = Buffer.alloc(68, 9).toString("base64url");
   let installed = null;
   let replaceOnRead = false;
   let directoryReads = 0;
+  let failRead = false;
+  let revokeOnRead = false;
+  let shorterExpiry;
   const state = () => ({ enabled: true, session: installed ? principal : null, familyId: installed, renewalRequired: false });
   const mock = t.mock.method(globalThis, "fetch", async (url, init) => {
     if (url === identity + "/v1/browser/sessions/current" && init.method === "GET") return json(state());
@@ -171,16 +174,28 @@ test("isolated Customer login and directory use Identity and DSH directly with o
     assert.equal(init.credentials, "omit");
     assert.equal(init.headers.Authorization, "Bearer " + grant);
     directoryReads++;
+    if (shorterExpiry) principal = { ...principal, sessionExpiresAt: shorterExpiry };
     if (replaceOnRead) installed = other;
+    if (revokeOnRead) installed = null;
+    if (failRead) return json({ error: "OWNER_UNAVAILABLE" }, 503);
     return json(page);
   });
   assert.equal((await verifyCustomerCode("a".repeat(48), "123456", signal())).familyId, first);
   assert.equal((await readVerifiedCartDirectory(signal(), undefined, actorId, first)).familyId, first);
+  shorterExpiry = new Date(Date.now() + 60_000).toISOString();
+  assert.equal((await readVerifiedCartDirectory(signal(), undefined, actorId, first)).expiresAt, Date.parse(shorterExpiry));
+  failRead = true;
+  await assert.rejects(readVerifiedCartDirectory(signal(), undefined, actorId, first), { code: "OWNER_UNAVAILABLE" });
+  revokeOnRead = true;
+  await assert.rejects(readVerifiedCartDirectory(signal(), undefined, actorId, first), { code: "UNAUTHORIZED" });
+  installed = first;
+  failRead = false;
+  revokeOnRead = false;
   replaceOnRead = true;
-  await assert.rejects(readVerifiedCartDirectory(signal(), undefined, actorId, first));
+  await assert.rejects(readVerifiedCartDirectory(signal(), undefined, actorId, first), { code: "UNAUTHORIZED" });
   await assert.rejects(verifyCartDirectorySession(signal(), actorId, first), { status: 401 });
   await assert.rejects(signOutCustomer(signal(), actorId, first), { status: 409 });
-  assert.equal(directoryReads, 2);
+  assert.equal(directoryReads, 5);
   assert.ok(mock.mock.calls.every(call => !String(call.arguments[0]).startsWith("/api/")));
 });
 

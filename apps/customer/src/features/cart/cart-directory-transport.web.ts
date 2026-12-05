@@ -1,5 +1,6 @@
 import { type CustomerCartDirectory, customerCartDirectoryMaxBytes, DshPublicError, listBrowserCustomerCarts, parseCustomerCartDirectory } from "@bthwani/dsh";
 import { discardResponse, readBoundedJSON } from "@bthwani/http-json";
+import { IdentityClientError } from "@bthwani/identity";
 import { directCustomerOwnerOrigins, readCustomerAdmission, usesDirectCustomerSession } from "../access/customer-session-transport.web.ts";
 import { createCartDirectoryTransport } from "./cart-directory-session.ts";
 
@@ -13,11 +14,21 @@ export const { verifyCartDirectorySession, readVerifiedCartDirectory } = createC
     if (usesDirectCustomerSession()) {
       if (!before.familyId) throw new DshPublicError(401, "UNAUTHORIZED");
       const owners = directCustomerOwnerOrigins();
-      const value = await listBrowserCustomerCarts(
-        owners.identity, owners.dsh, { ...before, familyId: before.familyId }, signal, after,
-      );
-      ensureCurrent();
-      return { value, expiresAt: Date.parse(before.sessionExpiresAt) };
+      try {
+        const result = await listBrowserCustomerCarts(
+          owners.identity, owners.dsh, { ...before, familyId: before.familyId }, signal, after,
+        );
+        ensureCurrent();
+        return result;
+      } catch (cause) {
+        ensureCurrent();
+        if (cause instanceof IdentityClientError &&
+            ((cause.status === 409 && cause.code === "SESSION_CONTEXT_CHANGED") ||
+             (cause.status === 401 && cause.code === "UNAUTHORIZED"))) {
+          throw new DshPublicError(401, "UNAUTHORIZED");
+        }
+        throw cause;
+      }
     }
     const path = "/api/customer-auth/carts" + (after === undefined ? "" : "?after=" + encodeURIComponent(after));
     let value: CustomerCartDirectory | undefined;

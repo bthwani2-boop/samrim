@@ -74,17 +74,30 @@ export async function listCurrentCustomerCarts(
 
 export async function listBrowserCustomerCarts(
   identityOrigin: string, dshOrigin: string, session: BrowserIdentitySession, signal: AbortSignal, after?: string,
-): Promise<CustomerCartDirectory> {
+): Promise<{ value: CustomerCartDirectory; expiresAt: number }> {
   if (after !== undefined && !isPublicId(after)) throw new DshPublicError(400, "INVALID_REQUEST");
+  const initialExpiry = identitySessionExpiryMilliseconds(session.sessionExpiresAt);
+  if (initialExpiry === null || initialExpiry <= Date.now()) throw new DshPublicError(401, "UNAUTHORIZED");
   const identity = createBrowserIdentitySession(identityOrigin, "customer");
-  const { grant, expiresAt } = await identity.authorizeCart(signal, session);
+  const { grant, expiresAt: grantExpiry } = await identity.authorizeCart(signal, session);
   signal.throwIfAborted();
-  const value = await browserCartDirectoryRequest(dshOrigin, grant, after, signal, customerCartDirectoryMaxBytes);
+  let value: CustomerCartDirectory | undefined;
+  try {
+    const raw = await browserCartDirectoryRequest(dshOrigin, grant, after, signal, customerCartDirectoryMaxBytes);
+    value = parseCustomerCartDirectory(raw, session.actorId, after);
+  } catch {
+    signal.throwIfAborted();
+  }
+  // A Commerce failure is not an Identity decision. Recheck the same family
+  // on every outcome before admitting any page or classifying a lost session.
   const current = await identity.observe(signal, session);
   signal.throwIfAborted();
-  if (!current.session || !current.enabled || expiresAt <= Date.now() ||
-      (identitySessionExpiryMilliseconds(current.session.sessionExpiresAt) ?? 0) <= Date.now()) {
-    throw new DshPublicError(401, "UNAUTHORIZED_OR_OWNER_UNAVAILABLE");
-  }
-  return parseCustomerCartDirectory(value, current.session.actorId, after);
+  if (!current.enabled) throw new DshPublicError(503, "OWNER_UNAVAILABLE");
+  if (!current.session) throw new DshPublicError(401, "UNAUTHORIZED");
+  const currentExpiry = identitySessionExpiryMilliseconds(current.session.sessionExpiresAt);
+  if (currentExpiry === null) throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
+  const expiresAt = Math.min(initialExpiry, currentExpiry);
+  if (expiresAt <= Date.now()) throw new DshPublicError(401, "UNAUTHORIZED");
+  if (!value || grantExpiry <= Date.now()) throw new DshPublicError(503, "OWNER_UNAVAILABLE");
+  return { value, expiresAt };
 }

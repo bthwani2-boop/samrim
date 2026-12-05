@@ -64,7 +64,7 @@ test("browser directory confines the grant to DSH and drops replies after a fami
       assert.equal(init.credentials, "omit");
       return reply(page);
     });
-    assert.deepEqual(await dsh.listBrowserCustomerCarts(identity, owner, { ...session, familyId }, signal), page);
+    assert.deepEqual(await dsh.listBrowserCustomerCarts(identity, owner, { ...session, familyId }, signal), { value: page, expiresAt: Date.parse(session.sessionExpiresAt) });
     assert.equal(calls.length, 4);
     calls.length = 0;
     replaced = true;
