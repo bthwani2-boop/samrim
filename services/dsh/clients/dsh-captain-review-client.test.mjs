@@ -169,13 +169,13 @@ test("browser Captain standing uses the exact DSH grant and discards replaced-fa
   const receipt = { actorId: session.actorId, status: "APPROVED", version: 3 };
   const grant = Buffer.alloc(68, 7).toString("base64url");
   const signal = new AbortController().signal;
-  for (const mode of ["approved", "replaced", "revoked", "foreign", "denied"]) {
+  for (const mode of ["approved", "replaced", "revoked", "foreign", "denied", "renewal", "renewal-denied"]) {
     let calls = 0;
     await withFetch(async (url, init) => {
       calls++;
       if (url === identity + "/v1/browser/sessions/current") {
         assert.equal(init.credentials, "include");
-        return json({ enabled: true, renewalRequired: false,
+        return json({ enabled: true, renewalRequired: calls === 4 && (mode === "renewal" || mode === "renewal-denied"),
           session: calls === 4 && mode === "revoked" ? null : session,
           familyId: calls === 4 && mode === "revoked" ? null :
             calls === 4 && mode === "replaced" ? "12345678-1234-4234-8234-123456789abd" : familyId });
@@ -188,12 +188,12 @@ test("browser Captain standing uses the exact DSH grant and discards replaced-fa
       assert.equal(url, dsh + "/v1/captains/me/standing");
       assert.equal(init.credentials, "omit");
       assert.equal(init.headers.Authorization, "Bearer " + grant);
-      return mode === "denied" ? json({ error: "CAPTAIN_NOT_ELIGIBLE" }, 403)
+      return mode === "denied" || mode === "renewal-denied" ? json({ error: "CAPTAIN_NOT_ELIGIBLE" }, 403)
         : json(mode === "foreign" ? { ...receipt, actorId: "captain-b" } : receipt);
     }, async () => {
       const read = () => sdk.readBrowserCaptainStanding(identity, dsh, { ...session, familyId }, signal);
       if (mode === "approved") assert.deepEqual(await read(), { value: receipt, expiresAt: Date.parse(session.sessionExpiresAt) });
-      else await assert.rejects(read, { code: { replaced: "SESSION_CONTEXT_CHANGED", revoked: "UNAUTHORIZED", foreign: "OWNER_RESPONSE_INVALID", denied: "CAPTAIN_NOT_ELIGIBLE" }[mode] });
+      else await assert.rejects(read, { code: { replaced: "SESSION_CONTEXT_CHANGED", revoked: "UNAUTHORIZED", foreign: "OWNER_RESPONSE_INVALID", denied: "CAPTAIN_NOT_ELIGIBLE", renewal: "UNAUTHORIZED", "renewal-denied": "UNAUTHORIZED" }[mode] });
     });
     assert.equal(calls, 4);
   }

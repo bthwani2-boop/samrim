@@ -1,9 +1,9 @@
-import { type BrowserIdentitySession, createBrowserIdentitySession, identitySessionExpiryMilliseconds, isIdentityActorId, isIdentityCredential } from "@bthwani/identity";
+import { type BrowserIdentitySession, IdentityClientError, isIdentityActorId, isIdentityCredential } from "@bthwani/identity";
 /** DSH current standing is separate from the Identity Captain role. */
 import { DshPublicError } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { exactOwnerKeys, ownerRecord } from "./owner-data.ts";
-import { browserOwnerRequest, privateOwnerRequest } from "./private-owner-request.ts";
+import { createBrowserDshAccess, privateOwnerRequest } from "./private-owner-request.ts";
 
 export interface CaptainStanding {
   actorId: string;
@@ -97,33 +97,23 @@ export async function requestCaptainApplication(
   return standingFrom(body, actorId, "OPERATION_RESULT_UNKNOWN").status;
 }
 
-/** DSH standing is admitted only for the current Captain family and this read. */
+/** DSH standing uses the same owner grant and settlement as all browser
+ * DSH operations; only the Captain projection and error contract differ. */
 export async function readBrowserCaptainStanding(identityOrigin: string, dshOrigin: string,
   session: BrowserIdentitySession, signal: AbortSignal): Promise<{ value: CaptainStanding; expiresAt: number }> {
-  const actor = session.actorId;
-  const family = Object.freeze({ actorId: actor, familyId: session.familyId });
-  const initialExpiry = identitySessionExpiryMilliseconds(session.sessionExpiresAt);
-  if (session.role !== "captain" || initialExpiry === null || initialExpiry <= Date.now()) throw new CaptainStandingError(401, "UNAUTHORIZED");
-  const identity = createBrowserIdentitySession(identityOrigin, "captain");
-  const { grant, expiresAt: grantExpiry } = await identity.authorizeOwner(signal, family, "getCurrentCaptainStanding");
-  const operation = dshOperations.getCurrentCaptainStanding;
-  let value: CaptainStanding | undefined;
-  let failure: unknown;
+  const actorId = session.actorId;
   try {
-    value = captainStandingFrom(await browserOwnerRequest(dshOrigin, operation.path, grant, operation.method, undefined, signal, 4096), actor);
-  } catch (error) { failure = error; }
-  signal.throwIfAborted();
-  const after = await identity.observe(signal, family);
-  signal.throwIfAborted();
-  if (!after.enabled) throw new CaptainStandingError(503, "OWNER_UNAVAILABLE");
-  if (!after.session) throw new CaptainStandingError(401, "UNAUTHORIZED");
-  const afterExpiry = identitySessionExpiryMilliseconds(after.session.sessionExpiresAt);
-  if (afterExpiry === null || grantExpiry <= Date.now()) throw new CaptainStandingError(503, "OWNER_UNAVAILABLE");
-  const expiresAt = Math.min(initialExpiry, afterExpiry);
-  if (expiresAt <= Date.now()) throw new CaptainStandingError(401, "UNAUTHORIZED");
-  if (!value) {
-    if (failure instanceof DshPublicError) throw new CaptainStandingError(failure.status, failure.code);
-    throw failure;
+    const execute = createBrowserDshAccess(identityOrigin, dshOrigin, session, "captain");
+    const operation = "getCurrentCaptainStanding";
+    return await execute(signal, operation, dshOperations[operation].path, undefined,
+      value => captainStandingFrom(value, actorId), 4096);
+  } catch (error) {
+    if (error instanceof DshPublicError) {
+      throw new CaptainStandingError(error.status, error.code === "UNAUTHENTICATED" ? "UNAUTHORIZED" : error.code);
+    }
+    if (error instanceof IdentityClientError && error.status === 401 && error.code === "UNAUTHORIZED") {
+      throw new CaptainStandingError(error.status, error.code);
+    }
+    throw error;
   }
-  return { value, expiresAt };
 }
