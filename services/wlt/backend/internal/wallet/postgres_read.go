@@ -91,13 +91,7 @@ func NewHandler(db *sql.DB, identityOrigin, dshOrigin string, containerMode bool
 	if err != nil {
 		return nil, err
 	}
-	requiresGrantVerifier := false
-	for _, role := range origins {
-		if role != browserLegacy {
-			requiresGrantVerifier = true
-		}
-	}
-	peers.identity, err = peers.identity.withGrantVerifier(grantCA, requiresGrantVerifier, containerMode)
+	peers.identity, err = peers.identity.withGrantVerifier(grantCA, len(origins) != 0, containerMode)
 	if err != nil {
 		return nil, err
 	}

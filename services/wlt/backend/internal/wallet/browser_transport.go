@@ -14,24 +14,21 @@ import (
 type browserOriginRole string
 
 const (
-	browserLegacy   browserOriginRole = "legacy"
 	browserCustomer browserOriginRole = "customer"
 	browserCaptain  browserOriginRole = "captain"
 	browserMerchant browserOriginRole = "merchant"
 	browserOperator browserOriginRole = "operator"
 )
 
-// Preserve the exact original Operator relying-party origin. Its direct
-// financial operations are no longer part of the legacy browser transition.
+// Preserve the exact original Operator relying-party origin. All other
+// admitted browser hosts belong to the isolated actor applications.
 func classifyBrowserOrigin(u *url.URL) browserOriginRole {
 	switch u.Hostname() {
 	case "localhost":
 		if u.Port() == "13000" {
 			return browserOperator
 		}
-		return browserLegacy
-	case "127.0.0.1":
-		return browserLegacy
+		return ""
 	case "customer.bthwani.localhost":
 		return browserCustomer
 	case "captain.bthwani.localhost":
@@ -77,11 +74,6 @@ func mountedMethod(mux *http.ServeMux, r *http.Request, method string) bool {
 }
 
 func admittedBrowserOperation(mux *http.ServeMux, r *http.Request, role browserOriginRole, method string) bool {
-	// Legacy development origins retain their existing transition behavior.
-	// Direct owner origins admit only exact role-scoped operations.
-	if role == browserLegacy {
-		return true
-	}
 
 	probe := r.Clone(r.Context())
 	probe.Method = method
@@ -169,12 +161,10 @@ func walletTransport(mux *http.ServeMux, origins map[string]browserOriginRole) h
 			}
 			w.Header().Set("Access-Control-Allow-Origin", source[0])
 			w.Header().Set("Access-Control-Expose-Headers", "WWW-Authenticate")
-			if role != browserLegacy {
-				values := r.Header.Values("Authorization")
-				if len(values) != 1 || !validOwnerGrant(values[0]) {
-					failure(w, http.StatusUnauthorized, "UNAUTHORIZED")
-					return
-				}
+			values := r.Header.Values("Authorization")
+			if len(values) != 1 || !validOwnerGrant(values[0]) {
+				failure(w, http.StatusUnauthorized, "UNAUTHORIZED")
+				return
 			}
 		} else if preflightFields || (len(site) == 1 && strings.EqualFold(site[0], "cross-site")) {
 			failure(w, http.StatusForbidden, "FORBIDDEN")

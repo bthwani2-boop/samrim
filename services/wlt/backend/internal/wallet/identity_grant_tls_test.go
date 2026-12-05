@@ -52,7 +52,7 @@ func TestContainerBrowserGrantTrustAdmission(t *testing.T) {
 		container, want  bool
 	}{
 		{"container native only", "", "", true, true},
-		{"container legacy native", "http://localhost:8081", "", true, true},
+		{"container retired browser origin", "http://localhost:8081", ca, true, false},
 		{"container customer without trust", "http://customer.bthwani.localhost:8081", "", true, false},
 		{"container merchant without trust", "http://merchant.bthwani.localhost:8082", "", true, false},
 		{"container captain without trust", "http://captain.bthwani.localhost:8083", "", true, false},

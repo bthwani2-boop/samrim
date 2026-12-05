@@ -31,51 +31,8 @@ func TestBrowserTransportDefaultDeniesBeforeOwner(t *testing.T) {
 	}
 }
 
-func TestBrowserTransportExactMountedRoutes(t *testing.T) {
-	const origin = "http://localhost:8081"
-	h, err := NewHandler(new(sql.DB), "http://127.0.0.1:3302", "http://127.0.0.1:8080", false, nil, origin+",http://localhost:8082", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, route := range []struct{ method, target string }{
-		{"GET", "/v1/wallets/me"},
-		{"GET", "/v1/wallets/me/transactions"},
-		{"GET", "/v1/wallets/me/order-payment-allocations/checkout-0001"},
-		{"GET", "/v1/captains/me/personal-funding"},
-		{"GET", "/v1/captains/me/personal-funding/transactions"},
-		{"GET", "/v1/merchants/stores/store-a/commercial-agreement"},
-		{"GET", "/v1/operators/stores/store-a/commercial-agreement"},
-		{"POST", "/v1/merchants/stores/store-a/commercial-agreement/decisions"},
-		{"POST", "/v1/operators/stores/store-a/commercial-agreement/decisions"},
-		{"POST", "/v1/operators/stores/store-a/commercial-agreement/proposals"},
-	} {
-		t.Run(route.method+route.target, func(t *testing.T) {
-			pre := httptest.NewRequest(http.MethodOptions, route.target, nil)
-			pre.Header.Set("Origin", origin)
-			pre.Header.Set("Access-Control-Request-Method", route.method)
-			pre.Header.Set("Access-Control-Request-Headers", "authorization, cache-control, content-type")
-			rec := httptest.NewRecorder()
-			h.ServeHTTP(rec, pre)
-			if rec.Code != 204 || rec.Body.Len() != 0 || rec.Header().Get("Access-Control-Allow-Origin") != origin ||
-				rec.Header().Get("Access-Control-Allow-Methods") != route.method ||
-				rec.Header().Get("Access-Control-Allow-Credentials") != "" ||
-				rec.Header().Get("Vary") != browserVary || rec.Header().Get("Cache-Control") != "no-store" {
-				t.Fatalf("preflight did not retain exact transport admission: %d %v", rec.Code, rec.Header())
-			}
-			request := httptest.NewRequest(route.method, route.target, nil)
-			request.Header.Set("Origin", origin)
-			rec = httptest.NewRecorder()
-			h.ServeHTTP(rec, request)
-			if rec.Code != 401 || rec.Header().Get("Access-Control-Allow-Origin") != origin ||
-				rec.Header().Get("Access-Control-Allow-Credentials") != "" {
-				t.Fatalf("transport replaced owner authorization: %d %v", rec.Code, rec.Header())
-			}
-		})
-	}
-}
-
 func TestBrowserTransportDenials(t *testing.T) {
-	const origin = "http://localhost:8081"
+	const origin = "http://customer.bthwani.localhost:8081"
 	h, err := NewHandler(new(sql.DB), "http://127.0.0.1:3302", "http://127.0.0.1:8080", false, nil, origin, "")
 	if err != nil {
 		t.Fatal(err)
@@ -134,7 +91,7 @@ func TestBrowserTransportDenials(t *testing.T) {
 }
 
 func TestBrowserOriginsRejectNoncanonicalConfiguration(t *testing.T) {
-	for _, raw := range []string{"*", "null", "https://example.invalid:8081", "http://example.invalid:8081", "http://localhost", "http://localhost:0", "http://localhost:80", "http://127.0.0.1:80", "http://localhost:65536", "http://localhost:08081", "http://localhost:8081/", "http://localhost:8081?", "http://localhost:8081#", "http://user@localhost:8081", "http://localhost:8081,http://localhost:8081", "http://localhost:8081,", " http://localhost:8081"} {
+	for _, raw := range []string{"*", "null", "http://localhost:8081", "http://localhost:8082", "http://localhost:8083", "http://127.0.0.1:8081", "http://127.0.0.1:13000", "http://localhost:13001", "http://customer.bthwani.localhost:8081,http://customer.bthwani.localhost:8081", "https://example.invalid:8081", "http://example.invalid:8081", "http://localhost", "http://localhost:0", "http://localhost:80", "http://127.0.0.1:80", "http://localhost:65536", "http://localhost:08081", "http://localhost:8081/", "http://localhost:8081?", "http://localhost:8081#", "http://user@localhost:8081", "http://localhost:8081,http://localhost:8081", "http://localhost:8081,", " http://localhost:8081"} {
 		if h, err := NewHandler(new(sql.DB), "http://127.0.0.1:3302", "http://127.0.0.1:8080", false, nil, raw, ""); err == nil || h != nil {
 			t.Errorf("admitted %q", raw)
 		}
@@ -329,6 +286,15 @@ func TestDirectBrowserRoleRouteMatrix(t *testing.T) {
 					}
 					if rec.Code != want || rec.Header().Get("Access-Control-Allow-Origin") != allow || rec.Header().Get("Access-Control-Allow-Credentials") != "" {
 						t.Fatalf("%s: status=%d expected=%d headers=%v", mode, rec.Code, want, rec.Header())
+					}
+					if want == 204 && (rec.Body.Len() != 0 || rec.Header().Get("Access-Control-Allow-Methods") != route.method ||
+						rec.Header().Get("Access-Control-Allow-Headers") != "Authorization, Cache-Control, Content-Type" ||
+						rec.Header().Get("Vary") != browserVary || rec.Header().Get("Cache-Control") != "no-store") {
+						t.Fatalf("incorrect preflight metadata: %v", rec.Header())
+					}
+					if want == 401 && (rec.Header().Get("WWW-Authenticate") != "Bearer realm=\"wlt\"" ||
+						rec.Header().Get("Access-Control-Expose-Headers") != "WWW-Authenticate") {
+						t.Fatalf("incorrect direct denial metadata: %v", rec.Header())
 					}
 				}
 			})
