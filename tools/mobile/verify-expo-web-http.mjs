@@ -16,8 +16,10 @@ const hosts = [
   {
     name: "customer",
     pages: [
-      { route: "/", body: "جميع المتاجر", title: "بثواني — الرئيسية" },
-      { route: "/stores", body: "متاجر بثواني", title: "بثواني — المتاجر" },
+      { route: "/", body: "جميع المتاجر", title: "بثواني — الرئيسية", searchLabel: "البحث باسم المتجر" },
+      { route: "/stores", body: "تصفّح السوق", title: "بثواني — المتاجر", searchLabel: "البحث باسم المتجر" },
+      { route: "/?mode=offers", body: "جميع المنتجات", title: "بثواني — الرئيسية", searchLabel: "البحث باسم المنتج" },
+      { route: "/stores?mode=offers", body: "تصفّح السوق", title: "بثواني — المتاجر", searchLabel: "البحث باسم المنتج" },
       { route: "/wallet", body: "جارٍ التحقق من الرصيد…", title: "بثواني — المحفظة" },
     ],
   },
@@ -160,6 +162,24 @@ export async function withLoopback({ client, middleware }, verify) {
   }
 }
 
+export function assertRenderedPage(html, page) {
+  const root = assertHtmlDocument(html, page);
+  if (page.searchLabel === undefined) return;
+  const body = [...elements(root)].find(node => htmlElement(node, "body"));
+  const fields = [...elements(body)].filter(node => attr(node, "data-testid") === "stores-search");
+  const label = page.route + ": rendered discovery search";
+  assert.equal(fields.length, 1, label + " must be unique");
+  const field = fields[0];
+  assert.ok(htmlElement(field, "input"), label + " must be an input");
+  assert.ok(["text", "search"].includes((attr(field, "type") ?? "text").toLowerCase()), label + " must accept search text");
+  assert.equal(attr(field, "aria-label"), page.searchLabel, label + " accessible name");
+  assert.equal(attr(field, "disabled"), undefined, label + " must be enabled");
+  for (let node = field; node && node !== body.parentNode; node = node.parentNode) {
+    assert.ok(attr(node, "hidden") === undefined && attr(node, "inert") === undefined &&
+      attr(node, "aria-hidden")?.toLowerCase() !== "true", label + " must not be hidden or inert");
+  }
+}
+
 async function verifyHost({ name, pages, protectedRoutes = [] }) {
   const receipt = await withLoopback(exportedApplication(path.join(root, "apps", name)), async (origin, client) => {
     const assets = new Map();
@@ -171,7 +191,7 @@ async function verifyHost({ name, pages, protectedRoutes = [] }) {
       assert.equal(response.status, 200, name + page.route + ": HTTP status");
       assert.equal(mimeEssence(response), "text/html");
       const html = await response.text();
-      assertHtmlDocument(html, { ...page, route: name + page.route });
+      assertRenderedPage(html, { ...page, route: name + page.route });
       for (const asset of documentAssets(html, origin, page.route)) assets.set(asset.url, asset);
       routes++;
     }

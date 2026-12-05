@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 import React from "react";
 import { renderToPipeableStream } from "react-dom/server";
 import { assertHtmlDocument, assertIsolatedSsrEnvironment, assertNoSsrEnvironmentFiles, elements, htmlElement, isExecutableScriptEntry, isolatedSsrEnvironment, mimeEssence, parseDocument, requestSsr } from "../dev/ssr-document.mjs";
-import { assertAssetResponse, assertPublicRedirect, documentAssets, withLoopback } from "./verify-expo-web-http.mjs";
+import { assertAssetResponse, assertPublicRedirect, assertRenderedPage, documentAssets, withLoopback } from "./verify-expo-web-http.mjs";
 
 const page = { route: "merchant/", title: "بثواني — التاجر", body: "تسجيل الدخول أو الانضمام" };
 const document = (body, title = page.title, attrs = 'lang="ar" dir="rtl"') =>
@@ -86,6 +86,24 @@ test("SSR requires actual product body independently of metadata", () => {
   assert.throws(() => assertHtmlDocument(document(page.body, "wrong"), page), /wrong document title/);
   assert.throws(() => assertHtmlDocument(document(page.body, page.title, 'lang="ar" dir="ltr"'), page), /RTL/);
   assert.throws(() => assertHtmlDocument(document(page.body + " Requiring unknown module"), page), /Metro module error/);
+});
+
+test("Customer discovery SSR admits the actual search control in both search modes and rejects absent or misleading markup", () => {
+  for (const [mode, searchLabel] of [["stores", "البحث باسم المتجر"], ["offers", "البحث باسم المنتج"]]) {
+    const expected = { route: "/stores?mode=" + mode, title: "بثواني — المتاجر", body: "تصفّح السوق", searchLabel };
+    const input = '<input data-testid="stores-search" aria-label="' + searchLabel + '">';
+    const html = markup => document("<main>تصفّح السوق" + markup + "</main>", expected.title);
+    assert.doesNotThrow(() => assertRenderedPage(html(input), expected));
+    assert.doesNotThrow(() => assertRenderedPage(html(input.replace("<input ", '<input type="search" ')), expected));
+    for (const markup of [
+      "", input + input, '<template>' + input + '</template>',
+      input.replace("<input", "<div"), input.replace("<input ", '<input type="hidden" '),
+      input.replace("<input ", '<input disabled '), input.replace(searchLabel, "بحث"),
+      '<div hidden>' + input + '</div>', '<div inert>' + input + '</div>',
+      '<div aria-hidden="true">' + input + '</div>',
+    ]) assert.throws(() => assertRenderedPage(html(markup), expected), /rendered discovery search/);
+    assert.throws(() => assertRenderedPage(html(input + '<!--$!--><template></template>'), expected), /React boundary requires client rendering/);
+  }
 });
 
 test("SSR document direction and language belong to the Arabic root, not the body", () => {

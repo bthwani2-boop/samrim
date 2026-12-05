@@ -50,6 +50,8 @@ paths:
     $ref: './paths/orders.yaml#/paths/~1v1~1stores~1{storeID}~1orders~1{orderID}~1preparation'
   /v1/stores/{storeID}/orders:
     $ref: './paths/orders.yaml#/paths/~1v1~1stores~1{storeID}~1orders'
+  /v1/operators/order-stage-targets/{mode}/{stage}:
+    $ref: './paths/orders.yaml#/paths/~1v1~1operators~1order-stage-targets~1{mode}~1{stage}'
   /v1/customers/me/orders:
     $ref: './paths/orders.yaml#/paths/~1v1~1customers~1me~1orders'
   /v1/stores/mine:
