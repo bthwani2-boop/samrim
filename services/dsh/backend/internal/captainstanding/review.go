@@ -86,7 +86,7 @@ func (s *Service) ListForOperator(ctx context.Context, bearer string, status Sta
 		return StandingPage{}, err
 	}
 	items, err := s.repo.List(ctx, status, after, limit+1)
-	if authorityErr := confirmAuthority(ctx, s.identity, bearer, actor, false); authorityErr != nil {
+	if authorityErr := confirmAuthority(ctx, s.identity, bearer, actor, false, ""); authorityErr != nil {
 		return StandingPage{}, authorityErr
 	}
 	if err != nil || len(items) > limit+1 {
@@ -119,7 +119,7 @@ func (s *Service) ReadForOperator(ctx context.Context, bearer, actorID string) (
 		return Standing{}, err
 	}
 	standing, err := s.repo.Read(ctx, actorID)
-	if authorityErr := confirmAuthority(ctx, s.identity, bearer, actor, false); authorityErr != nil {
+	if authorityErr := confirmAuthority(ctx, s.identity, bearer, actor, false, ""); authorityErr != nil {
 		return Standing{}, authorityErr
 	}
 	if errors.Is(err, ErrNotEligible) {

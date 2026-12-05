@@ -115,8 +115,31 @@ func testBrowserOwnerPostgres(t *testing.T) {
 	}
 	key := bytes.Repeat([]byte{9}, 32)
 	const merchantOrigin = "http://merchant.bthwani.localhost:8082"
-	phone := &customerPhoneHandler{owner: owner, key: key, browserOrigins: map[string]struct{}{browserTestOrigin: {}, merchantOrigin: {}}}
-	h, err := NewBrowserSessionHandler(phone, nil, browserTestOwner)
+	const captainOrigin = "http://captain.bthwani.localhost:8083"
+	// Exercise real Identity storage and the native peer transport. The DSH
+	// approval itself is a synthetic fixture, not production standing proof.
+	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		digest, err := bearerDigest(req.Header.Get("Authorization"))
+		if err != nil || req.URL.Path != "/v1/actors/me/captain-eligibility" {
+			w.WriteHeader(401)
+			return
+		}
+		p, err := owner.Lookup(req.Context(), digest)
+		if err != nil || p.Role != "customer" {
+			w.WriteHeader(401)
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"actorId": p.ActorID, "status": "APPROVED", "version": 1})
+	}))
+	defer peer.Close()
+	standing, err := NewCaptainStandingHTTP(peer.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	phone := &customerPhoneHandler{owner: owner, key: key, browserOrigins: map[string]struct{}{browserTestOrigin: {}, merchantOrigin: {}, captainOrigin: {}}}
+	h, err := NewBrowserSessionHandler(phone, NewCaptainAdmission(owner, standing), browserTestOwner)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -154,6 +177,54 @@ func testBrowserOwnerPostgres(t *testing.T) {
 		}
 		return cookies, *state.Session
 	}
+	captainCookies, captain := login(captainOrigin, "+967770000014")
+	if captain.Role != "captain" {
+		t.Fatal("Captain login did not issue Captain role")
+	}
+	captainRead := func(method, path, context, operation string, cookies []*http.Cookie) *httptest.ResponseRecorder {
+		r := browserTestRequest(method, path, captainOrigin, "")
+		if context != "" {
+			r.Header.Set("X-Session-Context", context)
+		}
+		if operation != "" {
+			r.Header.Set(ownerOperationHeader, operation)
+		}
+		for _, cookie := range cookies {
+			r.AddCookie(cookie)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w
+	}
+	var captainState browserState
+	if w := captainRead("GET", BrowserSessionPath, "", "", captainCookies); w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &captainState) != nil || captainState.FamilyID == nil {
+		t.Fatal("Captain family missing", w.Code)
+	}
+	captainContext := "captain:" + captain.ActorID + ":" + *captainState.FamilyID
+	if w := captainRead("POST", BrowserOwnerGrantPath, captainContext, "listCurrentCustomerCarts", captainCookies); w.Code != 403 {
+		t.Fatal("Captain received Customer grant", w.Code)
+	}
+	var captainGrant struct{ Grant string }
+	if w := captainRead("POST", BrowserOwnerGrantPath, captainContext, "getCurrentCaptainStanding", captainCookies); w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &captainGrant) != nil || captainGrant.Grant == "" {
+		t.Fatal("Captain grant missing", w.Code)
+	}
+	resolveCaptain := func() *httptest.ResponseRecorder {
+		r := httptest.NewRequest("GET", OwnerGrantReadPath, nil)
+		r.Header.Set(ownerOperationHeader, "getCurrentCaptainStanding")
+		r.Header.Set("Authorization", "Bearer "+captainGrant.Grant)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w
+	}
+	if w := resolveCaptain(); w.Code != 200 || !strings.Contains(w.Body.String(), captain.ActorID) {
+		t.Fatal("Captain grant did not resolve", w.Code)
+	}
+	if w := captainRead("DELETE", BrowserSessionPath, captainContext, "", captainCookies); w.Code != 204 {
+		t.Fatal("Captain retirement failed", w.Code)
+	}
+	if w := resolveCaptain(); w.Code != 401 {
+		t.Fatal("Captain grant survived logout", w.Code)
+	}
 	first, p := login(browserTestOrigin, "+967770000011")
 	second, _ := login(browserTestOrigin, "+967770000012")
 	_, merchant := login(merchantOrigin, "+967770000013")
@@ -180,6 +251,9 @@ func testBrowserOwnerPostgres(t *testing.T) {
 	}
 	request := func(method, path, expected string, cookies []*http.Cookie) *httptest.ResponseRecorder {
 		r := browserTestRequest(method, path, browserTestOrigin, "")
+		if path == BrowserOwnerGrantPath {
+			r.Header.Set(ownerOperationHeader, "listCurrentCustomerCarts")
+		}
 		for _, c := range cookies {
 			r.AddCookie(c)
 		}
@@ -193,7 +267,7 @@ func testBrowserOwnerPostgres(t *testing.T) {
 	if w := request("GET", BrowserSessionPath, "", first); w.Code != 200 || !strings.Contains(w.Body.String(), p.ActorID) {
 		t.Fatal("reload denied", w.Code)
 	}
-	const grantPath = BrowserCartGrantPath
+	const grantPath = BrowserOwnerGrantPath
 	var firstState browserState
 	if err := json.Unmarshal(request("GET", BrowserSessionPath, "", first).Body.Bytes(), &firstState); err != nil || firstState.FamilyID == nil {
 		t.Fatal("grant source has no family")
@@ -211,6 +285,9 @@ func testBrowserOwnerPostgres(t *testing.T) {
 	}
 	resolve := func(handler http.Handler, path, token string, browser bool) *httptest.ResponseRecorder {
 		r := httptest.NewRequest("GET", path, nil)
+		if path == OwnerGrantReadPath {
+			r.Header.Set(ownerOperationHeader, "listCurrentCustomerCarts")
+		}
 		if browser {
 			r.Header.Set("Origin", browserTestOrigin)
 		}
@@ -219,10 +296,18 @@ func testBrowserOwnerPostgres(t *testing.T) {
 		handler.ServeHTTP(w, r)
 		return w
 	}
-	if w := resolve(h, CartGrantReadPath, grant.Grant, false); w.Code != 200 || !strings.Contains(w.Body.String(), p.ActorID) {
+	if w := resolve(h, OwnerGrantReadPath, grant.Grant, false); w.Code != 200 || !strings.Contains(w.Body.String(), p.ActorID) {
 		t.Fatal("cart grant did not resolve its Customer", w.Code)
 	}
-	if w := resolve(h, CartGrantReadPath, grant.Grant, true); w.Code != 403 {
+	wrongPurpose := httptest.NewRequest("GET", OwnerGrantReadPath, nil)
+	wrongPurpose.Header.Set("Authorization", "Bearer "+grant.Grant)
+	wrongPurpose.Header.Set(ownerOperationHeader, "getCurrentCaptainStanding")
+	denied := httptest.NewRecorder()
+	h.ServeHTTP(denied, wrongPurpose)
+	if denied.Code != 401 {
+		t.Fatal("Customer grant crossed role and operation", denied.Code)
+	}
+	if w := resolve(h, OwnerGrantReadPath, grant.Grant, true); w.Code != 403 {
 		t.Fatal("browser entered peer transport", w.Code)
 	}
 	if w := resolve(NewHandler(NewVerifier(owner)), "/v1/sessions/current", grant.Grant, false); w.Code != 401 {
@@ -236,7 +321,7 @@ func testBrowserOwnerPostgres(t *testing.T) {
 	if w.Code != 200 {
 		t.Fatal("renew denied", w.Code)
 	}
-	if w := resolve(h, CartGrantReadPath, grant.Grant, false); w.Code != 401 {
+	if w := resolve(h, OwnerGrantReadPath, grant.Grant, false); w.Code != 401 {
 		t.Fatal("cart grant survived access rotation", w.Code)
 	}
 	rotated := w.Result().Cookies()
@@ -308,5 +393,39 @@ func testBrowserOwnerPostgres(t *testing.T) {
 	w = request("GET", BrowserSessionPath, "", next.Result().Cookies())
 	if w.Code != 200 || !strings.Contains(w.Body.String(), "\"session\":null") {
 		t.Fatal("replacement credentials survived recovery", w.Code)
+	}
+}
+
+func TestOwnerGrantPreflightRequiresExactSelectorAndFamily(t *testing.T) {
+	h, err := NewBrowserSessionHandler(&customerPhoneHandler{owner: &PostgresReader{}, browserOrigins: map[string]struct{}{browserTestOrigin: {}}}, nil, browserTestOwner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		fields string
+		status int
+	}{
+		{"x-bthwani-session,x-bthwani-owner-operation,x-session-context", 204},
+		{"x-bthwani-session,x-session-context", 403},
+		{"x-bthwani-session,x-bthwani-owner-operation", 403},
+		{"x-bthwani-session,x-bthwani-owner-operation,x-session-context,authorization", 403},
+	} {
+		r := browserTestRequest("OPTIONS", BrowserOwnerGrantPath, browserTestOrigin, "")
+		r.Header.Del("X-Bthwani-Session")
+		r.Header.Set("Access-Control-Request-Method", "POST")
+		r.Header.Set("Access-Control-Request-Headers", tc.fields)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != tc.status {
+			t.Fatal(tc.fields, w.Code)
+		}
+	}
+	r := browserTestRequest("POST", BrowserOwnerGrantPath, browserTestOrigin, "")
+	r.Header.Set(ownerOperationHeader, "getCurrentCaptainStanding")
+	r.Header.Set("X-Session-Context", "customer:a:12345678-1234-4234-8234-123456789abc")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != 403 {
+		t.Fatal("Customer origin admitted Captain standing purpose", w.Code)
 	}
 }

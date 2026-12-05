@@ -541,7 +541,7 @@ test("browser cart grant admits only the exact contracted owner refusal", async 
         assert.equal(options.method, "POST");
         assert.equal(options.headers["X-Session-Context"], "customer:" + session.actorId + ":" + familyId);
         return response(body, status);
-      }, () => rejectsAs(() => client.authorizeCart(signal, { actorId: session.actorId, familyId }), expectedStatus, expectedCode));
+      }, () => rejectsAs(() => client.authorizeOwner(signal, { actorId: session.actorId, familyId }, "listCurrentCustomerCarts"), expectedStatus, expectedCode));
       assert.equal(calls, 2);
     }
   } finally {
@@ -559,7 +559,7 @@ test("browser family commands capture the initiating context before waiting for 
   const session = principal();
   const signal = new AbortController().signal;
   const client = createBrowserIdentitySession("http://identity.bthwani.localhost:3211", "customer");
-  for (const operation of ["observe", "renew", "leave", "authorizeCart"]) {
+  for (const operation of ["observe", "renew", "leave", "authorizeOwner"]) {
     const expected = { actorId: session.actorId, familyId };
     let calls = 0;
     await withFetch(async (_url, options) => {
@@ -567,7 +567,7 @@ test("browser family commands capture the initiating context before waiting for 
       assert.equal(options.method, "GET");
       expected.familyId = otherFamily;
       return response({ enabled: true, session, familyId: otherFamily, renewalRequired: true });
-    }, () => rejectsAs(() => client[operation](signal, expected), 409, "SESSION_CONTEXT_CHANGED"));
+    }, () => rejectsAs(() => client[operation](signal, expected, ...(operation === "authorizeOwner" ? ["listCurrentCustomerCarts"] : [])), 409, "SESSION_CONTEXT_CHANGED"));
     assert.equal(calls, 1);
   }
 });
@@ -587,7 +587,7 @@ test("browser grant receipts cannot extend the observed family or thirty-second 
     const receipt = { grant, expiresAt: new Date(now + grantMs).toISOString() };
     await withFetch(async (_url, options) => options.method === "GET"
       ? response({ enabled: true, session, familyId, renewalRequired: false }) : response(receipt), async () => {
-      const call = () => client.authorizeCart(signal, { actorId: session.actorId, familyId });
+      const call = () => client.authorizeOwner(signal, { actorId: session.actorId, familyId }, "listCurrentCustomerCarts");
       if (valid) assert.deepEqual(await call(), { grant, expiresAt: now + grantMs });
       else await rejectsAs(call, 502, "OWNER_RESPONSE_INVALID");
     });
@@ -2433,4 +2433,17 @@ test("rotation publishes only the earliest owner access deadline and preserves a
     assert.equal(committed, 1);
     assert.deepEqual(calls, ["GET", "POST", "GET"]);
   }
+});
+
+test("owner grant refuses missing, foreign-role and unknown operation before any transport", async t => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "location");
+  Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: "http://captain.bthwani.localhost:8083" } });
+  t.after(() => previous ? Object.defineProperty(globalThis, "location", previous) : Reflect.deleteProperty(globalThis, "location"));
+  const client = createBrowserIdentitySession("http://identity.bthwani.localhost:3211", "captain");
+  const context = { actorId: "captain-a", familyId: "12345678-1234-4234-8234-123456789abc" };
+  await withFetch(async () => assert.fail("invalid operation dispatched"), async () => {
+    for (const operation of [undefined, null, "getCurrentCustomerCart", "unknown", {}]) {
+      await rejectsAs(() => client.authorizeOwner(new AbortController().signal, context, operation), 400, "INVALID_REQUEST");
+    }
+  });
 });

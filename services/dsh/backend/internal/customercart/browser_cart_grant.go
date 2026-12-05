@@ -10,7 +10,7 @@ import (
 type browserCartOperation string
 
 const (
-	directoryGrant    browserCartOperation = ""
+	directoryGrant    browserCartOperation = "listCurrentCustomerCarts"
 	detailGrant       browserCartOperation = "getCurrentCustomerCart"
 	estimateGrant     browserCartOperation = "estimateCurrentCustomerCartMerchandise"
 	replaceGrant      browserCartOperation = "replaceCurrentCustomerCart"
@@ -25,12 +25,12 @@ type browserCartCredential struct {
 	token     string
 }
 type browserCartResolver interface {
-	ResolveBrowserCartGrant(context.Context, string, string) (identityaccess.VerifiedActor, error)
+	ResolveBrowserOwnerGrant(context.Context, string, string) (identityaccess.VerifiedActor, error)
 }
 
 func browserCartRequest(method string, operation browserCartOperation, handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if token, ok := identityaccess.BrowserCartGrant(r.Header); ok && r.Method == method {
+		if token, ok := identityaccess.BrowserOwnerGrant(r.Header); ok && r.Method == method {
 			// Only the matched owner route chooses the authenticated purpose.
 			ctx := context.WithValue(r.Context(), browserCartContext{}, browserCartCredential{operation, token})
 			r = r.WithContext(ctx)

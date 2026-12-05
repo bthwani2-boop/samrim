@@ -1,6 +1,6 @@
 // GENERATED - do not edit. Run: node tools/dev/generate-openapi-operations.mjs
 // Owner contract is services/identity/contracts/openapi/identity.openapi.yaml.
-// Normalized OpenAPI SHA-256: 75b8ff1ef7a7c450eecf60fbc5d2858cca220f5b57234d2684405f52f81f27bf
+// Normalized OpenAPI SHA-256: db6ddae5e7d48a786db3ad9e982505dccfddee9246eb87b4b6040a9c38a50aa8
 // DTO and runtime validation remain the owner's responsibility.
 export const identityOperations = {
   admitVerifiedCurrentCustomerAsMerchant: { method: "POST", path: "/v1/actors/me/merchant-role" },
@@ -16,11 +16,11 @@ export const identityOperations = {
   getEffectiveOperatorPermission: { method: "GET", path: "/v1/operators/me/permissions/{permission}" },
   getIdentityDevelopmentHealth: { method: "GET", path: "/health" },
   getVerifiedIdentitySession: { method: "GET", path: "/v1/sessions/current" },
-  issueBrowserCustomerCartGrant: { method: "POST", path: "/v1/browser/sessions/customer-cart-grant" },
+  issueBrowserOwnerGrant: { method: "POST", path: "/v1/browser/sessions/owner-grant" },
   issueCustomerPhoneChallenge: { method: "POST", path: "/v1/customer-auth/phone-challenges" },
   manageOriginalOperatorPermission: { method: "PATCH", path: "/v1/operators/{actorId}/permissions/{permission}" },
   renewBrowserSession: { method: "POST", path: "/v1/browser/sessions/refresh" },
-  resolveBrowserCustomerCartGrant: { method: "GET", path: "/v1/internal/browser/customer-cart-session" },
+  resolveBrowserOwnerGrant: { method: "GET", path: "/v1/internal/browser/owner-session" },
   resumeApprovedCaptainRoleSession: { method: "POST", path: "/v1/actors/me/captain-session" },
   resumeVerifiedCurrentCustomerMerchantSession: { method: "POST", path: "/v1/actors/me/merchant-session" },
   reviewOriginalOperatorPermissions: { method: "GET", path: "/v1/operators/{actorId}/permissions" },

@@ -6,7 +6,7 @@ export { captainInterestFilterQuery, captainPhoneTypes, captainVehicleTypes, isO
 export type { CaptainApplicationStatus, CaptainStanding } from "./captain-standing.ts";
 // DSH-owned Captain eligibility and application transport. No client-side role grant.
 export {
-  CaptainStandingError, captainStandingFrom, readApprovedCaptainStanding,
+  CaptainStandingError, captainStandingFrom, readApprovedCaptainStanding, readBrowserCaptainStanding,
   readCaptainApplication, requestCaptainApplication,
 } from "./captain-standing.ts";
 export type { MerchantCatalogImportChange, MerchantCatalogImportOutcome, MerchantCatalogImportResult, MerchantCatalogImportRow } from "./catalog-import.ts";

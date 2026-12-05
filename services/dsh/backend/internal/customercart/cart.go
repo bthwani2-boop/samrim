@@ -135,7 +135,7 @@ func (h *Handler) actor(ctx context.Context, token string) (string, int) {
 		if !ok {
 			return "", http.StatusServiceUnavailable
 		}
-		return customerActor(owner.ResolveBrowserCartGrant(ctx, token, string(grant.operation)))
+		return customerActor(owner.ResolveBrowserOwnerGrant(ctx, token, string(grant.operation)))
 	}
 	subject, err := h.identity.ResolveCurrentSession(ctx, token)
 	return customerActor(subject, err)

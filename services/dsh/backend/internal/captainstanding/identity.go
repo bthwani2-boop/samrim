@@ -71,3 +71,14 @@ func mapPermissionError(err error) error {
 	}
 	return ownerIdentityError(err)
 }
+
+func (a *IdentityAdapter) ResolveStandingGrant(ctx context.Context, grant string) (Actor, error) {
+	if a == nil || a.client == nil {
+		return Actor{}, ErrOwnerUnavailable
+	}
+	actor, err := a.client.ResolveBrowserOwnerGrant(ctx, grant, "getCurrentCaptainStanding")
+	if err != nil {
+		return Actor{}, ownerIdentityError(err)
+	}
+	return Actor{ID: actor.Subject, Role: roleString(actor.Role)}, nil
+}

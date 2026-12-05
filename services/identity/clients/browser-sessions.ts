@@ -1,7 +1,8 @@
 import { encodeFamilyContext } from "./persistent-sessions.ts";
 import { issueCustomerPhoneChallenge, normalizeYemeniMobile, validatePhoneProof } from "./phone-challenge.ts";
 import {
-  type BrowserCartOperation, type BrowserIdentityRole, browserRoleOrigin, browserSessionOwnerRequest, exactKeys,
+  type BrowserIdentityRole,
+  type BrowserOwnerOperation, browserOwnerOperationRole, browserRoleOrigin, browserSessionOwnerRequest, exactKeys,
   IdentityClientError, isIdentityActorId, sessionExpiryMilliseconds, sessionFrom,
 } from "./transport.ts";
 import type { VerifiedIdentitySession } from "./types.ts";
@@ -116,12 +117,13 @@ export function createBrowserIdentitySession(baseUrl: string, role: BrowserIdent
 
   return {
     configured,
-    async authorizeCart(signal: AbortSignal, expected: BrowserFamily, operation?: BrowserCartOperation) {
+    async authorizeOwner(signal: AbortSignal, expected: BrowserFamily, operation: BrowserOwnerOperation) {
+      if (browserOwnerOperationRole(operation) !== role) throw invalidRequest();
       const family = captureFamily(expected);
       return serial(signal, async () => {
         const state = await observe(signal, family);
-        if (role !== "customer" || !state.enabled || !state.session) throw changed();
-        const receipt = await browserSessionOwnerRequest(baseUrl, role, "issueBrowserCustomerCartGrant", signal, undefined, context(family), operation);
+        if (!state.enabled || !state.session) throw changed();
+        const receipt = await browserSessionOwnerRequest(baseUrl, role, "issueBrowserOwnerGrant", signal, undefined, context(family), operation);
         return grantFrom(receipt, state.session);
       });
     },

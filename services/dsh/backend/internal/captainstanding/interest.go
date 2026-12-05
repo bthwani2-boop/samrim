@@ -132,7 +132,7 @@ func (s *InterestService) authorizeOperator(ctx context.Context, bearer string) 
 	if s == nil || s.repo == nil {
 		return Actor{}, ErrOwnerUnavailable
 	}
-	return authorizeActor(ctx, s.identity, bearer, "operator", "")
+	return authorizeActor(ctx, s.identity, bearer, "operator", "", "")
 }
 
 func (filter InterestFilter) valid() bool {
@@ -157,7 +157,7 @@ func (s *InterestService) List(ctx context.Context, bearer string, filter Intere
 		return InterestPage{}, err
 	}
 	page, err := s.repo.List(ctx, filter)
-	if authorityErr := confirmAuthority(ctx, s.identity, bearer, actor, false); authorityErr != nil {
+	if authorityErr := confirmAuthority(ctx, s.identity, bearer, actor, false, ""); authorityErr != nil {
 		return InterestPage{}, authorityErr
 	}
 	if err != nil {
@@ -186,7 +186,7 @@ func (s *InterestService) MarkContacted(ctx context.Context, bearer string, id i
 		return Interest{}, err
 	}
 	row, err := s.repo.MarkContacted(ctx, id, actor.ID)
-	if authorityErr := confirmAuthority(ctx, s.identity, bearer, actor, true); authorityErr != nil {
+	if authorityErr := confirmAuthority(ctx, s.identity, bearer, actor, true, ""); authorityErr != nil {
 		return Interest{}, authorityErr
 	}
 	if err != nil {

@@ -29,10 +29,10 @@ const (
 
 // IdentitySessionHTTP reads current decisions directly from the Identity owner.
 type IdentitySessionHTTP struct {
-	endpoint          string
-	cartGrantEndpoint string
-	permissionBase    string
-	client            *http.Client
+	endpoint           string
+	ownerGrantEndpoint string
+	permissionBase     string
+	client             *http.Client
 }
 
 func NewIdentitySessionHTTP(baseURL string) (*IdentitySessionHTTP, error) {
@@ -54,13 +54,13 @@ func NewIdentitySessionHTTP(baseURL string) (*IdentitySessionHTTP, error) {
 	}
 	root.Path = "/v1/sessions/current"
 	endpoint := root.String()
-	root.Path = "/v1/internal/browser/customer-cart-session"
-	cartGrantEndpoint := root.String()
+	root.Path = "/v1/internal/browser/owner-session"
+	ownerGrantEndpoint := root.String()
 	root.Path = "/v1/operators/me/permissions/"
 	return &IdentitySessionHTTP{
-		endpoint:          endpoint,
-		cartGrantEndpoint: cartGrantEndpoint,
-		permissionBase:    root.String(),
+		endpoint:           endpoint,
+		ownerGrantEndpoint: ownerGrantEndpoint,
+		permissionBase:     root.String(),
 		client: &http.Client{
 			// Owner credentials never transit ambient proxies or redirects.
 			Transport: &http.Transport{
@@ -118,7 +118,7 @@ func Bearer(headers http.Header) (string, bool) {
 }
 
 // The resource owner selects whether a matched operation accepts this credential.
-func BrowserCartGrant(headers http.Header) (string, bool) {
+func BrowserOwnerGrant(headers http.Header) (string, bool) {
 	values := headers.Values("Authorization")
 	if len(values) != 1 {
 		return "", false
@@ -210,7 +210,7 @@ func (identity *IdentitySessionHTTP) readDecision(ctx context.Context, endpoint,
 	request.Header.Set("Accept-Encoding", "identity")
 	request.Header.Set("Cache-Control", "no-store")
 	if cartOperation != "" {
-		request.Header.Set("X-Bthwani-Cart-Operation", cartOperation)
+		request.Header.Set("X-Bthwani-Owner-Operation", cartOperation)
 	}
 	response, err := identity.client.Do(request)
 	if err != nil {
@@ -277,21 +277,32 @@ func (identity *IdentitySessionHTTP) ResolveCurrentSession(ctx context.Context, 
 	return VerifiedActor{Subject: reply.ActorID, Role: role}, nil
 }
 
-func (identity *IdentitySessionHTTP) ResolveBrowserCartGrant(ctx context.Context, token, operation string) (VerifiedActor, error) {
-	if identity == nil || identity.client == nil || identity.cartGrantEndpoint == "" {
+func (identity *IdentitySessionHTTP) ResolveBrowserOwnerGrant(ctx context.Context, token, operation string) (VerifiedActor, error) {
+	if identity == nil || identity.client == nil || identity.ownerGrantEndpoint == "" {
 		return VerifiedActor{}, ErrIdentityUnavailable
+	}
+	var expected string
+	var role ActorRole
+	switch operation {
+	case "listCurrentCustomerCarts", "getCurrentCustomerCart", "estimateCurrentCustomerCartMerchandise", "replaceCurrentCustomerCart",
+		"listCurrentCustomerCheckoutIntents", "readCurrentCustomerCheckoutIntent", "recordCurrentCustomerCheckoutIntent":
+		expected, role = "customer", CustomerRole
+	case "getCurrentCaptainStanding":
+		expected, role = "captain", CaptainRole
+	default:
+		return VerifiedActor{}, ErrUnauthorized
 	}
 	if !validTokenSize(token, 68) {
 		return VerifiedActor{}, ErrUnauthorized
 	}
 	var reply sessionReply
-	if err := identity.readDecision(ctx, identity.cartGrantEndpoint, token, operation, &reply, false); err != nil {
+	if err := identity.readDecision(ctx, identity.ownerGrantEndpoint, token, operation, &reply, false); err != nil {
 		return VerifiedActor{}, err
 	}
-	if !ValidActorID(reply.ActorID) || reply.Role != "customer" || !reply.SessionExpiresAt.After(time.Now()) {
+	if !ValidActorID(reply.ActorID) || reply.Role != expected || !reply.SessionExpiresAt.After(time.Now()) {
 		return VerifiedActor{}, ErrIdentityUnavailable
 	}
-	return VerifiedActor{Subject: reply.ActorID, Role: CustomerRole}, nil
+	return VerifiedActor{Subject: reply.ActorID, Role: role}, nil
 }
 
 // RequireOperatorPermission asks the owner for an explicit current DSH grant

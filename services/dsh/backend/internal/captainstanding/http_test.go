@@ -1,10 +1,13 @@
 package captainstanding
 
 import (
+	"encoding/base64"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/testfixture"
 )
@@ -192,6 +195,61 @@ func TestCaptainPrivateTransportRejectsAmbiguousCredentialsAndBody(t *testing.T)
 			h.ServeHTTP(w, r)
 			if w.Code != tc.want || strings.Contains(w.Body.String(), "APPROVED") || repo.changes != 0 {
 				t.Fatalf("unexpected admission or disclosure: %d %s", w.Code, w.Body)
+			}
+		})
+	}
+}
+
+func TestBrowserCaptainStandingUsesOnlyMatchedGrantAndRechecksAuthority(t *testing.T) {
+	token := base64.RawURLEncoding.EncodeToString(make([]byte, 68))
+	for _, tc := range []struct {
+		name, role, path string
+		denyAfter        bool
+		status, calls    int
+	}{
+		{"approved", "captain", CaptainStandingPath, false, 200, 2},
+		{"revoked during read", "captain", CaptainStandingPath, true, 401, 2},
+		{"wrong role", "customer", CaptainStandingPath, false, 503, 1},
+		{"customer eligibility", "captain", CaptainEligibilityPath, false, 401, 0},
+		{"customer application", "captain", CaptainApplicationPath, false, 401, 0},
+		{"operator listing", "captain", OperatorCaptainsPath, false, 401, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			owner := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				if r.Method != "GET" || r.URL.Path != "/v1/internal/browser/owner-session" ||
+					r.Header.Get("X-Bthwani-Owner-Operation") != "getCurrentCaptainStanding" ||
+					r.Header.Get("Authorization") != "Bearer "+token || r.Header.Get("Cookie") != "" {
+					t.Error("incorrect owner grant transport")
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("Cache-Control", "no-store")
+				if tc.denyAfter && calls == 2 {
+					w.Header().Set("WWW-Authenticate", "Bearer realm=\"identity\"")
+					w.WriteHeader(401)
+					fmt.Fprint(w, "{\"error\":\"UNAUTHORIZED\"}")
+					return
+				}
+				fmt.Fprintf(w, "{\"actorId\":\"captain-a\",\"role\":%q,\"sessionExpiresAt\":%q}", tc.role, time.Now().Add(time.Minute).UTC().Format(time.RFC3339Nano))
+			}))
+			defer owner.Close()
+			adapter, err := NewIdentityAdapter(owner.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			handler := NewHTTPHandler(NewService(adapter, &fakeStandingRepository{standing: Standing{ActorID: "captain-a", Status: Approved, Version: 1}}))
+			r := httptest.NewRequest("GET", tc.path, nil)
+			r.Header.Set("Authorization", "Bearer "+token)
+			// A hostile browser cannot select an alternate grant purpose.
+			r.Header.Set("X-Bthwani-Owner-Operation", "listCurrentCustomerCarts")
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, r)
+			if w.Code != tc.status || calls != tc.calls {
+				t.Fatalf("status=%d calls=%d body=%s", w.Code, calls, w.Body.String())
+			}
+			if tc.status != 200 && strings.Contains(w.Body.String(), "captain-a") {
+				t.Fatal("private actor escaped")
 			}
 		})
 	}

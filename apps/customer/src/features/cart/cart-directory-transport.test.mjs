@@ -166,7 +166,7 @@ test("isolated Customer login and directory use Identity and DSH directly with o
       assert.equal(init.credentials, "include");
       return json(state());
     }
-    if (url === identity + "/v1/browser/sessions/customer-cart-grant") {
+    if (url === identity + "/v1/browser/sessions/owner-grant") {
       assert.equal(init.headers["X-Session-Context"], "customer:" + actorId + ":" + installed);
       return json({ grant, expiresAt: new Date(Date.now() + 15_000).toISOString() });
     }

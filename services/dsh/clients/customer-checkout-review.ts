@@ -4,7 +4,7 @@ import { type DeliveryServiceability, type DistanceFeeEstimate, isCustomerAddres
 import { type CustomerCartMerchandiseEstimate, parseCustomerCartMerchandiseEstimate } from "./customer-cart.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { exactOwnerKeys, ownerList, ownerRecord } from "./owner-data.ts";
-import { browserCartOwnerRequest, privateOwnerRequest } from "./private-owner-request.ts";
+import { browserOwnerRequest, privateOwnerRequest } from "./private-owner-request.ts";
 
 // Owner wire budget includes maximum escaped recipient and delivery text.
 export const customerCheckoutReviewMaxBytes = 8 * 1024;
@@ -296,10 +296,10 @@ export function createBrowserCustomerCheckoutIntents(identityOrigin: string, ori
     const route = dshOperations[operation];
     const path = route.path.replace("{storeID}", store).replace("{operationID}", operationId ?? "") +
       (after === undefined ? "" : "?after=" + encodeURIComponent(after));
-    const { grant } = await identity.authorizeCart(signal, session, operation);
+    const { grant } = await identity.authorizeOwner(signal, session, operation);
     signal.throwIfAborted();
     dispatch?.();
-    return browserCartOwnerRequest(origin, path, grant, route.method, submitted, signal,
+    return browserOwnerRequest(origin, path, grant, route.method, submitted, signal,
       operation === "listCurrentCustomerCheckoutIntents" ? customerCheckoutIntentPageMaxBytes : 4096);
   }
   return {

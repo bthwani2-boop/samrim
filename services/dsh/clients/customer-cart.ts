@@ -3,7 +3,7 @@ import { type BrowserIdentitySession, createBrowserIdentitySession, isIdentityAc
 import { DshPublicError, isIsolatedDshOrigin, isPublicId } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { exactOwnerKeys, ownerList, ownerRecord } from "./owner-data.ts";
-import { browserCartOwnerRequest, privateOwnerRequest } from "./private-owner-request.ts";
+import { browserOwnerRequest, privateOwnerRequest } from "./private-owner-request.ts";
 
 export interface CustomerCartLine {
   offerId: string;
@@ -213,7 +213,7 @@ async function cartRequest(origin: string, bearer: string, storeId: string, expe
     // representation budget and its existing error type for app consumers.
     const verb = method === "PUT" ? "PUT" : "GET";
     body = browser
-      ? await browserCartOwnerRequest(origin, path, bearer, verb, command, signal, 65536)
+      ? await browserOwnerRequest(origin, path, bearer, verb, command, signal, 65536)
       : await privateOwnerRequest(origin, path, bearer, verb, command, signal, [200], 65536);
   } catch (error) {
     if (!(error instanceof DshPublicError)) {
@@ -277,15 +277,15 @@ export function createBrowserCustomerCart(identityOrigin: string, origin: string
   const identity = createBrowserIdentitySession(identityOrigin, "customer");
   return {
     async read(store: string, signal: AbortSignal) {
-      const { grant } = await identity.authorizeCart(signal, session, "getCurrentCustomerCart");
+      const { grant } = await identity.authorizeOwner(signal, session, "getCurrentCustomerCart");
       return cartRequest(origin, grant, store, session.actorId, "GET", signal, undefined, undefined, true) as Promise<CustomerCart>;
     },
     async estimate(store: string, version: number, signal: AbortSignal) {
-      const { grant } = await identity.authorizeCart(signal, session, "estimateCurrentCustomerCartMerchandise");
+      const { grant } = await identity.authorizeOwner(signal, session, "estimateCurrentCustomerCartMerchandise");
       return cartRequest(origin, grant, store, session.actorId, "ESTIMATE", signal, undefined, version, true) as Promise<CustomerCartMerchandiseEstimate>;
     },
     async replace(store: string, change: CustomerCartChange, signal: AbortSignal, dispatch: () => void) {
-      const { grant } = await identity.authorizeCart(signal, session, "replaceCurrentCustomerCart");
+      const { grant } = await identity.authorizeOwner(signal, session, "replaceCurrentCustomerCart");
       signal.throwIfAborted();
       dispatch();
       return cartRequest(origin, grant, store, session.actorId, "PUT", signal, change, undefined, true) as Promise<CustomerCartResult>;

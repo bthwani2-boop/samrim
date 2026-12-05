@@ -13,6 +13,7 @@ and WLT owns financial authority. See the [owner guide](../README.md) and
 | `phone-challenge.ts` | Canonical Yemeni mobile input and owner challenge/verification |
 | `sessions.ts` | Current verified session read and revocation |
 | `persistent-sessions.ts` | Family establishment, rotation, revocation and verified credential handoff |
+| `browser-sessions.ts` | Browser family observation, renewal, revocation and exact owner-operation grants |
 | `role-admission.ts` | Customer-bound Merchant/Captain admission and re-entry |
 | `operator-permissions.ts` | Original Operator permission read and versioned command |
 | `transport.ts` | Credential/origin admission, request deadline, bounded stream and stable error classification |
@@ -34,6 +35,10 @@ owner CSRF marker on generated browser operations. It never transports a
 Native Web Locks serialize all credential changes until bounded settlement;
 a retired view cannot publish the result. The SDK does not retry unknown
 mutations, and the owner alone manages cookies and durable families.
+For a direct DSH operation use the current browser family and the exact
+operation ID with `authorizeOwner`. The grant is valid for at most 30 seconds,
+is scoped to that destination, role and operation, and is invalidated by
+access rotation or revocation. Do not store it or use it as a native bearer.
 The configured URL must match its serialized origin, optionally followed by
 one root slash. Normalized aliases are rejected before dispatch. Operation
 paths use literal ASCII segments; query strings, fragments, dot segments,

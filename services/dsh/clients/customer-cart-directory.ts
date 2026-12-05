@@ -79,7 +79,7 @@ export async function listBrowserCustomerCarts(
   const initialExpiry = identitySessionExpiryMilliseconds(session.sessionExpiresAt);
   if (initialExpiry === null || initialExpiry <= Date.now()) throw new DshPublicError(401, "UNAUTHORIZED");
   const identity = createBrowserIdentitySession(identityOrigin, "customer");
-  const { grant, expiresAt: grantExpiry } = await identity.authorizeCart(signal, session);
+  const { grant, expiresAt: grantExpiry } = await identity.authorizeOwner(signal, session, "listCurrentCustomerCarts");
   signal.throwIfAborted();
   let value: CustomerCartDirectory | undefined;
   try {

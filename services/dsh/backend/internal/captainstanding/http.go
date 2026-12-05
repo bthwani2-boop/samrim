@@ -160,6 +160,13 @@ func (h *HTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	bearer, ok := identityaccess.Bearer(r.Header)
+	operation := ""
+	if !ok && r.URL.Path == CaptainStandingPath && expectedMethod == http.MethodGet {
+		bearer, ok = identityaccess.BrowserOwnerGrant(r.Header)
+		if ok {
+			operation = "getCurrentCaptainStanding"
+		}
+	}
 	if !ok {
 		errorReply(w, ErrUnauthorized)
 		return
@@ -189,7 +196,7 @@ func (h *HTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		} else if operatorID != "" {
 			standing, err = h.service.ReadForOperator(ctx, bearer, operatorID)
 		} else {
-			standing, err = h.service.ReadSelf(ctx, bearer, role)
+			standing, err = h.service.readSelf(ctx, bearer, role, operation)
 		}
 	case http.MethodPost:
 		standing, err = h.service.Apply(ctx, bearer)

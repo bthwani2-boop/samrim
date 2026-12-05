@@ -3,9 +3,10 @@ paths:
     get:
       operationId: getCurrentCaptainStanding
       summary: Current Identity Captain's approved operational standing
-      description: DSH independently verifies the current Identity Captain bearer and reads its own current standing. Missing, suspended, or revoked operational eligibility never appears as approved.
+      description: DSH independently verifies the current Identity Captain bearer or operation-bound browser grant and reads its own current standing. Missing, suspended, or revoked operational eligibility never appears as approved.
       security:
         - OpaqueSession: []
+        - BrowserOwnerGrant: []
       responses:
         '200':
           description: Current approved DSH Captain standing

@@ -11,7 +11,7 @@ paths:
         authorization.
       security:
         - OpaqueSession: []
-        - BrowserCartGrant: []
+        - BrowserOwnerGrant: []
       parameters:
         - name: after
           in: query
@@ -38,7 +38,7 @@ paths:
       description: Authenticated Customer only; never accepts actorId from caller. Lines are advisory current Offer previews, not an Order, stock reservation, payable quote or WLT effect. Rechecks Identity after database read.
       security:
         - OpaqueSession: []
-        - BrowserCartGrant: []
+        - BrowserOwnerGrant: []
       parameters:
         - name: storeID
           in: path
@@ -71,7 +71,7 @@ paths:
         operation identity; never assume a paid or confirmed Order.
       security:
         - OpaqueSession: []
-        - BrowserCartGrant: []
+        - BrowserOwnerGrant: []
       parameters:
         - name: storeID
           in: path
@@ -105,7 +105,7 @@ paths:
       description: Read-only, non-payable merchandise-only estimate. Verifies Customer Identity before and after a repeatable-read DSH Cart/Offer snapshot. Rejects stale Cart versions, unavailable offers and overflowing whole-YER amounts. Does not include delivery, serviceability, fulfillment, fees, promotions or WLT authorization, and never confirms an Order or holds stock.
       security:
         - OpaqueSession: []
-        - BrowserCartGrant: []
+        - BrowserOwnerGrant: []
       parameters:
         - name: storeID
           in: path
@@ -190,7 +190,7 @@ paths:
         authority is returned. Current Customer authority is checked again before reply.
       security:
         - OpaqueSession: []
-        - BrowserCartGrant: []
+        - BrowserOwnerGrant: []
       parameters:
         - name: storeID
           in: path
@@ -239,7 +239,7 @@ paths:
         The same 8192-byte UTF-8 JSON representation limit applies as for review.
       security:
         - OpaqueSession: []
-        - BrowserCartGrant: []
+        - BrowserOwnerGrant: []
       requestBody:
         required: true
         content:
@@ -268,7 +268,7 @@ paths:
         This is historical intent evidence, not present checkout readiness or financial authority.
       security:
         - OpaqueSession: []
-        - BrowserCartGrant: []
+        - BrowserOwnerGrant: []
       responses:
         '200':
           description: Original immutable purchase intent receipt

@@ -50,8 +50,9 @@ const publicOperations = new Map(Object.entries({
 // operations retain the bearer compatibility floor.
 const browserAccess = ["Customer", "Merchant", "Captain"].map(role => ({ ["Browser" + role + "Access"]: [] }));
 const browserRefresh = ["Customer", "Merchant", "Captain"].map(role => ({ ["Browser" + role + "Refresh"]: [] }));
-const dshBrowserCartOperations = new Set([
+const dshBrowserOwnerOperations = new Set([
   ["GET", "/v1/carts", "listCurrentCustomerCarts"],
+  ["GET", "/v1/captains/me/standing", "getCurrentCaptainStanding"],
   ["GET", "/v1/carts/{storeID}", "getCurrentCustomerCart"],
   ["PUT", "/v1/carts/{storeID}", "replaceCurrentCustomerCart"],
   ["GET", "/v1/carts/{storeID}/merchandise-estimate", "estimateCurrentCustomerCartMerchandise"],
@@ -60,7 +61,7 @@ const dshBrowserCartOperations = new Set([
   ["POST", "/v1/carts/{storeID}/checkout-intents/{operationID}", "recordCurrentCustomerCheckoutIntent"],
 ].map(row => JSON.stringify(row)));
 const browserSecurity = new Map([
-  [JSON.stringify(["POST", "/v1/browser/sessions/customer-cart-grant", "issueBrowserCustomerCartGrant"]), [{ BrowserCustomerAccess: [] }]],
+  [JSON.stringify(["POST", "/v1/browser/sessions/owner-grant", "issueBrowserOwnerGrant"]), [{ BrowserCustomerAccess: [] }, { BrowserCaptainAccess: [] }]],
   [JSON.stringify(["GET", "/v1/browser/sessions/current", "getBrowserSession"]), [{}, ...browserAccess]],
   [JSON.stringify(["DELETE", "/v1/browser/sessions/current", "revokeBrowserSession"]), [...browserAccess, ...browserRefresh]],
   [JSON.stringify(["POST", "/v1/browser/sessions/refresh", "renewBrowserSession"]), browserRefresh],
@@ -170,16 +171,16 @@ function readOwnerContract(owner, base) {
       const verb = method.toUpperCase();
       const publicRoute = publicOperations.get(owner).has(JSON.stringify([verb, route, id]));
       const scopedBrowser = owner === "identity" ? browserSecurity.get(JSON.stringify([verb, route, id])) : undefined;
-      const cartGrant = owner === "identity" && verb === "GET" && route === "/v1/internal/browser/customer-cart-session" && id === "resolveBrowserCustomerCartGrant"
-        ? [{ BrowserCartGrant: [] }]
-        : owner === "dsh" && dshBrowserCartOperations.has(JSON.stringify([verb, route, id]))
-          ? [{ OpaqueSession: [] }, { BrowserCartGrant: [] }]
+      const ownerGrant = owner === "identity" && verb === "GET" && route === "/v1/internal/browser/owner-session" && id === "resolveBrowserOwnerGrant"
+        ? [{ BrowserOwnerGrant: [] }]
+        : owner === "dsh" && dshBrowserOwnerOperations.has(JSON.stringify([verb, route, id]))
+          ? [{ OpaqueSession: [] }, { BrowserOwnerGrant: [] }]
           : undefined;
-      if (cartGrant) {
-        const grant = main.components.securitySchemes.BrowserCartGrant;
-        assert.ok(grant?.type === "http" && grant.scheme === "bearer", "BrowserCartGrant must be HTTP bearer");
+      if (ownerGrant) {
+        const grant = main.components.securitySchemes.BrowserOwnerGrant;
+        assert.ok(grant?.type === "http" && grant.scheme === "bearer", "BrowserOwnerGrant must be HTTP bearer");
       }
-      assert.deepEqual(operation.security, scopedBrowser ?? cartGrant ?? (publicRoute ? [] : [{ OpaqueSession: [] }]), "Explicit owner security: " + id);
+      assert.deepEqual(operation.security, scopedBrowser ?? ownerGrant ?? (publicRoute ? [] : [{ OpaqueSession: [] }]), "Explicit owner security: " + id);
       if (scopedBrowser) for (const requirement of scopedBrowser) for (const name of Object.keys(requirement)) {
         const scheme = main.components.securitySchemes[name];
         const parts = /^Browser(Customer|Merchant|Captain)(Access|Refresh)$/.exec(name);

@@ -19,10 +19,10 @@ info:
     Native chunked or HTTP/2 streaming is allowed within the operation's
     byte limit. Other representations are rejected before owner access.
 paths:
-  /v1/browser/sessions/customer-cart-grant:
-    $ref: './paths/browser-sessions.yaml#/paths/~1v1~1browser~1sessions~1customer-cart-grant'
-  /v1/internal/browser/customer-cart-session:
-    $ref: './paths/browser-sessions.yaml#/paths/~1v1~1internal~1browser~1customer-cart-session'
+  /v1/browser/sessions/owner-grant:
+    $ref: './paths/browser-sessions.yaml#/paths/~1v1~1browser~1sessions~1owner-grant'
+  /v1/internal/browser/owner-session:
+    $ref: './paths/browser-sessions.yaml#/paths/~1v1~1internal~1browser~1owner-session'
   /v1/browser/sessions/phone-verification:
     $ref: './paths/browser-sessions.yaml#/paths/~1v1~1browser~1sessions~1phone-verification'
   /v1/browser/sessions/current:
@@ -69,10 +69,10 @@ paths:
     $ref: './paths/internal-actor-administration.yaml#/paths/~1v1~1operators~1{actorId}~1permissions~1{permission}'
 components:
   securitySchemes:
-    BrowserCartGrant:
+    BrowserOwnerGrant:
       type: http
       scheme: bearer
-      description: Identity-issued short-lived grant for one admitted DSH Customer cart operation.
+      description: Identity-issued short-lived grant for one admitted role-bound DSH operation.
     OpaqueSession:
       type: http
       scheme: bearer

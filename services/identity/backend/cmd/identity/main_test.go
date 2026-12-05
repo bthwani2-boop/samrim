@@ -21,10 +21,10 @@ func TestPrivateVerifierMountsOnlyCartGrantResolution(t *testing.T) {
 		grant        http.Handler
 		want         int
 	}{
-		{http.MethodGet, session.CartGrantReadPath, grant, 202},
-		{http.MethodGet, session.CartGrantReadPath, nil, 404},
-		{http.MethodPost, session.CartGrantReadPath, grant, 405},
-		{http.MethodPost, session.BrowserCartGrantPath, grant, 404},
+		{http.MethodGet, session.OwnerGrantReadPath, grant, 202},
+		{http.MethodGet, session.OwnerGrantReadPath, nil, 404},
+		{http.MethodPost, session.OwnerGrantReadPath, grant, 405},
+		{http.MethodPost, session.BrowserOwnerGrantPath, grant, 404},
 		{http.MethodGet, "/v1/sessions/current", grant, 204},
 	} {
 		reply := httptest.NewRecorder()

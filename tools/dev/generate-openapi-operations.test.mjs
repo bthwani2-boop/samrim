@@ -637,7 +637,7 @@ test("Identity owner contract preserves no-store and verified bearer challenge o
   const protectedMethods = {
     "/v1/sessions/current": "GET, DELETE",
     "/v1/browser/sessions/current": "GET, DELETE",
-    "/v1/internal/browser/customer-cart-session": "GET",
+    "/v1/internal/browser/owner-session": "GET",
     "/v1/sessions/persistent": "POST",
     "/v1/sessions/refresh": "POST, DELETE",
     "/v1/operators/me/permissions/{permission}": "GET",
@@ -652,7 +652,7 @@ test("Identity owner contract preserves no-store and verified bearer challenge o
           const cache = resolveHeader(response.headers?.["Cache-Control"]);
           if (cache?.required !== true || cache.schema?.const !== "no-store") gaps.push(operation.operationId + " " + status + " no-store");
         }
-        if (operation.security.some(requirement => Object.hasOwn(requirement, "OpaqueSession") || Object.hasOwn(requirement, "BrowserCartGrant")) && operation.responses["401"]) {
+        if (operation.security.some(requirement => Object.hasOwn(requirement, "OpaqueSession") || Object.hasOwn(requirement, "BrowserOwnerGrant")) && operation.responses["401"]) {
           const challenge = resolveHeader(operation.responses["401"].headers?.["WWW-Authenticate"]);
           if (challenge?.required !== true || challenge.schema?.const !== 'Bearer realm="identity"') gaps.push(operation.operationId + " bearer challenge");
         }
@@ -736,8 +736,8 @@ test("Identity cart grant contracts enumerate exact owner refusal codes", () => 
   const folder = path.join(root, "services", "identity", "contracts", "openapi");
   const { paths } = YAML.parse(readFileSync(path.join(folder, "paths", "browser-sessions.yaml"), "utf8"));
   const cases = [
-    [paths["/v1/browser/sessions/customer-cart-grant"].post, {400: "INVALID_REQUEST", 401: "UNAUTHORIZED", 403: "FORBIDDEN", 409: "SESSION_CONTEXT_CHANGED", 503: "OWNER_UNAVAILABLE"}],
-    [paths["/v1/internal/browser/customer-cart-session"].get, {400: "INVALID_REQUEST", 401: "UNAUTHORIZED", 403: "FORBIDDEN", 503: "OWNER_UNAVAILABLE"}],
+    [paths["/v1/browser/sessions/owner-grant"].post, {400: "INVALID_REQUEST", 401: "UNAUTHORIZED", 403: "FORBIDDEN", 409: "SESSION_CONTEXT_CHANGED", 503: "OWNER_UNAVAILABLE"}],
+    [paths["/v1/internal/browser/owner-session"].get, {400: "INVALID_REQUEST", 401: "UNAUTHORIZED", 403: "FORBIDDEN", 503: "OWNER_UNAVAILABLE"}],
   ];
   for (const [operation, errors] of cases) {
     assert.deepEqual(Object.keys(operation.responses).sort(), ["200", "405", ...Object.keys(errors)].sort());

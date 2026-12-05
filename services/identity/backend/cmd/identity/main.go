@@ -164,10 +164,10 @@ func runIdentity(verifyOnly bool) error {
 		routes.Handle(session.BrowserPhoneVerifyPath, browser)
 		routes.Handle(session.BrowserSessionPath, browser)
 		routes.Handle(session.BrowserRefreshPath, browser)
-		routes.Handle(session.BrowserCartGrantPath, browser)
+		routes.Handle(session.BrowserOwnerGrantPath, browser)
 		browserSession = browser
 		if tlsConfig == nil {
-			routes.Handle(session.CartGrantReadPath, browser)
+			routes.Handle(session.OwnerGrantReadPath, browser)
 		}
 	}
 	// Session verification needs the original Operator's own read even when
@@ -261,7 +261,7 @@ func isolatedVerifierRoutes(verifier, browserSession http.Handler) *http.ServeMu
 	routes.Handle("GET /v1/sessions/current", verifier)
 	routes.Handle("GET /v1/operators/me/permissions/{permission}", verifier)
 	if browserSession != nil {
-		routes.Handle("GET "+session.CartGrantReadPath, browserSession)
+		routes.Handle("GET "+session.OwnerGrantReadPath, browserSession)
 	}
 	return routes
 }

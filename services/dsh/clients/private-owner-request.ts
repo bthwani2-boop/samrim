@@ -182,18 +182,22 @@ export async function privateOwnerRequest(
 export function browserCartDirectoryRequest(origin: string, grant: string, after: string | undefined, signal: AbortSignal, responseByteLimit: number): Promise<unknown> {
   const operation = dshOperations.listCurrentCustomerCarts;
   const path = after === undefined ? operation.path : `${operation.path}?after=${encodeURIComponent(after)}`;
-  return browserCartOwnerRequest(origin, path, grant, operation.method, undefined, signal, responseByteLimit);
+  return browserOwnerRequest(origin, path, grant, operation.method, undefined, signal, responseByteLimit);
 }
 
-export function browserCartOwnerRequest(origin: string, path: string, grant: string, method: "GET" | "PUT" | "POST",
+export function browserOwnerRequest(origin: string, path: string, grant: string, method: "GET" | "PUT" | "POST",
   change: unknown, signal: AbortSignal | undefined, responseByteLimit: number | undefined): Promise<unknown> {
   const here = globalThis.location?.origin;
-  if (!/^http:\/\/customer\.bthwani\.localhost:[1-9][0-9]{0,4}$/.test(here ?? "") ||
+  if (!/^http:\/\/(customer|captain)\.bthwani\.localhost:[1-9][0-9]{0,4}$/.test(here ?? "") ||
       !/^http:\/\/dsh\.bthwani\.localhost:[1-9][0-9]{0,4}$/.test(origin)) {
     throw new DshPublicError(0, "DSH_ENDPOINT_UNSAFE");
   }
   const url = new URL(path, origin);
-  if (url.origin !== origin || !/^\/v1\/carts(?:\/[a-z0-9-]+(?:\/merchandise-estimate|\/checkout-intents(?:\/[A-Za-z0-9._-]{8,128})?)?)?$/.test(url.pathname) ||
+  const cart = /^http:\/\/customer\.bthwani\.localhost:/.test(here ?? "") &&
+    /^\/v1\/carts(?:\/[a-z0-9-]+(?:\/merchandise-estimate|\/checkout-intents(?:\/[A-Za-z0-9._-]{8,128})?)?)?$/.test(url.pathname);
+  const standing = /^http:\/\/captain\.bthwani\.localhost:/.test(here ?? "") &&
+    method === "GET" && url.pathname === dshOperations.getCurrentCaptainStanding.path && url.search === "" && change === undefined;
+  if (url.origin !== origin || (!cart && !standing) ||
       !/^[A-Za-z0-9_-]{90}[AEIMQUYcgkosw048]$/.test(grant)) {
     throw new DshPublicError(0, "DSH_ENDPOINT_UNSAFE");
   }

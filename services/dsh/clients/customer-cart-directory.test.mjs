@@ -55,7 +55,7 @@ test("browser directory confines the grant to DSH and drops replies after a fami
         assert.equal(init.credentials, "include");
         return reply(replaced && calls.length === 4 ? { ...state, familyId: "12345678-1234-4234-8234-123456789abd" } : state);
       }
-      if (url === identity + "/v1/browser/sessions/customer-cart-grant") {
+      if (url === identity + "/v1/browser/sessions/owner-grant") {
         assert.equal(init.headers["X-Session-Context"], "customer:" + actor + ":" + familyId);
         return reply({ grant, expiresAt: new Date(Date.now() + 15_000).toISOString() });
       }

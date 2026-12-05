@@ -22,7 +22,7 @@ type browserIntentResolver struct {
 	operation string
 }
 
-func (owner *browserIntentResolver) ResolveBrowserCartGrant(_ context.Context, _, operation string) (identityaccess.VerifiedActor, error) {
+func (owner *browserIntentResolver) ResolveBrowserOwnerGrant(_ context.Context, _, operation string) (identityaccess.VerifiedActor, error) {
 	owner.operation = operation
 	return identityaccess.VerifiedActor{}, identityaccess.ErrIdentityUnavailable
 }
@@ -54,7 +54,7 @@ func TestBrowserIntentGrantUsesMatchedOwnerOperation(t *testing.T) {
 				req.Header.Set("Content-Type", "application/json")
 			}
 			req.Header.Set("Authorization", "Bearer "+strings.Repeat("A", 91))
-			req.Header.Set("X-Bthwani-Cart-Operation", "listCurrentCustomerCarts")
+			req.Header.Set("X-Bthwani-Owner-Operation", "listCurrentCustomerCarts")
 			rec := httptest.NewRecorder()
 			h.ServeHTTP(rec, req)
 			if rec.Code != tc.status || owner.operation != tc.operation {

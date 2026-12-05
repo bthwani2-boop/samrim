@@ -40,14 +40,14 @@ const address = "/v1/addresses/{addressID}";
 const favorites = "/v1/customers/me/favorite-stores";
 
 for (const [route, method, id, errors, alternateSecurity] of [
-  ["/v1/carts", "get", "listCurrentCustomerCarts", read, { BrowserCartGrant: [] }],
-  [cart, "get", "getCurrentCustomerCart", read, { BrowserCartGrant: [] }],
+  ["/v1/carts", "get", "listCurrentCustomerCarts", read, { BrowserOwnerGrant: [] }],
+  [cart, "get", "getCurrentCustomerCart", read, { BrowserOwnerGrant: [] }],
   [cart, "put", "replaceCurrentCustomerCart", {
     ...write, 404: ["STORE_OR_OFFER_NOT_AVAILABLE"], 409: ["CART_VERSION_OR_OPERATION_CONFLICT"],
-  }, { BrowserCartGrant: [] }],
+  }, { BrowserOwnerGrant: [] }],
   [cart + "/merchandise-estimate", "get", "estimateCurrentCustomerCartMerchandise", {
     ...read, 409: merchandiseConflict,
-  }, { BrowserCartGrant: [] }],
+  }, { BrowserOwnerGrant: [] }],
   [cart + "/checkout-review", "post", "reviewCurrentCustomerCheckout", {
     ...read, 409: [...merchandiseConflict, "ADDRESS_OR_SERVICEABILITY_UNAVAILABLE",
       "ADDRESS_VERSION_CONFLICT", "SALES_CHANNEL_NOT_ELIGIBLE"],
@@ -55,13 +55,13 @@ for (const [route, method, id, errors, alternateSecurity] of [
   [cart + "/checkout-intents/{operationID}", "post", "recordCurrentCustomerCheckoutIntent", {
     ...read, 503: writeUnavailable, 409: [...merchandiseConflict, "ADDRESS_OR_SERVICEABILITY_UNAVAILABLE",
       "ADDRESS_VERSION_CONFLICT", "ADDRESS_UNSERVICEABLE", "SALES_CHANNEL_NOT_ELIGIBLE", "CHECKOUT_INTENT_CONFLICT"],
-  }, { BrowserCartGrant: [] }],
+  }, { BrowserOwnerGrant: [] }],
   ["/v1/customers/me/multi-store-checkouts/{operationID}", "post", "recordCurrentCustomerCheckoutComposition", { ...read, 503: writeUnavailable, 409: ["CHECKOUT_COMPOSITION_CONFLICT"] }],
   ["/v1/customers/me/multi-store-checkouts/{operationID}", "get", "readCurrentCustomerCheckoutComposition", { ...read, 404: ["CHECKOUT_COMPOSITION_NOT_FOUND"] }],
-  [cart + "/checkout-intents", "get", "listCurrentCustomerCheckoutIntents", read, { BrowserCartGrant: [] }],
+  [cart + "/checkout-intents", "get", "listCurrentCustomerCheckoutIntents", read, { BrowserOwnerGrant: [] }],
   [cart + "/checkout-intents/{operationID}", "get", "readCurrentCustomerCheckoutIntent", {
     ...read, 404: ["CHECKOUT_INTENT_NOT_FOUND"],
-  }, { BrowserCartGrant: [] }],
+  }, { BrowserOwnerGrant: [] }],
   [cart + "/serviceability", "get", "evaluateCurrentCustomerDeliveryAddress", read],
   ["/v1/addresses", "get", "listCurrentCustomerAddresses", read],
   [address, "get", "getCurrentCustomerAddress", { ...read, 404: ["ADDRESS_NOT_FOUND"] }],

@@ -19,8 +19,8 @@ func TestCartGrantUsesOnlyItsOwnerDecision(t *testing.T) {
 	var calls atomic.Int64
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
-		if r.URL.Path != "/v1/internal/browser/customer-cart-session" || r.Header.Get("Authorization") != "Bearer "+grant ||
-			r.Header.Get("Origin") != "" || r.Header.Get("Cookie") != "" {
+		if r.URL.Path != "/v1/internal/browser/owner-session" || r.Header.Get("Authorization") != "Bearer "+grant ||
+			r.Header.Get("Origin") != "" || r.Header.Get("Cookie") != "" || r.Header.Get("X-Bthwani-Owner-Operation") != "listCurrentCustomerCarts" {
 			t.Error("unexpected cart grant transport")
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -35,10 +35,10 @@ func TestCartGrantUsesOnlyItsOwnerDecision(t *testing.T) {
 	if _, err := resolver.ResolveCurrentSession(t.Context(), grant); err != ErrUnauthorized {
 		t.Fatal("native resolver accepted the cart grant")
 	}
-	if _, err := resolver.ResolveBrowserCartGrant(t.Context(), fixtureBearer(), ""); err != ErrUnauthorized {
+	if _, err := resolver.ResolveBrowserOwnerGrant(t.Context(), fixtureBearer(), "listCurrentCustomerCarts"); err != ErrUnauthorized {
 		t.Fatal("cart resolver accepted a native bearer")
 	}
-	actor, err := resolver.ResolveBrowserCartGrant(t.Context(), grant, "")
+	actor, err := resolver.ResolveBrowserOwnerGrant(t.Context(), grant, "listCurrentCustomerCarts")
 	if err != nil || actor.Subject != "cart-customer" || actor.Role != CustomerRole || calls.Load() != 1 {
 		t.Fatal("cart grant did not resolve exactly its Customer")
 	}
