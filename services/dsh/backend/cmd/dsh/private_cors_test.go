@@ -2,6 +2,7 @@ package main
 
 import (
 	"database/sql"
+	"encoding/base64"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/browseraccess"
 	"net/http"
 	"net/http/httptest"
@@ -201,7 +202,7 @@ func TestDirectCustomerOwnerBrowserRoutes(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	const origin = "http://localhost:8081"
+	const origin = "http://customer.bthwani.localhost:8081"
 	fallback := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTeapot) })
 	handler, err := isolatedCustomerCartHandler(db, "dsh_test_cors", "127.0.0.1:8080", fallback, map[string]bool{origin: true})
 	if err != nil {
@@ -232,6 +233,16 @@ func TestDirectCustomerOwnerBrowserRoutes(t *testing.T) {
 				rec.Header().Get("Access-Control-Allow-Methods") != tc.method ||
 				rec.Header().Get("Access-Control-Allow-Credentials") != "" {
 				t.Fatalf("direct owner preflight: %d %v", rec.Code, rec.Header())
+			}
+			// A native bearer must not reach any actual mounted private
+			// route from a browser, even with a configured origin.
+			actual := httptest.NewRequest(tc.method, tc.path, nil)
+			actual.Header.Set("Origin", origin)
+			actual.Header.Set("Authorization", "Bearer "+base64.RawURLEncoding.EncodeToString(make([]byte, 32)))
+			denial := httptest.NewRecorder()
+			handler.ServeHTTP(denial, actual)
+			if denial.Code != http.StatusForbidden || denial.Header().Get("Access-Control-Allow-Origin") != "" {
+				t.Fatalf("native browser bearer admitted: %d %v", denial.Code, denial.Header())
 			}
 			req.Header.Set("Origin", "http://foreign.invalid")
 			rec = httptest.NewRecorder()

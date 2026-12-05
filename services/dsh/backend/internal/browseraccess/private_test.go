@@ -1,6 +1,7 @@
 package browseraccess
 
 import (
+	"encoding/base64"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -68,9 +69,29 @@ func TestPrivateAdmissionIsBoundToActualOwnerRequest(t *testing.T) {
 			}
 		})
 	}
+	// The canonical Identity wire parser, not a second local token rule,
+	// owns the distinction between native credentials and browser grants.
+	nativeToken := "Bearer " + base64.RawURLEncoding.EncodeToString(make([]byte, 32))
+	grant := "Bearer " + base64.RawURLEncoding.EncodeToString(make([]byte, 68))
+	for _, source := range []string{origin, "http://customer.bthwani.localhost:8081"} {
+		origins[source] = true
+		for _, tokens := range [][]string{{nativeToken}, {""}, {"Bearer malformed"}, {grant, grant}, {grant, nativeToken}} {
+			r := httptest.NewRequest(http.MethodPut, target, nil)
+			r.Header.Set("Origin", source)
+			for _, token := range tokens {
+				r.Header.Add("Authorization", token)
+			}
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, r)
+			if rec.Code != 403 || calls != 0 || rec.Header().Get("Access-Control-Allow-Origin") != "" {
+				t.Fatalf("invalid browser credential reached owner: %d %d", rec.Code, calls)
+			}
+		}
+	}
 	actual := httptest.NewRequest(http.MethodPut, target, nil)
 	actual.Header.Set("Origin", origin)
 	actual.Header.Set("Sec-Fetch-Site", "cross-site")
+	actual.Header.Set("Authorization", grant)
 	if NativeOrAdmitted(actual) {
 		t.Fatal("origin alone manufactured admission")
 	}
@@ -83,7 +104,29 @@ func TestPrivateAdmissionIsBoundToActualOwnerRequest(t *testing.T) {
 	if NativeOrAdmitted(actual) {
 		t.Fatal("admission escaped request context")
 	}
+	anonymous := httptest.NewRequest(http.MethodPut, target, nil)
+	anonymous.Header.Set("Origin", origin)
+	w = httptest.NewRecorder()
+	handler.ServeHTTP(w, anonymous)
+	if w.Code != 401 || calls != 2 {
+		t.Fatal("anonymous policy must remain with the owner")
+	}
 	native := httptest.NewRequest(http.MethodPut, target, nil)
+	native.Header.Set("Authorization", nativeToken)
+	w = httptest.NewRecorder()
+	// A separate handler checks originless transport without assuming that
+	// a credential's shape itself proves the actor.
+	nativeMux := http.NewServeMux()
+	nativeMux.HandleFunc("PUT "+target, func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != nativeToken || !NativeOrAdmitted(r) {
+			t.Error("native transport changed")
+		}
+		w.WriteHeader(200)
+	})
+	Private(nativeMux, origins).ServeHTTP(w, native)
+	if w.Code != 200 || w.Header().Get("Access-Control-Allow-Origin") != "" {
+		t.Fatal("native owner contract changed")
+	}
 	if !NativeOrAdmitted(native) {
 		t.Fatal("native transport refused")
 	}

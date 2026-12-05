@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"path"
 	"strings"
+
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 )
 
 // Browser admission is transport metadata local to this DSH request, never
@@ -88,9 +90,12 @@ func PrivateReadRoute(route string, handler http.Handler, origins map[string]boo
 	return Private(mux, origins)
 }
 
-// Private is the owner-local bearer-only browser boundary. It grants no
-// cookie access, actor or resource authority. Domain handlers continue to
-// verify the bearer, current role, operation and resource at the owner.
+// Private is the owner-local browser boundary. A browser may present only
+// a canonical scoped owner grant, never a native session bearer. Anonymous
+// requests remain subject to the actual owner's policy (including public
+// interest intake). The native/server contract is originless. Transport
+// admission grants no actor or resource authority: the owner verifies the
+// exact operation and current Identity decision independently.
 func Private(next http.Handler, origins map[string]bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		headers := w.Header()
@@ -133,6 +138,12 @@ func Private(next http.Handler, origins map[string]bool) http.Handler {
 		if len(requested)+len(fields) != 0 || !admitsOwnerMethod(next, r, r.Method) {
 			deny()
 			return
+		}
+		if len(r.Header.Values("Authorization")) != 0 {
+			if _, ok := identityaccess.BrowserOwnerGrant(r.Header); !ok {
+				deny()
+				return
+			}
 		}
 		headers.Set("Access-Control-Allow-Origin", origin)
 		ctx := context.WithValue(r.Context(), admissionKey{}, admission{
