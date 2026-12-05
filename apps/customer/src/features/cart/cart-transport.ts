@@ -11,7 +11,7 @@ export type { CartReadState, MerchandiseEstimateReadState } from "./cart-transpo
 export const cartCheckoutAvailable = () => true;
 
 async function execute<T>(actor: string, signal: AbortSignal,
-  operation: (origin: string, bearer: string) => Promise<T>, actorOf: (value: T) => string): Promise<T> {
+  operation: (origin: string, bearer: string) => Promise<T>, actorOf: (value: T) => string): Promise<{ value: T; expiresAt: number }> {
   const target = customerNativeDshOrigin;
   if (target === null) throw new DshCartError(503, "OWNER_UNAVAILABLE");
   const result = await withVerifiedNativeCustomerRead(signal, async bearer => {
@@ -24,7 +24,7 @@ async function execute<T>(actor: string, signal: AbortSignal,
     result.kind === "signed-out" ? "UNAUTHORIZED" : "OWNER_UNAVAILABLE");
   signal.throwIfAborted();
   if (result.value.value === null) throw result.value.error;
-  return result.value.value;
+  return { value: result.value.value, expiresAt: result.expiresAt };
 }
 
 export const { readVerifiedCart, readVerifiedCartMerchandiseEstimate, replaceVerifiedCart } = createCartTransport({

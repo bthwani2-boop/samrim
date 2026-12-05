@@ -1,4 +1,4 @@
-import { type CustomerCartDirectory, customerCartDirectoryMaxBytes, DshPublicError, listBrowserCustomerCarts, parseCustomerCartDirectory } from "@bthwani/dsh";
+import { type CustomerCartDirectory, customerCartDirectoryMaxBytes, DshPublicError, createBrowserCustomerCommerce, parseCustomerCartDirectory } from "@bthwani/dsh";
 import { discardResponse, readBoundedJSON } from "@bthwani/http-json";
 import { IdentityClientError } from "@bthwani/identity";
 import { directCustomerOwnerOrigins, directCustomerSession, readCustomerAdmission, usesDirectCustomerSession } from "../access/customer-session-transport.web.ts";
@@ -25,9 +25,7 @@ export const { verifyCartDirectorySession, readVerifiedCartDirectory } = createC
       if (!before.familyId) throw new DshPublicError(401, "UNAUTHORIZED");
       const owners = directCustomerOwnerOrigins();
       try {
-        const result = await listBrowserCustomerCarts(
-          owners.identity, owners.dsh, { ...before, familyId: before.familyId }, signal, after,
-        );
+        const result = await createBrowserCustomerCommerce(owners.identity, owners.dsh, { ...before, familyId: before.familyId }).listCarts(signal, after);
         ensureCurrent();
         return result;
       } catch (cause) {

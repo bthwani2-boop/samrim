@@ -179,12 +179,6 @@ export async function privateOwnerRequest(
   return exchangePrivateOwner(endpoint(baseUrl, path), bearer, method, change, signal, acceptedStatuses, responseByteLimit);
 }
 
-export function browserCartDirectoryRequest(origin: string, grant: string, after: string | undefined, signal: AbortSignal, responseByteLimit: number): Promise<unknown> {
-  const operation = dshOperations.listCurrentCustomerCarts;
-  const path = after === undefined ? operation.path : `${operation.path}?after=${encodeURIComponent(after)}`;
-  return browserOwnerRequest(origin, path, grant, operation.method, undefined, signal, responseByteLimit);
-}
-
 export function browserOwnerRequest(origin: string, path: string, grant: string, method: "GET" | "PUT" | "POST",
   change: unknown, signal: AbortSignal | undefined, responseByteLimit: number | undefined): Promise<unknown> {
   const here = globalThis.location?.origin;
@@ -193,8 +187,18 @@ export function browserOwnerRequest(origin: string, path: string, grant: string,
     throw new DshPublicError(0, "DSH_ENDPOINT_UNSAFE");
   }
   const url = new URL(path, origin);
-  const cart = /^http:\/\/customer\.bthwani\.localhost:/.test(here ?? "") &&
-    /^\/v1\/carts(?:\/[a-z0-9-]+(?:\/merchandise-estimate|\/checkout-intents(?:\/[A-Za-z0-9._-]{8,128})?)?)?$/.test(url.pathname);
+  const cart = /^http:\/\/customer\.bthwani\.localhost:/.test(here ?? "") && (
+    (url.pathname === dshOperations.listCurrentCustomerCarts.path && method === "GET" && change === undefined &&
+      (url.search === "" || /^\?after=[a-z0-9-]+$/.test(url.search))) ||
+    (/^\/v1\/carts\/[a-z0-9-]+$/.test(url.pathname) && url.search === "" &&
+      ((method === "GET" && change === undefined) || (method === "PUT" && change !== undefined))) ||
+    (/^\/v1\/carts\/[a-z0-9-]+\/merchandise-estimate$/.test(url.pathname) &&
+      method === "GET" && change === undefined && /^\?expectedVersion=(?:0|[1-9][0-9]*)$/.test(url.search)) ||
+    (/^\/v1\/carts\/[a-z0-9-]+\/checkout-intents$/.test(url.pathname) && method === "GET" && change === undefined &&
+      (url.search === "" || /^\?after=[A-Za-z0-9._-]{8,128}$/.test(url.search))) ||
+    (/^\/v1\/carts\/[a-z0-9-]+\/checkout-intents\/[A-Za-z0-9._-]{8,128}$/.test(url.pathname) && url.search === "" &&
+      ((method === "GET" && change === undefined) || (method === "POST" && change !== undefined)))
+  );
   const customerCommerce = /^http:\/\/customer\.bthwani\.localhost:/.test(here ?? "") && (
     (url.pathname === "/v1/addresses" && method === "GET" && change === undefined && (url.search === "" || /^\?after=addr-[a-f0-9]{32}$/.test(url.search))) ||
     (/^\/v1\/addresses\/addr-[a-f0-9]{32}$/.test(url.pathname) && url.search === "" && ((method === "GET" && change === undefined) || (method === "PUT" && change !== undefined))) ||

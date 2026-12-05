@@ -1,7 +1,9 @@
-import { type BrowserIdentitySession, createBrowserIdentitySession, identitySessionExpiryMilliseconds, isIdentityActorId } from "@bthwani/identity";
+import { type BrowserIdentitySession, createBrowserIdentitySession, IdentityClientError, identitySessionExpiryMilliseconds, isIdentityActorId } from "@bthwani/identity";
 import { DshPublicError, isPublicId } from "./client-core.ts";
 import { type CustomerAddressChange, customerAddressPageMaxBytes, isCustomerAddressId, normalizeCustomerAddressChange, parseCustomerAddress, parseCustomerAddressPage, parseCustomerAddressResult, parseDeliveryServiceability } from "./customer-addresses.ts";
 import { type CheckoutCompositionChild, type CustomerCheckoutReviewInput, captureCheckoutCompositionChildren, captureCustomerCheckoutReviewInput, checkoutCompositionMaxBytes, customerCheckoutIntentPageMaxBytes, customerCheckoutReviewMaxBytes, parseCustomerCheckoutComposition, parseCustomerCheckoutIntentPage, parseCustomerCheckoutIntentReceipt, parseCustomerCheckoutReview } from "./customer-checkout-review.ts";
+import { type CustomerCartChange, DshCartError, parseCustomerCart, parseCustomerCartMerchandiseEstimate, parseCustomerCartResult, prepareCustomerCartChange } from "./customer-cart.ts";
+import { customerCartDirectoryMaxBytes, parseCustomerCartDirectory } from "./customer-cart-directory.ts";
 import { parseFavoriteStorePage, parseFavoriteStoreState } from "./favorite-stores.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { browserOwnerRequest } from "./private-owner-request.ts";
@@ -11,7 +13,8 @@ const unknown = () => new DshPublicError(503, "OPERATION_RESULT_UNKNOWN");
 const denied = () => new DshPublicError(401, "UNAUTHENTICATED");
 const operationId = (value: unknown): value is string => typeof value === "string" && value.length >= 8 && value.length <= 128 && !/[^A-Za-z0-9._-]/.test(value);
 
-type Operation = "listCurrentCustomerAddresses" | "getCurrentCustomerAddress" | "saveCurrentCustomerAddress" |
+type Operation = "listCurrentCustomerCarts" | "getCurrentCustomerCart" | "estimateCurrentCustomerCartMerchandise" | "replaceCurrentCustomerCart" |
+  "listCurrentCustomerAddresses" | "getCurrentCustomerAddress" | "saveCurrentCustomerAddress" |
   "evaluateCurrentCustomerDeliveryAddress" | "reviewCurrentCustomerCheckout" | "readCurrentCustomerCheckoutComposition" |
   "recordCurrentCustomerCheckoutComposition" | "listCurrentCustomerCheckoutIntents" |
   "readCurrentCustomerCheckoutIntent" | "recordCurrentCustomerCheckoutIntent" | "listCurrentCustomerFavoriteStores" | "getCurrentCustomerFavoriteStore" | "setCurrentCustomerFavoriteStore";
@@ -28,7 +31,7 @@ export function createBrowserCustomerCommerce(identityOrigin: string, origin: st
   async function execute<T>(signal: AbortSignal, operation: Operation, path: string, change: unknown,
     parse: (value: unknown) => T, limit?: number, dispatch: () => void = () => {}) {
     const mutation = operation === "saveCurrentCustomerAddress" || operation === "recordCurrentCustomerCheckoutComposition" ||
-      operation === "setCurrentCustomerFavoriteStore" || operation === "recordCurrentCustomerCheckoutIntent";
+      operation === "setCurrentCustomerFavoriteStore" || operation === "recordCurrentCustomerCheckoutIntent" || operation === "replaceCurrentCustomerCart";
     if (initialExpiry === null || initialExpiry <= Date.now()) throw denied();
     if (!identity.configured() || !/^http:\/\/dsh\.bthwani\.localhost:[1-9][0-9]{0,4}$/.test(origin)) throw new DshPublicError(503, "OWNER_UNAVAILABLE");
     signal.throwIfAborted();
@@ -46,10 +49,12 @@ export function createBrowserCustomerCommerce(identityOrigin: string, origin: st
       signal.throwIfAborted();
       const after = await identity.observe(signal, family);
       signal.throwIfAborted();
-      const expiry = after.session && identitySessionExpiryMilliseconds(after.session.sessionExpiresAt);
-      if (!after.enabled || !after.session || expiry === null || after.renewalRequired || grantExpiry <= Date.now()) throw denied();
+      if (!after.enabled) throw new DshPublicError(503, "OWNER_UNAVAILABLE");
+      if (!after.session || after.renewalRequired) throw new IdentityClientError(401, "UNAUTHORIZED");
+      const expiry = identitySessionExpiryMilliseconds(after.session.sessionExpiresAt);
+      if (expiry === null || grantExpiry <= Date.now()) throw new DshPublicError(503, "OWNER_UNAVAILABLE");
       expiresAt = Math.min(initialExpiry, expiry);
-      if (expiresAt <= Date.now()) throw denied();
+      if (expiresAt <= Date.now()) throw new IdentityClientError(401, "UNAUTHORIZED");
     } catch (error) {
       if (mutation) throw unknown();
       throw error;
@@ -61,7 +66,44 @@ export function createBrowserCustomerCommerce(identityOrigin: string, origin: st
     return { value: result.value, expiresAt };
   }
 
+  // Preserve the Cart feature's existing typed rejection contract without a
+  // second browser credential, grant, request or settlement implementation.
+  async function cartResult<T>(operation: Promise<{ value: T; expiresAt: number }>, estimate = false) {
+    try { return await operation; }
+    catch (error) {
+      if (!(error instanceof DshPublicError)) throw error;
+      if (estimate && error.status === 409) throw new DshCartError(409, "ESTIMATE_NOT_AVAILABLE");
+      if (error.code.startsWith("DSH_ENDPOINT_")) throw new DshCartError(503, "OWNER_UNAVAILABLE");
+      throw new DshCartError(error.status, error.code);
+    }
+  }
+
   return {
+    listCarts(signal: AbortSignal, after?: string) {
+      if (after !== undefined && !isPublicId(after)) throw invalid();
+      const id = "listCurrentCustomerCarts";
+      return execute(signal, id, dshOperations[id].path + (after === undefined ? "" : "?after=" + after), undefined,
+        raw => parseCustomerCartDirectory(raw, actorId, after), customerCartDirectoryMaxBytes);
+    },
+    readCart(signal: AbortSignal, store: string) {
+      if (!isPublicId(store)) throw invalid();
+      const id = "getCurrentCustomerCart";
+      return cartResult(execute(signal, id, dshOperations[id].path.replace("{storeID}", store), undefined,
+        raw => parseCustomerCart(raw, store, actorId), customerCartDirectoryMaxBytes));
+    },
+    estimateCart(signal: AbortSignal, store: string, version: number) {
+      if (!isPublicId(store) || !Number.isSafeInteger(version) || version < 0) throw invalid();
+      const id = "estimateCurrentCustomerCartMerchandise";
+      return cartResult(execute(signal, id, dshOperations[id].path.replace("{storeID}", store) + "?expectedVersion=" + version, undefined,
+        raw => parseCustomerCartMerchandiseEstimate(raw, store, actorId, version), customerCartDirectoryMaxBytes), true);
+    },
+    replaceCart(signal: AbortSignal, store: string, change: CustomerCartChange, dispatch: () => void) {
+      if (!isPublicId(store)) throw invalid();
+      const command = prepareCustomerCartChange(change);
+      const id = "replaceCurrentCustomerCart";
+      return cartResult(execute(signal, id, dshOperations[id].path.replace("{storeID}", store), command,
+        raw => parseCustomerCartResult(raw, store, actorId, command), customerCartDirectoryMaxBytes, dispatch));
+    },
     listAddresses(signal: AbortSignal, after?: string) {
       if (after !== undefined && !isCustomerAddressId(after)) throw invalid();
       const id = "listCurrentCustomerAddresses";

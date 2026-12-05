@@ -35,6 +35,9 @@ const children = [child, {...child, storeId: "store-b", operationId: "another-ch
 const selection = children.map(({storeId, operationId}) => ({storeId, operationId}));
 const parent = "parent-operation";
 const composition = {parentCheckoutId: "multi-checkout-0123456789abcdef0123456789abcdef", actorId: actor, operationId: parent, children, status: "COMPOSITION_RECORDED"};
+const cart = {actorId:actor, storeId:store, version:4, lines:[{offerId:'offer-a',variantId:'variant-a',name:'Test',quantity:2,previewUnitYer:'550',previewAvailable:true}]};
+const cartChange = {operationId:'cart-change-0001',expectedVersion:4,lines:[{offerId:'offer-a',quantity:2}]};
+const cartReceipt = {cart:{...cart,version:5},replay:false};
 const favorites = {actorId: actor, storeIds: [store]};
 const favorite = {actorId: actor, storeId: store, favorite: true};
 const json = (v, status = 200) => Response.json(v, {status, headers: {"Cache-Control":"no-store"}});
@@ -45,11 +48,15 @@ function setup(t) {
   return {actorId:actor,role:"customer",familyId,sessionExpiresAt:new Date(Date.now()+60000).toISOString()};
 }
 
-test("all thirteen browser commerce operations use exact grants, body and owner projection", async t=>{
+test("all seventeen browser commerce operations use exact grants, body and owner projection", async t=>{
   const session=setup(t);
   const sdk=createBrowserCustomerCommerce(identity,dsh,session);
   let sent=0, dispatched=0, observations=0, current=familyId, mode="valid";
   const rows=[
+    ["listCurrentCustomerCarts","GET","/v1/carts",undefined,{actorId:actor,carts:[{storeId:store,storeName:"Test",version:4,lineCount:1}]},()=>sdk.listCarts(signal())],
+    ["getCurrentCustomerCart","GET","/v1/carts/"+store,undefined,cart,()=>sdk.readCart(signal(),store)],
+    ["estimateCurrentCustomerCartMerchandise","GET","/v1/carts/"+store+"/merchandise-estimate?expectedVersion=4",undefined,review.merchandise,()=>sdk.estimateCart(signal(),store,4)],
+    ["replaceCurrentCustomerCart","PUT","/v1/carts/"+store,cartChange,cartReceipt,()=>sdk.replaceCart(signal(),store,cartChange,()=>dispatched++)],
     ["listCurrentCustomerAddresses","GET","/v1/addresses",undefined,page,()=>sdk.listAddresses(signal())],
     ["getCurrentCustomerAddress","GET","/v1/addresses/"+id,undefined,read,()=>sdk.getAddress(signal(),id)],
     ["saveCurrentCustomerAddress","PUT","/v1/addresses/"+id,change,receipt,()=>sdk.saveAddress(signal(),id,change,()=>dispatched++)],
@@ -93,9 +100,9 @@ test("all thirteen browser commerce operations use exact grants, body and owner 
     assert.deepEqual(result.value,row[4]);
     assert.ok(result.expiresAt>Date.now()&&result.expiresAt<=Date.parse(session.sessionExpiresAt));
   }
-  assert.equal(sent,13);
-  assert.equal(dispatched,4);
-  assert.equal(observations,26);
+  assert.equal(sent,17);
+  assert.equal(dispatched,5);
+  assert.equal(observations,34);
   row=rows[0]; mode="foreign";
   await assert.rejects(row[5](),{code:"OWNER_RESPONSE_INVALID"});
   row=rows.find(item=>item[0]==="recordCurrentCustomerCheckoutIntent");mode="lost";
@@ -118,6 +125,16 @@ test("foreign role, credential and route cannot dispatch commerce",async t=>{
   assert.throws(()=>browserOwnerRequest(dsh,"/v1/addresses",Buffer.alloc(32,1).toString("base64url"),"GET",undefined,signal(),4096),{code:"DSH_ENDPOINT_UNSAFE"});
   assert.throws(()=>browserOwnerRequest(dsh,"/v1/addresses?actorId=other",grant,"GET",undefined,signal(),4096),{code:"DSH_ENDPOINT_UNSAFE"});
   assert.throws(()=>browserOwnerRequest(dsh,"/v1/addresses",grant,"POST",{},signal(),4096),{code:"DSH_ENDPOINT_UNSAFE"});
+  for (const [path, method, body] of [
+    ["/v1/carts?actorId=other", "GET", undefined],
+    ["/v1/carts/store-a?actorId=other", "GET", undefined],
+    ["/v1/carts/store-a", "GET", {}],
+    ["/v1/carts/store-a", "PUT", undefined],
+    ["/v1/carts/store-a/merchandise-estimate?expectedVersion=01", "GET", undefined],
+    ["/v1/carts/store-a/merchandise-estimate?expectedVersion=4&after=other", "GET", undefined],
+    ["/v1/carts/store-a/checkout-intents?after=../other", "GET", undefined],
+    ["/v1/carts/store-a/checkout-intents/checkout-intent-test?actorId=other", "POST", input],
+  ]) assert.throws(()=>browserOwnerRequest(dsh,path,grant,method,body,signal(),4096),{code:"DSH_ENDPOINT_UNSAFE"});
   globalThis.location.origin="http://captain.bthwani.localhost:8083";
   assert.throws(()=>browserOwnerRequest(dsh,"/v1/addresses",grant,"GET",undefined,signal(),4096),{code:"DSH_ENDPOINT_UNSAFE"});
 });

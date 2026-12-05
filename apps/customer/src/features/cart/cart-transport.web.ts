@@ -1,8 +1,8 @@
 import {
-  type CustomerCartChange, createBrowserCustomerCart, DshCartError, isDefinitiveCustomerCartRejection, parseCustomerCart, parseCustomerCartMerchandiseEstimate, parseCustomerCartResult,
+  type CustomerCartChange, createBrowserCustomerCommerce, DshCartError, isDefinitiveCustomerCartRejection, parseCustomerCart, parseCustomerCartMerchandiseEstimate, parseCustomerCartResult,
 } from "@bthwani/dsh";
 import { discardResponse, readBoundedJSON } from "@bthwani/http-json";
-import { IdentityClientError, type VerifiedIdentitySession } from "@bthwani/identity";
+import { IdentityClientError, identitySessionExpiryMilliseconds, type VerifiedIdentitySession } from "@bthwani/identity";
 import { directCustomerOwnerOrigins, directCustomerSession, readCustomerAdmission, usesDirectCustomerSession } from "../access/customer-session-transport.web.ts";
 import { mutationRecoveryStorage } from "../mutation-recovery/recovery-storage.web.ts";
 import { createCartTransport } from "./cart-transport-core.ts";
@@ -41,32 +41,39 @@ const path = (store: string) => "/api/customer-auth/cart?storeId=" + encodeURICo
 function directCart(session: VerifiedIdentitySession & { familyId?: string }) {
   if (!session.familyId) throw new DshCartError(401, "UNAUTHORIZED");
   const owner = directCustomerOwnerOrigins();
-  return createBrowserCustomerCart(owner.identity, owner.dsh, { ...session, familyId: session.familyId });
+  return createBrowserCustomerCommerce(owner.identity, owner.dsh, { ...session, familyId: session.familyId });
+}
+
+async function transition<T>(session: VerifiedIdentitySession, request: Promise<T>) {
+  const value = await request;
+  const expiresAt = identitySessionExpiryMilliseconds(session.sessionExpiresAt);
+  if (expiresAt === null || expiresAt <= Date.now()) throw unavailable();
+  return { value, expiresAt };
 }
 
 export const cartCheckoutAvailable = () => !usesDirectCustomerSession();
 
 export const { readVerifiedCart, readVerifiedCartMerchandiseEstimate, replaceVerifiedCart } = createCartTransport({
-  async admit(signal, expected) {
+  async admit(signal, expected, renew = false) {
     if (!expected) return readCustomerAdmission(signal);
     if (!usesDirectCustomerSession()) {
       if (expected.familyId !== undefined) throw new IdentityClientError(409, "SESSION_CONTEXT_CHANGED");
       return readCustomerAdmission(signal);
     }
     if (expected.familyId === undefined) throw new IdentityClientError(409, "SESSION_CONTEXT_CHANGED");
-    const { enabled, session } = await directCustomerSession().renew(signal, {
-      actorId: expected.actorId, familyId: expected.familyId,
-    });
-    return { enabled, session };
+    const identity = directCustomerSession();
+    const family = { actorId: expected.actorId, familyId: expected.familyId };
+    const state = renew ? await identity.renew(signal, family) : await identity.observe(signal, family);
+    return { enabled: state.enabled, session: state.renewalRequired ? null : state.session };
   },
   cart: (store, actor, signal, session) => usesDirectCustomerSession()
-    ? directCart(session).read(store, signal)
-    : request(path(store), actor, signal, value => parseCustomerCart(value, store, actor)),
+    ? directCart(session).readCart(signal, store)
+    : transition(session, request(path(store), actor, signal, value => parseCustomerCart(value, store, actor))),
   estimate: (store, actor, version, signal, session) => usesDirectCustomerSession()
-    ? directCart(session).estimate(store, version, signal)
-    : request("/api/customer-auth/cart-estimate?storeId=" + encodeURIComponent(store) + "&expectedVersion=" + version,
-      actor, signal, value => parseCustomerCartMerchandiseEstimate(value, store, actor, version)),
+    ? directCart(session).estimateCart(signal, store, version)
+    : transition(session, request("/api/customer-auth/cart-estimate?storeId=" + encodeURIComponent(store) + "&expectedVersion=" + version,
+      actor, signal, value => parseCustomerCartMerchandiseEstimate(value, store, actor, version))),
   replace: (store, actor, change, signal, dispatch, session) => usesDirectCustomerSession()
-    ? directCart(session).replace(store, change, signal, dispatch)
-    : request(path(store), actor, signal, value => parseCustomerCartResult(value, store, actor, change), change, dispatch),
+    ? directCart(session).replaceCart(signal, store, change, dispatch)
+    : transition(session, request(path(store), actor, signal, value => parseCustomerCartResult(value, store, actor, change), change, dispatch)),
 }, mutationRecoveryStorage);

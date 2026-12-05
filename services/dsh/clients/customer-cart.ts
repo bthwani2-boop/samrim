@@ -1,9 +1,9 @@
-import { type BrowserIdentitySession, createBrowserIdentitySession, isIdentityActorId, isIdentityCredential } from "@bthwani/identity";
+import { isIdentityActorId, isIdentityCredential } from "@bthwani/identity";
 /** DSH owns Customer Cart drafts; neither the SDK nor UI can author price or Order truth. */
 import { DshPublicError, isIsolatedDshOrigin, isPublicId } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { exactOwnerKeys, ownerList, ownerRecord } from "./owner-data.ts";
-import { browserOwnerRequest, privateOwnerRequest } from "./private-owner-request.ts";
+import { privateOwnerRequest } from "./private-owner-request.ts";
 
 export interface CustomerCartLine {
   offerId: string;
@@ -181,10 +181,10 @@ function receiptFrom(value: unknown, storeId: string, actorId: string,
 }
 
 function pathForCart(origin: string, storeId: string, method: "GET" | "PUT" | "ESTIMATE",
-  expectedVersion?: number, browser = false): string {
+  expectedVersion?: number): string {
   // The current Cart capability is explicitly limited to the admitted local
   // owner, including the Android development bridge. Keep that boundary.
-  if ((!browser && !isIsolatedDshOrigin(origin)) || !isPublicId(storeId)) {
+  if (!isIsolatedDshOrigin(origin) || !isPublicId(storeId)) {
     throw new DshCartError(503, "OWNER_UNAVAILABLE");
   }
   const operation = method === "GET" ? dshOperations.getCurrentCustomerCart
@@ -200,9 +200,9 @@ function pathForCart(origin: string, storeId: string, method: "GET" | "PUT" | "E
 
 async function cartRequest(origin: string, bearer: string, storeId: string, expectedActor: string,
   method: "GET" | "PUT" | "ESTIMATE", signal: AbortSignal, change?: CustomerCartChange,
-  expectedVersion?: number, browser = false): Promise<CustomerCart | CustomerCartResult | CustomerCartMerchandiseEstimate> {
-  const path = pathForCart(origin, storeId, method, expectedVersion, browser);
-  if ((!browser && !isIdentityCredential(bearer)) || !isIdentityActorId(expectedActor)) {
+  expectedVersion?: number): Promise<CustomerCart | CustomerCartResult | CustomerCartMerchandiseEstimate> {
+  const path = pathForCart(origin, storeId, method, expectedVersion);
+  if (!isIdentityCredential(bearer) || !isIdentityActorId(expectedActor)) {
     throw new DshCartError(401, "UNAUTHORIZED");
   }
   const command = method === "PUT" ? prepareCustomerCartChange(change) : undefined;
@@ -212,9 +212,7 @@ async function cartRequest(origin: string, bearer: string, storeId: string, expe
     // rejection admission and stream cleanup. Cart keeps its larger success
     // representation budget and its existing error type for app consumers.
     const verb = method === "PUT" ? "PUT" : "GET";
-    body = browser
-      ? await browserOwnerRequest(origin, path, bearer, verb, command, signal, 65536)
-      : await privateOwnerRequest(origin, path, bearer, verb, command, signal, [200], 65536);
+    body = await privateOwnerRequest(origin, path, bearer, verb, command, signal, [200], 65536);
   } catch (error) {
     if (!(error instanceof DshPublicError)) {
       throw new DshCartError(502, command ? "OPERATION_RESULT_UNKNOWN" : "OWNER_RESPONSE_INVALID");
@@ -271,24 +269,4 @@ export function readCurrentCustomerCartMerchandiseEstimate(
   origin: string, bearer: string, storeId: string, actorId: string, expectedVersion: number, signal: AbortSignal,
 ): Promise<CustomerCartMerchandiseEstimate> {
   return cartRequest(origin, bearer, storeId, actorId, "ESTIMATE", signal, undefined, expectedVersion) as Promise<CustomerCartMerchandiseEstimate>;
-}
-
-export function createBrowserCustomerCart(identityOrigin: string, origin: string, session: BrowserIdentitySession) {
-  const identity = createBrowserIdentitySession(identityOrigin, "customer");
-  return {
-    async read(store: string, signal: AbortSignal) {
-      const { grant } = await identity.authorizeOwner(signal, session, "getCurrentCustomerCart");
-      return cartRequest(origin, grant, store, session.actorId, "GET", signal, undefined, undefined, true) as Promise<CustomerCart>;
-    },
-    async estimate(store: string, version: number, signal: AbortSignal) {
-      const { grant } = await identity.authorizeOwner(signal, session, "estimateCurrentCustomerCartMerchandise");
-      return cartRequest(origin, grant, store, session.actorId, "ESTIMATE", signal, undefined, version, true) as Promise<CustomerCartMerchandiseEstimate>;
-    },
-    async replace(store: string, change: CustomerCartChange, signal: AbortSignal, dispatch: () => void) {
-      const { grant } = await identity.authorizeOwner(signal, session, "replaceCurrentCustomerCart");
-      signal.throwIfAborted();
-      dispatch();
-      return cartRequest(origin, grant, store, session.actorId, "PUT", signal, change, undefined, true) as Promise<CustomerCartResult>;
-    },
-  };
 }

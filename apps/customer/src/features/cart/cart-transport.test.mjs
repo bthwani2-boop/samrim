@@ -23,6 +23,7 @@ const estimate = { actorId, storeId, cartVersion: 1, lines: [{ offerId: "offer-a
 const session = () => ({ actorId, role: "customer", sessionExpiresAt: new Date(Date.now() + 120000).toISOString() });
 const json = (value, status = 200) => Response.json(value, { status, headers: { "Cache-Control": "no-store" } });
 const signal = () => AbortSignal.timeout(5000);
+const ownerReceipt = value => ({ value, expiresAt: Date.now() + 120000 });
 const readPending = (port, actor, store) => createCartRecovery(port).read(actor, store, signal(), async pending => pending);
 function request(method = "GET", path = route + "?storeId=store-a", body, extra = {}) {
   return new Request(browser + path, { method, headers: {
@@ -205,9 +206,9 @@ test("cart, estimate and replacement preserve the earlier verified Identity expi
     let calls = 0;
     const transport = createCartTransport({
       admit: async () => ({ enabled: true, session: { ...session(), sessionExpiresAt: pair[calls++ % 2] } }),
-      cart: async () => cart,
-      estimate: async () => estimate,
-      replace: async (_store, _actor, _change, _signal, dispatch) => { dispatch(); return receipt; },
+      cart: async () => ownerReceipt(cart),
+      estimate: async () => ownerReceipt(estimate),
+      replace: async (_store, _actor, _change, _signal, dispatch) => { dispatch(); return ownerReceipt(receipt); },
     }, port);
     const expiresAt = Date.parse(after);
     assert.deepEqual(await transport.readVerifiedCart(storeId, signal()), { kind: "ready", cart, expiresAt });
@@ -235,12 +236,12 @@ test("expired and malformed Identity evidence fails closed before owner dispatch
   let calls = 0;
   const transport = createCartTransport({
     admit: async () => ({ enabled: true, session: ++calls % 2 === 1 ? first : good }),
-    cart: async () => { t.mock.timers.setTime(Date.parse("2026-12-01T00:00:02Z")); return { ...cart, actorId: actor }; },
+    cart: async () => { t.mock.timers.setTime(Date.parse("2026-12-01T00:00:02Z")); return ownerReceipt({ ...cart, actorId: actor }); },
     estimate: unread,
     replace: async (_store, _actor, _change, _signal, dispatch) => {
       dispatch();
       t.mock.timers.setTime(Date.parse("2026-12-01T00:00:02Z"));
-      return { ...receipt, cart: { ...receipt.cart, actorId: actor } };
+      return ownerReceipt({ ...receipt, cart: { ...receipt.cart, actorId: actor } });
     },
   }, port);
   assert.deepEqual(await transport.readVerifiedCart(storeId, signal()), { kind: "signed-out" });
@@ -251,7 +252,7 @@ test("expired and malformed Identity evidence fails closed before owner dispatch
     admit: async () => ({ enabled: true, session: good }), cart: unread, estimate: unread,
     replace: async (_store, _actor, _change, _signal, dispatch) => {
       dispatch();
-      return { ...receipt, cart: { ...receipt.cart, actorId: actor }, replay: true };
+      return ownerReceipt({ ...receipt, cart: { ...receipt.cart, actorId: actor }, replay: true });
     },
   }, port);
   assert.equal((await recovery.replaceVerifiedCart(storeId, change, actor, signal())).replay, true);
@@ -286,9 +287,9 @@ test("browser cart follow-up requires the family observed by its visible cart", 
   let familyId = first, writes = 0, estimates = 0;
   const transport = createCartTransport({
     admit: async () => ({ enabled: true, session: { ...session(), familyId } }),
-    cart: async () => cart,
-    estimate: async () => { estimates++; return estimate; },
-    replace: async (_store, _actor, _change, _signal, dispatch) => { writes++; dispatch(); return receipt; },
+    cart: async () => ownerReceipt(cart),
+    estimate: async () => { estimates++; return ownerReceipt(estimate); },
+    replace: async (_store, _actor, _change, _signal, dispatch) => { writes++; dispatch(); return ownerReceipt(receipt); },
   }, port);
   const view = await transport.readVerifiedCart(storeId, signal());
   assert.equal(view.familyId, first);
