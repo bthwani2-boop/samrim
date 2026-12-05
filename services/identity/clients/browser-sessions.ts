@@ -2,7 +2,7 @@ import { encodeFamilyContext } from "./persistent-sessions.ts";
 import { issueCustomerPhoneChallenge, normalizeYemeniMobile, validatePhoneProof } from "./phone-challenge.ts";
 import {
   type BrowserIdentityRole,
-  type BrowserOwnerOperation, browserOwnerOperationRole, browserRoleOrigin, browserSessionOwnerRequest, exactKeys,
+  type BrowserOwnerOperation, browserOwnerOperationAdmits, browserRoleOrigin, browserSessionOwnerRequest, exactKeys,
   IdentityClientError, isIdentityActorId, sessionExpiryMilliseconds, sessionFrom,
 } from "./transport.ts";
 import type { VerifiedIdentitySession } from "./types.ts";
@@ -118,7 +118,7 @@ export function createBrowserIdentitySession(baseUrl: string, role: BrowserIdent
   return {
     configured,
     async authorizeOwner(signal: AbortSignal, expected: BrowserFamily, operation: BrowserOwnerOperation) {
-      if (browserOwnerOperationRole(operation) !== role) throw invalidRequest();
+      if (!browserOwnerOperationAdmits(operation, role)) throw invalidRequest();
       const family = captureFamily(expected);
       return serial(signal, async () => {
         const state = await observe(signal, family);

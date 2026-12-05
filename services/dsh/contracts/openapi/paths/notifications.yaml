@@ -3,9 +3,10 @@ paths:
     get:
       operationId: listCurrentActorNotifications
       summary: Read the current actor's committed notification inbox
-      description: Requires a current Customer or Captain session. The authenticated recipient sees committed Captain standing decisions. Clients can also request readiness notifications for the current Customer's own purchases. Ordered by occurrence time and event ID descending, with the scoped unread total in the same snapshot. A cursor must identify an event visible in this scope. Never returns audit reasons or grants privileges.
+      description: Requires a current Customer or Captain native session or exact browser operation grant. The authenticated recipient sees committed Captain standing decisions. Clients can also request readiness notifications for the current Customer's own purchases. Ordered by occurrence time and event ID descending, with the scoped unread total in the same snapshot. A cursor must identify an event visible in this scope. Never returns audit reasons or grants privileges.
       security:
         - OpaqueSession: []
+        - BrowserOwnerGrant: []
       parameters:
         - name: after
           in: query
@@ -29,9 +30,10 @@ paths:
     post:
       operationId: markCurrentActorNotificationRead
       summary: Acknowledge one notification
-      description: Bodyless and queryless. Only the authenticated recipient may acknowledge an existing event visible to the current role. A repeated acknowledgement returns the same confirmed read state. Uncertain results must be recovered using the same event ID. No delivery, financial or operational authority is conferred.
+      description: Bodyless and queryless. A current native session or exact browser acknowledgement grant is required. Only the authenticated recipient may acknowledge an existing event visible to the current role. A repeated acknowledgement returns the same confirmed read state. Uncertain results must be recovered using the same event ID. No delivery, financial or operational authority is conferred.
       security:
         - OpaqueSession: []
+        - BrowserOwnerGrant: []
       parameters:
         - name: eventId
           in: path

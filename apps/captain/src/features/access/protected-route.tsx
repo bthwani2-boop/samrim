@@ -11,6 +11,7 @@ import { createCaptainProtectedAccess } from "./protected-route-access";
 
 const CaptainWorkspace = createContext<Readonly<{
   session: CaptainSessionView;
+  familyId: string | undefined;
   standing: CaptainStanding;
   signOut: () => void;
 }> | null>(null);
@@ -34,7 +35,7 @@ export default function CaptainProtectedRoute({ children }: PropsWithChildren) {
     // Only a still-current actor and DSH revision preserve the navigator
     // during ordinary polling. Focus loss and owner failure unmount it.
     return <CaptainWorkspace.Provider value={{
-      session: access.session, standing: access.standing,
+      session: access.session, familyId: access.familyId, standing: access.standing,
       signOut: () => owner.signOut(access),
     }}>
       <View key={JSON.stringify([access.session.actorId, access.familyId, access.standing.version])}

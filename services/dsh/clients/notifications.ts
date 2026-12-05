@@ -1,8 +1,8 @@
-import { isIdentityActorId, isIdentityCredential } from "@bthwani/identity";
+import { type BrowserIdentitySession, createBrowserIdentitySession, identitySessionExpiryMilliseconds, isIdentityActorId, isIdentityCredential } from "@bthwani/identity";
 import { DshPublicError, isDateTime } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { exactOwnerKeys, ownerList, ownerRecord } from "./owner-data.ts";
-import { privateOwnerRequest } from "./private-owner-request.ts";
+import { browserOwnerRequest, privateOwnerRequest } from "./private-owner-request.ts";
 
 export type NotificationKind = "CAPTAIN_STANDING_APPROVED" | "CAPTAIN_STANDING_SUSPENDED" | "CAPTAIN_STANDING_REVOKED" | "ORDER_READY";
 export type NotificationItem = Readonly<{ id: string; kind: NotificationKind; occurredAt: string; read: boolean }>;
@@ -87,27 +87,97 @@ export function parseNotificationReadReceipt(raw: unknown, actor: string, id: st
   return { actorId: actor, id, read: true };
 }
 
-export async function listActorNotifications(origin: string, bearer: string, actor: string, after?: string, signal?: AbortSignal, includeOrderReadiness = false): Promise<NotificationPage> {
-  requireContext(actor, bearer);
+function notificationPath(after?: string, includeOrderReadiness = false): string {
   if (after !== undefined && !isNotificationId(after)) throw new DshPublicError(400, "INVALID_REQUEST");
-  const operation = dshOperations.listCurrentActorNotifications;
   const query = new URLSearchParams();
   if (after !== undefined) query.set("after", after);
   if (includeOrderReadiness) query.set("includeOrderReadiness", "1");
-  const path = query.size ? operation.path + "?" + query.toString() : operation.path;
-  const page = parseNotificationPage(await privateOwnerRequest(origin, path, bearer, operation.method, undefined, signal), actor, after);
-  if (!includeOrderReadiness && page.items.some(item => item.kind === "ORDER_READY")) return invalid();
+  const path = dshOperations.listCurrentActorNotifications.path;
+  return query.size ? path + "?" + query.toString() : path;
+}
+
+function notificationPage(raw: unknown, actor: string, after: string | undefined, includeOrders: boolean): NotificationPage {
+  const page = parseNotificationPage(raw, actor, after);
+  if (!includeOrders && page.items.some(item => item.kind === "ORDER_READY")) return invalid();
   return page;
+}
+
+function acknowledgementPath(id: string): string {
+  if (!isNotificationId(id)) throw new DshPublicError(400, "INVALID_REQUEST");
+  return dshOperations.markCurrentActorNotificationRead.path.replace("{eventId}", id);
+}
+
+function unknownAcknowledgement(error: unknown): never {
+  if (error instanceof DshPublicError && [400, 401, 403, 404].includes(error.status)) throw error;
+  throw new DshPublicError(503, "OPERATION_RESULT_UNKNOWN");
+}
+
+export async function listActorNotifications(origin: string, bearer: string, actor: string, after?: string, signal?: AbortSignal, includeOrderReadiness = false): Promise<NotificationPage> {
+  requireContext(actor, bearer);
+  const path = notificationPath(after, includeOrderReadiness);
+  return notificationPage(await privateOwnerRequest(origin, path, bearer, "GET", undefined, signal), actor, after, includeOrderReadiness);
 }
 
 export async function markActorNotificationRead(origin: string, bearer: string, actor: string, id: string, signal?: AbortSignal): Promise<NotificationReadReceipt> {
   requireContext(actor, bearer);
-  if (!isNotificationId(id)) throw new DshPublicError(400, "INVALID_REQUEST");
-  const operation = dshOperations.markCurrentActorNotificationRead;
+  const path = acknowledgementPath(id);
   try {
-    return parseNotificationReadReceipt(await privateOwnerRequest(origin, operation.path.replace("{eventId}", id), bearer, operation.method, undefined, signal), actor, id);
+    return parseNotificationReadReceipt(await privateOwnerRequest(origin, path, bearer, "POST", undefined, signal), actor, id);
   } catch (error) {
-    if (error instanceof DshPublicError && [400, 401, 403, 404].includes(error.status)) throw error;
-    throw new DshPublicError(503, "OPERATION_RESULT_UNKNOWN");
+    return unknownAcknowledgement(error);
   }
+}
+
+/** The initiating family is a constraint. Identity grants only the selected
+ * operation; DSH owns recipient authorization and the notification records. */
+export function createBrowserActorNotifications(identityOrigin: string, dshOrigin: string, session: BrowserIdentitySession) {
+  const { actorId, familyId, role, sessionExpiresAt } = session;
+  if (!isIdentityActorId(actorId) || (role !== "captain" && role !== "customer")) throw new DshPublicError(401, "UNAUTHENTICATED");
+  const family = Object.freeze({ actorId, familyId });
+  const initialExpiry = identitySessionExpiryMilliseconds(sessionExpiresAt);
+  const identity = createBrowserIdentitySession(identityOrigin, role);
+
+  async function execute<T>(signal: AbortSignal, operation: "listCurrentActorNotifications" | "markCurrentActorNotificationRead",
+    path: string, parse: (raw: unknown) => T): Promise<{ value: T; expiresAt: number }> {
+    const mutation = operation === "markCurrentActorNotificationRead";
+    if (initialExpiry === null || initialExpiry <= Date.now()) throw new DshPublicError(401, "UNAUTHENTICATED");
+    const { grant, expiresAt: grantExpiry } = await identity.authorizeOwner(signal, family, operation);
+    signal.throwIfAborted();
+    let result: { value: T } | undefined;
+    let failure: unknown;
+    try {
+      result = { value: parse(await browserOwnerRequest(dshOrigin, path, grant, dshOperations[operation].method, undefined, signal, 8192)) };
+    } catch (error) { failure = error; }
+    let expiresAt: number;
+    try {
+      signal.throwIfAborted();
+      const after = await identity.observe(signal, family);
+      signal.throwIfAborted();
+      const expiry = after.session && identitySessionExpiryMilliseconds(after.session.sessionExpiresAt);
+      if (!after.enabled || !after.session || expiry === null || grantExpiry <= Date.now()) throw new DshPublicError(503, "OWNER_UNAVAILABLE");
+      expiresAt = Math.min(initialExpiry, expiry);
+      if (expiresAt <= Date.now()) throw new DshPublicError(401, "UNAUTHENTICATED");
+    } catch (error) {
+      if (mutation) throw new DshPublicError(503, "OPERATION_RESULT_UNKNOWN");
+      throw error;
+    }
+    if (!result) {
+      if (mutation) return unknownAcknowledgement(failure);
+      throw failure;
+    }
+    return { value: result.value, expiresAt };
+  }
+
+  return {
+    list(signal: AbortSignal, after?: string, includeOrderReadiness = false) {
+      if (role === "captain" && (includeOrderReadiness || after?.startsWith("order-ready-"))) throw new DshPublicError(400, "INVALID_REQUEST");
+      return execute(signal, "listCurrentActorNotifications", notificationPath(after, includeOrderReadiness),
+        raw => notificationPage(raw, actorId, after, includeOrderReadiness));
+    },
+    acknowledge(signal: AbortSignal, id: string) {
+      if (role === "captain" && id.startsWith("order-ready-")) throw new DshPublicError(400, "INVALID_REQUEST");
+      return execute(signal, "markCurrentActorNotificationRead", acknowledgementPath(id),
+        raw => parseNotificationReadReceipt(raw, actorId, id));
+    },
+  };
 }

@@ -186,3 +186,59 @@ func TestInboxCancellationDuringIdentity(t *testing.T) {
 		}
 	}
 }
+
+type grantIdentity struct {
+	testIdentity
+	operation string
+	selected  []string
+}
+
+func (i *grantIdentity) ResolveBrowserOwnerGrant(ctx context.Context, grant, operation string) (identityaccess.VerifiedActor, error) {
+	i.selected = append(i.selected, operation)
+	if grant != strings.Repeat("A", 91) || operation != i.operation {
+		return identityaccess.VerifiedActor{}, identityaccess.ErrUnauthorized
+	}
+	return i.testIdentity.ResolveCurrentSession(ctx, grant)
+}
+
+func TestBrowserInboxGrantsBoundToRouteAndRechecked(t *testing.T) {
+	for _, role := range []identityaccess.ActorRole{identityaccess.CustomerRole, identityaccess.CaptainRole} {
+		for _, tc := range []struct{ method, path, operation string }{
+			{"GET", InboxPath, "listCurrentActorNotifications"},
+			{"POST", InboxPath + "/captain-standing-2/read", "markCurrentActorNotificationRead"},
+		} {
+			a := identityaccess.VerifiedActor{Subject: "recipient-a", Role: role}
+			for _, mode := range []string{"ok", "wrong-operation", "revoked-after"} {
+				t.Run(string(role)+"/"+tc.method+"/"+mode, func(t *testing.T) {
+					identity := &grantIdentity{testIdentity: testIdentity{actors: []identityaccess.VerifiedActor{a, a}}, operation: tc.operation}
+					want, calls, checks := 200, 1, 2
+					if mode == "wrong-operation" {
+						identity.operation = "getCurrentCaptainStanding"
+						want, calls, checks = 401, 0, 1
+					}
+					if mode == "revoked-after" {
+						identity.actors = identity.actors[:1]
+						want = 401
+						if tc.method == "POST" {
+							want = 503
+						}
+					}
+					store := &testStore{}
+					request := httptest.NewRequest(tc.method, tc.path, nil)
+					request.Header.Set("Authorization", "Bearer "+strings.Repeat("A", 91))
+					request.Header.Set("X-Bthwani-Owner-Operation", "getCurrentCaptainStanding")
+					w := httptest.NewRecorder()
+					NewHandler(identity, store).ServeHTTP(w, request)
+					if w.Code != want || store.calls != calls || len(identity.selected) != checks {
+						t.Fatalf("status=%d store=%d selected=%v response=%s", w.Code, store.calls, identity.selected, w.Body.String())
+					}
+					for _, operation := range identity.selected {
+						if operation != tc.operation {
+							t.Fatal("grant selected by caller instead of route")
+						}
+					}
+				})
+			}
+		}
+	}
+}

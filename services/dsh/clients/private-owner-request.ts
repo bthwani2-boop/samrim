@@ -197,7 +197,10 @@ export function browserOwnerRequest(origin: string, path: string, grant: string,
     /^\/v1\/carts(?:\/[a-z0-9-]+(?:\/merchandise-estimate|\/checkout-intents(?:\/[A-Za-z0-9._-]{8,128})?)?)?$/.test(url.pathname);
   const standing = /^http:\/\/captain\.bthwani\.localhost:/.test(here ?? "") &&
     method === "GET" && url.pathname === dshOperations.getCurrentCaptainStanding.path && url.search === "" && change === undefined;
-  if (url.origin !== origin || (!cart && !standing) ||
+  const inbox = method === "GET" && url.pathname === dshOperations.listCurrentActorNotifications.path && change === undefined;
+  const acknowledgement = method === "POST" && /^\/v1\/actors\/me\/notifications\/[^/]+\/read$/.test(url.pathname) &&
+    url.search === "" && change === undefined;
+  if (url.origin !== origin || (!cart && !standing && !inbox && !acknowledgement) ||
       !/^[A-Za-z0-9_-]{90}[AEIMQUYcgkosw048]$/.test(grant)) {
     throw new DshPublicError(0, "DSH_ENDPOINT_UNSAFE");
   }

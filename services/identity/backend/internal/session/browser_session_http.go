@@ -332,12 +332,12 @@ func (h *browserSessionHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case r.URL.Path == BrowserOwnerGrantPath:
-		purpose, ok := purposeForOwnerOperation(r.Header)
+		operation, ok := ownerOperationFrom(r.Header)
 		if !ok {
 			phoneError(w, 400, "INVALID_REQUEST")
 			return
 		}
-		h.issueOwnerGrant(w, ctx, scope, credentials, expected, expectedFamily, purpose)
+		h.issueOwnerGrant(w, ctx, scope, credentials, expected, expectedFamily, operation)
 	case r.Method == http.MethodGet:
 		p, familyID, err := owner.observeBrowserSession(ctx, scope, credentials)
 		if errors.Is(err, ErrUnauthorized) {

@@ -20,28 +20,41 @@ const (
 	ownerOperationHeader  = "X-Bthwani-Owner-Operation"
 )
 
-// Grants are scoped to one owner, role and exact operation.
-type ownerGrantPurpose struct {
-	role           string
-	associatedData []byte
+// Each admitted operation names one destination and its exact allowed roles.
+// The role is authenticated by the sealed purpose, not an additional client claim.
+type ownerGrantOperation struct {
+	destination string
+	id          string
+	roles       []string
 }
 
-func purposeForOwnerOperation(headers http.Header) (ownerGrantPurpose, bool) {
+func ownerOperationFrom(headers http.Header) (ownerGrantOperation, bool) {
 	values := headers.Values(ownerOperationHeader)
 	if len(values) != 1 {
-		return ownerGrantPurpose{}, false
+		return ownerGrantOperation{}, false
 	}
-	var role string
+	var roles []string
 	switch values[0] {
 	case "listCurrentCustomerCarts", "getCurrentCustomerCart", "estimateCurrentCustomerCartMerchandise", "replaceCurrentCustomerCart",
 		"listCurrentCustomerCheckoutIntents", "readCurrentCustomerCheckoutIntent", "recordCurrentCustomerCheckoutIntent":
-		role = "customer"
+		roles = []string{"customer"}
 	case "getCurrentCaptainStanding":
-		role = "captain"
+		roles = []string{"captain"}
+	case "listCurrentActorNotifications", "markCurrentActorNotificationRead":
+		roles = []string{"customer", "captain"}
 	default:
-		return ownerGrantPurpose{}, false
+		return ownerGrantOperation{}, false
 	}
-	return ownerGrantPurpose{role: role, associatedData: []byte("bthwani:v1:dsh:" + role + ":" + values[0])}, true
+	return ownerGrantOperation{destination: "dsh", id: values[0], roles: roles}, true
+}
+
+func (o ownerGrantOperation) purpose(role string) ([]byte, bool) {
+	for _, admitted := range o.roles {
+		if role == admitted {
+			return []byte("bthwani:v1:" + o.destination + ":" + role + ":" + o.id), true
+		}
+	}
+	return nil, false
 }
 
 type ownerGrantCodec struct{ cipher.AEAD }
@@ -87,8 +100,9 @@ func (c ownerGrantCodec) read(raw string, purpose []byte) ([32]byte, time.Time, 
 	return digest, expires, nil
 }
 
-func (h *browserSessionHTTP) issueOwnerGrant(w http.ResponseWriter, ctx context.Context, scope browserSessionScope, credentials browserSessionCredentials, expected *SessionContext, expectedFamily string, purpose ownerGrantPurpose) {
-	if scope.role != purpose.role || expected == nil || expectedFamily == "" {
+func (h *browserSessionHTTP) issueOwnerGrant(w http.ResponseWriter, ctx context.Context, scope browserSessionScope, credentials browserSessionCredentials, expected *SessionContext, expectedFamily string, operation ownerGrantOperation) {
+	purpose, allowed := operation.purpose(scope.role)
+	if !allowed || expected == nil || expectedFamily == "" {
 		browserFailure(w, ErrForbidden)
 		return
 	}
@@ -112,7 +126,7 @@ func (h *browserSessionHTTP) issueOwnerGrant(w http.ResponseWriter, ctx context.
 	respond(w, http.StatusOK, struct {
 		Grant     string    `json:"grant"`
 		ExpiresAt time.Time `json:"expiresAt"`
-	}{h.ownerGrants.issue(*credentials.access, expires, purpose.associatedData), expires})
+	}{h.ownerGrants.issue(*credentials.access, expires, purpose), expires})
 }
 
 func (h *browserSessionHTTP) resolveOwnerGrant(w http.ResponseWriter, r *http.Request) {
@@ -128,7 +142,7 @@ func (h *browserSessionHTTP) resolveOwnerGrant(w http.ResponseWriter, r *http.Re
 		phoneError(w, http.StatusBadRequest, "INVALID_REQUEST")
 		return
 	}
-	purpose, ok := purposeForOwnerOperation(r.Header)
+	operation, ok := ownerOperationFrom(r.Header)
 	if !ok {
 		phoneError(w, http.StatusBadRequest, "INVALID_REQUEST")
 		return
@@ -147,14 +161,24 @@ func (h *browserSessionHTTP) resolveOwnerGrant(w http.ResponseWriter, r *http.Re
 		deny()
 		return
 	}
-	digest, expires, err := h.ownerGrants.read(raw, purpose.associatedData)
-	if err != nil {
+	var digest [32]byte
+	var expires time.Time
+	var role string
+	for _, candidate := range operation.roles {
+		purpose, _ := operation.purpose(candidate)
+		decoded, deadline, err := h.ownerGrants.read(raw, purpose)
+		if err == nil {
+			digest, expires, role = decoded, deadline, candidate
+			break
+		}
+	}
+	if role == "" {
 		deny()
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 	defer cancel()
-	principal, _, err := h.phone.owner.observeBrowserSession(ctx, browserSessionScope{role: purpose.role}, browserSessionCredentials{access: &digest})
+	principal, _, err := h.phone.owner.observeBrowserSession(ctx, browserSessionScope{role: role}, browserSessionCredentials{access: &digest})
 	if errors.Is(err, ErrUnauthorized) || !expires.After(time.Now()) {
 		deny()
 		return

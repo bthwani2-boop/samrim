@@ -281,14 +281,15 @@ func (identity *IdentitySessionHTTP) ResolveBrowserOwnerGrant(ctx context.Contex
 	if identity == nil || identity.client == nil || identity.ownerGrantEndpoint == "" {
 		return VerifiedActor{}, ErrIdentityUnavailable
 	}
-	var expected string
-	var role ActorRole
+	var customer, captain bool
 	switch operation {
 	case "listCurrentCustomerCarts", "getCurrentCustomerCart", "estimateCurrentCustomerCartMerchandise", "replaceCurrentCustomerCart",
 		"listCurrentCustomerCheckoutIntents", "readCurrentCustomerCheckoutIntent", "recordCurrentCustomerCheckoutIntent":
-		expected, role = "customer", CustomerRole
+		customer = true
 	case "getCurrentCaptainStanding":
-		expected, role = "captain", CaptainRole
+		captain = true
+	case "listCurrentActorNotifications", "markCurrentActorNotificationRead":
+		customer, captain = true, true
 	default:
 		return VerifiedActor{}, ErrUnauthorized
 	}
@@ -299,10 +300,17 @@ func (identity *IdentitySessionHTTP) ResolveBrowserOwnerGrant(ctx context.Contex
 	if err := identity.readDecision(ctx, identity.ownerGrantEndpoint, token, operation, &reply, false); err != nil {
 		return VerifiedActor{}, err
 	}
-	if !ValidActorID(reply.ActorID) || reply.Role != expected || !reply.SessionExpiresAt.After(time.Now()) {
+	if !ValidActorID(reply.ActorID) || !reply.SessionExpiresAt.After(time.Now()) {
 		return VerifiedActor{}, ErrIdentityUnavailable
 	}
-	return VerifiedActor{Subject: reply.ActorID, Role: role}, nil
+	switch {
+	case customer && reply.Role == "customer":
+		return VerifiedActor{Subject: reply.ActorID, Role: CustomerRole}, nil
+	case captain && reply.Role == "captain":
+		return VerifiedActor{Subject: reply.ActorID, Role: CaptainRole}, nil
+	default:
+		return VerifiedActor{}, ErrIdentityUnavailable
+	}
 }
 
 // RequireOperatorPermission asks the owner for an explicit current DSH grant

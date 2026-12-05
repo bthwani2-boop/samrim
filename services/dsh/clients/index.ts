@@ -41,7 +41,7 @@ export { confirmMerchantRegistrationResult, isMerchantRegistrationRejection, mer
 export type { MerchantDSHStanding, MerchantOwnedStore } from "./merchant-standing.ts";
 export { MerchantStandingError, readMerchantDSHStanding, standingFrom } from "./merchant-standing.ts";
 export type { NotificationItem, NotificationKind, NotificationPage, NotificationReadReceipt } from "./notifications.ts";
-export { isNotificationId, listActorNotifications, markActorNotificationRead, parseNotificationPage, parseNotificationReadReceipt } from "./notifications.ts";
+export { createBrowserActorNotifications, isNotificationId, listActorNotifications, markActorNotificationRead, parseNotificationPage, parseNotificationReadReceipt } from "./notifications.ts";
 export type {
   CaptainStandingStatus, OperatorCaptainStanding, OperatorCaptainStandingChange,
   OperatorCaptainStandingPage,

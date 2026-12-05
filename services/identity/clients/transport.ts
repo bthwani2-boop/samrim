@@ -23,13 +23,25 @@ type Method = "GET" | "POST" | "PATCH" | "DELETE";
 type Payload = Record<string, string | number>;
 type Representation = "json" | "empty";
 type BrowserOperation = "getBrowserSession" | "verifyBrowserPhoneSession" | "renewBrowserSession" | "revokeBrowserSession" | "issueBrowserOwnerGrant";
-const browserOwnerOperations = ["listCurrentCustomerCarts", "getCurrentCustomerCart", "estimateCurrentCustomerCartMerchandise", "replaceCurrentCustomerCart",
-  "listCurrentCustomerCheckoutIntents", "readCurrentCustomerCheckoutIntent", "recordCurrentCustomerCheckoutIntent", "getCurrentCaptainStanding"] as const;
-export type BrowserOwnerOperation = typeof browserOwnerOperations[number];
-export function browserOwnerOperationRole(value: unknown): "customer" | "captain" | null {
-  if (typeof value !== "string" || !browserOwnerOperations.includes(value as BrowserOwnerOperation)) return null;
-  return value === "getCurrentCaptainStanding" ? "captain" : "customer";
+const browserOwnerOperations = {
+  listCurrentCustomerCarts: ["customer"],
+  getCurrentCustomerCart: ["customer"],
+  estimateCurrentCustomerCartMerchandise: ["customer"],
+  replaceCurrentCustomerCart: ["customer"],
+  listCurrentCustomerCheckoutIntents: ["customer"],
+  readCurrentCustomerCheckoutIntent: ["customer"],
+  recordCurrentCustomerCheckoutIntent: ["customer"],
+  getCurrentCaptainStanding: ["captain"],
+  listCurrentActorNotifications: ["customer", "captain"],
+  markCurrentActorNotificationRead: ["customer", "captain"],
+} as const satisfies Record<string, readonly ("customer" | "captain")[]>;
+export type BrowserOwnerOperation = keyof typeof browserOwnerOperations;
+export function browserOwnerOperationAdmits(value: unknown, role: BrowserIdentityRole): boolean {
+  if (typeof value !== "string" || !Object.hasOwn(browserOwnerOperations, value)) return false;
+  const allowed: readonly string[] = browserOwnerOperations[value as BrowserOwnerOperation];
+  return allowed.includes(role);
 }
+
 export type BrowserIdentityRole = Exclude<IdentityRole, "operator">;
 type RequestScope = Readonly<{
   signal: AbortSignal;
@@ -399,11 +411,11 @@ export function browserSessionOwnerRequest(
   if ((payload !== undefined) !== (operation === "verifyBrowserPhoneSession") ||
       (sessionContext !== undefined && operation !== "renewBrowserSession" && operation !== "revokeBrowserSession" &&
         operation !== "issueBrowserOwnerGrant") ||
-      (operation === "issueBrowserOwnerGrant" && (sessionContext === undefined || browserOwnerOperationRole(grantOperation) !== role))) {
+      (operation === "issueBrowserOwnerGrant" && (sessionContext === undefined || !browserOwnerOperationAdmits(grantOperation, role)))) {
     throw new IdentityClientError(400, "INVALID_REQUEST");
   }
   if (grantOperation !== undefined &&
-      (operation !== "issueBrowserOwnerGrant" || browserOwnerOperationRole(grantOperation) !== role)) {
+      (operation !== "issueBrowserOwnerGrant" || !browserOwnerOperationAdmits(grantOperation, role))) {
     throw new IdentityClientError(400, "INVALID_REQUEST");
   }
   const { method, path } = identityOperations[operation];

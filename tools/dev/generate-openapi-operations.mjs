@@ -53,6 +53,8 @@ const browserRefresh = ["Customer", "Merchant", "Captain"].map(role => ({ ["Brow
 const dshBrowserOwnerOperations = new Set([
   ["GET", "/v1/carts", "listCurrentCustomerCarts"],
   ["GET", "/v1/captains/me/standing", "getCurrentCaptainStanding"],
+  ["GET", "/v1/actors/me/notifications", "listCurrentActorNotifications"],
+  ["POST", "/v1/actors/me/notifications/{eventId}/read", "markCurrentActorNotificationRead"],
   ["GET", "/v1/carts/{storeID}", "getCurrentCustomerCart"],
   ["PUT", "/v1/carts/{storeID}", "replaceCurrentCustomerCart"],
   ["GET", "/v1/carts/{storeID}/merchandise-estimate", "estimateCurrentCustomerCartMerchandise"],

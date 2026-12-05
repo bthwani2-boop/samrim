@@ -7,7 +7,25 @@ import (
 	"time"
 )
 
-func TestCartGrantSealing(t *testing.T) {
+func grantOperation(t *testing.T, id string) ownerGrantOperation {
+	t.Helper()
+	h := http.Header{}
+	h.Set(ownerOperationHeader, id)
+	op, ok := ownerOperationFrom(h)
+	if !ok {
+		t.Fatal("operation rejected", id)
+	}
+	return op
+}
+func grantPurpose(t *testing.T, id, role string) []byte {
+	t.Helper()
+	purpose, ok := grantOperation(t, id).purpose(role)
+	if !ok {
+		t.Fatal("role rejected", id, role)
+	}
+	return purpose
+}
+func TestOwnerGrantSealing(t *testing.T) {
 	codec, err := newOwnerGrantCodec()
 	if err != nil {
 		t.Fatal(err)
@@ -16,63 +34,84 @@ func TestCartGrantSealing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	headers := http.Header{}
-	headers.Set(ownerOperationHeader, "listCurrentCustomerCarts")
-	purpose, ok := purposeForOwnerOperation(headers)
-	if !ok {
-		t.Fatal("directory purpose rejected")
+	operations := []struct {
+		id    string
+		roles []string
+	}{
+		{"listCurrentCustomerCarts", []string{"customer"}},
+		{"getCurrentCustomerCart", []string{"customer"}},
+		{"estimateCurrentCustomerCartMerchandise", []string{"customer"}},
+		{"replaceCurrentCustomerCart", []string{"customer"}},
+		{"listCurrentCustomerCheckoutIntents", []string{"customer"}},
+		{"readCurrentCustomerCheckoutIntent", []string{"customer"}},
+		{"recordCurrentCustomerCheckoutIntent", []string{"customer"}},
+		{"getCurrentCaptainStanding", []string{"captain"}},
+		{"listCurrentActorNotifications", []string{"customer", "captain"}},
+		{"markCurrentActorNotificationRead", []string{"customer", "captain"}},
+	}
+	type purposeCase struct {
+		id, role string
+		data     []byte
+	}
+	var purposes []purposeCase
+	for _, op := range operations {
+		operation := grantOperation(t, op.id)
+		for _, role := range []string{"customer", "captain", "merchant", "operator", ""} {
+			allowed := false
+			for _, admitted := range op.roles {
+				if role == admitted {
+					allowed = true
+				}
+			}
+			data, ok := operation.purpose(role)
+			if ok != allowed {
+				t.Fatal("incorrect role admission", op.id, role)
+			}
+			if allowed {
+				purposes = append(purposes, purposeCase{op.id, role, data})
+			}
+		}
 	}
 	digest := [32]byte{7}
 	expires := time.Now().UTC().Add(time.Minute).Truncate(time.Second)
-	grant := codec.issue(digest, expires, purpose.associatedData)
-	got, deadline, err := codec.read(grant, purpose.associatedData)
-	if err != nil || got != digest || deadline != expires {
-		t.Fatal("grant context was not preserved")
-	}
-	tampered := "A" + grant[1:]
-	if strings.HasPrefix(grant, "A") {
-		tampered = "B" + grant[1:]
-	}
-	for _, invalid := range []string{tampered, grant + "=", codec.issue(digest, time.Now().Add(-time.Second), purpose.associatedData)} {
-		if _, _, err := codec.read(invalid, purpose.associatedData); err == nil {
-			t.Fatal("invalid cart grant was accepted")
+	for _, from := range purposes {
+		grant := codec.issue(digest, expires, from.data)
+		for _, to := range purposes {
+			got, deadline, err := codec.read(grant, to.data)
+			if from.id == to.id && from.role == to.role {
+				if err != nil || got != digest || deadline != expires {
+					t.Fatal("lost purpose", from.id, from.role)
+				}
+			} else if err == nil {
+				t.Fatal("cross-purpose grant accepted", from.id, from.role, to.id, to.role)
+			}
 		}
-	}
-	if _, _, err := codec.read(grant, []byte("bthwani:v1:dsh:customer:replaceCurrentCustomerCart")); err == nil {
-		t.Fatal("directory grant authorized a cart write")
-	}
-	if _, _, err := other.read(grant, purpose.associatedData); err == nil {
-		t.Fatal("cart grant from a different isolated process was accepted")
+		if _, _, err := codec.read(grant, []byte("bthwani:v1:wlt:"+from.role+":"+from.id)); err == nil {
+			t.Fatal("destination crossed")
+		}
+		tampered := "A" + grant[1:]
+		if strings.HasPrefix(grant, "A") {
+			tampered = "B" + grant[1:]
+		}
+		for _, invalid := range []string{tampered, grant + "=", codec.issue(digest, time.Now().Add(-time.Second), from.data)} {
+			if _, _, err := codec.read(invalid, from.data); err == nil {
+				t.Fatal("invalid grant accepted")
+			}
+		}
+		if _, _, err := other.read(grant, from.data); err == nil {
+			t.Fatal("foreign process grant accepted")
+		}
 	}
 }
 
-func TestCaptainStandingGrantPurpose(t *testing.T) {
-	headers := http.Header{}
-	headers.Set(ownerOperationHeader, "getCurrentCaptainStanding")
-	captain, ok := purposeForOwnerOperation(headers)
-	if !ok || captain.role != "captain" {
-		t.Fatal("Captain standing purpose rejected")
-	}
-	headers.Set(ownerOperationHeader, "listCurrentCustomerCarts")
-	customer, ok := purposeForOwnerOperation(headers)
-	if !ok || customer.role != "customer" {
-		t.Fatal("Customer directory purpose rejected")
-	}
-	codec, err := newOwnerGrantCodec()
-	if err != nil {
-		t.Fatal(err)
-	}
-	grant := codec.issue([32]byte{7}, time.Now().Add(time.Minute), captain.associatedData)
-	if _, _, err := codec.read(grant, customer.associatedData); err == nil {
-		t.Fatal("Captain grant crossed role/operation")
-	}
-	if _, _, err := codec.read(grant, captain.associatedData); err != nil {
-		t.Fatal(err)
-	}
+func TestOwnerGrantOperationSelection(t *testing.T) {
+	h := http.Header{}
 	for _, values := range [][]string{nil, {""}, {"getCurrentCaptainStanding", "getCurrentCaptainStanding"}, {"getCurrentMerchantStoreProfile"}} {
-		headers[http.CanonicalHeaderKey(ownerOperationHeader)] = values
-		if _, ok := purposeForOwnerOperation(headers); ok {
-			t.Fatal("ambiguous or unsupported purpose accepted", values)
+		h[http.CanonicalHeaderKey(ownerOperationHeader)] = values
+		if _, ok := ownerOperationFrom(h); ok {
+			t.Fatal("ambiguous or unsupported selector", values)
 		}
 	}
+	_ = grantPurpose(t, "listCurrentActorNotifications", "customer")
+	_ = grantPurpose(t, "listCurrentActorNotifications", "captain")
 }

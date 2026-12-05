@@ -67,11 +67,11 @@ func fail(w http.ResponseWriter, status int, code string) {
 	notificationReply(w, status, map[string]string{"error": code})
 }
 
-func actorFor(ctx context.Context, identity Identity, bearer string) (identityaccess.VerifiedActor, error) {
+func actorFor(ctx context.Context, resolve func(context.Context, string) (identityaccess.VerifiedActor, error), bearer string) (identityaccess.VerifiedActor, error) {
 	if ctx.Err() != nil {
 		return identityaccess.VerifiedActor{}, ErrUnavailable
 	}
-	a, err := identity.ResolveCurrentSession(ctx, bearer)
+	a, err := resolve(ctx, bearer)
 	if ctx.Err() != nil {
 		return identityaccess.VerifiedActor{}, ErrUnavailable
 	}
@@ -155,13 +155,30 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	bearer, ok := identityaccess.Bearer(r.Header)
+	resolve := h.identity.ResolveCurrentSession
+	if !ok {
+		if grant, admitted := identityaccess.BrowserOwnerGrant(r.Header); admitted {
+			if owner, supported := h.identity.(interface {
+				ResolveBrowserOwnerGrant(context.Context, string, string) (identityaccess.VerifiedActor, error)
+			}); supported {
+				operation := "listCurrentActorNotifications"
+				if id != "" {
+					operation = "markCurrentActorNotificationRead"
+				}
+				bearer, ok = grant, true
+				resolve = func(ctx context.Context, credential string) (identityaccess.VerifiedActor, error) {
+					return owner.ResolveBrowserOwnerGrant(ctx, credential, operation)
+				}
+			}
+		}
+	}
 	if !ok {
 		fail(w, http.StatusUnauthorized, "UNAUTHORIZED")
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 	defer cancel()
-	actor, err := actorFor(ctx, h.identity, bearer)
+	actor, err := actorFor(ctx, resolve, bearer)
 	if err != nil {
 		identityFailure(w, err)
 		return
@@ -179,7 +196,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	// A response must not outlive the verified recipient or request
 	// lifetime. Once a write is attempted, loss of confirmation is unknown.
-	current, verifyErr := actorFor(ctx, h.identity, bearer)
+	current, verifyErr := actorFor(ctx, resolve, bearer)
 	if ctx.Err() != nil {
 		verifyErr = ErrUnavailable
 	}
