@@ -26,9 +26,9 @@ function identityDenied(error: unknown) {
       (error.status === 401 && error.code === "UNAUTHORIZED"));
 }
 
-// The direct path never calls the transition admission reader. Bind the
-// initiating family before renewal, and observe (never renew) after WLT
-// settlement. A replacement session must not be changed by a stale view.
+// The initial renewal binds the requested family. The WLT SDK owns grant
+// admission, actor validation and final Identity settlement; do not repeat
+// those observations at the application or classify WLT denial as logout.
 async function directRead<T extends { actorId: string }>(
   signal: AbortSignal, check: () => void, actor: string | undefined, familyId: string | undefined, read: Read<T>,
 ): Promise<WalletReadResult<T>> {
@@ -40,24 +40,11 @@ async function directRead<T extends { actorId: string }>(
     check();
     if (!before.enabled) return { kind: "unavailable" };
     const session = before.session;
-    const initial = expiry(session, actor);
-    if (!session || before.renewalRequired || initial <= Date.now()) return { kind: "signed-out" };
-    const family = Object.freeze({ actorId: session.actorId, familyId: session.familyId });
+    if (!session || before.renewalRequired || expiry(session, actor) <= Date.now()) return { kind: "signed-out" };
     const origins = directCustomerOwnerOrigins();
-    let receipt: { value: T; expiresAt: number } | undefined;
-    try {
-      receipt = await read.direct(createBrowserWallet(origins.identity, origins.wlt, session), signal);
-    } catch {
-      // WLT failure alone does not establish Identity loss.
-    }
+    const receipt = await read.direct(createBrowserWallet(origins.identity, origins.wlt, session), signal);
     check();
-    const after = await identity.observe(signal, family);
-    check();
-    if (!after.enabled) return { kind: "unavailable" };
-    const currentExpiry = Math.min(initial, expiry(after.session, family.actorId));
-    if (!(currentExpiry > Date.now()) || after.session?.familyId !== family.familyId) return { kind: "signed-out" };
-    if (!receipt || receipt.value.actorId !== family.actorId) return { kind: "unavailable" };
-    return { kind: "ready", value: receipt.value, expiresAt: Math.min(currentExpiry, receipt.expiresAt), familyId: family.familyId };
+    return { kind: "ready", value: receipt.value, expiresAt: receipt.expiresAt, familyId: session.familyId };
   } catch (error) {
     check();
     if (identityDenied(error)) return { kind: "signed-out" };

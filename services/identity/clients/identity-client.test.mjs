@@ -572,6 +572,30 @@ test("browser family commands capture the initiating context before waiting for 
   }
 });
 
+test("browser grant admission distinguishes unavailable Identity from an absent or expired family before dispatch", async t => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "location");
+  Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: "http://customer.bthwani.localhost:8081" } });
+  t.after(() => previous ? Object.defineProperty(globalThis, "location", previous) : Reflect.deleteProperty(globalThis, "location"));
+  const client = createBrowserIdentitySession("http://identity.bthwani.localhost:3211", "customer");
+  const session = principal();
+  const familyId = "01234567-89ab-4def-8123-456789abcdef";
+  const expected = { actorId: session.actorId, familyId };
+  const signal = new AbortController().signal;
+  for (const [state, status, code] of [
+    [{ enabled: false, session: null, familyId: null, renewalRequired: false }, 503, "OWNER_UNAVAILABLE"],
+    [{ enabled: true, session: null, familyId: null, renewalRequired: false }, 409, "SESSION_CONTEXT_CHANGED"],
+    [{ enabled: true, session, familyId, renewalRequired: true }, 409, "SESSION_CONTEXT_CHANGED"],
+  ]) {
+    let observations = 0;
+    await withFetch(async (_url, options) => {
+      assert.equal(options.method, "GET");
+      observations++;
+      return response(state);
+    }, () => rejectsAs(() => client.authorizeOwner(signal, expected, "getCurrentCustomerWalletBalance"), status, code));
+    assert.equal(observations, 1);
+  }
+});
+
 test("browser grant receipts cannot extend the observed family or thirty-second grant lifetime", async t => {
   const previous = Object.getOwnPropertyDescriptor(globalThis, "location");
   Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: "http://customer.bthwani.localhost:8081" } });

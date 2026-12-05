@@ -73,7 +73,7 @@ test("Merchant browser uses exact grants, same immutable decision and current fa
   assert.equal(writes.length, 4);
   allowed = true;
   mode = "renew-read";
-  await assert.rejects(owner.review(storeId, signal()), { status: 401 });
+  await assert.rejects(owner.review(storeId, signal()), { name: "IdentityClientError", status: 401, code: "UNAUTHORIZED" });
   renew = false;
   mode = "renew-write";
   await assert.rejects(decide(), { outcome: "UNCONFIRMED" });
@@ -175,7 +175,7 @@ test("Finance browser uses the same owner agreement engine for review, proposal 
   assert.equal(writes.length, 6);
   allowed = true;
   mode = "renew-read";
-  await assert.rejects(owner.review(storeId, signal()), { status: 401 });
+  await assert.rejects(owner.review(storeId, signal()), { name: "IdentityClientError", status: 401, code: "UNAUTHORIZED" });
   renew = false;
   mode = "renew-write";
   await assert.rejects(propose(), { outcome: "UNCONFIRMED" });

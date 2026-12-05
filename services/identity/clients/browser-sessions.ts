@@ -123,7 +123,8 @@ export function createBrowserIdentitySession(baseUrl: string, role: BrowserIdent
       const family = captureFamily(expected);
       return serial(signal, async () => {
         const state = await observe(signal, family);
-        if (!state.enabled || !state.session) throw changed();
+        if (!state.enabled) throw unavailable();
+        if (!state.session || state.renewalRequired) throw changed();
         const receipt = await browserSessionOwnerRequest(baseUrl, role, "issueBrowserOwnerGrant", signal, undefined, context(family), operation);
         return grantFrom(receipt, state.session);
       });

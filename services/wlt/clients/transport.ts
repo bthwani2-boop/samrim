@@ -1,6 +1,6 @@
 import { isPublicId } from "@bthwani/dsh";
 import { decodeHTTPText, discardResponse, HttpBodyError, parseJSONDocument, readBoundedBody } from "@bthwani/http-json";
-import { type BrowserIdentitySession, createBrowserIdentitySession, identitySessionExpiryMilliseconds, isIdentityActorId, isIdentityCredential } from "@bthwani/identity";
+import { type BrowserIdentitySession, createBrowserIdentitySession, IdentityClientError, identitySessionExpiryMilliseconds, isIdentityActorId, isIdentityCredential } from "@bthwani/identity";
 import { WltReadError } from "./errors.ts";
 import { wltOperations } from "./generated/wlt-operations.ts";
 import { exactRecord, fundingIdValid, isolatedWltAddress } from "./validation.ts";
@@ -100,7 +100,7 @@ export function createBrowserFinancialAccess(identityOrigin: string, origin: str
       check();
       if (command && !command.admitted()) throw new WltReadError(403);
       check();
-      if (expiry === null || expiry <= Date.now()) throw new WltReadError(401);
+      if (expiry === null || expiry <= Date.now()) throw new IdentityClientError(401, "UNAUTHORIZED");
       if (!identity.configured() || !browserWalletOriginAdmitted(origin, role)) throw new WltReadError(503);
       if (grantExpiry !== undefined && grantExpiry <= Date.now()) throw new WltReadError(503);
     }
@@ -134,13 +134,13 @@ export function createBrowserFinancialAccess(identityOrigin: string, origin: str
         check();
         const state = await identity.observe(signal, family);
         check();
-        if (!state.enabled) throw new WltReadError(503);
-        if (!state.session || state.renewalRequired) throw new WltReadError(401);
+        if (!state.enabled) throw new IdentityClientError(503, "OWNER_UNAVAILABLE");
+        if (!state.session || state.renewalRequired) throw new IdentityClientError(401, "UNAUTHORIZED");
         const observedExpiry = identitySessionExpiryMilliseconds(state.session.sessionExpiresAt);
         if (observedExpiry === null || authorization.expiresAt <= Date.now()) throw new WltReadError(503);
-        if (expiry === null) throw new WltReadError(401);
+        if (expiry === null) throw new IdentityClientError(401, "UNAUTHORIZED");
         expiresAt = Math.min(expiry, observedExpiry);
-        if (expiresAt <= Date.now()) throw new WltReadError(401);
+        if (expiresAt <= Date.now()) throw new IdentityClientError(401, "UNAUTHORIZED");
         if (command && !command.admitted()) throw new WltReadError(401);
       } catch (error) {
         if (command) throw command.unconfirmed();

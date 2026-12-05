@@ -630,16 +630,17 @@ test("direct Web financial reads retain the initiating browser family and never 
   Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: "http://customer.bthwani.localhost:8081" } });
   t.after(() => prior ? Object.defineProperty(globalThis, "location", prior) : Reflect.deleteProperty(globalThis, "location"));
   const admitted = session();
-  let familyId = first, replaceOnRead = false, refusal = false;
-  const state = () => ({ enabled: true, renewalRequired: false, session: admitted, familyId });
+  let familyId = first, replaceOnRead = false, refusal = false, disableOnRead = false, disabled = false;
+  const state = () => disabled ? { enabled: false, renewalRequired: false, session: null, familyId: null } : { enabled: true, renewalRequired: false, session: admitted, familyId };
   const admission = async () => ({ enabled: true, session: { ...admitted, familyId } });
   const calls = [], operations = [];
+  let observations = 0;
   const reply = (value, status = 200) => Response.json(value, { status, headers: {
     "Cache-Control": "no-store", ...(status === 401 ? { "WWW-Authenticate": 'Bearer realm="wlt"' } : {}),
   } });
   t.mock.method(globalThis, "fetch", async (raw, init) => {
     const url = String(raw);
-    if (url === identity + "/v1/browser/sessions/current") return reply(state());
+    if (url === identity + "/v1/browser/sessions/current") { observations++; return reply(state()); }
     if (url === identity + "/v1/browser/sessions/owner-grant") {
       operations.push(init.headers["X-Bthwani-Owner-Operation"]);
       assert.equal(init.headers["X-Session-Context"], "customer:" + actorId + ":" + first);
@@ -650,6 +651,7 @@ test("direct Web financial reads retain the initiating browser family and never 
     assert.equal(init.headers.Authorization, "Bearer " + grant);
     calls.push(url);
     if (replaceOnRead) familyId = second;
+    if (disableOnRead) disabled = true;
     if (refusal) return reply({ error: "UNAUTHORIZED" }, 401);
     return reply(url.includes("transactions") ? history : url.includes("order-payment-allocations") ? payment : balance);
   });
@@ -657,6 +659,7 @@ test("direct Web financial reads retain the initiating browser family and never 
   assert.equal(one.kind, "ready");
   assert.equal(one.familyId, first);
   assert.deepEqual(one.balance, balance);
+  assert.equal(observations, 3, "one renewal, one grant observation, one SDK settlement");
   const page = await readVerifiedWalletTransactions(admission, signal(), cursor, actorId, first);
   assert.equal(page.kind, "ready");
   assert.equal(page.familyId, first);
@@ -667,9 +670,16 @@ test("direct Web financial reads retain the initiating browser family and never 
   assert.deepEqual(operations, ["getCurrentCustomerWalletBalance", "listCurrentCustomerWalletTransactions", "getCurrentCustomerOrderPaymentAllocation"]);
   assert.deepEqual(calls, [wlt + "/v1/wallets/me", wlt + "/v1/wallets/me/transactions?cursor=" + cursor,
     wlt + "/v1/wallets/me/order-payment-allocations/" + checkoutId]);
+  assert.equal(observations, 9);
   refusal = true;
   assert.deepEqual(await readVerifiedWallet(admission, signal(), actorId, first), { kind: "unavailable" });
+  assert.equal(observations, 12, "WLT denial is not another Identity lookup or logout");
   refusal = false;
+  disableOnRead = true;
+  assert.deepEqual(await readVerifiedWallet(admission, signal(), actorId, first), { kind: "unavailable" });
+  assert.equal(observations, 15);
+  disableOnRead = false;
+  disabled = false;
   replaceOnRead = true;
   assert.deepEqual(await readVerifiedWallet(admission, signal(), actorId, first), { kind: "signed-out" });
   const count = calls.length;
