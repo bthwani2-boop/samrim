@@ -11,6 +11,7 @@ paths:
         authorization.
       security:
         - OpaqueSession: []
+        - BrowserCartGrant: []
       parameters:
         - name: after
           in: query

@@ -176,7 +176,28 @@ export async function privateOwnerRequest(
   if (!isIdentityCredential(bearer)) {
     throw new DshPublicError(401, "UNAUTHENTICATED");
   }
-  const url = endpoint(baseUrl, path);
+  return exchangePrivateOwner(endpoint(baseUrl, path), bearer, method, change, signal, acceptedStatuses, responseByteLimit);
+}
+
+export function browserCartDirectoryRequest(origin: string, grant: string, after: string | undefined, signal: AbortSignal, responseByteLimit: number): Promise<unknown> {
+  const here = globalThis.location?.origin;
+  if (!/^http:\/\/customer\.bthwani\.localhost:[1-9][0-9]{0,4}$/.test(here ?? "") ||
+      !/^http:\/\/dsh\.bthwani\.localhost:[1-9][0-9]{0,4}$/.test(origin)) {
+    throw new DshPublicError(0, "DSH_ENDPOINT_UNSAFE");
+  }
+  const operation = dshOperations.listCurrentCustomerCarts;
+  const url = new URL(operation.path, origin);
+  if (url.origin !== origin || !/^[A-Za-z0-9_-]{90}[AEIMQUYcgkosw048]$/.test(grant)) {
+    throw new DshPublicError(0, "DSH_ENDPOINT_UNSAFE");
+  }
+  if (after !== undefined) url.searchParams.set("after", after);
+  return exchangePrivateOwner(url, grant, operation.method, undefined, signal, [200], responseByteLimit);
+}
+
+async function exchangePrivateOwner(
+  url: URL, bearer: string, method: OwnerMethod, change: unknown, signal: AbortSignal | undefined,
+  acceptedStatuses: readonly number[], responseByteLimit: number | undefined,
+): Promise<unknown> {
   const policy = admitPrivateOperation(url, method);
   // POST can carry read-only owner input. Only a contracted state-changing
   // operation can have an unknown mutation outcome.

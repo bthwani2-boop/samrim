@@ -1,8 +1,8 @@
-import { isIdentityActorId, isIdentityCredential } from "@bthwani/identity";
+import { type BrowserIdentitySession, createBrowserIdentitySession, identitySessionExpiryMilliseconds, isIdentityActorId, isIdentityCredential } from "@bthwani/identity";
 import { DshPublicError, isIsolatedDshOrigin, isPublicId } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { exactOwnerKeys, ownerList, ownerRecord } from "./owner-data.ts";
-import { privateOwnerRequest } from "./private-owner-request.ts";
+import { browserCartDirectoryRequest, privateOwnerRequest } from "./private-owner-request.ts";
 
 export type CustomerCartDirectoryEntry = Readonly<{
   storeId: string;
@@ -70,4 +70,21 @@ export async function listCurrentCustomerCarts(
   const value = await privateOwnerRequest(origin, path, bearer, operation.method, undefined, signal, [200], customerCartDirectoryMaxBytes);
   if (signal?.aborted) throw new DshPublicError(0, "OWNER_RESPONSE_STALE");
   return parseCustomerCartDirectory(value, actor, after);
+}
+
+export async function listBrowserCustomerCarts(
+  identityOrigin: string, dshOrigin: string, session: BrowserIdentitySession, signal: AbortSignal, after?: string,
+): Promise<CustomerCartDirectory> {
+  if (after !== undefined && !isPublicId(after)) throw new DshPublicError(400, "INVALID_REQUEST");
+  const identity = createBrowserIdentitySession(identityOrigin, "customer");
+  const { grant, expiresAt } = await identity.authorizeCartDirectory(signal, session);
+  signal.throwIfAborted();
+  const value = await browserCartDirectoryRequest(dshOrigin, grant, after, signal, customerCartDirectoryMaxBytes);
+  const current = await identity.observe(signal, session);
+  signal.throwIfAborted();
+  if (!current.session || !current.enabled || expiresAt <= Date.now() ||
+      (identitySessionExpiryMilliseconds(current.session.sessionExpiresAt) ?? 0) <= Date.now()) {
+    throw new DshPublicError(401, "UNAUTHORIZED_OR_OWNER_UNAVAILABLE");
+  }
+  return parseCustomerCartDirectory(value, current.session.actorId, after);
 }

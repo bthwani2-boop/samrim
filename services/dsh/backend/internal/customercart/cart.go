@@ -128,6 +128,10 @@ func (h *Handler) actor(ctx context.Context, token string) (string, int) {
 		return "", http.StatusUnauthorized
 	}
 	subject, err := h.identity.ResolveCurrentSession(ctx, token)
+	return customerActor(subject, err)
+}
+
+func customerActor(subject identityaccess.VerifiedActor, err error) (string, int) {
 	switch {
 	case errors.Is(err, identityaccess.ErrIdentityUnavailable):
 		return "", http.StatusServiceUnavailable

@@ -29,9 +29,10 @@ const (
 
 // IdentitySessionHTTP reads current decisions directly from the Identity owner.
 type IdentitySessionHTTP struct {
-	endpoint       string
-	permissionBase string
-	client         *http.Client
+	endpoint          string
+	cartGrantEndpoint string
+	permissionBase    string
+	client            *http.Client
 }
 
 func NewIdentitySessionHTTP(baseURL string) (*IdentitySessionHTTP, error) {
@@ -53,10 +54,13 @@ func NewIdentitySessionHTTP(baseURL string) (*IdentitySessionHTTP, error) {
 	}
 	root.Path = "/v1/sessions/current"
 	endpoint := root.String()
+	root.Path = "/v1/internal/browser/customer-cart-session"
+	cartGrantEndpoint := root.String()
 	root.Path = "/v1/operators/me/permissions/"
 	return &IdentitySessionHTTP{
-		endpoint:       endpoint,
-		permissionBase: root.String(),
+		endpoint:          endpoint,
+		cartGrantEndpoint: cartGrantEndpoint,
+		permissionBase:    root.String(),
 		client: &http.Client{
 			// Owner credentials never transit ambient proxies or redirects.
 			Transport: &http.Transport{
@@ -88,14 +92,16 @@ func ValidActorID(id string) bool {
 
 // Admission only checks Identity's canonical opaque 256-bit wire format.
 // The owner must still verify the live session and each explicit grant.
-func validBearer(token string) bool {
-	if len(token) != base64.RawURLEncoding.EncodedLen(bearerBytes) {
+func validTokenSize(token string, bytes int) bool {
+	if len(token) != base64.RawURLEncoding.EncodedLen(bytes) {
 		return false
 	}
 	decoded, err := base64.RawURLEncoding.Strict().DecodeString(token)
-	return err == nil && len(decoded) == bearerBytes &&
+	return err == nil && len(decoded) == bytes &&
 		base64.RawURLEncoding.EncodeToString(decoded) == token
 }
+
+func validBearer(token string) bool { return validTokenSize(token, bearerBytes) }
 
 // Bearer admits exactly one canonical Identity session credential. It does not
 // authenticate an actor or grant any authority.
@@ -109,6 +115,16 @@ func Bearer(headers http.Header) (string, bool) {
 		return "", false
 	}
 	return token, true
+}
+
+// Only the cart directory invokes this separate credential parser.
+func CartDirectoryGrant(headers http.Header) (string, bool) {
+	values := headers.Values("Authorization")
+	if len(values) != 1 {
+		return "", false
+	}
+	token, ok := strings.CutPrefix(values[0], "Bearer ")
+	return token, ok && validTokenSize(token, 68)
 }
 
 // Zero values of every required member are invalid; no success result can
@@ -252,6 +268,23 @@ func (identity *IdentitySessionHTTP) ResolveCurrentSession(ctx context.Context, 
 		return VerifiedActor{}, ErrIdentityUnavailable
 	}
 	return VerifiedActor{Subject: reply.ActorID, Role: role}, nil
+}
+
+func (identity *IdentitySessionHTTP) ResolveCartDirectoryGrant(ctx context.Context, token string) (VerifiedActor, error) {
+	if identity == nil || identity.client == nil || identity.cartGrantEndpoint == "" {
+		return VerifiedActor{}, ErrIdentityUnavailable
+	}
+	if !validTokenSize(token, 68) {
+		return VerifiedActor{}, ErrUnauthorized
+	}
+	var reply sessionReply
+	if err := identity.read(ctx, identity.cartGrantEndpoint, token, &reply, false); err != nil {
+		return VerifiedActor{}, err
+	}
+	if !ValidActorID(reply.ActorID) || reply.Role != "customer" || !reply.SessionExpiresAt.After(time.Now()) {
+		return VerifiedActor{}, ErrIdentityUnavailable
+	}
+	return VerifiedActor{Subject: reply.ActorID, Role: CustomerRole}, nil
 }
 
 // RequireOperatorPermission asks the owner for an explicit current DSH grant

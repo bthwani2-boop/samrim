@@ -22,7 +22,7 @@ export class IdentityClientError extends Error {
 type Method = "GET" | "POST" | "PATCH" | "DELETE";
 type Payload = Record<string, string | number>;
 type Representation = "json" | "empty";
-type BrowserOperation = "getBrowserSession" | "verifyBrowserPhoneSession" | "renewBrowserSession" | "revokeBrowserSession";
+type BrowserOperation = "getBrowserSession" | "verifyBrowserPhoneSession" | "renewBrowserSession" | "revokeBrowserSession" | "issueBrowserCustomerCartGrant";
 export type BrowserIdentityRole = Exclude<IdentityRole, "operator">;
 type RequestScope = Readonly<{
   signal: AbortSignal;
@@ -380,11 +380,14 @@ export function browserSessionOwnerRequest(
   const origin = browserRoleOrigin(baseUrl, role);
   if (origin === null) throw new IdentityClientError(0, "IDENTITY_ENDPOINT_UNSAFE");
   if (operation !== "getBrowserSession" && operation !== "verifyBrowserPhoneSession" &&
-      operation !== "renewBrowserSession" && operation !== "revokeBrowserSession") {
+      operation !== "renewBrowserSession" && operation !== "revokeBrowserSession" &&
+      operation !== "issueBrowserCustomerCartGrant") {
     throw new IdentityClientError(400, "INVALID_REQUEST");
   }
   if ((payload !== undefined) !== (operation === "verifyBrowserPhoneSession") ||
-      (sessionContext !== undefined && operation !== "renewBrowserSession" && operation !== "revokeBrowserSession")) {
+      (sessionContext !== undefined && operation !== "renewBrowserSession" && operation !== "revokeBrowserSession" &&
+        operation !== "issueBrowserCustomerCartGrant") ||
+      (operation === "issueBrowserCustomerCartGrant" && (role !== "customer" || sessionContext === undefined))) {
     throw new IdentityClientError(400, "INVALID_REQUEST");
   }
   const { method, path } = identityOperations[operation];

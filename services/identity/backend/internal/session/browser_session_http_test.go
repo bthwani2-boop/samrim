@@ -193,13 +193,51 @@ func testBrowserOwnerPostgres(t *testing.T) {
 	if w := request("GET", BrowserSessionPath, "", first); w.Code != 200 || !strings.Contains(w.Body.String(), p.ActorID) {
 		t.Fatal("reload denied", w.Code)
 	}
+	const grantPath = BrowserCartGrantPath
+	var firstState browserState
+	if err := json.Unmarshal(request("GET", BrowserSessionPath, "", first).Body.Bytes(), &firstState); err != nil || firstState.FamilyID == nil {
+		t.Fatal("grant source has no family")
+	}
+	firstContext := "customer:" + p.ActorID + ":" + *firstState.FamilyID
+	if w := request("POST", grantPath, firstContext, second); w.Code != 409 {
+		t.Fatal("grant accepted another family", w.Code)
+	}
+	w := request("POST", grantPath, firstContext, first)
+	var grant struct {
+		Grant string `json:"grant"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &grant); w.Code != 200 || err != nil || grant.Grant == "" || len(w.Result().Cookies()) != 0 {
+		t.Fatal("cart grant issuance failed", w.Code)
+	}
+	resolve := func(handler http.Handler, path, token string, browser bool) *httptest.ResponseRecorder {
+		r := httptest.NewRequest("GET", path, nil)
+		if browser {
+			r.Header.Set("Origin", browserTestOrigin)
+		}
+		r.Header.Set("Authorization", "Bearer "+token)
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		return w
+	}
+	if w := resolve(h, CartGrantReadPath, grant.Grant, false); w.Code != 200 || !strings.Contains(w.Body.String(), p.ActorID) {
+		t.Fatal("cart grant did not resolve its Customer", w.Code)
+	}
+	if w := resolve(h, CartGrantReadPath, grant.Grant, true); w.Code != 403 {
+		t.Fatal("browser entered peer transport", w.Code)
+	}
+	if w := resolve(NewHandler(NewVerifier(owner)), "/v1/sessions/current", grant.Grant, false); w.Code != 401 {
+		t.Fatal("cart grant entered native session transport", w.Code)
+	}
 	mixed := []*http.Cookie{first[0], second[1]}
 	if w := request("POST", BrowserRefreshPath, "", mixed); w.Code != 409 || len(w.Result().Cookies()) != 0 {
 		t.Fatal("mixed family accepted", w.Code)
 	}
-	w := request("POST", BrowserRefreshPath, "", first)
+	w = request("POST", BrowserRefreshPath, "", first)
 	if w.Code != 200 {
 		t.Fatal("renew denied", w.Code)
+	}
+	if w := resolve(h, CartGrantReadPath, grant.Grant, false); w.Code != 401 {
+		t.Fatal("cart grant survived access rotation", w.Code)
 	}
 	rotated := w.Result().Cookies()
 	if len(rotated) != 2 || rotated[0].Value == first[0].Value || rotated[1].Value == first[1].Value {

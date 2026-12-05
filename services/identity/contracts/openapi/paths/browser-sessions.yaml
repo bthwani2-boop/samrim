@@ -1,4 +1,60 @@
 paths:
+  /v1/browser/sessions/customer-cart-grant:
+    post:
+      operationId: issueBrowserCustomerCartGrant
+      description: Issues a grant scoped to the DSH cart directory for the currently observed Customer session family. The grant expires within 30 seconds and is invalidated by access rotation or revocation.
+      security: [{"BrowserCustomerAccess":[]}]
+      parameters:
+        - {name: X-Bthwani-Session, in: header, required: true, schema: {type: string, const: "1"}}
+        - {name: X-Session-Context, in: header, required: true, schema: {type: string}}
+      responses:
+        '200':
+          description: Short-lived opaque grant for DSH GET /v1/carts. Keep it only in memory.
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [grant, expiresAt]
+                properties:
+                  grant: {type: string, pattern: '^[A-Za-z0-9_-]{90}[AEIMQUYcgkosw048]$'}
+                  expiresAt: {type: string, format: date-time}
+        '401':
+          description: Current Customer access or scoped grant denied.
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
+          content: {application/json: {schema: {$ref: "../identity.openapi.yaml#/components/schemas/Error"}}}
+        '405':
+          description: Unsupported method.
+          content: {application/json: {schema: {$ref: '../identity.openapi.yaml#/components/schemas/MethodNotAllowed'}}}
+          headers:
+            Allow: {required: true, schema: {type: string, const: "POST"}}
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
+  /v1/internal/browser/customer-cart-session:
+    get:
+      operationId: resolveBrowserCustomerCartGrant
+      description: Resolves the sealed DSH cart-directory grant. The server transport requires the grant in a single Authorization Bearer header and checks the current family before returning the principal.
+      security: [{"BrowserCartGrant":[]}]
+      responses:
+        '200':
+          description: Current Customer and earliest expiry.
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
+          content: {application/json: {schema: {$ref: "../identity.openapi.yaml#/components/schemas/Principal"}}}
+        '401':
+          description: Customer cart grant denied.
+          headers:
+            WWW-Authenticate: {$ref: ../identity.openapi.yaml#/components/headers/BearerChallenge}
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
+          content: {application/json: {schema: {$ref: "../identity.openapi.yaml#/components/schemas/Error"}}}
+        '405':
+          description: Unsupported method.
+          content: {application/json: {schema: {$ref: '../identity.openapi.yaml#/components/schemas/MethodNotAllowed'}}}
+          headers:
+            Allow: {required: true, schema: {type: string, const: "GET"}}
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
   /v1/browser/sessions/phone-verification:
     post:
       operationId: verifyBrowserPhoneSession

@@ -11,6 +11,22 @@ import (
 	"github.com/lib/pq"
 )
 
+type cartGrantResolver interface {
+	ResolveCartDirectoryGrant(context.Context, string) (identityaccess.VerifiedActor, error)
+}
+
+func (h *Handler) directoryActor(ctx context.Context, headers http.Header) (string, int) {
+	if grant, ok := identityaccess.CartDirectoryGrant(headers); ok {
+		owner, ok := h.identity.(cartGrantResolver)
+		if !ok {
+			return "", http.StatusServiceUnavailable
+		}
+		return customerActor(owner.ResolveCartDirectoryGrant(ctx, grant))
+	}
+	token, _ := identityaccess.Bearer(headers)
+	return h.actor(ctx, token)
+}
+
 const cartDirectoryLimit = 20
 
 type cartDirectoryEntry struct {
@@ -34,8 +50,7 @@ func (h *Handler) listCarts(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
-	token, _ := identityaccess.Bearer(r.Header)
-	actor, status := h.actor(ctx, token)
+	actor, status := h.directoryActor(ctx, r.Header)
 	if status != 200 {
 		fail(w, status, "UNAUTHORIZED_OR_OWNER_UNAVAILABLE")
 		return
@@ -46,6 +61,13 @@ func (h *Handler) listCarts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback()
+	stillCurrent := func() int {
+		current, status := h.directoryActor(ctx, r.Header)
+		if status == http.StatusOK && current != actor {
+			return http.StatusUnauthorized
+		}
+		return status
+	}
 
 	rows, err := tx.QueryContext(ctx, `SELECT c.store_id,
    CASE WHEN s.published AND sc.active AND v.active THEN trim(s.name) ELSE '' END,
@@ -87,7 +109,7 @@ func (h *Handler) listCarts(w http.ResponseWriter, r *http.Request) {
 		page.Carts = page.Carts[:cartDirectoryLimit]
 		page.NextCursor = page.Carts[cartDirectoryLimit-1].StoreID
 	}
-	if status = h.stillCurrent(ctx, token, actor); status != 200 {
+	if status = stillCurrent(); status != 200 {
 		fail(w, status, "UNAUTHORIZED_OR_OWNER_UNAVAILABLE")
 		return
 	}
@@ -95,7 +117,7 @@ func (h *Handler) listCarts(w http.ResponseWriter, r *http.Request) {
 		fail(w, 503, "OWNER_UNAVAILABLE")
 		return
 	}
-	if status = h.stillCurrent(ctx, token, actor); status != 200 {
+	if status = stillCurrent(); status != 200 {
 		fail(w, status, "UNAUTHORIZED_OR_OWNER_UNAVAILABLE")
 		return
 	}

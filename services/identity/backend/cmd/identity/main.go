@@ -163,6 +163,8 @@ func runIdentity(verifyOnly bool) error {
 		routes.Handle(session.BrowserPhoneVerifyPath, browser)
 		routes.Handle(session.BrowserSessionPath, browser)
 		routes.Handle(session.BrowserRefreshPath, browser)
+		routes.Handle(session.BrowserCartGrantPath, browser)
+		routes.Handle(session.CartGrantReadPath, browser)
 	}
 	// Session verification needs the original Operator's own read even when
 	// cross-actor review and permission changes are disabled.

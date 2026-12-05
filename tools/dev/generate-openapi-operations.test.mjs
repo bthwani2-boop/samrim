@@ -637,6 +637,7 @@ test("Identity owner contract preserves no-store and verified bearer challenge o
   const protectedMethods = {
     "/v1/sessions/current": "GET, DELETE",
     "/v1/browser/sessions/current": "GET, DELETE",
+    "/v1/internal/browser/customer-cart-session": "GET",
     "/v1/sessions/persistent": "POST",
     "/v1/sessions/refresh": "POST, DELETE",
     "/v1/operators/me/permissions/{permission}": "GET",
@@ -651,7 +652,7 @@ test("Identity owner contract preserves no-store and verified bearer challenge o
           const cache = resolveHeader(response.headers?.["Cache-Control"]);
           if (cache?.required !== true || cache.schema?.const !== "no-store") gaps.push(operation.operationId + " " + status + " no-store");
         }
-        if (operation.security.some(requirement => Object.hasOwn(requirement, "OpaqueSession")) && operation.responses["401"]) {
+        if (operation.security.some(requirement => Object.hasOwn(requirement, "OpaqueSession") || Object.hasOwn(requirement, "BrowserCartGrant")) && operation.responses["401"]) {
           const challenge = resolveHeader(operation.responses["401"].headers?.["WWW-Authenticate"]);
           if (challenge?.required !== true || challenge.schema?.const !== 'Bearer realm="identity"') gaps.push(operation.operationId + " bearer challenge");
         }

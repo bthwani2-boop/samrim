@@ -14,6 +14,36 @@ import (
 
 func fixtureBearer() string { return base64.RawURLEncoding.EncodeToString(make([]byte, 32)) }
 
+func TestCartGrantUsesOnlyItsOwnerDecision(t *testing.T) {
+	grant := base64.RawURLEncoding.EncodeToString(make([]byte, 68))
+	var calls atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.URL.Path != "/v1/internal/browser/customer-cart-session" || r.Header.Get("Authorization") != "Bearer "+grant ||
+			r.Header.Get("Origin") != "" || r.Header.Get("Cookie") != "" {
+			t.Error("unexpected cart grant transport")
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		fmt.Fprint(w, `{"actorId":"cart-customer","role":"customer","sessionExpiresAt":"2099-01-01T00:00:00Z"}`)
+	}))
+	defer server.Close()
+	resolver, err := NewIdentitySessionHTTP(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := resolver.ResolveCurrentSession(t.Context(), grant); err != ErrUnauthorized {
+		t.Fatal("native resolver accepted the cart grant")
+	}
+	if _, err := resolver.ResolveCartDirectoryGrant(t.Context(), fixtureBearer()); err != ErrUnauthorized {
+		t.Fatal("cart resolver accepted a native bearer")
+	}
+	actor, err := resolver.ResolveCartDirectoryGrant(t.Context(), grant)
+	if err != nil || actor.Subject != "cart-customer" || actor.Role != CustomerRole || calls.Load() != 1 {
+		t.Fatal("cart grant did not resolve exactly its Customer")
+	}
+}
+
 func TestOriginAdmission(t *testing.T) {
 	for _, origin := range []string{"https://identity:3343", "https://identity.example", "http://localhost:3302", "http://127.0.0.1:3302/"} {
 		t.Run(origin, func(t *testing.T) {

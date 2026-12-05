@@ -22,6 +22,8 @@ For phone login, transact the verified proof and final browser family together w
 
 For protected browser calls, keep Identity refresh scoped to Identity. Evaluate destination-bound access before moving DSH and WLT callers, using exact owner origins and host boundaries. Prove effective browser cookie isolation and owner authorization at each destination. Preserve the current Operator RP ID and enrolled credentials under the existing WebAuthn policy. The protected application routes remain transition consumers until those boundaries support their owner-backed rights.
 
+The first destination is the DSH Customer cart directory. Identity can issue a 30-second sealed grant after matching the caller's observed browser family to the current cookie session. The DSH directory alone asks Identity to resolve that grant. Resolution checks the live access digest, so rotation and revocation invalidate the grant without a separate persisted session. The SDK keeps the grant in memory for the read and checks the original family again before exposing the response. The current isolated Identity process holds the sealing key. Restart invalidates outstanding grants, and the design needs a shared verification strategy before admission to a multi-instance environment.
+
 ## Implementation and evidence route
 
 1. Establish live authority, exact repository/source and actual affected writer/consumers, applicable versioned engineering references, owner contract, schema, data and runtime. Apply [tool applicability and evidence](../../AGENTS.md#6-mandatory-evidence-and-acceptance) for native SDD and source relationship analysis. Inspect actual source and unsupported formats directly. Evaluate all affected files/units under DELETE / REFOUND / KEEP before any remediation.

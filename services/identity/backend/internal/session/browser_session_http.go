@@ -16,10 +16,11 @@ const (
 )
 
 type browserSessionHTTP struct {
-	phone   *customerPhoneHandler
-	captain *CaptainAdmission
-	host    string
-	scopes  map[string]browserSessionScope
+	phone      *customerPhoneHandler
+	captain    *CaptainAdmission
+	host       string
+	scopes     map[string]browserSessionScope
+	cartGrants cartGrantCodec
 }
 
 // Register only on the isolated browser-facing owner listener. The original
@@ -51,12 +52,17 @@ func NewBrowserSessionHandler(phone http.Handler, captain *CaptainAdmission, own
 	if len(h.scopes) == 0 {
 		return nil, errors.New("no exact isolated browser session origins")
 	}
+	grants, err := newCartGrantCodec()
+	if err != nil {
+		return nil, err
+	}
+	h.cartGrants = grants
 	return h, nil
 }
 
 func browserMethods(path string) string {
 	switch path {
-	case BrowserPhoneVerifyPath, BrowserRefreshPath:
+	case BrowserPhoneVerifyPath, BrowserRefreshPath, BrowserCartGrantPath:
 		return "POST"
 	case BrowserSessionPath:
 		return "GET, DELETE"
@@ -66,7 +72,7 @@ func browserMethods(path string) string {
 }
 func browserMethod(path, method string) bool {
 	return (path == BrowserSessionPath && (method == http.MethodGet || method == http.MethodDelete)) ||
-		((path == BrowserPhoneVerifyPath || path == BrowserRefreshPath) && method == http.MethodPost)
+		((path == BrowserPhoneVerifyPath || path == BrowserRefreshPath || path == BrowserCartGrantPath) && method == http.MethodPost)
 }
 func exactBrowserHeader(h http.Header, name, value string) bool {
 	v := h.Values(name)
@@ -116,7 +122,7 @@ func (h *browserSessionHTTP) admit(w http.ResponseWriter, r *http.Request) (brow
 			name := strings.ToLower(strings.Trim(part, " \t"))
 			if seen[name] || (name != "x-bthwani-session" && name != "cache-control" &&
 				!(name == "content-type" && r.URL.Path == BrowserPhoneVerifyPath) &&
-				!(name == "x-session-context" && (r.URL.Path == BrowserRefreshPath || requested[0] == http.MethodDelete))) {
+				!(name == "x-session-context" && (r.URL.Path == BrowserRefreshPath || r.URL.Path == BrowserCartGrantPath || requested[0] == http.MethodDelete))) {
 				return deny()
 			}
 			seen[name] = true
@@ -252,6 +258,10 @@ func (h *browserSessionHTTP) deliver(w http.ResponseWriter, ctx context.Context,
 }
 
 func (h *browserSessionHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == CartGrantReadPath {
+		h.resolveCartGrant(w, r)
+		return
+	}
 	noStore(w)
 	scope, admitted := h.admit(w, r)
 	if !admitted {
@@ -263,7 +273,7 @@ func (h *browserSessionHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	contextValues := r.Header.Values("X-Session-Context")
-	if len(contextValues) != 0 && r.URL.Path != BrowserRefreshPath && r.Method != http.MethodDelete {
+	if len(contextValues) != 0 && r.URL.Path != BrowserRefreshPath && r.URL.Path != BrowserCartGrantPath && r.Method != http.MethodDelete {
 		phoneError(w, 400, "INVALID_REQUEST")
 		return
 	}
@@ -314,6 +324,8 @@ func (h *browserSessionHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch {
+	case r.URL.Path == BrowserCartGrantPath:
+		h.issueCartGrant(w, ctx, scope, credentials, expected, expectedFamily)
 	case r.Method == http.MethodGet:
 		p, familyID, err := owner.observeBrowserSession(ctx, scope, credentials)
 		if errors.Is(err, ErrUnauthorized) {

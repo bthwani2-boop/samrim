@@ -146,6 +146,10 @@ paths:
     $ref: './paths/operational-policies.yaml#/paths/~1v1~1operators~1cities~1{cityID}~1fulfillment-policy~1{relation}'
 components:
   securitySchemes:
+    BrowserCartGrant:
+      type: http
+      scheme: bearer
+      description: Identity-issued short-lived grant for the DSH Customer cart directory.
     OpaqueSession:
       type: http
       scheme: bearer

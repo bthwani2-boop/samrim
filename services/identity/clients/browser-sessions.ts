@@ -2,7 +2,7 @@ import { issueCustomerPhoneChallenge, normalizeYemeniMobile, validatePhoneProof 
 import { encodeFamilyContext } from "./persistent-sessions.ts";
 import {
   browserRoleOrigin, browserSessionOwnerRequest, type BrowserIdentityRole, exactKeys,
-  IdentityClientError, isIdentityActorId, sessionFrom,
+  IdentityClientError, isIdentityActorId, sessionExpiryMilliseconds, sessionFrom,
 } from "./transport.ts";
 import type { VerifiedIdentitySession } from "./types.ts";
 
@@ -92,6 +92,24 @@ export function createBrowserIdentitySession(baseUrl: string, role: BrowserIdent
 
   return {
     configured,
+    async authorizeCartDirectory(signal: AbortSignal, expected: BrowserFamily): Promise<{ grant: string; expiresAt: number }> {
+      checkFamily(expected);
+      return serial(signal, async () => {
+        const state = constrain(await observe(signal), expected);
+        if (role !== "customer" || !state.enabled || !state.session) throw changed();
+        const result = await browserSessionOwnerRequest(baseUrl, role, "issueBrowserCustomerCartGrant", signal, undefined, context(expected));
+        if (!result || typeof result !== "object" || !exactKeys(result as Record<string, unknown>, ["grant", "expiresAt"])) {
+          throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
+        }
+        const receipt = result as Record<string, unknown>;
+        const expiresAt = sessionExpiryMilliseconds(receipt.expiresAt);
+        if (typeof receipt.grant !== "string" || !/^[A-Za-z0-9_-]{90}[AEIMQUYcgkosw048]$/.test(receipt.grant) ||
+            expiresAt === null || expiresAt <= Date.now()) {
+          throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
+        }
+        return { grant: receipt.grant, expiresAt };
+      });
+    },
     async observe(signal: AbortSignal, expected?: BrowserFamily): Promise<BrowserSessionState> {
       checkFamily(expected);
       return serial(signal, async () => constrain(await observe(signal), expected));

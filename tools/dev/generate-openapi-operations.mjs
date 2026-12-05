@@ -51,6 +51,7 @@ const publicOperations = new Map(Object.entries({
 const browserAccess = ["Customer", "Merchant", "Captain"].map(role => ({ ["Browser" + role + "Access"]: [] }));
 const browserRefresh = ["Customer", "Merchant", "Captain"].map(role => ({ ["Browser" + role + "Refresh"]: [] }));
 const browserSecurity = new Map([
+  [JSON.stringify(["POST", "/v1/browser/sessions/customer-cart-grant", "issueBrowserCustomerCartGrant"]), [{ BrowserCustomerAccess: [] }]],
   [JSON.stringify(["GET", "/v1/browser/sessions/current", "getBrowserSession"]), [{}, ...browserAccess]],
   [JSON.stringify(["DELETE", "/v1/browser/sessions/current", "revokeBrowserSession"]), [...browserAccess, ...browserRefresh]],
   [JSON.stringify(["POST", "/v1/browser/sessions/refresh", "renewBrowserSession"]), browserRefresh],
@@ -160,7 +161,16 @@ function readOwnerContract(owner, base) {
       const verb = method.toUpperCase();
       const publicRoute = publicOperations.get(owner).has(JSON.stringify([verb, route, id]));
       const scopedBrowser = owner === "identity" ? browserSecurity.get(JSON.stringify([verb, route, id])) : undefined;
-      assert.deepEqual(operation.security, scopedBrowser ?? (publicRoute ? [] : [{ OpaqueSession: [] }]), "Explicit owner security: " + id);
+      const cartGrant = owner === "identity" && verb === "GET" && route === "/v1/internal/browser/customer-cart-session" && id === "resolveBrowserCustomerCartGrant"
+        ? [{ BrowserCartGrant: [] }]
+        : owner === "dsh" && verb === "GET" && route === "/v1/carts" && id === "listCurrentCustomerCarts"
+          ? [{ OpaqueSession: [] }, { BrowserCartGrant: [] }]
+          : undefined;
+      if (cartGrant) {
+        const grant = main.components.securitySchemes.BrowserCartGrant;
+        assert.ok(grant?.type === "http" && grant.scheme === "bearer", "BrowserCartGrant must be HTTP bearer");
+      }
+      assert.deepEqual(operation.security, scopedBrowser ?? cartGrant ?? (publicRoute ? [] : [{ OpaqueSession: [] }]), "Explicit owner security: " + id);
       if (scopedBrowser) for (const requirement of scopedBrowser) for (const name of Object.keys(requirement)) {
         const scheme = main.components.securitySchemes[name];
         const parts = /^Browser(Customer|Merchant|Captain)(Access|Refresh)$/.exec(name);
