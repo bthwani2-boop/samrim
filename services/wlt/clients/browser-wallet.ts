@@ -1,4 +1,4 @@
-import { type BrowserIdentitySession } from "@bthwani/identity";
+import type { BrowserIdentitySession } from "@bthwani/identity";
 import { WltReadError } from "./errors.ts";
 import { decodeCursor, parseFundingHistory } from "./funding-history.ts";
 import { wltOperations } from "./generated/wlt-operations.ts";

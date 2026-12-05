@@ -215,7 +215,7 @@ test("wire-level field occurrences cannot be hidden by normalized HTTP headers",
 
 test("HTTP field admission removes only optional ASCII whitespace", async t => {
   const accepted = "cash-in-accepted-01";
-  const port = await localServer(t, (req, res) => {
+  const port = await localServer(t, (_req, res) => {
     res.writeHead(200, {
       "Cache-Control": " \tno-store\t ",
       "Content-Type": "application/json\u00a0",

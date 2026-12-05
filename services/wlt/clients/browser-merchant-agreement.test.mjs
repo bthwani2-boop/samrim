@@ -213,7 +213,7 @@ test("Finance browser rejects unrelated routes, wrong roles and native credentia
 test("withdrawn command authority in the dispatch queue never reaches WLT", async t => {
   const session = setup(t);
   let allowed = true, checks = 0, writes = 0;
-  t.mock.method(globalThis, "fetch", async (raw, init) => {
+  t.mock.method(globalThis, "fetch", async raw => {
     const url = String(raw);
     if (url === identity + "/v1/browser/sessions/current") {
       return json({ enabled: true, renewalRequired: false, session: { actorId, role: "merchant", sessionExpiresAt: session.sessionExpiresAt }, familyId });
