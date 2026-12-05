@@ -90,7 +90,7 @@ async function fixture(t) {
   t.after(() => { server.closeAllConnections(); return new Promise(resolve => server.close(resolve)); });
   const origin = "http://127.0.0.1:" + server.address().port;
   const config = { BTHWANI_ISOLATED_TEST_MODE: "true", BTHWANI_ISOLATED_CUSTOMER_WEB_ORIGIN: browser,
-    BTHWANI_ISOLATED_IDENTITY_ORIGIN: origin };
+    BTHWANI_ISOLATED_IDENTITY_ORIGIN: origin, EXPO_PUBLIC_BTHWANI_ISOLATED_IDENTITY_ORIGIN: origin };
   const old = Object.fromEntries(Object.keys(config).map(name => [name, process.env[name]]));
   Object.assign(process.env, config);
   t.after(() => {
@@ -137,9 +137,9 @@ test("disabled or foreign browser boundaries cannot call Identity", async t => {
 
 test("Web authenticates via original SDK, GET is observation, renewal and logout are explicit", async t => {
   const owner = await fixture(t);
-  const challenge = await POST(request("POST", { phone: "+967770000001" }));
-  assert.equal(challenge.status, 201);
-  assert.deepEqual(await challenge.json(), { ticket });
+  const removed = await POST(request("POST", { phone: "+967770000001" }));
+  assert.equal(removed.status, 400);
+  assert.equal(owner.calls.length, 0);
   const login = await POST(request("POST", { ticket, code: "123456" }));
   assert.equal(login.status, 200);
   assert.equal(login.headers.get("Cache-Control"), "no-store");
@@ -718,6 +718,9 @@ test("verified browser logout transports the exact actor under the existing cred
   const { signOutCustomer, readCustomerAdmission, requestCustomerCode, verifyCustomerCode } =
     await import("./customer-session-transport.web.ts");
   const f = await fixture(t);
+  const priorLocation = Object.getOwnPropertyDescriptor(globalThis, "location");
+  Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: browser } });
+  t.after(() => { if (priorLocation) Object.defineProperty(globalThis, "location", priorLocation); else Reflect.deleteProperty(globalThis, "location"); });
   const previous = Object.getOwnPropertyDescriptor(navigator, "locks");
   let locks = 0;
   Object.defineProperty(navigator, "locks", { configurable: true, value: {
@@ -735,7 +738,15 @@ test("verified browser logout transports the exact actor under the existing cred
   const originalFetch = globalThis.fetch;
   let cookies;
   t.mock.method(globalThis, "fetch", async (url, init) => {
-    if (url !== "/api/customer-auth") return originalFetch(url, init);
+    if (url !== "/api/customer-auth") {
+      if (url === f.origin + ops.issueCustomerPhoneChallenge.path) {
+        assert.equal(init.credentials, "omit");
+        assert.equal(new Headers(init.headers).has("Authorization"), false);
+        assert.equal(new Headers(init.headers).has("Cookie"), false);
+        assert.deepEqual(JSON.parse(init.body), { phone: "+967770000001" });
+      }
+      return originalFetch(url, init);
+    }
     const context = new Headers(init.headers).get("X-Customer-Context");
     assert.equal(context !== null, init.method === "DELETE" || (init.method === "POST" && JSON.parse(init.body).refresh === true));
     const input = request(init.method, init.body === undefined ? undefined : JSON.parse(init.body), cookies,
@@ -750,7 +761,10 @@ test("verified browser logout transports the exact actor under the existing cred
   assert.equal(locks, 0);
   assert.deepEqual(await readCustomerAdmission(signal()), { enabled: true, session: null });
   assert.equal(await requestCustomerCode("+967770000001", signal()), ticket);
+  assert.equal(f.calls.filter(call => call.path === ops.issueCustomerPhoneChallenge.path).length, 1);
   assert.equal((await verifyCustomerCode(ticket, "123456", signal())).actorId, actor);
+  await assert.rejects(requestCustomerCode("+967770000001", signal()), { code: "SIGN_OUT_REQUIRED" });
+  assert.equal(f.calls.filter(call => call.path === ops.issueCustomerPhoneChallenge.path).length, 1);
   assert.equal((await readCustomerAdmission(signal())).session.actorId, actor);
   f.short();
   assert.equal((await readCustomerAdmission(signal())).session.actorId, actor);
@@ -758,7 +772,7 @@ test("verified browser logout transports the exact actor under the existing cred
   await assert.rejects(signOutCustomer(signal(), "fixture-other"), { code: "CUSTOMER_CONTEXT_CHANGED" });
   assert.equal(f.family(), nextRefresh);
   await signOutCustomer(signal(), actor);
-  assert.equal(locks, 7);
+  assert.equal(locks, 8);
   assert.equal(f.family(), null);
 });
 
@@ -774,8 +788,55 @@ test("foreign-environment and legacy browser cookies never reach the selected Id
   assert.equal(owner.calls.length, 0);
 });
 
+test("direct browser challenge refuses invalid topology, pending session and elapsed owner receipt", async t => {
+  const { requestCustomerCode } = await import("./customer-session-transport.web.ts");
+  const f = await fixture(t);
+  const priorLocation = Object.getOwnPropertyDescriptor(globalThis, "location");
+  const priorLocks = Object.getOwnPropertyDescriptor(navigator, "locks");
+  Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: browser } });
+  Object.defineProperty(navigator, "locks", { configurable: true, value: {
+    request: async (_name, options, run) => {
+      assert.equal(options.mode, "exclusive");
+      options.signal.throwIfAborted();
+      return run();
+    },
+  } });
+  t.after(() => {
+    if (priorLocation) Object.defineProperty(globalThis, "location", priorLocation); else Reflect.deleteProperty(globalThis, "location");
+    if (priorLocks) Object.defineProperty(navigator, "locks", priorLocks); else Reflect.deleteProperty(navigator, "locks");
+  });
+  let pending = false, observations = 0, commands = 0, now = 100;
+  t.mock.method(performance, "now", () => now);
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    const headers = { "Cache-Control": "no-store" };
+    if (url === "/api/customer-auth") {
+      observations++;
+      assert.equal(init.method, "GET");
+      assert.equal(init.body, undefined);
+      return Response.json({ enabled: true, session: null, renewalRequired: pending }, { headers });
+    }
+    commands++;
+    assert.equal(url, f.origin + ops.issueCustomerPhoneChallenge.path);
+    assert.equal(init.credentials, "omit");
+    assert.equal(new Headers(init.headers).has("Authorization"), false);
+    now += 10001;
+    return Response.json({ ticket }, { status: 201, headers });
+  });
+  process.env.EXPO_PUBLIC_BTHWANI_ISOLATED_IDENTITY_ORIGIN = browser;
+  await assert.rejects(requestCustomerCode("+967770000001", signal()), { code: "OWNER_UNAVAILABLE" });
+  assert.equal(observations, 0);
+  assert.equal(commands, 0);
+  process.env.EXPO_PUBLIC_BTHWANI_ISOLATED_IDENTITY_ORIGIN = f.origin;
+  pending = true;
+  await assert.rejects(requestCustomerCode("+967770000001", signal()), { code: "SIGN_OUT_REQUIRED" });
+  assert.equal(commands, 0);
+  pending = false;
+  await assert.rejects(requestCustomerCode("+967770000001", signal()), { code: "OPERATION_RESULT_UNKNOWN" });
+  assert.equal(commands, 1);
+});
+
 test("browser session receipts cannot establish outcomes after the dispatch deadline", async t => {
-  const { signOutCustomer, readCustomerAdmission, requestCustomerCode, verifyCustomerCode } =
+  const { signOutCustomer, readCustomerAdmission, verifyCustomerCode } =
     await import("./customer-session-transport.web.ts");
   const previous = Object.getOwnPropertyDescriptor(navigator, "locks");
   Object.defineProperty(navigator, "locks", { configurable: true, value: {
@@ -795,7 +856,6 @@ test("browser session receipts cannot establish outcomes after the dispatch dead
   const json = (status, document) => Response.json(document, { status, headers: { "Cache-Control": "no-store" } });
   const cases = [
     ["read", () => readCustomerAdmission(signal()), () => json(200, { enabled: true, session: session(), renewalRequired: false }), "OWNER_NETWORK_UNAVAILABLE"],
-    ["challenge", () => requestCustomerCode("+967770000001", signal()), () => json(201, { ticket }), "OPERATION_RESULT_UNKNOWN"],
     ["verification", () => verifyCustomerCode(ticket, "123456", signal()), () => json(200, { session: session() }), "OPERATION_RESULT_UNKNOWN"],
     ["logout", () => signOutCustomer(signal(), actor), () => new Response(null, { status: 204, headers: { "Cache-Control": "no-store" } }), "OPERATION_RESULT_UNKNOWN"],
     ["denial", () => signOutCustomer(signal(), actor), () => json(409, { code: "CUSTOMER_CONTEXT_CHANGED" }), "OPERATION_RESULT_UNKNOWN"],

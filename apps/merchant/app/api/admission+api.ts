@@ -212,9 +212,6 @@ async function sessionRequest(request: Request, method: Method, target: Config, 
   if (!input) return failure("INVALID_REQUEST", 400);
   if (exact(input, ["refresh"]) && input.refresh === true) return renew(target, saved, signal);
   if (saved.access || saved.refresh) return failure("SIGN_OUT_REQUIRED", 409);
-  if (exact(input, ["phone"]) && typeof input.phone === "string") {
-    return json({ ticket: await identity.issueCustomerPhoneChallenge(target.identity, input.phone, signal) }, 201);
-  }
   if (!exact(input, ["ticket", "code"]) || typeof input.ticket !== "string" || typeof input.code !== "string") {
     return failure("INVALID_REQUEST", 400);
   }

@@ -1,6 +1,6 @@
 import { DshPublicError, MerchantStandingError, standingFrom } from "@bthwani/dsh";
 import { discardResponse, readBoundedJSON } from "@bthwani/http-json";
-import { IdentityClientError, isIdentityActorId, parseCustomerPhoneChallenge, parseVerifiedIdentitySession, type VerifiedIdentitySession } from "@bthwani/identity";
+import { IdentityClientError, isIdentityActorId, isolatedIdentityBrowserOrigins, issueCustomerPhoneChallenge, parseVerifiedIdentitySession, type VerifiedIdentitySession } from "@bthwani/identity";
 
 const requestBudgetMs = 20000;
 type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
@@ -155,8 +155,17 @@ export async function readBrowserStanding(actorId: string, signal: AbortSignal) 
   }
 }
 export async function requestBrowserAdmissionCode(phone: string, signal: AbortSignal) {
-  return browserLock(signal, "exclusive", async () => parseCustomerPhoneChallenge(
-    (await request("POST", "", undefined, JSON.stringify({ phone }), [201], 4096, signal, true)).document));
+  return browserLock(signal, "exclusive", async () => {
+    const origins = isolatedIdentityBrowserOrigins(globalThis.location?.origin, process.env.EXPO_PUBLIC_BTHWANI_ISOLATED_IDENTITY_ORIGIN);
+    if (!origins) throw new IdentityClientError(503, "OWNER_UNAVAILABLE");
+    const state = parseState((await request("GET", "", undefined, undefined, [200], 4096, signal, true)).document);
+    if (!state.enabled) throw new IdentityClientError(503, "OWNER_UNAVAILABLE");
+    if (state.session !== null || state.renewalRequired) throw new IdentityClientError(409, "SIGN_OUT_REQUIRED");
+    signal.throwIfAborted();
+    const ticket = await issueCustomerPhoneChallenge(origins.identity, phone);
+    if (signal.aborted) throw new IdentityClientError(0, "OPERATION_RESULT_UNKNOWN");
+    return ticket;
+  });
 }
 export async function submitBrowserAdmissionCode(ticket: string, code: string, signal: AbortSignal) {
   return browserLock(signal, "exclusive", async () => {

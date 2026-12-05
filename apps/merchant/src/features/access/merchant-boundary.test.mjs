@@ -5,7 +5,7 @@ import { isIsolatedDshOrigin, dshOperations as ops, readMerchantDSHStanding } fr
 import { identityOperations as ids, isolatedIdentityCredentialKey, isolatedIdentityStorageOrigin, revokePersistentIdentitySession, verifyMerchantAdmission } from "@bthwani/identity";
 import { DELETE, GET, PATCH, POST } from "../../../app/api/admission+api.ts";
 import { createMerchantNativeSession } from "./merchant-native-session.ts";
-import { readBrowserStanding } from "./merchant-owner-web.ts";
+import { readBrowserStanding, requestBrowserAdmissionCode } from "./merchant-owner-web.ts";
 
 const browser = "http://localhost:18102";
 const token = n => Buffer.alloc(32, n).toString("base64url");
@@ -120,7 +120,7 @@ async function fixture(t, activeActor = actor) {
     return json(res, 404, { code: "NOT_FOUND" });
   });
   const config = { BTHWANI_ISOLATED_TEST_MODE: "true", BTHWANI_ISOLATED_MERCHANT_WEB_ORIGIN: browser,
-    BTHWANI_ISOLATED_IDENTITY_ORIGIN: origin, BTHWANI_ISOLATED_DSH_ORIGIN: dsh, BTHWANI_ISOLATED_WLT_ORIGIN: "" };
+    BTHWANI_ISOLATED_IDENTITY_ORIGIN: origin, EXPO_PUBLIC_BTHWANI_ISOLATED_IDENTITY_ORIGIN: origin, BTHWANI_ISOLATED_DSH_ORIGIN: dsh, BTHWANI_ISOLATED_WLT_ORIGIN: "" };
   const old = Object.fromEntries(Object.keys(config).map(k => [k, process.env[k]]));
   Object.assign(process.env, config);
   t.after(() => { for (const [k, v] of Object.entries(old)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } });
@@ -414,13 +414,48 @@ test("role exchange compensates when the shorter issued lifetime expires before 
   assert.equal(f.live(), null);
 });
 
-test("browser phone challenge uses the original Identity contract and sets no session cookie", async t => {
+test("browser phone challenge goes directly to Identity and the obsolete relay rejects it", async t => {
   const f = await fixture(t);
-  const response = await POST(request("POST", "", { phone: "+967770000001" }));
-  assert.equal(response.status, 201);
-  assert.deepEqual(await response.json(), { ticket });
-  assert.equal(response.headers.getSetCookie().length, 0);
+  const removed = await POST(request("POST", "", { phone: "+967770000001" }));
+  assert.equal(removed.status, 400);
+  assert.equal(removed.headers.getSetCookie().length, 0);
+  assert.equal(f.calls.length, 0);
+  const descriptors = ["location", "navigator"].map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]);
+  Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: browser } });
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: {
+    locks: { request: async (_name, options, run) => {
+      assert.equal(options.mode, "exclusive");
+      options.signal.throwIfAborted();
+      return run();
+    } },
+  } });
+  t.after(() => { for (const [key, descriptor] of descriptors) {
+    if (descriptor) Object.defineProperty(globalThis, key, descriptor); else Reflect.deleteProperty(globalThis, key);
+  } });
+  let installed;
+  const originalFetch = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (url === "/api/admission") {
+      assert.equal(init.method, "GET");
+      assert.equal(init.body, undefined);
+      return GET(request("GET", "", undefined, installed));
+    }
+    if (url === f.origin + ids.issueCustomerPhoneChallenge.path) {
+      assert.equal(init.credentials, "omit");
+      assert.equal(new Headers(init.headers).has("Authorization"), false);
+      assert.equal(new Headers(init.headers).has("Cookie"), false);
+      assert.deepEqual(JSON.parse(init.body), { phone: "+967770000001" });
+    }
+    return originalFetch(url, init);
+  });
+  assert.equal(await requestBrowserAdmissionCode("+967770000001", signal()), ticket);
   assert.deepEqual(f.calls.map(c => [c.method, c.path]), [["POST", ids.issueCustomerPhoneChallenge.path]]);
+  installed = pair(f.origin);
+  await assert.rejects(requestBrowserAdmissionCode("+967770000001", signal()), { code: "SIGN_OUT_REQUIRED" });
+  assert.equal(f.calls.filter(c => c.path === ids.issueCustomerPhoneChallenge.path).length, 1);
+  process.env.EXPO_PUBLIC_BTHWANI_ISOLATED_IDENTITY_ORIGIN = browser;
+  await assert.rejects(requestBrowserAdmissionCode("+967770000001", signal()), { code: "OWNER_UNAVAILABLE" });
+  assert.equal(f.calls.filter(c => c.path === ids.issueCustomerPhoneChallenge.path).length, 1);
 });
 
 test("failed compensation cannot turn a rejected admission into a delivered session or trigger a second admission", async t => {

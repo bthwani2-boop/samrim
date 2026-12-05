@@ -1,6 +1,6 @@
 import { discardResponse, readBoundedJSON } from "@bthwani/http-json";
 import {
-  IdentityClientError, isIdentityActorId, parseCustomerPhoneChallenge, parseVerifiedIdentitySession, type VerifiedIdentitySession,
+  IdentityClientError, isIdentityActorId, isolatedIdentityBrowserOrigins, issueCustomerPhoneChallenge, parseVerifiedIdentitySession, type VerifiedIdentitySession,
 } from "@bthwani/identity";
 
 type State = { enabled: boolean; session: VerifiedIdentitySession | null };
@@ -117,7 +117,17 @@ export async function readCustomerAdmission(signal: AbortSignal): Promise<State>
   });
 }
 export async function requestCustomerCode(phone: string, signal: AbortSignal): Promise<string> {
-  return webSerial(signal, async () => parseCustomerPhoneChallenge(await webRequest("POST", 201, signal, { phone })));
+  return webSerial(signal, async () => {
+    const origins = isolatedIdentityBrowserOrigins(globalThis.location?.origin, process.env.EXPO_PUBLIC_BTHWANI_ISOLATED_IDENTITY_ORIGIN);
+    if (!origins) throw new IdentityClientError(503, "OWNER_UNAVAILABLE");
+    const state = parseState(await webRequest("GET", 200, signal));
+    if (!state.enabled) throw new IdentityClientError(503, "OWNER_UNAVAILABLE");
+    if (state.session !== null || state.renewalRequired) throw new IdentityClientError(409, "SIGN_OUT_REQUIRED");
+    signal.throwIfAborted();
+    // The existing exclusive session lock stays held until the anonymous owner
+    // command settles; the original SDK supplies its own bounded deadline.
+    return issueCustomerPhoneChallenge(origins.identity, phone);
+  });
 }
 export async function verifyCustomerCode(ticket: string, code: string, signal: AbortSignal): Promise<VerifiedIdentitySession> {
   return webSerial(signal, async () => {

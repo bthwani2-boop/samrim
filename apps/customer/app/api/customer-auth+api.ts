@@ -1,6 +1,6 @@
 import { readBoundedBody, readBoundedJSON } from "@bthwani/http-json";
 import {
-  confirmIdentityRevocation, encodeIsolatedIdentityCookieCredential, establishPersistentIdentitySession, IdentityClientError, isIdentitySessionDenied, issueCustomerPhoneChallenge,
+  confirmIdentityRevocation, encodeIsolatedIdentityCookieCredential, establishPersistentIdentitySession, IdentityClientError, isIdentitySessionDenied,
   revokePersistentIdentitySession, revokeVerifiedIdentitySession,
   rotatePersistentIdentitySession, type VerifiedIdentitySession, verifyCustomerPhoneChallenge,
 } from "@bthwani/identity";
@@ -113,9 +113,6 @@ export async function POST(request: Request): Promise<Response> {
       return await renew(target, saved, request.signal, expected);
     }
     if (saved.access || saved.refresh) return error("SIGN_OUT_REQUIRED", 409);
-    if (keys.length === 1 && typeof body.phone === "string") {
-      return json({ ticket: await issueCustomerPhoneChallenge(target.owner, body.phone, request.signal) }, 201);
-    }
     if (keys.length !== 2 || typeof body.ticket !== "string" || typeof body.code !== "string") {
       return error("INVALID_REQUEST", 400);
     }
