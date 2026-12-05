@@ -1,16 +1,24 @@
 import { bindRouteFocus } from "@bthwani/device-readiness/route-foreground";
 import type { CaptainStanding, NotificationKind } from "@bthwani/dsh";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
+import { WebDocumentTitle } from "@bthwani/tamagui-config/navigation";
 import { NotificationInboxPanel } from "@bthwani/tamagui-config/notification-inbox";
 import { createNotificationInbox, emptyNotificationInbox, type InboxState } from "@bthwani/tamagui-config/notification-inbox-state";
 import { DeviceNotificationSettings } from "@bthwani/tamagui-config/notification-settings";
 import { Link, useFocusEffect } from "expo-router";
+import type { Metadata } from "expo-router/server";
 import { useCallback, useRef, useState } from "react";
 import { AppState, Platform, ScrollView, Text } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import type { CaptainSessionView } from "../src/features/access/captain-session";
 import CaptainProtectedRoute, { useCaptainWorkspace } from "../src/features/access/protected-route";
 import { acknowledgeCaptainNotification, readCaptainNotifications } from "../src/features/notifications/inbox-transport";
+
+const pageTitle = "بثواني — إشعارات الكابتن";
+
+export function generateMetadata(): Metadata {
+  return { title: pageTitle };
+}
 
 const titles: Record<NotificationKind, string> = {
   CAPTAIN_STANDING_APPROVED: "تم اعتماد طلب الكابتن",
@@ -71,5 +79,10 @@ function CaptainNotificationsScreen() {
 }
 
 export default function CaptainNotificationsRoute() {
-  return <CaptainProtectedRoute><CaptainNotificationsScreen /></CaptainProtectedRoute>;
+  return (
+    <>
+      <WebDocumentTitle title={pageTitle} />
+      <CaptainProtectedRoute><CaptainNotificationsScreen /></CaptainProtectedRoute>
+    </>
+  );
 }
