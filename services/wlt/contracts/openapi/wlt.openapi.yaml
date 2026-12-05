@@ -31,7 +31,7 @@ components:
     BrowserOwnerGrant:
       type: http
       scheme: bearer
-      description: Identity-issued short-lived grant for one exact role-bound WLT read operation.
+      description: Identity-issued short-lived grant for one exact destination- and role-bound WLT operation, including an admitted transactional command. WLT independently checks current authority and resource scope; a grant for a read does not authorize a write.
     OpaqueSession:
       type: http
       scheme: bearer

@@ -28,11 +28,14 @@ and [SDK guide](clients/README.md) identify their admission boundaries.
   order payment allocations/releases. Posted and available whole YER are
   exact decimal text. Allocation readback is not a captured payment or a
   confirmed Order.
-- Synthetic funding/reversal and fixed provider-evidence verification use
-  the separately scoped [sandbox](database/sandbox/) and explicit CLI
-  commands documented in the [runtime guide](backend/README.md). Captain
-  personal funding is currently synthetic-only, privately projected, and
-  separate from Customer funds, earnings, COD coverage and payout rights.
+- Customer and Captain have separate role-scoped balance and bounded history
+  reads over the same journal. Synthetic funding/reversal, durable funding
+  intents, Captain financial relationship decisions and fixed provider-evidence
+  verification use the separately scoped [sandbox](database/sandbox/) and
+  explicit CLI commands documented in the [runtime guide](backend/README.md).
+  Captain provider evidence requires an active isolated relationship and
+  current DSH standing. These are not serving funding or activation routes;
+  personal funding remains distinct from earnings, COD coverage and payout rights.
 
 The fresh baseline and runtime implement the scoped read/write target.
 A retained deployment requires separately authorized permission transition
