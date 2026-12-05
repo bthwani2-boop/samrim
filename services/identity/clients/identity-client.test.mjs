@@ -2596,3 +2596,31 @@ test("Operator passkey rejects foreign authority and missing cookie installation
   await withFetch(async (_url, init) => init.method === "GET" ? response(guest) : response({ ceremonyId: passkeyTestToken, options: { publicKey: { challenge: passkeyTestToken, rpId: "foreign", userVerification: "required" } } }),
     () => rejectsAs(() => client.beginPasskey(signal), 502, "OPERATION_RESULT_UNKNOWN"));
 });
+test("Operator workspace reads one current owner snapshot and never accepts a replaced family", async t => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "location");
+  Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: "http://localhost:13000" } });
+  t.after(() => previous ? Object.defineProperty(globalThis, "location", previous) : Reflect.deleteProperty(globalThis, "location"));
+  const client = createBrowserIdentitySession("http://identity.bthwani.localhost:3211", "operator");
+  const session = { ...principal(), role: "operator" };
+  const familyId = "01234567-89ab-4def-8123-456789abcdef";
+  const expected = { actorId: session.actorId, familyId };
+  const signal = new AbortController().signal;
+  const receipt = { session, familyId, grants: ["finance", "operations"], originalOperator: true };
+  let calls = 0;
+  await withFetch(async (url, init) => {
+    calls++;
+    assert.equal(url, "http://identity.bthwani.localhost:3211/v1/browser/operators/me/access");
+    assert.equal(init.method, "GET");
+    assert.equal(init.credentials, "include");
+    assert.equal(init.headers.Authorization, undefined);
+    assert.equal(init.headers["X-Session-Context"], "operator:" + session.actorId + ":" + familyId);
+    return response(receipt);
+  }, async () => assert.deepEqual(await client.readOperatorAccess(signal, expected), { session: { ...session, familyId }, grants: receipt.grants, originalOperator: true }));
+  assert.equal(calls, 1);
+  for (const candidate of [{ ...receipt, grants: ["finance", "finance"] }, { ...receipt, grants: ["admin"] }, { ...receipt, originalOperator: 1 }, { ...receipt, session: null }, { ...receipt, bearer: "extra" }]) {
+    await withFetch(async () => response(candidate), () => rejectsAs(() => client.readOperatorAccess(signal, expected), 502, "OWNER_RESPONSE_INVALID"));
+  }
+  await withFetch(async () => response({ ...receipt, familyId: "11234567-89ab-4def-8123-456789abcdef" }), () => rejectsAs(() => client.readOperatorAccess(signal, expected), 409, "SESSION_CONTEXT_CHANGED"));
+  await withFetch(async () => response({ error: "SESSION_CONTEXT_CHANGED" }, 409), () => rejectsAs(() => client.readOperatorAccess(signal, expected), 409, "SESSION_CONTEXT_CHANGED"));
+  await withFetch(async () => assert.fail("foreign role reached owner"), () => rejectsAs(() => createBrowserIdentitySession("http://identity.bthwani.localhost:3211", "customer").readOperatorAccess(signal, expected), 400, "INVALID_REQUEST"));
+});

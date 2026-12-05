@@ -1,6 +1,6 @@
 /** Public contract-derived Identity client API; implementations remain owner-local. */
 
-export { type BrowserIdentitySession, type BrowserSessionState, createBrowserIdentitySession } from "./browser-sessions.ts";
+export { type BrowserIdentitySession, type BrowserOperatorWorkspaceAccess, type BrowserSessionState, createBrowserIdentitySession } from "./browser-sessions.ts";
 export { identityOperations } from "./generated/identity-operations.ts";
 export { bindIsolatedIdentityStorage, encodeIsolatedIdentityCookieCredential, isolatedIdentityBrowserOrigins, isolatedIdentityCredentialKey, isolatedIdentityStorageOrigin, parseIdentityActorExpectation, parseIsolatedIdentityCookieCredential } from "./isolated-session-storage.ts";
 export { createNativeIdentitySession, type NativeIdentityStore, parseNativeIdentityBinding } from "./native-session.ts";

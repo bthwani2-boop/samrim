@@ -29,6 +29,8 @@ paths:
     $ref: './paths/browser-sessions.yaml#/paths/~1v1~1browser~1sessions~1passkey'
   /v1/browser/sessions/phone-verification:
     $ref: './paths/browser-sessions.yaml#/paths/~1v1~1browser~1sessions~1phone-verification'
+  /v1/browser/operators/me/access:
+    $ref: './paths/browser-sessions.yaml#/paths/~1v1~1browser~1operators~1me~1access'
   /v1/browser/sessions/current:
     $ref: './paths/browser-sessions.yaml#/paths/~1v1~1browser~1sessions~1current'
   /v1/browser/sessions/refresh:
@@ -122,6 +124,19 @@ components:
       name: __Host-bthwani-operator-refresh
       description: Host-only HttpOnly Secure SameSite None Partitioned Operator refresh credential, bound to the exact original Operator origin.
   schemas:
+    BrowserOperatorWorkspaceAccess:
+      type: object
+      additionalProperties: false
+      required: [session, familyId, grants, originalOperator]
+      properties:
+        session: {$ref: '#/components/schemas/Principal'}
+        familyId: {type: string, format: uuid}
+        grants:
+          type: array
+          uniqueItems: true
+          maxItems: 7
+          items: {type: string, enum: [operations, merchant, catalog, marketing, finance, hr, platform_policies]}
+        originalOperator: {type: boolean}
     BrowserSessionState:
       type: object
       additionalProperties: false

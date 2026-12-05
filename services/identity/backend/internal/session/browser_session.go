@@ -102,6 +102,21 @@ func (r *PostgresReader) observeBrowserSession(ctx context.Context, scope browse
 		return Principal{}, "", err
 	}
 	defer tx.Rollback()
+	p, family, err := lookupBrowserSession(ctx, tx, scope, credentials)
+	if err != nil {
+		return Principal{}, "", err
+	}
+	if err = tx.Commit(); err != nil {
+		return Principal{}, "", err
+	}
+	return p, family, nil
+}
+
+// Shared read boundary for projections in the same owner snapshot.
+func lookupBrowserSession(ctx context.Context, tx *sql.Tx, scope browserSessionScope, credentials browserSessionCredentials) (Principal, string, error) {
+	if credentials.access == nil {
+		return Principal{}, "", ErrUnauthorized
+	}
 	p, err := lookupPrincipal(ctx, tx, *credentials.access)
 	if err != nil {
 		return Principal{}, "", err
@@ -129,9 +144,6 @@ func (r *PostgresReader) observeBrowserSession(ctx context.Context, scope browse
 		if !paired {
 			return Principal{}, "", ErrPersistentContextChanged
 		}
-	}
-	if err = tx.Commit(); err != nil {
-		return Principal{}, "", err
 	}
 	return p, family, nil
 }

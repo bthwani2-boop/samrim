@@ -565,6 +565,10 @@ func TestOperatorBrowserTransportExactOriginAndPartition(t *testing.T) {
 		status                                   int
 	}{
 		{"operator guest", localOperatorOrigin, "cross-site", BrowserSessionPath, "GET", "", 200},
+		{"operator access preflight", localOperatorOrigin, "cross-site", BrowserOperatorAccessPath, "GET", "x-bthwani-session,x-session-context", 204},
+		{"operator access missing family preflight", localOperatorOrigin, "cross-site", BrowserOperatorAccessPath, "GET", "x-bthwani-session", 403},
+		{"operator access missing family", localOperatorOrigin, "cross-site", BrowserOperatorAccessPath, "GET", "", 400},
+		{"customer access denied", browserTestOrigin, "same-site", BrowserOperatorAccessPath, "GET", "", 403},
 		{"operator preflight", localOperatorOrigin, "cross-site", BrowserPasskeyOptionsPath, "POST", "x-bthwani-session", 204},
 		{"operator proof preflight", localOperatorOrigin, "cross-site", BrowserPasskeyFinishPath, "POST", "x-bthwani-session,content-type", 204},
 		{"missing proof content type", localOperatorOrigin, "cross-site", BrowserPasskeyFinishPath, "POST", "x-bthwani-session", 403},

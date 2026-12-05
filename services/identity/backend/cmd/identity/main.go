@@ -224,6 +224,7 @@ func runIdentity(verifyOnly bool) error {
 		routes.Handle(session.BrowserPasskeyOptionsPath, browser)
 		routes.Handle(session.BrowserPasskeyFinishPath, browser)
 		routes.Handle(session.BrowserSessionPath, browser)
+		routes.Handle(session.BrowserOperatorAccessPath, browser)
 		routes.Handle(session.BrowserRefreshPath, browser)
 		routes.Handle(session.BrowserOwnerGrantPath, browser)
 		browserSession = browser

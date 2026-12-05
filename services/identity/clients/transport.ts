@@ -23,7 +23,7 @@ type Method = "GET" | "POST" | "PATCH" | "DELETE";
 type Payload = Record<string, string | number>;
 type BrowserPayload = Payload | { ceremonyId: string; credential: Record<string, unknown> };
 type Representation = "json" | "empty";
-type BrowserOperation = "getBrowserSession" | "verifyBrowserPhoneSession" | "beginBrowserOperatorPasskey" | "finishBrowserOperatorPasskey" | "renewBrowserSession" | "revokeBrowserSession" | "issueBrowserOwnerGrant";
+type BrowserOperation = "getBrowserOperatorAccess" | "getBrowserSession" | "verifyBrowserPhoneSession" | "beginBrowserOperatorPasskey" | "finishBrowserOperatorPasskey" | "renewBrowserSession" | "revokeBrowserSession" | "issueBrowserOwnerGrant";
 const browserOwnerOperations = {
   listCurrentCustomerCarts: ["customer"],
   getCurrentCustomerCart: ["customer"],
@@ -106,7 +106,7 @@ function confirmedOwnerError(path: string, method: Method, status: number, value
       !failure || !exactKeys(failure, ["error"]) || typeof failure.error !== "string") return undefined;
   const code = failure.error;
   const is = (...names: IdentityOperation[]) => names.includes(operation);
-  const browserFamily = is("getBrowserSession", "renewBrowserSession", "revokeBrowserSession");
+  const browserFamily = is("getBrowserSession", "renewBrowserSession", "revokeBrowserSession", "getBrowserOperatorAccess");
   const persistentContext = contextBound && is("revokePersistentIdentitySession", "rotatePersistentIdentitySession");
   switch (status) {
     case 400:
@@ -438,16 +438,16 @@ export function browserSessionOwnerRequest(
 ): Promise<unknown> {
   const origin = browserRoleOrigin(baseUrl, role);
   if (origin === null) throw new IdentityClientError(0, "IDENTITY_ENDPOINT_UNSAFE");
-  if (operation !== "getBrowserSession" && operation !== "verifyBrowserPhoneSession" &&
+  if (operation !== "getBrowserOperatorAccess" && operation !== "getBrowserSession" && operation !== "verifyBrowserPhoneSession" &&
       operation !== "renewBrowserSession" && operation !== "revokeBrowserSession" &&
       operation !== "issueBrowserOwnerGrant" && operation !== "beginBrowserOperatorPasskey" && operation !== "finishBrowserOperatorPasskey") {
     throw new IdentityClientError(400, "INVALID_REQUEST");
   }
   const passkey = operation === "beginBrowserOperatorPasskey" || operation === "finishBrowserOperatorPasskey";
-  if ((passkey && role !== "operator") || (role === "operator" && operation === "verifyBrowserPhoneSession") ||
+  if ((operation === "getBrowserOperatorAccess" && (role !== "operator" || sessionContext === undefined)) || (passkey && role !== "operator") || (role === "operator" && operation === "verifyBrowserPhoneSession") ||
       (payload !== undefined) !== (operation === "verifyBrowserPhoneSession" || operation === "finishBrowserOperatorPasskey") ||
       (sessionContext !== undefined && operation !== "renewBrowserSession" && operation !== "revokeBrowserSession" &&
-        operation !== "issueBrowserOwnerGrant") ||
+        operation !== "issueBrowserOwnerGrant" && operation !== "getBrowserOperatorAccess") ||
       (operation === "issueBrowserOwnerGrant" && (sessionContext === undefined || !browserOwnerOperationAdmits(grantOperation, role)))) {
     throw new IdentityClientError(400, "INVALID_REQUEST");
   }

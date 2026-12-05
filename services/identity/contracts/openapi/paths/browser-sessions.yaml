@@ -245,6 +245,36 @@ paths:
           headers:
             Allow: {required: true, schema: {type: string, const: "POST"}}
             Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
+  /v1/browser/operators/me/access:
+    get:
+      operationId: getBrowserOperatorAccess
+      description: Read the exact installed Operator family, current effective workspace grants and original Operator marker from one consistent Identity snapshot. Presentation only; never DSH or WLT authorization. No native bearer or actor-selected authority.
+      security: [{"BrowserOperatorAccess":[]}]
+      parameters:
+        - {name: X-Bthwani-Session, in: header, required: true, schema: {type: string, const: "1"}}
+        - {name: X-Session-Context, in: header, required: true, schema: {type: string}}
+      responses:
+        '200':
+          description: Current verified Operator access projection.
+          content: {application/json: {schema: {$ref: '../identity.openapi.yaml#/components/schemas/BrowserOperatorWorkspaceAccess'}}}
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
+        '400':
+          $ref: '#/paths/~1v1~1browser~1sessions~1current/get/responses/400'
+        '401':
+          $ref: '#/paths/~1v1~1browser~1sessions~1current/get/responses/401'
+        '403':
+          $ref: '#/paths/~1v1~1browser~1sessions~1current/get/responses/403'
+        '409':
+          $ref: '#/paths/~1v1~1browser~1sessions~1current/get/responses/409'
+        '503':
+          $ref: '#/paths/~1v1~1browser~1sessions~1current/get/responses/503'
+        '405':
+          description: Unsupported method.
+          content: {application/json: {schema: {$ref: '../identity.openapi.yaml#/components/schemas/MethodNotAllowed'}}}
+          headers:
+            Allow: {required: true, schema: {type: string, const: GET}}
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
   /v1/browser/sessions/current:
     get:
       operationId: getBrowserSession

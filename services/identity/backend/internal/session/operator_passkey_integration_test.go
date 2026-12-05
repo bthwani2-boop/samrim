@@ -524,6 +524,29 @@ func TestOperatorPasskeyRealWebAuthnSignatureSQL(t *testing.T) {
 		request("POST", BrowserPasskeyOptionsPath, nil, cookies, "", "", 409)
 		family := *state.FamilyID
 		expected := "operator:" + actor + ":" + family
+		request("GET", BrowserOperatorAccessPath, nil, nil, expected, "", 401)
+		request("GET", BrowserOperatorAccessPath, nil, cookies, "", "", 400)
+		request("GET", BrowserOperatorAccessPath, nil, cookies, "operator:"+actor+":00000000-0000-0000-0000-000000000001", "", 409)
+		readAccess := func() browserOperatorAccess {
+			t.Helper()
+			w := request("GET", BrowserOperatorAccessPath, nil, cookies, expected, "", 200)
+			var access browserOperatorAccess
+			if json.Unmarshal(w.Body.Bytes(), &access) != nil || access.Session.ActorID != actor || access.Session.Role != "operator" || access.FamilyID != family || !access.OriginalOperator || access.Grants == nil {
+				t.Fatal("invalid workspace snapshot")
+			}
+			return access
+		}
+		hasFinance := func(access browserOperatorAccess) bool {
+			for _, grant := range access.Grants {
+				if grant == "finance" {
+					return true
+				}
+			}
+			return false
+		}
+		if !hasFinance(readAccess()) {
+			t.Fatal("current Finance grant missing")
+		}
 		ops := []string{"getOperatorCommercialAgreementReview", "recordIsolatedFinanceAgreementProposal", "recordIsolatedFinanceAgreementDecision", "getOperatorStoreFinancialStanding"}
 		resolve := func(grant, operation string, want int) *httptest.ResponseRecorder {
 			t.Helper()
@@ -576,6 +599,9 @@ func TestOperatorPasskeyRealWebAuthnSignatureSQL(t *testing.T) {
 		if _, err = db.ExecContext(ctx, "UPDATE "+q("operator_permissions")+" SET state='REVOKED' WHERE actor_id=$1 AND permission='finance'", actor); err != nil {
 			t.Fatal(err)
 		}
+		if hasFinance(readAccess()) {
+			t.Fatal("withdrawn Finance grant remained visible")
+		}
 		for operation, token := range issued {
 			resolve(token, operation, 403)
 			request("POST", BrowserOwnerGrantPath, nil, cookies, expected, operation, 403)
@@ -598,6 +624,7 @@ func TestOperatorPasskeyRealWebAuthnSignatureSQL(t *testing.T) {
 		final := issue(ops[2])
 		request("DELETE", BrowserSessionPath, nil, cookies, expected, "", 204)
 		resolve(final, ops[2], 401)
+		request("GET", BrowserOperatorAccessPath, nil, cookies, expected, "", 401)
 		var active int
 		if err = readback.QueryRowContext(ctx, "SELECT count(*) FROM "+q("auth_session_families")+" WHERE id=$1::uuid AND revoked_at IS NULL", family).Scan(&active); err != nil || active != 0 {
 			t.Fatal("family survived retirement", err)

@@ -6,10 +6,15 @@ import {
   type BrowserOwnerOperation, browserOwnerOperationAdmits, browserRoleOrigin, browserSessionOwnerRequest, exactKeys,
   IdentityClientError, isIdentityActorId, sessionExpiryMilliseconds, sessionFrom,
 } from "./transport.ts";
-import type { VerifiedIdentitySession } from "./types.ts";
+import { type IdentityOperatorPermission, identityOperatorPermissions, type VerifiedIdentitySession } from "./types.ts";
 
 export type BrowserIdentitySession = Readonly<VerifiedIdentitySession & { familyId: string }>;
 type BrowserFamily = Pick<BrowserIdentitySession, "actorId" | "familyId">;
+export type BrowserOperatorWorkspaceAccess = Readonly<{
+  session: BrowserIdentitySession;
+  grants: readonly IdentityOperatorPermission[];
+  originalOperator: boolean;
+}>;
 export type BrowserSessionState = Readonly<{
   enabled: boolean;
   session: BrowserIdentitySession | null;
@@ -118,6 +123,22 @@ export function createBrowserIdentitySession(baseUrl: string, role: BrowserIdent
 
   return {
     configured,
+    async readOperatorAccess(signal: AbortSignal, expected: BrowserFamily): Promise<BrowserOperatorWorkspaceAccess> {
+      if (role !== "operator") throw invalidRequest();
+      const family = captureFamily(expected);
+      return serial(signal, async () => {
+        const raw = await browserSessionOwnerRequest(baseUrl, role, "getBrowserOperatorAccess", signal, undefined, context(family));
+        if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw invalidReply();
+        const value = raw as Record<string, unknown>;
+        if (!exactKeys(value, ["session", "familyId", "grants", "originalOperator"]) ||
+            typeof value.originalOperator !== "boolean" || !Array.isArray(value.grants) ||
+            new Set(value.grants).size !== value.grants.length ||
+            !value.grants.every(grant => identityOperatorPermissions.some(permission => permission === grant))) throw invalidReply();
+        const state = constrain(stateFrom({ enabled: true, session: value.session, familyId: value.familyId, renewalRequired: false }, role), family);
+        if (!state.session) throw invalidReply();
+        return Object.freeze({ session: state.session, grants: Object.freeze([...value.grants] as IdentityOperatorPermission[]), originalOperator: value.originalOperator });
+      });
+    },
     async authorizeOwner(signal: AbortSignal, expected: BrowserFamily, operation: BrowserOwnerOperation) {
       if (!browserOwnerOperationAdmits(operation, role)) throw invalidRequest();
       const family = captureFamily(expected);

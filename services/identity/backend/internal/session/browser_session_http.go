@@ -14,6 +14,7 @@ const (
 	BrowserPasskeyOptionsPath = "/v1/browser/sessions/passkey/options"
 	BrowserPasskeyFinishPath  = "/v1/browser/sessions/passkey"
 	BrowserSessionPath        = "/v1/browser/sessions/current"
+	BrowserOperatorAccessPath = "/v1/browser/operators/me/access"
 	BrowserRefreshPath        = "/v1/browser/sessions/refresh"
 )
 
@@ -80,6 +81,8 @@ func browserMethods(path string) string {
 	switch path {
 	case BrowserPhoneVerifyPath, BrowserPasskeyOptionsPath, BrowserPasskeyFinishPath, BrowserRefreshPath, BrowserOwnerGrantPath:
 		return "POST"
+	case BrowserOperatorAccessPath:
+		return "GET"
 	case BrowserSessionPath:
 		return "GET, DELETE"
 	default:
@@ -87,7 +90,16 @@ func browserMethods(path string) string {
 	}
 }
 func browserMethod(path, method string) bool {
-	return (path == BrowserSessionPath && (method == http.MethodGet || method == http.MethodDelete)) || (browserMethods(path) == "POST" && method == http.MethodPost)
+	switch browserMethods(path) {
+	case "GET, DELETE":
+		return method == http.MethodGet || method == http.MethodDelete
+	case "GET":
+		return method == http.MethodGet
+	case "POST":
+		return method == http.MethodPost
+	default:
+		return false
+	}
 }
 func browserPasskeyPath(path string) bool {
 	return path == BrowserPasskeyOptionsPath || path == BrowserPasskeyFinishPath
@@ -113,7 +125,7 @@ func (h *browserSessionHTTP) admit(w http.ResponseWriter, r *http.Request) (brow
 	}
 	scope, allowed := h.scopes[origin[0]]
 	if !allowed || (scope.role == "operator" && r.URL.Path == BrowserPhoneVerifyPath) ||
-		(scope.role != "operator" && browserPasskeyPath(r.URL.Path)) {
+		(scope.role != "operator" && (browserPasskeyPath(r.URL.Path) || r.URL.Path == BrowserOperatorAccessPath)) {
 		return deny()
 	}
 	if r.URL.Path != BrowserOwnerGrantPath && len(r.Header.Values(ownerOperationHeader)) != 0 {
@@ -152,12 +164,12 @@ func (h *browserSessionHTTP) admit(w http.ResponseWriter, r *http.Request) (brow
 			if seen[name] || (name != "x-bthwani-session" && name != "cache-control" &&
 				!(name == "content-type" && browserJSONPath(r.URL.Path)) &&
 				!(name == "x-bthwani-owner-operation" && r.URL.Path == BrowserOwnerGrantPath) &&
-				!(name == "x-session-context" && (r.URL.Path == BrowserRefreshPath || r.URL.Path == BrowserOwnerGrantPath || requested[0] == http.MethodDelete))) {
+				!(name == "x-session-context" && (r.URL.Path == BrowserRefreshPath || r.URL.Path == BrowserOwnerGrantPath || r.URL.Path == BrowserOperatorAccessPath || requested[0] == http.MethodDelete))) {
 				return deny()
 			}
 			seen[name] = true
 		}
-		if !seen["x-bthwani-session"] || (browserJSONPath(r.URL.Path) && !seen["content-type"]) || (r.URL.Path == BrowserOwnerGrantPath && (!seen["x-bthwani-owner-operation"] || !seen["x-session-context"])) {
+		if !seen["x-bthwani-session"] || (browserJSONPath(r.URL.Path) && !seen["content-type"]) || (r.URL.Path == BrowserOwnerGrantPath && (!seen["x-bthwani-owner-operation"] || !seen["x-session-context"])) || (r.URL.Path == BrowserOperatorAccessPath && !seen["x-session-context"]) {
 			return deny()
 		}
 		cors()
@@ -311,7 +323,7 @@ func (h *browserSessionHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	contextValues := r.Header.Values("X-Session-Context")
-	if len(contextValues) != 0 && r.URL.Path != BrowserRefreshPath && r.URL.Path != BrowserOwnerGrantPath && r.Method != http.MethodDelete {
+	if len(contextValues) != 0 && r.URL.Path != BrowserRefreshPath && r.URL.Path != BrowserOwnerGrantPath && r.URL.Path != BrowserOperatorAccessPath && r.Method != http.MethodDelete {
 		phoneError(w, 400, "INVALID_REQUEST")
 		return
 	}
@@ -396,6 +408,17 @@ func (h *browserSessionHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		h.issueOwnerGrant(w, ctx, scope, credentials, expected, expectedFamily, operation)
+	case r.URL.Path == BrowserOperatorAccessPath:
+		if expected == nil {
+			phoneError(w, 400, "INVALID_REQUEST")
+			return
+		}
+		result, err := owner.readBrowserOperatorAccess(ctx, scope, credentials, expected, expectedFamily)
+		if err != nil {
+			browserFailure(w, err)
+			return
+		}
+		respond(w, http.StatusOK, result)
 	case r.Method == http.MethodGet:
 		p, familyID, err := owner.observeBrowserSession(ctx, scope, credentials)
 		if errors.Is(err, ErrUnauthorized) {
