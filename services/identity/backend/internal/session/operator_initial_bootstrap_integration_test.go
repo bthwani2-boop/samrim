@@ -299,40 +299,44 @@ func TestInitialOperatorBootstrapRealPostgresAndWebAuthn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	clientData, err := json.Marshal(map[string]any{
-		"type": "webauthn.get", "challenge": login.Options.Response.Challenge,
-		"origin": origin, "crossOrigin": false,
-	})
-	if err != nil {
-		t.Fatal(err)
+	signAssertion := func(ceremony OperatorPasskeyAssertionOptions, counter uint32) []byte {
+		clientData, err := json.Marshal(map[string]any{
+			"type": "webauthn.get", "challenge": ceremony.Options.Response.Challenge,
+			"origin": origin, "crossOrigin": false,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertionData := make([]byte, 37)
+		copy(assertionData[:32], rpHash[:])
+		assertionData[32] = 0x05 // UP+UV
+		binary.BigEndian.PutUint32(assertionData[33:], counter)
+		clientHash := sha256.Sum256(clientData)
+		signed := append(append([]byte{}, assertionData...), clientHash[:]...)
+		normalized := sha256.Sum256(signed)
+		signature, err := ecdsa.SignASN1(rand.Reader, privateKey, normalized[:])
+		if err != nil {
+			t.Fatal(err)
+		}
+		var handle []byte
+		if err = independent.QueryRowContext(ctx, "SELECT user_handle FROM "+q("operator_passkey_users")+
+			" WHERE actor_id=$1", rootID).Scan(&handle); err != nil {
+			t.Fatal(err)
+		}
+		assertion, err := json.Marshal(map[string]any{
+			"id": encode(credID), "rawId": encode(credID), "type": "public-key",
+			"response": map[string]string{
+				"clientDataJSON":    encode(clientData),
+				"authenticatorData": encode(assertionData),
+				"signature":         encode(signature), "userHandle": encode(handle),
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return assertion
 	}
-	assertionData := make([]byte, 37)
-	copy(assertionData[:32], rpHash[:])
-	assertionData[32] = 0x05 // UP+UV
-	binary.BigEndian.PutUint32(assertionData[33:], 1)
-	clientHash := sha256.Sum256(clientData)
-	signed := append(append([]byte{}, assertionData...), clientHash[:]...)
-	normalized := sha256.Sum256(signed)
-	signature, err := ecdsa.SignASN1(rand.Reader, privateKey, normalized[:])
-	if err != nil {
-		t.Fatal(err)
-	}
-	var handle []byte
-	if err = independent.QueryRowContext(ctx, "SELECT user_handle FROM "+q("operator_passkey_users")+
-		" WHERE actor_id=$1", rootID).Scan(&handle); err != nil {
-		t.Fatal(err)
-	}
-	assertion, err := json.Marshal(map[string]any{
-		"id": encode(credID), "rawId": encode(credID), "type": "public-key",
-		"response": map[string]string{
-			"clientDataJSON":    encode(clientData),
-			"authenticatorData": encode(assertionData),
-			"signature":         encode(signature), "userHandle": encode(handle),
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	assertion := signAssertion(login, 1)
 	issued, err := auth.Finish(ctx, login.CeremonyID, assertion)
 	if err != nil {
 		t.Fatalf("registration did not permit real signed login: %v", err)
@@ -376,5 +380,44 @@ func TestInitialOperatorBootstrapRealPostgresAndWebAuthn(t *testing.T) {
 	}
 	if err = owner.Revoke(ctx, issuedDigest); !errors.Is(err, ErrUnauthorized) {
 		t.Fatalf("revoked Operator session accepted a replay: %v", err)
+	}
+
+	// Use the actually enrolled original Owner, not an arbitrary Operator
+	// fixture or a manually granted original marker, to prove positive access.
+	scope, err := newBrowserSessionScope(origin, browserTestOwner, "operator")
+	if err != nil {
+		t.Fatal(err)
+	}
+	browserLogin, err := auth.begin(ctx, &scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rotation, err := auth.finishBrowser(ctx, scope, browserLogin.CeremonyID, signAssertion(browserLogin, 2))
+	if err != nil {
+		t.Fatalf("original browser login: %v", err)
+	}
+	browserCredentials, err := scope.credentials(rotation.AccessToken, rotation.RefreshToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	browserPrincipal, family, err := owner.observeBrowserSession(ctx, scope, browserCredentials)
+	if err != nil || browserPrincipal.ActorID != rootID || family == "" {
+		t.Fatalf("original browser family: %v", err)
+	}
+	expected := &SessionContext{ActorID: rootID, Role: "operator"}
+	access, err := owner.readBrowserOperatorAccess(ctx, scope, browserCredentials, expected, family)
+	if err != nil || !access.OriginalOperator || access.Session.ActorID != rootID || access.FamilyID != family || len(access.Grants) != 7 {
+		t.Fatalf("original Owner access projection: %v", err)
+	}
+	for _, grant := range access.Grants {
+		if _, err = owner.LookupPermission(ctx, *browserCredentials.access, grant); err != nil {
+			t.Fatalf("projected grant %s not authorized: %v", grant, err)
+		}
+	}
+	if err = owner.retireBrowserSession(ctx, scope, browserCredentials, expected, family); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = owner.readBrowserOperatorAccess(ctx, scope, browserCredentials, expected, family); !errors.Is(err, ErrUnauthorized) {
+		t.Fatal("retired original family retained projection", err)
 	}
 }

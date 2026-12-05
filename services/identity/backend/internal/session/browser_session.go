@@ -238,7 +238,8 @@ func (r *PostgresReader) issueBrowserSessionTx(ctx context.Context, tx *sql.Tx, 
 	}
 	var original bool
 	if scope.role == "operator" {
-		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM operator_bootstrap WHERE singleton AND actor_id=$1)", actorID).Scan(&original); err != nil {
+		original, err = readOriginalOperatorMarker(ctx, tx, actorID)
+		if err != nil {
 			return PersistentRotation{}, err
 		}
 	}

@@ -531,7 +531,7 @@ func TestOperatorPasskeyRealWebAuthnSignatureSQL(t *testing.T) {
 			t.Helper()
 			w := request("GET", BrowserOperatorAccessPath, nil, cookies, expected, "", 200)
 			var access browserOperatorAccess
-			if json.Unmarshal(w.Body.Bytes(), &access) != nil || access.Session.ActorID != actor || access.Session.Role != "operator" || access.FamilyID != family || !access.OriginalOperator || access.Grants == nil {
+			if json.Unmarshal(w.Body.Bytes(), &access) != nil || access.Session.ActorID != actor || access.Session.Role != "operator" || access.FamilyID != family || access.OriginalOperator || access.Grants == nil {
 				t.Fatal("invalid workspace snapshot")
 			}
 			return access
@@ -544,7 +544,7 @@ func TestOperatorPasskeyRealWebAuthnSignatureSQL(t *testing.T) {
 			}
 			return false
 		}
-		if !hasFinance(readAccess()) {
+		if access := readAccess(); len(access.Grants) != 1 || !hasFinance(access) {
 			t.Fatal("current Finance grant missing")
 		}
 		ops := []string{"getOperatorCommercialAgreementReview", "recordIsolatedFinanceAgreementProposal", "recordIsolatedFinanceAgreementDecision", "getOperatorStoreFinancialStanding"}
@@ -599,7 +599,7 @@ func TestOperatorPasskeyRealWebAuthnSignatureSQL(t *testing.T) {
 		if _, err = db.ExecContext(ctx, "UPDATE "+q("operator_permissions")+" SET state='REVOKED' WHERE actor_id=$1 AND permission='finance'", actor); err != nil {
 			t.Fatal(err)
 		}
-		if hasFinance(readAccess()) {
+		if access := readAccess(); len(access.Grants) != 0 || hasFinance(access) {
 			t.Fatal("withdrawn Finance grant remained visible")
 		}
 		for operation, token := range issued {
