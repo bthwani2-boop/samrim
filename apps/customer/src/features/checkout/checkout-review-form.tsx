@@ -108,7 +108,7 @@ export default function CheckoutReviewForm({ actorId, storeId, cartVersion, fami
         if (!entry.isCurrent() || controller.signal.aborted || checking) return;
         checking = true;
         try {
-          const session = await verifyAddressSession(controller.signal, actorId);
+          const session = await verifyAddressSession(controller.signal, actorId, familyId);
           if (controller.signal.aborted || !entry.isCurrent()) return;
           if (session.familyId !== familyId) { discard(); return; }
           if (!entry.admitExpiry(Date.parse(session.sessionExpiresAt))) {

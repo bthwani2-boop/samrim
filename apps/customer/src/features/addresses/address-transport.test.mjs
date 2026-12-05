@@ -517,11 +517,14 @@ test("direct address list, detail, serviceability and save bind the initiating b
   const grant = Buffer.alloc(68, 7).toString("base64url");
   const principal = session();
   const calls = [];
-  let current = family, mode = "ready";
+  let current = family, mode = "ready", observations = 0;
   const reply = (value, status = 200) => Response.json(value, { status, headers: { "Cache-Control": "no-store" } });
   t.mock.method(globalThis, "fetch", async (url, init) => {
     assert.ok(!url.startsWith("/api/"), "direct address reached a BFF");
-    if (url === identity + "current") return reply({ enabled: true, renewalRequired: current === replacement, familyId: current, session: principal });
+    if (url === identity + "current") {
+      observations++;
+      return reply({ enabled: true, renewalRequired: current === replacement, familyId: current, session: principal });
+    }
     if (url === identity + "owner-grant") {
       assert.equal(init.headers["X-Session-Context"], "customer:" + actor + ":" + family);
       return reply({ grant, expiresAt: new Date(Date.now() + 15000).toISOString() });
@@ -545,7 +548,11 @@ test("direct address list, detail, serviceability and save bind the initiating b
   assert.equal(list.familyId, family);
   assert.deepEqual(list.page.items, [address]);
   assert.deepEqual((await readVerifiedAddress(signal(), actor, id, family)).address, address);
+  const beforeVerification = observations;
+  await assert.rejects(verifyAddressSession(signal(), actor, undefined), { code: "UNAUTHORIZED" });
+  assert.equal(observations, beforeVerification, "unbound checkout must not observe or renew Identity");
   assert.equal((await verifyAddressSession(signal(), actor, family)).familyId, family);
+  assert.equal(observations, beforeVerification + 1, "checkout verifies the initiating family without renewal");
   assert.equal((await readVerifiedDeliveryServiceability(actor, store, id, signal(), family)).value.status, "UNAVAILABLE");
   assert.deepEqual(await writeVerifiedAddress(actor, id, change, signal(), family), { actorId: actor, address, replay: false });
   mode = "conflict";
@@ -553,6 +560,7 @@ test("direct address list, detail, serviceability and save bind the initiating b
   mode = "replaced";
   await assert.rejects(writeVerifiedAddress(actor, id, change, signal(), family), { code: "OPERATION_RESULT_UNKNOWN" });
   const count = calls.length;
+  await assert.rejects(verifyAddressSession(signal(), actor, family), { code: "UNAUTHORIZED" });
   await assert.rejects(readVerifiedAddresses(signal(), actor, undefined, family), { code: "UNAUTHORIZED" });
   await assert.rejects(writeVerifiedAddress(actor, id, change, signal(), family), { code: "UNAUTHORIZED" });
   assert.equal(calls.length, count);

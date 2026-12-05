@@ -1,4 +1,4 @@
-import { createBrowserCustomerCommerce, type CustomerAddressChange, customerAddressPageMaxBytes, DshPublicError, isCustomerAddressId, isPublicId, normalizeCustomerAddressChange, parseCustomerAddress, parseCustomerAddressPage, parseCustomerAddressResult, parseDeliveryServiceability } from "@bthwani/dsh";
+import { type CustomerAddressChange, createBrowserCustomerCommerce, customerAddressPageMaxBytes, DshPublicError, isCustomerAddressId, isPublicId, normalizeCustomerAddressChange, parseCustomerAddress, parseCustomerAddressPage, parseCustomerAddressResult, parseDeliveryServiceability } from "@bthwani/dsh";
 import { discardResponse, readBoundedJSON } from "@bthwani/http-json";
 import { IdentityClientError, identitySessionExpiryMilliseconds } from "@bthwani/identity";
 import { directCustomerOwnerOrigins, directCustomerSession, readCustomerAdmission, usesDirectCustomerSession } from "../access/customer-session-transport.web.ts";
@@ -26,7 +26,7 @@ async function directSession(signal: AbortSignal, actor: string | undefined, fam
   } catch (error) { return identityFailure(error); }
 }
 
-export function verifyAddressSession(signal: AbortSignal, actor?: string, familyId?: string) {
+export function verifyAddressSession(signal: AbortSignal, actor: string | undefined, familyId: string | undefined) {
   return runAddressOperation(signal, "session", async lifetime => {
     if (usesDirectCustomerSession()) return (await directSession(lifetime, actor, familyId, false)).session;
     if (familyId !== undefined) throw addressDenied();

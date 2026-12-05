@@ -93,7 +93,7 @@ export async function runAddressOperation<T>(signal: AbortSignal, kind: AddressO
 // Native entry binds the actual platform and existing Identity session owner.
 export function createNativeAddressTransport(binding: NativeBinding) {
   const { platform, isDevice, identityOrigin, dshOrigin, development, readAdmission, withRead } = binding;
-  function verifyAddressSession(signal: AbortSignal, actor?: string, familyId?: string) {
+  function verifyAddressSession(signal: AbortSignal, actor: string | undefined, familyId: string | undefined) {
     if (familyId !== undefined) return Promise.reject(addressDenied());
     return runAddressOperation(signal, "session", lifetime => verifyAddressActor(readAdmission, lifetime, actor));
   }

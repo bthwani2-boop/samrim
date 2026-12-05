@@ -376,6 +376,7 @@ test("checkout review rejects late completion even before a delayed deadline tim
 test("checkout review presentation uses the existing earliest receipt lifetime for both ready and conflict", () => {
   const source = readFileSync(new URL("./checkout-review-form.tsx", import.meta.url), "utf8");
   assert.match(source, /createCartDisplayLifetime\(foreground,/);
+  assert.match(source, /verifyAddressSession\(controller\.signal, actorId, familyId\)/);
   assert.match(source, /entry\.admitExpiry\(Date\.parse\(session\.sessionExpiresAt\)\)/);
   assert.match(source, /\(read\.kind === "ready" \|\| read\.kind === "conflict"\) && !entry\.admitExpiry\(read\.expiresAt\)/);
   assert.doesNotMatch(source, /expiry = setTimeout/);
