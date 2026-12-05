@@ -150,18 +150,18 @@ func TestAgreementAuthorityRetainsEarliestSessionExpiry(t *testing.T) {
 			var status int
 			switch mode {
 			case "finance-read", "merchant-read":
-				stage := merchantStage
+				operation := merchantReview
 				if role == "operator" {
-					stage = financeStage
+					operation = financeReview
 				}
-				a := agreementReadAuthority{scope: agreementAuthority{agreementPeers: peers, stage: stage, store: "store-a"}}
+				a := agreementReadAuthority{scope: agreementAuthority{agreementPeers: peers, operation: operation, store: "store-a"}}
 				got, status = a.verify(t.Context(), auth)
 			default:
-				stage := merchantStage
+				operation := merchantDecision
 				if role == "operator" {
-					stage = financeStage
+					operation = financeDecision
 				}
-				a := agreementAuthority{agreementPeers: peers, stage: stage, auth: auth, store: "store-a"}
+				a := agreementAuthority{agreementPeers: peers, operation: operation, auth: auth, store: "store-a"}
 				got, _, err = a.current(t.Context())
 				if err != nil {
 					t.Fatal(err)
@@ -561,7 +561,7 @@ func TestBrowserMerchantAgreementUsesSeparateScopedDirectoryGrant(t *testing.T) 
 				t.Fatal(err)
 			}
 			mountAgreementCommandRoutes(mux, func(ctx context.Context, token string, d AgreementDecision) (string, error) {
-				authority, err := agreementCommandAuthority(peers, token, d.StoreID, merchantStage)
+				authority, err := agreementCommandAuthority(peers, token, d.StoreID, merchantDecision)
 				if err != nil {
 					return "", err
 				}
@@ -626,5 +626,89 @@ func TestBrowserMerchantAgreementUsesSeparateScopedDirectoryGrant(t *testing.T) 
 				t.Fatal("denial disclosed authority")
 			}
 		})
+	}
+}
+
+func TestFinanceOwnerGrantAuthority(t *testing.T) {
+	const grant = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+	const delegated = "BAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+	for _, op := range []agreementOperation{financeReview, financeProposal, financeDecision} {
+		for _, mode := range []string{"admitted", "revoked", "permission-denied", "missing-permission", "same-grant", "foreign-store", "foreign-actor", "wrong-role"} {
+			t.Run(string(op)+"/"+mode, func(t *testing.T) {
+				var checks, standings int
+				peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					w.Header().Set("Cache-Control", "no-store")
+					switch r.URL.Path {
+					case "/v1/internal/browser/owner-session":
+						checks++
+						if r.Header.Get("Authorization") != "Bearer "+grant || r.Header.Get("X-Bthwani-Owner-Operation") != string(op) {
+							t.Error("wrong owner operation")
+						}
+						if mode == "revoked" && checks == 2 {
+							writeIdentityRejectionFixture(w, 401)
+							return
+						}
+						if mode == "permission-denied" && checks == 2 {
+							w.WriteHeader(403)
+							fmt.Fprint(w, "{\"error\":\"FORBIDDEN\"}")
+							return
+						}
+						permission, standing, role := "finance", delegated, "operator"
+						if mode == "missing-permission" {
+							permission = ""
+						}
+						if mode == "same-grant" {
+							standing = grant
+						}
+						if mode == "wrong-role" {
+							role = "merchant"
+						}
+						fmt.Fprintf(w, "{\"actorId\":\"operator-one\",\"role\":%q,\"permission\":%q,\"sessionExpiresAt\":%q,\"standingGrant\":%q}", role, permission, time.Now().Add(20*time.Second).UTC().Format(time.RFC3339Nano), standing)
+					case "/v1/operators/stores/store-a/financial-standing":
+						standings++
+						if r.Header.Get("Authorization") != "Bearer "+delegated || r.Header.Get("X-Bthwani-Owner-Operation") != "" {
+							t.Error("WLT authority crossed into DSH")
+						}
+						store, actor := "store-a", "operator-one"
+						if mode == "foreign-store" {
+							store = "store-b"
+						}
+						if mode == "foreign-actor" {
+							actor = "operator-two"
+						}
+						fmt.Fprintf(w, "{\"actorId\":%q,\"storeId\":%q,\"relation\":\"DIRECT\",\"ownerActorId\":\"merchant-one\"}", actor, store)
+					default:
+						t.Error("uncontracted request", r.URL.Path)
+						w.WriteHeader(404)
+					}
+				}))
+				defer peer.Close()
+				peers, err := newAgreementPeers(peer.URL, peer.URL, false)
+				if err != nil {
+					t.Fatal(err)
+				}
+				authority := agreementAuthority{agreementPeers: peers, auth: "Bearer " + grant, store: "store-a", operation: op}
+				actor, standing, err := authority.current(context.Background())
+				switch mode {
+				case "admitted":
+					if err != nil || actor.ActorID != "operator-one" || standing.StoreID != "store-a" || standing.OwnerActorID != "merchant-one" || checks != 2 || standings != 1 {
+						t.Fatalf("authority not established: %v %d %d", err, checks, standings)
+					}
+				case "revoked":
+					if err != ErrAgreementUnauthorized || checks != 2 || standings != 1 {
+						t.Fatalf("revoked authority: %v", err)
+					}
+				case "permission-denied":
+					if err != ErrAgreementForbidden || checks != 2 || standings != 1 {
+						t.Fatalf("revoked permission: %v", err)
+					}
+				default:
+					if err != ErrAgreementUnconfirmed || checks != 1 {
+						t.Fatalf("invalid owner evidence admitted: %v", err)
+					}
+				}
+			})
+		}
 	}
 }

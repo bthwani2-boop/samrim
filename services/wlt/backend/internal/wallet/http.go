@@ -45,8 +45,8 @@ func newHandlerWithHistoryMode(origin string, balance balanceReader, history his
 	}
 	mux := http.NewServeMux()
 	peers := agreementPeers{identity: identity, dshOrigin: dsh, merchantEndpoint: merchantEndpoint, containerMode: containerMode}
-	mux.HandleFunc("GET /v1/merchants/stores/{storeID}/commercial-agreement", agreementReadHandler(peers, merchantStage, agreement))
-	mux.HandleFunc("GET /v1/operators/stores/{storeID}/commercial-agreement", agreementReadHandler(peers, financeStage, agreement))
+	mux.HandleFunc("GET /v1/merchants/stores/{storeID}/commercial-agreement", agreementReadHandler(peers, merchantReview, agreement))
+	mux.HandleFunc("GET /v1/operators/stores/{storeID}/commercial-agreement", agreementReadHandler(peers, financeReview, agreement))
 	mux.HandleFunc("GET /v1/wallets/me", func(w http.ResponseWriter, r *http.Request) {
 		serveAuthorizedRead(w, r, identity.operationRead("customer", "getCurrentCustomerWalletBalance"), func(ctx context.Context, actorID string) (any, error) {
 			value, err := balance(ctx, actorID)

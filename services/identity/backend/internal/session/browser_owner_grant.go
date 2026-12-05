@@ -48,6 +48,10 @@ func ownerOperationFrom(headers http.Header) (ownerGrantOperation, bool) {
 		roles = []string{"merchant"}
 	case "getOwnedMerchantCommercialAgreementReview", "recordIsolatedMerchantAgreementDecision":
 		destination, roles = "wlt", []string{"merchant"}
+	case "getOperatorCommercialAgreementReview", "recordIsolatedFinanceAgreementProposal", "recordIsolatedFinanceAgreementDecision":
+		destination, roles = "wlt", []string{"operator"}
+	case "getOperatorStoreFinancialStanding":
+		roles = []string{"operator"}
 	case "getCurrentCaptainStanding":
 		roles = []string{"captain"}
 	case "listCurrentActorNotifications", "markCurrentActorNotificationRead":
@@ -125,6 +129,20 @@ func (h *browserSessionHTTP) issueOwnerGrant(w http.ResponseWriter, ctx context.
 		browserFailure(w, ErrPersistentContextChanged)
 		return
 	}
+	if scope.role == "operator" {
+		permission, err := h.phone.owner.LookupPermission(ctx, *credentials.access, "finance")
+		if err != nil {
+			browserFailure(w, err)
+			return
+		}
+		if permission.ActorID != principal.ActorID || permission.Role != principal.Role {
+			browserFailure(w, ErrUnauthorized)
+			return
+		}
+		if permission.ExpiresAt.Before(principal.ExpiresAt) {
+			principal.ExpiresAt = permission.ExpiresAt
+		}
+	}
 	expires := time.Now().UTC().Add(ownerGrantLifetime).Truncate(time.Second)
 	if principal.ExpiresAt.Before(expires) {
 		expires = principal.ExpiresAt.Truncate(time.Second)
@@ -197,12 +215,44 @@ func (h *browserSessionHTTP) resolveOwnerGrant(w http.ResponseWriter, r *http.Re
 		browserFailure(w, err)
 		return
 	}
+	if role == "operator" {
+		permission, err := h.phone.owner.LookupPermission(ctx, digest, "finance")
+		if errors.Is(err, ErrUnauthorized) {
+			deny()
+			return
+		}
+		if err != nil {
+			browserFailure(w, err)
+			return
+		}
+		if permission.ActorID != principal.ActorID || permission.Role != principal.Role {
+			deny()
+			return
+		}
+		if permission.ExpiresAt.Before(principal.ExpiresAt) {
+			principal.ExpiresAt = permission.ExpiresAt
+		}
+	}
+	if !principal.ExpiresAt.After(time.Now()) || !expires.After(time.Now()) {
+		deny()
+		return
+	}
 	if expires.Before(principal.ExpiresAt) {
 		principal.ExpiresAt = expires
 	}
 	// The WLT decision may need a current DSH Store ownership projection.
 	// Issue a distinct read-only DSH grant from the very same access digest,
 	// without forwarding the WLT grant to DSH or extending its lifetime.
+	if operation.destination == "wlt" && role == "operator" {
+		standing := ownerGrantOperation{destination: "dsh", id: "getOperatorStoreFinancialStanding", roles: []string{"operator"}}
+		purpose, _ := standing.purpose(role)
+		respond(w, http.StatusOK, struct {
+			Principal
+			Permission    string `json:"permission"`
+			StandingGrant string `json:"standingGrant"`
+		}{principal, "finance", h.ownerGrants.issue(digest, principal.ExpiresAt, purpose)})
+		return
+	}
 	if operation.destination == "wlt" && role == "merchant" {
 		standing := ownerGrantOperation{destination: "dsh", id: "listCurrentMerchantStores", roles: []string{"merchant"}}
 		purpose, _ := standing.purpose(role)

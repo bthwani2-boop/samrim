@@ -281,12 +281,14 @@ func (identity *IdentitySessionHTTP) ResolveBrowserOwnerGrant(ctx context.Contex
 	if identity == nil || identity.client == nil || identity.ownerGrantEndpoint == "" {
 		return VerifiedActor{}, ErrIdentityUnavailable
 	}
-	var customer, captain, merchant bool
+	var customer, captain, merchant, finance bool
 	switch operation {
 	case "listCurrentCustomerCarts", "getCurrentCustomerCart", "estimateCurrentCustomerCartMerchandise", "replaceCurrentCustomerCart",
 		"listCurrentCustomerCheckoutIntents", "readCurrentCustomerCheckoutIntent", "recordCurrentCustomerCheckoutIntent", "listCurrentCustomerOrders", "readOrderPreparation",
 		"listCurrentCustomerAddresses", "getCurrentCustomerAddress", "saveCurrentCustomerAddress", "evaluateCurrentCustomerDeliveryAddress", "reviewCurrentCustomerCheckout", "readCurrentCustomerCheckoutComposition", "recordCurrentCustomerCheckoutComposition", "listCurrentCustomerFavoriteStores", "getCurrentCustomerFavoriteStore", "setCurrentCustomerFavoriteStore":
 		customer = true
+	case "getOperatorStoreFinancialStanding":
+		finance = true
 	case "listCurrentMerchantStores":
 		merchant = true
 	case "getCurrentCaptainStanding":
@@ -300,13 +302,15 @@ func (identity *IdentitySessionHTTP) ResolveBrowserOwnerGrant(ctx context.Contex
 		return VerifiedActor{}, ErrUnauthorized
 	}
 	var reply sessionReply
-	if err := identity.readDecision(ctx, identity.ownerGrantEndpoint, token, operation, &reply, false); err != nil {
+	if err := identity.readDecision(ctx, identity.ownerGrantEndpoint, token, operation, &reply, finance); err != nil {
 		return VerifiedActor{}, err
 	}
 	if !ValidActorID(reply.ActorID) || !reply.SessionExpiresAt.After(time.Now()) {
 		return VerifiedActor{}, ErrIdentityUnavailable
 	}
 	switch {
+	case finance && reply.Role == "operator":
+		return VerifiedActor{Subject: reply.ActorID, Role: OperatorRole}, nil
 	case customer && reply.Role == "customer":
 		return VerifiedActor{Subject: reply.ActorID, Role: CustomerRole}, nil
 	case merchant && reply.Role == "merchant":

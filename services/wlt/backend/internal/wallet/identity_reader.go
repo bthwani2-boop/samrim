@@ -281,7 +281,7 @@ func requestOwnerDocument(ctx context.Context, client *http.Client, endpoint, au
 		request.Header.Set("Authorization", auth)
 	}
 	if len(operation) != 0 {
-		if len(operation) != 1 || !validOwnerGrant(auth) || contract != identitySessionDocument ||
+		if len(operation) != 1 || !validOwnerGrant(auth) || (contract != identitySessionDocument && contract != identityFinanceDocument) ||
 			!strings.HasSuffix(endpoint, "/v1/internal/browser/owner-session") || operation[0] == "" {
 			return 0, errors.New("invalid owner grant request")
 		}
@@ -474,6 +474,36 @@ func (identity identityReader) merchantAgreement(ctx context.Context, auth, oper
 		return principal{}, "", status
 	}
 	if !validActorID(receipt.ActorID) || receipt.Role != "merchant" || !receipt.Expires.After(time.Now()) ||
+		!validOwnerGrant("Bearer "+receipt.StandingGrant) || "Bearer "+receipt.StandingGrant == auth {
+		return principal{}, "", http.StatusServiceUnavailable
+	}
+	return receipt.principal, "Bearer " + receipt.StandingGrant, http.StatusOK
+}
+
+// A Finance browser grant must prove current explicit permission and a
+// distinct DSH read capability. Native Finance keeps its existing checks.
+func (identity identityReader) financeAgreement(ctx context.Context, auth string, operation agreementOperation) (principal, string, int) {
+	if operation != financeReview && operation != financeProposal && operation != financeDecision {
+		return principal{}, "", http.StatusUnauthorized
+	}
+	if !validOwnerGrant(auth) {
+		actor, status := identity.finance(ctx, auth)
+		return actor, auth, status
+	}
+	var receipt struct {
+		principal
+		Permission    string `json:"permission"`
+		StandingGrant string `json:"standingGrant"`
+	}
+	endpoint := strings.TrimSuffix(identity.endpoint, sessionPath) + "/v1/internal/browser/owner-session"
+	status, err := requestOwnerDocument(ctx, identity.client, endpoint, auth, &receipt, identityReplyLimit, identityFinanceDocument, string(operation))
+	if err != nil {
+		return principal{}, "", http.StatusServiceUnavailable
+	}
+	if status != http.StatusOK {
+		return principal{}, "", status
+	}
+	if !validActorID(receipt.ActorID) || receipt.Role != "operator" || receipt.Permission != "finance" || !receipt.Expires.After(time.Now()) ||
 		!validOwnerGrant("Bearer "+receipt.StandingGrant) || "Bearer "+receipt.StandingGrant == auth {
 		return principal{}, "", http.StatusServiceUnavailable
 	}

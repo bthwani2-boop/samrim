@@ -28,9 +28,10 @@ paths:
     get:
       operationId: getOperatorStoreFinancialStanding
       summary: Read minimal DSH Store facts for agreement review
-      description: Requires current explicit Identity Finance permission for the same Operator before and after reading one exact Store, including unpublished Stores. No financial, publication, payment or checkout authorization is conveyed. No query or request body is accepted.
+      description: Requires a current Operator native session with explicit Finance permission or an exact Finance-authorized DSH standing grant for the same Operator before and after reading one exact Store, including unpublished Stores. No financial, publication, payment or checkout authorization is conveyed. No query or request body is accepted.
       security:
         - OpaqueSession: []
+        - BrowserOwnerGrant: []
       parameters:
         - name: storeID
           in: path

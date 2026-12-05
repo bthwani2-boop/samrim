@@ -73,7 +73,7 @@ func recordAgreementProposal(ctx context.Context, db *sql.DB, peers agreementPee
 	if db == nil || !valid {
 		return AgreementProposalReceipt{}, ErrAgreementInvalid
 	}
-	authority, err := agreementCommandAuthority(peers, token, proposal.StoreID, financeStage)
+	authority, err := agreementCommandAuthority(peers, token, proposal.StoreID, financeProposal)
 	if err != nil {
 		return AgreementProposalReceipt{}, err
 	}

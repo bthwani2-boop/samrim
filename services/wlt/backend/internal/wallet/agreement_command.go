@@ -80,7 +80,16 @@ func financeStoreStanding(ctx context.Context, identity identityReader, origin, 
 		return standing, http.StatusServiceUnavailable
 	}
 	endpoint := origin + "/v1/operators/stores/" + storeID + "/financial-standing"
-	status := identity.readBoundedOwner(ctx, auth, endpoint, &standing, identityReplyLimit, dshStandingDocument)
+	var status int
+	if validOwnerGrant(auth) {
+		var err error
+		status, err = requestOwnerDocument(ctx, identity.client, endpoint, auth, &standing, identityReplyLimit, dshStandingDocument)
+		if err != nil {
+			return financialStanding{}, http.StatusServiceUnavailable
+		}
+	} else {
+		status = identity.readBoundedOwner(ctx, auth, endpoint, &standing, identityReplyLimit, dshStandingDocument)
+	}
 	if status != http.StatusOK {
 		return financialStanding{}, status
 	}
@@ -111,27 +120,52 @@ func newAgreementPeers(identityOrigin, dshOrigin string, containerMode bool) (ag
 	return agreementPeers{identity: identity, dshOrigin: origin, merchantEndpoint: origin + merchantStandingPath, containerMode: containerMode}, nil
 }
 
+type agreementOperation string
+
+const (
+	merchantReview   agreementOperation = "getOwnedMerchantCommercialAgreementReview"
+	merchantDecision agreementOperation = "recordIsolatedMerchantAgreementDecision"
+	financeReview    agreementOperation = "getOperatorCommercialAgreementReview"
+	financeProposal  agreementOperation = "recordIsolatedFinanceAgreementProposal"
+	financeDecision  agreementOperation = "recordIsolatedFinanceAgreementDecision"
+)
+
+func (o agreementOperation) stage() (decisionStage, bool) {
+	switch o {
+	case merchantReview, merchantDecision:
+		return merchantStage, true
+	case financeReview, financeProposal, financeDecision:
+		return financeStage, true
+	default:
+		return 0, false
+	}
+}
+
 type agreementAuthority struct {
 	agreementPeers
-	stage     decisionStage
 	auth      string
 	store     string
-	operation string
+	operation agreementOperation
 }
 
 func (a agreementAuthority) current(ctx context.Context) (principal, financialStanding, error) {
+	stage, valid := a.operation.stage()
+	if !valid {
+		return principal{}, financialStanding{}, ErrAgreementInvalid
+	}
 	var actor principal
 	var standing financialStanding
 	var status int
-	if a.stage == financeStage {
-		actor, status = a.identity.finance(ctx, a.auth)
+	if stage == financeStage {
+		var standingAuth string
+		actor, standingAuth, status = a.identity.financeAgreement(ctx, a.auth, a.operation)
 		if status != http.StatusOK {
 			return principal{}, financialStanding{}, agreementAuthorityError(status)
 		}
-		standing, status = financeStoreStanding(ctx, a.identity, a.dshOrigin, a.auth, actor.ActorID, a.store, a.containerMode)
+		standing, status = financeStoreStanding(ctx, a.identity, a.dshOrigin, standingAuth, actor.ActorID, a.store, a.containerMode)
 	} else {
 		var standingAuth string
-		actor, standingAuth, status = a.identity.merchantAgreement(ctx, a.auth, a.operation)
+		actor, standingAuth, status = a.identity.merchantAgreement(ctx, a.auth, string(a.operation))
 		if status != http.StatusOK {
 			return principal{}, financialStanding{}, agreementAuthorityError(status)
 		}
@@ -144,10 +178,10 @@ func (a agreementAuthority) current(ctx context.Context) (principal, financialSt
 	}
 	// Revalidate the current Identity authority after the cross-owner read.
 	var verified principal
-	if a.stage == financeStage {
-		verified, status = a.identity.finance(ctx, a.auth)
+	if stage == financeStage {
+		verified, _, status = a.identity.financeAgreement(ctx, a.auth, a.operation)
 	} else {
-		verified, _, status = a.identity.merchantAgreement(ctx, a.auth, a.operation)
+		verified, _, status = a.identity.merchantAgreement(ctx, a.auth, string(a.operation))
 	}
 	if status != http.StatusOK {
 		return principal{}, financialStanding{}, agreementAuthorityError(status)
@@ -183,12 +217,15 @@ func RecordFinanceAgreementDecision(ctx context.Context, db *sql.DB, identityOri
 // Both stages share the same isolated command principal, owner lock, durable
 // operation identity and authority recheck. Unknown commit results are retried
 // only using the original operation ID and identical payload.
-func agreementCommandAuthority(peers agreementPeers, token, store string, stage decisionStage) (agreementAuthority, error) {
+func agreementCommandAuthority(peers agreementPeers, token, store string, operation agreementOperation) (agreementAuthority, error) {
+	if operation != merchantDecision && operation != financeDecision && operation != financeProposal {
+		return agreementAuthority{}, ErrAgreementInvalid
+	}
 	auth := "Bearer " + token
-	if !validBearer(auth) && !(stage == merchantStage && validOwnerGrant(auth)) {
+	if !validBearer(auth) && !validOwnerGrant(auth) {
 		return agreementAuthority{}, ErrAgreementUnauthorized
 	}
-	return agreementAuthority{agreementPeers: peers, stage: stage, auth: auth, store: store, operation: "recordIsolatedMerchantAgreementDecision"}, nil
+	return agreementAuthority{agreementPeers: peers, auth: auth, store: store, operation: operation}, nil
 }
 
 func confirmAgreementRuntime(ctx context.Context, tx *sql.Tx) error {
@@ -280,7 +317,11 @@ func recordAgreementDecision(ctx context.Context, db *sql.DB, peers agreementPee
 	if db == nil || !validAgreementDecision(d, stage) {
 		return "", ErrAgreementInvalid
 	}
-	authority, err := agreementCommandAuthority(peers, token, d.StoreID, stage)
+	operation := merchantDecision
+	if stage == financeStage {
+		operation = financeDecision
+	}
+	authority, err := agreementCommandAuthority(peers, token, d.StoreID, operation)
 	if err != nil {
 		return "", err
 	}

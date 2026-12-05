@@ -21,11 +21,23 @@ type FinancialStanding struct {
 	OwnerActorID string `json:"ownerActorId"`
 }
 
-func currentFinanceReviewer(ctx context.Context, identity IdentitySessions, token string) (string, error) {
+func currentFinanceReviewer(ctx context.Context, identity IdentitySessions, token string, grant bool) (string, error) {
 	if identity == nil {
 		return "", ErrIdentityUnavailable
 	}
-	actor, err := identity.ResolveCurrentSession(ctx, token)
+	var actor VerifiedActor
+	var err error
+	if grant {
+		resolver, ok := identity.(interface {
+			ResolveBrowserOwnerGrant(context.Context, string, string) (identityaccess.VerifiedActor, error)
+		})
+		if !ok {
+			return "", ErrIdentityUnavailable
+		}
+		actor, err = resolver.ResolveBrowserOwnerGrant(ctx, token, "getOperatorStoreFinancialStanding")
+	} else {
+		actor, err = identity.ResolveCurrentSession(ctx, token)
+	}
 	if err != nil {
 		return "", err
 	}
@@ -35,8 +47,10 @@ func currentFinanceReviewer(ctx context.Context, identity IdentitySessions, toke
 	if actor.Role != OperatorRole {
 		return "", ErrForbidden
 	}
-	if err = identity.RequireOperatorPermission(ctx, token, actor.Subject, "finance"); err != nil {
-		return "", err
+	if !grant {
+		if err = identity.RequireOperatorPermission(ctx, token, actor.Subject, "finance"); err != nil {
+			return "", err
+		}
 	}
 	return actor.Subject, nil
 }
@@ -73,13 +87,18 @@ func NewOperatorFinancialStandingHandler(identity IdentitySessions, grants *Post
 			return
 		}
 		token, ok := identityaccess.Bearer(r.Header)
+		grant := false
+		if !ok {
+			token, ok = identityaccess.BrowserOwnerGrant(r.Header)
+			grant = ok
+		}
 		if !ok {
 			writeFailure(w, ErrUnauthorized)
 			return
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
 		defer cancel()
-		actor, err := currentFinanceReviewer(ctx, identity, token)
+		actor, err := currentFinanceReviewer(ctx, identity, token, grant)
 		if err != nil {
 			writeFailure(w, err)
 			return
@@ -89,7 +108,7 @@ func NewOperatorFinancialStandingHandler(identity IdentitySessions, grants *Post
 			writeFailure(w, readErr)
 			return
 		}
-		current, err := currentFinanceReviewer(ctx, identity, token)
+		current, err := currentFinanceReviewer(ctx, identity, token, grant)
 		if err != nil {
 			writeFailure(w, err)
 			return

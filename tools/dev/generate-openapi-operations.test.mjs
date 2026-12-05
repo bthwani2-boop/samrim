@@ -251,8 +251,13 @@ for (const owner of Object.keys(retainedOperations)) {
     writeFileSync(fragmentFile, fragment.replace(oldPath, oldPath.replace(":", "-drift:")));
     writeFileSync(entryFile, entry.replace(oldPath, oldPath.replace(":", "-drift:"))
       .replace(ref, ref + "-drift"));
-    assert.notEqual(generatedOperationSource(owner, base), initial,
-      "a coherent owner route change must invalidate the generated manifest");
+    if (owner === "wlt") {
+      assert.throws(() => generatedOperationSource(owner, base), /Explicit owner security/,
+        "a Finance browser grant must not follow a changed route");
+    } else {
+      assert.notEqual(generatedOperationSource(owner, base), initial,
+        "a coherent native owner route change must invalidate the generated manifest");
+    }
   });
 }
 

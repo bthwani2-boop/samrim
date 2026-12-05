@@ -51,6 +51,7 @@ const publicOperations = new Map(Object.entries({
 const browserAccess = ["Customer", "Merchant", "Captain"].map(role => ({ ["Browser" + role + "Access"]: [] }));
 const browserRefresh = ["Customer", "Merchant", "Captain"].map(role => ({ ["Browser" + role + "Refresh"]: [] }));
 const dshBrowserOwnerOperations = new Set([
+  ["GET", "/v1/operators/stores/{storeID}/financial-standing", "getOperatorStoreFinancialStanding"],
   ["GET", "/v1/addresses", "listCurrentCustomerAddresses"],
   ["GET", "/v1/addresses/{addressID}", "getCurrentCustomerAddress"],
   ["PUT", "/v1/addresses/{addressID}", "saveCurrentCustomerAddress"],
@@ -76,6 +77,9 @@ const dshBrowserOwnerOperations = new Set([
   ["POST", "/v1/carts/{storeID}/checkout-intents/{operationID}", "recordCurrentCustomerCheckoutIntent"],
 ].map(row => JSON.stringify(row)));
 const wltBrowserOwnerOperations = new Set([
+  ["GET", "/v1/operators/stores/{storeID}/commercial-agreement", "getOperatorCommercialAgreementReview"],
+  ["POST", "/v1/operators/stores/{storeID}/commercial-agreement/proposals", "recordIsolatedFinanceAgreementProposal"],
+  ["POST", "/v1/operators/stores/{storeID}/commercial-agreement/decisions", "recordIsolatedFinanceAgreementDecision"],
   ["GET", "/v1/merchants/stores/{storeID}/commercial-agreement", "getOwnedMerchantCommercialAgreementReview"],
   ["POST", "/v1/merchants/stores/{storeID}/commercial-agreement/decisions", "recordIsolatedMerchantAgreementDecision"],
   ["GET", "/v1/wallets/me", "getCurrentCustomerWalletBalance"],

@@ -64,7 +64,7 @@ func decodeAgreementDecision(w http.ResponseWriter, r *http.Request, stage decis
 }
 
 func agreementDecisionHandler(stage decisionStage, execute agreementDecisionExecutor) http.HandlerFunc {
-	return agreementCommandHandler("DECISION_CONFLICT", "DECISION_UNCONFIRMED", stage == merchantStage,
+	return agreementCommandHandler("DECISION_CONFLICT", "DECISION_UNCONFIRMED", true,
 		func(w http.ResponseWriter, r *http.Request) (AgreementDecision, bool) {
 			return decodeAgreementDecision(w, r, stage)
 		},

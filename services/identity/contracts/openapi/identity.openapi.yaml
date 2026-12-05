@@ -152,6 +152,16 @@ components:
         role: {type: string, const: merchant}
         sessionExpiresAt: {type: string, format: date-time}
         standingGrant: {type: string, pattern: '^[A-Za-z0-9_-]{90}[AEIMQUYcgkosw048]$'}
+    FinanceAgreementPrincipal:
+      type: object
+      additionalProperties: false
+      required: [actorId, role, sessionExpiresAt, permission, standingGrant]
+      properties:
+        actorId: {$ref: '#/components/schemas/IdentityActorId'}
+        role: {type: string, const: operator}
+        sessionExpiresAt: {type: string, format: date-time}
+        permission: {type: string, const: finance}
+        standingGrant: {type: string, pattern: '^[A-Za-z0-9_-]{90}[AEIMQUYcgkosw048]$'}
     MerchantAdmission:
       $ref: '#/components/schemas/IssuedRoleSession'
     IssuedRoleSession:

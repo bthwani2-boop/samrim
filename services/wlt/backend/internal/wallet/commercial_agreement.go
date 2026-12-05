@@ -162,16 +162,16 @@ func (a *agreementReadAuthority) read(ctx context.Context, reader agreementReade
 	return result, nil
 }
 
-func agreementReadHandler(peers agreementPeers, stage decisionStage, reader agreementReader) http.HandlerFunc {
+func agreementReadHandler(peers agreementPeers, operation agreementOperation, reader agreementReader) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		store := r.PathValue("storeID")
 		if !storeIDRule.MatchString(store) {
 			failure(w, http.StatusBadRequest, "INVALID_REQUEST")
 			return
 		}
-		authority := agreementReadAuthority{scope: agreementAuthority{agreementPeers: peers, stage: stage, store: store, operation: "getOwnedMerchantCommercialAgreementReview"}}
+		authority := agreementReadAuthority{scope: agreementAuthority{agreementPeers: peers, store: store, operation: operation}}
 		serveAuthorizedRead(w, r, authority.verify, func(ctx context.Context, _ string) (any, error) {
 			return authority.read(ctx, reader)
-		}, false, stage == merchantStage)
+		}, false, true)
 	}
 }

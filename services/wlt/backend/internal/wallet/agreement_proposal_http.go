@@ -60,7 +60,7 @@ func decodeAgreementProposal(w http.ResponseWriter, r *http.Request) (AgreementP
 }
 
 func agreementProposalHandler(execute agreementProposalExecutor) http.HandlerFunc {
-	return agreementCommandHandler("PROPOSAL_CONFLICT", "PROPOSAL_UNCONFIRMED", false, decodeAgreementProposal,
+	return agreementCommandHandler("PROPOSAL_CONFLICT", "PROPOSAL_UNCONFIRMED", true, decodeAgreementProposal,
 		func(ctx context.Context, token string, input AgreementProposal) (agreementProposalHTTPReceipt, error) {
 			if execute == nil {
 				return agreementProposalHTTPReceipt{}, ErrAgreementUnconfirmed
