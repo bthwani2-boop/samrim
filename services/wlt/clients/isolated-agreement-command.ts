@@ -1,9 +1,9 @@
 import { isPublicId } from "@bthwani/dsh";
-import { type BrowserIdentitySession } from "@bthwani/identity";
+import type { BrowserIdentitySession } from "@bthwani/identity";
 import { type AgreementCollector, agreementCollectors, agreementFulfillmentFrom, agreementMember, type FulfillmentMode, parseCommercialAgreementReview } from "./commercial-agreement.ts";
 import { WltReadError } from "./errors.ts";
 import { wltOperations } from "./generated/wlt-operations.ts";
-import { admitAgreementCommandConnection, createBrowserFinancialAccess, commonOwnerRejectionCode, readBrowserOwner, requestIsolatedAgreementCommand } from "./transport.ts";
+import { admitAgreementCommandConnection, commonOwnerRejectionCode, createBrowserFinancialAccess, readBrowserOwner, requestIsolatedAgreementCommand } from "./transport.ts";
 import { exactRecord, fundingIdValid, int64YerValid } from "./validation.ts";
 
 type MerchantDecision = "ACCEPTED" | "DECLINED";
@@ -271,10 +271,9 @@ function browserAgreementOwner(identityOrigin: string, wltOrigin: string, sessio
   return {
     async review(operation: BrowserReview, storeId: string, signal: AbortSignal) {
       if (!isPublicId(storeId)) throw new WltReadError(400);
-      const receipt = await execute(operation, signal, async (grant, lifetime, dispatch) =>
+      return execute(operation, signal, async (grant, lifetime, dispatch) =>
         parseCommercialAgreementReview(await readBrowserOwner(wltOrigin, grant, expectedRole,
           wltOperations[operation].path.replace("{storeID}", storeId), lifetime, undefined, dispatch), storeId));
-      return receipt.value;
     },
     async command<T extends Omit<AgreementReceipt, "state">>(
       operation: BrowserCommand, expected: T, command: AgreementDecisionInput | AgreementProposalInput,

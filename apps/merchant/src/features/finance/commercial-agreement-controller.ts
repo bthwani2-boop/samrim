@@ -1,3 +1,4 @@
+import { identitySessionExpiryMilliseconds } from "@bthwani/identity";
 import { type CommercialAgreementReview, parseCommercialAgreementReview, WltDecisionError } from "@bthwani/wlt";
 import { type MerchantSession, type MerchantWorkspaceAccess, merchantWorkspaceAdmitted } from "../access/entry-access";
 import type { DecisionDraft, MerchantDecision } from "./commercial-agreement-recovery";
@@ -6,7 +7,7 @@ type DecisionStatus = "sending" | "uncertain" | "rejected" | "invalid";
 type View = Readonly<{ state: "hidden" | "loading" | "error" } | { state: "ready"; review: CommercialAgreementReview; decision?: DecisionStatus }>;
 const hidden: View = Object.freeze({ state: "hidden" });
 const timeoutMs = 8000;
-type Read = (actorId: string, storeId: string, signal: AbortSignal, session?: MerchantSession) => Promise<CommercialAgreementReview>;
+type Read = (actorId: string, storeId: string, signal: AbortSignal, session?: MerchantSession) => Promise<{ value: CommercialAgreementReview; expiresAt: number }>;
 type Request = { controller: AbortController; deadline: number; timer: ReturnType<typeof setTimeout>; timeoutView: View };
 type Submit = (actorId: string, storeId: string, draft: DecisionDraft, signal: AbortSignal, admitted: () => boolean, session?: MerchantSession) => Promise<void>;
 
@@ -14,6 +15,8 @@ export function createCommercialAgreementController(actorId: string, storeId: st
   let view: View = hidden;
   let binding: { source: MerchantWorkspaceAccess; familyId?: string } | null = null;
   let active: Request | null = null;
+  let reviewExpiry = 0;
+  let reviewTimer: ReturnType<typeof setTimeout> | undefined;
   const listeners = new Set<() => void>();
 
   function publish(next: View) {
@@ -26,16 +29,41 @@ export function createCommercialAgreementController(actorId: string, storeId: st
     return merchantWorkspaceAdmitted(parent) && parent.session?.actorId === actorId && parent.session.familyId === binding.familyId &&
       !!parent.standing?.value.stores.some(store => store.id === storeId);
   }
-  // The same parent authority governs both dispatch and snapshot observation.
-  // Reading a snapshot is side-effect free, including when expiry precedes a notification.
+  // The parent grants current access; an individual financial receipt also
+  // has its own non-extendable deadline. Session renewal cannot extend it.
+  function reviewCurrent() {
+    return view.state !== "ready" || Date.now() < reviewExpiry;
+  }
   function getSnapshot() {
-    return view === hidden || !admitted() ? hidden : view;
+    return view === hidden || !admitted() || !reviewCurrent() ? hidden : view;
+  }
+  function clearReview() {
+    clearTimeout(reviewTimer);
+    reviewTimer = undefined;
+    reviewExpiry = 0;
+  }
+  function scheduleReview(expiry: number) {
+    clearReview();
+    reviewExpiry = expiry;
+    const owned = binding;
+    function elapsed() {
+      if (binding !== owned || reviewExpiry !== expiry) return;
+      const remaining = expiry - Date.now();
+      if (remaining > 0) {
+        reviewTimer = setTimeout(elapsed, Math.min(remaining, 2_147_483_647));
+        return;
+      }
+      conceal();
+      if (binding === owned && admitted() && view === hidden && !active) void load();
+    }
+    reviewTimer = setTimeout(elapsed, Math.min(expiry - Date.now(), 2_147_483_647));
   }
   function retire(request: Request) {
     active = null;
     clearTimeout(request.timer);
   }
   function conceal() {
+    clearReview();
     const request = active;
     if (request) retire(request);
     try {
@@ -60,7 +88,7 @@ export function createCommercialAgreementController(actorId: string, storeId: st
   // budget at every admission boundary, not only when its timer fires.
   function admit(request: Request) {
     if (active !== request) return false;
-    if (!admitted()) {
+    if (!admitted() || !reviewCurrent()) {
       conceal();
       return false;
     }
@@ -83,19 +111,28 @@ export function createCommercialAgreementController(actorId: string, storeId: st
 
   async function load() {
     if (!admitted() || active) return;
+    const session = binding?.source.getSnapshot().session;
+    const initialExpiry = session ? identitySessionExpiryMilliseconds(session.sessionExpiresAt) : null;
+    if (!session || initialExpiry === null || initialExpiry <= Date.now()) return;
+    clearReview();
     const request = begin({ state: "error" });
     try {
       publish({ state: "loading" });
       if (!admit(request)) return;
-      const value = await read(actorId, storeId, request.controller.signal, binding?.source.getSnapshot().session ?? undefined);
+      const receipt = await read(actorId, storeId, request.controller.signal, session);
       if (!admit(request)) return;
-      const review = parseCommercialAgreementReview(value, storeId);
+      const current = binding?.source.getSnapshot().session;
+      const currentExpiry = current ? identitySessionExpiryMilliseconds(current.sessionExpiresAt) : null;
+      const expiresAt = Math.min(initialExpiry, receipt.expiresAt, currentExpiry ?? 0);
+      if (!Number.isFinite(receipt.expiresAt) || expiresAt <= Date.now()) throw new Error("Agreement receipt expired");
+      const review = parseCommercialAgreementReview(receipt.value, storeId);
       if (review.proposal) {
         Object.freeze(review.proposal.fulfillmentModes);
         Object.freeze(review.proposal);
       }
       if (!admit(request)) return;
       retire(request);
+      scheduleReview(expiresAt);
       publish({ state: "ready", review: Object.freeze(review) });
     } catch {
       if (!admit(request)) return;
@@ -135,8 +172,8 @@ export function createCommercialAgreementController(actorId: string, storeId: st
     let unsubscribe: (() => void) | undefined;
     function reconcile() {
       if (binding !== owned) return;
-      if (!admitted()) conceal();
-      else if (view === hidden && !active) void load();
+      if (!admitted() || !reviewCurrent()) conceal();
+      if (admitted() && view === hidden && !active) void load();
     }
     function stop() {
       if (binding !== owned) return;

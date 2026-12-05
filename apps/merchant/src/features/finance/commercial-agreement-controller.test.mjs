@@ -35,7 +35,9 @@ function fixture(t, submit, familyId) {
   const source = { getSnapshot: () => parent, subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); } };
   const publish = next => { parent = next; for (const fn of [...listeners]) fn(); };
   const owner = createCommercialAgreementController(actorId, storeId,
-    (actor, id, signal) => new Promise((resolve, reject) => reads.push({ actor, id, signal, resolve, reject })), submit);
+    (actor, id, signal, initiating) => new Promise((resolve, reject) => reads.push({
+      actor, id, signal, reject, resolve(value, expiresAt = Date.parse(initiating.sessionExpiresAt)) { resolve({ value, expiresAt }); },
+    })), submit);
   const stop = owner.bindWorkspace(source);
   t.after(stop);
   return { admitted, listeners, reads, source, owner, stop, publish, setParent(next) { parent = next; }, view: owner.getSnapshot,
@@ -436,4 +438,58 @@ test("a replacement family of the same Merchant cannot publish an in-flight fina
   await writing;
   assert.deepEqual(f.view(),{state:"hidden"});
   assert.equal(f.reads.length,1);
+});
+
+test("agreement receipt expiry cannot be extended by same-family renewal or admit a stale decision", async t => {
+  let writes = 0;
+  const f = fixture(t, async () => { writes++; }, "11111111-1111-4111-a111-111111111111");
+  const pending = { ...proposal, proposal: { ...proposal.proposal, reviewState: "AWAITING_MERCHANT_CONSENT" } };
+  f.publish(f.admitted);
+  const expiresAt = Date.now() + 5000;
+  f.reads[0].resolve(pending, expiresAt);
+  await turn();
+  const old = f.view();
+  assert.equal(old.state, "ready");
+  const session = { ...f.admitted.session, sessionExpiresAt: new Date(Date.now() + 240000).toISOString() };
+  f.publish({ ...f.admitted, session, standing: { ...f.admitted.standing, session } });
+  t.mock.timers.setTime(expiresAt);
+  assert.equal(f.view().state, "hidden", "delayed timer cannot expose expired financial evidence");
+  await f.owner.decide(old, "ACCEPTED", "expired");
+  assert.equal(writes, 0);
+  f.publish({ ...f.admitted, session, standing: { ...f.admitted.standing, session } });
+  assert.equal(f.view().state, "loading");
+  assert.equal(f.reads.length, 2);
+  f.reads[1].resolve(pending, Date.now() - 1);
+  await turn();
+  assert.equal(f.view().state, "error");
+  f.owner.refresh(f.view());
+  f.reads[2].resolve(pending, Date.now() + 2000);
+  await turn();
+  assert.equal(f.view().state, "ready");
+  t.mock.timers.tick(2000);
+  assert.equal(f.view().state, "loading");
+  assert.equal(f.reads.length, 4);
+  f.reads[3].resolve(pending);
+  await turn();
+  assert.equal(f.view().state, "ready");
+});
+
+test("expiry during decision conceals old terms, aborts the request and ignores late acknowledgement", async t => {
+  let write;
+  const f = fixture(t, (_actor, _store, _draft, signal, admitted) => new Promise(resolve => { write = { signal, admitted, resolve }; }));
+  f.publish(f.admitted);
+  const pending = { ...proposal, proposal: { ...proposal.proposal, reviewState: "AWAITING_MERCHANT_CONSENT" } };
+  f.reads[0].resolve(pending, Date.now() + 2000);
+  await turn();
+  const result = f.owner.decide(f.view(), "ACCEPTED", "exact");
+  assert.equal(write.admitted(), true);
+  t.mock.timers.tick(2000);
+  assert.equal(write.signal.aborted, true);
+  assert.equal(write.admitted(), false);
+  assert.equal(f.view().state, "loading");
+  write.resolve();
+  await result;
+  assert.equal(f.view().state, "loading");
+  await f.answer(pending);
+  assert.equal(f.view().state, "ready");
 });

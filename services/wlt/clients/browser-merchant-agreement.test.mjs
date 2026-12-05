@@ -58,7 +58,9 @@ test("Merchant browser uses exact grants, same immutable decision and current fa
     return json({ ...receipt, state: mode === "retry" ? "REPLAYED" : "RECORDED" });
   });
   const owner = createBrowserMerchantAgreement(identity, wlt, session);
-  assert.deepEqual(await owner.review(storeId, signal()), { storeId, proposal: null });
+  const readback = await owner.review(storeId, signal());
+  assert.deepEqual(readback.value, { storeId, proposal: null });
+  assert.equal(readback.expiresAt, Date.parse(session.sessionExpiresAt));
   const decide = () => owner.decide(storeId, command, signal(), () => allowed);
   assert.deepEqual(await decide(), receipt);
   mode = "lost";
@@ -155,7 +157,9 @@ test("Finance browser uses the same owner agreement engine for review, proposal 
     return json({ ...(url.endsWith("proposals") ? proposed : decided), state: mode === "retry" ? "REPLAYED" : "RECORDED" });
   });
   const owner = createBrowserFinanceAgreement(identity, wlt, session);
-  assert.deepEqual(await owner.review(storeId, signal()), { storeId, proposal: null });
+  const readback = await owner.review(storeId, signal());
+  assert.deepEqual(readback.value, { storeId, proposal: null });
+  assert.equal(readback.expiresAt, Date.parse(session.sessionExpiresAt));
   const propose = () => owner.propose(storeId, proposal, signal(), () => allowed);
   const decide = () => owner.decide(storeId, decision, signal(), () => allowed);
   assert.deepEqual(await propose(), proposed);

@@ -138,7 +138,9 @@ test("direct Merchant financial read and write use the admitted Identity family 
   assert.deepEqual(admission.session,{...session,familyId:family});
   assert.deepEqual(await readBrowserStanding(actorId,signal(),admission.session),stores);
   const owner = directMerchantAgreement(actorId,admission.session);
-  assert.deepEqual(await owner.review(storeId,signal()),{storeId,proposal:null});
+  const readback = await owner.review(storeId,signal());
+  assert.deepEqual(readback.value,{storeId,proposal:null});
+  assert.equal(readback.expiresAt,Date.parse(admission.session.sessionExpiresAt));
   assert.deepEqual(await owner.decide(storeId,command,signal(),()=>true),receipt);
   mode="lost";
   await assert.rejects(owner.decide(storeId,command,signal(),()=>true),{outcome:"UNCONFIRMED"});

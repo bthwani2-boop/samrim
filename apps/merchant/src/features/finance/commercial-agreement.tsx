@@ -1,4 +1,5 @@
 import { DshPublicError, isPublicId } from "@bthwani/dsh";
+import { identitySessionExpiryMilliseconds } from "@bthwani/identity";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { type CommercialAgreementReview, parseCommercialAgreementReview, readOwnedMerchantCommercialAgreementReview, WltReadError } from "@bthwani/wlt";
 import { useLayoutEffect, useMemo, useState, useSyncExternalStore } from "react";
@@ -13,14 +14,18 @@ import { submitMerchantAgreementDecision } from "./commercial-agreement-decision
 
 /** WLT is the only agreement owner; use the current Merchant session and
  * never project a proposal as activation or as a financial grant. */
-async function readMerchantCommercialAgreement(actorId: string, storeId: string, signal: AbortSignal, session?: MerchantSession): Promise<CommercialAgreementReview> {
+async function readMerchantCommercialAgreement(actorId: string, storeId: string, signal: AbortSignal, session?: MerchantSession): Promise<{ value: CommercialAgreementReview; expiresAt: number }> {
   if (!actorId || !isPublicId(storeId)) throw new WltReadError(400);
+  const expiresAt = session && session.actorId === actorId && session.role === "merchant"
+    ? identitySessionExpiryMilliseconds(session.sessionExpiresAt) : null;
+  if (expiresAt === null || expiresAt <= Date.now()) throw new WltReadError(401);
   signal.throwIfAborted();
   if (Platform.OS !== "web") {
     const origin = merchantNativeWltOrigin;
     if (!origin) throw new WltReadError(503);
-    return withNativeMerchantSession(signal, bearer =>
+    const value = await withNativeMerchantSession(signal, bearer =>
       readOwnedMerchantCommercialAgreementReview(origin, bearer, storeId, signal), actorId);
+    return { value, expiresAt };
   }
   if (usesDirectMerchantSession()) {
     return directMerchantAgreement(actorId, session).review(storeId, signal);
@@ -40,7 +45,7 @@ async function readMerchantCommercialAgreement(actorId: string, storeId: string,
     throw new WltReadError(502);
   }
   signal.throwIfAborted();
-  return parseCommercialAgreementReview(agreement.review, storeId);
+  return { value: parseCommercialAgreementReview(agreement.review, storeId), expiresAt };
 }
 
 const stateLabels = {
