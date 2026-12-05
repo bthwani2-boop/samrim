@@ -29,7 +29,8 @@ export async function readNativeWalletTransactions(signal: AbortSignal, cursor?:
     ? { kind: "ready" as const, history: result.value, expiresAt: result.expiresAt } : result;
 }
 
-export async function readOrderPayment(actorId: string, storeId: string, checkoutId: string, signal: AbortSignal) {
+export async function readOrderPayment(actorId: string, storeId: string, checkoutId: string, signal: AbortSignal, familyId?: string) {
+  if (familyId !== undefined) return { kind: "signed-out" } as const;
   if (!orderPaymentQuery(storeId, checkoutId)) return { kind: "unavailable" } as const;
   const result = await readNativeFinance(signal, (origin, bearer, lifetime) =>
     readCurrentCustomerOrderPaymentAllocation(origin, bearer, actorId, checkoutId, lifetime), actorId);

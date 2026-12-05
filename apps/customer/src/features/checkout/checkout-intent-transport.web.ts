@@ -3,14 +3,14 @@ import { discardResponse, readBoundedJSON } from "@bthwani/http-json";
 import { directCustomerOwnerOrigins, readCustomerAdmission, usesDirectCustomerSession } from "../access/customer-session-transport.web.ts";
 import { createCheckoutIntentTransport, intentFailure } from "./checkout-intent-transport-core.ts";
 
-export const { recordCheckoutIntent, readCheckoutIntent, listCheckoutIntents } = createCheckoutIntentTransport(async (actor, store, operation, input, signal, dispatch, directory) => {
+export const { recordCheckoutIntent, readCheckoutIntent, listCheckoutIntents } = createCheckoutIntentTransport(async (actor, store, operation, input, signal, dispatch, directory, familyId) => {
   const before = await readCustomerAdmission(signal);
   if (!before.enabled) return { kind: "unavailable" };
   if (before.session?.actorId !== actor || Date.parse(before.session.sessionExpiresAt) <= Date.now()) return { kind: "signed-out" };
   const initial = before.session;
   const direct = usesDirectCustomerSession();
-  if (direct && (!initial.familyId ||
-      (directory?.familyId !== undefined && initial.familyId !== directory.familyId))) return { kind: "signed-out" };
+  const expectedFamily = directory ? directory.familyId : familyId;
+  if (direct ? !expectedFamily || initial.familyId !== expectedFamily : expectedFamily !== undefined) return { kind: "signed-out" };
   const exchange = async () => {
     try {
       if (direct && initial.familyId) {

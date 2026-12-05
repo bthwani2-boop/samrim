@@ -60,7 +60,7 @@ export default function CheckoutScreen() {
             (view.kind === "ready" && !scope.admitExpiry(view.expiresAt))) return;
         if (view.kind === "signed-out") draftCache.current = null;
         if (view.kind === "ready") {
-          const scope = JSON.stringify([view.cart.actorId, view.cart.storeId, view.cart.version]);
+          const scope = JSON.stringify([view.cart.actorId, view.familyId, view.cart.storeId, view.cart.version]);
           if (view.pending || view.cart.storeId !== storeId || !view.cart.lines.length || !view.cart.lines.every(line => line.previewAvailable)) {
             draftCache.current = null;
           } else {
@@ -136,6 +136,7 @@ export default function CheckoutScreen() {
   // readVerifiedCart independently verifies Identity before and after each DSH read.
   const view = result && result.scope === displayScope.current && result.storeId === storeId ? result.view : null;
   const cart = view?.kind === "ready" && view.cart.storeId === storeId && displayScope.current?.isCurrent() ? view.cart : null;
+  const familyId = view?.kind === "ready" ? view.familyId : undefined;
   const pending = view?.kind === "ready" && cart ? view.pending : undefined;
   const preview = cart ? summarizeCartPreview(cart.lines) : null;
   const currentFunding = cart && funding && funding.scope === displayScope.current && funding.storeId === storeId && funding.actorId === cart.actorId
@@ -302,13 +303,13 @@ export default function CheckoutScreen() {
           </Text>
           <View style={{ gap: 10 }}>
             {cart && !pending && cart.lines.length > 0 && cart.lines.every(line => line.previewAvailable) ? (
-              <CheckoutReviewForm key={JSON.stringify([cart.actorId, storeId, cart.version])}
-                actorId={cart.actorId} storeId={storeId} cartVersion={cart.version}
-                initialDraft={draftCache.current?.scope === JSON.stringify([cart.actorId, storeId, cart.version]) ? draftCache.current.draft : undefined}
+              <CheckoutReviewForm key={JSON.stringify([cart.actorId, familyId, storeId, cart.version])}
+                actorId={cart.actorId} storeId={storeId} cartVersion={cart.version} familyId={familyId}
+                initialDraft={draftCache.current?.scope === JSON.stringify([cart.actorId, familyId, storeId, cart.version]) ? draftCache.current.draft : undefined}
                 onDraftChange={rememberDraft} />
             ) : (
               <>
-                {cart && displayScope.current ? <CheckoutIntentControl key={JSON.stringify([cart.actorId, storeId])} actorId={cart.actorId} storeId={storeId} scope={displayScope.current} input={null} /> : null}
+                {cart && displayScope.current ? <CheckoutIntentControl key={JSON.stringify([cart.actorId, familyId, storeId])} actorId={cart.actorId} storeId={storeId} scope={displayScope.current} familyId={familyId} input={null} /> : null}
                 {cart && cart.lines.length > 0 ? <DeliveryAddressReview key={`${cart.actorId}:${storeId}:${cart.version}`} actorId={cart.actorId} storeId={storeId} /> : null}
                 <Text style={{ color: theme.colorSecondary, lineHeight: 24 }}>المستلم: لم تصدر بعد موافقة DSH على بيانات المستلم.</Text>
                 <Text style={{ color: theme.colorSecondary, lineHeight: 24 }}>طريقة الاستلام أو التوصيل: لم تعتمد DSH أهلية أي طريقة لهذا الطلب.</Text>

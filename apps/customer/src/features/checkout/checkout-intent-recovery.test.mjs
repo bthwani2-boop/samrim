@@ -211,3 +211,29 @@ test("expired absence cannot authorize a replay of the original write", async ()
   assert.equal(f.calls.filter(c => c[0] === "POST").length, 1);
   assert.equal(f.generated(), 1);
 });
+
+test("recovery uses the initiating family for every owner call without storing a session identifier", async () => {
+  const f = fixture();
+  const first = "11111111-1111-4111-a111-111111111111";
+  const second = "22222222-2222-4222-a222-222222222222";
+  const seen = [];
+  const owner = {
+    readCheckoutIntent: async (a,s,op,lifetime,family) => {
+      seen.push(["GET",family,op]);
+      return f.owner.readCheckoutIntent(a,s,op,lifetime);
+    },
+    recordCheckoutIntent: async (a,s,op,submitted,lifetime,family) => {
+      seen.push(["POST",family,op]);
+      return f.owner.recordCheckoutIntent(a,s,op,submitted,lifetime);
+    },
+  };
+  const recover = createCheckoutIntentRecovery(f.port,owner);
+  assert.equal((await recover(actor,store,input,signal(),first)).kind,"unknown");
+  f.admit();
+  assert.equal((await recover(actor,store,input,signal(),second)).kind,"recorded");
+  assert.deepEqual(seen,[["POST",first,operation],["GET",second,operation],["POST",second,operation]]);
+  assert.equal(f.generated(),1);
+  const raw = [...f.saved.values()][0];
+  assert.equal(raw.includes(first),false);
+  assert.equal(raw.includes(second),false);
+});

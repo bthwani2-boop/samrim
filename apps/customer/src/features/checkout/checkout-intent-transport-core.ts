@@ -16,7 +16,7 @@ export type CheckoutIntentDirectoryState = { kind: "directory"; page: CustomerCh
 type Directory = Readonly<{ after: string | undefined; familyId?: string }>;
 type Verified = { outcome: IntentOutcome; expiresAt: number } | { kind: "signed-out" | "unavailable" };
 type Exchange = (actor: string, store: string, operation: string, input: CustomerCheckoutReviewInput | undefined,
-  signal: AbortSignal, dispatch: () => void, directory?: Directory) => Promise<Verified>;
+  signal: AbortSignal, dispatch: () => void, directory?: Directory, familyId?: string) => Promise<Verified>;
 
 export function intentFailure(error: unknown): IntentOutcome {
   if (error instanceof DshPublicError) {
@@ -33,7 +33,7 @@ export function intentFailure(error: unknown): IntentOutcome {
 // resolves an earlier write. Never generate or silently retry a new operation.
 export function createCheckoutIntentTransport(exchange: Exchange) {
   async function execute(actor: string, store: string, operation: string,
-        input: CustomerCheckoutReviewInput | undefined, caller: AbortSignal, directory?: Directory): Promise<CheckoutIntentState | CheckoutIntentDirectoryState> {
+        input: CustomerCheckoutReviewInput | undefined, caller: AbortSignal, directory?: Directory, familyId?: string): Promise<CheckoutIntentState | CheckoutIntentDirectoryState> {
     const valid = (value: unknown): value is string => typeof value === "string" &&
       value.length >= 8 && value.length <= 128 && !/[^A-Za-z0-9._-]/.test(value);
     if (caller.aborted || !isIdentityActorId(actor) || !isPublicId(store) ||
@@ -54,7 +54,7 @@ export function createCheckoutIntentTransport(exchange: Exchange) {
       const pending = exchange(actor, store, operation, submitted, signal, () => {
         if (!current()) throw Error("CHECKOUT_INTENT_DEADLINE");
         dispatched = submitted !== undefined;
-      }, directory).then((verified): CheckoutIntentState | CheckoutIntentDirectoryState => {
+      }, directory, familyId).then((verified): CheckoutIntentState | CheckoutIntentDirectoryState => {
         if (!current()) return uncertain();
         if ("kind" in verified) return dispatched ? uncertain() : verified;
         const { outcome, expiresAt } = verified;
@@ -77,15 +77,15 @@ export function createCheckoutIntentTransport(exchange: Exchange) {
     } catch { return uncertain(); }
     finally { signal.removeEventListener("abort", stop); }
   }
-  async function exact(actor: string, store: string, operation: string, input: CustomerCheckoutReviewInput | undefined, signal: AbortSignal): Promise<CheckoutIntentState> {
-    const result = await execute(actor, store, operation, input, signal);
+  async function exact(actor: string, store: string, operation: string, input: CustomerCheckoutReviewInput | undefined, signal: AbortSignal, familyId?: string): Promise<CheckoutIntentState> {
+    const result = await execute(actor, store, operation, input, signal, undefined, familyId);
     return result.kind === "directory" ? { kind: "unavailable" } : result;
   }
   return {
-    recordCheckoutIntent: (actor: string, store: string, operation: string, input: CustomerCheckoutReviewInput, signal: AbortSignal) =>
-      exact(actor, store, operation, input, signal),
-    readCheckoutIntent: (actor: string, store: string, operation: string, signal: AbortSignal) =>
-      exact(actor, store, operation, undefined, signal),
+    recordCheckoutIntent: (actor: string, store: string, operation: string, input: CustomerCheckoutReviewInput, signal: AbortSignal, familyId?: string) =>
+      exact(actor, store, operation, input, signal, familyId),
+    readCheckoutIntent: (actor: string, store: string, operation: string, signal: AbortSignal, familyId?: string) =>
+      exact(actor, store, operation, undefined, signal, familyId),
     async listCheckoutIntents(actor: string, store: string, after: string | undefined, signal: AbortSignal, familyId?: string): Promise<CheckoutIntentDirectoryState> {
       const result = await execute(actor, store, "", undefined, signal, { after, ...(familyId === undefined ? {} : { familyId }) });
       return result.kind === "directory" ? result : { kind: result.kind === "signed-out" ? "signed-out" : "unavailable" };

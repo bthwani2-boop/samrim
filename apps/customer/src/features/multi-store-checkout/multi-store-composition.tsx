@@ -150,7 +150,7 @@ export default function MultiStoreComposition({ page, familyId, current, admitEx
         return <View key={receipt.checkoutId} style={{ gap: 6 }}>
           <Text accessibilityRole="header" style={{ color: theme.color }}>{storeName}</Text>
           <Text style={{ color: theme.colorSecondary }}>{receipt.checkoutId}</Text>
-          <CheckoutPaymentReadback receipt={receipt} scope={paymentScope} onSignedOut={onSignedOut} storeName={storeName} />
+          <CheckoutPaymentReadback receipt={receipt} scope={paymentScope} familyId={familyId} onSignedOut={onSignedOut} storeName={storeName} />
         </View>;
       })}
     </View> : null}

@@ -2,7 +2,7 @@ import { type CustomerAddressChange, DshPublicError, evaluateDeliveryServiceabil
 import { IdentityClientError, type VerifiedIdentitySession } from "@bthwani/identity";
 import type { createCustomerNativeSession } from "../access/customer-native-session.ts";
 
-type Admission = (signal: AbortSignal) => Promise<{ enabled: boolean; session: VerifiedIdentitySession | null }>;
+type Admission = (signal: AbortSignal) => Promise<{ enabled: boolean; session: (VerifiedIdentitySession & { familyId?: string }) | null }>;
 type NativeBinding = Readonly<{
   platform: string;
   isDevice: boolean;

@@ -4,8 +4,8 @@ import { type MutationRecoveryPort, recoveryHash, runMutationRecovery } from "..
 import type { CheckoutIntentState } from "./checkout-intent-transport-core.ts";
 
 type Owner = {
-  readCheckoutIntent: (actor: string, store: string, operation: string, signal: AbortSignal) => Promise<CheckoutIntentState>;
-  recordCheckoutIntent: (actor: string, store: string, operation: string, input: CustomerCheckoutReviewInput, signal: AbortSignal) => Promise<CheckoutIntentState>;
+  readCheckoutIntent: (actor: string, store: string, operation: string, signal: AbortSignal, familyId?: string) => Promise<CheckoutIntentState>;
+  recordCheckoutIntent: (actor: string, store: string, operation: string, input: CustomerCheckoutReviewInput, signal: AbortSignal, familyId?: string) => Promise<CheckoutIntentState>;
 };
 export type CheckoutRecoveryState = CheckoutIntentState | { kind: "no-attempt" | "mismatch" };
 
@@ -14,7 +14,7 @@ export type CheckoutRecoveryState = CheckoutIntentState | { kind: "no-attempt" |
 // not the currently displayed cart version. Only the owner may resolve it.
 export function createCheckoutIntentRecovery(port: MutationRecoveryPort, owner: Owner) {
   return async function recover(actor: string, store: string, input: CustomerCheckoutReviewInput | undefined,
-    caller: AbortSignal): Promise<CheckoutRecoveryState> {
+    caller: AbortSignal, familyId?: string): Promise<CheckoutRecoveryState> {
     if (!isIdentityActorId(actor) || !isPublicId(store) || caller.aborted) return { kind: "unavailable" };
     const submitted = captureCustomerCheckoutReviewInput(input);
     if (input !== undefined && submitted === undefined) return { kind: "unavailable" };
@@ -30,7 +30,7 @@ export function createCheckoutIntentRecovery(port: MutationRecoveryPort, owner: 
         if (previous?.settled) return { kind: "unavailable" };
         if (submitted === undefined) {
           if (!previous) return { kind: "no-attempt" };
-          const result = await owner.readCheckoutIntent(actor, store, previous.operationId, signal);
+          const result = await owner.readCheckoutIntent(actor, store, previous.operationId, signal, familyId);
           admit(result);
           return result;
         }
@@ -42,7 +42,7 @@ export function createCheckoutIntentRecovery(port: MutationRecoveryPort, owner: 
         check();
         if (previous && previous.fingerprint !== fingerprint) return { kind: "mismatch" };
         if (previous) {
-          const outcome = await owner.readCheckoutIntent(actor, store, operationId, signal);
+          const outcome = await owner.readCheckoutIntent(actor, store, operationId, signal, familyId);
           admit(outcome);
           if (outcome.kind === "recorded") {
             parseCustomerCheckoutIntentReceipt(outcome.receipt, actor, store, operationId, submitted);
@@ -59,7 +59,7 @@ export function createCheckoutIntentRecovery(port: MutationRecoveryPort, owner: 
           if (await port.read(key) !== raw) return { kind: "unavailable" };
         }
         dispatch();
-        const result = await owner.recordCheckoutIntent(actor, store, operationId, submitted, signal);
+        const result = await owner.recordCheckoutIntent(actor, store, operationId, submitted, signal, familyId);
         admit(result);
         return result;
       });

@@ -31,38 +31,38 @@ function intentMessage(state: CheckoutRecoveryState): string {
   return `${reason} يبقى معرّف المحاولة الأصلية محفوظًا للاسترداد.`;
 }
 
-export default function CheckoutIntentControl({ actorId, storeId, input, scope }: Readonly<{
-  actorId: string; storeId: string; input: CustomerCheckoutReviewInput | null; scope: CartDisplayScope;
+export default function CheckoutIntentControl({ actorId, storeId, input, scope, familyId }: Readonly<{
+  actorId: string; storeId: string; input: CustomerCheckoutReviewInput | null; scope: CartDisplayScope; familyId: string | undefined;
 }>) {
   const { theme } = useMobileAppearance();
   const [busyScope, setBusyScope] = useState<CartDisplayScope | null>(null);
-  const [display, setDisplay] = useState<{ scope: CartDisplayScope; result: CheckoutRecoveryState | CheckoutIntentDirectoryState } | null>(null);
-  const active = useRef<{ scope: CartDisplayScope; controller: AbortController } | null>(null);
+  const [display, setDisplay] = useState<{ scope: CartDisplayScope; familyId: string | undefined; result: CheckoutRecoveryState | CheckoutIntentDirectoryState } | null>(null);
+  const active = useRef<{ scope: CartDisplayScope; familyId: string | undefined; controller: AbortController } | null>(null);
   useEffect(() => {
     // One foreground generation owns the in-flight request and its display.
-    return () => { if (active.current?.scope === scope) { active.current.controller.abort(); active.current = null; } };
-  }, [scope]);
+    return () => { if (active.current?.scope === scope && active.current.familyId === familyId) { active.current.controller.abort(); active.current = null; } };
+  }, [scope, familyId]);
   const busy = busyScope === scope;
-  const state = display?.scope === scope ? display.result : null;
+  const state = display?.scope === scope && display.familyId === familyId ? display.result : null;
   async function run(action: { kind: "record" | "recover" } | { kind: "directory"; after?: string | undefined } | { kind: "receipt"; receipt: CustomerCheckoutIntentReceipt }) {
     if (!scope.isCurrent() || active.current || (action.kind === "record" && !input)) return;
     const controller = new AbortController();
-    active.current = { scope, controller };
+    active.current = { scope, familyId, controller };
     setBusyScope(scope);
     setDisplay(null);
     try {
       let result: CheckoutRecoveryState | CheckoutIntentDirectoryState;
       if (action.kind === "directory") {
-        result = await listCheckoutIntents(actorId, storeId, action.after, controller.signal);
+        result = await listCheckoutIntents(actorId, storeId, action.after, controller.signal, familyId);
       } else if (action.kind === "receipt") {
-        result = await readCheckoutIntent(actorId, storeId, action.receipt.operationId, controller.signal);
+        result = await readCheckoutIntent(actorId, storeId, action.receipt.operationId, controller.signal, familyId);
         if (result.kind === "recorded" && result.receipt.checkoutId !== action.receipt.checkoutId) result = { kind: "unavailable" };
       } else {
-        result = await recover(actorId, storeId, action.kind === "record" && input ? input : undefined, controller.signal);
+        result = await recover(actorId, storeId, action.kind === "record" && input ? input : undefined, controller.signal, familyId);
       }
       if (active.current?.controller !== controller || controller.signal.aborted || !scope.isCurrent()) return;
       if ("expiresAt" in result && !scope.admitExpiry(result.expiresAt)) return;
-      setDisplay({ scope, result });
+      setDisplay({ scope, familyId, result });
     } finally {
       if (active.current?.controller === controller) { active.current = null; setBusyScope(null); }
     }
@@ -99,8 +99,8 @@ export default function CheckoutIntentControl({ actorId, storeId, input, scope }
     {busy ? <Text accessibilityLiveRegion="polite" style={{ color: theme.colorSecondary }}>جارٍ التحقق لدى DSH...</Text> : null}
     {state?.kind === "recorded" && scope.isCurrent() ? <>
       <Text style={{ color: theme.colorSecondary }}>{state.receipt.checkoutId} — نسخة السلة: {state.receipt.cartVersion}</Text>
-      <CheckoutPaymentReadback key={state.receipt.checkoutId} receipt={state.receipt} scope={scope}
-        onSignedOut={() => setDisplay({ scope, result: { kind: "signed-out" } })} />
+      <CheckoutPaymentReadback key={state.receipt.checkoutId} receipt={state.receipt} scope={scope} familyId={familyId}
+        onSignedOut={() => setDisplay({ scope, familyId, result: { kind: "signed-out" } })} />
     </> : null}
     {state && state.kind !== "directory" && scope.isCurrent() ? <Text testID="checkout-intent-state" accessibilityLiveRegion="polite"
       style={{ color: theme.colorSecondary }}>{intentMessage(state)}</Text> : null}

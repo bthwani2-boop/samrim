@@ -233,3 +233,44 @@ test("direct directory refuses a different session family before requesting a gr
   assert.deepEqual(await listCheckoutIntents(actor, store, undefined, signal(), originalFamily), { kind: "signed-out" });
   assert.equal(checks, 1);
 });
+
+
+test("direct checkout exact read and write require the initiating family before dispatch", async t => {
+  const originalFamily = "11111111-1111-4111-a111-111111111111";
+  const replacementFamily = "22222222-2222-4222-a222-222222222222";
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "location");
+  Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: "http://customer.bthwani.localhost:8081" } });
+  t.after(() => previous ? Object.defineProperty(globalThis, "location", previous) : Reflect.deleteProperty(globalThis, "location"));
+  const identity = "http://identity.bthwani.localhost:3211";
+  const dsh = "http://dsh.bthwani.localhost:3212";
+  const grant = Buffer.alloc(68, 7).toString("base64url");
+  let familyId = originalFamily;
+  let replaceAfter = false;
+  const calls = [], operations = [];
+  t.mock.method(globalThis, "fetch", async (raw, init) => {
+    const url = String(raw);
+    if (url === identity + "/v1/browser/sessions/current") return json({ enabled: true, renewalRequired: false, familyId,
+      session: { actorId: actor, role: "customer", sessionExpiresAt: new Date(Date.now() + 60000).toISOString() } });
+    if (url === identity + "/v1/browser/sessions/owner-grant") {
+      operations.push(init.headers["X-Bthwani-Owner-Operation"]);
+      assert.equal(init.headers["X-Session-Context"], "customer:" + actor + ":" + originalFamily);
+      return json({ grant, expiresAt: new Date(Date.now() + 15000).toISOString() });
+    }
+    assert.ok(url.startsWith(dsh + "/v1/"));
+    assert.equal(init.credentials, "omit");
+    calls.push(init.method);
+    if (replaceAfter) familyId = replacementFamily;
+    return json(receipt);
+  });
+  assert.deepEqual(await readCheckoutIntent(actor, store, operation, signal()), { kind: "signed-out" });
+  assert.deepEqual(await recordCheckoutIntent(actor, store, operation, input, signal(), replacementFamily), { kind: "signed-out" });
+  assert.equal(calls.length, 0);
+  assert.equal((await readCheckoutIntent(actor, store, operation, signal(), originalFamily)).kind, "recorded");
+  assert.equal((await recordCheckoutIntent(actor, store, operation, input, signal(), originalFamily)).kind, "recorded");
+  assert.deepEqual(operations, ["readCurrentCustomerCheckoutIntent", "recordCurrentCustomerCheckoutIntent"]);
+  replaceAfter = true;
+  assert.deepEqual(await recordCheckoutIntent(actor, store, operation, input, signal(), originalFamily), { kind: "unknown" });
+  const count = calls.length;
+  assert.deepEqual(await readCheckoutIntent(actor, store, operation, signal(), originalFamily), { kind: "signed-out" });
+  assert.equal(calls.length, count);
+});

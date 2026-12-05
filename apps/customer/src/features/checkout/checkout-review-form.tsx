@@ -63,14 +63,14 @@ function reviewInput(draft: CheckoutInputDraft, address: AddressSelection | null
   };
 }
 
-export default function CheckoutReviewForm({ actorId, storeId, cartVersion, initialDraft, onDraftChange }: Readonly<{
-  actorId: string; storeId: string; cartVersion: number;
+export default function CheckoutReviewForm({ actorId, storeId, cartVersion, familyId, initialDraft, onDraftChange }: Readonly<{
+  actorId: string; storeId: string; cartVersion: number; familyId: string | undefined;
   initialDraft?: CheckoutInputDraft | undefined;
   onDraftChange?: ((scope: string, draft: CheckoutInputDraft | null) => void) | undefined;
 }>) {
   const { theme } = useMobileAppearance();
   // The parent keys this form by the exact owner/cart scope.
-  const scope = JSON.stringify([actorId, storeId, cartVersion]);
+  const scope = JSON.stringify([actorId, familyId, storeId, cartVersion]);
   const [draft, setDraft] = useState<CheckoutInputDraft>(() => initialDraft
     ? { ...initialDraft, recipient: { ...initialDraft.recipient } } : emptyDraft());
   const [address, setAddress] = useState<AddressSelection | null>(null);
@@ -110,6 +110,7 @@ export default function CheckoutReviewForm({ actorId, storeId, cartVersion, init
         try {
           const session = await verifyAddressSession(controller.signal, actorId);
           if (controller.signal.aborted || !entry.isCurrent()) return;
+          if (session.familyId !== familyId) { discard(); return; }
           if (!entry.admitExpiry(Date.parse(session.sessionExpiresAt))) {
             conceal();
             return;
@@ -133,7 +134,7 @@ export default function CheckoutReviewForm({ actorId, storeId, cartVersion, init
       };
     });
     return { sync: lifetime.sync, hide: lifetime.hide, stop: lifetime.dispose };
-  }), [actorId, conceal, discard]));
+  }), [actorId, familyId, conceal, discard]));
 
   const selectAddress = useCallback((next: AddressSelection | null) => {
     if (!admission.current?.isCurrent()) return;
@@ -212,7 +213,7 @@ export default function CheckoutReviewForm({ actorId, storeId, cartVersion, init
     }
     return (
       <View testID="checkout-review-conflict" style={{ gap: 8 }}>
-        {admission.current ? <CheckoutIntentControl actorId={actorId} storeId={storeId} scope={admission.current} input={null} /> : null}
+        {admission.current ? <CheckoutIntentControl actorId={actorId} storeId={storeId} scope={admission.current} familyId={familyId} input={null} /> : null}
         <Text accessibilityRole="alert" style={{ color: theme.warningText }}>{recovery.message}</Text>
         {recovery.target === "cart" ? (
           <Link href={{ pathname: "/cart/[storeId]", params: { storeId } }}
@@ -262,7 +263,7 @@ export default function CheckoutReviewForm({ actorId, storeId, cartVersion, init
         onPress={() => void submitReview()}>
         <Text style={{ color: theme.interactiveText }}>{busy ? "جارٍ التحقق..." : "مراجعة البيانات لدى DSH"}</Text>
       </Pressable>
-      {admission.current ? <CheckoutIntentControl actorId={actorId} storeId={storeId} scope={admission.current} input={state.kind === "ready" && valid ? state.submitted : null} /> : null}
+      {admission.current ? <CheckoutIntentControl actorId={actorId} storeId={storeId} scope={admission.current} familyId={familyId} input={state.kind === "ready" && valid ? state.submitted : null} /> : null}
       {error ? <Text accessibilityRole="alert" style={{ color: theme.warningText }}>{error}</Text> : null}
       {result ? (
         <View testID="checkout-owner-input-review" style={{ gap: 8 }}>

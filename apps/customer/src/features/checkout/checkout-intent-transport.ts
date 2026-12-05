@@ -3,7 +3,8 @@ import { withVerifiedNativeCustomerRead } from "../access/customer-session-trans
 import { customerNativeDshOrigin } from "../access/owner-configuration";
 import { createCheckoutIntentTransport, intentFailure } from "./checkout-intent-transport-core";
 
-export const { recordCheckoutIntent, readCheckoutIntent, listCheckoutIntents } = createCheckoutIntentTransport(async (actor, store, operation, input, signal, dispatch, directory) => {
+export const { recordCheckoutIntent, readCheckoutIntent, listCheckoutIntents } = createCheckoutIntentTransport(async (actor, store, operation, input, signal, dispatch, directory, familyId) => {
+  if (familyId !== undefined || directory?.familyId !== undefined) return { kind: "signed-out" };
   const origin = customerNativeDshOrigin;
   if (!origin) return { kind: "unavailable" };
   const verified = await withVerifiedNativeCustomerRead(signal, async bearer => {
