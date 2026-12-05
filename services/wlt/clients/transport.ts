@@ -87,7 +87,7 @@ export function createBrowserFinancialAccess(identityOrigin: string, origin: str
   const identity = createBrowserIdentitySession(identityOrigin, role);
 
   return async function execute<T>(operation: FinancialOperation, caller: AbortSignal,
-    exchange: (grant: string, signal: AbortSignal) => Promise<T>, command?: FinancialCommandBoundary): Promise<{ value: T; expiresAt: number }> {
+    exchange: (grant: string, signal: AbortSignal, dispatch: () => void) => Promise<T>, command?: FinancialCommandBoundary): Promise<{ value: T; expiresAt: number }> {
     const deadline = new AbortController();
     const cutoff = performance.now() + readBudgetMs;
     const signal = AbortSignal.any([caller, deadline.signal]);
@@ -98,10 +98,11 @@ export function createBrowserFinancialAccess(identityOrigin: string, origin: str
     const timer = setTimeout(() => deadline.abort(), readBudgetMs);
     function admit(grantExpiry?: number) {
       check();
+      if (command && !command.admitted()) throw new WltReadError(403);
+      check();
       if (expiry === null || expiry <= Date.now()) throw new WltReadError(401);
       if (!identity.configured() || !browserWalletOriginAdmitted(origin, role)) throw new WltReadError(503);
       if (grantExpiry !== undefined && grantExpiry <= Date.now()) throw new WltReadError(503);
-      if (command && !command.admitted()) throw new WltReadError(403);
     }
     try {
       let authorization: Awaited<ReturnType<typeof identity.authorizeOwner>>;
@@ -113,9 +114,20 @@ export function createBrowserFinancialAccess(identityOrigin: string, origin: str
         if (command) throw command.notSent();
         throw error;
       }
+      let dispatched = false;
       let result: { ok: true; value: T } | { ok: false; error: unknown };
-      try { result = { ok: true, value: await exchange(authorization.grant, signal) }; }
-      catch (error) { result = { ok: false, error }; }
+      try {
+        result = { ok: true, value: await exchange(authorization.grant, signal, () => {
+          admit(authorization.expiresAt);
+          check();
+          dispatched = true;
+        }) };
+      } catch (error) { result = { ok: false, error }; }
+      if (!dispatched) {
+        if (command) throw command.notSent();
+        if (!result.ok) throw result.error;
+        throw new WltReadError(503);
+      }
 
       let expiresAt: number;
       try {
@@ -263,12 +275,12 @@ export async function readOwner(origin: string, bearer: string, method: "GET", p
 }
 
 export async function readBrowserOwner(origin: string, grant: string, role: "customer" | "captain" | "merchant" | "operator",
-  path: string, signal: AbortSignal, cursor?: string): Promise<unknown> {
-  return readAdmittedOwner(admitRequest(origin, grant, "GET", path, cursor, undefined, role), signal);
+  path: string, signal: AbortSignal, cursor?: string, dispatch?: () => void): Promise<unknown> {
+  return readAdmittedOwner(admitRequest(origin, grant, "GET", path, cursor, undefined, role), signal, dispatch);
 }
 
-async function readAdmittedOwner({ url, token, maxBytes }: ReturnType<typeof admitRequest>, signal: AbortSignal): Promise<unknown> {
-  const { status, value } = await exchangeOwner(url, token, "GET", signal, maxBytes, readStatuses);
+async function readAdmittedOwner({ url, token, maxBytes }: ReturnType<typeof admitRequest>, signal: AbortSignal, dispatch?: () => void): Promise<unknown> {
+  const { status, value } = await exchangeOwner(url, token, "GET", signal, maxBytes, readStatuses, undefined, dispatch);
   if (status === 200) return value;
 
   // All responses, including denials, pass the same bounded private JSON
@@ -284,13 +296,13 @@ async function readAdmittedOwner({ url, token, maxBytes }: ReturnType<typeof adm
 // Only generated authenticated development agreement commands are admitted.
 // No command is retried by the transport; no activation is implied.
 export async function requestIsolatedAgreementCommand(origin: string, bearer: string, path: string,
-  body: string, signal: AbortSignal, browserRole?: "merchant" | "operator"): Promise<{ status: number; value: unknown }> {
+  body: string, signal: AbortSignal, browserRole?: "merchant" | "operator", dispatch?: () => void): Promise<{ status: number; value: unknown }> {
   const { url, token, maxBytes } = admitRequest(origin, bearer, "POST", path, undefined, body, browserRole);
-  return exchangeOwner(url, token, "POST", signal, maxBytes, commandStatuses, body);
+  return exchangeOwner(url, token, "POST", signal, maxBytes, commandStatuses, body, dispatch);
 }
 
 async function exchangeOwner(url: URL, bearer: string, method: "GET" | "POST", signal: AbortSignal,
-  maxBytes: number, statuses: readonly number[], body?: string): Promise<{ status: number; value: unknown }> {
+  maxBytes: number, statuses: readonly number[], body?: string, dispatch?: () => void): Promise<{ status: number; value: unknown }> {
   if (signal.aborted) throw new WltReadError(503);
   const expires = performance.now() + readBudgetMs;
   const controller = new AbortController();
@@ -314,6 +326,7 @@ async function exchangeOwner(url: URL, bearer: string, method: "GET" | "POST", s
     try {
       response = await Promise.race([Promise.resolve().then(async () => {
         assertCurrent();
+        dispatch?.();
         const reply = await fetch(url, {
           method, signal: lifetime.signal, redirect: "error", credentials: "omit", cache: "no-store",
           headers: { Accept: "application/json", Authorization: "Bearer " + bearer,

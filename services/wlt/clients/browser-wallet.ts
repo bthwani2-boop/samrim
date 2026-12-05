@@ -20,8 +20,8 @@ export function createBrowserWallet(identityOrigin: string, wltOrigin: string, s
 
   function read<T extends { actorId: string }>(signal: AbortSignal, operation: FinanceRead,
     path: string, parse: (value: unknown) => T, cursor?: string) {
-    return execute(operation, signal, async (grant, lifetime) => {
-      const value = parse(await readBrowserOwner(wltOrigin, grant, role, path, lifetime, cursor));
+    return execute(operation, signal, async (grant, lifetime, dispatch) => {
+      const value = parse(await readBrowserOwner(wltOrigin, grant, role, path, lifetime, cursor, dispatch));
       if (value.actorId !== actorId) throw new WltReadError(502);
       return value;
     });

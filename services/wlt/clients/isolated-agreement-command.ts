@@ -176,12 +176,16 @@ function admitConnection(origin: string, bearer: string, storeId: string, operat
 async function submit<T extends Omit<AgreementReceipt, "state">>(
   operation: CommandOperation, origin: string, bearer: string, expected: T,
   command: AgreementDecisionInput | AgreementProposalInput, signal: AbortSignal,
-  ErrorType: CommandError, conflict: string, browserRole?: "merchant" | "operator",
+  ErrorType: CommandError, conflict: string, browserRole?: "merchant" | "operator", dispatch?: () => void,
 ): Promise<Readonly<T & Pick<AgreementReceipt, "state">>> {
   if (signal.aborted) throw new ErrorType("NOT_SENT", 503);
+  let sent = false;
   try {
     const { status, value } = await requestIsolatedAgreementCommand(
-      origin, bearer, operation.path.replace("{storeID}", expected.storeId), JSON.stringify(command), signal, browserRole,
+      origin, bearer, operation.path.replace("{storeID}", expected.storeId), JSON.stringify(command), signal, browserRole, () => {
+        dispatch?.();
+        sent = true;
+      },
     );
 
     if (status === 200) {
@@ -195,7 +199,7 @@ async function submit<T extends Omit<AgreementReceipt, "state">>(
   } catch (error) {
     if (error instanceof ErrorType) throw error;
   }
-  throw new ErrorType("UNCONFIRMED", 503);
+  throw new ErrorType(sent ? "UNCONFIRMED" : "NOT_SENT", 503);
 }
 
 function confirmReceipt<T extends Omit<AgreementReceipt, "state">>(value: unknown, expected: T): Readonly<T & Pick<AgreementReceipt, "state">> {
@@ -267,9 +271,9 @@ function browserAgreementOwner(identityOrigin: string, wltOrigin: string, sessio
   return {
     async review(operation: BrowserReview, storeId: string, signal: AbortSignal) {
       if (!isPublicId(storeId)) throw new WltReadError(400);
-      const receipt = await execute(operation, signal, async (grant, lifetime) =>
+      const receipt = await execute(operation, signal, async (grant, lifetime, dispatch) =>
         parseCommercialAgreementReview(await readBrowserOwner(wltOrigin, grant, expectedRole,
-          wltOperations[operation].path.replace("{storeID}", storeId), lifetime), storeId));
+          wltOperations[operation].path.replace("{storeID}", storeId), lifetime, undefined, dispatch), storeId));
       return receipt.value;
     },
     async command<T extends Omit<AgreementReceipt, "state">>(
@@ -278,8 +282,8 @@ function browserAgreementOwner(identityOrigin: string, wltOrigin: string, sessio
     ): Promise<Readonly<T & Pick<AgreementReceipt, "state">>> {
       if (!isPublicId(expected.storeId)) throw new ErrorType("NOT_SENT", 400);
       const receipt = await execute(operation, signal,
-        (grant, lifetime) => submit(wltOperations[operation], wltOrigin, grant, expected,
-          command, lifetime, ErrorType, conflict, expectedRole), {
+        (grant, lifetime, dispatch) => submit(wltOperations[operation], wltOrigin, grant, expected,
+          command, lifetime, ErrorType, conflict, expectedRole, dispatch), {
           admitted,
           notSent: () => new ErrorType("NOT_SENT", 503),
           unconfirmed: () => new ErrorType("UNCONFIRMED", 503),

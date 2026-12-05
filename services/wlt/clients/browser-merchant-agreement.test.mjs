@@ -205,3 +205,29 @@ test("Finance browser rejects unrelated routes, wrong roles and native credentia
   globalThis.location.origin = "http://localhost:13001";
   await assert.rejects(createBrowserFinanceAgreement(identity, wlt, session).review(storeId, signal()), { status: 503 });
 });
+
+test("withdrawn command authority in the dispatch queue never reaches WLT", async t => {
+  const session = setup(t);
+  let allowed = true, checks = 0, writes = 0;
+  t.mock.method(globalThis, "fetch", async (raw, init) => {
+    const url = String(raw);
+    if (url === identity + "/v1/browser/sessions/current") {
+      return json({ enabled: true, renewalRequired: false, session: { actorId, role: "merchant", sessionExpiresAt: session.sessionExpiresAt }, familyId });
+    }
+    if (url === identity + "/v1/browser/sessions/owner-grant") {
+      return json({ grant, expiresAt: new Date(Date.now() + 15000).toISOString() });
+    }
+    assert.equal(url, wlt + path + "/decisions");
+    writes++;
+    return json(receipt);
+  });
+  const owner = createBrowserMerchantAgreement(identity, wlt, session);
+  const admitted = () => {
+    if (++checks === 2) queueMicrotask(() => { allowed = false; });
+    return allowed;
+  };
+  await assert.rejects(owner.decide(storeId, command, signal(), admitted), { outcome: "NOT_SENT" });
+  assert.equal(writes, 0);
+  assert.deepEqual(await owner.decide(storeId, command, signal(), () => true), receipt);
+  assert.equal(writes, 1);
+});

@@ -378,3 +378,18 @@ test("proposal refuses non-JSON fulfillment arrays before sending financial term
   assert.deepEqual(await sdk.recordIsolatedFinanceAgreementProposal(origin, token, store, proposal, AbortSignal.timeout(2000)), proposed);
   assert.deepEqual(JSON.parse(request.mock.calls[0].arguments[1].body), proposal);
 });
+
+test("native agreement commands cancelled before the queued wire dispatch are NOT_SENT", async t => {
+  const fetch = t.mock.method(globalThis, "fetch", async () => assert.fail("cancelled command dispatched"));
+  for (const run of [
+    signal => sdk.recordIsolatedMerchantAgreementDecision(origin, token, store, input, signal),
+    signal => sdk.recordIsolatedFinanceAgreementProposal(origin, token, store, proposal, signal),
+    signal => sdk.recordIsolatedFinanceAgreementDecision(origin, token, store, { ...input, decision: "FINANCE_APPROVED" }, signal),
+  ]) {
+    const controller = new AbortController();
+    const pending = run(controller.signal);
+    controller.abort();
+    await assert.rejects(pending, { outcome: "NOT_SENT" });
+  }
+  assert.equal(fetch.mock.callCount(), 0);
+});
