@@ -25,9 +25,9 @@ const proposal = {
     reviewState: "REVIEW_APPROVED_PENDING_ACTIVATION" },
 };
 const turn = () => new Promise(resolve => setImmediate(resolve));
-function fixture(t, submit) {
+function fixture(t, submit, familyId) {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.parse("2026-12-01T00:00:00Z") });
-  const session = { actorId, role: "merchant", sessionExpiresAt: new Date(Date.now() + 120_000).toISOString() };
+  const session = { actorId, role: "merchant", sessionExpiresAt: new Date(Date.now() + 120_000).toISOString(), ...(familyId === undefined ? {} : {familyId}) };
   const admitted = { foreground: true, enabled: true, busy: false, session,
     standing: { session, value: { actorId, stores: [{ id: storeId }] } } };
   let parent = { ...admitted, foreground: false };
@@ -414,4 +414,26 @@ test("a rendered snapshot cannot expose a revoked Store or expired session befor
   assert.equal(f.view(), f.owner.getServerSnapshot());
   f.owner.refresh(ready);
   assert.equal(f.reads.length, 2);
+});
+
+test("a replacement family of the same Merchant cannot publish an in-flight financial decision", async t => {
+  const family = "11111111-1111-4111-a111-111111111111", replacement = "22222222-2222-4222-a222-222222222222";
+  let write;
+  const f = fixture(t, (_actor,_store,_draft,signal,admitted,session) =>
+    new Promise(resolve => { write={signal,admitted,session,resolve}; }), family);
+  const pending = {...proposal,proposal:{...proposal.proposal,reviewState:"AWAITING_MERCHANT_CONSENT"}};
+  await f.open(pending);
+  const previous = f.view();
+  const writing = f.owner.decide(previous,"ACCEPTED","سبب الموافقة");
+  assert.equal(write.session.familyId,family);
+  assert.equal(write.admitted(),true);
+  const session={...f.admitted.session,familyId:replacement};
+  f.publish({...f.admitted,session,standing:{...f.admitted.standing,session}});
+  assert.deepEqual(f.view(),{state:"hidden"});
+  assert.equal(write.admitted(),false);
+  assert.equal(write.signal.aborted,true);
+  write.resolve();
+  await writing;
+  assert.deepEqual(f.view(),{state:"hidden"});
+  assert.equal(f.reads.length,1);
 });

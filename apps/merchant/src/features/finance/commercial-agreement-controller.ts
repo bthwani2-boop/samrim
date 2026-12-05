@@ -1,18 +1,18 @@
 import { type CommercialAgreementReview, parseCommercialAgreementReview, WltDecisionError } from "@bthwani/wlt";
-import { type MerchantWorkspaceAccess, merchantWorkspaceAdmitted } from "../access/entry-access";
+import { type MerchantSession, type MerchantWorkspaceAccess, merchantWorkspaceAdmitted } from "../access/entry-access";
 import type { DecisionDraft, MerchantDecision } from "./commercial-agreement-recovery";
 
 type DecisionStatus = "sending" | "uncertain" | "rejected" | "invalid";
 type View = Readonly<{ state: "hidden" | "loading" | "error" } | { state: "ready"; review: CommercialAgreementReview; decision?: DecisionStatus }>;
 const hidden: View = Object.freeze({ state: "hidden" });
 const timeoutMs = 8000;
-type Read = (actorId: string, storeId: string, signal: AbortSignal) => Promise<CommercialAgreementReview>;
+type Read = (actorId: string, storeId: string, signal: AbortSignal, session?: MerchantSession) => Promise<CommercialAgreementReview>;
 type Request = { controller: AbortController; deadline: number; timer: ReturnType<typeof setTimeout>; timeoutView: View };
-type Submit = (actorId: string, storeId: string, draft: DecisionDraft, signal: AbortSignal, admitted: () => boolean) => Promise<void>;
+type Submit = (actorId: string, storeId: string, draft: DecisionDraft, signal: AbortSignal, admitted: () => boolean, session?: MerchantSession) => Promise<void>;
 
 export function createCommercialAgreementController(actorId: string, storeId: string, read: Read, submit?: Submit) {
   let view: View = hidden;
-  let binding: { source: MerchantWorkspaceAccess } | null = null;
+  let binding: { source: MerchantWorkspaceAccess; familyId?: string } | null = null;
   let active: Request | null = null;
   const listeners = new Set<() => void>();
 
@@ -23,7 +23,7 @@ export function createCommercialAgreementController(actorId: string, storeId: st
   function admitted() {
     if (!binding) return false;
     const parent = binding.source.getSnapshot();
-    return merchantWorkspaceAdmitted(parent) && parent.session?.actorId === actorId &&
+    return merchantWorkspaceAdmitted(parent) && parent.session?.actorId === actorId && parent.session.familyId === binding.familyId &&
       !!parent.standing?.value.stores.some(store => store.id === storeId);
   }
   // The same parent authority governs both dispatch and snapshot observation.
@@ -87,7 +87,7 @@ export function createCommercialAgreementController(actorId: string, storeId: st
     try {
       publish({ state: "loading" });
       if (!admit(request)) return;
-      const value = await read(actorId, storeId, request.controller.signal);
+      const value = await read(actorId, storeId, request.controller.signal, binding?.source.getSnapshot().session ?? undefined);
       if (!admit(request)) return;
       const review = parseCommercialAgreementReview(value, storeId);
       if (review.proposal) {
@@ -114,7 +114,7 @@ export function createCommercialAgreementController(actorId: string, storeId: st
       publish(status("sending"));
       if (!admit(request)) return;
       await submit(actorId, storeId, { decision, reason, version: proposal.version, proposalOperationId: proposal.operationId },
-        request.controller.signal, () => admit(request));
+        request.controller.signal, () => admit(request), binding?.source.getSnapshot().session ?? undefined);
       if (!admit(request)) return;
       retire(request);
       void load();
@@ -129,7 +129,8 @@ export function createCommercialAgreementController(actorId: string, storeId: st
 
   function bindWorkspace(source: MerchantWorkspaceAccess) {
     if (binding) throw Error("Agreement already mounted");
-    const owned = { source };
+    const familyId = source.getSnapshot().standing?.session.familyId;
+    const owned = { source, ...(familyId === undefined ? {} : { familyId }) };
     binding = owned;
     let unsubscribe: (() => void) | undefined;
     function reconcile() {

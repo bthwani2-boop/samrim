@@ -4,7 +4,8 @@ import { CryptoDigestAlgorithm, digestStringAsync, randomUUID } from "expo-crypt
 import * as SecureStore from "expo-secure-store";
 import { Platform } from "react-native";
 import { withNativeMerchantSession } from "../access/admission-transport";
-import { requestMerchantOwnerDocument } from "../access/merchant-owner-web";
+import type { MerchantSession } from "../access/entry-access";
+import { directMerchantAgreement, requestMerchantOwnerDocument, usesDirectMerchantSession } from "../access/merchant-owner-web";
 import { merchantNativeConsentOrigin } from "../access/owner-configuration";
 import { withMutationRecoveryLock } from "../mutation-recovery/recovery-lock";
 import { type DecisionDraft, type MerchantDecision, submitAgreementDecision } from "./commercial-agreement-recovery";
@@ -21,7 +22,7 @@ const port = {
   operationId: randomUUID,
 };
 
-async function send(actorId: string, storeId: string, command: MerchantDecision, signal: AbortSignal, admitted: () => boolean) {
+async function send(actorId: string, storeId: string, command: MerchantDecision, signal: AbortSignal, admitted: () => boolean, session?: MerchantSession) {
   if (Platform.OS !== "web") {
     const origin = merchantNativeConsentOrigin;
     if (!origin) throw new WltDecisionError("NOT_SENT", 503);
@@ -29,6 +30,11 @@ async function send(actorId: string, storeId: string, command: MerchantDecision,
       if (!admitted()) throw new WltDecisionError("NOT_SENT", 403);
       return recordIsolatedMerchantAgreementDecision(origin, bearer, storeId, command, signal);
     }, actorId, true);
+    return;
+  }
+  if (usesDirectMerchantSession()) {
+    if (!session?.familyId || session.actorId !== actorId || !admitted()) throw new WltDecisionError("NOT_SENT", 403);
+    await directMerchantAgreement(actorId, session).decide(storeId, command, signal, admitted);
     return;
   }
   try {
@@ -49,6 +55,6 @@ async function send(actorId: string, storeId: string, command: MerchantDecision,
 }
 
 export function submitMerchantAgreementDecision(actorId: string, storeId: string, draft: DecisionDraft,
-  signal: AbortSignal, admitted: () => boolean) {
-  return submitAgreementDecision(port, actorId, storeId, draft, admitted, command => send(actorId, storeId, command, signal, admitted));
+  signal: AbortSignal, admitted: () => boolean, session?: MerchantSession) {
+  return submitAgreementDecision(port, actorId, storeId, draft, admitted, command => send(actorId, storeId, command, signal, admitted, session));
 }

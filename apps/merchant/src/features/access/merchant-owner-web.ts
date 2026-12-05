@@ -1,8 +1,31 @@
-import { DshPublicError, isIsolatedDshOrigin, isPublicId, MerchantStandingError, parseMerchantStoreProfile, standingFrom } from "@bthwani/dsh";
+import { DshPublicError, isIsolatedDshOrigin, isPublicId, MerchantStandingError, parseMerchantStoreProfile, readBrowserMerchantDSHStanding, standingFrom } from "@bthwani/dsh";
 import { discardResponse, readBoundedJSON } from "@bthwani/http-json";
-import { IdentityClientError, isIdentityActorId, isolatedIdentityBrowserOrigins, issueCustomerPhoneChallenge, parseVerifiedIdentitySession, type VerifiedIdentitySession } from "@bthwani/identity";
-
+import { createBrowserIdentitySession, IdentityClientError, isIdentityActorId, isolatedIdentityBrowserOrigins, issueCustomerPhoneChallenge, parseVerifiedIdentitySession, type VerifiedIdentitySession } from "@bthwani/identity";
+import { createBrowserMerchantAgreement, WltReadError } from "@bthwani/wlt";
 import { verifyMerchantPublicLink } from "../stores/merchant-public-link-proof.ts";
+import type { MerchantSession } from "./entry-access.ts";
+
+export function usesDirectMerchantSession() {
+  return /^http:\/\/merchant\.bthwani\.localhost:/.test(globalThis.location?.origin ?? "");
+}
+export function directMerchantOrigins() {
+  return {
+    identity: process.env.EXPO_PUBLIC_BTHWANI_BROWSER_IDENTITY_ORIGIN ?? "http://identity.bthwani.localhost:3211",
+    dsh: process.env.EXPO_PUBLIC_BTHWANI_BROWSER_DSH_ORIGIN ?? "http://dsh.bthwani.localhost:3212",
+    wlt: process.env.EXPO_PUBLIC_BTHWANI_BROWSER_WLT_ORIGIN ?? "http://wlt.bthwani.localhost:3213",
+  };
+}
+function directIdentity() { return createBrowserIdentitySession(directMerchantOrigins().identity, "merchant"); }
+
+/** Financial consumers share the exact already-admitted workspace session.
+ * The public WLT SDK owns the grant, request and receipt semantics. */
+export function directMerchantAgreement(actorId: string, session?: MerchantSession) {
+  if (!usesDirectMerchantSession() || !session?.familyId || session.actorId !== actorId || session.role !== "merchant") {
+    throw new WltReadError(401);
+  }
+  const { identity, wlt } = directMerchantOrigins();
+  return createBrowserMerchantAgreement(identity, wlt, { ...session, familyId: session.familyId });
+}
 
 const requestBudgetMs = 20000;
 type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
@@ -122,6 +145,7 @@ async function request(method: Method, query: string, encodedActor: string | und
 export async function requestMerchantOwnerDocument({
   query, actorId, method, signal, change, acceptedStatuses = [200], byteLimit = 64 * 1024, admit,
 }: OwnerRequest): Promise<{ status: number; document: Document }> {
+  if (usesDirectMerchantSession()) throw new DshPublicError(503, "OWNER_UNAVAILABLE");
   if (!isIdentityActorId(actorId)) throw new DshPublicError(403, "MERCHANT_CONTEXT_CHANGED");
   const encodedActor = encodeURIComponent(actorId);
   // Capture the wire request before waiting for another tab's credential change.
@@ -133,7 +157,14 @@ export async function requestMerchantOwnerDocument({
     return request(method, selector, encodedActor, data, statuses, byteLimit, signal);
   });
 }
-export async function readBrowserAdmission(signal: AbortSignal) {
+export async function readBrowserAdmission(signal: AbortSignal): Promise<{ enabled: boolean; session: MerchantSession | null }> {
+  if (usesDirectMerchantSession()) {
+    const identity = directIdentity();
+    if (!identity.configured()) return { enabled: false, session: null };
+    const state = await identity.renew(signal);
+    if (!state.session && state.renewalRequired) throw new IdentityClientError(409, "SIGN_OUT_REQUIRED");
+    return { enabled: state.enabled, session: state.session };
+  }
   return browserLock(signal, "exclusive", async () => {
     let state = parseState((await request("GET", "", undefined, undefined, [200], 4096, signal, true)).document);
     if (state.renewalRequired) state = parseState((await request("POST", "", undefined, '{"refresh":true}', [200], 4096, signal, true)).document);
@@ -147,6 +178,7 @@ function requireProfileScope(storeId: string, actorId: string) {
   if (!isPublicId(storeId) || !isIdentityActorId(actorId)) throw new DshPublicError(400, "INVALID_STORE_PROFILE");
 }
 async function profileWithinLock(storeId: string, actorId: string, signal: AbortSignal) {
+  if (usesDirectMerchantSession()) throw new DshPublicError(503, "OWNER_UNAVAILABLE");
   requireProfileScope(storeId, actorId);
   const { document: value } = await request("GET", new URLSearchParams({ profile: storeId }).toString(),
     encodeURIComponent(actorId), undefined, [200], 16 * 1024, signal);
@@ -167,7 +199,12 @@ export async function readBrowserMerchantPublicLink(scope: Parameters<typeof ver
   return browserLock(signal, "shared", () => verifyMerchantPublicLink(scope, profileWithinLock, signal));
 }
 
-export async function readBrowserStanding(actorId: string, signal: AbortSignal) {
+export async function readBrowserStanding(actorId: string, signal: AbortSignal, session?: MerchantSession) {
+  if (usesDirectMerchantSession()) {
+    if (!session?.familyId || session.actorId !== actorId) throw new IdentityClientError(409, "MERCHANT_CONTEXT_CHANGED");
+    const { identity, dsh } = directMerchantOrigins();
+    return (await readBrowserMerchantDSHStanding(identity, dsh, { ...session, familyId: session.familyId }, signal)).value;
+  }
   try {
     const { document: value } = await requestMerchantOwnerDocument({
       query: new URLSearchParams({ stores: "mine" }), actorId, method: "GET", signal, byteLimit: 262144,
@@ -183,6 +220,7 @@ export async function readBrowserStanding(actorId: string, signal: AbortSignal) 
   }
 }
 export async function requestBrowserAdmissionCode(phone: string, signal: AbortSignal) {
+  if (usesDirectMerchantSession()) return directIdentity().requestCode(phone, signal);
   return browserLock(signal, "exclusive", async () => {
     const origins = isolatedIdentityBrowserOrigins(globalThis.location?.origin, process.env.EXPO_PUBLIC_BTHWANI_ISOLATED_IDENTITY_ORIGIN);
     if (!origins) throw new IdentityClientError(503, "OWNER_UNAVAILABLE");
@@ -195,7 +233,8 @@ export async function requestBrowserAdmissionCode(phone: string, signal: AbortSi
     return ticket;
   });
 }
-export async function submitBrowserAdmissionCode(ticket: string, code: string, signal: AbortSignal) {
+export async function submitBrowserAdmissionCode(ticket: string, code: string, signal: AbortSignal): Promise<MerchantSession> {
+  if (usesDirectMerchantSession()) return directIdentity().verify(ticket, code, signal);
   return browserLock(signal, "exclusive", async () => {
     const { document: value } = await request("POST", "", undefined, JSON.stringify({ ticket, code }), [200], 4096, signal, true);
     try {
@@ -204,7 +243,12 @@ export async function submitBrowserAdmissionCode(ticket: string, code: string, s
     } catch { throw new IdentityClientError(502, "OPERATION_RESULT_UNKNOWN"); }
   });
 }
-export async function signOutBrowserAdmission(signal: AbortSignal, expectedActorId: string | null): Promise<void> {
+export async function signOutBrowserAdmission(signal: AbortSignal, expectedActorId: string | null, familyId?: string): Promise<void> {
+  if (usesDirectMerchantSession()) {
+    if (expectedActorId === null && familyId === undefined) return directIdentity().leave(signal, null);
+    if (expectedActorId === null || familyId === undefined) throw new IdentityClientError(409, "MERCHANT_CONTEXT_CHANGED");
+    return directIdentity().leave(signal, { actorId: expectedActorId, familyId });
+  }
   if (expectedActorId !== null && !isIdentityActorId(expectedActorId)) throw new IdentityClientError(409, "MERCHANT_CONTEXT_CHANGED");
   const query = expectedActorId === null ? "recovery=installed" : "";
   const encodedActor = expectedActorId === null ? undefined : encodeURIComponent(expectedActorId);

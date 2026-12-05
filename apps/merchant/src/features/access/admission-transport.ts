@@ -2,6 +2,7 @@ import { MerchantStandingError, readMerchantDSHStanding } from "@bthwani/dsh";
 import { bindIsolatedIdentityStorage } from "@bthwani/identity";
 import * as SecureStore from "expo-secure-store";
 import { Platform } from "react-native";
+import type { MerchantSession } from "./entry-access";
 import { createMerchantNativeSession } from "./merchant-native-session";
 import {
   readBrowserAdmission, readBrowserStanding, requestBrowserAdmissionCode,
@@ -24,16 +25,16 @@ export const requestAdmissionCode = (phone: string, signal: AbortSignal) =>
   Platform.OS === "web" ? requestBrowserAdmissionCode(phone, signal) : native.requestCode(phone, signal);
 export const submitAdmissionCode = (ticket: string, code: string, signal: AbortSignal) =>
   Platform.OS === "web" ? submitBrowserAdmissionCode(ticket, code, signal) : native.verify(ticket, code, signal);
-export const signOutOfAdmission = (signal: AbortSignal, expectedActorId: string | null) =>
-  Platform.OS === "web" ? signOutBrowserAdmission(signal, expectedActorId) : native.signOut(signal, expectedActorId);
+export const signOutOfAdmission = (signal: AbortSignal, expectedActorId: string | null, familyId?: string) =>
+  Platform.OS === "web" ? signOutBrowserAdmission(signal, expectedActorId, familyId) : native.signOut(signal, expectedActorId);
 export async function withNativeMerchantSession<T>(
   signal: AbortSignal, run: (bearer: string, origin: string) => Promise<T>, actorId: string, isWrite = false,
 ): Promise<T> {
   if (Platform.OS === "web") throw new MerchantStandingError(503, "OWNER_UNAVAILABLE");
   return native.withSession(signal, run, actorId, isWrite);
 }
-export async function readMerchantStanding(signal: AbortSignal, actorId: string) {
-  if (Platform.OS === "web") return readBrowserStanding(actorId, signal);
+export async function readMerchantStanding(signal: AbortSignal, actorId: string, session?: MerchantSession) {
+  if (Platform.OS === "web") return readBrowserStanding(actorId, signal, session);
   return withNativeMerchantSession(signal, async (bearer, origin) => {
     const standing = await readMerchantDSHStanding(origin, bearer, signal);
     if (standing.actorId !== actorId) throw new MerchantStandingError(502, "OWNER_RESPONSE_INVALID");

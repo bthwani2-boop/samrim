@@ -9,12 +9,13 @@ type Port = Readonly<{
   verify: typeof submitAdmissionCode;
   leave: typeof signOutOfAdmission;
 }>;
-type Standing = Readonly<{ session: VerifiedIdentitySession; value: MerchantDSHStanding }>;
+export type MerchantSession = Readonly<VerifiedIdentitySession & { familyId?: string }>;
+type Standing = Readonly<{ session: MerchantSession; value: MerchantDSHStanding }>;
 type EntryOperation = "read" | "request" | "verify" | "leave";
 type EntryFailure = Readonly<{ kind: "input"; field: "phone" | "code" }> |
   Readonly<{ kind: "operation"; operation: EntryOperation; cause: unknown }>;
 export type Entry = Readonly<{
-  foreground: boolean; visit: object; enabled: boolean | null; session: VerifiedIdentitySession | null;
+  foreground: boolean; visit: object; enabled: boolean | null; session: MerchantSession | null;
   standing: Standing | null; busy: boolean; entryState: "confirmed" | "unknown" | "recoverable" | "unbound";
   error: EntryFailure | null; standingError: boolean; phone: string; ticket: string; code: string;
 }>;
@@ -40,7 +41,17 @@ function requireCurrent(session: VerifiedIdentitySession) {
   if (session.role !== "merchant") throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
   if (expiry(session) <= Date.now()) throw new IdentityClientError(0, "OWNER_RESPONSE_STALE");
 }
-function verified(value: unknown) {
+function sameMerchantFamily(left: MerchantSession, right: MerchantSession) {
+  return left.actorId === right.actorId && left.familyId === right.familyId;
+}
+function verified(value: unknown): MerchantSession {
+  if (value && typeof value === "object" && "familyId" in value) {
+    const { familyId, ...projection } = value;
+    if (typeof familyId !== "string" || !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(familyId)) throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
+    const session = parseVerifiedIdentitySession(projection);
+    requireCurrent(session);
+    return Object.freeze({ ...session, familyId });
+  }
   const session = parseVerifiedIdentitySession(value);
   requireCurrent(session);
   return Object.freeze(session);
@@ -50,7 +61,7 @@ function denied(error: unknown) {
 }
 function uncertain(error: unknown) {
   return error instanceof IdentityClientError &&
-    ["OPERATION_RESULT_UNKNOWN", "PHONE_CHALLENGE_CONSUMED", "SIGN_OUT_REQUIRED", "MERCHANT_CONTEXT_CHANGED", "SESSION_BINDING_UNVERIFIED"].includes(error.code);
+    ["OPERATION_RESULT_UNKNOWN", "PHONE_CHALLENGE_CONSUMED", "SIGN_OUT_REQUIRED", "MERCHANT_CONTEXT_CHANGED", "SESSION_CONTEXT_CHANGED", "SESSION_BINDING_UNVERIFIED"].includes(error.code);
 }
 export function merchantInstalledRecoveryAvailable(view: Entry) {
   return !view.session && view.enabled !== false &&
@@ -204,13 +215,13 @@ export function createMerchantEntryAccess(port: Port) {
       }
       // Withdraw old evidence as soon as Identity proves a changed actor,
       // even if the subsequent DSH projection stalls.
-      if ((view.session && view.session.actorId !== session.actorId) ||
-          (view.standing && view.standing.session.actorId !== session.actorId)) {
+      if ((view.session && !sameMerchantFamily(view.session, session)) ||
+          (view.standing && !sameMerchantFamily(view.standing.session, session))) {
         conceal(true);
         check();
       }
       try {
-        const standing = standingFrom(await port.standing(signal, session.actorId));
+        const standing = standingFrom(await port.standing(signal, session.actorId, session));
         check();
         if (standing.actorId !== session.actorId) throw new MerchantStandingError(502, "OWNER_RESPONSE_INVALID");
         return { enabled: true, session, standing: { session, value: standing }, entryState: "confirmed", standingError: false, ...emptyProof };
@@ -235,7 +246,7 @@ export function createMerchantEntryAccess(port: Port) {
         check();
         if (!observed.enabled || !observed.session) throw new IdentityClientError(409, "MERCHANT_CONTEXT_CHANGED");
         const latest = verified(observed.session);
-        if (latest.actorId !== session.actorId) throw new IdentityClientError(409, "MERCHANT_CONTEXT_CHANGED");
+        if (!sameMerchantFamily(latest, session)) throw new IdentityClientError(409, "MERCHANT_CONTEXT_CHANGED");
         // A later proof cannot extend the lifetime of the original read.
         const confirmed = expiry(latest) < expiry(session) ? latest : session;
         return { enabled: true, session: confirmed, entryState: "confirmed", standingError: true, ...emptyProof };
@@ -306,6 +317,7 @@ export function createMerchantEntryAccess(port: Port) {
     signOut(expected: Entry) {
       if (!active() || expected !== view) return;
       const actor = view.session?.actorId ?? null;
+      const familyId = view.session?.familyId;
       if (actor === null ? !merchantInstalledRecoveryAvailable(view) : view.enabled !== true) return;
       if (view.session && expiry(view.session) <= Date.now()) { if (current) retire(current, true); conceal(); if (currentVisit(expected.visit)) void read(); return; }
       if (current && !current.silent) return;
@@ -313,7 +325,7 @@ export function createMerchantEntryAccess(port: Port) {
       conceal(true);
       if (!currentVisit(expected.visit)) return;
       void run("leave", async signal => {
-        await port.leave(signal, actor);
+        await port.leave(signal, actor, familyId);
         return { session: null, standing: null, entryState: "unknown", ...emptyProof };
       }, false, () => undefined);
     },

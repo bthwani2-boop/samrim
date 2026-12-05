@@ -1,9 +1,9 @@
-import { isIdentityActorId, isIdentityCredential } from "@bthwani/identity";
+import { type BrowserIdentitySession, createBrowserIdentitySession, identitySessionExpiryMilliseconds, isIdentityActorId, isIdentityCredential } from "@bthwani/identity";
 /** DSH-owned Merchant Store standing. A projection never grants authority. */
 import { DshPublicError, isPublicId, trimOwnerWhitespace } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { exactOwnerKeys, ownerList, ownerRecord } from "./owner-data.ts";
-import { privateOwnerRequest } from "./private-owner-request.ts";
+import { browserOwnerRequest, privateOwnerRequest } from "./private-owner-request.ts";
 
 
 export interface MerchantOwnedStore {
@@ -92,4 +92,42 @@ export async function readMerchantDSHStanding(origin: string, bearer: string, si
     throw new MerchantStandingError(503, "OWNER_UNAVAILABLE");
   }
   return standingFrom(body);
+}
+
+/** Same DSH ownership projection, without any app session relay. */
+export async function readBrowserMerchantDSHStanding(identityOrigin: string, dshOrigin: string,
+  session: BrowserIdentitySession, signal: AbortSignal): Promise<{ value: MerchantDSHStanding; expiresAt: number }> {
+  const { actorId, familyId, role, sessionExpiresAt } = session;
+  const initialExpiry = identitySessionExpiryMilliseconds(sessionExpiresAt);
+  if (!isIdentityActorId(actorId) || role !== "merchant" || initialExpiry === null || initialExpiry <= Date.now()) {
+    throw new MerchantStandingError(401, "UNAUTHENTICATED");
+  }
+  const family = Object.freeze({ actorId, familyId });
+  const identity = createBrowserIdentitySession(identityOrigin, "merchant");
+  const operation = dshOperations.listCurrentMerchantStores;
+  const { grant, expiresAt: grantExpiry } = await identity.authorizeOwner(signal, family, "listCurrentMerchantStores");
+  let value: MerchantDSHStanding | undefined;
+  let failure: unknown;
+  try {
+    value = standingFrom(await browserOwnerRequest(dshOrigin, operation.path, grant, operation.method, undefined, signal, maxResponseBytes));
+    if (value.actorId !== actorId) { value = undefined; throw invalidStanding(); }
+  } catch (error) { failure = error; }
+  signal.throwIfAborted();
+  const observed = await identity.observe(signal, family);
+  signal.throwIfAborted();
+  const currentExpiry = observed.session && identitySessionExpiryMilliseconds(observed.session.sessionExpiresAt);
+  if (!observed.enabled) throw new MerchantStandingError(503, "OWNER_UNAVAILABLE");
+  if (!observed.session || !currentExpiry) throw new MerchantStandingError(401, "UNAUTHENTICATED");
+  if (grantExpiry <= Date.now()) throw new MerchantStandingError(503, "OWNER_UNAVAILABLE");
+  const expiresAt = Math.min(initialExpiry, currentExpiry);
+  if (expiresAt <= Date.now()) throw new MerchantStandingError(401, "UNAUTHENTICATED");
+  if (!value) {
+    if (failure instanceof DshPublicError) {
+      if (failure.code === "OWNER_RESPONSE_STALE" || failure.code === "OWNER_RESPONSE_INVALID") throw new MerchantStandingError(failure.status, failure.code);
+      if ([401, 403].includes(failure.status)) throw new MerchantStandingError(failure.status, "STORE_ACCESS_DENIED");
+      throw new MerchantStandingError(503, "OWNER_UNAVAILABLE");
+    }
+    throw failure;
+  }
+  return { value, expiresAt };
 }

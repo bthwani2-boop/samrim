@@ -188,7 +188,7 @@ export function browserCartDirectoryRequest(origin: string, grant: string, after
 export function browserOwnerRequest(origin: string, path: string, grant: string, method: "GET" | "PUT" | "POST",
   change: unknown, signal: AbortSignal | undefined, responseByteLimit: number | undefined): Promise<unknown> {
   const here = globalThis.location?.origin;
-  if (!/^http:\/\/(customer|captain)\.bthwani\.localhost:[1-9][0-9]{0,4}$/.test(here ?? "") ||
+  if (!/^http:\/\/(customer|captain|merchant)\.bthwani\.localhost:[1-9][0-9]{0,4}$/.test(here ?? "") ||
       !/^http:\/\/dsh\.bthwani\.localhost:[1-9][0-9]{0,4}$/.test(origin)) {
     throw new DshPublicError(0, "DSH_ENDPOINT_UNSAFE");
   }
@@ -197,15 +197,18 @@ export function browserOwnerRequest(origin: string, path: string, grant: string,
     /^\/v1\/carts(?:\/[a-z0-9-]+(?:\/merchandise-estimate|\/checkout-intents(?:\/[A-Za-z0-9._-]{8,128})?)?)?$/.test(url.pathname);
   const standing = /^http:\/\/captain\.bthwani\.localhost:/.test(here ?? "") &&
     method === "GET" && url.pathname === dshOperations.getCurrentCaptainStanding.path && url.search === "" && change === undefined;
-  const inbox = method === "GET" && url.pathname === dshOperations.listCurrentActorNotifications.path && change === undefined;
-  const acknowledgement = method === "POST" && /^\/v1\/actors\/me\/notifications\/[^/]+\/read$/.test(url.pathname) &&
+  const merchantStanding = /^http:\/\/merchant\.bthwani\.localhost:/.test(here ?? "") &&
+    method === "GET" && url.pathname === dshOperations.listCurrentMerchantStores.path && url.search === "" && change === undefined;
+  const actorInbox = /^http:\/\/(customer|captain)\.bthwani\.localhost:/.test(here ?? "");
+  const inbox = actorInbox && method === "GET" && url.pathname === dshOperations.listCurrentActorNotifications.path && change === undefined;
+  const acknowledgement = actorInbox && method === "POST" && /^\/v1\/actors\/me\/notifications\/[^/]+\/read$/.test(url.pathname) &&
     url.search === "" && change === undefined;
   const orderRead = /^http:\/\/customer\.bthwani\.localhost:/.test(here ?? "") &&
     method === "GET" && change === undefined &&
     ((url.pathname === dshOperations.listCurrentCustomerOrders.path &&
       (url.search === "" || /^\?after=order-[a-f0-9]{32}$/.test(url.search))) ||
       (/^\/v1\/stores\/[a-z0-9-]+\/orders\/order-[a-f0-9]{32}\/preparation$/.test(url.pathname) && url.search === ""));
-  if (url.origin !== origin || (!cart && !standing && !inbox && !acknowledgement && !orderRead) ||
+  if (url.origin !== origin || (!cart && !standing && !merchantStanding && !inbox && !acknowledgement && !orderRead) ||
       !/^[A-Za-z0-9_-]{90}[AEIMQUYcgkosw048]$/.test(grant)) {
     throw new DshPublicError(0, "DSH_ENDPOINT_UNSAFE");
   }

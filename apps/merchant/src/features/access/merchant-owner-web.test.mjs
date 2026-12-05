@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { requestMerchantOwnerDocument } from "./merchant-owner-web.ts";
+import { directMerchantAgreement, readBrowserAdmission, readBrowserStanding, requestMerchantOwnerDocument } from "./merchant-owner-web.ts";
 
 function browser(t, onLock = () => {}) {
   const descriptor = Object.getOwnPropertyDescriptor(globalThis, "navigator");
@@ -95,4 +95,62 @@ test("Merchant browser actor admission matches the Identity byte and scalar cont
   }
   assert.equal(calls, 6);
   assert.equal(locks, 6);
+});
+
+test("direct Merchant financial read and write use the admitted Identity family without a relay", async t => {
+  const prior = Object.getOwnPropertyDescriptor(globalThis, "location");
+  Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: "http://merchant.bthwani.localhost:8082" } });
+  t.after(() => prior ? Object.defineProperty(globalThis, "location", prior) : Reflect.deleteProperty(globalThis, "location"));
+  const identity = "http://identity.bthwani.localhost:3211", dsh = "http://dsh.bthwani.localhost:3212", wlt = "http://wlt.bthwani.localhost:3213";
+  const actorId = "merchant-a", storeId = "store-a";
+  const family = "11111111-1111-4111-a111-111111111111", successor = "22222222-2222-4222-a222-222222222222";
+  const session = { actorId, role: "merchant", sessionExpiresAt: new Date(Date.now()+60000).toISOString() };
+  const stores = { actorId, stores: [{ id: storeId, name: "متجر", relation: "DIRECT", published: false }] };
+  const command = { version: 1, proposalOperationId: "proposal-001", operationId: "decision-001", decision: "ACCEPTED", reason: "accepted" };
+  const receipt = { storeId, version: 1, proposalOperationId: command.proposalOperationId, operationId: command.operationId, state: "RECORDED" };
+  const grant = Buffer.alloc(68,7).toString("base64url");
+  const signal = () => new AbortController().signal;
+  const reply = value => Response.json(value,{headers:{"Cache-Control":"no-store"}});
+  const operations = [], writes = [];
+  let currentFamily = family, mode = "normal";
+  t.mock.method(globalThis,"fetch",async (raw, init) => {
+    const url = String(raw);
+    assert.ok(url.startsWith("http://"));
+    if (url === identity+"/v1/browser/sessions/current") return reply({ enabled: true, renewalRequired: false, session, familyId: currentFamily });
+    if (url === identity+"/v1/browser/sessions/owner-grant") {
+      operations.push(init.headers["X-Bthwani-Owner-Operation"]);
+      assert.equal(init.headers["X-Session-Context"],"merchant:"+actorId+":"+family);
+      return reply({grant,expiresAt:new Date(Date.now()+15000).toISOString()});
+    }
+    assert.equal(init.credentials,"omit");
+    assert.equal(init.headers.Authorization,"Bearer "+grant);
+    if (url === dsh+"/v1/stores/mine") return reply(stores);
+    const route = wlt+"/v1/merchants/stores/"+storeId+"/commercial-agreement";
+    if (url === route) return reply({storeId,proposal:null});
+    assert.equal(url,route+"/decisions");
+    assert.equal(init.method,"POST");
+    writes.push(JSON.parse(init.body));
+    if (mode === "lost") throw Error("response lost after owner command");
+    if (mode === "replace") currentFamily=successor;
+    return reply({...receipt,state:mode==="retry"?"REPLAYED":"RECORDED"});
+  });
+  const admission = await readBrowserAdmission(signal());
+  assert.deepEqual(admission.session,{...session,familyId:family});
+  assert.deepEqual(await readBrowserStanding(actorId,signal(),admission.session),stores);
+  const owner = directMerchantAgreement(actorId,admission.session);
+  assert.deepEqual(await owner.review(storeId,signal()),{storeId,proposal:null});
+  assert.deepEqual(await owner.decide(storeId,command,signal(),()=>true),receipt);
+  mode="lost";
+  await assert.rejects(owner.decide(storeId,command,signal(),()=>true),{outcome:"UNCONFIRMED"});
+  mode="retry";
+  assert.equal((await owner.decide(storeId,command,signal(),()=>true)).state,"REPLAYED");
+  mode="replace";
+  await assert.rejects(owner.decide(storeId,command,signal(),()=>true),{outcome:"UNCONFIRMED"});
+  await assert.rejects(owner.decide(storeId,command,signal(),()=>true),{outcome:"NOT_SENT"});
+  assert.equal(writes.length,4);
+  assert.deepEqual(writes, Array.from({ length: 4 }, () => command));
+  assert.deepEqual(operations.slice(0,2),["listCurrentMerchantStores","getOwnedMerchantCommercialAgreementReview"]);
+  assert.ok(operations.slice(2).every(op=>op==="recordIsolatedMerchantAgreementDecision"));
+  assert.throws(()=>directMerchantAgreement(actorId,session),{status:401});
+  await assert.rejects(requestMerchantOwnerDocument({query:new URLSearchParams({agreement:storeId}),actorId,method:"GET",signal:signal()}),{code:"OWNER_UNAVAILABLE"});
 });

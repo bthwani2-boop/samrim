@@ -39,7 +39,7 @@ export type { MerchantRegistrationChoice, MerchantRegistrationOptions, MerchantR
 export { confirmMerchantRegistrationResult, isMerchantRegistrationRejection, merchantRegistrationOptionsByteLimit, parseMerchantRegistrationOptions, parseMerchantRegistrationReceipt, parseMerchantRegistrationResult, prepareMerchantStoreRegistration, readMerchantRegistrationOptions, readMerchantRegistrationReceipt, registerMerchantStore, validMerchantRegistrationOperationID, validMerchantStoreRegistration } from "./merchant-registration.ts";
 // DSH-owned Merchant standing contract and transport.
 export type { MerchantDSHStanding, MerchantOwnedStore } from "./merchant-standing.ts";
-export { MerchantStandingError, readMerchantDSHStanding, standingFrom } from "./merchant-standing.ts";
+export { MerchantStandingError, readBrowserMerchantDSHStanding, readMerchantDSHStanding, standingFrom } from "./merchant-standing.ts";
 export type { NotificationItem, NotificationKind, NotificationPage, NotificationReadReceipt } from "./notifications.ts";
 export { createBrowserActorNotifications, isNotificationId, listActorNotifications, markActorNotificationRead, parseNotificationPage, parseNotificationReadReceipt } from "./notifications.ts";
 export type {

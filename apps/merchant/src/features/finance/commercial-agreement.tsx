@@ -5,15 +5,15 @@ import { useLayoutEffect, useMemo, useState, useSyncExternalStore } from "react"
 import { Platform, Pressable, Text, TextInput, View } from "react-native";
 import MerchantCapabilityScreen from "../../components/merchant-capability-screen";
 import { withNativeMerchantSession } from "../access/admission-transport";
-import type { MerchantWorkspaceAccess } from "../access/entry-access";
-import { requestMerchantOwnerDocument } from "../access/merchant-owner-web.ts";
+import type { MerchantSession, MerchantWorkspaceAccess } from "../access/entry-access";
+import { directMerchantAgreement, requestMerchantOwnerDocument, usesDirectMerchantSession } from "../access/merchant-owner-web.ts";
 import { merchantNativeWalletOrigin } from "../access/owner-configuration";
 import { createCommercialAgreementController } from "./commercial-agreement-controller";
 import { submitMerchantAgreementDecision } from "./commercial-agreement-decision";
 
 /** WLT is the only agreement owner; use the current Merchant session and
  * never project a proposal as activation or as a financial grant. */
-async function readMerchantCommercialAgreement(actorId: string, storeId: string, signal: AbortSignal): Promise<CommercialAgreementReview> {
+async function readMerchantCommercialAgreement(actorId: string, storeId: string, signal: AbortSignal, session?: MerchantSession): Promise<CommercialAgreementReview> {
   if (!actorId || !isPublicId(storeId)) throw new WltReadError(400);
   signal.throwIfAborted();
   if (Platform.OS !== "web") {
@@ -21,6 +21,9 @@ async function readMerchantCommercialAgreement(actorId: string, storeId: string,
     if (!origin) throw new WltReadError(503);
     return withNativeMerchantSession(signal, bearer =>
       readOwnedMerchantCommercialAgreementReview(origin, bearer, storeId, signal), actorId);
+  }
+  if (usesDirectMerchantSession()) {
+    return directMerchantAgreement(actorId, session).review(storeId, signal);
   }
   let document: Record<string, unknown>;
   try {
@@ -119,5 +122,5 @@ function AgreementDetails({ access, actorId, storeId }: { access: MerchantWorksp
 
 export default function CommercialAgreement({ access, actorId = "", storeId = "" }: { access?: MerchantWorkspaceAccess; actorId?: string; storeId?: string } = {}) {
   if (!access || !actorId || !storeId) return <MerchantCapabilityScreen title="الاتفاقية المالية" message="اختر متجرًا من مساحة التاجر للتحقق من صلاحيتك." />;
-  return <AgreementDetails key={JSON.stringify([actorId, storeId])} access={access} actorId={actorId} storeId={storeId} />;
+  return <AgreementDetails key={JSON.stringify([actorId, access.getSnapshot().session?.familyId, storeId])} access={access} actorId={actorId} storeId={storeId} />;
 }
