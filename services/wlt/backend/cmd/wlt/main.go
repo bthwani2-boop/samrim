@@ -21,6 +21,7 @@ import (
 type servingConfiguration struct {
 	address, databaseURL, identityOrigin, dshOrigin string
 	containerMode                                   bool
+	browserOrigins                                  string
 }
 
 // Resolve one mode before accepting any database or peer configuration.
@@ -31,6 +32,7 @@ func admitServingConfiguration(getenv func(string) string) (servingConfiguration
 		databaseURL:    getenv("WLT_DATABASE_URL"),
 		identityOrigin: getenv("WLT_IDENTITY_ORIGIN"),
 		dshOrigin:      getenv("WLT_DSH_ORIGIN"),
+		browserOrigins: getenv("WLT_BROWSER_ORIGINS"),
 	}
 	denied := errors.New("WLT requires an explicit isolated local or container configuration")
 	if getenv("BTHWANI_ISOLATED_TEST_MODE") != "true" {
@@ -79,7 +81,7 @@ func validPort(port string) bool {
 // The canonical constructor validates peer origins without I/O.
 // Construct the handler before querying the database admission contract.
 func (c servingConfiguration) handler(db *sql.DB) (http.Handler, error) {
-	return wallet.NewHandler(db, c.identityOrigin, c.dshOrigin, c.containerMode, developmentHealth(db, c.identityOrigin, c.dshOrigin))
+	return wallet.NewHandler(db, c.identityOrigin, c.dshOrigin, c.containerMode, developmentHealth(db, c.identityOrigin, c.dshOrigin), c.browserOrigins)
 }
 
 func checkDatabase(ctx context.Context, db *sql.DB) error {

@@ -1341,7 +1341,7 @@ func TestAllProtectedWalletRoutesEmitCanonicalAuthenticationChallenge(t *testing
 		return AgreementProposalReceipt{}, ErrAgreementUnauthorized
 	}
 	mountAgreementCommandRoutes(mux, deniedDecision, deniedDecision, deniedProposal)
-	handler := canonicalWalletPaths(mux)
+	handler := walletTransport(mux, nil)
 	for _, route := range []struct{ method, path, body string }{
 		{http.MethodGet, "/v1/wallets/me", ""},
 		{http.MethodGet, "/v1/captains/me/personal-funding", ""},

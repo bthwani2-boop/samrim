@@ -27,7 +27,7 @@ func newHandlerWithHistory(origin string, balance balanceReader, history history
 	if err != nil {
 		return nil, err
 	}
-	return canonicalWalletPaths(mux), nil
+	return walletTransport(mux, nil), nil
 }
 
 func newHandlerWithHistoryMode(origin string, balance balanceReader, history historyReader, agreement agreementReader, allocation allocationReader, captainFunding captainFundingReader, containerMode bool, dshOrigin ...string) (*http.ServeMux, error) {
@@ -45,9 +45,9 @@ func newHandlerWithHistoryMode(origin string, balance balanceReader, history his
 	}
 	mux := http.NewServeMux()
 	peers := agreementPeers{identity: identity, dshOrigin: dsh, merchantEndpoint: merchantEndpoint, containerMode: containerMode}
-	mux.HandleFunc("/v1/merchants/stores/{storeID}/commercial-agreement", agreementReadHandler(peers, merchantStage, agreement))
-	mux.HandleFunc("/v1/operators/stores/{storeID}/commercial-agreement", agreementReadHandler(peers, financeStage, agreement))
-	mux.HandleFunc("/v1/wallets/me", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /v1/merchants/stores/{storeID}/commercial-agreement", agreementReadHandler(peers, merchantStage, agreement))
+	mux.HandleFunc("GET /v1/operators/stores/{storeID}/commercial-agreement", agreementReadHandler(peers, financeStage, agreement))
+	mux.HandleFunc("GET /v1/wallets/me", func(w http.ResponseWriter, r *http.Request) {
 		serveAuthorizedRead(w, r, identity.read, func(ctx context.Context, actorID string) (any, error) {
 			value, err := balance(ctx, actorID)
 			if err != nil {
@@ -66,7 +66,7 @@ func newHandlerWithHistoryMode(origin string, balance balanceReader, history his
 			}{actorID, "YER", value.Posted, value.Available}, nil
 		}, false)
 	})
-	mux.HandleFunc("/v1/captains/me/personal-funding", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /v1/captains/me/personal-funding", func(w http.ResponseWriter, r *http.Request) {
 		verify := func(ctx context.Context, auth string) (principal, int) {
 			return identity.readRole(ctx, auth, "captain")
 		}
@@ -95,7 +95,7 @@ func newHandlerWithHistoryMode(origin string, balance balanceReader, history his
 		verify := func(ctx context.Context, auth string) (principal, int) {
 			return identity.readRole(ctx, auth, scope.role)
 		}
-		mux.HandleFunc(scope.path, func(w http.ResponseWriter, r *http.Request) {
+		mux.HandleFunc("GET "+scope.path, func(w http.ResponseWriter, r *http.Request) {
 			if r.Method == http.MethodGet {
 				if r.URL.ForceQuery {
 					failure(w, http.StatusBadRequest, "INVALID_REQUEST")
@@ -124,7 +124,7 @@ func newHandlerWithHistoryMode(origin string, balance balanceReader, history his
 			serveAuthorizedRead(w, r, verify, nil, false)
 		})
 	}
-	mux.HandleFunc("/v1/wallets/me/order-payment-allocations/{checkoutID}", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /v1/wallets/me/order-payment-allocations/{checkoutID}", func(w http.ResponseWriter, r *http.Request) {
 		checkout := r.PathValue("checkoutID")
 		if !fundingIDPattern.MatchString(checkout) {
 			failure(w, http.StatusBadRequest, "INVALID_REQUEST")
@@ -145,18 +145,6 @@ func newHandlerWithHistoryMode(origin string, balance balanceReader, history his
 		}, false)
 	})
 	return mux, nil
-}
-
-// Native net/http owns transfer decoding. The WLT contract admits no
-// representation controls or authority-bearing facts in request trailers.
-func canonicalWalletPaths(mux *http.ServeMux) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.RawPath != "" || path.Clean(r.URL.Path) != r.URL.Path {
-			failure(w, http.StatusBadRequest, "INVALID_REQUEST")
-			return
-		}
-		mux.ServeHTTP(w, r)
-	})
 }
 
 func admitsWalletEnvelope(r *http.Request, allowCursor bool) bool {

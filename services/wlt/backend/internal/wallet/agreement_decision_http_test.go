@@ -147,7 +147,7 @@ func TestAgreementDecisionCancellationAndReadOnlyBoundary(t *testing.T) {
 	if rec.Code != 404 {
 		t.Fatalf("decision exposed by read-only owner %d", rec.Code)
 	}
-	if handler, err := NewHandler(nil, "http://127.0.0.1:1", "http://127.0.0.1:2", false, nil); err == nil || handler != nil {
+	if handler, err := NewHandler(nil, "http://127.0.0.1:1", "http://127.0.0.1:2", false, nil, ""); err == nil || handler != nil {
 		t.Fatal("missing runtime principal accepted")
 	}
 }
@@ -171,7 +171,7 @@ func TestAgreementCommandPeerAdmission(t *testing.T) {
 		{"origin suffix", "http://identity:3302", "http://dsh:8080/", true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			handler, err := NewHandler(new(sql.DB), tc.identity, tc.dsh, tc.container, nil)
+			handler, err := NewHandler(new(sql.DB), tc.identity, tc.dsh, tc.container, nil, "")
 			if (err == nil && handler != nil) != tc.admitted {
 				t.Fatalf("admitted=%t want=%t err=%v", err == nil && handler != nil, tc.admitted, err)
 			}
@@ -187,7 +187,7 @@ func TestAgreementCommandPeerAdmission(t *testing.T) {
 }
 
 func TestIsolatedServingReadsAndCommands(t *testing.T) {
-	handler, err := NewHandler(new(sql.DB), "http://127.0.0.1:3302", "http://127.0.0.1:8080", false, nil)
+	handler, err := NewHandler(new(sql.DB), "http://127.0.0.1:3302", "http://127.0.0.1:8080", false, nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -223,5 +223,5 @@ func agreementCommandRoutes(merchant, finance agreementDecisionExecutor, propose
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		failure(w, http.StatusBadRequest, "INVALID_REQUEST")
 	})
-	return canonicalWalletPaths(mux)
+	return walletTransport(mux, nil)
 }

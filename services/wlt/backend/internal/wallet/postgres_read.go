@@ -82,7 +82,11 @@ func validFinancialInstant(at time.Time) bool {
 // NewHandler mounts one canonical read/write serving mux in either isolated mode.
 // The entrypoint supplies the existing readiness callback; its database
 // admission remains independent of financial authorization.
-func NewHandler(db *sql.DB, identityOrigin, dshOrigin string, containerMode bool, health http.HandlerFunc) (http.Handler, error) {
+func NewHandler(db *sql.DB, identityOrigin, dshOrigin string, containerMode bool, health http.HandlerFunc, browserOrigins string) (http.Handler, error) {
+	origins, err := parseBrowserOrigins(browserOrigins)
+	if err != nil {
+		return nil, err
+	}
 	peers, err := newAgreementPeers(identityOrigin, dshOrigin, containerMode)
 	if err != nil {
 		return nil, err
@@ -103,7 +107,7 @@ func NewHandler(db *sql.DB, identityOrigin, dshOrigin string, containerMode bool
 		},
 	)
 	if health != nil {
-		mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
+		mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
 			if r.Method != http.MethodGet {
 				w.Header().Set("Allow", "GET")
 				failure(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED")
@@ -116,7 +120,7 @@ func NewHandler(db *sql.DB, identityOrigin, dshOrigin string, containerMode bool
 			health(w, r)
 		})
 	}
-	return canonicalWalletPaths(mux), nil
+	return walletTransport(mux, origins), nil
 }
 
 // The projection and its catalog admission use one actual PostgreSQL
