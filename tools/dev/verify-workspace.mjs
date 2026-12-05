@@ -155,7 +155,6 @@ export function verifyWorkspace(base = root, { strict = false } = {}) {
   const node = source.read(".node-version").trim();
   const go = source.read(".go-version").trim();
   assert.ok(stable.test(node) && stable.test(go), "Exact runtime pins required");
-  assert.equal(source.read(".nvmrc").trim(), node, "Node pin aliases differ");
   assert.equal(process.version, "v" + node, "Active Node pin mismatch");
   const manifest = source.json("package.json");
   assert.equal(manifest.private, true);
@@ -173,7 +172,7 @@ export function verifyWorkspace(base = root, { strict = false } = {}) {
   assert.ok(!manifest.dependencies?.nx, "Nx is a development tool");
   for (const name of ["knip.jsonc", ".editorconfig", ".gitattributes", "tools/mobile/define-bthwani-expo-app.cjs",
     "docs/README.md", "pnpm-workspace.yaml", "pnpm-lock.yaml"]) source.read(name);
-  for (const name of ["docs/journeys", "docs/reference/README.md", "contracts", "go.work",
+  for (const name of [".nvmrc", "docs/journeys", "docs/reference/README.md", "contracts", "go.work",
     "apps/app-client", "apps/app-partner", "apps/app-captain", "tools/mobile/create-bthwani-metro-config.cjs"])
     assert.ok(!lstatSync(join(base, name), { throwIfNoEntry: false }), "Retired path: " + name);
   const ts = source.json("tsconfig.base.json");

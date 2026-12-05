@@ -16,7 +16,7 @@ For a required application use `pnpm --dir apps/customer dev` (replace `customer
 
 ## Pinned toolchain and verification
 
-Runtime pins belong to .node-version, .nvmrc, .go-version, package.json and the frozen pnpm lock. Check the actual executable and use the existing tasks:
+The exact Node release belongs to .node-version; .go-version, package.json and the frozen pnpm lock own their respective pins. If using a local version manager, pass the version from .node-version explicitly instead of adding a second pin file. Check the actual executable and use the existing tasks:
 
     node -p 'process.execPath + " " + process.version'
     node tools/dev/verify-workspace.mjs --require-exact-toolchain

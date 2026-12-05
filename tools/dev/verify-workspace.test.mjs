@@ -123,7 +123,7 @@ function workspaceFixture(t, omitted = "") {
     mkdirSync(dirname(join(base, name)), { recursive: true });
     copyFileSync(join(root, name), join(base, name));
   }
-  for (const name of [".node-version", ".nvmrc", ".go-version", ".gitignore", ".editorconfig", ".gitattributes",
+  for (const name of [".node-version", ".go-version", ".gitignore", ".editorconfig", ".gitattributes",
     "package.json", "pnpm-workspace.yaml", "pnpm-lock.yaml", "nx.json", "tsconfig.base.json", "biome.json", "knip.jsonc",
     "tools/mobile/define-bthwani-expo-app.cjs", "docs/README.md"]) copy(name);
   for (const name of readdirSync(join(root, "patches"))) copy("patches/" + name);
@@ -141,6 +141,12 @@ function workspaceFixture(t, omitted = "") {
   git(base, "add", ".gitignore");
   return base;
 }
+
+test("exact Node pin rejects a recreated duplicate version source", t => {
+  const base = workspaceFixture(t);
+  put(base, ".nvmrc", readFileSync(join(base, ".node-version")));
+  assert.throws(() => verifyWorkspace(base), /Retired path: .nvmrc/);
+});
 
 test("local Nx admission rejects telemetry, cloud connection and custom runner configuration", t => {
   const base = workspaceFixture(t);

@@ -20,7 +20,7 @@ This file owns repository placement, not business policy, execution permission o
 | specs/ | Project-owned derived specifications, plans, tasks and applicable evidence |
 | .github/ | Native CI, security and integration configuration |
 | package.json, pnpm-workspace.yaml, pnpm-lock.yaml, nx.json | Single workspace dependency and native task graph |
-| .node-version, .nvmrc, .go-version | Executable runtime pins |
+| .node-version, .go-version | Single exact runtime pin per tool |
 | tsconfig.base.json, biome.json, knip.jsonc, .editorconfig, .gitattributes, .gitignore | Shared type, lint, dependency discovery, encoding and exclusion configuration |
 | services/{identity,dsh,wlt}/ | Three canonical business-service source owners |
 | apps/{customer,merchant,captain,control-panel}/ | Four actor presentation hosts; control-panel is Operator |
