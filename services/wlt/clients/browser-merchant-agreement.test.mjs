@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createBrowserMerchantAgreement } from "./isolated-agreement-command.ts";
+import { createBrowserFinanceAgreement, createBrowserMerchantAgreement, prepareFinanceAgreementProposal } from "./isolated-agreement-command.ts";
 import { readBrowserOwner, requestIsolatedAgreementCommand } from "./transport.ts";
 
 const identity = "http://identity.bthwani.localhost:3211";
@@ -17,11 +17,11 @@ const command = { version: 1, proposalOperationId: "proposal-001", operationId: 
 const receipt = { storeId, version: 1, proposalOperationId: "proposal-001", operationId: "decision-001", state: "RECORDED" };
 const json = (value, status = 200, headers = {}) => Response.json(value, { status, headers: { "Cache-Control": "no-store", ...headers } });
 
-function setup(t) {
+function setup(t, role = "merchant") {
   const old = Object.getOwnPropertyDescriptor(globalThis, "location");
-  Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: "http://merchant.bthwani.localhost:8082" } });
+  Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: role === "operator" ? "http://localhost:13000" : "http://merchant.bthwani.localhost:8082" } });
   t.after(() => old ? Object.defineProperty(globalThis, "location", old) : Reflect.deleteProperty(globalThis, "location"));
-  return { actorId, role: "merchant", familyId, sessionExpiresAt: new Date(Date.now() + 60000).toISOString() };
+  return { actorId: role === "operator" ? "operator-a" : actorId, role, familyId, sessionExpiresAt: new Date(Date.now() + 60000).toISOString() };
 }
 
 test("Merchant browser uses exact grants, same immutable decision and current family", async t => {
@@ -86,4 +86,99 @@ test("Merchant browser rejects unauthorized route and native token before financ
   await assert.rejects(requestIsolatedAgreementCommand(wlt, grant, "/v1/operators/stores/store-a/commercial-agreement/decisions", JSON.stringify(command), signal(), "merchant"), { status: 403 });
   await assert.rejects(readBrowserOwner(wlt, grant, "merchant", "/v1/wallets/me", signal()), { status: 403 });
   await assert.rejects(createBrowserMerchantAgreement(identity, "http://127.0.0.1:3213", setup(t)).decide(storeId, command, signal(), () => true), { outcome: "NOT_SENT" });
+});
+
+test("Finance browser uses the same owner agreement engine for review, proposal and decision", async t => {
+  const session = setup(t, "operator");
+  const operator = session.actorId;
+  const route = "/v1/operators/stores/store-a/commercial-agreement";
+  const proposal = {
+    expectedVersion: 0, operationId: "proposal-0001", feeModel: "COMMISSION", collector: "STORE_MANAGED",
+    commissionBasisPoints: 150, fulfillmentModes: ["CUSTOMER_PICKUP"],
+    proposedEffectiveAt: "2027-01-01T00:00:00Z", reason: "propose",
+  };
+  const decision = { ...command, proposalOperationId: proposal.operationId, decision: "FINANCE_APPROVED" };
+  const proposed = { storeId, version: 1, operationId: proposal.operationId, state: "RECORDED" };
+  const decided = { ...receipt, proposalOperationId: proposal.operationId };
+  const prepared = prepareFinanceAgreementProposal(proposal);
+  assert.ok(Object.isFrozen(prepared) && Object.isFrozen(prepared.fulfillmentModes));
+  let currentFamily = familyId, mode = "normal", allowed = true;
+  const operations = [], writes = [];
+  t.mock.method(globalThis, "fetch", async (raw, init) => {
+    const url = String(raw);
+    if (url === identity + "/v1/browser/sessions/current") {
+      assert.equal(init.credentials, "include");
+      return json({ enabled: true, renewalRequired: false, session: {
+        actorId: operator, role: "operator", sessionExpiresAt: session.sessionExpiresAt,
+      }, familyId: currentFamily });
+    }
+    if (url === identity + "/v1/browser/sessions/owner-grant") {
+      const operation = init.headers["X-Bthwani-Owner-Operation"];
+      operations.push(operation);
+      assert.equal(init.headers["X-Session-Context"], "operator:" + operator + ":" + familyId);
+      if (mode === "denied") return json({ error: "FORBIDDEN" }, 403);
+      if (mode === "withdraw") allowed = false;
+      return json({ grant, expiresAt: new Date(Date.now() + 15000).toISOString() });
+    }
+    assert.equal(init.credentials, "omit");
+    assert.equal(init.headers.Authorization, "Bearer " + grant);
+    assert.equal(init.redirect, "error");
+    if (url === wlt + route) {
+      assert.equal(init.method, "GET");
+      if (mode === "replace-read") {
+        currentFamily = replacement;
+        return json({ error: "FORBIDDEN" }, 403);
+      }
+      return json({ storeId, proposal: null });
+    }
+    assert.equal(init.method, "POST");
+    assert.ok([wlt + route + "/proposals", wlt + route + "/decisions"].includes(url));
+    writes.push(JSON.parse(init.body));
+    if (mode === "lost") throw Error("response lost");
+    if (mode === "replace-write") currentFamily = replacement;
+    if (mode === "conflict") return json({ error: url.endsWith("proposals") ? "PROPOSAL_CONFLICT" : "DECISION_CONFLICT" }, 409);
+    return json({ ...(url.endsWith("proposals") ? proposed : decided), state: mode === "retry" ? "REPLAYED" : "RECORDED" });
+  });
+  const owner = createBrowserFinanceAgreement(identity, wlt, session);
+  assert.deepEqual(await owner.review(storeId, signal()), { storeId, proposal: null });
+  const propose = () => owner.propose(storeId, proposal, signal(), () => allowed);
+  const decide = () => owner.decide(storeId, decision, signal(), () => allowed);
+  assert.deepEqual(await propose(), proposed);
+  assert.deepEqual(await decide(), decided);
+  mode = "lost";
+  await assert.rejects(propose(), { outcome: "UNCONFIRMED" });
+  mode = "retry";
+  assert.equal((await propose()).state, "REPLAYED");
+  assert.deepEqual(writes, [proposal, decision, proposal, proposal]);
+  mode = "conflict";
+  await assert.rejects(propose(), { outcome: "REJECTED", status: 409 });
+  await assert.rejects(decide(), { outcome: "REJECTED", status: 409 });
+  mode = "denied";
+  await assert.rejects(propose(), { outcome: "NOT_SENT" });
+  mode = "withdraw";
+  await assert.rejects(decide(), { outcome: "NOT_SENT" });
+  assert.equal(writes.length, 6);
+  allowed = true;
+  mode = "replace-write";
+  await assert.rejects(decide(), { outcome: "UNCONFIRMED" });
+  const sent = writes.length;
+  await assert.rejects(decide(), { outcome: "NOT_SENT" });
+  assert.equal(writes.length, sent);
+  currentFamily = familyId;
+  mode = "replace-read";
+  await assert.rejects(owner.review(storeId, signal()), { code: "SESSION_CONTEXT_CHANGED" });
+  assert.deepEqual(operations.slice(0,3), ["getOperatorCommercialAgreementReview", "recordIsolatedFinanceAgreementProposal", "recordIsolatedFinanceAgreementDecision"]);
+});
+
+test("Finance browser rejects unrelated routes, wrong roles and native credentials", async t => {
+  const session = setup(t, "operator");
+  t.mock.method(globalThis, "fetch", async () => assert.fail("invalid Finance request dispatched"));
+  const route = "/v1/operators/stores/store-a/commercial-agreement";
+  await assert.rejects(requestIsolatedAgreementCommand(wlt, native, route + "/decisions", JSON.stringify(command), signal(), "operator"), { status: 401 });
+  await assert.rejects(requestIsolatedAgreementCommand(wlt, grant, path + "/decisions", JSON.stringify(command), signal(), "operator"), { status: 403 });
+  await assert.rejects(readBrowserOwner(wlt, grant, "operator", "/v1/wallets/me", signal()), { status: 403 });
+  assert.throws(() => createBrowserFinanceAgreement(identity, wlt, {...session, role: "merchant"}), { status: 401 });
+  await assert.rejects(createBrowserFinanceAgreement(identity, wlt, session).decide(storeId, command, signal(), () => true), { outcome: "NOT_SENT", status: 400 });
+  globalThis.location.origin = "http://localhost:13001";
+  await assert.rejects(createBrowserFinanceAgreement(identity, wlt, session).review(storeId, signal()), { status: 503 });
 });

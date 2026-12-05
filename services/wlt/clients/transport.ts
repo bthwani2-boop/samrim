@@ -53,8 +53,8 @@ export function admitAgreementCommandConnection(origin: unknown, bearer: unknown
   throw new WltReadError(503);
 }
 
-export function browserWalletOriginAdmitted(origin: unknown, role: "customer" | "captain" | "merchant"): boolean {
-  if (role !== "customer" && role !== "captain" && role !== "merchant") return false;
+export function browserWalletOriginAdmitted(origin: unknown, role: "customer" | "captain" | "merchant" | "operator"): boolean {
+  if (role !== "customer" && role !== "captain" && role !== "merchant" && role !== "operator") return false;
   function isolated(value: unknown, host: string): boolean {
     if (typeof value !== "string") return false;
     try {
@@ -63,10 +63,12 @@ export function browserWalletOriginAdmitted(origin: unknown, role: "customer" | 
         /^[1-9][0-9]{0,4}$/.test(url.port) && Number(url.port) <= 65535;
     } catch { return false; }
   }
-  return isolated(globalThis.location?.origin, role + ".bthwani.localhost") && isolated(origin, "wlt.bthwani.localhost");
+  const caller = role === "operator" ? globalThis.location?.origin === "http://localhost:13000"
+    : isolated(globalThis.location?.origin, role + ".bthwani.localhost");
+  return caller && isolated(origin, "wlt.bthwani.localhost");
 }
 
-function admitBrowserConnection(origin: unknown, grant: unknown, method: "GET" | "POST", path: string, role: "customer" | "captain" | "merchant") {
+function admitBrowserConnection(origin: unknown, grant: unknown, method: "GET" | "POST", path: string, role: "customer" | "captain" | "merchant" | "operator") {
   if (typeof origin !== "string" || !browserWalletOriginAdmitted(origin, role)) throw new WltReadError(503);
   const checkout = path.split("/").at(-1);
   const customer = path === wltOperations.getCurrentCustomerWalletBalance.path ||
@@ -78,13 +80,19 @@ function admitBrowserConnection(origin: unknown, grant: unknown, method: "GET" |
   const merchant = isPublicId(store) && (method === "GET"
     ? path === wltOperations.getOwnedMerchantCommercialAgreementReview.path.replace("{storeID}", store)
     : path === wltOperations.recordIsolatedMerchantAgreementDecision.path.replace("{storeID}", store));
-  if (!(role === "merchant" ? merchant : method === "GET" && (role === "customer" ? customer : captain))) throw new WltReadError(403);
+  const finance = isPublicId(store) && (method === "GET"
+    ? path === wltOperations.getOperatorCommercialAgreementReview.path.replace("{storeID}", store)
+    : path === wltOperations.recordIsolatedFinanceAgreementProposal.path.replace("{storeID}", store) ||
+      path === wltOperations.recordIsolatedFinanceAgreementDecision.path.replace("{storeID}", store));
+  const admitted = role === "operator" ? finance : role === "merchant" ? merchant
+    : method === "GET" && (role === "customer" ? customer : captain);
+  if (!admitted) throw new WltReadError(403);
   if (typeof grant !== "string" || grant.length !== 91 || !/^[A-Za-z0-9_-]{90}[AEIMQUYcgkosw048]$/.test(grant)) throw new WltReadError(401);
   return { root: new URL(origin), token: grant };
 }
 
 function admitRequest(origin: unknown, bearer: unknown, method: "GET" | "POST", path: unknown,
-  cursor?: string, body?: string, browserRole?: "customer" | "captain" | "merchant") {
+  cursor?: string, body?: string, browserRole?: "customer" | "captain" | "merchant" | "operator") {
   if (typeof path !== "string" || (method !== "GET" && method !== "POST")) throw new WltReadError(503);
   const { root, token } = browserRole !== undefined
     ? admitBrowserConnection(origin, bearer, method, path, browserRole)
@@ -179,7 +187,7 @@ export async function readOwner(origin: string, bearer: string, method: "GET", p
   return readAdmittedOwner(admitRequest(origin, bearer, "GET", path, cursor), signal);
 }
 
-export async function readBrowserOwner(origin: string, grant: string, role: "customer" | "captain" | "merchant",
+export async function readBrowserOwner(origin: string, grant: string, role: "customer" | "captain" | "merchant" | "operator",
   path: string, signal: AbortSignal, cursor?: string): Promise<unknown> {
   return readAdmittedOwner(admitRequest(origin, grant, "GET", path, cursor, undefined, role), signal);
 }
@@ -201,7 +209,7 @@ async function readAdmittedOwner({ url, token, maxBytes }: ReturnType<typeof adm
 // Only generated authenticated development agreement commands are admitted.
 // No command is retried by the transport; no activation is implied.
 export async function requestIsolatedAgreementCommand(origin: string, bearer: string, path: string,
-  body: string, signal: AbortSignal, browserRole?: "merchant"): Promise<{ status: number; value: unknown }> {
+  body: string, signal: AbortSignal, browserRole?: "merchant" | "operator"): Promise<{ status: number; value: unknown }> {
   const { url, token, maxBytes } = admitRequest(origin, bearer, "POST", path, undefined, body, browserRole);
   return exchangeOwner(url, token, "POST", signal, maxBytes, commandStatuses, body);
 }

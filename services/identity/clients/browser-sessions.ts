@@ -145,13 +145,14 @@ export function createBrowserIdentitySession(baseUrl: string, role: BrowserIdent
       });
     },
     async requestCode(phone: string, signal: AbortSignal): Promise<string> {
-      if (typeof phone !== "string" || normalizeYemeniMobile(phone) !== phone) throw invalidRequest();
+      if (role === "operator" || typeof phone !== "string" || normalizeYemeniMobile(phone) !== phone) throw invalidRequest();
       return serial(signal, async () => {
         await requireGuest(signal);
         return mutate(signal, () => issueCustomerPhoneChallenge(baseUrl, phone));
       });
     },
     async verify(ticket: string, code: string, signal: AbortSignal): Promise<BrowserIdentitySession> {
+      if (role === "operator") throw invalidRequest();
       validatePhoneProof(ticket, code);
       return serial(signal, async () => {
         await requireGuest(signal);

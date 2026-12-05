@@ -45,6 +45,10 @@ const browserOwnerOperations = {
   setCurrentCustomerFavoriteStore: ["customer"],
   getCurrentCaptainStanding: ["captain"],
   listCurrentMerchantStores: ["merchant"],
+  getOperatorStoreFinancialStanding: ["operator"],
+  getOperatorCommercialAgreementReview: ["operator"],
+  recordIsolatedFinanceAgreementProposal: ["operator"],
+  recordIsolatedFinanceAgreementDecision: ["operator"],
   getOwnedMerchantCommercialAgreementReview: ["merchant"],
   recordIsolatedMerchantAgreementDecision: ["merchant"],
   getCurrentCustomerWalletBalance: ["customer"],
@@ -54,7 +58,7 @@ const browserOwnerOperations = {
   listCurrentCaptainPersonalFundingTransactions: ["captain"],
   listCurrentActorNotifications: ["customer", "captain"],
   markCurrentActorNotificationRead: ["customer", "captain"],
-} as const satisfies Record<string, readonly ("customer" | "captain" | "merchant")[]>;
+} as const satisfies Record<string, readonly IdentityRole[]>;
 export type BrowserOwnerOperation = keyof typeof browserOwnerOperations;
 export function browserOwnerOperationAdmits(value: unknown, role: BrowserIdentityRole): boolean {
   if (typeof value !== "string" || !Object.hasOwn(browserOwnerOperations, value)) return false;
@@ -62,7 +66,7 @@ export function browserOwnerOperationAdmits(value: unknown, role: BrowserIdentit
   return allowed.includes(role);
 }
 
-export type BrowserIdentityRole = Exclude<IdentityRole, "operator">;
+export type BrowserIdentityRole = IdentityRole;
 type RequestScope = Readonly<{
   signal: AbortSignal;
   caller: AbortSignal | undefined;
@@ -146,25 +150,28 @@ function confirmedOwnerError(path: string, method: Method, status: number, value
   }
 }
 
-/** The isolated browser topology uses distinct role and owner hosts.
+function exactIsolatedHttpOrigin(raw: unknown): URL | null {
+  if (typeof raw !== "string") return null;
+  try {
+    const parsed = new URL(raw);
+    return raw === parsed.origin && parsed.protocol === "http:" && Number(parsed.port) > 0 ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The isolated phone browser topology uses distinct role and owner hosts.
  * These origins never admit native credential storage or bearer transport.
  */
 export function isolatedRoleBrowserOrigins(
   rawBrowser: unknown, rawIdentity: unknown,
 ): Readonly<{ browser: string; identity: string }> | null {
-  if (typeof rawBrowser !== "string" || typeof rawIdentity !== "string") return null;
-  try {
-    const browser = new URL(rawBrowser);
-    const identity = new URL(rawIdentity);
-    const exact = (raw: string, parsed: URL) =>
-      raw === parsed.origin && parsed.protocol === "http:" && Number(parsed.port) > 0;
-    if (!exact(rawBrowser, browser) || !exact(rawIdentity, identity) ||
-        !["customer.bthwani.localhost", "merchant.bthwani.localhost", "captain.bthwani.localhost"].includes(browser.hostname) ||
-        identity.hostname !== "identity.bthwani.localhost" || browser.port === identity.port) return null;
-    return { browser: rawBrowser, identity: rawIdentity };
-  } catch {
-    return null;
-  }
+  const browser = exactIsolatedHttpOrigin(rawBrowser);
+  const identity = exactIsolatedHttpOrigin(rawIdentity);
+  if (!browser || !identity ||
+      !["customer.bthwani.localhost", "merchant.bthwani.localhost", "captain.bthwani.localhost"].includes(browser.hostname) ||
+      identity.hostname !== "identity.bthwani.localhost" || browser.port === identity.port) return null;
+  return { browser: browser.origin, identity: identity.origin };
 }
 
 function endpoint(origin: string, path: string, method: Method, bearer: string | null): URL {
@@ -409,6 +416,13 @@ export async function ownerRequest(
 }
 
 export function browserRoleOrigin(baseUrl: string, role: BrowserIdentityRole): string | null {
+  // Preserve the original Operator relying-party origin. This SDK boundary
+  // cannot issue a session; Identity must independently admit its cookies.
+  if (role === "operator") {
+    if (globalThis.location?.origin !== "http://localhost:13000") return null;
+    const owner = exactIsolatedHttpOrigin(baseUrl);
+    return owner?.hostname === "identity.bthwani.localhost" && owner.port !== "13000" ? owner.origin : null;
+  }
   if (role !== "customer" && role !== "merchant" && role !== "captain") return null;
   const origins = isolatedRoleBrowserOrigins(globalThis.location?.origin, baseUrl);
   return origins && new URL(origins.browser).hostname === role + ".bthwani.localhost" ? origins.identity : null;
@@ -428,7 +442,8 @@ export function browserSessionOwnerRequest(
       operation !== "issueBrowserOwnerGrant") {
     throw new IdentityClientError(400, "INVALID_REQUEST");
   }
-  if ((payload !== undefined) !== (operation === "verifyBrowserPhoneSession") ||
+  if ((role === "operator" && operation === "verifyBrowserPhoneSession") ||
+      (payload !== undefined) !== (operation === "verifyBrowserPhoneSession") ||
       (sessionContext !== undefined && operation !== "renewBrowserSession" && operation !== "revokeBrowserSession" &&
         operation !== "issueBrowserOwnerGrant") ||
       (operation === "issueBrowserOwnerGrant" && (sessionContext === undefined || !browserOwnerOperationAdmits(grantOperation, role)))) {
