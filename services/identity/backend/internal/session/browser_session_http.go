@@ -258,9 +258,20 @@ func (h *browserSessionHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	owner := h.phone.owner
 	if r.URL.Path == BrowserPhoneVerifyPath {
-		if credentials.access != nil || credentials.refresh != nil {
+		if credentials.refresh != nil {
 			phoneError(w, 409, "SIGN_OUT_REQUIRED")
 			return
+		}
+		if credentials.access != nil {
+			_, err := owner.observeBrowserSession(ctx, scope, credentials)
+			if err == nil {
+				phoneError(w, 409, "SIGN_OUT_REQUIRED")
+				return
+			}
+			if !errors.Is(err, ErrUnauthorized) {
+				browserFailure(w, err)
+				return
+			}
 		}
 		raw, ok := readJSONRequest(w, r, 512)
 		if !ok {
@@ -272,7 +283,7 @@ func (h *browserSessionHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			phoneError(w, 400, "INVALID_REQUEST")
 			return
 		}
-		rotation, _, err := h.phone.browserLogin(ctx, scope, proof, h.captain)
+		rotation, err := h.phone.browserLogin(ctx, scope, proof, h.captain)
 		if err != nil {
 			browserFailure(w, err)
 			return

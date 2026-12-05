@@ -2,6 +2,7 @@ package session
 
 import (
 	"bytes"
+	"database/sql"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -107,24 +108,28 @@ func TestBrowserCredentialPurpose(t *testing.T) {
 }
 
 func testBrowserOwnerPostgres(t *testing.T) {
-	db, ctx, schema, _ := freshIdentityFixture(t, identityRefreshFixture)
+	db, ctx, schema, fixtureURL := freshIdentityFixture(t, identityRefreshFixture)
 	owner, err := NewPostgresReader(db, schema)
 	if err != nil {
 		t.Fatal(err)
 	}
 	key := bytes.Repeat([]byte{9}, 32)
-	phone := &customerPhoneHandler{owner: owner, key: key, browserOrigins: map[string]struct{}{browserTestOrigin: {}}}
+	const merchantOrigin = "http://merchant.bthwani.localhost:8082"
+	phone := &customerPhoneHandler{owner: owner, key: key, browserOrigins: map[string]struct{}{browserTestOrigin: {}, merchantOrigin: {}}}
 	h, err := NewBrowserSessionHandler(phone, nil, browserTestOwner)
 	if err != nil {
 		t.Fatal(err)
 	}
-	login := func(number string) ([]*http.Cookie, Principal) {
+	login := func(origin, number string, staleCookies ...*http.Cookie) ([]*http.Cookie, Principal) {
 		ticket, code, err := owner.issuePhoneChallenge(ctx, key, number)
 		if err != nil {
 			t.Fatal(err)
 		}
 		payload, _ := json.Marshal(map[string]string{"ticket": ticket, "code": code})
-		r := browserTestRequest("POST", BrowserPhoneVerifyPath, browserTestOrigin, string(payload))
+		r := browserTestRequest("POST", BrowserPhoneVerifyPath, origin, string(payload))
+		for _, cookie := range staleCookies {
+			r.AddCookie(cookie)
+		}
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, r)
 		if w.Code != 200 {
@@ -149,8 +154,30 @@ func testBrowserOwnerPostgres(t *testing.T) {
 		}
 		return cookies, *state.Session
 	}
-	first, p := login("+967770000011")
-	second, _ := login("+967770000012")
+	first, p := login(browserTestOrigin, "+967770000011")
+	second, _ := login(browserTestOrigin, "+967770000012")
+	_, merchant := login(merchantOrigin, "+967770000013")
+	_, resumed := login(merchantOrigin, "+967770000013")
+	if resumed.ActorID != merchant.ActorID || resumed.Role != "merchant" {
+		t.Fatal("merchant re-entry changed the actor or role")
+	}
+	readback, err := sql.Open("postgres", fixtureURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer readback.Close()
+	for _, check := range []struct {
+		actor, role string
+		count       int
+	}{{p.ActorID, "customer", 1}, {merchant.ActorID, "merchant", 2}} {
+		var accesses, families int
+		err := readback.QueryRowContext(ctx, "SELECT (SELECT count(*) FROM "+schema+".auth_sessions WHERE actor_id=$1), "+
+			"(SELECT count(*) FROM "+schema+".auth_session_families WHERE actor_id=$1 AND role=$2 AND revoked_at IS NULL)",
+			check.actor, check.role).Scan(&accesses, &families)
+		if err != nil || accesses != check.count || families != check.count {
+			t.Fatalf("%s issuance created unexpected access or family rows: access=%d families=%d error=%v", check.role, accesses, families, err)
+		}
+	}
 	request := func(method, path, expected string, cookies []*http.Cookie) *httptest.ResponseRecorder {
 		r := browserTestRequest(method, path, browserTestOrigin, "")
 		for _, c := range cookies {
@@ -182,6 +209,10 @@ func testBrowserOwnerPostgres(t *testing.T) {
 	if w.Code != 200 || !strings.Contains(w.Body.String(), "\"session\":null") {
 		t.Fatal("retired access still active", w.Code)
 	}
+	replacement, replacementPrincipal := login(browserTestOrigin, "+967770000011", first[0])
+	if replacementPrincipal.ActorID != p.ActorID {
+		t.Fatal("access-only stale cookie prevented same-actor re-entry")
+	}
 	// Recovery with refresh only is scoped to the same installed family.
 	w = request("DELETE", BrowserSessionPath, "", rotated[1:])
 	if w.Code != 204 {
@@ -194,5 +225,9 @@ func testBrowserOwnerPostgres(t *testing.T) {
 	w = request("GET", BrowserSessionPath, "", second)
 	if w.Code != 200 || strings.Contains(w.Body.String(), "\"session\":null") {
 		t.Fatal("other family retired")
+	}
+	w = request("GET", BrowserSessionPath, "", replacement)
+	if w.Code != 200 || strings.Contains(w.Body.String(), "\"session\":null") {
+		t.Fatal("recovery retired another family of the same actor")
 	}
 }

@@ -24,31 +24,8 @@ func NewCaptainAdmission(owner *PostgresReader, standing CaptainStandingVerifier
 }
 
 func (a *CaptainAdmission) enter(ctx context.Context, bearer string, resume bool) (MerchantAdmission, error) {
-	digest, err := bearerDigest(bearer)
+	digest, checkedActorID, err := a.checkStanding(ctx, bearer)
 	if err != nil {
-		return MerchantAdmission{}, err
-	}
-	if a == nil || a.owner == nil || a.standing == nil {
-		return MerchantAdmission{}, errors.New("Captain Identity and DSH owners required")
-	}
-	// Identify the currently verified Customer in a short owner transaction.
-	// Never hold this connection or any actor/session FOR UPDATE locks while
-	// contacting DSH: its independent check may need a second connection.
-	preflight, err := a.owner.begin(ctx, false)
-	if err != nil {
-		return MerchantAdmission{}, err
-	}
-	checkedActorID, _, verifyErr := lockVerifiedCustomer(ctx, preflight, digest)
-	rollbackErr := preflight.Rollback()
-	if verifyErr != nil {
-		return MerchantAdmission{}, verifyErr
-	}
-	if rollbackErr != nil {
-		return MerchantAdmission{}, rollbackErr
-	}
-	// DSH checks the same actor and current operational standing, not a caller
-	// claim. No Identity write transaction is open during this owner call.
-	if err = a.standing.Approved(ctx, bearer[len("Bearer "):], checkedActorID); err != nil {
 		return MerchantAdmission{}, err
 	}
 	// Re-lock and revalidate the credential after the external owner call.
@@ -65,32 +42,65 @@ func (a *CaptainAdmission) enter(ctx context.Context, bearer string, resume bool
 	if actorID != checkedActorID {
 		return MerchantAdmission{}, ErrUnauthorized
 	}
+	roleVersion, err := lockCaptainRole(ctx, tx, actorID, resume)
+	if err != nil {
+		return MerchantAdmission{}, err
+	}
+	return issueRoleSessionTx(ctx, tx, actorID, "captain", actorVersion, roleVersion)
+}
+
+func (a *CaptainAdmission) checkStanding(ctx context.Context, bearer string) ([32]byte, string, error) {
+	digest, err := bearerDigest(bearer)
+	if err != nil {
+		return [32]byte{}, "", err
+	}
+	if a == nil || a.owner == nil || a.standing == nil {
+		return [32]byte{}, "", errors.New("Captain Identity and DSH owners required")
+	}
+	// Identify the currently verified Customer in a short owner transaction.
+	// Never hold this connection or any actor/session FOR UPDATE locks while
+	// contacting DSH: its independent check may need a second connection.
+	preflight, err := a.owner.begin(ctx, false)
+	if err != nil {
+		return [32]byte{}, "", err
+	}
+	checkedActorID, _, verifyErr := lockVerifiedCustomer(ctx, preflight, digest)
+	rollbackErr := preflight.Rollback()
+	if verifyErr != nil {
+		return [32]byte{}, "", verifyErr
+	}
+	if rollbackErr != nil {
+		return [32]byte{}, "", rollbackErr
+	}
+	// DSH checks the same actor and current operational standing, not a caller
+	// claim. No Identity write transaction is open during this owner call.
+	if err = a.standing.Approved(ctx, bearer[len("Bearer "):], checkedActorID); err != nil {
+		return [32]byte{}, "", err
+	}
+	return digest, checkedActorID, nil
+}
+
+func lockCaptainRole(ctx context.Context, tx *sql.Tx, actorID string, resume bool) (int64, error) {
 	var roleVersion int64
 	if resume {
-		err = tx.QueryRowContext(ctx, `SELECT version FROM actor_roles
+		err := tx.QueryRowContext(ctx, `SELECT version FROM actor_roles
 			WHERE actor_id=$1 AND role='captain' AND status='ACTIVE'
 			FOR NO KEY UPDATE`, actorID).Scan(&roleVersion)
 		if errors.Is(err, sql.ErrNoRows) {
-			return MerchantAdmission{}, ErrCaptainRoleNotActive
+			return 0, ErrCaptainRoleNotActive
 		}
 		if err != nil {
-			return MerchantAdmission{}, err
+			return 0, err
 		}
-		if err = retireRoleSessionsTx(ctx, tx, actorID, "captain"); err != nil {
-			return MerchantAdmission{}, err
-		}
-	} else {
-		err = tx.QueryRowContext(ctx, `INSERT INTO actor_roles(actor_id,role,status)
-			VALUES($1,'captain','ACTIVE') ON CONFLICT(actor_id,role) DO NOTHING
-			RETURNING version`, actorID).Scan(&roleVersion)
-		if errors.Is(err, sql.ErrNoRows) {
-			return MerchantAdmission{}, ErrCaptainRoleAlreadyProvisioned
-		}
-		if err != nil {
-			return MerchantAdmission{}, err
-		}
+		return roleVersion, retireRoleSessionsTx(ctx, tx, actorID, "captain")
 	}
-	return issueRoleSessionTx(ctx, tx, actorID, "captain", actorVersion, roleVersion)
+	err := tx.QueryRowContext(ctx, `INSERT INTO actor_roles(actor_id,role,status)
+		VALUES($1,'captain','ACTIVE') ON CONFLICT(actor_id,role) DO NOTHING
+		RETURNING version`, actorID).Scan(&roleVersion)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, ErrCaptainRoleAlreadyProvisioned
+	}
+	return roleVersion, err
 }
 
 func (a *CaptainAdmission) Admit(ctx context.Context, bearer string) (MerchantAdmission, error) {

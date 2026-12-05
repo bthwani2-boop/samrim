@@ -81,21 +81,23 @@ func (r *PostgresReader) AdmitMerchant(ctx context.Context, sourceDigest [32]byt
 	if err != nil {
 		return MerchantAdmission{}, err
 	}
-	var merchantRoleVersion int64
-	err = tx.QueryRowContext(ctx, `INSERT INTO actor_roles(actor_id,role,status)
-        VALUES ($1,'merchant','ACTIVE')
-        ON CONFLICT (actor_id,role) DO NOTHING
-        RETURNING version`, actorID).Scan(&merchantRoleVersion)
-	if errors.Is(err, sql.ErrNoRows) {
-		// Existing ACTIVE, SUSPENDED or DISABLED roles all require managed
-		// recovery. Ordinary registration may never silently reactivate one.
-		return MerchantAdmission{}, ErrMerchantAlreadyProvisioned
-	}
+	merchantRoleVersion, err := provisionMerchantRoleTx(ctx, tx, actorID)
 	if err != nil {
 		return MerchantAdmission{}, err
 	}
-
 	return issueMerchantSessionTx(ctx, tx, actorID, actorVersion, merchantRoleVersion)
+}
+
+func provisionMerchantRoleTx(ctx context.Context, tx *sql.Tx, actorID string) (int64, error) {
+	var version int64
+	err := tx.QueryRowContext(ctx, `INSERT INTO actor_roles(actor_id,role,status)
+        VALUES ($1,'merchant','ACTIVE')
+        ON CONFLICT (actor_id,role) DO NOTHING
+        RETURNING version`, actorID).Scan(&version)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, ErrMerchantAlreadyProvisioned
+	}
+	return version, err
 }
 
 // ResumeMerchant revalidates the verified Customer and their active Merchant
@@ -111,17 +113,22 @@ func (r *PostgresReader) ResumeMerchant(ctx context.Context, sourceDigest [32]by
 	if err != nil {
 		return MerchantAdmission{}, err
 	}
-	var merchantRoleVersion int64
-	err = tx.QueryRowContext(ctx, `SELECT version FROM actor_roles
-        WHERE actor_id=$1 AND role='merchant' AND status='ACTIVE'
-        FOR NO KEY UPDATE`, actorID).Scan(&merchantRoleVersion)
-	if errors.Is(err, sql.ErrNoRows) {
-		return MerchantAdmission{}, ErrMerchantNotActive
-	}
+	merchantRoleVersion, err := lockActiveMerchantRole(ctx, tx, actorID)
 	if err != nil {
 		return MerchantAdmission{}, err
 	}
 	return issueMerchantSessionTx(ctx, tx, actorID, actorVersion, merchantRoleVersion)
+}
+
+func lockActiveMerchantRole(ctx context.Context, tx *sql.Tx, actorID string) (int64, error) {
+	var version int64
+	err := tx.QueryRowContext(ctx, `SELECT version FROM actor_roles
+        WHERE actor_id=$1 AND role='merchant' AND status='ACTIVE'
+        FOR NO KEY UPDATE`, actorID).Scan(&version)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, ErrMerchantNotActive
+	}
+	return version, err
 }
 
 // lockVerifiedCustomer validates the source credential after the database

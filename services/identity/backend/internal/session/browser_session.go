@@ -164,90 +164,122 @@ func phoneBrowserAppHost(host string) bool {
 	}
 }
 
-// The native proof and role admission stay inside Identity. Only the scoped
-// browser family leaves this function, after the temporary proof is retired.
-func (h *customerPhoneHandler) browserLogin(ctx context.Context, scope browserSessionScope, proof phoneProof, captain *CaptainAdmission) (PersistentRotation, Principal, error) {
-	if scope.role == "operator" || (scope.role == "captain" && captain == nil) {
-		return PersistentRotation{}, Principal{}, ErrForbidden
+// Customer and Merchant issue the final browser credential in the phone-proof
+// transaction. Captain still uses verified Customer authorization for the DSH
+// standing call, which must run outside an Identity write transaction.
+func (h *customerPhoneHandler) browserLogin(ctx context.Context, scope browserSessionScope, proof phoneProof, captain *CaptainAdmission) (PersistentRotation, error) {
+	switch scope.role {
+	case "customer", "merchant":
+		return h.owner.issuePhoneBrowserSession(ctx, scope, h.key, proof)
+	case "captain":
+		if captain != nil {
+			return h.captainBrowserLogin(ctx, scope, proof, captain)
+		}
 	}
+	return PersistentRotation{}, ErrForbidden
+}
+
+func (r *PostgresReader) issuePhoneBrowserSession(ctx context.Context, scope browserSessionScope, key []byte, proof phoneProof) (PersistentRotation, error) {
+	tx, err := r.begin(ctx, false)
+	if err != nil {
+		return PersistentRotation{}, err
+	}
+	defer tx.Rollback()
+	actor, err := lockPhoneChallenge(ctx, tx, key, proof.Ticket, proof.Code)
+	if err != nil {
+		return PersistentRotation{}, err
+	}
+	roleVersion := actor.customerRoleVersion
+	if scope.role == "merchant" {
+		roleVersion, err = provisionMerchantRoleTx(ctx, tx, actor.id)
+		if errors.Is(err, ErrMerchantAlreadyProvisioned) {
+			roleVersion, err = lockActiveMerchantRole(ctx, tx, actor.id)
+		}
+		if errors.Is(err, ErrMerchantNotActive) {
+			// An inactive role still consumes the proven one-time challenge.
+			if commitErr := tx.Commit(); commitErr != nil {
+				return PersistentRotation{}, commitErr
+			}
+		}
+		if err != nil {
+			return PersistentRotation{}, err
+		}
+	}
+	return r.issueBrowserSessionTx(ctx, tx, scope, actor.id, actor.version, roleVersion)
+}
+
+func (r *PostgresReader) issueBrowserSessionTx(ctx context.Context, tx *sql.Tx, scope browserSessionScope, actorID string, actorVersion, roleVersion int64) (PersistentRotation, error) {
+	access, digest, err := mintSessionToken(&scope, browserAccessPurpose)
+	if err != nil {
+		return PersistentRotation{}, err
+	}
+	var expires time.Time
+	err = tx.QueryRowContext(ctx, `INSERT INTO auth_sessions
+		(token_digest,actor_id,role,actor_version,role_version,issued_at,expires_at)
+		VALUES($1,$2,$3,$4,$5,clock_timestamp(),clock_timestamp()+interval '15 minutes')
+		RETURNING expires_at`, digest[:], actorID, scope.role, actorVersion, roleVersion).Scan(&expires)
+	if err != nil {
+		return PersistentRotation{}, err
+	}
+	idle, absolute := persistentLifetime(scope.role, false)
+	grant, err := createSessionFamilyTx(ctx, tx, &scope, digest, actorID, scope.role, actorVersion, roleVersion, idle, absolute)
+	if err != nil {
+		return PersistentRotation{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return PersistentRotation{}, err
+	}
+	return PersistentRotation{access, expires, grant.RefreshToken, grant.RefreshExpiresAt}, nil
+}
+
+// The DSH standing contract verifies a current Customer credential. Retire
+// that source in the same transaction as Captain admission and browser issuance.
+func (h *customerPhoneHandler) captainBrowserLogin(ctx context.Context, scope browserSessionScope, proof phoneProof, captain *CaptainAdmission) (rotation PersistentRotation, resultErr error) {
 	issued, err := h.owner.verifyPhoneChallenge(ctx, h.key, proof.Ticket, proof.Code)
 	if err != nil {
-		return PersistentRotation{}, Principal{}, err
+		return PersistentRotation{}, err
 	}
-	sourceDigest, err := bearerDigest("Bearer " + issued.AccessToken)
+	bearer := "Bearer " + issued.AccessToken
+	sourceDigest, err := bearerDigest(bearer)
 	if err != nil {
-		return PersistentRotation{}, Principal{}, err
+		return PersistentRotation{}, err
 	}
-	retire := func(digest [32]byte) error {
+	defer func() {
+		if resultErr == nil {
+			return
+		}
 		cleanup, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
-		e := h.owner.Revoke(cleanup, digest)
-		if errors.Is(e, ErrUnauthorized) {
-			return nil
-		}
-		return e
-	}
-	sourcePending := true
-	defer func() {
-		if sourcePending {
-			_ = retire(sourceDigest)
+		if err := h.owner.Revoke(cleanup, sourceDigest); err != nil && !errors.Is(err, ErrUnauthorized) {
+			// Report failure to retire the temporary source as owner unavailability.
+			resultErr = err
 		}
 	}()
-	source, err := h.owner.Lookup(ctx, sourceDigest)
-	if err != nil || source.Role != "customer" || !validPrincipal(source) {
-		if err == nil {
-			err = ErrUnauthorized
-		}
-		return PersistentRotation{}, Principal{}, err
+	_, checkedActorID, err := captain.checkStanding(ctx, bearer)
+	if err != nil {
+		return PersistentRotation{}, err
 	}
-	targetDigest := sourceDigest
-	targetPending := false
-	defer func() {
-		if targetPending {
-			_ = retire(targetDigest)
-		}
-	}()
-	switch scope.role {
-	case "customer":
-	case "merchant":
-		issued, err = h.owner.AdmitMerchant(ctx, sourceDigest)
-		if errors.Is(err, ErrMerchantAlreadyProvisioned) && ctx.Err() == nil {
-			issued, err = h.owner.ResumeMerchant(ctx, sourceDigest)
-		}
-	case "captain":
-		customerAuthorization := "Bearer " + issued.AccessToken
-		issued, err = captain.Admit(ctx, customerAuthorization)
-		if errors.Is(err, ErrCaptainRoleAlreadyProvisioned) && ctx.Err() == nil {
-			issued, err = captain.Resume(ctx, customerAuthorization)
-		}
-	default:
-		return PersistentRotation{}, Principal{}, ErrForbidden
+	tx, err := h.owner.begin(ctx, false)
+	if err != nil {
+		return PersistentRotation{}, err
+	}
+	defer tx.Rollback()
+	actorID, actorVersion, err := lockVerifiedCustomer(ctx, tx, sourceDigest)
+	if err != nil {
+		return PersistentRotation{}, err
+	}
+	if actorID != checkedActorID {
+		return PersistentRotation{}, ErrUnauthorized
+	}
+	roleVersion, err := lockCaptainRole(ctx, tx, actorID, false)
+	if errors.Is(err, ErrCaptainRoleAlreadyProvisioned) {
+		roleVersion, err = lockCaptainRole(ctx, tx, actorID, true)
 	}
 	if err != nil {
-		return PersistentRotation{}, Principal{}, err
+		return PersistentRotation{}, err
 	}
-	if scope.role != "customer" {
-		targetDigest, err = bearerDigest("Bearer " + issued.AccessToken)
-		if err != nil {
-			return PersistentRotation{}, Principal{}, err
-		}
-		targetPending = true
-		target, e := h.owner.Lookup(ctx, targetDigest)
-		if e != nil {
-			return PersistentRotation{}, Principal{}, e
-		}
-		if target.ActorID != source.ActorID || target.Role != scope.role || !validPrincipal(target) {
-			return PersistentRotation{}, Principal{}, ErrUnauthorized
-		}
-		if err = retire(sourceDigest); err != nil {
-			return PersistentRotation{}, Principal{}, err
-		}
-		sourcePending = false
+	if err := retireAccessTx(ctx, tx, sourceDigest[:]); err != nil {
+		return PersistentRotation{}, err
 	}
-	rotation, principal, err := h.owner.startPersistent(ctx, targetDigest, &scope)
-	if err != nil {
-		return PersistentRotation{}, Principal{}, err
-	}
-	sourcePending, targetPending = false, false
-	return rotation, principal, nil
+	return h.owner.issueBrowserSessionTx(ctx, tx, scope, actorID, actorVersion, roleVersion)
 }

@@ -68,21 +68,13 @@ func persistentLifetime(role string, isolatedOriginal bool) (int, int) {
 	}
 }
 func (r *PostgresReader) StartPersistent(ctx context.Context, digest [32]byte) (PersistentGrant, error) {
-	issued, _, err := r.startPersistent(ctx, digest, nil)
-	return PersistentGrant{issued.RefreshToken, issued.RefreshExpiresAt}, err
-}
-
-// startPersistent is the single owner of family creation. A browser handoff
-// retires the temporary proof credential and issues a purpose-scoped access
-// secret in the same transaction as its persistent family.
-func (r *PostgresReader) startPersistent(ctx context.Context, digest [32]byte, scope *browserSessionScope) (PersistentRotation, Principal, error) {
 	tx, err := r.begin(ctx, false)
 	if err != nil {
-		return PersistentRotation{}, Principal{}, err
+		return PersistentGrant{}, err
 	}
 	defer tx.Rollback()
 	if err = lockAccessActorTx(ctx, tx, digest); err != nil {
-		return PersistentRotation{}, Principal{}, err
+		return PersistentGrant{}, err
 	}
 	var actor, role, status, roleStatus string
 	var actorVersion, roleVersion int64
@@ -97,53 +89,40 @@ func (r *PostgresReader) startPersistent(ctx context.Context, digest [32]byte, s
         s.actor_version=a.auth_version AND s.role_version=ar.version
       FOR UPDATE OF s FOR NO KEY UPDATE OF a,ar`, digest[:]).Scan(&actor, &role, &actorVersion, &roleVersion, &issued, &expires, &status, &roleStatus, &original)
 	if errors.Is(err, sql.ErrNoRows) {
-		return PersistentRotation{}, Principal{}, ErrUnauthorized
+		return PersistentGrant{}, ErrUnauthorized
 	}
 	if err != nil {
-		return PersistentRotation{}, Principal{}, err
+		return PersistentGrant{}, err
 	}
 	if err = tx.QueryRowContext(ctx, "SELECT clock_timestamp()").Scan(&now); err != nil {
-		return PersistentRotation{}, Principal{}, err
+		return PersistentGrant{}, err
 	}
 	idleMinutes, absoluteMinutes := persistentLifetime(role, original && IsIsolatedTestSchema(r.schema))
 	if status != "ACTIVE" || roleStatus != "ACTIVE" || idleMinutes == 0 || now.Before(issued) || !now.Before(expires) {
-		return PersistentRotation{}, Principal{}, ErrUnauthorized
-	}
-	if scope != nil && role != scope.role {
-		return PersistentRotation{}, Principal{}, ErrPersistentContextChanged
+		return PersistentGrant{}, ErrUnauthorized
 	}
 	var exists bool
 	err = tx.QueryRowContext(ctx, "SELECT true FROM auth_session_families WHERE first_access_digest=$1", digest[:]).Scan(&exists)
 	if err == nil {
-		return PersistentRotation{}, Principal{}, ErrPersistenceExists
+		return PersistentGrant{}, ErrPersistenceExists
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
-		return PersistentRotation{}, Principal{}, err
+		return PersistentGrant{}, err
 	}
-	var browserAccess string
-	if scope != nil {
-		var browserDigest [32]byte
-		browserAccess, browserDigest, err = mintSessionToken(scope, browserAccessPurpose)
-		if err != nil {
-			return PersistentRotation{}, Principal{}, err
-		}
-		// Preserve the original issuance history; retire the internal proof
-		// bearer rather than reusing it as a browser credential.
-		err = tx.QueryRowContext(ctx, `INSERT INTO auth_sessions
-			(token_digest,actor_id,role,actor_version,role_version,issued_at,expires_at)
-			VALUES($1,$2,$3,$4,$5,clock_timestamp(),LEAST($6,clock_timestamp()+interval '15 minutes'))
-			RETURNING expires_at`, browserDigest[:], actor, role, actorVersion, roleVersion, expires).Scan(&expires)
-		if err != nil {
-			return PersistentRotation{}, Principal{}, err
-		}
-		if err = retireAccessTx(ctx, tx, digest[:]); err != nil {
-			return PersistentRotation{}, Principal{}, err
-		}
-		digest = browserDigest
+	grant, err := createSessionFamilyTx(ctx, tx, nil, digest, actor, role, actorVersion, roleVersion, idleMinutes, absoluteMinutes)
+	if err != nil {
+		return PersistentGrant{}, err
 	}
+	if err = tx.Commit(); err != nil {
+		return PersistentGrant{}, err
+	}
+	return grant, nil
+}
+
+func createSessionFamilyTx(ctx context.Context, tx *sql.Tx, scope *browserSessionScope, digest [32]byte, actor, role string, actorVersion, roleVersion int64, idleMinutes, absoluteMinutes int) (PersistentGrant, error) {
 	token, refreshDigest, err := mintSessionToken(scope, browserRefreshPurpose)
 	if err != nil {
-		return PersistentRotation{}, Principal{}, err
+		return PersistentGrant{}, err
 	}
 	var familyID string
 	var refreshExpiry time.Time
@@ -155,17 +134,14 @@ func (r *PostgresReader) startPersistent(ctx context.Context, digest [32]byte, s
       RETURNING id::text,LEAST(idle_expires_at,absolute_expires_at)`,
 		digest[:], actor, role, actorVersion, roleVersion, idleMinutes, absoluteMinutes).Scan(&familyID, &refreshExpiry)
 	if err != nil {
-		return PersistentRotation{}, Principal{}, err
+		return PersistentGrant{}, err
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO auth_refresh_tokens(token_digest,family_id)
       VALUES($1,$2::uuid)`, refreshDigest[:], familyID)
 	if err != nil {
-		return PersistentRotation{}, Principal{}, err
+		return PersistentGrant{}, err
 	}
-	if err = tx.Commit(); err != nil {
-		return PersistentRotation{}, Principal{}, err
-	}
-	return PersistentRotation{browserAccess, expires, token, refreshExpiry}, Principal{actor, role, expires}, nil
+	return PersistentGrant{token, refreshExpiry}, nil
 }
 
 func (r *PostgresReader) RotatePersistent(ctx context.Context, digest [32]byte, expected *SessionContext) (PersistentRotation, error) {
