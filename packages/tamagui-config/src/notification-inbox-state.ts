@@ -12,26 +12,31 @@ type Owner<K extends string> = Readonly<{
   read: (signal: AbortSignal, expected?: string, after?: string) => Promise<Verified<InboxPage<K>>>;
   acknowledge: (signal: AbortSignal, expected: string, id: string) => Promise<Verified<Receipt>>;
 }>;
+type Intent = Readonly<{ kind: "read"; after?: string | undefined }> |
+  Readonly<{ kind: "acknowledge"; id: string; after?: string | undefined }>;
 type Entry = {
   controller: AbortController;
   deadline: number;
   phase: "pending" | "visible";
   timer?: ReturnType<typeof setTimeout>;
 };
+type Confirmation = Readonly<{ actorId: string; id: string; after?: string | undefined }>;
 export const emptyNotificationInbox = { view: null, busy: false, message: "" } as const;
 const ownerReadDeadlineMs = 20000;
 const live = (expiresAt: number) => Number.isFinite(expiresAt) && expiresAt > Date.now();
+const readFailure = "تعذّر التحقق من الإشعارات. أعد القراءة بعد التحقق من حسابك.";
+const unknownAcknowledgement = "لم تتأكد نتيجة تحديد الإشعار كمقروء. أعد قراءة الإشعارات قبل المحاولة.";
+const inconsistentReadback = "تأكد إقرار القراءة، ولم يتأكد اتساق أحدث حالة الإشعارات. أعد القراءة.";
 
-// Presentation-only lifecycle. The application owns authentication and the
-// service owns all notification records and acknowledgement effects.
+// One recipient-scoped presentation lifecycle. Only DSH writes notification
+// facts. A confirmed receipt constrains its outstanding readback, not a local
+// inbox or a second acknowledgement engine.
 export function createNotificationInbox<K extends string>(owner: Owner<K>, publish: (state: InboxState<K>) => void) {
   let state: InboxState<K> = emptyNotificationInbox;
   let entry: Entry | undefined;
   let stopped = false;
-  // A focused inbox is one recipient scope. Backgrounding, a failed read or
-  // an uncertain acknowledgement withdraws the view, not its identity.
-  // Only a new route lifecycle may admit a different recipient.
   let recipient = owner.actorId;
+  let confirmation: Confirmation | undefined;
 
   function update(next: InboxState<K>) {
     state = next;
@@ -46,7 +51,6 @@ export function createNotificationInbox<K extends string>(owner: Owner<K>, publi
     const previous = entry;
     entry = undefined;
     retire(previous);
-    // Abort listeners may synchronously establish another scope.
     if (!entry) update({ ...emptyNotificationInbox, message });
   }
   function current(scope: Entry) {
@@ -57,10 +61,13 @@ export function createNotificationInbox<K extends string>(owner: Owner<K>, publi
       state.view === view && view.page.actorId === recipient && live(view.expiresAt);
   }
 
-  async function load(after?: string, id?: string) {
-    if (stopped || !owner.active()) return;
+  async function load(intent: Intent) {
+    if (stopped || !owner.active() || (confirmation && intent.kind === "acknowledge")) return;
     const expected = recipient;
-    const duration = id ? 2 * ownerReadDeadlineMs : ownerReadDeadlineMs;
+    // Recovery rereads the original page. Newly arrived events may displace the
+    // acknowledged item; the page must never contradict its immutable receipt.
+    const after = confirmation ? confirmation.after : intent.after;
+    const duration = intent.kind === "acknowledge" ? 2 * ownerReadDeadlineMs : ownerReadDeadlineMs;
     const scope: Entry = {
       controller: new AbortController(),
       deadline: performance.now() + duration,
@@ -70,68 +77,81 @@ export function createNotificationInbox<K extends string>(owner: Owner<K>, publi
     entry = scope;
     retire(previous);
     const signal = scope.controller.signal;
-    const failure = id
-      ? "لم تتأكد نتيجة تحديد الإشعار كمقروء. أعد قراءة الإشعارات قبل المحاولة."
-      : "تعذّر التحقق من الإشعارات. أعد القراءة بعد التحقق من حسابك.";
+    const failure = () => confirmation ? inconsistentReadback
+      : intent.kind === "acknowledge" ? unknownAcknowledgement : readFailure;
 
     function admitPending() {
       if (!current(scope) || scope.phase !== "pending") return false;
-      // Elapsed time is authoritative even before the timer callback runs.
       if (performance.now() < scope.deadline) return true;
-      hide(failure);
+      hide(failure());
       return false;
     }
 
     try {
       if (!admitPending()) return;
       scope.timer = setTimeout(() => {
-        if (current(scope) && scope.phase === "pending") hide(failure);
+        if (current(scope) && scope.phase === "pending") hide(failure());
       }, Math.max(0, scope.deadline - performance.now()));
       update({ ...emptyNotificationInbox, busy: true });
-      // Publishing can synchronously retire the scope. Never dispatch from it.
       if (!admitPending()) return;
 
       let receiptExpiry = Number.POSITIVE_INFINITY;
-      if (id) {
+      if (intent.kind === "acknowledge") {
         if (!expected) throw new Error("INVALID_RECEIPT");
-        const receipt = await owner.acknowledge(signal, expected, id);
+        const receipt = await owner.acknowledge(signal, expected, intent.id);
         if (!admitPending()) return;
-        if (receipt.value.actorId !== expected || receipt.value.id !== id ||
+        if (receipt.value.actorId !== expected || receipt.value.id !== intent.id ||
             receipt.value.read !== true || !live(receipt.expiresAt)) throw new Error("INVALID_RECEIPT");
         receiptExpiry = receipt.expiresAt;
+        // The receipt's fact is durable even if the subsequent presentation
+        // read fails, expires, or the device loses focus. Never replay here.
+        confirmation = Object.freeze({ actorId: expected, id: intent.id, after });
       }
+
       const result = await owner.read(signal, expected, after);
       if (!admitPending()) return;
       const expiresAt = Math.min(receiptExpiry, result.expiresAt);
-      const actor = result.value.actorId;
-      if (!live(expiresAt) || typeof actor !== "string" || actor.length === 0 ||
-          (expected !== undefined && actor !== expected)) throw new Error("INVALID_RECEIPT");
-      recipient = actor;
+      const page = result.value;
+      if (!live(expiresAt) || typeof page.actorId !== "string" || page.actorId.length === 0 ||
+          (expected !== undefined && page.actorId !== expected)) throw new Error("INVALID_RECEIPT");
+      if (confirmation && (page.actorId !== confirmation.actorId ||
+          page.items.some(item => item.id === confirmation?.id && !item.read))) {
+        throw new Error("INCONSISTENT_NOTIFICATION_READBACK");
+      }
+      recipient = page.actorId;
+      confirmation = undefined;
 
-      // Transfer the single timer from operation cancellation to receipt renewal
-      // before publishing, so synchronous retirement always clears the timer.
       clearTimeout(scope.timer);
       scope.phase = "visible";
       scope.timer = setTimeout(() => {
-        if (current(scope)) void load(after);
+        if (current(scope)) void load({ kind: "read", after });
       }, Math.min(15000, Math.max(0, expiresAt - Date.now())));
-      update({ view: { page: result.value, expiresAt, after }, busy: false, message: "" });
+      update({ view: { page, expiresAt, after }, busy: false, message: "" });
     } catch {
-      if (current(scope)) hide(failure);
+      if (current(scope)) hide(failure());
     }
   }
+
   return {
     isCurrent,
-    sync() { if (!owner.active()) hide(); else if (!entry && !stopped) void load(); },
-    refresh() { if (!state.busy) return load(); },
-    more(view: View<K>) { if (isCurrent(view) && view.page.nextCursor) return load(view.page.nextCursor); },
-    latest(view: View<K>) { if (isCurrent(view)) return load(); },
+    sync() { if (!owner.active()) hide(); else if (!entry && !stopped) void load({ kind: "read" }); },
+    refresh() { if (!state.busy) return load({ kind: "read" }); },
+    more(view: View<K>) {
+      if (isCurrent(view) && view.page.nextCursor) return load({ kind: "read", after: view.page.nextCursor });
+    },
+    latest(view: View<K>) { if (isCurrent(view)) return load({ kind: "read" }); },
     mark(view: View<K>, id: string) {
       if (isCurrent(view) && view.page.items.some(item => item.id === id && !item.read)) {
-        return load(view.after, id);
+        return load({ kind: "acknowledge", after: view.after, id });
       }
     },
     hide: () => hide(),
-    stop() { if (!stopped) { stopped = true; hide(); } },
+    stop() {
+      if (!stopped) {
+        stopped = true;
+        confirmation = undefined;
+        hide();
+      }
+    },
   };
 }

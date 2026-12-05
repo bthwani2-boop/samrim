@@ -260,7 +260,7 @@ test("acknowledgement and readback share one elapsed operation deadline", async 
   await operation;
   assert.equal(f.state().view, null);
   assert.equal(f.state().busy, false);
-  assert.match(f.state().message, /لم تتأكد/);
+  assert.match(f.state().message, /تأكد إقرار القراءة/);
 });
 
 test("publishing busy state cannot dispatch a synchronously retired operation", async t => {
@@ -327,4 +327,61 @@ test("a focused inbox retains its admitted recipient across manual refresh, back
     assert.equal(expectedActors.at(-1), actor);
     assert.equal(f.state().view.page.actorId, actor);
   }
+});
+
+test("a confirmed acknowledgement cannot publish contradictory unread readback", async t => {
+  let writes = 0;
+  let observedRead = false;
+  const f = fixture(t, {
+    read: async () => receipt(observedRead),
+    acknowledge: async () => { writes++; return { expiresAt, value: { actorId: actor, id, read: true } }; },
+  });
+  f.inbox.sync(); await turn();
+  await f.inbox.mark(f.state().view, id);
+  assert.equal(writes, 1);
+  assert.equal(f.state().view, null);
+  assert.ok(f.state().message);
+  await f.inbox.refresh();
+  assert.equal(f.state().view, null);
+  f.active(false); f.inbox.hide(); f.active(true); f.inbox.sync(); await turn();
+  assert.equal(f.state().view, null);
+  observedRead = true;
+  await f.inbox.refresh();
+  assert.equal(f.state().view.page.items[0].read, true);
+  assert.equal(writes, 1);
+});
+
+test("confirmed readback recovery retains the original cursor without replaying the command", async t => {
+  const olderId = "captain-standing-3";
+  let reads = 0;
+  let writes = 0;
+  const cursors = [];
+  const f = fixture(t, {
+    read: async (_signal, expected, after) => {
+      reads++;
+      cursors.push(after);
+      assert.ok(expected === undefined || expected === actor);
+      if (reads === 1) return receipt(false, actor, id);
+      if (reads === 2) return { expiresAt, value: { actorId: actor, items: [{ ...item, id: olderId }], unreadCount: 1 } };
+      if (reads === 3) throw new Error("readback lost");
+      // The owner page can legitimately move; do not invent a row or a count.
+      return { expiresAt, value: { actorId: actor, items: [], unreadCount: 0 } };
+    },
+    acknowledge: async (_signal, expected, event) => {
+      assert.equal(expected, actor);
+      assert.equal(event, olderId);
+      writes++;
+      return { expiresAt, value: { actorId: actor, id: olderId, read: true } };
+    },
+  });
+  f.inbox.sync(); await turn();
+  await f.inbox.more(f.state().view);
+  await f.inbox.mark(f.state().view, olderId);
+  assert.equal(f.state().view, null);
+  assert.match(f.state().message, /تأكد إقرار القراءة/);
+  await f.inbox.refresh();
+  assert.deepEqual(cursors, [undefined, id, id, id]);
+  assert.equal(f.state().view.after, id);
+  assert.deepEqual(f.state().view.page.items, []);
+  assert.equal(writes, 1);
 });
