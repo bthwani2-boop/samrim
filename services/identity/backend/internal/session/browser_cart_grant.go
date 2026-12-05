@@ -17,12 +17,30 @@ const (
 	BrowserCartGrantPath = "/v1/browser/sessions/customer-cart-grant"
 	CartGrantReadPath    = "/v1/internal/browser/customer-cart-session"
 	cartGrantLifetime    = 30 * time.Second
+	cartOperationHeader  = "X-Bthwani-Cart-Operation"
 )
 
 // This purpose is accepted only by the Identity decision for DSH cart
 // directory reads. The sealed value carries the current access digest, never
 // the browser credential or an independently usable session.
 var cartGrantPurpose = []byte("bthwani:v1:dsh:customer:GET:/v1/carts")
+
+func purposeForCartOperation(headers http.Header) ([]byte, bool) {
+	values := headers.Values(cartOperationHeader)
+	if len(values) == 0 {
+		return cartGrantPurpose, true
+	}
+	if len(values) != 1 {
+		return nil, false
+	}
+	switch values[0] {
+	case "getCurrentCustomerCart", "estimateCurrentCustomerCartMerchandise", "replaceCurrentCustomerCart",
+		"listCurrentCustomerCheckoutIntents", "readCurrentCustomerCheckoutIntent", "recordCurrentCustomerCheckoutIntent":
+		return []byte("bthwani:v1:dsh:customer:" + values[0]), true
+	default:
+		return nil, false
+	}
+}
 
 type cartGrantCodec struct{ cipher.AEAD }
 
@@ -39,14 +57,14 @@ func newCartGrantCodec() (cartGrantCodec, error) {
 	return cartGrantCodec{seal}, err
 }
 
-func (c cartGrantCodec) issue(digest [32]byte, expires time.Time) string {
+func (c cartGrantCodec) issue(digest [32]byte, expires time.Time, purpose []byte) string {
 	var plain [40]byte
 	copy(plain[:32], digest[:])
 	binary.BigEndian.PutUint64(plain[32:], uint64(expires.Unix()))
-	return base64.RawURLEncoding.EncodeToString(c.Seal(nil, nil, plain[:], cartGrantPurpose))
+	return base64.RawURLEncoding.EncodeToString(c.Seal(nil, nil, plain[:], purpose))
 }
 
-func (c cartGrantCodec) read(raw string) ([32]byte, time.Time, error) {
+func (c cartGrantCodec) read(raw string, purpose []byte) ([32]byte, time.Time, error) {
 	var digest [32]byte
 	if len(raw) != base64.RawURLEncoding.EncodedLen(40+c.Overhead()) {
 		return digest, time.Time{}, ErrUnauthorized
@@ -55,7 +73,7 @@ func (c cartGrantCodec) read(raw string) ([32]byte, time.Time, error) {
 	if err != nil || base64.RawURLEncoding.EncodeToString(sealed) != raw {
 		return digest, time.Time{}, ErrUnauthorized
 	}
-	plain, err := c.Open(nil, nil, sealed, cartGrantPurpose)
+	plain, err := c.Open(nil, nil, sealed, purpose)
 	if err != nil || len(plain) != 40 {
 		return digest, time.Time{}, ErrUnauthorized
 	}
@@ -67,7 +85,7 @@ func (c cartGrantCodec) read(raw string) ([32]byte, time.Time, error) {
 	return digest, expires, nil
 }
 
-func (h *browserSessionHTTP) issueCartGrant(w http.ResponseWriter, ctx context.Context, scope browserSessionScope, credentials browserSessionCredentials, expected *SessionContext, expectedFamily string) {
+func (h *browserSessionHTTP) issueCartGrant(w http.ResponseWriter, ctx context.Context, scope browserSessionScope, credentials browserSessionCredentials, expected *SessionContext, expectedFamily string, purpose []byte) {
 	if scope.role != "customer" || expected == nil || expectedFamily == "" {
 		browserFailure(w, ErrForbidden)
 		return
@@ -92,7 +110,7 @@ func (h *browserSessionHTTP) issueCartGrant(w http.ResponseWriter, ctx context.C
 	respond(w, http.StatusOK, struct {
 		Grant     string    `json:"grant"`
 		ExpiresAt time.Time `json:"expiresAt"`
-	}{h.cartGrants.issue(*credentials.access, expires), expires})
+	}{h.cartGrants.issue(*credentials.access, expires, purpose), expires})
 }
 
 func (h *browserSessionHTTP) resolveCartGrant(w http.ResponseWriter, r *http.Request) {
@@ -105,6 +123,11 @@ func (h *browserSessionHTTP) resolveCartGrant(w http.ResponseWriter, r *http.Req
 		return
 	}
 	if !admitEmptyRequest(r) {
+		phoneError(w, http.StatusBadRequest, "INVALID_REQUEST")
+		return
+	}
+	purpose, ok := purposeForCartOperation(r.Header)
+	if !ok {
 		phoneError(w, http.StatusBadRequest, "INVALID_REQUEST")
 		return
 	}
@@ -122,7 +145,7 @@ func (h *browserSessionHTTP) resolveCartGrant(w http.ResponseWriter, r *http.Req
 		deny()
 		return
 	}
-	digest, expires, err := h.cartGrants.read(raw)
+	digest, expires, err := h.cartGrants.read(raw, purpose)
 	if err != nil {
 		deny()
 		return

@@ -8,7 +8,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { formatExactYer } from "../../components/format-exact-yer";
 import { previewLineSubtotalYer, summarizeCartPreview } from "./cart-preview";
 import type { CartDisplayScope } from "./cart-session";
-import { type CartReadState, readVerifiedCart, readVerifiedCartMerchandiseEstimate, replaceVerifiedCart } from "./cart-transport";
+import { type CartReadState, cartCheckoutAvailable, readVerifiedCart, readVerifiedCartMerchandiseEstimate, replaceVerifiedCart } from "./cart-transport";
 import { useCartForeground } from "./use-cart-foreground";
 
 export default function CartScreen() {
@@ -101,7 +101,7 @@ export default function CartScreen() {
     const actor = view.cart.actorId;
     const version = view.cart.version;
     setOwnerMerchandise(null);
-    void readVerifiedCartMerchandiseEstimate(storeId, version, actor, controller.signal)
+    void readVerifiedCartMerchandiseEstimate(storeId, version, actor, controller.signal, view.familyId)
       .then(result => {
         if (controller.signal.aborted || currentView.current !== view || displayScope.current !== scope || !scope.isCurrent()) return;
         if (result.kind === "signed-out") {
@@ -133,9 +133,10 @@ export default function CartScreen() {
     setOwnerMerchandise(null);
     setError("");
     try {
-      const result = await replaceVerifiedCart(storeId, change, actorId, controller.signal);
+      const result = await replaceVerifiedCart(storeId, change, actorId, controller.signal, view.familyId);
       if (controller.signal.aborted || generation.current !== epoch || !displayScope.current?.admitExpiry(result.expiresAt)) return;
-      currentView.current = { kind: "ready", cart: result.cart, expiresAt: result.expiresAt };
+      currentView.current = { kind: "ready", cart: result.cart, expiresAt: result.expiresAt,
+        ...(result.familyId ? { familyId: result.familyId } : {}) };
       setView(currentView.current);
     } catch (reason) {
       if (controller.signal.aborted || generation.current !== epoch) return;
@@ -322,7 +323,7 @@ export default function CartScreen() {
         {view?.kind === "signed-out" ? <Link href={{ pathname: "/login", params: { returnTo: "/cart/[storeId]", storeId } }} style={{ color: theme.interactiveText }}>
           الانتقال إلى الحساب
         </Link> : null}
-        {view?.kind === "ready" && view.cart.lines.length > 0 &&
+        {cartCheckoutAvailable() && view?.kind === "ready" && view.cart.lines.length > 0 &&
           !busy && !pending ? (
             <Link href={{ pathname: "/checkout", params: { storeId } }}
               style={{ color: theme.interactiveText }}>

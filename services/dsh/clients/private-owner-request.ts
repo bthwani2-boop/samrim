@@ -180,18 +180,24 @@ export async function privateOwnerRequest(
 }
 
 export function browserCartDirectoryRequest(origin: string, grant: string, after: string | undefined, signal: AbortSignal, responseByteLimit: number): Promise<unknown> {
+  const operation = dshOperations.listCurrentCustomerCarts;
+  const path = after === undefined ? operation.path : `${operation.path}?after=${encodeURIComponent(after)}`;
+  return browserCartOwnerRequest(origin, path, grant, operation.method, undefined, signal, responseByteLimit);
+}
+
+export function browserCartOwnerRequest(origin: string, path: string, grant: string, method: "GET" | "PUT" | "POST",
+  change: unknown, signal: AbortSignal | undefined, responseByteLimit: number | undefined): Promise<unknown> {
   const here = globalThis.location?.origin;
   if (!/^http:\/\/customer\.bthwani\.localhost:[1-9][0-9]{0,4}$/.test(here ?? "") ||
       !/^http:\/\/dsh\.bthwani\.localhost:[1-9][0-9]{0,4}$/.test(origin)) {
     throw new DshPublicError(0, "DSH_ENDPOINT_UNSAFE");
   }
-  const operation = dshOperations.listCurrentCustomerCarts;
-  const url = new URL(operation.path, origin);
-  if (url.origin !== origin || !/^[A-Za-z0-9_-]{90}[AEIMQUYcgkosw048]$/.test(grant)) {
+  const url = new URL(path, origin);
+  if (url.origin !== origin || !/^\/v1\/carts(?:\/[a-z0-9-]+(?:\/merchandise-estimate|\/checkout-intents(?:\/[A-Za-z0-9._-]{8,128})?)?)?$/.test(url.pathname) ||
+      !/^[A-Za-z0-9_-]{90}[AEIMQUYcgkosw048]$/.test(grant)) {
     throw new DshPublicError(0, "DSH_ENDPOINT_UNSAFE");
   }
-  if (after !== undefined) url.searchParams.set("after", after);
-  return exchangePrivateOwner(url, grant, operation.method, undefined, signal, [200], responseByteLimit);
+  return exchangePrivateOwner(url, grant, method, change, signal, [200], responseByteLimit);
 }
 
 async function exchangePrivateOwner(

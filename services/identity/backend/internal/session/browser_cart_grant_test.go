@@ -17,8 +17,8 @@ func TestCartGrantSealing(t *testing.T) {
 	}
 	digest := [32]byte{7}
 	expires := time.Now().UTC().Add(time.Minute).Truncate(time.Second)
-	grant := codec.issue(digest, expires)
-	got, deadline, err := codec.read(grant)
+	grant := codec.issue(digest, expires, cartGrantPurpose)
+	got, deadline, err := codec.read(grant, cartGrantPurpose)
 	if err != nil || got != digest || deadline != expires {
 		t.Fatal("grant context was not preserved")
 	}
@@ -26,12 +26,15 @@ func TestCartGrantSealing(t *testing.T) {
 	if strings.HasPrefix(grant, "A") {
 		tampered = "B" + grant[1:]
 	}
-	for _, invalid := range []string{tampered, grant + "=", codec.issue(digest, time.Now().Add(-time.Second))} {
-		if _, _, err := codec.read(invalid); err == nil {
+	for _, invalid := range []string{tampered, grant + "=", codec.issue(digest, time.Now().Add(-time.Second), cartGrantPurpose)} {
+		if _, _, err := codec.read(invalid, cartGrantPurpose); err == nil {
 			t.Fatal("invalid cart grant was accepted")
 		}
 	}
-	if _, _, err := other.read(grant); err == nil {
+	if _, _, err := codec.read(grant, []byte("bthwani:v1:dsh:customer:replaceCurrentCustomerCart")); err == nil {
+		t.Fatal("directory grant authorized a cart write")
+	}
+	if _, _, err := other.read(grant, cartGrantPurpose); err == nil {
 		t.Fatal("cart grant from a different isolated process was accepted")
 	}
 }

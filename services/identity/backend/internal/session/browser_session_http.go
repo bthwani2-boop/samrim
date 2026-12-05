@@ -94,6 +94,9 @@ func (h *browserSessionHTTP) admit(w http.ResponseWriter, r *http.Request) (brow
 	if !allowed {
 		return deny()
 	}
+	if r.URL.Path != BrowserCartGrantPath && len(r.Header.Values(cartOperationHeader)) != 0 {
+		return deny()
+	}
 	for _, name := range []string{"Authorization", "Forwarded", "X-Forwarded-Host", "X-Forwarded-Proto", "X-Actor-ID", "X-Role", "X-Operator-Role", "Access-Control-Request-Private-Network", "Sec-Fetch-User"} {
 		if len(r.Header.Values(name)) != 0 {
 			return deny()
@@ -122,6 +125,7 @@ func (h *browserSessionHTTP) admit(w http.ResponseWriter, r *http.Request) (brow
 			name := strings.ToLower(strings.Trim(part, " \t"))
 			if seen[name] || (name != "x-bthwani-session" && name != "cache-control" &&
 				!(name == "content-type" && r.URL.Path == BrowserPhoneVerifyPath) &&
+				!(name == "x-bthwani-cart-operation" && r.URL.Path == BrowserCartGrantPath) &&
 				!(name == "x-session-context" && (r.URL.Path == BrowserRefreshPath || r.URL.Path == BrowserCartGrantPath || requested[0] == http.MethodDelete))) {
 				return deny()
 			}
@@ -133,6 +137,9 @@ func (h *browserSessionHTTP) admit(w http.ResponseWriter, r *http.Request) (brow
 		cors()
 		header.Set("Access-Control-Allow-Methods", requested[0])
 		header.Set("Access-Control-Allow-Headers", "X-Bthwani-Session, Cache-Control, Content-Type, X-Session-Context")
+		if r.URL.Path == BrowserCartGrantPath {
+			header.Set("Access-Control-Allow-Headers", header.Get("Access-Control-Allow-Headers")+", "+cartOperationHeader)
+		}
 		w.WriteHeader(http.StatusNoContent)
 		return browserSessionScope{}, false
 	}
@@ -325,7 +332,12 @@ func (h *browserSessionHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case r.URL.Path == BrowserCartGrantPath:
-		h.issueCartGrant(w, ctx, scope, credentials, expected, expectedFamily)
+		purpose, ok := purposeForCartOperation(r.Header)
+		if !ok {
+			phoneError(w, 400, "INVALID_REQUEST")
+			return
+		}
+		h.issueCartGrant(w, ctx, scope, credentials, expected, expectedFamily, purpose)
 	case r.Method == http.MethodGet:
 		p, familyID, err := owner.observeBrowserSession(ctx, scope, credentials)
 		if errors.Is(err, ErrUnauthorized) {

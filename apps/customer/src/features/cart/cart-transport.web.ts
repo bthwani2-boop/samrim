@@ -1,8 +1,9 @@
 import {
-  type CustomerCartChange, DshCartError, isDefinitiveCustomerCartRejection, parseCustomerCart, parseCustomerCartMerchandiseEstimate, parseCustomerCartResult,
+  type CustomerCartChange, createBrowserCustomerCart, DshCartError, isDefinitiveCustomerCartRejection, parseCustomerCart, parseCustomerCartMerchandiseEstimate, parseCustomerCartResult,
 } from "@bthwani/dsh";
 import { discardResponse, readBoundedJSON } from "@bthwani/http-json";
-import { readCustomerAdmission } from "../access/customer-session-transport.web.ts";
+import type { VerifiedIdentitySession } from "@bthwani/identity";
+import { directCustomerOwnerOrigins, readCustomerAdmission, usesDirectCustomerSession } from "../access/customer-session-transport.web.ts";
 import { mutationRecoveryStorage } from "../mutation-recovery/recovery-storage.web.ts";
 import { createCartTransport } from "./cart-transport-core.ts";
 
@@ -37,12 +38,24 @@ async function request<T>(path: string, actor: string, signal: AbortSignal,
 }
 const path = (store: string) => "/api/customer-auth/cart?storeId=" + encodeURIComponent(store);
 
+function directCart(session: VerifiedIdentitySession & { familyId?: string }) {
+  if (!session.familyId) throw new DshCartError(401, "UNAUTHORIZED");
+  const owner = directCustomerOwnerOrigins();
+  return createBrowserCustomerCart(owner.identity, owner.dsh, { ...session, familyId: session.familyId });
+}
+
+export const cartCheckoutAvailable = () => !usesDirectCustomerSession();
+
 export const { readVerifiedCart, readVerifiedCartMerchandiseEstimate, replaceVerifiedCart } = createCartTransport({
   admit: readCustomerAdmission,
-  cart: (store, actor, signal) => request(path(store), actor, signal, value => parseCustomerCart(value, store, actor)),
-  estimate: (store, actor, version, signal) => request("/api/customer-auth/cart-estimate?storeId=" +
-    encodeURIComponent(store) + "&expectedVersion=" + version, actor, signal,
-    value => parseCustomerCartMerchandiseEstimate(value, store, actor, version)),
-  replace: (store, actor, change, signal, dispatch) => request(path(store), actor, signal,
-    value => parseCustomerCartResult(value, store, actor, change), change, dispatch),
+  cart: (store, actor, signal, session) => usesDirectCustomerSession()
+    ? directCart(session).read(store, signal)
+    : request(path(store), actor, signal, value => parseCustomerCart(value, store, actor)),
+  estimate: (store, actor, version, signal, session) => usesDirectCustomerSession()
+    ? directCart(session).estimate(store, version, signal)
+    : request("/api/customer-auth/cart-estimate?storeId=" + encodeURIComponent(store) + "&expectedVersion=" + version,
+      actor, signal, value => parseCustomerCartMerchandiseEstimate(value, store, actor, version)),
+  replace: (store, actor, change, signal, dispatch, session) => usesDirectCustomerSession()
+    ? directCart(session).replace(store, change, signal, dispatch)
+    : request(path(store), actor, signal, value => parseCustomerCartResult(value, store, actor, change), change, dispatch),
 }, mutationRecoveryStorage);

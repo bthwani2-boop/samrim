@@ -117,8 +117,8 @@ func Bearer(headers http.Header) (string, bool) {
 	return token, true
 }
 
-// Only the cart directory invokes this separate credential parser.
-func CartDirectoryGrant(headers http.Header) (string, bool) {
+// The resource owner selects whether a matched operation accepts this credential.
+func BrowserCartGrant(headers http.Header) (string, bool) {
 	values := headers.Values("Authorization")
 	if len(values) != 1 {
 		return "", false
@@ -197,6 +197,10 @@ func decodeOwnerReply(ctx context.Context, response *http.Response, destination 
 }
 
 func (identity *IdentitySessionHTTP) read(ctx context.Context, endpoint, token string, destination any, permission bool) error {
+	return identity.readDecision(ctx, endpoint, token, "", destination, permission)
+}
+
+func (identity *IdentitySessionHTTP) readDecision(ctx context.Context, endpoint, token, cartOperation string, destination any, permission bool) error {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return ErrIdentityUnavailable
@@ -205,6 +209,9 @@ func (identity *IdentitySessionHTTP) read(ctx context.Context, endpoint, token s
 	request.Header.Set("Accept", identityJSONMediaType)
 	request.Header.Set("Accept-Encoding", "identity")
 	request.Header.Set("Cache-Control", "no-store")
+	if cartOperation != "" {
+		request.Header.Set("X-Bthwani-Cart-Operation", cartOperation)
+	}
 	response, err := identity.client.Do(request)
 	if err != nil {
 		return ErrIdentityUnavailable
@@ -270,7 +277,7 @@ func (identity *IdentitySessionHTTP) ResolveCurrentSession(ctx context.Context, 
 	return VerifiedActor{Subject: reply.ActorID, Role: role}, nil
 }
 
-func (identity *IdentitySessionHTTP) ResolveCartDirectoryGrant(ctx context.Context, token string) (VerifiedActor, error) {
+func (identity *IdentitySessionHTTP) ResolveBrowserCartGrant(ctx context.Context, token, operation string) (VerifiedActor, error) {
 	if identity == nil || identity.client == nil || identity.cartGrantEndpoint == "" {
 		return VerifiedActor{}, ErrIdentityUnavailable
 	}
@@ -278,7 +285,7 @@ func (identity *IdentitySessionHTTP) ResolveCartDirectoryGrant(ctx context.Conte
 		return VerifiedActor{}, ErrUnauthorized
 	}
 	var reply sessionReply
-	if err := identity.read(ctx, identity.cartGrantEndpoint, token, &reply, false); err != nil {
+	if err := identity.readDecision(ctx, identity.cartGrantEndpoint, token, operation, &reply, false); err != nil {
 		return VerifiedActor{}, err
 	}
 	if !ValidActorID(reply.ActorID) || reply.Role != "customer" || !reply.SessionExpiresAt.After(time.Now()) {

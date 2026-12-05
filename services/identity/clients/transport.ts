@@ -23,6 +23,9 @@ type Method = "GET" | "POST" | "PATCH" | "DELETE";
 type Payload = Record<string, string | number>;
 type Representation = "json" | "empty";
 type BrowserOperation = "getBrowserSession" | "verifyBrowserPhoneSession" | "renewBrowserSession" | "revokeBrowserSession" | "issueBrowserCustomerCartGrant";
+const browserCartOperations = ["getCurrentCustomerCart", "estimateCurrentCustomerCartMerchandise", "replaceCurrentCustomerCart",
+  "listCurrentCustomerCheckoutIntents", "readCurrentCustomerCheckoutIntent", "recordCurrentCustomerCheckoutIntent"] as const;
+export type BrowserCartOperation = typeof browserCartOperations[number];
 export type BrowserIdentityRole = Exclude<IdentityRole, "operator">;
 type RequestScope = Readonly<{
   signal: AbortSignal;
@@ -276,7 +279,7 @@ async function receive(
 
 async function dispatch(
   target: URL, method: Method, bearer: string | null, payload: Payload | undefined, scope: RequestScope,
-  sessionContext?: string, browser = false,
+  sessionContext?: string, browser = false, cartOperation?: BrowserCartOperation,
 ): Promise<Response> {
   assertCurrent(scope);
   let stop: (() => void) | undefined;
@@ -297,6 +300,7 @@ async function dispatch(
           ...(browser ? { "X-Bthwani-Session": "1" } : {}),
           ...(bearer === null ? {} : { Authorization: "Bearer " + bearer }),
           ...(sessionContext === undefined ? {} : { "X-Session-Context": sessionContext }),
+          ...(cartOperation === undefined ? {} : { "X-Bthwani-Cart-Operation": cartOperation }),
           ...(payload === undefined ? {} : { "Content-Type": "application/json" }),
         },
         ...(payload === undefined ? {} : { body: JSON.stringify(payload) }),
@@ -375,7 +379,7 @@ export function browserRoleOrigin(baseUrl: string, role: BrowserIdentityRole): s
  */
 export function browserSessionOwnerRequest(
   baseUrl: string, role: BrowserIdentityRole, operation: BrowserOperation, caller?: AbortSignal,
-  payload?: Payload, sessionContext?: string,
+  payload?: Payload, sessionContext?: string, cartOperation?: BrowserCartOperation,
 ): Promise<unknown> {
   const origin = browserRoleOrigin(baseUrl, role);
   if (origin === null) throw new IdentityClientError(0, "IDENTITY_ENDPOINT_UNSAFE");
@@ -390,14 +394,18 @@ export function browserSessionOwnerRequest(
       (operation === "issueBrowserCustomerCartGrant" && (role !== "customer" || sessionContext === undefined))) {
     throw new IdentityClientError(400, "INVALID_REQUEST");
   }
+  if (cartOperation !== undefined &&
+      (operation !== "issueBrowserCustomerCartGrant" || !browserCartOperations.includes(cartOperation))) {
+    throw new IdentityClientError(400, "INVALID_REQUEST");
+  }
   const { method, path } = identityOperations[operation];
   return exchange(new URL(path, origin), path, null, method, operation === "revokeBrowserSession" ? 204 : 200,
-    caller, payload, false, sessionContext, true);
+    caller, payload, false, sessionContext, true, cartOperation);
 }
 
 async function exchange(
   target: URL, path: string, bearer: string | null, method: Method, expectedStatus: number, caller?: AbortSignal,
-  payload?: Payload, cleanup = false, sessionContext?: string, browser = false,
+  payload?: Payload, cleanup = false, sessionContext?: string, browser = false, cartOperation?: BrowserCartOperation,
 ): Promise<unknown> {
   const lifetime = new AbortController();
   const budget = requestBudget(method, path, cleanup);
@@ -409,7 +417,7 @@ async function exchange(
   if (caller?.aborted) stop();
   const deadline = setTimeout(stop, budget);
   try {
-    const value = await admit(await dispatch(target, method, bearer, payload, scope, sessionContext, browser), expectedStatus, scope, path, method, bearer !== null, sessionContext !== undefined);
+    const value = await admit(await dispatch(target, method, bearer, payload, scope, sessionContext, browser, cartOperation), expectedStatus, scope, path, method, bearer !== null, sessionContext !== undefined);
     assertCurrent(scope);
     return value;
   } finally {

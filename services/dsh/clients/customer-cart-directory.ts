@@ -77,7 +77,7 @@ export async function listBrowserCustomerCarts(
 ): Promise<CustomerCartDirectory> {
   if (after !== undefined && !isPublicId(after)) throw new DshPublicError(400, "INVALID_REQUEST");
   const identity = createBrowserIdentitySession(identityOrigin, "customer");
-  const { grant, expiresAt } = await identity.authorizeCartDirectory(signal, session);
+  const { grant, expiresAt } = await identity.authorizeCart(signal, session);
   signal.throwIfAborted();
   const value = await browserCartDirectoryRequest(dshOrigin, grant, after, signal, customerCartDirectoryMaxBytes);
   const current = await identity.observe(signal, session);

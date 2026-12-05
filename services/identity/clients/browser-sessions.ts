@@ -1,7 +1,7 @@
-import { issueCustomerPhoneChallenge, normalizeYemeniMobile, validatePhoneProof } from "./phone-challenge.ts";
 import { encodeFamilyContext } from "./persistent-sessions.ts";
+import { issueCustomerPhoneChallenge, normalizeYemeniMobile, validatePhoneProof } from "./phone-challenge.ts";
 import {
-  browserRoleOrigin, browserSessionOwnerRequest, type BrowserIdentityRole, exactKeys,
+  type BrowserCartOperation, type BrowserIdentityRole, browserRoleOrigin, browserSessionOwnerRequest, exactKeys,
   IdentityClientError, isIdentityActorId, sessionExpiryMilliseconds, sessionFrom,
 } from "./transport.ts";
 import type { VerifiedIdentitySession } from "./types.ts";
@@ -92,12 +92,12 @@ export function createBrowserIdentitySession(baseUrl: string, role: BrowserIdent
 
   return {
     configured,
-    async authorizeCartDirectory(signal: AbortSignal, expected: BrowserFamily): Promise<{ grant: string; expiresAt: number }> {
+    async authorizeCart(signal: AbortSignal, expected: BrowserFamily, operation?: BrowserCartOperation): Promise<{ grant: string; expiresAt: number }> {
       checkFamily(expected);
       return serial(signal, async () => {
         const state = constrain(await observe(signal), expected);
         if (role !== "customer" || !state.enabled || !state.session) throw changed();
-        const result = await browserSessionOwnerRequest(baseUrl, role, "issueBrowserCustomerCartGrant", signal, undefined, context(expected));
+        const result = await browserSessionOwnerRequest(baseUrl, role, "issueBrowserCustomerCartGrant", signal, undefined, context(expected), operation);
         if (!result || typeof result !== "object" || !exactKeys(result as Record<string, unknown>, ["grant", "expiresAt"])) {
           throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
         }

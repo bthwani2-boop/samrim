@@ -8,7 +8,6 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 )
 
@@ -101,7 +100,7 @@ func (h *Handler) merchandiseEstimate(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "INVALID_REQUEST")
 		return
 	}
-	token, _ := identityaccess.Bearer(r.Header)
+	token := cartCredential(r)
 	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
 	defer cancel()
 	actor, status := h.actor(ctx, token)

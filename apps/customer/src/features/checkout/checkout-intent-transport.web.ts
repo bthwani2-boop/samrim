@@ -1,14 +1,25 @@
-import { customerCheckoutIntentPageMaxBytes, DshPublicError, parseCustomerCheckoutIntentPage, parseCustomerCheckoutIntentReceipt } from "@bthwani/dsh";
+import { createBrowserCustomerCheckoutIntents, customerCheckoutIntentPageMaxBytes, DshPublicError, parseCustomerCheckoutIntentPage, parseCustomerCheckoutIntentReceipt } from "@bthwani/dsh";
 import { discardResponse, readBoundedJSON } from "@bthwani/http-json";
-import { readCustomerAdmission } from "../access/customer-session-transport.web.ts";
+import { directCustomerOwnerOrigins, readCustomerAdmission, usesDirectCustomerSession } from "../access/customer-session-transport.web.ts";
 import { createCheckoutIntentTransport, intentFailure } from "./checkout-intent-transport-core.ts";
 
 export const { recordCheckoutIntent, readCheckoutIntent, listCheckoutIntents } = createCheckoutIntentTransport(async (actor, store, operation, input, signal, dispatch, directory) => {
   const before = await readCustomerAdmission(signal);
   if (!before.enabled) return { kind: "unavailable" };
   if (before.session?.actorId !== actor || Date.parse(before.session.sessionExpiresAt) <= Date.now()) return { kind: "signed-out" };
+  const initial = before.session;
+  const direct = usesDirectCustomerSession();
+  if (direct && !initial.familyId) return { kind: "signed-out" };
   const exchange = async () => {
     try {
+      if (direct && initial.familyId) {
+        const owners = directCustomerOwnerOrigins();
+        const intents = createBrowserCustomerCheckoutIntents(owners.identity, owners.dsh, { ...initial, familyId: initial.familyId });
+        if (directory) return { kind: "directory", page: await intents.list(store, directory.after, signal) } as const;
+        const receipt = input === undefined ? await intents.read(store, operation, signal)
+          : await intents.record(store, operation, input, signal, dispatch);
+        return { kind: "recorded", receipt } as const;
+      }
       signal.throwIfAborted();
       if (input !== undefined) dispatch();
       const response = await fetch("/api/customer-auth/checkout-intent?" + new URLSearchParams(directory ? { storeId: store, ...(directory.after === undefined ? {} : { after: directory.after }) } : { storeId: store, operationId: operation }), {
@@ -27,11 +38,11 @@ export const { recordCheckoutIntent, readCheckoutIntent, listCheckoutIntents } =
         }
         return { kind: "unavailable" } as const;
       } finally { discardResponse(response); }
-    } catch { return { kind: "unavailable" } as const; }
+    } catch (error) { return intentFailure(error); }
   };
   const outcome = await exchange();
   const after = await readCustomerAdmission(signal);
   if (!after.enabled) return { kind: "unavailable" };
-  if (after.session?.actorId !== actor) return { kind: "signed-out" };
+  if (after.session?.actorId !== actor || (direct && after.session.familyId !== initial.familyId)) return { kind: "signed-out" };
   return { outcome, expiresAt: Math.min(Date.parse(before.session.sessionExpiresAt), Date.parse(after.session.sessionExpiresAt)) };
 });

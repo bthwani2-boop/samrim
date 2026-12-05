@@ -11,9 +11,58 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 )
 
 const intentSelection = `{"expectedCartVersion":1,"salesChannel":"DIRECT","recipientPurpose":"SELF","fulfillmentMode":"CUSTOMER_PICKUP"}`
+
+type browserIntentResolver struct {
+	testSession
+	operation string
+}
+
+func (owner *browserIntentResolver) ResolveBrowserCartGrant(_ context.Context, _, operation string) (identityaccess.VerifiedActor, error) {
+	owner.operation = operation
+	return identityaccess.VerifiedActor{}, identityaccess.ErrIdentityUnavailable
+}
+
+func TestBrowserIntentGrantUsesMatchedOwnerOperation(t *testing.T) {
+	db, err := sql.Open("postgres", "postgres://synthetic@127.0.0.1:1/unused?sslmode=disable")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	const path = "/v1/carts/store-a/checkout-intents"
+	for _, tc := range []struct {
+		method, path, body, operation string
+		status                        int
+	}{
+		{"GET", path, "", "listCurrentCustomerCheckoutIntents", 503},
+		{"GET", path + "/intent-test-01", "", "readCurrentCustomerCheckoutIntent", 503},
+		{"POST", path + "/intent-test-01", intentSelection, "recordCurrentCustomerCheckoutIntent", 503},
+		{"POST", "/v1/carts/store-a/checkout-review", intentSelection, "", 401},
+	} {
+		t.Run(tc.method+tc.path, func(t *testing.T) {
+			owner := &browserIntentResolver{}
+			h, err := NewHandler(db, "dsh_test_checkout", owner)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
+			if tc.body != "" {
+				req.Header.Set("Content-Type", "application/json")
+			}
+			req.Header.Set("Authorization", "Bearer "+strings.Repeat("A", 91))
+			req.Header.Set("X-Bthwani-Cart-Operation", "listCurrentCustomerCarts")
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if rec.Code != tc.status || owner.operation != tc.operation {
+				t.Fatalf("status %d, operation %q, want %d and %q", rec.Code, owner.operation, tc.status, tc.operation)
+			}
+		})
+	}
+}
 
 func intentRequest(h http.Handler, method, store, operation, actor, body string) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(method, "/v1/carts/"+store+"/checkout-intents/"+operation, bytes.NewBufferString(body))

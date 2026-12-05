@@ -2,14 +2,15 @@ paths:
   /v1/browser/sessions/customer-cart-grant:
     post:
       operationId: issueBrowserCustomerCartGrant
-      description: Issues a grant scoped to the DSH cart directory for the currently observed Customer session family. The grant expires within 30 seconds and is invalidated by access rotation or revocation.
+      description: Issues a grant scoped to one DSH cart operation for the currently observed Customer session family. The grant expires within 30 seconds and is invalidated by access rotation or revocation.
       security: [{"BrowserCustomerAccess":[]}]
       parameters:
         - {name: X-Bthwani-Session, in: header, required: true, schema: {type: string, const: "1"}}
         - {name: X-Session-Context, in: header, required: true, schema: {type: string}}
+        - {name: X-Bthwani-Cart-Operation, in: header, required: false, description: Omit for the cart directory. Supply the exact operation for cart detail or checkout intent., schema: {type: string, enum: [getCurrentCustomerCart, estimateCurrentCustomerCartMerchandise, replaceCurrentCustomerCart, listCurrentCustomerCheckoutIntents, readCurrentCustomerCheckoutIntent, recordCurrentCustomerCheckoutIntent]}}
       responses:
         '200':
-          description: Short-lived opaque grant for DSH GET /v1/carts. Keep it only in memory.
+          description: Short-lived opaque grant for the requested DSH cart operation. Keep it only in memory.
           headers:
             Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
           content:
@@ -35,8 +36,10 @@ paths:
   /v1/internal/browser/customer-cart-session:
     get:
       operationId: resolveBrowserCustomerCartGrant
-      description: Resolves the sealed DSH cart-directory grant. The server transport requires the grant in a single Authorization Bearer header and checks the current family before returning the principal.
+      description: Resolves the operation-bound DSH cart grant. The server transport requires the grant in a single Authorization Bearer header and checks the current family before returning the principal.
       security: [{"BrowserCartGrant":[]}]
+      parameters:
+        - {name: X-Bthwani-Cart-Operation, in: header, required: false, description: Omit for the cart directory. Supply the exact operation for cart detail or checkout intent., schema: {type: string, enum: [getCurrentCustomerCart, estimateCurrentCustomerCartMerchandise, replaceCurrentCustomerCart, listCurrentCustomerCheckoutIntents, readCurrentCustomerCheckoutIntent, recordCurrentCustomerCheckoutIntent]}}
       responses:
         '200':
           description: Current Customer and earliest expiry.

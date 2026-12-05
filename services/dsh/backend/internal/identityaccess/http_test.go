@@ -35,10 +35,10 @@ func TestCartGrantUsesOnlyItsOwnerDecision(t *testing.T) {
 	if _, err := resolver.ResolveCurrentSession(t.Context(), grant); err != ErrUnauthorized {
 		t.Fatal("native resolver accepted the cart grant")
 	}
-	if _, err := resolver.ResolveCartDirectoryGrant(t.Context(), fixtureBearer()); err != ErrUnauthorized {
+	if _, err := resolver.ResolveBrowserCartGrant(t.Context(), fixtureBearer(), ""); err != ErrUnauthorized {
 		t.Fatal("cart resolver accepted a native bearer")
 	}
-	actor, err := resolver.ResolveCartDirectoryGrant(t.Context(), grant)
+	actor, err := resolver.ResolveBrowserCartGrant(t.Context(), grant, "")
 	if err != nil || actor.Subject != "cart-customer" || actor.Role != CustomerRole || calls.Load() != 1 {
 		t.Fatal("cart grant did not resolve exactly its Customer")
 	}

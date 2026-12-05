@@ -3,17 +3,18 @@ import { IdentityClientError, identitySessionExpiryMilliseconds, type VerifiedId
 import type { MutationRecoveryPort } from "../mutation-recovery/recovery-core.ts";
 import { createCartRecovery } from "./cart-session.ts";
 
-type Admission = (signal: AbortSignal) => Promise<{ enabled: boolean; session: VerifiedIdentitySession | null }>;
+type CartSession = VerifiedIdentitySession & { familyId?: string };
+type Admission = (signal: AbortSignal) => Promise<{ enabled: boolean; session: CartSession | null }>;
 type Denied = { kind: "signed-out" | "unavailable" };
-type VerifiedRead<T> = { kind: "ready"; value: T; expiresAt: number } | Denied;
-export type CartReadState = { kind: "ready"; cart: CustomerCart; expiresAt: number; pending?: CustomerCartChange } | Denied;
+type VerifiedRead<T> = { kind: "ready"; value: T; expiresAt: number; familyId?: string } | Denied;
+export type CartReadState = { kind: "ready"; cart: CustomerCart; expiresAt: number; familyId?: string; pending?: CustomerCartChange } | Denied;
 export type MerchandiseEstimateReadState = { kind: "ready"; estimate: CustomerCartMerchandiseEstimate; expiresAt: number } | Denied;
-type VerifiedCartResult = CustomerCartResult & { expiresAt: number };
+type VerifiedCartResult = CustomerCartResult & { expiresAt: number; familyId?: string };
 type Boundary = {
   admit: Admission;
-  cart: (store: string, actor: string, signal: AbortSignal) => Promise<CustomerCart>;
-  estimate: (store: string, actor: string, version: number, signal: AbortSignal) => Promise<CustomerCartMerchandiseEstimate>;
-  replace: (store: string, actor: string, change: CustomerCartChange, signal: AbortSignal, dispatch: () => void) => Promise<CustomerCartResult>;
+  cart: (store: string, actor: string, signal: AbortSignal, session: CartSession) => Promise<CustomerCart>;
+  estimate: (store: string, actor: string, version: number, signal: AbortSignal, session: CartSession) => Promise<CustomerCartMerchandiseEstimate>;
+  replace: (store: string, actor: string, change: CustomerCartChange, signal: AbortSignal, dispatch: () => void, session: CartSession) => Promise<CustomerCartResult>;
 };
 
 const unavailable = () => new DshCartError(503, "OWNER_UNAVAILABLE");
@@ -25,13 +26,13 @@ function expiry(session: VerifiedIdentitySession): number {
   return identitySessionExpiryMilliseconds(session.sessionExpiresAt) ?? 0;
 }
 
-function admittedExpiry(before: VerifiedIdentitySession, after: VerifiedIdentitySession): number {
+function admittedExpiry(before: CartSession, after: CartSession): number {
   const expiresAt = Math.min(expiry(before), expiry(after));
-  if (expiresAt <= Date.now()) throw denied();
+  if (before.familyId !== after.familyId || expiresAt <= Date.now()) throw denied();
   return expiresAt;
 }
 
-async function current(admit: Admission, signal: AbortSignal, expected?: string) {
+async function current(admit: Admission, signal: AbortSignal, expected?: string, familyId?: string) {
   signal.throwIfAborted();
   let state: Awaited<ReturnType<Admission>>;
   try { state = await admit(signal); }
@@ -44,6 +45,7 @@ async function current(admit: Admission, signal: AbortSignal, expected?: string)
   signal.throwIfAborted();
   if (!state.enabled) throw unavailable();
   if (state.session?.role !== "customer" || (expected !== undefined && state.session.actorId !== expected) ||
+      (familyId !== undefined && state.session.familyId !== familyId) ||
       expiry(state.session) <= Date.now()) throw denied();
   return state.session;
 }
@@ -76,17 +78,17 @@ async function run<T>(caller: AbortSignal, write: boolean,
 // Commerce refusal is not Identity refusal. Reverify the admitted actor after
 // every completed exchange, including failure, before exposing any read state.
 async function verifiedRead<T extends { actorId: string }>(admit: Admission, caller: AbortSignal,
-  exchange: (actor: string, signal: AbortSignal) => Promise<T>, expected?: string): Promise<VerifiedRead<T>> {
+  exchange: (actor: string, signal: AbortSignal, session: CartSession) => Promise<T>, expected?: string, familyId?: string): Promise<VerifiedRead<T>> {
   try {
     return await run(caller, false, async signal => {
-      const before = await current(admit, signal, expected);
+      const before = await current(admit, signal, expected, familyId);
       let value: T | null = null;
-      try { value = await exchange(before.actorId, signal); }
+      try { value = await exchange(before.actorId, signal, before); }
       catch { /* Owner failure is unavailable unless Identity independently denies admission. */ }
       const after = await current(admit, signal, before.actorId);
       const expiresAt = admittedExpiry(before, after);
       if (value === null || value.actorId !== after.actorId) throw unavailable();
-      return { kind: "ready", value, expiresAt };
+      return { kind: "ready", value, expiresAt, ...(before.familyId ? { familyId: before.familyId } : {}) };
     });
   } catch (error) {
     return { kind: !caller.aborted && error instanceof DshCartError && error.status === 401 &&
@@ -98,40 +100,41 @@ export function createCartTransport(boundary: Boundary, port: MutationRecoveryPo
   const recovery = createCartRecovery(port);
   async function readVerifiedCart(store: string, caller: AbortSignal): Promise<CartReadState> {
     if (!isPublicId(store)) return { kind: "unavailable" };
-    const result = await verifiedRead(boundary.admit, caller, (actor, signal) =>
+    const result = await verifiedRead(boundary.admit, caller, (actor, signal, session) =>
       recovery.read(actor, store, signal, async pending => {
-        const cart = await boundary.cart(store, actor, signal);
+        const cart = await boundary.cart(store, actor, signal, session);
         if (cart.actorId !== actor || cart.storeId !== store) throw unavailable();
         return { actorId: cart.actorId, cart, pending };
       }));
     if (result.kind !== "ready") return result;
     return { kind: "ready", cart: result.value.cart, expiresAt: result.expiresAt,
+      ...(result.familyId ? { familyId: result.familyId } : {}),
       ...(result.value.pending ? { pending: result.value.pending } : {}) };
   }
   async function readVerifiedCartMerchandiseEstimate(store: string, version: number, actor: string,
-    caller: AbortSignal): Promise<MerchandiseEstimateReadState> {
+    caller: AbortSignal, familyId?: string): Promise<MerchandiseEstimateReadState> {
     if (!isPublicId(store) || !Number.isSafeInteger(version) || version < 0) return { kind: "unavailable" };
     const result = await verifiedRead(boundary.admit, caller,
-      (admitted, signal) => boundary.estimate(store, admitted, version, signal), actor);
+      (admitted, signal, session) => boundary.estimate(store, admitted, version, signal, session), actor, familyId);
     return result.kind === "ready" ? { kind: "ready", estimate: result.value, expiresAt: result.expiresAt } : result;
   }
-  async function replaceVerifiedCart(store: string, input: CustomerCartChange, actor: string, caller: AbortSignal): Promise<VerifiedCartResult> {
+  async function replaceVerifiedCart(store: string, input: CustomerCartChange, actor: string, caller: AbortSignal, familyId?: string): Promise<VerifiedCartResult> {
     if (!isPublicId(store)) throw invalid();
     return run(caller, true, async (signal, dispatch) => {
-      const before = await current(boundary.admit, signal, actor);
+      const before = await current(boundary.admit, signal, actor, familyId);
       return recovery.send(actor, store, input, signal, async (admitted, markDispatched) => {
         // Admission can expire while waiting for another tab or the platform
         // store. The owner adapter independently revalidates before sending.
         if (expiry(before) <= Date.now()) throw denied();
         const send = () => { dispatch(); markDispatched(); };
         let outcome: { value: CustomerCartResult; error: null } | { value: null; error: unknown };
-        try { outcome = { value: await boundary.replace(store, actor, admitted, signal, send), error: null }; }
+        try { outcome = { value: await boundary.replace(store, actor, admitted, signal, send, before), error: null }; }
         catch (error) { outcome = { value: null, error }; }
         const after = await current(boundary.admit, signal, actor);
         const expiresAt = admittedExpiry(before, after);
         if (outcome.value === null) throw outcome.error;
         if (outcome.value.cart.actorId !== after.actorId || outcome.value.cart.storeId !== store) throw unavailable();
-        return { ...outcome.value, expiresAt };
+        return { ...outcome.value, expiresAt, ...(before.familyId ? { familyId: before.familyId } : {}) };
       });
     });
   }

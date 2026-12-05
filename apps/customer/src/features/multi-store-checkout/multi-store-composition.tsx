@@ -54,7 +54,7 @@ export default function MultiStoreComposition({ page, current, admitExpiry, onSi
   }
 
   async function run(action: Action) {
-    if (readOnly || active.current || !current()) return;
+    if ((readOnly && action.kind !== "directory") || active.current || !current()) return;
     const controller = new AbortController();
     active.current = controller;
     const signal = controller.signal;
@@ -99,18 +99,21 @@ export default function MultiStoreComposition({ page, current, admitExpiry, onSi
       return <View key={cart.storeId} style={{ backgroundColor: theme.surface, borderColor: theme.borderColor, borderWidth: 1, borderRadius: 12, padding: 14, gap: 8 }}>
         <Text accessibilityRole="header" style={{ color: theme.color, fontSize: 18, fontWeight: "700" }}>{cart.storeName || "متجر غير متاح"}</Text>
         <Text style={{ color: theme.colorSecondary }}>عدد الأصناف {cart.lineCount}</Text>
-        {!readOnly ? <><Link href={{ pathname: "/cart/[storeId]", params: { storeId: cart.storeId } }} asChild onPress={event => { if (!current()) event.preventDefault(); }}>
+        <Link href={{ pathname: "/cart/[storeId]", params: { storeId: cart.storeId } }} asChild onPress={event => { if (!current()) event.preventDefault(); }}>
           <Pressable accessibilityRole="link" style={button}><Text style={{ color: theme.interactiveText }}>مراجعة سلة المتجر</Text></Pressable>
         </Link>
         {cart.storeName ? <Pressable accessibilityRole="button" disabled={!canChoose} accessibilityState={{ disabled: !canChoose }}
           style={button} onPress={() => void run({ kind: "directory", store: cart.storeId })}>
-          <Text style={{ color: theme.interactiveText }}>{choice ? "تغيير المحاولة المختارة" : "اختيار محاولة شراء محفوظة"}</Text>
+          <Text style={{ color: theme.interactiveText }}>{readOnly ? "عرض محاولات الشراء المحفوظة" : choice ? "تغيير المحاولة المختارة" : "اختيار محاولة شراء محفوظة"}</Text>
         </Pressable> : null}
         {choice ? <Text style={{ color: theme.colorSecondary }}>المحاولة المختارة من نسخة السلة {choice.cartVersion}</Text> : null}
         {directoryError === cart.storeId ? <Text accessibilityRole="alert" style={{ color: theme.warningText }}>تعذّر تحميل محاولات هذا المتجر.</Text> : null}
         {directory?.storeId === cart.storeId ? <View style={{ gap: 8 }}>
-          {directory.intents.length === 0 ? <Text style={{ color: theme.colorSecondary }}>سجّل محاولة من صفحة مراجعة السلة أولًا.</Text> : null}
-          {directory.intents.map(receipt => <Pressable key={receipt.checkoutId} accessibilityRole="button" style={button} onPress={() => select(receipt)}>
+          {directory.intents.length === 0 ? <Text style={{ color: theme.colorSecondary }}>لا توجد محاولات شراء محفوظة لهذا المتجر.</Text> : null}
+          {directory.intents.map(receipt => readOnly ? <View key={receipt.checkoutId} style={button}>
+            <Text style={{ color: theme.color }}>محاولة من نسخة السلة {receipt.cartVersion}</Text>
+            <Text style={{ color: theme.colorSecondary }}>{receipt.checkoutId}</Text>
+          </View> : <Pressable key={receipt.checkoutId} accessibilityRole="button" style={button} onPress={() => select(receipt)}>
             <Text style={{ color: theme.interactiveText }}>اختيار المحاولة من نسخة السلة {receipt.cartVersion}</Text>
             <Text style={{ color: theme.colorSecondary }}>{receipt.checkoutId}</Text>
           </Pressable>)}
@@ -118,7 +121,7 @@ export default function MultiStoreComposition({ page, current, admitExpiry, onSi
             onPress={() => void run({ kind: "directory", store: cart.storeId, after: directory.nextCursor })}>
             <Text style={{ color: theme.interactiveText }}>المزيد من المحاولات</Text>
           </Pressable> : null}
-        </View> : null}</> : null}
+        </View> : null}
       </View>;
     })}
     {!readOnly ? <>

@@ -72,7 +72,7 @@ components:
     BrowserCartGrant:
       type: http
       scheme: bearer
-      description: Identity-issued short-lived grant for the DSH Customer cart directory.
+      description: Identity-issued short-lived grant for one admitted DSH Customer cart operation.
     OpaqueSession:
       type: http
       scheme: bearer

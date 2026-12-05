@@ -8,6 +8,7 @@ import { mutationRecoveryStorage } from "../mutation-recovery/recovery-storage";
 import { createCartTransport } from "./cart-transport-core";
 
 export type { CartReadState, MerchandiseEstimateReadState } from "./cart-transport-core";
+export const cartCheckoutAvailable = () => true;
 
 async function execute<T>(actor: string, signal: AbortSignal,
   operation: (origin: string, bearer: string) => Promise<T>, actorOf: (value: T) => string): Promise<T> {
