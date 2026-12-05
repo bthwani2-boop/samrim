@@ -3,7 +3,7 @@ import { isIdentityActorId } from "@bthwani/identity";
 import { type MutationRecoveryPort, recoveryHash, runMutationRecovery } from "../mutation-recovery/recovery-core.ts";
 import type { CompositionResult } from "./checkout-composition-core.ts";
 
-type Owner = (actor: string, operation: string, selection: readonly CheckoutCompositionChild[] | undefined, signal: AbortSignal) => Promise<CompositionResult>;
+type Owner = (actor: string, operation: string, selection: readonly CheckoutCompositionChild[] | undefined, signal: AbortSignal, familyId?: string) => Promise<CompositionResult>;
 type Attempt = { operationId: string; fingerprint: string };
 export type CompositionRecovery = CompositionResult | { kind: "no-attempt" | "selection-changed" };
 
@@ -24,7 +24,7 @@ export function createCheckoutCompositionRecovery(port: MutationRecoveryPort, ow
     }
   }
 
-  return async function recover(actor: string, selection: readonly CheckoutCompositionChild[] | undefined, caller: AbortSignal): Promise<CompositionRecovery> {
+  return async function recover(actor: string, selection: readonly CheckoutCompositionChild[] | undefined, caller: AbortSignal, familyId?: string): Promise<CompositionRecovery> {
     if (!isIdentityActorId(actor) || caller.aborted) return { kind: "unavailable" };
     const children = captureCheckoutCompositionChildren(selection);
     if (selection !== undefined && children === undefined) return { kind: "unavailable" };
@@ -42,7 +42,7 @@ export function createCheckoutCompositionRecovery(port: MutationRecoveryPort, ow
         // is only a UX gate, not authority: old versions also marked 409 settled.
         if (saved && children && !same && !saved.settled) return { kind: "selection-changed" };
         if (saved) {
-          const result = await owner(actor, saved.operationId, undefined, signal);
+          const result = await owner(actor, saved.operationId, undefined, signal, familyId);
           admit(result);
           if (result.kind === "recorded") {
             if (!await matches(actor, saved, result)) return { kind: "unavailable" };
@@ -67,7 +67,7 @@ export function createCheckoutCompositionRecovery(port: MutationRecoveryPort, ow
         check();
         if (await port.read(key) !== raw) return { kind: "unavailable" };
         dispatch();
-        const result = await owner(actor, operationId, children, signal);
+        const result = await owner(actor, operationId, children, signal, familyId);
         admit(result);
         // Conflict is not a durable rejection receipt. Keep the same operation
         // recoverable until the owner confirms its original composition.

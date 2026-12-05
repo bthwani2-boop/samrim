@@ -11,7 +11,7 @@ export type CompositionResult = { kind: "recorded"; receipt: CustomerCheckoutCom
   { kind: "not-found" | "conflict"; expiresAt: number } | { kind: "unknown" | "unavailable" | "signed-out" };
 type Verified = { outcome: Outcome; expiresAt: number } | { kind: "unavailable" | "signed-out" };
 type Exchange = (actor: string, operation: string, children: readonly CheckoutCompositionChild[] | undefined,
-  signal: AbortSignal, dispatch: () => void) => Promise<Verified>;
+  signal: AbortSignal, dispatch: () => void, familyId?: string) => Promise<Verified>;
 
 export function compositionOwnerFailure(error: unknown): Outcome {
   if (error instanceof DshPublicError) {
@@ -23,7 +23,7 @@ export function compositionOwnerFailure(error: unknown): Outcome {
 
 export function createCompositionExchange(exchange: Exchange) {
   return async function run(actor: string, operation: string, selected: readonly CheckoutCompositionChild[] | undefined,
-    caller: AbortSignal): Promise<CompositionResult> {
+    caller: AbortSignal, familyId?: string): Promise<CompositionResult> {
     if (caller.aborted || !isIdentityActorId(actor) || !compositionOperation(operation)) return { kind: "unavailable" };
     const children = captureCheckoutCompositionChildren(selected);
     if (selected !== undefined && children === undefined) return { kind: "unavailable" };
@@ -41,7 +41,7 @@ export function createCompositionExchange(exchange: Exchange) {
       const pending = exchange(actor, operation, children, signal, () => {
         if (!current()) throw new Error("Checkout composition deadline elapsed");
         sent = children !== undefined;
-      }).then((verified): CompositionResult => {
+      }, familyId).then((verified): CompositionResult => {
         if (!current()) return uncertain();
         if ("kind" in verified) return sent ? uncertain() : verified;
         const { outcome, expiresAt } = verified;

@@ -251,3 +251,60 @@ test("a legacy marker cannot bypass owner unavailability or expiration", async (
   assert.equal(records.get(key), old);
   assert.deepEqual(operations, [next]);
 });
+test("direct composition uses one exact browser family and keeps replacement during record unknown", async t => {
+  const identity = "http://identity.bthwani.localhost:3211/v1/browser/sessions/";
+  const owner = "http://dsh.bthwani.localhost:3212/v1/customers/me/multi-store-checkouts/" + original;
+  const family = "12345678-1234-4234-8234-123456789abc";
+  const replacement = "12345678-1234-4234-8234-123456789abd";
+  const grant = Buffer.alloc(68, 7).toString("base64url");
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "location");
+  Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: "http://customer.bthwani.localhost:8081" } });
+  t.after(() => previous ? Object.defineProperty(globalThis, "location", previous) : Reflect.deleteProperty(globalThis, "location"));
+  const principal = { actorId: actor, role: "customer", sessionExpiresAt: new Date(Date.now() + 120000).toISOString() };
+  const calls = [];
+  let current = family, changeOnWrite = false;
+  const json = (value, status = 200) => Response.json(value, { status, headers: { "Cache-Control": "no-store" } });
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    assert.ok(!url.startsWith("/api/"), "direct composition used an app relay");
+    if (url === identity + "current") return json({ enabled: true, renewalRequired: current === replacement, session: principal, familyId: current });
+    if (url === identity + "owner-grant") {
+      assert.equal(init.headers["X-Session-Context"], "customer:" + actor + ":" + family);
+      const op = init.headers["X-Bthwani-Owner-Operation"];
+      assert.ok(["recordCurrentCustomerCheckoutComposition", "readCurrentCustomerCheckoutComposition"].includes(op));
+      return json({ grant, expiresAt: new Date(Date.now() + 15000).toISOString() });
+    }
+    assert.equal(url, owner);
+    assert.equal(init.credentials, "omit");
+    assert.equal(new Headers(init.headers).get("Authorization"), "Bearer " + grant);
+    calls.push(init.method);
+    if (init.method === "POST") {
+      assert.deepEqual(JSON.parse(init.body), { children: selected });
+      if (changeOnWrite) current = replacement;
+    }
+    return json(receipt(selected));
+  });
+  const signal = new AbortController().signal;
+  assert.deepEqual(await exchangeCheckoutComposition(actor, original, selected, signal), { kind: "signed-out" });
+  assert.equal((await exchangeCheckoutComposition(actor, original, selected, signal, family)).kind, "recorded");
+  assert.equal((await exchangeCheckoutComposition(actor, original, undefined, signal, family)).kind, "recorded");
+  current = replacement;
+  assert.deepEqual(await exchangeCheckoutComposition(actor, original, undefined, signal, family), { kind: "signed-out" });
+  current = family; changeOnWrite = true;
+  assert.deepEqual(await exchangeCheckoutComposition(actor, original, selected, signal, family), { kind: "unknown" });
+  assert.deepEqual(calls, ["POST", "GET", "POST"]);
+});
+
+test("composition recovery carries the same family through readback and original-ID retry", async () => {
+  const { port, records } = memory();
+  const family = "12345678-1234-4234-8234-123456789abc";
+  const calls = [];
+  const recover = createCheckoutCompositionRecovery(port, async (_actor, operation, selection, _signal, expectedFamily) => {
+    calls.push([operation, selection, expectedFamily]);
+    return selection ? { kind: "unknown" } : { kind: "not-found", expiresAt: expires() };
+  });
+  const signal = new AbortController().signal;
+  assert.deepEqual(await recover(actor, selected, signal, family), { kind: "unknown" });
+  assert.deepEqual(await recover(actor, selected, signal, family), { kind: "unknown" });
+  assert.deepEqual(calls, [[original, selected, family], [original, undefined, family], [original, selected, family]]);
+  assert.equal(JSON.parse([...records.values()][0]).operationId, original);
+});

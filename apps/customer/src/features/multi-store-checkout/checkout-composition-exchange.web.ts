@@ -1,12 +1,58 @@
-import { checkoutCompositionMaxBytes, DshPublicError, parseCustomerCheckoutComposition } from "@bthwani/dsh";
+import { checkoutCompositionMaxBytes, createBrowserCustomerCommerce, DshPublicError, parseCustomerCheckoutComposition } from "@bthwani/dsh";
 import { discardResponse, readBoundedJSON } from "@bthwani/http-json";
-import { readCustomerAdmission } from "../access/customer-session-transport.web.ts";
+import { IdentityClientError, identitySessionExpiryMilliseconds } from "@bthwani/identity";
+import { directCustomerOwnerOrigins, directCustomerSession, readCustomerAdmission, usesDirectCustomerSession } from "../access/customer-session-transport.web.ts";
 import { compositionOwnerFailure, compositionRoute, createCompositionExchange } from "./checkout-composition-core.ts";
 
-export const exchangeCheckoutComposition = createCompositionExchange(async (actor, operation, children, signal, dispatch) => {
+function sessionChanged(error: unknown) {
+  return error instanceof IdentityClientError &&
+    ((error.status === 409 && error.code === "SESSION_CONTEXT_CHANGED") ||
+      (error.status === 401 && error.code === "UNAUTHORIZED"));
+}
+
+export const exchangeCheckoutComposition = createCompositionExchange(async (actor, operation, children, signal, dispatch, familyId) => {
+  if (usesDirectCustomerSession()) {
+    if (!familyId) return { kind: "signed-out" };
+    const family = Object.freeze({ actorId: actor, familyId });
+    const identity = directCustomerSession();
+    try {
+      const before = await identity.renew(signal, family);
+      signal.throwIfAborted();
+      if (!before.enabled) return { kind: "unavailable" };
+      if (!before.session || before.renewalRequired) return { kind: "signed-out" };
+      const initial = identitySessionExpiryMilliseconds(before.session.sessionExpiresAt);
+      if (initial === null || initial <= Date.now()) return { kind: "signed-out" };
+      const origins = directCustomerOwnerOrigins();
+      const owner = createBrowserCustomerCommerce(origins.identity, origins.dsh, before.session);
+      let outcome;
+      let expiresAt = initial;
+      try {
+        const result = children ? await owner.recordComposition(signal, operation, children, dispatch)
+          : await owner.readComposition(signal, operation);
+        outcome = { kind: "recorded", receipt: result.value } as const;
+        expiresAt = Math.min(expiresAt, result.expiresAt);
+      } catch (error) { outcome = compositionOwnerFailure(error); }
+      signal.throwIfAborted();
+      const after = await identity.observe(signal, family);
+      signal.throwIfAborted();
+      if (!after.enabled || after.renewalRequired) return { kind: "unavailable" };
+      if (!after.session) return { kind: "signed-out" };
+      const expiry = identitySessionExpiryMilliseconds(after.session.sessionExpiresAt);
+      if (expiry === null || expiry <= Date.now()) return { kind: "signed-out" };
+      return { outcome, expiresAt: Math.min(expiresAt, expiry) };
+    } catch (error) {
+      signal.throwIfAborted();
+      if (sessionChanged(error)) return { kind: "signed-out" };
+      throw error;
+    }
+  }
+  // The still-admitted isolated transition origin has no browser family.
+  // Never route a direct family through an application credential relay.
+  if (familyId !== undefined) return { kind: "signed-out" };
   const before = await readCustomerAdmission(signal);
   if (!before.enabled) return { kind: "unavailable" };
-  if (before.session?.actorId !== actor || !(Date.parse(before.session.sessionExpiresAt) > Date.now())) return { kind: "signed-out" };
+  if (before.session?.role !== "customer" || before.session.actorId !== actor ||
+      !(Date.parse(before.session.sessionExpiresAt) > Date.now())) return { kind: "signed-out" };
   async function read() {
     try {
       signal.throwIfAborted();
@@ -28,8 +74,9 @@ export const exchangeCheckoutComposition = createCompositionExchange(async (acto
     return { kind: "unavailable" } as const;
   }
   const outcome = await read();
+  signal.throwIfAborted();
   const after = await readCustomerAdmission(signal);
   if (!after.enabled) return { kind: "unavailable" };
-  if (after.session?.actorId !== actor) return { kind: "signed-out" };
+  if (after.session?.role !== "customer" || after.session.actorId !== actor) return { kind: "signed-out" };
   return { outcome, expiresAt: Math.min(Date.parse(before.session.sessionExpiresAt), Date.parse(after.session.sessionExpiresAt)) };
 });

@@ -3,7 +3,8 @@ import { withVerifiedNativeCustomerRead } from "../access/customer-session-trans
 import { customerNativeDshOrigin } from "../access/owner-configuration";
 import { compositionOwnerFailure, createCompositionExchange } from "./checkout-composition-core";
 
-export const exchangeCheckoutComposition = createCompositionExchange(async (actor, operation, children, signal, dispatch) => {
+export const exchangeCheckoutComposition = createCompositionExchange(async (actor, operation, children, signal, dispatch, familyId) => {
+  if (familyId !== undefined) return { kind: "signed-out" };
   const origin = customerNativeDshOrigin;
   if (!origin) return { kind: "unavailable" };
   const verified = await withVerifiedNativeCustomerRead(signal, async bearer => {

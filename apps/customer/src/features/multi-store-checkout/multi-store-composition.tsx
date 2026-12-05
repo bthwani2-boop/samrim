@@ -74,7 +74,7 @@ export default function MultiStoreComposition({ page, familyId, current, admitEx
         return;
       }
       const selection = action.kind === "record" ? Array.from(selected.values(), ({ storeId, operationId }) => ({ storeId, operationId })) : undefined;
-      const state = await recover(page.actorId, selection, signal);
+      const state = await recover(page.actorId, selection, signal, familyId);
       if (!canShow()) return;
       if (state.kind === "signed-out") { onSignedOut(); return; }
       if ("expiresAt" in state && !admitExpiry(state.expiresAt)) return;
