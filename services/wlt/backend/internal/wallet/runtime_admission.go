@@ -152,7 +152,7 @@ WITH
       ('captain_financial_relationship_events', ARRAY[
         'captain_financial_relationship_events_action_check','captain_financial_relationship_events_actor_id_check',
         'captain_financial_relationship_events_check','captain_financial_relationship_events_check1',
-        'captain_financial_relationship_events_dsh_standing_version_check','captain_financial_relationship_events_operation_id_check',
+        'captain_financial_relationship_event_dsh_standing_version_check','captain_financial_relationship_events_operation_id_check',
         'captain_financial_relationship_events_performed_by_check','captain_financial_relationship_events_revision_check',
         'captain_financial_relationship_events_terms_digest_check']),
       ('funding_intents', ARRAY[
