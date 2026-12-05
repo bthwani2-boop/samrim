@@ -493,3 +493,19 @@ test("expiry during decision conceals old terms, aborts the request and ignores 
   await f.answer(pending);
   assert.equal(f.view().state, "ready");
 });
+
+// The transport owner is exercised by the WLT SDK and Merchant browser tests.
+// This source assertion prevents reintroducing the retired relay in either consumer.
+test("Merchant financial read and decision use owner SDKs without an application relay", () => {
+  const read = readFileSync(new URL("./commercial-agreement.tsx", import.meta.url), "utf8");
+  const write = readFileSync(new URL("./commercial-agreement-decision.ts", import.meta.url), "utf8");
+  for (const source of [read, write]) {
+    assert.doesNotMatch(source, /requestMerchantOwnerDocument|usesDirectMerchantSession|\/api\/admission/);
+    assert.doesNotMatch(source, /\bfetch\s*\(/);
+  }
+  assert.match(read, /directMerchantAgreement\(actorId, session\)\.review\(storeId, signal\)/);
+  assert.match(read, /readOwnedMerchantCommercialAgreementReview\(origin, bearer, storeId, signal\)/);
+  assert.match(write, /owner\.decide\(storeId, command, signal, admitted\)/);
+  assert.match(write, /recordIsolatedMerchantAgreementDecision\(origin, bearer, storeId, command, signal\)/);
+  assert.match(write, /submitAgreementDecision\(port, actorId, storeId, draft, admitted,/);
+});

@@ -1,51 +1,30 @@
-import { DshPublicError, isPublicId } from "@bthwani/dsh";
+import { isPublicId } from "@bthwani/dsh";
 import { identitySessionExpiryMilliseconds } from "@bthwani/identity";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
-import { type CommercialAgreementReview, parseCommercialAgreementReview, readOwnedMerchantCommercialAgreementReview, WltReadError } from "@bthwani/wlt";
+import { type CommercialAgreementReview, readOwnedMerchantCommercialAgreementReview, WltReadError } from "@bthwani/wlt";
 import { useLayoutEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { Platform, Pressable, Text, TextInput, View } from "react-native";
 import MerchantCapabilityScreen from "../../components/merchant-capability-screen";
 import { withNativeMerchantSession } from "../access/admission-transport";
 import type { MerchantSession, MerchantWorkspaceAccess } from "../access/entry-access";
-import { directMerchantAgreement, requestMerchantOwnerDocument, usesDirectMerchantSession } from "../access/merchant-owner-web.ts";
+import { directMerchantAgreement } from "../access/merchant-owner-web.ts";
 import { merchantNativeWltOrigin } from "../access/owner-configuration";
 import { createCommercialAgreementController } from "./commercial-agreement-controller";
 import { submitMerchantAgreementDecision } from "./commercial-agreement-decision";
 
-/** WLT is the only agreement owner; use the current Merchant session and
- * never project a proposal as activation or as a financial grant. */
+/** WLT owns review and its receipt lifetime; no application relay. */
 async function readMerchantCommercialAgreement(actorId: string, storeId: string, signal: AbortSignal, session?: MerchantSession): Promise<{ value: CommercialAgreementReview; expiresAt: number }> {
   if (!actorId || !isPublicId(storeId)) throw new WltReadError(400);
   const expiresAt = session && session.actorId === actorId && session.role === "merchant"
     ? identitySessionExpiryMilliseconds(session.sessionExpiresAt) : null;
   if (expiresAt === null || expiresAt <= Date.now()) throw new WltReadError(401);
   signal.throwIfAborted();
-  if (Platform.OS !== "web") {
-    const origin = merchantNativeWltOrigin;
-    if (!origin) throw new WltReadError(503);
-    const value = await withNativeMerchantSession(signal, bearer =>
-      readOwnedMerchantCommercialAgreementReview(origin, bearer, storeId, signal), actorId);
-    return { value, expiresAt };
-  }
-  if (usesDirectMerchantSession()) {
-    return directMerchantAgreement(actorId, session).review(storeId, signal);
-  }
-  let document: Record<string, unknown>;
-  try {
-    ({ document } = await requestMerchantOwnerDocument({
-      query: new URLSearchParams({ agreement: storeId }), actorId, method: "GET", signal, byteLimit: 8192,
-    }));
-  } catch (error) {
-    signal.throwIfAborted();
-    throw new WltReadError(error instanceof DshPublicError ? error.status || 503 : 503);
-  }
-  const agreement = document.agreement;
-  if (Object.keys(document).length !== 1 || !agreement || typeof agreement !== "object" || Array.isArray(agreement) ||
-    Object.keys(agreement).length !== 2 || !("actorId" in agreement) || agreement.actorId !== actorId || !("review" in agreement)) {
-    throw new WltReadError(502);
-  }
-  signal.throwIfAborted();
-  return { value: parseCommercialAgreementReview(agreement.review, storeId), expiresAt };
+  if (Platform.OS === "web") return directMerchantAgreement(actorId, session).review(storeId, signal);
+  const origin = merchantNativeWltOrigin;
+  if (!origin) throw new WltReadError(503);
+  const value = await withNativeMerchantSession(signal, bearer =>
+    readOwnedMerchantCommercialAgreementReview(origin, bearer, storeId, signal), actorId);
+  return { value, expiresAt };
 }
 
 const stateLabels = {
