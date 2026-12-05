@@ -39,8 +39,8 @@ const cart = "/v1/carts/{storeID}";
 const address = "/v1/addresses/{addressID}";
 const favorites = "/v1/customers/me/favorite-stores";
 
-for (const [route, method, id, errors] of [
-  ["/v1/carts", "get", "listCurrentCustomerCarts", read],
+for (const [route, method, id, errors, alternateSecurity] of [
+  ["/v1/carts", "get", "listCurrentCustomerCarts", read, { BrowserCartGrant: [] }],
   [cart, "get", "getCurrentCustomerCart", read],
   [cart, "put", "replaceCurrentCustomerCart", {
     ...write, 404: ["STORE_OR_OFFER_NOT_AVAILABLE"], 409: ["CART_VERSION_OR_OPERATION_CONFLICT"],
@@ -79,7 +79,7 @@ for (const [route, method, id, errors] of [
     const operation = group.value[method];
     assert.equal(operation.operationId, id);
     assert.deepEqual(dshOperations[id], { method: method.toUpperCase(), path: route });
-    assert.deepEqual(operation.security, [{ OpaqueSession: [] }]);
+    assert.deepEqual(operation.security, [{ OpaqueSession: [] }, ...(alternateSecurity ? [alternateSecurity] : [])]);
     assert.deepEqual(Object.keys(operation.responses).sort(), ["200", ...Object.keys(errors)].sort());
     for (const [status, item] of Object.entries(operation.responses)) {
       const response = resolve(item, group.file);
