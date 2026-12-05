@@ -1,7 +1,7 @@
 import { createBrowserActorNotifications, DshPublicError, isNotificationId, parseNotificationPage, parseNotificationReadReceipt } from "@bthwani/dsh";
-import { type BrowserIdentitySession, IdentityClientError } from "@bthwani/identity";
-import { createWebCustomerOwner, ownerInvalid } from "../access/customer-owner-session.ts";
-import { directCustomerOwnerOrigins, directCustomerSession, readCustomerAdmission, usesDirectCustomerSession } from "../access/customer-session-transport.web.ts";
+import { type BrowserIdentitySession, createBrowserIdentitySession, IdentityClientError } from "@bthwani/identity";
+import { createDirectCustomerOwner, createWebCustomerOwner, ownerInvalid } from "../access/customer-owner-session.ts";
+import { directCustomerOwnerOrigins, readCustomerAdmission, usesDirectCustomerSession } from "../access/customer-session-transport.web.ts";
 
 function createTransitionInbox() {
   const owner = createWebCustomerOwner(readCustomerAdmission, "/api/customer-auth/notifications", 8192);
@@ -24,22 +24,8 @@ function createTransitionInbox() {
  * for the same actor, must open a new visit; no acknowledgement is dispatched
  * merely because an actor ID matches a previously visible inbox. */
 function createDirectInbox() {
-  let family: Readonly<{ actorId: string; familyId: string }> | undefined;
+  const visit = createDirectCustomerOwner(createBrowserIdentitySession(directCustomerOwnerOrigins().identity, "customer"));
   const denied = () => new DshPublicError(401, "UNAUTHORIZED");
-
-  async function session(signal: AbortSignal, expected?: string, mutation = false): Promise<BrowserIdentitySession> {
-    signal.throwIfAborted();
-    if (mutation && !family) throw denied();
-    if (family && expected !== undefined && family.actorId !== expected) throw denied();
-    const current = await directCustomerSession().renew(signal, family);
-    signal.throwIfAborted();
-    const observed = current.session;
-    if (!current.enabled || current.renewalRequired || !observed || observed.role !== "customer" ||
-        (expected !== undefined && observed.actorId !== expected) ||
-        (family && (observed.actorId !== family.actorId || observed.familyId !== family.familyId))) throw denied();
-    family ??= Object.freeze({ actorId: observed.actorId, familyId: observed.familyId });
-    return observed;
-  }
 
   function owner(observed: BrowserIdentitySession) {
     const origins = directCustomerOwnerOrigins();
@@ -57,14 +43,14 @@ function createDirectInbox() {
     async read(signal: AbortSignal, actor?: string, after?: string) {
       if (after !== undefined && !isNotificationId(after)) throw ownerInvalid();
       try {
-        const observed = await session(signal, actor);
+        const observed = await visit.acquireSession(signal, actor);
         return await owner(observed).list(signal, after, true);
       } catch (error) { return failure(error); }
     },
     async acknowledge(signal: AbortSignal, actor: string, id: string) {
       if (!isNotificationId(id) || typeof actor !== "string" || !actor) throw ownerInvalid();
       try {
-        const observed = await session(signal, actor, true);
+        const observed = await visit.acquireSession(signal, actor);
         return await owner(observed).acknowledge(signal, id);
       } catch (error) { return failure(error); }
     },

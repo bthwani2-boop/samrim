@@ -185,6 +185,9 @@ export function createDirectCustomerOwner(identity: ReturnType<typeof createBrow
   function verifySession(signal: AbortSignal, actor: string) {
     return run(signal, false, lifetime => admit(lifetime, actor, false), sessionExpiry);
   }
+  function acquireSession(signal: AbortSignal, actor?: string) {
+    return run(signal, false, lifetime => admit(lifetime, actor, true), sessionExpiry);
+  }
   function execute<T extends { actorId: string }>(signal: AbortSignal, actor: string | undefined, mutation: boolean,
     operation: (session: BrowserIdentitySession, lifetime: AbortSignal, dispatch: () => void) => Promise<{ value: T; expiresAt: number }>) {
     if (mutation && actor === undefined) return Promise.reject(ownerInvalid());
@@ -197,5 +200,5 @@ export function createDirectCustomerOwner(identity: ReturnType<typeof createBrow
       return { value: result.value, expiresAt: Math.min(initial, result.expiresAt) };
     }, receipt => receipt.expiresAt);
   }
-  return { verifySession, execute };
+  return { verifySession, acquireSession, execute };
 }

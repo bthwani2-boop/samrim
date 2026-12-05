@@ -176,8 +176,10 @@ test("direct browser inbox never adopts a replacement family or dispatches throu
     return reply({ actorId, id, read: true });
   });
   const inbox = createCustomerNotificationTransport();
+  await assert.rejects(inbox.read(signal(), actorId), { status: 401 });
   await assert.rejects(inbox.acknowledge(signal(), actorId, id), { status: 401 });
   assert.equal(calls.length, 0);
+  assert.deepEqual(operations, []);
   assert.deepEqual((await inbox.read(signal())).value.items, [item]);
   await assert.rejects(inbox.acknowledge(signal(), "foreign", id), { status: 401 });
   assert.equal(calls.length, 1);

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { IdentityClientError } from "@bthwani/identity";
-import { createNativeCustomerOwner, createWebCustomerOwner } from "./customer-owner-session.ts";
+import { createDirectCustomerOwner, createNativeCustomerOwner, createWebCustomerOwner } from "./customer-owner-session.ts";
 
 const actorId = "fixture-customer";
 const now = Date.parse("2026-12-03T00:00:00Z");
@@ -127,4 +127,34 @@ test("Customer read admission refuses noncanonical or unbound proof without cont
     }), { code: "OWNER_UNAVAILABLE" });
   }
   assert.equal(dispatched, 0);
+});
+test("direct Customer visits share one family admission for initial reads, followups and writes", async () => {
+  const first = "12345678-1234-4234-8234-123456789abc";
+  const second = "12345678-1234-4234-8234-123456789abd";
+  let familyId = first, enabled = true, observations = 0;
+  const current = async (_signal, expected) => {
+    observations++;
+    if (!enabled) return { enabled: false, session: null, renewalRequired: false };
+    if (expected && expected.familyId !== familyId) throw new IdentityClientError(409, "SESSION_CONTEXT_CHANGED");
+    return { enabled: true, renewalRequired: false, session: {
+      actorId, role: "customer", familyId, sessionExpiresAt: new Date(Date.now() + 60000).toISOString(),
+    } };
+  };
+  const identity = { configured: () => true, observe: current, renew: current };
+  const visit = createDirectCustomerOwner(identity);
+  await assert.rejects(visit.acquireSession(signal(), actorId), { code: "UNAUTHORIZED" });
+  assert.equal(observations, 0);
+  const bound = await visit.acquireSession(signal());
+  assert.equal(bound.familyId, first);
+  assert.equal((await visit.verifySession(signal(), actorId)).familyId, first);
+  assert.equal((await visit.acquireSession(signal(), actorId)).familyId, first);
+  enabled = false;
+  await assert.rejects(visit.acquireSession(signal(), actorId), { code: "OWNER_UNAVAILABLE" });
+  enabled = true;
+  familyId = second;
+  await assert.rejects(visit.acquireSession(signal(), actorId), { code: "UNAUTHORIZED" });
+  await assert.rejects(visit.acquireSession(signal()), { code: "UNAUTHORIZED" });
+  await assert.rejects(visit.verifySession(signal(), actorId), { code: "UNAUTHORIZED" });
+  const next = createDirectCustomerOwner(identity);
+  assert.equal((await next.acquireSession(signal())).familyId, second);
 });
