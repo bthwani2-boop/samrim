@@ -1,6 +1,6 @@
 import { DshPublicError, isolatedNativeDshOrigin } from "@bthwani/dsh";
 import { discardResponse, readBoundedJSON } from "@bthwani/http-json";
-import { IdentityClientError, identitySessionExpiryMilliseconds, isIdentityActorId, type VerifiedIdentitySession } from "@bthwani/identity";
+import { type BrowserIdentitySession, type createBrowserIdentitySession, IdentityClientError, identitySessionExpiryMilliseconds, isIdentityActorId, type VerifiedIdentitySession } from "@bthwani/identity";
 import type { createCustomerNativeSession } from "./customer-native-session.ts";
 
 type Admission = (signal: AbortSignal) => Promise<{ enabled: boolean; session: VerifiedIdentitySession | null }>;
@@ -152,6 +152,49 @@ export function createWebCustomerOwner(admission: Admission, path: string, maxBy
       lifetime.throwIfAborted();
       if (!value || value.actorId !== current.actorId) throw unavailable();
       return { value, expiresAt };
+    }, receipt => receipt.expiresAt);
+  }
+  return { verifySession, execute };
+}
+
+// A single foreground visit owns one browser family. Never perform an
+// unbound renewal for a follow-up or write, including same-actor replacement.
+export function createDirectCustomerOwner(identity: ReturnType<typeof createBrowserIdentitySession>) {
+  let family: Pick<BrowserIdentitySession, "actorId" | "familyId"> | undefined;
+  async function admit(signal: AbortSignal, actor: string | undefined, renew: boolean) {
+    signal.throwIfAborted();
+    if (!identity.configured()) throw unavailable();
+    if (actor !== undefined && (!family || actor !== family.actorId)) throw denied();
+    let state: Awaited<ReturnType<typeof identity.observe>>;
+    try {
+      state = renew ? await identity.renew(signal, family) : await identity.observe(signal, family);
+    } catch (cause) {
+      if (cause instanceof IdentityClientError &&
+          (cause.code === "SESSION_CONTEXT_CHANGED" || (cause.status === 401 && cause.code === "UNAUTHORIZED"))) throw denied();
+      throw cause;
+    }
+    signal.throwIfAborted();
+    if (!state.enabled) throw unavailable();
+    const session = state.session;
+    if (!session || session.role !== "customer" || state.renewalRequired ||
+        (family && (session.actorId !== family.actorId || session.familyId !== family.familyId))) throw denied();
+    requireLive(sessionExpiry(session));
+    family ??= Object.freeze({ actorId: session.actorId, familyId: session.familyId });
+    return session;
+  }
+  function verifySession(signal: AbortSignal, actor: string) {
+    return run(signal, false, lifetime => admit(lifetime, actor, false), sessionExpiry);
+  }
+  function execute<T extends { actorId: string }>(signal: AbortSignal, actor: string | undefined, mutation: boolean,
+    operation: (session: BrowserIdentitySession, lifetime: AbortSignal, dispatch: () => void) => Promise<{ value: T; expiresAt: number }>) {
+    if (mutation && actor === undefined) return Promise.reject(ownerInvalid());
+    return run(signal, mutation, async (lifetime, dispatch) => {
+      const session = await admit(lifetime, actor, true);
+      const initial = requireLive(sessionExpiry(session));
+      const result = await operation(session, lifetime, () => dispatch(initial));
+      lifetime.throwIfAborted();
+      if (result.value.actorId !== session.actorId) throw unavailable();
+      return { value: result.value, expiresAt: Math.min(initial, result.expiresAt) };
     }, receipt => receipt.expiresAt);
   }
   return { verifySession, execute };

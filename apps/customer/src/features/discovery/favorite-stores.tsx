@@ -5,7 +5,7 @@ import { Link, useFocusEffect } from "expo-router";
 import { useCallback, useRef, useState } from "react";
 import { AppState, Platform, Pressable, Text, View } from "react-native";
 import { customerOwnerConfiguration } from "../access/owner-configuration";
-import { readFavoriteStore, readFavoriteStores, verifyFavoriteSession, writeFavoriteStore } from "./favorite-stores-transport";
+import { createFavoriteStoresTransport } from "./favorite-stores-transport";
 
 import { createFavoriteStoresView, emptyFavoriteStoresView } from "./favorite-stores-view";
 
@@ -25,6 +25,7 @@ export default function FavoriteStores({ storeId }: Readonly<{ storeId?: string 
   const lifecycle = useRef<ReturnType<typeof createFavoriteStoresView> | null>(null);
 
   useFocusEffect(useCallback(() => bindRouteForeground(Platform.OS, AppState, active => {
+    const { readFavoriteStore, readFavoriteStores, verifyFavoriteSession, writeFavoriteStore } = createFavoriteStoresTransport();
     const owner = createFavoriteStoresView({
       storeId, active,
       readDetail: readFavoriteStore,

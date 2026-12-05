@@ -2,10 +2,8 @@ import { readCustomerAdmission, withVerifiedNativeCustomerRead } from "../access
 import { customerOwnerConfiguration } from "../access/owner-configuration";
 import { createNativeFavoriteStores } from "./favorite-stores-session.ts";
 
-const native = createNativeFavoriteStores({
+export function createFavoriteStoresTransport() { return createNativeFavoriteStores({
   configuration: () => customerOwnerConfiguration,
   readAdmission: readCustomerAdmission,
   withRead: withVerifiedNativeCustomerRead,
-});
-
-export const { verifyFavoriteSession, readFavoriteStores, readFavoriteStore, writeFavoriteStore } = native;
+}); }
