@@ -16,12 +16,12 @@ import { createAddressRecovery } from "./address-recovery";
 import { readVerifiedAddress, readVerifiedAddresses, verifyAddressSession, writeVerifiedAddress } from "./address-transport";
 
 const recoverAddress = createAddressRecovery(mutationRecoveryStorage, {
-  read: async (actor, id, signal) => {
+  read: async (actor, id, signal, familyId) => {
     try {
-      return { kind: "found", ...await readVerifiedAddress(signal, actor, id) };
+      return { kind: "found", ...await readVerifiedAddress(signal, actor, id, familyId) };
     } catch (error) {
       if (!(error instanceof DshPublicError) || error.status !== 404 || error.code !== "ADDRESS_NOT_FOUND") throw error;
-      const session = await verifyAddressSession(signal, actor);
+      const session = await verifyAddressSession(signal, actor, familyId);
       return { kind: "missing", expiresAt: Date.parse(session.sessionExpiresAt) };
     }
   },
@@ -29,9 +29,9 @@ const recoverAddress = createAddressRecovery(mutationRecoveryStorage, {
 });
 
 type Draft = { id:string; expectedVersion:number; cityId:string; label:string; details:string; latitude:string; longitude:string };
-type ReadState = {actor:string;items:CustomerAddress[];next?:string|undefined};
+type ReadState = {actor:string;familyId:string|undefined;items:CustomerAddress[];next?:string|undefined};
 type Pending = {id:string;expectedVersion:number};
-type Retained = {actor:string;routeId:string|undefined;draft:Draft};
+type Retained = {actor:string;familyId:string|undefined;routeId:string|undefined;draft:Draft};
 const toDraft = (a:CustomerAddress):Draft => ({id:a.id,expectedVersion:a.version,cityId:a.cityId,label:a.label,details:a.details,
   latitude:String(a.latitude),longitude:String(a.longitude)});
 const fresh = (id = `addr-${randomUUID().replaceAll("-","")}`, expectedVersion = 0):Draft =>
@@ -51,7 +51,7 @@ export default function AddressesScreen() {
   const [draft,setDraft]=useState<Draft|null>(null);
   const [pending,setPending]=useState<Pending|null>(null);
   const [recoveryBlocked,setRecoveryBlocked]=useState(false);
-  const notice=useRef<{actor:string;message:string}|null>(null);
+  const notice=useRef<{actor:string;familyId:string|undefined;message:string}|null>(null);
   const [message,setMessage]=useState("");
   const [retry,setRetry]=useState(0);
   const [busy,setBusy]=useState(false);
@@ -91,30 +91,31 @@ export default function AddressesScreen() {
       let result=await readVerifiedAddresses(controller.signal);
       admitExpiry(controller,result.expiresAt);
       const actor=result.page.actorId;
-      const previousNotice=notice.current?.actor===actor?notice.current.message:"";
+      const familyId=result.familyId;
+      const previousNotice=notice.current?.actor===actor&&notice.current.familyId===familyId?notice.current.message:"";
       notice.current=null;
       setMessage(previousNotice);
-      if(retained.current&&retained.current.actor!==actor)retained.current=null;
+      if(retained.current&&(retained.current.actor!==actor||retained.current.familyId!==familyId))retained.current=null;
       const find=async(addressId:string)=>{
         const known=result.page.items.find(address=>address.id===addressId);
         if(known)return known;
         try{
-          const lookup=await readVerifiedAddress(controller.signal,actor,addressId);
+          const lookup=await readVerifiedAddress(controller.signal,actor,addressId,familyId);
           admitExpiry(controller,lookup.expiresAt);
           return lookup.address;
         }catch(error){
           if(!(error instanceof DshPublicError)||error.status!==404)throw error;
-          const session=await verifyAddressSession(controller.signal,actor);
+          const session=await verifyAddressSession(controller.signal,actor,familyId);
           admitExpiry(controller,Date.parse(session.sessionExpiresAt));
           return undefined;
         }
       };
-      const recovery=await recoverAddress(actor,undefined,controller.signal);
+      const recovery=await recoverAddress(actor,undefined,controller.signal,familyId);
       admitExpiry(controller,"expiresAt" in recovery?recovery.expiresAt:deadline.current);
       if(recovery.kind==="confirmed"||recovery.kind==="conflict"){
         retained.current=null;
         setMessage(recovery.kind==="confirmed"?"تم التحقق من حفظ العنوان لدى DSH.":"تغيّر العنوان لدى DSH؛ لم يثبت حفظ العملية السابقة.");
-        result=await readVerifiedAddresses(controller.signal,actor);
+        result=await readVerifiedAddresses(controller.signal,actor,undefined,familyId);
         admitExpiry(controller,result.expiresAt);
       }
       if(recovery.kind==="retry"){
@@ -124,7 +125,7 @@ export default function AddressesScreen() {
         const restored=saved?.draft.id===pendingScope.id&&saved.draft.expectedVersion===pendingScope.expectedVersion
           ?saved.draft:owner?.version===pendingScope.expectedVersion?toDraft(owner):fresh(pendingScope.id,pendingScope.expectedVersion);
         admitExpiry(controller,deadline.current);
-        retained.current={actor,routeId:id,draft:restored};
+        retained.current={actor,familyId,routeId:id,draft:restored};
         setDraft(restored);setPending(pendingScope);
         setMessage([previousNotice,"نتيجة حفظ سابق غير مؤكدة. أعد إدخال البيانات نفسها ثم أعد الحفظ، أو حدّث العناوين للتحقق من DSH."].filter(Boolean).join(" "));
       }else if(recovery.kind==="no-attempt"||recovery.kind==="confirmed"||recovery.kind==="conflict"){
@@ -145,13 +146,13 @@ export default function AddressesScreen() {
       }else{
         // Recovery may have observed a revoked or switched session. Keep the
         // independent read surface only after renewed Identity verification.
-        const session=await verifyAddressSession(controller.signal,actor);
+        const session=await verifyAddressSession(controller.signal,actor,familyId);
         admitExpiry(controller,Date.parse(session.sessionExpiresAt));
         setRecoveryBlocked(true);
         setMessage("تعذّر التحقق من استرداد الحفظ السابق. لا يمكن إرسال عملية جديدة قبل التحقق.");
       }
       admitExpiry(controller,deadline.current);
-      setView({actor,items:result.page.items,next:result.page.nextCursor});
+      setView({actor,familyId,items:result.page.items,next:result.page.nextCursor});
     })().catch(error=>{
       if(!controller.signal.aborted){discardOnDenial(error);clear();setMessage("تعذّر التحقق من عناوين حسابك. تحقق من الدخول والاتصال ثم أعد المحاولة.");}
     });
@@ -172,7 +173,7 @@ export default function AddressesScreen() {
     const timer=setInterval(()=>{
       if(checking||active.current||controller.signal.aborted)return;
       checking=true;
-      void verifyAddressSession(controller.signal,view.actor).then(session=>{admitExpiry(controller,Date.parse(session.sessionExpiresAt));}).catch(error=>{
+      void verifyAddressSession(controller.signal,view.actor,view.familyId).then(session=>{admitExpiry(controller,Date.parse(session.sessionExpiresAt));}).catch(error=>{
         if(!controller.signal.aborted){discardOnDenial(error);clear();setMessage("تعذّر التحقق من الجلسة. أعد التحقق من الحساب.");}
       }).finally(()=>{checking=false;});
     },15000);
@@ -186,10 +187,10 @@ export default function AddressesScreen() {
   }
   function updateDraft(update:(old:Draft|null)=>Draft|null){
     if(!view||!currentScope()||active.current||recoveryBlocked)return;
-    const previous=retained.current?.actor===view.actor&&retained.current.routeId===id?retained.current.draft:draft;
+    const previous=retained.current?.actor===view.actor&&retained.current.familyId===view.familyId&&retained.current.routeId===id?retained.current.draft:draft;
     const next=update(previous);
     if(pending&&(!next||next.id!==pending.id||next.expectedVersion!==pending.expectedVersion))return;
-    retained.current=next?{actor:view.actor,routeId:id,draft:next}:null;
+    retained.current=next?{actor:view.actor,familyId:view.familyId,routeId:id,draft:next}:null;
     setDraft(next);
   }
   const button={minHeight:44,borderWidth:1,borderColor:theme.borderColor,borderRadius:10,padding:12,justifyContent:"center" as const};
@@ -199,10 +200,10 @@ export default function AddressesScreen() {
     if(!controller||!view?.next||active.current)return;
     const c=new AbortController();active.current=c;setBusy(true);
     try{
-      const result=await readVerifiedAddresses(c.signal,view.actor,view.next);
+      const result=await readVerifiedAddresses(c.signal,view.actor,view.next,view.familyId);
       if(c.signal.aborted)return;
       admitExpiry(controller,result.expiresAt);
-      setView(old=>old?.actor===view.actor&&old.next===view.next?{actor:old.actor,items:[...old.items,...result.page.items],next:result.page.nextCursor}:old);
+      setView(old=>old?.actor===view.actor&&old.familyId===view.familyId&&old.next===view.next?{actor:old.actor,familyId:old.familyId,items:[...old.items,...result.page.items],next:result.page.nextCursor}:old);
     }catch(error){if(!c.signal.aborted){discardOnDenial(error);clear();setMessage("تعذّرت قراءة العناوين؛ أعد التحقق.");}}
     finally{if(active.current===c){active.current=null;setBusy(false);}}
   }
@@ -213,25 +214,25 @@ export default function AddressesScreen() {
     if(!change||(pending&&(pending.id!==draft.id||pending.expectedVersion!==draft.expectedVersion))){
       setMessage("تحقق من المدينة واسم العنوان وتفاصيله والإحداثيات.");return;
     }
-    retained.current={actor:view.actor,routeId:id,draft};
+    retained.current={actor:view.actor,familyId:view.familyId,routeId:id,draft};
     const c=new AbortController();active.current=c;setBusy(true);setMessage("");
     try{
-      const result=await recoverAddress(view.actor,{id:draft.id,change},c.signal);
+      const result=await recoverAddress(view.actor,{id:draft.id,change},c.signal,view.familyId);
       if(c.signal.aborted)return;
       if("expiresAt" in result)admitExpiry(controller,result.expiresAt);
       if(result.kind==="confirmed"||result.kind==="conflict"){
         retained.current=null;
-        notice.current={actor:view.actor,message:result.kind==="confirmed"?"تم التحقق من حفظ العنوان لدى DSH.":"تغيّر العنوان لدى DSH؛ لم يثبت حفظ العملية السابقة."};
+        notice.current={actor:view.actor,familyId:view.familyId,message:result.kind==="confirmed"?"تم التحقق من حفظ العنوان لدى DSH.":"تغيّر العنوان لدى DSH؛ لم يثبت حفظ العملية السابقة."};
         reload();
       }else if(result.kind==="rejected"){
         setPending(null);
         if(result.status===409){
-          retained.current=null;notice.current={actor:view.actor,message:"تغيّر العنوان لدى DSH. أعد قراءة العناوين قبل تعديل جديد."};reload();
+          retained.current=null;notice.current={actor:view.actor,familyId:view.familyId,message:"تغيّر العنوان لدى DSH. أعد قراءة العناوين قبل تعديل جديد."};reload();
         }else setMessage("رفض DSH البيانات أو المدينة المختارة.");
       }else{
         // Never guess which generation exists after a storage/transport failure.
         // A fresh owner reconciliation also restores the correct draft scope.
-        notice.current={actor:view.actor,message:result.kind==="mismatch"?"البيانات تختلف عن عملية الحفظ الأصلية.":"لم تتأكد نتيجة الحفظ؛ جارٍ التحقق من العملية الأصلية."};
+        notice.current={actor:view.actor,familyId:view.familyId,message:result.kind==="mismatch"?"البيانات تختلف عن عملية الحفظ الأصلية.":"لم تتأكد نتيجة الحفظ؛ جارٍ التحقق من العملية الأصلية."};
         reload();
       }
     }catch(error){

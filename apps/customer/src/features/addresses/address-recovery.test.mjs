@@ -195,3 +195,19 @@ test("owner regression or misbound readback cannot release or replay an unresolv
   assert.equal(writes(f).length, 1);
   assert.deepEqual(f.storage, before);
 });
+
+test("address recovery carries one family across original-ID readback and retry", async () => {
+  const f = fixture();
+  const family = "12345678-1234-4234-8234-123456789abc";
+  const calls = [];
+  const owner = {
+    read: async (a, i, s, expected) => { calls.push(["read", expected]); return f.owner.read(a, i, s); },
+    write: async (a, i, c, s, expected) => { calls.push(["write", expected]); return f.owner.write(a, i, c, s); },
+  };
+  const recover = createAddressRecovery(f.port, owner);
+  assert.deepEqual(await recover(actor, command(), signal(), family), { kind: "unknown" });
+  f.setMode("ok");
+  assert.equal((await recover(actor, command(), signal(), family)).kind, "confirmed");
+  assert.deepEqual(calls, [["write", family], ["read", family], ["write", family], ["read", family]]);
+  assert.equal(f.storage.size, 0);
+});

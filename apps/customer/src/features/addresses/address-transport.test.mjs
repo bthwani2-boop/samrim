@@ -505,3 +505,71 @@ test("Web address reads admit a full contracted page without relaxing smaller op
   body = JSON.stringify({ error: "INVALID_REQUEST" }).padEnd(32769, " ");
   await assert.rejects(readVerifiedAddresses(signal(), actor), { code: "OWNER_UNAVAILABLE" });
 });
+
+test("direct address list, detail, serviceability and save bind the initiating browser family", async t => {
+  const old = Object.getOwnPropertyDescriptor(globalThis, "location");
+  Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: "http://customer.bthwani.localhost:8081" } });
+  t.after(() => old ? Object.defineProperty(globalThis, "location", old) : Reflect.deleteProperty(globalThis, "location"));
+  const identity = "http://identity.bthwani.localhost:3211/v1/browser/sessions/";
+  const dsh = "http://dsh.bthwani.localhost:3212";
+  const family = "12345678-1234-4234-8234-123456789abc";
+  const replacement = "12345678-1234-4234-8234-123456789abd";
+  const grant = Buffer.alloc(68, 7).toString("base64url");
+  const principal = session();
+  const calls = [];
+  let current = family, mode = "ready";
+  const reply = (value, status = 200) => Response.json(value, { status, headers: { "Cache-Control": "no-store" } });
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    assert.ok(!url.startsWith("/api/"), "direct address reached a BFF");
+    if (url === identity + "current") return reply({ enabled: true, renewalRequired: current === replacement, familyId: current, session: principal });
+    if (url === identity + "owner-grant") {
+      assert.equal(init.headers["X-Session-Context"], "customer:" + actor + ":" + family);
+      return reply({ grant, expiresAt: new Date(Date.now() + 15000).toISOString() });
+    }
+    assert.equal(init.credentials, "omit");
+    assert.equal(init.headers.Authorization, "Bearer " + grant);
+    calls.push([url, init.method]);
+    if (url === dsh + "/v1/addresses") return reply({ actorId: actor, items: [address] });
+    if (url === dsh + "/v1/carts/" + store + "/serviceability?addressId=" + id)
+      return reply({ actorId: actor, storeId: store, addressId: id, status: "UNAVAILABLE" });
+    assert.equal(url, dsh + "/v1/addresses/" + id);
+    if (init.method === "PUT") {
+      assert.deepEqual(JSON.parse(init.body), change);
+      if (mode === "conflict") return reply({ error: "ADDRESS_VERSION_CONFLICT" }, 409);
+      if (mode === "replaced") current = replacement;
+      return reply({ actorId: actor, address, replay: false });
+    }
+    return reply({ actorId: actor, address });
+  });
+  const list = await readVerifiedAddresses(signal());
+  assert.equal(list.familyId, family);
+  assert.deepEqual(list.page.items, [address]);
+  assert.deepEqual((await readVerifiedAddress(signal(), actor, id, family)).address, address);
+  assert.equal((await verifyAddressSession(signal(), actor, family)).familyId, family);
+  assert.equal((await readVerifiedDeliveryServiceability(actor, store, id, signal(), family)).value.status, "UNAVAILABLE");
+  assert.deepEqual(await writeVerifiedAddress(actor, id, change, signal(), family), { actorId: actor, address, replay: false });
+  mode = "conflict";
+  await assert.rejects(writeVerifiedAddress(actor, id, change, signal(), family), { code: "ADDRESS_VERSION_CONFLICT" });
+  mode = "replaced";
+  await assert.rejects(writeVerifiedAddress(actor, id, change, signal(), family), { code: "OPERATION_RESULT_UNKNOWN" });
+  const count = calls.length;
+  await assert.rejects(readVerifiedAddresses(signal(), actor, undefined, family), { code: "UNAUTHORIZED" });
+  await assert.rejects(writeVerifiedAddress(actor, id, change, signal(), family), { code: "UNAUTHORIZED" });
+  assert.equal(calls.length, count);
+});
+
+test("address lifetime refuses late dispatch and late receipt before timer callback", async t => {
+  let now = 100;
+  t.mock.method(performance, "now", () => now);
+  await assert.rejects(runAddressOperation(signal(), "save", async (_signal, dispatch) => {
+    now += 15000;
+    dispatch();
+    assert.fail("late address mutation dispatched");
+  }), { code: "OWNER_UNAVAILABLE" });
+  now = 100;
+  await assert.rejects(runAddressOperation(signal(), "save", async (_signal, dispatch) => {
+    dispatch();
+    now += 15000;
+    return { actorId: actor, address, replay: false };
+  }), { code: "OPERATION_RESULT_UNKNOWN" });
+});

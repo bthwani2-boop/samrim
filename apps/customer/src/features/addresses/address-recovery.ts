@@ -8,8 +8,8 @@ type Attempt = Readonly<{ id: string; expectedVersion: number; nonce: string; fi
 type Scope = Readonly<Pick<Attempt, "id" | "expectedVersion">>;
 type Readback = { kind: "found"; address: CustomerAddress; expiresAt: number } | { kind: "missing"; expiresAt: number };
 type Owner = {
-  read: (actor: string, id: string, signal: AbortSignal) => Promise<Readback>;
-  write: (actor: string, id: string, change: CustomerAddressChange, signal: AbortSignal) => Promise<CustomerAddressResult>;
+  read: (actor: string, id: string, signal: AbortSignal, familyId?: string) => Promise<Readback>;
+  write: (actor: string, id: string, change: CustomerAddressChange, signal: AbortSignal, familyId?: string) => Promise<CustomerAddressResult>;
 };
 export type AddressRecovery =
   | { kind: "no-attempt" | "unknown" | "unavailable" | "mismatch" }
@@ -46,7 +46,7 @@ export function createAddressRecovery(port: MutationRecoveryPort, owner: Owner) 
   const keyFor = async (actor: string) => `bthwani.customer.address-attempt.v1.${await recoveryHash(port, actor)}`;
 
   return async function recover(actor: string, submitted: { id: string; change: CustomerAddressChange } | undefined,
-    caller: AbortSignal): Promise<AddressRecovery> {
+    caller: AbortSignal, familyId?: string): Promise<AddressRecovery> {
     if (!isIdentityActorId(actor) || caller.aborted) return { kind: "unavailable" };
     const change = submitted && normalizeCustomerAddressChange(submitted.change);
     const id = submitted?.id;
@@ -71,7 +71,7 @@ export function createAddressRecovery(port: MutationRecoveryPort, owner: Owner) 
         }
 
         async function reconcile(attempt: Attempt, original: string): Promise<AddressRecovery> {
-          const result = await owner.read(actor, attempt.id, signal);
+          const result = await owner.read(actor, attempt.id, signal, familyId);
           admit(result);
           if (result.kind === "found" && (result.address.id !== attempt.id || result.address.version < attempt.expectedVersion)) {
             return { kind: "unavailable" };
@@ -101,7 +101,7 @@ export function createAddressRecovery(port: MutationRecoveryPort, owner: Owner) 
           check();
           dispatch();
           try {
-            const receipt = await owner.write(actor, previous.id, change, signal);
+            const receipt = await owner.write(actor, previous.id, change, signal, familyId);
             if (receipt.actorId !== actor || !matchesCustomerAddressChange(receipt.address, previous.id, change)) return { kind: "unknown" };
             check();
           } catch {
@@ -124,7 +124,7 @@ export function createAddressRecovery(port: MutationRecoveryPort, owner: Owner) 
         if (await port.read(key) !== original) return { kind: "unavailable" };
         dispatch();
         try {
-          const receipt = await owner.write(actor, id, change, signal);
+          const receipt = await owner.write(actor, id, change, signal, familyId);
           if (receipt.actorId !== actor || !matchesCustomerAddressChange(receipt.address, id, change)) return { kind: "unknown" };
           check();
         } catch (cause) {

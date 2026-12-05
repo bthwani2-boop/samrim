@@ -9,9 +9,10 @@ import { readVerifiedAddresses, readVerifiedDeliveryServiceability, verifyAddres
 import { serviceCityLabel } from "../location/serviceability";
 
 type Page = {items:CustomerAddress[];next:string|undefined};
-export default function DeliveryAddressReview({ actorId, storeId, onSelectionChange, showFeePreview = true }: Readonly<{
+export default function DeliveryAddressReview({ actorId, storeId, familyId, onSelectionChange, showFeePreview = true }: Readonly<{
   actorId: string;
   storeId: string;
+  familyId?: string | undefined;
   onSelectionChange?: (address: Pick<CustomerAddress, "id" | "version"> | null) => void;
   showFeePreview?: boolean;
 }>) {
@@ -44,22 +45,22 @@ export default function DeliveryAddressReview({ actorId, storeId, onSelectionCha
   useFocusEffect(useCallback(()=>{
     clear();
     const controller=new AbortController();scope.current=controller;
-    void readVerifiedAddresses(controller.signal,actorId).then(value=>{
+    void readVerifiedAddresses(controller.signal,actorId,undefined,familyId).then(value=>{
       if(controller.signal.aborted)return;
-      if(value.page.actorId!==actorId){clear();setError(true);return;}
+      if(value.page.actorId!==actorId||value.familyId!==familyId){clear();setError(true);return;}
       if(!acceptExpiry(value.expiresAt))return;
       setPage({items:value.page.items,next:value.page.nextCursor});
     }).catch(()=>{if(!controller.signal.aborted)setError(true);});
     const timer=setInterval(()=>{
       if(controller.signal.aborted)return;
-      void verifyAddressSession(controller.signal,actorId).then(session=>{
-        if(!controller.signal.aborted)acceptExpiry(Date.parse(session.sessionExpiresAt));
+      void verifyAddressSession(controller.signal,actorId,familyId).then(session=>{
+        if(!controller.signal.aborted){if(session.familyId!==familyId){clear();setError(true);return;}acceptExpiry(Date.parse(session.sessionExpiresAt));}
       }).catch(()=>{
         if(!controller.signal.aborted){clear();setError(true);}
       });
     },15000);
     return ()=>{clearInterval(timer);clear();};
-  },[actorId,storeId,acceptExpiry,clear,retry]));
+  },[actorId,storeId,familyId,acceptExpiry,clear,retry]));
   useFocusEffect(useCallback(()=>bindRouteForeground(Platform.OS,AppState,foreground=>{
     return {
       sync:()=>{if(foreground()&&!scope.current)reload();},
@@ -74,7 +75,7 @@ export default function DeliveryAddressReview({ actorId, storeId, onSelectionCha
     const controller=new AbortController();request.current=controller;
     setSelection(address);setResult(null);setError(false);setBusy(true);onSelectionChange?.(null);
     try {
-      const {value,expiresAt:verifiedUntil}=await readVerifiedDeliveryServiceability(actorId,storeId,address.id,controller.signal);
+      const {value,expiresAt:verifiedUntil}=await readVerifiedDeliveryServiceability(actorId,storeId,address.id,controller.signal,familyId);
       if(controller.signal.aborted||request.current!==controller)return;
       if(expiresAt.current===undefined||expiresAt.current<=Date.now()||
         value.actorId!==actorId||value.storeId!==storeId||value.addressId!==address.id||
@@ -90,9 +91,9 @@ export default function DeliveryAddressReview({ actorId, storeId, onSelectionCha
     if(expiresAt.current<=Date.now()){clear();setError(true);return;}
     const controller=new AbortController();request.current=controller;setBusy(true);
     try {
-      const value=await readVerifiedAddresses(controller.signal,actorId,page.next);
+      const value=await readVerifiedAddresses(controller.signal,actorId,page.next,familyId);
       if(!controller.signal.aborted&&request.current===controller){
-        if(value.page.actorId!==actorId){clear();setError(true);return;}
+        if(value.page.actorId!==actorId||value.familyId!==familyId){clear();setError(true);return;}
         if(!acceptExpiry(value.expiresAt))return;
         setPage({items:[...page.items,...value.page.items],next:value.page.nextCursor});
       }

@@ -310,7 +310,7 @@ export default function CheckoutScreen() {
             ) : (
               <>
                 {cart && displayScope.current ? <CheckoutIntentControl key={JSON.stringify([cart.actorId, familyId, storeId])} actorId={cart.actorId} storeId={storeId} scope={displayScope.current} familyId={familyId} input={null} /> : null}
-                {cart && cart.lines.length > 0 ? <DeliveryAddressReview key={`${cart.actorId}:${storeId}:${cart.version}`} actorId={cart.actorId} storeId={storeId} /> : null}
+                {cart && cart.lines.length > 0 ? <DeliveryAddressReview key={JSON.stringify([cart.actorId, familyId, storeId, cart.version])} actorId={cart.actorId} storeId={storeId} familyId={familyId} /> : null}
                 <Text style={{ color: theme.colorSecondary, lineHeight: 24 }}>المستلم: لم تصدر بعد موافقة DSH على بيانات المستلم.</Text>
                 <Text style={{ color: theme.colorSecondary, lineHeight: 24 }}>طريقة الاستلام أو التوصيل: لم تعتمد DSH أهلية أي طريقة لهذا الطلب.</Text>
               </>

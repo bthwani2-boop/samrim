@@ -56,7 +56,14 @@ export function definitiveAddressRejection(cause: unknown, kind: AddressOperatio
 export async function runAddressOperation<T>(signal: AbortSignal, kind: AddressOperation,
   operation: (lifetime: AbortSignal, dispatch: () => void) => Promise<T>): Promise<T> {
   signal.throwIfAborted();
-  const lifetime = AbortSignal.any([signal, AbortSignal.timeout(15000)]);
+  const deadline = new AbortController();
+  const cutoff = performance.now() + 15000;
+  const lifetime = AbortSignal.any([signal, deadline.signal]);
+  const check = () => {
+    if (performance.now() >= cutoff) deadline.abort();
+    lifetime.throwIfAborted();
+  };
+  const timer = setTimeout(() => deadline.abort(), 15000);
   let dispatched = false;
   let interrupt!: () => void;
   const stopped = new Promise<never>((_, reject) => {
@@ -65,18 +72,20 @@ export async function runAddressOperation<T>(signal: AbortSignal, kind: AddressO
   });
   try {
     const value = await Promise.race([operation(lifetime, () => {
-      lifetime.throwIfAborted();
+      check();
       dispatched = kind === "save";
     }), stopped]);
-    lifetime.throwIfAborted();
+    check();
     return value;
   } catch (cause) {
+    if (performance.now() >= cutoff) deadline.abort();
     if (dispatched && (lifetime.aborted || !definitiveAddressRejection(cause, kind))) throw addressUnknown();
     if (lifetime.aborted) throw addressUnavailable();
     if (definitiveAddressRejection(cause, kind) ||
       (cause instanceof DshPublicError && cause.status === 401 && cause.code === "UNAUTHORIZED")) throw cause;
     throw addressUnavailable();
   } finally {
+    clearTimeout(timer);
     lifetime.removeEventListener("abort", interrupt);
   }
 }
@@ -84,7 +93,8 @@ export async function runAddressOperation<T>(signal: AbortSignal, kind: AddressO
 // Native entry binds the actual platform and existing Identity session owner.
 export function createNativeAddressTransport(binding: NativeBinding) {
   const { platform, isDevice, identityOrigin, dshOrigin, development, readAdmission, withRead } = binding;
-  function verifyAddressSession(signal: AbortSignal, actor?: string) {
+  function verifyAddressSession(signal: AbortSignal, actor?: string, familyId?: string) {
+    if (familyId !== undefined) return Promise.reject(addressDenied());
     return runAddressOperation(signal, "session", lifetime => verifyAddressActor(readAdmission, lifetime, actor));
   }
 
@@ -110,21 +120,24 @@ export function createNativeAddressTransport(binding: NativeBinding) {
     });
   }
 
-  async function readVerifiedAddresses(signal: AbortSignal, actor?: string, after?: string) {
+  async function readVerifiedAddresses(signal: AbortSignal, actor?: string, after?: string, familyId?: string) {
+    if (familyId !== undefined) throw addressDenied();
     if (after !== undefined && !isCustomerAddressId(after)) throw addressInvalid();
     const result = await execute(signal, actor, "list", (origin, bearer, current, lifetime) =>
       listCustomerAddresses(origin, bearer, current, after, lifetime));
-    return { page: result.value, expiresAt: result.expiresAt };
+    return { page: result.value, expiresAt: result.expiresAt, familyId: undefined as string | undefined };
   }
 
-  async function readVerifiedAddress(signal: AbortSignal, actor: string, id: string) {
+  async function readVerifiedAddress(signal: AbortSignal, actor: string, id: string, familyId?: string) {
+    if (familyId !== undefined) throw addressDenied();
     if (!isCustomerAddressId(id)) throw addressInvalid();
     const result = await execute(signal, actor, "read", (origin, bearer, current, lifetime) =>
       getCustomerAddress(origin, bearer, current, id, lifetime));
     return { address: result.value.address, expiresAt: result.expiresAt };
   }
 
-  async function writeVerifiedAddress(actor: string, id: string, change: CustomerAddressChange, signal: AbortSignal) {
+  async function writeVerifiedAddress(actor: string, id: string, change: CustomerAddressChange, signal: AbortSignal, familyId?: string) {
+    if (familyId !== undefined) throw addressDenied();
     const command = normalizeCustomerAddressChange(change);
     if (!isCustomerAddressId(id) || !command) throw addressInvalid();
     const result = await execute(signal, actor, "save", (origin, bearer, current, lifetime) =>
@@ -132,7 +145,8 @@ export function createNativeAddressTransport(binding: NativeBinding) {
     return result.value;
   }
 
-  async function readVerifiedDeliveryServiceability(actor: string, store: string, address: string, signal: AbortSignal) {
+  async function readVerifiedDeliveryServiceability(actor: string, store: string, address: string, signal: AbortSignal, familyId?: string) {
+    if (familyId !== undefined) throw addressDenied();
     if (!isCustomerAddressId(address) || !isPublicId(store)) throw addressInvalid();
     const result = await execute(signal, actor, "serviceability", (origin, bearer, current, lifetime) =>
       evaluateDeliveryServiceability(origin, bearer, current, store, address, lifetime));
