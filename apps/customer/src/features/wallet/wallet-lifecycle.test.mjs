@@ -62,12 +62,12 @@ function harness(t, balances = [balance()], histories = [history(["funding-0001"
   }
   const controller = createWalletLifecycle({
     active: () => active,
-    readBalance(signal, expectedActor) {
-      balanceCalls.push({ signal, expectedActor });
+    readBalance(signal, expectedActor, expectedFamily) {
+      balanceCalls.push({ signal, expectedActor, expectedFamily });
       return take(balances);
     },
-    readHistory(signal, cursor, expectedActor) {
-      historyCalls.push({ signal, cursor, expectedActor });
+    readHistory(signal, cursor, expectedActor, expectedFamily) {
+      historyCalls.push({ signal, cursor, expectedActor, expectedFamily });
       return take(histories);
     },
   }, view => views.push(view));
@@ -575,4 +575,40 @@ test("a refresh cannot rewrite an immutable funding amount under the same identi
   await h.refresh();
   await h.refresh();
   assert.deepEqual(h.view(), { ...emptyWalletView, balance: denied("unavailable") });
+});
+
+
+test("wallet foreground never combines the same actor across distinct browser families", async t => {
+  const first = "12345678-1234-4234-8234-123456789abc";
+  const second = "12345678-1234-4234-8234-123456789abd";
+  const bound = (receipt, familyId) => ({ ...receipt, familyId });
+  const h = harness(t, [bound(balance(), first)], [bound(history(["funding-0001"], true), second)]);
+  await h.refresh();
+  assert.equal(h.historyCalls[0].expectedFamily, first);
+  assert.deepEqual(h.view(), { ...emptyWalletView, balance: denied("signed-out") });
+});
+
+test("wallet pagination and polling cannot reuse evidence of a replacement browser family", async t => {
+  const first = "12345678-1234-4234-8234-123456789abc";
+  const second = "12345678-1234-4234-8234-123456789abd";
+  const bound = (receipt, familyId) => ({ ...receipt, familyId });
+  const h = harness(t, [bound(balance(), first), bound(balance(), second), bound(balance(), first), bound(balance(), second)], [
+    bound(history(["funding-0001"], true), first),
+    bound(history(["funding-0002"]), second),
+    bound(history(["funding-0001"], true), first),
+    bound(history(["funding-0003"]), second),
+  ]);
+  await h.refresh();
+  await h.more();
+  assert.equal(h.historyCalls[1].expectedFamily, first);
+  assert.deepEqual(h.view(), { ...emptyWalletView, balance: denied("signed-out") });
+  await h.refresh();
+  assert.equal(h.balanceCalls[1].expectedFamily, first);
+  assert.deepEqual(h.view(), { ...emptyWalletView, balance: denied("signed-out") });
+  h.setActive(false); h.controller.hide(); h.setActive(true);
+  await h.refresh();
+  assert.equal(h.view().history.familyId, first);
+  h.tick(30000); await settle();
+  assert.equal(h.balanceCalls.at(-1).expectedFamily, first);
+  assert.deepEqual(h.view(), { ...emptyWalletView, balance: denied("signed-out") });
 });

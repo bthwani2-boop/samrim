@@ -98,7 +98,7 @@ export default function CheckoutScreen() {
           });
         // WLT must independently verify this exact Customer before any
         // wallet balance appears alongside the DSH Cart. No financial write.
-        void readCheckoutFunding(actorId, controller.signal).then(proof => {
+        void readCheckoutFunding(actorId, controller.signal, view.familyId).then(proof => {
           if (controller.signal.aborted || generation.current !== epoch) return;
           if (proof.kind === "signed-out") {
             controller.abort();

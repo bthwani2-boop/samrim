@@ -1,6 +1,6 @@
 import type { createCustomerNativeSession } from "../access/customer-native-session.ts";
 
-export type WalletReadResult<T> = { kind: "ready"; value: T; expiresAt: number } | { kind: "signed-out" | "unavailable" };
+export type WalletReadResult<T> = { kind: "ready"; value: T; expiresAt: number; familyId?: string } | { kind: "signed-out" | "unavailable" };
 type NativeRead = ReturnType<typeof createCustomerNativeSession>["withRead"];
 const readBudgetMs = 10_000;
 

@@ -619,3 +619,61 @@ test("wallet read lifetime denies elapsed deadlines and expired or mismatched na
     return ready;
   }), { kind: "unavailable" });
 });
+
+test("direct Web financial reads retain the initiating browser family and never use BFF", async t => {
+  const identity = "http://identity.bthwani.localhost:3211";
+  const wlt = "http://wlt.bthwani.localhost:3213";
+  const first = "12345678-1234-4234-8234-123456789abc";
+  const second = "12345678-1234-4234-8234-123456789abd";
+  const grant = Buffer.alloc(68, 7).toString("base64url");
+  const prior = Object.getOwnPropertyDescriptor(globalThis, "location");
+  Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: "http://customer.bthwani.localhost:8081" } });
+  t.after(() => prior ? Object.defineProperty(globalThis, "location", prior) : Reflect.deleteProperty(globalThis, "location"));
+  const admitted = session();
+  let familyId = first, replaceOnRead = false, refusal = false;
+  const state = () => ({ enabled: true, renewalRequired: false, session: admitted, familyId });
+  const admission = async () => ({ enabled: true, session: { ...admitted, familyId } });
+  const calls = [], operations = [];
+  const reply = (value, status = 200) => Response.json(value, { status, headers: {
+    "Cache-Control": "no-store", ...(status === 401 ? { "WWW-Authenticate": 'Bearer realm="wlt"' } : {}),
+  } });
+  t.mock.method(globalThis, "fetch", async (raw, init) => {
+    const url = String(raw);
+    if (url === identity + "/v1/browser/sessions/current") return reply(state());
+    if (url === identity + "/v1/browser/sessions/owner-grant") {
+      operations.push(init.headers["X-Bthwani-Owner-Operation"]);
+      assert.equal(init.headers["X-Session-Context"], "customer:" + actorId + ":" + first);
+      return reply({ grant, expiresAt: new Date(Date.now() + 15000).toISOString() });
+    }
+    assert.ok(url.startsWith(wlt + "/v1/wallets/me"));
+    assert.equal(init.credentials, "omit");
+    assert.equal(init.headers.Authorization, "Bearer " + grant);
+    calls.push(url);
+    if (replaceOnRead) familyId = second;
+    if (refusal) return reply({ error: "UNAUTHORIZED" }, 401);
+    return reply(url.includes("transactions") ? history : url.includes("order-payment-allocations") ? payment : balance);
+  });
+  const one = await readVerifiedWallet(admission, signal());
+  assert.equal(one.kind, "ready");
+  assert.equal(one.familyId, first);
+  assert.deepEqual(one.balance, balance);
+  const page = await readVerifiedWalletTransactions(admission, signal(), cursor, actorId, first);
+  assert.equal(page.kind, "ready");
+  assert.equal(page.familyId, first);
+  assert.deepEqual(page.history, history);
+  const allocationResult = await readOrderPayment(actorId, "store-a", checkoutId, signal(), first);
+  assert.equal(allocationResult.kind, "ready");
+  assert.deepEqual(allocationResult.value, payment);
+  assert.deepEqual(operations, ["getCurrentCustomerWalletBalance", "listCurrentCustomerWalletTransactions", "getCurrentCustomerOrderPaymentAllocation"]);
+  assert.deepEqual(calls, [wlt + "/v1/wallets/me", wlt + "/v1/wallets/me/transactions?cursor=" + cursor,
+    wlt + "/v1/wallets/me/order-payment-allocations/" + checkoutId]);
+  refusal = true;
+  assert.deepEqual(await readVerifiedWallet(admission, signal(), actorId, first), { kind: "unavailable" });
+  refusal = false;
+  replaceOnRead = true;
+  assert.deepEqual(await readVerifiedWallet(admission, signal(), actorId, first), { kind: "signed-out" });
+  const count = calls.length;
+  assert.deepEqual(await readVerifiedWalletTransactions(admission, signal(), cursor, actorId, first), { kind: "signed-out" });
+  assert.deepEqual(await readVerifiedWallet(admission, signal(), actorId), { kind: "signed-out" });
+  assert.equal(calls.length, count);
+});

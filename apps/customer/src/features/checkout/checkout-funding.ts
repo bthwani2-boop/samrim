@@ -4,7 +4,7 @@ import { alignCheckoutFunding, type CheckoutFundingState } from "./checkout-fund
 // The native wallet SDK reads a current Identity Customer twice. Only the
 // isolated Android emulator has a WLT endpoint; other platforms fail closed.
 export async function readCheckoutFunding(
-  cartActorId: string, signal: AbortSignal,
+  cartActorId: string, signal: AbortSignal, _familyId?: string,
 ): Promise<CheckoutFundingState> {
   const result = await readNativeWallet(signal, cartActorId);
   signal.throwIfAborted();

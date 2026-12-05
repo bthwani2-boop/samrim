@@ -8,7 +8,7 @@ import WalletContent from "./wallet-content";
 import { createWalletLifecycle, emptyWalletView } from "./wallet-lifecycle";
 import { readVerifiedWallet, readVerifiedWalletTransactions } from "./wallet-read.web";
 
-// Browser visibility and same-origin owner transport only.
+// Browser visibility and owner-bound financial reads.
 export default function WalletScreen() {
   const { theme } = useMobileAppearance();
   const [view, setView] = useState(emptyWalletView);
@@ -16,8 +16,8 @@ export default function WalletScreen() {
   useFocusEffect(useCallback(() => bindRouteForeground("web", AppState, active => {
     const owner = createWalletLifecycle({
       active,
-      readBalance: (signal, actor) => readVerifiedWallet(readCustomerAdmission, signal, actor),
-      readHistory: (signal, cursor, actor) => readVerifiedWalletTransactions(readCustomerAdmission, signal, cursor, actor),
+      readBalance: (signal, actor, familyId) => readVerifiedWallet(readCustomerAdmission, signal, actor, familyId),
+      readHistory: (signal, cursor, actor, familyId) => readVerifiedWalletTransactions(readCustomerAdmission, signal, cursor, actor, familyId),
     }, next => { if (lifecycle.current === owner) setView(next); });
     lifecycle.current = owner;
     return {

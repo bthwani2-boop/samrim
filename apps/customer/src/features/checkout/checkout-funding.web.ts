@@ -5,9 +5,9 @@ import { alignCheckoutFunding, type CheckoutFundingState } from "./checkout-fund
 // WLT balance is independent of the DSH cart. Both owners recheck Identity;
 // matching the same actor prevents a cross-account financial preview.
 export async function readCheckoutFunding(
-  cartActorId: string, signal: AbortSignal,
+  cartActorId: string, signal: AbortSignal, familyId?: string,
 ): Promise<CheckoutFundingState> {
-  const result = await readVerifiedWallet(readCustomerAdmission, signal, cartActorId);
+  const result = await readVerifiedWallet(readCustomerAdmission, signal, cartActorId, familyId);
   signal.throwIfAborted();
   return alignCheckoutFunding(cartActorId, result);
 }

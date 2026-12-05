@@ -1,8 +1,8 @@
 import { type CustomerWalletBalance, type FundingHistory, mergeFundingHistory, reconcileFundingHistory } from "@bthwani/wlt";
 
 type Denied = { kind: "signed-out" | "unavailable" };
-type Balance = { kind: "ready"; balance: CustomerWalletBalance; expiresAt: number } | Denied;
-type History = { kind: "ready"; history: FundingHistory; expiresAt: number } | Denied;
+type Balance = { kind: "ready"; balance: CustomerWalletBalance; expiresAt: number; familyId?: string } | Denied;
+type History = { kind: "ready"; history: FundingHistory; expiresAt: number; familyId?: string } | Denied;
 export type WalletView = Readonly<{
   balance: Balance | null;
   history: History | null;
@@ -12,8 +12,8 @@ export type WalletView = Readonly<{
 
 type Readers = {
   active: () => boolean;
-  readBalance: (signal: AbortSignal, actor?: string) => Promise<Balance>;
-  readHistory: (signal: AbortSignal, cursor?: string, actor?: string) => Promise<History>;
+  readBalance: (signal: AbortSignal, actor?: string, familyId?: string) => Promise<Balance>;
+  readHistory: (signal: AbortSignal, cursor?: string, actor?: string, familyId?: string) => Promise<History>;
 };
 type Timer = ReturnType<typeof setTimeout>;
 type Work = { controller: AbortController; deadline: number; timer?: Timer };
@@ -28,7 +28,7 @@ const pollInterval = 30_000;
 // A foreground scope binds the verified actor independently of its disposable view.
 // Only withdrawal of the foreground scope releases that binding.
 export function createWalletLifecycle(readers: Readers, publish: (view: WalletView) => void) {
-  let foregroundActor: string | undefined;
+  let foreground: Readonly<{ actorId: string; familyId?: string }> | undefined;
   let view = emptyWalletView;
   let stopped = false;
   let current: Work | undefined;
@@ -59,7 +59,7 @@ export function createWalletLifecycle(readers: Readers, publish: (view: WalletVi
     finally { previous?.controller.abort(); }
   }
   function suspend() {
-    foregroundActor = undefined;
+    foreground = undefined;
     withdraw();
   }
   function scheduleExpiry(at: number) {
@@ -106,7 +106,8 @@ export function createWalletLifecycle(readers: Readers, publish: (view: WalletVi
     if (stopped) return;
     if (!readers.active()) { suspend(); return; }
     if (silent && current) return;
-    const actor = foregroundActor;
+    const context = foreground;
+    const actor = context?.actorId;
     const prior = view.history?.kind === "ready" && validExpiry(verifiedUntil()) ? view.history : undefined;
     const retainPrevious = silent && view.balance?.kind === "ready";
     if (retainPrevious && !validExpiry(verifiedUntil())) {
@@ -128,27 +129,27 @@ export function createWalletLifecycle(readers: Readers, publish: (view: WalletVi
     void (async () => {
       try {
         if (!admit(work, timeout)) return;
-        const balance = await readers.readBalance(work.controller.signal, actor);
+        const balance = await readers.readBalance(work.controller.signal, actor, context?.familyId);
         if (!admit(work, timeout)) return;
         if (balance.kind !== "ready") { withdraw(balance.kind); return; }
         const verifiedActor = balance.balance.actorId;
-        if (!verifiedActor || (actor !== undefined && actor !== verifiedActor) ||
+        if (!verifiedActor || (context !== undefined && (actor !== verifiedActor || context.familyId !== balance.familyId)) ||
             !validExpiry(balance.expiresAt) ||
             (retainPrevious && !validExpiry(verifiedUntil()))) {
           withdraw("signed-out");
           return;
         }
-        foregroundActor = verifiedActor;
+        foreground = Object.freeze({ actorId: verifiedActor, ...(balance.familyId === undefined ? {} : { familyId: balance.familyId }) });
         if (!retainPrevious) {
           scheduleExpiry(balance.expiresAt);
           update({ ...emptyWalletView, balance });
         }
         if (!admit(work, timeout)) return;
-        const history = await readers.readHistory(work.controller.signal, undefined, verifiedActor);
+        const history = await readers.readHistory(work.controller.signal, undefined, verifiedActor, balance.familyId);
         if (!admit(work, timeout)) return;
         if (history.kind !== "ready") { withdraw(history.kind); return; }
         const until = Math.min(balance.expiresAt, history.expiresAt);
-        if (history.history.actorId !== verifiedActor || !validExpiry(until) ||
+        if (history.history.actorId !== verifiedActor || history.familyId !== balance.familyId || !validExpiry(until) ||
             !validExpiry(verifiedUntil())) {
           withdraw("signed-out");
           return;
@@ -158,6 +159,7 @@ export function createWalletLifecycle(readers: Readers, publish: (view: WalletVi
           : { history: history.history, retained: false };
         const confirmed: History = {
           kind: "ready", history: reconciled.history,
+          ...(history.familyId === undefined ? {} : { familyId: history.familyId }),
           expiresAt: reconciled.retained && prior ? Math.min(prior.expiresAt, history.expiresAt) : history.expiresAt,
         };
         if (!admit(work, timeout)) return;
@@ -176,9 +178,10 @@ export function createWalletLifecycle(readers: Readers, publish: (view: WalletVi
     const { balance, history } = view;
     const cursor = history.history.nextCursor;
     if (!cursor) return;
-    const actor = foregroundActor;
+    const context = foreground;
+    const actor = context?.actorId;
     if (actor === undefined || balance.balance.actorId !== actor ||
-        history.history.actorId !== actor || !validExpiry(verifiedUntil())) {
+        history.history.actorId !== actor || balance.familyId !== context?.familyId || history.familyId !== context?.familyId || !validExpiry(verifiedUntil())) {
       withdraw("signed-out");
       return;
     }
@@ -194,12 +197,12 @@ export function createWalletLifecycle(readers: Readers, publish: (view: WalletVi
     void (async () => {
       try {
         if (!admit(work, failed)) return;
-        const next = await readers.readHistory(work.controller.signal, cursor, actor);
+        const next = await readers.readHistory(work.controller.signal, cursor, actor, context?.familyId);
         if (!admit(work, failed)) return;
         if (next.kind === "signed-out") { withdraw("signed-out"); return; }
         if (next.kind !== "ready") { failed(work); return; }
         const until = Math.min(balance.expiresAt, history.expiresAt, next.expiresAt);
-        if (next.history.actorId !== actor || !validExpiry(until)) {
+        if (next.history.actorId !== actor || next.familyId !== context?.familyId || !validExpiry(until)) {
           withdraw("signed-out");
           return;
         }
@@ -209,7 +212,7 @@ export function createWalletLifecycle(readers: Readers, publish: (view: WalletVi
         scheduleExpiry(until);
         update({
           balance,
-          history: { kind: "ready", history: combined, expiresAt: Math.min(history.expiresAt, next.expiresAt) },
+          history: { kind: "ready", history: combined, ...(history.familyId === undefined ? {} : { familyId: history.familyId }), expiresAt: Math.min(history.expiresAt, next.expiresAt) },
           loadingMore: false,
           moreError: false,
         });
