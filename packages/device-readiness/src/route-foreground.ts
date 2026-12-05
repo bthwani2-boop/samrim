@@ -20,11 +20,16 @@ export function bindRouteForeground(
     ? { window, document } : null;
   let nativeForeground = native.currentState === "active";
   let interactive = browser ? browser.document.hasFocus() : isNative;
+  // Departure and freezing are independent of focus and visibility. In
+  // Chromium, resume can precede pageshow when returning from the page cache.
+  let departed = false;
+  let frozen = false;
   let admitted = false;
   let closed = false;
   const removals: (() => void)[] = [];
+
   const active = () => admitted && !closed && interactive && (browser
-    ? browser.document.visibilityState === "visible" && browser.document.hasFocus()
+    ? !departed && !frozen && browser.document.visibilityState === "visible" && browser.document.hasFocus()
     : isNative && nativeForeground && native.currentState === "active");
   const owner = open(active);
 
@@ -32,7 +37,7 @@ export function bindRouteForeground(
     if (closed) return;
     closed = true;
     const errors: unknown[] = [];
-    // Mark inactive before the owner or any removal can synchronously reenter.
+    // Retire the scope before any owner or listener cleanup can reenter.
     for (const cleanup of [() => owner.stop(), ...removals]) {
       try { cleanup(); } catch (error) { errors.push(error); }
     }
@@ -59,15 +64,50 @@ export function bindRouteForeground(
     interactive = browser ? browser.document.hasFocus() : true;
     reconcile();
   }
+  function pageHidden() {
+    if (departed) return;
+    departed = true;
+    reconcile();
+  }
+  function pageShown(event: PageTransitionEvent) {
+    if (!browser || (!departed && !event.persisted)) return;
+    // A restored document must not retain an old admission even if its
+    // departure was not observed. An initial load is already admitted above.
+    if (!departed) pageHidden();
+    departed = false;
+    frozen = false;
+    interactive = browser.document.hasFocus();
+    reconcile();
+  }
+  function freeze() {
+    if (frozen) return;
+    frozen = true;
+    reconcile();
+  }
+  function resume() {
+    if (!frozen) return;
+    frozen = false;
+    reconcile();
+  }
+
   try {
     if (browser) {
-      browser.window.addEventListener("focus", focus);
-      removals.push(() => browser.window.removeEventListener("focus", focus));
-      browser.window.addEventListener("blur", blur);
-      removals.push(() => browser.window.removeEventListener("blur", blur));
-      // Visibility does not erase an independent observed window blur.
-      browser.document.addEventListener("visibilitychange", reconcile);
-      removals.push(() => browser.document.removeEventListener("visibilitychange", reconcile));
+      const { window: win, document: doc } = browser;
+      win.addEventListener("focus", focus);
+      removals.push(() => win.removeEventListener("focus", focus));
+      win.addEventListener("blur", blur);
+      removals.push(() => win.removeEventListener("blur", blur));
+      win.addEventListener("pagehide", pageHidden);
+      removals.push(() => win.removeEventListener("pagehide", pageHidden));
+      win.addEventListener("pageshow", pageShown);
+      removals.push(() => win.removeEventListener("pageshow", pageShown));
+      // Visibility alone cannot erase an independent blur or suspension.
+      doc.addEventListener("visibilitychange", reconcile);
+      removals.push(() => doc.removeEventListener("visibilitychange", reconcile));
+      doc.addEventListener("freeze", freeze);
+      removals.push(() => doc.removeEventListener("freeze", freeze));
+      doc.addEventListener("resume", resume);
+      removals.push(() => doc.removeEventListener("resume", resume));
     } else if (isNative) {
       const change = native.addEventListener("change", state => {
         nativeForeground = state === "active";

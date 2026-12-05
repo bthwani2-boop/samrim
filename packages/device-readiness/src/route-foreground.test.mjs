@@ -187,3 +187,46 @@ test("an owner callback failure retires the admitted route and prevents retained
   assert.deepEqual(events, ["hide", "stop"]);
   assert.equal(native.handlers.size, 0);
 });
+
+test("page departure and freeze invalidate the Web route until actual restoration", () => {
+  const win = new EventTarget(), doc = new EventTarget();
+  doc.visibilityState = "visible";
+  let focused = true;
+  doc.hasFocus = () => focused;
+  globalThis.window = win;
+  globalThis.document = doc;
+  try {
+    const log = record();
+    const dispose = bindRouteForeground("web", nativeState(), log.open);
+    win.dispatchEvent(Object.assign(new Event("pageshow"), { persisted: false }));
+    assert.deepEqual(log.events, ["sync"]);
+    win.dispatchEvent(new Event("pagehide"));
+    assert.equal(log.active(), false, "pagehide invalidates even a still-visible document");
+    assert.equal(log.events.at(-1), "hide");
+    doc.dispatchEvent(new Event("freeze"));
+    win.dispatchEvent(new Event("focus"));
+    doc.dispatchEvent(new Event("visibilitychange"));
+    doc.dispatchEvent(new Event("resume"));
+    assert.equal(log.active(), false, "resume cannot restore a departed document");
+    focused = false;
+    win.dispatchEvent(Object.assign(new Event("pageshow"), { persisted: true }));
+    assert.equal(log.active(), false);
+    focused = true;
+    win.dispatchEvent(new Event("focus"));
+    assert.equal(log.active(), true);
+    doc.dispatchEvent(new Event("freeze"));
+    assert.equal(log.active(), false);
+    win.dispatchEvent(new Event("focus"));
+    assert.equal(log.active(), false);
+    doc.dispatchEvent(new Event("resume"));
+    assert.equal(log.active(), true);
+    dispose();
+    win.dispatchEvent(new Event("pageshow"));
+    doc.dispatchEvent(new Event("resume"));
+    assert.equal(log.active(), false);
+    assert.equal(log.events.at(-1), "stop");
+  } finally {
+    delete globalThis.window;
+    delete globalThis.document;
+  }
+});
