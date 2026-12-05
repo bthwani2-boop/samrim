@@ -22,34 +22,37 @@ async function directSession(signal: AbortSignal, actor: string | undefined, fam
     if (!state.session || state.renewalRequired) throw addressDenied();
     const expiresAt = identitySessionExpiryMilliseconds(state.session.sessionExpiresAt);
     if (expiresAt === null || expiresAt <= Date.now()) throw addressDenied();
-    return { session: state.session, expiresAt };
+    return state.session;
   } catch (error) { return identityFailure(error); }
 }
 
 export function verifyAddressSession(signal: AbortSignal, actor: string | undefined, familyId: string | undefined) {
   return runAddressOperation(signal, "session", async lifetime => {
-    if (usesDirectCustomerSession()) return (await directSession(lifetime, actor, familyId, false)).session;
+    if (usesDirectCustomerSession()) return directSession(lifetime, actor, familyId, false);
     if (familyId !== undefined) throw addressDenied();
     return verifyAddressActor(readCustomerAdmission, lifetime, actor);
   });
 }
 
 async function directExecute<T extends { actorId: string }>(signal: AbortSignal, dispatch: () => void,
-  actor: string | undefined, familyId: string | undefined, operation: (owner: BrowserOwner, signal: AbortSignal, dispatch: () => void) => Promise<{ value: T; expiresAt: number }>) {
-  const { session, expiresAt } = await directSession(signal, actor, familyId, true);
+  actor: string | undefined, familyId: string | undefined, kind: AddressOperation,
+  operation: (owner: BrowserOwner, signal: AbortSignal, dispatch: () => void) => Promise<{ value: T; expiresAt: number }>) {
+  const session = await directSession(signal, actor, familyId, true);
   const origins = directCustomerOwnerOrigins();
+  // The SDK settles the initiating family on both success and failure.
+  // Only Identity can prove session loss; a DSH denial is not logout.
+  // Never re-observe after a dispatched write: its unknown outcome must
+  // remain unknown and be reconciled by the existing mutation recovery.
   try {
     const receipt = await operation(createBrowserCustomerCommerce(origins.identity, origins.dsh, session), signal, dispatch);
     signal.throwIfAborted();
-    if (receipt.value.actorId !== session.actorId) throw addressUnavailable();
-    const limit = Math.min(expiresAt, receipt.expiresAt);
-    if (!Number.isFinite(limit) || limit <= Date.now()) throw addressUnavailable();
-    return { value: receipt.value, expiresAt: limit, familyId: session.familyId };
+    if (receipt.expiresAt <= Date.now()) throw addressUnavailable();
+    return { ...receipt, familyId: session.familyId };
   } catch (error) {
-    // Reconcile the original family without renewing it or its replacement.
     signal.throwIfAborted();
-    await directSession(signal, session.actorId, session.familyId, false);
-    return identityFailure(error);
+    if (definitiveAddressRejection(error, kind)) throw error;
+    if (error instanceof IdentityClientError) return identityFailure(error);
+    throw addressUnavailable();
   }
 }
 
@@ -100,7 +103,7 @@ async function execute<T extends { actorId: string }>(
   command?: CustomerAddressChange,
 ) {
   return runAddressOperation<{ value: T; expiresAt: number; familyId: string | undefined }>(signal, kind, (lifetime, dispatch) => {
-    if (usesDirectCustomerSession()) return directExecute(lifetime, dispatch, actor, familyId, direct);
+    if (usesDirectCustomerSession()) return directExecute(lifetime, dispatch, actor, familyId, kind, direct);
     if (familyId !== undefined) throw addressDenied();
     return transitionExecute(lifetime, dispatch, actor, kind, path, query, parse, command);
   });
