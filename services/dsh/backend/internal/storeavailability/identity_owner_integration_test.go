@@ -1006,8 +1006,9 @@ func verifyJoinedCityPolicies(t *testing.T, ctx context.Context, db *sql.DB, sch
 		if err := json.Unmarshal(call(registration, "GET", admission+"/history?limit=2", operatorToken, nil, 200), &history); err != nil || history.CityID != city || history.Relation != relation || history.NextBeforeVersion != "2" || len(history.Entries) != 2 || history.Entries[0].Version != 3 || !history.Entries[0].Enabled || history.Entries[1].Version != 2 || history.Entries[1].Enabled {
 			t.Fatalf("scoped history %v %v", history, err)
 		}
-		if err := json.Unmarshal(call(registration, "GET", admission+"/history?limit=2&beforeVersion=2", operatorToken, nil, 200), &history); err != nil || history.CityID != city || history.Relation != relation || len(history.Entries) != 1 || history.Entries[0].Version != 1 || history.NextBeforeVersion != "" {
-			t.Fatalf("older scoped history %v %v", history, err)
+		var older StoreRegistrationPolicyHistoryPage
+		if err := json.Unmarshal(call(registration, "GET", admission+"/history?limit=2&beforeVersion=2", operatorToken, nil, 200), &older); err != nil || older.CityID != city || older.Relation != relation || len(older.Entries) != 1 || older.Entries[0].Version != 1 || older.NextBeforeVersion != "" {
+			t.Fatalf("older scoped history %v %v", older, err)
 		}
 		var durable int
 		if err := db.QueryRowContext(ctx, "SELECT count(*) FROM "+schema+".stores WHERE id=$1 AND city_id=$2 AND relation=$3 AND NOT published", registered.Store.ID, city, relation).Scan(&durable); err != nil || durable != 1 {
