@@ -187,6 +187,67 @@ adb reverse --list
 
 The daily command selects one authorized connected device (or the explicit `ANDROID_SERIAL`), retains that selection during reconnect, and reconciles only missing same-port mappings using ADB's `--no-rebind`. Open only the requested installed development client, using the actual app identity and the native Expo Android action ([CLI open endpoint](https://docs.expo.dev/more/expo-cli/#open-endpoint)) or device UI. Inspect the exact selected device and app before interaction; do not replay an uncertain launch or infer a foreground need from a missing Inspector. All Web surfaces use the single Windows user-logon task `BThwani-Chrome-Development`, which runs native Chrome with `--remote-debugging-port=9222`, `--user-data-dir="<LOCALAPPDATA>\BThwani\Chrome-Development"`, `--no-first-run`, `--no-default-browser-check` and the Operator URL from the app manifest. Provision this task once explicitly in Windows Task Scheduler: run interactively as the current Windows user with limited privileges, no execution time limit and `IgnoreNew`. The daily integration observes the exact task and local Chrome listener ownership. If Chrome is required and absent, invoke the existing admitted task with native Task Scheduler. Open only required pages from the executor’s own browser context using native Playwright or the approved browser; do not auto-open every application. The task’s existing initial Operator URL is not evidence that Operator is running. A native Metro status or HTTP 200 without HTML is not Web readiness. Use the exact [direct browser origins](#direct-browser-owner-topology) when exercising direct owner operations; the underlying application listeners remain 8081, 8082, 8083 and 13000. Use one Metro per Expo application for Web and Android; if its running configuration lacks Web support, reconcile the actual owner without interrupting peer work. Use `http://127.0.0.1:9222` for Playwright CLI and Chrome DevTools MCP; never expose CDP on the LAN or use it for personal/production profiles. Preserve the designated development profile and valid authentication state; no account or credentials enter Git. For parallel execution, connect with native Playwright chromium.connectOverCDP, create an independent browser.newContext() per work session and context.newPage() for each needed application. Close only owned contexts; do not close the shared Chrome process, modify another executor’s pages, reuse user authentication, or assume CDP provides an authorization boundary. Use distinct synthetic actor/resource ownership for conflicting writes. Keep the USB phone available; do not concurrently control its single foreground. Web and native tool selection and affected-platform acceptance follow the engineering owner. Missing, conflicting or unverified task/endpoint is reported without opening another browser. Transport recovery never foregrounds or reloads applications. Missing or conflicting mappings are not treated as readiness. Authentication sessions remain with Identity and the installed clients; do not clear app data, extend authorization or treat transport health as authenticated journey acceptance. Verify actual device access to Metro `/status` and owner `/health`, routes, reconnect and Fast Refresh. Native Windows reconnect checks belong to the existing Windows test suite.
 
+### Browser attachment, exploration and evidence
+
+Use the current admitted development Chrome endpoint and the actual installed
+Playwright/Chrome DevTools interfaces, not a presumed endpoint or another
+user profile. With Playwright CLI, inspect existing sessions using
+`playwright-cli list --all` (or the installed version's native equivalent).
+Reuse a valid authorized attachment in the correct profile and owned context;
+do not attach, launch or reconnect for each command or executor. An available
+browser is not evidence of a usable attachment. Verify the installed CLI
+version and its help before using version-specific options. Follow the official
+[attachment guide](https://playwright.dev/agent-cli/commands/attach),
+[configuration guide](https://playwright.dev/agent-cli/configuration) and
+[context isolation](https://playwright.dev/docs/browser-contexts).
+
+When a new attachment is needed, use the verified local CDP endpoint or the
+native channel/official extension supported by that version and permitted
+by the browser. Honor any Chrome permission prompt; do not automate approval,
+repeat a denied request or expose CDP externally. If the current route is
+unavailable, use an independently authorized native alternative where needed,
+without recreating the shared browser or bypassing a denial. Launch a separate
+browser only for a distinct authorized isolated test requirement. Keep usable
+shared connections alive for their actual consumers; close only owned pages
+and contexts no longer needed, and detach an owned external attachment only
+after establishing that no other executor needs it. Do not use keepalive,
+reconnect loops, shared-tab assumptions or a custom browser allocator to
+conceal lifecycle defects.
+
+Before a protected interaction, establish the exact application, origin,
+context/page, synthetic actor, role and effective authorization without
+reading or recording authentication secrets. Public capabilities do not require
+authentication. Reuse valid admitted sessions for live exploration, not user
+sessions in automated tests. For isolated tests use independent native
+contexts and synthetic accounts; native storage-state reuse is permitted only
+within the applicable test contract and protected storage outside the checkout.
+Identity owns session issuance, renewal, revocation and expiry. Recover through
+its native flows rather than a second authentication mechanism. Preserve the
+actual role and account/Store isolation and never insert or replay credentials
+to bypass authentication. Prove logout, rejection and expiry in owned isolated
+contexts when those behaviors are in scope.
+
+For parallel exploration select the owned page explicitly; a different tab
+in the same profile does not isolate cookies or backend effects. Foreground
+the actual window/tab only when required by the behavior under test. Where
+relevant compare the native window state, page visibility, focus, interaction
+and owner result. A selected tab or a snapshot is not proof of foreground
+interaction. When login, loading, a disabled control or an error blocks a
+flow, do not repeat snapshots or clicks without new evidence. Diagnose the
+actual context, session, console, network, owner request/response and service
+state, then remedy the complete affected foundation at its owner. Continue
+available public and independent work while protected capabilities are blocked.
+Do not falsify focus or visibility, force an always-on-top browser, weaken
+authorization or make applications compensate for browser/OS defects.
+
+Use the native version-supported output configuration to keep disposable
+snapshots, traces, screenshots and logs outside authored source where practical.
+Retain only necessary attributable evidence in its approved owner location;
+redact secrets and private data. Git ignore is not a substitute for authorized
+cleanup of proven unnecessary residue, and cleanup must never remove authored
+tests, protected evidence, credentials or peer work. See the existing
+[engineering acceptance lifecycle](../governance/engineering.md#testability-observability-and-release-proof).
+
 ## Configuration and image admission
 
 Use PowerShell 7 on Surface and the approved Docker context. Verify the
