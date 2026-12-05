@@ -23,8 +23,9 @@ const messages: Record<CompositionRecovery["kind"], string> = {
 };
 type Action = { kind: "directory"; store: string; after?: string | undefined } | { kind: "record" | "recover" };
 
-export default function MultiStoreComposition({ page, current, admitExpiry, onSignedOut, selected, onSelect, readOnly = false }: Readonly<{
+export default function MultiStoreComposition({ page, familyId, current, admitExpiry, onSignedOut, selected, onSelect, readOnly = false }: Readonly<{
   page: CustomerCartDirectory; current: () => boolean; admitExpiry: (expiresAt: number) => boolean; onSignedOut: () => void;
+  familyId: string | undefined;
   selected: ReadonlyMap<string, CustomerCheckoutIntentReceipt>;
   onSelect: (selection: ReadonlyMap<string, CustomerCheckoutIntentReceipt>) => void;
   readOnly?: boolean;
@@ -65,7 +66,7 @@ export default function MultiStoreComposition({ page, current, admitExpiry, onSi
     setResult(null);
     try {
       if (action.kind === "directory") {
-        const state = await listCheckoutIntents(page.actorId, action.store, action.after, signal);
+        const state = await listCheckoutIntents(page.actorId, action.store, action.after, signal, familyId);
         if (!canShow()) return;
         if (state.kind === "signed-out") { onSignedOut(); return; }
         if (state.kind !== "directory") { setDirectoryError(action.store); return; }

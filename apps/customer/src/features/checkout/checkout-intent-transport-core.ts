@@ -13,7 +13,7 @@ export type CheckoutIntentState = { kind: "recorded"; receipt: CustomerCheckoutI
   { kind: "unknown" | "unavailable" | "signed-out" };
 export type CheckoutIntentDirectoryState = { kind: "directory"; page: CustomerCheckoutIntentPage; expiresAt: number } |
   { kind: "unavailable" | "signed-out" };
-type Directory = Readonly<{ after: string | undefined }>;
+type Directory = Readonly<{ after: string | undefined; familyId?: string }>;
 type Verified = { outcome: IntentOutcome; expiresAt: number } | { kind: "signed-out" | "unavailable" };
 type Exchange = (actor: string, store: string, operation: string, input: CustomerCheckoutReviewInput | undefined,
   signal: AbortSignal, dispatch: () => void, directory?: Directory) => Promise<Verified>;
@@ -86,8 +86,8 @@ export function createCheckoutIntentTransport(exchange: Exchange) {
       exact(actor, store, operation, input, signal),
     readCheckoutIntent: (actor: string, store: string, operation: string, signal: AbortSignal) =>
       exact(actor, store, operation, undefined, signal),
-    async listCheckoutIntents(actor: string, store: string, after: string | undefined, signal: AbortSignal): Promise<CheckoutIntentDirectoryState> {
-      const result = await execute(actor, store, "", undefined, signal, { after });
+    async listCheckoutIntents(actor: string, store: string, after: string | undefined, signal: AbortSignal, familyId?: string): Promise<CheckoutIntentDirectoryState> {
+      const result = await execute(actor, store, "", undefined, signal, { after, ...(familyId === undefined ? {} : { familyId }) });
       return result.kind === "directory" ? result : { kind: result.kind === "signed-out" ? "signed-out" : "unavailable" };
     },
   };

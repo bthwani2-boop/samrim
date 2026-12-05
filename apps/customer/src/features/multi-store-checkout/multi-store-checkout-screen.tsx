@@ -227,7 +227,7 @@ export default function MultiStoreCheckoutScreen() {
           </Text>
         ) : state.kind === "ready" ? <>
           {state.page.carts.length === 0 ? <Text accessibilityLiveRegion="polite" style={{ color: theme.color }}>لا توجد سلال محفوظة في هذه الصفحة.</Text> : null}
-          <MultiStoreComposition page={state.page} current={currentReady} readOnly={cartDirectoryReadOnly()}
+          <MultiStoreComposition page={state.page} familyId={state.familyId} current={currentReady} readOnly={cartDirectoryReadOnly()}
             selected={selection?.actorId === state.page.actorId && selection.expiresAt > Date.now() ? selection.receipts : emptySelection}
             onSelect={receipts => {
               const lease = active.current;

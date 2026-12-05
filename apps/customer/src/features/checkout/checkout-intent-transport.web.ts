@@ -9,7 +9,8 @@ export const { recordCheckoutIntent, readCheckoutIntent, listCheckoutIntents } =
   if (before.session?.actorId !== actor || Date.parse(before.session.sessionExpiresAt) <= Date.now()) return { kind: "signed-out" };
   const initial = before.session;
   const direct = usesDirectCustomerSession();
-  if (direct && !initial.familyId) return { kind: "signed-out" };
+  if (direct && (!initial.familyId ||
+      (directory?.familyId !== undefined && initial.familyId !== directory.familyId))) return { kind: "signed-out" };
   const exchange = async () => {
     try {
       if (direct && initial.familyId) {

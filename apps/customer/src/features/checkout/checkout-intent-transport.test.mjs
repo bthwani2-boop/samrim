@@ -208,3 +208,28 @@ test("browser directory reads verified actor and exact Store before and after", 
   calls = 0; swapped = true;
   assert.deepEqual(await read(), { kind: "signed-out" });
 });
+
+test("direct directory refuses a different session family before requesting a grant", async t => {
+  const location = Object.getOwnPropertyDescriptor(globalThis, "location");
+  const navigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: "http://customer.bthwani.localhost:8081" } });
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: { locks: { request: (_name, _options, run) => run() } } });
+  t.after(() => {
+    if (location) Object.defineProperty(globalThis, "location", location);
+    else delete globalThis.location;
+    if (navigator) Object.defineProperty(globalThis, "navigator", navigator);
+    else delete globalThis.navigator;
+  });
+  const originalFamily = "11111111-1111-4111-a111-111111111111";
+  let checks = 0;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    assert.equal(new URL(url).pathname, "/v1/browser/sessions/current");
+    assert.equal(init.method, "GET");
+    checks++;
+    return json({ enabled: true, renewalRequired: false,
+      familyId: "22222222-2222-4222-a222-222222222222",
+      session: { actorId: actor, role: "customer", sessionExpiresAt: new Date(Date.now() + 30000).toISOString() } });
+  });
+  assert.deepEqual(await listCheckoutIntents(actor, store, undefined, signal(), originalFamily), { kind: "signed-out" });
+  assert.equal(checks, 1);
+});
