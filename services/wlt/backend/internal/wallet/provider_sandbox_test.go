@@ -88,7 +88,7 @@ func TestSandboxProviderEvidenceRejectsUnconfirmedOrMismatchedFunding(t *testing
 				_, _ = fmt.Fprint(w, tc.body)
 			}))
 			defer provider.Close()
-			fee, err := verifySandboxProviderEvidence(t.Context(), provider.URL, reference, actor, amount)
+			fee, err := verifySandboxProviderEvidence(t.Context(), provider.URL, reference, actor, amount, "customer")
 			if err == nil && tc.allow {
 				want := int64(3)
 				switch tc.name {
@@ -115,10 +115,10 @@ func TestSandboxProviderNetworkAmbiguityFailsClosed(t *testing.T) {
 	defer provider.Close()
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := verifySandboxProviderEvidence(ctx, provider.URL, "cash-in-accepted-01", "wallet-one", 17); err == nil {
+	if _, err := verifySandboxProviderEvidence(ctx, provider.URL, "cash-in-accepted-01", "wallet-one", 17, "customer"); err == nil {
 		t.Fatal("a cancelled provider query was treated as success")
 	}
-	if _, err := verifySandboxProviderEvidence(context.Background(), "http://127.0.0.1:0", "cash-in-accepted-01", "wallet-one", 17); err == nil {
+	if _, err := verifySandboxProviderEvidence(context.Background(), "http://127.0.0.1:0", "cash-in-accepted-01", "wallet-one", 17, "customer"); err == nil {
 		t.Fatal("an unavailable provider was treated as success")
 	}
 }
@@ -195,7 +195,7 @@ func TestSandboxProviderRejectsUnrecognizedEncoding(t *testing.T) {
 		_, _ = fmt.Fprint(w, `{"reference":"cash-in-accepted-01","actorId":"wallet-one","purpose":"CUSTOMER_BALANCE_FUNDING","amountYer":"17","feeYer":"3","currency":"YER","status":"SUCCEEDED"}`)
 	}))
 	defer provider.Close()
-	if _, err := verifySandboxProviderEvidence(t.Context(), provider.URL, "cash-in-accepted-01", "wallet-one", 17); err == nil {
+	if _, err := verifySandboxProviderEvidence(t.Context(), provider.URL, "cash-in-accepted-01", "wallet-one", 17, "customer"); err == nil {
 		t.Fatal("provider admitted an unsupported content representation")
 	}
 }
@@ -268,7 +268,7 @@ func TestSandboxProviderRequiresCurrentUncachedEvidence(t *testing.T) {
 				_, _ = fmt.Fprint(w, "{\"reference\":\"cash-in-accepted-01\",\"actorId\":\"wallet-one\",\"purpose\":\"CUSTOMER_BALANCE_FUNDING\",\"amountYer\":\"17\",\"feeYer\":\"3\",\"currency\":\"YER\",\"status\":\"SUCCEEDED\"}")
 			}))
 			defer provider.Close()
-			fee, err := verifySandboxProviderEvidence(t.Context(), provider.URL, reference, "wallet-one", 17)
+			fee, err := verifySandboxProviderEvidence(t.Context(), provider.URL, reference, "wallet-one", 17, "customer")
 			if (err == nil) != tc.allow || (tc.allow && fee != 3) || (!tc.allow && fee != 0) {
 				t.Fatalf("provider cache evidence allow=%t fee=%d err=%v", tc.allow, fee, err)
 			}

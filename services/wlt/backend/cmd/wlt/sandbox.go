@@ -17,13 +17,22 @@ func runSandboxFunding(ctx context.Context, command string, args []string, input
 	if getenv("BTHWANI_ISOLATED_TEST_MODE") != "true" || !isolatedDatabaseURL(dsn, "bthwani_wlt_sandbox") {
 		return errors.New("sandbox funding requires the dedicated isolated loopback database role")
 	}
-	var amount int64
+	var amount, revision int64
 	role := "customer"
 	if command == "post-sandbox-captain-funding" || command == "reverse-sandbox-captain-funding" {
 		role = "captain"
 	}
 	switch command {
-	case "post-sandbox-funding", "post-sandbox-captain-funding", "verify-sandbox-provider-funding":
+	case "record-sandbox-captain-financial-relationship":
+		if len(args) != 5 {
+			return errors.New("usage: wlt " + command + " <actor> <expected-revision> <terms-digest> <operation> <decision>; provide the session token on stdin")
+		}
+		value, err := strconv.ParseInt(args[1], 10, 64)
+		if err != nil || value < 0 || value > 9007199254740990 || strconv.FormatInt(value, 10) != args[1] {
+			return errors.New("invalid relationship revision")
+		}
+		revision = value
+	case "post-sandbox-funding", "post-sandbox-captain-funding", "verify-sandbox-provider-funding", "verify-sandbox-captain-provider-funding":
 		if len(args) != 2 {
 			return errors.New("usage: wlt " + command + " <reference> <whole-yemeni-riyals>; provide the session token on stdin")
 		}
@@ -53,6 +62,10 @@ func runSandboxFunding(ctx context.Context, command string, args []string, input
 	var state string
 	if command == "reverse-sandbox-funding" || command == "reverse-sandbox-captain-funding" {
 		state, err = wallet.ReverseSandboxFunding(ctx, db, origin, token, role, args[0])
+	} else if command == "record-sandbox-captain-financial-relationship" {
+		state, err = wallet.RecordSandboxCaptainRelationship(ctx, db, origin, getenv("WLT_DSH_ORIGIN"), token, args[0], revision, args[2], args[3], args[4])
+	} else if command == "verify-sandbox-captain-provider-funding" {
+		state, err = wallet.VerifySandboxCaptainProviderFunding(ctx, db, origin, getenv("WLT_DSH_ORIGIN"), getenv("WLT_SANDBOX_PROVIDER_ORIGIN"), token, args[0], amount)
 	} else if command == "verify-sandbox-provider-funding" {
 		state, err = wallet.VerifySandboxProviderFunding(ctx, db, origin, getenv("WLT_SANDBOX_PROVIDER_ORIGIN"), token, args[0], amount)
 	} else {

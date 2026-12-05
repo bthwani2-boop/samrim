@@ -14,10 +14,11 @@ A synthetic Customer inquiry first reserves the exact logical intent in WLT. Pen
 - FR4: Direct synthetic posting atomically claims and posts its own intent. Provider posting requires an existing provider intent. Unknown evidence leaves the intent unconfirmed and no journal.
 - FR5: Private intent and sandbox execution inaccessible to serving role. No real rail, serving funding-write route or production activation.
 - FR6: Preserve balance/history, reservations, reversal, gross/net/fee accounting and complete restore coverage.
+- FR7: In the isolated Captain flow, WLT owns immutable proposal, exact terms acceptance by the Captain, independent Finance activation, and ending decisions. DSH standing is an additional owner fact, never financial authority by itself. Pin the current activation and accepted DSH version before inquiry; deny posting after termination, replacement or standing change, preserving prior rights and unresolved evidence.
 
 ## Success Criteria
 
-Disposable PostgreSQL proves immutable intent, unique identity/reference, mismatched payload/source denial, pending/timeout retention, concurrent replay, lost receipt recovery, balance and reversal, ACL denial and restore. Verify compatible owner schema transition without implicit Watch DDL. Real provider and active Captain financial relationship remain separate unaccepted scope.
+Disposable PostgreSQL proves immutable intent, unique identity/reference, mismatched payload/source denial, pending/timeout retention, concurrent replay, lost receipt recovery, balance and reversal, ACL denial and restore. Verify compatible owner schema transition without implicit Watch DDL. Real provider and actual legal/serving Captain relationship activation remain separate unaccepted scope. Isolated acceptance requires actual Identity and DSH, PostgreSQL relationship lifecycle, provider purpose, gross/net/fee, role separation, replay, termination and restore proof.
 
 ## Assumptions
 

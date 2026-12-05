@@ -87,7 +87,7 @@ func testSandboxFunding(t *testing.T, ctx context.Context, reader, owner, identi
 		}
 	}
 
-	command := "SELECT wlt.apply_sandbox_wallet_funding('denied-command', 'wallet-two', 9, 0, 'customer', 'POST_SYNTHETIC')"
+	command := "SELECT wlt.apply_sandbox_wallet_funding('denied-command', 'wallet-two', 9, 0, 'customer', 'POST_SYNTHETIC',NULL)"
 	_, err := reader.ExecContext(ctx, command)
 	assertSQLState(t, err, "42501")
 	sandbox := openTestDB(t, sandboxDSN)
@@ -258,13 +258,13 @@ func testSandboxFunding(t *testing.T, ctx context.Context, reader, owner, identi
 		t.Fatalf("older transaction fixture: %v %v", newer, err)
 	}
 	var receipt string
-	if err := older.QueryRowContext(ctx, "SELECT wlt.apply_sandbox_wallet_funding('concurrent-credit','wallet-two',7,0,'customer','POST_SYNTHETIC')").Scan(&receipt); err != nil || receipt != "REPLAYED" {
+	if err := older.QueryRowContext(ctx, "SELECT wlt.apply_sandbox_wallet_funding('concurrent-credit','wallet-two',7,0,'customer','POST_SYNTHETIC',NULL)").Scan(&receipt); err != nil || receipt != "REPLAYED" {
 		t.Fatalf("older transaction replay: %q %v", receipt, err)
 	}
 	if err := older.Commit(); err != nil {
 		t.Fatal(err)
 	}
-	if err := sandbox.QueryRowContext(ctx, "SELECT wlt.apply_sandbox_wallet_funding('concurrent-credit','wallet-two',7,0,'customer','PREPARE_PROVIDER')").Scan(&receipt); err != nil || receipt != "CONFLICT" {
+	if err := sandbox.QueryRowContext(ctx, "SELECT wlt.apply_sandbox_wallet_funding('concurrent-credit','wallet-two',7,0,'customer','PREPARE_PROVIDER',NULL)").Scan(&receipt); err != nil || receipt != "CONFLICT" {
 		t.Fatalf("source substitution: %q %v", receipt, err)
 	}
 	var count int

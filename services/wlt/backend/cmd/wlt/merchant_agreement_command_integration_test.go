@@ -51,6 +51,7 @@ func startAgreementDSH(t *testing.T, ctx context.Context, root, identityOrigin, 
 	}
 	// WLT's existing readback fixtures must resolve actual DSH Store facts.
 	executeFixture(t, ctx, db, "INSERT INTO "+schema+".stores(id,owner_actor_id,city_id,vertical_id,relation,name,published) VALUES ('store-a','wallet-one','command-city','grocery','MARKETPLACE','Synthetic',false),('store-b','wallet-one','command-city','grocery','DIRECT','Synthetic',false),('absent','wallet-one','command-city','grocery','DIRECT','Synthetic',false)")
+	executeFixture(t, ctx, db, "INSERT INTO "+schema+".captain_standing(actor_id,status,changed_by_actor,change_reason) VALUES ('wallet-two','APPROVED','fixture-reviewer','isolated fixture')")
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -59,7 +60,7 @@ func startAgreementDSH(t *testing.T, ctx context.Context, root, identityOrigin, 
 	_ = listener.Close()
 	cmd := exec.CommandContext(ctx, binary)
 	cmd.Dir = dir
-	cmd.Env = append(env, "DSH_LISTEN_ADDR="+addr, "DSH_ENABLE_ISOLATED_STORE_AVAILABILITY=true", "DSH_IDENTITY_VERIFIER_URL="+identityOrigin)
+	cmd.Env = append(env, "DSH_LISTEN_ADDR="+addr, "DSH_ENABLE_ISOLATED_STORE_AVAILABILITY=true", "DSH_ENABLE_ISOLATED_CAPTAIN_STANDING=true", "DSH_IDENTITY_VERIFIER_URL="+identityOrigin)
 	if err = cmd.Start(); err != nil {
 		t.Fatal(err)
 	}

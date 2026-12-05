@@ -826,7 +826,7 @@ func TestOwnerRepresentationTrailers(t *testing.T) {
 							t.Fatalf("health rejection=%t err=%v", tc.reject, err)
 						}
 					default:
-						if _, err := verifySandboxProviderEvidence(t.Context(), owner.URL, "cash-in-accepted-01", "wallet-one", 17); (err != nil) != tc.reject {
+						if _, err := verifySandboxProviderEvidence(t.Context(), owner.URL, "cash-in-accepted-01", "wallet-one", 17, "customer"); (err != nil) != tc.reject {
 							t.Fatalf("provider rejection=%t err=%v", tc.reject, err)
 						}
 					}

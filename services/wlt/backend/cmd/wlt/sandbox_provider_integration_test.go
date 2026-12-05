@@ -312,7 +312,7 @@ func testVerifiedSandboxProviderFunding(t *testing.T, ctx context.Context, owner
 	// Only the disposable sandbox principal can attempt this owner command.
 	sandbox := openTestDB(t, sandboxDSN)
 	var changedFeeOutcome string
-	if err := sandbox.QueryRowContext(ctx, "SELECT wlt.apply_sandbox_wallet_funding($1,$2,$3,$4,'customer','POST_PROVIDER')", reference, "wallet-two", 17, 4).Scan(&changedFeeOutcome); err != nil || changedFeeOutcome != "CONFLICT" {
+	if err := sandbox.QueryRowContext(ctx, "SELECT wlt.apply_sandbox_wallet_funding($1,$2,$3,$4,'customer','POST_PROVIDER',NULL)", reference, "wallet-two", 17, 4).Scan(&changedFeeOutcome); err != nil || changedFeeOutcome != "CONFLICT" {
 		t.Fatalf("changed fee replay outcome=%q err=%v", changedFeeOutcome, err)
 	}
 	var legs string
@@ -331,10 +331,10 @@ func testVerifiedSandboxProviderFunding(t *testing.T, ctx context.Context, owner
 		defer tx.Rollback()
 		const ref = "fee-reversal-proof"
 		for _, step := range []struct{ query, want string }{
-			{"SELECT wlt.apply_sandbox_wallet_funding('fee-reversal-proof','core-fee-sandbox',17,0,'customer','PREPARE_PROVIDER')", "PREPARED"},
-			{"SELECT wlt.apply_sandbox_wallet_funding('fee-reversal-proof','core-fee-sandbox',17,3,'customer','POST_PROVIDER')", "POSTED"},
-			{"SELECT wlt.apply_sandbox_wallet_funding('fee-reversal-proof','core-fee-sandbox',17,3,'customer','POST_PROVIDER')", "REPLAYED"},
-			{"SELECT wlt.apply_sandbox_wallet_funding('fee-reversal-proof','core-fee-sandbox',17,4,'customer','POST_PROVIDER')", "CONFLICT"},
+			{"SELECT wlt.apply_sandbox_wallet_funding('fee-reversal-proof','core-fee-sandbox',17,0,'customer','PREPARE_PROVIDER',NULL)", "PREPARED"},
+			{"SELECT wlt.apply_sandbox_wallet_funding('fee-reversal-proof','core-fee-sandbox',17,3,'customer','POST_PROVIDER',NULL)", "POSTED"},
+			{"SELECT wlt.apply_sandbox_wallet_funding('fee-reversal-proof','core-fee-sandbox',17,3,'customer','POST_PROVIDER',NULL)", "REPLAYED"},
+			{"SELECT wlt.apply_sandbox_wallet_funding('fee-reversal-proof','core-fee-sandbox',17,4,'customer','POST_PROVIDER',NULL)", "CONFLICT"},
 			{"SELECT wlt.reverse_sandbox_wallet_funding('fee-reversal-proof','core-fee-sandbox','customer')", "REVERSED"},
 			{"SELECT wlt.reverse_sandbox_wallet_funding('fee-reversal-proof','core-fee-sandbox','customer')", "REPLAYED"},
 		} {

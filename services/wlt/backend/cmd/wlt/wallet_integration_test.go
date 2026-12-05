@@ -900,6 +900,13 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 	t.Run("captain personal funding uses the same role scoped journal", func(t *testing.T) {
 		verifyCaptainPersonalFunding(t, ctx, owner, reader, sandboxDSN, origin, server.URL, two, captain)
 	})
+	t.Run("captain financial relationship and provider posting", func(t *testing.T) {
+		executeFixture(t, ctx, identity, "INSERT INTO identity_test_wlt.actors(id,status) VALUES ('relationship-proposer','ACTIVE'),('relationship-reviewer','ACTIVE'),('relationship-denied','ACTIVE')")
+		executeFixture(t, ctx, identity, "INSERT INTO identity_test_wlt.actor_roles(actor_id,role,status) VALUES ('relationship-proposer','operator','ACTIVE'),('relationship-reviewer','operator','ACTIVE'),('relationship-denied','operator','ACTIVE')")
+		executeFixture(t, ctx, identity, "INSERT INTO identity_test_wlt.operator_permissions(actor_id,permission) VALUES ('relationship-proposer','finance'),('relationship-reviewer','finance')")
+		verifyCaptainFinancialRelationship(t, ctx, owner, reader, dshDB, sandboxDSN, origin, dshOrigin, server.URL, captain, two,
+			session("relationship-proposer", "operator", 31), session("relationship-reviewer", "operator", 32), session("relationship-denied", "operator", 33))
+	})
 	if !t.Failed() {
 		t.Log("WLT durable wallet readback, in-flight revocation, balanced journal, duplicate rejection and least privilege verified")
 	}
@@ -1196,7 +1203,7 @@ func readWallet(t *testing.T, ctx context.Context, origin, token, route string, 
 func verifyCoreJournalAdmission(t *testing.T, ctx context.Context, owner, reader *sql.DB) {
 	t.Helper()
 	var absent bool
-	if err := owner.QueryRowContext(ctx, "SELECT to_regprocedure('wlt.apply_sandbox_wallet_funding(text,text,bigint,bigint,text,text)') IS NULL AND to_regprocedure('wlt.reverse_sandbox_wallet_funding(text,text,text)') IS NULL").Scan(&absent); err != nil || !absent {
+	if err := owner.QueryRowContext(ctx, "SELECT to_regprocedure('wlt.apply_sandbox_wallet_funding(text,text,bigint,bigint,text,text,bigint)') IS NULL AND to_regprocedure('wlt.reverse_sandbox_wallet_funding(text,text,text)') IS NULL AND to_regprocedure('wlt.record_sandbox_captain_financial_relationship(text,bigint,text,text,text,text,bigint)') IS NULL").Scan(&absent); err != nil || !absent {
 		t.Fatalf("core proof requires no sandbox command: %t %v", absent, err)
 	}
 	if err := checkDatabase(ctx, reader); err != nil {

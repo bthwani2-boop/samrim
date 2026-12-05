@@ -9,8 +9,7 @@ import (
 	"time"
 )
 
-// A provider document cannot select the wallet role. Only Customer Cash-In
-// is admitted by this isolated inquiry contract.
+// The command, never the provider document, selects the wallet purpose.
 const sandboxCustomerFundingPurpose = "CUSTOMER_BALANCE_FUNDING"
 
 type sandboxProviderEvidence struct {
@@ -33,10 +32,24 @@ func VerifySandboxProviderFunding(ctx context.Context, db *sql.DB, identityOrigi
 	})
 }
 
+// VerifySandboxCaptainProviderFunding is restricted to current WLT relationship
+// and DSH standing evidence in the disposable owner transaction.
+func VerifySandboxCaptainProviderFunding(ctx context.Context, db *sql.DB, identityOrigin, dshOrigin, providerOrigin, token, reference string, amount int64) (string, error) {
+	return executeSandboxFunding(ctx, db, identityOrigin, token, sandboxFundingCommand{
+		kind: sandboxProviderPost, role: "captain", reference: reference, amount: amount, providerOrigin: providerOrigin, dshOrigin: dshOrigin,
+	})
+}
+
 // Reject a missing or foreign purpose even for an actor with multiple roles.
-func (e sandboxProviderEvidence) confirmedFee(reference, actor string, amount int64) (int64, error) {
+func (e sandboxProviderEvidence) confirmedFee(reference, actor string, amount int64, role string) (int64, error) {
+	purpose := sandboxCustomerFundingPurpose
+	if role == "captain" {
+		purpose = "CAPTAIN_BALANCE_FUNDING"
+	} else if role != "customer" {
+		return 0, errors.New("invalid sandbox funding role")
+	}
 	fee, feeOK := parseInt64YER(e.FeeYer)
-	if e.Reference != reference || e.ActorID != actor || e.Purpose != sandboxCustomerFundingPurpose ||
+	if e.Reference != reference || e.ActorID != actor || e.Purpose != purpose ||
 		e.AmountYer != strconv.FormatInt(amount, 10) || e.Currency != "YER" ||
 		!feeOK || fee > amount {
 		return 0, errors.New("sandbox provider evidence does not match the authorized funding")
@@ -52,7 +65,7 @@ func (e sandboxProviderEvidence) confirmedFee(reference, actor string, amount in
 }
 
 // Unknown inquiry results retain the same reference, never another rail.
-func verifySandboxProviderEvidence(ctx context.Context, origin, reference, actor string, amount int64) (int64, error) {
+func verifySandboxProviderEvidence(ctx context.Context, origin, reference, actor string, amount int64, role string) (int64, error) {
 	if !validLoopbackOwnerOrigin(origin) || !sandboxReference.MatchString(reference) || !validActorID(actor) || amount < 1 {
 		return 0, errors.New("sandbox provider requires explicit isolated loopback configuration")
 	}
@@ -61,5 +74,5 @@ func verifySandboxProviderEvidence(ctx context.Context, origin, reference, actor
 	if err != nil || status != http.StatusOK {
 		return 0, errors.New("sandbox provider response unconfirmed; reconcile same reference")
 	}
-	return evidence.confirmedFee(reference, actor, amount)
+	return evidence.confirmedFee(reference, actor, amount, role)
 }

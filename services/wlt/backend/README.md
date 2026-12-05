@@ -127,11 +127,23 @@ never arguments or logs.
 | reverse-sandbox-funding | Original Customer reference; offsetting entry without deleting the original |
 | post-sandbox-captain-funding | Reference and positive whole-YER amount; personal Captain funding only |
 | reverse-sandbox-captain-funding | Original Captain reference; exact offsetting entry |
+| record-sandbox-captain-financial-relationship | Actor, expected revision, terms SHA-256, operation ID, decision; authenticated Finance proposal/activation/end or own Captain acceptance/end |
+| verify-sandbox-captain-provider-funding | Reference and positive whole-YER amount; requires the original active WLT relationship and unchanged DSH standing |
 
-Customer-only provider verification requires an explicit admitted loopback
+Provider verification requires explicit admitted loopback
 WLT_SANDBOX_PROVIDER_ORIGIN and the synthetic provider funding endpoint.
-Successful evidence must match CUSTOMER_BALANCE_FUNDING, the exact actor
-and reference; absent or foreign purpose is denied even for multi-role actors.
+Successful evidence must match the selected CUSTOMER_BALANCE_FUNDING or
+CAPTAIN_BALANCE_FUNDING purpose, exact actor and reference; absent or foreign
+purpose is denied even for multi-role actors.
+
+The isolated Captain relationship records immutable PROPOSE, ACCEPT, ACTIVATE,
+END_CAPTAIN and END_FINANCE decisions; activation requires a distinct Finance
+actor from the proposal, and acceptance requires the exact Captain and current
+DSH standing through WLT_DSH_ORIGIN. Funding pins the activation revision before
+inquiry. Ending or replacing the relationship, or changing DSH standing, denies
+new posting under the old intent; prior journal history remains immutable.
+A digest of disposable terms is test evidence, not an approved legal agreement.
+No serving activation route, real provider or live financial authority is granted.
 Evidence includes exact decimal whole-YER gross and fee amounts;
 the fee must be explicit, nonnegative and no greater than the gross in this
 isolated model. Unknown, pending, failed, mismatched, redirected, malformed,

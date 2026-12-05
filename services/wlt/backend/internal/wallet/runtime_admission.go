@@ -79,7 +79,8 @@ WITH
   ),
   sandbox_commands AS (
     SELECT p.oid FROM owner_routines p WHERE p.oid IN (
-      to_regprocedure('wlt.apply_sandbox_wallet_funding(text,text,bigint,bigint,text,text)'),
+      to_regprocedure('wlt.apply_sandbox_wallet_funding(text,text,bigint,bigint,text,text,bigint)'),
+      to_regprocedure('wlt.record_sandbox_captain_financial_relationship(text,bigint,text,text,text,text,bigint)'),
       to_regprocedure('wlt.reverse_sandbox_wallet_funding(text,text,text)')
     )
   ),
@@ -386,8 +387,27 @@ const RuntimeAdmissionSQL = ownerAdmissionSQL + `
 `
 
 // Sandbox admission uses the same immutable journal and exact ACL inventory.
-// Both synthetic functions must exist; the serving role never executes them.
+// All isolated commands must exist; the serving role never executes them.
 const sandboxAdmissionSQL = ownerAdmissionSQL + `
   AND principal.rolname='bthwani_wlt_sandbox'
-  AND (SELECT count(*) FROM sandbox_commands)=2
+  AND (SELECT count(*) FROM sandbox_commands)=3
+  AND EXISTS (SELECT 1 FROM owner_objects WHERE relname='captain_financial_relationship_events' AND kind='r')
+  AND EXISTS (SELECT 1 FROM pg_catalog.pg_constraint WHERE conrelid=to_regclass('wlt.funding_intents') AND conname='funding_intent_relationship_fk' AND contype='f' AND conenforced AND convalidated AND confrelid=to_regclass('wlt.captain_financial_relationship_events'))
+  AND EXISTS (SELECT 1 FROM pg_catalog.pg_constraint WHERE conrelid=to_regclass('wlt.funding_intents') AND conname='funding_intent_relationship_scope' AND contype='c' AND conenforced AND convalidated)
+  AND EXISTS (SELECT 1 FROM pg_catalog.pg_trigger t
+    WHERE t.tgrelid=to_regclass('wlt.funding_intents') AND t.tgname='captain_provider_intent_activation'
+      AND t.tgfoid=to_regprocedure('wlt.verify_captain_provider_intent()')
+      AND t.tgtype=7 AND t.tgenabled IN ('O','A') AND NOT t.tgisinternal
+      AND strpos(pg_get_triggerdef(t.oid,false),' WHEN ((new.relationship_revision IS NOT NULL)) EXECUTE FUNCTION ')>0)
+  AND NOT EXISTS (
+    SELECT 1 FROM (VALUES
+      ('captain_financial_relationship_immutable','wlt.reject_funding_rewrite()',58),
+      ('captain_financial_relationship_transition','wlt.verify_captain_financial_relationship_event()',7)
+    ) AS expected(name,signature,kind)
+    WHERE NOT EXISTS (
+      SELECT 1 FROM pg_catalog.pg_trigger t WHERE t.tgrelid=to_regclass('wlt.captain_financial_relationship_events')
+      AND t.tgname=expected.name AND t.tgfoid=to_regprocedure(expected.signature)
+      AND t.tgtype=expected.kind AND t.tgenabled IN ('O','A') AND NOT t.tgisinternal AND t.tgqual IS NULL
+    )
+  )
 `

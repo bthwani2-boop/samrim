@@ -46,6 +46,7 @@ const (
 	dshStandingDocument
 	identityHealthDocument
 	dshHealthDocument
+	dshCaptainStandingDocument
 	sandboxProviderDocument
 )
 
@@ -297,6 +298,25 @@ func decodeOwnerDenial(response *http.Response, contract ownerDocumentContract, 
 			if contract == identityFinanceDocument {
 				code = "FORBIDDEN"
 			}
+		}
+	case dshCaptainStandingDocument:
+		field = "error"
+		switch response.StatusCode {
+		case http.StatusUnauthorized:
+			challenge := response.Header.Values("WWW-Authenticate")
+			if len(challenge) != 1 || challenge[0] != `Bearer realm="dsh"` {
+				return errors.New("invalid DSH bearer challenge")
+			}
+			code = "UNAUTHORIZED"
+		case http.StatusForbidden:
+			var denial map[string]string
+			if err := decodeBoundedOwnerReply(response, &denial, limit); err != nil {
+				return err
+			}
+			if len(denial) != 1 || (denial["error"] != "FORBIDDEN" && denial["error"] != "CAPTAIN_NOT_ELIGIBLE") {
+				return errors.New("invalid Captain standing denial")
+			}
+			return nil
 		}
 	case dshStandingDocument:
 		field = "code"

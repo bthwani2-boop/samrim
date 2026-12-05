@@ -29,12 +29,14 @@ const (
 // A command has exactly one existing isolated owner operation, not an
 // arbitrary SQL statement or an independently supplied actor identity.
 type sandboxFundingCommand struct {
-	kind           sandboxFundingKind
-	role           string
-	reference      string
-	amount         int64
-	providerFee    int64
-	providerOrigin string
+	kind            sandboxFundingKind
+	role            string
+	reference       string
+	amount          int64
+	providerFee     int64
+	providerOrigin  string
+	dshOrigin       string
+	standingVersion int64
 }
 
 // PostSandboxFunding exercises the existing journal through the dedicated
@@ -55,7 +57,8 @@ func (c sandboxFundingCommand) valid() bool {
 	case sandboxSyntheticPost:
 		return c.amount > 0 && c.providerFee == 0 && c.providerOrigin == ""
 	case sandboxProviderPost:
-		return c.role == "customer" && c.amount > 0 && c.providerFee == 0 && validLoopbackOwnerOrigin(c.providerOrigin)
+		return c.amount > 0 && c.providerFee == 0 && validLoopbackOwnerOrigin(c.providerOrigin) &&
+			((c.role == "customer" && c.dshOrigin == "") || (c.role == "captain" && validLoopbackOwnerOrigin(c.dshOrigin)))
 	case sandboxReverse:
 		return c.amount == 0 && c.providerFee == 0 && c.providerOrigin == ""
 	default:
@@ -114,7 +117,7 @@ func (c sandboxFundingCommand) apply(ctx context.Context, tx *sql.Tx, actor stri
 		default:
 			return "", errSandboxUnconfirmed
 		}
-		err = tx.QueryRowContext(ctx, "SELECT wlt.apply_sandbox_wallet_funding($1, $2, $3, $4, $5, $6)", c.reference, actor, c.amount, c.providerFee, c.role, action).Scan(&state)
+		err = tx.QueryRowContext(ctx, "SELECT wlt.apply_sandbox_wallet_funding($1, $2, $3, $4, $5, $6, $7)", c.reference, actor, c.amount, c.providerFee, c.role, action, optionalStanding(c.standingVersion)).Scan(&state)
 	}
 	if err != nil {
 		return "", errSandboxUnconfirmed
@@ -167,6 +170,13 @@ func executeSandboxFunding(ctx context.Context, db *sql.DB, origin, token string
 		return "", errSandboxUnconfirmed
 	}
 	if command.kind == sandboxProviderPost {
+		if command.role == "captain" {
+			version, err := readSandboxCaptainStanding(ctx, identity, auth, actor.ActorID, command.dshOrigin)
+			if err != nil {
+				return "", err
+			}
+			command.standingVersion = version
+		}
 		prepare := command
 		prepare.kind = sandboxProviderPrepare
 		_, preparedActor, err := runSandboxTransaction(ctx, db, identity, auth, actor, prepare)
@@ -177,9 +187,9 @@ func executeSandboxFunding(ctx context.Context, db *sql.DB, origin, token string
 			return "", err
 		}
 		inquiryCtx, cancel := context.WithDeadline(ctx, preparedActor.Expires)
-		fee, evidenceErr := verifySandboxProviderEvidence(inquiryCtx, command.providerOrigin, command.reference, preparedActor.ActorID, command.amount)
+		fee, evidenceErr := verifySandboxProviderEvidence(inquiryCtx, command.providerOrigin, command.reference, preparedActor.ActorID, command.amount, command.role)
 		cancel()
-		current, err := confirmSandboxPrincipal(ctx, identity, auth, preparedActor)
+		current, err := command.confirm(ctx, identity, auth, preparedActor)
 		if errors.Is(err, errSandboxActorChanged) {
 			return "", fmt.Errorf("sandbox funding provider actor changed: %w", err)
 		}
@@ -196,10 +206,33 @@ func executeSandboxFunding(ctx context.Context, db *sql.DB, origin, token string
 	return state, err
 }
 
-// Preparation, posting and reversal share the authority/catalog/transaction
+type sandboxCommand interface {
+	apply(context.Context, *sql.Tx, string) (string, error)
+	admitOutcome(string) error
+	confirm(context.Context, identityReader, string, principal) (principal, error)
+}
+
+func (c sandboxFundingCommand) confirm(ctx context.Context, identity identityReader, auth string, actor principal) (principal, error) {
+	current, err := confirmSandboxPrincipal(ctx, identity, auth, actor)
+	if err != nil {
+		return principal{}, err
+	}
+	if c.standingVersion != 0 {
+		version, err := readSandboxCaptainStanding(ctx, identity, auth, current.ActorID, c.dshOrigin)
+		if err != nil {
+			return principal{}, err
+		}
+		if version != c.standingVersion {
+			return principal{}, errSandboxAuthority
+		}
+	}
+	return current, nil
+}
+
+// Preparation, posting, relationship decisions and reversal share the authority/catalog/transaction
 // boundary. Every phase narrows the original expiry. After commit any lost
 // observation is uncertain; reconciliation retains the original intent.
-func runSandboxTransaction(ctx context.Context, db *sql.DB, identity identityReader, auth string, actor principal, command sandboxFundingCommand) (string, principal, error) {
+func runSandboxTransaction(ctx context.Context, db *sql.DB, identity identityReader, auth string, actor principal, command sandboxCommand) (string, principal, error) {
 	ctx, cancelExpiry := context.WithDeadline(ctx, actor.Expires)
 	defer cancelExpiry()
 	tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
@@ -214,7 +247,7 @@ func runSandboxTransaction(ctx context.Context, db *sql.DB, identity identityRea
 	if err != nil {
 		return "", principal{}, err
 	}
-	current, err := confirmSandboxPrincipal(ctx, identity, auth, actor)
+	current, err := command.confirm(ctx, identity, auth, actor)
 	if err != nil {
 		return "", principal{}, err
 	}
@@ -234,7 +267,7 @@ func runSandboxTransaction(ctx context.Context, db *sql.DB, identity identityRea
 		}
 		return "", principal{}, err
 	}
-	confirmed, err := confirmSandboxPrincipal(ctx, identity, auth, current)
+	confirmed, err := command.confirm(ctx, identity, auth, current)
 	if err != nil {
 		return "", principal{}, errSandboxUnconfirmed
 	}
