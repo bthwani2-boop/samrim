@@ -176,9 +176,10 @@ export default function CustomerIdentityGate() {
   const signOut = () => {
     if (!session) return;
     const expectedActorId = session.actorId;
+    const expectedFamilyId = "familyId" in session && typeof session.familyId === "string" ? session.familyId : undefined;
     void run(async signal => {
       conceal();
-      await signOutCustomer(signal, expectedActorId);
+      await signOutCustomer(signal, expectedActorId, expectedFamilyId);
       if (!signal.aborted && foreground.current()) {
         setEnabled(true);
         setTicket("");

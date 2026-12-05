@@ -3,12 +3,13 @@ import { IdentityClientError, identitySessionExpiryMilliseconds, type VerifiedId
 
 import type { createCustomerNativeSession } from "../access/customer-native-session.ts";
 
-type Admission = (signal: AbortSignal) => Promise<{ enabled: boolean; session: VerifiedIdentitySession | null }>;
-type DirectoryResult = { value: CustomerCartDirectory; expiresAt: number };
-type VerifiedAdmission = { session: VerifiedIdentitySession; expiresAt: number };
+type CartSession = VerifiedIdentitySession & { familyId?: string };
+type Admission = (signal: AbortSignal) => Promise<{ enabled: boolean; session: CartSession | null }>;
+type DirectoryResult = { value: CustomerCartDirectory; expiresAt: number; familyId?: string };
+type VerifiedAdmission = { session: CartSession; expiresAt: number };
 type Checkpoint = () => void;
-type Verify = (expected?: string) => Promise<VerifiedAdmission>;
-type Exchange = (before: VerifiedIdentitySession, after: string | undefined, signal: AbortSignal, verify: Verify, ensureCurrent: Checkpoint) => Promise<DirectoryResult>;
+type Verify = (expected?: string, familyId?: string) => Promise<VerifiedAdmission>;
+type Exchange = (before: CartSession, after: string | undefined, signal: AbortSignal, verify: Verify, ensureCurrent: Checkpoint) => Promise<DirectoryResult>;
 
 const directoryReadTimeoutMs = 12000;
 const sessionPollTimeoutMs = 5000;
@@ -50,14 +51,15 @@ async function withinRead<T>(caller: AbortSignal, timeoutMs: number, run: (signa
 // Both platforms use one bounded admission and expiry policy; the platform
 // exchange must establish a fresh owner-bound result before returning.
 export function createCartDirectoryTransport(admit: Admission, exchange: Exchange) {
-  async function verify(signal: AbortSignal, ensureCurrent: Checkpoint, expected?: string): Promise<VerifiedAdmission> {
+  async function verify(signal: AbortSignal, ensureCurrent: Checkpoint, expected?: string, familyId?: string): Promise<VerifiedAdmission> {
     ensureCurrent();
     try {
       const state = await admit(signal);
       ensureCurrent();
       if (!state.enabled) throw unavailable();
       if (state.session?.role !== "customer" ||
-          (expected !== undefined && state.session.actorId !== expected)) throw denied();
+          (expected !== undefined && state.session.actorId !== expected) ||
+          (familyId !== undefined && state.session.familyId !== familyId)) throw denied();
       const expiresAt = identitySessionExpiryMilliseconds(state.session.sessionExpiresAt);
       if (expiresAt === null || expiresAt <= Date.now()) throw denied();
       return { session: state.session, expiresAt };
@@ -70,22 +72,22 @@ export function createCartDirectoryTransport(admit: Admission, exchange: Exchang
     }
   }
 
-  function verifyCartDirectorySession(signal: AbortSignal, actor?: string) {
-    return withinRead(signal, sessionPollTimeoutMs, async (current, ensureCurrent) => (await verify(current, ensureCurrent, actor)).session);
+  function verifyCartDirectorySession(signal: AbortSignal, actor?: string, familyId?: string) {
+    return withinRead(signal, sessionPollTimeoutMs, async (current, ensureCurrent) => (await verify(current, ensureCurrent, actor, familyId)).session);
   }
 
-  function readVerifiedCartDirectory(caller: AbortSignal, after?: string, actor?: string): Promise<DirectoryResult> {
+  function readVerifiedCartDirectory(caller: AbortSignal, after?: string, actor?: string, familyId?: string): Promise<DirectoryResult> {
     return withinRead(caller, directoryReadTimeoutMs, async (signal, ensureCurrent) => {
       if (after !== undefined && !isPublicId(after)) throw new DshPublicError(400, "INVALID_REQUEST");
-      const verifyCurrent: Verify = expected => verify(signal, ensureCurrent, expected);
-      const before = await verifyCurrent(actor);
+      const verifyCurrent: Verify = (expected, family) => verify(signal, ensureCurrent, expected, family);
+      const before = await verifyCurrent(actor, familyId);
       ensureCurrent();
       const result = await exchange(before.session, after, signal, verifyCurrent, ensureCurrent);
       ensureCurrent();
       const expiresAt = Math.min(before.expiresAt, result.expiresAt);
       if (result.value.actorId !== before.session.actorId || !Number.isFinite(result.expiresAt)) throw unavailable();
       if (expiresAt <= Date.now()) throw denied();
-      return { value: result.value, expiresAt };
+      return { value: result.value, expiresAt, ...(before.session.familyId ? { familyId: before.session.familyId } : {}) };
     });
   }
 

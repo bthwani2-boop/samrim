@@ -5,14 +5,14 @@ import { Link, useFocusEffect } from "expo-router";
 import { useCallback, useRef, useState } from "react";
 import { AppState, Platform, Pressable, ScrollView, Text } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { cartDirectoryConfigured, readVerifiedCartDirectory, verifyCartDirectorySession } from "../cart/cart-directory-transport";
+import { cartDirectoryConfigured, cartDirectoryReadOnly, readVerifiedCartDirectory, verifyCartDirectorySession } from "../cart/cart-directory-transport";
 import MultiStoreComposition from "./multi-store-composition";
 
-type Context = { after: string | undefined; actor: string | undefined };
+type Context = { after: string | undefined; actor: string | undefined; familyId: string | undefined };
 type State =
   | { kind: "loading" | "hidden" | "signed-out" }
   | { kind: "unavailable"; context: Context }
-  | { kind: "ready"; page: CustomerCartDirectory; after: string | undefined };
+  | { kind: "ready"; page: CustomerCartDirectory; after: string | undefined; familyId: string | undefined };
 
 const SESSION_POLL_INTERVAL = 15_000;
 const MAX_TIMER = 2_147_483_647;
@@ -77,7 +77,7 @@ export default function MultiStoreCheckoutScreen() {
     publish({ kind: "hidden" });
   }, [publish, stop]);
 
-  const load = useCallback((after?: string, actor?: string, selectionExpiry?: number) => {
+  const load = useCallback((after?: string, actor?: string, selectionExpiry?: number, familyId?: string) => {
     if (!focused.current || !foreground.current()) {
       conceal();
       return;
@@ -88,7 +88,7 @@ export default function MultiStoreCheckoutScreen() {
     const signal = lease.controller.signal;
     active.current = lease;
     publish({ kind: "loading" });
-    let context: Context = { after, actor };
+    let context: Context = { after, actor, familyId };
 
     function ownsLease() {
       return active.current === lease && !signal.aborted;
@@ -119,13 +119,13 @@ export default function MultiStoreCheckoutScreen() {
       else unavailable();
     }
 
-    void readVerifiedCartDirectory(signal, after, actor).then(result => {
+    void readVerifiedCartDirectory(signal, after, actor, familyId).then(result => {
       if (!canPublish()) return;
       if (actor !== undefined && result.value.actorId !== actor) {
         expired();
         return;
       }
-      context = { after, actor: result.value.actorId };
+      context = { after, actor: result.value.actorId, familyId: result.familyId };
       if (!Number.isFinite(result.expiresAt) || result.expiresAt <= Date.now()) {
         expired();
         return;
@@ -140,7 +140,7 @@ export default function MultiStoreCheckoutScreen() {
         armExpiry();
         return ownsLease();
       };
-      publish({ kind: "ready", page: result.value, after });
+      publish({ kind: "ready", page: result.value, after, familyId: result.familyId });
 
       // Keep every timer and pending operation under the same cancellable
       // lease. A shorter verified grant can reduce, never extend, visibility.
@@ -161,7 +161,7 @@ export default function MultiStoreCheckoutScreen() {
           expired();
           return;
         }
-        void verifyCartDirectorySession(signal, result.value.actorId).then(session => {
+        void verifyCartDirectorySession(signal, result.value.actorId, result.familyId).then(session => {
           if (!canPublish()) return;
           const until = Date.parse(session.sessionExpiresAt);
           if (session.actorId !== result.value.actorId || session.role !== "customer" ||
@@ -202,15 +202,15 @@ export default function MultiStoreCheckoutScreen() {
   }
   function next() {
     if (state.kind === "ready" && currentReady() && state.page.nextCursor) {
-      load(state.page.nextCursor, state.page.actorId, selection?.expiresAt);
+      load(state.page.nextCursor, state.page.actorId, selection?.expiresAt, state.familyId);
     }
   }
   function restart() {
-    if (state.kind === "ready" && currentReady()) load(undefined, state.page.actorId, selection?.expiresAt);
+    if (state.kind === "ready" && currentReady()) load(undefined, state.page.actorId, selection?.expiresAt, state.familyId);
   }
   function retry() {
     if (state.kind === "unavailable" && current.current === state) {
-      load(state.context.after, state.context.actor, selection?.expiresAt);
+      load(state.context.after, state.context.actor, selection?.expiresAt, state.context.familyId);
     }
   }
 
@@ -227,7 +227,7 @@ export default function MultiStoreCheckoutScreen() {
           </Text>
         ) : state.kind === "ready" ? <>
           {state.page.carts.length === 0 ? <Text accessibilityLiveRegion="polite" style={{ color: theme.color }}>لا توجد سلال محفوظة في هذه الصفحة.</Text> : null}
-          <MultiStoreComposition page={state.page} current={currentReady}
+          <MultiStoreComposition page={state.page} current={currentReady} readOnly={cartDirectoryReadOnly()}
             selected={selection?.actorId === state.page.actorId && selection.expiresAt > Date.now() ? selection.receipts : emptySelection}
             onSelect={receipts => {
               const lease = active.current;

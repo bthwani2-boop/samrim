@@ -4,6 +4,7 @@ import { test } from "node:test";
 import { IdentityClientError, identityOperations, readVerifiedIdentitySession } from "@bthwani/identity";
 import { GET } from "../../../app/api/customer-auth/carts+api.ts";
 import { customerCookieName } from "../access/customer-session-cookie.ts";
+import { signOutCustomer, verifyCustomerCode } from "../access/customer-session-transport.web.ts";
 import { createCartDirectoryTransport, createNativeCartDirectoryTransport } from "./cart-directory-session.ts";
 import { readVerifiedCartDirectory, verifyCartDirectorySession } from "./cart-directory-transport.web.ts";
 
@@ -128,6 +129,60 @@ function browserSession(t, initial = session()) {
   return { state: () => json({ enabled, session: current, renewalRequired: false }),
     setSession: next => { current = next; }, disable: () => { enabled = false; current = null; } };
 }
+
+test("isolated Customer login and directory use Identity and DSH directly with one family", async t => {
+  browserSession(t);
+  const identity = "http://identity.bthwani.localhost:3211";
+  const owner = "http://dsh.bthwani.localhost:3212";
+  const priorLocation = Object.getOwnPropertyDescriptor(globalThis, "location");
+  const priorIdentity = process.env.EXPO_PUBLIC_BTHWANI_BROWSER_IDENTITY_ORIGIN;
+  const priorDSH = process.env.EXPO_PUBLIC_BTHWANI_BROWSER_DSH_ORIGIN;
+  Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: "http://customer.bthwani.localhost:8081" } });
+  process.env.EXPO_PUBLIC_BTHWANI_BROWSER_IDENTITY_ORIGIN = identity;
+  process.env.EXPO_PUBLIC_BTHWANI_BROWSER_DSH_ORIGIN = owner;
+  t.after(() => {
+    if (priorLocation) Object.defineProperty(globalThis, "location", priorLocation);
+    else Reflect.deleteProperty(globalThis, "location");
+    if (priorIdentity === undefined) delete process.env.EXPO_PUBLIC_BTHWANI_BROWSER_IDENTITY_ORIGIN;
+    else process.env.EXPO_PUBLIC_BTHWANI_BROWSER_IDENTITY_ORIGIN = priorIdentity;
+    if (priorDSH === undefined) delete process.env.EXPO_PUBLIC_BTHWANI_BROWSER_DSH_ORIGIN;
+    else process.env.EXPO_PUBLIC_BTHWANI_BROWSER_DSH_ORIGIN = priorDSH;
+  });
+  const first = "12345678-1234-4234-8234-123456789abc";
+  const other = "12345678-1234-4234-8234-123456789abd";
+  const principal = session();
+  const grant = Buffer.alloc(68, 9).toString("base64url");
+  let installed = null;
+  let replaceOnRead = false;
+  let directoryReads = 0;
+  const state = () => ({ enabled: true, session: installed ? principal : null, familyId: installed, renewalRequired: false });
+  const mock = t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (url === identity + "/v1/browser/sessions/current" && init.method === "GET") return json(state());
+    if (url === identity + "/v1/browser/sessions/phone-verification") {
+      installed = first;
+      assert.equal(init.credentials, "include");
+      return json(state());
+    }
+    if (url === identity + "/v1/browser/sessions/customer-cart-grant") {
+      assert.equal(init.headers["X-Session-Context"], "customer:" + actorId + ":" + installed);
+      return json({ grant, expiresAt: new Date(Date.now() + 15_000).toISOString() });
+    }
+    assert.equal(url, owner + "/v1/carts");
+    assert.equal(init.credentials, "omit");
+    assert.equal(init.headers.Authorization, "Bearer " + grant);
+    directoryReads++;
+    if (replaceOnRead) installed = other;
+    return json(page);
+  });
+  assert.equal((await verifyCustomerCode("a".repeat(48), "123456", signal())).familyId, first);
+  assert.equal((await readVerifiedCartDirectory(signal(), undefined, actorId, first)).familyId, first);
+  replaceOnRead = true;
+  await assert.rejects(readVerifiedCartDirectory(signal(), undefined, actorId, first));
+  await assert.rejects(verifyCartDirectorySession(signal(), actorId, first), { status: 401 });
+  await assert.rejects(signOutCustomer(signal(), actorId, first), { status: 409 });
+  assert.equal(directoryReads, 2);
+  assert.ok(mock.mock.calls.every(call => !String(call.arguments[0]).startsWith("/api/")));
+});
 
 test("browser binds same actor, earliest expiry and exact request with no bearer", async t => {
   const f = await owners(t);

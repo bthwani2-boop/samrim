@@ -24,6 +24,8 @@ For protected browser calls, keep Identity refresh scoped to Identity. Evaluate 
 
 The first destination is the DSH Customer cart directory. Identity can issue a 30-second sealed grant after matching the caller's observed browser family to the current cookie session. The DSH directory alone asks Identity to resolve that grant. Resolution checks the live access digest, so rotation and revocation invalidate the grant without a separate persisted session. The SDK keeps the grant in memory for the read and checks the original family again before exposing the response. The current isolated Identity process holds the sealing key. Restart invalidates outstanding grants, and the design needs a shared verification strategy before admission to a multi-instance environment.
 
+The Customer browser alias uses the direct Identity login and DSH directory from the existing login and saved-carts screens. The directory on this alias is read-only while cart detail and checkout composition still require their original owner transports. The localhost directory route still serves those legacy flows. Remove its application route only after equivalent access and scope checks cover the dependent cart and checkout actions.
+
 ## Implementation and evidence route
 
 1. Establish live authority, exact repository/source and actual affected writer/consumers, applicable versioned engineering references, owner contract, schema, data and runtime. Apply [tool applicability and evidence](../../AGENTS.md#6-mandatory-evidence-and-acceptance) for native SDD and source relationship analysis. Inspect actual source and unsupported formats directly. Evaluate all affected files/units under DELETE / REFOUND / KEEP before any remediation.

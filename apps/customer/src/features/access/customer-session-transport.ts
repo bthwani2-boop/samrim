@@ -15,5 +15,5 @@ const native = createCustomerNativeSession(storage, identityOrigin);
 export const readCustomerAdmission = native.read;
 export const requestCustomerCode = native.requestCode;
 export const verifyCustomerCode = native.verify;
-export const signOutCustomer = native.signOut;
+export const signOutCustomer: (signal: AbortSignal, expectedActorId: string, expectedFamilyId?: string) => Promise<void> = native.signOut;
 export const withVerifiedNativeCustomerRead = native.withRead;

@@ -123,6 +123,7 @@ func runIdentity(verifyOnly bool) error {
 	routes.Handle("/health", isolatedHealthHandler(probe))
 	var browserPhone http.Handler
 	var captainAdmission *session.CaptainAdmission
+	var browserSession http.Handler
 	if os.Getenv("IDENTITY_SYNTHETIC_PHONE_AUTH") == "true" {
 		ca, err := os.ReadFile(os.Getenv("IDENTITY_SYNTHETIC_PHONE_SMTP_CA"))
 		if err != nil {
@@ -164,7 +165,10 @@ func runIdentity(verifyOnly bool) error {
 		routes.Handle(session.BrowserSessionPath, browser)
 		routes.Handle(session.BrowserRefreshPath, browser)
 		routes.Handle(session.BrowserCartGrantPath, browser)
-		routes.Handle(session.CartGrantReadPath, browser)
+		browserSession = browser
+		if tlsConfig == nil {
+			routes.Handle(session.CartGrantReadPath, browser)
+		}
 	}
 	// Session verification needs the original Operator's own read even when
 	// cross-actor review and permission changes are disabled.
@@ -234,12 +238,8 @@ func runIdentity(verifyOnly bool) error {
 	}
 	servers := []*http.Server{server}
 	if tlsConfig != nil {
-		// The private TLS listener exposes only the two existing verifier reads.
-		secureRoutes := http.NewServeMux()
-		secureRoutes.Handle("GET /v1/sessions/current", verifier)
-		secureRoutes.Handle("GET /v1/operators/me/permissions/{permission}", verifier)
 		servers = append(servers, &http.Server{
-			Addr: "0.0.0.0:3343", Handler: secureRoutes, TLSConfig: tlsConfig,
+			Addr: "0.0.0.0:3343", Handler: isolatedVerifierRoutes(verifier, browserSession), TLSConfig: tlsConfig,
 			ReadHeaderTimeout: 4 * time.Second, ReadTimeout: 6 * time.Second, WriteTimeout: 6 * time.Second,
 			IdleTimeout: 20 * time.Second, MaxHeaderBytes: 8192,
 		})
@@ -254,6 +254,16 @@ func runIdentity(verifyOnly bool) error {
 	}
 	log.Printf("Identity isolated session verifier listening (no production admission)")
 	return serveIdentityListeners(lifetime, endpoints, 8*time.Second)
+}
+
+func isolatedVerifierRoutes(verifier, browserSession http.Handler) *http.ServeMux {
+	routes := http.NewServeMux()
+	routes.Handle("GET /v1/sessions/current", verifier)
+	routes.Handle("GET /v1/operators/me/permissions/{permission}", verifier)
+	if browserSession != nil {
+		routes.Handle("GET "+session.CartGrantReadPath, browserSession)
+	}
+	return routes
 }
 
 type identityListener struct {

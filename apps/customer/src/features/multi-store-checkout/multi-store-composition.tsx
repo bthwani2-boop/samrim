@@ -23,10 +23,11 @@ const messages: Record<CompositionRecovery["kind"], string> = {
 };
 type Action = { kind: "directory"; store: string; after?: string | undefined } | { kind: "record" | "recover" };
 
-export default function MultiStoreComposition({ page, current, admitExpiry, onSignedOut, selected, onSelect }: Readonly<{
+export default function MultiStoreComposition({ page, current, admitExpiry, onSignedOut, selected, onSelect, readOnly = false }: Readonly<{
   page: CustomerCartDirectory; current: () => boolean; admitExpiry: (expiresAt: number) => boolean; onSignedOut: () => void;
   selected: ReadonlyMap<string, CustomerCheckoutIntentReceipt>;
   onSelect: (selection: ReadonlyMap<string, CustomerCheckoutIntentReceipt>) => void;
+  readOnly?: boolean;
 }>) {
   const { theme } = useMobileAppearance();
   const active = useRef<AbortController | null>(null);
@@ -45,7 +46,7 @@ export default function MultiStoreComposition({ page, current, admitExpiry, onSi
   }
 
   function remove(storeId: string) {
-    if (active.current || !current()) return;
+    if (readOnly || active.current || !current()) return;
     const next = new Map(selected);
     next.delete(storeId);
     onSelect(next);
@@ -53,7 +54,7 @@ export default function MultiStoreComposition({ page, current, admitExpiry, onSi
   }
 
   async function run(action: Action) {
-    if (active.current || !current()) return;
+    if (readOnly || active.current || !current()) return;
     const controller = new AbortController();
     active.current = controller;
     const signal = controller.signal;
@@ -98,7 +99,7 @@ export default function MultiStoreComposition({ page, current, admitExpiry, onSi
       return <View key={cart.storeId} style={{ backgroundColor: theme.surface, borderColor: theme.borderColor, borderWidth: 1, borderRadius: 12, padding: 14, gap: 8 }}>
         <Text accessibilityRole="header" style={{ color: theme.color, fontSize: 18, fontWeight: "700" }}>{cart.storeName || "متجر غير متاح"}</Text>
         <Text style={{ color: theme.colorSecondary }}>عدد الأصناف {cart.lineCount}</Text>
-        <Link href={{ pathname: "/cart/[storeId]", params: { storeId: cart.storeId } }} asChild onPress={event => { if (!current()) event.preventDefault(); }}>
+        {!readOnly ? <><Link href={{ pathname: "/cart/[storeId]", params: { storeId: cart.storeId } }} asChild onPress={event => { if (!current()) event.preventDefault(); }}>
           <Pressable accessibilityRole="link" style={button}><Text style={{ color: theme.interactiveText }}>مراجعة سلة المتجر</Text></Pressable>
         </Link>
         {cart.storeName ? <Pressable accessibilityRole="button" disabled={!canChoose} accessibilityState={{ disabled: !canChoose }}
@@ -117,9 +118,10 @@ export default function MultiStoreComposition({ page, current, admitExpiry, onSi
             onPress={() => void run({ kind: "directory", store: cart.storeId, after: directory.nextCursor })}>
             <Text style={{ color: theme.interactiveText }}>المزيد من المحاولات</Text>
           </Pressable> : null}
-        </View> : null}
+        </View> : null}</> : null}
       </View>;
     })}
+    {!readOnly ? <>
     {selected.size > 0 ? <View style={{ gap: 6 }}>
       <Text accessibilityRole="header" style={{ color: theme.color }}>المحاولات المختارة ({selected.size} من {checkoutCompositionMaxChildren})</Text>
       {Array.from(selected.values(), receipt => <Pressable key={receipt.checkoutId} accessibilityRole="button" disabled={busy}
@@ -148,5 +150,6 @@ export default function MultiStoreComposition({ page, current, admitExpiry, onSi
         </View>;
       })}
     </View> : null}
+    </> : null}
   </View>;
 }

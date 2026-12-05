@@ -13,6 +13,28 @@ import (
 	"github.com/bthwani2-boop/samrim/services/identity/backend/internal/session"
 )
 
+func TestPrivateVerifierMountsOnlyCartGrantResolution(t *testing.T) {
+	verifier := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusNoContent) })
+	grant := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusAccepted) })
+	for _, tt := range []struct {
+		method, path string
+		grant        http.Handler
+		want         int
+	}{
+		{http.MethodGet, session.CartGrantReadPath, grant, 202},
+		{http.MethodGet, session.CartGrantReadPath, nil, 404},
+		{http.MethodPost, session.CartGrantReadPath, grant, 405},
+		{http.MethodPost, session.BrowserCartGrantPath, grant, 404},
+		{http.MethodGet, "/v1/sessions/current", grant, 204},
+	} {
+		reply := httptest.NewRecorder()
+		isolatedVerifierRoutes(verifier, tt.grant).ServeHTTP(reply, httptest.NewRequest(tt.method, tt.path, nil))
+		if reply.Code != tt.want {
+			t.Fatalf("%s %s: status %d, want %d", tt.method, tt.path, reply.Code, tt.want)
+		}
+	}
+}
+
 func TestIsolatedVerifierTLSRequiresExplicitFilesAndScope(t *testing.T) {
 	if cfg, err := isolatedVerifierTLS("", "", "", "", ""); err != nil || cfg != nil {
 		t.Fatal("omitting both files must leave the private listener disabled")

@@ -1,14 +1,24 @@
-import { type CustomerCartDirectory, customerCartDirectoryMaxBytes, DshPublicError, parseCustomerCartDirectory } from "@bthwani/dsh";
+import { type CustomerCartDirectory, customerCartDirectoryMaxBytes, DshPublicError, listBrowserCustomerCarts, parseCustomerCartDirectory } from "@bthwani/dsh";
 import { discardResponse, readBoundedJSON } from "@bthwani/http-json";
-import { readCustomerAdmission } from "../access/customer-session-transport.web.ts";
+import { directCustomerOwnerOrigins, readCustomerAdmission, usesDirectCustomerSession } from "../access/customer-session-transport.web.ts";
 import { createCartDirectoryTransport } from "./cart-directory-session.ts";
 
 export const cartDirectoryConfigured = true;
+export const cartDirectoryReadOnly = usesDirectCustomerSession;
 
 export const { verifyCartDirectorySession, readVerifiedCartDirectory } = createCartDirectoryTransport(
   readCustomerAdmission,
   async (before, after, signal, verify, ensureCurrent) => {
     ensureCurrent();
+    if (usesDirectCustomerSession()) {
+      if (!before.familyId) throw new DshPublicError(401, "UNAUTHORIZED");
+      const owners = directCustomerOwnerOrigins();
+      const value = await listBrowserCustomerCarts(
+        owners.identity, owners.dsh, { ...before, familyId: before.familyId }, signal, after,
+      );
+      ensureCurrent();
+      return { value, expiresAt: Date.parse(before.sessionExpiresAt) };
+    }
     const path = "/api/customer-auth/carts" + (after === undefined ? "" : "?after=" + encodeURIComponent(after));
     let value: CustomerCartDirectory | undefined;
     try {

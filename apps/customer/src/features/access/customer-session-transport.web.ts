@@ -1,9 +1,28 @@
 import { discardResponse, readBoundedJSON } from "@bthwani/http-json";
 import {
-  IdentityClientError, isIdentityActorId, isolatedIdentityBrowserOrigins, issueCustomerPhoneChallenge, parseVerifiedIdentitySession, type VerifiedIdentitySession,
+  createBrowserIdentitySession, IdentityClientError, isIdentityActorId, isolatedIdentityBrowserOrigins, issueCustomerPhoneChallenge, parseVerifiedIdentitySession, type VerifiedIdentitySession,
 } from "@bthwani/identity";
 
-type State = { enabled: boolean; session: VerifiedIdentitySession | null };
+type State = { enabled: boolean; session: (VerifiedIdentitySession & { familyId?: string }) | null };
+
+export function usesDirectCustomerSession() {
+  return /^http:\/\/customer\.bthwani\.localhost:[1-9][0-9]{0,4}$/.test(globalThis.location?.origin ?? "");
+}
+
+export function directCustomerOwnerOrigins() {
+  // These are the native development forwards for the admitted browser alias.
+  // Enablement and origin admission stay with the running owners.
+  return {
+    identity: process.env.EXPO_PUBLIC_BTHWANI_BROWSER_IDENTITY_ORIGIN ?? "http://identity.bthwani.localhost:3211",
+    dsh: process.env.EXPO_PUBLIC_BTHWANI_BROWSER_DSH_ORIGIN ?? "http://dsh.bthwani.localhost:3212",
+  };
+}
+
+export function directCustomerSession() {
+  const identity = createBrowserIdentitySession(directCustomerOwnerOrigins().identity, "customer");
+  if (!identity.configured()) throw new IdentityClientError(503, "OWNER_UNAVAILABLE");
+  return identity;
+}
 function record(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
   return value as Record<string, unknown>;
@@ -103,6 +122,10 @@ async function webSerial<T>(signal: AbortSignal, run: () => Promise<T>): Promise
 }
 
 export async function readCustomerAdmission(signal: AbortSignal): Promise<State> {
+  if (usesDirectCustomerSession()) {
+    const { enabled, session } = await directCustomerSession().renew(signal);
+    return { enabled, session };
+  }
   return webSerial(signal, async () => {
     let state = parseState(await webRequest("GET", 200, signal));
     if (state.renewalRequired) {
@@ -117,6 +140,7 @@ export async function readCustomerAdmission(signal: AbortSignal): Promise<State>
   });
 }
 export async function requestCustomerCode(phone: string, signal: AbortSignal): Promise<string> {
+  if (usesDirectCustomerSession()) return directCustomerSession().requestCode(phone, signal);
   return webSerial(signal, async () => {
     const origins = isolatedIdentityBrowserOrigins(globalThis.location?.origin, process.env.EXPO_PUBLIC_BTHWANI_ISOLATED_IDENTITY_ORIGIN);
     if (!origins) throw new IdentityClientError(503, "OWNER_UNAVAILABLE");
@@ -130,6 +154,7 @@ export async function requestCustomerCode(phone: string, signal: AbortSignal): P
   });
 }
 export async function verifyCustomerCode(ticket: string, code: string, signal: AbortSignal): Promise<VerifiedIdentitySession> {
+  if (usesDirectCustomerSession()) return directCustomerSession().verify(ticket, code, signal);
   return webSerial(signal, async () => {
     const value = await webRequest("POST", 200, signal, { ticket, code });
     try {
@@ -139,7 +164,11 @@ export async function verifyCustomerCode(ticket: string, code: string, signal: A
     } catch { throw new IdentityClientError(502, "OPERATION_RESULT_UNKNOWN"); }
   });
 }
-export async function signOutCustomer(signal: AbortSignal, expectedActorId: string): Promise<void> {
+export async function signOutCustomer(signal: AbortSignal, expectedActorId: string, expectedFamilyId?: string): Promise<void> {
   if (!isIdentityActorId(expectedActorId)) throw new IdentityClientError(409, "CUSTOMER_CONTEXT_CHANGED");
+  if (usesDirectCustomerSession()) {
+    if (!expectedFamilyId) throw new IdentityClientError(409, "SESSION_CONTEXT_CHANGED");
+    return directCustomerSession().leave(signal, { actorId: expectedActorId, familyId: expectedFamilyId });
+  }
   await webSerial(signal, () => webRequest("DELETE", 204, signal, undefined, expectedActorId));
 }
