@@ -1,10 +1,10 @@
 "use client";
 
-import { Button } from "antd";
+import { Alert, Button } from "antd";
 import { useEffect, useRef, useState } from "react";
 import { notifyOperatorSessionChanged, readLockedOperatorBrowserSession, withOperatorBrowserSession } from "../session/operator-browser-session";
 
-import { parsePasskeyOptions, requestOperatorPasskey, classifyPasskeyReceipt } from "./operator-passkey-validation";
+import { classifyPasskeyReceipt, parsePasskeyOptions, requestOperatorPasskey } from "./operator-passkey-validation";
 
 export default function OperatorPasskeyForm({ recoveryOnly = false }: Readonly<{ recoveryOnly?: boolean }>) {
   const [busy, setBusy] = useState(false);
@@ -94,15 +94,17 @@ export default function OperatorPasskeyForm({ recoveryOnly = false }: Readonly<{
   }
 
   return (
-    <section aria-label="دخول المشغّل">
+    <section aria-label={recoveryOnly ? "استعادة الجلسة" : "دخول المشغّل"} aria-busy={busy}>
       <p>{recoveryOnly
-        ? "توجد بيانات جلسة محفوظة. تحقق من صلاحيتها لدى Identity لاستعادة دخولك."
-        : "استخدم مفتاح المرور المسجّل لحسابك. تظهر مساحات العمل التي مُنحت صلاحية الوصول إليها."}</p>
-      <Button id={recoveryOnly ? "operator-session-restore" : "operator-passkey-sign-in"} type="primary" htmlType="button"
-        loading={busy} disabled={busy} onClick={recoveryOnly || unconfirmed ? restoreSession : signIn}>
-        {recoveryOnly || unconfirmed ? "التحقق من الجلسة واستعادتها" : "تسجيل الدخول بمفتاح المرور"}
-      </Button>
-      {message && <p role="alert">{message}</p>}
+        ? "تحقق من صلاحية جلستك المحفوظة لاستعادة الدخول."
+        : "استخدم مفتاح المرور المسجّل لحسابك للوصول إلى مساحات العمل المصرح بها."}</p>
+      {message && <Alert showIcon type="error" title={message} />}
+      <p>
+        <Button id={recoveryOnly ? "operator-session-restore" : "operator-passkey-sign-in"} type="primary" htmlType="button"
+          block size="large" loading={busy} disabled={busy} onClick={recoveryOnly || unconfirmed ? restoreSession : signIn}>
+          {recoveryOnly || unconfirmed ? "التحقق من الجلسة واستعادتها" : "تسجيل الدخول بمفتاح المرور"}
+        </Button>
+      </p>
     </section>
   );
 }
