@@ -109,7 +109,7 @@ async function fixture(t) {
     return { body: page(outcome === "mismatched-filter" ? employee : item) };
   });
   const config = { BTHWANI_ISOLATED_TEST_MODE: "true", BTHWANI_ISOLATED_MERCHANT_WEB_ORIGIN: browser,
-    BTHWANI_ISOLATED_IDENTITY_ORIGIN: identity, BTHWANI_ISOLATED_DSH_ORIGIN: dsh, BTHWANI_ISOLATED_WLT_ORIGIN: "" };
+    BTHWANI_ISOLATED_IDENTITY_ORIGIN: identity, EXPO_PUBLIC_BTHWANI_ISOLATED_DSH_ORIGIN: dsh, BTHWANI_ISOLATED_WLT_ORIGIN: "" };
   const old = Object.fromEntries(Object.keys(config).map(key => [key, process.env[key]]));
   Object.assign(process.env, config);
   t.after(() => {

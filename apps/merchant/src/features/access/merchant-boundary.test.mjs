@@ -5,7 +5,7 @@ import { isIsolatedDshOrigin, dshOperations as ops, readMerchantDSHStanding } fr
 import { identityOperations as ids, isolatedIdentityCredentialKey, isolatedIdentityStorageOrigin, revokePersistentIdentitySession, verifyMerchantAdmission } from "@bthwani/identity";
 import { DELETE, GET, PATCH, POST } from "../../../app/api/admission+api.ts";
 import { createMerchantNativeSession } from "./merchant-native-session.ts";
-import { readBrowserStanding, requestBrowserAdmissionCode } from "./merchant-owner-web.ts";
+import { readBrowserMerchantPublicLink, readBrowserStanding, requestBrowserAdmissionCode } from "./merchant-owner-web.ts";
 
 const browser = "http://localhost:18102";
 const token = n => Buffer.alloc(32, n).toString("base64url");
@@ -107,6 +107,9 @@ async function fixture(t, activeActor = actor) {
     if (denyCommerce) return json(res, 403, { code: "STORE_OPERATION_FORBIDDEN" });
     if (req.url === ops.updateStoreOperationalAvailability.path.replace("{storeID}", "store-a") && req.method === "PATCH" && availabilityReceipt) return json(res, 200, availabilityReceipt);
     if (req.url === ops.listCurrentMerchantStores.path) return json(res, 200, { actorId: activeActor, stores: [] });
+    if (req.url === "/v1/public/stores/store-a") {
+      return json(res, 200, { id: "store-a", name: "Store", cityId: "sanaa", verticalId: "grocery", orderabilityStatus: "CLOSED_BY_SCHEDULE", orderingAvailable: false });
+    }
     if (req.url === "/v1/public/stores/store-a/offers/offer-a") {
       return json(res, 200, { id: "offer-a", storeId: "store-a", variantId: "variant-a", name: "Product", priceYer: 100, available: true });
     }
@@ -120,7 +123,7 @@ async function fixture(t, activeActor = actor) {
     return json(res, 404, { code: "NOT_FOUND" });
   });
   const config = { BTHWANI_ISOLATED_TEST_MODE: "true", BTHWANI_ISOLATED_MERCHANT_WEB_ORIGIN: browser,
-    BTHWANI_ISOLATED_IDENTITY_ORIGIN: origin, EXPO_PUBLIC_BTHWANI_ISOLATED_IDENTITY_ORIGIN: origin, BTHWANI_ISOLATED_DSH_ORIGIN: dsh, BTHWANI_ISOLATED_WLT_ORIGIN: "" };
+    BTHWANI_ISOLATED_IDENTITY_ORIGIN: origin, EXPO_PUBLIC_BTHWANI_ISOLATED_IDENTITY_ORIGIN: origin, EXPO_PUBLIC_BTHWANI_ISOLATED_DSH_ORIGIN: dsh, BTHWANI_ISOLATED_WLT_ORIGIN: "" };
   const old = Object.fromEntries(Object.keys(config).map(k => [k, process.env[k]]));
   Object.assign(process.env, config);
   t.after(() => { for (const [k, v] of Object.entries(old)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } });
@@ -198,24 +201,77 @@ test("installed recovery accepts Expo's empty DELETE stream and rejects bytes", 
   assert.deepEqual(f.calls, []);
 });
 
-test("browser offer links use the same-origin gateway and release proof only for the current actor", async t => {
+test("retired storefront selector never dispatches to an owner", async t => {
   const f = await fixture(t);
   const saved = pair(f.origin);
-  const selector = "storefront=store-a&offer=offer-a&variant=variant-a";
-  const send = (query = selector, context = actor) => GET(request("GET", query, undefined, saved, context));
-
-  assert.equal((await send("storefront=store-a&offer=offer-a")).status, 400);
-  assert.equal((await send(selector, other)).status, 403);
+  for (const query of ["storefront=store-a", "storefront=store-a&offer=offer-a&variant=variant-a", "storefront=store-a&offer=offer-a"]) {
+    assert.equal((await GET(request("GET", query, undefined, saved, actor))).status, 400);
+  }
   assert.deepEqual(f.commerce, []);
-  const verified = await send();
-  assert.equal(verified.status, 200);
-  assert.deepEqual(await verified.json(), { actorId: actor, storeId: "store-a", offerId: "offer-a", variantId: "variant-a" });
+  assert.deepEqual(f.calls, []);
+});
+
+test("browser Store and Offer proof reads public DSH directly, then current private profile under one shared lock", async t => {
+  const f = await fixture(t);
+  const saved = pair(f.origin);
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  let locks = 0, held = false;
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: {
+    locks: { request: async (name, options, run) => {
+      assert.equal(name, "bthwani.merchant.session");
+      assert.equal(options.mode, "shared");
+      assert.equal(held, false);
+      options.signal.throwIfAborted();
+      locks++;
+      held = true;
+      try { return await run(); } finally { held = false; }
+    } },
+  } });
+  t.after(() => { if (descriptor) Object.defineProperty(globalThis, "navigator", descriptor); else Reflect.deleteProperty(globalThis, "navigator"); });
+  const originalFetch = globalThis.fetch;
+  let protectedReads = 0;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (url === "/api/admission?profile=store-a") {
+      assert.equal(held, true);
+      assert.equal(init.method, "GET");
+      assert.equal(init.credentials, "same-origin");
+      const context = new Headers(init.headers).get("X-Merchant-Context");
+      protectedReads++;
+      return GET(request("GET", "profile=store-a", undefined, saved, context));
+    }
+    if (typeof url === "string" && url.startsWith(f.dsh + "/v1/public/")) {
+      assert.equal(held, true);
+      assert.equal(init.credentials, "omit");
+      assert.equal(init.redirect, "error");
+      assert.equal(new Headers(init.headers).has("Authorization"), false);
+      assert.equal(new Headers(init.headers).has("Cookie"), false);
+    }
+    return originalFetch(url, init);
+  });
+  const scope = { actorId: actor, storeId: "store-a", dshOrigin: f.dsh, customerOrigin: "https://customer.example" };
+  const offer = { id: "offer-a", variantId: "variant-a" };
+  await assert.rejects(readBrowserMerchantPublicLink({ ...scope, dshOrigin: f.origin }, signal()), { code: "OWNER_UNAVAILABLE" });
+  assert.equal(locks, 0);
+  assert.equal(f.commerce.length, 0);
+  assert.equal(await readBrowserMerchantPublicLink(scope, signal()), scope.customerOrigin + "/storefront/store-a");
+  assert.equal(await readBrowserMerchantPublicLink({ ...scope, offer }, signal()), scope.customerOrigin + "/storefront/store-a?offer=offer-a");
   assert.deepEqual(f.commerce, [
+    { path: "/v1/public/stores/store-a", method: "GET", bearer: undefined },
+    { path: "/v1/stores/store-a/profile", method: "GET", bearer: access },
     { path: "/v1/public/stores/store-a/offers/offer-a", method: "GET", bearer: undefined },
     { path: "/v1/stores/store-a/profile", method: "GET", bearer: access },
   ]);
-  f.revokeAfter();
-  assert.equal((await send()).status, 401);
+  assert.equal(locks, 2);
+  assert.equal(protectedReads, 2);
+  await assert.rejects(readBrowserMerchantPublicLink({ ...scope, offer: { ...offer, variantId: "foreign" } }, signal()));
+  assert.equal(protectedReads, 2);
+  await assert.rejects(readBrowserMerchantPublicLink({ ...scope, actorId: other, offer }, signal()), { code: "MERCHANT_CONTEXT_CHANGED" });
+  assert.equal(protectedReads, 3);
+  assert.equal(f.commerce.at(-1).path, "/v1/public/stores/store-a/offers/offer-a");
+  f.onPeer(() => { if (f.commerce.at(-1).path === "/v1/stores/store-a/profile") f.revokeAfter(); });
+  await assert.rejects(readBrowserMerchantPublicLink({ ...scope, offer }, signal()), { status: 401 });
+  assert.equal(protectedReads, 4);
+  assert.equal(held, false);
 });
 
 test("Merchant refuses unusable and aliased browser Identity endpoints before owner dispatch", async t => {

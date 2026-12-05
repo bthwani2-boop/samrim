@@ -1,6 +1,8 @@
-import { DshPublicError, MerchantStandingError, standingFrom } from "@bthwani/dsh";
+import { DshPublicError, isIsolatedDshOrigin, isPublicId, MerchantStandingError, parseMerchantStoreProfile, standingFrom } from "@bthwani/dsh";
 import { discardResponse, readBoundedJSON } from "@bthwani/http-json";
 import { IdentityClientError, isIdentityActorId, isolatedIdentityBrowserOrigins, issueCustomerPhoneChallenge, parseVerifiedIdentitySession, type VerifiedIdentitySession } from "@bthwani/identity";
+
+import { verifyMerchantPublicLink } from "../stores/merchant-public-link-proof.ts";
 
 const requestBudgetMs = 20000;
 type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
@@ -139,6 +141,32 @@ export async function readBrowserAdmission(signal: AbortSignal) {
     return { enabled: state.enabled, session: state.session };
   });
 }
+// The protected profile operation remains on the existing transition
+// transport. Public visibility never traverses that transport.
+function requireProfileScope(storeId: string, actorId: string) {
+  if (!isPublicId(storeId) || !isIdentityActorId(actorId)) throw new DshPublicError(400, "INVALID_STORE_PROFILE");
+}
+async function profileWithinLock(storeId: string, actorId: string, signal: AbortSignal) {
+  requireProfileScope(storeId, actorId);
+  const { document: value } = await request("GET", new URLSearchParams({ profile: storeId }).toString(),
+    encodeURIComponent(actorId), undefined, [200], 16 * 1024, signal);
+  if (!exact(value, ["profile"])) throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
+  return parseMerchantStoreProfile(value.profile, storeId, actorId);
+}
+export async function readBrowserStoreProfile(storeId: string, actorId: string, signal: AbortSignal) {
+  requireProfileScope(storeId, actorId);
+  return browserLock(signal, "shared", () => profileWithinLock(storeId, actorId, signal));
+}
+export async function readBrowserMerchantPublicLink(scope: Parameters<typeof verifyMerchantPublicLink>[0], signal: AbortSignal) {
+  requireProfileScope(scope.storeId, scope.actorId);
+  // The public SDK and existing protected profile use the same configured
+  // owner. Do not permit an input scope to select an alternate destination.
+  if (!isIsolatedDshOrigin(scope.dshOrigin, "local") ||
+      scope.dshOrigin !== process.env.EXPO_PUBLIC_BTHWANI_ISOLATED_DSH_ORIGIN ||
+      new URL(scope.dshOrigin).hostname === "10.0.2.2") throw new DshPublicError(503, "OWNER_UNAVAILABLE");
+  return browserLock(signal, "shared", () => verifyMerchantPublicLink(scope, profileWithinLock, signal));
+}
+
 export async function readBrowserStanding(actorId: string, signal: AbortSignal) {
   try {
     const { document: value } = await requestMerchantOwnerDocument({
