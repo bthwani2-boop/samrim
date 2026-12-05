@@ -57,41 +57,59 @@ function command(draft: Draft): CaptainInterestInput {
   };
 }
 
-/** One ephemeral visit; DSH remains the only authority for commands and receipts. */
+type FormView = Readonly<{
+  draft: Draft; kind: Kind; message: Message; needsPlate: boolean;
+  canSubmit: boolean; interaction: object | null;
+}>;
+type Request = { controller: AbortController; dispatched: boolean };
+
+/** One native route visit. DSH owns commands and receipts; this owner
+ * withdraws interaction authority before retiring an unsubmitted draft. */
 export function createCaptainInterestForm(origin: string) {
-  function snapshot(draft: Draft, kind: Kind, message: Message = null) {
+  let interaction: object | null = null;
+  let binding: object | null = null;
+  let active: Request | null = null;
+  const listeners = new Set<() => void>();
+
+  function snapshot(draft: Draft, kind: Kind, message: Message = null): FormView {
     return Object.freeze({
-      draft, kind, message, needsPlate: needsPlate(draft.vehicle),
-      canSubmit: kind === "editing" && Boolean(origin) && validCaptainInterest(command(draft)),
+      draft, kind, message, needsPlate: needsPlate(draft.vehicle), interaction,
+      canSubmit: interaction !== null && kind === "editing" && Boolean(origin) && validCaptainInterest(command(draft)),
     });
   }
   const initial = snapshot(emptyDraft, "editing");
   let state = initial;
-  let active: AbortController | null = null;
-  const listeners = new Set<() => void>();
 
-  function publish(next: typeof state) {
+  function publish(next: FormView) {
     state = next;
     for (const notify of listeners) notify();
   }
-  function canEdit() { return state.kind === "editing"; }
-  function setField<K extends keyof Draft>(key: K, value: Draft[K]) {
-    if (!canEdit() || state.draft[key] === value) return;
+
+  function canEdit(expected: object | null) {
+    return interaction !== null && interaction === expected && state.kind === "editing";
+  }
+
+  function setField<K extends keyof Draft>(expected: object | null, key: K, value: Draft[K]) {
+    if (!canEdit(expected) || state.draft[key] === value) return;
     const draft = { ...state.draft, [key]: value };
     if (key === "vehicle") draft.plate = null;
     if (key === "experienced") draft.details = "";
     publish(snapshot(Object.freeze(draft), "editing"));
   }
-  async function submit() {
-    if (!state.canSubmit) return;
+
+  async function submit(expected: FormView) {
+    if (state !== expected || !state.canSubmit || !canEdit(expected.interaction)) return;
     const draft = state.draft;
     const input = command(draft);
-    const request = new AbortController();
+    const request: Request = { controller: new AbortController(), dispatched: false };
     active = request;
     publish(snapshot(draft, "pending"));
-    let next: typeof state;
+    // A synchronous subscriber can retire the visit before SDK dispatch.
+    if (active !== request || interaction !== expected.interaction) return;
+    let next: FormView;
     try {
-      await submitCaptainInterest(origin, input, request.signal);
+      request.dispatched = true;
+      await submitCaptainInterest(origin, input, request.controller.signal);
       next = snapshot(emptyDraft, "received");
     } catch (reason) {
       if (reason instanceof DshPublicError && reason.status === 400 && reason.code === "INVALID_REQUEST") {
@@ -106,18 +124,48 @@ export function createCaptainInterestForm(origin: string) {
       }
     }
     if (active !== request) return;
-    // Release ownership before notifying consumers. Cleanup or a new edit
-    // triggered by publication cannot revoke a confirmed receipt.
     active = null;
     publish(next);
   }
-  function cancel() {
+
+  function withdraw(dispose: boolean) {
     const request = active;
-    if (!request) return;
+    interaction = null;
     active = null;
-    request.abort();
-    publish(snapshot(emptyDraft, "unknown"));
+    const kind = request ? request.dispatched ? "unknown" : "editing" : state.kind;
+    const draft = kind === "editing" && !dispose ? state.draft : emptyDraft;
+    // A dispatched attempt cannot be replayed on return. Unsent drafts survive
+    // temporary native blur only; leaving the route retires their contact data.
+    try { publish(snapshot(draft, kind, dispose || request ? null : state.message)); }
+    finally { request?.controller.abort(); }
   }
+
+  function activate(token: object) {
+    if (binding !== token || interaction !== null) return;
+    interaction = {};
+    publish(snapshot(state.draft, state.kind, state.message));
+  }
+
+  function focus(enabled: boolean) {
+    const previous = binding;
+    const token = {};
+    binding = token;
+    if (previous !== null) withdraw(true);
+    if (enabled) activate(token);
+    return {
+      setActive(next: boolean) {
+        if (binding !== token || next === (interaction !== null)) return;
+        if (next) activate(token);
+        else withdraw(false);
+      },
+      dispose() {
+        if (binding !== token) return;
+        binding = null;
+        withdraw(true);
+      },
+    };
+  }
+
   return {
     getSnapshot: () => state,
     getServerSnapshot: () => initial,
@@ -128,6 +176,6 @@ export function createCaptainInterestForm(origin: string) {
     canEdit,
     setField,
     submit,
-    cancel,
+    focus,
   };
 }
