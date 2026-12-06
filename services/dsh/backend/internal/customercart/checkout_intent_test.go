@@ -13,12 +13,13 @@ import (
 	"testing"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/testfixture"
 )
 
 const intentSelection = `{"expectedCartVersion":1,"salesChannel":"DIRECT","recipientPurpose":"SELF","fulfillmentMode":"CUSTOMER_PICKUP"}`
 
 type browserIntentResolver struct {
-	testSession
+	testfixture.CustomerSession
 	operation string
 	admitted  bool
 }
@@ -74,7 +75,7 @@ func intentRequest(h http.Handler, method, store, operation, actor, body string)
 		req.Header.Set("Content-Type", "application/json")
 	}
 	if actor != "" {
-		req.Header.Set("Authorization", "Bearer "+cartTestBearer(actor))
+		req.Header.Set("Authorization", "Bearer "+testfixture.Bearer(actor))
 	}
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
@@ -87,7 +88,7 @@ func TestCheckoutIntentAdmission(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	h, err := mountCustomerRoutes(http.NewServeMux(), db, "dsh_test_checkout", &testSession{})
+	h, err := mountCustomerRoutes(http.NewServeMux(), db, "dsh_test_checkout", &testfixture.CustomerSession{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -183,7 +184,7 @@ func verifyCheckoutIntentOnPostgres(t *testing.T, ctx context.Context, db *sql.D
 	lost := &closedAck{header: make(http.Header)}
 	req := httptest.NewRequest("POST", "/v1/carts/store-a/checkout-intents/"+lostOperation, strings.NewReader(other))
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+cartTestBearer("customer-a"))
+	req.Header.Set("Authorization", "Bearer "+testfixture.Bearer("customer-a"))
 	h.ServeHTTP(lost, req)
 	if lost.status != 200 {
 		t.Fatalf("lost intent response did not commit: %d", lost.status)
@@ -229,7 +230,7 @@ func TestCheckoutIntentDirectoryAdmission(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	h, err := mountCustomerRoutes(http.NewServeMux(), db, "dsh_test_checkout", &testSession{})
+	h, err := mountCustomerRoutes(http.NewServeMux(), db, "dsh_test_checkout", &testfixture.CustomerSession{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -246,7 +247,7 @@ func TestCheckoutIntentDirectoryAdmission(t *testing.T) {
 	} {
 		req := httptest.NewRequest("GET", "/v1/carts/store-a/checkout-intents"+tc.suffix, strings.NewReader(tc.body))
 		if tc.actor != "" {
-			req.Header.Set("Authorization", "Bearer "+cartTestBearer(tc.actor))
+			req.Header.Set("Authorization", "Bearer "+testfixture.Bearer(tc.actor))
 		}
 		r := httptest.NewRecorder()
 		h.ServeHTTP(r, req)
@@ -267,7 +268,7 @@ func verifyCheckoutIntentDirectory(t *testing.T, h http.Handler) {
 	page := func(actor, store, suffix string) checkoutIntentPage {
 		t.Helper()
 		req := httptest.NewRequest("GET", "/v1/carts/"+store+"/checkout-intents"+suffix, nil)
-		req.Header.Set("Authorization", "Bearer "+cartTestBearer(actor))
+		req.Header.Set("Authorization", "Bearer "+testfixture.Bearer(actor))
 		r := httptest.NewRecorder()
 		h.ServeHTTP(r, req)
 		var result checkoutIntentPage
@@ -311,15 +312,15 @@ func TestBrowserCustomerCommerceGrantRouteSelection(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	addressBody, _ := json.Marshal(addressInput())
+	addressBody, _ := json.Marshal(testfixture.CustomerAddressInput())
 	for _, tc := range []struct {
 		method, path, body, operation string
 		status                        int
 	}{
 		{"GET", "/v1/addresses", "", "listCurrentCustomerAddresses", 503},
-		{"GET", "/v1/addresses/" + addressID, "", "getCurrentCustomerAddress", 503},
-		{"PUT", "/v1/addresses/" + addressID, string(addressBody), "saveCurrentCustomerAddress", 503},
-		{"GET", "/v1/carts/store-a/serviceability?addressId=" + addressID, "", "evaluateCurrentCustomerDeliveryAddress", 503},
+		{"GET", "/v1/addresses/" + testfixture.CustomerAddressID, "", "getCurrentCustomerAddress", 503},
+		{"PUT", "/v1/addresses/" + testfixture.CustomerAddressID, string(addressBody), "saveCurrentCustomerAddress", 503},
+		{"GET", "/v1/carts/store-a/serviceability?addressId=" + testfixture.CustomerAddressID, "", "evaluateCurrentCustomerDeliveryAddress", 503},
 		{"POST", "/v1/carts/store-a/checkout-review", intentSelection, "reviewCurrentCustomerCheckout", 503},
 		{"GET", "/v1/customers/me/multi-store-checkouts/compose-test-01", "", "readCurrentCustomerCheckoutComposition", 503},
 		{"POST", "/v1/customers/me/multi-store-checkouts/compose-test-01", "{\"children\":[{\"storeId\":\"store-a\",\"operationId\":\"intent-test-01\"},{\"storeId\":\"store-b\",\"operationId\":\"intent-test-02\"}]}", "recordCurrentCustomerCheckoutComposition", 503},
@@ -327,7 +328,7 @@ func TestBrowserCustomerCommerceGrantRouteSelection(t *testing.T) {
 		{"GET", "/v1/customers/me/favorite-stores/store-a", "", "getCurrentCustomerFavoriteStore", 503},
 		{"PUT", "/v1/customers/me/favorite-stores/store-a", "{\"favorite\":true}", "setCurrentCustomerFavoriteStore", 503},
 		{"GET", "/v1/addresses?actorId=foreign", "", "", 400},
-		{"PUT", "/v1/addresses/" + addressID, "{\"actorId\":\"foreign\"}", "", 400},
+		{"PUT", "/v1/addresses/" + testfixture.CustomerAddressID, "{\"actorId\":\"foreign\"}", "", 400},
 		{"GET", "/v1/carts/store-a/serviceability?addressId=foreign", "", "", 400},
 		{"POST", "/v1/customers/me/multi-store-checkouts/compose-test-01", "{\"children\":[]}", "", 400},
 	} {

@@ -8,10 +8,12 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/testfixture"
 )
 
 func TestCartDirectoryRejectsInvalidScope(t *testing.T) {
-	h, err := mountCustomerRoutes(http.NewServeMux(), &sql.DB{}, "dsh_test_directory", &testSession{})
+	h, err := mountCustomerRoutes(http.NewServeMux(), &sql.DB{}, "dsh_test_directory", &testfixture.CustomerSession{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -28,7 +30,7 @@ func TestCartDirectoryRejectsInvalidScope(t *testing.T) {
 	} {
 		req := httptest.NewRequest(http.MethodGet, tc.path, strings.NewReader(tc.body))
 		if tc.token != "" {
-			req.Header.Set("Authorization", "Bearer "+cartTestBearer(tc.token))
+			req.Header.Set("Authorization", "Bearer "+testfixture.Bearer(tc.token))
 		}
 		rr := httptest.NewRecorder()
 		h.ServeHTTP(rr, req)
@@ -49,7 +51,7 @@ func verifyCartDirectoryOnPostgres(t *testing.T, ctx context.Context, db *sql.DB
 	read := func(actor, after string) cartDirectoryPage {
 		t.Helper()
 		req := httptest.NewRequest(http.MethodGet, "/v1/carts"+after, nil)
-		req.Header.Set("Authorization", "Bearer "+cartTestBearer(actor))
+		req.Header.Set("Authorization", "Bearer "+testfixture.Bearer(actor))
 		req.Header.Set("X-Actor-ID", "customer-b")
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)

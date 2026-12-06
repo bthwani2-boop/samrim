@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/customeraccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/testfixture"
 )
 
 func TestCustomerAddressEscapedRepresentation(t *testing.T) {
@@ -104,5 +106,54 @@ func TestAddressCommandAdmitsRepresentationBeforeIdentity(t *testing.T) {
 				t.Errorf("valid control status=%d native=%d grant=%d", got, identity.native, identity.grant)
 			}
 		})
+	}
+}
+
+func TestCustomerAddressStrictBoundary(t *testing.T) {
+	db, err := sql.Open("postgres", "postgres://synthetic@127.0.0.1:1/unused?sslmode=disable")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	scope, err := customeraccess.New(db, "dsh_test_addresses", &testfixture.CustomerSession{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := customeraccess.MountRoutes(http.NewServeMux(), Routes(scope))
+	if err != nil {
+		t.Fatal(err)
+	}
+	good, _ := json.Marshal(testfixture.CustomerAddressInput())
+	tests := []struct {
+		method, path, actor string
+		body                []byte
+		status              int
+	}{
+		{"GET", "/v1/addresses", "", nil, 401},
+		{"GET", "/v1/addresses", "merchant-a", nil, 403},
+		{"GET", "/v1/addresses?actorId=customer-b", "customer-a", nil, 400},
+		{"GET", "/v1/addresses?after=x&after=y", "customer-a", nil, 400},
+		{"GET", "/v1/addresses?after=%ZZ", "customer-a", nil, 400},
+		{"GET", "/v1/addresses/" + testfixture.CustomerAddressID, "", nil, 401},
+		{"GET", "/v1/addresses/" + testfixture.CustomerAddressID, "merchant-a", nil, 403},
+		{"GET", "/v1/addresses/bad", "customer-a", nil, 400},
+		{"GET", "/v1/addresses/" + testfixture.CustomerAddressID + "?actorId=customer-b", "customer-a", nil, 400},
+		{"GET", "/v1/addresses/" + testfixture.CustomerAddressID, "customer-a", good, 400},
+		{"PUT", "/v1/addresses/" + testfixture.CustomerAddressID, "", good, 401},
+		{"PUT", "/v1/addresses/" + testfixture.CustomerAddressID, "merchant-a", good, 403},
+		{"PUT", "/v1/addresses/bad", "customer-a", good, 400},
+		{"PUT", "/v1/addresses/" + testfixture.CustomerAddressID + "?actorId=customer-b", "customer-a", good, 400},
+		{"PUT", "/v1/addresses/" + testfixture.CustomerAddressID, "customer-a", []byte(strings.Replace(string(good), "{", `{"actorId":"customer-b",`, 1)), 400},
+		{"PUT", "/v1/addresses/" + testfixture.CustomerAddressID, "customer-a", []byte(strings.Replace(string(good), "{", `{"cityId":"aden",`, 1)), 400},
+		{"PUT", "/v1/addresses/" + testfixture.CustomerAddressID, "customer-a", []byte(strings.Replace(string(good), `"latitude":15.3`, `"latitude":91`, 1)), 400},
+		{"PUT", "/v1/addresses/" + testfixture.CustomerAddressID, "customer-a", []byte(strings.Replace(string(good), `"latitude":15.3,`, "", 1)), 400},
+		{"PUT", "/v1/addresses/" + testfixture.CustomerAddressID, "customer-a", append(append([]byte{}, good...), []byte("{}")...), 400},
+	}
+	for _, tc := range tests {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, testfixture.CustomerRequest(tc.method, tc.path, tc.actor, tc.body))
+		if w.Code != tc.status || w.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("%s %s: got %d want %d", tc.method, tc.path, w.Code, tc.status)
+		}
 	}
 }

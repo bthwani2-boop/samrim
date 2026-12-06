@@ -21,6 +21,7 @@ import (
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/discovery"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerbootstrap"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/testfixture"
 	"github.com/lib/pq"
 )
 
@@ -39,28 +40,6 @@ func (w *closedAck) Write(_ []byte) (int, error) {
 	return 0, io.ErrClosedPipe
 }
 
-type testSession struct {
-	mu      sync.Mutex
-	revoked bool
-}
-
-func (s *testSession) ResolveCurrentSession(_ context.Context, token string) (identityaccess.VerifiedActor, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.revoked {
-		return identityaccess.VerifiedActor{}, identityaccess.ErrUnauthorized
-	}
-	switch token {
-	case cartTestBearer("customer-a"):
-		return identityaccess.VerifiedActor{Subject: "customer-a", Role: identityaccess.CustomerRole}, nil
-	case cartTestBearer("customer-b"):
-		return identityaccess.VerifiedActor{Subject: "customer-b", Role: identityaccess.CustomerRole}, nil
-	case cartTestBearer("merchant-a"):
-		return identityaccess.VerifiedActor{Subject: "merchant-a", Role: identityaccess.MerchantRole}, nil
-	default:
-		return identityaccess.VerifiedActor{}, identityaccess.ErrUnauthorized
-	}
-}
 func jsonCartRequest(t *testing.T, method, store, token string, body any) *http.Request {
 	t.Helper()
 	var reader io.Reader
@@ -77,22 +56,10 @@ func jsonCartRequest(t *testing.T, method, store, token string, body any) *http.
 	}
 	if token != "" {
 		// Production uses a canonical 32-byte opaque bearer, never a client actor.
-		request.Header.Set("Authorization", "Bearer "+cartTestBearer(token))
+		request.Header.Set("Authorization", "Bearer "+testfixture.Bearer(token))
 	}
 	request.Header.Set("X-Actor-ID", "customer-b")
 	return request
-}
-func cartTestBearer(key string) string {
-	switch key {
-	case "customer-a":
-		return "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA"
-	case "customer-b":
-		return "AgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4fICE"
-	case "merchant-a":
-		return "AwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISI"
-	default:
-		return ""
-	}
 }
 func runCart(t *testing.T, h http.Handler, method, store, token string, body any) (int, []byte) {
 	t.Helper()
@@ -118,7 +85,7 @@ func assertCartStatus(t *testing.T, got, want int, body []byte) {
 }
 
 type decisionSession struct {
-	testSession
+	testfixture.CustomerSession
 	calls   int
 	current identityaccess.VerifiedActor
 	failure error
@@ -129,7 +96,7 @@ func (s *decisionSession) ResolveCurrentSession(ctx context.Context, token strin
 	if s.calls > 1 {
 		return s.current, s.failure
 	}
-	return s.testSession.ResolveCurrentSession(ctx, token)
+	return s.CustomerSession.ResolveCurrentSession(ctx, token)
 }
 
 func verifyPrivateDecisions(t *testing.T, ctx context.Context, db *sql.DB, schema string) {
@@ -187,7 +154,7 @@ func verifyPrivateDecisions(t *testing.T, ctx context.Context, db *sql.DB, schem
 					body = []byte(route.body)
 				}
 				w := httptest.NewRecorder()
-				handler.ServeHTTP(w, addressRequest(route.method, route.path, "customer-a", body))
+				handler.ServeHTTP(w, testfixture.CustomerRequest(route.method, route.path, "customer-a", body))
 				want, code := auth.status, "UNAUTHORIZED_OR_OWNER_UNAVAILABLE"
 				if want == 0 {
 					want, code = route.status, route.code
@@ -281,7 +248,7 @@ func TestRealCustomerCartPostgres(t *testing.T) {
 	}
 	t.Run("FulfillmentPolicyOwnerReadback", func(t *testing.T) { verifyFulfillmentPolicyOnPostgres(t, ctx, db, schema) })
 	t.Run("OrderPreparationPersistence", func(t *testing.T) { verifyOrderPreparationPersistence(t, ctx, db, schema) })
-	sessions := &testSession{}
+	sessions := &testfixture.CustomerSession{}
 	handler, err := mountCustomerRoutes(http.NewServeMux(), db, schema, sessions)
 	if err != nil {
 		t.Fatal(err)
@@ -863,9 +830,7 @@ func TestRealCustomerCartPostgres(t *testing.T) {
 			})
 		}
 	})
-	sessions.mu.Lock()
-	sessions.revoked = true
-	sessions.mu.Unlock()
+	sessions.SetRevoked(true)
 	status, body = runCart(t, handler, "GET", "store-a", "customer-a", nil)
 	assertCartStatus(t, status, 401, body)
 	t.Logf("DSH_CART_OWNER_POSTGRES_PASS version=%d commands=%d lines=%d replay_and_actor_isolation=true", version, commands, lines)
@@ -877,7 +842,7 @@ func TestRealCustomerCartPostgres(t *testing.T) {
 // The public contract requires an explicit optimistic version. Without it,
 // Go's zero value would silently turn a malformed first write into version 0.
 func TestCustomerCartRequiresExplicitExpectedVersion(t *testing.T) {
-	scope, err := customeraccess.New(&sql.DB{}, "dsh_test_commands", &testSession{})
+	scope, err := customeraccess.New(&sql.DB{}, "dsh_test_commands", &testfixture.CustomerSession{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -913,7 +878,7 @@ func TestCustomerCartRequiresExplicitExpectedVersion(t *testing.T) {
 }
 
 func TestCustomerCartRequiresCurrentVerifiedCustomer(t *testing.T) {
-	if _, err := mountCustomerRoutes(http.NewServeMux(), nil, "dsh_test_cart_ci", &testSession{}); err == nil {
+	if _, err := mountCustomerRoutes(http.NewServeMux(), nil, "dsh_test_cart_ci", &testfixture.CustomerSession{}); err == nil {
 		t.Fatal("nil Cart owner database accepted")
 	}
 	if _, err := mountCustomerRoutes(http.NewServeMux(), &sql.DB{}, "dsh_test_cart_ci", nil); err == nil {
@@ -962,14 +927,14 @@ func verifyMissingOwnerRelations(t *testing.T, dsn, sourceSchema string) {
 	if _, err = db.Exec("INSERT INTO pg_temp.service_cities(id,active) VALUES ('sanaa',true)"); err != nil {
 		t.Fatal(err)
 	}
-	h, err := mountCustomerRoutes(http.NewServeMux(), db, schema, &testSession{})
+	h, err := mountCustomerRoutes(http.NewServeMux(), db, schema, &testfixture.CustomerSession{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	const cart = "/v1/carts/store-a"
-	const address = "/v1/addresses/" + addressID
+	const address = "/v1/addresses/" + testfixture.CustomerAddressID
 	const favorites = "/v1/customers/me/favorite-stores"
-	addr, err := json.Marshal(addressInput())
+	addr, err := json.Marshal(testfixture.CustomerAddressInput())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -977,7 +942,7 @@ func verifyMissingOwnerRelations(t *testing.T, dsn, sourceSchema string) {
 		{"GET", "/v1/carts", ""},
 		{"GET", cart, ""},
 		{"GET", cart + "/merchandise-estimate?expectedVersion=0", ""},
-		{"GET", cart + "/serviceability?addressId=" + addressID, ""},
+		{"GET", cart + "/serviceability?addressId=" + testfixture.CustomerAddressID, ""},
 		{"POST", cart + "/checkout-review", "{\"expectedCartVersion\":1,\"salesChannel\":\"DIRECT\",\"recipientPurpose\":\"SELF\",\"fulfillmentMode\":\"CUSTOMER_PICKUP\"}"},
 		{"PUT", cart, "{\"operationId\":\"scope-fixture-cart-01\",\"expectedVersion\":0,\"lines\":[]}"},
 		{"GET", "/v1/addresses", ""},
@@ -993,7 +958,7 @@ func verifyMissingOwnerRelations(t *testing.T, dsn, sourceSchema string) {
 				body = []byte(tc.body)
 			}
 			w := httptest.NewRecorder()
-			h.ServeHTTP(w, addressRequest(tc.method, tc.path, "customer-a", body))
+			h.ServeHTTP(w, testfixture.CustomerRequest(tc.method, tc.path, "customer-a", body))
 			if w.Code != 503 || w.Header().Get("Cache-Control") != "no-store" {
 				t.Fatalf("absent owner relation must return unavailable, not temporary data: status=%d body=%s", w.Code, w.Body.String())
 			}
@@ -1017,7 +982,7 @@ func (i *cartReceiptTestIdentity) ResolveCurrentSession(ctx context.Context, tok
 		return identityaccess.VerifiedActor{}, identityaccess.ErrUnauthorized
 	}
 	i.remaining--
-	return (&testSession{}).ResolveCurrentSession(ctx, token)
+	return (&testfixture.CustomerSession{}).ResolveCurrentSession(ctx, token)
 }
 
 func TestCartCompletionRevalidatesReceipt(t *testing.T) {
@@ -1036,7 +1001,7 @@ func TestCartCompletionRevalidatesReceipt(t *testing.T) {
 			{"commit result unknown", true, true, true, 503, 1},
 		} {
 			t.Run(tc.name+"/replay="+strconv.FormatBool(replay), func(t *testing.T) {
-				identity := &testSession{revoked: !tc.before}
+				identity := testfixture.NewCustomerSession(!tc.before)
 				scope, err := customeraccess.New(&sql.DB{}, "dsh_test_commands", identity)
 				if err != nil {
 					t.Fatal(err)
@@ -1044,9 +1009,9 @@ func TestCartCompletionRevalidatesReceipt(t *testing.T) {
 				h := &Handler{Scope: scope}
 				receipt := ChangeResult{Cart: testEstimateCart("100", 1, true), Replay: replay}
 				commits := 0
-				got, status := h.completeChange(t.Context(), "customer-a", cartTestBearer("customer-a"), receipt, func() error {
+				got, status := h.completeChange(t.Context(), "customer-a", testfixture.Bearer("customer-a"), receipt, func() error {
 					commits++
-					identity.revoked = !tc.after
+					identity.SetRevoked(!tc.after)
 					if tc.failCommit {
 						return errors.New("synthetic lost commit acknowledgement")
 					}

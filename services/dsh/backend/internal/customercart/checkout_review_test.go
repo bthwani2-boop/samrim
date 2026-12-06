@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/policies"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/testfixture"
 )
 
 func TestCheckoutReviewRejectsInvalidAndUnverifiedRequests(t *testing.T) {
@@ -20,7 +21,7 @@ func TestCheckoutReviewRejectsInvalidAndUnverifiedRequests(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	h, err := mountCustomerRoutes(http.NewServeMux(), db, "dsh_test_checkout", &testSession{})
+	h, err := mountCustomerRoutes(http.NewServeMux(), db, "dsh_test_checkout", &testfixture.CustomerSession{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,7 +58,7 @@ func TestCheckoutReviewRejectsInvalidAndUnverifiedRequests(t *testing.T) {
 			req := httptest.NewRequest("POST", "/v1/carts/store-a/checkout-review", bytes.NewBufferString(tc.body))
 			req.Header.Set("Content-Type", "application/json")
 			if tc.actor != "" {
-				req.Header.Set("Authorization", "Bearer "+cartTestBearer(tc.actor))
+				req.Header.Set("Authorization", "Bearer "+testfixture.Bearer(tc.actor))
 			}
 			rec := httptest.NewRecorder()
 			h.ServeHTTP(rec, req)
@@ -72,7 +73,7 @@ func TestCheckoutReviewRejectsInvalidAndUnverifiedRequests(t *testing.T) {
 	t.Run("SQL syntax rejected in Store selector", func(t *testing.T) {
 		req := httptest.NewRequest("POST", "/v1/carts/store-a%27%20OR%201%3D1--/checkout-review", bytes.NewBufferString(self))
 		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Authorization", "Bearer "+cartTestBearer("customer-a"))
+		req.Header.Set("Authorization", "Bearer "+testfixture.Bearer("customer-a"))
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
 		if rec.Code != 400 || rec.Header().Get("Cache-Control") != "no-store" {
@@ -88,7 +89,7 @@ func checkoutReviewRequest(t *testing.T, h http.Handler, actor string, payload m
 		t.Fatal(err)
 	}
 	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, addressRequest("POST", "/v1/carts/store-a/checkout-review", actor, body))
+	h.ServeHTTP(rec, testfixture.CustomerRequest("POST", "/v1/carts/store-a/checkout-review", actor, body))
 	return rec.Code, rec.Body.Bytes()
 }
 
