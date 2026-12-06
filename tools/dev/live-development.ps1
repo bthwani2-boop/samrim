@@ -248,7 +248,25 @@ function Get-ComposeWatchArguments {
     'watch'; '--no-up'; '--prune=false'; 'identity'; 'dsh'; 'wlt'
 }
 
-function Get-ComposeWatchState($Processes, [string]$Docker) {
+# The selected executable comes from Docker's own CLI plugin inventory.
+# Do not infer it from a process name, a directory convention or argv[0].
+function Read-ComposePluginPath([string]$Json) {
+    $plugins = ConvertFrom-Json -InputObject $Json -NoEnumerate
+    if ($plugins -isnot [array]) { throw 'Invalid Docker client plugin inventory' }
+    $selected = @($plugins | Where-Object { $_.Name -ceq 'compose' })
+    if ($selected.Count -ne 1) { throw 'Docker Compose selection is absent or ambiguous' }
+    $path = $selected[0].Path
+    if ($path -isnot [string] -or !$path -or $selected[0].Err -or
+        ![IO.Path]::IsPathFullyQualified($path) -or
+        [IO.Path]::GetFileName($path) -ine 'docker-compose.exe' -or
+        [IO.Path]::GetFullPath($path) -ine $path) {
+        throw 'Invalid selected Docker Compose executable'
+    }
+    return $path
+}
+
+function Get-ComposeWatchState($Processes, [string]$Docker, [string]$ComposePlugin) {
+    if (!$Docker -or !$ComposePlugin) { return 'unverified' }
     $related = @($Processes | Where-Object {
         $_.Name -in 'docker.exe','docker-compose.exe' -and
         $_.CommandLine -match '(?i)bthwani-live|infra[\\/]compose\.yaml' -and
@@ -258,18 +276,20 @@ function Get-ComposeWatchState($Processes, [string]$Docker) {
     $tail = (Get-ComposeWatchArguments) -join ' '
     $native = @($related | Where-Object {
         $_.Name -ieq 'docker.exe' -and $_.ExecutablePath -ieq $Docker -and
+        $_.ProcessId -gt 0 -and
         ([regex]::Match([string]$_.CommandLine, '^(?:"[^"]+"|\S+)\s+(.+)$').Groups[1].Value) -ceq $tail
     })
     if ($native.Count -ne 1) { return 'conflict' }
     if ($related.Count -eq 1) { return 'starting' }
     $plugin = @($related | Where-Object {
-        $_.Name -ieq 'docker-compose.exe' -and $_.ParentProcessId -eq $native[0].ProcessId -and
+        $_.Name -ieq 'docker-compose.exe' -and $_.ExecutablePath -ieq $ComposePlugin -and
+        $_.ProcessId -gt 0 -and $_.ProcessId -ne $native[0].ProcessId -and
+        $_.ParentProcessId -eq $native[0].ProcessId -and
         ([regex]::Match([string]$_.CommandLine, '^(?:"[^"]+"|\S+)\s+(.+)$').Groups[1].Value) -ceq $tail
     })
     if ($related.Count -eq 2 -and $plugin.Count -eq 1) { return 'ready' }
     return 'conflict'
 }
-
 function Get-ComposeStartPlan($Rows, [string]$Directory) {
     $required = @('postgres','identity','dsh','wlt')
     $optional = @('mailpit','payment-mock')
@@ -314,14 +334,17 @@ function Start-NativeCompose($Docker, [string[]]$Arguments, [switch]$Capture) {
 }
 
 function New-ComposeSession {
-    [pscustomobject]@{ Inventory = $null; Startup = $null; Watch = $null; NextProbe = [datetime]::MinValue; Blocked = $false; State = 'not checked' }
+    [pscustomobject]@{
+        Inventory = $null; InventoryKind = $null; PluginPath = $null
+        Startup = $null; Watch = $null; NextProbe = [datetime]::MinValue
+        Blocked = $false; State = 'not checked'
+    }
 }
 
 function Update-ComposeSession($Session, $Processes, [string]$Docker) {
     if (!$Docker -or !(Test-Path -LiteralPath (Join-Path $root 'infra/.env.live') -PathType Leaf)) {
         $Session.State = 'Docker CLI or private live configuration unavailable'; return
     }
-    $watchState = Get-ComposeWatchState $Processes $Docker
     if ($Session.Watch -and $Session.Watch.Process.HasExited) {
         $Session.Watch.Process.Dispose(); $Session.Watch = $null
         $Session.Blocked = $true
@@ -337,33 +360,53 @@ function Update-ComposeSession($Session, $Processes, [string]$Docker) {
         $Session.NextProbe = [datetime]::MinValue
     }
     if ($Session.Blocked) { return }
-    if ($watchState -eq 'conflict') { $Session.State = 'conflicting Watch; no duplicate started'; return }
+    # The observation slot owns both native read-only phases. Refresh the
+    # selected plugin before each container inventory; never act on old selection.
     if ($Session.Inventory) {
         $job = $Session.Inventory
+        $kind = $Session.InventoryKind
         if (!$job.Process.HasExited) {
             if (([datetime]::UtcNow - $job.Since).TotalSeconds -lt 15) { return }
-            # Read-only observation timed out. Do not terminate a mutating command.
             $job.Process.Kill($true)
             $job.Process.Dispose(); $Session.Inventory = $null
-            $Session.State = 'Docker inventory timed out'; $Session.NextProbe = [datetime]::UtcNow.AddSeconds(15); return
+            $Session.InventoryKind = $null; $Session.PluginPath = $null
+            $Session.State = 'Docker observation timed out'; $Session.NextProbe = [datetime]::UtcNow.AddSeconds(15); return
         }
         $code = $job.Process.ExitCode
         $output = $job.Output.GetAwaiter().GetResult()
         $errorText = $job.ErrorRead.GetAwaiter().GetResult()
-        $job.Process.Dispose(); $Session.Inventory = $null
+        $job.Process.Dispose(); $Session.Inventory = $null; $Session.InventoryKind = $null
         $Session.NextProbe = [datetime]::UtcNow.AddSeconds(15)
         if ($code -ne 0) {
-            $Session.State = 'Docker inventory unavailable'
+            $Session.PluginPath = $null
+            $Session.State = 'Docker observation unavailable'
             if ($errorText -match '(?i)permission denied|host key verification failed|host identification has changed|administratively prohibited' -or
                 $errorText -notmatch '(?i)timed out|connection refused|connection reset|connection closed|broken pipe|network is unreachable|no route to host|connection aborted') {
-                $Session.Blocked = $true; $Session.State = 'Docker inventory rejected; inspect native CLI before restarting pnpm dev'
+                $Session.Blocked = $true; $Session.State = 'Docker observation rejected; inspect native CLI before restarting pnpm dev'
             }
             return
+        }
+        if ($kind -ceq 'plugin') {
+            try { $Session.PluginPath = Read-ComposePluginPath $output }
+            catch {
+                $Session.PluginPath = $null; $Session.Blocked = $true
+                $Session.State = 'Native Compose executable selection unverified'; return
+            }
+            $Session.Inventory = Start-NativeCompose $Docker ((Get-ComposeArguments) + @('--profile','*','ps','--all','--format','json')) -Capture
+            $Session.InventoryKind = 'containers'
+            $Session.State = 'checking existing native containers'; return
+        }
+        if ($kind -cne 'containers' -or !$Session.PluginPath) {
+            $Session.Blocked = $true; $Session.State = 'Invalid native Docker observation sequence'; return
         }
         try {
             $rows = @(($output -split '\r?\n') | Where-Object { $_.Trim() } | ForEach-Object { $_ | ConvertFrom-Json })
             $plan = Get-ComposeStartPlan $rows (Join-Path $root 'infra')
         } catch { $Session.Blocked = $true; $Session.State = 'Invalid native Compose inventory'; return }
+        $watchState = Get-ComposeWatchState $Processes $Docker $Session.PluginPath
+        if ($watchState -in 'conflict','unverified') {
+            $Session.State = 'conflicting or unverified Watch; no duplicate started'; return
+        }
         $Session.State = $plan.State
         if ($plan.State -in 'start','ready' -and $watchState -eq 'missing') {
             $mutations = @($Processes | Where-Object {
@@ -374,15 +417,12 @@ function Update-ComposeSession($Session, $Processes, [string]$Docker) {
             if ($mutations.Count) { $Session.State = 'Native Compose operation active; no competing mutation'; return }
         }
         if ($plan.State -eq 'start') {
-            # Watch owns any in-flight recreation; never race it.
             if ($watchState -ne 'missing') { $Session.State = 'Watch active; stopped service requires native diagnosis'; return }
             $Session.Startup = Start-NativeCompose $Docker ((Get-ComposeArguments) + @('--profile','*','start','--wait','--wait-timeout','45') + $plan.Start)
             $Session.State = 'starting existing containers'; return
         }
         if ($plan.State -eq 'ready') {
             if ($watchState -eq 'missing' -and !$Session.Watch) {
-                # No initial build or replacement: ordinary startup reuses admitted
-                # containers. Missed edits and incompatible SQL/config stay explicit.
                 Write-Warning 'Watch --no-up monitors future edits; reconcile source changes missed while Watch was absent using the native owner procedure.'
                 $Session.Watch = Start-NativeCompose $Docker (Get-ComposeWatchArguments)
                 $Session.State = 'starting native Watch'
@@ -391,7 +431,10 @@ function Update-ComposeSession($Session, $Processes, [string]$Docker) {
         return
     }
     if ([datetime]::UtcNow -ge $Session.NextProbe) {
-        $Session.Inventory = Start-NativeCompose $Docker ((Get-ComposeArguments) + @('--profile','*','ps','--all','--format','json')) -Capture
+        $Session.PluginPath = $null
+        $Session.Inventory = Start-NativeCompose $Docker @('--context','bthwani-lenovo','info','--format','{{json .ClientInfo.Plugins}}') -Capture
+        $Session.InventoryKind = 'plugin'
+        $Session.State = 'checking native Compose executable selection'
     }
 }
 function Invoke-LiveConnections([switch]$Once) {
