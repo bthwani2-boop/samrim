@@ -1,3 +1,4 @@
+import { createHttpDeadline, type HttpDeadline } from "@bthwani/http-json";
 import { identitySessionExpiryMilliseconds } from "@bthwani/identity";
 import { type CommercialAgreementReview, parseCommercialAgreementReview, WltDecisionError } from "@bthwani/wlt";
 import { type MerchantSession, type MerchantStoreVisit, type MerchantWorkspaceAccess, merchantSessionClock, merchantSessionRemaining, merchantStoreVisit, sameMerchantStoreVisit } from "../access/entry-access";
@@ -8,7 +9,7 @@ type View = Readonly<{ state: "hidden" | "loading" | "error" } | { state: "ready
 const hidden: View = Object.freeze({ state: "hidden" });
 const timeoutMs = 8000;
 type Read = (actorId: string, storeId: string, signal: AbortSignal, session?: MerchantSession) => Promise<{ value: CommercialAgreementReview; expiresAt: number }>;
-type Request = { controller: AbortController; deadline: number; timer: ReturnType<typeof setTimeout>; timeoutView: View };
+type Request = { controller: AbortController; deadline: HttpDeadline; timer: ReturnType<typeof setTimeout>; timeoutView: View };
 type Submit = (actorId: string, storeId: string, draft: DecisionDraft, signal: AbortSignal, admitted: () => boolean, session?: MerchantSession) => Promise<void>;
 
 export function createCommercialAgreementController(actorId: string, storeId: string, read: Read, submit?: Submit) {
@@ -99,7 +100,7 @@ export function createCommercialAgreementController(actorId: string, storeId: st
       conceal();
       return false;
     }
-    if (performance.now() >= request.deadline) {
+    if (request.deadline.remaining() <= 0) {
       expired(request);
       return false;
     }
@@ -108,9 +109,10 @@ export function createCommercialAgreementController(actorId: string, storeId: st
 
   function begin(timeoutView: View) {
     const controller = new AbortController();
+    const deadline = createHttpDeadline(timeoutMs);
     const request: Request = {
-      controller, deadline: performance.now() + timeoutMs, timeoutView,
-      timer: setTimeout(() => expired(request), timeoutMs),
+      controller, deadline, timeoutView,
+      timer: setTimeout(() => expired(request), Math.ceil(deadline.remaining())),
     };
     active = request;
     return request;

@@ -587,3 +587,12 @@ test("agreement UI has no owner transport and the feature has exactly one read/w
   assert.equal([...transport.matchAll(/createBrowserMerchantAgreement\(/g)].length, 1);
   assert.equal([...transport.matchAll(/Platform\.OS === "web"/g)].length, 1);
 });
+
+test("agreement review rejects a corrupt initial elapsed window before WLT dispatch", async t => {
+  t.mock.method(performance, "now", () => -100);
+  const f = fixture(t);
+  f.publish(f.admitted);
+  await turn();
+  assert.equal(f.reads.length, 0);
+  assert.notEqual(f.view().state, "ready");
+});

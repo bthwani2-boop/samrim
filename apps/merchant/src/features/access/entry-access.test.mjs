@@ -670,3 +670,13 @@ test("identity gate directly owns its only public shell", () => {
   assert.match(source, /pointerEvents=\{workspaceVisible \? "auto" : "none"\}/);
   assert.match(source, /accessibilityElementsHidden=\{!workspaceVisible\}/);
 });
+
+test("entry admission rejects a corrupt initial elapsed window before Identity dispatch", async t => {
+  t.mock.method(performance, "now", () => -100);
+  const h = harness(t);
+  await settle();
+  assert.equal(h.reads.length, 0);
+  assert.equal(h.standings.length, 0);
+  assert.equal(h.state().session, null);
+  assert.equal(h.state().busy, false);
+});

@@ -1,4 +1,5 @@
 import { DshPublicError, isOrderId, type MerchantOrderDirectory, type OrderPreparation } from "@bthwani/dsh";
+import { createHttpDeadline } from "@bthwani/http-json";
 import { identitySessionExpiryMilliseconds } from "@bthwani/identity";
 import { type MerchantSession, type MerchantStoreVisit, type MerchantWorkspaceAccess, merchantSessionClock, merchantStoreVisit, sameMerchantStoreVisit } from "../access/entry-access.ts";
 
@@ -71,22 +72,23 @@ export function createMerchantOrders(actorId: string, storeId: string, read: Mer
     if (!retire() || !sameMerchantStoreVisit(owner, current() ?? null)) return;
     const controller = new AbortController();
     request = controller;
-    const deadline = performance.now() + budgetMs;
+    const deadline = createHttpDeadline(budgetMs);
     const now = owner.now;
     const active = () => request === controller && !controller.signal.aborted && current();
     timer = setTimeout(() => {
       if (request !== controller) return;
       if (retire()) publish(current() ? { kind: "unavailable", target } : hidden);
-    }, budgetMs);
+    }, Math.ceil(deadline.remaining()));
     publish({ kind: "loading" });
     void (async () => {
       try {
         if (!active()) return;
+        if (deadline.remaining() <= 0) throw new Error("ORDER_READ_EXPIRED");
         const content = await read(target, controller.signal, owner.session);
         const latest = active();
         if (!latest) return;
         const expiry = Math.min(owner.expiry, latest.expiry);
-        if (performance.now() >= deadline || expiry <= now()) throw new Error("ORDER_READ_EXPIRED");
+        if (deadline.remaining() <= 0 || expiry <= now()) throw new Error("ORDER_READ_EXPIRED");
         if (target.kind === "list") {
           if (content.kind !== "list" || content.page.actorId !== actorId || content.page.storeId !== storeId ||
             content.page.orders.some(order => order.storeId !== storeId)) throw new Error("ORDER_SCOPE_CHANGED");
@@ -98,7 +100,7 @@ export function createMerchantOrders(actorId: string, storeId: string, read: Mer
       } catch (error) {
         if (request !== controller) return;
         const latest = active();
-        const notFound = latest && performance.now() < deadline && Math.min(owner.expiry, latest.expiry) > now() &&
+        const notFound = latest && deadline.remaining() > 0 && Math.min(owner.expiry, latest.expiry) > now() &&
           target.kind === "detail" && error instanceof DshPublicError && error.status === 404 && error.code === "NOT_FOUND";
         if (retire()) publish(current() ? { kind: "unavailable", target, ...(notFound ? { notFound: true } : {}) } : hidden);
       }

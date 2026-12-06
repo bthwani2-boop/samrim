@@ -438,3 +438,12 @@ test("orders own their platform availability and renderer does not implement own
   assert.match(transport, /merchantSessionRemaining\(session\)/);
   assert.match(transport, /withNativeMerchantSession/);
 });
+
+test("orders reject a corrupt initial elapsed window before DSH dispatch", async t => {
+  t.mock.method(performance, "now", () => -100);
+  const f = fixture(); t.after(f.close);
+  f.publish(f.admitted);
+  await settle();
+  assert.equal(f.calls.length, 0);
+  assert.notEqual(f.owner.getSnapshot().kind, "ready");
+});

@@ -1,4 +1,5 @@
 import { DshPublicError, type MerchantDSHStanding, MerchantStandingError, standingFrom } from "@bthwani/dsh";
+import { createHttpDeadline, type HttpDeadline } from "@bthwani/http-json";
 import { type BrowserIdentitySession, createIdentityExpiryClock, IdentityClientError, identitySessionExpiryMilliseconds, isIdentityPhoneCode, normalizeYemeniMobile, parseBrowserIdentitySession, parseVerifiedIdentitySession, type VerifiedIdentitySession } from "@bthwani/identity";
 import type { readAdmission, readMerchantStanding, requestAdmissionCode, signOutOfAdmission, submitAdmissionCode } from "./admission-transport";
 
@@ -34,7 +35,7 @@ const initial: Entry = Object.freeze({
   entryState: "confirmed", error: null, standingError: false, ...emptyProof,
 });
 const deadlineMs = 20_000;
-type Request = { controller: AbortController; deadline: number; timer: ReturnType<typeof setTimeout>; silent: boolean };
+type Request = { controller: AbortController; deadline: HttpDeadline; timer: ReturnType<typeof setTimeout>; silent: boolean };
 function expiry(session: VerifiedIdentitySession) {
   return identitySessionExpiryMilliseconds(session.sessionExpiresAt) ?? 0;
 }
@@ -200,12 +201,13 @@ export function createMerchantEntryAccess(port: Port) {
     if (!active() || current) return;
     const visit = view.visit;
     const controller = new AbortController();
-    const request: Request = { controller, deadline: performance.now() + deadlineMs, silent,
-      timer: setTimeout(() => timeout(request, kind), deadlineMs) };
+    const deadline = createHttpDeadline(deadlineMs);
+    const request: Request = { controller, deadline, silent,
+      timer: setTimeout(() => timeout(request, kind), Math.ceil(deadline.remaining())) };
     current = request;
     function check() {
       if (current !== request || !active()) throw new IdentityClientError(0, "OWNER_RESPONSE_STALE");
-      if (performance.now() >= request.deadline) timeout(request, kind);
+      if (request.deadline.remaining() <= 0) timeout(request, kind);
       controller.signal.throwIfAborted();
     }
     publish({ busy: !silent, error: null });
@@ -223,7 +225,7 @@ export function createMerchantEntryAccess(port: Port) {
       if (reconcile && currentVisit(visit) && !current) void read(false, reconcile());
     } catch (error) {
       if (current !== request) return;
-      if (performance.now() >= request.deadline) { timeout(request, kind); return; }
+      if (request.deadline.remaining() <= 0) { timeout(request, kind); return; }
       if (!retire(request)) return;
       if (kind === "read" || kind === "leave" || uncertain(error)) {
         const invalidRead = kind === "read" && error instanceof IdentityClientError &&
