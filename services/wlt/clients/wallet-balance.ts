@@ -1,13 +1,15 @@
+import { captureJsonRecord } from "@bthwani/http-json";
 import { isIdentityActorId } from "@bthwani/identity";
 import { WltReadError } from "./errors.ts";
 import { wltOperations } from "./generated/wlt-operations.ts";
 import { readOwner } from "./transport.ts";
 import type { CaptainPersonalFundingBalance, CustomerWalletBalance } from "./types.ts";
-import { aggregateYerValid, exactRecord } from "./validation.ts";
+import { aggregateYerValid } from "./validation.ts";
 
 export function parseCustomerWalletBalance(value: unknown): CustomerWalletBalance {
-  const { actorId, currency, balanceYer, availableYer } =
-    exactRecord(value, ["actorId", "currency", "balanceYer", "availableYer"]);
+  const fields = captureJsonRecord(value, ["actorId", "currency", "balanceYer", "availableYer"]);
+  if (!fields) throw new WltReadError(502);
+  const { actorId, currency, balanceYer, availableYer } = fields;
   if (!isIdentityActorId(actorId) || currency !== "YER" ||
       !aggregateYerValid(balanceYer) || !aggregateYerValid(availableYer) ||
       BigInt(availableYer) > BigInt(balanceYer)) throw new WltReadError(502);
@@ -15,8 +17,9 @@ export function parseCustomerWalletBalance(value: unknown): CustomerWalletBalanc
 }
 
 export function parseCaptainPersonalFundingBalance(value: unknown): CaptainPersonalFundingBalance {
-  const { actorId, currency, postedPersonalFundingYer } =
-    exactRecord(value, ["actorId", "currency", "postedPersonalFundingYer"]);
+  const fields = captureJsonRecord(value, ["actorId", "currency", "postedPersonalFundingYer"]);
+  if (!fields) throw new WltReadError(502);
+  const { actorId, currency, postedPersonalFundingYer } = fields;
   if (!isIdentityActorId(actorId) || currency !== "YER" ||
       !aggregateYerValid(postedPersonalFundingYer)) throw new WltReadError(502);
   return { actorId, currency, postedPersonalFundingYer };

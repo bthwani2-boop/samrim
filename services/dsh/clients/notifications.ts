@@ -1,7 +1,7 @@
+import { captureJsonArray, captureJsonRecord, exactJsonKeys } from "@bthwani/http-json";
 import { type BrowserIdentitySession, isIdentityActorId, isIdentityCredential } from "@bthwani/identity";
 import { DshPublicError, isDateTime } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
-import { exactOwnerKeys, ownerList, ownerRecord } from "./owner-data.ts";
 import { createBrowserDshAccess, privateOwnerRequest } from "./private-owner-request.ts";
 
 export type NotificationKind = "CAPTAIN_STANDING_APPROVED" | "CAPTAIN_STANDING_SUSPENDED" | "CAPTAIN_STANDING_REVOKED" | "ORDER_READY";
@@ -36,8 +36,8 @@ function requireContext(actor: string, bearer: string): void {
 }
 
 function parseItem(raw: unknown): NotificationItem {
-  const item = ownerRecord(raw);
-  if (!item || !exactOwnerKeys(item, ["id", "kind", "occurredAt", "read"]) || !isNotificationId(item.id) ||
+  const item = captureJsonRecord(raw);
+  if (!item || !exactJsonKeys(item, ["id", "kind", "occurredAt", "read"]) || !isNotificationId(item.id) ||
       !isNotificationKind(item.id, item.kind) || !isDateTime(item.occurredAt) ||
       !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/.test(item.occurredAt) ||
       item.occurredAt.startsWith("0000") || typeof item.read !== "boolean") return invalid();
@@ -46,13 +46,13 @@ function parseItem(raw: unknown): NotificationItem {
 
 export function parseNotificationPage(raw: unknown, actor: string, after?: string): NotificationPage {
   if (!isIdentityActorId(actor) || (after !== undefined && !isNotificationId(after))) return invalid();
-  const value = ownerRecord(raw);
+  const value = captureJsonRecord(raw);
   if (!value) return invalid();
   const hasCursor = Object.hasOwn(value, "nextCursor");
-  if (!exactOwnerKeys(value, hasCursor ? ["actorId", "items", "unreadCount", "nextCursor"] : ["actorId", "items", "unreadCount"]) ||
+  if (!exactJsonKeys(value, hasCursor ? ["actorId", "items", "unreadCount", "nextCursor"] : ["actorId", "items", "unreadCount"]) ||
       value.actorId !== actor || typeof value.unreadCount !== "number" ||
       !Number.isSafeInteger(value.unreadCount) || value.unreadCount < 0) return invalid();
-  const received = ownerList(value.items, pageSize);
+  const received = captureJsonArray(value.items, pageSize);
   if (!received) return invalid();
 
   const items: NotificationItem[] = [];
@@ -81,8 +81,8 @@ export function parseNotificationPage(raw: unknown, actor: string, after?: strin
 }
 
 export function parseNotificationReadReceipt(raw: unknown, actor: string, id: string): NotificationReadReceipt {
-  const value = ownerRecord(raw);
-  if (!isIdentityActorId(actor) || !isNotificationId(id) || !value || !exactOwnerKeys(value, ["actorId", "id", "read"]) ||
+  const value = captureJsonRecord(raw);
+  if (!isIdentityActorId(actor) || !isNotificationId(id) || !value || !exactJsonKeys(value, ["actorId", "id", "read"]) ||
       value.actorId !== actor || value.id !== id || value.read !== true) return invalid();
   return { actorId: actor, id, read: true };
 }

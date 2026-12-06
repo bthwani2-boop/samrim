@@ -1,9 +1,9 @@
+import { captureJsonArray, captureJsonRecord, exactJsonKeys } from "@bthwani/http-json";
 import { isIdentityActorId } from "@bthwani/identity";
 import { DshPublicError, isDateTime, isDshOperationId, isPublicId, ownerTimestampFitsStorage } from "./client-core.ts";
 import { type DeliveryServiceability, type DistanceFeeEstimate, isCustomerAddressId, parseDeliveryServiceability, parseDistanceFeeEstimate } from "./customer-addresses.ts";
 import { type CustomerCartMerchandiseEstimate, parseCustomerCartMerchandiseEstimate } from "./customer-cart.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
-import { exactOwnerKeys, ownerList, ownerRecord } from "./owner-data.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
 
 // Owner wire budget includes maximum escaped recipient and delivery text.
@@ -49,7 +49,7 @@ function invalid(): never { throw new DshPublicError(502, "OWNER_RESPONSE_INVALI
 // Capture only the exact scalar wire fields. One detached command binds
 // validation, serialization and owner readback, including optional PII.
 function submission(raw: unknown): CustomerCheckoutReviewInput | undefined {
-  const value = ownerRecord(raw);
+  const value = captureJsonRecord(raw);
   if (!value) return undefined;
   const { expectedCartVersion, salesChannel, recipientPurpose, fulfillmentMode } = value;
   if (!version(expectedCartVersion) || (salesChannel !== "DIRECT" && salesChannel !== "MARKETPLACE") ||
@@ -71,11 +71,11 @@ function submission(raw: unknown): CustomerCheckoutReviewInput | undefined {
     }
   }
   if (fulfillmentMode === "CUSTOMER_PICKUP") {
-    return exactOwnerKeys(value, keys) ? { ...common, ...recipient } : undefined;
+    return exactJsonKeys(value, keys) ? { ...common, ...recipient } : undefined;
   }
   const { addressId, expectedAddressVersion } = value;
   keys.push("addressId", "expectedAddressVersion");
-  if (!exactOwnerKeys(value, keys) || typeof addressId !== "string" || !isCustomerAddressId(addressId) || !version(expectedAddressVersion)) return undefined;
+  if (!exactJsonKeys(value, keys) || typeof addressId !== "string" || !isCustomerAddressId(addressId) || !version(expectedAddressVersion)) return undefined;
   return { ...common, ...recipient, addressId, expectedAddressVersion };
 }
 /** Detached exact wire fields for a purchase attempt; never invokes accessors. */
@@ -89,14 +89,14 @@ export function validCustomerCheckoutReviewInput(value: unknown): value is Custo
 }
 
 function scheduleFrom(raw: unknown): CustomerCheckoutReview["storeSchedule"] {
-  const value = ownerRecord(raw);
+  const value = captureJsonRecord(raw);
   if (!value) invalid();
   const { status, version: scheduleVersion } = value;
-  if (status === "UNAVAILABLE" && exactOwnerKeys(value, ["status"])) return { status };
+  if (status === "UNAVAILABLE" && exactJsonKeys(value, ["status"])) return { status };
   if (!version(scheduleVersion)) invalid();
   if ((status === "OPEN_BY_SCHEDULE" || status === "CLOSED_BY_SCHEDULE" || status === "PAUSED") &&
-    exactOwnerKeys(value, ["status", "version"])) return { status, version: scheduleVersion };
-  if (status === "PAUSED" && exactOwnerKeys(value, ["status", "version", "pausedUntil"])) {
+    exactJsonKeys(value, ["status", "version"])) return { status, version: scheduleVersion };
+  if (status === "PAUSED" && exactJsonKeys(value, ["status", "version", "pausedUntil"])) {
     const { pausedUntil } = value;
     // This is current persisted Store evidence, not a historical command
     // receipt. Preserve UTC and bounded wire precision without rounding.
@@ -108,27 +108,27 @@ function scheduleFrom(raw: unknown): CustomerCheckoutReview["storeSchedule"] {
 }
 
 function cityFulfillmentFrom(raw: unknown, channel: CheckoutSalesChannel): CityFulfillmentPolicy {
-  const value = ownerRecord(raw);
+  const value = captureJsonRecord(raw);
   if (!value) invalid();
   const { storeRelation, status } = value;
   if ((storeRelation !== "DIRECT" && storeRelation !== "MARKETPLACE") ||
     (channel === "MARKETPLACE" && storeRelation !== "MARKETPLACE")) invalid();
-  if (status === "UNCONFIGURED" && exactOwnerKeys(value, ["storeRelation", "status"])) return { storeRelation, status };
+  if (status === "UNCONFIGURED" && exactJsonKeys(value, ["storeRelation", "status"])) return { storeRelation, status };
   if ((status === "ALLOWED_BY_CITY_POLICY" || status === "DENIED_BY_CITY_POLICY") &&
-    exactOwnerKeys(value, ["storeRelation", "status", "version"]) && version(value.version)) {
+    exactJsonKeys(value, ["storeRelation", "status", "version"]) && version(value.version)) {
     return { storeRelation, status, version: value.version };
   }
   return invalid();
 }
 
 function reviewFrom(value: unknown, storeId: string, actorId: string, input: CustomerCheckoutReviewInput): CustomerCheckoutReview {
-  const raw = ownerRecord(value);
+  const raw = captureJsonRecord(value);
   if (!raw) invalid();
   const keys = ["actorId", "storeId", "cartVersion", "salesChannel", "recipientPurpose", "fulfillmentMode",
     "merchandise", "checkoutReady", "blockers", "storeSchedule", "cityFulfillmentPolicy"];
   if (input.addressId !== undefined) keys.push("delivery");
   if (Object.hasOwn(raw, "distanceFeeEstimate")) keys.push("distanceFeeEstimate");
-  if (!exactOwnerKeys(raw, keys) || raw.actorId !== actorId || raw.storeId !== storeId || raw.cartVersion !== input.expectedCartVersion ||
+  if (!exactJsonKeys(raw, keys) || raw.actorId !== actorId || raw.storeId !== storeId || raw.cartVersion !== input.expectedCartVersion ||
     raw.salesChannel !== input.salesChannel || raw.recipientPurpose !== input.recipientPurpose ||
     raw.fulfillmentMode !== input.fulfillmentMode || raw.checkoutReady !== false) invalid();
   const storeSchedule = scheduleFrom(raw.storeSchedule);
@@ -138,10 +138,10 @@ function reviewFrom(value: unknown, storeId: string, actorId: string, input: Cus
   try {
     merchandise = parseCustomerCartMerchandiseEstimate(raw.merchandise, storeId, actorId, input.expectedCartVersion);
     if (input.addressId !== undefined) {
-      const received = ownerRecord(raw.delivery);
+      const received = captureJsonRecord(raw.delivery);
       if (!received || Object.hasOwn(received, "distanceFeeEstimate")) invalid();
       if (Object.hasOwn(received, "evidence")) {
-        const evidence = ownerRecord(received.evidence);
+        const evidence = captureJsonRecord(received.evidence);
         if (!evidence) invalid();
         received.evidence = evidence;
       }
@@ -152,7 +152,7 @@ function reviewFrom(value: unknown, storeId: string, actorId: string, input: Cus
   const distanceFeeEstimate = Object.hasOwn(raw, "distanceFeeEstimate") ? parseDistanceFeeEstimate(raw.distanceFeeEstimate, delivery) : undefined;
   const blockers: CustomerCheckoutBlocker[] = ["FULFILLMENT_MODE_NOT_ADMITTED", "PAYABLE_QUOTE_NOT_AVAILABLE", "PAYMENT_ALLOCATION_NOT_AVAILABLE"];
   if (delivery?.status === "UNSERVICEABLE") blockers.push("ADDRESS_UNSERVICEABLE");
-  const returned = ownerList(raw.blockers, blockers.length);
+  const returned = captureJsonArray(raw.blockers, blockers.length);
   if (!returned || returned.length !== blockers.length ||
     blockers.some((blocker, index) => returned[index] !== blocker)) invalid();
   return { actorId, storeId, cartVersion: input.expectedCartVersion, salesChannel: input.salesChannel,
@@ -192,8 +192,8 @@ export function isCustomerCheckoutId(value: unknown): value is string {
 }
 
 function intentReceipt(raw: unknown, actorId: string, storeId: string, operationId: string): CustomerCheckoutIntentReceipt {
-  const value = ownerRecord(raw);
-  if (!value || !exactOwnerKeys(value, ["checkoutId", "operationId", "actorId", "storeId", "cartVersion",
+  const value = captureJsonRecord(raw);
+  if (!value || !exactJsonKeys(value, ["checkoutId", "operationId", "actorId", "storeId", "cartVersion",
     "salesChannel", "recipientPurpose", "fulfillmentMode", "status"])) invalid();
   const { checkoutId, cartVersion, salesChannel, recipientPurpose, fulfillmentMode, status } = value;
   if (!isCustomerCheckoutId(checkoutId) ||
@@ -251,18 +251,18 @@ const intentPageLimit = 20;
 export const customerCheckoutIntentPageMaxBytes = 64 * 1024;
 
 export function parseCustomerCheckoutIntentPage(raw: unknown, actorId: string, storeId: string, after = ""): CustomerCheckoutIntentPage {
-  const page = ownerRecord(raw);
+  const page = captureJsonRecord(raw);
   if (!page || !isIdentityActorId(actorId) || !isPublicId(storeId) || (after !== "" && !isDshOperationId(after))) invalid();
   const hasCursor = Object.hasOwn(page, "nextCursor");
-  if (!exactOwnerKeys(page, hasCursor ? ["actorId", "storeId", "intents", "nextCursor"] : ["actorId", "storeId", "intents"]) ||
+  if (!exactJsonKeys(page, hasCursor ? ["actorId", "storeId", "intents", "nextCursor"] : ["actorId", "storeId", "intents"]) ||
       page.actorId !== actorId || page.storeId !== storeId) invalid();
-  const rows = ownerList(page.intents, intentPageLimit);
+  const rows = captureJsonArray(page.intents, intentPageLimit);
   if (!rows) invalid();
   let previous = after;
   const intents: CustomerCheckoutIntentReceipt[] = [];
   const checkoutIds = new Set<string>();
   for (const row of rows) {
-    const value = ownerRecord(row);
+    const value = captureJsonRecord(row);
     if (!value || !isDshOperationId(value.operationId) || value.operationId <= previous) invalid();
     const receipt = intentReceipt(value, actorId, storeId, value.operationId);
     if (checkoutIds.has(receipt.checkoutId)) invalid();
@@ -297,13 +297,13 @@ export const checkoutCompositionMaxChildren = 20;
 export const checkoutCompositionMaxBytes = 64 * 1024;
 
 export function captureCheckoutCompositionChildren(raw: unknown): CheckoutCompositionChild[] | undefined {
-  const list = ownerList(raw, checkoutCompositionMaxChildren);
+  const list = captureJsonArray(raw, checkoutCompositionMaxChildren);
   if (!list || list.length < 2) return undefined;
   const operations = new Set<string>(), stores = new Set<string>();
   const children: CheckoutCompositionChild[] = [];
   for (const row of list) {
-    const child = ownerRecord(row);
-    if (!child || !exactOwnerKeys(child, ["storeId", "operationId"]) ||
+    const child = captureJsonRecord(row);
+    if (!child || !exactJsonKeys(child, ["storeId", "operationId"]) ||
         !isPublicId(child.storeId) || !isDshOperationId(child.operationId) ||
         stores.has(child.storeId) || operations.has(child.operationId)) return undefined;
     stores.add(child.storeId);
@@ -314,19 +314,19 @@ export function captureCheckoutCompositionChildren(raw: unknown): CheckoutCompos
 }
 
 export function parseCustomerCheckoutComposition(raw: unknown, actorId: string, operationId: string): CustomerCheckoutComposition {
-  const value = ownerRecord(raw);
+  const value = captureJsonRecord(raw);
   if (!value || !isIdentityActorId(actorId) || !isDshOperationId(operationId) ||
-      !exactOwnerKeys(value, ["parentCheckoutId", "actorId", "operationId", "children", "status"]) ||
+      !exactJsonKeys(value, ["parentCheckoutId", "actorId", "operationId", "children", "status"]) ||
       value.actorId !== actorId || value.operationId !== operationId || value.status !== "COMPOSITION_RECORDED" ||
       typeof value.parentCheckoutId !== "string" || value.parentCheckoutId.length !== 47 ||
       !/^multi-checkout-[a-f0-9]{32}$/.test(value.parentCheckoutId)) invalid();
-  const rows = ownerList(value.children, checkoutCompositionMaxChildren);
+  const rows = captureJsonArray(value.children, checkoutCompositionMaxChildren);
   if (!rows || rows.length < 2) invalid();
   const children: CustomerCheckoutIntentReceipt[] = [];
   const operations = new Set<string>(), checkouts = new Set<string>();
   let previous = "";
   for (const row of rows) {
-    const child = ownerRecord(row);
+    const child = captureJsonRecord(row);
     if (!child || !isPublicId(child.storeId) || !isDshOperationId(child.operationId) ||
         child.storeId <= previous || operations.has(child.operationId)) invalid();
     const receipt = intentReceipt(child, actorId, child.storeId, child.operationId);

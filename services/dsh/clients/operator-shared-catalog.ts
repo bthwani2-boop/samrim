@@ -1,8 +1,8 @@
+import { captureJsonRecord, exactJsonKeys } from "@bthwani/http-json";
 import { isIdentityActorId } from "@bthwani/identity";
 import { DshPublicError, isDshOperationId, isPublicId } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { catalogPageItems, catalogText } from "./operator-catalog-admission.ts";
-import { exactOwnerKeys, ownerRecord } from "./owner-data.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
 
 type SharedProduct = Readonly<{ id: string; name: string; active: boolean }>;
@@ -13,14 +13,14 @@ export type SharedCatalogDraftReceipt = Readonly<{
 }>;
 
 export function parseSharedCatalogProductPage(value: unknown, actorId: string, verticalId: string, after: string): SharedCatalogProductPage {
-  const page = ownerRecord(value);
+  const page = captureJsonRecord(value);
   if (!page || page.actorId !== actorId || page.verticalId !== verticalId ||
-    !exactOwnerKeys(page, Object.hasOwn(page, "nextCursor") ? ["actorId", "verticalId", "items", "nextCursor"] : ["actorId", "verticalId", "items"])) {
+    !exactJsonKeys(page, Object.hasOwn(page, "nextCursor") ? ["actorId", "verticalId", "items", "nextCursor"] : ["actorId", "verticalId", "items"])) {
     throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
   }
   const admitted = catalogPageItems(page, after, raw => {
-    const row = ownerRecord(raw);
-    if (!row || !exactOwnerKeys(row, ["id", "name", "active"]) || !isPublicId(row.id) ||
+    const row = captureJsonRecord(raw);
+    if (!row || !exactJsonKeys(row, ["id", "name", "active"]) || !isPublicId(row.id) ||
       !catalogText(row.name, 160) || typeof row.active !== "boolean") return;
     return { id: row.id, name: row.name, active: row.active };
   });
@@ -38,8 +38,8 @@ export async function listOperatorSharedCatalogProducts(origin: string, actorId:
 }
 
 export function prepareSharedCatalogDraftChange(verticalId: string, input: unknown): SharedCatalogDraftChange | undefined {
-  const value = ownerRecord(input);
-  if (!isPublicId(verticalId) || !value || !exactOwnerKeys(value, ["operationId", "name", "reason"]) ||
+  const value = captureJsonRecord(input);
+  if (!isPublicId(verticalId) || !value || !exactJsonKeys(value, ["operationId", "name", "reason"]) ||
     !isDshOperationId(value.operationId) ||
     !catalogText(value.name, 160) || !catalogText(value.reason, 500)) return;
   return { operationId: value.operationId, name: value.name, reason: value.reason };
@@ -47,9 +47,9 @@ export function prepareSharedCatalogDraftChange(verticalId: string, input: unkno
 
 export function parseSharedCatalogDraftReceipt(value: unknown, actorId: string, verticalId: string, input: SharedCatalogDraftChange): SharedCatalogDraftReceipt | undefined {
   const change = prepareSharedCatalogDraftChange(verticalId, input);
-  const receipt = ownerRecord(value);
+  const receipt = captureJsonRecord(value);
   if (!isIdentityActorId(actorId) || !change || !receipt ||
-    !exactOwnerKeys(receipt, ["actorId", "verticalId", "operationId", "productId", "variantId", "name", "replay"]) ||
+    !exactJsonKeys(receipt, ["actorId", "verticalId", "operationId", "productId", "variantId", "name", "replay"]) ||
     receipt.actorId !== actorId || receipt.verticalId !== verticalId || receipt.operationId !== change.operationId ||
     receipt.name !== change.name || !isPublicId(receipt.productId) || !isPublicId(receipt.variantId) || typeof receipt.replay !== "boolean") return;
   return { actorId, verticalId, operationId: change.operationId, productId: receipt.productId,

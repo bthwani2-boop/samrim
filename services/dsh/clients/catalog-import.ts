@@ -1,7 +1,7 @@
+import { captureJsonArray, captureJsonRecord, exactJsonKeys } from "@bthwani/http-json";
 import { type BrowserIdentitySession, isIdentityActorId } from "@bthwani/identity";
 import { DshPublicError, isDshOperationId, isPublicId, utf8Within } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
-import { exactOwnerKeys, ownerList, ownerRecord } from "./owner-data.ts";
 import { createBrowserDshAccess, privateOwnerRequest } from "./private-owner-request.ts";
 
 export type MerchantCatalogImportRow = Readonly<{ row: number; name: string; priceYer: string; stockUnits: string; offerId?: string; expectedVersion?: number; sourceIssue?: "INVALID_ROW" }>;
@@ -23,29 +23,29 @@ function boundedText(value: unknown, max: number): value is string {
 }
 
 function rowFrom(raw: unknown, index: number): MerchantCatalogImportRow | undefined {
-  const value = ownerRecord(raw);
+  const value = captureJsonRecord(raw);
   if (!value) return undefined;
   const { row, name, priceYer, stockUnits, offerId, expectedVersion, sourceIssue } = value;
   if (row !== index + 2 || !boundedText(name, 4096) || !boundedText(priceYer, 128) || !boundedText(stockUnits, 128)) return undefined;
   const base = { row, name, priceYer, stockUnits };
   const keys = ["row", "name", "priceYer", "stockUnits"];
   if (sourceIssue !== undefined) {
-    return sourceIssue === "INVALID_ROW" && exactOwnerKeys(value, [...keys, "sourceIssue"]) ? Object.freeze({ ...base, sourceIssue }) : undefined;
+    return sourceIssue === "INVALID_ROW" && exactJsonKeys(value, [...keys, "sourceIssue"]) ? Object.freeze({ ...base, sourceIssue }) : undefined;
   }
   if (offerId !== undefined) {
     return isPublicId(offerId) && integer(expectedVersion, 1, Number.MAX_SAFE_INTEGER - 1) &&
-      exactOwnerKeys(value, [...keys, "offerId", "expectedVersion"]) ? Object.freeze({ ...base, offerId, expectedVersion }) : undefined;
+      exactJsonKeys(value, [...keys, "offerId", "expectedVersion"]) ? Object.freeze({ ...base, offerId, expectedVersion }) : undefined;
   }
-  return exactOwnerKeys(value, keys) ? Object.freeze(base) : undefined;
+  return exactJsonKeys(value, keys) ? Object.freeze(base) : undefined;
 }
 
 // One detached manifest binds validation, actual JSON and acknowledgement.
 // The owner, not this client, resolves identity and admits individual rows.
 function manifestFrom(raw: unknown): MerchantCatalogImportChange | undefined {
-  const value = ownerRecord(raw);
-  if (!value || !exactOwnerKeys(value, ["sourceSha256", "rows"])) return undefined;
+  const value = captureJsonRecord(raw);
+  if (!value || !exactJsonKeys(value, ["sourceSha256", "rows"])) return undefined;
   const { sourceSha256 } = value;
-  const rows = ownerList(value.rows, maxRows);
+  const rows = captureJsonArray(value.rows, maxRows);
   if (typeof sourceSha256 !== "string" || !digest.test(sourceSha256) || !rows || rows.length === 0) return undefined;
   const captured: MerchantCatalogImportRow[] = [];
   for (let i = 0; i < rows.length; i++) {
@@ -76,15 +76,15 @@ export function validMerchantCatalogImportChange(input: unknown): input is Merch
 function invalidReceipt(): never { throw new DshPublicError(502, "OWNER_RESPONSE_INVALID"); }
 
 function outcomeFrom(raw: unknown, expectedRow: number): MerchantCatalogImportOutcome {
-  const value = ownerRecord(raw);
+  const value = captureJsonRecord(raw);
   if (!value) invalidReceipt();
   const { row, status, reason, offerId, resultVersion } = value;
   if (row !== expectedRow || typeof reason !== "string") invalidReceipt();
-  if (status === "ACCEPTED" && reason === "UPDATED" && exactOwnerKeys(value, ["row", "status", "reason", "offerId", "resultVersion"]) &&
+  if (status === "ACCEPTED" && reason === "UPDATED" && exactJsonKeys(value, ["row", "status", "reason", "offerId", "resultVersion"]) &&
     isPublicId(offerId) && integer(resultVersion, 2, Number.MAX_SAFE_INTEGER)) {
     return { row, status, reason, offerId, resultVersion };
   }
-  if (exactOwnerKeys(value, ["row", "status", "reason"]) &&
+  if (exactJsonKeys(value, ["row", "status", "reason"]) &&
     ((status === "FAILED" && reason === "OPERATION_CONFLICT") || (status === "HELD" && heldReasons.has(reason)))) {
     return { row, status, reason };
   }
@@ -97,15 +97,15 @@ function validImportScope(actorId: unknown, storeId: unknown, runId: unknown): b
 }
 
 export function parseMerchantCatalogImportResult(raw: unknown, actorId: string, storeId: string, runId: string): MerchantCatalogImportResult {
-  const payload = ownerRecord(raw);
-  if (!payload || !exactOwnerKeys(payload, ["actorId", "storeId", "runId", "sourceSha256", "total", "processed", "accepted", "held", "failed", "offset", "outcomes"])) invalidReceipt();
+  const payload = captureJsonRecord(raw);
+  if (!payload || !exactJsonKeys(payload, ["actorId", "storeId", "runId", "sourceSha256", "total", "processed", "accepted", "held", "failed", "offset", "outcomes"])) invalidReceipt();
   const { sourceSha256, total, processed, accepted, held, failed, offset } = payload;
   if (!validImportScope(actorId, storeId, runId) || payload.actorId !== actorId || payload.storeId !== storeId || payload.runId !== runId ||
     typeof sourceSha256 !== "string" || !digest.test(sourceSha256) ||
     !integer(total, 1, maxRows) || !integer(processed, 0, total) || !integer(accepted, 0, processed) || !integer(held, 0, processed) || !integer(failed, 0, processed) ||
     accepted + held + failed !== processed || !integer(offset, 0, processed)) invalidReceipt();
   const length = Math.min(pageSize, processed - offset);
-  const outcomes = ownerList(payload.outcomes, length);
+  const outcomes = captureJsonArray(payload.outcomes, length);
   if (!outcomes || outcomes.length !== length) invalidReceipt();
   const captured = outcomes.map((row, i) => outcomeFrom(row, offset + i + 2));
   const counts = { ACCEPTED: 0, HELD: 0, FAILED: 0 };

@@ -1,9 +1,9 @@
+import { captureJsonArray, captureJsonRecord, exactJsonKeys } from "@bthwani/http-json";
 import { type BrowserIdentitySession, isIdentityActorId } from "@bthwani/identity";
 /** Private DSH catalog projection. A Merchant role is not a Store grant. */
-import { DshPublicError, isDshOperationId, isPublicId, isDshSafeVersionCursor } from "./client-core.ts";
+import { DshPublicError, isDshOperationId, isDshSafeVersionCursor, isPublicId } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { catalogText } from "./operator-catalog-admission.ts";
-import { exactOwnerKeys, ownerList, ownerRecord } from "./owner-data.ts";
 import { createBrowserDshAccess, privateOwnerRequest } from "./private-owner-request.ts";
 
 export type MerchantCatalogOffer = Readonly<{
@@ -42,8 +42,8 @@ function projectionText(value: unknown, maximum: number): value is string {
 }
 
 function parseOffer(value: unknown, storeId: string): MerchantCatalogOffer | undefined {
-  const v = ownerRecord(value);
-  if (!v || !isPublicId(storeId) || !exactOwnerKeys(v, [
+  const v = captureJsonRecord(value);
+  if (!v || !isPublicId(storeId) || !exactJsonKeys(v, [
     "id", "storeId", "productId", "name", "variantId", "priceYer", "stockUnits", "draftVersion",
     "productActive", "variantSellable", "requiredAttributesValid", "published", "available",
     ...(v.productScope === undefined ? [] : ["productScope"]),
@@ -108,7 +108,7 @@ type CatalogRequestOptions<Status extends string = MerchantCatalogStatus> = Cata
 
 function captureCatalogPageOptions<Status extends string>(actorId: string, storeId: string, options: unknown,
   validStatus: (value: unknown) => value is Status): Readonly<CatalogRequestOptions<Status>> | undefined {
-  const fields = ownerRecord(options);
+  const fields = captureJsonRecord(options);
   if (!fields || Object.keys(fields).some(key => !["cursor", "limit", "query", "status", "signal"].includes(key))) return;
   const captured = { ...fields } as CatalogRequestOptions<Status>;
   return validCatalogPageScope(actorId, storeId, captured, validStatus) ? Object.freeze(captured) : undefined;
@@ -124,15 +124,15 @@ function parseCatalogPage<T>(
   payload: unknown, actorId: string, storeId: string, captured: Readonly<CatalogRequestOptions<string>> | undefined,
   admit: (raw: unknown) => { item: T; key: string } | undefined,
 ): Readonly<{ actorId: string; storeId: string; items: T[]; nextCursor?: string }> {
-  const value = ownerRecord(payload);
+  const value = captureJsonRecord(payload);
   if (!captured || !value ||
-    !exactOwnerKeys(value, Object.hasOwn(value, "nextCursor") ? ["actorId", "storeId", "items", "nextCursor"] :
+    !exactJsonKeys(value, Object.hasOwn(value, "nextCursor") ? ["actorId", "storeId", "items", "nextCursor"] :
       ["actorId", "storeId", "items"]) ||
     value.actorId !== actorId || value.storeId !== storeId) {
     throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
   }
   const limit = captured.limit ?? defaultCatalogPageSize;
-  const rows = ownerList(value.items, limit);
+  const rows = captureJsonArray(value.items, limit);
   if (!rows) throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
   const items: T[] = [];
   let last = captured.cursor ?? "";
@@ -196,8 +196,8 @@ export function parseMerchantSharedCatalogPage(payload: unknown, actorId: string
   const captured = captureCatalogPageOptions(actorId, storeId, options, validSharedCatalogStatus);
   const offers = new Set<string>();
   return parseCatalogPage(payload, actorId, storeId, captured, raw => {
-    const row = ownerRecord(raw);
-    if (!row || !exactOwnerKeys(row, ["productId", "variantId", "name", "offerId"]) ||
+    const row = captureJsonRecord(raw);
+    if (!row || !exactJsonKeys(row, ["productId", "variantId", "name", "offerId"]) ||
       !isPublicId(row.productId) || !isPublicId(row.variantId) || !catalogText(row.name, 160) ||
       (row.offerId !== null && (!isPublicId(row.offerId) || offers.has(row.offerId))) ||
       (captured?.status === "offered" && row.offerId === null) ||
@@ -244,8 +244,8 @@ function draftFields(value: Record<string, unknown>): MerchantCatalogDraftChange
 }
 const draftKeys = ["operationId", "name", "priceYer", "stockUnits"];
 function captureDraft(input: unknown): MerchantCatalogDraftChange | undefined {
-  const value = ownerRecord(input);
-  return value && exactOwnerKeys(value, draftKeys) ? draftFields(value) : undefined;
+  const value = captureJsonRecord(input);
+  return value && exactJsonKeys(value, draftKeys) ? draftFields(value) : undefined;
 }
 export function prepareMerchantCatalogDraft(input: MerchantCatalogDraftChange): MerchantCatalogDraftChange {
   const captured = captureDraft(input);
@@ -258,9 +258,9 @@ export function validMerchantCatalogDraft(input: MerchantCatalogDraftChange): bo
 export function parseMerchantCatalogDraftResult(
   payload: unknown, storeId: string, input: MerchantCatalogDraftChange,
 ): MerchantCatalogDraftResult {
-  const value = ownerRecord(payload);
+  const value = captureJsonRecord(payload);
   const offer = parseOffer(value?.offer, storeId);
-  if (!value || !exactOwnerKeys(value, ["offer", "replay"]) || typeof value.replay !== "boolean" || !offer) {
+  if (!value || !exactJsonKeys(value, ["offer", "replay"]) || typeof value.replay !== "boolean" || !offer) {
     throw new DshPublicError(502, "OPERATION_RESULT_UNKNOWN");
   }
   const command = captureDraft(input);
@@ -289,8 +289,8 @@ export type MerchantCatalogDraftEditChange = Readonly<MerchantCatalogDraftChange
 export type MerchantCatalogDraftEditResult = MerchantCatalogDraftResult;
 
 function captureDraftEdit(input: unknown): MerchantCatalogDraftEditChange | undefined {
-  const value = ownerRecord(input);
-  if (!value || !exactOwnerKeys(value, [...draftKeys, "expectedVersion"])) return;
+  const value = captureJsonRecord(input);
+  if (!value || !exactJsonKeys(value, [...draftKeys, "expectedVersion"])) return;
   const command = draftFields(value);
   const { expectedVersion } = value;
   if (!command || typeof expectedVersion !== "number" || !Number.isSafeInteger(expectedVersion) ||
@@ -309,9 +309,9 @@ export function parseMerchantCatalogDraftEditResult(
   payload: unknown, storeId: string, offerId: string,
   input: MerchantCatalogDraftEditChange,
 ): MerchantCatalogDraftEditResult {
-  const value = ownerRecord(payload);
+  const value = captureJsonRecord(payload);
   const offer = parseOffer(value?.offer, storeId);
-  if (!value || !exactOwnerKeys(value, ["offer", "replay"]) || typeof value.replay !== "boolean" || !offer) {
+  if (!value || !exactJsonKeys(value, ["offer", "replay"]) || typeof value.replay !== "boolean" || !offer) {
     throw new DshPublicError(502, "OPERATION_RESULT_UNKNOWN");
   }
   const command = captureDraftEdit(input);
@@ -350,9 +350,9 @@ export type MerchantInventorySummary = Readonly<{
 export function parseMerchantInventorySummary(
   payload: unknown, actorId: string, storeId: string,
 ): MerchantInventorySummary {
-  const value = ownerRecord(payload);
+  const value = captureJsonRecord(payload);
   const counts = ["totalOffers", "publishedOffers", "availableOffers", "unavailableOffers", "stockoutOffers"];
-  if (!value || !exactOwnerKeys(value, ["actorId", "storeId", ...counts]) ||
+  if (!value || !exactJsonKeys(value, ["actorId", "storeId", ...counts]) ||
     !isIdentityActorId(actorId) || !isPublicId(storeId) ||
     value.actorId !== actorId || value.storeId !== storeId ||
     !counts.every(name => typeof value[name] === "number" &&
@@ -410,8 +410,8 @@ function validHistoryTime(value: unknown): boolean {
   return Number.isFinite(stamp) && new Date(stamp).toISOString().slice(0, 19) === value.slice(0, 19);
 }
 function parseHistoryEntry(value: unknown): MerchantCatalogDraftHistoryEntry | undefined {
-  const v = ownerRecord(value);
-  if (!v || !exactOwnerKeys(v, ["version", "previousPriceYer", "priceYer", "previousStockUnits", "stockUnits", "committedAt"]) ||
+  const v = captureJsonRecord(value);
+  if (!v || !exactJsonKeys(v, ["version", "previousPriceYer", "priceYer", "previousStockUnits", "stockUnits", "committedAt"]) ||
     typeof v.version !== "number" || !Number.isSafeInteger(v.version) || v.version < 2 ||
     !validHistoryMoney(v.previousPriceYer, false) || !validHistoryMoney(v.priceYer, true) ||
     !validHistoryStock(v.previousStockUnits) || !validHistoryStock(v.stockUnits) || !validHistoryTime(v.committedAt)) return;
@@ -425,14 +425,14 @@ function validHistoryScope(actorId: string, storeId: string, offerId: string, li
 export function parseMerchantCatalogDraftHistory(
   payload: unknown, actorId: string, storeId: string, offerId: string, limit = 20, beforeVersion?: string,
 ): MerchantCatalogDraftHistoryPage {
-  const v = ownerRecord(payload);
+  const v = captureJsonRecord(payload);
   if (!validHistoryScope(actorId, storeId, offerId, limit, beforeVersion) || !v ||
-    !exactOwnerKeys(v, Object.hasOwn(v, "nextBeforeVersion") ? ["actorId", "storeId", "offerId", "entries", "nextBeforeVersion"] :
+    !exactJsonKeys(v, Object.hasOwn(v, "nextBeforeVersion") ? ["actorId", "storeId", "offerId", "entries", "nextBeforeVersion"] :
       ["actorId", "storeId", "offerId", "entries"]) ||
     v.actorId !== actorId || v.storeId !== storeId || v.offerId !== offerId) {
     throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
   }
-  const rows = ownerList(v.entries, limit);
+  const rows = captureJsonArray(v.entries, limit);
   if (!rows) throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
   const entries: MerchantCatalogDraftHistoryEntry[] = [];
   let previous = beforeVersion === undefined ? Infinity : Number(beforeVersion);
@@ -452,7 +452,7 @@ export async function readMerchantCatalogDraftHistory(
   origin: string, storeId: string, offerId: string, actorId: string, bearer: string,
   options: { limit?: number; beforeVersion?: string; signal?: AbortSignal } = {},
 ): Promise<MerchantCatalogDraftHistoryPage> {
-  const fields = ownerRecord(options);
+  const fields = captureJsonRecord(options);
   if (!fields || Object.keys(fields).some(key => !["limit", "beforeVersion", "signal"].includes(key))) {
     throw new DshPublicError(400, "INVALID_REQUEST");
   }
@@ -472,8 +472,8 @@ export async function readMerchantCatalogDraftHistory(
 export type MerchantSharedOfferChange = MerchantCatalogDraftChange & Readonly<{ variantId: string }>;
 
 function captureSharedOffer(input: unknown): MerchantSharedOfferChange | undefined {
-  const value = ownerRecord(input);
-  if (!value || !exactOwnerKeys(value, [...draftKeys, "variantId"]) ||
+  const value = captureJsonRecord(input);
+  if (!value || !exactJsonKeys(value, [...draftKeys, "variantId"]) ||
     !isPublicId(value.variantId) || !catalogText(value.name, 160)) return;
   const draft = draftFields(value);
   if (!draft) return;
@@ -487,10 +487,10 @@ export function prepareMerchantSharedOffer(input: MerchantSharedOfferChange): Me
 }
 
 export function parseMerchantSharedOfferResult(payload: unknown, storeId: string, input: MerchantSharedOfferChange): MerchantCatalogDraftResult {
-  const value = ownerRecord(payload);
+  const value = captureJsonRecord(payload);
   const command = captureSharedOffer(input);
   const offer = parseOffer(value?.offer, storeId);
-  if (!command || !value || !exactOwnerKeys(value, ["offer", "replay"]) || typeof value.replay !== "boolean" ||
+  if (!command || !value || !exactJsonKeys(value, ["offer", "replay"]) || typeof value.replay !== "boolean" ||
     !offer || offer.productScope !== "SHARED" || !isPublicId(offer.productId) || offer.variantId !== command.variantId ||
     offer.name !== command.name || offer.priceYer !== command.priceYer || offer.stockUnits !== command.stockUnits ||
     offer.draftVersion !== 1 || offer.published || offer.available ||

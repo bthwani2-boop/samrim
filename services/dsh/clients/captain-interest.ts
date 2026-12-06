@@ -1,3 +1,4 @@
+import { captureJsonArray, captureJsonRecord, exactJsonKeys } from "@bthwani/http-json";
 import type { BrowserIdentitySession } from "@bthwani/identity";
 import {
   anonymousOwnerEndpoint,
@@ -5,7 +6,6 @@ import {
   readBoundedOwnerJSON, utf8Within,
 } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
-import { exactOwnerKeys, ownerList, ownerRecord } from "./owner-data.ts";
 import { createBrowserDshAccess, privateOwnerRequest } from "./private-owner-request.ts";
 
 export const captainVehicleTypes = ["MOTORCYCLE", "ELECTRIC", "BICYCLE", "NONE"] as const;
@@ -84,7 +84,7 @@ function validInterestFields(value: Record<string, unknown>, owner: boolean): bo
     (value.experienced && validText(details, 1, 200));
 }
 function commandBody(input: unknown): string | null {
-  const command = ownerRecord(input, submissionRequired, submissionOptional);
+  const command = captureJsonRecord(input, submissionRequired, submissionOptional);
   return command && validInterestFields(command, false) ? JSON.stringify(command) : null;
 }
 
@@ -92,7 +92,7 @@ export function validCaptainInterest(input: unknown): input is CaptainInterestIn
   return commandBody(input) !== null;
 }
 function interestSnapshot(input: unknown): OperatorCaptainInterest | undefined {
-  const value = ownerRecord(input, ownerRequired, submissionOptional);
+  const value = captureJsonRecord(input, ownerRequired, submissionOptional);
   if (!value || !positiveId(value.id) || typeof value.contacted !== "boolean" ||
     !isDateTime(value.createdAt) || !validInterestFields(value, true)) return undefined;
   return { ...value } as unknown as OperatorCaptainInterest;
@@ -127,10 +127,10 @@ export async function submitCaptainInterest(
     let document: unknown;
     try { document = await readBoundedOwnerJSON(response, 128, 256, signal, "private-json"); }
     catch { throw malformed(); }
-    const receipt = ownerRecord(document);
+    const receipt = captureJsonRecord(document);
     if (!receipt || signal?.aborted) throw malformed();
-    if (response.status === 202 && exactOwnerKeys(receipt, ["received"]) && receipt.received === true) return;
-    if (exactOwnerKeys(receipt, ["error"])) {
+    if (response.status === 202 && exactJsonKeys(receipt, ["received"]) && receipt.received === true) return;
+    if (exactJsonKeys(receipt, ["error"])) {
       if (response.status === 400 && receipt.error === "INVALID_REQUEST") throw new DshPublicError(400, "INVALID_REQUEST");
       if (response.status === 429 && receipt.error === "RATE_LIMITED") throw new DshPublicError(429, "RATE_LIMITED");
     }
@@ -140,7 +140,7 @@ export async function submitCaptainInterest(
 
 /** Canonical owner query admission, shared by transport and direct UI consumers. */
 export function captainInterestFilterQuery(options: OperatorCaptainInterestFilter = {}): URLSearchParams | null {
-  const filter = ownerRecord(options, [], ["before", "city", "vehicle", "contacted", "limit"]);
+  const filter = captureJsonRecord(options, [], ["before", "city", "vehicle", "contacted", "limit"]);
   if (!filter) return null;
   const { before, city, vehicle, contacted } = filter;
   const limit = filter.limit ?? 20;
@@ -161,7 +161,7 @@ export function captainInterestFilterQuery(options: OperatorCaptainInterestFilte
 
 
 function prepareInterestPage(options: OperatorCaptainInterestFilter) {
-  const fields = ownerRecord(options, [], ["before", "city", "vehicle", "contacted", "limit"]);
+  const fields = captureJsonRecord(options, [], ["before", "city", "vehicle", "contacted", "limit"]);
   if (!fields) throw new DshPublicError(400, "INVALID_REQUEST");
   const filter = { ...fields } as OperatorCaptainInterestFilter;
   const { before, city, vehicle, contacted } = filter;
@@ -172,8 +172,8 @@ function prepareInterestPage(options: OperatorCaptainInterestFilter) {
   return { operation, path: dshOperations[operation].path + "?" + query.toString(), limit: pageOverheadBytes + limit * rowBytes,
     admit(document: unknown): OperatorCaptainInterestPage {
       const invalid = () => new DshPublicError(502, "OWNER_RESPONSE_INVALID");
-      const page = ownerRecord(document, ["items"], ["nextCursor"]);
-      const rows = ownerList(page?.items, limit);
+      const page = captureJsonRecord(document, ["items"], ["nextCursor"]);
+      const rows = captureJsonArray(page?.items, limit);
       if (!page || !rows) throw invalid();
       const items: OperatorCaptainInterest[] = [];
       let previous = before;
@@ -209,7 +209,7 @@ function prepareInterestContact(id: number) {
 export async function listOperatorCaptainInterest(
   baseUrl: string, bearer: string, options: OperatorCaptainInterestFilter & { signal?: AbortSignal } = {},
 ): Promise<OperatorCaptainInterestPage> {
-  const fields = ownerRecord(options, [], ["before", "city", "vehicle", "contacted", "limit", "signal"]);
+  const fields = captureJsonRecord(options, [], ["before", "city", "vehicle", "contacted", "limit", "signal"]);
   if (!fields) throw new DshPublicError(400, "INVALID_REQUEST");
   const { signal, ...filter } = fields;
   if (signal !== undefined && !(signal instanceof AbortSignal)) throw new DshPublicError(400, "INVALID_REQUEST");

@@ -1,9 +1,10 @@
 import { isPublicId } from "@bthwani/dsh";
+import { captureJsonRecord } from "@bthwani/http-json";
 import { type AgreementTerms, agreementInteger, agreementMember, agreementTermsFrom } from "./agreement-terms.ts";
 import { WltReadError } from "./errors.ts";
 import { wltOperations } from "./generated/wlt-operations.ts";
 import { readOwner } from "./transport.ts";
-import { exactRecord, fundingIdValid } from "./validation.ts";
+import { fundingIdValid } from "./validation.ts";
 
 const relations = ["MARKETPLACE", "DIRECT"] as const;
 const states = ["AWAITING_MERCHANT_CONSENT", "AWAITING_FINANCE_REVIEW", "DECLINED",
@@ -24,7 +25,8 @@ const proposalFields = [
 ] as const;
 
 function proposalFrom(value: unknown): Proposal {
-  const fields = exactRecord(value, proposalFields);
+  const fields = captureJsonRecord(value, proposalFields);
+  if (!fields) throw new WltReadError(502);
   const { version, operationId, storeRelation, currency, reviewState } = fields;
   if (!agreementInteger(version, 1, Number.MAX_SAFE_INTEGER) || !fundingIdValid(operationId) ||
     !agreementMember(storeRelation, relations) || currency !== "YER" ||
@@ -33,8 +35,8 @@ function proposalFrom(value: unknown): Proposal {
 }
 
 export function parseCommercialAgreementReview(value: unknown, storeId: string): CommercialAgreementReview {
-  const data = exactRecord(value, ["storeId", "proposal"]);
-  if (!isPublicId(storeId) || data.storeId !== storeId) throw new WltReadError(502);
+  const data = captureJsonRecord(value, ["storeId", "proposal"]);
+  if (!data || !isPublicId(storeId) || data.storeId !== storeId) throw new WltReadError(502);
   return { storeId, proposal: data.proposal === null ? null : proposalFrom(data.proposal) };
 }
 

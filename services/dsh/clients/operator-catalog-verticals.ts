@@ -1,8 +1,8 @@
+import { captureJsonRecord, exactJsonKeys } from "@bthwani/http-json";
 import { isIdentityActorId } from "@bthwani/identity";
 import { DshPublicError, isDshOperationId, isPublicId } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { catalogPageItems, catalogText } from "./operator-catalog-admission.ts";
-import { exactOwnerKeys, ownerRecord } from "./owner-data.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
 
 export interface CatalogVertical { id: string; active: boolean; version: number }
@@ -11,21 +11,21 @@ export interface CatalogVerticalChange { operationId: string; expectedVersion: n
 export interface CatalogVerticalReceipt { actorId: string; operationId: string; vertical: CatalogVertical; replay: boolean }
 
 function parseVertical(value: unknown): CatalogVertical | undefined {
-  const item = ownerRecord(value);
-  if (!item || !exactOwnerKeys(item, ["id", "active", "version"]) || !isPublicId(item.id) ||
+  const item = captureJsonRecord(value);
+  if (!item || !exactJsonKeys(item, ["id", "active", "version"]) || !isPublicId(item.id) ||
     typeof item.active !== "boolean" || typeof item.version !== "number" || !Number.isSafeInteger(item.version) || item.version < 1) return;
   return { id: item.id, active: item.active, version: item.version };
 }
 export function parseCatalogVerticalPage(value: unknown, actor: string, after = ""): CatalogVerticalPage | undefined {
-  const v = ownerRecord(value);
+  const v = captureJsonRecord(value);
   if (!isIdentityActorId(actor) || (after !== "" && !isPublicId(after)) ||
-      !v || !exactOwnerKeys(v, Object.hasOwn(v, "nextCursor") ? ["actorId", "items", "nextCursor"] : ["actorId", "items"]) || v.actorId !== actor) return;
+      !v || !exactJsonKeys(v, Object.hasOwn(v, "nextCursor") ? ["actorId", "items", "nextCursor"] : ["actorId", "items"]) || v.actorId !== actor) return;
   const page = catalogPageItems(v, after, parseVertical);
   return page && { actorId: actor, ...page };
 }
 export function prepareCatalogVerticalChange(id: string, input: unknown): CatalogVerticalChange | undefined {
-  const v = ownerRecord(input);
-  if (!isPublicId(id) || !v || !exactOwnerKeys(v, ["operationId", "expectedVersion", "active", "reason"]) ||
+  const v = captureJsonRecord(input);
+  if (!isPublicId(id) || !v || !exactJsonKeys(v, ["operationId", "expectedVersion", "active", "reason"]) ||
       !isDshOperationId(v.operationId) ||
       typeof v.expectedVersion !== "number" || !Number.isSafeInteger(v.expectedVersion) || v.expectedVersion < 0 ||
       v.expectedVersion >= Number.MAX_SAFE_INTEGER || typeof v.active !== "boolean" ||
@@ -34,9 +34,9 @@ export function prepareCatalogVerticalChange(id: string, input: unknown): Catalo
 }
 export function parseCatalogVerticalReceipt(value: unknown, actor: string, id: string, input: CatalogVerticalChange): CatalogVerticalReceipt | undefined {
   const change = prepareCatalogVerticalChange(id, input);
-  const raw = ownerRecord(value);
+  const raw = captureJsonRecord(value);
   const vertical = parseVertical(raw?.vertical);
-  if (!isIdentityActorId(actor) || !change || !raw || !exactOwnerKeys(raw, ["actorId", "operationId", "vertical", "replay"]) ||
+  if (!isIdentityActorId(actor) || !change || !raw || !exactJsonKeys(raw, ["actorId", "operationId", "vertical", "replay"]) ||
     raw.actorId !== actor || raw.operationId !== change.operationId || typeof raw.replay !== "boolean" ||
     !vertical || vertical.id !== id || vertical.active !== change.active || vertical.version !== change.expectedVersion + 1) return;
   return { actorId: actor, operationId: change.operationId, vertical, replay: raw.replay };

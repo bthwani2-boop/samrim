@@ -1,8 +1,8 @@
+import { captureJsonRecord, exactJsonKeys } from "@bthwani/http-json";
 import { type BrowserIdentitySession, IdentityClientError, isIdentityActorId, isIdentityCredential } from "@bthwani/identity";
 /** DSH current standing is separate from the Identity Captain role. */
 import { DshPublicError } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
-import { exactOwnerKeys, ownerRecord } from "./owner-data.ts";
 import { createBrowserDshAccess, privateOwnerRequest } from "./private-owner-request.ts";
 
 export interface CaptainStanding {
@@ -44,8 +44,8 @@ export function captainStandingVersionValid(status: string, version: unknown): v
 
 function standingFrom(value: unknown, actorId: string, invalidCode: string): CurrentStanding {
   const invalid = () => new CaptainStandingError(502, invalidCode);
-  const record = ownerRecord(value);
-  if (!isIdentityActorId(actorId) || !record || !exactOwnerKeys(record, ["actorId", "status", "version"])) throw invalid();
+  const record = captureJsonRecord(value);
+  if (!isIdentityActorId(actorId) || !record || !exactJsonKeys(record, ["actorId", "status", "version"])) throw invalid();
   const { actorId: actualActor, status, version } = record;
   if (actualActor !== actorId || (status !== "PENDING" && status !== "APPROVED") ||
     !captainStandingVersionValid(status, version)) throw invalid();

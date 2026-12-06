@@ -1,7 +1,7 @@
+import { captureJsonArray, captureJsonRecord, exactJsonKeys } from "@bthwani/http-json";
 import { isIdentityActorId, isIdentityCredential } from "@bthwani/identity";
 import { DshPublicError, isIsolatedDshOrigin, isPublicId } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
-import { exactOwnerKeys, ownerList, ownerRecord } from "./owner-data.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
 
 export type CustomerCartDirectoryEntry = Readonly<{
@@ -28,8 +28,8 @@ function invalid(): never {
 }
 
 function admitEntry(raw: unknown, previous: string): CustomerCartDirectoryEntry {
-  const value = ownerRecord(raw);
-  if (!value || !exactOwnerKeys(value, ["storeId", "storeName", "version", "lineCount"])) return invalid();
+  const value = captureJsonRecord(raw);
+  if (!value || !exactJsonKeys(value, ["storeId", "storeName", "version", "lineCount"])) return invalid();
   const { storeId: id, storeName, version, lineCount } = value;
   if (!isPublicId(id) || id <= previous || typeof storeName !== "string" ||
       [...storeName].length > 120 || /\p{Cs}/u.test(storeName) ||
@@ -38,12 +38,12 @@ function admitEntry(raw: unknown, previous: string): CustomerCartDirectoryEntry 
 }
 
 export function parseCustomerCartDirectory(raw: unknown, actor: string, after = ""): CustomerCartDirectory {
-  const value = ownerRecord(raw);
+  const value = captureJsonRecord(raw);
   if (!isIdentityActorId(actor) || (after !== "" && !isPublicId(after)) || !value) return invalid();
   const hasCursor = Object.hasOwn(value, "nextCursor");
-  if (!exactOwnerKeys(value, hasCursor ? ["actorId", "carts", "nextCursor"] : ["actorId", "carts"]) ||
+  if (!exactJsonKeys(value, hasCursor ? ["actorId", "carts", "nextCursor"] : ["actorId", "carts"]) ||
       value.actorId !== actor) return invalid();
-  const rows = ownerList(value.carts, pageLimit);
+  const rows = captureJsonArray(value.carts, pageLimit);
   if (!rows) return invalid();
   const carts: CustomerCartDirectoryEntry[] = [];
   let previous = after;

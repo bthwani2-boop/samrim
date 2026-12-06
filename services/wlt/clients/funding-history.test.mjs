@@ -296,3 +296,12 @@ test("refresh admits newly posted reversals without mutating their original", ()
   assert.throws(() => reconcileFundingHistory(next, previous, true), { status: 502 });
   assert.throws(() => reconcileFundingHistory(next, page([{ ...reversal, amountYer: "1" }, { ...original, amountYer: "1" }]), true), { status: 502 });
 });
+
+test("financial projections reject non-JSON prototypes even with exact own fields", () => {
+  const balance = { actorId: "customer-one", currency: "YER", balanceYer: "10", availableYer: "5" };
+  const foreign = Object.assign(Object.create({ inherited: true }), balance);
+  const exoticItems = Object.setPrototypeOf([older], Object.create(Array.prototype));
+  assert.throws(() => parseCustomerWalletBalance(foreign), { status: 502 });
+  assert.throws(() => parseFundingHistory(page(exoticItems)), { status: 502 });
+  assert.deepEqual(parseCustomerWalletBalance(Object.assign(Object.create(null), balance)), balance);
+});

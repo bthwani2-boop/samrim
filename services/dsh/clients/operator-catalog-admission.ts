@@ -1,5 +1,5 @@
+import { captureJsonArray } from "@bthwani/http-json";
 import { isPublicId } from "./client-core.ts";
-import { ownerList } from "./owner-data.ts";
 
 const catalogPageLimit = 20;
 
@@ -13,7 +13,7 @@ export function catalogText(value: unknown, maximum: number): value is string {
 export function catalogPageItems<T extends { id: string }>(
   page: Record<string, unknown>, after: string, parse: (value: unknown) => T | undefined,
 ): { items: T[]; nextCursor?: string } | undefined {
-  const raw = ownerList(page.items, catalogPageLimit);
+  const raw = captureJsonArray(page.items, catalogPageLimit);
   if (!raw) return;
   const items: T[] = [];
   let previous = after;

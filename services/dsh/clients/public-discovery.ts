@@ -1,10 +1,10 @@
+import { captureJsonArray, captureJsonRecord } from "@bthwani/http-json";
 /**
  * Contract-bound DSH public discovery reads. No Store, price or financial writers.
  * Public wire format: paths/stores.yaml and paths/offers.yaml in the DSH OpenAPI owner.
  */
-import { anonymousOwnerEndpoint, configuredOrigin, consumeOwnerResponse, DshPublicError, fetchOwnerHeaders, isPublicId, readBoundedOwnerJSON, trimOwnerWhitespace, isDshOpaqueCursor } from "./client-core.ts";
+import { anonymousOwnerEndpoint, configuredOrigin, consumeOwnerResponse, DshPublicError, fetchOwnerHeaders, isDshOpaqueCursor, isPublicId, readBoundedOwnerJSON, trimOwnerWhitespace } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
-import { ownerList, ownerRecord } from "./owner-data.ts";
 
 const orderabilityStates = ["OPEN_FOR_ORDERS", "CLOSED_BY_SCHEDULE", "PAUSED", "OPERATIONALLY_UNAVAILABLE"] as const;
 export interface PublicVertical {
@@ -164,7 +164,7 @@ async function ownerRead(url: URL, kind: PublicReadKind, signal?: AbortSignal): 
       let code = "OWNER_READ_FAILED";
       if (codes.length !== 0) {
         try {
-          const body = ownerRecord(await readBoundedOwnerJSON(response, 4096, undefined, signal, "private-json"), ["error"]);
+          const body = captureJsonRecord(await readBoundedOwnerJSON(response, 4096, undefined, signal, "private-json"), ["error"]);
           if (body && typeof body.error === "string" && codes.includes(body.error)) {
             code = body.error;
           }
@@ -196,24 +196,24 @@ function isStore(value: unknown): value is PublicStore {
   return isStoreDetail(value, false);
 }
 function isStoreDetail(value: unknown, includeProfile: boolean): value is PublicStoreDetail {
-  const v = ownerRecord(value, ["id", "name", "cityId", "verticalId", "orderabilityStatus", "orderingAvailable"], includeProfile ? ["description"] : []);
+  const v = captureJsonRecord(value, ["id", "name", "cityId", "verticalId", "orderabilityStatus", "orderingAvailable"], includeProfile ? ["description"] : []);
   return v !== undefined && (!Object.hasOwn(v, "description") || isPublicName(v.description, 1000)) &&
     isPublicId(v.id) && isPublicName(v.name, 120) && isPublicId(v.cityId) &&
     isPublicId(v.verticalId) && isOrderability(v.orderabilityStatus) && v.orderingAvailable === false;
 }
 function isVertical(value: unknown): value is PublicVertical {
-  const v = ownerRecord(value, ["id", "storeCount"]);
+  const v = captureJsonRecord(value, ["id", "storeCount"]);
   return v !== undefined && isPublicId(v.id) &&
     typeof v.storeCount === "number" && Number.isSafeInteger(v.storeCount) && v.storeCount >= 1;
 }
 function isOffer(value: unknown): value is PublicOffer {
-  const v = ownerRecord(value, ["id", "storeId", "name", "variantId", "priceYer", "available"]);
+  const v = captureJsonRecord(value, ["id", "storeId", "name", "variantId", "priceYer", "available"]);
   return v !== undefined &&
     isPublicId(v.id) && isPublicId(v.storeId) && isPublicName(v.name, 160) &&
     isPublicId(v.variantId) && isPublicOfferPriceYer(v.priceYer) && v.available === true;
 }
 function isMarketplaceOffer(value: unknown): value is MarketplaceOffer {
-  const v = ownerRecord(value, ["offer", "storeName", "cityId", "verticalId"]);
+  const v = captureJsonRecord(value, ["offer", "storeName", "cityId", "verticalId"]);
   return v !== undefined &&
     isOffer(v.offer) && isPublicName(v.storeName, 120) && isPublicId(v.cityId) && isPublicId(v.verticalId);
 }
@@ -221,9 +221,9 @@ function readPage<T>(
   value: unknown, options: Paging, validate: (v: unknown) => v is T,
   identity: (item: T) => string, inScope: (item: T) => boolean = () => true,
 ): PublicPage<T> {
-  const page = ownerRecord(value, ["items", "revision"], ["nextCursor"]);
+  const page = captureJsonRecord(value, ["items", "revision"], ["nextCursor"]);
   const limit = options.limit ?? 20;
-  const rows = ownerList(page?.items, limit);
+  const rows = captureJsonArray(page?.items, limit);
   if (!page || !rows ||
       typeof page.revision !== "number" || !Number.isSafeInteger(page.revision) || page.revision < 0) {
     throw invalidReceipt();
@@ -388,7 +388,7 @@ export async function estimatePublicOffer(
   const path = dshOperations.estimatePublicOffer.path.replace("{id}", storeId).replace("{offerId}", offerId);
   const url = anonymousOwnerEndpoint(baseUrl, path);
   url.searchParams.set("quantity", String(quantity));
-  const v = ownerRecord(await ownerRead(url, "estimate", signal), ["storeId", "offerId", "variantId", "quantity", "unitYer", "subtotalYer"]);
+  const v = captureJsonRecord(await ownerRead(url, "estimate", signal), ["storeId", "offerId", "variantId", "quantity", "unitYer", "subtotalYer"]);
   if (!v ||
     v.storeId !== storeId || v.offerId !== offerId || !isPublicId(v.variantId) || v.quantity !== quantity ||
     typeof v.unitYer !== "string" || typeof v.subtotalYer !== "string" ||

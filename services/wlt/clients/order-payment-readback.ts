@@ -1,9 +1,10 @@
 import { isPublicId } from "@bthwani/dsh";
+import { captureJsonRecord } from "@bthwani/http-json";
 import { isIdentityActorId } from "@bthwani/identity";
 import { WltReadError } from "./errors.ts";
 import { wltOperations } from "./generated/wlt-operations.ts";
 import { readOwner } from "./transport.ts";
-import { exactRecord, fundingIdValid, int64YerValid } from "./validation.ts";
+import { fundingIdValid, int64YerValid } from "./validation.ts";
 
 export type OrderPaymentAllocation = {
   storeId: string;
@@ -21,8 +22,9 @@ export type CustomerOrderPaymentReadback = {
 };
 
 function allocationFrom(value: unknown): OrderPaymentAllocation {
-  const { storeId, method, totalYer, walletYer, cashYer, currency, state } =
-    exactRecord(value, ["storeId", "method", "totalYer", "walletYer", "cashYer", "currency", "state"]);
+  const fields = captureJsonRecord(value, ["storeId", "method", "totalYer", "walletYer", "cashYer", "currency", "state"]);
+  if (!fields) throw new WltReadError(502);
+  const { storeId, method, totalYer, walletYer, cashYer, currency, state } = fields;
   if (!isPublicId(storeId) ||
       currency !== "YER" || (state !== "ALLOCATED" && state !== "RELEASED") ||
       !int64YerValid(totalYer, true) || !int64YerValid(walletYer, false) || !int64YerValid(cashYer, false)) {
@@ -36,8 +38,8 @@ function allocationFrom(value: unknown): OrderPaymentAllocation {
 }
 
 export function parseCustomerOrderPaymentReadback(value: unknown, actorId: string, checkoutId: string): CustomerOrderPaymentReadback {
-  const fields = exactRecord(value, ["actorId", "checkoutId", "allocation"]);
-  if (!isIdentityActorId(actorId) || !fundingIdValid(checkoutId) ||
+  const fields = captureJsonRecord(value, ["actorId", "checkoutId", "allocation"]);
+  if (!fields || !isIdentityActorId(actorId) || !fundingIdValid(checkoutId) ||
       fields.actorId !== actorId || fields.checkoutId !== checkoutId) throw new WltReadError(502);
   return { actorId, checkoutId, allocation: fields.allocation === null ? null : allocationFrom(fields.allocation) };
 }

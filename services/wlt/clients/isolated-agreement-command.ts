@@ -1,4 +1,5 @@
 import { isPublicId } from "@bthwani/dsh";
+import { captureJsonRecord } from "@bthwani/http-json";
 import type { BrowserIdentitySession } from "@bthwani/identity";
 import { type AgreementCollector, agreementInteger, agreementMember, agreementTermsFrom, type FulfillmentMode } from "./agreement-terms.ts";
 import { parseCommercialAgreementReview } from "./commercial-agreement.ts";
@@ -6,7 +7,7 @@ import { WltReadError } from "./errors.ts";
 import { wltOperations } from "./generated/wlt-operations.ts";
 import { admitAgreementCommandConnection } from "./request-admission.ts";
 import { commonOwnerRejectionCode, createBrowserFinancialAccess, readBrowserOwner, requestIsolatedAgreementCommand } from "./transport.ts";
-import { exactRecord, fundingIdValid } from "./validation.ts";
+import { fundingIdValid } from "./validation.ts";
 
 type MerchantDecision = "ACCEPTED" | "DECLINED";
 type FinanceDecision = "FINANCE_APPROVED" | "FINANCE_REJECTED";
@@ -85,7 +86,8 @@ function admitDecisionTerms<D extends Decision>(fields: Record<string, unknown>,
 
 function admitDecision<D extends Decision>(input: unknown, choices: readonly D[]): AgreementDecisionInput<D> {
   try {
-    const fields = exactRecord(input, [...decisionFields, "operationId"]);
+    const fields = captureJsonRecord(input, [...decisionFields, "operationId"]);
+    if (!fields) throw new WltDecisionError("NOT_SENT", 400);
     const terms = admitDecisionTerms(fields, choices);
     const { operationId } = fields;
     if (!fundingIdValid(operationId)) throw new WltDecisionError("NOT_SENT", 400);
@@ -99,7 +101,9 @@ function admitDecision<D extends Decision>(input: unknown, choices: readonly D[]
 // fingerprint or resolve the operation ID of an interrupted command.
 export function prepareMerchantAgreementDecisionDraft(input: unknown): Omit<AgreementDecisionInput<MerchantDecision>, "operationId"> {
   try {
-    return admitDecisionTerms(exactRecord(input, decisionFields), ["ACCEPTED", "DECLINED"]);
+    const fields = captureJsonRecord(input, decisionFields);
+    if (!fields) throw new WltDecisionError("NOT_SENT", 400);
+    return admitDecisionTerms(fields, ["ACCEPTED", "DECLINED"]);
   } catch {
     throw new WltDecisionError("NOT_SENT", 400);
   }
@@ -111,11 +115,12 @@ export function prepareMerchantAgreementDecision(input: unknown): AgreementDecis
 
 export function prepareFinanceAgreementProposal(input: unknown): AgreementProposalInput {
   try {
-    const fields = exactRecord(
+    const fields = captureJsonRecord(
       input,
       ["expectedVersion", "operationId", "feeModel", "collector", "fulfillmentModes", "proposedEffectiveAt", "reason"],
       ["commissionBasisPoints", "subscriptionAmountYer", "subscriptionPeriodDays"],
     );
+    if (!fields) throw new WltProposalError("NOT_SENT", 400);
     const { expectedVersion, operationId, reason } = fields;
     if (!agreementInteger(expectedVersion, 0, Number.MAX_SAFE_INTEGER - 1) ||
       !fundingIdValid(operationId) || !validReason(reason)) throw new WltProposalError("NOT_SENT", 400);
@@ -165,7 +170,7 @@ async function submit<T extends Omit<AgreementReceipt, "state">>(
       return confirmReceipt(value, expected);
     } else {
       const code = status === 409 ? conflict : commonOwnerRejectionCode(status);
-      if (code && exactRecord(value, ["error"]).error === code) {
+      if (code && captureJsonRecord(value, ["error"])?.error === code) {
         throw new ErrorType("REJECTED", status);
       }
     }
@@ -176,8 +181,8 @@ async function submit<T extends Omit<AgreementReceipt, "state">>(
 }
 
 function confirmReceipt<T extends Omit<AgreementReceipt, "state">>(value: unknown, expected: T): Readonly<T & Pick<AgreementReceipt, "state">> {
-  const receipt = exactRecord(value, [...Object.keys(expected), "state"]);
-  if (!Object.entries(expected).every(([key, field]) => receipt[key] === field) ||
+  const receipt = captureJsonRecord(value, [...Object.keys(expected), "state"]);
+  if (!receipt || !Object.entries(expected).every(([key, field]) => receipt[key] === field) ||
       (receipt.state !== "RECORDED" && receipt.state !== "REPLAYED")) throw new WltReadError(502);
   return Object.freeze({ ...expected, state: receipt.state });
 }

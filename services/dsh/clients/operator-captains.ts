@@ -1,8 +1,8 @@
+import { captureJsonArray, captureJsonRecord, exactJsonKeys } from "@bthwani/http-json";
 import { type BrowserIdentitySession, isIdentityActorId } from "@bthwani/identity";
 import { captainStandingVersionValid } from "./captain-standing.ts";
-import { DshPublicError, isDshOperationId, isDshOpaqueCursor } from "./client-core.ts";
+import { DshPublicError, isDshOpaqueCursor, isDshOperationId } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
-import { exactOwnerKeys, ownerList, ownerRecord } from "./owner-data.ts";
 import { createBrowserDshAccess, privateOwnerRequest } from "./private-owner-request.ts";
 
 /** DSH owns the exact private Operator Captain review projection. */
@@ -48,8 +48,8 @@ export function isOperatorCaptainCursor(value: unknown, status: CaptainStandingS
   return captainStandingStatuses.includes(status) && captainCursorActor(value, status) !== undefined;
 }
 export function operatorCaptainStandingFrom(value: unknown): OperatorCaptainStanding | undefined {
-  const v = ownerRecord(value);
-  if (!v || !exactOwnerKeys(v, ["actorId", "status", "version"]) ||
+  const v = captureJsonRecord(value);
+  if (!v || !exactJsonKeys(v, ["actorId", "status", "version"]) ||
       !isCaptainStandingActorId(v.actorId) || !captainStandingStatuses.includes(v.status as CaptainStandingStatus) ||
       !captainStandingVersionValid(v.status as CaptainStandingStatus, v.version)) return undefined;
   return { actorId: v.actorId, status: v.status as CaptainStandingStatus, version: v.version };
@@ -70,12 +70,12 @@ function actorIdPrecedes(left: string, right: string): boolean {
 export function operatorCaptainStandingPageFrom(
   value: unknown, status: CaptainStandingStatus, limit: number, cursor?: string,
 ): OperatorCaptainStandingPage | undefined {
-  const page = ownerRecord(value);
+  const page = captureJsonRecord(value);
   if (!page || !captainStandingStatuses.includes(status) ||
       !Number.isSafeInteger(limit) || limit < 1 || limit > 50) return undefined;
   const hasCursor = Object.hasOwn(page, "nextCursor");
-  if (!exactOwnerKeys(page, hasCursor ? ["items", "nextCursor"] : ["items"])) return undefined;
-  const source = ownerList(page.items, limit);
+  if (!exactJsonKeys(page, hasCursor ? ["items", "nextCursor"] : ["items"])) return undefined;
+  const source = captureJsonArray(page.items, limit);
   if (!source) return undefined;
   let previous = cursor === undefined ? undefined : captainCursorActor(cursor, status);
   if (cursor !== undefined && previous === undefined) return undefined;
@@ -101,8 +101,8 @@ export function captainStandingChangeVersionValid(status: unknown, expectedVersi
 }
 
 export function operatorCaptainStandingChangeFrom(value: unknown): OperatorCaptainStandingChange | undefined {
-  const v = ownerRecord(value);
-  if (!v || !exactOwnerKeys(v, ["status", "expectedVersion", "operationId", "reason"]) ||
+  const v = captureJsonRecord(value);
+  if (!v || !exactJsonKeys(v, ["status", "expectedVersion", "operationId", "reason"]) ||
       (v.status !== "APPROVED" && v.status !== "SUSPENDED" && v.status !== "REVOKED") ||
       !captainStandingChangeVersionValid(v.status, v.expectedVersion) ||
       !isDshOperationId(v.operationId) ||

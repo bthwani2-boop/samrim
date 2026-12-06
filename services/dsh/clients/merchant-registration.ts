@@ -1,9 +1,9 @@
+import { captureJsonArray, captureJsonRecord, exactJsonKeys } from "@bthwani/http-json";
 import type { BrowserIdentitySession } from "@bthwani/identity";
 /** DSH-owned Store registration; Identity grants an actor role, not a Store. */
 import { DshPublicError, isDshOperationId, isPublicId, trimOwnerWhitespace } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { type MerchantOwnedStore, merchantOwnedStoreFrom, normalizeMerchantStoreName } from "./merchant-standing.ts";
-import { exactOwnerKeys, ownerList, ownerRecord } from "./owner-data.ts";
 import { createBrowserDshAccess, privateOwnerRequest } from "./private-owner-request.ts";
 
 
@@ -60,12 +60,12 @@ function coordinate(value: unknown, maximum: number): value is number {
 }
 
 export function parseMerchantRegistrationOptions(body: unknown): MerchantRegistrationOptions {
-  const value = ownerRecord(body);
-  if (!value || !exactOwnerKeys(value, ["choices", "verticals"])) {
+  const value = captureJsonRecord(body);
+  if (!value || !exactJsonKeys(value, ["choices", "verticals"])) {
     throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
   }
-  const rows = ownerList(value.choices, 100);
-  const verticals = ownerList(value.verticals, 100);
+  const rows = captureJsonArray(value.choices, 100);
+  const verticals = captureJsonArray(value.verticals, 100);
   if (!rows || !verticals || (rows.length > 0 && verticals.length === 0) ||
       !verticals.every(isPublicId) || new Set(verticals).size !== verticals.length) {
     throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
@@ -73,8 +73,8 @@ export function parseMerchantRegistrationOptions(body: unknown): MerchantRegistr
   const choices: MerchantRegistrationChoice[] = [];
   const used = new Set<string>();
   for (const entry of rows) {
-    const c = ownerRecord(entry);
-    if (!c || !exactOwnerKeys(c, ["cityId", "relation", "policyVersion", "termsVersion", "termsText"]) ||
+    const c = captureJsonRecord(entry);
+    if (!c || !exactJsonKeys(c, ["cityId", "relation", "policyVersion", "termsVersion", "termsText"]) ||
         !isPublicId(c.cityId) || !relation(c.relation) || !positiveVersion(c.policyVersion) ||
         !termsVersion(c.termsVersion) || !validTerms(c.termsText)) {
       throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
@@ -89,19 +89,19 @@ export function parseMerchantRegistrationOptions(body: unknown): MerchantRegistr
 }
 
 export function parseMerchantRegistrationResult(body: unknown): MerchantRegistrationResult {
-  const value = ownerRecord(body);
+  const value = captureJsonRecord(body);
   const store = value && merchantOwnedStoreFrom(value.store);
-  if (!value || !exactOwnerKeys(value, ["store", "replay"]) || typeof value.replay !== "boolean" || !store) {
+  if (!value || !exactJsonKeys(value, ["store", "replay"]) || typeof value.replay !== "boolean" || !store) {
     throw new DshPublicError(502, "OPERATION_RESULT_UNKNOWN");
   }
   return { store, replay: value.replay };
 }
 
 export function parseMerchantRegistrationReceipt(body: unknown, operationId: string): MerchantRegistrationReceipt {
-  const value = ownerRecord(body);
+  const value = captureJsonRecord(body);
   const store = value && merchantOwnedStoreFrom(value.store);
   if (!isDshOperationId(operationId) || !value ||
-    !exactOwnerKeys(value, ["operationId", "store"]) || value.operationId !== operationId || !store) {
+    !exactJsonKeys(value, ["operationId", "store"]) || value.operationId !== operationId || !store) {
     throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
   }
   return { operationId, store };
@@ -111,9 +111,9 @@ export function parseMerchantRegistrationReceipt(body: unknown, operationId: str
  * caller-owned object after an asynchronous boundary.
  */
 function registrationSnapshot(input: unknown): MerchantStoreRegistration | null {
-  const v = ownerRecord(input);
+  const v = captureJsonRecord(input);
   const name = normalizeMerchantStoreName(v?.name);
-  if (!v || !exactOwnerKeys(v, requestKeys) || name === null ||
+  if (!v || !exactJsonKeys(v, requestKeys) || name === null ||
       !isDshOperationId(v.operationId) ||
       !isPublicId(v.cityId) || !isPublicId(v.verticalId) ||
       !relation(v.relation) || !coordinate(v.latitude, 90) || !coordinate(v.longitude, 180) ||
@@ -160,7 +160,7 @@ export function isMerchantRegistrationRejection(status: number, code: unknown): 
 
 // Shared transport validates creation status against replay before returning the body.
 function confirmedRegistration(body: unknown, command: MerchantStoreRegistration) {
-  return confirmMerchantRegistrationResult(body, ownerRecord(body)?.replay === true ? 200 : 201, command);
+  return confirmMerchantRegistrationResult(body, captureJsonRecord(body)?.replay === true ? 200 : 201, command);
 }
 export async function readMerchantRegistrationOptions(origin: string, bearer: string, signal?: AbortSignal) {
   return parseMerchantRegistrationOptions(await privateOwnerRequest(origin, dshOperations.getMerchantStoreRegistrationOptions.path,

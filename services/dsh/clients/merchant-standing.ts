@@ -1,8 +1,8 @@
+import { captureJsonArray, captureJsonRecord, exactJsonKeys } from "@bthwani/http-json";
 import { type BrowserIdentitySession, isIdentityActorId, isIdentityCredential } from "@bthwani/identity";
 /** DSH-owned Merchant Store standing. A projection never grants authority. */
 import { DshPublicError, isPublicId, trimOwnerWhitespace } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
-import { exactOwnerKeys, ownerList, ownerRecord } from "./owner-data.ts";
 import { createBrowserDshAccess, privateOwnerRequest } from "./private-owner-request.ts";
 
 
@@ -42,8 +42,8 @@ export function normalizeMerchantStoreName(value: unknown): string | null {
 
 /** One exact Store row projection for standing, registration and recovery. */
 export function merchantOwnedStoreFrom(value: unknown): MerchantOwnedStore | null {
-  const store = ownerRecord(value);
-  if (!store || !exactOwnerKeys(store, ["id", "name", "relation", "published"]) ||
+  const store = captureJsonRecord(value);
+  if (!store || !exactJsonKeys(store, ["id", "name", "relation", "published"]) ||
       !isPublicId(store.id) || typeof store.name !== "string" ||
       normalizeMerchantStoreName(store.name) === null || Array.from(store.name).length > 120 ||
       (store.relation !== "MARKETPLACE" && store.relation !== "DIRECT") ||
@@ -56,11 +56,11 @@ function invalidStanding(): MerchantStandingError {
 }
 
 export function standingFrom(body: unknown): MerchantDSHStanding {
-  const value = ownerRecord(body);
-  if (!value || !exactOwnerKeys(value, ["actorId", "stores"]) || !isIdentityActorId(value.actorId)) {
+  const value = captureJsonRecord(body);
+  if (!value || !exactJsonKeys(value, ["actorId", "stores"]) || !isIdentityActorId(value.actorId)) {
     throw invalidStanding();
   }
-  const rows = ownerList(value.stores, maxStores);
+  const rows = captureJsonArray(value.stores, maxStores);
   if (!rows) throw invalidStanding();
   const stores: MerchantOwnedStore[] = [];
   const ids = new Set<string>();

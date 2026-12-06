@@ -1,8 +1,8 @@
+import { captureJsonArray, captureJsonRecord, exactJsonKeys } from "@bthwani/http-json";
 import { isIdentityActorId, isIdentityCredential } from "@bthwani/identity";
 /** DSH owns Customer Cart drafts; neither the SDK nor UI can author price or Order truth. */
 import { DshPublicError, isDshOperationId, isIsolatedDshOrigin, isPublicId } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
-import { exactOwnerKeys, ownerList, ownerRecord } from "./owner-data.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
 
 export interface CustomerCartLine {
@@ -69,19 +69,19 @@ const maxOwnerYER = 9223372036854775807n;
 const ownerError = () => new DshCartError(502, "OWNER_RESPONSE_INVALID");
 
 function cartFrom(value: unknown, expectedStore: string, expectedActor: string): CustomerCart {
-  const cart = ownerRecord(value);
+  const cart = captureJsonRecord(value);
   if (!cart) throw ownerError();
-  if (!exactOwnerKeys(cart, ["actorId", "storeId", "version", "lines"]) ||
+  if (!exactJsonKeys(cart, ["actorId", "storeId", "version", "lines"]) ||
     cart.actorId !== expectedActor || !isIdentityActorId(expectedActor) || cart.storeId !== expectedStore || !isPublicId(expectedStore) ||
     !Number.isSafeInteger(cart.version) || (cart.version as number) < 0) throw ownerError();
-  const rawLines = ownerList(cart.lines, 20);
+  const rawLines = captureJsonArray(cart.lines, 20);
   if (!rawLines || (cart.version === 0 && rawLines.length !== 0)) throw ownerError();
   const ids = new Set<string>();
   const lines: CustomerCartLine[] = [];
   for (const raw of rawLines) {
-    const line = ownerRecord(raw);
+    const line = captureJsonRecord(raw);
     if (!line) throw ownerError();
-    if (!exactOwnerKeys(line, ["offerId", "variantId", "name", "quantity", "previewUnitYer", "previewAvailable"]) ||
+    if (!exactJsonKeys(line, ["offerId", "variantId", "name", "quantity", "previewUnitYer", "previewAvailable"]) ||
       !isPublicId(line.offerId) ||
       !isPublicId(line.variantId) ||
       typeof line.name !== "string" || line.name.trim().length === 0 ||
@@ -99,10 +99,10 @@ function cartFrom(value: unknown, expectedStore: string, expectedActor: string):
 }
 function estimateFrom(value: unknown, expectedStore: string, expectedActor: string,
   expectedVersion: number): CustomerCartMerchandiseEstimate {
-  const estimate = ownerRecord(value);
+  const estimate = captureJsonRecord(value);
   if (!estimate) throw ownerError();
-  const rawLines = ownerList(estimate.lines, 20);
-  if (!exactOwnerKeys(estimate, ["actorId", "storeId", "cartVersion", "lines", "merchandiseSubtotalYer", "checkoutReady"]) ||
+  const rawLines = captureJsonArray(estimate.lines, 20);
+  if (!exactJsonKeys(estimate, ["actorId", "storeId", "cartVersion", "lines", "merchandiseSubtotalYer", "checkoutReady"]) ||
     estimate.actorId !== expectedActor || !isIdentityActorId(expectedActor) || estimate.storeId !== expectedStore || !isPublicId(expectedStore) ||
     !Number.isSafeInteger(expectedVersion) || expectedVersion < 1 || estimate.cartVersion !== expectedVersion ||
     estimate.checkoutReady !== false || !rawLines || rawLines.length < 1 ||
@@ -114,9 +114,9 @@ function estimateFrom(value: unknown, expectedStore: string, expectedActor: stri
   const max = maxOwnerYER;
   const lines: CustomerCartMerchandiseEstimateLine[] = [];
   for (const raw of rawLines) {
-    const line = ownerRecord(raw);
+    const line = captureJsonRecord(raw);
     if (!line) throw ownerError();
-    if (!exactOwnerKeys(line, ["offerId", "variantId", "quantity", "unitYer", "lineTotalYer"]) ||
+    if (!exactJsonKeys(line, ["offerId", "variantId", "quantity", "unitYer", "lineTotalYer"]) ||
       !isPublicId(line.offerId) || seen.has(line.offerId) ||
       !isPublicId(line.variantId) ||
       !Number.isSafeInteger(line.quantity) || (line.quantity as number) < 1 ||
@@ -142,11 +142,11 @@ function estimateFrom(value: unknown, expectedStore: string, expectedActor: stri
 /** Capture one exact, detached command before any asynchronous work. */
 export function prepareCustomerCartChange(value: unknown): CustomerCartChange {
   const reject = (): never => { throw new DshCartError(400, "INVALID_REQUEST"); };
-  const command = ownerRecord(value);
+  const command = captureJsonRecord(value);
   if (!command) return reject();
-  if (!exactOwnerKeys(command, ["operationId", "expectedVersion", "lines"])) return reject();
+  if (!exactJsonKeys(command, ["operationId", "expectedVersion", "lines"])) return reject();
   const { operationId, expectedVersion } = command;
-  const input = ownerList(command.lines, 20);
+  const input = captureJsonArray(command.lines, 20);
   if (!isDshOperationId(operationId) ||
     typeof expectedVersion !== "number" || !Number.isSafeInteger(expectedVersion) ||
     expectedVersion < 0 || expectedVersion >= Number.MAX_SAFE_INTEGER ||
@@ -154,8 +154,8 @@ export function prepareCustomerCartChange(value: unknown): CustomerCartChange {
   const seen = new Set<string>();
   const lines: CustomerCartChange["lines"] = [];
   for (const raw of input) {
-    const item = ownerRecord(raw);
-    if (!item || !exactOwnerKeys(item, ["offerId", "quantity"])) return reject();
+    const item = captureJsonRecord(raw);
+    if (!item || !exactJsonKeys(item, ["offerId", "quantity"])) return reject();
     const { offerId, quantity } = item;
     if (!isPublicId(offerId) || seen.has(offerId) ||
       typeof quantity !== "number" || !Number.isSafeInteger(quantity) ||
@@ -169,9 +169,9 @@ export function prepareCustomerCartChange(value: unknown): CustomerCartChange {
 
 function receiptFrom(value: unknown, storeId: string, actorId: string,
   command: CustomerCartChange): CustomerCartResult {
-  const envelope = ownerRecord(value);
+  const envelope = captureJsonRecord(value);
   if (!envelope) throw ownerError();
-  if (!exactOwnerKeys(envelope, ["cart", "replay"]) || typeof envelope.replay !== "boolean") throw ownerError();
+  if (!exactJsonKeys(envelope, ["cart", "replay"]) || typeof envelope.replay !== "boolean") throw ownerError();
   const cart = cartFrom(envelope.cart, storeId, actorId);
   const quantities = new Map(command.lines.map(line => [line.offerId, line.quantity]));
   if (cart.version !== command.expectedVersion + 1 || cart.lines.length !== quantities.size ||

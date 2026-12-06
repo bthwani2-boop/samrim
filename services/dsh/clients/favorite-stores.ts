@@ -1,7 +1,7 @@
+import { captureJsonArray, captureJsonRecord, exactJsonKeys } from "@bthwani/http-json";
 import { isIdentityActorId, isIdentityCredential } from "@bthwani/identity";
 import { DshPublicError, isPublicId } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
-import { exactOwnerKeys, ownerList, ownerRecord } from "./owner-data.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
 
 export type FavoriteStoreState = Readonly<{ actorId: string; storeId: string; favorite: boolean }>;
@@ -21,20 +21,20 @@ function requireContext(bearer: string, actor: string): void {
 }
 
 export function parseFavoriteStoreState(raw: unknown, actor: string, id: string, expected?: boolean): FavoriteStoreState {
-  const value = ownerRecord(raw);
+  const value = captureJsonRecord(raw);
   if (!isIdentityActorId(actor) || !isPublicId(id) || !value ||
-      !exactOwnerKeys(value, ["actorId", "storeId", "favorite"]) || value.actorId !== actor ||
+      !exactJsonKeys(value, ["actorId", "storeId", "favorite"]) || value.actorId !== actor ||
       value.storeId !== id || typeof value.favorite !== "boolean" ||
       (expected !== undefined && value.favorite !== expected)) return invalid();
   return { actorId: actor, storeId: id, favorite: value.favorite };
 }
 
 export function parseFavoriteStorePage(raw: unknown, actor: string, after = ""): FavoriteStorePage {
-  const value = ownerRecord(raw);
+  const value = captureJsonRecord(raw);
   if (!isIdentityActorId(actor) || (after !== "" && !isPublicId(after)) || !value) return invalid();
   const hasCursor = Object.hasOwn(value, "nextCursor");
-  const received = ownerList(value.storeIds, pageLimit);
-  if (!exactOwnerKeys(value, hasCursor ? ["actorId", "storeIds", "nextCursor"] : ["actorId", "storeIds"]) ||
+  const received = captureJsonArray(value.storeIds, pageLimit);
+  if (!exactJsonKeys(value, hasCursor ? ["actorId", "storeIds", "nextCursor"] : ["actorId", "storeIds"]) ||
       value.actorId !== actor || !received) return invalid();
   const storeIds: string[] = [];
   let previous = after;

@@ -1,8 +1,8 @@
+import { captureJsonArray, captureJsonRecord } from "@bthwani/http-json";
 import { isIdentityActorId, isIdentityCredential } from "@bthwani/identity";
-import { DshPublicError, isDateTime, isPublicId, isDshInt64VersionCursor } from "./client-core.ts";
+import { DshPublicError, isDateTime, isDshInt64VersionCursor, isPublicId } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import type { StoreRegistrationRelation } from "./operator-store-registration-policy.ts";
-import { ownerList, ownerRecord } from "./owner-data.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
 
 export type OperatorStoreRegistrationPolicyHistoryEntry = {
@@ -38,7 +38,7 @@ function validReason(value: unknown): value is string {
 }
 
 function historyEntry(input: unknown): OperatorStoreRegistrationPolicyHistoryEntry | undefined {
-  const value = ownerRecord(input, entryKeys);
+  const value = captureJsonRecord(input, entryKeys);
   if (!value || typeof value.version !== "number" || !Number.isSafeInteger(value.version) || value.version < 1 ||
     typeof value.enabled !== "boolean" || (value.enabled && value.version === Number.MAX_SAFE_INTEGER) ||
     typeof value.termsVersion !== "string" || !/^[a-z0-9._-]{3,80}$/u.test(value.termsVersion) ||
@@ -48,8 +48,8 @@ function historyEntry(input: unknown): OperatorStoreRegistrationPolicyHistoryEnt
 function historyPage(input: unknown, cityId: string, relation: StoreRegistrationRelation, limit: number, beforeVersion?: string): OperatorStoreRegistrationPolicyHistoryPage | undefined {
   if (!isPublicId(cityId) || (relation !== "DIRECT" && relation !== "MARKETPLACE") ||
     !validLimit(limit) || (beforeVersion !== undefined && !isDshInt64VersionCursor(beforeVersion))) return undefined;
-  const value = ownerRecord(input, ["cityId", "relation", "entries"], ["nextBeforeVersion"]);
-  const rows = ownerList(value?.entries, limit);
+  const value = captureJsonRecord(input, ["cityId", "relation", "entries"], ["nextBeforeVersion"]);
+  const rows = captureJsonArray(value?.entries, limit);
   if (!value || !rows || value.cityId !== cityId || value.relation !== relation) return undefined;
   let previous = beforeVersion === undefined ? maxOwnerVersion + 1n : BigInt(beforeVersion);
   const entries: OperatorStoreRegistrationPolicyHistoryEntry[] = [];

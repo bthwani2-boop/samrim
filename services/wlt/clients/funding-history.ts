@@ -1,9 +1,10 @@
+import { captureJsonArray, captureJsonRecord } from "@bthwani/http-json";
 import { isIdentityActorId } from "@bthwani/identity";
 import { WltReadError } from "./errors.ts";
 import { wltOperations } from "./generated/wlt-operations.ts";
 import { readOwner } from "./transport.ts";
 import type { FundingHistory, FundingTransaction } from "./types.ts";
-import { decodeFundingHistoryCursor, encodeFundingHistoryCursor, exactArray, exactRecord, type FundingKey, fundingIdValid, fundingKey, int64YerValid, postgresFinancialInstant } from "./validation.ts";
+import { decodeFundingHistoryCursor, encodeFundingHistoryCursor, type FundingKey, fundingIdValid, fundingKey, int64YerValid, postgresFinancialInstant } from "./validation.ts";
 
 function strictlyOlder(key: FundingKey, previous: FundingKey): boolean {
   return key.timestamp < previous.timestamp ||
@@ -11,7 +12,8 @@ function strictlyOlder(key: FundingKey, previous: FundingKey): boolean {
 }
 
 function admitTransaction(value: unknown): { transaction: FundingTransaction; key: FundingKey } {
-  const entry = exactRecord(value, ["fundingId", "amountYer", "postedAt"], ["reversesFundingId"]);
+  const entry = captureJsonRecord(value, ["fundingId", "amountYer", "postedAt"], ["reversesFundingId"]);
+  if (!entry) throw new WltReadError(502);
   const { fundingId, amountYer, postedAt } = entry;
   const key = fundingKey(postedAt, fundingId);
   if (!key || !fundingIdValid(fundingId) || !int64YerValid(amountYer, true) || typeof postedAt !== "string") {
@@ -57,10 +59,12 @@ function assertFundingRelationships(items: readonly FundingTransaction[], comple
 
 // One sequence admission for bounded owner pages and accumulated history.
 function admitHistory(value: unknown, boundary: FundingKey | null, accumulated: boolean): FundingHistory {
-  const { actorId, currency, items: rawItems, hasMore, nextCursor } =
-    exactRecord(value, ["actorId", "currency", "items", "hasMore", "nextCursor"]);
+  const fields = captureJsonRecord(value, ["actorId", "currency", "items", "hasMore", "nextCursor"]);
+  if (!fields) throw new WltReadError(502);
+  const { actorId, currency, items: rawItems, hasMore, nextCursor } = fields;
   if (!isIdentityActorId(actorId) || currency !== "YER" || typeof hasMore !== "boolean") throw new WltReadError(502);
-  const entries = exactArray(rawItems, 0, accumulated ? Number.MAX_SAFE_INTEGER : 10);
+  const entries = captureJsonArray(rawItems, accumulated ? Number.MAX_SAFE_INTEGER : 10);
+  if (!entries) throw new WltReadError(502);
   if (hasMore
     ? typeof nextCursor !== "string" || entries.length === 0 || entries.length % 10 !== 0
     : nextCursor !== null) throw new WltReadError(502);

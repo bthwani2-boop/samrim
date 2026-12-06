@@ -1,8 +1,7 @@
-import { decodeHTTPText, discardResponse, HttpBodyError, parseJSONDocument, readBoundedBody } from "@bthwani/http-json";
+import { captureJsonRecord, decodeHTTPText, discardResponse, HttpBodyError, parseJSONDocument, readBoundedBody } from "@bthwani/http-json";
 import { type BrowserIdentitySession, createBrowserIdentitySession, createIdentityExpiryClock, IdentityClientError, identitySessionExpiryMilliseconds, isIdentityActorId } from "@bthwani/identity";
 import { WltReadError } from "./errors.ts";
 import { admitRequest, browserWalletOriginAdmitted, type FinancialOperation, financialRoleAdmitted } from "./request-admission.ts";
-import { exactRecord } from "./validation.ts";
 
 const readBudgetMs = 12_000;
 
@@ -208,7 +207,7 @@ async function readAdmittedOwner({ url, token, maxBytes }: ReturnType<typeof adm
   // admission. Only an exact owner envelope matching its HTTP status can
   // establish invalid input or revoked access; other replies stay unavailable.
   const code = commonOwnerRejectionCode(status);
-  if (code !== undefined && exactRecord(value, ["error"]).error === code) {
+  if (code !== undefined && captureJsonRecord(value, ["error"])?.error === code) {
     throw new WltReadError(status);
   }
   throw new WltReadError(502);

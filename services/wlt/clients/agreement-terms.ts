@@ -1,5 +1,6 @@
+import { captureJsonArray } from "@bthwani/http-json";
 import { WltReadError } from "./errors.ts";
-import { exactArray, int64YerValid, postgresFinancialInstant } from "./validation.ts";
+import { int64YerValid, postgresFinancialInstant } from "./validation.ts";
 
 const collectors = ["PLATFORM_MANAGED", "STORE_MANAGED"] as const;
 const modes = ["BTHWANI_CAPTAIN", "PARTNER_CAPTAIN", "CUSTOMER_PICKUP"] as const;
@@ -32,7 +33,9 @@ export function agreementTermsFrom(fields: Record<string, unknown>, profile: "re
   if (!agreementMember(collector, collectors) || typeof proposedEffectiveAt !== "string" ||
     postgresFinancialInstant(proposedEffectiveAt, profile) === null) throw new WltReadError(502);
   const admittedModes: FulfillmentMode[] = [];
-  for (const mode of exactArray(fulfillmentModes, 1, modes.length)) {
+  const submittedModes = captureJsonArray(fulfillmentModes, modes.length, 1);
+  if (!submittedModes) throw new WltReadError(502);
+  for (const mode of submittedModes) {
     if (!agreementMember(mode, modes) || admittedModes.includes(mode)) throw new WltReadError(502);
     admittedModes.push(mode);
   }

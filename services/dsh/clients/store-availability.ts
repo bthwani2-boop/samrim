@@ -1,7 +1,7 @@
+import { captureJsonArray, captureJsonRecord, exactJsonKeys } from "@bthwani/http-json";
 import { type BrowserIdentitySession, isIdentityActorId } from "@bthwani/identity";
 import { DshPublicError, isDateTime, isDshOperationId, isPublicId, ownerDateTimeParts, ownerTimestampFitsStorage, trimOwnerWhitespace } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
-import { exactOwnerKeys, ownerList, ownerRecord } from "./owner-data.ts";
 import { createBrowserDshAccess, privateOwnerRequest } from "./private-owner-request.ts";
 
 
@@ -46,13 +46,13 @@ const weekMinutes = 7 * dayMinutes;
  * The same immutable snapshot admits requests, reads and historical receipts.
  */
 function weeklySnapshot(value: unknown): StoreWeeklyWindow[] | null {
-  const rows = ownerList(value, weekMinutes);
+  const rows = captureJsonArray(value, weekMinutes);
   if (!rows) return null;
   const occupied = new Uint8Array(weekMinutes);
   const weekly: StoreWeeklyWindow[] = [];
   for (const row of rows) {
-    const item = ownerRecord(row);
-    if (!item || !exactOwnerKeys(item, ["weekday", "opens", "closes"]) ||
+    const item = captureJsonRecord(row);
+    if (!item || !exactJsonKeys(item, ["weekday", "opens", "closes"]) ||
         !integer(item.weekday, 0, 6) || !integer(item.opens, 0, dayMinutes - 1) ||
         !integer(item.closes, 0, dayMinutes) || item.opens === item.closes) return null;
     const start = item.weekday * dayMinutes + item.opens;
@@ -68,7 +68,7 @@ function weeklySnapshot(value: unknown): StoreWeeklyWindow[] | null {
   return weekly;
 }
 function commandSnapshot(value: unknown): StoreOperationalChange | null {
-  const item = ownerRecord(value, ["operationId", "expectedVersion", "weekly", "preparationMinutes", "reason"], ["pausedUntil"]);
+  const item = captureJsonRecord(value, ["operationId", "expectedVersion", "weekly", "preparationMinutes", "reason"], ["pausedUntil"]);
   if (!item || !isDshOperationId(item.operationId) ||
     !integer(item.expectedVersion, 1, Number.MAX_SAFE_INTEGER - 1) || !integer(item.preparationMinutes, 0, 1440) ||
     typeof item.reason !== "string" || trimOwnerWhitespace(item.reason).length === 0 ||
@@ -83,7 +83,7 @@ function commandSnapshot(value: unknown): StoreOperationalChange | null {
   });
 }
 function availabilitySnapshot(value: unknown, storeId: string): StoreOperationalAvailability | null {
-  const item = ownerRecord(value, ["storeId", "timezone", "weekly", "preparationMinutes", "version", "actingActorId", "reason"], ["pausedUntil"]);
+  const item = captureJsonRecord(value, ["storeId", "timezone", "weekly", "preparationMinutes", "version", "actingActorId", "reason"], ["pausedUntil"]);
   if (!item || !isPublicId(storeId) || item.storeId !== storeId || typeof item.timezone !== "string" ||
     item.timezone.length < 3 || item.timezone.length > 64 || item.timezone === "Local" ||
     (item.pausedUntil !== undefined && !isDateTime(item.pausedUntil)) ||
@@ -135,7 +135,7 @@ export function confirmStoreOperationalResult(
   value: unknown, storeId: string, change: StoreOperationalChange, actorId?: string,
 ): StoreOperationalResult {
   const command = commandSnapshot(change);
-  const result = ownerRecord(value, ["availability", "replay"]);
+  const result = captureJsonRecord(value, ["availability", "replay"]);
   const availability = result && availabilitySnapshot(result.availability, storeId);
   const weekly = availability?.weekly;
   if (!command || !result || typeof result.replay !== "boolean" || !availability || !weekly ||

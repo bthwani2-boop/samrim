@@ -1,8 +1,8 @@
+import { captureJsonArray, captureJsonRecord, exactJsonKeys } from "@bthwani/http-json";
 import { type BrowserIdentitySession, isIdentityActorId, isIdentityCredential } from "@bthwani/identity";
 import { DshPublicError, isDateTime, isIsolatedDshOrigin, isPublicId, ownerDateTimeParts } from "./client-core.ts";
 import type { CheckoutFulfillmentMode } from "./customer-checkout-review.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
-import { exactOwnerKeys, ownerList, ownerRecord } from "./owner-data.ts";
 import { createBrowserDshAccess, privateOwnerRequest } from "./private-owner-request.ts";
 
 const stages = ["CREATED", "MERCHANT_ACCEPTED", "PREPARING"] as const;
@@ -97,7 +97,7 @@ function directoryPath(storeId: string | undefined, after?: string) {
 }
 
 function parseDirectory(raw: unknown, actorId: string, storeId: string | undefined, after?: string): CustomerOrderDirectory {
-  const value = ownerRecord(raw);
+  const value = captureJsonRecord(raw);
   const invalid = () => new DshPublicError(502, "OWNER_RESPONSE_INVALID");
   if (!value || value.actorId !== actorId || (storeId !== undefined && value.storeId !== storeId)) throw invalid();
   const hasCursor = Object.hasOwn(value, "nextCursor");
@@ -105,14 +105,14 @@ function parseDirectory(raw: unknown, actorId: string, storeId: string | undefin
   if (storeId !== undefined) keys.push("storeId");
   if (hasCursor) keys.push("nextCursor");
   const pageSize = 20;
-  const rows = ownerList(value.orders, pageSize);
-  if (!rows || !exactOwnerKeys(value, keys)) throw invalid();
+  const rows = captureJsonArray(value.orders, pageSize);
+  if (!rows || !exactJsonKeys(value, keys)) throw invalid();
   const seen = new Set<string>();
   let previous: DirectoryKey | undefined;
   if (after !== undefined) seen.add(after);
   const orders = rows.map(raw => {
-    const entry = ownerRecord(raw);
-    if (!entry || !exactOwnerKeys(entry, ["orderId", "storeId", "confirmedAt"])) throw invalid();
+    const entry = captureJsonRecord(raw);
+    if (!entry || !exactJsonKeys(entry, ["orderId", "storeId", "confirmedAt"])) throw invalid();
     if (!isOrderId(entry.orderId) || seen.has(entry.orderId) || !isPublicId(entry.storeId) ||
       (storeId !== undefined && entry.storeId !== storeId)) throw invalid();
     const { orderId, confirmedAt } = entry;
@@ -146,8 +146,8 @@ function preparationPath(storeId: string, orderId: string) {
 }
 
 function parsePreparation(raw: unknown, storeId: string, orderId: string): OrderPreparation {
-  const record = ownerRecord(raw);
-  if (!record || !exactOwnerKeys(record, ["storeId", "orderId", "fulfillmentMode", "stage", "version"]) ||
+  const record = captureJsonRecord(raw);
+  if (!record || !exactJsonKeys(record, ["storeId", "orderId", "fulfillmentMode", "stage", "version"]) ||
       record.storeId !== storeId || record.orderId !== orderId) throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
   const { fulfillmentMode, stage, version } = record;
   if (typeof fulfillmentMode !== "string" || !Object.hasOwn(readyStages, fulfillmentMode) ||

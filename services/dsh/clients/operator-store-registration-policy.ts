@@ -1,7 +1,7 @@
+import { captureJsonRecord } from "@bthwani/http-json";
 import { isIdentityActorId, isIdentityCredential } from "@bthwani/identity";
 import { DshPublicError, isDateTime, isDshOperationId, isPublicId, trimOwnerWhitespace } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
-import { ownerRecord } from "./owner-data.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
 
 export type StoreRegistrationRelation = "MARKETPLACE" | "DIRECT";
@@ -54,7 +54,7 @@ function validReason(value: unknown): value is string {
 
 
 function policySnapshot(value: unknown): OperatorStoreRegistrationPolicy | null {
-  const p = ownerRecord(value, basePolicyKeys, [...fullPolicyKeys, "changeReason"]);
+  const p = captureJsonRecord(value, basePolicyKeys, [...fullPolicyKeys, "changeReason"]);
   if (!p || !isPublicId(p.cityId) || !validRelation(p.relation) ||
     !version(p.version) || typeof p.enabled !== "boolean" || (p.enabled && p.version === Number.MAX_SAFE_INTEGER)) return null;
   const base = { cityId: p.cityId, relation: p.relation, version: p.version, enabled: p.enabled };
@@ -81,7 +81,7 @@ export function isOperatorStoreRegistrationPolicy(
 }
 
 function commandSnapshot(value: unknown): Readonly<OperatorStoreRegistrationChange> | null {
-  const c = ownerRecord(value, changeKeys);
+  const c = captureJsonRecord(value, changeKeys);
   if (!c || !isDshOperationId(c.operationId) ||
     !version(c.expectedVersion) || c.expectedVersion >= Number.MAX_SAFE_INTEGER ||
     typeof c.enabled !== "boolean" || (c.enabled && c.expectedVersion === Number.MAX_SAFE_INTEGER - 1) || typeof c.termsVersion !== "string" || !termsVersionRule.test(c.termsVersion) ||
@@ -140,7 +140,7 @@ export function prepareRegistrationPolicyWrite(cityId: string, relation: StoreRe
   const path = scopedPath(cityId, relation, dshOperations[operation].path);
   const command = prepareOperatorStoreRegistrationChange(change);
   return { operation, path, change: command, admit(body: unknown): OperatorStoreRegistrationResult {
-    const receipt = ownerRecord(body, ["policy", "replay"]);
+    const receipt = captureJsonRecord(body, ["policy", "replay"]);
     const policy = receipt && scopedPolicy(receipt.policy, cityId, relation);
     if (!receipt || typeof receipt.replay !== "boolean" || !policy || !matchesCommand(policy, command, actorId)) {
       throw new DshPublicError(502, "OPERATION_RESULT_UNKNOWN");

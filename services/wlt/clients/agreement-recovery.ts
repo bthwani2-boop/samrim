@@ -1,4 +1,4 @@
-import { exactArray } from "./validation.ts";
+import { captureJsonArray } from "@bthwani/http-json";
 
 // Shared WLT client recovery record format; not a financial authority.
 // Each surface retains its published scope and fingerprint serialization.
@@ -15,13 +15,8 @@ export function resolveAgreementRecovery(saved: string | null, fingerprints: rea
   // Use the existing exact sequence boundary for both canonical and
   // historical fingerprint candidates. Never invoke caller array methods
   // or resolve a stored identity from inherited, missing or accessor data.
-  let candidates: unknown[];
-  try {
-    candidates = exactArray(fingerprints, 1, Number.MAX_SAFE_INTEGER);
-  } catch {
-    return null;
-  }
-  if (!candidates.every(isAgreementRecoveryFingerprint)) return null;
+  const candidates = captureJsonArray(fingerprints, Number.MAX_SAFE_INTEGER, 1);
+  if (!candidates || !candidates.every(isAgreementRecoveryFingerprint)) return null;
   const [canonical] = candidates;
   if (canonical === undefined) return null;
   if (saved !== null) {

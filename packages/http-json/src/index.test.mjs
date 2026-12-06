@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { decodeHTTPText, discardResponse, parseJSONDocument, readBoundedBody } from "./index.ts";
+import { captureJsonArray, captureJsonRecord, decodeHTTPText, discardResponse, parseJSONDocument, readBoundedBody } from "./index.ts";
 
 const headers = new Headers({"Content-Type":"application/json"});
 const encoder = new TextEncoder();
@@ -639,4 +639,41 @@ test("forward-only wire admission preserves escaped strings, nested names and ex
   assert.throws(() => parseJSONDocument('{"nested":{"a":1,"\\u0061":2}}'), /Ambiguous JSON member/);
   assert.throws(() => parseJSONDocument('{"nested":[' + JSON.stringify(text) + ',"\\ud800"]}'), /Invalid JSON Unicode string/);
   assert.throws(() => parseJSONDocument('{"text":' + JSON.stringify(text) + ',"version":1.00000000000000001}', "integer"), /Invalid JSON wire number/);
+});
+
+test("canonical JSON capture rejects non-data and admits required and optional own fields", () => {
+  let invoked = 0;
+  const plain = { id: "x", optional: null };
+  assert.deepEqual({ ...captureJsonRecord(plain, ["id"], ["optional"]) }, plain);
+  assert.deepEqual({ ...captureJsonRecord(Object.assign(Object.create(null), { id: "x" }), ["id"]) }, { id: "x" });
+  for (const value of [null, [], {}, { id: "x", extra: true },
+    Object.assign(Object.create({ toJSON() { invoked++; return plain; } }), plain),
+    { get id() { invoked++; return "x"; } },
+    Object.defineProperty({ id: "x" }, "optional", { value: 1 }),
+    { id: "x", [Symbol("other")]: true },
+    new Proxy(plain, { ownKeys() { throw Error("unavailable"); } }),
+  ]) assert.equal(captureJsonRecord(value, ["id"], ["optional"]), undefined);
+  assert.equal(invoked, 0);
+});
+
+test("canonical array capture rejects inconsistent descriptors and never evaluates getters", () => {
+  let invoked = 0;
+  assert.deepEqual(captureJsonArray([1, 2], 2), [1, 2]);
+  assert.deepEqual(captureJsonArray([], 0), []);
+  const target = [1, 2]; target.length = 3;
+  let reads = 0;
+  const unstable = new Proxy(target, {
+    getOwnPropertyDescriptor(value, key) {
+      const descriptor = Reflect.getOwnPropertyDescriptor(value, key);
+      return key === "length" && ++reads === 1 ? { ...descriptor, value: 2 } : descriptor;
+    },
+  });
+  const sparse = [1];
+  sparse[2] = 3;
+  assert.equal(Object.hasOwn(sparse, 1), false);
+  for (const value of [unstable, sparse, Object.setPrototypeOf([1, 2], Object.create(Array.prototype)),
+    Object.defineProperty([1, 2], "0", { get() { invoked++; return 1; }, enumerable: true }),
+    Object.assign([1, 2], { extra: 3 }), [1, 2, 3],
+  ]) assert.equal(captureJsonArray(value, 2), undefined);
+  assert.equal(invoked, 0);
 });

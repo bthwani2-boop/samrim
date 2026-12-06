@@ -1,8 +1,8 @@
+import { captureJsonRecord } from "@bthwani/http-json";
 import { type BrowserIdentitySession, createBrowserIdentitySession, createIdentityExpiryClock, IdentityClientError, identitySessionExpiryMilliseconds, isIdentityActorId, isIdentityCredential, isIdentityOwnerGrant } from "@bthwani/identity";
 /** Shared authenticated DSH transport for fixed owner-authored routes. */
 import { browserDshOriginAdmitted, consumeOwnerResponse, DshPublicError, endpoint, fetchOwnerHeaders, isDshOperationId, isPublicId, readBoundedOwnerJSON } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
-import { ownerRecord } from "./owner-data.ts";
 
 const defaultTextLimit = 32 * 1024;
 type OwnerMethod = "GET" | "PATCH" | "POST" | "PUT";
@@ -480,7 +480,7 @@ async function exchangePrivateOwner(
     }
     stale();
     if (policy.creationReplay) {
-      const receipt = ownerRecord(result);
+      const receipt = captureJsonRecord(result);
       if (typeof receipt?.replay !== "boolean" || response.status !== (receipt.replay ? 200 : 201)) throw invalid();
     }
     return result;

@@ -1,7 +1,7 @@
+import { captureJsonArray, captureJsonRecord, exactJsonKeys } from "@bthwani/http-json";
 import { type BrowserIdentitySession, isIdentityActorId } from "@bthwani/identity";
 import { DshPublicError, isPublicId, trimOwnerWhitespace } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
-import { exactOwnerKeys, ownerList, ownerRecord } from "./owner-data.ts";
 import { createBrowserDshAccess, privateOwnerRequest } from "./private-owner-request.ts";
 
 const employeeId = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
@@ -70,7 +70,7 @@ function validEmploymentFields(value: Record<string, unknown>): boolean {
 }
 
 function employeeSnapshot(input: unknown): EmployeeRecord | undefined {
-  const value = ownerRecord(input, ["id", "displayName", "department", "jobTitle", "startDate", "endDate", "version"]);
+  const value = captureJsonRecord(input, ["id", "displayName", "department", "jobTitle", "startDate", "endDate", "version"]);
   if (!value || !isCompanyEmployeeId(value.id) || !validVersion(value.version) ||
     !validEmploymentFields(value) || !(value.endDate === null || (validDate(value.endDate) &&
       typeof value.startDate === "string" && value.endDate >= value.startDate))) return undefined;
@@ -108,8 +108,8 @@ function invalidReceipt(): DshPublicError {
 }
 
 export function parseEmployeePage(result: unknown, cursor?: string, endState?: EmployeeEndState): EmployeePage {
-  const page = ownerRecord(result, ["items", "nextCursor"]);
-  const rows = ownerList(page?.items, pageSize);
+  const page = captureJsonRecord(result, ["items", "nextCursor"]);
+  const rows = captureJsonArray(page?.items, pageSize);
   if (!validPageSelector(cursor, endState) || !page || !rows) throw invalidReceipt();
   const items = rows.map(row => {
     const item = employeeSnapshot(row);
@@ -138,7 +138,7 @@ export function parseEmployeeDetail(result: unknown, id: string): EmployeeRecord
 }
 
 export function parseEmployeeRegistrationAudit(input: unknown, id: string): CompanyEmployeeRegistrationAudit {
-  const result = ownerRecord(input, ["employeeId", "registeredByActorId", "recordedAt"]);
+  const result = captureJsonRecord(input, ["employeeId", "registeredByActorId", "recordedAt"]);
   if (!isCompanyEmployeeId(id) || !result ||
     result.employeeId !== id || !isIdentityActorId(result.registeredByActorId)) {
     throw invalidReceipt();
@@ -152,7 +152,7 @@ export function parseEmployeeRegistrationAudit(input: unknown, id: string): Comp
 }
 
 function registrationSnapshot(input: unknown): EmployeeRegistration | undefined {
-  const value = ownerRecord(input, ["operationId", "displayName", "department", "jobTitle", "startDate"]);
+  const value = captureJsonRecord(input, ["operationId", "displayName", "department", "jobTitle", "startDate"]);
   if (!value || !isCompanyEmployeeId(value.operationId) || typeof value.displayName !== "string" ||
     typeof value.department !== "string" || typeof value.jobTitle !== "string" || !validDate(value.startDate)) return undefined;
   const fields = normalizeEmployeeRegistrationDraft({
@@ -198,7 +198,7 @@ function prepareRegistration(input: EmployeeRegistration): EmployeeRegistration 
   return command;
 }
 function registrationReceipt(input: unknown): string {
-  const result = ownerRecord(input, ["id"]);
+  const result = captureJsonRecord(input, ["id"]);
   if (!result || !isCompanyEmployeeId(result.id)) throw new DshPublicError(502, "OPERATION_RESULT_UNKNOWN");
   return result.id;
 }
@@ -243,8 +243,8 @@ function validVersion(value: unknown): value is number {
 }
 
 function profileFields(input: unknown, normalize = false): EmployeeProfileFields | undefined {
-  const fields = ownerRecord(input);
-  if (!fields || !exactOwnerKeys(fields, ["displayName", "department", "jobTitle"])) return undefined;
+  const fields = captureJsonRecord(input);
+  if (!fields || !exactJsonKeys(fields, ["displayName", "department", "jobTitle"])) return undefined;
   const clean = (value: unknown) => normalize && typeof value === "string" ? trimOwnerWhitespace(value) : value;
   const displayName = clean(fields.displayName), department = clean(fields.department), jobTitle = clean(fields.jobTitle);
   if (!validText(displayName, 120) || !validText(department, 80) || !validText(jobTitle, 80)) return undefined;
@@ -256,19 +256,19 @@ function sameProfile(a: EmployeeProfileFields, b: EmployeeProfileFields): boolea
 }
 
 export function normalizeEmployeeProfileChange(input: unknown): EmployeeProfileChange {
-  const fields = ownerRecord(input);
+  const fields = captureJsonRecord(input);
   const profile = profileFields(fields?.profile, true);
   const reason = typeof fields?.reason === "string" ? trimOwnerWhitespace(fields.reason) : undefined;
-  if (!fields || !exactOwnerKeys(fields, ["expectedVersion", "profile", "reason"]) ||
+  if (!fields || !exactJsonKeys(fields, ["expectedVersion", "profile", "reason"]) ||
     !validVersion(fields.expectedVersion) || fields.expectedVersion === Number.MAX_SAFE_INTEGER ||
     !profile || !validText(reason, 240)) throw new DshPublicError(400, "EMPLOYEE_PROFILE_INVALID");
   return { expectedVersion: fields.expectedVersion, profile, reason };
 }
 
 export function parseEmployeeProfileEvent(input: unknown, id: string): EmployeeProfileEvent {
-  const event = ownerRecord(input);
+  const event = captureJsonRecord(input);
   const before = profileFields(event?.before), after = profileFields(event?.after);
-  if (!event || !exactOwnerKeys(event, ["employeeId", "version", "changedByActorId", "recordedAt", "reason", "before", "after"]) ||
+  if (!event || !exactJsonKeys(event, ["employeeId", "version", "changedByActorId", "recordedAt", "reason", "before", "after"]) ||
     !isCompanyEmployeeId(id) || event.employeeId !== id || !validVersion(event.version) || event.version < 2 ||
     !isIdentityActorId(event.changedByActorId) || !validText(event.reason, 240) ||
     !validRecordedAt(event.recordedAt) ||
@@ -277,9 +277,9 @@ export function parseEmployeeProfileEvent(input: unknown, id: string): EmployeeP
 }
 
 export function parseEmployeeProfileHistory(input: unknown, id: string, beforeVersion?: number): EmployeeProfileHistory {
-  const page = ownerRecord(input);
-  const rows = ownerList(page?.items, pageSize);
-  if (!page || !exactOwnerKeys(page, ["items", "nextBeforeVersion"]) || !rows || !isCompanyEmployeeId(id) ||
+  const page = captureJsonRecord(input);
+  const rows = captureJsonArray(page?.items, pageSize);
+  if (!page || !exactJsonKeys(page, ["items", "nextBeforeVersion"]) || !rows || !isCompanyEmployeeId(id) ||
     !validHistorySelector(beforeVersion)) throw invalidReceipt();
   const items = rows.map(row => parseEmployeeProfileEvent(row, id));
   const last = items.at(-1);
