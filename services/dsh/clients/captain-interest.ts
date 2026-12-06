@@ -8,8 +8,8 @@ import { consumeOwnerResponse, fetchOwnerHeaders, readBoundedOwnerJSON } from ".
 import { createBrowserDshAccess, privateOwnerRequest } from "./private-owner-request.ts";
 import { utf8Within } from "./wire-values.ts";
 
-export const captainVehicleTypes = ["MOTORCYCLE", "ELECTRIC", "BICYCLE", "NONE"] as const;
-export const captainPhoneTypes = ["SMART", "BASIC", "NONE"] as const;
+export const captainVehicleTypes = Object.freeze(["MOTORCYCLE", "ELECTRIC", "BICYCLE", "NONE"] as const);
+export const captainPhoneTypes = Object.freeze(["SMART", "BASIC", "NONE"] as const);
 export type CaptainVehicleType = typeof captainVehicleTypes[number];
 export type CaptainPhoneType = typeof captainPhoneTypes[number];
 
@@ -138,12 +138,13 @@ export async function submitCaptainInterest(
   });
 }
 
-/** Canonical owner query admission, shared by transport and direct UI consumers. */
-export function captainInterestFilterQuery(options: OperatorCaptainInterestFilter = {}): URLSearchParams | null {
-  const filter = captureJsonRecord(options, [], ["before", "city", "vehicle", "contacted", "limit"]);
+const filterKeys = ["before", "city", "vehicle", "contacted", "limit"];
+
+/** Admit one detached filter for both the query and the receipt constraints. */
+function admitInterestFilter(filter: Record<string, unknown> | undefined) {
   if (!filter) return null;
   const { before, city, vehicle, contacted } = filter;
-  const limit = filter.limit ?? 20;
+  const limit = filter.limit === undefined ? 20 : filter.limit;
   if (!positiveId(limit) || limit > 50 ||
       (before !== undefined && !positiveId(before)) ||
       (city !== undefined && !validText(city, 2, 80)) ||
@@ -156,18 +157,18 @@ export function captainInterestFilterQuery(options: OperatorCaptainInterestFilte
   if (contacted !== undefined) query.set("contacted", String(contacted));
   // The admitted scalar and field bounds fit the owner transport envelope,
   // including a continuation. Do not impose a smaller encoding-dependent domain.
-  return query;
+  return { query, before, city, vehicle, contacted, limit };
 }
 
+/** Canonical owner query projection for direct UI consumers. */
+export function captainInterestFilterQuery(options: OperatorCaptainInterestFilter = {}): URLSearchParams | null {
+  return admitInterestFilter(captureJsonRecord(options, [], filterKeys))?.query ?? null;
+}
 
-function prepareInterestPage(options: OperatorCaptainInterestFilter) {
-  const fields = captureJsonRecord(options, [], ["before", "city", "vehicle", "contacted", "limit"]);
-  if (!fields) throw new DshPublicError(400, "INVALID_REQUEST");
-  const filter = { ...fields } as OperatorCaptainInterestFilter;
-  const { before, city, vehicle, contacted } = filter;
-  const limit = filter.limit ?? 20;
-  const query = captainInterestFilterQuery(filter);
-  if (!query) throw new DshPublicError(400, "INVALID_REQUEST");
+function prepareInterestPage(fields: Record<string, unknown> | undefined) {
+  const filter = admitInterestFilter(fields);
+  if (!filter) throw new DshPublicError(400, "INVALID_REQUEST");
+  const { query, before, city, vehicle, contacted, limit } = filter;
   const operation = "listOperatorCaptainInterest" as const;
   return { operation, path: dshOperations[operation].path + "?" + query.toString(), limit: pageOverheadBytes + limit * rowBytes,
     admit(document: unknown): OperatorCaptainInterestPage {
@@ -209,7 +210,7 @@ function prepareInterestContact(id: number) {
 export async function listOperatorCaptainInterest(
   baseUrl: string, bearer: string, options: OperatorCaptainInterestFilter & { signal?: AbortSignal } = {},
 ): Promise<OperatorCaptainInterestPage> {
-  const fields = captureJsonRecord(options, [], ["before", "city", "vehicle", "contacted", "limit", "signal"]);
+  const fields = captureJsonRecord(options, [], [...filterKeys, "signal"]);
   if (!fields) throw new DshPublicError(400, "INVALID_REQUEST");
   const { signal, ...filter } = fields;
   if (signal !== undefined && !(signal instanceof AbortSignal)) throw new DshPublicError(400, "INVALID_REQUEST");
@@ -229,7 +230,7 @@ export function createBrowserCaptainInterest(identityOrigin: string, origin: str
   const { execute } = createBrowserDshAccess(identityOrigin, origin, session, ["operator"]);
   return {
     list(signal: AbortSignal, options: OperatorCaptainInterestFilter = {}) {
-      const request = prepareInterestPage(options);
+      const request = prepareInterestPage(captureJsonRecord(options, [], filterKeys));
       return execute(signal, request.operation, request.path, undefined, request.admit, request.limit);
     },
     contact(signal: AbortSignal, id: number) {

@@ -2,6 +2,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   captainInterestFilterQuery,
+  captainPhoneTypes,
+  captainVehicleTypes,
+  isOperatorCaptainInterest,
   listOperatorCaptainInterest,
   markOperatorCaptainInterestContacted,
   submitCaptainInterest,
@@ -351,4 +354,24 @@ test("captain intake and filter refuse executable and non-own data before dispat
   await assert.rejects(listOperatorCaptainInterest(origin,bearer,filter),{code:"INVALID_REQUEST"});
   assert.equal(evaluated,0);
   assert.equal(network.mock.callCount(),0);
+});
+
+test("owner enum authority and exact filter limits cannot be widened by callers", async t => {
+  for (const values of [captainVehicleTypes, captainPhoneTypes]) {
+    assert.ok(Object.isFrozen(values));
+    assert.throws(() => values.push("SYNTHETIC"), TypeError);
+    assert.throws(() => { values[0] = "SYNTHETIC"; }, TypeError);
+  }
+  const network = t.mock.method(globalThis, "fetch", async () => assert.fail("unadmitted input dispatched"));
+  for (const invalid of [{...candidate, vehicleType:"SYNTHETIC"}, {...candidate, phoneType:"SYNTHETIC"}]) {
+    assert.equal(validCaptainInterest(invalid), false);
+    assert.equal(isOperatorCaptainInterest({...record,...invalid}), false);
+    await assert.rejects(submitCaptainInterest(origin,invalid), {code:"INVALID_REQUEST"});
+  }
+  for (const invalid of [{limit:null}, {limit:false}, {vehicle:"SYNTHETIC"}, {contacted:null}, {before:null}]) {
+    assert.equal(captainInterestFilterQuery(invalid), null);
+    await assert.rejects(listOperatorCaptainInterest(origin,bearer,invalid), {code:"INVALID_REQUEST"});
+  }
+  assert.equal(network.mock.callCount(), 0);
+  assert.equal(captainInterestFilterQuery({limit:undefined}).toString(),"limit=20");
 });
