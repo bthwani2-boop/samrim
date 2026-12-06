@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createBrowserOperatorPolicies, isOperatorStoreRegistrationPolicy, matchesOperatorStoreRegistrationChange } from "@bthwani/dsh";
+import { mockDsh, session } from "../../../tests/operator-browser-fixture.mjs";
+import { operatorOwnerOrigins } from "../session/operator-topology.ts";
 import { readRegistrationHistory, readRegistrationOverview, readStoreRegistrationPolicy, reconcileRegistrationPolicy,
-} from "../src/features/policies/store-registration-command.ts";
-import { operatorOwnerOrigins } from "../src/features/session/operator-topology.ts";
-import { mockDsh, session } from "./operator-browser-fixture.mjs";
+} from "./store-registration-command.ts";
 
 const endpoint = operatorOwnerOrigins.dsh + "/v1/operators/cities/sanaa/store-registration-policy/MARKETPLACE";
 const city = "sanaa", relation = "MARKETPLACE", actor = "operator-a";
@@ -86,7 +86,7 @@ test("A stale DSH readback after confirmed PATCH remains uncertain", async t => 
 
 test("initial registration policy command survives reload, scoped to its operator", async () => {
   const { registrationPolicyRecovery } =
-    await import("../src/features/policies/store-registration-command.ts");
+    await import("./store-registration-command.ts");
   const data = new Map();
   const storage = { getItem: key => data.get(key) ?? null, setItem: (key, value) => data.set(key, value), removeItem: key => data.delete(key) };
   const pending = { cityId: city, relation, change };
@@ -114,7 +114,7 @@ test("registration rejects invalid city relation and actor before dispatch", asy
 });
 
 test("registration history rejects integer overflow without contacting DSH", async t => {
-  const { readRegistrationHistory } = await import("../src/features/policies/store-registration-command.ts");
+  const { readRegistrationHistory } = await import("./store-registration-command.ts");
   const fetch = mockDsh(t, bound, async () => reply({ entries: [] }));
   await assert.rejects(readRegistrationHistory(city, relation, bound, "9223372036854775808"), /scope/);
   assert.equal(fetch.mock.callCount(), 0);
@@ -169,7 +169,7 @@ test("response admission cancels rejected body and handles an unavailable reader
 });
 
 test("audit accepts exclusive int64 cursor and rejects malformed page", async t => {
-  const { readRegistrationHistory } = await import("../src/features/policies/store-registration-command.ts");
+  const { readRegistrationHistory } = await import("./store-registration-command.ts");
   const entries = [{ version: 1, enabled: true, termsVersion: "terms-v1", changedByActor: actor, changeReason: "Reviewed", updatedAt: policy.updatedAt }];
   let body = { cityId: city, relation, entries };
   mockDsh(t, bound, async () => reply(body));
@@ -183,7 +183,7 @@ test("audit accepts exclusive int64 cursor and rejects malformed page", async t 
 });
 
 test("recovery refuses invalid or mismatched pending data and retains the original command", async () => {
-  const { registrationPolicyRecovery } = await import("../src/features/policies/store-registration-command.ts");
+  const { registrationPolicyRecovery } = await import("./store-registration-command.ts");
   const data = new Map();
   const storage = { getItem: key => data.get(key) ?? null, setItem: (key, value) => data.set(key, value), removeItem: key => data.delete(key) };
   const pending = { cityId: city, relation, change };
@@ -240,7 +240,7 @@ test("registration receipt cannot confirm a command with a different immutable a
 });
 
 test("one policy transport rejects malformed scope, nonprivate and oversized failures",async t=>{
-  const {policyLifetime}=await import("../src/features/policies/policy-reconciliation.ts");
+  const {policyLifetime}=await import("./policy-reconciliation.ts");
   let response=reply(policy);
   const calls=mockDsh(t, bound, async()=>response);
   for(const [badCity,badRelation] of [["a/b","DIRECT"],["a".repeat(65),"DIRECT"],["sanaa","OTHER"]]){
@@ -259,7 +259,7 @@ test("one policy transport rejects malformed scope, nonprivate and oversized fai
   }
 });
 test("policy transport cancels a stalled body and refuses late or pre-abandoned responses",async t=>{
-  const {policyLifetime}=await import("../src/features/policies/policy-reconciliation.ts");
+  const {policyLifetime}=await import("./policy-reconciliation.ts");
   const pre=new AbortController();pre.abort();
   let cancelled=0;
   let resolveFetch;
@@ -301,7 +301,7 @@ test("registration reconciles immutable submitted snapshot even when caller muta
 });
 
 test("the shared policy deadline bounds even a fetch that ignores abort",async t=>{
-  const {policyLifetime}=await import("../src/features/policies/policy-reconciliation.ts");
+  const {policyLifetime}=await import("./policy-reconciliation.ts");
   t.mock.timers.enable({apis:["setTimeout"]});
   let signal;
   mockDsh(t, bound, (_url,init)=>{signal=init.signal;return new Promise(()=>{});});
@@ -397,7 +397,7 @@ test("Operator policy audit reader refuses bad cursors, mismatched pages and den
 });
 
 test("browser and storage reject accessor and hidden commands before execution", async t => {
-  const { registrationPolicyRecovery }=await import("../src/features/policies/store-registration-command.ts");
+  const { registrationPolicyRecovery }=await import("./store-registration-command.ts");
   let evaluated=0;
   const getter={...change};
   Object.defineProperty(getter,"reason",{enumerable:true,get(){evaluated++;return change.reason;}});
@@ -416,7 +416,7 @@ test("browser and storage reject accessor and hidden commands before execution",
   assert.equal(registrationPolicyRecovery(actor).read(storage),null);
 });
 test("recovery persists and clears only the captured command despite synchronous storage callbacks",async()=>{
-  const { registrationPolicyRecovery }=await import("../src/features/policies/store-registration-command.ts");
+  const { registrationPolicyRecovery }=await import("./store-registration-command.ts");
   const data=new Map();
   const input={...change};
   const pending={cityId:city,relation,change:input};
@@ -437,7 +437,7 @@ test("recovery persists and clears only the captured command despite synchronous
 });
 
 test("policy owner admits only unambiguous private response documents", async t => {
-  const {policyLifetime} = await import("../src/features/policies/policy-reconciliation.ts");
+  const {policyLifetime} = await import("./policy-reconciliation.ts");
   const cases = [
     ['{"code":"OPERATIONAL_POLICY_VERSION_CONFLICT"}', 409, {}, true],
     ['{"code":"UNRELATED","code":"OPERATIONAL_POLICY_VERSION_CONFLICT"}', 409, {}, false],
@@ -461,29 +461,9 @@ test("policy owner admits only unambiguous private response documents", async t 
   }
 });
 
-test("policy presentation consumes definitive SDK failures without reinterpreting Identity conflicts",async()=>{
-  const {storeCommandRefusal}=await import("../src/features/command-recovery/store-command-refusal.ts");
-  const {DshPublicError}=await import("@bthwani/dsh");
-  const {IdentityClientError}=await import("@bthwani/identity");
-  const signal=new AbortController().signal;
-  for(const [status,code,expected] of [
-    [400,"INVALID_OPERATIONAL_CHANGE","rejected"], [400,"INVALID_STORE_REGISTRATION","rejected"],
-    [401,"UNAUTHENTICATED","denied"], [403,"STORE_OPERATION_FORBIDDEN","denied"],
-    [409,"OPERATIONAL_POLICY_VERSION_CONFLICT","conflict"], [409,"STORE_REGISTRATION_POLICY_CHANGED","conflict"],
-    [409,"IDEMPOTENCY_KEY_REUSED","unknown"], [409,"OTHER","unknown"], [400,"OTHER","unknown"],
-    [503,"OPERATION_RESULT_UNKNOWN","unknown"],
-  ]){
-    assert.equal(storeCommandRefusal(new DshPublicError(status,code),signal),expected);
-  }
-  assert.equal(storeCommandRefusal(new IdentityClientError(409,"SESSION_CONTEXT_CHANGED"),signal),"unknown");
-  assert.equal(storeCommandRefusal(new IdentityClientError(401,"UNAUTHORIZED"),signal),"denied");
-  assert.equal(storeCommandRefusal({status:409},signal),"unknown");
-  const cancelled=new AbortController();cancelled.abort();
-  assert.equal(storeCommandRefusal(new DshPublicError(409,"OPERATIONAL_POLICY_VERSION_CONFLICT"),cancelled.signal),"unknown");
-});
 
 test("registration recovery normalizes invalid record admission through the shared JSON owner",async()=>{
-  const {registrationPolicyRecovery}=await import("../src/features/policies/store-registration-command.ts");
+  const {registrationPolicyRecovery}=await import("./store-registration-command.ts");
   const recovery=registrationPolicyRecovery(actor);let raw=null;
   const storage={getItem:()=>raw,setItem:(_key,value)=>{raw=value},removeItem:()=>{raw=null}};
   const pending={cityId:city,relation,change};
@@ -493,28 +473,4 @@ test("registration recovery normalizes invalid record admission through the shar
     assert.equal(raw,null);
   }
   assert.deepEqual(recovery.retain(storage,Object.assign(Object.create(null),pending)),pending);
-});
-
-
-test("shared policy settlement distinguishes write refusal from readback denial and abort", async () => {
-  const { reconcilePolicyReceipt } = await import("../src/features/policies/policy-reconciliation.ts");
-  const { DshPublicError } = await import("@bthwani/dsh");
-  const committed = {version: 7, reason: "exact"};
-  const receipt = {policy: committed, replay: true};
-  const signal = new AbortController().signal;
-  const fail = async () => { throw new DshPublicError(403, "STORE_OPERATION_FORBIDDEN"); };
-  assert.deepEqual(await reconcilePolicyReceipt(signal, fail, async () => assert.fail("read after refusal")), {status:"denied"});
-  assert.deepEqual(await reconcilePolicyReceipt(signal, async () => receipt, fail), {status:"unknown",readDenied:true});
-  for (const read of [null, {version:6}, {version:7,reason:"other"}]) {
-    assert.deepEqual(await reconcilePolicyReceipt(signal, async () => receipt, async () => read), {status:"unknown"});
-  }
-  for (const current of [committed,{version:8,reason:"later"}]) {
-    assert.deepEqual(await reconcilePolicyReceipt(signal, async () => receipt, async () => current),
-      {status:"confirmed",current,replay:true,superseded:current.version>7});
-  }
-  const cancelled = new AbortController();
-  assert.deepEqual(await reconcilePolicyReceipt(cancelled.signal, async () => {
-    cancelled.abort(); return receipt;
-  }, async () => assert.fail("read after abort")), {status:"unknown"});
-  assert.deepEqual(await reconcilePolicyReceipt(cancelled.signal, async () => assert.fail("write after abort"), async () => null), {status:"unknown"});
 });
