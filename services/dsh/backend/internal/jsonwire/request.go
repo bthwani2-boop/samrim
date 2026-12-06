@@ -74,28 +74,35 @@ func admitsCommand(r *http.Request, limit int64) bool {
 
 // ReadCommand admits one bounded, unencoded JSON command representation.
 // The caller owns strict decoding and validation of the command body.
-// Recheck the metadata after EOF, when net/http publishes trailers.
+// EOF must preserve the original admitted framing, including its length.
 func ReadCommand(w http.ResponseWriter, r *http.Request, limit int64) ([]byte, bool) {
 	if !admitsCommand(r, limit) {
 		return nil, false
 	}
-	length := r.ContentLength
+	length, transfers := r.ContentLength, len(r.TransferEncoding)
+	media := r.Header.Get("Content-Type")
 	ceiling := limit
 	if length >= 0 {
 		ceiling = length
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, ceiling))
-	if err != nil || len(body) == 0 || (length >= 0 && int64(len(body)) != length) || !admitsCommand(r, limit) {
+	if err != nil || len(body) == 0 || (length >= 0 && int64(len(body)) != length) ||
+		!admitsCommand(r, limit) || r.ContentLength != length ||
+		len(r.TransferEncoding) != transfers || r.Header.Get("Content-Type") != media {
 		return nil, false
 	}
 	return body, true
 }
 
-// ReadEmpty admits a complete bodyless request. Query fields belong to the
-// endpoint contract, not the representation profile.
+func admitsEmptyRepresentation(r *http.Request) bool {
+	return admitsRepresentation(r) && r.ContentLength == 0 &&
+		len(r.TransferEncoding) == 0 && len(r.Header.Values("Content-Type")) == 0
+}
+
+// ReadEmpty admits a complete bodyless request before and after EOF. Query
+// fields belong to the endpoint contract, not the representation profile.
 func ReadEmpty(r *http.Request) bool {
-	if !admitsRepresentation(r) || r.ContentLength != 0 ||
-		len(r.TransferEncoding) != 0 || len(r.Header.Values("Content-Type")) != 0 {
+	if !admitsEmptyRepresentation(r) {
 		return false
 	}
 	if r.Body != nil {
@@ -104,5 +111,5 @@ func ReadEmpty(r *http.Request) bool {
 			return false
 		}
 	}
-	return admitsRepresentation(r)
+	return admitsEmptyRepresentation(r)
 }

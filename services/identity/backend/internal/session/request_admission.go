@@ -94,11 +94,15 @@ func admitsRequestEnvelope(r *http.Request) bool {
 		len(r.Header.Values("Trailer")) == 0 && len(r.Trailer) == 0
 }
 
-// admitEmptyRequest confirms EOF before owner access, including HTTP/2
-// streams whose declared length is zero.
+func admitsEmptyRepresentation(r *http.Request) bool {
+	return admitsRequestEnvelope(r) && r.ContentLength == 0 &&
+		len(r.TransferEncoding) == 0 && len(r.Header.Values("Content-Type")) == 0
+}
+
+// admitEmptyRequest confirms EOF and the complete bodyless representation
+// before owner access, including HTTP/2 streams with declared length zero.
 func admitEmptyRequest(r *http.Request) bool {
-	if !admitsRequestEnvelope(r) || r.ContentLength != 0 ||
-		len(r.TransferEncoding) != 0 || len(r.Header.Values("Content-Type")) != 0 {
+	if !admitsEmptyRepresentation(r) {
 		return false
 	}
 	if r.Body != nil {
@@ -107,14 +111,14 @@ func admitEmptyRequest(r *http.Request) bool {
 			return false
 		}
 	}
-	return admitsRequestEnvelope(r)
+	return admitsEmptyRepresentation(r)
 }
 
 // admitJSONRequest is the header-only admission step used before credential
 // and owner checks. Chunked transfer or native HTTP/2 streaming may carry a
 // bounded document; neither can change its representation after EOF.
 func admitJSONRequest(r *http.Request, maxBody int64) bool {
-	if !admitsRequestEnvelope(r) || !admitsJSONMedia(r.Header.Values("Content-Type")) ||
+	if maxBody <= 0 || !admitsRequestEnvelope(r) || !admitsJSONMedia(r.Header.Values("Content-Type")) ||
 		r.Body == nil || r.ContentLength == 0 || r.ContentLength < -1 || r.ContentLength > maxBody {
 		return false
 	}
@@ -122,18 +126,23 @@ func admitJSONRequest(r *http.Request, maxBody int64) bool {
 		(len(r.TransferEncoding) == 1 && r.TransferEncoding[0] == "chunked" && r.ContentLength == -1)
 }
 
-// readJSONRequest is the only bounded request-body reader for Identity JSON
-// commands. Return the original complete bytes for the native strict decoder,
-// never a normalized or re-encoded credential. Native server read timeouts
-// bound the stream; the existing per-operation byte limits remain in force.
+// readJSONRequest admits one original bounded JSON representation. A declared
+// length narrows the byte ceiling; EOF must preserve the admitted framing.
+// Native server timeouts and operation-specific bounds remain authoritative.
 func readJSONRequest(w http.ResponseWriter, r *http.Request, maxBody int64) ([]byte, bool) {
 	if !admitJSONRequest(r, maxBody) {
 		return nil, false
 	}
-	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBody))
-	if err != nil || len(raw) == 0 ||
-		(r.ContentLength >= 0 && int64(len(raw)) != r.ContentLength) ||
-		!admitsRequestEnvelope(r) {
+	length, transfers := r.ContentLength, len(r.TransferEncoding)
+	media := r.Header.Get("Content-Type")
+	ceiling := maxBody
+	if length >= 0 {
+		ceiling = length
+	}
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, ceiling))
+	if err != nil || len(raw) == 0 || (length >= 0 && int64(len(raw)) != length) ||
+		!admitJSONRequest(r, maxBody) || r.ContentLength != length ||
+		len(r.TransferEncoding) != transfers || r.Header.Get("Content-Type") != media {
 		return nil, false
 	}
 	return raw, true

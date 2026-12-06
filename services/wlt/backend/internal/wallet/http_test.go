@@ -315,3 +315,49 @@ func TestWalletRepresentationLifetime(t *testing.T) {
 		}
 	}
 }
+
+type framingChangeAtEOF struct {
+	io.Reader
+	change func()
+}
+
+func (b framingChangeAtEOF) Read(p []byte) (int, error) {
+	n, err := b.Reader.Read(p)
+	if err == io.EOF {
+		b.change()
+	}
+	return n, err
+}
+
+func (framingChangeAtEOF) Close() error { return nil }
+
+func TestRequestFramingCannotChangeAtEOF(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		adjust func(*http.Request)
+	}{
+		{"length", func(r *http.Request) { r.ContentLength = -1 }},
+		{"media", func(r *http.Request) { r.Header.Set("Content-Type", "text/plain") }},
+		{"different admitted media", func(r *http.Request) { r.Header.Set("Content-Type", "application/json; charset=utf-8") }},
+		{"transfer", func(r *http.Request) { r.TransferEncoding = []string{"gzip"} }},
+	} {
+		t.Run("command/"+tc.name, func(t *testing.T) {
+			r := httptest.NewRequest(http.MethodPost, "/command", nil)
+			r.Header.Set("Content-Type", "application/json")
+			r.ContentLength = 2
+			r.Body = framingChangeAtEOF{Reader: strings.NewReader("{}"), change: func() { tc.adjust(r) }}
+			var decoded struct{}
+			admitted := decodeWalletJSONCommand(r.Context(), httptest.NewRecorder(), r, 8, &decoded)
+			if admitted {
+				t.Fatal("changed command framing admitted")
+			}
+		})
+		t.Run("empty/"+tc.name, func(t *testing.T) {
+			r := httptest.NewRequest(http.MethodGet, "/read", nil)
+			r.Body = framingChangeAtEOF{Reader: strings.NewReader(""), change: func() { tc.adjust(r) }}
+			if admitWalletRead(r) {
+				t.Fatal("changed empty framing admitted")
+			}
+		})
+	}
+}

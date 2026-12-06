@@ -365,6 +365,16 @@ func TestHealthDependencyAdmission(t *testing.T) {
 	}
 }
 
+type cancelledHealthProbeBody struct {
+	cancel context.CancelFunc
+}
+
+func (b cancelledHealthProbeBody) Read([]byte) (int, error) {
+	b.cancel()
+	return 0, io.EOF
+}
+func (cancelledHealthProbeBody) Close() error { return nil }
+
 func TestHealthShortCircuitAndRecovery(t *testing.T) {
 	failed := sql.OpenDB(healthConnector{failure: errors.New("fixture failure")})
 	defer failed.Close()
@@ -401,6 +411,7 @@ func TestHealthShortCircuitAndRecovery(t *testing.T) {
 		{"nil database", nil, t.Context(), identity.URL},
 		{"wrong origin", healthy, t.Context(), strings.Replace(identity.URL, "127.0.0.1", "localhost", 1)},
 		{"cancelled", healthy, cancelled, identity.URL},
+		{"cancelled at EOF", healthy, t.Context(), identity.URL},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			response := httptest.NewRecorder()
@@ -413,7 +424,14 @@ func TestHealthShortCircuitAndRecovery(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				handler.ServeHTTP(response, httptest.NewRequestWithContext(tc.ctx, http.MethodGet, "/health", nil))
+				req := httptest.NewRequestWithContext(tc.ctx, http.MethodGet, "/health", nil)
+				if tc.name == "cancelled at EOF" {
+					ctx, cancel := context.WithCancel(req.Context())
+					defer cancel()
+					req = req.WithContext(ctx)
+					req.Body = cancelledHealthProbeBody{cancel: cancel}
+				}
+				handler.ServeHTTP(response, req)
 				if response.Code != 503 || response.Body.Len() != 0 || response.Header().Get("Cache-Control") != "no-store" {
 					t.Fatalf("readiness=%d want=503", response.Code)
 				}

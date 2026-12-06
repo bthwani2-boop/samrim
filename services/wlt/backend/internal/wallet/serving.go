@@ -74,19 +74,30 @@ func NewHandler(db *sql.DB, identityOrigin, dshOrigin string, containerMode bool
 		},
 	)
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
 		if r.Method != http.MethodGet {
 			w.Header().Set("Allow", "GET")
 			failure(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED")
 			return
 		}
-		if _, valid := walletTargetPlain.admit(r); !valid || !admitWalletRead(r) {
+		if _, valid := walletTargetPlain.admit(r); !valid {
 			failure(w, http.StatusBadRequest, "INVALID_REQUEST")
 			return
 		}
-		w.Header().Set("Cache-Control", "no-store")
+		// A retired probe cannot attest readiness. Distinguish cancellation
+		// from an invalid live representation without consuming more input.
+		if !admitWalletRead(r) {
+			if r.Context().Err() != nil {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			failure(w, http.StatusBadRequest, "INVALID_REQUEST")
+			return
+		}
 		ctx, cancel := context.WithTimeout(r.Context(), time.Second)
 		defer cancel()
-		if (len(origins) != 0 && peers.identity.checkGrantReadiness(ctx) != nil) ||
+		if ctx.Err() != nil ||
+			(len(origins) != 0 && peers.identity.checkGrantReadiness(ctx) != nil) ||
 			VerifyRuntimeAdmission(ctx, db) != nil ||
 			peers.identity.checkHealth(ctx) != nil ||
 			peers.checkDSHHealth(ctx) != nil || ctx.Err() != nil {

@@ -24,9 +24,14 @@ func admitsWalletEnvelope(r *http.Request) bool {
 		len(r.Header.Values("Trailer")) == 0 && len(r.Trailer) == 0
 }
 
+func admitsEmptyWalletRepresentation(r *http.Request) bool {
+	return admitsWalletEnvelope(r) && r.ContentLength == 0 &&
+		len(r.TransferEncoding) == 0 && len(r.Header.Values("Content-Type")) == 0
+}
+
+// Admit the complete bodyless representation before and after EOF.
 func admitWalletRead(r *http.Request) bool {
-	if !admitsWalletEnvelope(r) || r.ContentLength != 0 ||
-		len(r.TransferEncoding) != 0 || len(r.Header.Values("Content-Type")) != 0 {
+	if !admitsEmptyWalletRepresentation(r) {
 		return false
 	}
 	if r.Body != nil {
@@ -35,7 +40,7 @@ func admitWalletRead(r *http.Request) bool {
 			return false
 		}
 	}
-	return admitsWalletEnvelope(r)
+	return admitsEmptyWalletRepresentation(r)
 }
 
 // Commands and reads share the same ingress lifetime and representation owner.
@@ -53,17 +58,22 @@ func decodeWalletJSONCommand(ctx context.Context, w http.ResponseWriter, r *http
 	if ctx.Err() != nil || !admitsWalletJSONCommand(r, limit) {
 		return false
 	}
-	length := r.ContentLength
+	length, transfers := r.ContentLength, len(r.TransferEncoding)
+	media := r.Header.Get("Content-Type")
+	current := func() bool {
+		return ctx.Err() == nil && admitsWalletJSONCommand(r, limit) &&
+			r.ContentLength == length && len(r.TransferEncoding) == transfers &&
+			r.Header.Get("Content-Type") == media
+	}
 	ceiling := limit
 	if length >= 0 {
 		ceiling = length
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, ceiling))
-	if err != nil || len(body) == 0 || (length >= 0 && int64(len(body)) != length) ||
-		r.ContentLength != length || ctx.Err() != nil || !admitsWalletJSONCommand(r, limit) {
+	if err != nil || len(body) == 0 || (length >= 0 && int64(len(body)) != length) || !current() {
 		return false
 	}
-	return json.Unmarshal(body, input, json.RejectUnknownMembers(true)) == nil && ctx.Err() == nil && admitsWalletEnvelope(r)
+	return json.Unmarshal(body, input, json.RejectUnknownMembers(true)) == nil && current()
 }
 
 // Both isolated peer and browser configurations use the same exact HTTP
