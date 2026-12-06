@@ -5,7 +5,7 @@ import { customerOwnerConfiguration } from "../access/owner-configuration";
 import type { OrderReceipt, OrderTarget } from "./order-view";
 
 const owner = createNativeCustomerOwner({
-  configuration: () => customerOwnerConfiguration,
+  origin: customerOwnerConfiguration.nativeDshOrigin,
   readAdmission: readCustomerAdmission, withRead: withVerifiedNativeCustomerRead,
 });
 

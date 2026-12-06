@@ -1,4 +1,4 @@
-import { type CustomerAddressChange, DshPublicError, evaluateDeliveryServiceability, getCustomerAddress, isCustomerAddressId, isolatedNativeDshOrigin, isPublicId, listCustomerAddresses, normalizeCustomerAddressChange, saveCustomerAddress } from "@bthwani/dsh";
+import { type CustomerAddressChange, DshPublicError, evaluateDeliveryServiceability, getCustomerAddress, isCustomerAddressId, isPublicId, listCustomerAddresses, normalizeCustomerAddressChange, saveCustomerAddress } from "@bthwani/dsh";
 import type { VerifiedIdentitySession } from "@bthwani/identity";
 import type { createCustomerNativeSession } from "../access/customer-native-session.ts";
 import { readNativeCustomerAdmission } from "../access/customer-owner-session.ts";
@@ -6,11 +6,7 @@ import { type OwnerOperationClock, runCustomerOwnerOperation } from "../access/o
 
 type Admission = (signal: AbortSignal) => Promise<{ enabled: boolean; session: (VerifiedIdentitySession & { familyId?: string }) | null }>;
 type NativeBinding = Readonly<{
-  platform: string;
-  isDevice: boolean;
-  development: boolean;
-  identityOrigin: string | undefined;
-  dshOrigin: string | undefined;
+  origin: string | null;
   readAdmission: Admission;
   withRead: ReturnType<typeof createCustomerNativeSession>["withRead"];
 }>;
@@ -50,7 +46,7 @@ export async function runAddressOperation<T>(signal: AbortSignal, kind: AddressO
 
 // Native entry binds the actual platform and existing Identity session owner.
 export function createNativeAddressTransport(binding: NativeBinding) {
-  const { platform, isDevice, identityOrigin, dshOrigin, development, readAdmission, withRead } = binding;
+  const { origin, readAdmission, withRead } = binding;
   function verifyAddressSession(signal: AbortSignal, actor: string | undefined, familyId: string | undefined) {
     if (familyId !== undefined) return Promise.reject(addressDenied());
     return runAddressOperation(signal, "session", async (lifetime, _dispatch, now) => (await readNativeCustomerAdmission(readAdmission, lifetime, actor, now)).session);
@@ -59,7 +55,6 @@ export function createNativeAddressTransport(binding: NativeBinding) {
   async function execute<T extends { actorId: string }>(signal: AbortSignal, expected: string | undefined, kind: AddressOperation,
     operation: (origin: string, bearer: string, actor: string, lifetime: AbortSignal) => Promise<T>) {
     return runAddressOperation(signal, kind, async (lifetime, dispatch, now) => {
-      const origin = isolatedNativeDshOrigin(platform, isDevice, identityOrigin, dshOrigin, development);
       if (origin === null) throw addressUnavailable();
       const before = await readNativeCustomerAdmission(readAdmission, lifetime, expected, now);
       // The canonical native session owner revalidates even rejected callbacks.

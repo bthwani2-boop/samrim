@@ -1,11 +1,11 @@
 import { listCurrentCustomerCheckoutIntents, readCurrentCustomerCheckoutIntent, recordCurrentCustomerCheckoutIntent } from "@bthwani/dsh";
 import { withVerifiedNativeCustomerRead } from "../access/customer-session-transport";
-import { customerNativeDshOrigin } from "../access/owner-configuration";
+import { customerOwnerConfiguration } from "../access/owner-configuration";
 import { createCheckoutIntentTransport, intentFailure } from "./checkout-intent-transport-core";
 
 export const { recordCheckoutIntent, readCheckoutIntent, listCheckoutIntents } = createCheckoutIntentTransport(async (actor, store, operation, input, signal, dispatch, directory, familyId) => {
   if (familyId !== undefined || directory?.familyId !== undefined) return { kind: "signed-out" };
-  const origin = customerNativeDshOrigin;
+  const origin = customerOwnerConfiguration.nativeDshOrigin;
   if (!origin) return { kind: "unavailable" };
   const verified = await withVerifiedNativeCustomerRead(signal, async bearer => {
     try {

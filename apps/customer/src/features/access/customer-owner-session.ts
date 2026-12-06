@@ -1,14 +1,11 @@
-import { DshPublicError, isolatedNativeDshOrigin } from "@bthwani/dsh";
+import { DshPublicError } from "@bthwani/dsh";
 import { type BrowserIdentitySession, type createBrowserIdentitySession, createIdentityExpiryClock, IdentityClientError, identitySessionExpiryMilliseconds, isIdentityActorId, isIdentityPermissionDenied, isIdentitySessionContextLost, isIdentitySessionDenied, type VerifiedIdentitySession } from "@bthwani/identity";
 import type { createCustomerNativeSession } from "./customer-native-session.ts";
 import { type OwnerOperationClock, runCustomerOwnerOperation } from "./owner-operation-lifetime.ts";
 
 type Admission = (signal: AbortSignal) => Promise<{ enabled: boolean; session: (VerifiedIdentitySession & { familyId?: string }) | null }>;
 export type NativeOwnerDependencies = {
-  configuration: () => {
-    platform: string; isDevice: boolean | null | undefined; development: boolean;
-    identityOrigin: string | undefined; dshOrigin: string | undefined;
-  };
+  origin: string | null;
   readAdmission: Admission;
   withRead: ReturnType<typeof createCustomerNativeSession>["withRead"];
 };
@@ -76,8 +73,7 @@ export function createNativeCustomerOwner(dependencies: NativeOwnerDependencies)
     operation: (owner: string, bearer: string, actor: string, lifetime: AbortSignal) => Promise<T>,
   ) {
     return run(signal, mutation, async (lifetime, dispatch, now) => {
-      const { platform, isDevice, identityOrigin, dshOrigin, development } = dependencies.configuration();
-      const origin = isolatedNativeDshOrigin(platform, isDevice, identityOrigin, dshOrigin, development);
+      const origin = dependencies.origin;
       if (origin === null) throw unavailable();
       const { session: before, expiresAt: initialExpiry } = await readNativeCustomerAdmission(dependencies.readAdmission, lifetime, expected, now);
       const result = await dependencies.withRead(lifetime, bearer => {

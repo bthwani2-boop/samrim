@@ -5,7 +5,7 @@ import { createNativeAddressTransport } from "./address-session.ts";
 export const {
   verifyAddressSession, readVerifiedAddresses, readVerifiedAddress, writeVerifiedAddress, readVerifiedDeliveryServiceability,
 } = createNativeAddressTransport({
-  ...customerOwnerConfiguration,
+  origin: customerOwnerConfiguration.nativeDshOrigin,
   readAdmission: readCustomerAdmission,
   withRead: withVerifiedNativeCustomerRead,
 });

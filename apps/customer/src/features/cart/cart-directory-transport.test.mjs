@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { customerBrowserOrigins } from "../access/browser-owner-configuration.ts";
-import { createCartDirectoryTransport } from "./cart-directory-session.ts";
+import { createCartDirectoryTransport, createNativeCartDirectoryTransport } from "./cart-directory-session.ts";
 import { readVerifiedCartDirectory, verifyCartDirectorySession } from "./cart-directory-transport.web.ts";
 
 const actorId = "synthetic-customer";
@@ -76,4 +76,17 @@ test("directory shared lifetime refuses expired initial evidence and late owner 
   assert.equal(calls,1);
   const expired=createCartDirectoryTransport(async()=>({enabled:true,session:{...session,sessionExpiresAt:new Date(Date.now()-1000).toISOString()}}),async()=>assert.fail("expired admission dispatched"));
   await assert.rejects(expired.readVerifiedCartDirectory(signal()),{code:"UNAUTHORIZED"});
+});
+
+test("native cart directory consumes only the selected origin and denies a missing endpoint", async () => {
+  const session = principal();
+  const binding = {
+    readAdmission: async () => ({ enabled: true, session }),
+    withRead: async () => assert.fail("unconfigured owner acquired credentials"),
+  };
+  const unavailable = createNativeCartDirectoryTransport({ ...binding, origin: null });
+  assert.equal(unavailable.cartDirectoryConfigured, false);
+  await assert.rejects(unavailable.readVerifiedCartDirectory(signal()), { code: "OWNER_UNAVAILABLE" });
+  const selected = createNativeCartDirectoryTransport({ ...binding, origin: "http://127.0.0.1:3212" });
+  assert.equal(selected.cartDirectoryConfigured, true);
 });

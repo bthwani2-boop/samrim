@@ -10,11 +10,10 @@ const expiresAt = now + 1000;
 const proof = () => ({ actorId, role: "customer", sessionExpiresAt: new Date(expiresAt).toISOString() });
 const admission = async () => ({ enabled: true, session: proof() });
 const signal = () => new AbortController().signal;
-const config = () => ({ platform: "android", isDevice: false, development: true,
-  identityOrigin: "http://10.0.2.2:18111", dshOrigin: "http://10.0.2.2:18112" });
+const origin = "http://10.0.2.2:18112";
 function native(overrides = {}) {
   return createNativeCustomerOwner({
-    configuration: config, readAdmission: admission,
+    origin, readAdmission: admission,
     withRead: async (_signal, read) => ({ kind: "ready", value: await read("synthetic"), expiresAt }),
     ...overrides,
   });
@@ -261,4 +260,10 @@ test("standalone Customer browser admission refuses an expired observation after
   const result=await readCustomerBrowserState({configured:()=>true,observe,renew:observe},signal());
   assert.equal(result.session,null);
   assert.equal(result.expiresAt,null);
+});
+
+test("an unconfigured native owner cannot acquire credentials or dispatch commerce", async () => {
+  const owner = native({ origin: null, readAdmission: async () => assert.fail("unconfigured owner acquired identity"),
+    withRead: async () => assert.fail("unconfigured owner acquired credentials") });
+  await assert.rejects(owner.execute(signal(), actorId, false, async () => assert.fail("unconfigured owner dispatched")), { code: "OWNER_UNAVAILABLE" });
 });

@@ -5,7 +5,7 @@ import { customerOwnerConfiguration } from "../access/owner-configuration";
 
 export function createFavoriteStoresTransport() {
   const owner = createNativeCustomerOwner({
-    configuration: () => customerOwnerConfiguration,
+    origin: customerOwnerConfiguration.nativeDshOrigin,
     readAdmission: readCustomerAdmission,
     withRead: withVerifiedNativeCustomerRead,
   });

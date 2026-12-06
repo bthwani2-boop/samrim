@@ -4,11 +4,7 @@ import { createNativeCartDirectoryTransport } from "./cart-directory-session.ts"
 
 
 export const { cartDirectoryConfigured, verifyCartDirectorySession, readVerifiedCartDirectory } = createNativeCartDirectoryTransport({
-  platform: customerOwnerConfiguration.platform,
-  physicalDevice: customerOwnerConfiguration.isDevice,
-  development: customerOwnerConfiguration.development,
-  identity: customerOwnerConfiguration.identityOrigin,
-  owner: customerOwnerConfiguration.dshOrigin,
+  origin: customerOwnerConfiguration.nativeDshOrigin,
   readAdmission: readCustomerAdmission,
   withRead: withVerifiedNativeCustomerRead,
 });

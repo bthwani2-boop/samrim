@@ -1,5 +1,5 @@
 import { withVerifiedNativeCustomerRead } from "../access/customer-session-transport";
-import { customerNativeDshOrigin } from "../access/owner-configuration";
+import { customerOwnerConfiguration } from "../access/owner-configuration";
 import { createNativeCheckoutReview } from "./checkout-review-read";
 
-export const readCheckoutReview = createNativeCheckoutReview(customerNativeDshOrigin, withVerifiedNativeCustomerRead);
+export const readCheckoutReview = createNativeCheckoutReview(customerOwnerConfiguration.nativeDshOrigin, withVerifiedNativeCustomerRead);

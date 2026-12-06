@@ -114,8 +114,7 @@ test("address lifetime refuses late dispatch and late receipt before timer callb
 test("native address admission rejects malformed proof and browser-family evidence before all owner reads and writes", async () => {
   let calls = 0, current = session();
   const transport = createNativeAddressTransport({
-    platform: "android", isDevice: true, development: true,
-    identityOrigin: "http://127.0.0.1:3211", dshOrigin: "http://127.0.0.1:3212",
+    origin: "http://127.0.0.1:3212",
     readAdmission: async () => ({ enabled: true, session: current }),
     withRead: async () => { calls++; throw new Error("must not reach owner"); },
   });
@@ -139,10 +138,20 @@ test("native address cannot dispatch after the original admission expires while 
   t.mock.method(Date,"now",()=>wall);
   const fetch=t.mock.method(globalThis,"fetch",()=>assert.fail("expired address dispatched"));
   const transport=createNativeAddressTransport({
-    platform:"android",isDevice:true,development:true,identityOrigin:"http://127.0.0.1:3211",dshOrigin:"http://127.0.0.1:3212",
+    origin:"http://127.0.0.1:3212",
     readAdmission:async()=>({enabled:true,session:{...session(),sessionExpiresAt:new Date(expiresAt).toISOString()}}),
     withRead:async (_signal,read)=>{wall=expiresAt;return {kind:"ready",value:await read("synthetic",actor),expiresAt:expiresAt+1000};},
   });
   await assert.rejects(transport.writeVerifiedAddress(actor,id,change,signal()),{code:"UNAUTHORIZED"});
   assert.equal(fetch.mock.callCount(),0);
+});
+
+test("missing admitted native DSH endpoint never acquires credentials or dispatches address operations", async () => {
+  const transport = createNativeAddressTransport({
+    origin: null, readAdmission: async () => assert.fail("unconfigured owner acquired identity"),
+    withRead: async () => assert.fail("unconfigured owner acquired credentials"),
+  });
+  await assert.rejects(transport.readVerifiedAddresses(signal(), actor), { code: "OWNER_UNAVAILABLE" });
+  await assert.rejects(transport.readVerifiedAddress(signal(), actor, id), { code: "OWNER_UNAVAILABLE" });
+  await assert.rejects(transport.writeVerifiedAddress(actor, id, change, signal()), { code: "OWNER_UNAVAILABLE" });
 });

@@ -3,13 +3,13 @@ import {
   readCurrentCustomerCartMerchandiseEstimate, replaceCurrentCustomerCart,
 } from "@bthwani/dsh";
 import { readCustomerAdmission, withVerifiedNativeCustomerRead } from "../access/customer-session-transport";
-import { customerNativeDshOrigin } from "../access/owner-configuration";
+import { customerOwnerConfiguration } from "../access/owner-configuration";
 import { customerRecoveryStorage } from "../mutation-recovery/recovery-storage";
 import { createCartTransport } from "./cart-transport-core";
 
 async function execute<T>(actor: string, signal: AbortSignal,
   operation: (origin: string, bearer: string) => Promise<T>, actorOf: (value: T) => string): Promise<{ value: T; expiresAt: number }> {
-  const target = customerNativeDshOrigin;
+  const target = customerOwnerConfiguration.nativeDshOrigin;
   if (target === null) throw new DshCartError(503, "OWNER_UNAVAILABLE");
   const result = await withVerifiedNativeCustomerRead(signal, async bearer => {
     try {
