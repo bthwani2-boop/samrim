@@ -66,7 +66,7 @@ const yerRule = /^(0|[1-9][0-9]{0,18})$/;
 const maxOwnerYER = 9223372036854775807n;
 const ownerError = () => new DshCartError(502, "OWNER_RESPONSE_INVALID");
 
-function cartFrom(value: unknown, expectedStore: string, expectedActor: string): CustomerCart {
+export function parseCustomerCart(value: unknown, expectedStore: string, expectedActor: string): CustomerCart {
   const cart = captureJsonRecord(value);
   if (!cart) throw ownerError();
   if (!exactJsonKeys(cart, ["actorId", "storeId", "version", "lines"]) ||
@@ -95,7 +95,8 @@ function cartFrom(value: unknown, expectedStore: string, expectedActor: string):
   }
   return { actorId: expectedActor, storeId: expectedStore, version: cart.version as number, lines };
 }
-function estimateFrom(value: unknown, expectedStore: string, expectedActor: string,
+/** Read DSH-priced merchandise amounts; not a final payable quote. */
+export function parseCustomerCartMerchandiseEstimate(value: unknown, expectedStore: string, expectedActor: string,
   expectedVersion: number): CustomerCartMerchandiseEstimate {
   const estimate = captureJsonRecord(value);
   if (!estimate) throw ownerError();
@@ -170,7 +171,7 @@ function receiptFrom(value: unknown, storeId: string, actorId: string,
   const envelope = captureJsonRecord(value);
   if (!envelope) throw ownerError();
   if (!exactJsonKeys(envelope, ["cart", "replay"]) || typeof envelope.replay !== "boolean") throw ownerError();
-  const cart = cartFrom(envelope.cart, storeId, actorId);
+  const cart = parseCustomerCart(envelope.cart, storeId, actorId);
   const quantities = new Map(command.lines.map(line => [line.offerId, line.quantity]));
   if (cart.version !== command.expectedVersion + 1 || cart.lines.length !== quantities.size ||
     cart.lines.some(line => quantities.get(line.offerId) !== line.quantity)) throw ownerError();
@@ -227,17 +228,13 @@ async function cartRequest(origin: string, bearer: string, storeId: string, expe
     throw new DshCartError(error.status, error.code);
   }
   if (signal.aborted) throw new DshCartError(0, command ? "OPERATION_RESULT_UNKNOWN" : "OWNER_RESPONSE_STALE");
-  if (method === "ESTIMATE") return estimateFrom(body, storeId, expectedActor, expectedVersion as number);
-  if (!command) return cartFrom(body, storeId, expectedActor);
+  if (method === "ESTIMATE") return parseCustomerCartMerchandiseEstimate(body, storeId, expectedActor, expectedVersion as number);
+  if (!command) return parseCustomerCart(body, storeId, expectedActor);
   try {
     return receiptFrom(body, storeId, expectedActor, command);
   } catch {
     throw new DshCartError(502, "OPERATION_RESULT_UNKNOWN");
   }
-}
-
-export function parseCustomerCart(value: unknown, storeId: string, actorId: string): CustomerCart {
-  return cartFrom(value, storeId, actorId);
 }
 
 export function parseCustomerCartResult(value: unknown, storeId: string, actorId: string,
@@ -257,11 +254,6 @@ export function replaceCurrentCustomerCart(
   return cartRequest(origin, bearer, storeId, actorId, "PUT", signal, change) as Promise<CustomerCartResult>;
 }
 
-/** Read DSH's current per-line merchandise amounts; NOT a final payable quote. */
-export function parseCustomerCartMerchandiseEstimate(value: unknown, storeId: string, actorId: string,
-  expectedVersion: number): CustomerCartMerchandiseEstimate {
-  return estimateFrom(value, storeId, actorId, expectedVersion);
-}
 export function readCurrentCustomerCartMerchandiseEstimate(
   origin: string, bearer: string, storeId: string, actorId: string, expectedVersion: number, signal: AbortSignal,
 ): Promise<CustomerCartMerchandiseEstimate> {
