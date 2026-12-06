@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { withNativeRecoveryLock } from "@bthwani/recovery-lock";
-import { runMutationRecovery, withRecoveryJournal } from "./mutation-recovery.ts";
+import { recoveryHash, runMutationRecovery, withRecoveryJournal } from "./mutation-recovery.ts";
 
 function fixture() {
   let value = null, tail = Promise.resolve();
@@ -36,13 +36,13 @@ test("one locked journal verifies creation, replacement and removal against the 
 test("an unexpected generation cannot be overwritten or cleared; a failed visit cannot retry", async () => {
   const f = fixture();
   f.replace("original");
-  await journal(f.port, live(), async j => {
+  await assert.rejects(journal(f.port, live(), async j => {
     assert.equal(j.original, "original");
     f.replace("successor");
     await assert.rejects(j.replace(null), /STORAGE_UNVERIFIED/);
     f.replace("original");
     await assert.rejects(j.replace("new"), /STORAGE_UNVERIFIED/);
-  });
+  }), /STORAGE_UNVERIFIED/);
   assert.deepEqual(f.writes, []);
   assert.equal(f.read(), "original");
 });
@@ -51,10 +51,10 @@ test("lost storage acknowledgement never admits a second transition in the same 
   const f = fixture();
   const write = f.port.write;
   f.port.write = async (...args) => { await write(...args); throw Error("lost result"); };
-  await journal(f.port, live(), async j => {
+  await assert.rejects(journal(f.port, live(), async j => {
     await assert.rejects(j.replace("pending"), /lost result/);
     await assert.rejects(j.replace("different"), /STORAGE_UNVERIFIED/);
-  });
+  }), /lost result/);
   assert.deepEqual(f.writes, ["pending"]);
   assert.equal(f.read(), "pending");
   await journal(f.port, live(), async j => assert.equal(j.original, "pending"));
@@ -218,7 +218,7 @@ test("overlapping transitions poison a visit without releasing its durable write
   const f = fixture(), entered = Promise.withResolvers(), release = Promise.withResolvers();
   const write = f.port.write;
   f.port.write = async (...args) => { entered.resolve(); await release.promise; await write(...args); };
-  await journal(f.port, live(), async j => {
+  await assert.rejects(journal(f.port, live(), async j => {
     const pending = j.replace("first");
     const rejected = assert.rejects(pending, /STORAGE_UNVERIFIED/);
     await entered.promise;
@@ -226,6 +226,39 @@ test("overlapping transitions poison a visit without releasing its durable write
     finally { release.resolve(); }
     await rejected;
     await assert.rejects(j.replace("third"), /STORAGE_UNVERIFIED/);
-  });
+  }), /STORAGE_UNVERIFIED/);
   assert.deepEqual(f.writes, ["first"]);
+});
+
+test("reentrant recovery read cannot claim a competing generation or release the writer", async () => {
+  const f = fixture();
+  const read = f.port.read;
+  let admitted, inner, entered = false;
+  f.port.read = async key => {
+    if (admitted && !entered) {
+      entered = true;
+      inner = admitted.replace("competing");
+      void inner.catch(() => undefined);
+    }
+    return read(key);
+  };
+  await assert.rejects(journal(f.port, live(), async j => {
+    admitted = j;
+    await assert.rejects(j.replace("original"), /STORAGE_UNVERIFIED/);
+    await assert.rejects(inner, /STORAGE_UNVERIFIED/);
+    await assert.rejects(j.replace("third"), /STORAGE_UNVERIFIED/);
+  }), /STORAGE_UNVERIFIED/);
+  assert.deepEqual(f.writes, []);
+  assert.equal(f.read(), null);
+});
+
+test("recovery scope digests are primitive exact hexadecimal strings", async () => {
+  let coerced = 0;
+  for (const invalid of [null, 42, new String("a".repeat(64)), {
+    length: 64, toString() { coerced++; return "a".repeat(64); },
+  }, "a".repeat(63) + "\n", "A".repeat(64)]) {
+    await assert.rejects(recoveryHash({ digest: async () => invalid }, "scope"), /MUTATION_RECOVERY_INVALID/);
+  }
+  assert.equal(coerced, 0);
+  assert.equal(await recoveryHash({ digest: async () => "a".repeat(64) }, "scope"), "a".repeat(64));
 });

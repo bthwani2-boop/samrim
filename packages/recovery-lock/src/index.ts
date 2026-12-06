@@ -24,3 +24,134 @@ export async function withBrowserRecoveryLock<T>(key: string, signal: AbortSigna
     return action();
   });
 }
+
+type GenerationPort<T> = Readonly<{
+  read: () => Promise<string | null>;
+  write: (raw: string | null) => Promise<void>;
+  capture: (raw: string | null) => T | null;
+  encode: (value: T) => string;
+  check: () => void;
+  changed: () => Error;
+  unconfirmed: () => Error;
+}>;
+
+type Generation<T> = Readonly<{
+  attempt: T | null;
+  confirm: (check?: () => void) => Promise<void>;
+  replace: (next: T | null, check?: () => void) => Promise<void>;
+}>;
+
+type Visit = { kind: "open" } | { kind: "failed"; error: unknown } | { kind: "retired" };
+
+/** One exclusive storage generation. Call inside the original storage lock
+ * and await the entire visit, including any outstanding durable transition.
+ * Capture before asynchronous work; neither a caught failure nor re-entry
+ * can establish a successful generation. Domain receipt proof is separate. */
+export async function withLockedRecoveryGeneration<T, R>(
+  port: GenerationPort<T>, action: (generation: Generation<T>) => Promise<R>,
+): Promise<R> {
+  port.check();
+  let raw = await port.read();
+  port.check();
+  function capture(value: string | null) {
+    if (value !== null && typeof value !== "string") throw port.changed();
+    const admitted = port.capture(value);
+    if (admitted === undefined || (value === null) !== (admitted === null)) throw port.changed();
+    return admitted;
+  }
+  let attempt = capture(raw);
+  port.check();
+  let state: Visit = { kind: "open" };
+  let claimed = false;
+  let pending: Promise<void> | null = null;
+  function assertOpen() {
+    if (state.kind !== "open") throw port.changed();
+  }
+  function admit(check?: () => void) {
+    assertOpen();
+    port.check();
+    check?.();
+    assertOpen();
+  }
+  function fail(error: unknown) {
+    if (state.kind === "open") state = { kind: "failed", error };
+  }
+  function refuse(error: unknown): Promise<never> {
+    fail(error);
+    const rejected = Promise.reject(error);
+    void rejected.catch(() => undefined);
+    return rejected;
+  }
+  async function confirm(check?: () => void) {
+    admit(check);
+    const observed = await port.read();
+    admit(check);
+    if (observed !== raw) throw port.changed();
+  }
+  function transition(prepare: () => () => Promise<void>, check?: () => void): Promise<void> {
+    if (state.kind !== "open" || claimed) return refuse(port.changed());
+    // Claim before invoking any caller, serializer or storage callback.
+    claimed = true;
+    let operation: () => Promise<void>;
+    try {
+      admit(check);
+      operation = prepare();
+      admit(check);
+    } catch (error) {
+      claimed = false;
+      return refuse(error);
+    }
+    const tracked = Promise.resolve().then(async () => {
+      try {
+        admit(check);
+        await operation();
+      } catch (error) {
+        fail(error);
+        throw error;
+      }
+    }).finally(() => {
+      pending = null;
+      claimed = false;
+    });
+    pending = tracked;
+    void tracked.catch(() => undefined);
+    return tracked;
+  }
+  const generation = Object.freeze<Generation<T>>({
+    get attempt() { admit(); return attempt; },
+    confirm: check => transition(() => () => confirm(check), check),
+    replace(next, check) {
+      return transition(() => {
+        const successor = next === null ? null : port.encode(next);
+        if (next !== null && typeof successor !== "string") throw port.changed();
+        const admitted = capture(successor);
+        return async () => {
+          await confirm(check);
+          admit(check);
+          await port.write(successor);
+          admit(check);
+          const observed = await port.read();
+          admit(check);
+          if (observed !== successor) throw port.unconfirmed();
+          raw = successor;
+          attempt = admitted;
+        };
+      }, check);
+    },
+  });
+  try {
+    const result = await action(generation);
+    const outcome = (): Visit => state;
+    const completed = outcome();
+    if (claimed || pending !== null) throw port.changed();
+    if (completed.kind === "failed") throw completed.error;
+    if (completed.kind !== "open") throw port.changed();
+    // Retire before the final callback, so it cannot reopen the generation.
+    state = { kind: "retired" };
+    port.check();
+    return result;
+  } finally {
+    state = { kind: "retired" };
+    if (pending !== null) await (pending as Promise<void>).catch(() => undefined);
+  }
+}

@@ -11,6 +11,7 @@ import {
 } from "@bthwani/dsh";
 import type { BrowserIdentitySession } from "@bthwani/identity";
 import { identityDevelopmentBrowserOrigin } from "@bthwani/identity";
+import { withBrowserRecoveryLock } from "@bthwani/recovery-lock";
 import { type FormEvent, useLayoutEffect, useRef, useState } from "react";
 import styles from "./employees.module.css";
 
@@ -21,10 +22,7 @@ type EmployeeRegistrationResult =
 const registrationRecoveryPort = {
   read: async (key: string) => window.localStorage.getItem(key),
   write: async (key: string, value: string) => { window.localStorage.setItem(key, value); },
-  lock: async <T,>(key: string, action: () => Promise<T>): Promise<T> => {
-    if (!navigator.locks) throw Error("MUTATION_RECOVERY_LOCK_UNAVAILABLE");
-    return navigator.locks.request(key, action);
-  },
+  lock: <T,>(key: string, action: () => Promise<T>) => withBrowserRecoveryLock(key, undefined, action),
   digest: async (value: string) => {
     const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
     return Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, "0")).join("");

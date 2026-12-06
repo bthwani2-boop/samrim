@@ -378,6 +378,9 @@ importers:
       '@bthwani/identity':
         specifier: workspace:*
         version: link:../../services/identity
+      '@bthwani/recovery-lock':
+        specifier: workspace:*
+        version: link:../../packages/recovery-lock
       '@bthwani/wlt':
         specifier: workspace:*
         version: link:../../services/wlt

@@ -294,20 +294,71 @@ test("expired, malformed and foreign Identity evidence cannot dispatch an owner 
     await assert.rejects(transport.replaceVerifiedCart(storeId, change, actor, signal()), { code: malformed ? "OWNER_UNAVAILABLE" : "UNAUTHORIZED" });
     assert.equal(await readPending(port, actor), undefined);
   }
-  const first = { ...good, sessionExpiresAt: "2026-12-01T00:00:01Z" };
-  const transport = createCartTransport({ admit: nativeAdmission(async () => ({ enabled: true, session: first })),
-    cart: async () => { t.mock.timers.setTime(Date.parse("2026-12-01T00:00:02Z")); return ownerReceipt({ ...cart, actorId: actor }); },
+});
+
+test("an elapsed initiating receipt cannot be reanchored to dispatch after wall-clock rollback", async t => {
+  const start = Date.parse("2026-12-01T00:00:00Z");
+  t.mock.timers.enable({ apis: ["Date"], now: start });
+  let mono = 0, reads = 0;
+  t.mock.method(performance, "now", () => mono);
+  const actor = "customer-cart-expiry";
+  const first = { actorId: actor, role: "customer", sessionExpiresAt: new Date(start + 1000).toISOString() };
+  const { port } = cartRecoveryFixture();
+  const transport = createCartTransport({
+    admit: nativeAdmission(async () => ({ enabled: true, session: first })),
+    cart: async () => {
+      reads++;
+      mono = 2000;
+      t.mock.timers.setTime(start + 2000);
+      return ownerReceipt({ ...cart, actorId: actor });
+    },
     estimate: unexpected,
-    replace: async (_store, _actor, _change, _signal, dispatch) => { dispatch(); t.mock.timers.setTime(Date.parse("2026-12-01T00:00:02Z")); return ownerReceipt({ ...receipt, cart: { ...receipt.cart, actorId: actor } }); },
+    replace: unexpected,
   }, port);
   assert.deepEqual(await transport.readVerifiedCart(storeId, signal()), { kind: "signed-out" });
-  t.mock.timers.setTime(Date.parse("2026-12-01T00:00:00Z"));
+  t.mock.timers.setTime(start);
+  await assert.rejects(transport.replaceVerifiedCart(storeId, change, actor, signal()), { code: "OWNER_UNAVAILABLE" });
+  assert.equal(reads, 1);
+  assert.equal(await readPending(port, actor), undefined);
+});
+
+test("expiry after an admitted cart dispatch retains the command for exact replay under fresh evidence", async t => {
+  const start = Date.parse("2026-12-01T00:00:00Z");
+  t.mock.timers.enable({ apis: ["Date"], now: start });
+  let mono = 0;
+  t.mock.method(performance, "now", () => mono);
+  const actor = "customer-cart-expiry";
+  const first = { actorId: actor, role: "customer", sessionExpiresAt: new Date(start + 1000).toISOString() };
+  const { port } = cartRecoveryFixture();
+  const sent = [];
+  const transport = createCartTransport({
+    admit: nativeAdmission(async () => ({ enabled: true, session: first })),
+    cart: unexpected,
+    estimate: unexpected,
+    replace: async (_store, _actor, payload, _signal, dispatch) => {
+      dispatch();
+      sent.push(payload);
+      mono = 2000;
+      t.mock.timers.setTime(start + 2000);
+      return ownerReceipt({ ...receipt, cart: { ...receipt.cart, actorId: actor } });
+    },
+  }, port);
   await assert.rejects(transport.replaceVerifiedCart(storeId, change, actor, signal()), { code: "OPERATION_RESULT_UNKNOWN" });
+  assert.deepEqual(sent, [change]);
   assert.deepEqual(await readPending(port, actor), change);
-  const recovery = createCartTransport({ admit: nativeAdmission(async () => ({ enabled: true, session: good })), cart: unexpected, estimate: unexpected,
-    replace: async (_store, _actor, _change, _signal, dispatch) => { dispatch(); return ownerReceipt({ ...receipt, cart: { ...receipt.cart, actorId: actor }, replay: true }); },
+  const fresh = { ...first, sessionExpiresAt: new Date(start + 60000).toISOString() };
+  const recovery = createCartTransport({
+    admit: nativeAdmission(async () => ({ enabled: true, session: fresh })),
+    cart: unexpected,
+    estimate: unexpected,
+    replace: async (_store, _actor, payload, _signal, dispatch) => {
+      dispatch();
+      sent.push(payload);
+      return ownerReceipt({ ...receipt, cart: { ...receipt.cart, actorId: actor }, replay: true });
+    },
   }, port);
   assert.equal((await recovery.replaceVerifiedCart(storeId, change, actor, signal())).replay, true);
+  assert.deepEqual(sent, [change, change]);
   assert.equal(await readPending(port, actor), undefined);
 });
 

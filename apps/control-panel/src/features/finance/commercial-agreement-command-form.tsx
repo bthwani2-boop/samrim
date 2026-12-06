@@ -1,6 +1,7 @@
 "use client";
 import type { BrowserIdentitySession } from "@bthwani/identity";
 import { identityDevelopmentBrowserOrigin } from "@bthwani/identity";
+import { withBrowserRecoveryLock } from "@bthwani/recovery-lock";
 import { claimAgreementRecovery, createBrowserFinanceAgreement, WltDecisionError, WltProposalError, wltDevelopmentBrowserOrigin } from "@bthwani/wlt";
 import { Alert, Button } from "antd";
 import { type FormEvent, useEffect, useId, useRef, useState } from "react";
@@ -39,9 +40,7 @@ export default function CommercialAgreementCommandForm({ session, ...scope }: Ag
       const key = "bthwani.operator.agreement.v1." + await agreementDigest(JSON.stringify([scope.actorId, scope.storeId, scope.kind, scope.version, subject]));
       const fingerprints = await Promise.all(agreementFingerprintInputs(preview).map(agreementDigest));
       const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(18000)]);
-      if (!navigator.locks) throw Error("MUTATION_RECOVERY_LOCK_UNAVAILABLE");
-      const outcome = await navigator.locks.request(key, { signal }, async () => {
-        signal.throwIfAborted();
+      const outcome = await withBrowserRecoveryLock(key, signal, async () => {
         const admitted = () => !signal.aborted && active.current === controller;
         const recovery = await claimAgreementRecovery(fingerprints, () => crypto.randomUUID(),
           async () => window.localStorage.getItem(key),

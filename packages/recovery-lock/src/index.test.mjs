@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { withBrowserRecoveryLock, withNativeRecoveryLock } from "./index.ts";
+import { withBrowserRecoveryLock, withLockedRecoveryGeneration, withNativeRecoveryLock } from "./index.ts";
 
 test("one native namespace queues cancelled work without releasing an active durable effect", async () => {
   const entered = Promise.withResolvers(), release = Promise.withResolvers();
@@ -36,4 +36,74 @@ test("browser passes the caller signal and rejects cancellation at actual acquis
   } } } });
   t.after(() => { if (descriptor) Object.defineProperty(globalThis, "navigator", descriptor); else delete globalThis.navigator; });
   await assert.rejects(withBrowserRecoveryLock("fixture", controller.signal, async () => assert.fail("cancelled work ran")), { name: "AbortError" });
+});
+
+function generationFixture(raw = null) {
+  const writes = [];
+  const port = {
+    read: async () => raw,
+    write: async next => { writes.push(next); raw = next; },
+    capture: value => value,
+    encode: value => value,
+    check: () => {},
+    changed: () => Error("CHANGED"),
+    unconfirmed: () => Error("UNCONFIRMED"),
+  };
+  return { port, writes, run: action => withLockedRecoveryGeneration(port, action) };
+}
+
+test("locked generation refuses nonprimitive observations and successors before any effect", async () => {
+  for (const value of [undefined, 42, new String("pending"), { toString() { assert.fail("coercion"); } }]) {
+    const f = generationFixture();
+    f.port.read = async () => value;
+    await assert.rejects(f.run(() => assert.fail("invalid observation admitted")), /CHANGED/);
+    assert.deepEqual(f.writes, []);
+    const g = generationFixture();
+    await assert.rejects(g.run(async j => {
+      await assert.rejects(j.replace(value), /CHANGED/);
+      await assert.rejects(j.replace("successor"), /CHANGED/);
+    }), /CHANGED/);
+    assert.deepEqual(g.writes, []);
+  }
+  for (const captured of [null, undefined]) {
+    const f = generationFixture("existing");
+    f.port.capture = () => captured;
+    await assert.rejects(f.run(() => assert.fail("invalid capture admitted")), /CHANGED/);
+    assert.deepEqual(f.writes, []);
+  }
+});
+
+test("lifetime and capture callbacks cannot reenter an admitted transition", async () => {
+  for (const phase of ["check", "encode", "capture"]) {
+    const f = generationFixture();
+    let journal, inner, reentered = false;
+    const reenter = () => {
+      if (!journal || reentered) return;
+      reentered = true;
+      inner = journal.replace("competing");
+      void inner.catch(() => undefined);
+    };
+    if (phase === "check") f.port.check = reenter;
+    else f.port[phase] = value => { reenter(); return value; };
+    await assert.rejects(f.run(async admitted => {
+      journal = admitted;
+      await assert.rejects(journal.replace("original"), /CHANGED/);
+    }), /CHANGED/);
+    await assert.rejects(inner, /CHANGED/);
+    assert.deepEqual(f.writes, []);
+  }
+});
+
+test("return-time lifetime checking cannot reopen a retired generation", async () => {
+  const f = generationFixture();
+  let journal, inner;
+  f.port.check = () => {
+    if (journal) {
+      inner = journal.replace("late");
+      void inner.catch(() => undefined);
+    }
+  };
+  assert.equal(await f.run(async admitted => { journal = admitted; return "read"; }), "read");
+  await assert.rejects(inner, /CHANGED/);
+  assert.deepEqual(f.writes, []);
 });
