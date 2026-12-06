@@ -210,7 +210,7 @@ export function createBrowserDshAccess(identityOrigin: string, origin: string, i
   const family = Object.freeze({ actorId, familyId });
   const initialExpiry = identitySessionExpiryMilliseconds(sessionExpiresAt);
   const expiryNow = identitySessionClock(session);
-  const identity = createBrowserIdentitySession(identityOrigin, expectedRole);
+  const identity = createBrowserIdentitySession(identityOrigin, expectedRole, session);
 
   async function execute<T>(signal: AbortSignal, operation: BrowserOperation, path: string, change: unknown,
     parse: (value: unknown) => T, limit?: number, dispatch: () => void = () => {}): Promise<{ value: T; expiresAt: number }> {

@@ -228,3 +228,38 @@ test("Native and Web wallet reads share the five exact actor and resource-bound 
     });
   }
 });
+
+test("WLT retains the time observed by Identity throughout the same browser grant exchange", async t => {
+  const {createBrowserFinancialAccess} = await import("./browser-financial-access.ts");
+  for (const phase of ["dispatch","settlement"]) await t.test(phase,async t=>{
+    const prior=Object.getOwnPropertyDescriptor(globalThis,"location");
+    Object.defineProperty(globalThis,"location",{configurable:true,value:{origin:"http://customer.bthwani.localhost:8081"}});
+    t.after(()=>prior?Object.defineProperty(globalThis,"location",prior):Reflect.deleteProperty(globalThis,"location"));
+    const start=Date.now();
+    let wall=start,elapsed=0,observations=0,sent=0;
+    t.mock.method(Date,"now",()=>wall);
+    t.mock.method(performance,"now",()=>elapsed);
+    const proof={actorId,role:"customer",sessionExpiresAt:new Date(start+60000).toISOString()};
+    t.mock.method(globalThis,"fetch",async input=>{
+      const url=String(input);
+      if(url===identity+"/v1/browser/sessions/current"){
+        if(++observations===1)wall=start+10000;
+        return json({enabled:true,renewalRequired:false,session:proof,familyId});
+      }
+      if(url===identity+"/v1/browser/sessions/owner-grant"){
+        wall=start;
+        return json({grant,expiresAt:new Date(start+15000).toISOString()});
+      }
+      assert.fail("unexpected transport");
+    });
+    const owner=createBrowserFinancialAccess(identity,wallet,{...proof,familyId},["customer"]);
+    await assert.rejects(owner.execute("getCurrentCustomerWalletBalance",signal(),async (_grant,_signal,dispatch)=>{
+      if(phase==="dispatch")elapsed+=5001;
+      dispatch();
+      sent++;
+      if(phase==="settlement")elapsed+=5001;
+      return {actorId};
+    }));
+    assert.equal(sent,phase==="dispatch"?0:1);
+  });
+});

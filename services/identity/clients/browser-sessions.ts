@@ -89,9 +89,13 @@ function grantFrom(value: unknown, session: BrowserIdentitySession, now: number)
 /** Identity owns browser cookies and durable families. No application storage.
  * Credential-changing commands retain the native cross-tab lock through
  * bounded settlement, even if the initiating view departs. */
-export function createBrowserIdentitySession(baseUrl: string, role: IdentityRole) {
+export function createBrowserIdentitySession(baseUrl: string, role: IdentityRole, initiatingSession?: BrowserIdentitySession) {
   const configured = () => browserRoleOrigin(baseUrl, role) !== null;
-  const expiryNow = createIdentityExpiryClock();
+  // An owner exchange initiated by a verified receipt must share its clock.
+  // Standalone admission (including guest recovery) owns a fresh visit clock.
+  const initiating = initiatingSession === undefined ? undefined : parseBrowserIdentitySession(initiatingSession);
+  if (initiating && initiating.role !== role) throw invalidRequest();
+  const expiryNow = initiating ? identitySessionClock(initiating) : createIdentityExpiryClock();
   // One time basis for all browser session receipts, including Operator access
   // and grant issuance. This projection is never an authorization authority.
   const parseState = (value: unknown, mutation = false) => stateFrom(value, role, expiryNow, mutation);

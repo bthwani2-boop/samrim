@@ -24,7 +24,7 @@ export function createBrowserFinancialAccess(identityOrigin: string, origin: str
   const family = Object.freeze({ actorId, familyId });
   const expiry = identitySessionExpiryMilliseconds(sessionExpiresAt);
   const expiryNow = identitySessionClock(session);
-  const identity = createBrowserIdentitySession(identityOrigin, role);
+  const identity = createBrowserIdentitySession(identityOrigin, role, session);
 
   async function execute<T>(operation: FinancialOperation, caller: AbortSignal,
     exchange: (grant: string, signal: AbortSignal, dispatch: () => void) => Promise<T>, command?: FinancialCommandBoundary): Promise<{ value: T; expiresAt: number }> {

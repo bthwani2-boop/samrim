@@ -532,3 +532,40 @@ test("DSH browser access exposes the same frozen detached receipt used for grant
   assert.deepEqual(result.value, { actorId: "customer-a", items: [] });
   assert.equal(ownerCalls, 1);
 });
+
+test("DSH retains the time observed by Identity throughout the same browser grant exchange", async t => {
+  for (const phase of ["dispatch", "settlement"]) await t.test(phase, async t => {
+    const identity = "http://identity.bthwani.localhost:3211";
+    const dsh = "http://dsh.bthwani.localhost:3212";
+    const familyId = "12345678-1234-4234-8234-123456789abc";
+    const grant = Buffer.alloc(68, 7).toString("base64url");
+    const prior = Object.getOwnPropertyDescriptor(globalThis, "location");
+    Object.defineProperty(globalThis, "location", {configurable:true,value:{origin:"http://localhost:13000"}});
+    t.after(() => prior ? Object.defineProperty(globalThis,"location",prior) : Reflect.deleteProperty(globalThis,"location"));
+    const start = Date.now();
+    let wall = start, elapsed = 0, observations = 0, writes = 0;
+    t.mock.method(Date,"now",()=>wall);
+    t.mock.method(performance,"now",()=>elapsed);
+    const session = {actorId:"operator-a",role:"operator",sessionExpiresAt:new Date(start+60000).toISOString()};
+    t.mock.method(globalThis,"fetch",async input => {
+      const url = String(input);
+      if (url === identity + "/v1/browser/sessions/current") {
+        if (++observations === 1) wall = start+10000;
+        return json({enabled:true,renewalRequired:false,session,familyId});
+      }
+      if (url === identity + "/v1/browser/sessions/owner-grant") {
+        wall = start;
+        return json({grant,expiresAt:new Date(start+15000).toISOString()});
+      }
+      assert.equal(url,dsh+"/v1/operators/verticals/food");
+      writes++;
+      if (phase === "settlement") elapsed += 5001;
+      return json({actorId:session.actorId});
+    });
+    const access = createBrowserDshAccess(identity,dsh,{...session,familyId},["operator"]);
+    await assert.rejects(access.execute(new AbortController().signal,"changeOperatorCatalogVertical","/v1/operators/verticals/food",
+      {operationId:"catalog-boundary",expectedVersion:0,active:true,reason:"Review"},value=>value,undefined,
+      ()=>{if(phase==="dispatch")elapsed+=5001;}),phase==="settlement"?{code:"OPERATION_RESULT_UNKNOWN"}:{code:"OWNER_UNAVAILABLE"});
+    assert.equal(writes,phase==="dispatch"?0:1);
+  });
+});
