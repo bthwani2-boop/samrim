@@ -1,6 +1,9 @@
 import { captureJsonArray, captureJsonRecord, exactJsonKeys } from "@bthwani/http-json";
 import { type BrowserIdentitySession, isIdentityActorId } from "@bthwani/identity";
-import { DshPublicError, isAdvisoryDistanceFee, isDateTime, isDshOperationId, isDshSafeVersionCursor, isPublicId, trimOwnerWhitespace } from "./client-core.ts";
+import { DshPublicError } from "./owner-error.ts";
+import { isAdvisoryDistanceFee } from "./delivery-fee.ts";
+import { isDateTime } from "./owner-datetime.ts";
+import { isDshOperationId, isDshSafeVersionCursor, isPublicId, trimOwnerWhitespace } from "./wire-values.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { type OperatorStoreRegistrationChange, prepareRegistrationPolicyRead, prepareRegistrationPolicyWrite, type StoreRegistrationRelation } from "./operator-store-registration-policy.ts";
 import { prepareRegistrationPolicyHistory } from "./operator-store-registration-policy-history.ts";

@@ -1,8 +1,9 @@
 import { captureJsonRecord, exactJsonKeys } from "@bthwani/http-json";
 import { isIdentityActorId } from "@bthwani/identity";
-import { DshPublicError, isDshOperationId, isPublicId } from "./client-core.ts";
+import { DshPublicError } from "./owner-error.ts";
+import { isDshOperationId, isPublicId } from "./wire-values.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
-import { catalogPageItems, catalogText } from "./operator-catalog-admission.ts";
+import { catalogPageItems, catalogText } from "./catalog-admission.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
 
 type SharedProduct = Readonly<{ id: string; name: string; active: boolean }>;

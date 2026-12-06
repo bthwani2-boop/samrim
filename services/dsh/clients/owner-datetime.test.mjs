@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { isDateTime } from "./client-core.ts";
+import { isDateTime } from "./owner-datetime.ts";
 import {
   confirmStoreOperationalResult, isCityDeliveryPolicy, isCityFulfillmentPolicy,
   isCityStoreOperationalPolicyHistoryPage, isOperatorCaptainInterest,

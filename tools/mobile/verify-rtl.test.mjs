@@ -174,7 +174,7 @@ test("RTL inventory includes every shared source and service client owner, not j
     "packages/http-json/src/index.ts",
     "packages/new-shared/src/nested/owner.tsx",
     "services/identity/clients/transport.ts",
-    "services/dsh/clients/client-core.ts",
+    "services/dsh/clients/owner-endpoint.ts",
     "services/wlt/clients/transport.ts",
   ];
   for (const path of paths) put(path, 'document.documentElement.dir="ltr";');

@@ -1,7 +1,9 @@
 import { captureJsonArray, captureJsonRecord, exactJsonKeys } from "@bthwani/http-json";
 import { isIdentityActorId, isIdentityCredential } from "@bthwani/identity";
 /** DSH owns Customer Cart drafts; neither the SDK nor UI can author price or Order truth. */
-import { DshPublicError, isDshOperationId, isIsolatedDshOrigin, isPublicId } from "./client-core.ts";
+import { DshPublicError } from "./owner-error.ts";
+import { isDshOperationId, isPublicId } from "./wire-values.ts";
+import { isIsolatedDshOrigin } from "./owner-endpoint.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
 

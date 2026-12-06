@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { DshPublicError } from "./client-core.ts";
+import { DshPublicError } from "./owner-error.ts";
 import { browserOwnerRequest, createBrowserDshAccess, privateOwnerRequest } from "./private-owner-request.ts";
 
 const origin = "http://127.0.0.1:3202";

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { readBoundedOwnerJSON } from "./client-core.ts";
+import { readBoundedOwnerJSON } from "./owner-response.ts";
 import { CaptainStandingError, captainStandingFrom, readApprovedCaptainStanding, readCaptainApplication, requestCaptainApplication } from "./index.ts";
 
 test("non-streaming owner response is refused before unbounded text consumption", async () => {
@@ -287,7 +287,7 @@ test("real loopback HTTP rejection closes the abandoned owner stream and permits
 });
 
 test("cleanup cannot replace an authoritative response outcome even when native accessors throw", async () => {
-  const { consumeOwnerResponse } = await import("./client-core.ts");
+  const { consumeOwnerResponse } = await import("./owner-response.ts");
   const denial = new Error("authoritative owner denial");
   const response = { get bodyUsed() { throw new Error("native body state unavailable"); } };
   await assert.rejects(consumeOwnerResponse(response, async () => { throw denial; }), error => error === denial);
@@ -315,7 +315,7 @@ test("reader cancellation sync exceptions and asynchronous rejections retain the
 });
 
 test("unread response cancellation is best effort and never waits for cleanup", async () => {
-  const { consumeOwnerResponse } = await import("./client-core.ts");
+  const { consumeOwnerResponse } = await import("./owner-response.ts");
   for (const cancel of [
     () => { throw new Error("native synchronous cleanup failure"); },
     () => Promise.reject(new Error("native asynchronous cleanup failure")),
@@ -368,7 +368,7 @@ test("abort during native reader acquisition still releases ownership", async ()
 });
 
 test("cleanup never acquires a locked or already-consumed body", async () => {
-  const { consumeOwnerResponse } = await import("./client-core.ts");
+  const { consumeOwnerResponse } = await import("./owner-response.ts");
   let cancelled = 0;
   for (const response of [
     { bodyUsed: true, get body() { throw new Error("body already owned"); } },
@@ -449,7 +449,7 @@ test("native synchronous transport rejection during cancellation remains classif
 });
 
 test("header handoff cannot revive a caller cancelled before delivery", async t => {
-  const { fetchOwnerHeaders } = await import("./client-core.ts");
+  const { fetchOwnerHeaders } = await import("./owner-response.ts");
   const caller = new AbortController();
   let cancelled = 0;
   t.mock.method(globalThis, "fetch", () => {
@@ -774,7 +774,7 @@ test("Captain never coerces credentials or dispatches without primitive actor co
 });
 
 test("UTF-8 wire bounds equal native byte length across Unicode encoding boundaries", async () => {
-  const { utf8Within } = await import("./client-core.ts");
+  const { utf8Within } = await import("./wire-values.ts");
   for (const value of ["", "\u0000", "\u007f", "\u0080", "\u07ff", "\u0800", "\ufffd", "\u{10000}", "\u{10ffff}", "a\u0639\u0800\u{1f600}".repeat(128)]) {
     const bytes = Buffer.byteLength(value, "utf8");
     assert.equal(utf8Within(value, bytes), true);

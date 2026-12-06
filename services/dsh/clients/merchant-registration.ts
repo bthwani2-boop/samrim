@@ -1,7 +1,8 @@
 import { captureJsonArray, captureJsonRecord, exactJsonKeys } from "@bthwani/http-json";
 import type { BrowserIdentitySession } from "@bthwani/identity";
 /** DSH-owned Store registration; Identity grants an actor role, not a Store. */
-import { DshPublicError, isDshOperationId, isPublicId, trimOwnerWhitespace } from "./client-core.ts";
+import { DshPublicError } from "./owner-error.ts";
+import { isDshOperationId, isPublicId, trimOwnerWhitespace } from "./wire-values.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { type MerchantOwnedStore, merchantOwnedStoreFrom, normalizeMerchantStoreName } from "./merchant-standing.ts";
 import { createBrowserDshAccess, privateOwnerRequest } from "./private-owner-request.ts";

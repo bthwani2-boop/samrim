@@ -1,5 +1,6 @@
 import type { BrowserIdentitySession } from "@bthwani/identity";
-import { DshPublicError, isPublicId } from "./client-core.ts";
+import { DshPublicError } from "./owner-error.ts";
+import { isPublicId } from "./wire-values.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { type CatalogCategoryChange, parseCatalogCategoryPage, parseCatalogCategoryReceipt, prepareCatalogCategoryChange } from "./operator-catalog-categories.ts";
 import { type CatalogVerticalChange, parseCatalogVerticalPage, parseCatalogVerticalReceipt, prepareCatalogVerticalChange } from "./operator-catalog-verticals.ts";

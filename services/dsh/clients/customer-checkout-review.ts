@@ -1,6 +1,8 @@
 import { captureJsonArray, captureJsonRecord, exactJsonKeys } from "@bthwani/http-json";
 import { isIdentityActorId } from "@bthwani/identity";
-import { DshPublicError, isDateTime, isDshOperationId, isPublicId, ownerTimestampFitsStorage } from "./client-core.ts";
+import { DshPublicError } from "./owner-error.ts";
+import { isDateTime, ownerTimestampFitsStorage } from "./owner-datetime.ts";
+import { isDshOperationId, isPublicId } from "./wire-values.ts";
 import { type DeliveryServiceability, type DistanceFeeEstimate, isCustomerAddressId, parseDeliveryServiceability, parseDistanceFeeEstimate } from "./customer-addresses.ts";
 import { type CustomerCartMerchandiseEstimate, parseCustomerCartMerchandiseEstimate } from "./customer-cart.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";

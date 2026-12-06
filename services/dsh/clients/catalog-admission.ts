@@ -1,5 +1,5 @@
 import { captureJsonArray } from "@bthwani/http-json";
-import { isPublicId } from "./client-core.ts";
+import { isPublicId } from "./wire-values.ts";
 
 const catalogPageLimit = 20;
 

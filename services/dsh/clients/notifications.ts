@@ -1,6 +1,7 @@
 import { captureJsonArray, captureJsonRecord, exactJsonKeys } from "@bthwani/http-json";
 import { type BrowserIdentitySession, isIdentityActorId, isIdentityCredential } from "@bthwani/identity";
-import { DshPublicError, isDateTime } from "./client-core.ts";
+import { DshPublicError } from "./owner-error.ts";
+import { isDateTime } from "./owner-datetime.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { createBrowserDshAccess, privateOwnerRequest } from "./private-owner-request.ts";
 

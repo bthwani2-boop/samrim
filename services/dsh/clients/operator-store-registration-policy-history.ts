@@ -1,6 +1,8 @@
 import { captureJsonArray, captureJsonRecord } from "@bthwani/http-json";
 import { isIdentityActorId, isIdentityCredential } from "@bthwani/identity";
-import { DshPublicError, isDateTime, isDshInt64VersionCursor, isPublicId } from "./client-core.ts";
+import { DshPublicError } from "./owner-error.ts";
+import { isDateTime } from "./owner-datetime.ts";
+import { isDshInt64VersionCursor, isPublicId } from "./wire-values.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import type { StoreRegistrationRelation } from "./operator-store-registration-policy.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";

@@ -649,9 +649,9 @@ test("Public Offer arithmetic admits exact signed int64 times signed int32 maxim
 
 test("DSH entrypoint retains one canonical error class without re-exporting internal helpers", async () => {
   const sdk = await import("./index.ts");
-  const core = await import("./client-core.ts");
+  const errors = await import("./owner-error.ts");
   const discovery = await import("./public-discovery.ts");
-  assert.equal(sdk.DshPublicError, core.DshPublicError);
+  assert.equal(sdk.DshPublicError, errors.DshPublicError);
   assert.equal(Object.hasOwn(discovery, "DshPublicError"), false);
   for (const name of ["endpoint", "onlyKeys", "privateOwnerRequest"]) {
     assert.equal(Object.hasOwn(sdk, name), false, name);

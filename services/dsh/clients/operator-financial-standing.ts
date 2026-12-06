@@ -1,5 +1,6 @@
 import { type BrowserIdentitySession, isIdentityActorId, isIdentityCredential } from "@bthwani/identity";
-import { DshPublicError, isPublicId, onlyKeys } from "./client-core.ts";
+import { DshPublicError } from "./owner-error.ts";
+import { isPublicId, onlyKeys } from "./wire-values.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { createBrowserDshAccess, privateOwnerRequest } from "./private-owner-request.ts";
 

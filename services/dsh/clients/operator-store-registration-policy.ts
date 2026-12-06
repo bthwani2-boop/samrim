@@ -1,6 +1,8 @@
 import { captureJsonRecord } from "@bthwani/http-json";
 import { isIdentityActorId, isIdentityCredential } from "@bthwani/identity";
-import { DshPublicError, isDateTime, isDshOperationId, isPublicId, trimOwnerWhitespace } from "./client-core.ts";
+import { DshPublicError } from "./owner-error.ts";
+import { isDateTime } from "./owner-datetime.ts";
+import { isDshOperationId, isPublicId, trimOwnerWhitespace } from "./wire-values.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
 

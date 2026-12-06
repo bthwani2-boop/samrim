@@ -1,9 +1,10 @@
 import { captureJsonArray, captureJsonRecord, exactJsonKeys } from "@bthwani/http-json";
 import { type BrowserIdentitySession, isIdentityActorId } from "@bthwani/identity";
 /** Private DSH catalog projection. A Merchant role is not a Store grant. */
-import { DshPublicError, isDshOperationId, isDshSafeVersionCursor, isPublicId } from "./client-core.ts";
+import { DshPublicError } from "./owner-error.ts";
+import { isDshOperationId, isDshSafeVersionCursor, isPublicId } from "./wire-values.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
-import { catalogText } from "./operator-catalog-admission.ts";
+import { catalogText } from "./catalog-admission.ts";
 import { createBrowserDshAccess, privateOwnerRequest } from "./private-owner-request.ts";
 
 export type MerchantCatalogOffer = Readonly<{

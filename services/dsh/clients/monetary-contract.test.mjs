@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import YAML from "yaml";
 import { isCityDeliveryPolicyPreview } from "./city-policies.ts";
-import { isAdvisoryDistanceFee } from "./client-core.ts";
+import { isAdvisoryDistanceFee } from "./delivery-fee.ts";
 import { parseDeliveryServiceability } from "./customer-addresses.ts";
 import { parseCustomerCart, parseCustomerCartMerchandiseEstimate } from "./customer-cart.ts";
 import { validMerchantCatalogDraft } from "./merchant-catalog.ts";

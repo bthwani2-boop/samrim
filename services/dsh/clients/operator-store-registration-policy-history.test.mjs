@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { DshPublicError } from "./client-core.ts";
+import { DshPublicError } from "./owner-error.ts";
 import { isStoreRegistrationPolicyHistoryPage, listOperatorStoreRegistrationPolicyHistory } from "./operator-store-registration-policy-history.ts";
 
 const origin = "http://127.0.0.1:33222";

@@ -1,7 +1,10 @@
 import { captureJsonRecord } from "@bthwani/http-json";
 import { type BrowserIdentitySession, createBrowserIdentitySession, createIdentityExpiryClock, IdentityClientError, identitySessionExpiryMilliseconds, isIdentityActorId, isIdentityCredential, isIdentityOwnerGrant } from "@bthwani/identity";
 /** Shared authenticated DSH transport for fixed owner-authored routes. */
-import { browserDshOriginAdmitted, consumeOwnerResponse, DshPublicError, endpoint, fetchOwnerHeaders, isDshOperationId, isPublicId, readBoundedOwnerJSON } from "./client-core.ts";
+import { browserDshOriginAdmitted, endpoint } from "./owner-endpoint.ts";
+import { consumeOwnerResponse, fetchOwnerHeaders, readBoundedOwnerJSON } from "./owner-response.ts";
+import { DshPublicError } from "./owner-error.ts";
+import { isDshOperationId, isPublicId } from "./wire-values.ts";
 import { dshBrowserGrantRoles, dshOperations } from "./generated/dsh-operations.ts";
 
 const defaultTextLimit = 32 * 1024;

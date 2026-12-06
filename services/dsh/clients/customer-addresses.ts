@@ -1,6 +1,8 @@
 import { captureJsonArray, captureJsonRecord, exactJsonKeys } from "@bthwani/http-json";
 import { isIdentityActorId, isIdentityCredential } from "@bthwani/identity";
-import { DshPublicError, isAdvisoryDistanceFee, isPublicId, trimOwnerWhitespace } from "./client-core.ts";
+import { DshPublicError } from "./owner-error.ts";
+import { isAdvisoryDistanceFee } from "./delivery-fee.ts";
+import { isPublicId, trimOwnerWhitespace } from "./wire-values.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
 
