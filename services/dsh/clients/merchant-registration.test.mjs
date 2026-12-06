@@ -71,8 +71,18 @@ test("Owner SDK registration sends the exactly scoped, single-use Store command"
   assert.deepEqual(await registerMerchantStore(dsh, bearer, request), { store, replay: false });
 });
 test("Owner SDK rejects forged publication and response-status mismatches after a write", async t => {
-  t.mock.method(globalThis, "fetch", async () => response({ store: { ...store, published: true }, replay: false }, 201));
-  await assert.rejects(registerMerchantStore(dsh, bearer, request), { code: "OPERATION_RESULT_UNKNOWN" });
+  let body, status;
+  const fetch = t.mock.method(globalThis, "fetch", async () => response(body, status));
+  for ([body, status] of [
+    [{ store: { ...store, published: true }, replay: false }, 201],
+    [{ store: { ...store, name: "Different" }, replay: false }, 201],
+    [{ store: { ...store, relation: "DIRECT" }, replay: true }, 200],
+    [{ store, replay: false }, 200],
+    [{ store, replay: true }, 201],
+  ]) {
+    await assert.rejects(registerMerchantStore(dsh, bearer, request), { code: "OPERATION_RESULT_UNKNOWN" });
+  }
+  assert.equal(fetch.mock.callCount(), 5);
 });
 test("Owner SDK exposes unknown commit outcome and never retries with a new key", async t => {
   const calls = t.mock.method(globalThis, "fetch", async () => { throw Error("network lost after Store commit"); });
@@ -311,14 +321,21 @@ test("Merchant browser registration uses exact grants and shared owner transport
     if(mode==="lost")throw Error("network interrupted");
     if(mode==="replaced")current=replacement;
     if(mode==="wrong-status")return response(row[4],200);
+    if(mode==="wrong-replay")return response({store,replay:true},201);
+    if(mode==="wrong-store")return response({store:{...store,name:"Different"},replay:false},201);
+    if(mode==="replay")return response({store:{...store,name:"Renamed",published:true},replay:true},200);
     if(mode==="absent")return response({code:"REGISTRATION_RECEIPT_NOT_FOUND"},404);
     return response(row[4],row[5]);
   });
   for(row of rows)assert.deepEqual((await row[6]()).value,row[4]);
   row=rows[2];mode="absent";
   await assert.rejects(row[6](),{status:404,code:"REGISTRATION_RECEIPT_NOT_FOUND"});
-  row=rows[1];mode="wrong-status";
-  await assert.rejects(row[6](),{code:"OPERATION_RESULT_UNKNOWN"});
+  row=rows[1];
+  for(mode of ["wrong-status","wrong-replay","wrong-store"]) {
+    await assert.rejects(row[6](),{code:"OPERATION_RESULT_UNKNOWN"});
+  }
+  mode="replay";
+  assert.deepEqual((await row[6]()).value,{store:{...store,name:"Renamed",published:true},replay:true});
   mode="lost";
   await assert.rejects(row[6](),{code:"OPERATION_RESULT_UNKNOWN"});
   mode="replaced";

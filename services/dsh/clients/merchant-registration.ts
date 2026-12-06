@@ -127,14 +127,15 @@ export function prepareMerchantStoreRegistration(input: unknown): Readonly<Merch
   return command;
 }
 
-/** Fresh creation is unpublished; replay returns the current owned Store. */
-export function confirmMerchantRegistrationResult(
-  body: unknown, status: number, input: MerchantStoreRegistration,
+/** The shared owner transport has already admitted the actual HTTP status
+ * against replay. Bind the detached receipt to the original admitted command.
+ * Fresh creation is unpublished; replay returns the current owned Store.
+ */
+function confirmMerchantRegistrationResult(
+  body: unknown, command: Readonly<MerchantStoreRegistration>,
 ): MerchantRegistrationResult {
   const result = parseMerchantRegistrationResult(body);
-  const command = registrationSnapshot(input);
-  if (!command || status !== (result.replay ? 200 : 201)
-    || result.store.relation !== command.relation
+  if (result.store.relation !== command.relation
     || (!result.replay && (result.store.published || result.store.name !== command.name))) {
     throw new DshPublicError(502, "OPERATION_RESULT_UNKNOWN");
   }
@@ -148,17 +149,13 @@ export function isMerchantRegistrationRejection(status: number, code: unknown): 
     || (status === 409 && (code === "STORE_REGISTRATION_POLICY_CHANGED" || code === "IDEMPOTENCY_KEY_REUSED"));
 }
 
-// Shared transport validates creation status against replay before returning the body.
-function confirmedRegistration(body: unknown, command: MerchantStoreRegistration) {
-  return confirmMerchantRegistrationResult(body, captureJsonRecord(body)?.replay === true ? 200 : 201, command);
-}
 export async function readMerchantRegistrationOptions(origin: string, bearer: string, signal?: AbortSignal) {
   return parseMerchantRegistrationOptions(await privateOwnerRequest(origin, dshOperations.getMerchantStoreRegistrationOptions.path,
     bearer, "GET", undefined, signal, [200], merchantRegistrationOptionsByteLimit));
 }
 export async function registerMerchantStore(origin: string, bearer: string, input: MerchantStoreRegistration, signal?: AbortSignal): Promise<MerchantRegistrationResult> {
   const command = prepareMerchantStoreRegistration(input);
-  return confirmedRegistration(await privateOwnerRequest(origin, dshOperations.registerMerchantStore.path,
+  return confirmMerchantRegistrationResult(await privateOwnerRequest(origin, dshOperations.registerMerchantStore.path,
     bearer, "POST", command, signal, [200, 201], receiptLimit), command);
 }
 function receiptPath(operationId: string) {
@@ -179,7 +176,7 @@ export function createBrowserMerchantRegistration(identityOrigin: string, origin
     register(input: MerchantStoreRegistration, signal: AbortSignal) {
       const command = prepareMerchantStoreRegistration(input);
       const id = "registerMerchantStore";
-      return execute(signal, id, dshOperations[id].path, command, body => confirmedRegistration(body, command), receiptLimit);
+      return execute(signal, id, dshOperations[id].path, command, body => confirmMerchantRegistrationResult(body, command), receiptLimit);
     },
     receipt(operationId: string, signal: AbortSignal) {
       const id = "getMerchantStoreRegistrationReceipt";
