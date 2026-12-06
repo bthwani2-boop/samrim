@@ -1,6 +1,6 @@
 import { parseInitialOperatorOptions, parsePasskeyOptions, validAssertion, validInitialOperatorPayload } from "./operator-passkeys.ts";
 import { canonicalOperatorPermissionCommand, isOperatorActorId, parseOperatorPermissionChange, parseOperatorPermissionReview } from "./operator-permissions.ts";
-import { encodeFamilyContext } from "./persistent-sessions.ts";
+import { encodeFamilyContext, isIdentityFamilyId } from "./persistent-sessions.ts";
 import { issueCustomerPhoneChallenge, normalizeYemeniMobile, validatePhoneProof } from "./phone-challenge.ts";
 import {
   type BrowserIdentityRole,
@@ -22,7 +22,6 @@ export type BrowserSessionState = Readonly<{
   renewalRequired: boolean;
 }>;
 
-const familyID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const grantEncoding = /^[A-Za-z0-9_-]{90}[AEIMQUYcgkosw048]$/;
 const grantLifetimeMs = 30_000;
 const invalidRequest = () => new IdentityClientError(400, "INVALID_REQUEST");
@@ -37,7 +36,7 @@ const invalidReply = (mutation = false) => new IdentityClientError(502, mutation
 function captureFamily(expected: BrowserFamily): BrowserFamily {
   if (!expected || typeof expected !== "object") throw invalidRequest();
   const { actorId, familyId } = expected;
-  if (!isIdentityActorId(actorId) || typeof familyId !== "string" || !familyID.test(familyId)) throw invalidRequest();
+  if (!isIdentityActorId(actorId) || !isIdentityFamilyId(familyId)) throw invalidRequest();
   return Object.freeze({ actorId, familyId });
 }
 
@@ -49,7 +48,7 @@ function stateFrom(value: unknown, role: BrowserIdentityRole, now: number, mutat
       (!state.enabled && (state.session !== null || state.renewalRequired))) throw invalidReply(mutation);
   let session: BrowserIdentitySession | null = null;
   if (state.session !== null) {
-    if (typeof state.familyId !== "string" || !familyID.test(state.familyId)) throw invalidReply(mutation);
+    if (!isIdentityFamilyId(state.familyId)) throw invalidReply(mutation);
     try { session = Object.freeze({ ...sessionFrom(state.session), familyId: state.familyId }); }
     catch { throw invalidReply(mutation); }
     const expiry = sessionExpiryMilliseconds(session.sessionExpiresAt);
@@ -96,7 +95,7 @@ export function createBrowserIdentitySession(baseUrl: string, role: BrowserIdent
   // and grant issuance. This projection is never an authorization authority.
   const parseState = (value: unknown, mutation = false) => stateFrom(value, role, expiryNow(), mutation);
   const context = (family?: BrowserFamily) => family === undefined ? undefined :
-    encodeFamilyContext({ actorId: family.actorId, role }) + ":" + family.familyId;
+    encodeFamilyContext({ ...family, role });
 
   async function serial<T>(signal: AbortSignal, run: () => Promise<T>): Promise<T> {
     if (signal.aborted) throw stale();

@@ -175,6 +175,34 @@ func TestPersistentLifetimeRoleBoundary(t *testing.T) {
 }
 
 func TestPersistentFamilyContextAdmission(t *testing.T) {
+	const family = "01234567-89ab-4def-8123-456789abcdef"
+	for _, tc := range []struct {
+		values         []string
+		browser, valid bool
+		want           *SessionContext
+	}{
+		{nil, true, true, nil},
+		{[]string{"customer:a"}, false, true, &SessionContext{ActorID: "a", Role: "customer"}},
+		{[]string{"customer:a"}, true, false, nil},
+		{[]string{"customer:a%3Ab:" + family}, false, true, &SessionContext{ActorID: "a:b", Role: "customer", FamilyID: family}},
+		{[]string{"customer:a%3Ab:" + family}, true, true, &SessionContext{ActorID: "a:b", Role: "customer", FamilyID: family}},
+		{[]string{"customer:a:"}, false, false, nil},
+		{[]string{"customer:a:" + strings.ToUpper(family)}, false, false, nil},
+		{[]string{"customer:a:" + family + ":extra"}, false, false, nil},
+		{[]string{"customer:a:" + family, "customer:a:" + family}, true, false, nil},
+	} {
+		got, ok := parseSessionContext(tc.values, tc.browser)
+		if ok != tc.valid || !reflect.DeepEqual(got, tc.want) {
+			t.Fatalf("context parse mismatch: %v %t", got, ok)
+		}
+	}
+	exact := &SessionContext{ActorID: "a", Role: "customer", FamilyID: family}
+	if !exact.exact() || !exact.matches("a", "customer", family) ||
+		exact.matches("a", "customer", "11234567-89ab-4def-8123-456789abcdef") ||
+		exact.matches("a", "merchant", family) || exact.matches("b", "customer", family) {
+		t.Fatal("exact family expectation did not isolate actor, role and family")
+	}
+
 	token, digest := testToken(110)
 	for _, tc := range []struct {
 		name, method string
@@ -183,15 +211,17 @@ func TestPersistentFamilyContextAdmission(t *testing.T) {
 		ownerErr     error
 		status       int
 	}{
-		{"expired access not required", "DELETE", []string{"customer:fixture-%D8%B9"}, &SessionContext{"fixture-\u0639", "customer"}, nil, 204},
-		{"wrong actor or role", "DELETE", []string{"customer:other"}, &SessionContext{"other", "customer"}, ErrPersistentContextChanged, 409},
+		{"expired access not required", "DELETE", []string{"customer:fixture-%D8%B9"}, &SessionContext{ActorID: "fixture-\u0639", Role: "customer"}, nil, 204},
+		{"wrong actor or role", "DELETE", []string{"customer:other"}, &SessionContext{ActorID: "other", Role: "customer"}, ErrPersistentContextChanged, 409},
 		{"duplicate context", "DELETE", []string{"customer:a", "customer:b"}, nil, nil, 400},
 		{"bad encoding", "DELETE", []string{"customer:%FF"}, nil, nil, 400},
 		{"coalesced values", "DELETE", []string{"customer:a,customer:b"}, nil, nil, 400},
-		{"escaped comma is data", "DELETE", []string{"customer:a%2Cb"}, &SessionContext{"a,b", "customer"}, nil, 204},
+		{"escaped comma is data", "DELETE", []string{"customer:a%2Cb"}, &SessionContext{ActorID: "a,b", Role: "customer"}, nil, 204},
 		{"invalid role", "DELETE", []string{"unknown:a"}, nil, nil, 400},
 		{"empty actor", "DELETE", []string{"customer:"}, nil, nil, 400},
-		{"rotation is narrowed by actor and role", "POST", []string{"customer:a"}, &SessionContext{"a", "customer"}, ErrPersistentContextChanged, 409},
+		{"exact native rotation", "POST", []string{"customer:a:" + family}, &SessionContext{ActorID: "a", Role: "customer", FamilyID: family}, ErrPersistentContextChanged, 409},
+		{"exact native retirement", "DELETE", []string{"customer:a:" + family}, &SessionContext{ActorID: "a", Role: "customer", FamilyID: family}, ErrPersistentContextChanged, 409},
+		{"rotation is narrowed by actor and role", "POST", []string{"customer:a"}, &SessionContext{ActorID: "a", Role: "customer"}, ErrPersistentContextChanged, 409},
 		{"rotation rejects duplicate context", "POST", []string{"customer:a", "customer:b"}, nil, nil, 400},
 		{"rotation rejects malformed context", "POST", []string{"customer:%FF"}, nil, nil, 400},
 	} {

@@ -48,9 +48,37 @@ func TestPersistentIdentityPostgres(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
+	// Distinct valid families for the same actor/role remain independent.
+	_, peerAccess := testToken(203)
+	exec("INSERT INTO "+schema+".auth_sessions(token_digest,actor_id,role,actor_version,role_version,expires_at) VALUES($1,$2,$3,1,1,clock_timestamp()+interval '30 minutes')", peerAccess[:], "persistent-customer", "customer")
+	_, e = owner.StartPersistent(ctx, peerAccess)
+	if e != nil {
+		t.Fatal(e)
+	}
+	var peerFamily string
+	if e = db.QueryRowContext(ctx, "SELECT id::text FROM "+schema+".auth_session_families WHERE first_access_digest=$1", peerAccess[:]).Scan(&peerFamily); e != nil {
+		t.Fatal(e)
+	}
+	foreignFamily := &SessionContext{ActorID: "persistent-customer", Role: "customer", FamilyID: peerFamily}
+	if _, e = owner.RotatePersistent(ctx, grantDigest, foreignFamily); !errors.Is(e, ErrPersistentContextChanged) {
+		t.Fatalf("same-actor foreign family rotation: %v", e)
+	}
+	if e = owner.EndPersistent(ctx, grantDigest, foreignFamily); !errors.Is(e, ErrPersistentContextChanged) {
+		t.Fatalf("same-actor foreign family retirement: %v", e)
+	}
+	if _, e = owner.Lookup(ctx, initial); e != nil {
+		t.Fatalf("foreign family retired initial access: %v", e)
+	}
+	if _, e = owner.Lookup(ctx, peerAccess); e != nil {
+		t.Fatalf("foreign family retired peer access: %v", e)
+	}
+	var exactFamily string
+	if e = db.QueryRowContext(ctx, "SELECT id::text FROM "+schema+".auth_session_families WHERE first_access_digest=$1", initial[:]).Scan(&exactFamily); e != nil {
+		t.Fatal(e)
+	}
 	// A mismatched installed context must not consume the token, retire access,
 	// or issue a replacement family credential. A valid rotation still succeeds.
-	for _, expected := range []SessionContext{{"persistent-other", "customer"}, {"persistent-customer", "merchant"}} {
+	for _, expected := range []SessionContext{{ActorID: "persistent-other", Role: "customer"}, {ActorID: "persistent-customer", Role: "merchant"}} {
 		if _, e = owner.RotatePersistent(ctx, grantDigest, &expected); !errors.Is(e, ErrPersistentContextChanged) {
 			t.Fatalf("foreign rotation context admitted: %v", e)
 		}
@@ -62,7 +90,7 @@ func TestPersistentIdentityPostgres(t *testing.T) {
 			t.Fatal("foreign rotation consumed the original refresh", e, consumed)
 		}
 	}
-	rotated, e := owner.RotatePersistent(ctx, grantDigest, &SessionContext{"persistent-customer", "customer"})
+	rotated, e := owner.RotatePersistent(ctx, grantDigest, &SessionContext{ActorID: "persistent-customer", Role: "customer", FamilyID: exactFamily})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -104,13 +132,13 @@ func TestPersistentIdentityPostgres(t *testing.T) {
 	if e = oldLookupErr(rotatedAccess); e != nil {
 		t.Fatalf("old consumed logout revoked a current session: %v", e)
 	}
-	if _, e = owner.RotatePersistent(ctx, grantDigest, &SessionContext{"persistent-other", "customer"}); !errors.Is(e, ErrPersistentContextChanged) {
+	if _, e = owner.RotatePersistent(ctx, grantDigest, &SessionContext{ActorID: "persistent-other", Role: "customer"}); !errors.Is(e, ErrPersistentContextChanged) {
 		t.Fatalf("foreign replay context admitted: %v", e)
 	}
 	if e = oldLookupErr(rotatedAccess); e != nil {
 		t.Fatalf("foreign replay retired the winning session: %v", e)
 	}
-	if _, e = owner.RotatePersistent(ctx, grantDigest, &SessionContext{"persistent-customer", "customer"}); !errors.Is(e, ErrUnauthorized) {
+	if _, e = owner.RotatePersistent(ctx, grantDigest, &SessionContext{ActorID: "persistent-customer", Role: "customer", FamilyID: exactFamily}); !errors.Is(e, ErrUnauthorized) {
 		t.Fatalf("old replay accepted: %v", e)
 	}
 	if !errors.Is(oldLookupErr(rotatedAccess), ErrUnauthorized) {
@@ -131,7 +159,7 @@ func TestPersistentIdentityPostgres(t *testing.T) {
 	if !errors.Is(oldLookupErr(expiredAccess), ErrUnauthorized) {
 		t.Fatal("expired access still verified")
 	}
-	for _, expected := range []SessionContext{{"persistent-other", "customer"}, {"persistent-expired-customer", "merchant"}} {
+	for _, expected := range []SessionContext{{ActorID: "persistent-other", Role: "customer"}, {ActorID: "persistent-expired-customer", Role: "merchant"}} {
 		if e = owner.EndPersistent(ctx, expiredRefresh, &expected); !errors.Is(e, ErrPersistentContextChanged) {
 			t.Fatalf("foreign context admitted: %v", e)
 		}
@@ -140,7 +168,7 @@ func TestPersistentIdentityPostgres(t *testing.T) {
 	if e = db.QueryRowContext(ctx, "SELECT revoked_at IS NOT NULL FROM "+schema+".auth_session_families WHERE first_access_digest=$1", expiredAccess[:]).Scan(&retired); e != nil || retired {
 		t.Fatalf("mismatch changed family: %v %v", retired, e)
 	}
-	if e = owner.EndPersistent(ctx, expiredRefresh, &SessionContext{"persistent-expired-customer", "customer"}); e != nil {
+	if e = owner.EndPersistent(ctx, expiredRefresh, &SessionContext{ActorID: "persistent-expired-customer", Role: "customer"}); e != nil {
 		t.Fatal(e)
 	}
 	if _, e = owner.RotatePersistent(ctx, expiredRefresh, nil); !errors.Is(e, ErrUnauthorized) {
@@ -233,7 +261,7 @@ func TestPersistentIdentityPostgres(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	rootRotated, e := owner.RotatePersistent(ctx, rootRefresh, &SessionContext{"persistent-original-operator", "operator"})
+	rootRotated, e := owner.RotatePersistent(ctx, rootRefresh, &SessionContext{ActorID: "persistent-original-operator", Role: "operator"})
 	if e != nil {
 		t.Fatalf("original Operator renewal after former 12-hour limit failed: %v", e)
 	}
@@ -253,7 +281,7 @@ func TestPersistentIdentityPostgres(t *testing.T) {
 	if _, e = owner.RotatePersistent(ctx, rootNext, nil); !errors.Is(e, ErrUnauthorized) {
 		t.Fatalf("expired original Operator family renewed: %v", e)
 	}
-	if e = owner.EndPersistent(ctx, rootNext, &SessionContext{"persistent-original-operator", "operator"}); e != nil {
+	if e = owner.EndPersistent(ctx, rootNext, &SessionContext{ActorID: "persistent-original-operator", Role: "operator"}); e != nil {
 		t.Fatal(e)
 	}
 	if !errors.Is(oldLookupErr(rootCurrent), ErrUnauthorized) {

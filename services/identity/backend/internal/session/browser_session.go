@@ -148,15 +148,15 @@ func lookupBrowserSession(ctx context.Context, tx *sql.Tx, scope browserSessionS
 	return p, family, nil
 }
 
-func (r *PostgresReader) renewBrowserSession(ctx context.Context, scope browserSessionScope, credentials browserSessionCredentials, expected *SessionContext, family string) (PersistentRotation, error) {
-	if credentials.refresh == nil || (expected != nil && expected.Role != scope.role) {
+func (r *PostgresReader) renewBrowserSession(ctx context.Context, scope browserSessionScope, credentials browserSessionCredentials, expected *SessionContext) (PersistentRotation, error) {
+	if credentials.refresh == nil || (expected != nil && (!expected.exact() || expected.Role != scope.role)) {
 		return PersistentRotation{}, ErrUnauthorized
 	}
-	return r.rotatePersistent(ctx, *credentials.refresh, expected, &scope, credentials.access, family)
+	return r.rotatePersistent(ctx, *credentials.refresh, expected, &scope, credentials.access)
 }
 
-func (r *PostgresReader) retireBrowserSession(ctx context.Context, scope browserSessionScope, credentials browserSessionCredentials, expected *SessionContext, family string) error {
-	if expected != nil && expected.Role != scope.role {
+func (r *PostgresReader) retireBrowserSession(ctx context.Context, scope browserSessionScope, credentials browserSessionCredentials, expected *SessionContext) error {
+	if expected != nil && (!expected.exact() || expected.Role != scope.role) {
 		return ErrPersistentContextChanged
 	}
 	if credentials.refresh == nil {
@@ -165,9 +165,9 @@ func (r *PostgresReader) retireBrowserSession(ctx context.Context, scope browser
 		if credentials.access == nil || expected == nil {
 			return ErrUnauthorized
 		}
-		return r.revokeExpected(ctx, *credentials.access, expected, family)
+		return r.revokeExpected(ctx, *credentials.access, expected)
 	}
-	return r.endPersistent(ctx, *credentials.refresh, expected, &scope, credentials.access, family)
+	return r.endPersistent(ctx, *credentials.refresh, expected, &scope, credentials.access)
 }
 
 func phoneBrowserAppHost(host string) bool {

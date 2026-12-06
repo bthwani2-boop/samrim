@@ -12,7 +12,7 @@ type CredentialHandoff = (
   credentials: PersistedIdentityCredentials, previousBearer: string, rotated: boolean,
 ) => Promise<boolean>;
 type VerifiedRead = { session: VerifiedIdentitySession; bearer: string };
-type FamilyContext = Readonly<{ actorId: string; role: IdentityRole }>;
+type FamilyContext = Readonly<{ actorId: string; role: IdentityRole; familyId?: string }>;
 
 const unknownResult = () => new IdentityClientError(502, "OPERATION_RESULT_UNKNOWN");
 const staleView = () => new IdentityClientError(0, "OWNER_RESPONSE_STALE");
@@ -38,12 +38,16 @@ export async function establishPersistentIdentitySession(
     accessToken, "POST", 201, signal));
 }
 
+export const isIdentityFamilyId = (value: unknown): value is string =>
+  typeof value === "string" && /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(value);
+
 export function encodeFamilyContext(expected?: FamilyContext): string | undefined {
   if (expected === undefined) return undefined;
-  if (!expected || !isIdentityActorId(expected.actorId) || !["customer", "merchant", "captain", "operator"].includes(expected.role)) {
+  if (!expected || !isIdentityActorId(expected.actorId) || !["customer", "merchant", "captain", "operator"].includes(expected.role) ||
+      (expected.familyId !== undefined && !isIdentityFamilyId(expected.familyId))) {
     throw new IdentityClientError(400, "INVALID_REQUEST");
   }
-  return expected.role + ":" + encodeURIComponent(expected.actorId);
+  return expected.role + ":" + encodeURIComponent(expected.actorId) + (expected.familyId === undefined ? "" : ":" + expected.familyId);
 }
 
 export async function rotatePersistentIdentitySession(

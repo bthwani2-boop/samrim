@@ -164,15 +164,15 @@ paths:
       operationId: rotatePersistentIdentitySession
       summary: Atomically consume one refresh credential and rotate both access and refresh credentials
       description: >
-        Identity verifies the current actor, role, authorization versions and server-side timestamps before renewing an unconsumed active family. Renewal preserves the original absolute deadline and applies the current owner idle limit. The new access credential expires within 5 minutes for Operators and 15 minutes for other roles, never beyond the family's absolute deadline. The returned refresh expiry is the earlier of the renewed idle and original absolute deadlines. A concurrently reused refresh token is denied with 409 during a bounded one-minute race window without revoking the successful rotation; later confirmed replay revokes the entire affected family and its current access credential. An optional actor/role expectation narrows the locked family before consumption, issuance or replay revocation; it never grants authority.
+        Identity verifies the current actor, role, authorization versions and server-side timestamps before renewing an unconsumed active family. Renewal preserves the original absolute deadline and applies the current owner idle limit. The new access credential expires within 5 minutes for Operators and 15 minutes for other roles, never beyond the family's absolute deadline. The returned refresh expiry is the earlier of the renewed idle and original absolute deadlines. A concurrently reused refresh token is denied with 409 during a bounded one-minute race window without revoking the successful rotation; later confirmed replay revokes the entire affected family and its current access credential. An optional actor/role expectation, optionally including the exact family UUID, narrows the locked family before consumption, issuance or replay revocation; it never grants authority.
       security:
         - OpaqueSession: []
       parameters:
         - name: X-Session-Context
           in: header
           required: false
-          description: Role followed by a colon and the URI-component-encoded expected Identity actor ID (UTF-8, 1–128 bytes). Both must match the locked family; no credential or authority is supplied by this header.
-          schema: {type: string, maxLength: 400, pattern: "^(customer|merchant|captain|operator):(?:[A-Za-z0-9_.!~*'()-]|%[0-9A-F]{2})+$"}
+          description: Role, colon, URI-component-encoded Identity actor ID (UTF-8, 1-128 bytes), and optional colon plus lowercase family UUID. Every supplied component must match the locked family. Actor/role-only is retained for existing native clients; the header grants no credential or authority.
+          schema: {type: string, maxLength: 437, pattern: "^(customer|merchant|captain|operator):(?:[A-Za-z0-9_.!~*'()-]|%[0-9A-F]{2})+(?::[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})?$"}
       responses:
         '403':
           description: Browser transport is not admitted for this native operation; no owner access.
@@ -229,15 +229,15 @@ paths:
       operationId: revokePersistentIdentitySession
       summary: End the presented current refresh session family
       description: >
-        The refresh credential is accepted only as an Authorization bearer. The current refresh credential, or a just-consumed refresh credential within the one-minute race window after rotation, can atomically revoke its family and current access credential even when access has expired. Revocation retires the family without renewing or reviving expired access, refresh credentials or roles. A stale consumed credential outside the window is refused. An optional actor/role expectation narrows revocation; it never grants authority.
+        The refresh credential is accepted only as an Authorization bearer. The current refresh credential, or a just-consumed refresh credential within the one-minute race window after rotation, can atomically revoke its family and current access credential even when access has expired. Revocation retires the family without renewing or reviving expired access, refresh credentials or roles. A stale consumed credential outside the window is refused. An optional actor/role expectation, optionally including the exact family UUID, narrows revocation; it never grants authority.
       security:
         - OpaqueSession: []
       parameters:
         - name: X-Session-Context
           in: header
           required: false
-          description: Role followed by a colon and the URI-component-encoded expected Identity actor ID (UTF-8, 1–128 bytes). Both must match the locked family; no credential or authority is supplied by this header.
-          schema: {type: string, maxLength: 400, pattern: "^(customer|merchant|captain|operator):(?:[A-Za-z0-9_.!~*'()-]|%[0-9A-F]{2})+$"}
+          description: Role, colon, URI-component-encoded Identity actor ID (UTF-8, 1-128 bytes), and optional colon plus lowercase family UUID. Every supplied component must match the locked family. Actor/role-only is retained for existing native clients; the header grants no credential or authority.
+          schema: {type: string, maxLength: 437, pattern: "^(customer|merchant|captain|operator):(?:[A-Za-z0-9_.!~*'()-]|%[0-9A-F]{2})+(?::[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})?$"}
       responses:
         '403':
           description: Browser transport is not admitted for this native operation; no owner access.
@@ -266,7 +266,7 @@ paths:
             Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
             WWW-Authenticate: {$ref: ../identity.openapi.yaml#/components/headers/BearerChallenge}
         '409':
-          description: SESSION_CONTEXT_CHANGED; the presented family does not match the expected actor and role. No revocation.
+          description: SESSION_CONTEXT_CHANGED; the presented family does not match the expected actor, role or supplied family UUID. No revocation.
           content:
             application/json:
               schema: {$ref: '../identity.openapi.yaml#/components/schemas/Error'}

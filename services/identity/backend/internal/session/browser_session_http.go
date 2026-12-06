@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"regexp"
 	"strings"
 	"time"
 )
@@ -285,23 +284,6 @@ type browserState struct {
 	FamilyID        *string    `json:"familyId"`
 }
 
-var browserFamilyID = regexp.MustCompile(`^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$`)
-
-func parseBrowserContext(values []string) (*SessionContext, string, bool) {
-	if len(values) == 0 {
-		return nil, "", true
-	}
-	if len(values) != 1 || len(values[0]) <= 37 {
-		return nil, "", false
-	}
-	i := len(values[0]) - 37
-	if values[0][i] != ':' || !browserFamilyID.MatchString(values[0][i+1:]) {
-		return nil, "", false
-	}
-	expected, ok := parsePersistentContext([]string{values[0][:i]})
-	return expected, values[0][i+1:], ok
-}
-
 func browserFailure(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, ErrUnauthorized):
@@ -355,7 +337,7 @@ func (h *browserSessionHTTP) deliver(w http.ResponseWriter, ctx context.Context,
 	if credentials.refresh != nil {
 		cleanup, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
-		_ = h.owner.retireBrowserSession(cleanup, scope, credentials, nil, "")
+		_ = h.owner.retireBrowserSession(cleanup, scope, credentials, nil)
 	}
 	phoneError(w, 503, "OWNER_UNAVAILABLE")
 }
@@ -380,7 +362,7 @@ func (h *browserSessionHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		phoneError(w, 400, "INVALID_REQUEST")
 		return
 	}
-	expected, expectedFamily, valid := parseBrowserContext(contextValues)
+	expected, valid := parseSessionContext(contextValues, true)
 	if !valid || (expected != nil && expected.Role != scope.role) {
 		phoneError(w, 400, "INVALID_REQUEST")
 		return
@@ -389,7 +371,7 @@ func (h *browserSessionHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	owner := h.owner
 	if target, permission, ok := browserPermissionRoute(r.URL.Path); ok {
-		authority, err := scopedOperatorPermissionAuthority(scope, credentials, expected, expectedFamily)
+		authority, err := scopedOperatorPermissionAuthority(scope, credentials, expected)
 		if err != nil {
 			browserPermissionFailure(w, err)
 			return
@@ -514,13 +496,13 @@ func (h *browserSessionHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			phoneError(w, 400, "INVALID_REQUEST")
 			return
 		}
-		h.issueOwnerGrant(w, ctx, scope, credentials, expected, expectedFamily, operation)
+		h.issueOwnerGrant(w, ctx, scope, credentials, expected, operation)
 	case r.URL.Path == BrowserOperatorAccessPath:
 		if expected == nil {
 			phoneError(w, 400, "INVALID_REQUEST")
 			return
 		}
-		result, err := owner.readBrowserOperatorAccess(ctx, scope, credentials, expected, expectedFamily)
+		result, err := owner.readBrowserOperatorAccess(ctx, scope, credentials, expected)
 		if err != nil {
 			browserFailure(w, err)
 			return
@@ -542,7 +524,7 @@ func (h *browserSessionHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			phoneError(w, 401, "UNAUTHORIZED")
 			return
 		}
-		rotation, err := owner.renewBrowserSession(ctx, scope, credentials, expected, expectedFamily)
+		rotation, err := owner.renewBrowserSession(ctx, scope, credentials, expected)
 		if errors.Is(err, ErrUnauthorized) {
 			// A denied refresh must not discard a still-current access credential.
 			if !h.deniedAccess(w, ctx, scope, credentials) {
@@ -581,7 +563,7 @@ func (h *browserSessionHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
-		err := owner.retireBrowserSession(ctx, scope, credentials, expected, expectedFamily)
+		err := owner.retireBrowserSession(ctx, scope, credentials, expected)
 		if errors.Is(err, ErrUnauthorized) {
 			if !h.deniedAccess(w, ctx, scope, credentials) {
 				return

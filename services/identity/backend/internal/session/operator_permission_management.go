@@ -83,17 +83,16 @@ type browserPermissionAuthority struct {
 	scope       browserSessionScope
 	credentials browserSessionCredentials
 	expected    SessionContext
-	family      string
 }
 
-func scopedOperatorPermissionAuthority(scope browserSessionScope, credentials browserSessionCredentials, expected *SessionContext, family string) (operatorPermissionAuthority, error) {
-	if scope.role != "operator" || expected == nil || expected.Role != "operator" || family == "" {
+func scopedOperatorPermissionAuthority(scope browserSessionScope, credentials browserSessionCredentials, expected *SessionContext) (operatorPermissionAuthority, error) {
+	if scope.role != "operator" || !expected.exact() || expected.Role != "operator" {
 		return operatorPermissionAuthority{}, ErrOperatorAdminInvalid
 	}
 	if credentials.access == nil {
 		return operatorPermissionAuthority{}, ErrUnauthorized
 	}
-	return operatorPermissionAuthority{browser: &browserPermissionAuthority{scope, credentials, *expected, family}}, nil
+	return operatorPermissionAuthority{browser: &browserPermissionAuthority{scope, credentials, *expected}}, nil
 }
 func (a operatorPermissionAuthority) accessDigest() ([32]byte, error) {
 	if a.browser != nil {
@@ -113,7 +112,7 @@ func (a operatorPermissionAuthority) lookup(ctx context.Context, tx *sql.Tx, dig
 	if err != nil {
 		return Principal{}, err
 	}
-	if p.ActorID != b.expected.ActorID || family != b.family {
+	if !b.expected.matches(p.ActorID, p.Role, family) {
 		return Principal{}, ErrPersistentContextChanged
 	}
 	return p, nil

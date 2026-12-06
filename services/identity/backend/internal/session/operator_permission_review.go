@@ -117,8 +117,8 @@ type browserOperatorAccess struct {
 }
 
 // Presentation only. Receiving owners still authorize each operation.
-func (r *PostgresReader) readBrowserOperatorAccess(ctx context.Context, scope browserSessionScope, credentials browserSessionCredentials, expected *SessionContext, expectedFamily string) (browserOperatorAccess, error) {
-	if scope.role != "operator" || expected == nil || expected.Role != scope.role || expectedFamily == "" {
+func (r *PostgresReader) readBrowserOperatorAccess(ctx context.Context, scope browserSessionScope, credentials browserSessionCredentials, expected *SessionContext) (browserOperatorAccess, error) {
+	if scope.role != "operator" || !expected.exact() || expected.Role != scope.role {
 		return browserOperatorAccess{}, ErrForbidden
 	}
 	if credentials.access == nil {
@@ -133,7 +133,7 @@ func (r *PostgresReader) readBrowserOperatorAccess(ctx context.Context, scope br
 	if err != nil {
 		return browserOperatorAccess{}, err
 	}
-	if p.ActorID != expected.ActorID || family != expectedFamily {
+	if !expected.matches(p.ActorID, p.Role, family) {
 		return browserOperatorAccess{}, ErrPersistentContextChanged
 	}
 	result := browserOperatorAccess{Session: p, FamilyID: family, Grants: []string{}}

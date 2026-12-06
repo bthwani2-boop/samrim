@@ -411,8 +411,8 @@ func TestInitialOperatorBootstrapRealPostgresAndWebAuthn(t *testing.T) {
 	if err != nil || browserPrincipal.ActorID != rootID || family == "" {
 		t.Fatalf("original browser family: %v", err)
 	}
-	expected := &SessionContext{ActorID: rootID, Role: "operator"}
-	access, err := owner.readBrowserOperatorAccess(ctx, scope, browserCredentials, expected, family)
+	expected := &SessionContext{ActorID: rootID, Role: "operator", FamilyID: family}
+	access, err := owner.readBrowserOperatorAccess(ctx, scope, browserCredentials, expected)
 	if err != nil || !access.OriginalOperator || access.Session.ActorID != rootID || access.FamilyID != family || len(access.Grants) != 7 {
 		t.Fatalf("original Owner access projection: %v", err)
 	}
@@ -490,10 +490,10 @@ func TestInitialOperatorBootstrapRealPostgresAndWebAuthn(t *testing.T) {
 	if err = independent.QueryRowContext(ctx, "SELECT count(*) FROM "+q("operator_permission_commands")+" WHERE target_actor_id=$1", target).Scan(&auditCount); err != nil || auditCount != 2 {
 		t.Fatal("browser grant/revoke audit not exactly once", err)
 	}
-	if err = owner.retireBrowserSession(ctx, scope, browserCredentials, expected, family); err != nil {
+	if err = owner.retireBrowserSession(ctx, scope, browserCredentials, expected); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = owner.readBrowserOperatorAccess(ctx, scope, browserCredentials, expected, family); !errors.Is(err, ErrUnauthorized) {
+	if _, err = owner.readBrowserOperatorAccess(ctx, scope, browserCredentials, expected); !errors.Is(err, ErrUnauthorized) {
 		t.Fatal("retired original family retained projection", err)
 	}
 	request(browserHandler, "PATCH", changePath, command, family, 401)

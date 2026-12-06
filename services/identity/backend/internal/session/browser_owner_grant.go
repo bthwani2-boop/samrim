@@ -130,9 +130,9 @@ func (c ownerGrantCodec) read(raw string, purpose []byte) ([32]byte, time.Time, 
 	return digest, expires, nil
 }
 
-func (h *browserSessionHTTP) issueOwnerGrant(w http.ResponseWriter, ctx context.Context, scope browserSessionScope, credentials browserSessionCredentials, expected *SessionContext, expectedFamily string, operation ownerGrantOperation) {
+func (h *browserSessionHTTP) issueOwnerGrant(w http.ResponseWriter, ctx context.Context, scope browserSessionScope, credentials browserSessionCredentials, expected *SessionContext, operation ownerGrantOperation) {
 	purpose, allowed := operation.purpose(scope.role)
-	if !allowed || expected == nil || expectedFamily == "" {
+	if !allowed || !expected.exact() || expected.Role != scope.role {
 		browserFailure(w, ErrForbidden)
 		return
 	}
@@ -141,7 +141,7 @@ func (h *browserSessionHTTP) issueOwnerGrant(w http.ResponseWriter, ctx context.
 		browserFailure(w, err)
 		return
 	}
-	if principal.ActorID != expected.ActorID || family != expectedFamily {
+	if !expected.matches(principal.ActorID, principal.Role, family) {
 		browserFailure(w, ErrPersistentContextChanged)
 		return
 	}

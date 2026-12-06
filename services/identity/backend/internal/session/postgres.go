@@ -130,11 +130,11 @@ func retireRoleSessionsTx(ctx context.Context, tx *sql.Tx, actor, role string) e
 // One conditional SQL update guarantees that a suspended/stale/revoked bearer
 // cannot act, and it cannot revoke another actor's credential.
 func (r *PostgresReader) Revoke(ctx context.Context, digest [32]byte) error {
-	return r.revokeExpected(ctx, digest, nil, "")
+	return r.revokeExpected(ctx, digest, nil)
 }
 
-func (r *PostgresReader) revokeExpected(ctx context.Context, digest [32]byte, expected *SessionContext, expectedFamily string) error {
-	if expected != nil && !validSessionContext(expected.ActorID, expected.Role) {
+func (r *PostgresReader) revokeExpected(ctx context.Context, digest [32]byte, expected *SessionContext) error {
+	if !expected.valid() {
 		return ErrPersistentContextChanged
 	}
 	tx, err := r.begin(ctx, false)
@@ -162,12 +162,12 @@ func (r *PostgresReader) revokeExpected(ctx context.Context, digest [32]byte, ex
 		}
 		expectedActor, expectedRole = expected.ActorID, expected.Role
 	}
-	if expectedFamily != "" {
+	if expected != nil && expected.FamilyID != "" {
 		var familyMatches bool
 		err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM auth_session_families
 			WHERE current_access_digest=$1 AND id=$2::uuid AND revoked_at IS NULL
 			  AND idle_expires_at>clock_timestamp() AND absolute_expires_at>clock_timestamp())`,
-			digest[:], expectedFamily).Scan(&familyMatches)
+			digest[:], expected.FamilyID).Scan(&familyMatches)
 		if err != nil {
 			return err
 		}

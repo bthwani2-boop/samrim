@@ -2365,6 +2365,27 @@ test("rotation narrows the installed refresh family before any receipt or handof
   assert.equal(calls,1);
 });
 
+test("native family context shares the browser UUID encoding and rejects malformed scopes before dispatch", async () => {
+  const familyId = "01234567-89ab-4def-8123-456789abcdef";
+  const context = { actorId: "fixture-\u0639:member", role: "customer", familyId };
+  let calls = 0;
+  await withFetch(async (url, options) => {
+    calls++;
+    assert.equal(new URL(url).pathname, "/v1/sessions/refresh");
+    assert.equal(options.headers["X-Session-Context"], "customer:" + encodeURIComponent(context.actorId) + ":" + familyId);
+    assert.equal(options.headers.Authorization, "Bearer " + bearer);
+    return response({ error: "SESSION_CONTEXT_CHANGED" }, 409);
+  }, async () => {
+    for (const operate of [rotatePersistentIdentitySession, revokePersistentIdentitySession]) {
+      await rejectsAs(() => operate(origin, bearer, undefined, context), 409, "SESSION_CONTEXT_CHANGED");
+      for (const invalid of ["", familyId.toUpperCase(), familyId + ":other", null, 42]) {
+        await rejectsAs(() => operate(origin, bearer, undefined, { ...context, familyId: invalid }), 400, "INVALID_REQUEST");
+      }
+    }
+  });
+  assert.equal(calls, 2);
+});
+
 test("Identity transport receipts distinguish confirmed origin denial from uncertain mutation", async () => {
   const { ownerRequest } = await import("./transport.ts");
   const issue = () => issueCustomerPhoneChallenge(origin, "+967770000001");
