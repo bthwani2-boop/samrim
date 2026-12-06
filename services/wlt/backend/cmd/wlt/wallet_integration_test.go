@@ -44,6 +44,28 @@ func TestFreshWalletRuntimeAdmission(t *testing.T) {
 	if err := wallet.VerifyRuntimeAdmission(ctx, db); (err == nil) != (want == "admit") {
 		t.Fatalf("runtime admission: want %s, got %v", want, err)
 	}
+	// Exercise the standalone native verification through the very same startup
+	// gate against the real disposable runtime principal. Occupy the configured
+	// listener address to establish that verification never starts serving.
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	verification, stop := context.WithTimeout(t.Context(), 5*time.Second)
+	defer stop()
+	err = runDevelopment(verification, func(key string) string {
+		return map[string]string{
+			"BTHWANI_ISOLATED_TEST_MODE": "true",
+			"WLT_DEV_LISTEN_ADDR":        listener.Addr().String(),
+			"WLT_DATABASE_URL":           walletFixtureDSN("bthwani_wlt_runtime", "bthwani_wlt_dev", password),
+			"WLT_IDENTITY_ORIGIN":        "http://127.0.0.1:3302",
+			"WLT_DSH_ORIGIN":             "http://127.0.0.1:8080",
+		}[key]
+	}, true)
+	if (err == nil) != (want == "admit") {
+		t.Fatalf("standalone database admission: want %s, got %v", want, err)
+	}
 	if want == "admit" {
 		t.Run("reject persistent ownership outside WLT schema", func(t *testing.T) {
 			verifyRuntimeOwnershipDrift(t, ctx, db)

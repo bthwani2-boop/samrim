@@ -77,6 +77,12 @@ expression or routine body matches source. This is not a complete fresh-
 provisioning, schema-content or retained-data acceptance check. Existing
 isolated journal rows may be present.
 
+The native `wlt verify-development-db` command uses the identical serving
+configuration and runtime catalog admission, exits without binding a listener,
+and emits `WLT_DEVELOPMENT_DATABASE_PASS` only on successful verification.
+It does not perform financial writes or check live peer connectivity. Use it
+with the already admitted runtime principal, never the owner or sandbox role.
+
 Development health rechecks scoped read/write database admission and both
 Identity and DSH bounded uncached readiness responses in both modes. It is not session, grant,
 ledger or journey readiness. Serving drains active requests on shutdown

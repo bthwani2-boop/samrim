@@ -114,7 +114,7 @@ func TestInvalidStartupDoesNotConnect(t *testing.T) {
 					"WLT_DATABASE_URL":    "postgres://bthwani_wlt_runtime:synthetic-only@" + listener.Addr().String() + "/bthwani_wlt_dev?sslmode=disable",
 					"WLT_IDENTITY_ORIGIN": tc.identity, "WLT_DSH_ORIGIN": tc.dsh,
 				}[key]
-			})
+			}, false)
 			if err == nil || ctx.Err() != nil || strings.Contains(err.Error(), "complete owner baseline") {
 				t.Fatalf("startup not denied before database admission: %v", err)
 			}

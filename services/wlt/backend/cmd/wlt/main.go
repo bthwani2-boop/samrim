@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"log"
 	"net"
 	"net/http"
@@ -119,7 +120,9 @@ func serveDevelopment(ctx context.Context, server *http.Server, listener net.Lis
 	return errors.Join(serveErr, drainErr)
 }
 
-func runDevelopment(ctx context.Context, getenv func(string) string) error {
+// Serving and standalone verification share the same configuration and database
+// admission. Verification never binds a listener or dispatches a financial command.
+func runDevelopment(ctx context.Context, getenv func(string) string, verifyOnly bool) error {
 	config, err := admitServingConfiguration(getenv)
 	if err != nil {
 		return err
@@ -142,6 +145,9 @@ func runDevelopment(ctx context.Context, getenv func(string) string) error {
 	if err != nil {
 		return err
 	}
+	if verifyOnly {
+		return ctx.Err()
+	}
 	if ctx.Err() != nil {
 		return nil
 	}
@@ -158,8 +164,9 @@ func runDevelopment(ctx context.Context, getenv func(string) string) error {
 }
 
 func main() {
+	verifyOnly := len(os.Args) == 2 && os.Args[1] == "verify-development-db"
 	// Sandbox commands keep their separately bounded, one-shot lifecycle.
-	if len(os.Args) > 1 {
+	if len(os.Args) > 1 && !verifyOnly {
 		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 		err := runSandboxFunding(ctx, os.Args[1], os.Args[2:], os.Stdin, os.Stdout, os.Getenv)
 		cancel()
@@ -169,9 +176,12 @@ func main() {
 		return
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	err := runDevelopment(ctx, os.Getenv)
+	err := runDevelopment(ctx, os.Getenv, verifyOnly)
 	stop()
 	if err != nil {
 		log.Fatal(err)
+	}
+	if verifyOnly {
+		fmt.Println("WLT_DEVELOPMENT_DATABASE_PASS")
 	}
 }
