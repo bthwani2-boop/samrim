@@ -1,6 +1,6 @@
 import { type CustomerCheckoutIntentPage, type CustomerCheckoutIntentReceipt, type CustomerCheckoutReviewInput, captureCustomerCheckoutReviewInput, DshPublicError, isDshOperationId, isPublicId, parseCustomerCheckoutIntentPage, parseCustomerCheckoutIntentReceipt } from "@bthwani/dsh";
 import { isIdentityActorId } from "@bthwani/identity";
-import { runCheckoutLifetime } from "./checkout-lifetime.ts";
+import { runCustomerOwnerOperation } from "../access/owner-operation-lifetime.ts";
 import { type CheckoutReviewConflict, checkoutReviewFailure } from "./checkout-review-read.ts";
 
 type SelectionConflict = { kind: "selection-conflict"; code: CheckoutReviewConflict | "ADDRESS_UNSERVICEABLE" };
@@ -41,7 +41,7 @@ export function createCheckoutIntentTransport(exchange: Exchange) {
     if (input !== undefined && submitted === undefined) return { kind: "unavailable" };
     let dispatched = false;
     const uncertain = (): CheckoutIntentState => ({ kind: dispatched ? "unknown" : "unavailable" });
-    return runCheckoutLifetime<CheckoutIntentState | CheckoutIntentDirectoryState>(caller, async (signal, check) => {
+    return runCustomerOwnerOperation<CheckoutIntentState | CheckoutIntentDirectoryState>(caller, 12000, async (signal, check) => {
       const verified = await exchange(actor, store, operation, submitted, signal, () => {
         check();
         dispatched = submitted !== undefined;
@@ -62,7 +62,7 @@ export function createCheckoutIntentTransport(exchange: Exchange) {
       if (outcome.kind === "selection-conflict" && dispatched) return { ...outcome, expiresAt };
       if (outcome.kind === "not-found" && submitted === undefined) return { kind: "not-found", expiresAt };
       return uncertain();
-    }, result => "expiresAt" in result ? result.expiresAt : null, uncertain);
+    }, uncertain, result => "expiresAt" in result ? result.expiresAt : null);
   }
   async function exact(actor: string, store: string, operation: string, input: CustomerCheckoutReviewInput | undefined, signal: AbortSignal, familyId?: string): Promise<CheckoutIntentState> {
     const result = await execute(actor, store, operation, input, signal, undefined, familyId);

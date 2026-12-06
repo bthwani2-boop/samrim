@@ -56,9 +56,9 @@ test("timer retires a dependency that does not cooperate with cancellation", asy
 
 test("caller cancellation during final projection prevents publication", async () => {
   const caller = new AbortController();
-  const result = await runCustomerOwnerOperation(caller.signal, 1000, async () => "value", fail, value => {
+  const result = await runCustomerOwnerOperation(caller.signal, 1000, async () => "value", fail, () => {
     caller.abort();
-    return value;
+    return null;
   });
   assert.equal(result.interrupted, true);
 });
@@ -93,6 +93,25 @@ test("one operation clock preserves observed elapsed time through owner settleme
     mono += 500;
     check();
     return start + 200;
-  }, fail, (expiresAt, now) => ({ expiresAt, live: expiresAt > now() }));
-  assert.deepEqual(result, { expiresAt: start + 200, live: false });
+  }, fail, expiresAt => expiresAt);
+  assert.equal(result.interrupted, true);
+});
+
+test("the original lifetime admits final evidence itself, not an arbitrary projection", async t => {
+  const start = Date.now();
+  let mono = 100;
+  t.mock.method(Date, "now", () => start);
+  t.mock.method(performance, "now", () => mono);
+  for (const expiry of [NaN, Infinity, -Infinity, start, start - 1]) {
+    const result = await runCustomerOwnerOperation(live(), 1000, async () => ({ expiresAt: expiry }), fail, value => value.expiresAt);
+    assert.equal(result.interrupted, true);
+  }
+  const value = { expiresAt: start + 100 };
+  assert.equal(await runCustomerOwnerOperation(live(), 1000, async () => value, fail, result => result.expiresAt), value);
+  const late = await runCustomerOwnerOperation(live(), 1000, async (_signal, _check, _now, constrain) => {
+    constrain(start + 100);
+    mono += 100;
+    return { expiresAt: start + 10000 };
+  }, fail, result => result.expiresAt);
+  assert.equal(late.interrupted, true);
 });

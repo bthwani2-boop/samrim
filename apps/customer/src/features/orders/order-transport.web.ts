@@ -36,8 +36,5 @@ export async function readOrder(target: OrderTarget, signal: AbortSignal, actor?
       receipt = { value: { actorId: session.actorId, familyId: session.familyId, content: { kind: "detail", preparation } }, expiresAt };
     }
     return receipt;
-  }, (error, interrupted) => { if (interrupted) throw unavailable(); throw error; }, (receipt, now) => {
-    if (!Number.isFinite(receipt.expiresAt) || receipt.expiresAt <= now()) throw unavailable();
-    return receipt;
-  });
+  }, (error, interrupted) => { if (interrupted) throw unavailable(); throw error; }, receipt => receipt.expiresAt);
 }

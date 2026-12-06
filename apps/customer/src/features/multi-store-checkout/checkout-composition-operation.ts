@@ -1,6 +1,6 @@
 import { type CheckoutCompositionChild, type CustomerCheckoutComposition, captureCheckoutCompositionChildren, DshPublicError, isDshOperationId, parseCustomerCheckoutComposition } from "@bthwani/dsh";
 import { isIdentityActorId } from "@bthwani/identity";
-import { runCheckoutLifetime } from "../checkout/checkout-lifetime.ts";
+import { runCustomerOwnerOperation } from "../access/owner-operation-lifetime.ts";
 
 type Outcome = { kind: "recorded"; receipt: CustomerCheckoutComposition } | { kind: "not-found" | "conflict" | "unavailable" };
 export type CompositionResult = { kind: "recorded"; receipt: CustomerCheckoutComposition; expiresAt: number } |
@@ -25,7 +25,7 @@ export function createCompositionExchange(exchange: Exchange) {
     if (selected !== undefined && children === undefined) return { kind: "unavailable" };
     let sent = false;
     const uncertain = (): CompositionResult => ({ kind: sent ? "unknown" : "unavailable" });
-    return runCheckoutLifetime<CompositionResult>(caller, async (signal, check) => {
+    return runCustomerOwnerOperation<CompositionResult>(caller, 12000, async (signal, check) => {
       const verified = await exchange(actor, operation, children, signal, () => {
         check();
         sent = children !== undefined;
@@ -43,6 +43,6 @@ export function createCompositionExchange(exchange: Exchange) {
         return { kind: outcome.kind, expiresAt };
       }
       return uncertain();
-    }, result => "expiresAt" in result ? result.expiresAt : null, uncertain);
+    }, uncertain, result => "expiresAt" in result ? result.expiresAt : null);
   };
 }

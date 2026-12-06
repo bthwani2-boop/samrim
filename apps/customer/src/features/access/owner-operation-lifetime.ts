@@ -11,14 +11,15 @@ export async function runCustomerOwnerOperation<T>(
   caller: AbortSignal,
   budgetMs: number,
   operation: (signal: AbortSignal, check: () => void, now: OwnerOperationClock, constrainExpiry: ConstrainExpiry) => Promise<T>,
-  failure: (cause: unknown, interrupted: boolean) => T,
-  finish: (value: T, now: OwnerOperationClock) => T = value => value,
+  failure: (cause: unknown, interrupted: boolean, expired: boolean) => T,
+  expiryOf: (value: T) => number | null = () => null,
 ): Promise<T> {
   const start = performance.now();
   const now = createIdentityExpiryClock();
   const deadline = new AbortController();
   const signal = AbortSignal.any([caller, deadline.signal]);
   let retired = false;
+  let expired = false;
   let evidenceExpiry = Infinity;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const remaining = () => {
@@ -67,11 +68,21 @@ export async function runCustomerOwnerOperation<T>(
     const settled = await Promise.race([completed, stopped]);
     check();
     if (settled.kind === "stopped") throw signal.reason;
-    const result = finish(settled.value, now);
+    const expiry = expiryOf(settled.value);
+    if (expiry !== null) {
+      // A final expired receipt is distinct from transport interruption:
+      // the feature decides its presentation/refusal, not the clock.
+      if (!Number.isFinite(expiry) || expiry <= now()) {
+        expired = true;
+        deadline.abort();
+        signal.throwIfAborted();
+      }
+      constrainExpiry(expiry);
+    }
     check();
-    return result;
+    return settled.value;
   } catch (cause) {
-    return failure(cause, !current());
+    return failure(cause, !current(), expired);
   } finally {
     retired = true;
     clearTimeout(timer);

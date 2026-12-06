@@ -1,7 +1,7 @@
 import { type CustomerCheckoutReview, type CustomerCheckoutReviewInput, captureCustomerCheckoutReviewInput, DshPublicError, isPublicId, reviewCurrentCustomerCheckout } from "@bthwani/dsh";
 import { isIdentityActorId, isIdentitySessionDenied } from "@bthwani/identity";
 import type { createCustomerNativeSession } from "../access/customer-native-session.ts";
-import { runCheckoutLifetime } from "./checkout-lifetime.ts";
+import { runCustomerOwnerOperation } from "../access/owner-operation-lifetime.ts";
 
 // Presentation recovery for the finite conflict codes admitted by the DSH SDK.
 export const checkoutConflictRecovery = {
@@ -36,10 +36,10 @@ export async function runCheckoutReview(actor: string, store: string, input: Cus
   if (caller.aborted || !isIdentityActorId(actor) || !isPublicId(store)) return unavailable;
   const submitted = captureCustomerCheckoutReviewInput(input);
   if (!submitted) return unavailable;
-  return runCheckoutLifetime<ReviewState>(caller,
+  return runCustomerOwnerOperation<ReviewState>(caller, 12000,
     signal => operation(submitted, signal),
-    result => result.kind === "ready" || result.kind === "conflict" ? result.expiresAt : null,
-    (error, interrupted) => !interrupted && isIdentitySessionDenied(error) ? { kind: "signed-out" } : unavailable);
+    (error, interrupted) => !interrupted && isIdentitySessionDenied(error) ? { kind: "signed-out" } : unavailable,
+    result => result.kind === "ready" || result.kind === "conflict" ? result.expiresAt : null);
 }
 
 /** Native review preserves Identity readback and rejects browser families before dispatch. */

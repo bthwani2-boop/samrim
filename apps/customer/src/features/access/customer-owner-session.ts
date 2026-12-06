@@ -37,14 +37,12 @@ async function run<T>(caller: AbortSignal, mutation: boolean,
       check();
       requireLive(expiresAt, now);
       dispatched = mutation;
-    }, now), (cause, interrupted) => {
+    }, now), (cause, interrupted, expired) => {
       if (dispatched) throw uncertain();
+      if (expired) throw denied();
       if (!interrupted && cause instanceof DshPublicError && cause.status === 401 && cause.code === "UNAUTHORIZED") throw cause;
       throw unavailable();
-    }, (value, now) => {
-      requireLive(expiryOf(value), now);
-      return value;
-    });
+    }, value => expiryOf(value) ?? NaN);
 }
 
 /** One native Customer admission projection; browser families cannot enter native commerce. */

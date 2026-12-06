@@ -20,8 +20,7 @@ export async function runWalletRead<T>(
   return runCustomerOwnerOperation<WalletReadResult<T>>(caller, readBudgetMs, read, () => {
     caller.throwIfAborted();
     return { kind: "unavailable" };
-  }, (result, now) => result.kind === "ready" && (!Number.isFinite(result.expiresAt) || result.expiresAt <= now())
-    ? { kind: "unavailable" } : result);
+  }, result => result.kind === "ready" ? result.expiresAt : null);
 }
 
 /** Native readers cannot consume a browser family. */
