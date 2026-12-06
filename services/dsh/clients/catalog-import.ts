@@ -1,9 +1,9 @@
 import { captureJsonArray, captureJsonRecord, exactJsonKeys } from "@bthwani/http-json";
 import { type BrowserIdentitySession, isIdentityActorId } from "@bthwani/identity";
-import { DshPublicError } from "./owner-error.ts";
-import { isDshOperationId, isPublicId, utf8Within } from "./wire-values.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
+import { DshPublicError } from "./owner-error.ts";
 import { createBrowserDshAccess, privateOwnerRequest } from "./private-owner-request.ts";
+import { isDshOperationId, isPublicId, utf8Within } from "./wire-values.ts";
 
 export type MerchantCatalogImportRow = Readonly<{ row: number; name: string; priceYer: string; stockUnits: string; offerId?: string; expectedVersion?: number; sourceIssue?: "INVALID_ROW" }>;
 export type MerchantCatalogImportChange = Readonly<{ sourceSha256: string; rows: readonly MerchantCatalogImportRow[] }>;

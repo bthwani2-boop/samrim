@@ -1,13 +1,13 @@
 import { captureJsonArray, captureJsonRecord, exactJsonKeys } from "@bthwani/http-json";
 import type { BrowserIdentitySession } from "@bthwani/identity";
-/** DSH-owned Store registration; Identity grants an actor role, not a Store. */
-import { DshPublicError } from "./owner-error.ts";
-import { isDshOperationId, isPublicId } from "./wire-values.ts";
-import { isStoreRelation, type StoreRelation } from "./store-relation.ts";
-import { isRegistrationRevision, isRegistrationTermsVersion, isRegistrationTermsText } from "./registration-policy-evidence.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { type MerchantOwnedStore, merchantOwnedStoreFrom, normalizeMerchantStoreName } from "./merchant-standing.ts";
+/** DSH-owned Store registration; Identity grants an actor role, not a Store. */
+import { DshPublicError } from "./owner-error.ts";
 import { createBrowserDshAccess, privateOwnerRequest } from "./private-owner-request.ts";
+import { isRegistrationRevision, isRegistrationTermsText, isRegistrationTermsVersion } from "./registration-policy-evidence.ts";
+import { isStoreRelation, type StoreRelation } from "./store-relation.ts";
+import { isDshOperationId, isPublicId } from "./wire-values.ts";
 
 
 export type MerchantRegistrationChoice = {

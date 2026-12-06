@@ -1,13 +1,13 @@
 import { captureJsonArray, captureJsonRecord } from "@bthwani/http-json";
+import { dshOperations } from "./generated/dsh-operations.ts";
 /**
  * Contract-bound DSH public discovery reads. No Store, price or financial writers.
  * Public wire format: paths/stores.yaml and paths/offers.yaml in the DSH OpenAPI owner.
  */
 import { anonymousOwnerEndpoint, configuredOrigin } from "./owner-endpoint.ts";
-import { consumeOwnerResponse, fetchOwnerHeaders, readBoundedOwnerJSON } from "./owner-response.ts";
 import { DshPublicError } from "./owner-error.ts";
+import { consumeOwnerResponse, fetchOwnerHeaders, readBoundedOwnerJSON } from "./owner-response.ts";
 import { isDshOpaqueCursor, isPublicId, trimOwnerWhitespace } from "./wire-values.ts";
-import { dshOperations } from "./generated/dsh-operations.ts";
 
 const orderabilityStates = ["OPEN_FOR_ORDERS", "CLOSED_BY_SCHEDULE", "PAUSED", "OPERATIONALLY_UNAVAILABLE"] as const;
 export interface PublicVertical {

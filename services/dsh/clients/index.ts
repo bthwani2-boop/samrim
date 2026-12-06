@@ -16,11 +16,6 @@ export type {
   CityDeliveryDistanceBand, CityDeliveryPolicy, CityDeliveryPolicyChange, CityDeliveryPolicyPreview, CityDeliveryPolicyPreviewInput, CityDeliveryPolicyResult, CityDeliveryPolicyState, CityFulfillmentMode, CityFulfillmentPolicy, CityFulfillmentPolicyChange, CityFulfillmentPolicyResult, CityFulfillmentRelation, CityStoreOperationalPolicy, CityStoreOperationalPolicyChange, CityStoreOperationalPolicyHistoryPage, CityStoreOperationalPolicyResult, CityStoreOperationalPolicyState
 } from "./city-policies.ts";
 export { createBrowserOperatorPolicies, getCityDeliveryPolicy, getCityFulfillmentPolicy, getCityStoreOperationalPolicy, isCityDeliveryDistanceBands, isCityDeliveryPolicy, isCityDeliveryPolicyChange, isCityDeliveryPolicyPreview, isCityDeliveryPolicyPreviewInput, isCityDeliveryPolicyResult, isCityDeliveryPolicyState, isCityFulfillmentPolicy, isCityFulfillmentPolicyChange, isCityStoreOperationalPolicy, isCityStoreOperationalPolicyHistoryPage, isCityStoreOperationalPolicyState, listCityStoreOperationalPolicyHistory, matchesCityDeliveryPolicy, matchesCityStoreOperationalPolicyChange, prepareCityDeliveryPolicyChange, prepareCityFulfillmentPolicyChange, prepareCityStoreOperationalPolicyChange, previewCityDeliveryPolicy, replaceCityDeliveryPolicy, replaceCityFulfillmentPolicy, replaceCityStoreOperationalPolicy } from "./city-policies.ts";
-export { browserDshOriginAdmitted, dshDevelopmentBrowserOrigin, isIsolatedDshOrigin, isolatedNativeDshOrigin } from "./owner-endpoint.ts";
-export { consumeOwnerResponse, fetchOwnerHeaders, readBoundedOwnerJSON } from "./owner-response.ts";
-export { DshPublicError } from "./owner-error.ts";
-export { isDateTime } from "./owner-datetime.ts";
-export { isDshInt64VersionCursor, isDshOpaqueCursor, isDshOperationId, isDshSafeVersionCursor, isPublicId, publicIdInputPattern } from "./wire-values.ts";
 export type { CustomerAddress, CustomerAddressChange, CustomerAddressPage, CustomerAddressRead, CustomerAddressResult, DeliveryServiceability } from "./customer-addresses.ts";
 export { customerAddressPageMaxBytes, evaluateDeliveryServiceability, getCustomerAddress, isCustomerAddressId, listCustomerAddresses, matchesCustomerAddressChange, normalizeCustomerAddressChange, parseCustomerAddress, parseCustomerAddressPage, parseCustomerAddressResult, parseDeliveryServiceability, saveCustomerAddress, validCustomerAddressChange } from "./customer-addresses.ts";
 export type { CustomerCart, CustomerCartChange, CustomerCartLine, CustomerCartMerchandiseEstimate, CustomerCartMerchandiseEstimateLine, CustomerCartResult } from "./customer-cart.ts";
@@ -66,11 +61,14 @@ export type { PublicationReviewItem, PublicationReviewPage } from "./operator-pu
 export { createBrowserOperatorPublicationReview, isPublicationReviewPage, listOperatorStorePublicationReview, publicationReviewCursorStoreId } from "./operator-publication-review.ts";
 export { createOperatorSharedCatalogDraft, listOperatorSharedCatalogProducts, type SharedCatalogDraftChange, type SharedCatalogDraftReceipt, type SharedCatalogProductPage } from "./operator-shared-catalog.ts";
 export type { OperatorStoreRegistrationChange, OperatorStoreRegistrationPolicy, OperatorStoreRegistrationResult } from "./operator-store-registration-policy.ts";
-export type { StoreRelation as StoreRegistrationRelation } from "./store-relation.ts";
 export { changeOperatorStoreRegistrationPolicy, getOperatorStoreRegistrationPolicy, isOperatorStoreRegistrationPolicy, matchesOperatorStoreRegistrationChange, prepareOperatorStoreRegistrationChange, validOperatorStoreRegistrationChange } from "./operator-store-registration-policy.ts";
 export type { OperatorStoreRegistrationPolicyHistoryEntry, OperatorStoreRegistrationPolicyHistoryPage } from "./operator-store-registration-policy-history.ts";
 export { isStoreRegistrationPolicyHistoryPage, listOperatorStoreRegistrationPolicyHistory } from "./operator-store-registration-policy-history.ts";
 export { type CustomerOrderDirectory, createBrowserCustomerOrders, createBrowserOperatorOrderPreparation, isOrderId, listCurrentCustomerOrders, listCurrentMerchantStoreOrders, type MerchantOrderDirectory, type OrderPreparation, orderDirectoryEntryPrecedes, readOrderPreparation } from "./order-preparation.ts";
+export { isDateTime } from "./owner-datetime.ts";
+export { browserDshOriginAdmitted, dshDevelopmentBrowserOrigin, isIsolatedDshOrigin, isolatedNativeDshOrigin } from "./owner-endpoint.ts";
+export { DshPublicError } from "./owner-error.ts";
+export { consumeOwnerResponse, fetchOwnerHeaders, readBoundedOwnerJSON } from "./owner-response.ts";
 export type { MarketplaceOffer, PublicOffer, PublicOfferEstimate, PublicPage, PublicStore, PublicStoreDetail, PublicVertical } from "./public-discovery.ts";
 export {
   estimatePublicOffer, getPublicOffer, getPublicStore,
@@ -82,3 +80,5 @@ export type {
   StoreOperationalAvailability, StoreOperationalChange, StoreOperationalResult, StoreWeeklyWindow,
 } from "./store-availability.ts";
 export { confirmStoreOperationalResult, createBrowserStoreAvailability, getStoreOperationalAvailability, parseStoreOperationalAvailability, prepareStoreOperationalChange, updateStoreOperationalAvailability, validStoreOperationalChange } from "./store-availability.ts";
+export type { StoreRelation as StoreRegistrationRelation } from "./store-relation.ts";
+export { isDshInt64VersionCursor, isDshOpaqueCursor, isDshOperationId, isDshSafeVersionCursor, isPublicId, publicIdInputPattern } from "./wire-values.ts";

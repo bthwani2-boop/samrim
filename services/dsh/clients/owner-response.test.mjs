@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { readBoundedOwnerJSON } from "./owner-response.ts";
 import { CaptainStandingError, captainStandingFrom, readApprovedCaptainStanding, readCaptainApplication, requestCaptainApplication } from "./index.ts";
+import { readBoundedOwnerJSON } from "./owner-response.ts";
 
 test("non-streaming owner response is refused before unbounded text consumption", async () => {
   let read = false;

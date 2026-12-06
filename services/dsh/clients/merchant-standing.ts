@@ -1,11 +1,11 @@
-import { isStoreRelation, type StoreRelation } from "./store-relation.ts";
 import { captureJsonArray, captureJsonRecord, exactJsonKeys } from "@bthwani/http-json";
 import { type BrowserIdentitySession, isIdentityActorId, isIdentityCredential } from "@bthwani/identity";
+import { dshOperations } from "./generated/dsh-operations.ts";
 /** DSH-owned Merchant Store standing. A projection never grants authority. */
 import { DshPublicError } from "./owner-error.ts";
-import { isPublicId, trimOwnerWhitespace } from "./wire-values.ts";
-import { dshOperations } from "./generated/dsh-operations.ts";
 import { createBrowserDshAccess, privateOwnerRequest } from "./private-owner-request.ts";
+import { isStoreRelation, type StoreRelation } from "./store-relation.ts";
+import { isPublicId, trimOwnerWhitespace } from "./wire-values.ts";
 
 
 export interface MerchantOwnedStore {

@@ -1,6 +1,6 @@
 import { isIdentityActorId } from "@bthwani/identity";
-import { DshPublicError } from "./owner-error.ts";
 import { type EmployeeRegistration, type EmployeeRegistrationDraft, normalizeEmployeeRegistrationDraft, validEmployeeRegistration } from "./employees.ts";
+import { DshPublicError } from "./owner-error.ts";
 import { parseRegistrationAttempt, type RegistrationAttempt, sameRegistrationGeneration } from "./registration-attempt.ts";
 
 export type EmployeeRegistrationOutcome = "confirmed" | "invalid" | "denied" | "conflict" | "unknown";

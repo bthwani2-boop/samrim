@@ -1,11 +1,11 @@
 import { captureJsonRecord } from "@bthwani/http-json";
 import { type BrowserIdentitySession, createBrowserIdentitySession, createIdentityExpiryClock, IdentityClientError, identitySessionExpiryMilliseconds, isIdentityActorId, isIdentityCredential, isIdentityOwnerGrant } from "@bthwani/identity";
+import { dshBrowserGrantRoles, dshOperations } from "./generated/dsh-operations.ts";
 /** Shared authenticated DSH transport for fixed owner-authored routes. */
 import { browserDshOriginAdmitted, endpoint } from "./owner-endpoint.ts";
-import { consumeOwnerResponse, fetchOwnerHeaders, readBoundedOwnerJSON } from "./owner-response.ts";
 import { DshPublicError } from "./owner-error.ts";
+import { consumeOwnerResponse, fetchOwnerHeaders, readBoundedOwnerJSON } from "./owner-response.ts";
 import { isDshOperationId, isPublicId } from "./wire-values.ts";
-import { dshBrowserGrantRoles, dshOperations } from "./generated/dsh-operations.ts";
 
 const defaultTextLimit = 32 * 1024;
 type OwnerMethod = "GET" | "PATCH" | "POST" | "PUT";

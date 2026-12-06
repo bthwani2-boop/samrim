@@ -1,10 +1,10 @@
 import { captureJsonArray, captureJsonRecord, exactJsonKeys } from "@bthwani/http-json";
 import { isIdentityActorId, isIdentityCredential } from "@bthwani/identity";
-import { DshPublicError } from "./owner-error.ts";
 import { isAdvisoryDistanceFee } from "./delivery-fee.ts";
-import { isPublicId, trimOwnerWhitespace } from "./wire-values.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
+import { DshPublicError } from "./owner-error.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
+import { isPublicId, trimOwnerWhitespace } from "./wire-values.ts";
 
 export type CustomerAddress = Readonly<{
   id: string;

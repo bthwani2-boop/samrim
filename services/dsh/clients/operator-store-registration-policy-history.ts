@@ -1,11 +1,11 @@
 import { captureJsonArray, captureJsonRecord } from "@bthwani/http-json";
 import { isIdentityActorId, isIdentityCredential } from "@bthwani/identity";
-import { DshPublicError } from "./owner-error.ts";
-import { isRegistrationRevision, isRegistrationTermsVersion, isRegistrationReason, isRegistrationTimestamp } from "./registration-policy-evidence.ts";
-import { isDshInt64VersionCursor, isPublicId, trimOwnerWhitespace } from "./wire-values.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
-import { isStoreRelation, type StoreRelation } from "./store-relation.ts";
+import { DshPublicError } from "./owner-error.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
+import { isRegistrationReason, isRegistrationRevision, isRegistrationTermsVersion, isRegistrationTimestamp } from "./registration-policy-evidence.ts";
+import { isStoreRelation, type StoreRelation } from "./store-relation.ts";
+import { isDshInt64VersionCursor, isPublicId, trimOwnerWhitespace } from "./wire-values.ts";
 
 export type OperatorStoreRegistrationPolicyHistoryEntry = {
   version: number;

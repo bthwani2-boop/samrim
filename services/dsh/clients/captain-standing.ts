@@ -1,8 +1,8 @@
 import { captureJsonRecord, exactJsonKeys } from "@bthwani/http-json";
 import { type BrowserIdentitySession, IdentityClientError, isIdentityActorId, isIdentityCredential } from "@bthwani/identity";
+import { dshOperations } from "./generated/dsh-operations.ts";
 /** DSH current standing is separate from the Identity Captain role. */
 import { DshPublicError } from "./owner-error.ts";
-import { dshOperations } from "./generated/dsh-operations.ts";
 import { createBrowserDshAccess, privateOwnerRequest } from "./private-owner-request.ts";
 
 export interface CaptainStanding {

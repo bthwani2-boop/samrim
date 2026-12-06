@@ -1,9 +1,9 @@
 import { captureJsonArray, captureJsonRecord, exactJsonKeys } from "@bthwani/http-json";
 import { isIdentityActorId, isIdentityCredential } from "@bthwani/identity";
-import { DshPublicError } from "./owner-error.ts";
-import { isPublicId } from "./wire-values.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
+import { DshPublicError } from "./owner-error.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
+import { isPublicId } from "./wire-values.ts";
 
 export type FavoriteStoreState = Readonly<{ actorId: string; storeId: string; favorite: boolean }>;
 export type FavoriteStorePage = Readonly<{ actorId: string; storeIds: string[]; nextCursor?: string }>;

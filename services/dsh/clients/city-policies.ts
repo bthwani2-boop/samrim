@@ -1,14 +1,14 @@
 import { captureJsonArray, captureJsonRecord, exactJsonKeys } from "@bthwani/http-json";
 import { type BrowserIdentitySession, isIdentityActorId } from "@bthwani/identity";
-import { DshPublicError } from "./owner-error.ts";
 import { isAdvisoryDistanceFee } from "./delivery-fee.ts";
-import { isDateTime } from "./owner-datetime.ts";
-import { isDshOperationId, isDshSafeVersionCursor, isPublicId, trimOwnerWhitespace } from "./wire-values.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { type OperatorStoreRegistrationChange, prepareRegistrationPolicyRead, prepareRegistrationPolicyWrite } from "./operator-store-registration-policy.ts";
-import { isStoreRelation, type StoreRelation } from "./store-relation.ts";
 import { prepareRegistrationPolicyHistory } from "./operator-store-registration-policy-history.ts";
+import { isDateTime } from "./owner-datetime.ts";
+import { DshPublicError } from "./owner-error.ts";
 import { createBrowserDshAccess, privateOwnerRequest } from "./private-owner-request.ts";
+import { isStoreRelation, type StoreRelation } from "./store-relation.ts";
+import { isDshOperationId, isDshSafeVersionCursor, isPublicId, trimOwnerWhitespace } from "./wire-values.ts";
 
 // All city policies share one command admission and response handoff.
 // The submitted snapshot is detached from caller-owned arrays and objects.

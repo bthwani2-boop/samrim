@@ -1,11 +1,11 @@
 import type { BrowserIdentitySession } from "@bthwani/identity";
-import { DshPublicError } from "./owner-error.ts";
-import { isPublicId } from "./wire-values.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { type CatalogCategoryChange, parseCatalogCategoryPage, parseCatalogCategoryReceipt, prepareCatalogCategoryChange } from "./operator-catalog-categories.ts";
 import { type CatalogVerticalChange, parseCatalogVerticalPage, parseCatalogVerticalReceipt, prepareCatalogVerticalChange } from "./operator-catalog-verticals.ts";
 import { parseSharedCatalogDraftReceipt, parseSharedCatalogProductPage, prepareSharedCatalogDraftChange, type SharedCatalogDraftChange } from "./operator-shared-catalog.ts";
+import { DshPublicError } from "./owner-error.ts";
 import { createBrowserDshAccess } from "./private-owner-request.ts";
+import { isPublicId } from "./wire-values.ts";
 
 function invalid(): never {
   throw new DshPublicError(400, "INVALID_REQUEST");

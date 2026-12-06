@@ -1,11 +1,11 @@
 import { captureJsonRecord } from "@bthwani/http-json";
 import { isIdentityActorId, isIdentityCredential } from "@bthwani/identity";
-import { DshPublicError } from "./owner-error.ts";
-import { isStoreRelation, type StoreRelation } from "./store-relation.ts";
-import { isRegistrationRevision, isRegistrationTermsVersion, isRegistrationTermsText, isRegistrationReason, isRegistrationTimestamp } from "./registration-policy-evidence.ts";
-import { isDshOperationId, isPublicId, trimOwnerWhitespace } from "./wire-values.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
+import { DshPublicError } from "./owner-error.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
+import { isRegistrationReason, isRegistrationRevision, isRegistrationTermsText, isRegistrationTermsVersion, isRegistrationTimestamp } from "./registration-policy-evidence.ts";
+import { isStoreRelation, type StoreRelation } from "./store-relation.ts";
+import { isDshOperationId, isPublicId, trimOwnerWhitespace } from "./wire-values.ts";
 
 export type OperatorStoreRegistrationPolicy = {
   cityId: string;

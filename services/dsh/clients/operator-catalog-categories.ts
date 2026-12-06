@@ -1,10 +1,10 @@
 import { captureJsonRecord, exactJsonKeys } from "@bthwani/http-json";
 import { isIdentityActorId } from "@bthwani/identity";
-import { DshPublicError } from "./owner-error.ts";
-import { isDshOperationId, isPublicId } from "./wire-values.ts";
-import { dshOperations } from "./generated/dsh-operations.ts";
 import { catalogPageItems, catalogText } from "./catalog-admission.ts";
+import { dshOperations } from "./generated/dsh-operations.ts";
+import { DshPublicError } from "./owner-error.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
+import { isDshOperationId, isPublicId } from "./wire-values.ts";
 
 
 export interface CatalogCategory {

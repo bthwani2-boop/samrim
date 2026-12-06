@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { isDateTime } from "./owner-datetime.ts";
 import {
   confirmStoreOperationalResult, isCityDeliveryPolicy, isCityFulfillmentPolicy,
   isCityStoreOperationalPolicyHistoryPage, isOperatorCaptainInterest,
   isOperatorStoreRegistrationPolicy, isStoreRegistrationPolicyHistoryPage,
   parseStoreOperationalAvailability, updateStoreOperationalAvailability, validStoreOperationalChange,
 } from "./index.ts";
+import { isDateTime } from "./owner-datetime.ts";
 
 const valid = ["2000-02-29T23:59:59.123456789Z", "2024-02-29T00:00:00+03:00",
   "2026-01-01T00:00:00-05:30", "2026-04-30T23:59:59+23:59", "2026-12-31T00:00:00.123456789012Z"];
