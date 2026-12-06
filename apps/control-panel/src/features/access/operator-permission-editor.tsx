@@ -2,7 +2,7 @@
 import type { BrowserOperatorWorkspaceAccess } from "@bthwani/identity";
 import { IdentityClientError, isOperatorActorId, type OperatorPermissionRevision } from "@bthwani/identity";
 import styles from "../operator-shell/operator-shell.module.css";
-import { operatorIdentity, operatorOwnerOrigins } from "../session/operator-browser-session";
+import { operatorIdentity } from "../session/operator-browser-session";
 import { OperatorOwnerView } from "../session/operator-owner-view";
 import OperatorPermissionForm from "./operator-permission-form";
 import OperatorPermissionSummary from "./operator-permission-summary";

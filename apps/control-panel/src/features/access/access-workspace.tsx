@@ -3,7 +3,7 @@ import type { BrowserOperatorWorkspaceAccess } from "@bthwani/identity";
 import { isOperatorActorId } from "@bthwani/identity";
 import styles from "../operator-shell/operator-shell.module.css";
 import { admitsRouteQuery } from "../route-admission/query.ts";
-import { operatorIdentity, operatorOwnerOrigins } from "../session/operator-browser-session";
+import { operatorIdentity } from "../session/operator-browser-session";
 import { OperatorOwnerView } from "../session/operator-owner-view";
 import OperatorPermissionSummary from "./operator-permission-summary";
 import OperatorWorkspaceGate from "./operator-workspace-gate";

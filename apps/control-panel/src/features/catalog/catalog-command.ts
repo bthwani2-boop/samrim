@@ -2,7 +2,7 @@ import { type CatalogCategoryChange, type CatalogCategoryReceipt, type CatalogVe
 import { parseJSONDocument } from "@bthwani/http-json";
 import { type BrowserIdentitySession, IdentityClientError, isIdentityActorId } from "@bthwani/identity";
 import { useEffect, useRef, useState } from "react";
-import { operatorOwnerOrigins } from "../session/operator-browser-session.ts";
+import { operatorOwnerOrigins } from "../session/operator-topology.ts";
 
 type StorageAccess = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 type Attempt<C> = Readonly<{ id: string; change: Readonly<C> }>;

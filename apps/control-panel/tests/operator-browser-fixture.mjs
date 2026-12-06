@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { operatorOwnerOrigins } from "../src/features/session/operator-browser-session.ts";
+import { operatorOwnerOrigins } from "../src/features/session/operator-topology.ts";
 
 const familyId = "12345678-1234-4234-8234-123456789abc";
 export const replacementFamilyId = "12345678-1234-4234-8234-123456789abd";

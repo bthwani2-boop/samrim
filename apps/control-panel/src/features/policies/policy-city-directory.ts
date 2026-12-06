@@ -1,5 +1,5 @@
 import { listPublicCities } from "@bthwani/dsh";
-import { operatorOwnerOrigins } from "../session/operator-browser-session.ts";
+import { operatorOwnerOrigins } from "../session/operator-topology.ts";
 
 export type PolicyCityDirectory = Readonly<{
   cities: readonly { value: string; label: string }[];

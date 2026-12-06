@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { mockDsh, session } from "../../../tests/operator-browser-fixture.mjs";
-import { operatorOwnerOrigins } from "../session/operator-browser-session.ts";
+import { operatorOwnerOrigins } from "../session/operator-topology.ts";
 import { parseCityPolicy, readCityPolicyHistory, reconcileCityPolicy } from "./city-policy-command.ts";
 
 const endpoint = operatorOwnerOrigins.dsh + "/v1/operators/cities/sanaa/store-availability-policy";

@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { browserLocation, currentSession, json, replacementFamilyId, session } from "../../../tests/operator-browser-fixture.mjs";
-import { notifyOperatorSessionChanged, operatorOwnerOrigins } from "./operator-browser-session.ts";
-import { observeOperatorWorkspace } from "./operator-workspace-lifecycle.ts";
+import { notifyOperatorSessionChanged } from "./operator-browser-session.ts";
+import { operatorOwnerOrigins } from "./operator-topology.ts";
+import { observeOperatorWorkspace, sameOperatorWorkspaceAccess } from "./operator-workspace-lifecycle.ts";
 
 const principal = (bound = session(), grants = ["finance"], originalOperator = false) => ({bound, grants, originalOperator});
 async function until(condition) {
@@ -110,4 +111,12 @@ test("freeze and resume require fresh evidence",async t=>{
 });
 test("notification invalidates in-flight verification and disposal retires all browser listeners",async t=>{
   const h=harness(t);h.start();await verified(h);const gate=h.hold();h.focus();await until(()=>h.calls===2);h.set(null);notifyOperatorSessionChanged();await until(()=>h.calls===3);gate.resolve();await until(()=>h.status==="invalidated");h.stop();const before=h.states.slice();h.focus();h.visibility("visible");await settled();assert.deepEqual(h.states,before);
+});
+
+test("the shared workspace comparison rejects changed authority independently of expiry and grant order", () => {
+  const a = {session: session(), grants: ["finance", "catalog"], originalOperator: false};
+  assert.equal(sameOperatorWorkspaceAccess(a, {...a, session: {...a.session, sessionExpiresAt: new Date(Date.now()+300000).toISOString()}, grants: ["catalog", "finance"]}), true);
+  for (const changed of [{...a, session: {...a.session, actorId: "operator-b"}}, {...a, session: {...a.session, familyId: replacementFamilyId}}, {...a, grants: ["finance"]}, {...a, grants: ["operations", "catalog"]}, {...a, originalOperator: true}]) {
+    assert.equal(sameOperatorWorkspaceAccess(a, changed), false);
+  }
 });

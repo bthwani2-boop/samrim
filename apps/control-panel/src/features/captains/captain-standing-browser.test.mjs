@@ -6,7 +6,7 @@ import { captainProfilePath, readCaptainPage, readCaptainStanding, submitCaptain
 const actor = "captain-1";
 
 import { mockDsh, session } from "../../../tests/operator-browser-fixture.mjs";
-import { operatorOwnerOrigins } from "../session/operator-browser-session.ts";
+import { operatorOwnerOrigins } from "../session/operator-topology.ts";
 
 const operator = "operator-1";
 const bound = session(operator);

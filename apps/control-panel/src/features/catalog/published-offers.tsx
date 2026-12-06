@@ -4,8 +4,8 @@ import { getPublicStore, listMarketplaceOffers, listPublicCities, listPublicOffe
 import type { BrowserOperatorWorkspaceAccess } from "@bthwani/identity";
 import styles from "../operator-shell/operator-shell.module.css";
 import WorkspaceUnavailable from "../operator-shell/workspace-unavailable";
-import { operatorOwnerOrigins } from "../session/operator-browser-session";
 import { OperatorOwnerView } from "../session/operator-owner-view";
+import { operatorOwnerOrigins } from "../session/operator-topology";
 import { marketplaceOfferHref, parsePublicCatalogQuery, publicSearchInputTitle, publishedOfferHref } from "../stores/public-store-query";
 import PublicMarketOverview from "../workspace/public-market-overview";
 import catalogStyles from "./published-offers.module.css";

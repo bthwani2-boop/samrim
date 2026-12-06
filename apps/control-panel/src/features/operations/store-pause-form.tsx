@@ -5,7 +5,7 @@ import { createBrowserStoreAvailability, DshPublicError } from "@bthwani/dsh";
 import type { BrowserIdentitySession } from "@bthwani/identity";
 import { Alert, Button, Form, Input, Space } from "antd";
 import { useEffect, useRef, useState } from "react";
-import { operatorOwnerOrigins } from "../session/operator-browser-session";
+import { operatorOwnerOrigins } from "../session/operator-topology";
 
 type Props = Readonly<{ snapshot: StoreOperationalAvailability; session: BrowserIdentitySession }>;
 

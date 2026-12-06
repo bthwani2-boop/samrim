@@ -4,7 +4,7 @@ import { type CompanyEmployeeRegistrationAudit, DshPublicError, type EmployeePro
 import type { BrowserOperatorWorkspaceAccess } from "@bthwani/identity";
 import shellStyles from "../operator-shell/operator-shell.module.css";
 import WorkspaceUnavailable from "../operator-shell/workspace-unavailable";
-import { operatorIdentity, operatorOwnerOrigins } from "../session/operator-browser-session";
+import { operatorIdentity } from "../session/operator-browser-session";
 import { OperatorOwnerView } from "../session/operator-owner-view";
 import { correctEmployeeProfile } from "./correct-employee-profile-action";
 import { employeeOwner } from "./employee-owner";

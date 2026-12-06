@@ -5,7 +5,7 @@ import type { BrowserOperatorWorkspaceAccess } from "@bthwani/identity";
 import shellStyles from "../operator-shell/operator-shell.module.css";
 import WorkspaceUnavailable from "../operator-shell/workspace-unavailable";
 import { admitsRouteQuery } from "../route-admission/query.ts";
-import { operatorIdentity, operatorOwnerOrigins } from "../session/operator-browser-session";
+import { operatorIdentity } from "../session/operator-browser-session";
 import { OperatorOwnerView } from "../session/operator-owner-view";
 import { employeeOwner } from "./employee-owner";
 import EmployeeRegistration from "./employee-registration";

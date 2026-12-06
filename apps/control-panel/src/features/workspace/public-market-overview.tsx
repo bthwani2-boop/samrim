@@ -5,8 +5,8 @@ import { isPublicId, listPublicCities, listPublicStores, listPublicVerticals, pu
 import type { BrowserOperatorWorkspaceAccess } from "@bthwani/identity";
 import { Alert, Button, Flex, Input, Tag } from "antd";
 import styles from "../operator-shell/operator-shell.module.css";
-import { operatorOwnerOrigins } from "../session/operator-browser-session";
 import { OperatorOwnerView } from "../session/operator-owner-view";
+import { operatorOwnerOrigins } from "../session/operator-topology";
 import { parseOperatorHomeCity, publicSearchInputTitle, type StoreBrowse } from "../stores/public-store-query";
 
 const orderabilityLabels: Record<PublicStore["orderabilityStatus"], string> = {

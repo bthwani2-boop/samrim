@@ -1,6 +1,6 @@
 import { createBrowserOperatorPolicies, DshPublicError } from "@bthwani/dsh";
 import { type BrowserIdentitySession, IdentityClientError } from "@bthwani/identity";
-import { operatorOwnerOrigins } from "../session/operator-browser-session.ts";
+import { operatorOwnerOrigins } from "../session/operator-topology.ts";
 
 export function policyRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);

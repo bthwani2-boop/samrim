@@ -1,6 +1,6 @@
 import { createBrowserEmployees } from "@bthwani/dsh";
 import type { BrowserIdentitySession } from "@bthwani/identity";
-import { operatorOwnerOrigins } from "../session/operator-browser-session.ts";
+import { operatorOwnerOrigins } from "../session/operator-topology.ts";
 
 /** Company employment is owned by DSH; the initiating Operator family is
  * captured by the caller, never reselected during a command. */

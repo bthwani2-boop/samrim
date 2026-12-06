@@ -26,7 +26,7 @@ test("compact navigation uses native Drawer with modal focus and no retired scri
 });
 
 test("both navigation surfaces use the same permission-scoped destination tree", () => {
-  assert.match(shell, /const permitted = visibleWorkspaceEntries\(verifiedGrants \?\? \[\], originalOperator\)/);
+  assert.match(shell, /const permitted = visibleWorkspaceEntries\(grants, originalOperator\)/);
   assert.match(shell, /const entries = permitted\.filter\(entry => entry\.group === group\)/);
   assert.match(shell, /<aside[^>]*>\s*\{brand\}\s*\{navigation\}/s);
   assert.match(shell, /<div className=\{styles\.drawerNavigation\}>\{navigation\}\{logout\}<\/div>/);
@@ -40,4 +40,12 @@ test("transient verification retains the admitted workspace frame and conceals o
   assert.match(shell, /!sessionVisible && <p role="status"/);
   assert.match(shell, /if \(sessionInvalidated\) return <main/);
   assert.match(shell, /signOutState !== "idle" \? \(/);
+});
+
+test("workspace shell consumes only the canonical session context", () => {
+  const root = readFileSync(new URL("../../../app/operator-root.tsx", import.meta.url), "utf8");
+  assert.match(shell, /const state = useOperatorSession\(\)/);
+  assert.match(shell, /const grants = access\?\.grants \?\? \[\]/);
+  assert.doesNotMatch(shell, /verifiedActorId|verifiedGrants/);
+  assert.doesNotMatch(root, /<OperatorShell[^>]*(?:verifiedGrants|verifiedActorId|originalOperator)=/s);
 });

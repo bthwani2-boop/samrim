@@ -7,8 +7,9 @@ import type { BrowserIdentitySession, BrowserOperatorWorkspaceAccess } from "@bt
 import { captainInterestRoute, parseCaptainInterestQuery } from "../../../../src/features/captains/captain-interest-query";
 import CaptainInterestWorkspace from "../../../../src/features/captains/captain-interest-workspace";
 import WorkspaceUnavailable from "../../../../src/features/operator-shell/workspace-unavailable";
-import { operatorIdentity, operatorOwnerOrigins } from "../../../../src/features/session/operator-browser-session";
+import { operatorIdentity } from "../../../../src/features/session/operator-browser-session";
 import { OperatorOwnerView } from "../../../../src/features/session/operator-owner-view";
+import { operatorOwnerOrigins } from "../../../../src/features/session/operator-topology";
 
 type Query = Record<string, string | string[] | undefined>;
 type ContactResult = "confirmed" | "denied" | "rejected" | "unknown";

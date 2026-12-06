@@ -15,9 +15,7 @@ export default function OperatorRoot({ children, cspNonce, enabled }: Readonly<{
   const access = state.access;
   return <OperatorSessionProvider state={state}>
     <Providers cspNonce={cspNonce} operatorActorId={access?.session.actorId ?? null}>
-      <OperatorShell verifiedGrants={access?.grants ?? null} originalOperator={access?.originalOperator ?? false}
-        verifiedActorId={access?.session.actorId ?? null}
-        appearanceControl={<OperatorAppearanceControl />}>{children}</OperatorShell>
+      <OperatorShell appearanceControl={<OperatorAppearanceControl />}>{children}</OperatorShell>
     </Providers>
   </OperatorSessionProvider>;
 }

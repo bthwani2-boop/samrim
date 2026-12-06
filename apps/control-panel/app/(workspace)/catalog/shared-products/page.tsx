@@ -4,8 +4,8 @@ import { type CatalogVerticalPage, createBrowserOperatorCatalog, DshPublicError,
 import type { BrowserOperatorWorkspaceAccess } from "@bthwani/identity";
 import styles from "../../../../src/features/operator-shell/operator-shell.module.css";
 import WorkspaceUnavailable from "../../../../src/features/operator-shell/workspace-unavailable";
-import { operatorOwnerOrigins } from "../../../../src/features/session/operator-browser-session";
 import { OperatorOwnerView } from "../../../../src/features/session/operator-owner-view";
+import { operatorOwnerOrigins } from "../../../../src/features/session/operator-topology";
 
 
 const route = "/catalog/shared-products";

@@ -2,8 +2,6 @@ import { type BrowserIdentitySession, type BrowserOperatorWorkspaceAccess, creat
 
 import { operatorOwnerOrigins } from "./operator-topology.ts";
 
-export { operatorOwnerOrigins } from "./operator-topology.ts";
-
 export const operatorIdentity = createBrowserIdentitySession(operatorOwnerOrigins.identity, "operator");
 
 export async function readOperatorBrowserAccess(signal: AbortSignal, expected?: BrowserIdentitySession): Promise<BrowserOperatorWorkspaceAccess | null> {

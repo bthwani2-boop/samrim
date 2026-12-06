@@ -1,6 +1,6 @@
 import { createBrowserOperatorPublicationReview, DshPublicError } from "@bthwani/dsh";
 import type { BrowserOperatorWorkspaceAccess } from "@bthwani/identity";
-import { operatorOwnerOrigins } from "../session/operator-browser-session";
+import { operatorOwnerOrigins } from "../session/operator-topology";
 import { isReviewStoreInScope, parsePublicationReviewScope } from "./publication-review-query";
 
 export async function readOperatorPublicationReview(

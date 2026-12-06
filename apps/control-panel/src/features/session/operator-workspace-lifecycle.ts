@@ -6,7 +6,7 @@ export type OperatorWorkspaceState =
   | { status: "guest" | "invalidated"; access: null }
   | { status: "verified"; access: BrowserOperatorWorkspaceAccess };
 
-function sameWorkspace(a: BrowserOperatorWorkspaceAccess, b: BrowserOperatorWorkspaceAccess): boolean {
+export function sameOperatorWorkspaceAccess(a: BrowserOperatorWorkspaceAccess, b: BrowserOperatorWorkspaceAccess): boolean {
   return a.session.actorId === b.session.actorId && a.session.familyId === b.session.familyId &&
     a.originalOperator === b.originalOperator && a.grants.length === b.grants.length &&
     a.grants.every(grant => b.grants.includes(grant));
@@ -50,7 +50,7 @@ export function observeOperatorWorkspace(present: (state: OperatorWorkspaceState
     try {
       const next = await readOperatorBrowserAccess(AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]), verified?.session);
       if (!current()) return;
-      if (verified && (!next || !sameWorkspace(verified, next))) {
+      if (verified && (!next || !sameOperatorWorkspaceAccess(verified, next))) {
         withdraw("invalidated"); terminal = true; clearTimeout(timer); return;
       }
       if (!next) { deadline = 0; clearTimeout(timer); withdraw("guest"); return; }

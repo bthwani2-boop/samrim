@@ -4,7 +4,7 @@ import {
   matchesPendingPolicy,
   parseRegistrationPolicy, readRegistrationHistory, readRegistrationOverview, readStoreRegistrationPolicy, reconcileRegistrationPolicy,
 } from "../src/features/policies/store-registration-command.ts";
-import { operatorOwnerOrigins } from "../src/features/session/operator-browser-session.ts";
+import { operatorOwnerOrigins } from "../src/features/session/operator-topology.ts";
 import { mockDsh, session } from "./operator-browser-fixture.mjs";
 
 const endpoint = operatorOwnerOrigins.dsh + "/v1/operators/cities/sanaa/store-registration-policy/MARKETPLACE";

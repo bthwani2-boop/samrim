@@ -4,6 +4,7 @@ import { type BrowserOperatorWorkspaceAccess, createIdentityExpiryClock, identit
 import { type ReactNode, useEffect, useState } from "react";
 import { operatorIdentity } from "./operator-browser-session";
 import { useOperatorSession } from "./operator-session-context";
+import { sameOperatorWorkspaceAccess } from "./operator-workspace-lifecycle";
 
 /** A route-local read projection. The owner SDKs authorize the operations;
  * the final family check only prevents stale private UI from being rendered. */
@@ -21,8 +22,7 @@ export function OperatorOwnerView<P>({ input, load }: Readonly<{ input: P; load:
         const view = await load(input, access, signal);
         const current = await operatorIdentity.readOperatorAccess(signal, access.session);
         const expiry = identitySessionExpiryMilliseconds(current.session.sessionExpiresAt);
-        if (current.originalOperator !== access.originalOperator || current.grants.length !== access.grants.length ||
-            !access.grants.every(grant => current.grants.includes(grant)) || expiry === null || expiry <= now()) throw new Error("Workspace changed");
+        if (!sameOperatorWorkspaceAccess(access, current) || expiry === null || expiry <= now()) throw new Error("Workspace changed");
         signal.throwIfAborted();
         setResult({ input, access, view });
       } catch {

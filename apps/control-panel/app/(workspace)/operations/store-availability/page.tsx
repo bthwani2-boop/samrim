@@ -6,8 +6,8 @@ import { parseStoreAvailabilityQuery } from "../../../../src/features/operations
 import StorePauseForm from "../../../../src/features/operations/store-pause-form";
 import styles from "../../../../src/features/operator-shell/operator-shell.module.css";
 import WorkspaceUnavailable from "../../../../src/features/operator-shell/workspace-unavailable";
-import { operatorOwnerOrigins } from "../../../../src/features/session/operator-browser-session";
 import { OperatorOwnerView } from "../../../../src/features/session/operator-owner-view";
+import { operatorOwnerOrigins } from "../../../../src/features/session/operator-topology";
 
 
 const weekdays = ["الأحد", "الإثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة", "السبت"];

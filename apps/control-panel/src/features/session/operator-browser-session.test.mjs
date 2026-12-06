@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { browserLocation, currentSession, json, replacementFamilyId, session } from "../../../tests/operator-browser-fixture.mjs";
-import { endOperatorBrowserSession, notifyOperatorSessionChanged, operatorOwnerOrigins, readOperatorBrowserAccess, subscribeOperatorSessionChanged } from "./operator-browser-session.ts";
+import { endOperatorBrowserSession, notifyOperatorSessionChanged, readOperatorBrowserAccess, subscribeOperatorSessionChanged } from "./operator-browser-session.ts";
+import { operatorOwnerOrigins } from "./operator-topology.ts";
 
 const sessionLock = "bthwani-operator-session";
 test("native session notifications recognize only the change signal and close their channels", { timeout: 5000 }, async t => {

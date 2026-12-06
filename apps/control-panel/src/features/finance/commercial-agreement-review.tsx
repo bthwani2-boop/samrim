@@ -6,8 +6,8 @@ import { type CommercialAgreementReview, createBrowserFinanceAgreement, WltReadE
 import styles from "../operator-shell/operator-shell.module.css";
 import WorkspaceUnavailable from "../operator-shell/workspace-unavailable";
 import { admitsRouteQuery } from "../route-admission/query.ts";
-import { operatorOwnerOrigins } from "../session/operator-browser-session";
 import { OperatorOwnerView } from "../session/operator-owner-view";
+import { operatorOwnerOrigins } from "../session/operator-topology";
 import CommercialAgreementCommandForm from "./commercial-agreement-command-form";
 
 const states = {

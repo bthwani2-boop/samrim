@@ -6,8 +6,8 @@ import CategoryEditor from "../../../../src/features/catalog/category-editor";
 import VerticalEditor from "../../../../src/features/catalog/vertical-editor";
 import styles from "../../../../src/features/operator-shell/operator-shell.module.css";
 import WorkspaceUnavailable from "../../../../src/features/operator-shell/workspace-unavailable";
-import { operatorOwnerOrigins } from "../../../../src/features/session/operator-browser-session";
 import { OperatorOwnerView } from "../../../../src/features/session/operator-owner-view";
+import { operatorOwnerOrigins } from "../../../../src/features/session/operator-topology";
 import { parseCatalogTaxonomyQuery, parsePublicVerticalQuery } from "../../../../src/features/stores/public-store-query";
 
 

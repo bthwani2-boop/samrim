@@ -3,7 +3,7 @@ import type { BrowserIdentitySession } from "@bthwani/identity";
 import { createBrowserFinanceAgreement, resolveAgreementRecovery, WltDecisionError, WltProposalError } from "@bthwani/wlt";
 import { Alert, Button } from "antd";
 import { type FormEvent, useEffect, useId, useRef, useState } from "react";
-import { operatorOwnerOrigins } from "../session/operator-browser-session";
+import { operatorOwnerOrigins } from "../session/operator-topology";
 import { type AgreementCommandScope, agreementFingerprintInputs, prepareAgreementCommand } from "./commercial-agreement-command-input";
 
 const modes = [

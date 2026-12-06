@@ -5,8 +5,8 @@ import type { BrowserOperatorWorkspaceAccess } from "@bthwani/identity";
 import OrdersWorkspace from "../../../src/features/operations/orders-workspace";
 import WorkspaceUnavailable from "../../../src/features/operator-shell/workspace-unavailable";
 import { admitsRouteQuery } from "../../../src/features/route-admission/query";
-import { operatorOwnerOrigins } from "../../../src/features/session/operator-browser-session";
 import { OperatorOwnerView } from "../../../src/features/session/operator-owner-view";
+import { operatorOwnerOrigins } from "../../../src/features/session/operator-topology";
 
 
 const stageLabels: Record<OrderPreparation["stage"], string> = {

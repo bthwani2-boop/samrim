@@ -5,18 +5,14 @@ import { usePathname } from "next/navigation";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { findWorkspaceEntry, workspaceGroupLabels, workspaceSubsections } from "../navigation/workspace-registry";
 import { endOperatorBrowserSession, notifyOperatorSessionChanged } from "../session/operator-browser-session";
-import { canEnterOperatorWorkspace, type OperatorPermission, visibleWorkspaceEntries } from "../session/operator-permissions";
+import { canEnterOperatorWorkspace, visibleWorkspaceEntries } from "../session/operator-permissions";
 import { useOperatorSession } from "../session/operator-session-context";
 import { OperatorIcon, workspaceEntryIcons } from "./operator-icon";
 import OperatorNavigationSearch from "./operator-navigation-search";
 import styles from "./operator-shell.module.css";
 
-export default function OperatorShell({ children, verifiedGrants, originalOperator, verifiedActorId, appearanceControl }: Readonly<{
+export default function OperatorShell({ children, appearanceControl }: Readonly<{
   children: ReactNode;
-  // The backend gates data and actions independently; links are only presentation hints.
-  verifiedGrants: readonly OperatorPermission[] | null;
-  originalOperator: boolean;
-  verifiedActorId: string | null;
   appearanceControl?: ReactNode;
 }>) {
   const pathname = usePathname();
@@ -25,6 +21,9 @@ export default function OperatorShell({ children, verifiedGrants, originalOperat
   const menuTrigger = useRef<HTMLDivElement>(null);
   const state = useOperatorSession();
   const access = state.access;
+  // Navigation is a projection of the single session context, never an authority.
+  const grants = access?.grants ?? [];
+  const originalOperator = access?.originalOperator ?? false;
   const sessionVisible = state.status === "verified" || access === null;
   const sessionInvalidated = state.status === "invalidated";
   const sessionUnavailable = state.status === "unavailable";
@@ -36,15 +35,15 @@ export default function OperatorShell({ children, verifiedGrants, originalOperat
     return () => desktop.removeEventListener("change", closeOnDesktop);
   }, []);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
-  const permitted = visibleWorkspaceEntries(verifiedGrants ?? [], originalOperator);
+  const permitted = visibleWorkspaceEntries(grants, originalOperator);
   const hasWorkspace = permitted.length > 0;
   const publicLinks = [
-    { href: "/", label: verifiedGrants === null ? "دخول المشغّل" : "الوصول إلى اللوحة" },
+    { href: "/", label: access === null ? "دخول المشغّل" : "الوصول إلى اللوحة" },
 
   ];
   const activeEntry = pathname ? findWorkspaceEntry(pathname) : null;
   const activeHref = activeEntry?.href;
-  const subsectionLinks = workspaceSubsections.filter(item => activeHref === item.parent && canEnterOperatorWorkspace(verifiedGrants ?? [], item.href, originalOperator));
+  const subsectionLinks = workspaceSubsections.filter(item => activeHref === item.parent && canEnterOperatorWorkspace(grants, item.href, originalOperator));
 
   async function signOut() {
     if (signOutState === "pending" || signingOut.current || !access) return;
@@ -98,7 +97,7 @@ export default function OperatorShell({ children, verifiedGrants, originalOperat
       <span className={styles.brandWords}><strong>بثواني</strong><small>لوحة التحكم</small></span>
     </header>
   );
-  const logout = verifiedGrants !== null && (
+  const logout = access !== null && (
     <div className={styles.sidebarFooter}>
       <Button block className={styles.logout ?? ""} icon={<OperatorIcon name="arrow" />} onClick={signOut}>تسجيل الخروج</Button>
     </div>

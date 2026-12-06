@@ -1,7 +1,7 @@
 import { type CaptainStandingStatus,
   createBrowserCaptainReview, DshPublicError, isCaptainStandingActorId, type OperatorCaptainStanding, type OperatorCaptainStandingChange, type OperatorCaptainStandingPage,operatorCaptainStandingChangeFrom } from "@bthwani/dsh";
 import { type BrowserIdentitySession, IdentityClientError } from "@bthwani/identity";
-import { operatorOwnerOrigins } from "../session/operator-browser-session.ts";
+import { operatorOwnerOrigins } from "../session/operator-topology.ts";
 
 export const captainStatusLabels: Readonly<Record<CaptainStandingStatus, string>> = {
   PENDING: "بانتظار المراجعة",
