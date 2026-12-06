@@ -451,6 +451,24 @@ export function verifyRtl(checkout = checkoutRoot) {
       } else issues.push(name(file) + ": expected regular file or directory");
     }
   }
+  // Scan every source-bearing shared workspace owner and service client,
+  // not only the original rendering packages. Workspace structure owns the
+  // placement convention; RTL analysis does not resolve dependencies or
+  // inspect backend code, generated outputs or isolated test fixtures.
+  function scanOwners(area, sourceDir, required = []) {
+    const base = join(root, area);
+    if (!directory(base)) return;
+    let entries;
+    try { entries = readdirSync(base); }
+    catch { issues.push(name(base) + ": RTL owner inventory unavailable"); return; }
+    for (const owner of new Set([...required, ...entries])) {
+      const folder = join(base, owner);
+      if (!directory(folder)) continue;
+      const source = join(folder, sourceDir);
+      if (directory(source)) scan(source);
+    }
+  }
+
   if (!directory(root)) return { filesChecked, issues };
   if (directory(join(root, "apps"))) {
     for (const app of apps) {
@@ -471,12 +489,8 @@ export function verifyRtl(checkout = checkoutRoot) {
     } catch { /* invalid manifest */ }
     return [name(manifest) + ": canonical Arabic document export must resolve to its owner"];
   });
-  if (directory(join(root, "packages"))) {
-    for (const pkg of ["design-system", "tamagui-config"]) {
-      const owner = join(root, "packages", pkg);
-      if (directory(owner) && directory(join(owner, "src"))) scan(join(owner, "src"));
-    }
-  }
+  scanOwners("packages", "src", ["design-system", "tamagui-config"]);
+  scanOwners("services", "clients");
   for (const doc of documents) if (!seenDocuments.has(doc)) issues.push(doc + ": canonical Arabic document missing or not admitted");
   return { filesChecked, issues: [...new Set(issues)] };
 }

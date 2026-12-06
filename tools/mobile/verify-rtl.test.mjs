@@ -141,6 +141,7 @@ function fixture(t) {
   for (const app of ["customer", "merchant", "captain"]) mkdirSync(join(root,"apps",app,"app"), { recursive: true });
   for (const app of ["customer", "merchant", "captain"]) put("apps/"+app+"/app/+html.tsx", entrypoint);
   for (const pkg of ["design-system","tamagui-config"]) mkdirSync(join(root,"packages",pkg,"src"), { recursive: true });
+  for (const owner of ["identity","dsh","wlt"]) mkdirSync(join(root,"services",owner,"clients"), { recursive: true });
   put(document, rootDocument);
   put("packages/tamagui-config/package.json", JSON.stringify({exports:{"./web-document":"./src/web-document.tsx"}}));
   return {root,put};
@@ -160,6 +161,39 @@ test("source inventory covers all authored app and shared rendering formats but 
     assert.ok(result.issues.some(issue=>issue.includes(name)),name);
   }
   assert.equal(result.issues.length,4);
+});
+
+test("RTL inventory includes every shared source and service client owner, not just presentation packages", t => {
+  const {root,put}=fixture(t);
+  const paths = [
+    "packages/device-readiness/src/route-foreground.ts",
+    "packages/http-json/src/index.ts",
+    "packages/new-shared/src/nested/owner.tsx",
+    "services/identity/clients/transport.ts",
+    "services/dsh/clients/client-core.ts",
+    "services/wlt/clients/transport.ts",
+  ];
+  for (const path of paths) put(path, 'document.documentElement.dir="ltr";');
+  put("services/identity/clients/legitimate.ts", 'const style={direction:"incoming"};');
+  put("packages/new-shared/src/owner.test.mjs", 'I18nManager.forceRTL(true);');
+  const result=verifyRtl(root);
+  assert.equal(result.filesChecked,11);
+  assert.equal(result.issues.length,paths.length);
+  for (const path of paths) assert.ok(result.issues.some(issue=>issue.includes(path)),path);
+});
+
+test("RTL inventory rejects missing and redirected shared source and service client roots", t => {
+  const {root,put}=fixture(t);
+  rmSync(join(root,"services/wlt/clients"),{recursive:true});
+  put("packages/new-shared/src","not a source directory");
+  const outside=join(root,"outside");
+  mkdirSync(outside);
+  writeFileSync(join(outside,"hidden.ts"),'document.body.dir="ltr";');
+  symlinkSync(outside,join(root,"packages","linked-owner"),"junction");
+  const {issues}=verifyRtl(root);
+  for (const path of ["services/wlt/clients","packages/new-shared/src","packages/linked-owner"])
+    assert.ok(issues.some(issue=>issue.includes(path)),path);
+  assert.ok(!issues.some(issue=>issue.includes("hidden.ts")));
 });
 
 test("the document export cannot be redirected or lose its implementation", t => {
