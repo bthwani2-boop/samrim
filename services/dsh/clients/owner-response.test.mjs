@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { CaptainStandingError, captainStandingFrom, readApprovedCaptainStanding, readCaptainApplication, requestCaptainApplication } from "./index.ts";
-import { readBoundedOwnerJSON } from "./owner-response.ts";
+import { fetchOwnerHeaders, readBoundedOwnerJSON } from "./owner-response.ts";
 
 test("non-streaming owner response is refused before unbounded text consumption", async () => {
   let read = false;
@@ -1044,4 +1044,21 @@ test("Captain eligibility refuses revisions reserved for safety decisions", () =
   for (const version of [max - 1, max, max + 1]) {
     assert.throws(() => captainStandingFrom({ ...last, version }, actorId), { status: 502, code: "OWNER_RESPONSE_INVALID" });
   }
+});
+
+test("DSH header receipt retires the native exchange on a backwards clock", async t => {
+  let now = 100;
+  let cancelled = 0;
+  let ownerSignal;
+  t.mock.method(performance, "now", () => now);
+  t.mock.method(globalThis, "fetch", async (_url, init) => {
+    ownerSignal = init.signal;
+    now = 90;
+    return new Response(new ReadableStream({ cancel() { cancelled++; } }));
+  });
+  const caller = new AbortController();
+  await assert.rejects(fetchOwnerHeaders("http://127.0.0.1:3212", { signal: caller.signal }), /deadline/i);
+  assert.equal(ownerSignal.aborted, true);
+  assert.equal(caller.signal.aborted, false);
+  assert.equal(cancelled, 1);
 });

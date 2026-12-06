@@ -1,4 +1,4 @@
-import { decodeHTTPText, discardResponse, parseJSONDocument, readBoundedBody } from "@bthwani/http-json";
+import { createHttpDeadline, decodeHTTPText, discardResponse, type HttpDeadline, parseJSONDocument, readBoundedBody } from "@bthwani/http-json";
 import { identityOperations } from "./generated/identity-operations.ts";
 import { isIdentityCredential, isOperatorActorId } from "./identity-evidence.ts";
 import { type BrowserOwnerOperation, browserOwnerOperationAdmits, browserRoleOrigin, endpoint } from "./owner-endpoint.ts";
@@ -14,7 +14,7 @@ type RequestScope = Readonly<{
   signal: AbortSignal;
   caller: AbortSignal | undefined;
   mutation: boolean;
-  expires: number;
+  deadline: HttpDeadline;
 }>;
 
 const responseByteLimit = 16_384;
@@ -42,7 +42,7 @@ function invalidReply(scope: RequestScope): IdentityClientError {
 // The complete owner exchange has one monotonic lifetime. The timer wakes
 // stalled IO; a queued timer alone cannot establish that a receipt is current.
 function current(scope: RequestScope): boolean {
-  return !scope.signal.aborted && !scope.caller?.aborted && performance.now() < scope.expires;
+  return !scope.signal.aborted && !scope.caller?.aborted && scope.deadline.remaining() > 0;
 }
 
 function assertCurrent(scope: RequestScope): void {
@@ -55,7 +55,7 @@ async function receive(
 ): Promise<unknown> {
   return readBoundedBody(reply, {
     mode: representation, maxBytes: representation === "empty" ? 0 : responseByteLimit,
-    timeoutMs: responseBodyBudget, expiresAt: scope.expires, signal: scope.signal,
+    timeoutMs: responseBodyBudget, deadline: scope.deadline, signal: scope.signal,
     allowEncoded: true, boundEncoded: true, canonicalEmptyLength: true, allowEmptyChunks: true,
     admitHeaders(headers) {
       // The original contract defines an exact challenge on authenticated
@@ -211,7 +211,7 @@ async function exchange(
   const lifetime = new AbortController();
   const budget = requestBudget(method, path, cleanup);
   const scope: RequestScope = {
-    signal: lifetime.signal, caller, mutation: method !== "GET", expires: performance.now() + budget,
+    signal: lifetime.signal, caller, mutation: method !== "GET", deadline: createHttpDeadline(budget),
   };
   const stop = () => lifetime.abort();
   caller?.addEventListener("abort", stop, { once: true });

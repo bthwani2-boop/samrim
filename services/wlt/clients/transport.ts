@@ -1,4 +1,4 @@
-import { captureJsonRecord, decodeHTTPText, discardResponse, HttpBodyError, parseJSONDocument, readBoundedBody } from "@bthwani/http-json";
+import { captureJsonRecord, createHttpDeadline, decodeHTTPText, discardResponse, HttpBodyError, type HttpDeadline, parseJSONDocument, readBoundedBody } from "@bthwani/http-json";
 import { WltReadError } from "./errors.ts";
 import { admitRequest } from "./request-admission.ts";
 
@@ -32,7 +32,7 @@ function admitDocument(text: string): unknown {
 // every read and decoding. A queued timer alone cannot establish freshness.
 type ExchangeLifetime = {
   signal: AbortSignal;
-  expires: number;
+  deadline: HttpDeadline;
   assertCurrent: () => void;
 };
 
@@ -52,7 +52,7 @@ async function consumeResponse(response: Response, limit: number, lifetime: Exch
   let status = 0;
   try {
     return await readBoundedBody(response, {
-      mode: "json", maxBytes: limit, timeoutMs: financialExchangeBudgetMs, expiresAt: lifetime.expires, signal: lifetime.signal,
+      mode: "json", maxBytes: limit, timeoutMs: financialExchangeBudgetMs, deadline: lifetime.deadline, signal: lifetime.signal,
       admitHeaders(headers) {
         // Capture the status once inside bounded body admission so a failing
         // native metadata accessor still releases the original body.
@@ -106,7 +106,7 @@ export async function requestIsolatedAgreementCommand(origin: string, bearer: st
 async function exchangeOwner(url: URL, bearer: string, method: "GET" | "POST", signal: AbortSignal,
   maxBytes: number, statuses: readonly number[], body?: string, dispatch?: () => void): Promise<{ status: number; value: unknown }> {
   if (signal.aborted) throw new WltReadError(503);
-  const expires = performance.now() + financialExchangeBudgetMs;
+  const clock = createHttpDeadline(financialExchangeBudgetMs);
   const controller = new AbortController();
   let rejectStop!: (error: WltReadError) => void;
   const stopped = new Promise<never>((_resolve, reject) => { rejectStop = reject; });
@@ -115,11 +115,11 @@ async function exchangeOwner(url: URL, bearer: string, method: "GET" | "POST", s
     controller.abort();
     rejectStop(new WltReadError(503));
   };
-  const current = () => !signal.aborted && !controller.signal.aborted && performance.now() < expires;
+  const current = () => !signal.aborted && !controller.signal.aborted && clock.remaining() > 0;
   const assertCurrent = () => {
     if (!current()) throw new WltReadError(503);
   };
-  const lifetime: ExchangeLifetime = { signal: controller.signal, expires, assertCurrent };
+  const lifetime: ExchangeLifetime = { signal: controller.signal, deadline: clock, assertCurrent };
   signal.addEventListener("abort", stop, { once: true });
   const deadline = setTimeout(stop, financialExchangeBudgetMs);
 
@@ -129,6 +129,7 @@ async function exchangeOwner(url: URL, bearer: string, method: "GET" | "POST", s
       response = await Promise.race([Promise.resolve().then(async () => {
         assertCurrent();
         dispatch?.();
+        assertCurrent();
         const reply = await fetch(url, {
           method, signal: lifetime.signal, redirect: "error", credentials: "omit", cache: "no-store",
           headers: { Accept: "application/json", Authorization: "Bearer " + bearer,

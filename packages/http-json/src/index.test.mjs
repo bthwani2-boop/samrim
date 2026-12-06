@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { captureJsonArray, captureJsonRecord, decodeHTTPText, discardResponse, parseExplicitHttpOrigin, parseJSONDocument, readBoundedBody } from "./index.ts";
+import { captureJsonArray, captureJsonRecord, createHttpDeadline, decodeHTTPText, discardResponse, parseExplicitHttpOrigin, parseJSONDocument, readBoundedBody } from "./index.ts";
 
 const headers = new Headers({"Content-Type":"application/json"});
 const encoder = new TextEncoder();
@@ -585,11 +585,11 @@ test("body admission requires a finite explicit monotonic expiry before acquirin
       cancel() { cancels++; },
     }, { highWaterMark: 0 });
     await assert.rejects(readBoundedBody({ headers, body }, {
-      mode: "json", maxBytes: 32, timeoutMs: 1000, expiresAt,
+      mode: "json", maxBytes: 32, timeoutMs: 1000, deadline: createHttpDeadline(1000, expiresAt),
     }, () => assert.fail("invalid lifetime must never project")), { kind: "bounds" });
     assert.deepEqual({ pulls, cancels, locked: body.locked }, { pulls: 0, cancels: 1, locked: false });
     await assert.rejects(readBoundedBody(new Response(null), {
-      mode: "empty", maxBytes: 0, timeoutMs: 1000, expiresAt,
+      mode: "empty", maxBytes: 0, timeoutMs: 1000, deadline: createHttpDeadline(1000, expiresAt),
     }, () => assert.fail("invalid lifetime must never project")), { kind: "bounds" });
   }
 });
@@ -602,9 +602,9 @@ test("an optional finite fractional expiry is admitted and an elapsed expiry is 
     const options = { mode, maxBytes: mode === "json" ? 32 : 0, timeoutMs: 1000 };
     const expected = mode === "json" ? "{}" : "";
     assert.equal(await readBoundedBody(make(), options, decodeHTTPText), expected);
-    assert.equal(await readBoundedBody(make(), { ...options, expiresAt: 20.5 }, decodeHTTPText), expected);
+    assert.equal(await readBoundedBody(make(), { ...options, deadline: createHttpDeadline(1000, 20.5) }, decodeHTTPText), expected);
     now = 20.5;
-    await assert.rejects(readBoundedBody(make(), { ...options, expiresAt: 20.5 }, decodeHTTPText), { kind: "deadline" });
+    await assert.rejects(readBoundedBody(make(), { ...options, deadline: createHttpDeadline(1000, 20.5) }, decodeHTTPText), { kind: "deadline" });
     now = 10;
   }
 });
@@ -613,7 +613,7 @@ test("body projection is within the original absolute lifetime, not a new deadli
   let now = 0;
   t.mock.method(performance, "now", () => now);
   const message = new Response("{}", { headers });
-  await assert.rejects(readBoundedBody(message, { mode: "json", maxBytes: 32, timeoutMs: 1000, expiresAt: 50 }, bytes => {
+  await assert.rejects(readBoundedBody(message, { mode: "json", maxBytes: 32, timeoutMs: 1000, deadline: createHttpDeadline(1000, 50) }, bytes => {
     now = 50;
     return decodeHTTPText(bytes);
   }), { kind: "deadline" });
@@ -694,4 +694,56 @@ test("explicit HTTP origin admission preserves canonical listener identity acros
   }
   const hostile = {toString() { assert.fail("Origin coercion"); }};
   assert.equal(parseExplicitHttpOrigin(hostile), null);
+});
+
+test("HTTP body rejects a regressed or nonfinite clock in metadata and projection", async t => {
+  let now = 100;
+  t.mock.method(performance, "now", () => now);
+  for (const fault of [90, NaN, Infinity, -Infinity]) {
+    for (const phase of ["metadata", "projection"]) {
+      for (const mode of ["json", "empty"]) {
+        now = 100;
+        const message = mode === "json" ? new Response("{}", { headers }) : new Response(null);
+        const options = {
+          mode, maxBytes: mode === "json" ? 32 : 0, timeoutMs: 1000,
+          admitHeaders() { if (phase === "metadata") now = fault; },
+        };
+        let projected = false;
+        await assert.rejects(readBoundedBody(message, options, bytes => {
+          projected = true;
+          if (phase === "projection") now = fault;
+          return decodeHTTPText(bytes);
+        }), { kind: "deadline" });
+        assert.equal(projected, phase === "projection");
+        assert.equal(message.body?.locked ?? false, false);
+      }
+    }
+  }
+  now = -1;
+  await assert.rejects(readBoundedBody(new Response(null), { mode: "empty", maxBytes: 0, timeoutMs: 1000 },
+    () => assert.fail("invalid initial clock")), { kind: "bounds" });
+});
+
+test("HTTP deadline phases narrow the original cutoff and share permanent clock retirement", async t => {
+  let now = 100;
+  t.mock.method(performance, "now", () => now);
+  const exchange = createHttpDeadline(1000);
+  now = 200;
+  const body = exchange.narrow(500);
+  assert.equal(body.remaining(), 500);
+  now = 400;
+  assert.equal(exchange.remaining(), 700);
+  assert.equal(body.remaining(), 300);
+  now = 399;
+  assert.equal(body.remaining(), 0);
+  now = 500;
+  assert.equal(exchange.remaining(), 0);
+  assert.equal(exchange.narrow(1000).remaining(), 0);
+  const next = createHttpDeadline(1000);
+  now = 1100;
+  const shorter = next.narrow(1000);
+  assert.equal(shorter.remaining(), 400);
+  now = 1500;
+  assert.equal(shorter.remaining(), 0);
+  assert.equal(next.remaining(), 0);
 });

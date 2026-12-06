@@ -1,4 +1,4 @@
-import { decodeHTTPText, discardResponse, HttpBodyError, parseJSONDocument, readBoundedBody } from "@bthwani/http-json";
+import { createHttpDeadline, decodeHTTPText, discardResponse, HttpBodyError, parseJSONDocument, readBoundedBody } from "@bthwani/http-json";
 import { DshPublicError } from "./owner-error.ts";
 
 const bodyDeadlineMs = 5_000;
@@ -14,11 +14,11 @@ export async function fetchOwnerHeaders(input: string | URL, init: RequestInit):
   const expired = () => new Error("DSH owner header deadline exceeded");
   if (caller?.aborted) throw stale();
 
-  const expires = performance.now() + headerDeadlineMs;
+  const lifetime = createHttpDeadline(headerDeadlineMs);
   const transport = new AbortController();
   let rejectStopped!: (error: Error) => void;
   const stopped = new Promise<never>((_, reject) => { rejectStopped = reject; });
-  const current = () => !transport.signal.aborted && !caller?.aborted && performance.now() < expires;
+  const current = () => !transport.signal.aborted && !caller?.aborted && lifetime.remaining() > 0;
   const failure = () => caller?.aborted ? stale() : expired();
 
   function interrupt(error: Error): void {

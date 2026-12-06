@@ -123,3 +123,36 @@ test("all WLT browser operations require one detached Identity family receipt", 
   }
   assert.equal(fetch.mock.callCount(), 0);
 });
+
+test("browser financial access retires its original operation after grant admission", async t => {
+  const { createBrowserFinancialAccess } = await import("./browser-financial-access.ts");
+  const old = Object.getOwnPropertyDescriptor(globalThis, "location");
+  Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: "http://customer.bthwani.localhost:8081" } });
+  t.after(() => old ? Object.defineProperty(globalThis, "location", old) : Reflect.deleteProperty(globalThis, "location"));
+  let now = 100;
+  const start = Date.now();
+  t.mock.method(performance, "now", () => now);
+  t.mock.method(Date, "now", () => start);
+  const session = { actorId, role: "customer", sessionExpiresAt: new Date(start + 60000).toISOString(), familyId };
+  let grants = 0;
+  t.mock.method(globalThis, "fetch", async url => {
+    if (String(url) === identity + "/v1/browser/sessions/current") {
+      return json({ enabled: true, renewalRequired: false, session: { actorId, role: "customer", sessionExpiresAt: session.sessionExpiresAt }, familyId });
+    }
+    if (String(url) === identity + "/v1/browser/sessions/owner-grant") {
+      grants++;
+      return json({ grant, expiresAt: new Date(start + 15000).toISOString() });
+    }
+    assert.fail("unexpected owner request");
+  });
+  const owner = createBrowserFinancialAccess(identity, wallet, session, ["customer"]);
+  let reached = 0;
+  await assert.rejects(owner.execute("getCurrentCustomerWalletBalance", signal(), async (_grant, _signal, dispatch) => {
+    reached++;
+    now = 90;
+    dispatch();
+    assert.fail("regressed operation dispatched");
+  }), { name: "AbortError" });
+  assert.equal(grants, 1);
+  assert.equal(reached, 1);
+});

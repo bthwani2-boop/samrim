@@ -807,3 +807,31 @@ test("Captain funding read binds exact actor and excludes spendability", async t
   await assert.rejects(() => read(""), {status:400});
   assert.equal(fetch.mock.callCount(), calls);
 });
+
+test("WLT never admits a response or a dispatch callback after monotonic regression", async t => {
+  const { readOwner, readBrowserOwner } = await import("./transport.ts");
+  let now = 100;
+  let ownerSignal;
+  let cancelled = 0;
+  let calls = 0;
+  t.mock.method(performance, "now", () => now);
+  t.mock.method(globalThis, "fetch", async (_url, init) => {
+    calls++;
+    ownerSignal = init.signal;
+    now = 90;
+    return new Response(new ReadableStream({ cancel() { cancelled++; } }), opts);
+  });
+  const caller = new AbortController();
+  await assert.rejects(readOwner(origin, token, "GET", "/v1/wallets/me", caller.signal), { status: 503 });
+  assert.equal(ownerSignal.aborted, true);
+  assert.equal(caller.signal.aborted, false);
+  assert.equal(cancelled, 1);
+  now = 100;
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "location");
+  Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: "http://customer.bthwani.localhost:8081" } });
+  t.after(() => previous ? Object.defineProperty(globalThis, "location", previous) : Reflect.deleteProperty(globalThis, "location"));
+  const grant = Buffer.alloc(68, 7).toString("base64url");
+  await assert.rejects(readBrowserOwner("http://wlt.bthwani.localhost:3213", grant, "customer", "/v1/wallets/me", caller.signal,
+    undefined, () => { now = 90; }), { status: 503 });
+  assert.equal(calls, 1);
+});

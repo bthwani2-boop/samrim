@@ -17,7 +17,7 @@ export type BodyOptions = Readonly<{
   maxBytes: number;
   timeoutMs: number;
   signal?: AbortSignal | null;
-  expiresAt?: number;
+  deadline?: HttpDeadline;
   allowEncoded?: boolean;
   boundEncoded?: boolean;
   canonicalEmptyLength?: boolean;
@@ -25,6 +25,56 @@ export type BodyOptions = Readonly<{
   discardUnacquired?: boolean;
   admitHeaders?: (headers: Headers) => void;
 }>;
+/** An exchange and its bounded phases share one nondecreasing clock.
+ * A corrupt sample retires the entire clock; a phase may only narrow its
+ * parent's original cutoff. Native timers wake stalled IO, never admit data. */
+export type HttpDeadline = Readonly<{
+  valid: boolean;
+  remaining(): number;
+  narrow(timeoutMs: number): HttpDeadline;
+}>;
+
+export function createHttpDeadline(timeoutMs: number, expiresAt?: number): HttpDeadline {
+  let latest = performance.now();
+  let trusted = Number.isFinite(latest) && latest >= 0;
+
+  function sample(): number | null {
+    if (!trusted) return null;
+    const now = performance.now();
+    if (!Number.isFinite(now) || now < latest) {
+      trusted = false;
+      return null;
+    }
+    latest = now;
+    return now;
+  }
+
+  function window(start: number | null, budget: number, upper: number, parentValid: boolean): HttpDeadline {
+    const cutoff = start === null ? NaN : Math.min(start + budget, upper);
+    const valid = parentValid && start !== null && Number.isSafeInteger(budget) &&
+      budget > 0 && budget <= 2147483647 && Number.isFinite(cutoff);
+    let retired = !valid;
+    return Object.freeze({
+      valid,
+      remaining() {
+        if (retired) return 0;
+        const now = sample();
+        if (now === null || now >= cutoff) {
+          retired = true;
+          return 0;
+        }
+        return cutoff - now;
+      },
+      narrow(childBudget: number) {
+        return window(retired ? null : sample(), childBudget, cutoff, valid);
+      },
+    });
+  }
+
+  return window(trusted ? latest : null, timeoutMs, expiresAt ?? Infinity,
+    expiresAt === undefined || Number.isFinite(expiresAt));
+}
+
 type Frame = { ceiling: number; expected: number | null };
 export class HttpBodyError extends Error {
   constructor(readonly kind: "media" | "bounds" | "length" | "framing" | "stream" | "deadline" | "cancelled" | "text", message: string, readonly jsonMedia = false) {
@@ -164,8 +214,8 @@ export function decodeHTTPText(bytes: Uint8Array, maxTextLength?: number): strin
 /** The single framing, byte-stream ownership and deadline engine. Owner policy
  * is admitted before acquisition; projection is part of the same lifetime. */
 export async function readBoundedBody<T>(message: Message, options: BodyOptions, project: (bytes: Uint8Array) => T): Promise<T> {
-  const startedAt = performance.now();
-  const { timeoutMs, expiresAt, signal } = options;
+  const { timeoutMs, deadline, signal } = options;
+  const lifetime = deadline ? deadline.narrow(timeoutMs) : createHttpDeadline(timeoutMs);
   let body: ReadableStream<Uint8Array> | null = null;
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -177,14 +227,12 @@ export async function readBoundedBody<T>(message: Message, options: BodyOptions,
     // reading metadata, acquiring a reader or projecting even an empty body.
     body = message.body;
     if (signal?.aborted) throw new HttpBodyError("cancelled", "Body read cancelled");
-    if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0 || timeoutMs > 2147483647 ||
-        !Number.isFinite(startedAt) || (expiresAt !== undefined && !Number.isFinite(expiresAt))) {
-      throw new HttpBodyError("bounds", "Invalid body deadline");
-    }
-    const expires = Math.min(startedAt + timeoutMs, expiresAt ?? Infinity);
+    if (!lifetime.valid) throw new HttpBodyError("bounds", "Invalid body deadline");
     const assertCurrent = () => {
       if (signal?.aborted) throw new HttpBodyError("cancelled", "Body read cancelled");
-      if (finished || !(performance.now() < expires)) throw new HttpBodyError("deadline", "Body read deadline exceeded");
+      const remaining = lifetime.remaining();
+      if (finished || remaining <= 0) throw new HttpBodyError("deadline", "Body read deadline exceeded");
+      return remaining;
     };
 
     // Fetch body ownership requires both an undisturbed stream and an
@@ -207,11 +255,11 @@ export async function readBoundedBody<T>(message: Message, options: BodyOptions,
     if (!body?.getReader) throw new HttpBodyError("stream", "Body stream unavailable");
     reader = body.getReader();
     const acquired = reader;
-    assertCurrent();
+    const remaining = assertCurrent();
     const stopped = new Promise<never>((_, reject) => {
       interrupt = () => reject(new HttpBodyError("cancelled", "Body read cancelled"));
       signal?.addEventListener("abort", interrupt, { once: true });
-      timer = setTimeout(() => reject(new HttpBodyError("deadline", "Body read deadline exceeded")), Math.max(1, Math.ceil(expires - performance.now())));
+      timer = setTimeout(() => reject(new HttpBodyError("deadline", "Body read deadline exceeded")), Math.ceil(remaining));
     });
 
     const result = await Promise.race([stopped, (async () => {

@@ -2988,3 +2988,28 @@ test("native owner execution has one settlement path for both roles and no raw r
     assert.deepEqual(values, original);
   }
 });
+
+test("Identity exchange retires a regressed clock without confirming a read or command", async t => {
+  const { ownerRequest } = await import("./transport.ts");
+  const origin = "http://127.0.0.1:3211";
+  const credential = Buffer.alloc(32, 9).toString("base64url");
+  let now = 100;
+  let ownerSignal;
+  let cancelled = 0;
+  t.mock.method(performance, "now", () => now);
+  t.mock.method(globalThis, "fetch", async (_url, init) => {
+    ownerSignal = init.signal;
+    now = 90;
+    return new Response(new ReadableStream({ cancel() { cancelled++; } }),
+      { headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
+  });
+  for (const method of ["GET", "DELETE"]) {
+    now = 100;
+    const caller = new AbortController();
+    await assert.rejects(ownerRequest(origin, "/v1/sessions/current", credential, method, method === "GET" ? 200 : 204, caller.signal),
+      { code: method === "GET" ? "OWNER_NETWORK_UNAVAILABLE" : "OPERATION_RESULT_UNKNOWN" });
+    assert.equal(ownerSignal.aborted, true);
+    assert.equal(caller.signal.aborted, false);
+  }
+  assert.equal(cancelled, 2);
+});

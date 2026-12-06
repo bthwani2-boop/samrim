@@ -1,3 +1,4 @@
+import { createHttpDeadline } from "@bthwani/http-json";
 import { type BrowserIdentitySession, createBrowserIdentitySession, createIdentityExpiryClock, IdentityClientError, identitySessionExpiryMilliseconds, parseBrowserIdentitySession } from "@bthwani/identity";
 import { WltReadError } from "./errors.ts";
 import { browserWalletOriginAdmitted, type FinancialOperation, financialRoleAdmitted } from "./request-admission.ts";
@@ -28,7 +29,7 @@ export function createBrowserFinancialAccess(identityOrigin: string, origin: str
   async function execute<T>(operation: FinancialOperation, caller: AbortSignal,
     exchange: (grant: string, signal: AbortSignal, dispatch: () => void) => Promise<T>, command?: FinancialCommandBoundary): Promise<{ value: T; expiresAt: number }> {
     const deadline = new AbortController();
-    const cutoff = performance.now() + financialExchangeBudgetMs;
+    const budget = createHttpDeadline(financialExchangeBudgetMs);
     const signal = AbortSignal.any([caller, deadline.signal]);
     let timer: ReturnType<typeof setTimeout> | undefined;
 
@@ -39,7 +40,7 @@ export function createBrowserFinancialAccess(identityOrigin: string, origin: str
       const now = expiryNow();
       const sessionRemaining = (expiry ?? -Infinity) - now;
       const grantRemaining = grantExpiry === undefined ? Infinity : grantExpiry - now;
-      const budgetRemaining = cutoff - performance.now();
+      const budgetRemaining = budget.remaining();
       const remaining = Math.min(sessionRemaining, grantRemaining, budgetRemaining);
       const reason = remaining === sessionRemaining
         ? new IdentityClientError(401, "UNAUTHORIZED")
@@ -54,7 +55,7 @@ export function createBrowserFinancialAccess(identityOrigin: string, origin: str
     }
 
     function current(grantExpiry?: number, observedExpiry?: number): number {
-      if (performance.now() >= cutoff) deadline.abort();
+      if (budget.remaining() <= 0) deadline.abort();
       signal.throwIfAborted();
       const now = expiryNow();
       if (expiry === null || expiry <= now || (observedExpiry !== undefined && observedExpiry <= now)) {
@@ -119,7 +120,7 @@ export function createBrowserFinancialAccess(identityOrigin: string, origin: str
       return { value: result.value, expiresAt };
     } finally {
       clearTimeout(timer);
-      if (performance.now() >= cutoff) deadline.abort();
+      if (budget.remaining() <= 0) deadline.abort();
     }
   }
   return Object.freeze({ session, execute });
