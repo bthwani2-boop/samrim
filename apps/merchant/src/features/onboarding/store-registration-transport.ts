@@ -1,4 +1,4 @@
-import { DshPublicError, isMerchantRegistrationRejection, type MerchantRegistrationOptions, type MerchantRegistrationReceipt, type MerchantRegistrationResult, type MerchantStoreRegistration, prepareMerchantStoreRegistration, readMerchantRegistrationOptions, readMerchantRegistrationReceipt, registerMerchantStore, isDshOperationId } from "@bthwani/dsh";
+import { DshPublicError, isDshOperationId, isMerchantRegistrationRejection, type MerchantRegistrationOptions, type MerchantRegistrationReceipt, type MerchantRegistrationResult, type MerchantStoreRegistration, prepareMerchantStoreRegistration, readMerchantRegistrationOptions, readMerchantRegistrationReceipt, registerMerchantStore } from "@bthwani/dsh";
 import { Platform } from "react-native";
 import { withNativeMerchantSession } from "../access/admission-transport";
 import type { MerchantSession } from "../access/entry-access";
