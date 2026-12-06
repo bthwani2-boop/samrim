@@ -142,7 +142,10 @@ function workspaceFixture(t, omitted = "") {
   for (const scope of ["apps", "packages", "services"]) {
     for (const name of readdirSync(join(root, scope))) {
       const project = scope + "/" + name;
-      if (project !== omitted) copy(project + "/package.json");
+      if (project !== omitted) {
+        copy(project + "/package.json");
+        copy(project + "/tsconfig.json");
+      }
     }
   }
   for (const owner of ["identity", "dsh", "wlt"]) {
@@ -200,6 +203,33 @@ test("native frozen resolution rejects actual manifest and lock divergence", t =
   const originalLock = readFileSync(join(base, "pnpm-lock.yaml"));
   assert.throws(() => verifyWorkspace(base), /Pinned pnpm failed: install --lockfile-only --frozen-lockfile --ignore-scripts/);
   assert.ok(originalLock.equals(readFileSync(join(base, "pnpm-lock.yaml"))));
+});
+
+test("compiler configuration cannot redirect canonical owner resolution", t => {
+  const base = workspaceFixture(t);
+  const configs = ["tsconfig.base.json", "apps/customer/tsconfig.json", "packages/http-json/tsconfig.json", "services/identity/tsconfig.json"];
+  for (const name of configs) {
+    const original = JSON.parse(readFileSync(join(base, name), "utf8"));
+    for (const [field, value] of Object.entries({
+      paths: { "@bthwani/identity": ["../merchant/src/private.ts"] },
+      baseUrl: "../merchant", rootDirs: ["src", "../merchant/src"],
+      typeRoots: ["../merchant/src"], moduleSuffixes: [".private", ""],
+      resolvePackageJsonExports: false, moduleResolution: "node10",
+    })) {
+      put(base, name, JSON.stringify({ ...original, compilerOptions: { ...original.compilerOptions, [field]: value } }));
+      assert.throws(() => verifyWorkspace(base), new RegExp("Compiler configuration.*" + field), name + " " + field);
+    }
+    put(base, name, JSON.stringify(original));
+    put(base, name, JSON.stringify({ ...original, extends: "../merchant/tsconfig.json" }));
+    assert.throws(() => verifyWorkspace(base), /Compiler configuration.*extends/, name);
+    put(base, name, JSON.stringify(original));
+    for (const field of ["files", "include", "references"]) {
+      const value = field === "references" ? [{ path: "../merchant" }] : ["../merchant/src/private.ts"];
+      put(base, name, JSON.stringify({ ...original, [field]: value }));
+      assert.throws(() => verifyWorkspace(base), new RegExp("Compiler configuration.*" + field), name + " " + field);
+    }
+    put(base, name, JSON.stringify(original));
+  }
 });
 
 test("compiler admission rejects obsolete root compiler aliases and mismatched project pins", t => {

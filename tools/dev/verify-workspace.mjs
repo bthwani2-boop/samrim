@@ -170,6 +170,37 @@ function nativePnpm(base, pin, args) {
   }
 }
 
+// Pre-install policy admission, not a TypeScript resolver. Keep the single
+// inherited compiler configuration and native package exports authoritative.
+// A project may select its own source roots, not another owner's inputs.
+function verifyCompilerConfiguration(config, name, shared = false) {
+  const reject = field => "Compiler configuration " + name + ": " + field;
+  assert.ok(config && typeof config === "object" && !Array.isArray(config), reject("object required"));
+  assert.ok(shared ? !Object.hasOwn(config, "extends") : config.extends === "../../tsconfig.base.json", reject("extends must select the canonical base"));
+  const options = config.compilerOptions;
+  assert.ok(options && typeof options === "object" && !Array.isArray(options), reject("compilerOptions required"));
+  for (const field of ["paths", "baseUrl", "rootDirs", "typeRoots", "moduleSuffixes"]) {
+    assert.ok(!Object.hasOwn(options, field), reject(field + " creates alternate resolution"));
+  }
+  for (const [field, value] of [["moduleResolution", "Bundler"], ["module", "ESNext"], ["resolvePackageJsonExports", true]]) {
+    if (Object.hasOwn(options, field) || (shared && field !== "resolvePackageJsonExports")) {
+      assert.equal(options[field], value, reject(field + " must preserve native package exports"));
+    }
+  }
+  function localPath(value) {
+    if (typeof value !== "string") return false;
+    const path = value.replace(/^\.\//, "");
+    return /^[a-zA-Z0-9_.*?/-]+$/.test(path) &&
+      path.split("/").every(part => part && !part.endsWith("."));
+  }
+  for (const field of ["files", "include", "exclude"]) {
+    if (Object.hasOwn(config, field)) assert.ok(!shared && Array.isArray(config[field]) && config[field].every(localPath), reject(field + " must stay within the project"));
+  }
+  // This workspace builds projects directly via their own configuration.
+  // References to additional compilation projects are not an admitted input.
+  assert.ok(!Object.hasOwn(config, "references"), reject("references create additional compilation projects"));
+}
+
 export function verifyWorkspace(base = root, { strict = false } = {}) {
   base = resolve(base);
   const source = sourceReader(base);
@@ -197,6 +228,7 @@ export function verifyWorkspace(base = root, { strict = false } = {}) {
     "apps/app-client", "apps/app-partner", "apps/app-captain", "tools/mobile/create-bthwani-metro-config.cjs"])
     assert.ok(!lstatSync(join(base, name), { throwIfNoEntry: false }), "Retired path: " + name);
   const ts = source.json("tsconfig.base.json");
+  verifyCompilerConfiguration(ts, "tsconfig.base.json", true);
   assert.ok(ts.compilerOptions.strict === true && ts.compilerOptions.noEmit === true, "Strict TypeScript source required");
   const biome = source.json("biome.json");
   assert.ok(biome.linter.enabled === true && biome.formatter.enabled === false, "Biome policy mismatch");
@@ -226,6 +258,7 @@ export function verifyWorkspace(base = root, { strict = false } = {}) {
       assert.equal(pkg.name, "@bthwani/" + entry.name);
       assert.match(pkg.devDependencies.typescript, /^7\.\d+\.\d+$/, "Native compiler pin: " + project);
       compilerPins.add(pkg.devDependencies.typescript);
+      verifyCompilerConfiguration(source.json(project + "/tsconfig.json"), project + "/tsconfig.json");
       expected.set(project, pkg.name);
     }
     if (scope !== "packages")
