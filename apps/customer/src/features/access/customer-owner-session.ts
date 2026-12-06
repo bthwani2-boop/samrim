@@ -1,5 +1,6 @@
 import { DshPublicError } from "@bthwani/dsh";
-import { type BrowserIdentitySession, type createBrowserIdentitySession, createIdentityExpiryClock, IdentityClientError, identitySessionExpiryMilliseconds, isIdentityActorId, isIdentityPermissionDenied, isIdentitySessionContextLost, isIdentitySessionDenied, type VerifiedIdentitySession } from "@bthwani/identity";
+import { captureJsonRecord } from "@bthwani/http-json";
+import { type BrowserIdentitySession, type createBrowserIdentitySession, createIdentityExpiryClock, IdentityClientError, identitySessionExpiryMilliseconds, isIdentityPermissionDenied, isIdentitySessionContextLost, isIdentitySessionDenied, parseBrowserIdentitySession, parseVerifiedIdentitySession, type VerifiedIdentitySession } from "@bthwani/identity";
 import type { createCustomerNativeSession } from "./customer-native-session.ts";
 import { type OwnerOperationClock, runCustomerOwnerOperation } from "./owner-operation-lifetime.ts";
 
@@ -55,12 +56,21 @@ export async function readNativeCustomerAdmission(admission: Admission, signal: 
   });
   signal.throwIfAborted();
   if (!state.enabled) throw unavailable();
-  if (state.session?.role !== "customer" || state.session.familyId !== undefined || (actor !== undefined && actor !== state.session.actorId)) throw denied();
-  if (!isIdentityActorId(state.session.actorId)) throw unavailable();
-  const session: Readonly<VerifiedIdentitySession & { role: "customer"; familyId?: never }> = Object.freeze({ actorId: state.session.actorId, role: state.session.role,
-    sessionExpiresAt: state.session.sessionExpiresAt });
-  const expiresAt = requireLive(sessionExpiry(session), now);
-  return { session, expiresAt };
+  if (state.session === null) throw denied();
+  let receipt: VerifiedIdentitySession;
+  try { receipt = parseVerifiedIdentitySession(state.session); }
+  catch {
+    // Classify a rejected receipt without reading its getters or granting
+    // authority. Identity's original parser alone admits successful evidence.
+    const fields = captureJsonRecord(state.session, ["actorId", "role", "sessionExpiresAt"], ["familyId"]);
+    if (fields && Object.hasOwn(fields, "familyId")) throw denied();
+    const expiry = fields && identitySessionExpiryMilliseconds(fields.sessionExpiresAt);
+    if (typeof expiry === "number" && expiry <= now()) throw denied();
+    throw unavailable();
+  }
+  if (receipt.role !== "customer" || (actor !== undefined && actor !== receipt.actorId)) throw denied();
+  const session: Readonly<VerifiedIdentitySession & { role: "customer"; familyId?: never }> = Object.freeze({ ...receipt, role: "customer" });
+  return { session, expiresAt: requireLive(sessionExpiry(session), now) };
 }
 export function createNativeCustomerOwner(dependencies: NativeOwnerDependencies) {
   function verifySession(signal: AbortSignal, actor?: string) {
@@ -105,15 +115,16 @@ export async function readCustomerBrowserState(
   const expected = actor === undefined || familyId === undefined ? undefined : Object.freeze({ actorId: actor, familyId });
   const state = renew ? await identity.renew(signal, expected) : await identity.observe(signal, expected);
   signal.throwIfAborted();
-  const session = state.session;
-  if (session && expected && (session.actorId !== expected.actorId || session.familyId !== expected.familyId)) {
+  const deniedState = { enabled: state.enabled, renewalRequired: state.renewalRequired, session: null, expiresAt: null } as const;
+  if (!state.enabled || state.session === null) return deniedState;
+  let session: BrowserIdentitySession;
+  try { session = parseBrowserIdentitySession(state.session); }
+  catch { return deniedState; }
+  if (expected && (session.actorId !== expected.actorId || session.familyId !== expected.familyId)) {
     throw new IdentityClientError(409, "SESSION_CONTEXT_CHANGED");
   }
-  const expiresAt = session && identitySessionExpiryMilliseconds(session.sessionExpiresAt);
-  if (!state.enabled || session?.role !== "customer" || !isIdentityActorId(session.actorId) ||
-      expiresAt === null || expiresAt <= now()) {
-    return { enabled: state.enabled, renewalRequired: state.renewalRequired, session: null, expiresAt: null };
-  }
+  const expiresAt = identitySessionExpiryMilliseconds(session.sessionExpiresAt);
+  if (session.role !== "customer" || expiresAt === null || expiresAt <= now()) return deniedState;
   return { enabled: true, renewalRequired: state.renewalRequired, session, expiresAt };
 }
 

@@ -267,3 +267,25 @@ test("an unconfigured native owner cannot acquire credentials or dispatch commer
     withRead: async () => assert.fail("unconfigured owner acquired credentials") });
   await assert.rejects(owner.execute(signal(), actorId, false, async () => assert.fail("unconfigured owner dispatched")), { code: "OWNER_UNAVAILABLE" });
 });
+
+test("Customer owner receipts cannot smuggle fields or accessor-backed session authority", async t => {
+  clock(t);
+  let reads = 0;
+  const hidden = Object.defineProperty(proof(), "extra", { value: "synthetic", enumerable: false });
+  const accessor = { ...proof() };
+  Object.defineProperty(accessor, "actorId", { enumerable: true, get() { reads++; return actorId; } });
+  for (const session of [{ ...proof(), extra: true }, hidden, accessor]) {
+    const owner = native({ readAdmission: async () => ({ enabled: true, session }) });
+    await assert.rejects(owner.verifySession(signal(), actorId), { code: "OWNER_UNAVAILABLE" });
+  }
+  const valid = { ...proof(), familyId };
+  const browser = { configured: () => true, observe: async () => ({ enabled: true, renewalRequired: false, session: valid }) };
+  const admitted = await readCustomerBrowserState(browser, signal());
+  assert.notEqual(admitted.session, valid);
+  assert.ok(Object.isFrozen(admitted.session));
+  for (const session of [{ ...valid, familyId: "not-a-family" }, { ...valid, extra: true }, Object.defineProperty({ ...valid }, "actorId", { enumerable: true, get() { reads++; return actorId; } })]) {
+    const state = await readCustomerBrowserState({ ...browser, observe: async () => ({ enabled: true, renewalRequired: false, session }) }, signal());
+    assert.equal(state.session, null);
+  }
+  assert.equal(reads, 0);
+});
