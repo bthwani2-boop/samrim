@@ -519,3 +519,23 @@ test("entry cannot regain an expired grant after a wall clock rollback", async t
   h.owner.signOut(original);
   assert.equal(h.leaves.length, 0);
 });
+
+test("native DSH-denied session can only retire the verified actor, never request a new login", async t => {
+  const h = harness(t);
+  await h.answer({ ...recovery, session: approved().session });
+  const state = h.state();
+  assert.equal(state.admission.recoveryRequired, true);
+  assert.equal(state.admission.session.actorId, "captain-a");
+  h.owner.setPhone(state, "771234567");
+  h.owner.requestCode(state);
+  h.owner.verify(state);
+  assert.equal(h.codes.length, 0);
+  assert.equal(h.verifies.length, 0);
+  h.owner.signOut(state);
+  assert.equal(h.leaves.length, 1);
+  assert.deepEqual(h.leaves[0].args, ["captain-a"]);
+  h.leaves[0].resolve();
+  await settle();
+  await h.answer(guest);
+  assert.equal(h.state().admission.recoveryRequired, false);
+});

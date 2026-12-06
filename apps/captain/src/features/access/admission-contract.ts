@@ -1,4 +1,4 @@
-import type { CaptainStanding } from "@bthwani/dsh";
+import { type CaptainStanding, CaptainStandingError } from "@bthwani/dsh";
 import type { VerifiedIdentitySession } from "@bthwani/identity";
 
 export type CaptainAdmissionState = Readonly<{
@@ -21,4 +21,11 @@ export type CaptainAdmissionPort = Readonly<{
 }>;
 export function captainFamily(session: VerifiedIdentitySession | null, familyId?: string): CaptainFamily | undefined {
   return session && familyId !== undefined ? Object.freeze({ actorId: session.actorId, familyId }) : undefined;
+}
+
+// Only the definitive DSH refusal admits a logout-only Identity context.
+// Unavailable, ambiguous or malformed owner outcomes are not refusals.
+export function captainStandingDenied(error: unknown): boolean {
+  return error instanceof CaptainStandingError && error.status === 403 &&
+    ["CAPTAIN_NOT_ELIGIBLE", "FORBIDDEN"].includes(error.code);
 }

@@ -95,7 +95,7 @@ export function createCaptainEntryAccess(port: Port) {
     if (!value.enabled || !evidence) throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
     const { session, expiresAt } = evidence;
     if (value.recoveryRequired) {
-      if (value.familyId === undefined || value.standing !== undefined) throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
+      if (value.standing !== undefined) throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
       return { admission: Object.freeze({ ...value, session }), expiresAt };
     }
     if (!value.standingReady) throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");

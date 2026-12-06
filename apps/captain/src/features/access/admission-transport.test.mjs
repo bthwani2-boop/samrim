@@ -896,3 +896,28 @@ test("native owner reinitialization cannot regain a retired presentation receipt
   assert.equal(storageReads, 0);
   assert.equal(fetch.mock.callCount(), 0);
 });
+
+test("native DSH denial retains only verified actor-bound explicit recovery", async () => {
+  for (const code of ["CAPTAIN_NOT_ELIGIBLE", "FORBIDDEN"]) {
+    const h = fixture({ installed: true, standing() { throw new dsh.CaptainStandingError(403, code); } });
+    const observed = await h.read();
+    assert.deepEqual(observed, { enabled: true, standingReady: true, recoveryRequired: true, session });
+    assert.equal(h.count("revoke-refresh"), 0);
+    assert.equal(h.stored.get(accessKey), bearer);
+    await assert.rejects(h.verify(), { code: "SIGN_OUT_REQUIRED" });
+    await h.leave(observed.session.actorId);
+    assert.equal(h.count("revoke-refresh"), 1);
+    assert.equal(h.stored.size, 0);
+  }
+});
+
+test("native DSH refusal cannot publish recovery for a replacement or unverified identity", async () => {
+  for (const status of [401, 502, 503]) {
+    const h = fixture({ installed: true, standing() { throw new dsh.CaptainStandingError(status, "CAPTAIN_NOT_ELIGIBLE"); } });
+    await assert.rejects(h.read(), { status });
+    assert.equal(h.count("revoke-refresh"), 0);
+  }
+  const h = fixture({ installed: true, actor: "foreign", standing() { throw new dsh.CaptainStandingError(403, "CAPTAIN_NOT_ELIGIBLE"); } });
+  await assert.rejects(h.read(), { code: "OWNER_RESPONSE_STALE" });
+  assert.equal(h.count("revoke-refresh"), 0);
+});

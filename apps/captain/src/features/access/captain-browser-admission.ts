@@ -1,9 +1,9 @@
-import { browserDshOriginAdmitted, CaptainStandingError, readBrowserCaptainStanding } from "@bthwani/dsh";
+import { browserDshOriginAdmitted, readBrowserCaptainStanding } from "@bthwani/dsh";
 import {
   type BrowserIdentitySession, createBrowserIdentitySession, createIdentityExpiryClock, IdentityClientError,
   identitySessionExpiryMilliseconds, isIdentitySessionContextChanged, type VerifiedIdentitySession,
 } from "@bthwani/identity";
-import type { CaptainAdmissionPort, CaptainAdmissionState, CaptainFamily } from "./admission-contract.ts";
+import { type CaptainAdmissionPort, type CaptainAdmissionState, type CaptainFamily, captainStandingDenied } from "./admission-contract.ts";
 
 const unavailable = () => new IdentityClientError(503, "OWNER_UNAVAILABLE");
 const changed = () => new IdentityClientError(409, "CAPTAIN_CONTEXT_CHANGED");
@@ -50,8 +50,7 @@ export function createCaptainBrowserAdmission(identityOrigin: string, dshOrigin:
     } catch (error) {
       // DSH refusal cannot authorize a workspace. The SDK verifies the same
       // family after the refusal; keep only the context for explicit logout.
-      if (error instanceof CaptainStandingError && error.status === 403 &&
-        ["CAPTAIN_NOT_ELIGIBLE", "FORBIDDEN"].includes(error.code)) return logoutOnly(true);
+      if (captainStandingDenied(error)) return logoutOnly(true);
       throw error;
     }
   }

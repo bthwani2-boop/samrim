@@ -2,7 +2,7 @@ import type * as DshSdk from "@bthwani/dsh";
 import { type CaptainStanding, CaptainStandingError, captainStandingFrom } from "@bthwani/dsh";
 import type * as IdentitySdk from "@bthwani/identity";
 import { createIdentityExpiryClock, createNativeCredentialStorage, createNativeIdentitySettlement, IdentityClientError, isIdentityActorId, isIdentitySessionDenied, type NativeCredentialSnapshot, parseNativeIdentityBinding, sameNativeCredentialSnapshot } from "@bthwani/identity";
-import type { CaptainAdmissionState, CaptainVerifiedResult } from "./admission-contract.ts";
+import { type CaptainAdmissionState, type CaptainVerifiedResult, captainStandingDenied } from "./admission-contract.ts";
 import { type CaptainSessionView, captureCaptainSession } from "./captain-session.ts";
 
 type Binding = Readonly<{
@@ -146,9 +146,19 @@ export function createCaptainAdmission(binding: Binding) {
     if (!current || signal.aborted) return entryGuest(true);
     const settlement = settlementFor(current, signal);
     await settlement.requireCurrent();
-    const standing = await readApprovedCaptainStanding(dshOrigin, current.bearer, "captain", current.session.actorId, signal);
+    let outcome: { kind: "approved"; standing: CaptainStanding } | { kind: "denied" };
+    try {
+      outcome = { kind: "approved", standing: await readApprovedCaptainStanding(dshOrigin, current.bearer, "captain", current.session.actorId, signal) };
+    } catch (error) {
+      if (!captainStandingDenied(error)) throw error;
+      outcome = { kind: "denied" };
+    }
+    // The same installed Identity pair must still be current after either
+    // outcome. DSH denial can withdraw access, never retire credentials.
     const verified = await settlement.confirm();
-    return { enabled: true, standingReady: true, recoveryRequired: false, session: verified.session, standing };
+    return outcome.kind === "denied"
+      ? { enabled: true, standingReady: true, recoveryRequired: true, session: verified.session }
+      : { enabled: true, standingReady: true, recoveryRequired: false, session: verified.session, standing: outcome.standing };
   }
 
   async function requestCaptainPhoneCode(phone: string, signal: AbortSignal): Promise<string> {
