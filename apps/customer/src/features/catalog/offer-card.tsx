@@ -3,7 +3,7 @@ import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { Pressable, Text, View } from "react-native";
 import StoreShareButton from "../sharing/store-share-button";
 
-export default function ProductDetail({ offer, ownerOrigin, priceText, quantity, disabled, onAdjust }: Readonly<{
+export default function OfferCard({ offer, ownerOrigin, priceText, quantity, disabled, onAdjust }: Readonly<{
   offer: PublicOffer;
   ownerOrigin: string;
   priceText: string;

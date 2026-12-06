@@ -5,8 +5,9 @@ import * as React from "react";
 import { ActivityIndicator, Platform, Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { customerOwnerConfiguration } from "../access/owner-configuration";
+import StoreCartBar from "../cart/store-cart-bar";
 import { useStoreCart } from "../cart/use-store-cart";
-import StoreProducts, { StoreCartBar } from "../catalog/store-products";
+import StoreOffers from "../catalog/store-offers";
 import FavoriteStores from "../discovery/favorite-stores";
 import { createPublicPageAccess } from "../discovery/public-page";
 import { usePublicPage } from "../discovery/use-public-page";
@@ -88,6 +89,9 @@ function AdmittedStoreDetail({ id, fullPage, browse, linkedOffer }: RouteScope) 
     offersError: page.context ? page.error : undefined,
   };
   const cartSession = useStoreCart(visible.store?.id);
+  // A verified draft may be edited even while checkout is unavailable.
+  const canAdjustCart = cartSession.cart !== null && visible.store !== undefined &&
+    visible.store.orderabilityStatus !== "PAUSED" && visible.store.orderabilityStatus !== "CLOSED_BY_SCHEDULE";
   const textStyle = { color: theme.color };
   const availability = visible.store ? describeStoreOrderability(visible.store) : undefined;
   const more = () => owner.more(page);
@@ -100,8 +104,10 @@ function AdmittedStoreDetail({ id, fullPage, browse, linkedOffer }: RouteScope) 
   };
   return (
     <StoreDetailFrame id={id} fullPage={fullPage} browse={browse} linkedOffer={linkedOffer}
-      footer={visible.store ? <StoreCartBar storeId={id} session={cartSession} fullPage={fullPage}
-        offer={linkedOffer} browse={browseParams} /> : null}>
+      footer={visible.store ? <StoreCartBar storeId={id} session={cartSession} loginHref={{ pathname: "/login", params: {
+        ...browseParams, returnTo: fullPage ? "/storefront/[storeId]" : "/store/[id]", storeId: id,
+        ...(linkedOffer === undefined ? {} : { offer: linkedOffer }),
+      } }} /> : null}>
         {!visible.error && linkedOffer === undefined ? <View style={{ flexDirection: "row", gap: 8, flexWrap: "wrap" }}>
           <TextInput testID="offers-search" accessibilityLabel="البحث في عروض المتجر" placeholder="ابحث في عروض هذا المتجر"
             placeholderTextColor={theme.colorSecondary} value={draft} returnKeyType="search"
@@ -157,7 +163,8 @@ function AdmittedStoreDetail({ id, fullPage, browse, linkedOffer }: RouteScope) 
               <Text style={{ color: theme.interactiveText, textAlign: "center" }}>إعادة تحميل العروض</Text>
             </Pressable>
           </View> : null}
-          <StoreProducts store={visible.store} offers={visible.offers} session={cartSession} ownerOrigin={api} />
+          <StoreOffers offers={visible.offers} ownerOrigin={api} cartLines={cartSession.cart?.lines ?? []}
+            adjustmentDisabled={cartSession.busy || cartSession.pending} onAdjust={canAdjustCart ? cartSession.adjust : undefined} />
           {visible.cursor && !visible.offersError ? <Pressable accessibilityRole="button" accessibilityLabel="عرض المزيد من عروض المتجر" onPress={more} disabled={visible.more}
             style={{ padding: 14, borderWidth: 1, borderColor: theme.borderColor, borderRadius: 10 }}>
             <Text style={{ color: theme.interactiveText, textAlign: "center" }}>{visible.more ? "جارٍ التحميل" : "عرض المزيد"}</Text>
