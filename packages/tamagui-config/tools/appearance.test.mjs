@@ -710,3 +710,117 @@ test("readback after an uncertain first write is a fallback, not a persistence r
     unmount();
   }
 });
+
+
+
+test("failed appearance admission retires the lease and permits a fresh mount", async () => {
+  for (const fault of ["subscribe", "sample", "apply"]) {
+    let failing = false;
+    let reads = 0;
+    const attemptedWrites = [];
+    const listeners = new Set();
+    const retained = [];
+    const appearance = {
+      getColorScheme() {
+        if (failing && fault === "sample") throw Error("sample failed");
+        return "dark";
+      },
+      addChangeListener(callback) {
+        if (failing && fault === "subscribe") throw Error("subscribe failed");
+        retained.push(callback);
+        listeners.add(callback);
+        return { remove() { listeners.delete(callback); } };
+      },
+      setColorScheme() {
+        if (failing && fault === "apply") {
+          assert.equal(controller.canSelectPreference(), false);
+          for (const listener of listeners) listener({ colorScheme: "dark" });
+          attemptedWrites.push(controller.setPreference("light"));
+          throw Error("apply failed");
+        }
+      },
+    };
+    const controller = createMobileAppearanceController({
+      storage: { getItem: async () => { reads++; return null; }, setItem: async () => {} },
+      key: "test.theme", appearance,
+    });
+    if (fault === "apply") {
+      const release = controller.mount();
+      await controller.restore();
+      release();
+    }
+    failing = true;
+    assert.throws(() => controller.mount(), new RegExp(`${fault} failed`));
+    for (const write of attemptedWrites) await assert.rejects(write, /not mounted/);
+    assert.equal(listeners.size, 0);
+    assert.equal(controller.canSelectPreference(), false);
+    await assert.rejects(controller.setPreference("light"), /not mounted/);
+    failing = false;
+    const release = controller.mount();
+    await controller.restore();
+    assert.equal(controller.getSnapshot().themeName, "dark");
+    assert.equal(controller.canSelectPreference(), true);
+    assert.equal(listeners.size, 1);
+    assert.equal(reads, 1);
+    for (const stale of retained.slice(0, -1)) stale({ colorScheme: "light" });
+    assert.equal(controller.getSnapshot().themeName, "dark");
+    release();
+    assert.equal(listeners.size, 0);
+  }
+});
+
+test("appearance samples current system facts only after listener admission", async () => {
+  for (const duringSample of [false, true]) {
+    let scheme = "light";
+    let listener;
+    const appearance = {
+      getColorScheme() {
+        if (duringSample && listener && scheme === "light") {
+          scheme = "dark";
+          listener({ colorScheme: "dark" });
+          return "light";
+        }
+        return scheme;
+      },
+      addChangeListener(callback) {
+        if (!duringSample) scheme = "dark";
+        listener = callback;
+        return { remove() { listener = undefined; } };
+      },
+    };
+    const controller = createMobileAppearanceController({ storage: noStorage, key: "test.theme", appearance });
+    const release = controller.mount();
+    await controller.restore();
+    assert.equal(controller.getSnapshot().themeName, "dark");
+    release();
+  }
+});
+
+test("appearance admission preserves failure and cleanup errors without retaining authority", () => {
+  let failing = false;
+  const retained = [];
+  const controller = createMobileAppearanceController({
+    storage: noStorage, key: "test.theme",
+    appearance: {
+      getColorScheme() {
+        if (failing) throw Error("sample failed");
+        return "light";
+      },
+      addChangeListener(callback) {
+        retained.push(callback);
+        return { remove() { if (failing) throw Error("cleanup failed"); } };
+      },
+    },
+  });
+  failing = true;
+  assert.throws(() => controller.mount(), error => {
+    assert.ok(error instanceof AggregateError);
+    assert.deepEqual(error.errors.map(cause => cause.message), ["sample failed", "cleanup failed"]);
+    return true;
+  });
+  failing = false;
+  const release = controller.mount();
+  retained[0]({ colorScheme: "dark" });
+  assert.equal(controller.getSnapshot().themeName, "light");
+  release();
+});
