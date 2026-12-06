@@ -72,6 +72,39 @@ test("owner actor schemas share the same Unicode contract and references", () =>
   assert.deepEqual(schemas[0], schemas[2]);
 });
 
+test("Identity access, refresh and owner-grant expiry share the producer's exact wire profile", () => {
+  const folder = path.join(root, "services", "identity", "contracts", "openapi");
+  const entry = YAML.parse(readFileSync(path.join(folder, "identity.openapi.yaml"), "utf8"));
+  const schema = entry.components.schemas.IdentityCredentialExpiry;
+  assert.equal(schema.type, "string");
+  assert.equal(schema.format, "date-time");
+  const pattern = new RegExp(schema.pattern, "u");
+  for (const stamp of ["2099-01-01T00:00:00Z", "2099-01-01T00:00:00.123456789Z", "2099-01-01T03:00:00+03:00", "2099-01-01T00:00:00.1-03:30"]) {
+    assert.equal(pattern.exec(stamp)?.[0], stamp);
+  }
+  for (const stamp of ["2099-01-01T0:00:00Z", "2099-01-01T24:00:00Z", "2099-01-01T00:00:60Z", "2099-01-01T00:00:00,1Z", "2099-01-01T00:00:00.1234567890Z", "2099-01-01T00:00:00+24:00", "2099-01-01T00:00:00+00:60", "2099-01-01T00:00:00z", "2099-01-01T00:00:00Z\n"]) {
+    assert.notEqual(pattern.exec(stamp)?.[0], stamp);
+  }
+  const documents = [["identity.openapi.yaml", entry], ...readdirSync(path.join(folder, "paths")).filter(name => name.endsWith(".yaml")).map(name =>
+    ["paths/" + name, YAML.parse(readFileSync(path.join(folder, "paths", name), "utf8"))])];
+  let count = 0;
+  for (const [name, doc] of documents) {
+    const expected = (name.startsWith("paths/") ? "../identity.openapi.yaml" : "") + "#/components/schemas/IdentityCredentialExpiry";
+    const visit = value => {
+      if (!value || typeof value !== "object") return;
+      for (const [key, child] of Object.entries(value)) {
+        if (["sessionExpiresAt", "refreshExpiresAt", "expiresAt"].includes(key)) {
+          assert.deepEqual(child, { $ref: expected }, name + " " + key);
+          count++;
+        }
+        visit(child);
+      }
+    };
+    visit(doc);
+  }
+  assert.equal(count, 8);
+});
+
 test("DSH employee Store paths use the canonical PublicId schema", () => {
   const folder = path.join(root, "services", "dsh", "contracts", "openapi");
   const entry = YAML.parse(readFileSync(path.join(folder, "dsh.openapi.yaml"), "utf8"));

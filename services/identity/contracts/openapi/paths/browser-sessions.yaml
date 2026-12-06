@@ -21,7 +21,7 @@ paths:
                 required: [grant, expiresAt]
                 properties:
                   grant: {type: string, pattern: '^[A-Za-z0-9_-]{90}[AEIMQUYcgkosw048]$'}
-                  expiresAt: {type: string, format: date-time}
+                  expiresAt: {$ref: '../identity.openapi.yaml#/components/schemas/IdentityCredentialExpiry'}
         '400':
           description: Malformed credentials, session context, operation or request envelope.
           headers:

@@ -326,7 +326,7 @@ func TestLoopbackOwnerConfigurationRequiresCanonicalPort(t *testing.T) {
 }
 
 func TestIdentitySessionPrecisionMatchesOwnerReceipt(t *testing.T) {
-	for _, tc := range []struct {
+	cases := []struct {
 		stamp string
 		valid bool
 	}{
@@ -334,7 +334,18 @@ func TestIdentitySessionPrecisionMatchesOwnerReceipt(t *testing.T) {
 		{"2099-01-01T03:00:00.123456789+03:00", true},
 		{"2099-01-01T00:00:00.1234567891Z", false},
 		{"2099-01-01T00:00:00.1234567890Z", false},
-	} {
+		{"2099-01-01T00:00:00,1234567891Z", false},
+		{"2099-01-01T00:00:00,1Z", false},
+		{"2099-01-01T0:00:00Z", false},
+		{"2099-01-01T00:00:00+24:00", false},
+		{"2099-01-01T00:00:00+00:60", false},
+		{"2099-02-29T00:00:00Z", false},
+		{"2099-01-01T24:00:00Z", false},
+		{"2099-01-01T00:00:60Z", false},
+		{"2099-01-01T00:00:00.1-03:30", true},
+		{"2099-01-01T00:00:00Z", true},
+	}
+	for _, tc := range cases {
 		t.Run(tc.stamp, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Cache-Control", "no-store")
@@ -349,7 +360,8 @@ func TestIdentitySessionPrecisionMatchesOwnerReceipt(t *testing.T) {
 			for _, token := range []string{strings.Repeat("A", 43), strings.Repeat("A", 91)} {
 				actor, status := reader.readOperation(t.Context(), "Bearer "+token, "customer", "getCurrentCustomerWalletBalance")
 				if tc.valid {
-					if status != 200 || actor.ActorID != "actor-a" {
+					expected, parseErr := time.Parse(time.RFC3339Nano, tc.stamp)
+					if parseErr != nil || status != 200 || actor.ActorID != "actor-a" || !actor.Expires.Equal(expected) {
 						t.Fatalf("valid expiry rejected: %+v %d", actor, status)
 					}
 				} else if status != 503 || actor != (principal{}) {
@@ -364,8 +376,8 @@ func TestIdentitySessionPrecisionMatchesOwnerReceipt(t *testing.T) {
 		if stage == financeStage {
 			role = "operator"
 		}
-		for _, stamp := range []string{"2099-01-01T00:00:00.123456789Z", "2099-01-01T00:00:00.1234567891Z"} {
-			t.Run(string(op)+"/"+stamp, func(t *testing.T) {
+		for _, tc := range cases {
+			t.Run(string(op)+"/"+tc.stamp, func(t *testing.T) {
 				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					w.Header().Set("Cache-Control", "no-store")
 					w.Header().Set("Content-Type", "application/json")
@@ -373,7 +385,7 @@ func TestIdentitySessionPrecisionMatchesOwnerReceipt(t *testing.T) {
 					if stage == financeStage {
 						extra = `,"permission":"finance"`
 					}
-					fmt.Fprintf(w, `{"actorId":"actor-a","role":%q,"sessionExpiresAt":%q,"standingGrant":%q%s}`, role, stamp, base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{8}, 68)), extra)
+					fmt.Fprintf(w, `{"actorId":"actor-a","role":%q,"sessionExpiresAt":%q,"standingGrant":%q%s}`, role, tc.stamp, base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{8}, 68)), extra)
 				}))
 				defer server.Close()
 				reader, err := newIdentityReader(server.URL, false)
@@ -381,11 +393,11 @@ func TestIdentitySessionPrecisionMatchesOwnerReceipt(t *testing.T) {
 					t.Fatal(err)
 				}
 				actor, standing, status := reader.agreementPrincipal(t.Context(), "Bearer "+strings.Repeat("A", 91), op)
-				if strings.Contains(stamp, "7891") {
+				if !tc.valid {
 					if status != 503 || actor != (principal{}) || standing != "" {
 						t.Fatalf("invalid agreement evidence: %+v %d", actor, status)
 					}
-				} else if status != 200 || actor.ActorID != "actor-a" || standing == "" {
+				} else if expected, parseErr := time.Parse(time.RFC3339Nano, tc.stamp); parseErr != nil || status != 200 || actor.ActorID != "actor-a" || standing == "" || !actor.Expires.Equal(expected) {
 					t.Fatalf("valid agreement evidence rejected: %+v %d", actor, status)
 				}
 			})

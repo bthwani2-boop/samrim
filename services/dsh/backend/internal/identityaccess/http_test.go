@@ -483,6 +483,16 @@ func TestIdentitySessionPrecisionMatchesOwnerReceipt(t *testing.T) {
 		{"2099-01-01T03:00:00.123456789+03:00", true},
 		{"2099-01-01T00:00:00.1234567891Z", false},
 		{"2099-01-01T00:00:00.1234567890Z", false},
+		{"2099-01-01T00:00:00,1234567891Z", false},
+		{"2099-01-01T00:00:00,1Z", false},
+		{"2099-01-01T0:00:00Z", false},
+		{"2099-01-01T00:00:00+24:00", false},
+		{"2099-01-01T00:00:00+00:60", false},
+		{"2099-02-29T00:00:00Z", false},
+		{"2099-01-01T24:00:00Z", false},
+		{"2099-01-01T00:00:60Z", false},
+		{"2099-01-01T00:00:00.1-03:30", true},
+		{"2099-01-01T00:00:00Z", true},
 	} {
 		t.Run(tc.stamp, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

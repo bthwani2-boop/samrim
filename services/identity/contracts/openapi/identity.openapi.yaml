@@ -369,6 +369,11 @@ components:
       maxLength: 128
       pattern: '^[^\u0000-\u0020\u007f-\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000](?:[^\u0000-\u001f\u007f-\u009f]*[^\u0000-\u0020\u007f-\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000])?$'
       description: Opaque Identity-owned reference, valid Unicode encoded as 1-128 UTF-8 bytes (not characters), with no edge Unicode White_Space or C0/C1 control characters. Preserve exact value; no trimming or normalization. Owner and SDK enforce the byte limit and reject malformed Unicode.
+    IdentityCredentialExpiry:
+      type: string
+      format: date-time
+      pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](?:\.[0-9]{1,9})?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])$'
+      description: Identity-issued expiry instant in RFC 3339 with a valid Gregorian date, uppercase T and Z, explicit UTC or numeric offset, no leap-second representation, and at most nine fractional digits. Consumers must reject invalid calendar values and excess precision; millisecond clocks truncate, never extend, the observed expiry. This representation does not establish current authority.
     Principal:
       type: object
       additionalProperties: false
@@ -376,7 +381,7 @@ components:
       properties:
         actorId: { $ref: '#/components/schemas/IdentityActorId' }
         role: {type: string, enum: [customer, merchant, captain, operator]}
-        sessionExpiresAt: {type: string, format: date-time}
+        sessionExpiresAt: {$ref: '#/components/schemas/IdentityCredentialExpiry'}
     MerchantAgreementPrincipal:
       type: object
       additionalProperties: false
@@ -384,7 +389,7 @@ components:
       properties:
         actorId: {$ref: '#/components/schemas/IdentityActorId'}
         role: {type: string, const: merchant}
-        sessionExpiresAt: {type: string, format: date-time}
+        sessionExpiresAt: {$ref: '#/components/schemas/IdentityCredentialExpiry'}
         standingGrant: {type: string, pattern: '^[A-Za-z0-9_-]{90}[AEIMQUYcgkosw048]$'}
     FinanceAgreementPrincipal:
       type: object
@@ -393,7 +398,7 @@ components:
       properties:
         actorId: {$ref: '#/components/schemas/IdentityActorId'}
         role: {type: string, const: operator}
-        sessionExpiresAt: {type: string, format: date-time}
+        sessionExpiresAt: {$ref: '#/components/schemas/IdentityCredentialExpiry'}
         permission: {type: string, const: finance}
         standingGrant: {type: string, pattern: '^[A-Za-z0-9_-]{90}[AEIMQUYcgkosw048]$'}
     IssuedRoleSession:
@@ -402,23 +407,23 @@ components:
       required: [accessToken, sessionExpiresAt]
       properties:
         accessToken: {$ref: '#/components/schemas/Opaque256'}
-        sessionExpiresAt: {type: string, format: date-time}
+        sessionExpiresAt: {$ref: '#/components/schemas/IdentityCredentialExpiry'}
     PersistentGrant:
       type: object
       additionalProperties: false
       required: [refreshToken, refreshExpiresAt]
       properties:
         refreshToken: {$ref: '#/components/schemas/Opaque256'}
-        refreshExpiresAt: {type: string, format: date-time}
+        refreshExpiresAt: {$ref: '#/components/schemas/IdentityCredentialExpiry'}
     PersistentRotation:
       type: object
       additionalProperties: false
       required: [accessToken, sessionExpiresAt, refreshToken, refreshExpiresAt]
       properties:
         accessToken: {$ref: '#/components/schemas/Opaque256'}
-        sessionExpiresAt: {type: string, format: date-time}
+        sessionExpiresAt: {$ref: '#/components/schemas/IdentityCredentialExpiry'}
         refreshToken: {$ref: '#/components/schemas/Opaque256'}
-        refreshExpiresAt: {type: string, format: date-time}
+        refreshExpiresAt: {$ref: '#/components/schemas/IdentityCredentialExpiry'}
     Error:
       type: object
       additionalProperties: false
