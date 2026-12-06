@@ -31,7 +31,7 @@ type Transport = Readonly<{
   recover: (actor: string, command: { id: string; change: CustomerAddressChange } | undefined, signal: AbortSignal, familyId: string | undefined) => Promise<AddressRecovery>;
   randomUUID: () => string;
 }>;
-export const toAddressDraft = (a: CustomerAddress): AddressDraft => ({
+const toAddressDraft = (a: CustomerAddress): AddressDraft => ({
   id: a.id, expectedVersion: a.version, cityId: a.cityId, label: a.label, details: a.details,
   latitude: String(a.latitude), longitude: String(a.longitude),
 });
