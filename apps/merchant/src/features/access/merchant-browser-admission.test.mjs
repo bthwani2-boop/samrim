@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { createBrowserEmployees } from "@bthwani/dsh";
 import { createBrowserMerchantAgreement, WltReadError } from "@bthwani/wlt";
 import { readBrowserMerchantPublicLink } from "../stores/merchant-public-link-proof.ts";
+import { merchantBrowserOrigins } from "./browser-owner-configuration.ts";
 import { requireMerchantBrowserSession } from "./entry-access.ts";
 import { readBrowserAdmission, readBrowserStanding } from "./merchant-browser-admission.ts";
 
@@ -131,5 +132,37 @@ test("Merchant feature consumers call the original SDK, not a combined applicati
     assert.ok(source.includes(sdk+"("),file);
     assert.doesNotMatch(source,/merchant-owner-web|directMerchant(?:Agreement|Catalog|StoreProfile|Availability|Registration|Employees)/,file);
     assert.match(source,/requireMerchantBrowserSession\(/,file);
+  }
+});
+
+test("merchant financial topology denial belongs to the canonical SDK before any network effect", async t => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis,"location");
+  t.after(() => previous ? Object.defineProperty(globalThis,"location",previous) : Reflect.deleteProperty(globalThis,"location"));
+  let requests=0;
+  t.mock.method(globalThis,"fetch",async()=>{requests++;assert.fail("foreign owner dispatch");});
+  const actorId="merchant-a", storeId="store-a";
+  const session={actorId,role:"merchant",familyId:"11111111-1111-4111-a111-111111111111",sessionExpiresAt:new Date(Date.now()+60000).toISOString()};
+  const command={version:1,proposalOperationId:"proposal-001",operationId:"decision-001",decision:"ACCEPTED",reason:"accepted"};
+  const signal=()=>new AbortController().signal;
+  const {identity,wlt}=merchantBrowserOrigins();
+  for(const origin of ["http://customer.bthwani.localhost:8081","http://captain.bthwani.localhost:8083","http://localhost:13000","http://merchant.bthwani.localhost:8082/path","http://merchant.bthwani.localhost:0","https://merchant.bthwani.localhost:8082","http://foreign.invalid:8082"]){
+    Object.defineProperty(globalThis,"location",{configurable:true,value:{origin}});
+    const owner=createBrowserMerchantAgreement(identity,wlt,requireMerchantBrowserSession(actorId,session,()=>new WltReadError(401)));
+    await assert.rejects(owner.review(storeId,signal()),{status:503},origin);
+    await assert.rejects(owner.decide(storeId,command,signal(),()=>true),{outcome:"NOT_SENT"},origin);
+  }
+  Object.defineProperty(globalThis,"location",{configurable:true,value:{origin:"http://merchant.bthwani.localhost:8082"}});
+  for(const foreign of ["http://127.0.0.1:3213","http://dsh.bthwani.localhost:3212","http://wlt.bthwani.localhost:3213/path"]){
+    const owner=createBrowserMerchantAgreement(identity,foreign,requireMerchantBrowserSession(actorId,session,()=>new WltReadError(401)));
+    await assert.rejects(owner.review(storeId,signal()),{status:503},foreign);
+    await assert.rejects(owner.decide(storeId,command,signal(),()=>true),{outcome:"NOT_SENT"},foreign);
+  }
+  assert.equal(requests,0,"no Identity grant or financial owner request may be dispatched");
+  assert.equal(Object.hasOwn(merchantBrowserOrigins(),"surfaceAdmitted"),false);
+  const {readFile}=await import("node:fs/promises");
+  for(const file of ["../finance/commercial-agreement.tsx","../finance/commercial-agreement-decision.ts"]){
+    const source=await readFile(new URL(file,import.meta.url),"utf8");
+    assert.doesNotMatch(source,/surfaceAdmitted|globalThis\.location|merchant\.bthwani\.localhost/);
+    assert.match(source,/createBrowserMerchantAgreement\(identity, wlt,/);
   }
 });

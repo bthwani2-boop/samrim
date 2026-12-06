@@ -13,8 +13,7 @@ async function send(actorId: string, storeId: string, command: MerchantDecision,
   if (Platform.OS === "web") {
     let owner: ReturnType<typeof createBrowserMerchantAgreement>;
     try {
-      const { identity, wlt, surfaceAdmitted } = merchantBrowserOrigins();
-      if (!surfaceAdmitted) throw new WltReadError(401);
+      const { identity, wlt } = merchantBrowserOrigins();
       owner = createBrowserMerchantAgreement(identity, wlt, requireMerchantBrowserSession(actorId, session, () => new WltReadError(401)));
     } catch (failure) {
       if (failure instanceof WltReadError) throw new WltDecisionError("NOT_SENT", failure.status);

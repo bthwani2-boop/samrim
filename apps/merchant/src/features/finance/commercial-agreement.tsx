@@ -20,8 +20,7 @@ async function readMerchantCommercialAgreement(actorId: string, storeId: string,
   if (expiresAt === null || expiresAt <= Date.now()) throw new WltReadError(401);
   signal.throwIfAborted();
   if (Platform.OS === "web") {
-    const { identity, wlt, surfaceAdmitted } = merchantBrowserOrigins();
-    if (!surfaceAdmitted) throw new WltReadError(401);
+    const { identity, wlt } = merchantBrowserOrigins();
     return createBrowserMerchantAgreement(identity, wlt, requireMerchantBrowserSession(actorId, session, () => new WltReadError(401))).review(storeId, signal);
   }
   if (!merchantOwnerConfiguration.wltOrigin) throw new WltReadError(503);
