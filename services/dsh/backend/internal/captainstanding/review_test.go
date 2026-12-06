@@ -175,11 +175,11 @@ func TestOperatorCaptainReviewCanonicalCursorAndUnicodeOrder(t *testing.T) {
 		{ActorID: "\U0001f600", Status: Pending, Version: 1},
 	}
 	svc := NewService(id, &reviewRepository{items: items})
-	first, err := svc.ListForOperator(context.Background(), "operator", Pending, 2, "")
+	first, err := svc.listForOperator(context.Background(), "operator", Pending, 2, "", "")
 	if err != nil || len(first.Items) != 2 || first.Items[1] != items[1] || first.NextCursor == "" {
 		t.Fatalf("first page: %+v %v", first, err)
 	}
-	second, err := svc.ListForOperator(context.Background(), "operator", Pending, 2, first.NextCursor)
+	second, err := svc.listForOperator(context.Background(), "operator", Pending, 2, first.NextCursor, "")
 	if err != nil || len(second.Items) != 2 || second.Items[0] != items[2] || second.Items[1] != items[3] || second.NextCursor != "" {
 		t.Fatalf("second page: %+v %v", second, err)
 	}

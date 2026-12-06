@@ -57,13 +57,13 @@ func TestCaptainActorAdmissionAtEveryOwnerBoundary(t *testing.T) {
 			id := &fakeIdentity{actor: identityaccess.VerifiedActor{Subject: actorID, Role: identityaccess.CustomerRole}}
 			repo := &fakeStandingRepository{standing: Standing{ActorID: actorID, Status: Approved, Version: 1}}
 			svc := NewService(id, repo)
-			if _, err := svc.ReadSelf(t.Context(), "synthetic", identityaccess.CustomerRole); !errors.Is(err, ErrOwnerUnavailable) {
+			if _, err := svc.readSelf(t.Context(), "synthetic", identityaccess.CustomerRole, ""); !errors.Is(err, ErrOwnerUnavailable) {
 				t.Errorf("invalid identity actor admitted: %v", err)
 			}
 			id.actor = identityaccess.VerifiedActor{Subject: "operator-test", Role: identityaccess.OperatorRole}
 			id.allow = true
 			cmd := Change{ActorID: actorID, Status: Approved, ExpectedVersion: 1, OperationID: "operation-123", Reason: "review"}
-			if _, err := svc.Change(t.Context(), "synthetic", cmd); !errors.Is(err, ErrInvalidChange) || repo.changes != 0 {
+			if _, err := svc.change(t.Context(), "synthetic", cmd, ""); !errors.Is(err, ErrInvalidChange) || repo.changes != 0 {
 				t.Errorf("invalid target admitted: %v writes=%d", err, repo.changes)
 			}
 			cmd.ActingActorID = "operator-test"
@@ -87,7 +87,7 @@ func TestCaptainActorAdmissionAtEveryOwnerBoundary(t *testing.T) {
 	for _, actorID := range []string{"actor-a", "\ufeffa", strings.Repeat("ع", 64), strings.Repeat("😀", 32), "\ufffd"} {
 		id := &fakeIdentity{actor: identityaccess.VerifiedActor{Subject: actorID, Role: identityaccess.CaptainRole}}
 		repo := &fakeStandingRepository{standing: Standing{ActorID: actorID, Status: Approved, Version: 1}}
-		if _, err := NewService(id, repo).ReadSelf(t.Context(), "synthetic", identityaccess.CaptainRole); err != nil || !reviewActorID(actorID) {
+		if _, err := NewService(id, repo).readSelf(t.Context(), "synthetic", identityaccess.CaptainRole, ""); err != nil || !reviewActorID(actorID) {
 			t.Errorf("valid opaque actor %q rejected: %v", actorID, err)
 		}
 	}
@@ -151,7 +151,7 @@ func TestCaptainChangeConfirmsOnlyTheExpectedSuccessorVersion(t *testing.T) {
 		OperationID: "decision-123", Reason: "Verified standing"}
 	for _, version := range []int64{3, 5} {
 		repo := &fakeStandingRepository{changeReply: &Standing{ActorID: command.ActorID, Status: Approved, Version: version}}
-		if actual, err := NewService(identity, repo).Change(t.Context(), "opaque-owner-token", command); !errors.Is(err, ErrOwnerUnavailable) || actual != (Standing{}) {
+		if actual, err := NewService(identity, repo).change(t.Context(), "opaque-owner-token", command, ""); !errors.Is(err, ErrOwnerUnavailable) || actual != (Standing{}) {
 			t.Errorf("unexpected version %d escaped as a confirmed mutation: %+v, %v", version, actual, err)
 		}
 	}
@@ -161,25 +161,25 @@ func TestCaptainStandingSelfReadUsesCurrentIdentityAndDSHApproval(t *testing.T) 
 	repo := &fakeStandingRepository{standing: Standing{ActorID: "captain-17", Status: Approved, Version: 2}}
 	id := &fakeIdentity{actor: identityaccess.VerifiedActor{Subject: "captain-17", Role: identityaccess.CustomerRole}}
 	svc := NewService(id, repo)
-	got, err := svc.ReadSelf(context.Background(), "opaque-owner-token", identityaccess.CustomerRole)
+	got, err := svc.readSelf(context.Background(), "opaque-owner-token", identityaccess.CustomerRole, "")
 	if err != nil || got.ActorID != "captain-17" || got.Version != 2 || got.Status != Approved {
 		t.Fatalf("approved standing not read from owner: %+v, %v", got, err)
 	}
 	id.actor.Role = identityaccess.CaptainRole
-	if _, err = svc.ReadSelf(context.Background(), "opaque-owner-token", identityaccess.CustomerRole); !errors.Is(err, ErrForbidden) {
+	if _, err = svc.readSelf(context.Background(), "opaque-owner-token", identityaccess.CustomerRole, ""); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("wrong-role credential bypassed role boundary: %v", err)
 	}
 	repo.standing.Status = Suspended
-	if _, err = svc.ReadSelf(context.Background(), "opaque-owner-token", identityaccess.CaptainRole); !errors.Is(err, ErrNotEligible) {
+	if _, err = svc.readSelf(context.Background(), "opaque-owner-token", identityaccess.CaptainRole, ""); !errors.Is(err, ErrNotEligible) {
 		t.Fatalf("suspended Captain was admitted: %v", err)
 	}
 	repo.standing.Status = Approved
 	repo.standing.ActorID = "another-actor"
-	if _, err = svc.ReadSelf(context.Background(), "opaque-owner-token", identityaccess.CaptainRole); !errors.Is(err, ErrOwnerUnavailable) {
+	if _, err = svc.readSelf(context.Background(), "opaque-owner-token", identityaccess.CaptainRole, ""); !errors.Is(err, ErrOwnerUnavailable) {
 		t.Fatalf("cross-actor DSH response accepted: %v", err)
 	}
 	id.err = identityaccess.ErrUnauthorized
-	if _, err = svc.ReadSelf(context.Background(), "opaque-owner-token", identityaccess.CaptainRole); !errors.Is(err, ErrUnauthorized) {
+	if _, err = svc.readSelf(context.Background(), "opaque-owner-token", identityaccess.CaptainRole, ""); !errors.Is(err, ErrUnauthorized) {
 		t.Fatalf("invalid Identity session accepted: %v", err)
 	}
 }
@@ -189,20 +189,20 @@ func TestOnlyCurrentOperatorWithOperationsCanApproveStanding(t *testing.T) {
 	id := &fakeIdentity{actor: identityaccess.VerifiedActor{Subject: "operator-1", Role: identityaccess.OperatorRole}}
 	svc := NewService(id, repo)
 	cmd := Change{ActorID: "captain-17", Status: Approved, ExpectedVersion: 1, OperationID: "admit-000017", Reason: "reviewed identity and eligibility"}
-	if _, err := svc.Change(context.Background(), "operator-token", cmd); !errors.Is(err, ErrForbidden) || repo.changes != 0 {
+	if _, err := svc.change(context.Background(), "operator-token", cmd, ""); !errors.Is(err, ErrForbidden) || repo.changes != 0 {
 		t.Fatalf("role-only operator mutated DSH standing: %v, changes=%d", err, repo.changes)
 	}
 	id.allow = true
-	if got, err := svc.Change(context.Background(), "operator-token", cmd); err != nil || got.Version != 2 || got.Status != Approved || repo.changes != 1 {
+	if got, err := svc.change(context.Background(), "operator-token", cmd, ""); err != nil || got.Version != 2 || got.Status != Approved || repo.changes != 1 {
 		t.Fatalf("authorized standing mutation failed: %+v, %v", got, err)
 	}
 	id.actor.Role = identityaccess.MerchantRole
-	if _, err := svc.Change(context.Background(), "merchant-token", cmd); !errors.Is(err, ErrForbidden) || repo.changes != 1 {
+	if _, err := svc.change(context.Background(), "merchant-token", cmd, ""); !errors.Is(err, ErrForbidden) || repo.changes != 1 {
 		t.Fatalf("merchant changed Captain standing: %v, changes=%d", err, repo.changes)
 	}
 	id.actor.Role = identityaccess.OperatorRole
 	cmd.ActorID = " "
-	if _, err := svc.Change(context.Background(), "operator-token", cmd); !errors.Is(err, ErrInvalidChange) || repo.changes != 1 {
+	if _, err := svc.change(context.Background(), "operator-token", cmd, ""); !errors.Is(err, ErrInvalidChange) || repo.changes != 1 {
 		t.Fatalf("invalid target mutated state: %v", err)
 	}
 }
@@ -215,7 +215,7 @@ func TestOperatorCannotApproveOwnCaptainStanding(t *testing.T) {
 		ActorID: "operator-self", Status: Approved, ExpectedVersion: 1,
 		OperationID: "self-approval-0001", Reason: "only separate actor may approve",
 	}
-	if _, err := svc.Change(context.Background(), "operator-token", cmd); !errors.Is(err, ErrForbidden) || repo.changes != 0 {
+	if _, err := svc.change(context.Background(), "operator-token", cmd, ""); !errors.Is(err, ErrForbidden) || repo.changes != 0 {
 		t.Fatalf("Operator approved own Captain standing: %v, writes=%d", err, repo.changes)
 	}
 	if id.permissions != 1 {
@@ -246,21 +246,21 @@ func TestVerifiedCustomerApplicationNeverSelfApprovesCaptainRole(t *testing.T) {
 	if err != nil || second != first {
 		t.Fatalf("retry must not duplicate or change current standing: %+v %v", second, err)
 	}
-	if _, err = svc.ReadSelf(context.Background(), "customer-token", identityaccess.CustomerRole); !errors.Is(err, ErrNotEligible) {
+	if _, err = svc.readSelf(context.Background(), "customer-token", identityaccess.CustomerRole, ""); !errors.Is(err, ErrNotEligible) {
 		t.Fatalf("pending applicant gained approved role eligibility: %v", err)
 	}
 	cmd := Change{ActorID: "captain-17", Status: Approved, ExpectedVersion: 1, OperationID: "approve-001", Reason: "independent background and identity review"}
-	if _, err = svc.Change(context.Background(), "customer-token", cmd); !errors.Is(err, ErrForbidden) || repo.changes != 0 {
+	if _, err = svc.change(context.Background(), "customer-token", cmd, ""); !errors.Is(err, ErrForbidden) || repo.changes != 0 {
 		t.Fatalf("applicant approved own standing: %v", err)
 	}
 	id.actor = identityaccess.VerifiedActor{Subject: "operator-1", Role: identityaccess.OperatorRole}
 	id.allow = true
-	result, err := svc.Change(context.Background(), "operator-token", cmd)
+	result, err := svc.change(context.Background(), "operator-token", cmd, "")
 	if err != nil || result.Status != Approved || result.Version != 2 {
 		t.Fatalf("authorized approval failed: %+v %v", result, err)
 	}
 	id.actor = identityaccess.VerifiedActor{Subject: "captain-17", Role: identityaccess.CustomerRole}
-	if read, err := svc.ReadSelf(context.Background(), "customer-token", identityaccess.CustomerRole); err != nil || read.Status != Approved {
+	if read, err := svc.readSelf(context.Background(), "customer-token", identityaccess.CustomerRole, ""); err != nil || read.Status != Approved {
 		t.Fatalf("approved applicant not readable at owner: %+v %v", read, err)
 	}
 }
@@ -358,7 +358,7 @@ func TestPrivateCaptainAuthorityMustSurviveOwnerOperation(t *testing.T) {
 				switch op.name {
 				case "standing", "eligibility":
 					var result Standing
-					result, err = svc.ReadSelf(t.Context(), "synthetic-bearer", identityaccess.ActorRole(strings.ToUpper(op.role)))
+					result, err = svc.readSelf(t.Context(), "synthetic-bearer", identityaccess.ActorRole(strings.ToUpper(op.role)), "")
 					disclosed = result != (Standing{})
 				case "application-read":
 					var result Standing
@@ -373,15 +373,15 @@ func TestPrivateCaptainAuthorityMustSurviveOwnerOperation(t *testing.T) {
 					}
 				case "review-list":
 					var result StandingPage
-					result, err = svc.ListForOperator(t.Context(), "synthetic-bearer", Approved, 20, "")
+					result, err = svc.listForOperator(t.Context(), "synthetic-bearer", Approved, 20, "", "")
 					disclosed = len(result.Items) != 0 || result.NextCursor != ""
 				case "review-detail":
 					var result Standing
-					result, err = svc.ReadForOperator(t.Context(), "synthetic-bearer", row.ActorID)
+					result, err = svc.readForOperator(t.Context(), "synthetic-bearer", row.ActorID, "")
 					disclosed = result != (Standing{})
 				case "review-change":
 					var result Standing
-					result, err = svc.Change(t.Context(), "synthetic-bearer", Change{ActorID: row.ActorID, Status: Suspended, ExpectedVersion: 1, OperationID: "decision-123", Reason: "owner test"})
+					result, err = svc.change(t.Context(), "synthetic-bearer", Change{ActorID: row.ActorID, Status: Suspended, ExpectedVersion: 1, OperationID: "decision-123", Reason: "owner test"}, "")
 					disclosed = result != (Standing{})
 					if repo.changes != 1 || repo.standing.Status != Suspended {
 						t.Fatal("decision owner result not retained")
@@ -423,7 +423,7 @@ func TestCaptainRevisionDomain(t *testing.T) {
 	id := &fakeIdentity{actor: identityaccess.VerifiedActor{Subject: "captain-test", Role: identityaccess.CaptainRole}}
 	for _, v := range []int64{0, max + 1, 9223372036854775807} {
 		repo := &fakeStandingRepository{standing: Standing{ActorID: "captain-test", Status: Approved, Version: v}}
-		if _, err := NewService(id, repo).ReadSelf(t.Context(), "opaque", identityaccess.CaptainRole); !errors.Is(err, ErrOwnerUnavailable) {
+		if _, err := NewService(id, repo).readSelf(t.Context(), "opaque", identityaccess.CaptainRole, ""); !errors.Is(err, ErrOwnerUnavailable) {
 			t.Errorf("unrepresentable standing %d: %v", v, err)
 		}
 	}
@@ -432,7 +432,7 @@ func TestCaptainRevisionDomain(t *testing.T) {
 	for _, v := range []int64{0, max, max + 1, 9223372036854775807} {
 		repo := &fakeStandingRepository{}
 		cmd := Change{ActorID: "captain-test", Status: Revoked, ExpectedVersion: v, OperationID: "operation-1234", Reason: "synthetic review"}
-		if _, err := NewService(id, repo).Change(t.Context(), "opaque", cmd); !errors.Is(err, ErrInvalidChange) || repo.changes != 0 {
+		if _, err := NewService(id, repo).change(t.Context(), "opaque", cmd, ""); !errors.Is(err, ErrInvalidChange) || repo.changes != 0 {
 			t.Errorf("inadmissible expected version %d reached repository: %v / %d", v, err, repo.changes)
 		}
 		cmd.ActingActorID = id.actor.Subject
@@ -442,7 +442,7 @@ func TestCaptainRevisionDomain(t *testing.T) {
 	}
 	// Keep exact last-version revocation and replay representable.
 	cmd := Change{ActorID: "captain-test", Status: Revoked, ExpectedVersion: max - 1, OperationID: "operation-1234", Reason: "synthetic review"}
-	if got, err := NewService(id, &fakeStandingRepository{}).Change(t.Context(), "opaque", cmd); err != nil || got.Version != max {
+	if got, err := NewService(id, &fakeStandingRepository{}).change(t.Context(), "opaque", cmd, ""); err != nil || got.Version != max {
 		t.Errorf("last exact successor unavailable: %+v %v", got, err)
 	}
 }

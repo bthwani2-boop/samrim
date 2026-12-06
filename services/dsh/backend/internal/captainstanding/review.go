@@ -74,10 +74,6 @@ func parseReviewQuery(raw string) (Status, int, string, error) {
 	}
 	return status, limit, cursor, nil
 }
-func (s *Service) ListForOperator(ctx context.Context, bearer string, status Status, limit int, cursor string) (StandingPage, error) {
-	return s.listForOperator(ctx, bearer, status, limit, cursor, "")
-}
-
 func (s *Service) listForOperator(ctx context.Context, bearer string, status Status, limit int, cursor, operation string) (StandingPage, error) {
 	if s == nil || s.repo == nil {
 		return StandingPage{}, ErrOwnerUnavailable
@@ -116,10 +112,6 @@ func (s *Service) listForOperator(ctx context.Context, bearer string, status Sta
 		page.NextCursor = base64.RawURLEncoding.EncodeToString([]byte(string(status) + "\n" + page.Items[limit-1].ActorID))
 	}
 	return page, nil
-}
-
-func (s *Service) ReadForOperator(ctx context.Context, bearer, actorID string) (Standing, error) {
-	return s.readForOperator(ctx, bearer, actorID, "")
 }
 
 func (s *Service) readForOperator(ctx context.Context, bearer, actorID, operation string) (Standing, error) {

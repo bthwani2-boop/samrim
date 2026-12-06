@@ -63,41 +63,41 @@ func TestCaptainStandingRealPostgresOwnerLifecycle(t *testing.T) {
 	if err != nil || again != pending {
 		t.Fatalf("application replay: %+v %v", again, err)
 	}
-	if _, err = svc.ReadSelf(ctx, "verified-customer-opaque", identityaccess.CustomerRole); !errors.Is(err, ErrNotEligible) {
+	if _, err = svc.readSelf(ctx, "verified-customer-opaque", identityaccess.CustomerRole, ""); !errors.Is(err, ErrNotEligible) {
 		t.Fatalf("pending Captain got privilege: %v", err)
 	}
 	identity.actor = identityaccess.VerifiedActor{Subject: "operations-reviewer-s02", Role: identityaccess.OperatorRole}
 	approve := Change{ActorID: pending.ActorID, Status: Approved, ExpectedVersion: 1,
 		OperationID: "captain-approve-001", Reason: "synthetic reviewed onboarding"}
-	if _, err = svc.Change(ctx, "operator-opaque", approve); !errors.Is(err, ErrForbidden) {
+	if _, err = svc.change(ctx, "operator-opaque", approve, ""); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("operator role without operations permission approved: %v", err)
 	}
 	identity.allow = true
-	approved, err := svc.Change(ctx, "operator-opaque", approve)
+	approved, err := svc.change(ctx, "operator-opaque", approve, "")
 	if err != nil || approved.Status != Approved || approved.Version != 2 {
 		t.Fatalf("review: %+v %v", approved, err)
 	}
-	replay, err := svc.Change(ctx, "operator-opaque", approve)
+	replay, err := svc.change(ctx, "operator-opaque", approve, "")
 	if err != nil || replay != approved {
 		t.Fatalf("approval idempotent replay: %+v %v", replay, err)
 	}
 	changed := approve
 	changed.Reason = "conflicting operator request"
-	if _, err = svc.Change(ctx, "operator-opaque", changed); !errors.Is(err, ErrVersionConflict) {
+	if _, err = svc.change(ctx, "operator-opaque", changed, ""); !errors.Is(err, ErrVersionConflict) {
 		t.Fatalf("reused key with other payload accepted: %v", err)
 	}
 	suspend := Change{ActorID: pending.ActorID, Status: Suspended, ExpectedVersion: 2,
 		OperationID: "captain-suspend-001", Reason: "synthetic test suspension"}
-	stopped, err := svc.Change(ctx, "operator-opaque", suspend)
+	stopped, err := svc.change(ctx, "operator-opaque", suspend, "")
 	if err != nil || stopped.Status != Suspended || stopped.Version != 3 {
 		t.Fatalf("suspension: %+v %v", stopped, err)
 	}
-	oldReplay, err := svc.Change(ctx, "operator-opaque", approve)
+	oldReplay, err := svc.change(ctx, "operator-opaque", approve, "")
 	if err != nil || oldReplay != approved {
 		t.Fatalf("old replay returned newer status: %+v %v", oldReplay, err)
 	}
 	identity.actor = identityaccess.VerifiedActor{Subject: pending.ActorID, Role: identityaccess.CaptainRole}
-	if _, err = svc.ReadSelf(ctx, "captain-role-opaque", identityaccess.CaptainRole); !errors.Is(err, ErrNotEligible) {
+	if _, err = svc.readSelf(ctx, "captain-role-opaque", identityaccess.CaptainRole, ""); !errors.Is(err, ErrNotEligible) {
 		t.Fatalf("suspended captain still had DSH operational access: %v", err)
 	}
 	independent, e := sql.Open("postgres", dsn)
@@ -132,20 +132,20 @@ func TestCaptainStandingRealPostgresOwnerLifecycle(t *testing.T) {
 	restore := Change{ActorID: pending.ActorID, Status: Approved, ExpectedVersion: 3,
 		OperationID: "captain-restore-001", Reason: "synthetic suspension review completed"}
 	identity.allow = false
-	if _, err = svc.Change(ctx, "operator-opaque", restore); !errors.Is(err, ErrForbidden) {
+	if _, err = svc.change(ctx, "operator-opaque", restore, ""); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("operator without operations permission reinstated a Captain: %v", err)
 	}
 	identity.allow = true
 	stale := restore
 	stale.ExpectedVersion = 2
-	if _, err = svc.Change(ctx, "operator-opaque", stale); !errors.Is(err, ErrVersionConflict) {
+	if _, err = svc.change(ctx, "operator-opaque", stale, ""); !errors.Is(err, ErrVersionConflict) {
 		t.Fatalf("stale reinstatement accepted: %v", err)
 	}
-	restored, err := svc.Change(ctx, "operator-opaque", restore)
+	restored, err := svc.change(ctx, "operator-opaque", restore, "")
 	if err != nil || restored.Status != Approved || restored.Version != 4 {
 		t.Fatalf("reinstatement: %+v %v", restored, err)
 	}
-	if replay, err := svc.Change(ctx, "operator-opaque", restore); err != nil || replay != restored {
+	if replay, err := svc.change(ctx, "operator-opaque", restore, ""); err != nil || replay != restored {
 		t.Fatalf("reinstatement replay: %+v %v", replay, err)
 	}
 	if durable, err := independentRepo.Read(ctx, pending.ActorID); err != nil || durable != restored {
@@ -161,12 +161,12 @@ func TestCaptainStandingRealPostgresOwnerLifecycle(t *testing.T) {
 	}
 	revoke := Change{ActorID: pending.ActorID, Status: Revoked, ExpectedVersion: 4,
 		OperationID: "captain-revoke-001", Reason: "synthetic terminal revocation"}
-	if _, err = svc.Change(ctx, "operator-opaque", revoke); err != nil {
+	if _, err = svc.change(ctx, "operator-opaque", revoke, ""); err != nil {
 		t.Fatalf("revocation after reinstatement: %v", err)
 	}
 	restore.ExpectedVersion = 5
 	restore.OperationID = "captain-restore-002"
-	if _, err = svc.Change(ctx, "operator-opaque", restore); !errors.Is(err, ErrVersionConflict) {
+	if _, err = svc.change(ctx, "operator-opaque", restore, ""); !errors.Is(err, ErrVersionConflict) {
 		t.Fatalf("revoked Captain could be reinstated: %v", err)
 	}
 
@@ -182,23 +182,23 @@ func TestCaptainStandingRealPostgresOwnerLifecycle(t *testing.T) {
 			}
 		}
 		command := Change{ActorID: subject, Status: Suspended, ExpectedVersion: max - 2, OperationID: "boundary-suspend-01", Reason: "synthetic safety transition"}
-		got, e := svc.Change(ctx, "operator-opaque", command)
+		got, e := svc.change(ctx, "operator-opaque", command, "")
 		if e != nil || got.Version != max-1 || got.Status != Suspended {
 			t.Fatalf("final suspension: %+v %v", got, e)
 		}
 		command.Status = Approved
 		command.ExpectedVersion = max - 1
 		command.OperationID = "boundary-restore-01"
-		if _, e = svc.Change(ctx, "operator-opaque", command); !errors.Is(e, ErrInvalidChange) {
+		if _, e = svc.change(ctx, "operator-opaque", command, ""); !errors.Is(e, ErrInvalidChange) {
 			t.Fatalf("unsafe restoration admitted: %v", e)
 		}
 		command.Status = Revoked
 		command.OperationID = "boundary-revoke-01"
-		got, e = svc.Change(ctx, "operator-opaque", command)
+		got, e = svc.change(ctx, "operator-opaque", command, "")
 		if e != nil || got.Version != max || got.Status != Revoked {
 			t.Fatalf("final revocation: %+v %v", got, e)
 		}
-		replay, e := svc.Change(ctx, "operator-opaque", command)
+		replay, e := svc.change(ctx, "operator-opaque", command, "")
 		if e != nil || replay != got {
 			t.Fatalf("last revision replay: %+v %v", replay, e)
 		}
@@ -354,7 +354,7 @@ func TestCaptainStandingRealPostgresOwnerLifecycle(t *testing.T) {
 	}
 	cursor := ""
 	for offset := 0; offset < len(ordered); {
-		page, err := svc.ListForOperator(ctx, "operator-opaque", Pending, 2, cursor)
+		page, err := svc.listForOperator(ctx, "operator-opaque", Pending, 2, cursor, "")
 		if err != nil || len(page.Items) == 0 || len(page.Items) > 2 {
 			t.Fatalf("keyset owner page: %+v %v", page, err)
 		}

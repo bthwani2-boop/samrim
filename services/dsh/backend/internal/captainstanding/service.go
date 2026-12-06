@@ -221,9 +221,6 @@ func applicationStanding(standing Standing, actorID string) (Standing, error) {
 
 // ReadSelf uses current Identity authentication and current DSH standing,
 // followed by a fresh Identity check bound to the same actor and role.
-func (s *Service) ReadSelf(ctx context.Context, bearer string, requiredRole identityaccess.ActorRole) (Standing, error) {
-	return s.readSelf(ctx, bearer, requiredRole, "")
-}
 func (s *Service) readSelf(ctx context.Context, bearer string, requiredRole identityaccess.ActorRole, operation string) (Standing, error) {
 	if s == nil || s.repo == nil {
 		return Standing{}, ErrOwnerUnavailable
@@ -253,10 +250,6 @@ func (s *Service) readSelf(ctx context.Context, bearer string, requiredRole iden
 
 // Change requires current Operations authority and a distinct approving actor.
 // The repository owns the immutable decision, replay record and audit.
-func (s *Service) Change(ctx context.Context, bearer string, cmd Change) (Standing, error) {
-	return s.change(ctx, bearer, cmd, "")
-}
-
 func (s *Service) change(ctx context.Context, bearer string, cmd Change, operation string) (Standing, error) {
 	if s == nil || s.repo == nil {
 		return Standing{}, ErrOwnerUnavailable
