@@ -1,11 +1,12 @@
 "use client";
 
-import { createBrowserStoreAvailability, type StoreOperationalAvailability, type StoreOperationalChange } from "@bthwani/dsh";
+import { createBrowserStoreAvailability, type StoreOperationalAvailability, type StoreOperationalChange, validStoreOperationalChange } from "@bthwani/dsh";
 import type { BrowserIdentitySession } from "@bthwani/identity";
 import { Alert, Button, Form, Input, Space } from "antd";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { storeCommandRefusal } from "../command-recovery/store-command-refusal";
 import { operatorOwnerOrigins } from "../session/operator-topology";
-import { storePauseRecovery, storePauseRefusal } from "./store-pause-recovery";
+import { storePauseRecovery } from "./store-pause-recovery";
 
 type Props = Readonly<{ snapshot: StoreOperationalAvailability; session: BrowserIdentitySession }>;
 
@@ -20,7 +21,7 @@ export default function StorePauseForm({ snapshot, session }: Props) {
   const request = useRef<AbortController | null>(null);
   const recovery = useMemo(() => storePauseRecovery(session.actorId, snapshot.storeId), [session.actorId, snapshot.storeId]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     setRecoveryReady(false);
     try {
       const restored = recovery.read(window.sessionStorage);
@@ -33,10 +34,18 @@ export default function StorePauseForm({ snapshot, session }: Props) {
     return () => { request.current?.abort(); request.current = null; };
   }, [recovery]);
 
-  const paused = Boolean(snapshot.pausedUntil && Date.parse(snapshot.pausedUntil) > Date.now());
+  // The action displayed for this owner revision must not silently reverse
+  // when the clock advances during editing.
+  const [paused] = useState(() => Boolean(snapshot.pausedUntil && Date.parse(snapshot.pausedUntil) > Date.now()));
   const duration = minutes.replace(/[٠-٩۰-۹]/g, digit => String(digit.charCodeAt(0) & 15));
   const durationReady = /^\d{1,6}$/.test(duration) && Number(duration) > 0;
-  const canSave = recoveryReady && !busy && !reviewRequired && Boolean(pending || (reason.trim() && (paused || durationReady)));
+  const draft = snapshot.weekly !== null && (paused || durationReady) ? {
+    operationId: "availability-draft", expectedVersion: snapshot.version,
+    weekly: snapshot.weekly, preparationMinutes: snapshot.preparationMinutes,
+    pausedUntil: paused ? null : new Date(Date.now() + Number(duration) * 60000).toISOString(),
+    reason,
+  } : null;
+  const canSave = recoveryReady && !busy && !reviewRequired && (pending !== null || validStoreOperationalChange(draft));
   const locked = !recoveryReady || busy || pending !== null || reviewRequired;
 
   async function save() {
@@ -44,14 +53,12 @@ export default function StorePauseForm({ snapshot, session }: Props) {
     const recovering = pending !== null;
     let command: StoreOperationalChange;
     try {
-      command = recovery.retain(window.sessionStorage, pending ?? {
-        operationId: crypto.randomUUID(),
-        expectedVersion: snapshot.version,
-        weekly: snapshot.weekly,
-        preparationMinutes: snapshot.preparationMinutes,
+      const proposed = pending ?? (draft ? {
+        ...draft, operationId: crypto.randomUUID(),
         pausedUntil: paused ? null : new Date(Date.now() + Number(duration) * 60000).toISOString(),
-        reason: reason.trim(),
-      });
+      } : null);
+      if (!validStoreOperationalChange(proposed)) return;
+      command = recovery.retain(window.sessionStorage, proposed);
     } catch {
       setNotice("تعذر حفظ الأمر الأصلي في جلسة المتصفح. لم يُرسل التغيير.");
       return;
@@ -76,7 +83,7 @@ export default function StorePauseForm({ snapshot, session }: Props) {
       window.location.reload();
     } catch (error) {
       if (request.current !== controller || controller.signal.aborted) return;
-      const refusal = current() ? storePauseRefusal(error) : "unknown";
+      const refusal = current() ? storeCommandRefusal(error, signal) : "unknown";
       if (!recovering && refusal !== "unknown") {
         try { recovery.clear(window.sessionStorage, command); setPending(null); }
         catch { setNotice("تعذر تسوية الأمر المحفوظ. احتفظ بالأمر الأصلي."); return; }

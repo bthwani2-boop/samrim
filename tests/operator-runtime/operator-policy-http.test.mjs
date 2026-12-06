@@ -290,7 +290,11 @@ test("Operator Store pause and resume are owner-versioned and reconcile the orig
     await form.waitFor();
     const minutes=page.locator("#store-pause-minutes"),reason=page.locator("#store-pause-reason"),save=form.locator('button[type="submit"]');
     assert.equal(await save.isDisabled(),true);
-    await minutes.fill("15");await reason.fill("Synthetic temporary pause");
+    await minutes.fill("15");await reason.fill("\u0085");
+    assert.equal(await save.isDisabled(),true,"owner rejects whitespace-only pause reason");
+    await reason.fill("\uFEFF");
+    assert.equal(await save.isDisabled(),false,"owner accepts non-whitespace U+FEFF");
+    await reason.fill("Synthetic temporary pause");
     lose=true;await save.click();
     await eventually(()=>availability.version===2,"pause did not dispatch");
     await eventually(async()=>await minutes.isDisabled()&&!(await save.isDisabled()),"lost receipt did not lock the draft");

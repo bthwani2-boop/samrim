@@ -6,6 +6,7 @@ import type { BrowserIdentitySession } from "@bthwani/identity";
 import { Alert, Button, Card, Checkbox, Form, Input, InputNumber, Select, Space } from "antd";
 import Link from "next/link";
 import { useLayoutEffect, useRef, useState } from "react";
+import { storeCommandRefusal } from "../command-recovery/store-command-refusal.ts";
 import { operatorOwnerOrigins } from "../session/operator-topology.ts";
 import { cityPolicyRecovery, type PendingCityPolicy, reconcileCityPolicy } from "./city-policy-command";
 import CityPolicyHistory from "./city-policy-history";
@@ -13,7 +14,6 @@ import DeliveryPolicyPreview from "./delivery-policy-preview";
 import FulfillmentPolicyEditor from "./fulfillment-policy-editor";
 import styles from "./policies-workspace.module.css";
 import type { PolicyCityDirectory } from "./policy-city-directory";
-import { policyRefusal } from "./policy-reconciliation.ts";
 import { type RegistrationOverview, readRegistrationOverview } from "./store-registration-command";
 
 
@@ -119,8 +119,8 @@ export default function PoliciesWorkspace({ session, directory }: Readonly<{
         pending ? Promise.resolve(null) : owner.delivery(city, controller.signal).then(result => result.value),
       ]);
       if (!isCurrent()) return;
-      if ((response.status === "rejected" && policyRefusal(response.reason, controller.signal) === "denied") ||
-          (radius.status === "rejected" && policyRefusal(radius.reason, controller.signal) === "denied")) {
+      if ((response.status === "rejected" && storeCommandRefusal(response.reason, controller.signal) === "denied") ||
+          (radius.status === "rejected" && storeCommandRefusal(radius.reason, controller.signal) === "denied")) {
         setRequiresRead(true);
         throw new Error("Identity لا يثبت صلاحية إدارة السياسات الحالية.");
       }

@@ -5,9 +5,10 @@ import { type CityDeliveryPolicy, type CityDeliveryPolicyChange, type CityDelive
 import type { BrowserIdentitySession } from "@bthwani/identity";
 import { Alert, Button, Input, InputNumber, Space, Typography } from "antd";
 import { useLayoutEffect, useRef, useState } from "react";
+import { storeCommandRefusal } from "../command-recovery/store-command-refusal.ts";
 import { operatorOwnerOrigins } from "../session/operator-topology.ts";
 import { deliveryPolicyRecovery } from "./delivery-policy-command.ts";
-import { policyLifetime, policyRefusal, reconcilePolicyReceipt } from "./policy-reconciliation.ts";
+import { policyLifetime, reconcilePolicyReceipt } from "./policy-reconciliation.ts";
 
 type Band = { draftId: string; upToMeters: number | null; ratePerKmMinor: number | null };
 
@@ -71,7 +72,7 @@ export default function DeliveryPolicyPreview({ policy, session, disabled, onDen
       setResult(value);
     } catch (error) {
       if (controller.signal.aborted || active.current !== controller) return;
-      const refusal = policyRefusal(error, signal);
+      const refusal = storeCommandRefusal(error, signal);
       if (refusal === "denied") { onDenied(); return; }
       if (refusal === "conflict") { setStale(true); setError("تغير إصدار السياسة. أعد قراءة السياسة الحالية."); return; }
       setError("تعذرت معاينة التعرفة من DSH.");

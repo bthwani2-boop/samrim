@@ -83,7 +83,7 @@ async function load({
           <p>سبب التعديل المسجل: {snapshot.reason}</p>
           <p>آخر تعديل بواسطة صاحب الصلاحية لدى المالك: <code dir="ltr">{snapshot.actingActorId}</code></p>
           {snapshot.weekly !== null ? (
-            <StorePauseForm key={JSON.stringify([access.actorId, snapshot.storeId, snapshot.version])}
+            <StorePauseForm key={JSON.stringify([access.actorId, access.familyId, snapshot.storeId, snapshot.version])}
               snapshot={snapshot} session={browserAccess.session} />
           ) : null}
         </section>

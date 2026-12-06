@@ -462,18 +462,24 @@ test("policy owner admits only unambiguous private response documents", async t 
 });
 
 test("policy presentation consumes definitive SDK failures without reinterpreting Identity conflicts",async()=>{
-  const {policyRefusal}=await import("../src/features/policies/policy-reconciliation.ts");
+  const {storeCommandRefusal}=await import("../src/features/command-recovery/store-command-refusal.ts");
   const {DshPublicError}=await import("@bthwani/dsh");
   const {IdentityClientError}=await import("@bthwani/identity");
   const signal=new AbortController().signal;
-  for(const [status,expected] of [[400,"rejected"],[401,"denied"],[403,"denied"],[409,"conflict"],[503,"unknown"]]){
-    assert.equal(policyRefusal(new DshPublicError(status,"owner admitted"),signal),expected);
+  for(const [status,code,expected] of [
+    [400,"INVALID_OPERATIONAL_CHANGE","rejected"], [400,"INVALID_STORE_REGISTRATION","rejected"],
+    [401,"UNAUTHENTICATED","denied"], [403,"STORE_OPERATION_FORBIDDEN","denied"],
+    [409,"OPERATIONAL_POLICY_VERSION_CONFLICT","conflict"], [409,"STORE_REGISTRATION_POLICY_CHANGED","conflict"],
+    [409,"IDEMPOTENCY_KEY_REUSED","unknown"], [409,"OTHER","unknown"], [400,"OTHER","unknown"],
+    [503,"OPERATION_RESULT_UNKNOWN","unknown"],
+  ]){
+    assert.equal(storeCommandRefusal(new DshPublicError(status,code),signal),expected);
   }
-  assert.equal(policyRefusal(new IdentityClientError(409,"SESSION_CONTEXT_CHANGED"),signal),"unknown");
-  assert.equal(policyRefusal(new IdentityClientError(401,"UNAUTHORIZED"),signal),"denied");
-  assert.equal(policyRefusal({status:409},signal),"unknown");
+  assert.equal(storeCommandRefusal(new IdentityClientError(409,"SESSION_CONTEXT_CHANGED"),signal),"unknown");
+  assert.equal(storeCommandRefusal(new IdentityClientError(401,"UNAUTHORIZED"),signal),"denied");
+  assert.equal(storeCommandRefusal({status:409},signal),"unknown");
   const cancelled=new AbortController();cancelled.abort();
-  assert.equal(policyRefusal(new DshPublicError(409,"OPERATIONAL_POLICY_VERSION_CONFLICT"),cancelled.signal),"unknown");
+  assert.equal(storeCommandRefusal(new DshPublicError(409,"OPERATIONAL_POLICY_VERSION_CONFLICT"),cancelled.signal),"unknown");
 });
 
 test("registration recovery normalizes invalid record admission through the shared JSON owner",async()=>{
