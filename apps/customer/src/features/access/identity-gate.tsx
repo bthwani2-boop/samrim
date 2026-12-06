@@ -1,5 +1,5 @@
 import { bindRouteForeground } from "@bthwani/device-readiness/route-foreground";
-import { IdentityClientError, identitySessionExpiryMilliseconds, normalizeYemeniMobile, type VerifiedIdentitySession } from "@bthwani/identity";
+import { IdentityClientError, identitySessionExpiryMilliseconds, isIdentityPhoneCode, normalizeYemeniMobile, type VerifiedIdentitySession } from "@bthwani/identity";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { Link, useFocusEffect, useLocalSearchParams } from "expo-router";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -164,7 +164,8 @@ export default function CustomerIdentityGate() {
     }
   });
   const verify = () => void run(async signal => {
-    const next = await verifyCustomerCode(ticket, code.trim(), signal);
+    if (!isIdentityPhoneCode(code)) return;
+    const next = await verifyCustomerCode(ticket, code, signal);
     if (signal.aborted || !foreground.current()) return;
     const expiry = identitySessionExpiryMilliseconds(next.sessionExpiresAt);
     if (next.role !== "customer" || expiry === null || expiry <= Date.now()) {
@@ -254,7 +255,7 @@ export default function CustomerIdentityGate() {
               <TextInput accessibilityLabel="رمز التحقق" value={code} onChangeText={setCode}
                 keyboardType="number-pad" autoComplete="one-time-code" editable={!busy} maxLength={6}
                 style={field} />
-              {button("تأكيد الهوية", verify, busy || !/^\d{6}$/.test(code))}
+              {button("تأكيد الهوية", verify, busy || !isIdentityPhoneCode(code))}
               {button("طلب رمز جديد", requestCode)}
               {button("تغيير الرقم", () => { setTicket(""); setCode(""); setMessage(""); })}
             </>

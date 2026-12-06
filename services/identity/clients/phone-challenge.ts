@@ -36,9 +36,14 @@ export async function issueCustomerPhoneChallenge(
     "POST", 201, signal, { phone }));
 }
 
+/** Exact wire code admission, shared by all phone entry surfaces and SDK exchanges. */
+export function isIdentityPhoneCode(value: unknown): value is string {
+  return typeof value === "string" && value.length === 6 && phoneCode.test(value);
+}
+
 export function validatePhoneProof(ticket: unknown, code: unknown): void {
   if (typeof ticket !== "string" || !phoneTicket.test(ticket) ||
-      typeof code !== "string" || !phoneCode.test(code)) {
+      !isIdentityPhoneCode(code)) {
     throw new IdentityClientError(400, "INVALID_REQUEST");
   }
 }

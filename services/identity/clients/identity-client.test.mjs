@@ -10,10 +10,11 @@ import {
   establishPersistentIdentitySession,
   IdentityClientError,
   isIdentityOwnerGrant,
+  isIdentityPermissionDenied,
+  isIdentityPhoneCode,
   isIdentitySessionContextChanged,
   isIdentitySessionContextLost,
   isIdentitySessionDenied,
-  isIdentityPermissionDenied,
   issueCustomerPhoneChallenge,
   normalizeOperatorPermissionReason,
   normalizeYemeniMobile,
@@ -634,10 +635,12 @@ test("phone client rejects noncanonical input before any owner dispatch", async 
       ticket + "\n"]) {
       await rejectsAs(() => verifyCustomerPhoneChallenge(origin, bad, "123456"), 400, "INVALID_REQUEST");
     }
-    for (const code of [null, undefined, 123456, [], {}, "", "12345", "1234567", "١٢٣٤٥٦", "123456\n"]) {
+    for (const code of [null, undefined, 123456, [], {}, "", "12345", "1234567", "١٢٣٤٥٦", "123456\n", " 123456", "123456 ", "12345\u0000"]) {
+      assert.equal(isIdentityPhoneCode(code), false);
       await rejectsAs(() => verifyCustomerPhoneChallenge(origin, ticket, code), 400, "INVALID_REQUEST");
     }
   });
+  for (const code of ["000000", "012345", "999999"]) assert.equal(isIdentityPhoneCode(code), true);
   for (const value of [null, undefined, 1, [], {}]) assert.equal(normalizeYemeniMobile(value), undefined);
 });
 

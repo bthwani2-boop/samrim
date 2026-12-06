@@ -1,5 +1,5 @@
 import { DshPublicError, type MerchantDSHStanding, MerchantStandingError, standingFrom } from "@bthwani/dsh";
-import { type BrowserIdentitySession, IdentityClientError, identitySessionExpiryMilliseconds, normalizeYemeniMobile, parseVerifiedIdentitySession, type VerifiedIdentitySession } from "@bthwani/identity";
+import { type BrowserIdentitySession, IdentityClientError, identitySessionExpiryMilliseconds, isIdentityPhoneCode, normalizeYemeniMobile, parseVerifiedIdentitySession, type VerifiedIdentitySession } from "@bthwani/identity";
 import type { readAdmission, readMerchantStanding, requestAdmissionCode, signOutOfAdmission, submitAdmissionCode } from "./admission-transport";
 
 type Port = Readonly<{
@@ -309,7 +309,7 @@ export function createMerchantEntryAccess(port: Port) {
     },
     verify(expected: Entry) {
       if (!canAct(expected) || !guest(view) || !view.ticket) return;
-      if (!/^\d{6}$/.test(view.code)) { publish({ error: { kind: "input", field: "code" } }); return; }
+      if (!isIdentityPhoneCode(view.code)) { publish({ error: { kind: "input", field: "code" } }); return; }
       let actor: string | undefined;
       void run("verify", async (signal, check) => {
         const received = await port.verify(expected.ticket, expected.code, signal);

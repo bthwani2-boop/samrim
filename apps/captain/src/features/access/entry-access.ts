@@ -1,5 +1,5 @@
 import { CaptainStandingError, captainStandingFrom } from "@bthwani/dsh";
-import { IdentityClientError, identitySessionExpiryMilliseconds, normalizeYemeniMobile } from "@bthwani/identity";
+import { IdentityClientError, identitySessionExpiryMilliseconds, isIdentityPhoneCode, normalizeYemeniMobile } from "@bthwani/identity";
 import { createCaptainAccessLifetime } from "./access-lifetime.ts";
 import { type CaptainAdmissionPort, type CaptainAdmissionState, captainFamily } from "./admission-contract.ts";
 import { hasActiveCaptainSession } from "./captain-session.ts";
@@ -209,7 +209,7 @@ export function createCaptainEntryAccess(port: Port) {
     verify(expected: EntryAccess) {
       const visit = canAct(expected);
       if (!visit || !isGuest(expected) || !expected.admission?.standingReady || !expected.ticket) return;
-      if (!/^\d{6}$/.test(expected.code)) { update({ error: { kind: "input", field: "code" } }); return; }
+      if (!isIdentityPhoneCode(expected.code)) { update({ error: { kind: "input", field: "code" } }); return; }
       void run(visit, "verify", async signal => {
         const result = await port.verify(expected.ticket, expected.code, signal);
         if (result.state === "pending") return { change: { ticket: "", code: "", pending: true } };
