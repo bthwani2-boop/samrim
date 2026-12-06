@@ -344,3 +344,48 @@ func TestEmployeeProfileHistorySelector(t *testing.T) {
 		}
 	}
 }
+
+type employeeBrowserRecheck struct {
+	employeeRecheckIdentity
+	operation string
+	calls     int
+}
+
+func (i *employeeBrowserRecheck) ResolveBrowserOwnerGrant(_ context.Context, _, operation string) (identityaccess.VerifiedActor, error) {
+	i.calls++
+	if operation != i.operation {
+		return identityaccess.VerifiedActor{}, identityaccess.ErrUnauthorized
+	}
+	if i.grantErr != nil {
+		return identityaccess.VerifiedActor{}, i.grantErr
+	}
+	return i.actor, i.readErr
+}
+func (i *employeeBrowserRecheck) RequireOperatorPermission(context.Context, string, string, string) error {
+	// Browser credentials must never be forwarded to the native permission endpoint.
+	return errors.New("unexpected native permission request")
+}
+func TestCompanyBrowserEmployeeAuthorityRechecked(t *testing.T) {
+	i := &employeeBrowserRecheck{employeeRecheckIdentity: employeeRecheckIdentity{actor: identityaccess.VerifiedActor{Subject: "operator-a", Role: identityaccess.OperatorRole}}, operation: "listCompanyEmployees"}
+	access := employeeAccess{identity: i, actor: "operator-a", operation: i.operation, token: "synthetic"}
+	if err := access.confirm(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	i.grantErr = identityaccess.ErrForbidden
+	if err := access.confirm(t.Context()); !errors.Is(err, identityaccess.ErrForbidden) {
+		t.Fatal("withdrawn HR authority survived", err)
+	}
+	i.grantErr = nil
+	access.operation = "getCompanyEmployee"
+	if err := access.confirm(t.Context()); !errors.Is(err, identityaccess.ErrUnauthorized) {
+		t.Fatal("foreign operation survived", err)
+	}
+	access.operation = i.operation
+	i.actor.Role = identityaccess.MerchantRole
+	if err := access.confirm(t.Context()); !errors.Is(err, identityaccess.ErrForbidden) {
+		t.Fatal("foreign role survived", err)
+	}
+	if i.calls != 4 {
+		t.Fatal("authority was not checked every time", i.calls)
+	}
+}

@@ -6,7 +6,7 @@ test("Merchant direct employee SDK rejects foreign or absent session before disp
   t.mock.method(globalThis,"fetch",async()=>assert.fail("unadmitted dispatch"));
   const session={actorId:"merchant-a",role:"merchant",familyId:"11111111-1111-4111-a111-111111111111",sessionExpiresAt:new Date(Date.now()+60000).toISOString()};
   for(const invalid of [undefined,{...session,familyId:undefined},{...session,role:"customer"},{...session,actorId:"merchant-b"}]){
-    assert.throws(()=>directMerchantEmployees("merchant-a",invalid),{status:401});
+    assert.throws(()=>directMerchantEmployees("merchant-a","store-a",invalid),{status:401});
   }
 });
 

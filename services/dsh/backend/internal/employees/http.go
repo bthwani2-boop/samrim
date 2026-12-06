@@ -31,7 +31,7 @@ const registrationBodyLimit = 4096
 type employeeAccess struct {
 	identity  identitySessions
 	token     string
-	operation string // exact Merchant browser grant; empty for native bearer
+	operation string // exact browser grant; empty for native bearer
 	actor     string
 	merchant  bool
 	owner     directory
@@ -50,15 +50,17 @@ func (a employeeAccess) verifyActor(ctx context.Context, current identityaccess.
 	if current.Role != identityaccess.OperatorRole {
 		return identityaccess.ErrForbidden
 	}
+	// Identity rechecks the exact company operation permission on grant resolution.
+	// Native sessions still require a separate current HR permission read.
+	if a.operation != "" {
+		return nil
+	}
 	return a.identity.RequireOperatorPermission(ctx, a.token, a.actor, "hr")
 }
 
 func (a employeeAccess) resolve(ctx context.Context) (identityaccess.VerifiedActor, error) {
 	if a.operation == "" {
 		return a.identity.ResolveCurrentSession(ctx, a.token)
-	}
-	if !a.merchant {
-		return identityaccess.VerifiedActor{}, identityaccess.ErrForbidden
 	}
 	verifier, ok := a.identity.(interface {
 		ResolveBrowserOwnerGrant(context.Context, string, string) (identityaccess.VerifiedActor, error)
@@ -121,10 +123,6 @@ func NewHandler(ctx context.Context, db *sql.DB, schema string, identity identit
 			access := employeeAccess{identity: identity, merchant: merchant}
 			var ok bool
 			if len(r.Header.Values("Origin")) != 0 {
-				if !merchant {
-					failure(w, scopeForbidden)
-					return
-				}
 				access.token, ok = identityaccess.BrowserOwnerGrant(r.Header)
 				access.operation = operation
 			} else {
@@ -157,19 +155,21 @@ func NewHandler(ctx context.Context, db *sql.DB, schema string, identity identit
 			handle(access, w, r)
 		}
 	}
+	// The matched route determines the exact grant purpose, never a caller selector.
 	for _, route := range []struct {
-		root     string
-		merchant bool
+		root                                            string
+		merchant                                        bool
+		list, detail, audit, history, correct, register string
 	}{
-		{"/v1/operators/employees", false},
-		{"/v1/stores/{storeID}/employees", true},
+		{"/v1/operators/employees", false, "listCompanyEmployees", "getCompanyEmployee", "getCompanyEmployeeRegistrationAudit", "listCompanyEmployeeProfileChanges", "changeCompanyEmployeeProfile", "registerCompanyEmployee"},
+		{"/v1/stores/{storeID}/employees", true, "listMerchantEmployees", "getMerchantEmployee", "getMerchantEmployeeRegistrationAudit", "listMerchantEmployeeProfileChanges", "changeMerchantEmployeeProfile", "registerMerchantEmployee"},
 	} {
-		mux.HandleFunc("GET "+route.root, authorize(route.merchant, "listMerchantEmployees", employeeAccess.list))
-		mux.HandleFunc("GET "+route.root+"/{id}", authorize(route.merchant, "getMerchantEmployee", employeeAccess.detail))
-		mux.HandleFunc("GET "+route.root+"/{id}/registration-audit", authorize(route.merchant, "getMerchantEmployeeRegistrationAudit", employeeAccess.audit))
-		mux.HandleFunc("GET "+route.root+"/{id}/profile-changes", authorize(route.merchant, "listMerchantEmployeeProfileChanges", employeeAccess.history))
-		mux.HandleFunc("PATCH "+route.root+"/{id}", authorize(route.merchant, "changeMerchantEmployeeProfile", employeeAccess.changeProfile))
-		mux.HandleFunc("POST "+route.root, authorize(route.merchant, "registerMerchantEmployee", employeeAccess.register))
+		mux.HandleFunc("GET "+route.root, authorize(route.merchant, route.list, employeeAccess.list))
+		mux.HandleFunc("GET "+route.root+"/{id}", authorize(route.merchant, route.detail, employeeAccess.detail))
+		mux.HandleFunc("GET "+route.root+"/{id}/registration-audit", authorize(route.merchant, route.audit, employeeAccess.audit))
+		mux.HandleFunc("GET "+route.root+"/{id}/profile-changes", authorize(route.merchant, route.history, employeeAccess.history))
+		mux.HandleFunc("PATCH "+route.root+"/{id}", authorize(route.merchant, route.correct, employeeAccess.changeProfile))
+		mux.HandleFunc("POST "+route.root, authorize(route.merchant, route.register, employeeAccess.register))
 	}
 	return &employeeHTTPHandler{mux: mux}, nil
 }

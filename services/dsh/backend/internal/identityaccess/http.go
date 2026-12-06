@@ -281,14 +281,14 @@ func (identity *IdentitySessionHTTP) ResolveBrowserOwnerGrant(ctx context.Contex
 	if identity == nil || identity.client == nil || identity.ownerGrantEndpoint == "" {
 		return VerifiedActor{}, ErrIdentityUnavailable
 	}
-	var customer, captain, merchant, finance bool
+	var customer, captain, merchant, operator bool
 	switch operation {
 	case "listCurrentCustomerCarts", "getCurrentCustomerCart", "estimateCurrentCustomerCartMerchandise", "replaceCurrentCustomerCart",
 		"listCurrentCustomerCheckoutIntents", "readCurrentCustomerCheckoutIntent", "recordCurrentCustomerCheckoutIntent", "listCurrentCustomerOrders", "readOrderPreparation",
 		"listCurrentCustomerAddresses", "getCurrentCustomerAddress", "saveCurrentCustomerAddress", "evaluateCurrentCustomerDeliveryAddress", "reviewCurrentCustomerCheckout", "readCurrentCustomerCheckoutComposition", "recordCurrentCustomerCheckoutComposition", "listCurrentCustomerFavoriteStores", "getCurrentCustomerFavoriteStore", "setCurrentCustomerFavoriteStore":
 		customer = true
-	case "getOperatorStoreFinancialStanding":
-		finance = true
+	case "getOperatorStoreFinancialStanding", "listCompanyEmployees", "registerCompanyEmployee", "getCompanyEmployee", "changeCompanyEmployeeProfile", "listCompanyEmployeeProfileChanges", "getCompanyEmployeeRegistrationAudit":
+		operator = true
 	case "listCurrentMerchantStores", "getMerchantStoreProfile", "changeMerchantStoreProfile", "getStoreOperationalAvailability", "updateStoreOperationalAvailability", "getMerchantStoreRegistrationOptions", "registerMerchantStore", "getMerchantStoreRegistrationReceipt", "listCurrentMerchantStoreCatalog", "createCurrentMerchantCatalogDraft", "listCurrentMerchantSharedVariants", "attachCurrentMerchantSharedVariant", "updateCurrentMerchantCatalogDraft", "readCurrentMerchantCatalogDraftHistory", "readCurrentMerchantInventorySummary", "readMerchantCatalogImport", "startMerchantCatalogImport", "advanceMerchantCatalogImport", "listMerchantEmployees", "registerMerchantEmployee", "getMerchantEmployee", "changeMerchantEmployeeProfile", "listMerchantEmployeeProfileChanges", "getMerchantEmployeeRegistrationAudit":
 		merchant = true
 	case "getCurrentCaptainStanding":
@@ -302,14 +302,14 @@ func (identity *IdentitySessionHTTP) ResolveBrowserOwnerGrant(ctx context.Contex
 		return VerifiedActor{}, ErrUnauthorized
 	}
 	var reply sessionReply
-	if err := identity.readDecision(ctx, identity.ownerGrantEndpoint, token, operation, &reply, finance); err != nil {
+	if err := identity.readDecision(ctx, identity.ownerGrantEndpoint, token, operation, &reply, operator); err != nil {
 		return VerifiedActor{}, err
 	}
 	if !ValidActorID(reply.ActorID) || !reply.SessionExpiresAt.After(time.Now()) {
 		return VerifiedActor{}, ErrIdentityUnavailable
 	}
 	switch {
-	case finance && reply.Role == "operator":
+	case operator && reply.Role == "operator":
 		return VerifiedActor{Subject: reply.ActorID, Role: OperatorRole}, nil
 	case customer && reply.Role == "customer":
 		return VerifiedActor{Subject: reply.ActorID, Role: CustomerRole}, nil

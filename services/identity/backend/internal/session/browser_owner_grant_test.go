@@ -91,6 +91,12 @@ func TestOwnerGrantSealing(t *testing.T) {
 		{"recordIsolatedFinanceAgreementProposal", []string{"operator"}},
 		{"recordIsolatedFinanceAgreementDecision", []string{"operator"}},
 		{"getOperatorStoreFinancialStanding", []string{"operator"}},
+		{"listCompanyEmployees", []string{"operator"}},
+		{"registerCompanyEmployee", []string{"operator"}},
+		{"getCompanyEmployee", []string{"operator"}},
+		{"changeCompanyEmployeeProfile", []string{"operator"}},
+		{"listCompanyEmployeeProfileChanges", []string{"operator"}},
+		{"getCompanyEmployeeRegistrationAudit", []string{"operator"}},
 		{"getOwnedMerchantCommercialAgreementReview", []string{"merchant"}},
 		{"recordIsolatedMerchantAgreementDecision", []string{"merchant"}},
 		{"listCurrentActorNotifications", []string{"customer", "captain"}},
@@ -209,5 +215,21 @@ func TestCustomerOrderOwnerGrantPurposes(t *testing.T) {
 				t.Fatal("grant crossed operation", other)
 			}
 		}
+	}
+}
+
+func TestOperatorOwnerGrantPermissionBinding(t *testing.T) {
+	for _, op := range []string{"listCompanyEmployees", "registerCompanyEmployee", "getCompanyEmployee", "changeCompanyEmployeeProfile", "listCompanyEmployeeProfileChanges", "getCompanyEmployeeRegistrationAudit"} {
+		if grantOperation(t, op).permission != "hr" {
+			t.Fatal("wrong company employee grant permission", op)
+		}
+	}
+	for _, op := range []string{"getOperatorCommercialAgreementReview", "recordIsolatedFinanceAgreementProposal", "recordIsolatedFinanceAgreementDecision", "getOperatorStoreFinancialStanding"} {
+		if grantOperation(t, op).permission != "finance" {
+			t.Fatal("wrong finance permission", op)
+		}
+	}
+	if grantOperation(t, "listMerchantEmployees").permission != "" {
+		t.Fatal("merchant must not acquire operator scope")
 	}
 }

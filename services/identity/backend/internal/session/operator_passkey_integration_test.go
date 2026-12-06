@@ -587,6 +587,45 @@ func TestOperatorPasskeyRealWebAuthnSignatureSQL(t *testing.T) {
 				}
 			}
 		}
+		// Finance does not imply HR. All six employee grants require their own
+		// current permission at issue and at every use of a sealed grant.
+		hrOps := []string{"listCompanyEmployees", "registerCompanyEmployee", "getCompanyEmployee", "changeCompanyEmployeeProfile", "listCompanyEmployeeProfileChanges", "getCompanyEmployeeRegistrationAudit"}
+		for _, op := range hrOps {
+			request("POST", BrowserOwnerGrantPath, nil, cookies, expected, op, 403)
+		}
+		if _, err = db.ExecContext(ctx, "INSERT INTO "+q("operator_permissions")+"(actor_id,role,permission,state,version) VALUES($1,'operator','hr','ACTIVE',1)", actor); err != nil {
+			t.Fatal(err)
+		}
+		hrGrants := map[string]string{}
+		for _, op := range hrOps {
+			grant := issue(op)
+			hrGrants[op] = grant
+			var proof Principal
+			w := resolve(grant, op, 200)
+			if json.Unmarshal(w.Body.Bytes(), &proof) != nil || proof.ActorID != actor || proof.Role != "operator" || !proof.ExpiresAt.After(time.Now()) {
+				t.Fatal("wrong HR principal", op)
+			}
+			for _, other := range append(append([]string{}, hrOps...), ops...) {
+				if other != op {
+					resolve(grant, other, 401)
+				}
+			}
+			for financeOp, financeGrant := range issued {
+				if financeOp != op {
+					resolve(financeGrant, op, 401)
+				}
+			}
+		}
+		if _, err = db.ExecContext(ctx, "UPDATE "+q("operator_permissions")+" SET state='REVOKED' WHERE actor_id=$1 AND permission='hr'", actor); err != nil {
+			t.Fatal(err)
+		}
+		for op, grant := range hrGrants {
+			resolve(grant, op, 403)
+			request("POST", BrowserOwnerGrantPath, nil, cookies, expected, op, 403)
+		}
+		for op, grant := range issued {
+			resolve(grant, op, 200)
+		}
 		// A real permission withdrawal invalidates grants without changing the actor's session.
 		if _, err = db.ExecContext(ctx, "UPDATE "+q("operator_permissions")+" SET state='REVOKED' WHERE actor_id=$1 AND permission='finance'", actor); err != nil {
 			t.Fatal(err)

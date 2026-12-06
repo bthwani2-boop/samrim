@@ -419,3 +419,57 @@ func TestAuthorizationHeaderAdmission(t *testing.T) {
 		})
 	}
 }
+
+func TestCompanyEmployeeBrowserGrantsUseExactOwnerDecision(t *testing.T) {
+	for _, op := range []string{"listCompanyEmployees", "registerCompanyEmployee", "getCompanyEmployee", "changeCompanyEmployeeProfile", "listCompanyEmployeeProfileChanges", "getCompanyEmployeeRegistrationAudit"} {
+		t.Run(op, func(t *testing.T) {
+			grant := base64.RawURLEncoding.EncodeToString(make([]byte, 68))
+			var status, calls atomic.Int64
+			var foreign atomic.Bool
+			status.Store(200)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				if r.URL.Path != "/v1/internal/browser/owner-session" || r.Header.Get("X-Bthwani-Owner-Operation") != op || r.Header.Get("Authorization") != "Bearer "+grant || r.Header.Get("Cookie") != "" {
+					t.Error("grant escaped exact owner operation")
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("Cache-Control", "no-store")
+				code := int(status.Load())
+				w.WriteHeader(code)
+				if code == 403 {
+					fmt.Fprint(w, `{"error":"FORBIDDEN"}`)
+					return
+				}
+				role := "operator"
+				if foreign.Load() {
+					role = "merchant"
+				}
+				fmt.Fprintf(w, `{"actorId":"operator-a","role":%q,"sessionExpiresAt":"2099-01-01T00:00:00Z"}`, role)
+			}))
+			defer server.Close()
+			identity, err := NewIdentitySessionHTTP(server.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = identity.ResolveBrowserOwnerGrant(t.Context(), fixtureBearer(), op); err != ErrUnauthorized || calls.Load() != 0 {
+				t.Fatal("native bearer crossed browser boundary", err)
+			}
+			principal, err := identity.ResolveBrowserOwnerGrant(t.Context(), grant, op)
+			if err != nil || principal.Subject != "operator-a" || principal.Role != OperatorRole {
+				t.Fatal("wrong principal", principal, err)
+			}
+			status.Store(403)
+			if _, err = identity.ResolveBrowserOwnerGrant(t.Context(), grant, op); err != ErrForbidden {
+				t.Fatal("HR revocation not preserved", err)
+			}
+			status.Store(200)
+			foreign.Store(true)
+			if _, err = identity.ResolveBrowserOwnerGrant(t.Context(), grant, op); err != ErrIdentityUnavailable {
+				t.Fatal("cross-role response admitted", err)
+			}
+			if calls.Load() != 3 {
+				t.Fatal("unexpected owner dispatch count", calls.Load())
+			}
+		})
+	}
+}

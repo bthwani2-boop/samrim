@@ -26,6 +26,7 @@ type ownerGrantOperation struct {
 	destination string
 	id          string
 	roles       []string
+	permission  string // exact current Operator permission; empty for participant operations
 }
 
 func ownerOperationFrom(headers http.Header) (ownerGrantOperation, bool) {
@@ -35,6 +36,7 @@ func ownerOperationFrom(headers http.Header) (ownerGrantOperation, bool) {
 	}
 	var roles []string
 	destination := "dsh"
+	permission := ""
 	switch values[0] {
 	case "listCurrentCustomerCarts", "getCurrentCustomerCart", "estimateCurrentCustomerCartMerchandise", "replaceCurrentCustomerCart",
 		"listCurrentCustomerCheckoutIntents", "readCurrentCustomerCheckoutIntent", "recordCurrentCustomerCheckoutIntent", "listCurrentCustomerOrders", "readOrderPreparation",
@@ -49,9 +51,11 @@ func ownerOperationFrom(headers http.Header) (ownerGrantOperation, bool) {
 	case "getOwnedMerchantCommercialAgreementReview", "recordIsolatedMerchantAgreementDecision":
 		destination, roles = "wlt", []string{"merchant"}
 	case "getOperatorCommercialAgreementReview", "recordIsolatedFinanceAgreementProposal", "recordIsolatedFinanceAgreementDecision":
-		destination, roles = "wlt", []string{"operator"}
+		destination, roles, permission = "wlt", []string{"operator"}, "finance"
 	case "getOperatorStoreFinancialStanding":
-		roles = []string{"operator"}
+		roles, permission = []string{"operator"}, "finance"
+	case "listCompanyEmployees", "registerCompanyEmployee", "getCompanyEmployee", "changeCompanyEmployeeProfile", "listCompanyEmployeeProfileChanges", "getCompanyEmployeeRegistrationAudit":
+		roles, permission = []string{"operator"}, "hr"
 	case "getCurrentCaptainStanding":
 		roles = []string{"captain"}
 	case "listCurrentActorNotifications", "markCurrentActorNotificationRead":
@@ -59,7 +63,7 @@ func ownerOperationFrom(headers http.Header) (ownerGrantOperation, bool) {
 	default:
 		return ownerGrantOperation{}, false
 	}
-	return ownerGrantOperation{destination: destination, id: values[0], roles: roles}, true
+	return ownerGrantOperation{destination: destination, id: values[0], roles: roles, permission: permission}, true
 }
 
 func (o ownerGrantOperation) purpose(role string) ([]byte, bool) {
@@ -130,7 +134,11 @@ func (h *browserSessionHTTP) issueOwnerGrant(w http.ResponseWriter, ctx context.
 		return
 	}
 	if scope.role == "operator" {
-		permission, err := h.owner.LookupPermission(ctx, *credentials.access, "finance")
+		if operation.permission == "" {
+			browserFailure(w, ErrForbidden)
+			return
+		}
+		permission, err := h.owner.LookupPermission(ctx, *credentials.access, operation.permission)
 		if err != nil {
 			browserFailure(w, err)
 			return
@@ -216,7 +224,11 @@ func (h *browserSessionHTTP) resolveOwnerGrant(w http.ResponseWriter, r *http.Re
 		return
 	}
 	if role == "operator" {
-		permission, err := h.owner.LookupPermission(ctx, digest, "finance")
+		if operation.permission == "" {
+			browserFailure(w, ErrForbidden)
+			return
+		}
+		permission, err := h.owner.LookupPermission(ctx, digest, operation.permission)
 		if errors.Is(err, ErrUnauthorized) {
 			deny()
 			return

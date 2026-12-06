@@ -6,6 +6,7 @@ paths:
       description: Employer is fixed by DSH to the company. Returns up to 30 records, ordered by ID. Merchant personnel are excluded. Request content is not accepted; only the declared unique query selectors are admitted.
       security:
         - OpaqueSession: []
+        - BrowserOwnerGrant: []
       parameters:
         - name: cursor
           in: query
@@ -44,6 +45,7 @@ paths:
       description: Current company hr authority is required. The same actor and operation ID replay the same employee for an identical normalized request, or conflict for a changed request. An uncertain result must be retried with the same operation ID and fields. Creates no Identity account or grant. Requires one application/json Content-Type (optional UTF-8 charset), at most 4096 body bytes, exact case-sensitive unique JSON member names, and no query or content encoding.
       security:
         - OpaqueSession: []
+        - BrowserOwnerGrant: []
       requestBody:
         required: true
         content:
@@ -74,6 +76,7 @@ paths:
       description: Absent employees and IDs from other employers return the same not-found response. Request content and query selectors are not accepted.
       security:
         - OpaqueSession: []
+        - BrowserOwnerGrant: []
       parameters:
         - name: id
           in: path
@@ -98,6 +101,7 @@ paths:
       description: Only the current employer authority can correct name, department and job title. Reason is required. Exact replay by the same actor returns the original event; incompatible replay, stale version or unchanged profile conflicts. No employment dates, Identity or grants are changed. JSON body at most 4096 bytes.
       security:
         - OpaqueSession: []
+        - BrowserOwnerGrant: []
       parameters:
         - name: id
           in: path
@@ -129,6 +133,7 @@ paths:
       description: Up to 30 events, newest version first. The optional cursor is exclusive. Current employer authority is required.
       security:
         - OpaqueSession: []
+        - BrowserOwnerGrant: []
       parameters:
         - name: id
           in: path
@@ -157,6 +162,7 @@ paths:
       description: Current company hr authority is checked again before disclosure. Only the attributable registration event is returned; no request hash, operation key, other employer or Identity grant is exposed. Absent or out-of-scope events have the same not-found response. Request content and query selectors are not accepted.
       security:
         - OpaqueSession: []
+        - BrowserOwnerGrant: []
       parameters:
         - name: id
           in: path

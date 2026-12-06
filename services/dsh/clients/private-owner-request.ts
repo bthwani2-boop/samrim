@@ -324,16 +324,22 @@ export function browserOwnerRequest(origin: string, path: string, grant: string,
       ((method === "GET" && change === undefined && catalogQuery(["offset"])) ||
        (url.search === "" && ((method === "PUT" && change !== undefined) || (method === "PATCH" && change === undefined)))))
   );
-  const merchantEmployees = /^http:\/\/merchant\.bthwani\.localhost:/.test(here ?? "") && (
-    (/^\/v1\/stores\/[a-z0-9-]+\/employees$/.test(url.pathname) &&
-      ((method==="GET" && change===undefined && catalogQuery(["cursor","endState"])) ||
-       (method==="POST" && change!==undefined && url.search===""))) ||
-    (/^\/v1\/stores\/[a-z0-9-]+\/employees\/[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(url.pathname) &&
-      url.search==="" && ((method==="GET" && change===undefined)||(method==="PATCH" && change!==undefined))) ||
-    (/^\/v1\/stores\/[a-z0-9-]+\/employees\/[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\/registration-audit$/.test(url.pathname) &&
-      method==="GET" && change===undefined && url.search==="") ||
-    (/^\/v1\/stores\/[a-z0-9-]+\/employees\/[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\/profile-changes$/.test(url.pathname) &&
-      method==="GET" && change===undefined && catalogQuery(["beforeVersion"]))
+  // Both employer scopes use one wire admission with an exact origin and route root.
+  const employeeRoot = here === "http://localhost:13000"
+    ? "/v1/operators/employees"
+    : /^http:\/\/merchant\.bthwani\.localhost:/.test(here ?? "") ?
+      /^\/v1\/stores\/[a-z0-9-]+\/employees(?=\/|$)/.exec(url.pathname)?.[0] : undefined;
+  const employeeSuffix = employeeRoot && (url.pathname === employeeRoot || url.pathname.startsWith(employeeRoot + "/"))
+    ? url.pathname.slice(employeeRoot.length) : undefined;
+  const employees = employeeSuffix !== undefined && (
+    (employeeSuffix === "" && ((method === "GET" && change === undefined && catalogQuery(["cursor","endState"])) ||
+      (method === "POST" && change !== undefined && url.search === ""))) ||
+    (/^\/[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(employeeSuffix) &&
+      url.search === "" && ((method === "GET" && change === undefined) || (method === "PATCH" && change !== undefined))) ||
+    (/^\/[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\/registration-audit$/.test(employeeSuffix) &&
+      method === "GET" && change === undefined && url.search === "") ||
+    (/^\/[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\/profile-changes$/.test(employeeSuffix) &&
+      method === "GET" && change === undefined && catalogQuery(["beforeVersion"]))
   );
   const actorInbox = /^http:\/\/(customer|captain)\.bthwani\.localhost:/.test(here ?? "");
   const inbox = actorInbox && method === "GET" && url.pathname === dshOperations.listCurrentActorNotifications.path && change === undefined;
@@ -348,7 +354,7 @@ export function browserOwnerRequest(origin: string, path: string, grant: string,
   const financeStanding = here === "http://localhost:13000" && method === "GET" &&
     isPublicId(store) && url.pathname === dshOperations.getOperatorStoreFinancialStanding.path.replace("{storeID}", store) &&
     url.search === "" && change === undefined;
-  if (url.origin !== origin || (!cart && !customerCommerce && !standing && !merchant && !merchantCatalog && !merchantEmployees && !inbox && !acknowledgement && !orderRead && !financeStanding) ||
+  if (url.origin !== origin || (!cart && !customerCommerce && !standing && !merchant && !merchantCatalog && !employees && !inbox && !acknowledgement && !orderRead && !financeStanding) ||
       !/^[A-Za-z0-9_-]{90}[AEIMQUYcgkosw048]$/.test(grant)) {
     throw new DshPublicError(0, "DSH_ENDPOINT_UNSAFE");
   }
