@@ -338,3 +338,47 @@ test("Operator definitive session refusal removes the workspace until a fresh do
     await page.close();
   });
 });
+
+test("Operator owner projection remains concealed until the fresh read and final family proof", {timeout:120000},async()=>{
+  await withOperatorBrowser(async ui=>{
+    const actor=principal(), route="/operations/store-availability?storeId=store-a";
+    const old={storeId:"store-a",timezone:"Asia/Aden",weekly:[{weekday:1,opens:540,closes:720}],preparationMinutes:15,version:1,actingActorId:actor.actorId,reason:"Synthetic prior projection"};
+    const latest={...old,version:2,reason:"Synthetic fresh projection"};
+    let refresh=false,readWaiting=false,proofWaiting=false,holdProof=false;
+    let finishRead,finishProof;
+    const readGate=new Promise(resolve=>{finishRead=resolve});
+    const proofGate=new Promise(resolve=>{finishProof=resolve});
+    ui.setSession(actor,["operations"]);
+    ui.onDsh(async(req,send)=>{
+      if(req.path!=="/v1/stores/store-a/availability"||req.method!=="GET")return false;
+      if(!refresh){await send(old);return true}
+      readWaiting=true;await readGate;holdProof=true;await send(latest);return true;
+    });
+    ui.onIdentity(async(req,send)=>{
+      if(!holdProof||req.path!=="/v1/browser/operators/me/access")return false;
+      proofWaiting=true;await proofGate;const {familyId,...session}=actor;
+      await send({session,familyId,grants:["operations"],originalOperator:false});return true;
+    });
+    const page=await ui.page();
+    try{
+      await navigate(page,route);
+      const prior=page.getByText("Synthetic prior projection",{exact:false});
+      const current=page.getByText("Synthetic fresh projection",{exact:false});
+      const form=page.locator('section[aria-labelledby="store-pause-heading"]');
+      await prior.waitFor();await form.waitFor();
+      refresh=true;
+      await page.evaluate(()=>{window.dispatchEvent(new Event("blur"));window.dispatchEvent(new Event("focus"));});
+      await eventually(()=>readWaiting,"fresh owner read did not start");
+      assert.equal(await prior.isVisible(),false,"old data visible while fresh owner read is pending");
+      assert.equal(await form.isVisible(),false,"old mutation controls visible while owner read is pending");
+      assert.equal(await current.isVisible(),false);
+      finishRead();
+      await eventually(()=>proofWaiting,"final family proof did not start");
+      assert.equal(await prior.isVisible(),false);
+      assert.equal(await current.isVisible(),false,"fresh data visible before final family proof");
+      finishProof();
+      await current.waitFor();await form.waitFor();
+      assert.equal(await prior.isVisible(),false);
+    }finally{finishRead();finishProof();await page.close()}
+  });
+});
