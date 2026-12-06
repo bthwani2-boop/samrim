@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	_ "github.com/lib/pq"
 )
@@ -285,6 +286,97 @@ func TestSandboxProviderRequiresCurrentUncachedEvidence(t *testing.T) {
 			fee, err := verifySandboxProviderEvidence(t.Context(), provider.URL, reference, "wallet-one", 17, "customer")
 			if (err == nil) != tc.allow || (tc.allow && fee != 3) || (!tc.allow && fee != 0) {
 				t.Fatalf("provider cache evidence allow=%t fee=%d err=%v", tc.allow, fee, err)
+			}
+		})
+	}
+}
+
+func TestSandboxCaptainStandingRevalidatesIdentityAfterOwnerObservation(t *testing.T) {
+	auth := "Bearer " + base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{4}, 32))
+	for _, mode := range []string{"current", "revoked", "replaced", "shortened", "wrong-role", "standing-changed", "expired-before-read"} {
+		t.Run(mode, func(t *testing.T) {
+			var observed atomic.Bool
+			var identityReads, standingReads atomic.Int32
+			initial := time.Now().UTC().Add(time.Minute)
+			shorter := initial.Add(-20 * time.Second)
+			identityPeer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				identityReads.Add(1)
+				w.Header().Set("Cache-Control", "no-store")
+				w.Header().Set("Content-Type", "application/json")
+				if r.URL.Path != sessionPath || r.Header.Get("Authorization") != auth {
+					t.Error("wrong session observation")
+				}
+				actor, role, expiry := "captain-a", "captain", initial
+				if observed.Load() {
+					switch mode {
+					case "revoked":
+						w.Header().Set("WWW-Authenticate", `Bearer realm="identity"`)
+						w.WriteHeader(401)
+						fmt.Fprint(w, `{"error":"UNAUTHORIZED"}`)
+						return
+					case "replaced":
+						actor = "captain-b"
+					case "shortened":
+						expiry = shorter
+					case "wrong-role":
+						role = "customer"
+					}
+				}
+				fmt.Fprintf(w, `{"actorId":%q,"role":%q,"sessionExpiresAt":%q}`, actor, role, expiry.Format(time.RFC3339Nano))
+			}))
+			defer identityPeer.Close()
+			dsh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				standingReads.Add(1)
+				if r.URL.Path != "/v1/captains/me/standing" || r.Header.Get("Authorization") != auth {
+					t.Error("wrong standing observation")
+				}
+				observed.Store(true)
+				w.Header().Set("Cache-Control", "no-store")
+				w.Header().Set("Content-Type", "application/json")
+				version := 7
+				if mode == "standing-changed" {
+					version++
+				}
+				fmt.Fprintf(w, `{"actorId":"captain-a","status":"APPROVED","version":%d}`, version)
+			}))
+			defer dsh.Close()
+			identity, err := newIdentityReader(identityPeer.URL, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			before := principal{ActorID: "captain-a", Role: "captain", Expires: initial}
+			if mode == "expired-before-read" {
+				before.Expires = time.Now().Add(-time.Second)
+				p, v, err := observeSandboxCaptainStanding(t.Context(), identity, auth, before, dsh.URL)
+				if err == nil || p != (principal{}) || v != 0 || standingReads.Load() != 0 || identityReads.Load() != 0 {
+					t.Fatal("expired scope escaped")
+				}
+				return
+			}
+			commands := []sandboxCommand{
+				sandboxFundingCommand{kind: sandboxProviderPost, role: "captain", dshOrigin: dsh.URL, standingVersion: 7},
+				sandboxRelationshipDecision{action: "ACCEPT", actor: "captain-a", dshOrigin: dsh.URL, standingVersion: 7},
+			}
+			for _, command := range commands {
+				observed.Store(false)
+				identityReads.Store(0)
+				standingReads.Store(0)
+				current, err := command.confirm(t.Context(), identity, auth, before)
+				allowed := mode == "current" || mode == "shortened"
+				if identityReads.Load() != 2 || standingReads.Load() != 1 || (err == nil) != allowed {
+					t.Fatalf("%T mode=%s identity=%d standing=%d error=%v", command, mode, identityReads.Load(), standingReads.Load(), err)
+				}
+				if allowed {
+					want := initial
+					if mode == "shortened" {
+						want = shorter
+					}
+					if current.ActorID != before.ActorID || !current.Expires.Equal(want) {
+						t.Fatal("session observation widened or changed authority")
+					}
+				} else if current != (principal{}) {
+					t.Fatal("denial exposed authority")
+				}
 			}
 		})
 	}

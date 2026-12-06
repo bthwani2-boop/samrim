@@ -187,11 +187,11 @@ func executeSandboxFunding(ctx context.Context, db *sql.DB, origin, token string
 	}
 	if command.kind == sandboxProviderPost {
 		if command.role == "captain" {
-			version, err := readSandboxCaptainStanding(ctx, auth, actor.ActorID, command.dshOrigin)
+			current, version, err := observeSandboxCaptainStanding(ctx, identity, auth, actor, command.dshOrigin)
 			if err != nil {
 				return "", err
 			}
-			command.standingVersion = version
+			actor, command.standingVersion = current, version
 		}
 		prepare := command
 		prepare.kind = sandboxProviderPrepare
@@ -234,13 +234,14 @@ func (c sandboxFundingCommand) confirm(ctx context.Context, identity identityRea
 		return principal{}, err
 	}
 	if c.standingVersion != 0 {
-		version, err := readSandboxCaptainStanding(ctx, auth, current.ActorID, c.dshOrigin)
+		verified, version, err := observeSandboxCaptainStanding(ctx, identity, auth, current, c.dshOrigin)
 		if err != nil {
 			return principal{}, err
 		}
 		if version != c.standingVersion {
 			return principal{}, errSandboxAuthority
 		}
+		current = verified
 	}
 	return current, nil
 }

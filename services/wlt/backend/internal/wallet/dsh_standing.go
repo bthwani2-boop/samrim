@@ -134,6 +134,29 @@ func financeStoreStanding(ctx context.Context, client *http.Client, origin, auth
 	return standing, http.StatusOK
 }
 
+// The operational standing is evidence only while the same Captain
+// session remains current. Bound the peer read by the earliest observed
+// expiry, then verify the Identity session again before admitting the fact.
+func observeSandboxCaptainStanding(ctx context.Context, identity identityReader, auth string, before principal, origin string) (principal, int64, error) {
+	if before.Role != "captain" || !validActorID(before.ActorID) {
+		return principal{}, 0, errSandboxAuthority
+	}
+	bounded, cancel := context.WithDeadline(ctx, before.Expires)
+	defer cancel()
+	if bounded.Err() != nil {
+		return principal{}, 0, errSandboxAuthority
+	}
+	version, err := readSandboxCaptainStanding(bounded, auth, before.ActorID, origin)
+	if err != nil {
+		return principal{}, 0, err
+	}
+	current, err := confirmSandboxPrincipal(bounded, identity, auth, before)
+	if err != nil {
+		return principal{}, 0, err
+	}
+	return current, version, nil
+}
+
 // Read actual DSH standing, not a WLT copy of operational eligibility.
 func readSandboxCaptainStanding(ctx context.Context, auth, actor, origin string) (int64, error) {
 	if !validLoopbackOwnerOrigin(origin) {

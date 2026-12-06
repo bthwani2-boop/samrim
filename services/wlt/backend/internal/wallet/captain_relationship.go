@@ -62,13 +62,14 @@ func (c sandboxRelationshipDecision) confirm(ctx context.Context, identity ident
 		return principal{}, sandboxAuthorityFailure(status)
 	}
 	if c.action == "ACCEPT" {
-		version, err := readSandboxCaptainStanding(ctx, auth, p.ActorID, c.dshOrigin)
+		verified, version, err := observeSandboxCaptainStanding(ctx, identity, auth, p, c.dshOrigin)
 		if err != nil {
 			return principal{}, err
 		}
 		if version != c.standingVersion {
 			return principal{}, errSandboxAuthority
 		}
+		p = verified
 	}
 	return p, nil
 }
@@ -105,7 +106,7 @@ func RecordSandboxCaptainRelationship(ctx context.Context, db *sql.DB, origin, d
 		return "", err
 	}
 	if action == "ACCEPT" {
-		command.standingVersion, err = readSandboxCaptainStanding(ctx, auth, p.ActorID, dshOrigin)
+		p, command.standingVersion, err = observeSandboxCaptainStanding(ctx, identity, auth, p, dshOrigin)
 		if err != nil {
 			return "", err
 		}
