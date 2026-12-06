@@ -443,3 +443,19 @@ test("noncanonical Identity expiry cannot admit favorite list or renew private d
   await settle();
   assert.equal(current.state().view, null);
 });
+
+
+test("expired favorite evidence cannot reappear or authorize a mutation after clock rollback",async t=>{
+  let mono=100;
+  t.mock.method(performance,"now",()=>mono);
+  const h=harness(t,"store-a",{readDetail:async()=>detail(true,now+500)});
+  h.visible(true);await settle();
+  const original=h.state().view;
+  assert.equal(h.owner.isCurrent(original),true);
+  mono+=1000;t.mock.timers.setTime(now+1000);
+  assert.equal(h.owner.isCurrent(original),false);
+  t.mock.timers.setTime(now-10000);
+  assert.equal(h.owner.isCurrent(original),false);
+  await h.owner.change(original,"store-a",false);
+  assert.equal(h.writes.length,0);
+});

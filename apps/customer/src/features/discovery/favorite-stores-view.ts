@@ -1,5 +1,5 @@
 import type { FavoriteStorePage, FavoriteStoreState, PublicStore } from "@bthwani/dsh";
-import { identitySessionExpiryMilliseconds } from "@bthwani/identity";
+import { createIdentityExpiryClock, identitySessionExpiryMilliseconds } from "@bthwani/identity";
 
 type Detail = Readonly<{ kind: "detail"; actor: string; storeId: string; favorite: boolean; expiresAt: number }>;
 type Page = Readonly<{ kind: "list"; actor: string; items: readonly PublicStore[]; next?: string | undefined; expiresAt: number }>;
@@ -26,13 +26,11 @@ type Scope = {
 
 export const emptyFavoriteStoresView: FavoriteStoresViewState = { view: null, message: "", busy: false };
 
-function live(expiresAt: number): boolean {
-  return Number.isFinite(expiresAt) && expiresAt > Date.now();
-}
-
 // The favorite presentation owns one foreground entry at a time. Transport
 // retains Identity/DSH admission and deadlines; no private fact is cached here.
 export function createFavoriteStoresView(readers: Readers, publish: (state: FavoriteStoresViewState) => void) {
+  const now = createIdentityExpiryClock();
+  const live = (expiresAt: number) => Number.isFinite(expiresAt) && expiresAt > now();
   let state = emptyFavoriteStoresView;
   let scope: Scope | undefined;
   let stopped = false;
@@ -77,7 +75,7 @@ export function createFavoriteStoresView(readers: Readers, publish: (state: Favo
       if (!current(entry)) return;
       if (live(expiresAt)) scheduleExpiry(entry);
       else refresh();
-    }, Math.min(2147483647, Math.max(0, expiresAt - Date.now())));
+    }, Math.min(2147483647, Math.max(0, expiresAt - now())));
   }
   function show(entry: Scope, view: FavoriteStoreView) {
     admit(entry, entry.controller.signal, view.expiresAt);
