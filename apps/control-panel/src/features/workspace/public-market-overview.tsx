@@ -88,7 +88,7 @@ type MarketOverviewProps = Readonly<{
   | { action: "/catalog/products"; storePicker: StoreBrowse | null }
 )>;
 
-async function load(props: MarketOverviewProps, browserAccess: BrowserOperatorWorkspaceAccess, signal: AbortSignal) {
+async function load(props: MarketOverviewProps, _browserAccess: BrowserOperatorWorkspaceAccess, signal: AbortSignal) {
   const { canVisitStores, canVisitCatalog, canViewPublicMarket = false, action = "/workspace" } = props;
   // The workspace page is already protected by Identity, but this view
   // contains public DSH facts only. Never infer management grants from them.

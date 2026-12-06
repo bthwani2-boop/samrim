@@ -8,7 +8,7 @@ import PublicMarketOverview from "../../../src/features/workspace/public-market-
 
 async function load({ searchParams }: Readonly<{
   searchParams: Promise<Record<string, string | string[] | undefined>>;
-}>, browserAccess: BrowserOperatorWorkspaceAccess, signal: AbortSignal) {
+}>, browserAccess: BrowserOperatorWorkspaceAccess) {
   const access = { ...browserAccess.session, grants: browserAccess.grants };
   if (!access?.grants.includes("merchant")) {
     return <WorkspaceUnavailable title="التجار والمتاجر"

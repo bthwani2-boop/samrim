@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // Source ownership and placement; native package resolution and runtime proof remain separate.
 import { lstatSync, readdirSync, realpathSync } from "node:fs";
-import { dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
 import { isBuiltin } from "node:module";
+import { dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parse } from "@babel/parser";
 import babelTraverse from "@babel/traverse";

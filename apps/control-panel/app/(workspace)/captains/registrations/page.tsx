@@ -7,7 +7,6 @@ import { identityDevelopmentBrowserOrigin } from "@bthwani/identity";
 import { captainInterestRoute, parseCaptainInterestQuery } from "../../../../src/features/captains/captain-interest-query";
 import CaptainInterestWorkspace from "../../../../src/features/captains/captain-interest-workspace";
 import WorkspaceUnavailable from "../../../../src/features/operator-shell/workspace-unavailable";
-import { operatorIdentity } from "../../../../src/features/session/operator-browser-session";
 import { OperatorOwnerView } from "../../../../src/features/session/operator-owner-view";
 
 type Query = Record<string, string | string[] | undefined>;

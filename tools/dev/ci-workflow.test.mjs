@@ -620,7 +620,7 @@ test("Sonar requires the complete unchanged native owner coverage receipt", t =>
   for (const name of names) writeFileSync(join(folder, name), profile);
   const seal = () => run("", 'source tests/infra/verify-owner-postgres-ci.sh\ncd coverage/owner-postgres\n' +
     'mapfile -t receipts < <(sha256sum --binary -- ' + names.join(" ") + ')\n' +
-    'seal_owner_profiles . ' + names.length + ' "${receipts[@]}"', { cwd });
+    `seal_owner_profiles . ${names.length} "\${receipts[@]}"`, { cwd });
   assert.equal(seal().status, 0);
   assert.equal(readFileSync(receipt, "utf8"), manifest);
   assert.notEqual(seal().status, 0, "refuse replacement of producer receipt");

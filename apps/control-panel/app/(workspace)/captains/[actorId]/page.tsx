@@ -5,7 +5,7 @@ import CaptainStandingDetail from "../../../../src/features/captains/captain-sta
 import WorkspaceUnavailable from "../../../../src/features/operator-shell/workspace-unavailable";
 import { OperatorOwnerView } from "../../../../src/features/session/operator-owner-view";
 
-async function load({ params }: Readonly<{ params: Promise<{ actorId: string }> }>, browserAccess: BrowserOperatorWorkspaceAccess, signal: AbortSignal) {
+async function load({ params }: Readonly<{ params: Promise<{ actorId: string }> }>, browserAccess: BrowserOperatorWorkspaceAccess) {
   const { actorId } = await params;
   const access = { ...browserAccess.session, grants: browserAccess.grants };
   if (!access?.grants.includes("operations")) {

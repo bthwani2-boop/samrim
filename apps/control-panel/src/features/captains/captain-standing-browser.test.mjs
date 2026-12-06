@@ -213,7 +213,7 @@ test("standing snapshots reject foreign properties and return independent data",
 
 test("operator binding uses canonical Identity actor IDs before dispatch", async t => {
   const invalid = ["", " a", "a ", "a\n", "a\u0000", "a\u0085b", "\ud800", "ت".repeat(65), "x".repeat(129)];
-  const fetch = mockDsh(t, bound, async (_path, init) =>
+  const fetch = mockDsh(t, bound, async () =>
     reply(page()));
   for (const id of invalid) await assert.rejects(listFixture("PENDING", undefined, session(id), signal()), undefined, JSON.stringify(id));
   assert.equal(fetch.mock.callCount(), 0);

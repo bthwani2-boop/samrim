@@ -7,7 +7,7 @@ import PublicMarketOverview from "../../../src/features/workspace/public-market-
 
 async function load({ searchParams }: Readonly<{
   searchParams: Promise<Record<string, string | string[] | undefined>>;
-}>, browserAccess: BrowserOperatorWorkspaceAccess, signal: AbortSignal) {
+}>, browserAccess: BrowserOperatorWorkspaceAccess) {
   // Marketing permission grants this workspace, not Store mutation or private Customer access.
   const access = { ...browserAccess.session, grants: browserAccess.grants };
   if (!access?.grants.includes("marketing")) {
