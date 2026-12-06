@@ -8,7 +8,8 @@ import { fileURLToPath } from "node:url";
 import { sourceViolations, verifyRtl } from "./verify-rtl.mjs";
 
 const screen = "apps/customer/app/index.tsx";
-const document = "apps/customer/app/+html.tsx";
+const document = "packages/tamagui-config/src/web-document.tsx";
+const entrypoint = 'export { default } from "@bthwani/tamagui-config/web-document";';
 const rootDocument = 'export default function Document(){return <html lang="ar" dir="rtl"><body /></html>;}';
 
 function rejected(source, file = screen) {
@@ -77,7 +78,15 @@ test("only the actual exported Arabic document root owns explicit direction", ()
     rootDocument + '\nI18nManager.forceRTL(true);',
   ]) rejected(source, document);
   rejected(rootDocument, "apps/customer/src/features/copied/app/+html.tsx");
-  assert.deepEqual(sourceViolations(rootDocument, "apps/captain/app/+html.tsx"), []);
+  rejected(rootDocument, "apps/captain/app/+html.tsx");
+  for (const app of ["customer", "merchant", "captain"]) {
+    const entry = "apps/" + app + "/app/+html.tsx";
+    assert.deepEqual(sourceViolations(entrypoint, entry), []);
+    rejected(rootDocument, entry);
+    rejected(entrypoint.replace("web-document", "appearance"), entry);
+    rejected(entrypoint + "\nconst sideEffect = true;", entry);
+    rejected(entrypoint.replace("export", "export type"), entry);
+  }
   rejected(rootDocument, "apps/captain/src/features/copied/app/+html.tsx");
 });
 
@@ -130,8 +139,10 @@ function fixture(t) {
     return target;
   };
   for (const app of ["customer", "merchant", "captain"]) mkdirSync(join(root,"apps",app,"app"), { recursive: true });
-  for (const app of ["customer", "merchant", "captain"]) put("apps/"+app+"/app/+html.tsx", rootDocument);
+  for (const app of ["customer", "merchant", "captain"]) put("apps/"+app+"/app/+html.tsx", entrypoint);
   for (const pkg of ["design-system","tamagui-config"]) mkdirSync(join(root,"packages",pkg,"src"), { recursive: true });
+  put(document, rootDocument);
+  put("packages/tamagui-config/package.json", JSON.stringify({exports:{"./web-document":"./src/web-document.tsx"}}));
   return {root,put};
 }
 
@@ -144,11 +155,20 @@ test("source inventory covers all authored app and shared rendering formats but 
   put("packages/design-system/src/shared.ts", 'document.documentElement.dir="ltr";');
   put("apps/customer/src/features/layout.test.mjs", 'I18nManager.forceRTL(true);');
   const result=verifyRtl(root);
-  assert.equal(result.filesChecked,8);
+  assert.equal(result.filesChecked,9);
   for (const name of ["src/build/layout.mts","layout.MJS","tamagui-config/src/shared.tsx","design-system/src/shared.ts"]) {
     assert.ok(result.issues.some(issue=>issue.includes(name)),name);
   }
   assert.equal(result.issues.length,4);
+});
+
+test("the document export cannot be redirected or lose its implementation", t => {
+  const {root,put}=fixture(t);
+  put("packages/tamagui-config/package.json", JSON.stringify({exports:{"./web-document":"./src/alternate.tsx"}}));
+  rmSync(join(root,document));
+  const {issues}=verifyRtl(root);
+  assert.ok(issues.some(issue=>issue.includes("canonical Arabic document export")));
+  assert.ok(issues.some(issue=>issue.includes(document)));
 });
 
 test("missing canonical documents and linked source entries fail closed", t => {

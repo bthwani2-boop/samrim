@@ -10,7 +10,10 @@ import { readVerifiedFile, samePath } from "../security/verify-secrets.mjs";
 const traverse = babelTraverse.default;
 const checkoutRoot = resolve(fileURLToPath(new URL("../..", import.meta.url)));
 const apps = ["customer", "merchant", "captain"];
-const documents = new Set(apps.map(app => "apps/" + app + "/app/+html.tsx"));
+const documentOwner = "packages/tamagui-config/src/web-document.tsx";
+const documentModule = "@bthwani/tamagui-config/web-document";
+const documentEntrypoints = new Set(apps.map(app => "apps/" + app + "/app/+html.tsx"));
+const documents = new Set([...documentEntrypoints, documentOwner]);
 const extensions = new Set([".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts"]);
 const generated = new Set(["node_modules", ".git", ".expo", ".next", ".nx"]);
 const mutationNames = new Set(["forceRTL", "allowRTL", "swapLeftAndRightInRTL"]);
@@ -335,7 +338,15 @@ export function sourceViolations(source, filename) {
   catch (error) {
     return [file + ":" + (error.loc?.line ?? 1) + " invalid authored source syntax"];
   }
-  const canonical = documents.has(file);
+  const canonical = file === documentOwner;
+  if (documentEntrypoints.has(file)) {
+    const [entry] = tree.program.body;
+    const specifier = entry?.specifiers?.[0];
+    if (tree.program.directives.length || tree.program.body.length !== 1 || entry?.type !== "ExportNamedDeclaration" ||
+        entry.source?.value !== documentModule || entry.exportKind === "type" || entry.specifiers.length !== 1 ||
+        specifier.type !== "ExportSpecifier" || specifier.exportKind === "type" || propertyName(specifier.local) !== "default" ||
+        propertyName(specifier.exported) !== "default") issue(entry, "Expo document entry must directly export the single Arabic document owner");
+  }
   const root = canonical ? documentRoot(tree.program) : null;
   if (canonical && (!root || !rootAttributesValid(root))) issue(root, "canonical Arabic document must return one explicit html lang=ar dir=rtl root");
   const managers = new Set(["I18nManager"]);
@@ -451,13 +462,22 @@ export function verifyRtl(checkout = checkoutRoot) {
       }
     }
   }
-  for (const doc of documents) if (!seenDocuments.has(doc)) issues.push(doc + ": canonical Arabic document missing or not admitted");
+  const manifest = join(root, "packages", "tamagui-config", "package.json");
+  const manifestEntry = inspect(manifest);
+  if (manifestEntry && !manifestEntry.isFile()) issues.push(name(manifest) + ": expected document owner manifest file");
+  if (manifestEntry?.isFile()) read(manifest, source => {
+    try {
+      if (JSON.parse(source).exports?.["./web-document"] === "./src/web-document.tsx") return [];
+    } catch { /* invalid manifest */ }
+    return [name(manifest) + ": canonical Arabic document export must resolve to its owner"];
+  });
   if (directory(join(root, "packages"))) {
     for (const pkg of ["design-system", "tamagui-config"]) {
       const owner = join(root, "packages", pkg);
       if (directory(owner) && directory(join(owner, "src"))) scan(join(owner, "src"));
     }
   }
+  for (const doc of documents) if (!seenDocuments.has(doc)) issues.push(doc + ": canonical Arabic document missing or not admitted");
   return { filesChecked, issues: [...new Set(issues)] };
 }
 
