@@ -63,16 +63,18 @@ export default function DeliveryPolicyPreview({ policy, session, disabled, onDen
     if (!valid || blocked || active.current) return;
     const controller = new AbortController();
     active.current = controller;
-    const signal = policyLifetime(controller.signal);
+    const lifetime = policyLifetime(controller.signal);
+    const signal = lifetime.signal;
     setBusy(true); setResult(null); setError("");
     try {
+      lifetime.requireCurrent();
       const { value } = await createBrowserOperatorPolicies(identityDevelopmentBrowserOrigin, dshDevelopmentBrowserOrigin, session).previewDelivery(policy.cityId, input, signal);
       if (controller.signal.aborted || active.current !== controller) return;
-      signal.throwIfAborted();
+      lifetime.requireCurrent();
       setResult(value);
     } catch (error) {
       if (controller.signal.aborted || active.current !== controller) return;
-      const refusal = storeCommandRefusal(error, signal);
+      const refusal = lifetime.current() ? storeCommandRefusal(error, signal) : "unknown";
       if (refusal === "denied") { onDenied(); return; }
       if (refusal === "conflict") { setStale(true); setError("تغير إصدار السياسة. أعد قراءة السياسة الحالية."); return; }
       setError("تعذرت معاينة التعرفة من DSH.");
@@ -93,22 +95,23 @@ export default function DeliveryPolicyPreview({ policy, session, disabled, onDen
     }
     const controller = new AbortController();
     active.current = controller;
-    const signal = policyLifetime(controller.signal);
+    const lifetime = policyLifetime(controller.signal);
+    const signal = lifetime.signal;
     setPending(candidate); onLockChange(true); setBusy(true); setError("");
     try {
       const owner = createBrowserOperatorPolicies(identityDevelopmentBrowserOrigin, dshDevelopmentBrowserOrigin, session);
-      const outcome = await reconcilePolicyReceipt<CityDeliveryPolicy>(signal,
+      const outcome = await reconcilePolicyReceipt<CityDeliveryPolicy>(lifetime,
         async () => (await owner.replaceDelivery(policy.cityId, candidate, signal)).value,
         async () => {
           const { value } = await owner.delivery(policy.cityId, signal);
           return value.radiusMetres === undefined ? null : value;
         });
       if (controller.signal.aborted || active.current !== controller) return;
-      if (outcome.status === "confirmed" && !signal.aborted) {
+      if (outcome.status === "confirmed" && lifetime.current()) {
         clearPending(candidate); onCommitted(outcome.current);
         return;
       }
-      const refusal = signal.aborted ? "unknown" : outcome.status === "confirmed" ? "unknown" : outcome.status;
+      const refusal = !lifetime.current() ? "unknown" : outcome.status === "confirmed" ? "unknown" : outcome.status;
       if (!pending && refusal !== "unknown") {
         try { clearPending(candidate); } catch {
           setError("تعذر مسح العملية المرفوضة من جلسة المتصفح. أعد التحقق قبل المحاولة.");

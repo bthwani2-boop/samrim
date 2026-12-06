@@ -41,9 +41,9 @@ export async function reconcileCityPolicy(
   try {
     const owner = createBrowserOperatorPolicies(identityDevelopmentBrowserOrigin, dshDevelopmentBrowserOrigin, session);
     const result = await reconcilePolicyReceipt(lifetime,
-      async () => (await owner.replaceOperational(city, submitted, lifetime)).value,
+      async () => (await owner.replaceOperational(city, submitted, lifetime.signal)).value,
       async () => {
-        const { value } = await owner.operational(city, lifetime);
+        const { value } = await owner.operational(city, lifetime.signal);
         return "maxPauseSeconds" in value ? value : null;
       });
     return result.status === "confirmed" ? result : { status: result.status };
@@ -56,7 +56,8 @@ export async function readCityPolicyHistory(
     throw new Error("INVALID_HISTORY_SCOPE");
   }
   const lifetime = policyLifetime(signal);
-  const { value } = await createBrowserOperatorPolicies(identityDevelopmentBrowserOrigin, dshDevelopmentBrowserOrigin, session).operationalHistory(city, lifetime, 10, beforeVersion);
-  if (lifetime.aborted) throw new Error("HISTORY_UNAVAILABLE");
+  lifetime.requireCurrent();
+  const { value } = await createBrowserOperatorPolicies(identityDevelopmentBrowserOrigin, dshDevelopmentBrowserOrigin, session).operationalHistory(city, lifetime.signal, 10, beforeVersion);
+  lifetime.requireCurrent();
   return value;
 }

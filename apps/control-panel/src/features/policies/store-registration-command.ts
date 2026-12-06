@@ -39,8 +39,9 @@ export async function readStoreRegistrationPolicy(
 ): Promise<OperatorStoreRegistrationPolicy> {
   assertScope(cityId, relation, session.actorId);
   const lifetime = policyLifetime(signal);
-  const result = await createBrowserOperatorPolicies(identityDevelopmentBrowserOrigin, dshDevelopmentBrowserOrigin, session).registration(cityId, relation, lifetime);
-  if (lifetime.aborted) throw new Error("DSH policy owner response stale");
+  lifetime.requireCurrent();
+  const result = await createBrowserOperatorPolicies(identityDevelopmentBrowserOrigin, dshDevelopmentBrowserOrigin, session).registration(cityId, relation, lifetime.signal);
+  lifetime.requireCurrent();
   return result.value;
 }
 export async function readRegistrationOverview(cityId: string, session: BrowserIdentitySession, signal?: AbortSignal): Promise<RegistrationOverview> {
@@ -60,8 +61,9 @@ export async function readRegistrationHistory(
   if (beforeVersion !== undefined && !isDshInt64VersionCursor(beforeVersion)) throw new Error("Invalid DSH history scope");
   assertScope(cityId, relation, session.actorId);
   const lifetime = policyLifetime(signal);
-  const result = await createBrowserOperatorPolicies(identityDevelopmentBrowserOrigin, dshDevelopmentBrowserOrigin, session).registrationHistory(cityId, relation, lifetime, historyLimit, beforeVersion);
-  if (lifetime.aborted) throw new Error("DSH policy history stale");
+  lifetime.requireCurrent();
+  const result = await createBrowserOperatorPolicies(identityDevelopmentBrowserOrigin, dshDevelopmentBrowserOrigin, session).registrationHistory(cityId, relation, lifetime.signal, historyLimit, beforeVersion);
+  lifetime.requireCurrent();
   return result.value;
 }
 
@@ -79,8 +81,8 @@ export async function reconcileRegistrationPolicy(
   try {
     const owner = createBrowserOperatorPolicies(identityDevelopmentBrowserOrigin, dshDevelopmentBrowserOrigin, session);
     const result = await reconcilePolicyReceipt(lifetime,
-      async () => (await owner.replaceRegistration(cityId, relation, submitted, lifetime)).value,
-      async () => (await owner.registration(cityId, relation, lifetime)).value);
+      async () => (await owner.replaceRegistration(cityId, relation, submitted, lifetime.signal)).value,
+      async () => (await owner.registration(cityId, relation, lifetime.signal)).value);
     return result.status === "confirmed" ? result : { status: result.status };
   } catch { return { status: "unknown" }; }
 }
