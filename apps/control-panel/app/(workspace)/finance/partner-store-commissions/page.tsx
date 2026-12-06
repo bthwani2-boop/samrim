@@ -1,6 +1,12 @@
-import { redirect } from "next/navigation";
+"use client";
 
-// Compatibility redirect for previously issued Operator finance URLs.
+import { useEffect } from "react";
+import { useOperatorSession } from "../../../../src/features/session/operator-session-context";
+
+// Preserve issued links only after a fresh Identity workspace projection.
 export default function LegacyFinanceRoute() {
-  redirect("/finance/merchant-store-commissions");
+  const state = useOperatorSession();
+  const admitted = state.status === "verified" && state.access.grants.includes("finance");
+  useEffect(() => { if (admitted) window.location.replace("/finance/merchant-store-commissions"); }, [admitted]);
+  return null;
 }

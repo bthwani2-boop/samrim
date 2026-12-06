@@ -1,11 +1,13 @@
+"use client";
+
 import { listPublicStores, listPublicVerticals, type PublicPage, type PublicStore, type PublicVertical, publicIdInputPattern, publicSearchInputPattern } from "@bthwani/dsh";
+import type { BrowserOperatorWorkspaceAccess } from "@bthwani/identity";
 import styles from "../../../../src/features/operator-shell/operator-shell.module.css";
 import WorkspaceUnavailable from "../../../../src/features/operator-shell/workspace-unavailable";
+import { operatorOwnerOrigins } from "../../../../src/features/session/operator-browser-session";
+import { OperatorOwnerView } from "../../../../src/features/session/operator-owner-view";
 import { parsePublicStoreBrowse, publicSearchInputTitle, publicStoreDetailHref, publicStorePageHref } from "../../../../src/features/stores/public-store-query";
-import { currentOperatorAccess } from "../../../../src/server/current-operator-access";
-import { isolatedOperatorOrigin } from "../../../../src/server/operator-passkey-config";
 
-export const dynamic = "force-dynamic";
 
 const orderabilityLabels: Record<PublicStore["orderabilityStatus"], string> = {
   OPEN_FOR_ORDERS: "مفتوح تشغيليًا — إتمام الطلب غير مفعّل من هذه الصفحة",
@@ -14,17 +16,17 @@ const orderabilityLabels: Record<PublicStore["orderabilityStatus"], string> = {
   OPERATIONALLY_UNAVAILABLE: "غير متاح تشغيليًا",
 };
 
-export default async function PublicStoresMonitor({
+async function load({
   searchParams,
-}: Readonly<{ searchParams: Promise<Record<string, string | string[] | undefined>> }>) {
+}: Readonly<{ searchParams: Promise<Record<string, string | string[] | undefined>> }>, browserAccess: BrowserOperatorWorkspaceAccess, signal: AbortSignal) {
   // The layout gate alone is not an authorization check for parallel RSC rendering.
-  const access = await currentOperatorAccess();
+  const access = { ...browserAccess.session, grants: browserAccess.grants };
   if (!access?.grants.includes("merchant")) {
     return <WorkspaceUnavailable title="المتاجر المنشورة" description="يتطلب هذا العرض صلاحية إدارة التجار الحالية." reason="access-unverified" />;
   }
 
   const scope = parsePublicStoreBrowse(await searchParams);
-  const owner = isolatedOperatorOrigin(process.env.OPERATOR_POLICY_DSH_ORIGIN);
+  const owner = operatorOwnerOrigins.dsh;
   let page: PublicPage<PublicStore> | null = null;
   let verticals: PublicPage<PublicVertical> | null = null;
   let error = "";
@@ -41,9 +43,9 @@ export default async function PublicStoresMonitor({
         ...(scope.vertical ? { verticalId: scope.vertical } : {}),
         ...(scope.cursor ? { cursor: scope.cursor } : {}),
         limit: 20,
-        signal: AbortSignal.timeout(5000),
+        signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]),
       }),
-      listPublicVerticals(owner, scope.city, { limit: 50, signal: AbortSignal.timeout(5000) }),
+      listPublicVerticals(owner, scope.city, { limit: 50, signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]) }),
     ]);
     if (storesResult.status === "fulfilled") page = storesResult.value;
     else error = "تعذّر التحقق من المتاجر لدى DSH أو تغيرت الصفحة. أعد البحث من البداية.";
@@ -124,3 +126,5 @@ export default async function PublicStoresMonitor({
     </main>
   );
 }
+
+export default function PublicStoresMonitor(props: Parameters<typeof load>[0]) { return <OperatorOwnerView input={props} load={load} />; }

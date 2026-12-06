@@ -1,6 +1,7 @@
 "use client";
 
 import { type OperatorCaptainStanding as CaptainStanding, captainStandingChangeVersionValid } from "@bthwani/dsh";
+import type { BrowserIdentitySession } from "@bthwani/identity";
 import { Alert, Button, Card, Input, Popconfirm, Select, Space, Spin, Typography } from "antd";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { captainStatusLabels, readCaptainStanding, submitCaptainStanding } from "./captain-standing-browser";
@@ -15,7 +16,7 @@ function reviewTargets(standing: CaptainStanding): ReviewTarget[] {
   return targets.filter(target => captainStandingChangeVersionValid(target, standing.version));
 }
 
-export default function CaptainStandingDetail({ actorId, operatorId }: Readonly<{ actorId: string; operatorId: string }>) {
+export default function CaptainStandingDetail({ actorId, session }: Readonly<{ actorId: string; session: BrowserIdentitySession }>) {
   const [standing, setStanding] = useState<CaptainStanding | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
@@ -51,7 +52,7 @@ export default function CaptainStandingDetail({ actorId, operatorId }: Readonly<
     setStanding(null);
     try {
       const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]);
-      const value = await readCaptainStanding(actorId, operatorId, signal);
+      const value = await readCaptainStanding(actorId, session, signal);
       if (!controller.signal.aborted) {
         activeStanding.current = value;
         setStanding(value);
@@ -67,7 +68,7 @@ export default function CaptainStandingDetail({ actorId, operatorId }: Readonly<
       if (!controller.signal.aborted) setLoading(false);
       if (request.current === controller) request.current = null;
     }
-  }, [actorId, operatorId, replaceDraft]);
+  }, [actorId, session, replaceDraft]);
 
   useEffect(() => {
     mounted.current = true;
@@ -98,7 +99,7 @@ export default function CaptainStandingDetail({ actorId, operatorId }: Readonly<
     const controller = new AbortController();
     const operationId = crypto.randomUUID();
     try {
-      const result = await submitCaptainStanding(actorId, operatorId, {
+      const result = await submitCaptainStanding(actorId, session, {
         status: target, expectedVersion: standing.version, operationId, reason: reason.trim(),
       }, AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]));
       if (!mounted.current) return;
@@ -129,7 +130,7 @@ export default function CaptainStandingDetail({ actorId, operatorId }: Readonly<
       submittingRef.current = false;
       if (mounted.current) setSubmitting(false);
     }
-  }, [actorId, blockWrite, draft, load, operatorId, reason, replaceDraft, standing, submitting, target, writeBlocked]);
+  }, [actorId, blockWrite, draft, load, session, reason, replaceDraft, standing, submitting, target, writeBlocked]);
 
   return (
     <main style={{ padding: 24, maxWidth: 900, marginInline: "auto" }} aria-labelledby="captain-detail-heading">

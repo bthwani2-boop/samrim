@@ -1,10 +1,9 @@
 "use client";
-
-import { canChangeOperatorPermissionRevision, normalizeOperatorPermissionReason, type OperatorPermissionChange, type OperatorPermissionRevision } from "@bthwani/identity";
+import { type BrowserIdentitySession, canChangeOperatorPermissionRevision, IdentityClientError, normalizeOperatorPermissionReason, type OperatorPermissionChange, type OperatorPermissionRevision } from "@bthwani/identity";
 import { Alert, Button, Form, Input, Select } from "antd";
 import { useEffect, useRef, useState } from "react";
+import { operatorIdentity } from "../session/operator-browser-session.ts";
 import { type OperatorPermission, operatorPermissionLabels, operatorPermissions } from "../session/operator-permissions";
-import { readOperatorPermissionReceipt } from "./operator-permission-receipt";
 
 const choices = operatorPermissions.map(value => ({ value, label: operatorPermissionLabels[value] }));
 const unconfirmed = "تعذّر تأكيد الحفظ. أعد التحقق من الطلب نفسه قبل إجراء تعديل جديد.";
@@ -12,7 +11,8 @@ const denied = "تعذّر إكمال التغيير. أعد قراءة الصل
 
 type Attempt = OperatorPermissionChange & { permission: OperatorPermission };
 
-export default function OperatorPermissionForm({ actorId, originalActorId, permissions }: Readonly<{
+export default function OperatorPermissionForm({ actorId, originalActorId, permissions, session }: Readonly<{
+  session: BrowserIdentitySession;
   actorId: string;
   originalActorId: string;
   permissions: readonly OperatorPermissionRevision[];
@@ -50,23 +50,19 @@ export default function OperatorPermissionForm({ actorId, originalActorId, permi
     const expiresAt = performance.now() + 12000;
     const lifetime = AbortSignal.any([controller.signal, AbortSignal.timeout(12000)]);
     try {
-      const response = await fetch(
-        `/api/access/operators/${encodeURIComponent(actorId)}/permissions/${command.permission}`, {
-          method: "PATCH",
-          credentials: "same-origin",
-          redirect: "error",
-          cache: "no-store",
-          headers: { "X-BThwani-Operator": encodeURIComponent(originalActorId) },
-          body: new URLSearchParams({
-            state: command.state,
-            expectedVersion: String(command.expectedVersion),
-            operationId: command.operationId,
-            reason: command.reason,
-          }),
-          signal: lifetime,
-        },
-      );
-      const outcome = await readOperatorPermissionReceipt(response, command, lifetime, expiresAt);
+      let outcome: "confirmed" | "invalid" | "denied" | "conflict" | "unknown" = "unknown";
+      try {
+        if (session.actorId !== originalActorId) throw new IdentityClientError(403, "FORBIDDEN");
+        const { permission, ...input } = command;
+        await operatorIdentity.changeOperatorPermission(lifetime, session, actorId, permission, input);
+        outcome = "confirmed";
+      } catch (error) {
+        if (error instanceof IdentityClientError) {
+          if (error.status === 400 && error.code === "INVALID_REQUEST") outcome = "invalid";
+          else if ([401,403,404].includes(error.status)) outcome = "denied";
+          else if (error.status === 409 && error.code === "CONFLICT") outcome = "conflict";
+        }
+      }
       if (controller.signal.aborted) return;
       if (lifetime.aborted || performance.now() >= expiresAt) {
         setNotice(unconfirmed);

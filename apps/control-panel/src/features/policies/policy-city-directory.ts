@@ -1,5 +1,5 @@
 import { listPublicCities } from "@bthwani/dsh";
-import { isolatedOperatorOrigin } from "../../server/operator-passkey-config.ts";
+import { operatorOwnerOrigins } from "../session/operator-browser-session.ts";
 
 export type PolicyCityDirectory = Readonly<{
   cities: readonly { value: string; label: string }[];
@@ -11,12 +11,12 @@ const pageBudget = 10;
 
 // The owner determines active identities, ordering and opaque continuation.
 // A directory is published only after a complete, live, single-revision read.
-export async function loadPolicyCities(): Promise<PolicyCityDirectory> {
+export async function loadPolicyCities(caller?: AbortSignal): Promise<PolicyCityDirectory> {
   const unavailable: PolicyCityDirectory = { cities: [], status: "unavailable" };
-  const origin = isolatedOperatorOrigin(process.env.OPERATOR_POLICY_DSH_ORIGIN);
+  const origin = operatorOwnerOrigins.dsh;
   if (!origin) return unavailable;
 
-  const signal = AbortSignal.timeout(5000);
+  const signal = AbortSignal.any([AbortSignal.timeout(5000), ...(caller ? [caller] : [])]);
   const cities = new Map<string, { value: string; label: string }>();
   const cursors = new Set<string>();
   let cursor: string | undefined;

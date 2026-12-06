@@ -1,11 +1,10 @@
 "use client";
 
 
-import { parsePasskeyOptions } from "@bthwani/identity";
+import { IdentityClientError } from "@bthwani/identity";
 import { Alert, Button } from "antd";
-import { useEffect, useRef, useState } from "react";
-import { notifyOperatorSessionChanged, readLockedOperatorBrowserSession, withOperatorBrowserSession } from "../session/operator-browser-session";
-import { classifyPasskeyReceipt, requestOperatorPasskey } from "./operator-passkey-validation";
+import { useRef, useState } from "react";
+import { notifyOperatorSessionChanged, operatorIdentity, readOperatorBrowserAccess } from "../session/operator-browser-session";
 
 export default function OperatorPasskeyForm({ recoveryOnly = false }: Readonly<{ recoveryOnly?: boolean }>) {
   const [busy, setBusy] = useState(false);
@@ -19,8 +18,8 @@ export default function OperatorPasskeyForm({ recoveryOnly = false }: Readonly<{
     setBusy(true);
     setMessage("");
     try {
-      await withOperatorBrowserSession(readLockedOperatorBrowserSession);
-      // Server-rendered entry still checks every current workspace permission.
+      await readOperatorBrowserAccess(AbortSignal.timeout(15000));
+      // The next document independently obtains Identity access evidence.
       window.location.replace("/");
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "تعذّر تأكيد استعادة الجلسة.");
@@ -29,16 +28,6 @@ export default function OperatorPasskeyForm({ recoveryOnly = false }: Readonly<{
       setBusy(false);
     }
   }
-
-  const automaticRecovery = useRef(false);
-  const restore = useRef(restoreSession);
-  restore.current = restoreSession;
-  useEffect(() => {
-    if (recoveryOnly && !automaticRecovery.current) {
-      automaticRecovery.current = true;
-      void restore.current();
-    }
-  }, [recoveryOnly]);
 
   async function signIn() {
     if (busy || unconfirmed) return;
@@ -51,12 +40,7 @@ export default function OperatorPasskeyForm({ recoveryOnly = false }: Readonly<{
           typeof PublicKeyCredential.parseRequestOptionsFromJSON !== "function") {
         throw new Error("مفتاح المرور غير متاح في هذا المتصفح أو السياق الآمن.");
       }
-      const optionsResponse = await requestOperatorPasskey("options");
-      if (optionsResponse.status === 503) {
-        throw new Error("خدمة الدخول بمفتاح المرور غير جاهزة في هذه البيئة. لا يمكن تخطي فحص Identity.");
-      }
-      const options = optionsResponse.status === 200 ? parsePasskeyOptions(optionsResponse.document) : null;
-      if (!options) throw new Error("خيارات التحقق غير معتمدة.");
+      const options = await operatorIdentity.beginPasskey(AbortSignal.timeout(15000));
       const publicKey = PublicKeyCredential.parseRequestOptionsFromJSON(options.options.publicKey);
       const result = await navigator.credentials.get({ publicKey });
       if (!(result instanceof PublicKeyCredential) ||
@@ -64,22 +48,15 @@ export default function OperatorPasskeyForm({ recoveryOnly = false }: Readonly<{
         throw new TypeError("المصادِق لا يدعم إرسال إثبات WebAuthn المعتمد.");
       }
       const proof = result.toJSON();
-      await withOperatorBrowserSession(async () => {
-        finishDispatched = true;
-        const resultResponse = await requestOperatorPasskey("authentication", { ceremonyId: options.ceremonyId, credential: proof });
-        const receipt = classifyPasskeyReceipt(resultResponse, "authenticated");
-        if (receipt === "rejected") {
-          finishDispatched = false;
-          throw new Error("فشل إثبات مفتاح المرور المسجّل للمشغّل.");
-        }
-        if (receipt !== "confirmed") throw new Error("لم يصل تأكيد Identity.");
-        if (!await readLockedOperatorBrowserSession()) {
-          throw new Error("الجلسة غير مخوّلة لدور المشغّل.");
-        }
-        // A new document request resolves the current server-side workspace grants.
-        notifyOperatorSessionChanged();
-        window.location.replace("/");
-      });
+      finishDispatched = true;
+      try {
+        await operatorIdentity.verifyPasskey({ ceremonyId: options.ceremonyId, credential: proof }, AbortSignal.timeout(15000));
+      } catch (error) {
+        if (error instanceof IdentityClientError && ((error.status === 400 && error.code === "INVALID_REQUEST") || (error.status === 401 && error.code === "UNAUTHORIZED") || error.code === "SIGN_OUT_REQUIRED")) finishDispatched = false;
+        throw error;
+      }
+      notifyOperatorSessionChanged();
+      window.location.replace("/");
     } catch (error) {
       if (finishDispatched) {
         setUnconfirmed(true);

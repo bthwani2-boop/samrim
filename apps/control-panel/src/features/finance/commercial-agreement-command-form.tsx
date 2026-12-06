@@ -1,11 +1,10 @@
 "use client";
-
-import { resolveAgreementRecovery } from "@bthwani/wlt";
+import type { BrowserIdentitySession } from "@bthwani/identity";
+import { createBrowserFinanceAgreement, resolveAgreementRecovery, WltDecisionError, WltProposalError } from "@bthwani/wlt";
 import { Alert, Button } from "antd";
-import { useRouter } from "next/navigation";
 import { type FormEvent, useEffect, useId, useRef, useState } from "react";
+import { operatorOwnerOrigins } from "../session/operator-browser-session";
 import { type AgreementCommandScope, agreementFingerprintInputs, prepareAgreementCommand } from "./commercial-agreement-command-input";
-import { admitFinanceAgreementResponse } from "./commercial-agreement-command-response";
 
 const modes = [
   ["BTHWANI_CAPTAIN", "توصيل بثواني"], ["PARTNER_CAPTAIN", "توصيل المتجر"], ["CUSTOMER_PICKUP", "استلام من المتجر"],
@@ -18,8 +17,7 @@ async function digest(input: string) {
   return Array.from(new Uint8Array(value), byte => byte.toString(16).padStart(2, "0")).join("");
 }
 
-export default function CommercialAgreementCommandForm(scope: AgreementCommandScope) {
-  const router = useRouter();
+export default function CommercialAgreementCommandForm({ session, ...scope }: AgreementCommandScope & { session: BrowserIdentitySession }) {
   const heading = useId();
   const [feeModel, setFeeModel] = useState("COMMISSION");
   const [status, setStatus] = useState<"idle" | "sending" | "invalid" | "uncertain" | "rejected" | "readback">("idle");
@@ -49,16 +47,22 @@ export default function CommercialAgreementCommandForm(scope: AgreementCommandSc
         const { operationId, record } = recovery;
         signal.throwIfAborted();
         if (record !== null) localStorage.setItem(key, record);
-        const response = await fetch(`/api/finance/stores/${scope.storeId}/commercial-agreement/${scope.kind}`, {
-          method: "POST", signal, credentials: "same-origin", cache: "no-store", redirect: "error",
-          headers: { "Content-Type": "application/json", "X-BThwani-Operator": encodeURIComponent(scope.actorId) },
-          body: JSON.stringify({ ...preview, operationId }),
-        });
-        return admitFinanceAgreementResponse(response, signal);
+        if (session.actorId !== scope.actorId) return "rejected";
+        const owner = createBrowserFinanceAgreement(operatorOwnerOrigins.identity, operatorOwnerOrigins.wlt, session);
+        const command = { ...preview, operationId };
+        const admitted = () => !signal.aborted && active.current === controller;
+        try {
+          if ("decision" in command) await owner.decide(scope.storeId, command, signal, admitted);
+          else await owner.propose(scope.storeId, command, signal, admitted);
+          return "readback" as const;
+        } catch (error) {
+          if ((error instanceof WltDecisionError || error instanceof WltProposalError) && error.outcome !== "UNCONFIRMED") return "rejected" as const;
+          return "uncertain" as const;
+        }
       });
       if (controller.signal.aborted) return;
       setStatus(outcome);
-      if (outcome === "readback" || outcome === "rejected") router.refresh();
+      if (outcome === "readback" || outcome === "rejected") window.location.reload();
     } catch {
       if (!controller.signal.aborted) setStatus("uncertain");
     } finally {
@@ -100,7 +104,7 @@ export default function CommercialAgreementCommandForm(scope: AgreementCommandSc
         </fieldset>
       </form>
       {(status === "readback" || status === "uncertain" || status === "rejected") &&
-        <Button type="link" onClick={() => router.refresh()}>قراءة الحالة المحفوظة</Button>}
+        <Button type="link" onClick={() => window.location.reload()}>قراءة الحالة المحفوظة</Button>}
     </section>
   );
 }

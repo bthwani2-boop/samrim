@@ -1,9 +1,11 @@
 "use client";
 
+
 import {
   type CityFulfillmentMode, type CityFulfillmentPolicy, type CityFulfillmentPolicyChange,
   type CityFulfillmentRelation, isCityFulfillmentPolicyChange,
 } from "@bthwani/dsh";
+import type { BrowserIdentitySession } from "@bthwani/identity";
 import { Alert, Button, Card, Checkbox, Input, Space, Typography } from "antd";
 import { useEffect, useRef, useState } from "react";
 import {
@@ -22,9 +24,10 @@ function modeLabel(mode: CityFulfillmentMode) {
 }
 
 /** The parent keys each visit by the verified Operator, city and relation. */
-export default function FulfillmentPolicyEditor({ actorId, city, relation, disabled }: Readonly<{
-  actorId: string; city: string; relation: CityFulfillmentRelation; disabled: boolean;
+export default function FulfillmentPolicyEditor({ session, city, relation, disabled }: Readonly<{
+  session: BrowserIdentitySession; city: string; relation: CityFulfillmentRelation; disabled: boolean;
 }>) {
+  const actorId = session.actorId;
   const [policy, setPolicy] = useState<CityFulfillmentPolicy | null>(null);
   const [modes, setModes] = useState<CityFulfillmentMode[]>([]);
   const [reason, setReason] = useState("");
@@ -86,7 +89,7 @@ export default function FulfillmentPolicyEditor({ actorId, city, relation, disab
     const controller = start();
     if (!controller) return;
     try {
-      const current = await readFulfillmentPolicy(city, relation, actorId, controller.signal);
+      const current = await readFulfillmentPolicy(city, relation, session, controller.signal);
       if (!isCurrent(controller)) return;
       display(current);
       setMessage("تم التحقق من السياسة الحالية لدى DSH.");
@@ -119,7 +122,7 @@ export default function FulfillmentPolicyEditor({ actorId, city, relation, disab
     if (!controller) return;
     setPending(attempt);
     try {
-      const result = await reconcileFulfillmentPolicy(city, relation, actorId, attempt, controller.signal);
+      const result = await reconcileFulfillmentPolicy(city, relation, session, attempt, controller.signal);
       if (!isCurrent(controller)) return;
       if (result.status === "confirmed") {
         clearPendingFulfillment(window.sessionStorage, city, relation, actorId, attempt);

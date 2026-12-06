@@ -1,12 +1,11 @@
 "use client";
 
 
-import { createBrowserIdentitySession, IdentityClientError, isIdentityCredential } from "@bthwani/identity";
+import { IdentityClientError, isIdentityCredential } from "@bthwani/identity";
 import { Button, Input } from "antd";
 import { useRef, useState } from "react";
 
-// Canonical isolated development origin already admitted by the Operator CSP.
-const identity = createBrowserIdentitySession("http://identity.bthwani.localhost:3211", "operator");
+import { operatorIdentity as identity } from "../session/operator-browser-session";
 
 export default function OperatorBootstrapForm({ mode = "initial" }: Readonly<{ mode?: "initial" | "recovery" }>) {
   const active = useRef(false);

@@ -1,72 +1,24 @@
-import { consumeOwnerResponse, fetchOwnerHeaders, isPublicId, readBoundedOwnerJSON } from "@bthwani/dsh";
-import { isIdentityActorId } from "@bthwani/identity";
-
-type PolicyMethod = "GET" | "PATCH" | "POST";
-type PolicyReply =
-  | { status: 200; document: unknown }
-  | { status: 400 | 401 | 403 | 409; document: null };
-
-const maxReplyBytes = 65_536;
-const deadlineMs = 10_000;
-const route = /^\/api\/policies\/cities\/([^/?]+)(?:(?:\/store-registration\/(?:DIRECT|MARKETPLACE))?(?:\?delivery=1|\?history=1&limit=10(?:&beforeVersion=[1-9][0-9]{0,18})?)?|\?fulfillment=(?:DIRECT|MARKETPLACE))$/u;
-
-function invalid(): Error { return new Error("DSH policy owner response invalid"); }
+import { createBrowserOperatorPolicies, DshPublicError } from "@bthwani/dsh";
+import { type BrowserIdentitySession, IdentityClientError } from "@bthwani/identity";
+import { operatorOwnerOrigins } from "../session/operator-browser-session.ts";
 
 export function policyRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
-
-// The same-origin BFF emits a private cache directive list, whereas the
-// direct DSH owner emits its exact private-json representation.
-function admitsJSON(reply: Response): boolean {
-  return reply.headers.get("Cache-Control")?.split(",")
-    .some(value => value.trim().toLowerCase() === "no-store") === true
-    && reply.headers.get("Content-Type")?.split(";")[0]?.trim().toLowerCase() === "application/json";
+export function policyOwner(session: BrowserIdentitySession) {
+  return createBrowserOperatorPolicies(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, session);
 }
-
-function definitiveStatus(status: number, document: unknown): status is 400 | 401 | 403 | 409 {
-  if (!policyRecord(document) || Object.keys(document).length !== 1 || !Object.hasOwn(document, "code")) return false;
-  return (status === 400 && document.code === "INVALID_REQUEST")
-    || (status === 401 && document.code === "UNAUTHORIZED")
-    || (status === 403 && document.code === "FORBIDDEN")
-    || (status === 409 && document.code === "VERSION_CONFLICT");
+export function policyLifetime(signal?: AbortSignal) {
+  return AbortSignal.any([AbortSignal.timeout(10000), ...(signal ? [signal] : [])]);
 }
-
-/** Same-origin Operator BFF, one bounded private response lifetime for every policy. */
-export async function requestPolicyOwner(
-  endpoint: string, actorId: string, method: PolicyMethod = "GET",
-  change?: unknown, signal?: AbortSignal,
-): Promise<PolicyReply> {
-  if (typeof endpoint !== "string" || !isPublicId(route.exec(endpoint)?.[1]) || /\s/u.test(endpoint) || !isIdentityActorId(actorId)) {
-    throw new Error("Invalid policy scope");
-  }
-  const deadline = new AbortController();
-  const lifetime = signal ? AbortSignal.any([deadline.signal, signal]) : deadline.signal;
-  if (lifetime.aborted) throw invalid();
-  const timer = setTimeout(() => deadline.abort(), deadlineMs);
-  try {
-    const reply = await fetchOwnerHeaders(endpoint, {
-      method, credentials: "same-origin", cache: "no-store", redirect: "error", signal: lifetime,
-      headers: {
-        "X-BThwani-Operator": encodeURIComponent(actorId),
-        ...(method === "GET" ? {} : { "Content-Type": "application/json" }),
-      },
-      ...(method === "GET" ? {} : { body: JSON.stringify(change) }),
-    });
-    return await consumeOwnerResponse(reply, async () => {
-      const status = reply.status;
-      const success = status === 200;
-      if ((!success && ![400, 401, 403, 409].includes(status)) || !admitsJSON(reply)) throw invalid();
-      const limit = success ? maxReplyBytes : 4096;
-      const document = await readBoundedOwnerJSON(reply, limit, limit, lifetime);
-      if (lifetime.aborted) throw invalid();
-      if (success) return { status: 200, document };
-      if (!definitiveStatus(status, document)) throw invalid();
-      return { status, document: null };
-    });
-  } catch {
-    throw invalid();
-  } finally {
-    clearTimeout(timer);
+/** Interpret only SDK-admitted definitive owner outcomes. Unknown effects remain errors. */
+export async function requestPolicyOwner<T>(run: () => Promise<{value: T}>): Promise<{status: 200; document: T} | {status: 400 | 401 | 403 | 409; document: null}> {
+  try { return {status: 200, document: (await run()).value}; }
+  catch (error) {
+    if (error instanceof DshPublicError || error instanceof IdentityClientError) {
+      const {status, code} = error;
+      if ((status === 400 && ["INVALID_REQUEST", "INVALID_OPERATIONAL_CHANGE", "INVALID_STORE_REGISTRATION"].includes(code)) || (status === 401 && ["UNAUTHENTICATED", "UNAUTHORIZED"].includes(code)) || (status === 403 && ["FORBIDDEN", "STORE_OPERATION_FORBIDDEN"].includes(code)) || (status === 409 && ["OPERATIONAL_POLICY_VERSION_CONFLICT", "STORE_REGISTRATION_POLICY_CHANGED", "IDEMPOTENCY_KEY_REUSED"].includes(code))) return {status, document: null};
+    }
+    throw error;
   }
 }

@@ -1,11 +1,13 @@
-import { DshPublicError, isOrderId, isPublicId, type OrderPreparation, readOrderPreparation } from "@bthwani/dsh";
+"use client";
+
+import { createBrowserOperatorOrderPreparation, DshPublicError, isOrderId, isPublicId, type OrderPreparation } from "@bthwani/dsh";
+import type { BrowserOperatorWorkspaceAccess } from "@bthwani/identity";
 import OrdersWorkspace from "../../../src/features/operations/orders-workspace";
 import WorkspaceUnavailable from "../../../src/features/operator-shell/workspace-unavailable";
 import { admitsRouteQuery } from "../../../src/features/route-admission/query";
-import { currentOperatorAccess, currentOperatorCredential } from "../../../src/server/current-operator-access";
-import { isolatedOperatorOrigin } from "../../../src/server/operator-passkey-config";
+import { operatorOwnerOrigins } from "../../../src/features/session/operator-browser-session";
+import { OperatorOwnerView } from "../../../src/features/session/operator-owner-view";
 
-export const dynamic = "force-dynamic";
 
 const stageLabels: Record<OrderPreparation["stage"], string> = {
   CREATED: "تم إنشاء الطلب",
@@ -16,10 +18,10 @@ const stageLabels: Record<OrderPreparation["stage"], string> = {
   READY_FOR_PICKUP: "جاهز للاستلام",
 };
 
-export default async function Page({ searchParams }: Readonly<{
+async function load({ searchParams }: Readonly<{
   searchParams: Promise<Record<string, string | string[] | undefined>>;
-}>) {
-  const access = await currentOperatorAccess();
+}>, browserAccess: BrowserOperatorWorkspaceAccess, signal: AbortSignal) {
+  const access = { ...browserAccess.session, grants: browserAccess.grants };
   if (!access?.grants.includes("operations")) {
     return <WorkspaceUnavailable title="العمليات والطلبات" description="تتطلب قراءة الطلبات صلاحية العمليات الحالية." reason="access-unverified" />;
   }
@@ -33,13 +35,12 @@ export default async function Page({ searchParams }: Readonly<{
     if (!admitsRouteQuery(query, ["storeId", "orderId"]) || !isPublicId(storeId) || !isOrderId(orderId)) {
       notice = "أدخل معرّف المتجر ومعرّف الطلب الصحيحين.";
     } else {
-      const origin = isolatedOperatorOrigin(process.env.OPERATOR_POLICY_DSH_ORIGIN);
-      const bearer = await currentOperatorCredential();
-      if (!bearer || !origin) {
+      const origin = operatorOwnerOrigins.dsh;
+      if (!origin) {
         notice = "تعذّر تأكيد الجلسة أو الاتصال بخدمة الطلبات.";
       } else {
         try {
-          snapshot = await readOrderPreparation(origin, bearer, storeId, orderId, AbortSignal.timeout(5000));
+          snapshot = (await createBrowserOperatorOrderPreparation(operatorOwnerOrigins.identity, origin, browserAccess.session)(signal, storeId, orderId)).value;
         } catch (error) {
           if (error instanceof DshPublicError && (error.status === 401 || error.status === 403)) {
             notice = "صلاحية قراءة الطلب غير متاحة في الجلسة الحالية.";
@@ -73,3 +74,5 @@ export default async function Page({ searchParams }: Readonly<{
     </section> : null}
   </OrdersWorkspace>;
 }
+
+export default function Page(props: Parameters<typeof load>[0]) { return <OperatorOwnerView input={props} load={load} />; }

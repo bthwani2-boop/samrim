@@ -1,14 +1,15 @@
 "use client";
 
 import type { StoreOperationalAvailability, StoreOperationalChange } from "@bthwani/dsh";
+import { createBrowserStoreAvailability, DshPublicError } from "@bthwani/dsh";
+import type { BrowserIdentitySession } from "@bthwani/identity";
 import { Alert, Button, Form, Input, Space } from "antd";
-import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
+import { operatorOwnerOrigins } from "../session/operator-browser-session";
 
-type Props = Readonly<{ snapshot: StoreOperationalAvailability; actorId: string }>;
+type Props = Readonly<{ snapshot: StoreOperationalAvailability; session: BrowserIdentitySession }>;
 
-export default function StorePauseForm({ snapshot, actorId }: Props) {
-  const router = useRouter();
+export default function StorePauseForm({ snapshot, session }: Props) {
   const [minutes, setMinutes] = useState("");
   const [reason, setReason] = useState("");
   const [notice, setNotice] = useState("");
@@ -39,29 +40,29 @@ export default function StorePauseForm({ snapshot, actorId }: Props) {
     setBusy(true);
     setNotice("");
     try {
-      const response = await fetch(`/api/operations/stores/${encodeURIComponent(snapshot.storeId)}/availability`, {
-        method: "PATCH",
-        credentials: "same-origin",
-        redirect: "error",
-        cache: "no-store",
-        headers: { "Content-Type": "application/json", "X-BThwani-Operator": encodeURIComponent(actorId) },
-        body: JSON.stringify(command),
-        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]),
-      });
+      let status: number;
+      try {
+        await createBrowserStoreAvailability(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, session).save(snapshot.storeId, command,
+          AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]));
+        status = 204;
+      } catch (error) {
+        if (!(error instanceof DshPublicError)) throw error;
+        status = error.status;
+      }
       if (controller.signal.aborted) return;
-      if (response.status === 204) {
+      if (status === 204) {
         setPending(null);
         setReviewRequired(true);
-        router.refresh();
-      } else if (response.status === 400) {
+        window.location.reload();
+      } else if (status === 400) {
         setPending(null);
         setNotice("رفض DSH التغيير. تحقّق من المدة والسبب وسياسة المدينة.");
-      } else if ([401, 403, 404, 409].includes(response.status)) {
+      } else if ([401, 403, 404, 409].includes(status)) {
         setPending(null);
         setReviewRequired(true);
-        setNotice(response.status === 409 ? "تغيّر السجل أو سياسته. راجع الحالة الحالية قبل الحفظ."
+        setNotice(status === 409 ? "تغيّر السجل أو سياسته. راجع الحالة الحالية قبل الحفظ."
           : "تعذّر حفظ التغيير بصلاحية الجلسة الحالية.");
-        if (response.status === 401 || response.status === 403) router.refresh();
+        if (status === 401 || status === 403) window.location.reload();
       } else {
         setNotice("تعذّر تأكيد الحفظ. أعد التحقق من العملية نفسها.");
       }

@@ -1,15 +1,14 @@
-"use server";
-import { changeCompanyEmployeeProfile, DshPublicError, type EmployeeProfileChange } from "@bthwani/dsh";
+import { DshPublicError, type EmployeeProfileChange } from "@bthwani/dsh";
+import type { BrowserIdentitySession } from "@bthwani/identity";
 import { employeeOwner } from "./employee-owner";
 
 export type ProfileCorrectionOutcome = "confirmed" | "denied" | "conflict" | "invalid" | "unknown";
 
-export async function correctEmployeeProfile(actorId: string, id: string, version: number, draft: EmployeeProfileChange): Promise<ProfileCorrectionOutcome> {
-  const owner = await employeeOwner();
-  if (owner.status !== "available" || owner.actorId !== actorId) return "denied";
+export async function correctEmployeeProfile(session: BrowserIdentitySession, id: string, version: number, draft: EmployeeProfileChange): Promise<ProfileCorrectionOutcome> {
+  const owner = employeeOwner(session);
   if (draft.expectedVersion !== version) return "invalid";
   try {
-    await changeCompanyEmployeeProfile(owner.origin, owner.bearer, id, actorId, draft, AbortSignal.timeout(10000));
+    await owner.correct(id, draft, AbortSignal.timeout(10000));
     return "confirmed";
   } catch (error) {
     if (error instanceof DshPublicError) {

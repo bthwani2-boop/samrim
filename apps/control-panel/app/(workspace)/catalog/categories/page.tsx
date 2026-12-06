@@ -1,13 +1,15 @@
-import { type CatalogCategoryPage, type CatalogVerticalPage, listOperatorCatalogCategories, listOperatorCatalogVerticals, listPublicCities, listPublicVerticals, type PublicPage, type PublicVertical, publicIdInputPattern } from "@bthwani/dsh";
+"use client";
+
+import { type CatalogCategoryPage, type CatalogVerticalPage, createBrowserOperatorCatalog, listPublicCities, listPublicVerticals, type PublicPage, type PublicVertical, publicIdInputPattern } from "@bthwani/dsh";
+import type { BrowserOperatorWorkspaceAccess } from "@bthwani/identity";
 import CategoryEditor from "../../../../src/features/catalog/category-editor";
 import VerticalEditor from "../../../../src/features/catalog/vertical-editor";
 import styles from "../../../../src/features/operator-shell/operator-shell.module.css";
 import WorkspaceUnavailable from "../../../../src/features/operator-shell/workspace-unavailable";
+import { operatorOwnerOrigins } from "../../../../src/features/session/operator-browser-session";
+import { OperatorOwnerView } from "../../../../src/features/session/operator-owner-view";
 import { parseCatalogTaxonomyQuery, parsePublicVerticalQuery } from "../../../../src/features/stores/public-store-query";
-import { currentOperatorAccess, currentOperatorCredential } from "../../../../src/server/current-operator-access";
-import { isolatedOperatorOrigin } from "../../../../src/server/operator-passkey-config";
 
-export const dynamic = "force-dynamic";
 
 function verticalPageHref(city: string, cursor?: string): string {
   const params = new URLSearchParams({ city });
@@ -15,11 +17,11 @@ function verticalPageHref(city: string, cursor?: string): string {
   return `/catalog/categories?${params.toString()}`;
 }
 
-export default async function Page({ searchParams }: Readonly<{
+async function load({ searchParams }: Readonly<{
   searchParams: Promise<Record<string, string | string[] | undefined>>;
-}>) {
+}>, browserAccess: BrowserOperatorWorkspaceAccess, signal: AbortSignal) {
   // Layout metadata never grants access; verify Identity again before reading DSH.
-  const access = await currentOperatorAccess();
+  const access = { ...browserAccess.session, grants: browserAccess.grants };
   if (!access?.grants.includes("catalog")) {
     return <WorkspaceUnavailable title="الفئات" description="تحتاج هذه الصفحة صلاحية الكتالوج الحالية." reason="access-unverified" />;
   }
@@ -27,18 +29,18 @@ export default async function Page({ searchParams }: Readonly<{
   const params = await searchParams;
   const taxonomy = parseCatalogTaxonomyQuery(params);
   if (taxonomy) {
-    const owner = isolatedOperatorOrigin(process.env.OPERATOR_POLICY_DSH_ORIGIN);
-    const bearer = await currentOperatorCredential();
+    const owner = operatorOwnerOrigins.dsh;
+    const catalog = createBrowserOperatorCatalog(operatorOwnerOrigins.identity, owner, browserAccess.session);
     let page: CatalogCategoryPage | null = null;
     let directory: CatalogVerticalPage | null = null;
     let error = "";
-    if (!owner || !bearer) error = "اتصال DSH أو جلسة المشغّل غير متاحة.";
+    if (!owner) error = "اتصال DSH أو جلسة المشغّل غير متاحة.";
     else {
       try {
         if (taxonomy.vertical) {
-          page = await listOperatorCatalogCategories(owner, access.actorId, taxonomy.vertical, bearer, taxonomy.after, AbortSignal.timeout(5000));
+          page = (await catalog.listCategories(signal, taxonomy.vertical, taxonomy.after)).value;
         } else {
-          directory = await listOperatorCatalogVerticals(owner, access.actorId, bearer, taxonomy.verticalAfter, AbortSignal.timeout(5000));
+          directory = (await catalog.listVerticals(signal, taxonomy.verticalAfter)).value;
         }
       } catch { error = "تعذرت قراءة سجل الكتالوج من DSH. أعد المحاولة."; }
     }
@@ -50,7 +52,7 @@ export default async function Page({ searchParams }: Readonly<{
       {directory && <section aria-label="سجل المجالات التجارية">
         <h2>اختر المجال التجاري</h2>
         <p>سجل DSH الكامل، بما فيه المجالات غير المفعّلة والتي ليس لديها متاجر منشورة. لا تمنح إدارة التصنيفات أهلية للعرض أو البيع.</p>
-        <VerticalEditor key={JSON.stringify([access.actorId, taxonomy.verticalAfter])} page={directory} />
+        <VerticalEditor key={JSON.stringify([access.actorId, taxonomy.verticalAfter])} page={directory} session={browserAccess.session} />
         <nav aria-label="صفحات المجالات التجارية">
           {taxonomy.verticalAfter && <a href="/catalog/categories">العودة إلى أول صفحة</a>}
           {directory.nextCursor && <a href={`/catalog/categories?verticalAfter=${directory.nextCursor}`}>الصفحة التالية</a>}
@@ -60,12 +62,12 @@ export default async function Page({ searchParams }: Readonly<{
       {taxonomy.after && <a href={`/catalog/categories?vertical=${taxonomy.vertical}`}>العودة إلى أول صفحة</a>}
       {page && <section aria-label="تصنيفات المجال">
         {page.nextCursor && <a href={`/catalog/categories?vertical=${taxonomy.vertical}&after=${page.nextCursor}`}>الصفحة التالية</a>}
-        <CategoryEditor key={JSON.stringify([access.actorId, taxonomy.vertical, taxonomy.after])} page={page} />
+        <CategoryEditor key={JSON.stringify([access.actorId, taxonomy.vertical, taxonomy.after])} page={page} session={browserAccess.session} />
       </section>}
     </main>;
   }
   const scope = parsePublicVerticalQuery(params);
-  const owner = isolatedOperatorOrigin(process.env.OPERATOR_POLICY_DSH_ORIGIN);
+  const owner = operatorOwnerOrigins.dsh;
   let cities: PublicPage<string> | null = null;
   let verticals: PublicPage<PublicVertical> | null = null;
   let error = "";
@@ -77,11 +79,11 @@ export default async function Page({ searchParams }: Readonly<{
     error = "اتصال DSH المعزول غير مهيأ. لا توجد أنواع نشاط مؤكدة.";
   } else {
     const [citiesResult, verticalsResult] = await Promise.allSettled([
-      listPublicCities(owner, { limit: 50, signal: AbortSignal.timeout(5000) }),
+      listPublicCities(owner, { limit: 50, signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]) }),
       scope.city ? listPublicVerticals(owner, scope.city, {
         ...(scope.cursor ? { cursor: scope.cursor } : {}),
         limit: 20,
-        signal: AbortSignal.timeout(5000),
+        signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]),
       }) : Promise.resolve(null),
     ]);
     if (citiesResult.status === "fulfilled") cities = citiesResult.value;
@@ -147,3 +149,5 @@ export default async function Page({ searchParams }: Readonly<{
     </main>
   );
 }
+
+export default function Page(props: Parameters<typeof load>[0]) { return <OperatorOwnerView input={props} load={load} />; }

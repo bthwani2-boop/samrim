@@ -2,6 +2,7 @@
 
 
 import { captainStandingStatuses, type OperatorCaptainStandingPage as Page, type OperatorCaptainStanding as Standing, type CaptainStandingStatus as Status } from "@bthwani/dsh";
+import type { BrowserIdentitySession } from "@bthwani/identity";
 import { Alert, Button, Card, Flex, Input, Radio, Space, Table, Tag, Typography } from "antd";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -9,7 +10,7 @@ import { captainProfilePath, captainStatusLabels as labels, readCaptainPage, rea
 
 const statuses = captainStandingStatuses.map(value => ({ value, label: labels[value] }));
 
-export default function CaptainsWorkspace({ operatorId, title = "الكباتن" }: Readonly<{ operatorId: string; title?: string }>) {
+export default function CaptainsWorkspace({ session, title = "الكباتن" }: Readonly<{ session: BrowserIdentitySession; title?: string }>) {
   const router = useRouter();
   const [lookup, setLookup] = useState("");
   const [lookupError, setLookupError] = useState(false);
@@ -57,7 +58,7 @@ export default function CaptainsWorkspace({ operatorId, title = "الكباتن"
     invalidate();
     const controller = new AbortController();
     listAbort.current = controller;
-    void readCaptainPage(status, cursor || undefined, operatorId, controller.signal)
+    void readCaptainPage(status, cursor || undefined, session, controller.signal)
       .then(value => {
         if (controller.signal.aborted) return;
         activePage.current = value;
@@ -71,7 +72,7 @@ export default function CaptainsWorkspace({ operatorId, title = "الكباتن"
         if (listAbort.current === controller) listAbort.current = null;
       });
     return () => { controller.abort(); detailAbort.current?.abort(); activePage.current = null; };
-  }, [status, cursor, revision, invalidate, operatorId]);
+  }, [status, cursor, revision, invalidate, session]);
 
   const showDetail = useCallback(async (actorId: string) => {
     if (!page || activePage.current !== page || !page.items.some(item => item.actorId === actorId)) return;
@@ -82,7 +83,7 @@ export default function CaptainsWorkspace({ operatorId, title = "الكباتن"
     setError("");
     try {
       const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]);
-      const value = await readCaptainStanding(actorId, operatorId, signal);
+      const value = await readCaptainStanding(actorId, session, signal);
       if (!controller.signal.aborted && activePage.current === page) setSelected(value);
     } catch (reason) {
       if (!controller.signal.aborted && activePage.current === page) {
@@ -93,7 +94,7 @@ export default function CaptainsWorkspace({ operatorId, title = "الكباتن"
     } finally {
       if (detailAbort.current === controller) detailAbort.current = null;
     }
-  }, [page, operatorId]);
+  }, [page, session]);
 
   const openProfile = (actorId: string) => {
     const path = captainProfilePath(actorId);

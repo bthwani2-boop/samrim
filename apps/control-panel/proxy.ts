@@ -1,5 +1,6 @@
 import type { NextRequest } from "next/server";
 import { NextResponse } from "next/server.js";
+import { operatorOwnerOrigins } from "./src/features/session/operator-topology";
 
 // The Operator host is request-rendered: its CSP nonce must never be reused in cached HTML.
 // Authorization is enforced by Identity/owner APIs, not by this presentation-layer Proxy.
@@ -9,7 +10,7 @@ export async function proxy(request: NextRequest) {
   // Only the canonical isolated development owner destinations are admitted.
   // Production remains fail-closed until its own direct-owner topology is admitted.
   const connections = development
-    ? "'self' ws: http://identity.bthwani.localhost:3211 http://dsh.bthwani.localhost:3212 http://wlt.bthwani.localhost:3213"
+    ? ["'self'", "ws:", ...Object.values(operatorOwnerOrigins)].join(" ")
     : "'self'";
 
   const policy = [
@@ -34,7 +35,7 @@ export async function proxy(request: NextRequest) {
   // Overwrite untrusted client headers with the actual matched route.
   requestHeaders.set("x-bthwani-route", request.nextUrl.pathname);
   requestHeaders.set("Content-Security-Policy", policy);
-  // Browser credential rotation is performed by the serialized session endpoint.
+  // Identity owns browser credential rotation at its direct session endpoint.
   const response = NextResponse.next({ request: { headers: requestHeaders } });
   response.headers.set("Content-Security-Policy", policy);
   response.headers.set("Cache-Control", "private, no-store");

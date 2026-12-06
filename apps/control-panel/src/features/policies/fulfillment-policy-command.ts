@@ -1,23 +1,23 @@
 import { type CityFulfillmentPolicy, type CityFulfillmentPolicyChange, type CityFulfillmentRelation, isCityFulfillmentPolicy, isPublicId, prepareCityFulfillmentPolicyChange } from "@bthwani/dsh";
 import { parseJSONDocument } from "@bthwani/http-json";
+import type { BrowserIdentitySession } from "@bthwani/identity";
 import { isIdentityActorId } from "@bthwani/identity";
-import { policyRecord, requestPolicyOwner } from "./policy-owner-web.ts";
+import { policyLifetime, policyOwner, policyRecord, requestPolicyOwner } from "./policy-owner-web.ts";
 
 type RecoveryStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 type Outcome =
   | { status: "confirmed"; policy: CityFulfillmentPolicy; superseded: boolean }
   | { status: "conflict" | "denied" | "rejected" | "unknown" };
 
-function endpoint(city: string, relation: CityFulfillmentRelation, actor: string): string {
+function assertScope(city: string, relation: CityFulfillmentRelation, actor: string): void {
   if (!isPublicId(city) ||
       (relation !== "DIRECT" && relation !== "MARKETPLACE") || !isIdentityActorId(actor)) {
     throw new Error("INVALID_FULFILLMENT_POLICY_SCOPE");
   }
-  return "/api/policies/cities/" + city + "?fulfillment=" + relation;
 }
 
 function key(city: string, relation: CityFulfillmentRelation, actor: string) {
-  endpoint(city, relation, actor);
+  assertScope(city, relation, actor);
   return "bthwani:city-fulfillment-policy:pending:" + JSON.stringify([actor, city, relation]);
 }
 
@@ -48,32 +48,36 @@ function matches(policy: CityFulfillmentPolicy, change: CityFulfillmentPolicyCha
     policy.allowedModes.every(mode => change.allowedModes.includes(mode));
 }
 
-export async function readFulfillmentPolicy(city: string, relation: CityFulfillmentRelation, actor: string,
+export async function readFulfillmentPolicy(city: string, relation: CityFulfillmentRelation, session: BrowserIdentitySession,
   signal?: AbortSignal): Promise<CityFulfillmentPolicy> {
-  const response = await requestPolicyOwner(endpoint(city, relation, actor), actor, "GET", undefined, signal);
-  if (signal?.aborted || response.status !== 200 || !isCityFulfillmentPolicy(response.document, city, relation)) {
+  assertScope(city, relation, session.actorId);
+  const lifetime = policyLifetime(signal);
+  const response = await requestPolicyOwner(() => policyOwner(session).fulfillment(city, relation, lifetime));
+  if (lifetime.aborted || response.status !== 200 || !isCityFulfillmentPolicy(response.document, city, relation)) {
     throw new Error("FULFILLMENT_POLICY_UNAVAILABLE");
   }
   return response.document;
 }
 
-export async function reconcileFulfillmentPolicy(city: string, relation: CityFulfillmentRelation, actor: string,
+export async function reconcileFulfillmentPolicy(city: string, relation: CityFulfillmentRelation, session: BrowserIdentitySession,
   change: CityFulfillmentPolicyChange, signal?: AbortSignal): Promise<Outcome> {
-  let path: string;
+  const actor = session.actorId;
+  const lifetime = policyLifetime(signal);
+  const owner = policyOwner(session);
   let submitted: CityFulfillmentPolicyChange;
-  try { path = endpoint(city, relation, actor); submitted = prepareCityFulfillmentPolicyChange(change); }
+  try { assertScope(city, relation, actor); submitted = prepareCityFulfillmentPolicyChange(change); }
   catch { return { status: "rejected" }; }
   try {
-    const reply = await requestPolicyOwner(path, actor, "PATCH", submitted, signal);
-    if (signal?.aborted) return { status: "unknown" };
+    const reply = await requestPolicyOwner(() => owner.replaceFulfillment(city, relation, submitted, lifetime));
+    if (lifetime.aborted) return { status: "unknown" };
     if (reply.status === 409) return { status: "conflict" };
     if (reply.status === 401 || reply.status === 403) return { status: "denied" };
     if (reply.status === 400) return { status: "rejected" };
     const receipt = reply.document;
     if (!policyRecord(receipt) || Object.keys(receipt).length !== 2 || typeof receipt.replay !== "boolean" ||
       !isCityFulfillmentPolicy(receipt.policy, city, relation) || !matches(receipt.policy, submitted, actor)) return { status: "unknown" };
-    const policy = await readFulfillmentPolicy(city, relation, actor, signal);
-    if (signal?.aborted || policy.version < receipt.policy.version ||
+    const policy = await readFulfillmentPolicy(city, relation, session, lifetime);
+    if (lifetime.aborted || policy.version < receipt.policy.version ||
       (policy.version === receipt.policy.version &&
         (!matches(policy, submitted, actor) || policy.updatedAt !== receipt.policy.updatedAt))) return { status: "unknown" };
     return { status: "confirmed", policy, superseded: policy.version > receipt.policy.version };

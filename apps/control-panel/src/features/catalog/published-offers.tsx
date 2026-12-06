@@ -1,18 +1,21 @@
+"use client";
+
 import { getPublicStore, listMarketplaceOffers, listPublicCities, listPublicOffers, listPublicVerticals, type MarketplaceOffer, type PublicOffer, type PublicPage, type PublicStore, type PublicVertical, publicIdInputPattern, publicSearchInputPattern } from "@bthwani/dsh";
-import { currentOperatorAccess } from "../../server/current-operator-access";
-import { isolatedOperatorOrigin } from "../../server/operator-passkey-config";
+import type { BrowserOperatorWorkspaceAccess } from "@bthwani/identity";
 import styles from "../operator-shell/operator-shell.module.css";
 import WorkspaceUnavailable from "../operator-shell/workspace-unavailable";
+import { operatorOwnerOrigins } from "../session/operator-browser-session";
+import { OperatorOwnerView } from "../session/operator-owner-view";
 import { marketplaceOfferHref, parsePublicCatalogQuery, publicSearchInputTitle, publishedOfferHref } from "../stores/public-store-query";
 import PublicMarketOverview from "../workspace/public-market-overview";
 import catalogStyles from "./published-offers.module.css";
 
-export default async function PublishedOffers({ searchParams, pathname = "/catalog" }: Readonly<{
+async function load({ searchParams, pathname = "/catalog" }: Readonly<{
   searchParams: Promise<Record<string, string | string[] | undefined>>;
   pathname?: "/catalog" | "/catalog/products";
-}>) {
+}>, browserAccess: BrowserOperatorWorkspaceAccess, signal: AbortSignal) {
   // A route-group layout alone is not a data authorization boundary during RSC rendering.
-  const access = await currentOperatorAccess();
+  const access = { ...browserAccess.session, grants: browserAccess.grants };
   if (!access?.grants.includes("catalog")) {
     return <WorkspaceUnavailable title="الكتالوج المركزي" description="تتطلب هذه الصفحة صلاحية الكتالوج الحالية." reason="access-unverified" />;
   }
@@ -22,7 +25,7 @@ export default async function PublishedOffers({ searchParams, pathname = "/catal
   const marketplace = selection.kind === "marketplace";
   const scope = selection.kind === "offers" ? selection.scope : null;
   const marketScope = marketplace ? selection.scope : null;
-  const owner = isolatedOperatorOrigin(process.env.OPERATOR_POLICY_DSH_ORIGIN);
+  const owner = operatorOwnerOrigins.dsh;
   let store: PublicStore | null = null;
   let offers: PublicPage<PublicOffer> | null = null;
   let marketOffers: PublicPage<MarketplaceOffer> | null = null;
@@ -36,13 +39,13 @@ export default async function PublishedOffers({ searchParams, pathname = "/catal
     error = "اتصال DSH غير مهيأ؛ لا توجد عروض مؤكدة.";
   } else if (marketScope && owner) {
     const results = await Promise.allSettled([
-      listPublicCities(owner, { limit: 50, signal: AbortSignal.timeout(5000) }),
-      marketScope.city ? listPublicVerticals(owner, marketScope.city, { limit: 50, signal: AbortSignal.timeout(5000) }) : Promise.resolve(null),
+      listPublicCities(owner, { limit: 50, signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]) }),
+      marketScope.city ? listPublicVerticals(owner, marketScope.city, { limit: 50, signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]) }) : Promise.resolve(null),
       marketScope.city ? listMarketplaceOffers(owner, marketScope.city, {
         ...(marketScope.vertical ? { verticalId: marketScope.vertical } : {}),
         ...(marketScope.query ? { query: marketScope.query } : {}),
         ...(marketScope.cursor ? { cursor: marketScope.cursor } : {}),
-        limit: 20, signal: AbortSignal.timeout(5000),
+        limit: 20, signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]),
       }) : Promise.resolve(null),
     ] as const);
     if (results[0].status === "fulfilled") cities = results[0].value;
@@ -54,11 +57,11 @@ export default async function PublishedOffers({ searchParams, pathname = "/catal
     else error = "تعذّر تأكيد عروض السوق من DSH. أعد القراءة من أول صفحة.";
   } else if (scope?.storeId && owner) {
     try {
-      store = await getPublicStore(owner, scope.storeId, AbortSignal.timeout(5000));
+      store = await getPublicStore(owner, scope.storeId, AbortSignal.any([signal, AbortSignal.timeout(5000)]));
       offers = await listPublicOffers(owner, scope.storeId, {
         ...(scope.query ? { query: scope.query } : {}),
         ...(scope.cursor ? { cursor: scope.cursor } : {}),
-        limit: 20, signal: AbortSignal.timeout(5000),
+        limit: 20, signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]),
       });
     } catch {
       store = null;
@@ -180,3 +183,5 @@ export default async function PublishedOffers({ searchParams, pathname = "/catal
     </main>
   );
 }
+
+export default function PublishedOffers(props: Parameters<typeof load>[0]) { return <OperatorOwnerView input={props} load={load} />; }

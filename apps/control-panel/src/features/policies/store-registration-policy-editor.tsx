@@ -1,6 +1,8 @@
 "use client";
 
+
 import { isPublicId, type OperatorStoreRegistrationChange, type OperatorStoreRegistrationPolicy, type OperatorStoreRegistrationPolicyHistoryPage, type StoreRegistrationRelation, validOperatorStoreRegistrationChange } from "@bthwani/dsh";
+import type { BrowserIdentitySession } from "@bthwani/identity";
 import { Alert, Button, Card, Checkbox, Form, Input, Radio, Select, Space, Typography } from "antd";
 import { useEffect, useRef, useState } from "react";
 import type { PolicyCityDirectory } from "./policy-city-directory";
@@ -16,10 +18,11 @@ import {
 } from "./store-registration-command";
 
 
-export default function StoreRegistrationPolicyEditor({ actorId, directory = { cities: [], status: "unavailable" } }: Readonly<{
-  actorId: string;
+export default function StoreRegistrationPolicyEditor({ session, directory = { cities: [], status: "unavailable" } }: Readonly<{
+  session: BrowserIdentitySession;
   directory?: PolicyCityDirectory;
 }>) {
+  const actorId = session.actorId;
   const [city, setCity] = useState("");
   const [relation, setRelation] = useState<StoreRegistrationRelation>("MARKETPLACE");
   const [policy, setPolicy] = useState<OperatorStoreRegistrationPolicy | null>(null);
@@ -62,11 +65,9 @@ export default function StoreRegistrationPolicyEditor({ actorId, directory = { c
     }
   }, [actorId]);
 
-  const endpoint = isPublicId(city)
-    ? `/api/policies/cities/${city}/store-registration/${relation}`
-    : null;
+  const validCity = isPublicId(city);
   const locked = !recoveryReady || busy || overviewBusy || historyBusy || pending !== null;
-  const canWrite = recoveryReady && !!endpoint && !needsRead && !busy && !overviewBusy && !historyBusy && policy !== null &&
+  const canWrite = recoveryReady && !!validCity && !needsRead && !busy && !overviewBusy && !historyBusy && policy !== null &&
     validOperatorStoreRegistrationChange({
       operationId: "registration-form-validation", expectedVersion: policy.version,
       enabled, termsVersion, termsText, reason,
@@ -90,7 +91,6 @@ export default function StoreRegistrationPolicyEditor({ actorId, directory = { c
   }
   async function refresh(selectedCity = city, selectedRelation = relation) {
     if (!recoveryReady || !isPublicId(selectedCity) || reading.current || saving.current || busy || overviewBusy || historyBusy) return;
-    const selectedEndpoint = `/api/policies/cities/${selectedCity}/store-registration/${selectedRelation}`;
     reading.current = true;
     setBusy(true);
     setMessage("");
@@ -99,7 +99,7 @@ export default function StoreRegistrationPolicyEditor({ actorId, directory = { c
     setHistory(null);
     setHistoryError("");
     try {
-      const current = await readStoreRegistrationPolicy(selectedEndpoint, selectedCity, selectedRelation, actorId);
+      const current = await readStoreRegistrationPolicy(selectedCity, selectedRelation, session);
       setPolicy(current);
       setNeedsRead(false);
       if (pending) {
@@ -131,7 +131,7 @@ export default function StoreRegistrationPolicyEditor({ actorId, directory = { c
     setOverview(null);
     setError("");
     try {
-      setOverview(await readRegistrationOverview(city, actorId));
+      setOverview(await readRegistrationOverview(city, session));
     } catch {
       setError("تعذر قراءة حالتي تسجيل المتاجر من DSH. لم تُفترض أي حالة إتاحة.");
     } finally {
@@ -140,12 +140,12 @@ export default function StoreRegistrationPolicyEditor({ actorId, directory = { c
   }
 
   async function viewHistory(older = false) {
-    if (!endpoint || locked || (older && !history?.nextBeforeVersion)) return;
+    if (!validCity || locked || (older && !history?.nextBeforeVersion)) return;
     const cursor = older ? history?.nextBeforeVersion : undefined;
     setHistoryBusy(true);
     setHistoryError("");
     try {
-      const page = await readRegistrationHistory(endpoint, city, relation, actorId, cursor);
+      const page = await readRegistrationHistory(city, relation, session, cursor);
       setHistory(older && history ? {
         cityId: page.cityId, relation: page.relation,
         entries: [...history.entries, ...page.entries],
@@ -159,7 +159,7 @@ export default function StoreRegistrationPolicyEditor({ actorId, directory = { c
   }
 
   async function save() {
-    if (!recoveryReady || !endpoint || busy || saving.current || (!pending && !canWrite)) return;
+    if (!recoveryReady || !validCity || busy || saving.current || (!pending && !canWrite)) return;
     const change: OperatorStoreRegistrationChange = pending ?? {
       operationId: crypto.randomUUID(),
       expectedVersion: policy?.version ?? 0,
@@ -183,7 +183,7 @@ export default function StoreRegistrationPolicyEditor({ actorId, directory = { c
     setOverview(null);
     setHistory(null);
     setHistoryError("");
-    const result = await reconcileRegistrationPolicy(endpoint, city, relation, actorId, change);
+    const result = await reconcileRegistrationPolicy(city, relation, session, change);
     saving.current = false;
     setBusy(false);
     if (result.status === "confirmed" || (!unknown && result.status !== "unknown")) {
@@ -276,7 +276,7 @@ export default function StoreRegistrationPolicyEditor({ actorId, directory = { c
               <Radio value="DIRECT">متجر مباشر</Radio>
             </Radio.Group>
           </Form.Item>
-          <Button htmlType="submit" disabled={!recoveryReady || !endpoint || busy || overviewBusy} loading={busy}>قراءة السياسة من DSH</Button>
+          <Button htmlType="submit" disabled={!recoveryReady || !validCity || busy || overviewBusy} loading={busy}>قراءة السياسة من DSH</Button>
         </Form>
         <Button style={{ marginBlockStart: 12 }} disabled={!isPublicId(city) || locked}
           loading={overviewBusy} onClick={() => void checkBothModels()}>
@@ -339,7 +339,7 @@ export default function StoreRegistrationPolicyEditor({ actorId, directory = { c
           سجل قراءة فقط للتغييرات المحفوظة في DSH. لا تُختلق إصدارات أقدم من بدء سجل الأوامر
           غير القابل للتعديل، ولا يغيّر العرض الحقوق أو تسجيل المتاجر.
         </Typography.Paragraph>
-        <Button disabled={!endpoint || locked} loading={historyBusy}
+        <Button disabled={!validCity || locked} loading={historyBusy}
           onClick={() => void viewHistory(false)}>
           عرض سجل هذا النموذج والمدينة
         </Button>
@@ -370,7 +370,7 @@ export default function StoreRegistrationPolicyEditor({ actorId, directory = { c
       </Card>
       <Card title="تحديث سياسة التسجيل">
         {!pending && needsRead && <Typography.Paragraph type="secondary" role="status">
-          {busy ? "جارٍ قراءة السياسة الحالية من DSH…" : !endpoint ? "اختر المدينة وطريقة العمل لإتاحة تحرير السياسة." :
+          {busy ? "جارٍ قراءة السياسة الحالية من DSH…" : !validCity ? "اختر المدينة وطريقة العمل لإتاحة تحرير السياسة." :
             "لا يمكن تعديل السياسة قبل قراءة إصدارها الحالي. اضغط قراءة السياسة من DSH لإعادة المحاولة."}
         </Typography.Paragraph>}
         <Alert type="info" showIcon style={{ marginBlockEnd: 16 }}

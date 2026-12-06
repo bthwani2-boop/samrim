@@ -1,20 +1,21 @@
 "use client";
 
 import { type CatalogCategory, type CatalogCategoryPage, prepareCatalogCategoryChange } from "@bthwani/dsh";
+import type { BrowserIdentitySession } from "@bthwani/identity";
 import { Alert, Button, Card, Checkbox, Input, Space, Typography } from "antd";
 import { useMemo, useState } from "react";
 import { categoryCommands, useCatalogCommand } from "./catalog-command";
 import styles from "./published-offers.module.css";
 
-export default function CategoryEditor({ page }: Readonly<{ page: CatalogCategoryPage }>) {
-  const { actorId, verticalId } = page;
+export default function CategoryEditor({ page, session }: Readonly<{ session: BrowserIdentitySession; page: CatalogCategoryPage }>) {
+  const { verticalId } = page;
   const [editing, setEditing] = useState<CatalogCategory | null>(null);
   const [id, setId] = useState("");
   const [parent, setParent] = useState("");
   const [name, setName] = useState("");
   const [enabled, setEnabled] = useState(true);
   const [reason, setReason] = useState("");
-  const commands = useMemo(() => categoryCommands(actorId, verticalId), [actorId, verticalId]);
+  const commands = useMemo(() => categoryCommands(session, verticalId), [session, verticalId]);
   const { pending, ready, busy, needsRead, message, failure, locked, clearMessages, save: submit } = useCatalogCommand(commands);
 
   function select(item: CatalogCategory | null) {

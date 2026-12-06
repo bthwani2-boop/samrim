@@ -1,10 +1,12 @@
-import { type CatalogVerticalPage, DshPublicError, isPublicId, listOperatorCatalogVerticals, listOperatorSharedCatalogProducts, type SharedCatalogProductPage } from "@bthwani/dsh";
+"use client";
+
+import { type CatalogVerticalPage, createBrowserOperatorCatalog, DshPublicError, isPublicId, type SharedCatalogProductPage } from "@bthwani/dsh";
+import type { BrowserOperatorWorkspaceAccess } from "@bthwani/identity";
 import styles from "../../../../src/features/operator-shell/operator-shell.module.css";
 import WorkspaceUnavailable from "../../../../src/features/operator-shell/workspace-unavailable";
-import { currentOperatorAccess, currentOperatorCredential } from "../../../../src/server/current-operator-access";
-import { isolatedOperatorOrigin } from "../../../../src/server/operator-passkey-config";
+import { operatorOwnerOrigins } from "../../../../src/features/session/operator-browser-session";
+import { OperatorOwnerView } from "../../../../src/features/session/operator-owner-view";
 
-export const dynamic = "force-dynamic";
 
 const route = "/catalog/shared-products";
 function pageLink(vertical?: string, after?: string): string {
@@ -14,28 +16,27 @@ function pageLink(vertical?: string, after?: string): string {
   return query.size ? `${route}?${query}` : route;
 }
 
-export default async function Page({ searchParams }: Readonly<{
+async function load({ searchParams }: Readonly<{
   searchParams: Promise<Record<string, string | string[] | undefined>>;
-}>) {
-  const access = await currentOperatorAccess();
+}>, browserAccess: BrowserOperatorWorkspaceAccess, signal: AbortSignal) {
+  const access = { ...browserAccess.session, grants: browserAccess.grants };
   if (!access?.grants.includes("catalog")) {
     return <WorkspaceUnavailable title="المنتجات المشتركة" description="تتطلب هذه الصفحة صلاحية الكتالوج الحالية." reason="access-unverified" />;
   }
   const { vertical, after, ...unexpected } = await searchParams;
-  const origin = isolatedOperatorOrigin(process.env.OPERATOR_POLICY_DSH_ORIGIN);
-  const bearer = await currentOperatorCredential();
+  const origin = operatorOwnerOrigins.dsh;
+  const catalog = createBrowserOperatorCatalog(operatorOwnerOrigins.identity, origin, browserAccess.session);
   let products: SharedCatalogProductPage | undefined;
   let verticals: CatalogVerticalPage | undefined;
   let error = "";
   if (Object.keys(unexpected).length || (vertical !== undefined && !isPublicId(vertical)) || (after !== undefined && !isPublicId(after))) {
     error = "معلمات المجال أو الصفحة غير صالحة.";
-  } else if (!origin || !bearer) {
+  } else if (!origin) {
     error = "اتصال DSH أو جلسة المشغّل غير متاحة.";
   } else {
     try {
-      const signal = AbortSignal.timeout(5000);
-      if (vertical) products = await listOperatorSharedCatalogProducts(origin, access.actorId, vertical, bearer, after, signal);
-      else verticals = await listOperatorCatalogVerticals(origin, access.actorId, bearer, after, signal);
+      if (vertical) products = (await catalog.listSharedProducts(signal, vertical, after)).value;
+      else verticals = (await catalog.listVerticals(signal, after)).value;
     } catch (cause) {
       error = cause instanceof DshPublicError && cause.code === "CATALOG_VERTICAL_NOT_FOUND"
         ? "المجال التجاري غير موجود لدى DSH."
@@ -68,3 +69,5 @@ export default async function Page({ searchParams }: Readonly<{
     </nav>}
   </main>;
 }
+
+export default function Page(props: Parameters<typeof load>[0]) { return <OperatorOwnerView input={props} load={load} />; }

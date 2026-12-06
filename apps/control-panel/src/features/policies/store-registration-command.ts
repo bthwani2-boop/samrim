@@ -1,7 +1,8 @@
 import { isOperatorStoreRegistrationPolicy, isPublicId, isStoreRegistrationPolicyHistoryPage, matchesOperatorStoreRegistrationChange, type OperatorStoreRegistrationChange, type OperatorStoreRegistrationPolicy, type OperatorStoreRegistrationPolicyHistoryPage, prepareOperatorStoreRegistrationChange, type StoreRegistrationRelation } from "@bthwani/dsh";
 import { parseJSONDocument } from "@bthwani/http-json";
+import type { BrowserIdentitySession } from "@bthwani/identity";
 import { isIdentityActorId } from "@bthwani/identity";
-import { policyRecord, requestPolicyOwner } from "./policy-owner-web.ts";
+import { policyLifetime, policyOwner, policyRecord, requestPolicyOwner } from "./policy-owner-web.ts";
 
 export type RegistrationPolicyResult =
   | { status: "confirmed"; current: OperatorStoreRegistrationPolicy; replay: boolean; superseded: boolean }
@@ -29,25 +30,13 @@ function actorBinding(actor: string): string {
   if (!isIdentityActorId(actor)) throw new Error("Invalid registration policy scope");
   return encodeURIComponent(actor);
 }
-function endpointFor(cityId: string, relation: StoreRegistrationRelation): string {
+function assertScope(cityId: string, relation: StoreRegistrationRelation, actorId: string): void {
   if (!validLocation(cityId, relation)) throw new Error("Invalid registration policy scope");
-  return "/api/policies/cities/" + cityId + "/store-registration/" + relation;
-}
-function assertScope(endpoint: string, cityId: string, relation: StoreRegistrationRelation, actorId: string): void {
-  if (endpoint !== endpointFor(cityId, relation)) throw new Error("Invalid registration policy scope");
   actorBinding(actorId);
 }
 function validCursor(value: unknown): value is string {
   return typeof value === "string" && /^[1-9][0-9]{0,18}$/u.test(value)
     && BigInt(value) <= 9223372036854775807n;
-}
-async function readPrivateReply(endpoint: string, actorId: string, unavailable: string): Promise<unknown> {
-  const reply = await requestPolicyOwner(endpoint, actorId);
-  if (reply.status !== 200) {
-    throw new Error(reply.status === 401 || reply.status === 403
-      ? "Identity rejected the current policy grant" : unavailable);
-  }
-  return reply.document;
 }
 export function parseRegistrationPolicy(
   value: unknown, cityId: string, relation: StoreRegistrationRelation,
@@ -55,32 +44,30 @@ export function parseRegistrationPolicy(
   return validLocation(cityId, relation) && isOperatorStoreRegistrationPolicy(value, cityId, relation) ? value : null;
 }
 export async function readStoreRegistrationPolicy(
-  endpoint: string, cityId: string, relation: StoreRegistrationRelation, actorId: string,
+  cityId: string, relation: StoreRegistrationRelation, session: BrowserIdentitySession, signal?: AbortSignal,
 ): Promise<OperatorStoreRegistrationPolicy> {
-  assertScope(endpoint, cityId, relation, actorId);
-  const policy = parseRegistrationPolicy(await readPrivateReply(endpoint, actorId, "DSH policy unavailable"), cityId, relation);
+  assertScope(cityId, relation, session.actorId);
+  const policy = parseRegistrationPolicy((await policyOwner(session).registration(cityId, relation, policyLifetime(signal))).value, cityId, relation);
   if (!policy) throw new Error("DSH policy owner response invalid");
   return policy;
 }
-export async function readRegistrationOverview(cityId: string, actorId: string): Promise<RegistrationOverview> {
+export async function readRegistrationOverview(cityId: string, session: BrowserIdentitySession, signal?: AbortSignal): Promise<RegistrationOverview> {
   if (!isPublicId(cityId)) throw new Error("Invalid DSH city");
-  actorBinding(actorId);
+  actorBinding(session.actorId);
   const read = async (relation: StoreRegistrationRelation): Promise<RegistrationOverviewEntry> => {
     try {
-      return { status: "current", policy: await readStoreRegistrationPolicy(endpointFor(cityId, relation), cityId, relation, actorId) };
+      return { status: "current", policy: await readStoreRegistrationPolicy(cityId, relation, session, signal) };
     } catch { return { status: "unavailable" }; }
   };
   const [MARKETPLACE, DIRECT] = await Promise.all([read("MARKETPLACE"), read("DIRECT")]);
   return { MARKETPLACE, DIRECT };
 }
 export async function readRegistrationHistory(
-  endpoint: string, cityId: string, relation: StoreRegistrationRelation, actorId: string, beforeVersion?: string,
+  cityId: string, relation: StoreRegistrationRelation, session: BrowserIdentitySession, beforeVersion?: string, signal?: AbortSignal,
 ): Promise<OperatorStoreRegistrationPolicyHistoryPage> {
   if (beforeVersion !== undefined && !validCursor(beforeVersion)) throw new Error("Invalid DSH history scope");
-  assertScope(endpoint, cityId, relation, actorId);
-  const query = new URLSearchParams({ history: "1", limit: String(historyLimit) });
-  if (beforeVersion !== undefined) query.set("beforeVersion", beforeVersion);
-  const result = await readPrivateReply(endpoint + "?" + query.toString(), actorId, "DSH policy audit unavailable");
+  assertScope(cityId, relation, session.actorId);
+  const result = (await policyOwner(session).registrationHistory(cityId, relation, policyLifetime(signal), historyLimit, beforeVersion)).value;
   if (!isStoreRegistrationPolicyHistoryPage(result, cityId, relation, historyLimit, beforeVersion)) {
     throw new Error("DSH policy audit owner response invalid or cursor mismatch");
   }
@@ -94,16 +81,19 @@ export function matchesPendingPolicy(
 
 /** A detached command is reconciled only against admitted receipts and current owner evidence. */
 export async function reconcileRegistrationPolicy(
-  endpoint: string, cityId: string, relation: StoreRegistrationRelation,
-  actorId: string, change: OperatorStoreRegistrationChange,
+  cityId: string, relation: StoreRegistrationRelation,
+  session: BrowserIdentitySession, change: OperatorStoreRegistrationChange, signal?: AbortSignal,
 ): Promise<RegistrationPolicyResult> {
+  const actorId = session.actorId;
+  const lifetime = policyLifetime(signal);
   let submitted: Readonly<OperatorStoreRegistrationChange>;
   try {
-    assertScope(endpoint, cityId, relation, actorId);
+    assertScope(cityId, relation, session.actorId);
     submitted = prepareOperatorStoreRegistrationChange(change);
   } catch { return { status: "rejected" }; }
   try {
-    const reply = await requestPolicyOwner(endpoint, actorId, "PATCH", submitted);
+    const owner = policyOwner(session);
+    const reply = await requestPolicyOwner(() => owner.replaceRegistration(cityId, relation, submitted, lifetime));
     if (reply.status === 409) return { status: "conflict" };
     if (reply.status === 401 || reply.status === 403) return { status: "denied" };
     if (reply.status === 400) return { status: "rejected" };
@@ -111,7 +101,7 @@ export async function reconcileRegistrationPolicy(
     if (!policyRecord(envelope) || Object.keys(envelope).length !== 2 || typeof envelope.replay !== "boolean") return { status: "unknown" };
     const committed = parseRegistrationPolicy(envelope.policy, cityId, relation);
     if (!committed || !matchesPendingPolicy(committed, actorId, submitted)) return { status: "unknown" };
-    const current = await readStoreRegistrationPolicy(endpoint, cityId, relation, actorId);
+    const current = await readStoreRegistrationPolicy(cityId, relation, session, lifetime);
     if (current.version < committed.version
       || (current.version === committed.version && (!matchesPendingPolicy(current, actorId, submitted)
         || current.updatedAt !== committed.updatedAt))) return { status: "unknown" };

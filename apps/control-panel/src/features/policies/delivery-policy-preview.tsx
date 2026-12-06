@@ -1,17 +1,20 @@
 "use client";
 
+
 import { type CityDeliveryPolicy, type CityDeliveryPolicyChange, type CityDeliveryPolicyPreview, type CityDeliveryPolicyState, isCityDeliveryPolicy, isCityDeliveryPolicyChange, isCityDeliveryPolicyPreview, isCityDeliveryPolicyPreviewInput, isCityDeliveryPolicyResult, matchesCityDeliveryPolicy } from "@bthwani/dsh";
+import type { BrowserIdentitySession } from "@bthwani/identity";
 import { Alert, Button, Input, InputNumber, Space, Typography } from "antd";
 import { useEffect, useRef, useState } from "react";
 import { clearPendingDeliveryPolicy, readPendingDeliveryPolicy, savePendingDeliveryPolicy } from "./delivery-policy-command.ts";
-import { requestPolicyOwner } from "./policy-owner-web.ts";
+import { policyOwner, requestPolicyOwner } from "./policy-owner-web.ts";
 
 type Band = { draftId: string; upToMeters: number | null; ratePerKmMinor: number | null };
 
-export default function DeliveryPolicyPreview({ policy, actorId, disabled, onDenied, onLockChange, onCommitted }: Readonly<{
-  policy: CityDeliveryPolicyState; actorId: string; disabled: boolean; onDenied: () => void;
+export default function DeliveryPolicyPreview({ policy, session, disabled, onDenied, onLockChange, onCommitted }: Readonly<{
+  policy: CityDeliveryPolicyState; session: BrowserIdentitySession; disabled: boolean; onDenied: () => void;
   onLockChange: (locked: boolean) => void; onCommitted: (current: CityDeliveryPolicy) => void;
 }>) {
+  const actorId = session.actorId;
   const [radius, setRadius] = useState<number | null>(policy.radiusMetres ?? null);
   const [distance, setDistance] = useState<number | null>(null);
   const [bands, setBands] = useState<Band[]>(policy.distanceBands?.map((b,i) => ({...b,draftId:`band-${i}`})) ?? [{ draftId:"band-0", upToMeters: null, ratePerKmMinor: null }]);
@@ -58,7 +61,7 @@ export default function DeliveryPolicyPreview({ policy, actorId, disabled, onDen
     active.current = controller;
     setBusy(true); setResult(null); setError("");
     try {
-      const response = await requestPolicyOwner("/api/policies/cities/" + policy.cityId, actorId, "POST", input, controller.signal);
+      const response = await requestPolicyOwner(() => policyOwner(session).previewDelivery(policy.cityId, input, controller.signal));
       if (controller.signal.aborted || active.current !== controller) return;
       if (response.status === 401 || response.status === 403) { onDenied(); return; }
       if (response.status === 409) { setStale(true); setError("تغير إصدار السياسة. أعد قراءة السياسة الحالية."); return; }
@@ -88,9 +91,8 @@ export default function DeliveryPolicyPreview({ policy, actorId, disabled, onDen
     const controller = new AbortController();
     active.current = controller;
     setPending(candidate); onLockChange(true); setBusy(true); setError("");
-    const endpoint = "/api/policies/cities/" + policy.cityId + "?delivery=1";
     try {
-      const response = await requestPolicyOwner(endpoint, actorId, "PATCH", candidate, controller.signal);
+      const response = await requestPolicyOwner(() => policyOwner(session).replaceDelivery(policy.cityId, candidate, controller.signal));
       if (controller.signal.aborted || active.current !== controller) return;
       if (!pending && [400,401,403,409].includes(response.status)) {
         clearPending(candidate);
@@ -104,7 +106,7 @@ export default function DeliveryPolicyPreview({ policy, actorId, disabled, onDen
       const saved = response.status === 200 ? response.document : null;
       if (controller.signal.aborted || active.current !== controller) return;
       if (!isCityDeliveryPolicyResult(saved, policy.cityId, candidate)) throw new Error("unknown");
-      const read = await requestPolicyOwner(endpoint, actorId, "GET", undefined, controller.signal);
+      const read = await requestPolicyOwner(() => policyOwner(session).delivery(policy.cityId, controller.signal));
       if (controller.signal.aborted || active.current !== controller) return;
       if (read.status === 401 || read.status === 403) { onLockChange(false); onDenied(); return; }
       const current = read.status === 200 ? read.document : null;

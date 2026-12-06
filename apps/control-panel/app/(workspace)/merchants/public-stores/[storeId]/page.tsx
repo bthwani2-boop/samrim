@@ -1,13 +1,15 @@
+"use client";
+
 import {
   getPublicStore, listPublicOffers, type PublicOffer, type PublicPage, type PublicStore, publicSearchInputPattern,
 } from "@bthwani/dsh";
+import type { BrowserOperatorWorkspaceAccess } from "@bthwani/identity";
 import styles from "../../../../../src/features/operator-shell/operator-shell.module.css";
 import WorkspaceUnavailable from "../../../../../src/features/operator-shell/workspace-unavailable";
+import { operatorOwnerOrigins } from "../../../../../src/features/session/operator-browser-session";
+import { OperatorOwnerView } from "../../../../../src/features/session/operator-owner-view";
 import { parsePublicStoreDetail, publicSearchInputTitle, publicStoreDetailHref, publicStorePageHref } from "../../../../../src/features/stores/public-store-query";
-import { currentOperatorAccess } from "../../../../../src/server/current-operator-access";
-import { isolatedOperatorOrigin } from "../../../../../src/server/operator-passkey-config";
 
-export const dynamic = "force-dynamic";
 
 const statusLabels: Record<PublicStore["orderabilityStatus"], string> = {
   OPEN_FOR_ORDERS: "مفتوح تشغيليًا",
@@ -16,20 +18,20 @@ const statusLabels: Record<PublicStore["orderabilityStatus"], string> = {
   OPERATIONALLY_UNAVAILABLE: "غير متاح تشغيليًا",
 };
 
-export default async function PublicStoreOffers({
+async function load({
   params, searchParams,
 }: Readonly<{
   params: Promise<{ storeId: string }>;
   searchParams: Promise<Record<string, string | string[] | undefined>>;
-}>) {
-  const access = await currentOperatorAccess();
+}>, browserAccess: BrowserOperatorWorkspaceAccess, signal: AbortSignal) {
+  const access = { ...browserAccess.session, grants: browserAccess.grants };
   if (!access?.grants.includes("merchant")) {
     return <WorkspaceUnavailable title="العروض العامة" description="تتطلب هذه القراءة صلاحية إدارة التجار الحالية." reason="access-unverified" />;
   }
 
   const { storeId } = await params;
   const scope = parsePublicStoreDetail(storeId, await searchParams);
-  const owner = isolatedOperatorOrigin(process.env.OPERATOR_POLICY_DSH_ORIGIN);
+  const owner = operatorOwnerOrigins.dsh;
   let store: PublicStore | null = null;
   let offers: PublicPage<PublicOffer> | null = null;
   let error = "";
@@ -40,7 +42,7 @@ export default async function PublicStoreOffers({
     error = "اتصال DSH المعزول غير مُهيأ. لا يمكن تأكيد بيانات المتجر.";
   } else {
     try {
-      const verified = await getPublicStore(owner, scope.storeId, AbortSignal.timeout(5000));
+      const verified = await getPublicStore(owner, scope.storeId, AbortSignal.any([signal, AbortSignal.timeout(5000)]));
       if (verified.cityId !== scope.city || (scope.vertical && verified.verticalId !== scope.vertical)) {
         error = "المتجر لا ينتمي إلى المدينة أو نوع النشاط المحدد. أعد البحث من الدليل.";
       } else {
@@ -55,7 +57,7 @@ export default async function PublicStoreOffers({
           ...(scope.offerQuery ? { query: scope.offerQuery } : {}),
           ...(scope.cursor ? { cursor: scope.cursor } : {}),
           limit: 20,
-          signal: AbortSignal.timeout(5000),
+          signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]),
         });
       } catch {
         offersError = "تعذّر قراءة العروض الحالية أو انتهت صلاحية الصفحة؛ أعد العرض من البداية.";
@@ -125,3 +127,5 @@ export default async function PublicStoreOffers({
     </main>
   );
 }
+
+export default function PublicStoreOffers(props: Parameters<typeof load>[0]) { return <OperatorOwnerView input={props} load={load} />; }

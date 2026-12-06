@@ -1,18 +1,20 @@
+"use client";
+
 import { type CompanyEmployeeRegistrationAudit, DshPublicError, type EmployeeProfileHistory, getCompanyEmployee, getCompanyEmployeeRegistrationAudit, isCompanyEmployeeId, listCompanyEmployeeProfileChanges } from "@bthwani/dsh";
+import type { BrowserOperatorWorkspaceAccess } from "@bthwani/identity";
 import shellStyles from "../operator-shell/operator-shell.module.css";
 import WorkspaceUnavailable from "../operator-shell/workspace-unavailable";
+import { operatorIdentity, operatorOwnerOrigins } from "../session/operator-browser-session";
+import { OperatorOwnerView } from "../session/operator-owner-view";
 import { correctEmployeeProfile } from "./correct-employee-profile-action";
 import { employeeOwner } from "./employee-owner";
 import EmployeeProfileForm from "./employee-profile-form";
 import styles from "./employees.module.css";
 
-export default async function EmployeeDetail({ id, beforeVersion }: Readonly<{ id: string; beforeVersion?: string }>) {
-  const owner = await employeeOwner();
-  if (owner.status !== "available") {
-    const description = owner.status === "denied" ? "تتطلب سجلات الموظفين صلاحية الموارد البشرية الحالية."
-      : "الاتصال بخدمة سجلات الموظفين غير متاح حاليًا.";
-    return <WorkspaceUnavailable title="ملف الموظف" description={description} reason={owner.status === "denied" ? "access-unverified" : "read-unavailable"} />;
-  }
+async function load({ id, beforeVersion }: Readonly<{ id: string; beforeVersion?: string }>, browserAccess: BrowserOperatorWorkspaceAccess, signal: AbortSignal) {
+  if (!browserAccess.grants.includes("hr")) return <WorkspaceUnavailable title="ملف الموظف" description="لا توجد صلاحية حالية." reason="access-unverified" />;
+  const owner = employeeOwner(browserAccess.session);
+  const actorId = browserAccess.session.actorId;
   if (!isCompanyEmployeeId(id)) return <UnavailableRecord message="معرّف سجل الموظف غير صالح." />;
   // Read the optional event first. The final employee read must re-establish
   // current HR authority before either record can be displayed, including
@@ -20,7 +22,7 @@ export default async function EmployeeDetail({ id, beforeVersion }: Readonly<{ i
   let registration: CompanyEmployeeRegistrationAudit | undefined;
   let registrationMessage = "تعذّرت قراءة حدث التسجيل من DSH.";
   try {
-    registration = await getCompanyEmployeeRegistrationAudit(owner.origin, owner.bearer, id, AbortSignal.timeout(8000));
+    registration = (await owner.audit(id, signal)).value;
   } catch (error) {
     if (error instanceof DshPublicError) {
       if (error.status === 401 || error.status === 403) {
@@ -35,13 +37,13 @@ export default async function EmployeeDetail({ id, beforeVersion }: Readonly<{ i
   const cursor = beforeVersion === undefined ? undefined : Number(beforeVersion);
   if (beforeVersion !== undefined && (!/^[1-9][0-9]*$/.test(beforeVersion) || cursor === undefined || !Number.isSafeInteger(cursor) || cursor < 2)) return <UnavailableRecord message="مؤشر سجل التغييرات غير صالح." />;
   try {
-    history = await listCompanyEmployeeProfileChanges(owner.origin, owner.bearer, id, cursor, AbortSignal.timeout(8000));
+    history = (await owner.history(id, signal, cursor)).value;
   } catch (error) {
     if (error instanceof DshPublicError && [401, 403].includes(error.status)) return <UnavailableRecord message="انتهت صلاحية الموارد البشرية." />;
   }
   let record: Awaited<ReturnType<typeof getCompanyEmployee>>;
   try {
-    record = await getCompanyEmployee(owner.origin, owner.bearer, id, AbortSignal.timeout(8000));
+    record = (await owner.detail(id, signal)).value;
   } catch (error) {
     if (error instanceof DshPublicError) {
       if (error.status === 404 && error.code === "EMPLOYEE_NOT_FOUND") return <UnavailableRecord message="سجل الموظف غير موجود." />;
@@ -60,8 +62,8 @@ export default async function EmployeeDetail({ id, beforeVersion }: Readonly<{ i
         {record.endDate ? <><dt>انتهاء العمل</dt><dd><time dir="ltr" dateTime={record.endDate}>{record.endDate}</time></dd></> : null}
         <dt>معرّف سجل الموظف</dt><dd><code dir="ltr">{record.id}</code></dd>
       </dl>
-      <EmployeeProfileForm key={owner.actorId + ":" + record.id + ":" + record.version} employee={record}
-        submit={correctEmployeeProfile.bind(null, owner.actorId, record.id, record.version)} />
+      <EmployeeProfileForm key={actorId + ":" + record.id + ":" + record.version} employee={record}
+        submit={correctEmployeeProfile.bind(null, browserAccess.session, record.id, record.version)} />
       <section aria-labelledby="employee-profile-history">
         <h2 id="employee-profile-history">سجل تصحيحات الملف الوظيفي</h2>
         {history ? history.items.length ? history.items.map(event => <article key={event.version}>
@@ -89,3 +91,5 @@ function UnavailableRecord({ message }: Readonly<{ message: string }>) {
   return <main className={shellStyles.workspace}><h1>ملف الموظف</h1><p role="alert">{message}</p>
     <a href="/hr/employees">موظفو بثواني</a></main>;
 }
+
+export default function EmployeeDetail(props: Parameters<typeof load>[0]) { return <OperatorOwnerView input={props} load={load} />; }

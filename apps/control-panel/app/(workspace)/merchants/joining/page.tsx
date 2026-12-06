@@ -1,16 +1,19 @@
+"use client";
+
 import { listPublicCities, publicIdInputPattern } from "@bthwani/dsh";
+import type { BrowserOperatorWorkspaceAccess } from "@bthwani/identity";
 import styles from "../../../../src/features/operator-shell/operator-shell.module.css";
 import WorkspaceUnavailable from "../../../../src/features/operator-shell/workspace-unavailable";
+import { operatorOwnerOrigins } from "../../../../src/features/session/operator-browser-session";
+import { OperatorOwnerView } from "../../../../src/features/session/operator-owner-view";
+import { readOperatorPublicationReview } from "../../../../src/features/stores/operator-publication-review";
 import { parsePublicationReviewScope, publicationReviewHref } from "../../../../src/features/stores/publication-review-query";
 import { PublicationReviewFacts, PublicationReviewPageSummary } from "../../../../src/features/stores/store-details";
-import { isolatedOperatorOrigin } from "../../../../src/server/operator-passkey-config";
-import { readOperatorPublicationReview } from "../../../../src/server/operator-publication-review";
 
-export const dynamic = "force-dynamic";
 
-export default async function Page({ searchParams }: Readonly<{ searchParams: Promise<Record<string, string | string[] | undefined>> }>) {
+async function load({ searchParams }: Readonly<{ searchParams: Promise<Record<string, string | string[] | undefined>> }>, browserAccess: BrowserOperatorWorkspaceAccess, signal: AbortSignal) {
   const input = await searchParams;
-  const review = await readOperatorPublicationReview(input);
+  const review = await readOperatorPublicationReview(input, browserAccess, signal);
   if (review.kind === "denied") return <WorkspaceUnavailable title="مراجعة المتاجر"
     description="تتطلب القراءة صلاحية إدارة التجار الحالية." reason="access-unverified" />;
 
@@ -18,9 +21,9 @@ export default async function Page({ searchParams }: Readonly<{ searchParams: Pr
     ? parsePublicationReviewScope({ ...input, after: undefined })
     : null;
   const scope = "scope" in review ? review.scope : restartScope;
-  const origin = isolatedOperatorOrigin(process.env.OPERATOR_POLICY_DSH_ORIGIN);
+  const origin = operatorOwnerOrigins.dsh;
   const cityDirectory = scope && origin
-    ? await listPublicCities(origin, { limit: 50, signal: AbortSignal.timeout(3000) }).catch(() => null)
+    ? await listPublicCities(origin, { limit: 50, signal: AbortSignal.any([signal, AbortSignal.timeout(3000)]) }).catch(() => null)
     : null;
   const cities = cityDirectory?.items ?? [];
   const cityOptionsId = cities.length ? "publication-review-city-options" : undefined;
@@ -67,3 +70,5 @@ export default async function Page({ searchParams }: Readonly<{ searchParams: Pr
     </section>}
   </main>;
 }
+
+export default function Page(props: Parameters<typeof load>[0]) { return <OperatorOwnerView input={props} load={load} />; }

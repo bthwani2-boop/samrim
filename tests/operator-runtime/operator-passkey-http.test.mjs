@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import { createServer } from "node:http";
+import { createHash, createPrivateKey, createPublicKey, verify } from "node:crypto";
 import { test } from "node:test";
 import { validAssertion, validInitialOperatorPayload } from "../../services/identity/clients/index.ts";
-import { operatorInvocation, withOperatorHost } from "../../tools/dev/verify-operator-http.mjs";
+import { eventually, navigate, principal, withOperatorBrowser } from "./operator-browser-fixture.mjs";
 
 const proof = Buffer.alloc(32, 10).toString("base64url");
 const ceremonyId = Buffer.alloc(32, 11).toString("base64url");
@@ -42,109 +42,191 @@ test("Passkey synthetic fixtures satisfy actual request admission; same-byte ali
   }
 });
 
-test("Passkey BFF preserves authoritative Identity rejection, never sets cookies and fails closed on unknown receipts", {
-  timeout: 60000,
-}, async t => {
-  const { app, nextCli, mode, env } = operatorInvocation([]);
-  const origin = "http://localhost:13000";
-  const calls = [];
-  let ownerStatus = 400;
-  const owner = createServer(async (req, res) => {
-    for await (const _ of req) { /* discard synthetic request */ }
-    calls.push({ method: req.method, path: req.url });
-    res.writeHead(ownerStatus, { "Content-Type": "application/json", "Cache-Control": "no-store" });
-    res.end(JSON.stringify({ code: "fixture-private-details-must-not-leak" }));
-  });
-  await new Promise((resolve, reject) => {
-    owner.once("error", reject);
-    owner.listen(0, "127.0.0.1", resolve);
-  });
-  t.after(() => new Promise((resolve, reject) => {
-    owner.close(error => error ? reject(error) : resolve());
-    owner.closeAllConnections();
-  }));
-  await withOperatorHost(process.execPath, [nextCli, mode, "-H", "127.0.0.1", "-p", "13000"], {
-    cwd: app, readinessPath: "/workspace", env: { ...env,
-      BTHWANI_ISOLATED_TEST_MODE: "true",
-      OPERATOR_ENABLE_ISOLATED_PASSKEY_BFF: "true",
-      OPERATOR_ENABLE_ISOLATED_ROOT_BOOTSTRAP_BFF: "true",
-      OPERATOR_ENABLE_ISOLATED_PASSKEY_RECOVERY_BFF: "true",
-      OPERATOR_PASSKEY_BROWSER_ORIGIN: origin,
-      OPERATOR_PASSKEY_IDENTITY_ORIGIN: "http://127.0.0.1:" + owner.address().port,
-    },
-  }, "http://127.0.0.1:13000", async () => {
-    const actual = [];
-    const expected = [];
-    for (const [route, body, upstream, success, unauthorized] of cases) {
-      if (body) {
-        // Construct an intentionally invalid wire document from explicit
-        // serialized members. A duplicate is not a string-escaping operation.
-        const members = Object.entries(body);
-        const first = members[0][0];
-        const duplicate = [[first, "forged"], ...members];
-        const raw = "{" + duplicate.map(([key, value]) =>
-          JSON.stringify(key) + ":" + JSON.stringify(value)).join(",") + "}";
-        // The fixture must really carry the conflicting member and must
-        // otherwise decode to the original command under permissive JSON.
-        assert.equal(duplicate.filter(([key]) => key === first).length, 2);
-        assert.deepEqual(JSON.parse(raw), body);
-        const before = calls.length;
-        const reply = await fetch(origin + "/api/auth/passkey/" + route, {
-          method: "POST", headers: { origin, "Content-Type": "application/json" },
-          body: raw, signal: AbortSignal.timeout(7000),
-        });
-        assert.equal(reply.status, 400, route + " duplicate member");
-        assert.deepEqual(await reply.json(), { code: "INVALID_REQUEST" });
-        assert.equal(calls.length, before, route + " duplicate member must not reach Identity");
-        assert.equal(reply.headers.get("set-cookie"), null);
-        for (const member of ["proof", "ceremonyId"].filter(key => Object.hasOwn(body, key))) {
-          const alias = noncanonicalAlias(body[member]);
-          const count = calls.length;
-          const refused = await fetch(origin + "/api/auth/passkey/" + route, {
-            method: "POST", headers: { origin, "Content-Type": "application/json" },
-            body: JSON.stringify({ ...body, [member]: alias }), signal: AbortSignal.timeout(7000),
-          });
-          assert.equal(refused.status, 400, route + " noncanonical " + member);
-          assert.deepEqual(await refused.json(), { code: "INVALID_REQUEST" });
-          assert.equal(calls.length, count, route + " alias must not reach Identity");
-          assert.equal(refused.headers.get("set-cookie"), null);
-        }
+
+test("Operator passkey uses native Chromium WebAuthn and direct Identity session admission", { timeout: 120000 }, async () => {
+  await withOperatorBrowser(async ui => {
+    const bound = principal("operator-passkey");
+    const optionsPath = "/v1/browser/sessions/passkey/options";
+    const finishPath = "/v1/browser/sessions/passkey";
+    const challenge = Buffer.alloc(32, 27).toString("base64url");
+    let mode = "invalid", optionsCount = 0, finishes = 0, credentialId, publicKey;
+    const installed = () => {
+      const {familyId,...session} = bound;
+      return {enabled:true,session,familyId,renewalRequired:false};
+    };
+    ui.onIdentity(async (event, send) => {
+      if (event.path === optionsPath) {
+        assert.equal(event.method,"POST");
+        assert.equal(event.headers["x-bthwani-session"],"1");
+        assert.equal(event.body,null);
+        optionsCount++;
+        if(mode==="invalid"){await send({error:"INVALID_REQUEST"},400);return true}
+        if(mode==="unavailable"){await send({error:"OWNER_UNAVAILABLE"},503);return true}
+        if(mode==="foreign"){await send({ceremonyId,options:{publicKey:{challenge,rpId:"foreign.invalid",userVerification:"required"}}});return true}
+        await send({ceremonyId,options:{publicKey:{challenge,rpId:"localhost",userVerification:"required",allowCredentials:[{id:credentialId,type:"public-key"}],timeout:10000}}});
+        return true;
       }
-      for (const [status, wantStatus, wantCode] of [
-        [400, 400, "INVALID_REQUEST"],
-        [401, unauthorized ? 401 : 503, unauthorized ? "UNAUTHORIZED" : "OWNER_UNAVAILABLE"],
-        [503, 503, "OWNER_UNAVAILABLE"],
-        [418, 503, "OWNER_UNAVAILABLE"],
-        [success, 503, "OWNER_UNAVAILABLE"],
-      ]) {
-        ownerStatus = status;
-        const before = calls.length;
-        const reply = await fetch(origin + "/api/auth/passkey/" + route, {
-          method: "POST", headers: { origin, ...(body ? { "Content-Type": "application/json" } : {}) },
-          ...(body ? { body: JSON.stringify(body) } : {}), signal: AbortSignal.timeout(7000),
-        });
-        const payload = await reply.json();
-        assert.equal(calls.length, before + 1, route + " must call owner exactly once");
-        assert.deepEqual(calls.at(-1), { method: "POST", path: "/v1/operators/passkey/" + upstream });
-        assert.equal(reply.headers.get("set-cookie"), null);
-        assert.match(reply.headers.get("cache-control") ?? "", /no-store/);
-        actual.push([route, status, reply.status, payload]);
-        expected.push([route, status, wantStatus, { code: wantCode }]);
+      if(event.path===finishPath){
+        assert.equal(event.method,"POST");
+        assert.equal(event.headers["x-bthwani-session"],"1");
+        assert.equal(validAssertion(event.body),true);
+        assert.equal(event.body.ceremonyId,ceremonyId);
+        const credential=event.body.credential;
+        assert.equal(credential.id,credentialId);
+        assert.equal(credential.rawId,credentialId);
+        const response=credential.response;
+        const client=Buffer.from(response.clientDataJSON,"base64url");
+        const data=JSON.parse(client);
+        assert.equal(data.challenge,challenge);
+        assert.equal(data.type,"webauthn.get");
+        assert.equal(data.origin,"http://localhost:13000");
+        const auth=Buffer.from(response.authenticatorData,"base64url");
+        assert.deepEqual(auth.subarray(0,32),createHash("sha256").update("localhost").digest());
+        assert.equal(auth[32]&5,5,"user presence and verification are required");
+        assert.equal(verify("sha256",Buffer.concat([auth,createHash("sha256").update(client).digest()]),publicKey,Buffer.from(response.signature,"base64url")),true);
+        finishes++;
+        if(mode==="reject"){await send({error:"UNAUTHORIZED"},401);return true}
+        if(mode==="installed")ui.setSession(bound,["finance"]);
+        await send(installed());
+        return true;
       }
-    }
-    assert.deepEqual(actual, expected);
-    // Enrollment moved to the Identity browser contract. The existing
-    // owner HTTP and SDK suites now prove its wire admission and receipts.
-    for (const [route, body] of retiredEnrollment) {
-      const before = calls.length;
-      const reply = await fetch(origin + "/api/auth/passkey/" + route, {
-        method: "POST", headers: { origin, "Content-Type": "application/json" },
-        body: JSON.stringify(body), redirect: "manual", signal: AbortSignal.timeout(7000),
+      return false;
+    });
+    const page=await ui.page();
+    await navigate(page,"/");
+    const signIn=page.locator("#operator-passkey-sign-in");
+    await signIn.waitFor();
+    const cdp=await page.context().newCDPSession(page);
+    await cdp.send("WebAuthn.enable");
+    const {authenticatorId}=await cdp.send("WebAuthn.addVirtualAuthenticator",{options:{
+      protocol:"ctap2",transport:"internal",hasResidentKey:true,hasUserVerification:true,isUserVerified:true,automaticPresenceSimulation:true,
+    }});
+    try {
+      credentialId=await page.evaluate(async () => {
+        const value=await navigator.credentials.create({publicKey:{
+          rp:{id:"localhost",name:"Synthetic Operator"},
+          user:{id:new Uint8Array(32).fill(3),name:"synthetic",displayName:"Synthetic Operator"},
+          challenge:new Uint8Array(32).fill(8),pubKeyCredParams:[{type:"public-key",alg:-7}],
+          authenticatorSelection:{residentKey:"required",userVerification:"required"},timeout:10000,
+        }});
+        return value.id;
       });
-      assert.equal(reply.status, 404, route + " retired");
-      assert.equal(reply.headers.get("set-cookie"), null);
-      assert.equal(calls.length, before, route + " must not relay");
-      await reply.body?.cancel();
+      const {credentials}=await cdp.send("WebAuthn.getCredentials",{authenticatorId});
+      assert.equal(credentials.length,1);
+      publicKey=createPublicKey(createPrivateKey({key:Buffer.from(credentials[0].privateKey,"base64"),format:"der",type:"pkcs8"}));
+      for(const state of ["invalid","unavailable","foreign"]){
+        mode=state;
+        await signIn.click();
+        await page.getByRole("alert").first().waitFor();
+        assert.equal(finishes,0);
+      }
+      mode="reject";await signIn.click();
+      await eventually(()=>finishes===1,"native assertion was not delivered");
+      await page.getByRole("alert").first().waitFor();
+      mode="unconfirmed";await signIn.click();
+      await eventually(()=>finishes===2,"unknown cookie installation case was not delivered");
+      try { await eventually(async()=>!(await signIn.isDisabled()) && !(await signIn.innerText()).includes("\u0627\u0644\u062f\u062e\u0648\u0644"),"unknown result did not require restoration"); } catch (error) { console.error("PASSKEY_DIAGNOSTIC",JSON.stringify({button:await signIn.innerText({timeout:3000}).catch(()=>null),alerts:await page.getByRole("alert").allTextContents(),requests:ui.events.map(e=>[e.method,e.path]),errors:ui.errors})); throw error; }
+      const before=optionsCount;
+      await signIn.click();
+      await page.waitForLoadState("domcontentloaded");
+      await page.locator("#operator-passkey-sign-in").waitFor();
+      assert.equal(optionsCount,before,"restoring an unknown receipt must not initiate another ceremony");
+      mode="installed";await page.locator("#operator-passkey-sign-in").click();
+      await page.waitForURL("**/workspace",{timeout:30000});
+      assert.equal(finishes,3);
+      assert.equal(optionsCount,6);
+      assert.ok(ui.events.filter(e=>e.owner==="identity"&&e.path==="/v1/browser/sessions/current").length>3);
+    } finally {
+      await cdp.send("WebAuthn.removeVirtualAuthenticator",{authenticatorId}).catch(()=>{});
+      await cdp.detach().catch(()=>{});
+      await page.close();
     }
   });
+});
+
+test("Initial Operator enrollment retains uncertain outcome across focus verification", { timeout: 120000 }, async () => {
+  await withOperatorBrowser(async ui => {
+    const base="/v1/browser/operators/passkey/bootstrap";
+    const challenge=Buffer.alloc(32,29).toString("base64url");
+    const userId=Buffer.alloc(32,31).toString("base64url");
+    let options=0, finishes=0, mode="unknown";
+    let page;
+    ui.onIdentity(async(req,send)=>{
+      if(req.path===base+"/options"){
+        assert.equal(req.method,"POST");
+        assert.deepEqual(req.body,{proof});
+        options++;
+        await send({ceremonyId,options:{publicKey:{
+          challenge,rp:{id:"localhost",name:"Synthetic Operator"},
+          user:{id:userId,name:"synthetic-enrollment",displayName:"Synthetic enrollment"},
+          pubKeyCredParams:[{type:"public-key",alg:-7}],
+          authenticatorSelection:{residentKey:"required",userVerification:"required"},
+          attestation:"none",timeout:10000,
+        }}});
+        return true;
+      }
+      if(req.path!==base)return false;
+      assert.equal(req.method,"POST");
+      assert.equal(validInitialOperatorPayload(req.body,true),true);
+      assert.equal(req.body.proof,proof);
+      assert.equal(req.body.ceremonyId,ceremonyId);
+      const client=JSON.parse(Buffer.from(req.body.credential.response.clientDataJSON,"base64url"));
+      assert.equal(client.type,"webauthn.create");
+      assert.equal(client.challenge,challenge);
+      assert.equal(client.origin,"http://localhost:13000");
+      finishes++;
+      // Simulate a genuine browser activation while owner settlement is outstanding.
+      // The entry component must retain the mounted ceremony instead of admitting another.
+      await page.evaluate(()=>{
+        window.dispatchEvent(new Event("blur"));
+        window.dispatchEvent(new Event("focus"));
+      });
+      if(mode==="unknown")await send({registered:true,unexpected:true},201);
+      else await send({registered:true},201);
+      return true;
+    });
+    page=await ui.page();
+    await navigate(page,"/");
+    const input=page.locator("#operator-bootstrap-proof");
+    await input.waitFor();
+    const cdp=await page.context().newCDPSession(page);
+    await cdp.send("WebAuthn.enable");
+    const {authenticatorId}=await cdp.send("WebAuthn.addVirtualAuthenticator",{options:{
+      protocol:"ctap2",transport:"internal",hasResidentKey:true,hasUserVerification:true,
+      isUserVerified:true,automaticPresenceSimulation:true,
+    }});
+    const section=page.locator('section[aria-labelledby="operator-root-bootstrap-title"]');
+    const submit=section.locator("button.ant-btn-primary");
+    try{
+      await input.fill(noncanonicalAlias(proof));
+      assert.equal(await submit.isDisabled(),true);
+      assert.equal(options,0);
+      await input.fill(proof);
+      await submit.click();
+      await eventually(()=>finishes===1,"native enrollment did not reach Identity");
+      await section.locator('a[href="#operator-passkey-sign-in"]').waitFor({timeout:15000});
+      assert.equal(await input.inputValue(),"");
+      assert.equal(await input.isDisabled(),true);
+      assert.equal(await submit.isDisabled(),true);
+      await page.evaluate(()=>{window.dispatchEvent(new Event("blur"));window.dispatchEvent(new Event("focus"));});
+      await page.locator("#operator-passkey-sign-in").waitFor();
+      assert.equal(await section.locator('a[href="#operator-passkey-sign-in"]').count(),1);
+      assert.equal(await submit.isDisabled(),true);
+      assert.equal(options,1);
+      assert.equal(finishes,1);
+      // Only a new admitted document permits a fresh ceremony.
+      mode="confirmed";
+      await navigate(page,"/");
+      await input.fill(proof);
+      await submit.click();
+      await eventually(()=>finishes===2,"second independently admitted enrollment did not reach Identity");
+      await eventually(async()=>await input.isDisabled()&&await input.inputValue()==="","confirmed enrollment was not retained");
+      assert.equal(await submit.isDisabled(),true);
+      assert.equal(options,2);
+    }finally{
+      await cdp.send("WebAuthn.removeVirtualAuthenticator",{authenticatorId}).catch(()=>{});
+      await cdp.detach().catch(()=>{});
+      await page.close();
+    }
+  },{bootstrap:true});
 });

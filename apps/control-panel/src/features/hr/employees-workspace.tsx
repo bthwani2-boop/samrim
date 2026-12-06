@@ -1,21 +1,23 @@
+"use client";
+
 import { DshPublicError, isCompanyEmployeeId, listCompanyEmployees, validEmployeeEndState } from "@bthwani/dsh";
+import type { BrowserOperatorWorkspaceAccess } from "@bthwani/identity";
 import shellStyles from "../operator-shell/operator-shell.module.css";
 import WorkspaceUnavailable from "../operator-shell/workspace-unavailable";
 import { admitsRouteQuery } from "../route-admission/query.ts";
+import { operatorIdentity, operatorOwnerOrigins } from "../session/operator-browser-session";
+import { OperatorOwnerView } from "../session/operator-owner-view";
 import { employeeOwner } from "./employee-owner";
 import EmployeeRegistration from "./employee-registration";
 import styles from "./employees.module.css";
 import { registerEmployee } from "./register-employee-action";
 
-export default async function EmployeesWorkspace({
+async function load({
   searchParams,
-}: Readonly<{ searchParams: Promise<Record<string, string | string[] | undefined>> }>) {
-  const owner = await employeeOwner();
-  if (owner.status !== "available") {
-    const description = owner.status === "denied" ? "تتطلب سجلات الموظفين صلاحية الموارد البشرية الحالية."
-      : "الاتصال بخدمة سجلات الموظفين غير متاح حاليًا.";
-    return <WorkspaceUnavailable title="الموظفون" description={description} reason={owner.status === "denied" ? "access-unverified" : "read-unavailable"} />;
-  }
+}: Readonly<{ searchParams: Promise<Record<string, string | string[] | undefined>> }>, browserAccess: BrowserOperatorWorkspaceAccess, signal: AbortSignal) {
+  if (!browserAccess.grants.includes("hr")) return <WorkspaceUnavailable title="الموارد البشرية" description="لا توجد صلاحية حالية." reason="access-unverified" />;
+  const owner = employeeOwner(browserAccess.session);
+  const actorId = browserAccess.session.actorId;
   const query = await searchParams;
   const admitted = admitsRouteQuery(query, ["cursor", "endState"]);
   const cursor = admitted ? query.cursor : undefined;
@@ -32,7 +34,7 @@ export default async function EmployeesWorkspace({
   }
   let page: Awaited<ReturnType<typeof listCompanyEmployees>>;
   try {
-    page = await listCompanyEmployees(owner.origin, owner.bearer, cursor, AbortSignal.timeout(8000), endState);
+    page = (await owner.list(signal, cursor, endState)).value;
   } catch (error) {
     const denied = error instanceof DshPublicError && (error.status === 401 || error.status === 403);
     const description = denied ? "انتهت الجلسة أو تغيرت صلاحية الموارد البشرية."
@@ -49,11 +51,11 @@ export default async function EmployeesWorkspace({
     return <WorkspaceUnavailable title="الموظفون" reason={denied ? "access-unverified" : "read-unavailable"}
       description={description} />;
   }
-  const submit = registerEmployee.bind(null, owner.actorId);
+  const submit = registerEmployee.bind(null, browserAccess.session);
   return (
     <main className={shellStyles.workspace} aria-labelledby="employees-heading">
       <h1 id="employees-heading">موظفو بثواني</h1>
-      {!cursor ? <EmployeeRegistration key={owner.actorId} actorId={owner.actorId} submit={submit} /> : null}
+      {!cursor ? <EmployeeRegistration key={actorId} actorId={actorId} submit={submit} /> : null}
       <h2>سجلات الموظفين</h2>
       <nav className={styles.pagination} aria-label="تصفية سجلات الموظفين">
         <a href="/hr/employees" aria-current={endState===undefined?"page":undefined}>كل السجلات</a>
@@ -83,3 +85,5 @@ export default async function EmployeesWorkspace({
     </main>
   );
 }
+
+export default function EmployeesWorkspace(props: Parameters<typeof load>[0]) { return <OperatorOwnerView input={props} load={load} />; }

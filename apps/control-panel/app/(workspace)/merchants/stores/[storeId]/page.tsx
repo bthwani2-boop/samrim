@@ -1,17 +1,19 @@
+"use client";
+import type { BrowserOperatorWorkspaceAccess } from "@bthwani/identity";
 import styles from "../../../../../src/features/operator-shell/operator-shell.module.css";
 import WorkspaceUnavailable from "../../../../../src/features/operator-shell/workspace-unavailable";
+import { OperatorOwnerView } from "../../../../../src/features/session/operator-owner-view";
+import { readOperatorPublicationReview } from "../../../../../src/features/stores/operator-publication-review";
 import { publicationReviewHref } from "../../../../../src/features/stores/publication-review-query";
 import StoreDetails from "../../../../../src/features/stores/store-details";
-import { readOperatorPublicationReview } from "../../../../../src/server/operator-publication-review";
 
-export const dynamic = "force-dynamic";
 
-export default async function Page({ params, searchParams }: Readonly<{
+async function load({ params, searchParams }: Readonly<{
   params: Promise<{ storeId: string }>;
   searchParams: Promise<Record<string, string | string[] | undefined>>;
-}>) {
+}>, browserAccess: BrowserOperatorWorkspaceAccess, signal: AbortSignal) {
   const { storeId } = await params;
-  const review = await readOperatorPublicationReview(await searchParams, storeId);
+  const review = await readOperatorPublicationReview(await searchParams, browserAccess, signal, storeId);
   if (review.kind === "denied") return <WorkspaceUnavailable title="ملف المتجر"
     description="تتطلب القراءة صلاحية إدارة التجار الحالية." reason="access-unverified" />;
 
@@ -28,3 +30,5 @@ export default async function Page({ params, searchParams }: Readonly<{
     </>}
   </main>;
 }
+
+export default function Page(props: Parameters<typeof load>[0]) { return <OperatorOwnerView input={props} load={load} />; }

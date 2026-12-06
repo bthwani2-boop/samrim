@@ -37,7 +37,7 @@ test("transient verification retains the admitted workspace frame and conceals o
   assert.doesNotMatch(shell, /<aside[^>]*(?:hidden|inert)=\{!sessionVisible\}/s);
   assert.doesNotMatch(shell, /<div className=\{styles\.mainColumn\}[^>]*(?:hidden|inert)=\{!sessionVisible\}/s);
   assert.match(shell, /<div hidden=\{!sessionVisible\} inert=\{!sessionVisible\}[^>]*>\s*\{children\}\s*<\/div>/s);
-  assert.match(shell, /!sessionVisible && verifiedActorId && <p role="status"/);
+  assert.match(shell, /!sessionVisible && <p role="status"/);
   assert.match(shell, /if \(sessionInvalidated\) return <main/);
   assert.match(shell, /signOutState !== "idle" \? \(/);
 });

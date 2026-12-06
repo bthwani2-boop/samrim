@@ -1,18 +1,19 @@
 "use client";
 
 import { type CatalogVertical, type CatalogVerticalPage, prepareCatalogVerticalChange } from "@bthwani/dsh";
+import type { BrowserIdentitySession } from "@bthwani/identity";
 import { Alert, Button, Card, Checkbox, Input, Space, Typography } from "antd";
 import { useMemo, useState } from "react";
 import { useCatalogCommand, verticalCommands } from "./catalog-command";
 import styles from "./published-offers.module.css";
 
-export default function VerticalEditor({ page }: Readonly<{ page: CatalogVerticalPage }>) {
-  const { actorId } = page;
+export default function VerticalEditor({ page, session }: Readonly<{ session: BrowserIdentitySession; page: CatalogVerticalPage }>) {
+
   const [editing, setEditing] = useState<CatalogVertical | null>(null);
   const [id, setId] = useState("");
   const [enabled, setEnabled] = useState(false);
   const [reason, setReason] = useState("");
-  const commands = useMemo(() => verticalCommands(actorId), [actorId]);
+  const commands = useMemo(() => verticalCommands(session), [session]);
   const { pending, ready, busy, needsRead, message, failure, locked, clearMessages, save: submit } = useCatalogCommand(commands);
 
   function select(item: CatalogVertical | null) {

@@ -1,6 +1,8 @@
 "use client";
 
+
 import { type CityDeliveryPolicyState, isCityDeliveryPolicyState, isCityStoreOperationalPolicyState, isPublicId } from "@bthwani/dsh";
+import type { BrowserIdentitySession } from "@bthwani/identity";
 import { Alert, Button, Card, Checkbox, Form, Input, InputNumber, Select, Space } from "antd";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
@@ -12,14 +14,15 @@ import DeliveryPolicyPreview from "./delivery-policy-preview";
 import FulfillmentPolicyEditor from "./fulfillment-policy-editor";
 import styles from "./policies-workspace.module.css";
 import type { PolicyCityDirectory } from "./policy-city-directory";
-import { requestPolicyOwner } from "./policy-owner-web.ts";
+import { policyOwner, requestPolicyOwner } from "./policy-owner-web.ts";
 import { type RegistrationOverview, readRegistrationOverview } from "./store-registration-command";
 
 
-export default function PoliciesWorkspace({ actorId, directory }: Readonly<{
-  actorId: string;
+export default function PoliciesWorkspace({ session, directory }: Readonly<{
+  session: BrowserIdentitySession;
   directory: PolicyCityDirectory;
 }>) {
+  const actorId = session.actorId;
   const [city, setCity] = useState("");
   const [policy, setPolicy] = useState<CityPolicy | null>(null);
   const [admission, setAdmission] = useState<RegistrationOverview | null>(null);
@@ -60,8 +63,8 @@ export default function PoliciesWorkspace({ actorId, directory }: Readonly<{
     return () => { active.current?.abort(); active.current = null; };
   }, [actorId]);
 
-  const endpoint = isPublicId(city) ? "/api/policies/cities/" + city : null;
-  const readyForChange = recoveryReady && !requiresRead && endpoint && (policy !== null || (unconfigured && provision)) &&
+  const validCity = isPublicId(city);
+  const readyForChange = recoveryReady && !requiresRead && validCity && (policy !== null || (unconfigured && provision)) &&
     maxPause !== null && Number.isSafeInteger(maxPause) && maxPause >= 0 && maxPause <= 31536000 &&
     maxPreparation !== null && Number.isSafeInteger(maxPreparation) &&
     maxPreparation >= 0 && maxPreparation <= 1440 &&
@@ -89,7 +92,7 @@ export default function PoliciesWorkspace({ actorId, directory }: Readonly<{
   }
 
   async function readCurrent() {
-    if (!recoveryReady || !endpoint || busy || deliveryLocked || active.current) return;
+    if (!recoveryReady || !validCity || busy || deliveryLocked || active.current) return;
     const controller = new AbortController();
     active.current = controller;
     const isCurrent = () => active.current === controller && !controller.signal.aborted;
@@ -108,9 +111,9 @@ export default function PoliciesWorkspace({ actorId, directory }: Readonly<{
     setDelivery(null);
     try {
       const [response, overview, radius] = await Promise.allSettled([
-        requestPolicyOwner(endpoint, actorId, "GET", undefined, controller.signal),
-        pending ? Promise.resolve(null) : readRegistrationOverview(city, actorId),
-        pending ? Promise.resolve(null) : requestPolicyOwner(endpoint + "?delivery=1", actorId, "GET", undefined, controller.signal).then(result => {
+        requestPolicyOwner(() => policyOwner(session).operational(city, controller.signal)),
+        pending ? Promise.resolve(null) : readRegistrationOverview(city, session, controller.signal),
+        pending ? Promise.resolve(null) : requestPolicyOwner(() => policyOwner(session).delivery(city, controller.signal)).then(result => {
           if (result.status === 401 || result.status === 403) return "denied" as const;
           return result.status === 200 && isCityDeliveryPolicyState(result.document, city)
             ? result.document : "unavailable" as const;
@@ -171,7 +174,7 @@ export default function PoliciesWorkspace({ actorId, directory }: Readonly<{
   }
 
   async function apply() {
-    if (!recoveryReady || !endpoint || busy || deliveryLocked || active.current) return;
+    if (!recoveryReady || !validCity || busy || deliveryLocked || active.current) return;
     let change = pending;
     const recovering = change !== null;
     if (!change) {
@@ -199,7 +202,7 @@ export default function PoliciesWorkspace({ actorId, directory }: Readonly<{
     setBusy(true);
     resetCommand();
     try {
-      const result = await reconcileCityPolicy(endpoint, city, actorId, attempt.change, controller.signal);
+      const result = await reconcileCityPolicy(city, session, attempt.change, controller.signal);
       if (!isCurrent()) return;
       if (result.status === "confirmed") {
         clearPendingCityPolicy(window.sessionStorage, actorId, attempt);
@@ -278,7 +281,7 @@ export default function PoliciesWorkspace({ actorId, directory }: Readonly<{
                   disabled={draftLocked || directory.cities.length === 0}
                   placeholder="اختر مدينة الخدمة" onChange={value => selectCity(value ?? "")} />
               </Form.Item>
-              <Button type="primary" htmlType="submit" disabled={!recoveryReady || !endpoint || busy || deliveryLocked} loading={busy}>قراءة سياسات المدينة الحالية</Button>
+              <Button type="primary" htmlType="submit" disabled={!recoveryReady || !validCity || busy || deliveryLocked} loading={busy}>قراءة سياسات المدينة الحالية</Button>
             </div>
             {directory.status === "unavailable" && <Alert type="warning" showIcon
               title="تعذر تحميل المدن من الخدمة المالكة. أعد تحميل الصفحة أو اقرأ مدينة معروفة." />}
@@ -373,7 +376,7 @@ export default function PoliciesWorkspace({ actorId, directory }: Readonly<{
                   <p className={styles.muted}>آخر تحديث: <time dateTime={delivery.updatedAt}>{delivery.updatedAt}</time></p>
                 </>}
                 <DeliveryPolicyPreview key={JSON.stringify([actorId, city, delivery.version])}
-                  policy={delivery} actorId={actorId} disabled={busy || uncertain || !!pending}
+                  policy={delivery} session={session} disabled={busy || uncertain || !!pending}
                   onLockChange={setDeliveryLocked} onCommitted={current => { setDelivery(current); setMessage("تم حفظ سياسة التوصيل والتحقق من الإصدار الحالي."); }}
                   onDenied={() => { setDelivery(null); setAdmission(null); setPolicy(null); setUnconfigured(false); setProvision(false); setRequiresRead(true); }} />
               </>}
@@ -381,17 +384,17 @@ export default function PoliciesWorkspace({ actorId, directory }: Readonly<{
             </Card>}
             <section id="city-fulfillment-policy" aria-labelledby="fulfillment-title" className={styles.anchor}>
               <h2 id="fulfillment-title">طرق الاستلام والتوصيل</h2>
-              {recoveryReady && endpoint ? <>
+              {recoveryReady && validCity ? <>
                 <p className={styles.muted}>تُضبط لكل علاقة متجر. لا تمنح تفويضًا أو تفعّل الدفع.</p>
                 <div className={styles.editorColumn}>
                   {(["MARKETPLACE", "DIRECT"] as const).map(relation =>
                     <FulfillmentPolicyEditor key={JSON.stringify([actorId, city, relation])}
-                      actorId={actorId} city={city} relation={relation} disabled={draftLocked} />)}
+                      session={session} city={city} relation={relation} disabled={draftLocked} />)}
                 </div>
               </> : <p className={styles.muted}>حدد مدينة لعرض خياراتها.</p>}
             </section>
-            {recoveryReady && endpoint && !draftLocked && <CityPolicyHistory key={JSON.stringify([actorId, city, policy?.version ?? 0])}
-              actorId={actorId} city={city} endpoint={endpoint} current={requiresRead ? null : policy}
+            {recoveryReady && validCity && !draftLocked && <CityPolicyHistory key={JSON.stringify([actorId, city, policy?.version ?? 0])}
+              session={session} city={city} current={requiresRead ? null : policy}
               onDraft={policy && !pending && !requiresRead ? draftHistoricalLimits : undefined} />}
           </section>
           <aside className={styles.directory} aria-labelledby="policy-directory-title">

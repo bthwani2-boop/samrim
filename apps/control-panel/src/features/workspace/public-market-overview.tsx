@@ -1,8 +1,12 @@
+"use client";
+
 import type { PublicPage, PublicStore, PublicVertical } from "@bthwani/dsh";
 import { isPublicId, listPublicCities, listPublicStores, listPublicVerticals, publicIdInputPattern, publicSearchInputPattern } from "@bthwani/dsh";
+import type { BrowserOperatorWorkspaceAccess } from "@bthwani/identity";
 import { Alert, Button, Flex, Input, Tag } from "antd";
-import { isolatedOperatorOrigin } from "../../server/operator-passkey-config";
 import styles from "../operator-shell/operator-shell.module.css";
+import { operatorOwnerOrigins } from "../session/operator-browser-session";
+import { OperatorOwnerView } from "../session/operator-owner-view";
 import { parseOperatorHomeCity, publicSearchInputTitle, type StoreBrowse } from "../stores/public-store-query";
 
 const orderabilityLabels: Record<PublicStore["orderabilityStatus"], string> = {
@@ -83,7 +87,7 @@ type MarketOverviewProps = Readonly<{
   | { action: "/catalog/products"; storePicker: StoreBrowse | null }
 )>;
 
-export default async function PublicMarketOverview(props: MarketOverviewProps) {
+async function load(props: MarketOverviewProps, browserAccess: BrowserOperatorWorkspaceAccess, signal: AbortSignal) {
   const { canVisitStores, canVisitCatalog, canViewPublicMarket = false, action = "/workspace" } = props;
   // The workspace page is already protected by Identity, but this view
   // contains public DSH facts only. Never infer management grants from them.
@@ -99,7 +103,7 @@ export default async function PublicMarketOverview(props: MarketOverviewProps) {
     if (cursor) query.set("storeCursor", cursor);
     return `${action}?${query.toString()}`;
   }
-  const origin = isolatedOperatorOrigin(process.env.OPERATOR_POLICY_DSH_ORIGIN);
+  const origin = operatorOwnerOrigins.dsh;
   const reads: MarketReads = { cities: null, stores: null, verticals: null };
   let citiesError = "";
   let storesError = "";
@@ -111,7 +115,7 @@ export default async function PublicMarketOverview(props: MarketOverviewProps) {
     citiesError = "اتصال DSH المعزول غير مُهيأ. لا توجد بيانات مؤكدة.";
   } else if (!city) {
     try {
-      reads.cities = await listPublicCities(origin, { limit: 50, signal: AbortSignal.timeout(5000) });
+      reads.cities = await listPublicCities(origin, { limit: 50, signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]) });
     } catch {
       citiesError = "تعذّرت قراءة المدن المنشورة من DSH.";
     }
@@ -119,14 +123,14 @@ export default async function PublicMarketOverview(props: MarketOverviewProps) {
     // Independent owner snapshots: preserve successful reads and their own
     // revision even when another endpoint fails or changes.
     const results = await Promise.allSettled([
-      listPublicCities(origin, { limit: 50, signal: AbortSignal.timeout(5000) }),
+      listPublicCities(origin, { limit: 50, signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]) }),
       listPublicStores(origin, city, {
         ...(productStores?.query ? { query: productStores.query } : {}),
         ...(productStores?.cursor ? { cursor: productStores.cursor } : {}),
         limit: products ? 20 : 10,
-        signal: AbortSignal.timeout(5000),
+        signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]),
       }),
-      products ? Promise.resolve(null) : listPublicVerticals(origin, city, { limit: 10, signal: AbortSignal.timeout(5000) }),
+      products ? Promise.resolve(null) : listPublicVerticals(origin, city, { limit: 10, signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]) }),
     ] as const);
     if (results[0].status === "fulfilled") reads.cities = results[0].value;
     else citiesError = "تعذّرت قراءة المدن المنشورة من DSH.";
@@ -218,3 +222,5 @@ export default async function PublicMarketOverview(props: MarketOverviewProps) {
     </section>
   );
 }
+
+export default function PublicMarketOverview(props: Parameters<typeof load>[0]) { return <OperatorOwnerView input={props} load={load} />; }

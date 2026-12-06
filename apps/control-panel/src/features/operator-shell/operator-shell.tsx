@@ -6,35 +6,29 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 import { findWorkspaceEntry, workspaceGroupLabels, workspaceSubsections } from "../navigation/workspace-registry";
 import { endOperatorBrowserSession, notifyOperatorSessionChanged } from "../session/operator-browser-session";
 import { canEnterOperatorWorkspace, type OperatorPermission, visibleWorkspaceEntries } from "../session/operator-permissions";
-import { type OperatorWorkspacePresentation, observeOperatorWorkspace } from "../session/operator-workspace-lifecycle";
+import { useOperatorSession } from "../session/operator-session-context";
 import { OperatorIcon, workspaceEntryIcons } from "./operator-icon";
 import OperatorNavigationSearch from "./operator-navigation-search";
 import styles from "./operator-shell.module.css";
 
-export default function OperatorShell({ children, verifiedGrants, originalOperator, verifiedActorId, verifiedExpiresAt, appearanceControl }: Readonly<{
+export default function OperatorShell({ children, verifiedGrants, originalOperator, verifiedActorId, appearanceControl }: Readonly<{
   children: ReactNode;
   // The backend gates data and actions independently; links are only presentation hints.
   verifiedGrants: readonly OperatorPermission[] | null;
   originalOperator: boolean;
   verifiedActorId: string | null;
-  verifiedExpiresAt: string | null;
   appearanceControl?: ReactNode;
 }>) {
   const pathname = usePathname();
   const [signOutState, setSignOutState] = useState<"idle" | "pending" | "unconfirmed">("idle");
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const menuTrigger = useRef<HTMLDivElement>(null);
-  const [sessionPresentation, setSessionPresentation] = useState<OperatorWorkspacePresentation>("verified");
-  const sessionVisible = sessionPresentation === "verified";
-  const sessionInvalidated = sessionPresentation === "invalidated";
-  const sessionUnavailable = sessionPresentation === "unavailable";
+  const state = useOperatorSession();
+  const access = state.access;
+  const sessionVisible = state.status === "verified" || access === null;
+  const sessionInvalidated = state.status === "invalidated";
+  const sessionUnavailable = state.status === "unavailable";
   const signingOut = useRef(false);
-  useEffect(() => {
-    if (!verifiedActorId || !verifiedExpiresAt || !verifiedGrants || signOutState !== "idle") return;
-    return observeOperatorWorkspace({
-      actorId: verifiedActorId, sessionExpiresAt: verifiedExpiresAt, grants: verifiedGrants, originalOperator,
-    }, setSessionPresentation, () => signingOut.current, () => window.location.replace("/"));
-  }, [verifiedActorId, verifiedExpiresAt, verifiedGrants, originalOperator, signOutState]);
   useEffect(() => {
     const desktop = window.matchMedia("(min-width: 64rem)");
     const closeOnDesktop = () => { if (desktop.matches) setSidebarOpen(false); };
@@ -53,11 +47,11 @@ export default function OperatorShell({ children, verifiedGrants, originalOperat
   const subsectionLinks = workspaceSubsections.filter(item => activeHref === item.parent && canEnterOperatorWorkspace(verifiedGrants ?? [], item.href, originalOperator));
 
   async function signOut() {
-    if (signOutState === "pending" || signingOut.current || !verifiedActorId) return;
+    if (signOutState === "pending" || signingOut.current || !access) return;
     signingOut.current = true;
     setSignOutState("pending");
     try {
-      if (await endOperatorBrowserSession(verifiedActorId) === "settled") {
+      if (await endOperatorBrowserSession(access.session) === "settled") {
         notifyOperatorSessionChanged();
         window.location.replace("/");
         return;
@@ -114,8 +108,8 @@ export default function OperatorShell({ children, verifiedGrants, originalOperat
     تغيّرت جلسة المشغّل أو صلاحياته؛ جارٍ إعادة التحقق.
     <a href="/">العودة إلى صفحة الدخول</a>
   </main>;
-  if (pathname === "/" && verifiedGrants === null && signOutState === "idle") {
-    return <div className={styles.loginOnly}>{children}</div>;
+  if (pathname === "/" && signOutState === "idle") {
+    return <div className={styles.loginOnly}>{children}{sessionVisible && access && !hasWorkspace && logout}</div>;
   }
 
   return (
@@ -190,9 +184,9 @@ export default function OperatorShell({ children, verifiedGrants, originalOperat
               </header>
             )}
             {/* Keep the admitted navigation frame during a transient owner check.
-                All route links still require a new server-admitted document.
+                All owner operations independently authorize the bound session.
                 Private children remain concealed and inert until fresh evidence. */}
-            {!sessionVisible && verifiedActorId && <p role="status">
+            {!sessionVisible && <p role="status">
               {sessionUnavailable
                 ? "تعذّر الاتصال للتحقق من الجلسة. ستُعاد المحاولة تلقائيًا."
                 : "جارٍ التحقق من الجلسة…"}

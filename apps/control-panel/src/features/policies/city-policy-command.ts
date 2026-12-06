@@ -1,7 +1,8 @@
 import { type CityStoreOperationalPolicy as CityPolicy, type CityStoreOperationalPolicyChange as CityPolicyChange, type CityStoreOperationalPolicyHistoryPage, isCityStoreOperationalPolicy, isCityStoreOperationalPolicyHistoryPage, isPublicId, matchesCityStoreOperationalPolicyChange, prepareCityStoreOperationalPolicyChange } from "@bthwani/dsh";
 import { parseJSONDocument } from "@bthwani/http-json";
+import type { BrowserIdentitySession } from "@bthwani/identity";
 import { isIdentityActorId } from "@bthwani/identity";
-import { policyRecord, requestPolicyOwner } from "./policy-owner-web.ts";
+import { policyLifetime, policyOwner, policyRecord, requestPolicyOwner } from "./policy-owner-web.ts";
 
 export type { CityStoreOperationalPolicy as CityPolicy, CityStoreOperationalPolicyChange as CityPolicyChange } from "@bthwani/dsh";
 
@@ -12,8 +13,8 @@ type CommandResult =
   | { status: "confirmed"; current: CityPolicy; replay: boolean; superseded: boolean }
   | { status: "conflict" | "denied" | "rejected" | "unknown" };
 
-function validScope(endpoint: string, city: string, actorId: string): boolean {
-  return isPublicId(city) && endpoint === "/api/policies/cities/" + city && isIdentityActorId(actorId);
+function validScope(city: string, actorId: string): boolean {
+  return isPublicId(city) && isIdentityActorId(actorId);
 }
 function validCursor(value: unknown): value is string {
   return typeof value === "string" && /^[1-9][0-9]{0,15}$/u.test(value) && Number.isSafeInteger(Number(value));
@@ -58,15 +59,18 @@ export function clearPendingCityPolicy(storage: RecoveryStorage, actorId: string
 }
 
 export async function reconcileCityPolicy(
-  endpoint: string, city: string, actorId: string, change: CityPolicyChange, signal?: AbortSignal,
+  city: string, session: BrowserIdentitySession, change: CityPolicyChange, signal?: AbortSignal,
 ): Promise<CommandResult> {
-  if (!validScope(endpoint, city, actorId)) return { status: "rejected" };
+  if (!validScope(city, session.actorId)) return { status: "rejected" };
+  const actorId = session.actorId;
+  const owner = policyOwner(session);
+  const lifetime = policyLifetime(signal);
   let submitted: Readonly<CityPolicyChange>;
   try { submitted = prepareCityStoreOperationalPolicyChange(change); }
   catch { return { status: "rejected" }; }
   try {
-    const reply = await requestPolicyOwner(endpoint, actorId, "PATCH", submitted, signal);
-    if (signal?.aborted) return { status: "unknown" };
+    const reply = await requestPolicyOwner(() => owner.replaceOperational(city, submitted, lifetime));
+    if (lifetime.aborted) return { status: "unknown" };
     if (reply.status === 409) return { status: "conflict" };
     if (reply.status === 401 || reply.status === 403) return { status: "denied" };
     if (reply.status === 400) return { status: "rejected" };
@@ -75,24 +79,23 @@ export async function reconcileCityPolicy(
     const committed = parseCityPolicy(result.policy, city);
     if (!committed || !matchesCityStoreOperationalPolicyChange(committed, submitted, actorId)) return { status: "unknown" };
 
-    const verify = await requestPolicyOwner(endpoint, actorId, "GET", undefined, signal);
+    const verify = await requestPolicyOwner(() => owner.operational(city, lifetime));
     const current = verify.status === 200 ? parseCityPolicy(verify.document, city) : null;
-    if (signal?.aborted || !current || current.version < committed.version ||
+    if (lifetime.aborted || !current || current.version < committed.version ||
       (current.version === committed.version && (!matchesCityStoreOperationalPolicyChange(current, submitted, actorId) ||
         current.updatedAt !== committed.updatedAt))) return { status: "unknown" };
     return { status: "confirmed", current, replay: result.replay, superseded: current.version > committed.version };
   } catch { return { status: "unknown" }; }
 }
 export async function readCityPolicyHistory(
-  endpoint: string, city: string, actorId: string, beforeVersion?: string, signal?: AbortSignal,
+  city: string, session: BrowserIdentitySession, beforeVersion?: string, signal?: AbortSignal,
 ): Promise<CityStoreOperationalPolicyHistoryPage> {
-  if (!validScope(endpoint, city, actorId) || (beforeVersion !== undefined && !validCursor(beforeVersion))) {
+  if (!validScope(city, session.actorId) || (beforeVersion !== undefined && !validCursor(beforeVersion))) {
     throw new Error("INVALID_HISTORY_SCOPE");
   }
-  const query = new URLSearchParams({ history: "1", limit: "10" });
-  if (beforeVersion !== undefined) query.set("beforeVersion", beforeVersion);
-  const reply = await requestPolicyOwner(endpoint + "?" + query.toString(), actorId, "GET", undefined, signal);
-  if (reply.status !== 200 || signal?.aborted) throw new Error("HISTORY_UNAVAILABLE");
+  const lifetime = policyLifetime(signal);
+  const reply = await requestPolicyOwner(() => policyOwner(session).operationalHistory(city, lifetime, 10, beforeVersion));
+  if (reply.status !== 200 || lifetime.aborted) throw new Error("HISTORY_UNAVAILABLE");
   if (!isCityStoreOperationalPolicyHistoryPage(reply.document, city, 10, beforeVersion)) {
     throw new Error("INVALID_HISTORY_RESPONSE");
   }

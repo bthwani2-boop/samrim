@@ -1,13 +1,16 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { mockDsh, session } from "../../../tests/operator-browser-fixture.mjs";
+import { operatorOwnerOrigins } from "../session/operator-browser-session.ts";
 import { parseCityPolicy, readCityPolicyHistory, reconcileCityPolicy } from "./city-policy-command.ts";
 
-const endpoint = "/api/policies/cities/sanaa";
+const endpoint = operatorOwnerOrigins.dsh + "/v1/operators/cities/sanaa/store-availability-policy";
 const privateReply = (body, init = {}) => Response.json(body, {
   ...init, headers: { "Cache-Control": "no-store", ...init.headers },
 });
 
 const actorId = "operator-1";
+const bound = session(actorId);
 const change = {
   operationId: "city-policy-001",
   expectedVersion: 1,
@@ -22,9 +25,9 @@ const committed = {
 
 test("a lost PATCH reply keeps the command uncertain and reconciles the exact payload after a newer write", async (t) => {
   const superseding = { ...committed, version: 3, maxPauseSeconds: 1200, changedByActor: "operator-2" };
-  const fetch = t.mock.method(globalThis, "fetch", async (url, init) => {
+  const fetch = mockDsh(t, bound, async (url, init) => {
     assert.equal(url, endpoint);
-    assert.equal(init.headers["X-BThwani-Operator"], actorId);
+    assert.equal(init.credentials,"omit");
     if (init.method === "GET") return privateReply(superseding);
     assert.equal(init.method, "PATCH");
     assert.deepEqual(JSON.parse(init.body), change);
@@ -32,8 +35,8 @@ test("a lost PATCH reply keeps the command uncertain and reconciles the exact pa
     return privateReply({ replay: true, policy: committed });
   });
 
-  assert.deepEqual(await reconcileCityPolicy(endpoint, "sanaa", actorId, change), { status: "unknown" });
-  assert.deepEqual(await reconcileCityPolicy(endpoint, "sanaa", actorId, change), {
+  assert.deepEqual(await reconcileCityPolicy("sanaa", bound, change), { status: "unknown" });
+  assert.deepEqual(await reconcileCityPolicy("sanaa", bound, change), {
     status: "confirmed", current: superseding, replay: true, superseded: true,
   });
   assert.equal(fetch.mock.callCount(), 3);
@@ -42,9 +45,9 @@ test("a lost PATCH reply keeps the command uncertain and reconciles the exact pa
 test("a successful PATCH still requires a matching or newer independent owner readback", async (t) => {
   const stale = { ...committed, version: 1 };
   const result = { replay: false, policy: committed };
-  const fetch = t.mock.method(globalThis, "fetch", async (_url, init) =>
+  const fetch = mockDsh(t, bound, async (_url, init) =>
     privateReply(init.method === "PATCH" ? result : stale));
-  assert.deepEqual(await reconcileCityPolicy(endpoint, "sanaa", actorId, change), { status: "unknown" });
+  assert.deepEqual(await reconcileCityPolicy("sanaa", bound, change), { status: "unknown" });
   assert.equal(fetch.mock.callCount(), 2);
 });
 
@@ -55,9 +58,9 @@ test("a PATCH result for another version, city or command cannot be reported as 
     { ...committed, changedByActor: "operator-2" },
     { ...committed, maxPauseSeconds: 601 },
   ]) {
-    const fetch = t.mock.method(globalThis, "fetch", async () =>
+    const fetch = mockDsh(t, bound, async () =>
       privateReply({ replay: true, policy: conflictingPolicy }));
-    assert.deepEqual(await reconcileCityPolicy(endpoint, "sanaa", actorId, change), { status: "unknown" });
+    assert.deepEqual(await reconcileCityPolicy("sanaa", bound, change), { status: "unknown" });
     assert.equal(fetch.mock.callCount(), 1);
     fetch.mock.restore();
   }
@@ -82,99 +85,95 @@ test("operational policy never confirms a different audit identity or reason at 
     [committed, { ...committed, changeReason: "Different command" }],
     [committed, { ...committed, updatedAt: "2026-11-19T06:00:00Z" }],
   ]) {
-    const fetch = t.mock.method(globalThis, "fetch", async (_url, init) =>
+    const fetch = mockDsh(t, bound, async (_url, init) =>
       privateReply(init.method === "PATCH" ? { policy: write, replay: false } : read));
-    assert.deepEqual(await reconcileCityPolicy(endpoint, "sanaa", actorId, change), { status: "unknown" });
+    assert.deepEqual(await reconcileCityPolicy("sanaa", bound, change), { status: "unknown" });
     fetch.mock.restore();
   }
 });
 
-test("operational policy refuses mismatched endpoint before network access", async t => {
-  const fetch = t.mock.method(globalThis, "fetch", async () => { throw new Error("unexpected traffic"); });
-  for (const [path, city, actor] of [
-    ["/api/policies/cities/aden", "sanaa", actorId],
-    ["https://example.invalid", "sanaa", actorId],
-    [endpoint, "../sanaa", actorId],
-    [endpoint, "sanaa", ""],
-  ]) assert.deepEqual(await reconcileCityPolicy(path, city, actor, change), { status: "rejected" });
+test("operational policy refuses invalid city and actor before network access", async t => {
+  const fetch = mockDsh(t, bound, async () => { throw new Error("unexpected traffic"); });
+  for (const [city, actor] of [["../sanaa", actorId], ["https://example.invalid", actorId], ["sanaa", ""]]) assert.deepEqual(await reconcileCityPolicy(city, session(actor), change), {status:"rejected"});
   assert.equal(fetch.mock.callCount(), 0);
 });
 
 test("operational policy never confirms cacheable receipts or malformed rejection",async t=>{
   let response=Response.json({policy:committed,replay:false});
-  t.mock.method(globalThis,"fetch",async(_url,init)=>init.method==="PATCH"?response:Response.json(committed));
-  assert.deepEqual(await reconcileCityPolicy(endpoint,"sanaa",actorId,change),{status:"unknown"});
+  mockDsh(t, bound, async(_url,init)=>init.method==="PATCH"?response:Response.json(committed));
+  assert.deepEqual(await reconcileCityPolicy("sanaa",bound,change),{status:"unknown"});
   response=Response.json({code:"UNRELATED"},{status:409,headers:{"Cache-Control":"no-store"}});
-  assert.deepEqual(await reconcileCityPolicy(endpoint,"sanaa",actorId,change),{status:"unknown"});
+  assert.deepEqual(await reconcileCityPolicy("sanaa",bound,change),{status:"unknown"});
 });
 
-test("operational policy distinguishes only exact private BFF failures", async t=>{
-  let response=privateReply({code:"INVALID_REQUEST"},{status:400});
-  t.mock.method(globalThis,"fetch",async()=>response);
-  for(const [status,code,outcome] of [[400,"INVALID_REQUEST","rejected"],[401,"UNAUTHORIZED","denied"],
-    [403,"FORBIDDEN","denied"],[409,"VERSION_CONFLICT","conflict"]]){
+test("operational policy distinguishes only exact private DSH failures", async t=>{
+  let response=privateReply({code:"INVALID_OPERATIONAL_CHANGE"},{status:400});
+  mockDsh(t, bound, async()=>response);
+  for(const [status,code,outcome] of [[400,"INVALID_OPERATIONAL_CHANGE","rejected"],[401,"UNAUTHENTICATED","denied"],
+    [403,"STORE_OPERATION_FORBIDDEN","denied"],[409,"OPERATIONAL_POLICY_VERSION_CONFLICT","conflict"]]){
     response=privateReply({code},{status});
-    assert.deepEqual(await reconcileCityPolicy(endpoint,"sanaa",actorId,change),{status:outcome});
+    assert.deepEqual(await reconcileCityPolicy("sanaa",bound,change),{status:outcome});
   }
   for(const value of [null,[],{policy:committed,replay:"yes"},{policy:committed,replay:true,extra:true}]){
     response=privateReply(value);
-    assert.deepEqual(await reconcileCityPolicy(endpoint,"sanaa",actorId,change),{status:"unknown"});
+    assert.deepEqual(await reconcileCityPolicy("sanaa",bound,change),{status:"unknown"});
   }
   const mutable={...change,reason:"\u0085\uFEFFReviewed\u0085"};
   const receipt={...committed,changeReason:"\uFEFFReviewed"};
   t.mock.restoreAll();
-  t.mock.method(globalThis,"fetch",async(_url,init)=>{
+  mockDsh(t, bound, async(_url,init)=>{
     if(init.method==="PATCH"){mutable.maxPauseSeconds=1;return privateReply({policy:receipt,replay:true});}
     return privateReply(receipt);
   });
-  assert.deepEqual(await reconcileCityPolicy(endpoint,"sanaa",actorId,mutable),
+  assert.deepEqual(await reconcileCityPolicy("sanaa",bound,mutable),
     {status:"confirmed",current:receipt,replay:true,superseded:false});
 });
 
+const auditBound = session("operator-a");
 const page = { cityId: "sanaa", entries: [{ cityId: "sanaa", version: 4, maxPauseSeconds: 120,
   maxPreparationMinutes: 30, changedByActor: "operator-a", changeReason: "Reviewed limits",
   updatedAt: "2026-11-23T12:00:00Z" }] };
 
-test("Operator audit browser request binds city, actor and cursor to the existing BFF", async t => {
-  const spy = t.mock.method(globalThis, "fetch", async (url, init) => {
-    assert.equal(url, endpoint + "?history=1&limit=10&beforeVersion=5");
+test("Operator audit browser request binds city, actor and cursor to the direct DSH contract", async t => {
+  const spy = mockDsh(t, auditBound, async (url, init) => {
+    assert.equal(url, endpoint + "/history?limit=10&beforeVersion=5");
     assert.equal(init.method, "GET");
-    assert.equal(init.headers["X-BThwani-Operator"], "operator-a");
+    assert.equal(init.credentials,"omit");
     assert.equal(init.cache, "no-store");
     return privateReply(page);
   });
-  assert.deepEqual(await readCityPolicyHistory(endpoint, "sanaa", "operator-a", "5"), page);
-  await assert.rejects(readCityPolicyHistory("/api/policies/cities/aden", "sanaa", "operator-a"));
-  await assert.rejects(readCityPolicyHistory(endpoint, "sanaa", "operator-a", "0"));
+  assert.deepEqual(await readCityPolicyHistory("sanaa", auditBound, "5"), page);
+  await assert.rejects(readCityPolicyHistory("../aden", auditBound));
+  await assert.rejects(readCityPolicyHistory("sanaa", auditBound, "0"));
   assert.equal(spy.mock.callCount(), 1);
 });
 test("Operator audit browser rejects cross-city, denied and abandoned responses", async t => {
-  const spy = t.mock.method(globalThis, "fetch", async () => privateReply({ ...page, cityId: "aden" }));
-  await assert.rejects(readCityPolicyHistory(endpoint, "sanaa", "operator-a"));
-  spy.mock.mockImplementation(async () => privateReply({ code: "FORBIDDEN" }, { status: 403 }));
-  await assert.rejects(readCityPolicyHistory(endpoint, "sanaa", "operator-a"));
+  const spy = mockDsh(t, auditBound, async () => privateReply({ ...page, cityId: "aden" }));
+  await assert.rejects(readCityPolicyHistory("sanaa", auditBound));
+  spy.mock.mockImplementation(async () => privateReply({ code: "STORE_OPERATION_FORBIDDEN" }, { status: 403 }));
+  await assert.rejects(readCityPolicyHistory("sanaa", auditBound));
   const controller = new AbortController();
   controller.abort();
   spy.mock.mockImplementation(async () => privateReply(page));
-  await assert.rejects(readCityPolicyHistory(endpoint, "sanaa", "operator-a", undefined, controller.signal));
+  await assert.rejects(readCityPolicyHistory("sanaa", auditBound, undefined, controller.signal));
 });
 
 test("operational history rejects coercible cursors and non-advancing or nonprivate replies",async t=>{
   let response=privateReply(page);
-  const calls=t.mock.method(globalThis,"fetch",async()=>response);
+  const calls=mockDsh(t, auditBound, async()=>response);
   for(const cursor of [1,["5"],"9007199254740992","5\n"]){
-    await assert.rejects(readCityPolicyHistory(endpoint,"sanaa","operator-a",cursor),/INVALID_HISTORY_SCOPE/);
+    await assert.rejects(readCityPolicyHistory("sanaa",auditBound,cursor),/INVALID_HISTORY_SCOPE/);
   }
   assert.equal(calls.mock.callCount(),0);
   response=privateReply(page);
-  await assert.rejects(readCityPolicyHistory(endpoint,"sanaa","operator-a","4"),/INVALID_HISTORY_RESPONSE/);
+  await assert.rejects(readCityPolicyHistory("sanaa",auditBound,"4"),/OWNER_RESPONSE_INVALID|INVALID_HISTORY_RESPONSE/);
   response=Response.json(page);
-  await assert.rejects(readCityPolicyHistory(endpoint,"sanaa","operator-a"),/response invalid/);
+  await assert.rejects(readCityPolicyHistory("sanaa",auditBound),/OWNER_RESPONSE_INVALID/);
 });
 
 test("operational command rejects custom serialization, accessors, unsafe values and extra fields before dispatch", async t => {
   let reads = 0;
-  const fetch = t.mock.method(globalThis, "fetch", async (_url, init) =>
+  const fetch = mockDsh(t, bound, async (_url, init) =>
     privateReply(init.method === "PATCH" ? { policy: committed, replay: false } : committed));
   const accessor = { ...change, get reason() { reads++; return change.reason; } };
   for (const input of [
@@ -182,7 +181,7 @@ test("operational command rejects custom serialization, accessors, unsafe values
     accessor, { ...change, extra: true },
     { ...change, expectedVersion: Number.MAX_SAFE_INTEGER },
     { ...change, maxPauseSeconds: -1 },
-  ]) assert.deepEqual(await reconcileCityPolicy(endpoint, "sanaa", actorId, input), { status: "rejected" });
+  ]) assert.deepEqual(await reconcileCityPolicy("sanaa", bound, input), { status: "rejected" });
   assert.equal(reads, 0);
   assert.equal(fetch.mock.callCount(), 0);
 });
@@ -203,7 +202,7 @@ test("an unknown operation is restored for exactly the same actor and city, and 
   }
   let calls = 0;
   const bodies = [];
-  t.mock.method(globalThis, "fetch", async (_url, init) => {
+  mockDsh(t, bound, async (_url, init) => {
     if (init.method === "PATCH") {
       bodies.push(init.body);
       if (++calls === 1) throw new TypeError("lost response");
@@ -212,9 +211,9 @@ test("an unknown operation is restored for exactly the same actor and city, and 
     return privateReply(committed);
   });
   const first = readPendingCityPolicy(storage, actorId);
-  assert.deepEqual(await reconcileCityPolicy(endpoint, first.cityId, actorId, first.change), { status: "unknown" });
+  assert.deepEqual(await reconcileCityPolicy(first.cityId, bound, first.change), { status: "unknown" });
   const restored = readPendingCityPolicy(storage, actorId);
-  assert.deepEqual(await reconcileCityPolicy(endpoint, restored.cityId, actorId, restored.change),
+  assert.deepEqual(await reconcileCityPolicy(restored.cityId, bound, restored.change),
     { status: "confirmed", current: committed, replay: true, superseded: false });
   assert.deepEqual(bodies, [JSON.stringify(change), JSON.stringify(change)]);
   clearPendingCityPolicy(storage, actorId, restored);
@@ -257,16 +256,16 @@ test("pending policy recovery fails closed for malformed storage and invalid sco
 test("operational reconciliation never confirms an abandoned or denied readback", async t => {
   const controller = new AbortController();
   let mode = "denied";
-  const fetch = t.mock.method(globalThis, "fetch", async (_url, init) => {
+  const fetch = mockDsh(t, bound, async (_url, init) => {
     if (init.method === "PATCH") return privateReply({ policy: committed, replay: false });
-    if (mode === "denied") return privateReply({ code: "FORBIDDEN" }, { status: 403 });
+    if (mode === "denied") return privateReply({ code: "STORE_OPERATION_FORBIDDEN" }, { status: 403 });
     controller.abort();
     return privateReply(committed);
   });
-  assert.deepEqual(await reconcileCityPolicy(endpoint, "sanaa", actorId, change), { status: "unknown" });
+  assert.deepEqual(await reconcileCityPolicy("sanaa", bound, change), { status: "unknown" });
   mode = "abort";
-  assert.deepEqual(await reconcileCityPolicy(endpoint, "sanaa", actorId, change, controller.signal), { status: "unknown" });
+  assert.deepEqual(await reconcileCityPolicy("sanaa", bound, change, controller.signal), { status: "unknown" });
   assert.equal(fetch.mock.callCount(), 4);
-  assert.deepEqual(await reconcileCityPolicy(endpoint, "sanaa", actorId, change, controller.signal), { status: "unknown" });
+  assert.deepEqual(await reconcileCityPolicy("sanaa", bound, change, controller.signal), { status: "unknown" });
   assert.equal(fetch.mock.callCount(), 4);
 });

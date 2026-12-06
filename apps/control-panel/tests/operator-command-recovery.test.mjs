@@ -6,6 +6,8 @@ import { clearPendingDeliveryPolicy, readPendingDeliveryPolicy, savePendingDeliv
 import { clearPendingFulfillment, readPendingFulfillment, savePendingFulfillment } from "../src/features/policies/fulfillment-policy-command.ts";
 import { clearPendingRegistrationPolicy, readPendingRegistrationPolicy, savePendingRegistrationPolicy } from "../src/features/policies/store-registration-command.ts";
 
+import { session } from "./operator-browser-fixture.mjs";
+
 const actor = "operator-a", city = "sanaa", relation = "DIRECT";
 const base = { operationId: "fixture-op-001", expectedVersion: 1, reason: "Reviewed policy" };
 const delivery = { ...base, radiusMetres: 10000, distanceBands: [{ upToMeters: 5000, ratePerKmMinor: 100 }, { upToMeters: null, ratePerKmMinor: 200 }] };
@@ -15,8 +17,8 @@ const cases = [
     retain: (s, v) => savePendingDeliveryPolicy(s, city, actor, v),
     clear: (s, v) => clearPendingDeliveryPolicy(s, city, actor, v),
   }, delivery],
-  ["catalog category", categoryCommands(actor, "food"), { id: "root", change: { ...base, parentId: null, name: "تصنيف", active: true } }],
-  ["catalog vertical", verticalCommands(actor), { id: "food", change: { ...base, active: true } }],
+  ["catalog category", categoryCommands(session(actor), "food"), { id: "root", change: { ...base, parentId: null, name: "تصنيف", active: true } }],
+  ["catalog vertical", verticalCommands(session(actor)), { id: "food", change: { ...base, active: true } }],
   ["operational policy", {
     read: s => readPendingCityPolicy(s, actor),
     retain: (s, v) => savePendingCityPolicy(s, actor, v),

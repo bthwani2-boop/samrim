@@ -1,12 +1,14 @@
 "use client";
 
+
 import type { CityStoreOperationalPolicy, CityStoreOperationalPolicyHistoryPage } from "@bthwani/dsh";
+import type { BrowserIdentitySession } from "@bthwani/identity";
 import { Alert, Button, Card, Space, Typography } from "antd";
 import { useEffect, useRef, useState } from "react";
 import { readCityPolicyHistory } from "./city-policy-command";
 
-export default function CityPolicyHistory({ actorId, city, endpoint, current, onDraft }: Readonly<{
-  actorId: string; city: string; endpoint: string;
+export default function CityPolicyHistory({ session, city, current, onDraft }: Readonly<{
+  session: BrowserIdentitySession; city: string;
   current: CityStoreOperationalPolicy | null;
   onDraft: ((entry: CityStoreOperationalPolicy) => void) | undefined;
 }>) {
@@ -26,7 +28,7 @@ export default function CityPolicyHistory({ actorId, city, endpoint, current, on
     setPage(null);
     setError(false);
     try {
-      const result = await readCityPolicyHistory(endpoint, city, actorId, target.at(-1), controller.signal);
+      const result = await readCityPolicyHistory(city, session, target.at(-1), controller.signal);
       if (!controller.signal.aborted && active.current === controller) setPage(result);
     } catch {
       if (!controller.signal.aborted && active.current === controller) setError(true);

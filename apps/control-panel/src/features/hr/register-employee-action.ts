@@ -1,6 +1,5 @@
-"use server";
-
-import { type EmployeeRegistrationOutcome, employeeRegistrationErrorOutcome, normalizeEmployeeRegistrationDraft, registerCompanyEmployee } from "@bthwani/dsh";
+import { type EmployeeRegistrationOutcome, employeeRegistrationErrorOutcome, normalizeEmployeeRegistrationDraft } from "@bthwani/dsh";
+import type { BrowserIdentitySession } from "@bthwani/identity";
 import { employeeOwner } from "./employee-owner";
 
 export type EmployeeRegistrationResult =
@@ -8,22 +7,18 @@ export type EmployeeRegistrationResult =
   | { status: Exclude<EmployeeRegistrationOutcome, "confirmed">; message: string };
 
 export async function registerEmployee(
-  expectedActor: string, operationId: string, form: FormData,
+  session: BrowserIdentitySession, operationId: string, form: FormData,
 ): Promise<EmployeeRegistrationResult> {
-  const connection = await employeeOwner();
-  if (connection.status === "denied" || (connection.status === "available" && connection.actorId !== expectedActor)) {
-    return { status: "denied", message: "تغيرت الجلسة أو انتهت صلاحية الموظفين. افتح الصفحة من جديد قبل المتابعة." };
-  }
-  if (connection.status === "unavailable") return { status: "unknown", message: "الاتصال بخدمة سجلات الموظفين غير متاح. أعد إرسال الطلب الأصلي دون تعديل البيانات." };
+  const connection = employeeOwner(session);
   const text = (name: string) => {
     const value = form.get(name);
     return typeof value === "string" ? value : "";
   };
   try {
-    const id = await registerCompanyEmployee(connection.origin, connection.bearer, {
+    const id = (await connection.register({
       operationId, ...normalizeEmployeeRegistrationDraft({ displayName: text("displayName"), department: text("department"),
         jobTitle: text("jobTitle"), startDate: text("startDate") }),
-    }, AbortSignal.timeout(8000));
+    }, AbortSignal.timeout(10000))).value;
     return { status: "confirmed", id, message: "تم تأكيد حفظ سجل الموظف لدى DSH." };
   } catch (error) {
     const status = employeeRegistrationErrorOutcome(error);
