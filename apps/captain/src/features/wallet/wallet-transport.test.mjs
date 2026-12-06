@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { captainBrowserOwnerConfiguration } from "../access/browser-owner-configuration.ts";
+import { captainOwnerConfiguration } from "../access/owner-configuration.ts";
 import { createCaptainWalletReaders } from "./wallet-transport.web.ts";
 
-const {identityOrigin: identity, dshOrigin: dsh, wltOrigin: wlt} = captainBrowserOwnerConfiguration;
+const {identityOrigin: identity, dshOrigin: dsh, wltOrigin: wlt} = captainOwnerConfiguration("web");
 const familyId = "12345678-1234-4234-8234-123456789abc";
 const replacement = "12345678-1234-4234-8234-123456789abd";
 const actorId = "captain-a";

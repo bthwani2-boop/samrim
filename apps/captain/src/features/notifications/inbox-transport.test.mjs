@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { captainBrowserOwnerConfiguration } from "../access/browser-owner-configuration.ts";
+import { captainOwnerConfiguration } from "../access/owner-configuration.ts";
 import { acknowledgeCaptainNotification, readCaptainNotifications } from "./inbox-transport.web.ts";
 
-const { identityOrigin: identity, dshOrigin: dsh } = captainBrowserOwnerConfiguration;
+const { identityOrigin: identity, dshOrigin: dsh } = captainOwnerConfiguration("web");
 const familyId = "12345678-1234-4234-8234-123456789abc";
 const replacement = "12345678-1234-4234-8234-123456789abd";
 const grant = Buffer.alloc(68, 7).toString("base64url");

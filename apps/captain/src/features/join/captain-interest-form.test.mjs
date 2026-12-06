@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { readFileSync } from "node:fs";
 import { bindRouteFocus } from "@bthwani/device-readiness/route-foreground";
 import { createCaptainInterestForm } from "./captain-interest-form.ts";
 
@@ -289,6 +290,43 @@ test("a dispatched attempt interrupted by native blur never replays on restorati
   assert.equal(network.mock.callCount(), 1);
   assert.equal(form.getSnapshot().kind, "unknown");
   assert.equal(form.getSnapshot().draft.phone, "");
+});
+
+test("one Captain configuration keeps named browser destinations distinct from native endpoints", async () => {
+  const { captainOwnerConfiguration } = await import("../access/owner-configuration.ts");
+  const screen = readFileSync(new URL("./captain-interest-screen.tsx", import.meta.url), "utf8");
+  assert.match(screen, /captainOwnerConfiguration\(Platform\.OS, __DEV__\)/);
+  const names = ["IDENTITY", "DSH", "WLT"];
+  const keys = names.flatMap(name => ["EXPO_PUBLIC_BTHWANI_BROWSER_" + name + "_ORIGIN", "EXPO_PUBLIC_BTHWANI_ISOLATED_" + name + "_ORIGIN"]);
+  const original = keys.map(key => [key, process.env[key]]);
+  try {
+    for (const key of keys) delete process.env[key];
+    assert.equal(captainOwnerConfiguration("web").dshOrigin, "http://dsh.bthwani.localhost:3212");
+    assert.equal(captainOwnerConfiguration("android", true).dshOrigin, "");
+    process.env.EXPO_PUBLIC_BTHWANI_BROWSER_IDENTITY_ORIGIN = "http://identity.bthwani.localhost:4211";
+    process.env.EXPO_PUBLIC_BTHWANI_BROWSER_DSH_ORIGIN = "http://dsh.bthwani.localhost:4212";
+    process.env.EXPO_PUBLIC_BTHWANI_BROWSER_WLT_ORIGIN = "http://wlt.bthwani.localhost:4213";
+    process.env.EXPO_PUBLIC_BTHWANI_ISOLATED_IDENTITY_ORIGIN = "http://127.0.0.1:3211";
+    process.env.EXPO_PUBLIC_BTHWANI_ISOLATED_DSH_ORIGIN = "http://127.0.0.1:3212";
+    process.env.EXPO_PUBLIC_BTHWANI_ISOLATED_WLT_ORIGIN = "http://127.0.0.1:3213";
+    const browser = captainOwnerConfiguration("web", true);
+    const native = captainOwnerConfiguration("android", true);
+    assert.deepEqual([browser.identityOrigin, browser.dshOrigin, browser.wltOrigin], [
+      "http://identity.bthwani.localhost:4211", "http://dsh.bthwani.localhost:4212", "http://wlt.bthwani.localhost:4213",
+    ]);
+    assert.deepEqual([native.identityOrigin, native.dshOrigin, native.wltOrigin], [
+      "http://127.0.0.1:3211", "http://127.0.0.1:3212", "http://127.0.0.1:3213",
+    ]);
+    process.env.EXPO_PUBLIC_BTHWANI_BROWSER_DSH_ORIGIN = "";
+    assert.equal(captainOwnerConfiguration("web").dshOrigin, "");
+    assert.equal(captainOwnerConfiguration("android", true).dshOrigin, native.dshOrigin);
+    assert.ok(Object.isFrozen(browser) && Object.isFrozen(native));
+  } finally {
+    for (const [key, value] of original) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
 });
 
 test("browser visit withdraws stale edits and cannot replay an interrupted submission", async t => {

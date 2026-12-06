@@ -1,9 +1,9 @@
 import { type CaptainStanding, readBrowserCaptainStanding } from "@bthwani/dsh";
 import { type BrowserIdentitySession, IdentityClientError } from "@bthwani/identity";
-import { captainBrowserOwnerConfiguration } from "./browser-owner-configuration.ts";
+import { captainOwnerConfiguration } from "./owner-configuration.ts";
 import type { CaptainSessionView } from "./captain-session.ts";
 
-const { identityOrigin, dshOrigin } = captainBrowserOwnerConfiguration;
+const { identityOrigin, dshOrigin } = captainOwnerConfiguration("web");
 
 // A browser operation is admitted by its initiating Identity family and
 // the exact approved DSH standing. No native bearer or application relay.

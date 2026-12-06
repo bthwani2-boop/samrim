@@ -1,11 +1,12 @@
 import { IdentityClientError } from "@bthwani/identity";
 import type { withVerifiedCaptainOwner as nativeOwner } from "./admission-transport.ts";
-import { captainBrowserOwnerConfiguration } from "./browser-owner-configuration.ts";
+import { captainOwnerConfiguration } from "./owner-configuration.ts";
 import { createCaptainBrowserAdmission } from "./captain-browser-admission.ts";
 
+const config = captainOwnerConfiguration("web");
 const owner = createCaptainBrowserAdmission(
-  captainBrowserOwnerConfiguration.identityOrigin,
-  captainBrowserOwnerConfiguration.dshOrigin,
+  config.identityOrigin,
+  config.dshOrigin,
 );
 export const { read: readCaptainAdmission, requestCode: requestCaptainPhoneCode,
   verify: verifyCaptainCode, leave: leaveCaptainAdmission } = owner;

@@ -1,10 +1,10 @@
 import type { CaptainStanding } from "@bthwani/dsh";
 import { createBrowserWallet } from "@bthwani/wlt";
-import { captainBrowserOwnerConfiguration } from "../access/browser-owner-configuration.ts";
+import { captainOwnerConfiguration } from "../access/owner-configuration.ts";
 import { withCurrentBrowserCaptain } from "../access/browser-standing-access.ts";
 import type { createCaptainWalletReaders as nativeReaders } from "./wallet-transport.ts";
 
-const { identityOrigin, wltOrigin } = captainBrowserOwnerConfiguration;
+const { identityOrigin, wltOrigin } = captainOwnerConfiguration("web");
 
 export const createCaptainWalletReaders: typeof nativeReaders = (session, familyId) => ({
   read(expected: CaptainStanding, signal: AbortSignal) {

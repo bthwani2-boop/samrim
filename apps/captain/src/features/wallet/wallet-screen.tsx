@@ -15,7 +15,7 @@ import { createCaptainWalletReaders } from "./wallet-transport";
 function CaptainFunding({ standing, session, familyId }: Readonly<{ standing: CaptainStanding; session: CaptainSessionView; familyId: string | undefined }>) {
   const { theme } = useMobileAppearance();
   const [owner] = useState(() => {
-    const readers = createCaptainWalletReaders(session, familyId, captainOwnerConfiguration, withVerifiedCaptainOwner);
+    const readers = createCaptainWalletReaders(session, familyId, captainOwnerConfiguration(Platform.OS, __DEV__), withVerifiedCaptainOwner);
     return createCaptainWalletAccess(standing, readers.read, readers.page);
   });
   const view = useSyncExternalStore(owner.subscribe, owner.getSnapshot, owner.getServerSnapshot);

@@ -29,7 +29,8 @@ const yesNo: readonly Choice<boolean>[] = [
 /** Public contact intake only; DSH owns validation, storage and the receipt. */
 export default function CaptainInterestScreen() {
   const { theme } = useMobileAppearance();
-  const [form] = useState(() => createCaptainInterestForm(captainOwnerConfiguration.dshOrigin));
+  const { dshOrigin } = captainOwnerConfiguration(Platform.OS, __DEV__);
+  const [form] = useState(() => createCaptainInterestForm(dshOrigin));
   const reading = useSyncExternalStore(form.subscribe, form.getSnapshot, form.getServerSnapshot);
   const { draft, kind, message, needsPlate, canSubmit, interaction } = reading;
   useFocusEffect(useCallback(() => bindRouteFocus(Platform.OS, AppState, form), [form]));
@@ -140,7 +141,7 @@ export default function CaptainInterestScreen() {
                 ? "تم تجاوز عدد المحاولات المسموح. حاول لاحقًا."
                 : "تعذّر إرسال البيانات. تحقق من الحقول."}
             </Text> : null}
-            {!captainOwnerConfiguration.dshOrigin ? (
+            {!dshOrigin ? (
               <Text style={{ color: theme.warningText }}>استمارة التسجيل غير متاحة في هذه البيئة حاليًا.</Text>
             ) : null}
             <Pressable accessibilityRole="button"
