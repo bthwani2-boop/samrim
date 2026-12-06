@@ -1,6 +1,6 @@
 import type { BrowserIdentitySession } from "@bthwani/identity";
 import { type CustomerAddressChange, customerAddressPageMaxBytes, isCustomerAddressId, normalizeCustomerAddressChange, parseCustomerAddress, parseCustomerAddressPage, parseCustomerAddressResult, parseDeliveryServiceability } from "./customer-addresses.ts";
-import { type CustomerCartChange, DshCartError, parseCustomerCart, parseCustomerCartMerchandiseEstimate, parseCustomerCartResult, prepareCustomerCartChange } from "./customer-cart.ts";
+import { type CustomerCartChange, customerCartResponseMaxBytes, DshCartError, parseCustomerCart, parseCustomerCartMerchandiseEstimate, parseCustomerCartResult, prepareCustomerCartChange } from "./customer-cart.ts";
 import { customerCartDirectoryMaxBytes, parseCustomerCartDirectory } from "./customer-cart-directory.ts";
 import { type CheckoutCompositionChild, type CustomerCheckoutReviewInput, captureCheckoutCompositionChildren, captureCustomerCheckoutReviewInput, checkoutCompositionMaxBytes, customerCheckoutIntentPageMaxBytes, customerCheckoutReviewMaxBytes, parseCustomerCheckoutComposition, parseCustomerCheckoutIntentPage, parseCustomerCheckoutIntentReceipt, parseCustomerCheckoutReview } from "./customer-checkout-review.ts";
 import { parseFavoriteStorePage, parseFavoriteStoreState } from "./favorite-stores.ts";
@@ -40,20 +40,20 @@ export function createBrowserCustomerCommerce(identityOrigin: string, origin: st
       if (!isPublicId(store)) throw invalid();
       const id = "getCurrentCustomerCart";
       return cartResult(execute(signal, id, dshOperations[id].path.replace("{storeID}", store), undefined,
-        raw => parseCustomerCart(raw, store, actorId), customerCartDirectoryMaxBytes));
+        raw => parseCustomerCart(raw, store, actorId), customerCartResponseMaxBytes));
     },
     estimateCart(signal: AbortSignal, store: string, version: number) {
       if (!isPublicId(store) || !Number.isSafeInteger(version) || version < 0) throw invalid();
       const id = "estimateCurrentCustomerCartMerchandise";
       return cartResult(execute(signal, id, dshOperations[id].path.replace("{storeID}", store) + "?expectedVersion=" + version, undefined,
-        raw => parseCustomerCartMerchandiseEstimate(raw, store, actorId, version), customerCartDirectoryMaxBytes), true);
+        raw => parseCustomerCartMerchandiseEstimate(raw, store, actorId, version), customerCartResponseMaxBytes), true);
     },
     replaceCart(signal: AbortSignal, store: string, change: CustomerCartChange, dispatch: () => void) {
       if (!isPublicId(store)) throw invalid();
       const command = prepareCustomerCartChange(change);
       const id = "replaceCurrentCustomerCart";
       return cartResult(execute(signal, id, dshOperations[id].path.replace("{storeID}", store), command,
-        raw => parseCustomerCartResult(raw, store, actorId, command), customerCartDirectoryMaxBytes, dispatch));
+        raw => parseCustomerCartResult(raw, store, actorId, command), customerCartResponseMaxBytes, dispatch));
     },
     listAddresses(signal: AbortSignal, after?: string) {
       if (after !== undefined && !isCustomerAddressId(after)) throw invalid();

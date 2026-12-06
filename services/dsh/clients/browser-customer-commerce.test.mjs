@@ -191,3 +191,35 @@ test("DSH browser refusal carries only the immutable settlement expiry and unkno
   }
   assert.equal(observations, 6);
 });
+
+test("browser cart projections share the exact 64 KiB response ceiling", async t => {
+  const session = setup(t);
+  const sdk = createBrowserCustomerCommerce(identity,dsh,session);
+  let payload, size = 65536, calls = 0, dispatches = 0;
+  t.mock.method(globalThis, "fetch", async url => {
+    if (url === identity + "/v1/browser/sessions/current") {
+      return json({enabled:true,renewalRequired:false,session:{actorId:actor,role:"customer",sessionExpiresAt:session.sessionExpiresAt},familyId});
+    }
+    if (url === identity + "/v1/browser/sessions/owner-grant") {
+      return json({grant,expiresAt:new Date(Date.now()+15000).toISOString()});
+    }
+    calls++;
+    const body = JSON.stringify(payload);
+    return new Response(body + " ".repeat(size - Buffer.byteLength(body)), {
+      headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+    });
+  });
+  for (const [body, request, code] of [
+    [cart, () => sdk.readCart(signal(),store), "OWNER_RESPONSE_INVALID"],
+    [review.merchandise, () => sdk.estimateCart(signal(),store,4), "OWNER_RESPONSE_INVALID"],
+    [cartReceipt, () => sdk.replaceCart(signal(),store,cartChange,()=>dispatches++), "OPERATION_RESULT_UNKNOWN"],
+  ]) {
+    payload = body;
+    size = 65536;
+    assert.deepEqual((await request()).value, body);
+    size++;
+    await assert.rejects(request(), {code});
+  }
+  assert.equal(calls, 6);
+  assert.equal(dispatches, 2);
+});

@@ -60,8 +60,8 @@ export function isDefinitiveCustomerCartRejection(error: unknown): error is DshC
     (error.status === 404 && error.code === "STORE_OR_OFFER_NOT_AVAILABLE") ||
     (error.status === 409 && error.code === "CART_VERSION_OR_OPERATION_CONFLICT"));
 }
-// Owner wire budget includes all twenty escaped offer identifiers.
-export const customerCartCommandMaxBytes = 16 * 1024;
+// Cart draft, receipt and estimate share this bounded owner response domain.
+export const customerCartResponseMaxBytes = 64 * 1024;
 const yerRule = /^(0|[1-9][0-9]{0,18})$/;
 const maxOwnerYER = 9223372036854775807n;
 const ownerError = () => new DshCartError(502, "OWNER_RESPONSE_INVALID");
@@ -210,7 +210,7 @@ async function cartRequest(origin: string, bearer: string, storeId: string, expe
     // rejection admission and stream cleanup. Cart keeps its larger success
     // representation budget and its existing error type for app consumers.
     const verb = method === "PUT" ? "PUT" : "GET";
-    body = await privateOwnerRequest(origin, path, bearer, verb, command, signal, [200], 65536);
+    body = await privateOwnerRequest(origin, path, bearer, verb, command, signal, [200], customerCartResponseMaxBytes);
   } catch (error) {
     if (!(error instanceof DshPublicError)) {
       throw new DshCartError(502, command ? "OPERATION_RESULT_UNKNOWN" : "OWNER_RESPONSE_INVALID");
