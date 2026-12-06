@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createCaptainWalletAccess } from "./wallet-access.ts";
 import { createNativeCaptainWalletReaders } from "./wallet-native-readers.ts";
+
 const nativeSession = () => ({ actorId: "captain-a", role: "captain", sessionExpiresAt: new Date(Date.now() + 60000).toISOString() });
 
 const now = Date.parse("2026-12-03T00:00:00Z");

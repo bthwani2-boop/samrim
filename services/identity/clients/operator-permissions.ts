@@ -1,6 +1,6 @@
 import { identityOperations } from "./generated/identity-operations.ts";
-import { exactKeys, IdentityClientError, isIdentityActorId, isOperatorActorId, ownerRequest } from "./transport.ts";
 import { isIdentityPermissionDenied } from "./sessions.ts";
+import { exactKeys, IdentityClientError, isIdentityActorId, isOperatorActorId, ownerRequest } from "./transport.ts";
 import type { IdentityOperatorPermission, OperatorPermissionChange, OperatorPermissionRevision } from "./types.ts";
 import { identityOperatorPermissions } from "./types.ts";
 

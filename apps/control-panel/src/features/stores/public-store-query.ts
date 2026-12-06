@@ -1,5 +1,5 @@
 /** Operator URL state for DSH public reads. No HTTP relay or owner authority. */
-import { isPublicId, normalizePublicSearch, isDshOpaqueCursor } from "@bthwani/dsh";
+import { isDshOpaqueCursor, isPublicId, normalizePublicSearch } from "@bthwani/dsh";
 import { admitsRouteQuery } from "../route-admission/query.ts";
 
 type QueryParams = Record<string, string | string[] | undefined>;

@@ -1,5 +1,5 @@
 import { type CustomerCartDirectory, DshPublicError, isolatedNativeDshOrigin, isPublicId, listCurrentCustomerCarts } from "@bthwani/dsh";
-import { isIdentityPermissionDenied, isIdentityActorId, identitySessionExpiryMilliseconds, type VerifiedIdentitySession, isIdentitySessionContextLost } from "@bthwani/identity";
+import { identitySessionExpiryMilliseconds, isIdentityActorId, isIdentityPermissionDenied, isIdentitySessionContextLost, type VerifiedIdentitySession } from "@bthwani/identity";
 
 import type { createCustomerNativeSession } from "../access/customer-native-session.ts";
 

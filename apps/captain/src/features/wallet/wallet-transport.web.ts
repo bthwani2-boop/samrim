@@ -1,8 +1,8 @@
 import type { CaptainStanding } from "@bthwani/dsh";
 import { createBrowserWallet, decodeFundingHistoryCursor } from "@bthwani/wlt";
 import { withCurrentBrowserCaptain } from "../access/browser-standing-access.ts";
-import { captainOwnerConfiguration } from "../access/owner-configuration.ts";
 import type { CaptainSessionView } from "../access/captain-session.ts";
+import { captainOwnerConfiguration } from "../access/owner-configuration.ts";
 
 const { identityOrigin, wltOrigin } = captainOwnerConfiguration("web");
 

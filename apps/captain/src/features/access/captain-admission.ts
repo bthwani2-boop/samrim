@@ -1,7 +1,7 @@
 import type * as DshSdk from "@bthwani/dsh";
 import { type CaptainStanding, CaptainStandingError } from "@bthwani/dsh";
 import type * as IdentitySdk from "@bthwani/identity";
-import { confirmIdentityRevocation, IdentityClientError, identitySessionExpiryMilliseconds, isIdentityActorId, isIdentitySessionDenied, parseNativeIdentityBinding, isIdentitySessionContextLost } from "@bthwani/identity";
+import { confirmIdentityRevocation, IdentityClientError, identitySessionExpiryMilliseconds, isIdentityActorId, isIdentitySessionContextLost, isIdentitySessionDenied, parseNativeIdentityBinding } from "@bthwani/identity";
 import type { CaptainAdmissionState, CaptainVerifiedResult } from "./admission-contract.ts";
 
 type Binding = Readonly<{

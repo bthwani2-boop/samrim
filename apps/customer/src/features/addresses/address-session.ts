@@ -1,7 +1,7 @@
 import { type CustomerAddressChange, DshPublicError, evaluateDeliveryServiceability, getCustomerAddress, isCustomerAddressId, isolatedNativeDshOrigin, isPublicId, listCustomerAddresses, normalizeCustomerAddressChange, saveCustomerAddress } from "@bthwani/dsh";
 import type { VerifiedIdentitySession } from "@bthwani/identity";
-import { readNativeCustomerAdmission } from "../access/customer-owner-session.ts";
 import type { createCustomerNativeSession } from "../access/customer-native-session.ts";
+import { readNativeCustomerAdmission } from "../access/customer-owner-session.ts";
 
 type Admission = (signal: AbortSignal) => Promise<{ enabled: boolean; session: (VerifiedIdentitySession & { familyId?: string }) | null }>;
 type NativeBinding = Readonly<{

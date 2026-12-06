@@ -1,7 +1,7 @@
 import { browserDshOriginAdmitted, CaptainStandingError, readBrowserCaptainStanding } from "@bthwani/dsh";
 import {
   type BrowserIdentitySession, createBrowserIdentitySession, IdentityClientError,
-  identitySessionExpiryMilliseconds, type VerifiedIdentitySession, isIdentitySessionContextChanged,
+  identitySessionExpiryMilliseconds, isIdentitySessionContextChanged, type VerifiedIdentitySession,
 } from "@bthwani/identity";
 import type { CaptainAdmissionPort, CaptainAdmissionState, CaptainFamily } from "./admission-contract.ts";
 

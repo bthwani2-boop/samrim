@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { isDshOperationId } from "@bthwani/dsh";
 import { test } from "node:test";
+import { isDshOperationId } from "@bthwani/dsh";
 import { createCompositionExchange } from "./checkout-composition-core.ts";
 import { exchangeCheckoutComposition } from "./checkout-composition-exchange.web.ts";
 import { createCheckoutCompositionRecovery } from "./checkout-composition-recovery.ts";
