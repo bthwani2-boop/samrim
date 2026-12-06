@@ -9,6 +9,7 @@ import {
   createIdentityExpiryClock,
   establishPersistentIdentitySession,
   IdentityClientError,
+  isIdentityOwnerGrant,
   isIdentitySessionDenied,
   issueCustomerPhoneChallenge,
   normalizeOperatorPermissionReason,
@@ -2845,4 +2846,26 @@ test("Operator browser projections and grants cannot regain expired authority af
     assert.equal(init.method, "GET", "expired session must not issue a grant");
     return response(state);
   }, () => rejectsAs(() => client.authorizeOwner(signal, expected, "listOperatorCatalogVerticals"), 502, "OWNER_RESPONSE_INVALID"));
+});
+
+test("Identity canonical owner grant wire format is shared with issuance admission",async t=>{
+  const previous=Object.getOwnPropertyDescriptor(globalThis,"location");
+  Object.defineProperty(globalThis,"location",{configurable:true,value:{origin:"http://customer.bthwani.localhost:8081"}});
+  t.after(()=>previous?Object.defineProperty(globalThis,"location",previous):Reflect.deleteProperty(globalThis,"location"));
+  const grant=Buffer.alloc(68,9).toString("base64url");
+  const session=principal(),familyId="01234567-89ab-4def-8123-456789abcdef";
+  const expected={actorId:session.actorId,familyId};
+  const client=createBrowserIdentitySession("http://identity.bthwani.localhost:3211","customer");
+  const expiresAt=Date.now()+15000;
+  assert.equal(isIdentityOwnerGrant(grant),true);
+  let coerced=0;
+  assert.equal(isIdentityOwnerGrant({toString(){coerced++;return grant}}),false);
+  assert.equal(coerced,0);
+  for(const invalid of [null,123,new String(grant),[grant],{},grant+"\n",grant+"=",grant.slice(0,-1),grant.slice(0,-1)+"B",Buffer.alloc(32,9).toString("base64url")]){
+    assert.equal(isIdentityOwnerGrant(invalid),false);
+    await withFetch(async(_url,options)=>options.method==="GET"?response({enabled:true,session,familyId,renewalRequired:false}):response({grant:invalid,expiresAt:new Date(expiresAt).toISOString()}),async()=>{
+      if(invalid instanceof String)return; // JSON serialization changes boxed strings to primitive wire values.
+      await rejectsAs(()=>client.authorizeOwner(new AbortController().signal,expected,"listCurrentCustomerCarts"),502,"OWNER_RESPONSE_INVALID");
+    });
+  }
 });

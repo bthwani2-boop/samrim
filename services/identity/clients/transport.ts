@@ -131,6 +131,11 @@ const credential = /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/;
 export function isIdentityCredential(value: unknown): value is string {
   return typeof value === "string" && value.length === 43 && credential.test(value);
 }
+/** Canonical Identity-issued 68-byte browser owner grant wire identity.
+ * Format admission is not authorization; owner resolution remains mandatory. */
+export function isIdentityOwnerGrant(value: unknown): value is string {
+  return typeof value === "string" && value.length === 91 && /^[A-Za-z0-9_-]{90}[AEIMQUYcgkosw048]$/.test(value);
+}
 const responseByteLimit = 16_384;
 const responseBodyBudget = 5_000;
 type IdentityOperation = keyof typeof identityOperations;

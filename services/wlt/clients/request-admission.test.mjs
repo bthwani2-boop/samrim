@@ -85,3 +85,15 @@ test("financial history admission rejects semantic cursor aliases before transpo
     }
   }
 });
+
+test("WLT uses the same exact Identity grant wire format without coercion",t=>{
+  const previous=Object.getOwnPropertyDescriptor(globalThis,"location");
+  Object.defineProperty(globalThis,"location",{configurable:true,value:{origin:"http://customer.bthwani.localhost:8081"}});
+  t.after(()=>previous?Object.defineProperty(globalThis,"location",previous):Reflect.deleteProperty(globalThis,"location"));
+  let coerced=0;
+  for(const invalid of [{toString(){coerced++;return grant}},new String(grant),[grant],null,grant+"\n",grant.slice(0,-1)+"B",grant.slice(0,-1),native]){
+    assert.throws(()=>admitRequest(browser,invalid,"GET","/v1/wallets/me",undefined,undefined,"customer"),{status:401});
+  }
+  assert.equal(coerced,0);
+  assert.equal(admitRequest(browser,grant,"GET","/v1/wallets/me",undefined,undefined,"customer").token,grant);
+});

@@ -1,4 +1,4 @@
-import { type BrowserIdentitySession, createBrowserIdentitySession, createIdentityExpiryClock, IdentityClientError, identitySessionExpiryMilliseconds, isIdentityActorId, isIdentityCredential } from "@bthwani/identity";
+import { type BrowserIdentitySession, createBrowserIdentitySession, createIdentityExpiryClock, IdentityClientError, identitySessionExpiryMilliseconds, isIdentityActorId, isIdentityCredential, isIdentityOwnerGrant } from "@bthwani/identity";
 /** Shared authenticated DSH transport for fixed owner-authored routes. */
 import { browserDshOriginAdmitted, consumeOwnerResponse, DshPublicError, endpoint, fetchOwnerHeaders, isDshOperationId, isPublicId, readBoundedOwnerJSON } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
@@ -416,7 +416,7 @@ export function browserOwnerRequest(origin: string, path: string, grant: string,
     isPublicId(store) && url.pathname === dshOperations.getOperatorStoreFinancialStanding.path.replace("{storeID}", store) &&
     url.search === "" && change === undefined;
   if (url.origin !== origin || (!publicationReview && !captainInterest && !cityPolicies && !cart && !customerCommerce && !standing && !merchant && !availability && !merchantCatalog && !operatorCatalog && !employees && !inbox && !acknowledgement && !orderRead && !financeStanding && !captainReview) ||
-      !/^[A-Za-z0-9_-]{90}[AEIMQUYcgkosw048]$/.test(grant)) {
+      !isIdentityOwnerGrant(grant)) {
     throw new DshPublicError(0, "DSH_ENDPOINT_UNSAFE");
   }
   return exchangePrivateOwner(url, grant, method, change, signal, admitPrivateOperation(url, method).creationReplay ? [200, 201] : [200], responseByteLimit, dispatch);

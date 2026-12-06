@@ -5,7 +5,7 @@ import { issueCustomerPhoneChallenge, normalizeYemeniMobile, validatePhoneProof 
 import {
   type BrowserIdentityRole,
   type BrowserOwnerOperation, browserOwnerOperationAdmits, browserRoleOrigin, browserSessionOwnerRequest, createIdentityExpiryClock, exactKeys,
-  IdentityClientError, isIdentityActorId, isIdentityCredential, isOperatorActorId, sessionExpiryMilliseconds, sessionFrom,
+  IdentityClientError, isIdentityActorId, isIdentityCredential, isIdentityOwnerGrant, isOperatorActorId, sessionExpiryMilliseconds, sessionFrom,
 } from "./transport.ts";
 import { type IdentityOperatorPermission, identityOperatorPermissions, type OperatorPermissionChange, type OperatorPermissionRevision, type VerifiedIdentitySession } from "./types.ts";
 
@@ -22,7 +22,6 @@ export type BrowserSessionState = Readonly<{
   renewalRequired: boolean;
 }>;
 
-const grantEncoding = /^[A-Za-z0-9_-]{90}[AEIMQUYcgkosw048]$/;
 const grantLifetimeMs = 30_000;
 const invalidRequest = () => new IdentityClientError(400, "INVALID_REQUEST");
 const unavailable = () => new IdentityClientError(503, "OWNER_UNAVAILABLE");
@@ -80,7 +79,7 @@ function grantFrom(value: unknown, session: BrowserIdentitySession, now: number)
   const { grant } = receipt;
   const expiresAt = sessionExpiryMilliseconds(receipt.expiresAt);
   const accessExpiry = sessionExpiryMilliseconds(session.sessionExpiresAt);
-  if (typeof grant !== "string" || !grantEncoding.test(grant) || expiresAt === null || accessExpiry === null ||
+  if (!isIdentityOwnerGrant(grant) || expiresAt === null || accessExpiry === null ||
       expiresAt <= now || expiresAt > Math.min(accessExpiry, Date.now() + grantLifetimeMs)) throw invalidReply();
   return Object.freeze({ grant, expiresAt });
 }

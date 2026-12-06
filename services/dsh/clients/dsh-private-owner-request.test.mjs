@@ -413,3 +413,20 @@ test("operation identifiers are admitted before native or browser credential dis
   }
   assert.deepEqual(await browserOwnerRequest(dsh, list + "A0._-xyz", grant, "GET", undefined, undefined, 4096), { admitted: true });
 });
+
+test("browser grant must be a canonical Identity string without coercion at the DSH boundary",async t=>{
+  const previous=Object.getOwnPropertyDescriptor(globalThis,"location");
+  Object.defineProperty(globalThis,"location",{configurable:true,value:{origin:"http://customer.bthwani.localhost:8081"}});
+  t.after(()=>previous?Object.defineProperty(globalThis,"location",previous):Reflect.deleteProperty(globalThis,"location"));
+  const grant=Buffer.alloc(68,7).toString("base64url"),dsh="http://dsh.bthwani.localhost:3212";
+  const fetch=t.mock.method(globalThis,"fetch",async()=>json({admitted:true}));
+  let coerced=0;
+  const object={toString(){coerced++;return grant}};
+  for(const invalid of [object,new String(grant),[grant],null,grant+"\n",grant.slice(0,-1)+"B",grant.slice(0,-1)]){
+    assert.throws(()=>browserOwnerRequest(dsh,"/v1/addresses",invalid,"GET",undefined,undefined,4096),{code:"DSH_ENDPOINT_UNSAFE"});
+  }
+  assert.equal(coerced,0);
+  assert.equal(fetch.mock.callCount(),0);
+  assert.deepEqual(await browserOwnerRequest(dsh,"/v1/addresses",grant,"GET",undefined,undefined,4096),{admitted:true});
+  assert.equal(fetch.mock.callCount(),1);
+});

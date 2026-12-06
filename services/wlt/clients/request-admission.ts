@@ -1,5 +1,5 @@
 import { isPublicId } from "@bthwani/dsh";
-import { type BrowserIdentitySession, isIdentityCredential } from "@bthwani/identity";
+import { type BrowserIdentitySession, isIdentityCredential, isIdentityOwnerGrant } from "@bthwani/identity";
 import { WltReadError } from "./errors.ts";
 import { wltOperations } from "./generated/wlt-operations.ts";
 import { decodeFundingHistoryCursor, fundingIdValid, isolatedWltAddress } from "./validation.ts";
@@ -81,7 +81,7 @@ export function browserWalletOriginAdmitted(origin: unknown, role: FinancialRole
 function browserConnection(origin: unknown, grant: unknown, role: FinancialRole, policy: OperationPolicy | undefined) {
   if (typeof origin !== "string" || !browserWalletOriginAdmitted(origin, role)) throw new WltReadError(503);
   if (!policy || policy.role !== role) throw new WltReadError(403);
-  if (typeof grant !== "string" || grant.length !== 91 || !/^[A-Za-z0-9_-]{90}[AEIMQUYcgkosw048]$/.test(grant)) {
+  if (!isIdentityOwnerGrant(grant)) {
     throw new WltReadError(401);
   }
   return { root: new URL(origin), token: grant };
