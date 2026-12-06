@@ -1644,3 +1644,29 @@ func fixtureAgreementPeers(t *testing.T, origin string) agreementPeers {
 	}
 	return peers
 }
+
+func TestOwnerReplyRefusesUnserializableDocuments(t *testing.T) {
+	for _, code := range []string{"OWNER_UNAVAILABLE", "PROPOSAL_UNCONFIRMED", "DECISION_UNCONFIRMED"} {
+		for _, value := range []any{
+			map[string]any{"amount": make(chan int)},
+			map[string]string{"actorId": string([]byte{0xff})},
+		} {
+			rec := httptest.NewRecorder()
+			rec.Header().Set("WWW-Authenticate", "stale challenge")
+			reply(rec, http.StatusOK, value, code)
+			if rec.Code != http.StatusServiceUnavailable || rec.Body.String() != "{\"error\":\""+code+"\"}\n" {
+				t.Fatalf("invalid document admitted: %d %q", rec.Code, rec.Body.String())
+			}
+			if rec.Header().Get("Cache-Control") != "no-store" || rec.Header().Get("Content-Type") != "application/json" ||
+				rec.Header().Get("X-Content-Type-Options") != "nosniff" || rec.Header().Get("WWW-Authenticate") != "" {
+				t.Fatalf("wrong response representation: %v", rec.Header())
+			}
+		}
+	}
+	rec := httptest.NewRecorder()
+	failure(rec, http.StatusUnauthorized, "UNAUTHORIZED")
+	if rec.Code != http.StatusUnauthorized || rec.Header().Get("WWW-Authenticate") != `Bearer realm="wlt"` ||
+		rec.Body.String() != "{\"error\":\"UNAUTHORIZED\"}\n" {
+		t.Fatalf("wrong denial representation: %d %s %v", rec.Code, rec.Body.String(), rec.Header())
+	}
+}

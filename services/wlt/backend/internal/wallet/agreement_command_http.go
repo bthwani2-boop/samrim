@@ -128,7 +128,7 @@ func agreementCommandHandler[I, R any](conflict, unconfirmed string,
 			// Never claim rejection, activate terms or retry with a new operation ID.
 			failure(w, http.StatusServiceUnavailable, unconfirmed)
 		default:
-			reply(w, http.StatusOK, result)
+			reply(w, http.StatusOK, result, unconfirmed)
 		}
 	}
 }

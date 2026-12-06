@@ -2,7 +2,7 @@ package wallet
 
 import (
 	"context"
-	"encoding/json"
+	"encoding/json/v2"
 	"errors"
 	"io"
 	"net/http"
@@ -202,11 +202,11 @@ func serveAuthorizedRead(w http.ResponseWriter, r *http.Request, verify func(con
 		identityFailure(w, status)
 		return
 	}
-	reply(w, http.StatusOK, result)
+	reply(w, http.StatusOK, result, "OWNER_UNAVAILABLE")
 }
 
 func failure(w http.ResponseWriter, status int, code string) {
-	reply(w, status, map[string]string{"error": code})
+	reply(w, status, map[string]string{"error": code}, "OWNER_UNAVAILABLE")
 }
 
 func identityFailure(w http.ResponseWriter, status int) {
@@ -220,16 +220,24 @@ func identityFailure(w http.ResponseWriter, status int) {
 	}
 }
 
-// One owner representation for both read and command outcomes. A 401
-// advertises WLT's own bearer protection space, never Identity's challenge.
-func reply(w http.ResponseWriter, status int, body any) {
+// Encode the complete strict owner document before committing a status.
+// The caller owns its unavailable/unknown outcome: a failed command receipt
+// never proves that the underlying financial effect was rejected or rolled back.
+func reply(w http.ResponseWriter, status int, body any, unavailableCode string) {
+	encoded, err := json.Marshal(body)
+	if err != nil {
+		status = http.StatusServiceUnavailable
+		// Every caller supplies a fixed owner-defined ASCII error code.
+		encoded = []byte(`{"error":"` + unavailableCode + `"}`)
+	}
 	headers := w.Header()
 	headers.Set("Cache-Control", "no-store")
 	headers.Set("Content-Type", "application/json")
 	headers.Set("X-Content-Type-Options", "nosniff")
+	headers.Del("WWW-Authenticate")
 	if status == http.StatusUnauthorized {
 		headers.Set("WWW-Authenticate", `Bearer realm="wlt"`)
 	}
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(body)
+	_, _ = w.Write(append(encoded, '\n'))
 }
