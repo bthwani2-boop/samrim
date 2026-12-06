@@ -1,6 +1,7 @@
 import { type CustomerCheckoutReviewInput, createBrowserCustomerCommerce } from "@bthwani/dsh";
 import { isIdentitySessionContextLost } from "@bthwani/identity";
-import { directCustomerOwnerOrigins, readCustomerBrowserAdmission } from "../access/customer-session-transport.web.ts";
+import { customerBrowserOrigins } from "../access/browser-owner-configuration.ts";
+import { readCustomerBrowserAdmission } from "../access/customer-session-transport.web.ts";
 import { checkoutReviewFailure, runCheckoutReview } from "./checkout-review-read.ts";
 
 async function review(actor: string, familyId: string | undefined, store: string,
@@ -12,7 +13,7 @@ async function review(actor: string, familyId: string | undefined, store: string
     if (!before.enabled) return { kind: "unavailable" } as const;
     if (!before.session || before.renewalRequired) return { kind: "signed-out" } as const;
     const initial = before.expiresAt;
-    const { identity: identityOrigin, dsh } = directCustomerOwnerOrigins();
+    const { identity: identityOrigin, dsh } = customerBrowserOrigins();
     try {
       const receipt = await createBrowserCustomerCommerce(identityOrigin, dsh, before.session).review(signal, store, submitted);
       signal.throwIfAborted();

@@ -1,6 +1,7 @@
 import { type CustomerAddressChange, createBrowserCustomerCommerce, isCustomerAddressId, isPublicId, normalizeCustomerAddressChange } from "@bthwani/dsh";
 import { IdentityClientError, isIdentitySessionContextLost } from "@bthwani/identity";
-import { directCustomerOwnerOrigins, readCustomerBrowserAdmission } from "../access/customer-session-transport.web.ts";
+import { customerBrowserOrigins } from "../access/browser-owner-configuration.ts";
+import { readCustomerBrowserAdmission } from "../access/customer-session-transport.web.ts";
 import type { OwnerOperationClock } from "../access/owner-operation-lifetime.ts";
 import { type AddressOperation, addressDenied, addressInvalid, addressUnavailable, definitiveAddressRejection, runAddressOperation } from "./address-session.ts";
 
@@ -28,7 +29,7 @@ async function execute<T extends { actorId: string }>(
 ) {
   return runAddressOperation<{ value: T; expiresAt: number; familyId: string }>(signal, kind, async (lifetime, dispatch, now) => {
     const session = await currentSession(lifetime, actor, familyId, true, now);
-    const origins = directCustomerOwnerOrigins();
+    const origins = customerBrowserOrigins();
     try {
       const receipt = await operation(createBrowserCustomerCommerce(origins.identity, origins.dsh, session), lifetime, dispatch);
       lifetime.throwIfAborted();

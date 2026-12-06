@@ -1,5 +1,6 @@
 import { createBrowserCustomerOrders, DshPublicError } from "@bthwani/dsh";
-import { directCustomerOwnerOrigins, readCustomerBrowserAdmission } from "../access/customer-session-transport.web.ts";
+import { customerBrowserOrigins } from "../access/browser-owner-configuration.ts";
+import { readCustomerBrowserAdmission } from "../access/customer-session-transport.web.ts";
 import { type OwnerOperationClock, runCustomerOwnerOperation } from "../access/owner-operation-lifetime.ts";
 import type { OrderReceipt, OrderTarget } from "./order-view";
 
@@ -24,7 +25,7 @@ export async function readOrder(target: OrderTarget, signal: AbortSignal, actor?
   return runCustomerOwnerOperation(signal, 15000, async (lifetime, check, now) => {
     const session = await currentSession(lifetime, now, actor, familyId);
     check();
-    const origins = directCustomerOwnerOrigins();
+    const origins = customerBrowserOrigins();
     const orders = createBrowserCustomerOrders(origins.identity, origins.dsh, session);
     let receipt: OrderReceipt;
     if (target.kind === "list") {

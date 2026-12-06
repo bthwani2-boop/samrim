@@ -1,6 +1,7 @@
 import { createBrowserCustomerCommerce, DshPublicError } from "@bthwani/dsh";
 import { isIdentitySessionContextLost } from "@bthwani/identity";
-import { directCustomerOwnerOrigins, readCustomerBrowserAdmission } from "../access/customer-session-transport.web.ts";
+import { customerBrowserOrigins } from "../access/browser-owner-configuration.ts";
+import { readCustomerBrowserAdmission } from "../access/customer-session-transport.web.ts";
 import { createCartDirectoryTransport } from "./cart-directory-session.ts";
 
 export const cartDirectoryConfigured = true;
@@ -13,7 +14,7 @@ export const { verifyCartDirectorySession, readVerifiedCartDirectory } = createC
   async (before, after, signal, _verify, ensureCurrent) => {
     ensureCurrent();
     if (!before.familyId) throw new DshPublicError(401, "UNAUTHORIZED");
-    const owners = directCustomerOwnerOrigins();
+    const owners = customerBrowserOrigins();
     try {
       const result = await createBrowserCustomerCommerce(owners.identity, owners.dsh, { ...before, familyId: before.familyId }).listCarts(signal, after);
       ensureCurrent();

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
 import { DshCartError } from "@bthwani/dsh";
-import { directCustomerOwnerOrigins } from "../access/customer-session-transport.web.ts";
+import { customerBrowserOrigins } from "../access/browser-owner-configuration.ts";
 import { createCartRecovery } from "./cart-recovery.ts";
 import { cartRecoveryFixture } from "./cart-recovery-test-support.mjs";
 import { readVerifiedCart, readVerifiedCartMerchandiseEstimate, replaceVerifiedCart } from "./cart-transport.web.ts";
@@ -26,7 +26,7 @@ const json = (value, status = 200) => Response.json(value, { status, headers: { 
 
 function browser(t, nativeLocks) {
   const { port, storage } = cartRecoveryFixture();
-  const configured = directCustomerOwnerOrigins();
+  const configured = customerBrowserOrigins();
   const oldWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
   const oldLocation = Object.getOwnPropertyDescriptor(globalThis, "location");
   const oldNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
@@ -321,21 +321,6 @@ test("cart follow-up binds exact family rather than actor alone", async () => {
   assert.equal(fresh.familyId, replacement);
   assert.equal((await transport.readVerifiedCartMerchandiseEstimate(storeId, 1, actorId, signal(), fresh.familyId)).kind, "ready");
   assert.equal((await transport.replaceVerifiedCart(storeId, change, actorId, signal(), fresh.familyId)).cart.version, 2);
-});
-
-test("Customer defaults and explicit empty/alternate browser origins retain the native environment contract", () => {
-  const keys = ["EXPO_PUBLIC_BTHWANI_BROWSER_IDENTITY_ORIGIN", "EXPO_PUBLIC_BTHWANI_BROWSER_DSH_ORIGIN", "EXPO_PUBLIC_BTHWANI_BROWSER_WLT_ORIGIN"];
-  const original = keys.map(key => [key, process.env[key]]);
-  try {
-    for (const key of keys) delete process.env[key];
-    assert.deepEqual(Object.values(directCustomerOwnerOrigins()), ["http://identity.bthwani.localhost:3211","http://dsh.bthwani.localhost:3212","http://wlt.bthwani.localhost:3213"]);
-    process.env.EXPO_PUBLIC_BTHWANI_BROWSER_IDENTITY_ORIGIN = "";
-    process.env.EXPO_PUBLIC_BTHWANI_BROWSER_DSH_ORIGIN = "http://dsh.bthwani.localhost:4212";
-    process.env.EXPO_PUBLIC_BTHWANI_BROWSER_WLT_ORIGIN = "";
-    assert.deepEqual(Object.values(directCustomerOwnerOrigins()), ["", "http://dsh.bthwani.localhost:4212", ""]);
-  } finally {
-    for (const [key, value] of original) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
-  }
 });
 
 test("cart transport freezes the caller command before asynchronous Identity admission", async () => {

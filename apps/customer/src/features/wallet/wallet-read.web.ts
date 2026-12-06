@@ -1,7 +1,8 @@
 import { isCustomerCheckoutId, isPublicId } from "@bthwani/dsh";
 import { isIdentitySessionContextLost } from "@bthwani/identity";
 import { createBrowserWallet, decodeFundingHistoryCursor } from "@bthwani/wlt";
-import { directCustomerOwnerOrigins, readCustomerBrowserAdmission } from "../access/customer-session-transport.web.ts";
+import { customerBrowserOrigins } from "../access/browser-owner-configuration.ts";
+import { readCustomerBrowserAdmission } from "../access/customer-session-transport.web.ts";
 import { runWalletRead, type WalletReadResult } from "./wallet-read-lifetime.ts";
 
 type BrowserWallet = ReturnType<typeof createBrowserWallet>;
@@ -16,7 +17,7 @@ function verifiedRead<T extends { actorId: string }>(caller: AbortSignal, actor:
       if (!before.enabled) return { kind: "unavailable" };
       const session = before.session;
       if (!session || before.renewalRequired) return { kind: "signed-out" };
-      const origins = directCustomerOwnerOrigins();
+      const origins = customerBrowserOrigins();
       const receipt = await read(createBrowserWallet(origins.identity, origins.wlt, session), signal);
       check();
       return { kind: "ready", value: receipt.value, expiresAt: receipt.expiresAt, familyId: session.familyId };

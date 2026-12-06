@@ -1,10 +1,10 @@
 import { createBrowserCustomerCommerce, isPublicId } from "@bthwani/dsh";
 import { createBrowserIdentitySession } from "@bthwani/identity";
+import { customerBrowserOrigins } from "../access/browser-owner-configuration.ts";
 import { createDirectCustomerOwner, ownerInvalid } from "../access/customer-owner-session.ts";
-import { directCustomerOwnerOrigins } from "../access/customer-session-transport.web.ts";
 
 export function createFavoriteStoresTransport() {
-  const origins = directCustomerOwnerOrigins();
+  const origins = customerBrowserOrigins();
   const owner = createDirectCustomerOwner(createBrowserIdentitySession(origins.identity, "customer"));
   const sdk = (session: Parameters<typeof createBrowserCustomerCommerce>[2]) =>
     createBrowserCustomerCommerce(origins.identity, origins.dsh, session);

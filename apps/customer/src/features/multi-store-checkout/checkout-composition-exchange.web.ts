@@ -1,6 +1,7 @@
 import { createBrowserCustomerCommerce } from "@bthwani/dsh";
 import { isIdentitySessionContextLost } from "@bthwani/identity";
-import { directCustomerOwnerOrigins, readCustomerBrowserAdmission } from "../access/customer-session-transport.web.ts";
+import { customerBrowserOrigins } from "../access/browser-owner-configuration.ts";
+import { readCustomerBrowserAdmission } from "../access/customer-session-transport.web.ts";
 import { compositionOwnerFailure, createCompositionExchange } from "./checkout-composition-core.ts";
 
 export const exchangeCheckoutComposition = createCompositionExchange(async (actor, operation, children, signal, dispatch, familyId) => {
@@ -11,7 +12,7 @@ export const exchangeCheckoutComposition = createCompositionExchange(async (acto
     if (!before.enabled) return { kind: "unavailable" };
     if (!before.session || before.renewalRequired) return { kind: "signed-out" };
     const initial = before.expiresAt;
-    const origins = directCustomerOwnerOrigins();
+    const origins = customerBrowserOrigins();
     const owner = createBrowserCustomerCommerce(origins.identity, origins.dsh, before.session);
     try {
       const result = children ? await owner.recordComposition(signal, operation, children, dispatch)

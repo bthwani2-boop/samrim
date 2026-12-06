@@ -1,7 +1,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { directCustomerOwnerOrigins } from "../access/customer-session-transport.web.ts";
+import { customerBrowserOrigins } from "../access/browser-owner-configuration.ts";
 import { createCartDirectoryTransport } from "./cart-directory-session.ts";
 import { readVerifiedCartDirectory, verifyCartDirectorySession } from "./cart-directory-transport.web.ts";
 
@@ -16,7 +16,7 @@ function fixture(t) {
   const old = Object.getOwnPropertyDescriptor(globalThis,"location");
   Object.defineProperty(globalThis,"location",{configurable:true,value:{origin:"http://customer.bthwani.localhost:8081"}});
   t.after(()=>old?Object.defineProperty(globalThis,"location",old):Reflect.deleteProperty(globalThis,"location"));
-  const origins=directCustomerOwnerOrigins();
+  const origins=customerBrowserOrigins();
   const session=principal();
   const grant=Buffer.alloc(68,7).toString("base64url");
   let family=familyId, mode="valid", enabled=true;

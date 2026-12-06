@@ -1,6 +1,7 @@
 import { createBrowserCustomerCommerce } from "@bthwani/dsh";
 import { isIdentitySessionContextLost } from "@bthwani/identity";
-import { directCustomerOwnerOrigins, readCustomerBrowserAdmission } from "../access/customer-session-transport.web.ts";
+import { customerBrowserOrigins } from "../access/browser-owner-configuration.ts";
+import { readCustomerBrowserAdmission } from "../access/customer-session-transport.web.ts";
 import { createCheckoutIntentTransport, intentFailure } from "./checkout-intent-transport-core.ts";
 
 export const { recordCheckoutIntent, readCheckoutIntent, listCheckoutIntents } = createCheckoutIntentTransport(async (actor, store, operation, input, signal, dispatch, directory, familyId) => {
@@ -12,7 +13,7 @@ export const { recordCheckoutIntent, readCheckoutIntent, listCheckoutIntents } =
     if (!before.enabled) return { kind: "unavailable" };
     if (!before.session || before.renewalRequired) return { kind: "signed-out" };
     const initial = before.expiresAt;
-    const origins = directCustomerOwnerOrigins();
+    const origins = customerBrowserOrigins();
     const owner = createBrowserCustomerCommerce(origins.identity, origins.dsh, before.session);
     try {
       if (directory) {

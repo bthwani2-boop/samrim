@@ -1,12 +1,12 @@
 import { createBrowserActorNotifications, isNotificationId } from "@bthwani/dsh";
 import { type BrowserIdentitySession, createBrowserIdentitySession } from "@bthwani/identity";
+import { customerBrowserOrigins } from "../access/browser-owner-configuration.ts";
 import { createDirectCustomerOwner, ownerInvalid } from "../access/customer-owner-session.ts";
-import { directCustomerOwnerOrigins } from "../access/customer-session-transport.web.ts";
 
 /** One foreground family and one bounded owner exchange per operation.
  * DSH owns the recipient, acknowledgement and its durable outcome. */
 export function createCustomerNotificationTransport() {
-  const origins = directCustomerOwnerOrigins();
+  const origins = customerBrowserOrigins();
   const visit = createDirectCustomerOwner(createBrowserIdentitySession(origins.identity, "customer"));
   const owner = (observed: BrowserIdentitySession) =>
     createBrowserActorNotifications(origins.identity, origins.dsh, observed);

@@ -1,19 +1,10 @@
-import { dshDevelopmentBrowserOrigin } from "@bthwani/dsh";
-import { type BrowserIdentitySession, createBrowserIdentitySession, IdentityClientError, identityDevelopmentBrowserOrigin, isIdentityActorId } from "@bthwani/identity";
-import { wltDevelopmentBrowserOrigin } from "@bthwani/wlt";
+import { type BrowserIdentitySession, createBrowserIdentitySession, IdentityClientError, isIdentityActorId } from "@bthwani/identity";
+import { customerBrowserOrigins } from "./browser-owner-configuration.ts";
 import { readCustomerBrowserState } from "./customer-owner-session.ts";
 import type { OwnerOperationClock } from "./owner-operation-lifetime.ts";
 
-export function directCustomerOwnerOrigins() {
-  return {
-    identity: process.env.EXPO_PUBLIC_BTHWANI_BROWSER_IDENTITY_ORIGIN ?? identityDevelopmentBrowserOrigin,
-    dsh: process.env.EXPO_PUBLIC_BTHWANI_BROWSER_DSH_ORIGIN ?? dshDevelopmentBrowserOrigin,
-    wlt: process.env.EXPO_PUBLIC_BTHWANI_BROWSER_WLT_ORIGIN ?? wltDevelopmentBrowserOrigin,
-  };
-}
-
 function directCustomerSession() {
-  const identity = createBrowserIdentitySession(directCustomerOwnerOrigins().identity, "customer");
+  const identity = createBrowserIdentitySession(customerBrowserOrigins().identity, "customer");
   if (!identity.configured()) throw new IdentityClientError(503, "OWNER_UNAVAILABLE");
   return identity;
 }
