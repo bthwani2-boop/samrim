@@ -381,7 +381,7 @@ func TestOwnerTransportRejectsAmbientProxy(t *testing.T) {
 	}
 	reader.client = &http.Client{Transport: tr, Timeout: reader.client.Timeout, CheckRedirect: reader.client.CheckRedirect}
 	actor, status := reader.readRole(t.Context(), token, "merchant")
-	relation, standingStatus := ownedStoreRelation(t.Context(), reader, "http://dsh:8080/v1/stores/mine", token, "merchant-one", "store-a")
+	relation, standingStatus := ownedStoreRelation(t.Context(), reader.client, "http://dsh:8080", token, "merchant-one", "store-a", true)
 	if status != http.StatusOK || actor.ActorID != "merchant-one" ||
 		standingStatus != http.StatusOK || relation != "DIRECT" || ownerCalls.Load() != 2 || proxied.Load() != 0 {
 		t.Fatalf("owner transport escaped direct routing: session=%d standing=%d direct=%d proxied=%d", status, standingStatus, ownerCalls.Load(), proxied.Load())
@@ -438,7 +438,7 @@ func TestMerchantStandingRejectsAmbiguousOwnerWire(t *testing.T) {
 				t.Fatal(err)
 			}
 			token := "Bearer " + base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{4}, 32))
-			if relation, status := ownedStoreRelation(t.Context(), reader, owner.URL+"/v1/stores/mine", token, "merchant-one", "store-a"); relation != "" || status != 503 {
+			if relation, status := ownedStoreRelation(t.Context(), reader.client, owner.URL, token, "merchant-one", "store-a", false); relation != "" || status != 503 {
 				t.Fatalf("malformed standing status=%d relation=%s", status, relation)
 			}
 		})
@@ -459,7 +459,7 @@ func TestMerchantStandingRejectsMalformedSiblingBeforeAuthority(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		relation, status := ownedStoreRelation(t.Context(), reader, owner.URL+merchantStandingPath, "Bearer AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "merchant-one", "store-a")
+		relation, status := ownedStoreRelation(t.Context(), reader.client, owner.URL, "Bearer AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "merchant-one", "store-a", false)
 		owner.Close()
 		if relation != "" || status != 503 {
 			t.Errorf("invalid sibling admitted: %d %s", status, relation)
@@ -874,7 +874,7 @@ func TestFinanceStoreStandingRequiresExactOwnerFacts(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			standing, status := financeStoreStanding(t.Context(), reader, owner.URL, token, "operator-a", "store-a", false)
+			standing, status := financeStoreStanding(t.Context(), reader.client, owner.URL, token, "operator-a", "store-a", false)
 			if status != tc.want || calls.Load() != 1 {
 				t.Fatalf("standing status=%d calls=%d", status, calls.Load())
 			}
@@ -989,7 +989,7 @@ func TestFinancialActorRepresentationMatchesIdentity(t *testing.T) {
 			if status != want || (tc.admitted && actor.ActorID != tc.actor) || (!tc.admitted && actor.ActorID != "") {
 				t.Errorf("Identity admission status=%d want=%d", status, want)
 			}
-			standing, status := financeStoreStanding(t.Context(), reader, owner.URL, token, "operator-a", "store-a", false)
+			standing, status := financeStoreStanding(t.Context(), reader.client, owner.URL, token, "operator-a", "store-a", false)
 			if status != want || (tc.admitted && standing.OwnerActorID != tc.actor) || (!tc.admitted && standing != (financialStanding{})) {
 				t.Errorf("DSH standing admission status=%d want=%d", status, want)
 			}
@@ -1088,13 +1088,13 @@ func TestOwnerDenialRepresentation(t *testing.T) {
 							t.Fatal("rejection disclosed grant")
 						}
 					case "merchant standing":
-						relation, result := ownedStoreRelation(t.Context(), reader, owner.URL+boundary.path, token, "merchant-a", "store-a")
+						relation, result := ownedStoreRelation(t.Context(), reader.client, owner.URL, token, "merchant-a", "store-a", false)
 						got = result
 						if relation != "" {
 							t.Fatal("rejection disclosed relation")
 						}
 					case "financial standing":
-						standing, result := financeStoreStanding(t.Context(), reader, owner.URL, token, "operator-a", "store-a", false)
+						standing, result := financeStoreStanding(t.Context(), reader.client, owner.URL, token, "operator-a", "store-a", false)
 						got = result
 						if standing != (financialStanding{}) {
 							t.Fatal("rejection disclosed standing")
@@ -1575,7 +1575,7 @@ func TestOwnerControlTokensUseASCII(t *testing.T) {
 					}))
 					defer owner.Close()
 					var result map[string]string
-					status, err := requestOwnerDocument(t.Context(), isolatedOwnerClient, owner.URL, "", &result, identityReplyLimit, contract)
+					status, err := requestOwnerDocument(t.Context(), isolatedOwnerClient, owner.URL, "", &result, smallOwnerReplyLimit, contract)
 					if tc.accept {
 						if err != nil || status != http.StatusOK || result["status"] != "ok" {
 							t.Fatalf("canonical owner evidence rejected: status=%d err=%v", status, err)

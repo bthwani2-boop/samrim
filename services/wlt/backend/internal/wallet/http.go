@@ -39,11 +39,7 @@ func newHandlerWithHistoryMode(origin string, balance balanceReader, history his
 	if err != nil {
 		return nil, err
 	}
-	merchantEndpoint := ""
-	if dsh != "" {
-		merchantEndpoint = dsh + merchantStandingPath
-	}
-	peers := agreementPeers{identity: identity, dshOrigin: dsh, merchantEndpoint: merchantEndpoint, containerMode: containerMode}
+	peers := agreementPeers{identity: identity, dshOrigin: dsh, containerMode: containerMode}
 	return newHandlerWithPeers(peers, balance, history, agreement, allocation, captainFunding)
 }
 

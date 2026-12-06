@@ -112,7 +112,13 @@ test("owner contract, schema and serving ACL changes reach their complete native
 
 test("changes to a runtime owner reach downstream Go consumer tests", () => {
   assert.deepEqual(affected("services/dsh/backend/internal/identityaccess/http.go").filter(name => goProjects.includes(name)), goProjects);
-  assert.deepEqual(affected("services/wlt/backend/internal/wallet/merchant_agreement.go").filter(name => goProjects.includes(name)), ["wlt-backend"]);
+  for (const file of [
+    "services/wlt/backend/internal/wallet/dsh_standing.go",
+    "services/wlt/backend/internal/wallet/owner_transport.go",
+  ]) {
+    assert.ok(existsSync(resolve(root, file)), "Missing canonical owner source: " + file);
+    assert.deepEqual(affected(file).filter(name => goProjects.includes(name)), ["wlt-backend"]);
+  }
 });
 
 test("shared verification harnesses reach exactly the suites that execute them", () => {

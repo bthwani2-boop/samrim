@@ -178,7 +178,7 @@ func TestAgreementCommandPeerAdmission(t *testing.T) {
 			if tc.admitted {
 				peers, err := newAgreementPeers(tc.identity, tc.dsh, tc.container)
 				if err != nil || peers.identity.endpoint != tc.identity+sessionPath ||
-					peers.dshOrigin != tc.dsh || peers.merchantEndpoint != tc.dsh+merchantStandingPath {
+					peers.dshOrigin != tc.dsh {
 					t.Fatalf("wrong admitted owner endpoints: %v", err)
 				}
 			}

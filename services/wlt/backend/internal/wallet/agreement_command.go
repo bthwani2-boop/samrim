@@ -65,46 +65,10 @@ func agreementAuthorityError(status int) error {
 	}
 }
 
-type financialStanding struct {
-	ActorID      string `json:"actorId"`
-	StoreID      string `json:"storeId"`
-	Relation     string `json:"relation"`
-	OwnerActorID string `json:"ownerActorId"`
-}
-
-// Shared DSH authority read for isolated proposal and decision commands.
-// An unpublished Store is eligible for review but conveys no checkout rights.
-func financeStoreStanding(ctx context.Context, identity identityReader, origin, auth, actorID, storeID string, containerMode bool) (financialStanding, int) {
-	var standing financialStanding
-	if admitted, err := admitDSHOrigin(containerMode, []string{origin}); err != nil || admitted == "" || !storeIDRule.MatchString(storeID) {
-		return standing, http.StatusServiceUnavailable
-	}
-	endpoint := origin + "/v1/operators/stores/" + storeID + "/financial-standing"
-	var status int
-	if validOwnerGrant(auth) {
-		var err error
-		status, err = requestOwnerDocument(ctx, identity.client, endpoint, auth, &standing, identityReplyLimit, dshStandingDocument)
-		if err != nil {
-			return financialStanding{}, http.StatusServiceUnavailable
-		}
-	} else {
-		status = identity.readBoundedOwner(ctx, auth, endpoint, &standing, identityReplyLimit, dshStandingDocument)
-	}
-	if status != http.StatusOK {
-		return financialStanding{}, status
-	}
-	if standing.ActorID != actorID || standing.StoreID != storeID || !validActorID(standing.OwnerActorID) ||
-		(standing.Relation != "DIRECT" && standing.Relation != "MARKETPLACE") {
-		return financialStanding{}, http.StatusServiceUnavailable
-	}
-	return standing, http.StatusOK
-}
-
 type agreementPeers struct {
-	identity         identityReader
-	dshOrigin        string
-	merchantEndpoint string
-	containerMode    bool
+	identity      identityReader
+	dshOrigin     string
+	containerMode bool
 }
 
 // Admit both peers under the explicitly selected execution mode.
@@ -117,7 +81,7 @@ func newAgreementPeers(identityOrigin, dshOrigin string, containerMode bool) (ag
 	if err != nil || origin == "" {
 		return agreementPeers{}, ErrAgreementUnconfirmed
 	}
-	return agreementPeers{identity: identity, dshOrigin: origin, merchantEndpoint: origin + merchantStandingPath, containerMode: containerMode}, nil
+	return agreementPeers{identity: identity, dshOrigin: origin, containerMode: containerMode}, nil
 }
 
 type agreementOperation string
@@ -162,7 +126,7 @@ func (a agreementAuthority) current(ctx context.Context) (principal, financialSt
 		if status != http.StatusOK {
 			return principal{}, financialStanding{}, agreementAuthorityError(status)
 		}
-		standing, status = financeStoreStanding(ctx, a.identity, a.dshOrigin, standingAuth, actor.ActorID, a.store, a.containerMode)
+		standing, status = financeStoreStanding(ctx, isolatedOwnerClient, a.dshOrigin, standingAuth, actor.ActorID, a.store, a.containerMode)
 	} else {
 		var standingAuth string
 		actor, standingAuth, status = a.identity.merchantAgreement(ctx, a.auth, string(a.operation))
@@ -170,7 +134,7 @@ func (a agreementAuthority) current(ctx context.Context) (principal, financialSt
 			return principal{}, financialStanding{}, agreementAuthorityError(status)
 		}
 		var relation string
-		relation, status = ownedStoreRelation(ctx, a.identity, a.merchantEndpoint, standingAuth, actor.ActorID, a.store)
+		relation, status = ownedStoreRelation(ctx, isolatedOwnerClient, a.dshOrigin, standingAuth, actor.ActorID, a.store, a.containerMode)
 		standing = financialStanding{ActorID: actor.ActorID, StoreID: a.store, Relation: relation, OwnerActorID: actor.ActorID}
 	}
 	if status != http.StatusOK {

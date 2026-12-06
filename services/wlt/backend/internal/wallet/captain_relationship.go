@@ -23,26 +23,6 @@ func optionalStanding(version int64) any {
 	return version
 }
 
-// Read actual DSH standing, not a WLT copy of operational eligibility.
-func readSandboxCaptainStanding(ctx context.Context, identity identityReader, auth, actor, origin string) (int64, error) {
-	if !validLoopbackOwnerOrigin(origin) {
-		return 0, errSandboxUnconfirmed
-	}
-	var result struct {
-		ActorID string `json:"actorId"`
-		Status  string `json:"status"`
-		Version int64  `json:"version"`
-	}
-	status := identity.readBoundedOwner(ctx, auth, origin+"/v1/captains/me/standing", &result, identityReplyLimit, dshCaptainStandingDocument)
-	if status != http.StatusOK {
-		return 0, sandboxAuthorityFailure(status)
-	}
-	if result.ActorID != actor || result.Status != "APPROVED" || result.Version < 1 || result.Version > 9007199254740989 {
-		return 0, errSandboxAuthority
-	}
-	return result.Version, nil
-}
-
 func (c sandboxRelationshipDecision) valid() bool {
 	if !validActorID(c.actor) || !relationshipTerms.MatchString(c.terms) || !relationshipOperation.MatchString(c.operation) || c.revision < 0 || c.revision > 9007199254740990 {
 		return false
@@ -82,7 +62,7 @@ func (c sandboxRelationshipDecision) confirm(ctx context.Context, identity ident
 		return principal{}, sandboxAuthorityFailure(status)
 	}
 	if c.action == "ACCEPT" {
-		version, err := readSandboxCaptainStanding(ctx, identity, auth, p.ActorID, c.dshOrigin)
+		version, err := readSandboxCaptainStanding(ctx, auth, p.ActorID, c.dshOrigin)
 		if err != nil {
 			return principal{}, err
 		}
@@ -125,7 +105,7 @@ func RecordSandboxCaptainRelationship(ctx context.Context, db *sql.DB, origin, d
 		return "", err
 	}
 	if action == "ACCEPT" {
-		command.standingVersion, err = readSandboxCaptainStanding(ctx, identity, auth, p.ActorID, dshOrigin)
+		command.standingVersion, err = readSandboxCaptainStanding(ctx, auth, p.ActorID, dshOrigin)
 		if err != nil {
 			return "", err
 		}
