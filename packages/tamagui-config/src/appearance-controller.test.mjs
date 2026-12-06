@@ -825,7 +825,7 @@ test("appearance admission preserves failure and cleanup errors without retainin
   release();
 });
 
-test("appearance restoration uses the device read window and never certifies an invalid clock", async t => {
+test("appearance restoration uses the canonical elapsed deadline and never certifies an invalid clock", async t => {
   let now = 100;
   t.mock.method(performance, "now", () => now);
   for (const invalid of [NaN, Infinity, -1]) {

@@ -1,4 +1,4 @@
-import { createDeviceReadWindow } from "./read-window.ts";
+import { createHttpDeadline } from "@bthwani/http-json";
 
 type Idle = Readonly<{ kind: "checking" }> | Readonly<{ kind: "opening" }>;
 type Failed = Readonly<{ kind: "unavailable" }> | Readonly<{ kind: "settings-failed" }>;
@@ -33,14 +33,14 @@ export function createReadiness<R extends Ready>(port: ReadinessPort<R>) {
   async function read(scope: Scope) {
     if (current !== scope || !scope.active || pending || scope.cancelRead) return;
     return new Promise<void>(resolve => {
-      const withinDeadline = createDeviceReadWindow(readDeadlineMs);
+      const deadline = createHttpDeadline(readDeadlineMs);
       const finish = (next: Reading<R> | null) => {
         if (scope.cancelRead !== cancel) return;
         scope.cancelRead = null;
         clearTimeout(timer);
         // Timer delivery may lag behind native completion. Elapsed time, not
         // the timer callback, determines whether the receipt remains admissible.
-        if (next !== null) publish(withinDeadline() ? next : { kind: "unavailable" });
+        if (next !== null) publish(deadline.remaining() > 0 ? next : { kind: "unavailable" });
         resolve();
       };
       const cancel = () => finish(null);
@@ -49,7 +49,7 @@ export function createReadiness<R extends Ready>(port: ReadinessPort<R>) {
       publish(initial);
       // Publishing may synchronously retire the scope. Never start a retired read.
       if (scope.cancelRead === cancel) {
-        if (!withinDeadline()) finish({ kind: "unavailable" });
+        if (deadline.remaining() <= 0) finish({ kind: "unavailable" });
         else void port.read().then(finish, () => finish({ kind: "unavailable" }));
       }
     });
