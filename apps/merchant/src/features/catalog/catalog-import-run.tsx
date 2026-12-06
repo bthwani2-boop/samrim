@@ -1,10 +1,9 @@
 import { type MerchantCatalogImportResult, validMerchantCatalogImportChange } from "@bthwani/dsh";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
-import * as Crypto from "expo-crypto";
 import { useLayoutEffect, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
+import { merchantCommandStorage } from "../mutation-recovery/command-storage";
 import { type ImportAttempt, parseImportAttempt, withCatalogRecovery } from "./catalog-command-recovery";
-import { catalogRecoveryStorage } from "./catalog-command-storage";
 import { buildImportManifest, type previewCatalogCsv } from "./catalog-import-data";
 import { requestCatalogImport } from "./catalog-import-transport";
 import type { CatalogVisit } from "./catalog-visit";
@@ -27,8 +26,8 @@ export default function CatalogImportRun({visit,actorId,storeId,rows,sourceSha25
     if(controller.signal.aborted||!visit.current())return;
     void (async()=>{
       try{
-        const key="bthwani.merchant.import."+await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, JSON.stringify([actorId,storeId]));
-        const attempt=await withCatalogRecovery(catalogRecoveryStorage,key,parseImportAttempt,async journal=>journal.attempt);
+        const key="bthwani.merchant.import."+await merchantCommandStorage.digest(JSON.stringify([actorId,storeId]));
+        const attempt=await withCatalogRecovery(merchantCommandStorage,key,parseImportAttempt,async journal=>journal.attempt);
         if(controller.signal.aborted||!visit.current())return;
         setRecovery({key,attempt});
         if(attempt)setMessage("توجد دفعة محفوظة. اقرأ نتيجتها أو أعد اختيار الملف نفسه عند الحاجة.");
@@ -64,16 +63,16 @@ export default function CatalogImportRun({visit,actorId,storeId,rows,sourceSha25
       const attempt=recovery.attempt;
       const key=recovery.key;
       if(action==="start"){
-        const fingerprint=await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, JSON.stringify(manifest));
+        const fingerprint=await merchantCommandStorage.digest(JSON.stringify(manifest));
         if(!currentStart())return;
-        const confirmed=await withCatalogRecovery(catalogRecoveryStorage,key,parseImportAttempt,async journal=>{
+        const confirmed=await withCatalogRecovery(merchantCommandStorage,key,parseImportAttempt,async journal=>{
           check();
           const previous=journal.attempt;
           check();
           if(!currentStart())throw new Error("SELECTION_CHANGED");
           if(previous&&previous.fingerprint!==fingerprint)throw new Error("MANIFEST_CHANGED");
           if(recovery.attempt&&(previous?.runId!==recovery.attempt.runId||previous.fingerprint!==recovery.attempt.fingerprint))throw new Error("RECOVERY_CHANGED");
-          const registered=previous??{runId:Crypto.randomUUID(),fingerprint};
+          const registered=previous??{runId:merchantCommandStorage.randomUUID(),fingerprint};
           if(!previous){
             await journal.replace(registered);
             if(!signal.aborted)setRecovery({key,attempt:registered});
@@ -97,7 +96,7 @@ export default function CatalogImportRun({visit,actorId,storeId,rows,sourceSha25
         check();setResult(confirmed);
         setMessage("أكد DSH تسجيل الدفعة. اختر تنفيذ الصفوف المعتمدة.");
       }else if(attempt){
-        await withCatalogRecovery(catalogRecoveryStorage,key,parseImportAttempt,async journal=>{
+        await withCatalogRecovery(merchantCommandStorage,key,parseImportAttempt,async journal=>{
           check();
           const stored=journal.attempt;
           check();

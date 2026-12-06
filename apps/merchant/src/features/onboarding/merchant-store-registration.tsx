@@ -2,27 +2,14 @@ import type { MerchantRegistrationChoice, MerchantRegistrationOptions, MerchantS
 import { DshPublicError, type PendingRegistration, prepareMerchantStoreRegistration, type RegistrationAttempt } from "@bthwani/dsh";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { createRadioGroup } from "@bthwani/tamagui-config/radio-group";
-import * as Crypto from "expo-crypto";
-import * as SecureStore from "expo-secure-store";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Platform, Pressable, Text, TextInput, View } from "react-native";
 import { type MerchantSession, type MerchantWorkspaceAccess, merchantWorkspaceAdmitted } from "../access/entry-access";
-import { withNativeMerchantCommand } from "../mutation-recovery/native-command-exclusion";
-import { claimStoreRegistration, currentStoreRegistration, openStoreRegistrationRecovery, type StoreRegistrationRecoveryPort, settleStoreRegistration } from "./store-registration-recovery";
+import { merchantCommandStorage as registrationPort } from "../mutation-recovery/command-storage";
+import { claimStoreRegistration, currentStoreRegistration, openStoreRegistrationRecovery, settleStoreRegistration } from "./store-registration-recovery";
 import { createMerchantStore, readMerchantStoreRegistrationOptions, readMerchantStoreRegistrationReceipt } from "./store-registration-transport";
 import StoreRelationChoice from "./store-relation-choice";
 
-const registrationPort: StoreRegistrationRecoveryPort = {
-  read: async key => Platform.OS === "web" ? window.localStorage.getItem(key) : SecureStore.getItemAsync(key, { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY }),
-  write: async (key, value) => { await (Platform.OS === "web" ? window.localStorage.setItem(key, value) : SecureStore.setItemAsync(key, value, { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY })); },
-  lock: async <T,>(key: string, action: () => Promise<T>): Promise<T> => {
-    if (Platform.OS !== "web") return withNativeMerchantCommand(Platform.OS, key, action);
-    if (!navigator.locks) throw Error("MUTATION_RECOVERY_LOCK_UNAVAILABLE");
-    return navigator.locks.request(key, action);
-  },
-  digest: value => Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, value),
-  randomUUID: Crypto.randomUUID,
-};
 const optionKey = (choice: MerchantRegistrationChoice) => `${choice.cityId}:${choice.relation}`;
 
 // Normalize localized decimal input before computing the stable registration fingerprint.

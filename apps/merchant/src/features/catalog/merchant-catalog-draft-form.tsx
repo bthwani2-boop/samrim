@@ -1,10 +1,9 @@
 import { type MerchantCatalogDraftChange, type MerchantCatalogDraftEditChange, type MerchantCatalogOffer, type MerchantSharedCatalogVariant, type MerchantSharedOfferChange, normalizeMerchantCatalogDraftName, prepareMerchantSharedOffer, validMerchantCatalogDraft, validMerchantCatalogDraftEdit } from "@bthwani/dsh";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
-import * as Crypto from "expo-crypto";
 import { useEffect, useRef, useState } from "react";
 import { Pressable, Text, TextInput, View } from "react-native";
+import { merchantCommandStorage } from "../mutation-recovery/command-storage";
 import { canSettleDraftConflict, type DraftAttempt, type DraftMode, draftRecoveryPayload, draftRecoveryScope, parseDraftAttempt, sameDraftAttempt, withCatalogRecovery } from "./catalog-command-recovery";
-import { catalogRecoveryStorage } from "./catalog-command-storage";
 import { submitMerchantCatalogDraft, submitMerchantCatalogDraftEdit, submitMerchantSharedOffer } from "./catalog-transport";
 import type { CatalogVisit } from "./catalog-visit";
 import MerchantSharedCatalogPicker from "./merchant-shared-catalog-picker";
@@ -55,8 +54,8 @@ export default function MerchantCatalogDraftForm({ visit, actorId, storeId, onCr
     void (async () => {
       try {
         const key = "bthwani.merchant.catalog-attempt." +
-          await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, draftRecoveryScope(actorId, storeId, mode, draft?.id));
-        const attempt = await withCatalogRecovery(catalogRecoveryStorage, key, raw => parseDraftAttempt(raw, mode), async journal => journal.attempt);
+          await merchantCommandStorage.digest(draftRecoveryScope(actorId, storeId, mode, draft?.id));
+        const attempt = await withCatalogRecovery(merchantCommandStorage, key, raw => parseDraftAttempt(raw, mode), async journal => journal.attempt);
         if (controller.signal.aborted || !visit.current()) return;
         setRecovery({ key, attempt });
         if (attempt) setMessage(focused
@@ -97,13 +96,13 @@ export default function MerchantCatalogDraftForm({ visit, actorId, storeId, onCr
     setMessage("");
     let dispatchedId: string | undefined;
     try {
-      await withCatalogRecovery(catalogRecoveryStorage, key, raw => parseDraftAttempt(raw, mode), async journal => {
+      await withCatalogRecovery(merchantCommandStorage, key, raw => parseDraftAttempt(raw, mode), async journal => {
         try {
           const claim = await (async () => {
             if (!visit.current() || controller.signal.aborted) return null;
             const stored = journal.attempt;
             const expectedVersion = stored?.expectedVersion ?? proposedEdit?.expectedVersion ?? null;
-            const fingerprintFor = (candidate: string) => Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, draftRecoveryPayload(mode, candidate, values.priceYer, values.stockUnits, expectedVersion, selectedVariant));
+            const fingerprintFor = (candidate: string) => merchantCommandStorage.digest(draftRecoveryPayload(mode, candidate, values.priceYer, values.stockUnits, expectedVersion, selectedVariant));
             const fingerprint = await fingerprintFor(values.name);
             if (controller.signal.aborted || !visit.current()) return null;
             // If another tab already cleared our restored attempt, refresh the
@@ -119,7 +118,7 @@ export default function MerchantCatalogDraftForm({ visit, actorId, storeId, onCr
               const matchesPrevious = previousName !== values.name && await fingerprintFor(previousName) === stored.fingerprint;
               return { attempt: stored, matchedName: matchesPrevious ? previousName : null };
             }
-            const attempt: DraftAttempt = { operationId: Crypto.randomUUID(), fingerprint, expectedVersion,
+            const attempt: DraftAttempt = { operationId: merchantCommandStorage.randomUUID(), fingerprint, expectedVersion,
               ...(shared && selectedVariant ? { variantId: selectedVariant } : {}) };
             await journal.replace(attempt);
             return { attempt, matchedName: values.name };

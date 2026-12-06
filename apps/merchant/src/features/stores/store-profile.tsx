@@ -1,24 +1,11 @@
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
-import * as Crypto from "expo-crypto";
-import * as SecureStore from "expo-secure-store";
 import { useLayoutEffect, useMemo, useSyncExternalStore } from "react";
-import { ActivityIndicator, Platform, Pressable, Text, TextInput, View } from "react-native";
+import { ActivityIndicator, Pressable, Text, TextInput, View } from "react-native";
 import type { MerchantWorkspaceAccess } from "../access/entry-access";
-import { withNativeMerchantCommand } from "../mutation-recovery/native-command-exclusion";
+import { merchantCommandStorage as recoveryPort } from "../mutation-recovery/command-storage";
 import { createStoreProfileController } from "./store-profile-controller";
 import { readStoreProfile, saveStoreProfile } from "./store-profile-transport";
 
-const recoveryPort = {
-  read: async (key: string) => Platform.OS === "web" ? window.localStorage.getItem(key) : SecureStore.getItemAsync(key, { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY }),
-  write: async (key: string, value: string) => { await (Platform.OS === "web" ? window.localStorage.setItem(key, value) : SecureStore.setItemAsync(key, value, { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY })); },
-  lock: async <T,>(key: string, action: () => Promise<T>): Promise<T> => {
-    if (Platform.OS !== "web") return withNativeMerchantCommand(Platform.OS, key, action);
-    if (!navigator.locks) throw Error("MUTATION_RECOVERY_LOCK_UNAVAILABLE");
-    return navigator.locks.request(key, action);
-  },
-  digest: (value: string) => Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, value),
-  randomUUID: Crypto.randomUUID,
-};
 
 type Props = Readonly<{ access: MerchantWorkspaceAccess; storeId: string; actorId: string; onUpdated?: (() => void) | undefined }>;
 
