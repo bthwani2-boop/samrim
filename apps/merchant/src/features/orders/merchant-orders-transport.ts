@@ -1,6 +1,6 @@
 import { DshPublicError, listCurrentMerchantStoreOrders, readOrderPreparation } from "@bthwani/dsh";
 import { withNativeMerchantSession } from "../access/admission-transport";
-import { merchantSessionRemaining } from "../access/entry-access";
+import { merchantSessionClock, merchantSessionRemaining } from "../access/entry-access";
 import type { MerchantOrderRead, OrderContent } from "./merchant-orders";
 
 // The current DSH contract admits this directory only through the native owner
@@ -22,6 +22,7 @@ export function merchantOrderReader(actorId: string, storeId: string): MerchantO
         : { kind: "detail", preparation: await readOrderPreparation(origin, bearer, storeId, target.orderId, signal) };
     }, actorId);
     current();
-    return result;
+    if (result.expiresAt <= merchantSessionClock(session)()) throw new DshPublicError(0, "OWNER_RESPONSE_STALE");
+    return result.value;
   };
 }

@@ -4,7 +4,7 @@ import { type CommercialAgreementReview, createBrowserMerchantAgreement, readOwn
 import { Platform } from "react-native";
 import { withNativeMerchantSession } from "../access/admission-transport";
 import { merchantBrowserOrigins } from "../access/browser-owner-configuration";
-import { type MerchantSession, merchantSessionRemaining, requireMerchantBrowserSession } from "../access/entry-access";
+import { type MerchantSession, merchantSessionClock, merchantSessionRemaining, requireMerchantBrowserSession } from "../access/entry-access";
 import { merchantOwnerConfiguration } from "../access/owner-configuration";
 import { merchantCommandStorage as port } from "../mutation-recovery/command-storage";
 import { type DecisionDraft, submitAgreementDecision } from "./commercial-agreement-recovery";
@@ -28,10 +28,19 @@ function admitAgreement(actorId: string, storeId: string, session?: MerchantSess
 export async function readMerchantCommercialAgreement(actorId: string, storeId: string, signal: AbortSignal, session?: MerchantSession): Promise<{ value: CommercialAgreementReview; expiresAt: number }> {
   const owner = admitAgreement(actorId, storeId, session);
   signal.throwIfAborted();
-  if (owner.browser) return owner.browser.review(storeId, signal);
-  const value = await withNativeMerchantSession("wlt", signal, (bearer, origin) =>
-    readOwnedMerchantCommercialAgreementReview(origin, bearer, storeId, signal), actorId);
-  return { value, expiresAt: owner.expiresAt };
+  const current = () => {
+    signal.throwIfAborted();
+    if (merchantSessionRemaining(owner.session) <= 0) throw new WltReadError(401);
+  };
+  const receipt = owner.browser ? await owner.browser.review(storeId, signal) :
+    await withNativeMerchantSession("wlt", signal, (bearer, origin) => {
+      current();
+      return readOwnedMerchantCommercialAgreementReview(origin, bearer, storeId, signal);
+    }, actorId);
+  current();
+  const expiresAt = Math.min(owner.expiresAt, receipt.expiresAt);
+  if (!Number.isFinite(expiresAt) || expiresAt <= merchantSessionClock(owner.session)()) throw new WltReadError(401);
+  return { value: receipt.value, expiresAt };
 }
 
 export async function submitMerchantAgreementDecision(actorId: string, storeId: string, draft: DecisionDraft,

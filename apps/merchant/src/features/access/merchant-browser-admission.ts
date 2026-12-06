@@ -1,7 +1,7 @@
 import { readBrowserMerchantDSHStanding } from "@bthwani/dsh";
 import { createBrowserIdentitySession, IdentityClientError } from "@bthwani/identity";
 import { merchantBrowserOrigins } from "./browser-owner-configuration.ts";
-import { type MerchantSession, requireMerchantBrowserSession } from "./entry-access.ts";
+import { type MerchantSession, merchantSessionClock, requireMerchantBrowserSession } from "./entry-access.ts";
 
 export async function readBrowserAdmission(signal: AbortSignal): Promise<{ enabled: boolean; session: MerchantSession | null }> {
   const identity = createBrowserIdentitySession(merchantBrowserOrigins().identity, "merchant");
@@ -14,7 +14,11 @@ export async function readBrowserAdmission(signal: AbortSignal): Promise<{ enabl
 export async function readBrowserStanding(actorId: string, signal: AbortSignal, session?: MerchantSession) {
   const admitted = requireMerchantBrowserSession(actorId, session, () => new IdentityClientError(409, "MERCHANT_CONTEXT_CHANGED"));
   const { identity, dsh } = merchantBrowserOrigins();
-  return (await readBrowserMerchantDSHStanding(identity, dsh, admitted, signal)).value;
+  const receipt = await readBrowserMerchantDSHStanding(identity, dsh, admitted, signal);
+  signal.throwIfAborted();
+  requireMerchantBrowserSession(actorId, session, () => new IdentityClientError(0, "OWNER_RESPONSE_STALE"));
+  if (!session || receipt.expiresAt <= merchantSessionClock(session)()) throw new IdentityClientError(0, "OWNER_RESPONSE_STALE");
+  return receipt;
 }
 
 export async function signOutBrowserAdmission(signal: AbortSignal, expectedActorId: string | null, familyId?: string): Promise<void> {

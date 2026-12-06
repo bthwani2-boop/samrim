@@ -133,7 +133,7 @@ test("native session rejects foreign actor and late private results after signou
   assert.equal((await native.verify(ticket, "123456", signal())).actorId, actor);
   assert.deepEqual(JSON.parse(saved.values.get(key + ".binding.v1")), { actorId: actor, origin: f.origin });
   await assert.rejects(native.withSession("dsh", signal(), f.dsh, () => assert.fail("foreign dispatch"), other), { code: "MERCHANT_CONTEXT_CHANGED" });
-  assert.equal((await native.withSession("dsh", signal(), f.dsh, (a, o) => readMerchantDSHStanding(o, a, signal()), actor)).actorId, actor);
+  assert.equal((await native.withSession("dsh", signal(), f.dsh, (a, o) => readMerchantDSHStanding(o, a, signal()), actor)).value.actorId, actor);
   let entered, resume;
   const started = new Promise(resolve => { entered = resolve; });
   const held = new Promise(resolve => { resume = resolve; });
@@ -458,7 +458,7 @@ test("Merchant native preserves a valid 128-byte actor starting with BOM", async
   const f = await fixture(t, actorId);
   const stored = storage([[key, access], [key + ".refresh.v1", refresh], [key + ".binding.v1", JSON.stringify({ origin: f.origin, actorId })]]);
   const native = createMerchantNativeSession(stored, f.origin);
-  assert.deepEqual(await native.withSession("dsh", signal(), f.dsh, (bearer, origin) => readMerchantDSHStanding(origin, bearer, signal()), actorId), { actorId, stores: [] });
+  assert.deepEqual((await native.withSession("dsh", signal(), f.dsh, (bearer, origin) => readMerchantDSHStanding(origin, bearer, signal()), actorId)).value, { actorId, stores: [] });
   assert.equal(f.commerce.length, 1);
   assert.equal(f.commerce[0].bearer, access);
 });
@@ -755,7 +755,7 @@ test("native authority settles the explicitly selected owner without requiring a
     assert.equal(origin,wallet);
     return (await fetch(origin, {headers:{Authorization:"Bearer "+bearer}})).json();
   },actor);
-  assert.deepEqual(result,{amount:0});
+  assert.deepEqual(result.value,{amount:0});
   assert.equal(requests.length,1);
   assert.equal(f.commerce.length,0);
 });
@@ -819,4 +819,20 @@ test("Merchant native WLT admits the owner's explicit emulator port without DSH 
   for (const origin of [identity, "http://localhost:3213", "http://10.0.2.2", "https://10.0.2.2:80", "http://10.0.2.2:080"]) {
     await assert.rejects(native.withSession("wlt", signal(), origin, unexpected, actor), { code: "OWNER_UNAVAILABLE" });
   }
+});
+
+test("native Store standing retains the shorter final Identity observation", async t => {
+  const f = await fixture(t);
+  const saved = storage([[key, access], [key + ".refresh.v1", refresh],
+    [key + ".binding.v1", JSON.stringify({ origin: f.origin, actorId: actor })]]);
+  const native = createMerchantNativeSession(saved, f.origin);
+  const before = Date.now();
+  const result = await native.withSession("dsh", signal(), f.dsh, async (bearer, origin) => {
+    const value = await readMerchantDSHStanding(origin, bearer, signal());
+    f.short();
+    return value;
+  }, actor);
+  assert.deepEqual(result.value, { actorId: actor, stores: [] });
+  assert.ok(result.expiresAt >= before + 60000 && result.expiresAt < before + 120000);
+  assert.equal(Object.isFrozen(result), true);
 });

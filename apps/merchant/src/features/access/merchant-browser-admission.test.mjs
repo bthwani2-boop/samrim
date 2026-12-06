@@ -56,7 +56,7 @@ test("direct Merchant financial read and write use the admitted Identity family 
   });
   const admission = await readBrowserAdmission(signal());
   assert.deepEqual(admission.session,{...session,familyId:family});
-  assert.deepEqual(await readBrowserStanding(actorId,signal(),admission.session),stores);
+  assert.deepEqual(await readBrowserStanding(actorId,signal(),admission.session),{value:stores,expiresAt:Date.parse(session.sessionExpiresAt)});
   const owner = createBrowserMerchantAgreement(identity,wlt,requireMerchantBrowserSession(actorId,admission.session,()=>new WltReadError(401)));
   const readback = await owner.review(storeId,signal());
   assert.deepEqual(readback.value,{storeId,proposal:null});
@@ -268,4 +268,68 @@ test("public link proof cannot start private owner admission after the initiatin
     requireMerchantBrowserSession(session.actorId,session);
   }),{status:401});
   assert.equal(calls.length,1);
+});
+
+test("Merchant Store standing preserves the shorter final Identity lifetime", async t => {
+  const prior = Object.getOwnPropertyDescriptor(globalThis, "location");
+  Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: "http://merchant.bthwani.localhost:8082" } });
+  t.after(() => prior ? Object.defineProperty(globalThis, "location", prior) : Reflect.deleteProperty(globalThis, "location"));
+  const { identity, dsh } = merchantBrowserOrigins();
+  const actorId = "merchant-a", familyId = "11111111-1111-4111-a111-111111111111";
+  const start = Date.now();
+  const session = { actorId, role: "merchant", familyId, sessionExpiresAt: new Date(start + 60000).toISOString() };
+  const shorter = new Date(start + 30000).toISOString();
+  const value = { actorId, stores: [] };
+  const grant = Buffer.alloc(68, 7).toString("base64url");
+  let dispatched = false;
+  const reply = data => Response.json(data, { headers: { "Cache-Control": "no-store" } });
+  t.mock.method(globalThis, "fetch", async raw => {
+    const url = String(raw);
+    if (url === identity + "/v1/browser/sessions/current") return reply({ enabled: true, renewalRequired: false,
+      session: { actorId, role: "merchant", sessionExpiresAt: dispatched ? shorter : session.sessionExpiresAt }, familyId });
+    if (url === identity + "/v1/browser/sessions/owner-grant") return reply({ grant, expiresAt: new Date(start + 15000).toISOString() });
+    assert.equal(url, dsh + "/v1/stores/mine");
+    dispatched = true;
+    return reply(value);
+  });
+  assert.deepEqual(await readBrowserStanding(actorId, new AbortController().signal, session), {
+    value, expiresAt: Date.parse(shorter),
+  });
+  assert.equal(dispatched, true);
+});
+
+test("Merchant standing cannot re-anchor an elapsed initiating receipt after a wall-clock rollback", async t => {
+  const { merchantSessionRemaining } = await import("./entry-access.ts");
+  const prior = Object.getOwnPropertyDescriptor(globalThis, "location");
+  Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: "http://merchant.bthwani.localhost:8082" } });
+  t.after(() => prior ? Object.defineProperty(globalThis, "location", prior) : Reflect.deleteProperty(globalThis, "location"));
+  const { identity, dsh } = merchantBrowserOrigins();
+  const start = Date.parse("2026-12-06T12:00:00Z");
+  let mono = 0;
+  t.mock.timers.enable({ apis: ["Date"], now: start });
+  t.mock.method(performance, "now", () => mono);
+  const actorId = "merchant-a", familyId = "11111111-1111-4111-a111-111111111111";
+  const session = Object.freeze({ actorId, role: "merchant", familyId, sessionExpiresAt: new Date(start + 1000).toISOString() });
+  assert.equal(merchantSessionRemaining(session), 1000);
+  mono = 100;
+  t.mock.timers.setTime(start - 10000);
+  const grant = Buffer.alloc(68, 7).toString("base64url");
+  let sent = false, finalObserved = false;
+  const reply = data => Response.json(data, { headers: { "Cache-Control": "no-store" } });
+  t.mock.method(globalThis, "fetch", async raw => {
+    const url = String(raw);
+    if (url === identity + "/v1/browser/sessions/current") {
+      if (sent) finalObserved = true;
+      return reply({ enabled: true, renewalRequired: false,
+        session: { actorId, role: "merchant", sessionExpiresAt: session.sessionExpiresAt }, familyId });
+    }
+    if (url === identity + "/v1/browser/sessions/owner-grant") return reply({ grant, expiresAt: session.sessionExpiresAt });
+    assert.equal(url, dsh + "/v1/stores/mine");
+    sent = true;
+    mono = 1001;
+    return reply({ actorId, stores: [] });
+  });
+  await assert.rejects(readBrowserStanding(actorId, new AbortController().signal, session), { code: "OWNER_RESPONSE_STALE" });
+  assert.equal(sent, true);
+  assert.equal(finalObserved, true);
 });

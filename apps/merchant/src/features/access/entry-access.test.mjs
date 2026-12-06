@@ -21,7 +21,11 @@ function harness(t, initial = "active", platform = "android") {
   const defer = (signal, args, list) => new Promise((resolve, reject) => list.push({ signal, args, resolve, reject }));
   const owner = createMerchantEntryAccess({
     read: signal => defer(signal, [], reads),
-    standing: (signal, actor) => defer(signal, [actor], standings),
+    standing: (signal, actor, original) => {
+      const result = defer(signal, [actor], standings);
+      standings.at(-1).expiresAt = Date.parse(original.sessionExpiresAt);
+      return result;
+    },
     requestCode: (phone, signal) => defer(signal, [phone], codes),
     verify: (ticket, code, signal) => defer(signal, [ticket, code], verifies),
     leave: (signal, actor) => defer(signal, [actor], leaves),
@@ -41,7 +45,7 @@ function harness(t, initial = "active", platform = "android") {
       listeners.get(name)(value);
     },
     async answer(value) { reads.at(-1).resolve(value); await settle(); },
-    async stand(value) { standings.at(-1).resolve(value); await settle(); },
+    async stand(value, expiresAt = standings.at(-1).expiresAt) { standings.at(-1).resolve({ value, expiresAt }); await settle(); },
     async admit(actor = "merchant-a", ms = 100_000) {
       await this.answer(admitted(actor, ms));
       assert.deepEqual(standings.at(-1).args, [actor]);
@@ -91,7 +95,7 @@ test("Android blur withdraws the current private workspace and late responses do
   const pending = h.standings.at(-1);
   h.emit("blur");
   assert.equal(pending.signal.aborted, true);
-  pending.resolve(standing("merchant-a"));
+  pending.resolve({ value: standing("merchant-a"), expiresAt: pending.expiresAt });
   await settle();
   assert.equal(h.state().session, null);
   h.emit("focus");
@@ -679,4 +683,36 @@ test("entry admission rejects a corrupt initial elapsed window before Identity d
   assert.equal(h.standings.length, 0);
   assert.equal(h.state().session, null);
   assert.equal(h.state().busy, false);
+});
+
+test("joined Store admission cannot retain the longer initiating lifetime", async t => {
+  let mono = 0;
+  t.mock.method(performance, "now", () => mono);
+  const h = harness(t);
+  await h.answer(admitted("merchant-a", 100000));
+  await h.stand(standing("merchant-a"), start + 1000);
+  const view = h.state();
+  assert.ok(visible(view));
+  assert.equal(view.session.sessionExpiresAt, new Date(start + 1000).toISOString());
+  assert.equal(view.standing.session, view.session);
+  const { merchantWorkspaceAdmitted } = await import("./entry-access.ts");
+  mono = 1001;
+  t.mock.timers.setTime(start - 10000);
+  assert.equal(merchantWorkspaceAdmitted(view), false);
+  h.owner.signOut(view);
+  assert.equal(h.leaves.length, 0);
+  assert.equal(h.state().session, null);
+});
+
+test("joined Store admission rejects elapsed or noncanonical settlement bounds", async t => {
+  for (const bound of [start, NaN, Infinity, start + 0.5]) {
+    await t.test(String(bound), async child => {
+      const h = harness(child);
+      await h.answer(admitted());
+      await h.stand(standing("merchant-a"), bound);
+      assert.equal(h.state().session, null);
+      assert.equal(h.state().standing, null);
+      assert.equal(h.state().error?.cause?.code, "OWNER_RESPONSE_STALE");
+    });
+  }
 });

@@ -8,7 +8,7 @@ export function createMerchantNativeSession(store: NativeIdentityStore, rawOrigi
   async function withSession<T>(
     owner: "dsh" | "wlt", signal: AbortSignal, ownerOrigin: string | null | undefined,
     run: (bearer: string, origin: string) => Promise<T>, actorId: string, writing = false,
-  ): Promise<T> {
+  ): Promise<Readonly<{ value: T; expiresAt: number }>> {
     if (!isIdentityActorId(actorId)) throw new DshPublicError(403, "MERCHANT_CONTEXT_CHANGED");
     // The composition root selects the canonical Identity-bound native
     // endpoint. Each owner's SDK admits its own transport representation;
@@ -24,7 +24,7 @@ export function createMerchantNativeSession(store: NativeIdentityStore, rawOrigi
     if (result.kind === "signed-out") throw new IdentityClientError(401, "UNAUTHORIZED");
     if (result.kind !== "settled" || signal.aborted) throw new DshPublicError(0, writing ? "OPERATION_RESULT_UNKNOWN" : "OWNER_RESPONSE_STALE");
     if (!result.outcome.ok) throw result.outcome.error;
-    return result.outcome.value;
+    return Object.freeze({ value: result.outcome.value, expiresAt: result.expiresAt });
   }
   return { read: native.read, requestCode: native.requestCode, verify: native.verify, signOut: native.signOut, withSession };
 }

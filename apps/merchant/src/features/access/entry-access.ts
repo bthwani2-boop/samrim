@@ -274,10 +274,17 @@ export function createMerchantEntryAccess(port: Port) {
         check();
       }
       try {
-        const standing = standingFrom(await port.standing(signal, session.actorId, session));
+        const receipt = await port.standing(signal, session.actorId, session);
         check();
+        const standing = standingFrom(receipt.value);
         if (standing.actorId !== session.actorId) throw new MerchantStandingError(502, "OWNER_RESPONSE_INVALID");
-        return { enabled: true, session, standing: { session, value: standing }, entryState: "confirmed", standingError: false, ...emptyProof };
+        if (!Number.isSafeInteger(receipt.expiresAt) || receipt.expiresAt <= now()) throw new IdentityClientError(0, "OWNER_RESPONSE_STALE");
+        // The final owner observation may shorten the admitted session.
+        // Reuse its original clock and family, never extend the first receipt.
+        const bound = Math.min(expiry(session), receipt.expiresAt);
+        const confirmed = bound === expiry(session) ? session : verified({ ...session, sessionExpiresAt: new Date(bound).toISOString() }, now);
+        requireCurrent(confirmed);
+        return { enabled: true, session: confirmed, standing: { session: confirmed, value: standing }, entryState: "confirmed", standingError: false, ...emptyProof };
       } catch (error) {
         check();
         // The joined read may fail at Identity, DSH, or its final context
