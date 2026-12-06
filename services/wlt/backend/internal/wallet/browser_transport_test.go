@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -452,6 +453,129 @@ func TestDirectOperatorBrowserAgreementGrants(t *testing.T) {
 	}
 }
 
+// The registered owner operation admits the same target in preflight and actual requests.
+func TestWalletRouteTargetAdmissionMatchesPreflight(t *testing.T) {
+	origins := []string{
+		"http://customer.bthwani.localhost:8081",
+		"http://captain.bthwani.localhost:8083",
+		"http://merchant.bthwani.localhost:8082",
+		"http://localhost:13000",
+	}
+	var peerCalls atomic.Int32
+	peerHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		peerCalls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("WWW-Authenticate", "Bearer realm=\"identity\"")
+		w.WriteHeader(http.StatusUnauthorized)
+		fmt.Fprint(w, "{\"error\":\"UNAUTHORIZED\"}")
+	})
+	identity := httptest.NewServer(peerHandler)
+	defer identity.Close()
+	dsh := httptest.NewServer(peerHandler)
+	defer dsh.Close()
+	h, err := NewHandler(new(sql.DB), identity.URL, dsh.URL, false, strings.Join(origins, ","), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertRefused := func(t *testing.T, method, target, origin string) {
+		t.Helper()
+		body := ""
+		if method == http.MethodPost {
+			switch {
+			case strings.Contains(target, "/proposals"):
+				body = proposalBody
+			case strings.HasPrefix(target, "/v1/operators/"):
+				body = strings.Replace(validDecisionBody, "ACCEPTED", "FINANCE_APPROVED", 1)
+			default:
+				body = validDecisionBody
+			}
+		}
+		for _, browser := range []bool{false, true} {
+			actual := httptest.NewRequest(method, target, strings.NewReader(body))
+			size := 32
+			if browser {
+				size = 68
+				actual.Header.Set("Origin", origin)
+			}
+			actual.Header.Set("Authorization", "Bearer "+base64.RawURLEncoding.EncodeToString(make([]byte, size)))
+			if body != "" {
+				actual.Header.Set("Content-Type", "application/json")
+			}
+			result := httptest.NewRecorder()
+			h.ServeHTTP(result, actual)
+			if result.Code != http.StatusBadRequest || strings.TrimSpace(result.Body.String()) != "{\"error\":\"INVALID_REQUEST\"}" {
+				t.Errorf("actual target=%q browser=%t status=%d body=%s", target, browser, result.Code, result.Body.String())
+			}
+		}
+	}
+	cursor := makeHistoryCursor(fundingTransaction{FundingID: "funding-0001", PostedAt: time.Date(2026, 11, 20, 1, 2, 3, 123456000, time.UTC)})
+	for _, route := range []struct {
+		role         int
+		method, path string
+		history      bool
+	}{
+		{0, "GET", "/v1/wallets/me", false},
+		{0, "GET", "/v1/wallets/me/transactions", true},
+		{0, "GET", "/v1/wallets/me/order-payment-allocations/checkout-0001", false},
+		{1, "GET", "/v1/captains/me/personal-funding", false},
+		{1, "GET", "/v1/captains/me/personal-funding/transactions", true},
+		{2, "GET", "/v1/merchants/stores/store-a/commercial-agreement", false},
+		{2, "POST", merchantDecisionPath, false},
+		{3, "GET", "/v1/operators/stores/store-a/commercial-agreement", false},
+		{3, "POST", proposalPath, false},
+		{3, "POST", financeDecisionPath, false},
+	} {
+		t.Run(route.method+" "+route.path, func(t *testing.T) {
+			for _, query := range []string{"", "?", "?actorId=foreign", "?cursor=" + cursor, "?cursor=" + cursor + "&cursor=" + cursor, "?%63ursor=" + cursor, "?cursor=" + cursor + "&actorId=foreign"} {
+				valid := query == "" || (route.history && query == "?cursor="+cursor)
+				r := httptest.NewRequest(http.MethodOptions, route.path+query, nil)
+				r.Header.Set("Origin", origins[route.role])
+				r.Header.Set("Access-Control-Request-Method", route.method)
+				r.Header.Set("Access-Control-Request-Headers", "authorization")
+				rec := httptest.NewRecorder()
+				h.ServeHTTP(rec, r)
+				want, allow := 403, ""
+				if valid {
+					want, allow = 204, origins[route.role]
+				}
+				if rec.Code != want || rec.Header().Get("Access-Control-Allow-Origin") != allow {
+					t.Errorf("preflight query=%q status=%d want=%d origin=%q", query, rec.Code, want, rec.Header().Get("Access-Control-Allow-Origin"))
+				}
+				if !valid {
+					assertRefused(t, route.method, route.path+query, origins[route.role])
+				}
+			}
+		})
+	}
+	for _, route := range []struct {
+		role         int
+		method, path string
+	}{
+		{0, "GET", "/v1/wallets/me/order-payment-allocations/short"},
+		{2, "GET", "/v1/merchants/stores/STORE-A/commercial-agreement"},
+		{2, "POST", "/v1/merchants/stores/STORE-A/commercial-agreement/decisions"},
+		{3, "GET", "/v1/operators/stores/STORE-A/commercial-agreement"},
+		{3, "POST", "/v1/operators/stores/STORE-A/commercial-agreement/decisions"},
+		{3, "POST", "/v1/operators/stores/STORE-A/commercial-agreement/proposals"},
+	} {
+		t.Run("target "+route.path, func(t *testing.T) {
+			r := httptest.NewRequest(http.MethodOptions, route.path, nil)
+			r.Header.Set("Origin", origins[route.role])
+			r.Header.Set("Access-Control-Request-Method", route.method)
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, r)
+			if rec.Code != 403 || rec.Header().Get("Access-Control-Allow-Origin") != "" {
+				t.Errorf("invalid resource preflight: %d", rec.Code)
+			}
+			assertRefused(t, route.method, route.path, origins[route.role])
+		})
+	}
+	if peerCalls.Load() != 0 {
+		t.Fatalf("preflight or invalid target reached an owner: %d", peerCalls.Load())
+	}
+}
+
 func TestNativeRegistrationOwnsBrowserRouteScope(t *testing.T) {
 	const origin = "http://customer.bthwani.localhost:8081"
 	routes := newWalletRoutes()
@@ -463,7 +587,7 @@ func TestNativeRegistrationOwnsBrowserRouteScope(t *testing.T) {
 	// Synthetic handlers test native matching and browser metadata, not
 	// Identity permission or any financial effect.
 	routes.HandleFunc("GET /v1/native-only", fixture)
-	routes.mountBrowser("GET /v1/scoped/{id}", browserCustomer, fixture)
+	routes.mountBrowser("GET /v1/scoped/{id}", browserCustomer, walletTargetPlain, func(w http.ResponseWriter, r *http.Request, _ *historyCursor) { fixture(w, r) })
 	origins, err := parseBrowserOrigins(origin)
 	if err != nil {
 		t.Fatal(err)

@@ -52,7 +52,7 @@ func decodeAgreementProposal(w http.ResponseWriter, r *http.Request) (AgreementP
 	})
 }
 
-func agreementProposalHandler(execute agreementProposalExecutor) http.HandlerFunc {
+func agreementProposalHandler(execute agreementProposalExecutor) walletOperationHandler {
 	return agreementCommandHandler("PROPOSAL_CONFLICT", "PROPOSAL_UNCONFIRMED", decodeAgreementProposal,
 		func(ctx context.Context, token string, input AgreementProposal) (agreementProposalHTTPReceipt, error) {
 			if execute == nil {

@@ -31,22 +31,22 @@ type agreementDecisionReceipt struct {
 type agreementDecisionExecutor func(context.Context, string, AgreementDecision) (string, error)
 
 func mountAgreementCommandRoutes(mux *walletRoutes, merchant, finance agreementDecisionExecutor, propose agreementProposalExecutor) {
-	mux.mountBrowser("POST /v1/merchants/stores/{storeID}/commercial-agreement/decisions", browserMerchant, agreementDecisionHandler(merchantStage, merchant))
-	mux.mountBrowser("POST /v1/operators/stores/{storeID}/commercial-agreement/decisions", browserOperator, agreementDecisionHandler(financeStage, finance))
-	mux.mountBrowser("POST /v1/operators/stores/{storeID}/commercial-agreement/proposals", browserOperator, agreementProposalHandler(propose))
+	mux.mountBrowser("POST /v1/merchants/stores/{storeID}/commercial-agreement/decisions", browserMerchant, walletTargetStore, agreementDecisionHandler(merchantStage, merchant))
+	mux.mountBrowser("POST /v1/operators/stores/{storeID}/commercial-agreement/decisions", browserOperator, walletTargetStore, agreementDecisionHandler(financeStage, finance))
+	mux.mountBrowser("POST /v1/operators/stores/{storeID}/commercial-agreement/proposals", browserOperator, walletTargetStore, agreementProposalHandler(propose))
 }
 
 // Admit one complete bounded JSON document before invoking either command
 // owner. Chunked/HTTP2 framing is supported, but not contradictory metadata
 // or an uncontracted trailer (including one discovered only at EOF).
 func decodeAgreementCommandBody(w http.ResponseWriter, r *http.Request, input any) bool {
-	if !admitsWalletEnvelope(r, false) || !admitsJSONMedia(r.Header.Values("Content-Type")) ||
+	if !admitsWalletEnvelope(r) || !admitsJSONMedia(r.Header.Values("Content-Type")) ||
 		r.Body == nil || r.ContentLength < -1 || r.ContentLength == 0 || r.ContentLength > agreementCommandMaxBody ||
 		(len(r.TransferEncoding) != 0 && (len(r.TransferEncoding) != 1 || r.TransferEncoding[0] != "chunked" || r.ContentLength != -1)) {
 		return false
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, agreementCommandMaxBody))
-	if err != nil || len(body) == 0 || (r.ContentLength >= 0 && int64(len(body)) != r.ContentLength) || !admitsWalletEnvelope(r, false) {
+	if err != nil || len(body) == 0 || (r.ContentLength >= 0 && int64(len(body)) != r.ContentLength) || !admitsWalletEnvelope(r) {
 		return false
 	}
 	return json.Unmarshal(body, input, json.RejectUnknownMembers(true)) == nil
@@ -63,7 +63,7 @@ func decodeAgreementDecision(w http.ResponseWriter, r *http.Request, stage decis
 	return d, validAgreementDecision(d, stage)
 }
 
-func agreementDecisionHandler(stage decisionStage, execute agreementDecisionExecutor) http.HandlerFunc {
+func agreementDecisionHandler(stage decisionStage, execute agreementDecisionExecutor) walletOperationHandler {
 	return agreementCommandHandler("DECISION_CONFLICT", "DECISION_UNCONFIRMED",
 		func(w http.ResponseWriter, r *http.Request) (AgreementDecision, bool) {
 			return decodeAgreementDecision(w, r, stage)
@@ -86,12 +86,8 @@ func agreementDecisionHandler(stage decisionStage, execute agreementDecisionExec
 
 func agreementCommandHandler[I, R any](conflict, unconfirmed string,
 	decode func(http.ResponseWriter, *http.Request) (I, bool),
-	execute func(context.Context, string, I) (R, error)) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if !storeIDRule.MatchString(r.PathValue("storeID")) {
-			failure(w, http.StatusBadRequest, "INVALID_REQUEST")
-			return
-		}
+	execute func(context.Context, string, I) (R, error)) walletOperationHandler {
+	return func(w http.ResponseWriter, r *http.Request, _ *historyCursor) {
 		if r.Method != http.MethodPost {
 			w.Header().Set("Allow", "POST")
 			failure(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED")

@@ -1625,7 +1625,7 @@ func TestAllAuthorizedReadsUseEarliestSessionDeadline(t *testing.T) {
 			req := httptest.NewRequest(http.MethodGet, "/v1/wallets/me", nil).WithContext(parent)
 			req.Header.Set("Authorization", token)
 			rec := httptest.NewRecorder()
-			serveAuthorizedRead(rec, req, verify, read, false)
+			serveAuthorizedRead(rec, req, verify, read)
 			if rec.Code != tc.want || calls != tc.verifies || reads != tc.reads ||
 				strings.Contains(rec.Body.String(), "privateFact") != (tc.want == 200) {
 				t.Fatalf("status=%d reads=%d observations=%d body=%s", rec.Code, reads, calls, rec.Body.String())

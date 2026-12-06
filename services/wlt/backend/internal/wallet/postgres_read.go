@@ -109,7 +109,7 @@ func NewHandler(db *sql.DB, identityOrigin, dshOrigin string, containerMode bool
 			failure(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED")
 			return
 		}
-		if !admitWalletRead(r, false) {
+		if _, valid := walletTargetPlain.admit(r); !valid || !admitWalletRead(r) {
 			failure(w, http.StatusBadRequest, "INVALID_REQUEST")
 			return
 		}

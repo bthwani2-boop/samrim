@@ -1,6 +1,7 @@
 package wallet
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/url"
@@ -67,8 +68,49 @@ func parseBrowserOrigins(raw string) (map[string]browserOriginRole, error) {
 	return origins, nil
 }
 
-// walletRoutes keeps role metadata at native route registration. ServeMux
-// alone matches and dispatches requests; the role map is not another router.
+// walletTarget owns the target representation of a registered operation.
+// A history cursor cannot select another actor; all other operations reject
+// query input. Dynamic resource values come from native ServeMux matching.
+type walletTarget uint8
+
+const (
+	walletTargetPlain walletTarget = iota + 1
+	walletTargetHistory
+	walletTargetStore
+	walletTargetCheckout
+)
+
+func (target walletTarget) admit(r *http.Request) (*historyCursor, bool) {
+	if r.URL.ForceQuery || r.URL.Fragment != "" {
+		return nil, false
+	}
+	switch target {
+	case walletTargetHistory:
+		cursor, err := parseHistoryCursor(r.URL.RawQuery)
+		return cursor, err == nil
+	case walletTargetPlain:
+	case walletTargetStore:
+		if !storeIDRule.MatchString(r.PathValue("storeID")) {
+			return nil, false
+		}
+	case walletTargetCheckout:
+		if !financialIDPattern.MatchString(r.PathValue("checkoutID")) {
+			return nil, false
+		}
+	default:
+		return nil, false
+	}
+	return nil, r.URL.RawQuery == ""
+}
+
+type walletOperationHandler func(http.ResponseWriter, *http.Request, *historyCursor)
+
+// Only walletTransport can establish this request-local preflight evidence.
+// It is never accepted from a client header or used as owner authority.
+type walletPreflightKey struct{}
+
+// walletRoutes keeps role metadata and target admission at native registration.
+// ServeMux alone matches and dispatches, including the preflight target probe.
 type walletRoutes struct {
 	*http.ServeMux
 	browserRoles map[string]browserOriginRole
@@ -78,8 +120,28 @@ func newWalletRoutes() *walletRoutes {
 	return &walletRoutes{ServeMux: http.NewServeMux(), browserRoles: make(map[string]browserOriginRole)}
 }
 
-func (routes *walletRoutes) mountBrowser(pattern string, role browserOriginRole, handler http.HandlerFunc) {
-	routes.HandleFunc(pattern, handler)
+func (routes *walletRoutes) mountBrowser(pattern string, role browserOriginRole, target walletTarget, handler walletOperationHandler) {
+	routes.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+		origin, preflight := r.Context().Value(walletPreflightKey{}).(string)
+		cursor, valid := target.admit(r)
+		if preflight {
+			if !valid {
+				failure(w, http.StatusForbidden, "FORBIDDEN")
+				return
+			}
+			w.Header().Set("Access-Control-Allow-Origin", origin)
+			w.Header().Set("Access-Control-Allow-Methods", r.Method)
+			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Cache-Control, Content-Type")
+			w.Header().Set("Cache-Control", "no-store")
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		if !valid {
+			failure(w, http.StatusBadRequest, "INVALID_REQUEST")
+			return
+		}
+		handler(w, r, cursor)
+	})
 	routes.browserRoles[pattern] = role
 }
 
@@ -103,7 +165,7 @@ const browserVary = "Origin, Access-Control-Request-Method, Access-Control-Reque
 func admittedPreflight(r *http.Request) (string, bool) {
 	methods := r.Header.Values("Access-Control-Request-Method")
 	if len(methods) != 1 ||
-		len(r.Header.Values("Authorization")) != 0 || !admitWalletRead(r, methods[0] == http.MethodGet) {
+		len(r.Header.Values("Authorization")) != 0 || !admitWalletRead(r) {
 		return "", false
 	}
 	seen := map[string]bool{}
@@ -150,11 +212,12 @@ func walletTransport(mux *walletRoutes, origins map[string]browserOriginRole) ht
 					failure(w, http.StatusForbidden, "FORBIDDEN")
 					return
 				}
-				w.Header().Set("Access-Control-Allow-Origin", source[0])
-				w.Header().Set("Access-Control-Allow-Methods", method)
-				w.Header().Set("Access-Control-Allow-Headers", "Authorization, Cache-Control, Content-Type")
-				w.Header().Set("Cache-Control", "no-store")
-				w.WriteHeader(http.StatusNoContent)
+				// Use the original registered operation to resolve path values and
+				// admit the exact target. Its preflight branch terminates before
+				// any authentication, owner read or financial effect.
+				probe := r.Clone(context.WithValue(r.Context(), walletPreflightKey{}, source[0]))
+				probe.Method = method
+				mux.ServeHTTP(w, probe)
 				return
 			}
 			if mux.browserRoles[mountedPattern(mux.ServeMux, r, r.Method)] != role {
