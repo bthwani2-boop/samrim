@@ -164,13 +164,13 @@ func (h *interestHTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 	}
 	route, ok := resolveInterestRoute(r.URL.Path)
 	if !ok {
-		reply(w, http.StatusNotFound, map[string]string{"error": "NOT_FOUND"})
+		jsonwire.WriteJSON(w, http.StatusNotFound, map[string]string{"error": "NOT_FOUND"}, jsonwire.ErrorResponse)
 		return
 	}
 	isSubmit, isList, expected := route.submit, route.list, route.method
 	w.Header().Set("Allow", expected)
 	if r.Method != expected {
-		reply(w, http.StatusMethodNotAllowed, map[string]string{"error": "METHOD_NOT_ALLOWED"})
+		jsonwire.WriteJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "METHOD_NOT_ALLOWED"}, jsonwire.ErrorResponse)
 		return
 	}
 	if (!isList && (r.URL.RawQuery != "" || r.URL.ForceQuery)) || (isList && !jsonwire.ReadEmpty(r)) {
@@ -181,7 +181,7 @@ func (h *interestHTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 	defer cancel()
 	if isSubmit {
 		if !h.limiter.allow(r.RemoteAddr) {
-			reply(w, http.StatusTooManyRequests, map[string]string{"error": "RATE_LIMITED"})
+			jsonwire.WriteJSON(w, http.StatusTooManyRequests, map[string]string{"error": "RATE_LIMITED"}, jsonwire.ErrorResponse)
 			return
 		}
 		var in InterestSubmission
@@ -196,7 +196,7 @@ func (h *interestHTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 		}
 		// Identical acknowledgment for new and duplicate phone numbers. No
 		// status, applicant ID, approval or account is returned.
-		reply(w, http.StatusAccepted, map[string]bool{"received": true})
+		jsonwire.WriteJSON(w, http.StatusAccepted, map[string]bool{"received": true}, jsonwire.ErrorResponse)
 		return
 	}
 	if !browseraccess.NativeOrAdmitted(r) || len(r.Header.Values("Cookie")) != 0 {
@@ -228,7 +228,7 @@ func (h *interestHTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 			errorReply(w, err)
 			return
 		}
-		reply(w, http.StatusOK, page)
+		jsonwire.WriteJSON(w, http.StatusOK, page, jsonwire.ErrorResponse)
 		return
 	}
 	id := route.contactID
@@ -248,5 +248,5 @@ func (h *interestHTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 		errorReply(w, err)
 		return
 	}
-	reply(w, http.StatusOK, item)
+	jsonwire.WriteJSON(w, http.StatusOK, item, jsonwire.ErrorResponse)
 }

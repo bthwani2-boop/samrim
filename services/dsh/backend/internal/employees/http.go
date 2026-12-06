@@ -3,7 +3,6 @@ package employees
 import (
 	"context"
 	"database/sql"
-	json "encoding/json/v2"
 	"errors"
 	"net/http"
 	"net/url"
@@ -240,7 +239,7 @@ func (a employeeAccess) completeRead(w http.ResponseWriter, r *http.Request, res
 		failure(w, employeeNotFound)
 		return
 	}
-	reply(w, http.StatusOK, result)
+	jsonwire.WriteJSON(w, http.StatusOK, result, jsonwire.EmployeeResponse)
 }
 
 // Native JSON v2 rejects duplicate and case-variant names, unknown members,
@@ -278,7 +277,7 @@ func (a employeeAccess) register(w http.ResponseWriter, r *http.Request) {
 			failure(w, registrationUnconfirmed)
 			return
 		}
-		reply(w, http.StatusOK, map[string]string{"id": id})
+		jsonwire.WriteJSON(w, http.StatusOK, map[string]string{"id": id}, jsonwire.EmployeeResponse)
 	}
 }
 
@@ -349,21 +348,5 @@ func failure(w http.ResponseWriter, code failureCode) {
 	default:
 		code = ownerUnavailable
 	}
-	reply(w, status, map[string]failureCode{"code": code})
-}
-
-func reply(w http.ResponseWriter, status int, body any) {
-	data, err := json.Marshal(body)
-	if err != nil {
-		status = http.StatusServiceUnavailable
-		data = []byte("{\"code\":\"EMPLOYEE_OWNER_UNAVAILABLE\"}")
-	}
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Content-Type", "application/json")
-	if status == http.StatusUnauthorized {
-		w.Header().Set("WWW-Authenticate", "Bearer realm=\"dsh\"")
-	}
-	w.WriteHeader(status)
-	_, _ = w.Write(data)
+	jsonwire.WriteJSON(w, status, map[string]failureCode{"code": code}, jsonwire.EmployeeResponse)
 }

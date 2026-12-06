@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -63,7 +64,7 @@ func (s *Server) estimateOffer(ctx context.Context, w http.ResponseWriter, r *ht
 		errorJSON(w, http.StatusConflict, "INSUFFICIENT_AVAILABLE_QUANTITY")
 		return
 	}
-	jsonResponse(w, http.StatusOK, result)
+	jsonwire.WriteJSON(w, http.StatusOK, result, jsonwire.ErrorResponse)
 }
 
 func publicOfferReadError(w http.ResponseWriter, err error) {

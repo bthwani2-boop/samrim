@@ -2,7 +2,6 @@ package captainstanding
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -24,12 +23,6 @@ type HTTPHandler struct{ service *Service }
 
 func NewHTTPHandler(s *Service) http.Handler { return &HTTPHandler{service: s} }
 
-func reply(w http.ResponseWriter, status int, body any) {
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(body)
-}
-
 func errorReply(w http.ResponseWriter, err error) {
 	code, status := "OWNER_UNAVAILABLE", http.StatusServiceUnavailable
 	switch {
@@ -49,7 +42,7 @@ func errorReply(w http.ResponseWriter, err error) {
 	case errors.Is(err, ErrVersionConflict):
 		code, status = "CAPTAIN_STANDING_VERSION_CONFLICT", http.StatusConflict
 	}
-	reply(w, status, map[string]string{"error": code})
+	jsonwire.WriteJSON(w, status, map[string]string{"error": code}, jsonwire.ErrorResponse)
 }
 
 // standingRoute is the authoritative admission decision for both the HTTP
@@ -106,7 +99,7 @@ func (h *HTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	route, ok := resolveStandingRoute(r.URL.Path, r.Method)
 	if !ok {
-		reply(w, http.StatusNotFound, map[string]string{"error": "NOT_FOUND"})
+		jsonwire.WriteJSON(w, http.StatusNotFound, map[string]string{"error": "NOT_FOUND"}, jsonwire.ErrorResponse)
 		return
 	}
 	expectedMethod, role, operatorID, operatorList := route.method, route.role, route.operatorID, route.operatorList
@@ -118,7 +111,7 @@ func (h *HTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Allow", "GET, PATCH")
 	}
 	if r.Method != expectedMethod {
-		reply(w, http.StatusMethodNotAllowed, map[string]string{"error": "METHOD_NOT_ALLOWED"})
+		jsonwire.WriteJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "METHOD_NOT_ALLOWED"}, jsonwire.ErrorResponse)
 		return
 	}
 	if (!operatorList && (r.URL.RawQuery != "" || r.URL.ForceQuery)) || (r.Method != http.MethodPatch && !jsonwire.ReadEmpty(r)) {
@@ -160,7 +153,7 @@ func (h *HTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			errorReply(w, err)
 			return
 		}
-		reply(w, http.StatusOK, page)
+		jsonwire.WriteJSON(w, http.StatusOK, page, jsonwire.ErrorResponse)
 		return
 	}
 	var standing Standing
@@ -196,5 +189,5 @@ func (h *HTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		errorReply(w, err)
 		return
 	}
-	reply(w, http.StatusOK, standing)
+	jsonwire.WriteJSON(w, http.StatusOK, standing, jsonwire.ErrorResponse)
 }

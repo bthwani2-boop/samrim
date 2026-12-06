@@ -2,7 +2,6 @@ package notifications
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"net/url"
@@ -54,17 +53,11 @@ func (h *Handler) AllowsMethod(r *http.Request, method string) bool {
 	return h.available() && r.URL.RawPath == "" && expected != "" && method == expected
 }
 
-func notificationReply(w http.ResponseWriter, status int, v any) {
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(v)
-}
-
 func fail(w http.ResponseWriter, status int, code string) {
 	if status == http.StatusUnauthorized {
 		w.Header().Set("WWW-Authenticate", `Bearer realm="dsh"`)
 	}
-	notificationReply(w, status, map[string]string{"error": code})
+	jsonwire.WriteJSON(w, status, map[string]string{"error": code}, jsonwire.ErrorResponse)
 }
 
 func actorFor(ctx context.Context, resolve func(context.Context, string) (identityaccess.VerifiedActor, error), bearer string) (identityaccess.VerifiedActor, error) {
@@ -236,5 +229,5 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	notificationReply(w, http.StatusOK, value)
+	jsonwire.WriteJSON(w, http.StatusOK, value, jsonwire.ErrorResponse)
 }

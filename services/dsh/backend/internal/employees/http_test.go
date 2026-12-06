@@ -3,6 +3,7 @@ package employees
 import (
 	"context"
 	"errors"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -224,7 +225,7 @@ func TestEmployeeFailureResponseContract(t *testing.T) {
 		})
 	}
 	w := httptest.NewRecorder()
-	reply(w, http.StatusOK, make(chan int))
+	jsonwire.WriteJSON(w, http.StatusOK, make(chan int), jsonwire.EmployeeResponse)
 	if w.Code != 503 || w.Body.String() != "{\"code\":\"EMPLOYEE_OWNER_UNAVAILABLE\"}" ||
 		w.Header().Get("Cache-Control") != "no-store" || w.Header().Get("WWW-Authenticate") != "" {
 		t.Fatalf("failed serialization=%d %v %s", w.Code, w.Header(), w.Body)

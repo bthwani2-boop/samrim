@@ -3,6 +3,7 @@ package discovery
 import (
 	"context"
 	"database/sql"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
 	"net/http"
 	"net/url"
 
@@ -62,7 +63,7 @@ func (s *Server) listCities(ctx context.Context, w http.ResponseWriter, r *http.
 		result.Items = items[:limit]
 		result.NextCursor = makeCursor(pageCursor{Kind: "cities", Scope: scope, After: items[limit-1], Revision: rev})
 	}
-	jsonResponse(w, 200, result)
+	jsonwire.WriteJSON(w, 200, result, jsonwire.ErrorResponse)
 }
 
 func (s *Server) readActiveCities(ctx context.Context, tx *sql.Tx, after string, limit int) ([]string, error) {

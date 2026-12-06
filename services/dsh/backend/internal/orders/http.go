@@ -3,7 +3,6 @@ package orders
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -66,8 +65,7 @@ func orderReadFailure(w http.ResponseWriter, status int, code string) {
 	if status == http.StatusUnauthorized {
 		w.Header().Set("WWW-Authenticate", `Bearer realm="dsh"`)
 	}
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(map[string]string{"error": code})
+	jsonwire.WriteJSON(w, status, map[string]string{"error": code}, jsonwire.PlainErrorResponse)
 }
 
 func admitOrderIdentityResult(ctx context.Context, w http.ResponseWriter, err error) bool {
@@ -249,7 +247,7 @@ func newOrderReadHandler(db *sql.DB, schema string, identity sessionResolver, ki
 			orderReadFailure(w, http.StatusServiceUnavailable, "OWNER_UNAVAILABLE")
 			return
 		}
-		_ = json.NewEncoder(w).Encode(value)
+		jsonwire.WriteJSON(w, http.StatusOK, value, jsonwire.PlainErrorResponse)
 	})
 }
 

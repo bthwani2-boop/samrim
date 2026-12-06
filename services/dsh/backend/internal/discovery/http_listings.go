@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
 	"net/http"
 	"net/url"
 	"strings"
@@ -96,7 +97,7 @@ func (s *Server) listVerticals(ctx context.Context, w http.ResponseWriter, r *ht
 		result.Items = items[:limit]
 		result.NextCursor = makeCursor(pageCursor{Kind: "verticals", Scope: city, After: items[limit-1].ID, Revision: rev})
 	}
-	jsonResponse(w, 200, result)
+	jsonwire.WriteJSON(w, 200, result, jsonwire.ErrorResponse)
 }
 
 // Public list endpoints accept only their documented, single-valued query
@@ -204,7 +205,7 @@ func (s *Server) listStores(ctx context.Context, w http.ResponseWriter, r *http.
 		result.Items = items[:limit]
 		result.NextCursor = makeCursor(pageCursor{Kind: "stores", Scope: scope, After: items[limit-1].ID, Revision: rev})
 	}
-	jsonResponse(w, 200, result)
+	jsonwire.WriteJSON(w, 200, result, jsonwire.ErrorResponse)
 }
 
 // PostgreSQL translate maps the first four characters to bare Alef and drops

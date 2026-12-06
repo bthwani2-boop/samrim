@@ -267,6 +267,6 @@ func (a employeeAccess) changeProfile(w http.ResponseWriter, r *http.Request) {
 			failure(w, profileUnconfirmed)
 			return
 		}
-		reply(w, http.StatusOK, event)
+		jsonwire.WriteJSON(w, http.StatusOK, event, jsonwire.EmployeeResponse)
 	}
 }

@@ -3,6 +3,7 @@ package discovery
 import (
 	"context"
 	"database/sql"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
 	"net/http"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
@@ -60,7 +61,7 @@ func (s *Server) storeDetail(ctx context.Context, w http.ResponseWriter, id stri
 		publicOfferReadError(w, err)
 		return
 	}
-	jsonResponse(w, 200, detail)
+	jsonwire.WriteJSON(w, 200, detail, jsonwire.ErrorResponse)
 }
 
 func (s *Server) visibleOffersFromSQL() string {
@@ -109,7 +110,7 @@ func (s *Server) offerDetail(ctx context.Context, w http.ResponseWriter, storeID
 		publicOfferReadError(w, err)
 		return
 	}
-	jsonResponse(w, http.StatusOK, offer)
+	jsonwire.WriteJSON(w, http.StatusOK, offer, jsonwire.ErrorResponse)
 }
 
 type marketplaceOffer struct {
@@ -241,12 +242,12 @@ func writeOfferPage(w http.ResponseWriter, sel offerListSelection, items []marke
 		next = makeCursor(pageCursor{Kind: sel.kind, Scope: sel.scope, After: items[sel.limit-1].Offer.ID, Revision: rev})
 	}
 	if sel.marketplace {
-		jsonResponse(w, 200, page[marketplaceOffer]{Items: items, Revision: rev, NextCursor: next})
+		jsonwire.WriteJSON(w, 200, page[marketplaceOffer]{Items: items, Revision: rev, NextCursor: next}, jsonwire.ErrorResponse)
 		return
 	}
 	offers := make([]publicOffer, 0, len(items))
 	for _, hit := range items {
 		offers = append(offers, hit.Offer)
 	}
-	jsonResponse(w, 200, page[publicOffer]{Items: offers, Revision: rev, NextCursor: next})
+	jsonwire.WriteJSON(w, 200, page[publicOffer]{Items: offers, Revision: rev, NextCursor: next}, jsonwire.ErrorResponse)
 }

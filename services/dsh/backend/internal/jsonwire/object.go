@@ -43,9 +43,62 @@ func DecodeObject(w http.ResponseWriter, r *http.Request, limit int64, target an
 	return nil
 }
 
-func WriteJSON(w http.ResponseWriter, code int, v any) {
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+// ResponseProfile describes the existing DSH wire representations, not
+// business outcomes. The Store contract is the original default. The other
+// profiles preserve each admitted error envelope, media type, and JSON bytes.
+type ResponseProfile uint8
+
+const (
+	StoreResponse ResponseProfile = iota
+	ErrorResponse
+	PlainErrorResponse
+	EmployeeResponse
+)
+
+// WriteJSON is the only JSON response encoder. Encode before committing any
+// status or body; serialization failure is an unavailable/unknown response,
+// not a success or a claim that an owner transaction rolled back.
+func WriteJSON(w http.ResponseWriter, status int, value any, profiles ...ResponseProfile) {
+	profile := StoreResponse
+	if len(profiles) == 1 {
+		profile = profiles[0]
+	}
+	media := "application/json; charset=utf-8"
+	fallback := `{"code":"STORE_OWNER_UNAVAILABLE"}`
+	switch profile {
+	case ErrorResponse:
+		fallback = `{"error":"OWNER_UNAVAILABLE"}`
+	case PlainErrorResponse:
+		media = "application/json"
+		fallback = `{"error":"OWNER_UNAVAILABLE"}`
+	case EmployeeResponse:
+		media = "application/json"
+		fallback = `{"code":"EMPLOYEE_OWNER_UNAVAILABLE"}`
+	}
+	var data []byte
+	var err error
+	if len(profiles) > 1 || profile > EmployeeResponse {
+		err = errors.New("invalid response profile")
+	} else if profile == EmployeeResponse {
+		// The Employee contract already uses native JSON v2 compact bytes.
+		data, err = jsonv2.Marshal(value)
+	} else {
+		data, err = json.Marshal(value)
+	}
+	if err != nil {
+		status = http.StatusServiceUnavailable
+		data = []byte(fallback)
+		w.Header().Del("WWW-Authenticate")
+	}
+	w.Header().Set("Content-Type", media)
+	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.WriteHeader(code)
-	_ = json.NewEncoder(w).Encode(v)
+	if status == http.StatusUnauthorized {
+		w.Header().Set("WWW-Authenticate", `Bearer realm="dsh"`)
+	}
+	if profile != EmployeeResponse {
+		data = append(data, '\n')
+	}
+	w.WriteHeader(status)
+	_, _ = w.Write(data)
 }

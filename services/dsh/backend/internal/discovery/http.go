@@ -337,18 +337,11 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 		errorJSON(w, http.StatusServiceUnavailable, "OWNER_UNAVAILABLE")
 		return
 	}
-	jsonResponse(w, http.StatusOK, map[string]string{"service": "dsh", "status": "ok"})
+	jsonwire.WriteJSON(w, http.StatusOK, map[string]string{"service": "dsh", "status": "ok"}, jsonwire.ErrorResponse)
 }
 
-func jsonResponse(w http.ResponseWriter, status int, value any) {
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(value)
-}
 func errorJSON(w http.ResponseWriter, status int, code string) {
-	jsonResponse(w, status, map[string]string{"error": code})
+	jsonwire.WriteJSON(w, status, map[string]string{"error": code}, jsonwire.ErrorResponse)
 }
 func limitParam(r *http.Request) (int, bool) {
 	values, present := r.URL.Query()["limit"]
