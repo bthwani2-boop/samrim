@@ -5,6 +5,11 @@ import { DshPublicError } from "./owner-error.ts";
 /** Default direct browser origin for isolated development; SDK admission remains independent. */
 export const dshDevelopmentBrowserOrigin = "http://dsh.bthwani.localhost:3212";
 
+/** Resolve an explicit browser build setting; dispatch separately admits the destination. */
+export function resolveDshBrowserOrigin(configured: string | undefined): string {
+  return configured === undefined ? dshDevelopmentBrowserOrigin : configured;
+}
+
 export function browserDshOriginAdmitted(origin: unknown): origin is string {
   return parseExplicitHttpOrigin(origin)?.hostname === "dsh.bthwani.localhost";
 }

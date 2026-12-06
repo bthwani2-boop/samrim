@@ -6,6 +6,11 @@ import { IdentityClientError, type Method } from "./owner-response.ts";
 /** Default direct browser origin for isolated development; SDK admission remains independent. */
 export const identityDevelopmentBrowserOrigin = "http://identity.bthwani.localhost:3211";
 
+/** Resolve an explicit browser build setting; dispatch separately admits the destination. */
+export function resolveIdentityBrowserOrigin(configured: string | undefined): string {
+  return configured === undefined ? identityDevelopmentBrowserOrigin : configured;
+}
+
 export type BrowserOwnerOperation = keyof typeof browserOwnerOperations;
 export function browserOwnerOperationAdmits(value: unknown, role: IdentityRole): boolean {
   if (typeof value !== "string" || !Object.hasOwn(browserOwnerOperations, value)) return false;

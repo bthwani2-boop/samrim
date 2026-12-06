@@ -1,5 +1,5 @@
-import { dshDevelopmentBrowserOrigin, isolatedNativeDshOrigin } from "@bthwani/dsh";
-import { identityDevelopmentBrowserOrigin, isolatedIdentityStorageOrigin } from "@bthwani/identity";
+import { resolveDshBrowserOrigin, isolatedNativeDshOrigin } from "@bthwani/dsh";
+import { resolveIdentityBrowserOrigin, isolatedIdentityStorageOrigin } from "@bthwani/identity";
 import { isolatedNativeWltOrigin, resolveWltBrowserOrigin } from "@bthwani/wlt";
 
 type OwnerConfiguration = Readonly<{
@@ -23,10 +23,10 @@ export function captainOwnerConfiguration(platform: "web", development?: boolean
 export function captainOwnerConfiguration(platform: string, development?: boolean): OwnerConfiguration;
 export function captainOwnerConfiguration(platform: string, development = false): OwnerConfiguration {
   if (platform === "web") {
-    const dshOrigin = process.env.EXPO_PUBLIC_BTHWANI_BROWSER_DSH_ORIGIN ?? dshDevelopmentBrowserOrigin;
+    const dshOrigin = resolveDshBrowserOrigin(process.env.EXPO_PUBLIC_BTHWANI_BROWSER_DSH_ORIGIN);
     return Object.freeze({
       platform,
-      identityOrigin: process.env.EXPO_PUBLIC_BTHWANI_BROWSER_IDENTITY_ORIGIN ?? identityDevelopmentBrowserOrigin,
+      identityOrigin: resolveIdentityBrowserOrigin(process.env.EXPO_PUBLIC_BTHWANI_BROWSER_IDENTITY_ORIGIN),
       dshOrigin,
       wltOrigin: resolveWltBrowserOrigin(process.env.EXPO_PUBLIC_BTHWANI_BROWSER_WLT_ORIGIN),
       publicDshOrigin: dshOrigin,

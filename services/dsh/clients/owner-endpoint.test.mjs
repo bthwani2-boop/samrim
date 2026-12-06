@@ -418,3 +418,11 @@ test("fixed ADB reverse topology does not depend on device classification", () =
     assert.equal(isolatedNativeDshOrigin("android", device, "http://10.0.2.2:3211", "http://10.0.2.2:3212", true), null);
   }
 });
+
+test("browser build destination defaults only when absent and never repairs explicit settings", async () => {
+  const { resolveDshBrowserOrigin } = await import("./index.ts");
+  assert.equal(resolveDshBrowserOrigin(undefined), "http://dsh.bthwani.localhost:3212");
+  for (const configured of ["", "http://dsh.bthwani.localhost:4219", "http://foreign.invalid:3219", " http://dsh.bthwani.localhost:3212", "http://dsh.bthwani.localhost:3212/path"]) {
+    assert.equal(resolveDshBrowserOrigin(configured), configured);
+  }
+});

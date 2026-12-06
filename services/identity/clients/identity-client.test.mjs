@@ -3056,3 +3056,11 @@ test("acknowledged enrollment with an expired refresh receipt cannot publish or 
   assert.equal(acknowledged, 1);
   assert.deepEqual(calls, ["GET", "POST"]);
 });
+
+test("browser build destination defaults only when absent and never repairs explicit settings", async () => {
+  const { resolveIdentityBrowserOrigin } = await import("./index.ts");
+  assert.equal(resolveIdentityBrowserOrigin(undefined), "http://identity.bthwani.localhost:3211");
+  for (const configured of ["", "http://identity.bthwani.localhost:4219", "http://foreign.invalid:3219", " http://identity.bthwani.localhost:3211", "http://identity.bthwani.localhost:3211/path"]) {
+    assert.equal(resolveIdentityBrowserOrigin(configured), configured);
+  }
+});
