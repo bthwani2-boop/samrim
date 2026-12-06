@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import { realpathSync } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 
 const script = fileURLToPath(new URL("./live-development.ps1", import.meta.url));
 
@@ -128,7 +130,7 @@ test("shared connection loop does not start app servers, browser pages or Androi
     function Start-Process { $script:unexpected+='process'; throw 'implicit application startup' }
     function Start-Forward { $script:unexpected+='forward'; throw 'unexpected forward startup' }
     function Update-ComposeSession { param($Session,$Processes,$Docker); $Session.State='ready' }
-    function Get-HttpReady { $true }
+    function Get-OwnerHealthReady { $true }
     function Invoke-RestMethod { $script:unexpected+='http'; throw 'implicit CDP navigation or Expo launch' }
     function adb.exe {
       $global:LASTEXITCODE=0
@@ -141,4 +143,34 @@ test("shared connection loop does not start app servers, browser pages or Androi
     [pscustomobject]@{calls=$script:adbCalls;unexpected=$script:unexpected}|ConvertTo-Json -Compress
   `);
   assert.deepEqual(result, {calls:["devices", "-s test-device reverse --list", "-s test-device reverse --list"],unexpected:[]});
+});
+
+test("owner health observation uses the original loopback endpoint and never follows redirects", async () => {
+  const requests = [];
+  const statuses = [200, 200, 503, 302];
+  let healthCount = 0;
+  const server = createServer((request, response) => {
+    requests.push(request.url);
+    if (request.url !== "/health") {
+      response.writeHead(200).end("unrelated listener");
+      return;
+    }
+    const status = statuses[healthCount++];
+    if (status === 302) response.writeHead(status, { Location: "/unrelated" }).end();
+    else response.writeHead(status).end();
+  });
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  try {
+    const port = server.address().port;
+    const quoted = script.replaceAll("'", "''");
+    const command = "$ErrorActionPreference='Stop'; . '" + quoted + "'; @(1..4 | ForEach-Object { Get-OwnerHealthReady " + port + " }) | ConvertTo-Json -Compress";
+    const { stdout } = await promisify(execFile)("pwsh", ["-NoProfile", "-NonInteractive", "-Command", command], { timeout: 30000 });
+    assert.deepEqual(JSON.parse(stdout), [true, true, false, false]);
+    assert.deepEqual(requests, ["/health", "/health", "/health", "/health"]);
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+  }
 });

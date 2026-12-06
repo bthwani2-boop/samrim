@@ -168,15 +168,11 @@ function Start-Forward($Ssh) {
     [pscustomobject]@{ Process = $process; ErrorRead = $process.StandardError.ReadToEndAsync() }
 }
 
-function Get-HttpReady([int]$Port, [string]$Path) {
+function Get-OwnerHealthReady([int]$Port) {
     try {
-        $response = Invoke-WebRequest -Uri "http://localhost:$Port$Path" -TimeoutSec 3 -SkipHttpErrorCheck -NoProxy
-        if ($response.StatusCode -ne 200) { return $false }
-        if ($Path -eq '/status') {
-            $content = if ($response.Content -is [byte[]]) { [Text.Encoding]::UTF8.GetString($response.Content) } else { $response.Content }
-            return $content -match 'packager-status:running'
-        }
-        return $true
+        # Observe only the admitted IPv4 listener's original health endpoint.
+        $response = Invoke-WebRequest -Uri "http://127.0.0.1:$Port/health" -TimeoutSec 3 -SkipHttpErrorCheck -NoProxy -MaximumRedirection 0
+        return ($response.StatusCode -eq 200)
     } catch { return $false }
 }
 
@@ -538,7 +534,7 @@ function Invoke-LiveConnections([switch]$Once) {
             }
             # Health is observational and does not block starting independent apps.
             foreach ($port in $apiPorts) {
-                Report-State "API $port" $(if ($forwardState -eq 'ready' -and (Get-HttpReady $port '/health')) { 'HTTP 200' } else { 'unavailable' })
+                Report-State "API $port" $(if ($forwardState -eq 'ready' -and (Get-OwnerHealthReady $port)) { 'HTTP 200' } else { 'unavailable' })
             }
             if (!$Once) { Start-Sleep -Seconds 5 }
         } while (!$Once)
