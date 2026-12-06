@@ -63,7 +63,10 @@ func admitsOwnerMethod(next http.Handler, r *http.Request, method string) bool {
 		probe.Method = method
 		handler, pattern := owner.Handler(probe)
 		if strings.HasPrefix(pattern, method+" ") {
-			return true
+			// Native method patterns do not authorize alternate spellings
+			// of ASCII owner paths. Only an explicit domain admission can
+			// admit an escaped opaque identifier.
+			return r.URL.RawPath == ""
 		}
 		if pattern == "" || pattern == "/" || strings.Contains(pattern, " ") {
 			return false
@@ -133,7 +136,7 @@ func Private(next http.Handler, origins map[string]bool) http.Handler {
 		origin := Origin(r, origins)
 		if origin == "" || len(r.Header.Values("Cookie")) != 0 || len(privateNetwork) != 0 ||
 			len(r.Header.Values("Sec-Fetch-Site")) > 1 ||
-			r.URL.RawPath != "" || r.URL.Path != path.Clean(r.URL.Path) || r.URL.ForceQuery ||
+			r.URL.Path != path.Clean(r.URL.Path) || r.URL.ForceQuery ||
 			r.URL.Fragment != "" {
 			deny()
 			return

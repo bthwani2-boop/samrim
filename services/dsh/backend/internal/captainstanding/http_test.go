@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/browseraccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/testfixture"
 )
 
@@ -329,6 +330,85 @@ func TestCaptainEmptyRequestRepresentationAcrossStanding(t *testing.T) {
 				h.ServeHTTP(w, r)
 				if w.Code != 400 || repo.changes != 0 || w.Header().Get("Cache-Control") != "no-store" {
 					t.Fatalf("representation admitted: %d %s", w.Code, w.Body)
+				}
+			})
+		}
+	}
+}
+
+func TestBrowserOperatorReviewAdmitsOwnerActorEncoding(t *testing.T) {
+	const origin = "http://localhost:13000"
+	token := base64.RawURLEncoding.EncodeToString(make([]byte, 68))
+	for _, tc := range []struct {
+		name, target, actor string
+		admitted            bool
+	}{
+		{"ASCII", operatorCaptainPrefix + "actor-a/standing", "actor-a", true},
+		{"Unicode", operatorCaptainPrefix + "%D8%B9/standing", "\u0639", true},
+		{"reserved actor character", operatorCaptainPrefix + "actor%3A17/standing", "actor:17", true},
+		{"encoded question mark", operatorCaptainPrefix + "actor%3F17/standing", "actor?17", true},
+		{"static alias", "/%761/operators/captains/actor-a/standing", "actor-a", false},
+		{"redundant escape", operatorCaptainPrefix + "%61ctor-a/standing", "actor-a", false},
+		{"suffix alias", operatorCaptainPrefix + "actor-a/st%61nding", "actor-a", false},
+		{"encoded separator", operatorCaptainPrefix + "actor%2F17/standing", "actor/17", false},
+	} {
+		for _, method := range []string{"GET", "PATCH"} {
+			t.Run(tc.name+"/"+method, func(t *testing.T) {
+				calls := 0
+				operation := "getOperatorCaptainStanding"
+				body := ""
+				if method == "PATCH" {
+					operation = "changeCaptainStandingByAuthorizedOperator"
+					body = `{"status":"APPROVED","expectedVersion":1,"operationId":"operation-123","reason":"review"}`
+				}
+				owner := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					calls++
+					if r.URL.Path != "/v1/internal/browser/owner-session" || r.Header.Get("X-Bthwani-Owner-Operation") != operation || r.Header.Get("Authorization") != "Bearer "+token {
+						t.Error("incorrect grant")
+					}
+					w.Header().Set("Content-Type", "application/json")
+					w.Header().Set("Cache-Control", "no-store")
+					fmt.Fprintf(w, `{"actorId":"operator-a","role":"operator","sessionExpiresAt":%q}`, time.Now().Add(time.Minute).UTC().Format(time.RFC3339Nano))
+				}))
+				defer owner.Close()
+				identity, err := identityaccess.NewIdentitySessionHTTP(owner.URL)
+				if err != nil {
+					t.Fatal(err)
+				}
+				repo := &fakeStandingRepository{standing: Standing{ActorID: tc.actor, Status: Pending, Version: 1}}
+				h := NewHTTPHandler(NewService(identity, repo))
+				mux := http.NewServeMux()
+				mux.Handle(operatorCaptainPrefix, h)
+				boundary := browseraccess.Private(mux, map[string]bool{origin: true})
+				pre := httptest.NewRequest("OPTIONS", tc.target, nil)
+				pre.Header.Set("Origin", origin)
+				pre.Header.Set("Access-Control-Request-Method", method)
+				pre.Header.Set("Access-Control-Request-Headers", "authorization, content-type")
+				w := httptest.NewRecorder()
+				boundary.ServeHTTP(w, pre)
+				wantPre, wantActual, wantCalls, wantChanges, wantOrigin := 403, 403, 0, 0, ""
+				if tc.admitted {
+					wantPre, wantActual, wantCalls, wantOrigin = 204, 200, 2, origin
+					if method == "PATCH" {
+						wantChanges = 1
+					}
+				}
+				if w.Code != wantPre || calls != 0 || w.Header().Get("Access-Control-Allow-Origin") != wantOrigin {
+					t.Errorf("preflight status=%d calls=%d", w.Code, calls)
+				}
+				r := httptest.NewRequest(method, tc.target, strings.NewReader(body))
+				r.Header.Set("Origin", origin)
+				r.Header.Set("Authorization", "Bearer "+token)
+				if body != "" {
+					r.Header.Set("Content-Type", "application/json")
+				}
+				w = httptest.NewRecorder()
+				boundary.ServeHTTP(w, r)
+				if w.Code != wantActual || calls != wantCalls || repo.changes != wantChanges || w.Header().Get("Access-Control-Allow-Origin") != wantOrigin {
+					t.Errorf("actual status=%d calls=%d changes=%d body=%s", w.Code, calls, repo.changes, w.Body)
+				}
+				if wantChanges != 0 && repo.lastChange.ActorID != tc.actor {
+					t.Errorf("wrong target %q", repo.lastChange.ActorID)
 				}
 			})
 		}
