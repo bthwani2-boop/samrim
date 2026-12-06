@@ -91,6 +91,12 @@ are rejected without depending on reviver source-context support. The
 numeric boundary does not change owner command semantics or prove
 Go/PostgreSQL version-domain constraints.
 
+Session, phone, permission, family and refusal evidence is captured from exact
+own enumerable JSON data fields. Scalar credential receipts and admitted
+permission commands are detached and immutable; public parser callers cannot
+change those facts by changing the original object. The original HTTP and
+owner authorization requirements remain unchanged.
+
 ## Credential and command lifecycle
 
 Role admission and re-entry use the canonical owner endpoints; a rendered

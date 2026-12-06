@@ -1,4 +1,4 @@
-import { exactJsonKeys } from "@bthwani/http-json";
+import { captureJsonRecord } from "@bthwani/http-json";
 import { identityOperations } from "./generated/identity-operations.ts";
 import { issuedSessionFrom } from "./identity-evidence.ts";
 import { IdentityClientError } from "./owner-response.ts";
@@ -19,11 +19,8 @@ export function normalizeYemeniMobile(value: unknown): string | undefined {
 }
 
 export function parseCustomerPhoneChallenge(result: unknown): string {
-  if (!result || typeof result !== "object" || Array.isArray(result)) {
-    throw new IdentityClientError(502, "OPERATION_RESULT_UNKNOWN");
-  }
-  const record = result as Record<string, unknown>;
-  if (!exactJsonKeys(record, ["ticket"]) || typeof record.ticket !== "string" || !phoneTicket.test(record.ticket)) {
+  const record = captureJsonRecord(result, ["ticket"]);
+  if (!record || typeof record.ticket !== "string" || !phoneTicket.test(record.ticket)) {
     throw new IdentityClientError(502, "OPERATION_RESULT_UNKNOWN");
   }
   return record.ticket;

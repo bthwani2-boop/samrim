@@ -1,4 +1,4 @@
-import { captureJsonRecord, exactJsonKeys } from "@bthwani/http-json";
+import { captureJsonArray, captureJsonRecord } from "@bthwani/http-json";
 import { createIdentityExpiryClock, isIdentityCredential, isIdentityOwnerGrant, isOperatorActorId, sessionExpiryMilliseconds, sessionFrom } from "./identity-evidence.ts";
 import { parseInitialOperatorOptions, parsePasskeyOptions, validAssertion, validInitialOperatorPayload } from "./operator-passkeys.ts";
 import { canonicalOperatorPermissionCommand, parseOperatorPermissionChange, parseOperatorPermissionReview } from "./operator-permissions.ts";
@@ -73,9 +73,8 @@ function issuedSession(state: BrowserSessionState, expected?: BrowserFamily): Br
 /** The grant receipt cannot extend either the owner contract's lifetime or
  * the observed access deadline. Identity still resolves the grant on use. */
 function grantFrom(value: unknown, session: BrowserIdentitySession, now: number): { grant: string; expiresAt: number } {
-  if (!value || typeof value !== "object" || Array.isArray(value)) throw invalidReply();
-  const receipt = value as Record<string, unknown>;
-  if (!exactJsonKeys(receipt, ["grant", "expiresAt"])) throw invalidReply();
+  const receipt = captureJsonRecord(value, ["grant", "expiresAt"]);
+  if (!receipt) throw invalidReply();
   const { grant } = receipt;
   const expiresAt = sessionExpiryMilliseconds(receipt.expiresAt);
   const accessExpiry = sessionExpiryMilliseconds(session.sessionExpiresAt);
@@ -129,15 +128,14 @@ export function createBrowserIdentitySession(baseUrl: string, role: IdentityRole
       const family = captureIdentityFamilyContext(expected, role);
       return serial(signal, async () => {
         const raw = await browserSessionOwnerRequest(baseUrl, role, "getBrowserOperatorAccess", signal, undefined, encodeFamilyContext(family));
-        if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw invalidReply();
-        const value = raw as Record<string, unknown>;
-        if (!exactJsonKeys(value, ["session", "familyId", "grants", "originalOperator"]) ||
-            typeof value.originalOperator !== "boolean" || !Array.isArray(value.grants) ||
-            new Set(value.grants).size !== value.grants.length ||
-            !value.grants.every(grant => identityOperatorPermissions.some(permission => permission === grant))) throw invalidReply();
+        const value = captureJsonRecord(raw, ["session", "familyId", "grants", "originalOperator"]);
+        const grants = captureJsonArray(value?.grants, identityOperatorPermissions.length);
+        if (!value || typeof value.originalOperator !== "boolean" || !grants ||
+            new Set(grants).size !== grants.length ||
+            !grants.every(grant => identityOperatorPermissions.some(permission => permission === grant))) throw invalidReply();
         const state = constrain(parseState({ enabled: true, session: value.session, familyId: value.familyId, renewalRequired: false }), family);
         if (!state.session) throw invalidReply();
-        return Object.freeze({ session: state.session, grants: Object.freeze([...value.grants] as IdentityOperatorPermission[]), originalOperator: value.originalOperator });
+        return Object.freeze({ session: state.session, grants: Object.freeze(grants as IdentityOperatorPermission[]), originalOperator: value.originalOperator });
       });
     },
     async reviewOperatorPermissions(signal: AbortSignal, expected: BrowserFamily, targetActorId: string): Promise<OperatorPermissionRevision[]> {
@@ -237,7 +235,7 @@ export function createBrowserIdentitySession(baseUrl: string, role: IdentityRole
           const operation = mode === "initial" ? "finishBrowserOperatorBootstrap" : "finishBrowserOperatorRecovery";
           const receipt = await browserSessionOwnerRequest(baseUrl, role, operation, undefined, captured);
           const field = mode === "initial" ? "registered" : "recovered";
-          if (!receipt || typeof receipt !== "object" || Array.isArray(receipt) || !exactJsonKeys(receipt as Record<string, unknown>, [field]) || (receipt as Record<string, unknown>)[field] !== true) throw invalidReply(true);
+          if (captureJsonRecord(receipt, [field])?.[field] !== true) throw invalidReply(true);
         });
       });
     },

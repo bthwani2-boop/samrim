@@ -1,4 +1,4 @@
-import { exactJsonKeys } from "@bthwani/http-json";
+import { captureJsonRecord } from "@bthwani/http-json";
 import { identityOperations } from "./generated/identity-operations.ts";
 
 export class IdentityClientError extends Error {
@@ -45,9 +45,9 @@ function refusalOperation(path: string, method: Method): IdentityOperation | und
  * responses never establish a command rejection or a retired session. */
 export function confirmedOwnerError(path: string, method: Method, status: number, value: unknown, contextBound: boolean): string | undefined {
   const operation = refusalOperation(path, method);
-  const failure = record(value);
+  const failure = captureJsonRecord(value, ["error"]);
   if (!operation || operation === "getIdentityDevelopmentHealth" ||
-      !failure || !exactJsonKeys(failure, ["error"]) || typeof failure.error !== "string") return undefined;
+      !failure || typeof failure.error !== "string") return undefined;
   const code = failure.error;
   const is = (...names: IdentityOperation[]) => names.includes(operation);
   const browserFamily = is("getBrowserSession", "renewBrowserSession", "revokeBrowserSession", "getBrowserOperatorAccess", "reviewBrowserOriginalOperatorPermissions", "manageBrowserOriginalOperatorPermission");

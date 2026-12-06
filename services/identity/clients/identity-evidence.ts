@@ -1,5 +1,5 @@
-import { exactJsonKeys } from "@bthwani/http-json";
-import { IdentityClientError, record } from "./owner-response.ts";
+import { captureJsonRecord } from "@bthwani/http-json";
+import { IdentityClientError } from "./owner-response.ts";
 import type { IssuedRoleSession, VerifiedIdentitySession } from "./types.ts";
 
 const credential = /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/;
@@ -77,20 +77,20 @@ export function isIdentityActorId(value: unknown): value is string {
 }
 
 export function sessionFrom(value: unknown): VerifiedIdentitySession {
-  const session = record(value);
-  if (!session || !exactJsonKeys(session, ["actorId", "role", "sessionExpiresAt"]) ||
+  const session = captureJsonRecord(value, ["actorId", "role", "sessionExpiresAt"]);
+  if (!session ||
       !isIdentityActorId(session.actorId) || typeof session.role !== "string" ||
       !["customer", "merchant", "captain", "operator"].includes(session.role) ||
       !validSessionExpiry(session.sessionExpiresAt)) throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
-  return session as unknown as VerifiedIdentitySession;
+  return Object.freeze({ actorId: session.actorId, role: session.role as VerifiedIdentitySession["role"], sessionExpiresAt: session.sessionExpiresAt });
 }
 
 export function issuedSessionFrom(value: unknown): IssuedRoleSession {
-  const session = record(value);
-  if (!session || !exactJsonKeys(session, ["accessToken", "sessionExpiresAt"]) ||
+  const session = captureJsonRecord(value, ["accessToken", "sessionExpiresAt"]);
+  if (!session ||
       !isIdentityCredential(session.accessToken) ||
       !validSessionExpiry(session.sessionExpiresAt)) throw new IdentityClientError(502, "OPERATION_RESULT_UNKNOWN");
-  return session as unknown as IssuedRoleSession;
+  return Object.freeze({ accessToken: session.accessToken, sessionExpiresAt: session.sessionExpiresAt });
 }
 
 export function isOperatorActorId(value: unknown): value is string {

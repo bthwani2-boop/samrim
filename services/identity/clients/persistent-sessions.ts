@@ -1,4 +1,4 @@
-import { exactJsonKeys } from "@bthwani/http-json";
+import { captureJsonRecord } from "@bthwani/http-json";
 import { identityOperations } from "./generated/identity-operations.ts";
 import { isIdentityActorId, isIdentityCredential, issuedSessionFrom, sessionExpiryMilliseconds, validSessionExpiry } from "./identity-evidence.ts";
 import { IdentityClientError } from "./owner-response.ts";
@@ -19,9 +19,8 @@ const unknownResult = () => new IdentityClientError(502, "OPERATION_RESULT_UNKNO
 const staleView = () => new IdentityClientError(0, "OWNER_RESPONSE_STALE");
 
 function receipt(value: unknown, keys: readonly string[]): Record<string, unknown> {
-  if (!value || typeof value !== "object" || Array.isArray(value)) throw unknownResult();
-  const result = value as Record<string, unknown>;
-  if (!exactJsonKeys(result, keys)) throw unknownResult();
+  const result = captureJsonRecord(value, keys);
+  if (!result) throw unknownResult();
   return result;
 }
 
@@ -29,7 +28,7 @@ function grantFrom(value: unknown): PersistentIdentityGrant {
   const grant = receipt(value, ["refreshToken", "refreshExpiresAt"]);
   if (!isIdentityCredential(grant.refreshToken) ||
       !validSessionExpiry(grant.refreshExpiresAt)) throw unknownResult();
-  return { refreshToken: grant.refreshToken, refreshExpiresAt: grant.refreshExpiresAt };
+  return Object.freeze({ refreshToken: grant.refreshToken, refreshExpiresAt: grant.refreshExpiresAt });
 }
 
 export async function establishPersistentIdentitySession(
@@ -81,10 +80,10 @@ export async function rotatePersistentIdentitySession(
 ): Promise<RotatedIdentitySession> {
   const value = receipt(await ownerRequest(baseUrl, identityOperations.rotatePersistentIdentitySession.path,
     refreshToken, "POST", 200, signal, undefined, false, encodeFamilyContext(expected)), ["accessToken", "sessionExpiresAt", "refreshToken", "refreshExpiresAt"]);
-  return {
+  return Object.freeze({
     ...issuedSessionFrom({ accessToken: value.accessToken, sessionExpiresAt: value.sessionExpiresAt }),
     ...grantFrom({ refreshToken: value.refreshToken, refreshExpiresAt: value.refreshExpiresAt }),
-  };
+  });
 }
 
 async function revokeFamily(
@@ -115,7 +114,7 @@ function handoffSession(session: VerifiedIdentitySession, issuedExpiry?: string)
   if (issuedExpiry === undefined) return session;
   const issued = sessionExpiryMilliseconds(issuedExpiry);
   if (issued === null || issued <= Date.now()) throw unknownResult();
-  return issued < verified ? { ...session, sessionExpiresAt: issuedExpiry } : session;
+  return issued < verified ? Object.freeze({ ...session, sessionExpiresAt: issuedExpiry }) : session;
 }
 
 // The owner receipt, verified principal and secure-storage acknowledgement

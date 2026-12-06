@@ -1,4 +1,4 @@
-import { exactJsonKeys } from "@bthwani/http-json";
+import { captureJsonArray, captureJsonRecord } from "@bthwani/http-json";
 import { identityOperations } from "./generated/identity-operations.ts";
 import { isIdentityActorId, isOperatorActorId } from "./identity-evidence.ts";
 import { IdentityClientError } from "./owner-response.ts";
@@ -37,15 +37,14 @@ export function canChangeOperatorPermissionRevision(state: unknown, expectedVers
 }
 
 export function canonicalOperatorPermissionCommand(value: unknown): OperatorPermissionChange | null {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
-  const record = value as Record<string, unknown>;
-  if (!exactJsonKeys(record, ["state", "expectedVersion", "operationId", "reason"])) return null;
+  const record = captureJsonRecord(value, ["state", "expectedVersion", "operationId", "reason"]);
+  if (!record) return null;
   const { state, expectedVersion, operationId, reason } = record;
   if ((state !== "ACTIVE" && state !== "REVOKED") ||
       typeof expectedVersion !== "number" || !canChangeOperatorPermissionRevision(state, expectedVersion) ||
       typeof operationId !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_-]{7,63}$/.test(operationId) ||
       typeof reason !== "string" || normalizeOperatorPermissionReason(reason) !== reason) return null;
-  return { state, expectedVersion, operationId, reason };
+  return Object.freeze({ state, expectedVersion, operationId, reason });
 }
 
 /** Identity independently verifies the original Operator and records each command once. */
@@ -64,14 +63,13 @@ export async function changeOriginalOperatorPermission(
 }
 
 export function parseOperatorPermissionChange(body: unknown,targetActorId:string,permission:IdentityOperatorPermission,input:OperatorPermissionChange):OperatorPermissionRevision {
-  const record = body as Record<string, unknown> | null;
-  if (!record || typeof record !== "object" || Array.isArray(record) ||
-      !exactJsonKeys(record, ["targetActorId", "permission", "state", "version"]) ||
+  const record = captureJsonRecord(body, ["targetActorId", "permission", "state", "version"]);
+  if (!record ||
       record.targetActorId !== targetActorId || record.permission !== permission ||
       record.state !== input.state || record.version !== input.expectedVersion + 1) {
     throw new IdentityClientError(502, "OPERATION_RESULT_UNKNOWN");
   }
-  return { permission, state: input.state, version: input.expectedVersion + 1 };
+  return Object.freeze({ permission, state: input.state, version: input.expectedVersion + 1 });
 }
 
 /** Identity checks the current original Operator before reading the requested actor. */
@@ -86,28 +84,22 @@ export async function reviewOriginalOperatorPermissions(
 }
 
 export function parseOperatorPermissionReview(body:unknown,targetActorId:string):OperatorPermissionRevision[] {
-  if (!body || typeof body !== "object" || Array.isArray(body)) {
-    throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
-  }
-  const envelope = body as Record<string, unknown>;
-  if (!exactJsonKeys(envelope, ["targetActorId", "permissions"]) || envelope.targetActorId !== targetActorId ||
-      !Array.isArray(envelope.permissions) || envelope.permissions.length > identityOperatorPermissions.length) {
+  const envelope = captureJsonRecord(body, ["targetActorId", "permissions"]);
+  const permissions = captureJsonArray(envelope?.permissions, identityOperatorPermissions.length);
+  if (!envelope || envelope.targetActorId !== targetActorId || !permissions) {
     throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
   }
   const seen = new Set<IdentityOperatorPermission>();
-  return envelope.permissions.map((row: unknown) => {
-    if (!row || typeof row !== "object" || Array.isArray(row)) {
-      throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
-    }
-    const record = row as Record<string, unknown>;
-    const permission = identityOperatorPermissions.find(item => item === record.permission);
-    if (!exactJsonKeys(record, ["permission", "state", "version"]) || !permission || seen.has(permission) ||
+  return permissions.map(row => {
+    const record = captureJsonRecord(row, ["permission", "state", "version"]);
+    const permission = identityOperatorPermissions.find(item => item === record?.permission);
+    if (!record || !permission || seen.has(permission) ||
         (record.state !== "ACTIVE" && record.state !== "REVOKED") ||
         typeof record.version !== "number" || !validPermissionRevision(record.state, record.version)) {
       throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
     }
     seen.add(permission);
-    return { permission, state: record.state, version: record.version };
+    return Object.freeze({ permission, state: record.state, version: record.version });
   });
 }
 
@@ -129,11 +121,8 @@ export async function readEffectiveOperatorPermission(
     if (isIdentityPermissionDenied(error)) return false;
     throw error;
   }
-  if (!body || typeof body !== "object" || Array.isArray(body)) {
-    throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
-  }
-  const receipt = body as Record<string, unknown>;
-  if (!exactJsonKeys(receipt, ["actorId", "permission"]) ||
+  const receipt = captureJsonRecord(body, ["actorId", "permission"]);
+  if (!receipt ||
       receipt.actorId !== actorId || receipt.permission !== permission) {
     throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
   }
