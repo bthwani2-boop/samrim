@@ -148,24 +148,47 @@ test("recovery rejects corrupted stored identity and invalid new identity before
   }
 });
 
-test("recovery refuses invalid scope and revocation during digest, read and persistence without dispatch", async () => {
+test("recovery refuses invalid scope and revocation at actual storage boundaries without dispatch", async () => {
   const draft = { version: 3, proposalOperationId: "agreement-3", decision: "ACCEPTED", reason: "exact terms" };
-  for (const [actor, store, revokedAt] of [
-    ["", storeId, 0], [actorId, "invalid/store", 0],
-    [actorId, storeId, 1], [actorId, storeId, 2], [actorId, storeId, 3], [actorId, storeId, 4], [actorId, storeId, 5], [actorId, storeId, 6],
-  ]) {
-    let checks = 0, writes = 0, sends = 0, stored = null;
+  const operationId = "6408a285-10ac-4657-be4f-000000000001";
+  for (const scenario of ["invalid-actor", "invalid-store", "initial", "fingerprint", "scope-digest",
+    "lock", "first-read", "second-read", "write", "readback"]) {
+    const actor = scenario === "invalid-actor" ? "" : actorId;
+    const store = scenario === "invalid-store" ? "invalid/store" : storeId;
+    let authorized = scenario !== "initial", writes = 0, sends = 0, stored = null, reads = 0, digests = 0;
+    let reached = scenario === "initial" || scenario.startsWith("invalid-");
+    function revoke(point) {
+      if (scenario === point) { authorized = false; reached = true; }
+    }
     const port = {
-      read: async () => stored,
-      write: async (_key, record) => { writes++; stored = record; },
-      lock: (_key, run) => run(),
-      digest: async value => createHash("sha256").update(value).digest("hex"),
-      randomUUID: () => "6408a285-10ac-4657-be4f-000000000001",
+      read: async () => {
+        reads++;
+        const value = stored;
+        revoke(reads === 1 ? "first-read" : reads === 2 ? "second-read" : "readback");
+        return value;
+      },
+      write: async (_key, record) => { writes++; stored = record; revoke("write"); },
+      lock: (_key, run) => { revoke("lock"); return run(); },
+      digest: async value => {
+        digests++;
+        revoke(digests === 1 ? "fingerprint" : "scope-digest");
+        return createHash("sha256").update(value).digest("hex");
+      },
+      randomUUID: () => operationId,
     };
-    await assert.rejects(submitAgreementDecision(port, actor, store, draft, () => ++checks < revokedAt,
+    await assert.rejects(submitAgreementDecision(port, actor, store, draft, () => authorized,
       async () => { sends++; }), { outcome: "NOT_SENT", status: 403 });
-    assert.equal(writes, revokedAt >= 5 ? 1 : 0);
-    assert.equal(sends, 0);
+    assert.equal(reached, true, scenario);
+    const afterPersistence = scenario === "write" || scenario === "readback";
+    assert.equal(writes, afterPersistence ? 1 : 0, scenario);
+    assert.equal(sends, 0, scenario);
+    assert.equal(stored, afterPersistence
+      ? createHash("sha256").update(JSON.stringify([draft.decision, draft.reason])).digest("hex") + ":" + operationId
+      : null, scenario);
+    if (scenario.startsWith("invalid-") || scenario === "initial") {
+      assert.equal(digests, 0, scenario);
+      assert.equal(reads, 0, scenario);
+    }
   }
 });
 

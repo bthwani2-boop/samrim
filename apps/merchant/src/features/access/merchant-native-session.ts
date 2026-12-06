@@ -1,15 +1,21 @@
 import { DshPublicError, isIsolatedDshOrigin } from "@bthwani/dsh";
 import { createNativeIdentitySession, IdentityClientError, isIdentityActorId, isolatedIdentityStorageOrigin, type NativeIdentityStore } from "@bthwani/identity";
+import { isolatedWltAddress } from "@bthwani/wlt";
 
 export function createMerchantNativeSession(store: NativeIdentityStore, rawOrigin: string | undefined) {
   const identity = isolatedIdentityStorageOrigin(rawOrigin, "http");
   const native = createNativeIdentitySession(store, rawOrigin, "merchant");
   async function withSession<T>(
-    signal: AbortSignal, ownerOrigin: string | null | undefined, run: (bearer: string, origin: string) => Promise<T>, actorId: string, writing = false,
+    owner: "dsh" | "wlt", signal: AbortSignal, ownerOrigin: string | null | undefined,
+    run: (bearer: string, origin: string) => Promise<T>, actorId: string, writing = false,
   ): Promise<T> {
     if (!isIdentityActorId(actorId)) throw new DshPublicError(403, "MERCHANT_CONTEXT_CHANGED");
-    // The selected owner is an independent transport boundary.
-    if (!identity || !isIsolatedDshOrigin(ownerOrigin, "local") || new URL(ownerOrigin).port === new URL(identity).port) {
+    // The composition root selects the canonical Identity-bound native
+    // endpoint. Each owner's SDK admits its own transport representation;
+    // a DSH address check must not decide WLT availability.
+    const port = owner === "wlt" ? isolatedWltAddress(ownerOrigin)?.port :
+      owner === "dsh" && isIsolatedDshOrigin(ownerOrigin, "local") ? Number(new URL(ownerOrigin).port) : undefined;
+    if (!identity || typeof ownerOrigin !== "string" || port === undefined || port === Number(new URL(identity).port)) {
       throw new IdentityClientError(503, "OWNER_UNAVAILABLE");
     }
     const result = await native.executeOwner(signal, bearer => run(bearer, ownerOrigin), actorId);

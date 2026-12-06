@@ -13,7 +13,7 @@ export {
   createBrowserFinanceAgreement, createBrowserMerchantAgreement,
   recordIsolatedFinanceAgreementDecision, recordIsolatedFinanceAgreementProposal, recordIsolatedMerchantAgreementDecision,
 } from "./isolated-agreement-command.ts";
-export { isolatedNativeWltOrigin } from "./native-connection.ts";
+export { isolatedNativeWltOrigin, isolatedWltAddress } from "./native-connection.ts";
 export { type CustomerOrderPaymentReadback, type OrderPaymentAllocation, parseCustomerOrderPaymentReadback, readCurrentCustomerOrderPaymentAllocation } from "./order-payment-readback.ts";
 export { wltDevelopmentBrowserOrigin } from "./request-admission.ts";
 export { type CaptainPersonalFundingBalance, type CustomerWalletBalance, parseCaptainPersonalFundingBalance, parseCustomerWalletBalance, readCurrentCaptainPersonalFunding, readCurrentCustomerWallet } from "./wallet-balance.ts";

@@ -31,7 +31,7 @@ export async function withNativeMerchantSession<T>(
 ): Promise<T> {
   if (Platform.OS === "web") throw new MerchantStandingError(503, "OWNER_UNAVAILABLE");
   const origin = owner === "dsh" ? merchantOwnerConfiguration.dshOrigin : merchantOwnerConfiguration.wltOrigin;
-  return native.withSession(signal, origin, run, actorId, isWrite);
+  return native.withSession(owner, signal, origin, run, actorId, isWrite);
 }
 export async function readMerchantStanding(signal: AbortSignal, actorId: string, session?: MerchantSession) {
   if (Platform.OS === "web") return readBrowserStanding(actorId, signal, session);
