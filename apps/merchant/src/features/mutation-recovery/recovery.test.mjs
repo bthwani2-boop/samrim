@@ -185,3 +185,61 @@ test("a re-entrant storage callback cannot admit a second transition before the 
   assert.equal(writes, 0);
   assert.equal(raw, null);
 });
+
+test("replacement captures the original nested command before deferred work or storage callbacks", async () => {
+  const value = { runId: "original", fingerprint: "a".repeat(64), nested: { revision: 1 } };
+  const original = structuredClone(value);
+  let raw = null, writes = 0;
+  const port = {
+    read: async () => raw,
+    write: async (_key, next) => { writes++; raw = next; },
+    lock: async (_key, action) => action(),
+  };
+  await withMerchantCommandJournal(port, "scope", parseAttempt, async journal => {
+    const work = journal.replace(value);
+    value.runId = "replacement";
+    value.nested.revision = 2;
+    await work;
+    assert.deepEqual(journal.attempt, original);
+  });
+  assert.deepEqual(JSON.parse(raw), original);
+  assert.equal(writes, 1);
+});
+
+test("reentrant capture poisons the transition before any storage effect", async () => {
+  let raw = null, writes = 0, nested, journal;
+  const value = { runId: "original", fingerprint: "a".repeat(64) };
+  const port = {
+    read: async () => raw,
+    write: async (_key, next) => { writes++; raw = next; },
+    lock: async (_key, action) => action(),
+  };
+  await assert.rejects(withMerchantCommandJournal(port, "scope", parseAttempt, async admitted => {
+    journal = admitted;
+    await assert.rejects(journal.replace({ ...value, toJSON() {
+      nested = journal.replace({ ...value, runId: "replacement" });
+      return value;
+    } }), /RECOVERY_CHANGED/);
+    return "not claimed";
+  }), /RECOVERY_CHANGED/);
+  await assert.rejects(nested, /RECOVERY_CHANGED/);
+  assert.equal(raw, null);
+  assert.equal(writes, 0);
+});
+
+test("capture failure cannot be swallowed or followed by a new write", async () => {
+  let raw = null, writes = 0;
+  const failure = Error("invalid capture");
+  const port = {
+    read: async () => raw,
+    write: async (_key, next) => { writes++; raw = next; },
+    lock: async (_key, action) => action(),
+  };
+  await assert.rejects(withMerchantCommandJournal(port, "scope", parseAttempt, async journal => {
+    await assert.rejects(journal.replace({ toJSON() { throw failure; } }), error => error === failure);
+    await assert.rejects(journal.replace({ runId: "replacement" }), /RECOVERY_CHANGED/);
+    return "not claimed";
+  }), error => error === failure);
+  assert.equal(raw, null);
+  assert.equal(writes, 0);
+});

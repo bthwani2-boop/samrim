@@ -24,10 +24,10 @@ export type MerchantCommandJournal<T> = Readonly<{
 
 type VisitState = { kind: "open" } | { kind: "failed"; error: unknown } | { kind: "retired" };
 
-/** One storage-generation owner. A visit cannot report success after a
- * failed transition, even when its callback handles that failure. Hold the
- * native exclusion until every admitted storage effect actually settles.
- * Domain owners alone decide which business outcomes authorize retirement.
+/** One storage-generation owner. Claim the transition and capture its exact
+ * successor synchronously, before any asynchronous work or storage callback.
+ * A failed transition poisons the visit. Native exclusion is retained until
+ * admitted effects settle; only domain owners authorize retirement.
  */
 export async function withMerchantCommandJournal<T, R>(
   port: MerchantCommandJournalPort, key: string, parse: (raw: string | null) => T | null,
@@ -38,6 +38,7 @@ export async function withMerchantCommandJournal<T, R>(
     let raw = await port.read(key);
     let attempt = parse(raw);
     let state: VisitState = { kind: "open" };
+    let claimed = false;
     let pending: Promise<void> | null = null;
     function fail(error: unknown) {
       if (state.kind === "open") state = { kind: "failed", error };
@@ -46,20 +47,30 @@ export async function withMerchantCommandJournal<T, R>(
       if (state.kind !== "open") throw changed();
       signal?.throwIfAborted();
     }
+    function refuse(error: unknown): Promise<never> {
+      fail(error);
+      const rejected = Promise.reject(error);
+      void rejected.catch(() => undefined);
+      return rejected;
+    }
     async function confirm(signal?: AbortSignal) {
       check(signal);
       const observed = await port.read(key);
       check(signal);
       if (observed !== raw) throw changed();
     }
-    function transition(signal: AbortSignal | undefined, operation: () => Promise<void>): Promise<void> {
-      if (state.kind !== "open" || pending !== null) {
-        const error = changed();
-        fail(error);
-        return Promise.reject(error);
+    function transition(signal: AbortSignal | undefined, prepare: () => () => Promise<void>): Promise<void> {
+      if (state.kind !== "open" || claimed) return refuse(changed());
+      claimed = true;
+      let operation: () => Promise<void>;
+      try {
+        check(signal);
+        operation = prepare();
+        check(signal);
+      } catch (error) {
+        claimed = false;
+        return refuse(error);
       }
-      // Assign the in-flight generation before invoking any storage code,
-      // including synchronously re-entrant implementations of the port.
       const work = Promise.resolve().then(async () => {
         try {
           check(signal);
@@ -69,26 +80,33 @@ export async function withMerchantCommandJournal<T, R>(
           throw error;
         }
       });
-      const tracked = work.finally(() => { pending = null; });
+      const tracked = work.finally(() => {
+        pending = null;
+        claimed = false;
+      });
       pending = tracked;
       void tracked.catch(() => undefined);
       return tracked;
     }
     const journal: MerchantCommandJournal<T> = Object.freeze({
       get attempt() { check(); return attempt; },
-      confirm: signal => transition(signal, () => confirm(signal)),
+      confirm: signal => transition(signal, () => () => confirm(signal)),
       replace(next, signal) {
-        return transition(signal, async () => {
+        return transition(signal, () => {
           const successor = next === null ? null : JSON.stringify(next);
+          if (successor !== null && typeof successor !== "string") throw changed();
           const admitted = parse(successor);
-          await confirm(signal);
-          check(signal);
-          await port.write(key, successor);
-          const observed = await port.read(key);
-          check(signal);
-          if (observed !== successor) throw new MerchantJournalError("UNCONFIRMED", prefix);
-          raw = successor;
-          attempt = admitted;
+          if ((successor === null) !== (admitted === null)) throw changed();
+          return async () => {
+            await confirm(signal);
+            check(signal);
+            await port.write(key, successor);
+            const observed = await port.read(key);
+            check(signal);
+            if (observed !== successor) throw new MerchantJournalError("UNCONFIRMED", prefix);
+            raw = successor;
+            attempt = admitted;
+          };
         });
       },
     });
@@ -97,7 +115,7 @@ export async function withMerchantCommandJournal<T, R>(
       // TypeScript cannot track state changes through the async closures.
       const completed = (): VisitState => state;
       const outcome = completed();
-      if (pending !== null) throw changed();
+      if (claimed || pending !== null) throw changed();
       if (outcome.kind === "failed") throw outcome.error;
       if (outcome.kind !== "open") throw changed();
       return result;
