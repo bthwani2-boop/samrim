@@ -13,6 +13,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	wltowner "github.com/bthwani2-boop/samrim/services/wlt/backend/internal/wallet"
 )
 
 // Faults occur at the real HTTP session boundary; the existing native command
@@ -121,12 +123,12 @@ func testSandboxFunding(t *testing.T, ctx context.Context, reader, owner, identi
 	}
 	t.Run("sandbox ownership outside WLT schema", func(t *testing.T) {
 		remove := createFixtureOwnedObject(t, ctx, sandbox)
-		if err := checkDatabase(ctx, reader); err == nil {
+		if err := wltowner.VerifyRuntimeAdmission(ctx, reader); err == nil {
 			t.Error("serving admitted an unsafe synthetic role")
 		}
 		assertDeniedWithoutPosting(t, "sandbox-owned-object")
 		remove()
-		if err := checkDatabase(ctx, reader); err != nil {
+		if err := wltowner.VerifyRuntimeAdmission(ctx, reader); err != nil {
 			t.Fatal("restored catalog refused", err)
 		}
 	})
@@ -190,7 +192,7 @@ func testSandboxFunding(t *testing.T, ctx context.Context, reader, owner, identi
 		if err := owner.QueryRowContext(ctx, "SELECT count(*) FROM wlt.wallet_funding_journal WHERE provider_reference=$1", reference).Scan(&count); err != nil || count != 0 {
 			t.Fatalf("in-flight catalog drift changed the journal: count=%d err=%v", count, err)
 		}
-		if err := checkDatabase(ctx, reader); err != nil {
+		if err := wltowner.VerifyRuntimeAdmission(ctx, reader); err != nil {
 			t.Fatal("restored owner catalog refused", err)
 		}
 	})

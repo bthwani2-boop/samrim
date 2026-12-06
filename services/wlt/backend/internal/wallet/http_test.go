@@ -814,7 +814,7 @@ func TestOwnerRepresentationTrailers(t *testing.T) {
 							t.Fatalf("grant status=%d actor=%+v", status, actor)
 						}
 					case "/health":
-						if err := CheckDevelopmentIdentityHealth(t.Context(), owner.URL); (err != nil) != tc.reject {
+						if err := reader.checkHealth(t.Context()); (err != nil) != tc.reject {
 							t.Fatalf("health rejection=%t err=%v", tc.reject, err)
 						}
 					default:

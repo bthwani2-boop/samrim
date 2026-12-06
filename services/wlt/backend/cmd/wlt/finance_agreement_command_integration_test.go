@@ -19,13 +19,13 @@ import (
 // Use the real Identity and the isolated durable WLT owner transaction.
 func verifyFinanceCommandAuthority(t *testing.T, ctx context.Context, owner, reader, executor, identity, dsh *sql.DB, origin, dshOrigin, merchant, finance, other, proposer, revoked string) {
 	t.Helper()
-	commandHandler, err := (servingConfiguration{identityOrigin: origin, dshOrigin: dshOrigin}).handler(executor)
+	commandHandler, err := wallet.NewHandler(executor, origin, dshOrigin, false, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	commandServer := httptest.NewServer(commandHandler)
 	defer commandServer.Close()
-	deniedHandler, err := (servingConfiguration{identityOrigin: origin, dshOrigin: dshOrigin}).handler(owner)
+	deniedHandler, err := wallet.NewHandler(owner, origin, dshOrigin, false, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}

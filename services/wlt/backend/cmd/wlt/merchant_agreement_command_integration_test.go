@@ -98,13 +98,13 @@ func verifyMerchantCommandAuthority(t *testing.T, ctx context.Context, owner, re
 	decision := func(store string) wallet.AgreementDecision {
 		return wallet.AgreementDecision{StoreID: store, Version: 1, ProposalOperationID: "proposal-" + store, OperationID: "decision-" + store, Decision: "ACCEPTED", Reason: "synthetic consent"}
 	}
-	commandHandler, err := (servingConfiguration{identityOrigin: origin, dshOrigin: dshOrigin}).handler(executor)
+	commandHandler, err := wallet.NewHandler(executor, origin, dshOrigin, false, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	commandServer := httptest.NewServer(commandHandler)
 	defer commandServer.Close()
-	deniedHandler, err := (servingConfiguration{identityOrigin: origin, dshOrigin: dshOrigin}).handler(owner)
+	deniedHandler, err := wallet.NewHandler(owner, origin, dshOrigin, false, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -218,7 +218,7 @@ func verifyMerchantCommandAuthority(t *testing.T, ctx context.Context, owner, re
 // replacement Identity/DSH servers or second financial fixture are introduced.
 func verifyMerchantAgreementReadAuthority(t *testing.T, ctx context.Context, owner, reader, dsh *sql.DB, dshOrigin, identityOrigin, merchant, customer string) {
 	t.Helper()
-	handler, err := (servingConfiguration{identityOrigin: identityOrigin, dshOrigin: dshOrigin}).handler(reader)
+	handler, err := wallet.NewHandler(reader, identityOrigin, dshOrigin, false, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}

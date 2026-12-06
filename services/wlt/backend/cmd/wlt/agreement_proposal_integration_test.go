@@ -19,13 +19,13 @@ import (
 
 func verifyProposalCommandAuthority(t *testing.T, ctx context.Context, owner, reader, executor, identity, dsh *sql.DB, identityOrigin, dshOrigin, merchant, proposer, other, revoked string) {
 	t.Helper()
-	commandHandler, err := (servingConfiguration{identityOrigin: identityOrigin, dshOrigin: dshOrigin}).handler(executor)
+	commandHandler, err := wallet.NewHandler(executor, identityOrigin, dshOrigin, false, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	commandServer := httptest.NewServer(commandHandler)
 	defer commandServer.Close()
-	deniedHandler, err := (servingConfiguration{identityOrigin: identityOrigin, dshOrigin: dshOrigin}).handler(owner)
+	deniedHandler, err := wallet.NewHandler(owner, identityOrigin, dshOrigin, false, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}

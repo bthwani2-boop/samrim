@@ -13,7 +13,7 @@ import (
 )
 
 func TestBrowserTransportDefaultDeniesBeforeOwner(t *testing.T) {
-	h, err := NewHandler(new(sql.DB), "http://127.0.0.1:3302", "http://127.0.0.1:8080", false, nil, "", "")
+	h, err := NewHandler(new(sql.DB), "http://127.0.0.1:3302", "http://127.0.0.1:8080", false, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -33,7 +33,7 @@ func TestBrowserTransportDefaultDeniesBeforeOwner(t *testing.T) {
 
 func TestBrowserTransportDenials(t *testing.T) {
 	const origin = "http://customer.bthwani.localhost:8081"
-	h, err := NewHandler(new(sql.DB), "http://127.0.0.1:3302", "http://127.0.0.1:8080", false, nil, origin, "")
+	h, err := NewHandler(new(sql.DB), "http://127.0.0.1:3302", "http://127.0.0.1:8080", false, origin, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,7 +93,7 @@ func TestBrowserTransportDenials(t *testing.T) {
 func TestBrowserOriginsRejectNoncanonicalConfiguration(t *testing.T) {
 	for _, raw := range []string{"*", "null", "http://localhost:8081", "http://localhost:8082", "http://localhost:8083", "http://127.0.0.1:8081", "http://127.0.0.1:13000", "http://localhost:13001", "http://customer.bthwani.localhost:8081,http://customer.bthwani.localhost:8081", "https://example.invalid:8081", "http://example.invalid:8081", "http://localhost", "http://localhost:0", "http://localhost:80", "http://127.0.0.1:80", "http://localhost:65536", "http://localhost:08081", "http://localhost:8081/", "http://localhost:8081?", "http://localhost:8081#", "http://user@localhost:8081", "http://localhost:8081,http://localhost:8081", "http://localhost:8081,", " http://localhost:8081",
 		"http://customer.bthwani.localhost:8081,http://customer.bthwani.localhost:9081", "http://merchant.bthwani.localhost:8082,http://merchant.bthwani.localhost:9082", "http://captain.bthwani.localhost:8083,http://captain.bthwani.localhost:9083"} {
-		if h, err := NewHandler(new(sql.DB), "http://127.0.0.1:3302", "http://127.0.0.1:8080", false, nil, raw, ""); err == nil || h != nil {
+		if h, err := NewHandler(new(sql.DB), "http://127.0.0.1:3302", "http://127.0.0.1:8080", false, raw, ""); err == nil || h != nil {
 			t.Errorf("admitted %q", raw)
 		}
 	}
@@ -275,7 +275,7 @@ func TestDirectBrowserRoleRouteMatrix(t *testing.T) {
 		{3, "POST", proposalPath},
 		{3, "POST", financeDecisionPath},
 	}
-	h, err := NewHandler(new(sql.DB), "http://127.0.0.1:1", "http://127.0.0.1:2", false, nil, strings.Join(origins, ","), "")
+	h, err := NewHandler(new(sql.DB), "http://127.0.0.1:1", "http://127.0.0.1:2", false, strings.Join(origins, ","), "")
 	if err != nil {
 		t.Fatal(err)
 	}

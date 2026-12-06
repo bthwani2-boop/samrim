@@ -174,7 +174,7 @@ func verifyBrowserFinanceAuthority(t *testing.T, ctx context.Context, owner, run
 		return receipt.Grant
 	}
 	proposer, reviewer := login("browser-finance-proposer"), login("browser-finance-reviewer")
-	h, err := (servingConfiguration{identityOrigin: identityOrigin, dshOrigin: dshOrigin, browserOrigins: operatorBrowserOrigin}).handler(runtime)
+	h, err := wallet.NewHandler(runtime, identityOrigin, dshOrigin, false, operatorBrowserOrigin, "")
 	if err != nil {
 		t.Fatal(err)
 	}

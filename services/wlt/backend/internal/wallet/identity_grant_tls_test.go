@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/base64"
 	"encoding/pem"
 	"fmt"
@@ -71,7 +72,7 @@ func TestContainerBrowserGrantTrustAdmission(t *testing.T) {
 			if tc.container {
 				id, dsh = "http://identity:3302", "http://dsh:8080"
 			}
-			h, err := NewHandler(new(sql.DB), id, dsh, tc.container, nil, tc.origin, tc.ca)
+			h, err := NewHandler(new(sql.DB), id, dsh, tc.container, tc.origin, tc.ca)
 			if (err == nil) != tc.want || (h != nil) != tc.want {
 				t.Fatalf("admitted=%t want=%t error=%v", err == nil, tc.want, err)
 			}
@@ -291,6 +292,17 @@ func TestBrowserHealthChecksGrantResolverOnlyWhenConfigured(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			var resolverCalls, healthCalls atomic.Int32
 			peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/health" {
+					healthCalls.Add(1)
+					if mode == "direct-owner-unavailable" {
+						w.WriteHeader(503)
+						return
+					}
+					w.Header().Set("Content-Type", "application/json")
+					w.Header().Set("Cache-Control", "no-store")
+					fmt.Fprint(w, "{\"status\":\"ok\"}")
+					return
+				}
 				resolverCalls.Add(1)
 				if r.URL.Path != "/v1/internal/browser/owner-session" || r.Header.Get("Authorization") != "" {
 					t.Error("wrong health resolver request")
@@ -310,15 +322,18 @@ func TestBrowserHealthChecksGrantResolverOnlyWhenConfigured(t *testing.T) {
 			if mode == "native-only" {
 				origins = ""
 			}
-			h, err := NewHandler(new(sql.DB), peer.URL, peer.URL, false, func(w http.ResponseWriter, r *http.Request) {
-				healthCalls.Add(1)
-				w.Header().Set("Cache-Control", "no-store")
-				if mode == "direct-owner-unavailable" {
-					w.WriteHeader(503)
-					return
+			dsh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/health" || r.Header.Get("Authorization") != "" {
+					t.Error("wrong DSH readiness request")
 				}
-				w.WriteHeader(200)
-			}, origins, "")
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("Cache-Control", "no-store")
+				fmt.Fprint(w, "{\"service\":\"dsh\",\"status\":\"ok\"}")
+			}))
+			defer dsh.Close()
+			db := sql.OpenDB(ownerRowFixture{values: []driver.Value{true}})
+			defer db.Close()
+			h, err := NewHandler(db, peer.URL, dsh.URL, false, origins, "")
 			if err != nil {
 				t.Fatal(err)
 			}

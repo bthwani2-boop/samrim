@@ -83,7 +83,7 @@ func TestServingConfigurationAndPeerAdmission(t *testing.T) {
 				}
 				db := sql.OpenDB(healthConnector{failure: errors.New("unexpected database connection")})
 				defer db.Close()
-				_, err = config.handler(db)
+				_, err = wallet.NewHandler(db, config.identityOrigin, config.dshOrigin, config.containerMode, config.browserOrigins, config.grantCA)
 			}
 			if (err == nil) != tc.admit {
 				t.Fatalf("admitted=%t want=%t err=%v", err == nil, tc.admit, err)
@@ -255,12 +255,15 @@ func TestHealthRejectsRevokedDatabaseAdmission(t *testing.T) {
 	admitted := true
 	db := sql.OpenDB(healthConnector{admitted: &admitted})
 	defer db.Close()
-	if err := checkDatabase(t.Context(), db); err != nil {
+	if err := wallet.VerifyRuntimeAdmission(t.Context(), db); err != nil {
 		t.Fatalf("initial database admission: %v", err)
 	}
 	identity := healthyDependency(t, "{\"status\":\"ok\"}")
 	dsh := healthyDependency(t, "{\"service\":\"dsh\",\"status\":\"ok\"}")
-	handler := developmentHealth(db, identity.URL, dsh.URL)
+	handler, err := wallet.NewHandler(db, identity.URL, dsh.URL, false, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, step := range []struct {
 		admit bool
 		want  int
@@ -335,7 +338,11 @@ func TestHealthDependencyAdmission(t *testing.T) {
 						dshOrigin = peer.URL
 					}
 					response := httptest.NewRecorder()
-					developmentHealth(db, identityOrigin, dshOrigin).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/health", nil))
+					handler, err := wallet.NewHandler(db, identityOrigin, dshOrigin, false, "", "")
+					if err != nil {
+						t.Fatal(err)
+					}
+					handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/health", nil))
 					if response.Code != tc.want || response.Body.Len() != 0 || response.Header().Get("Cache-Control") != "no-store" {
 						t.Fatalf("unexpected readiness response: %d", response.Code)
 					}
@@ -397,9 +404,19 @@ func TestHealthShortCircuitAndRecovery(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			response := httptest.NewRecorder()
-			developmentHealth(tc.db, tc.origin, dsh.URL).ServeHTTP(response, httptest.NewRequestWithContext(tc.ctx, http.MethodGet, "/health", nil))
-			if response.Code != 503 || response.Body.Len() != 0 || response.Header().Get("Cache-Control") != "no-store" {
-				t.Fatalf("readiness=%d want=503", response.Code)
+			handler, err := wallet.NewHandler(tc.db, tc.origin, dsh.URL, false, "", "")
+			if tc.name == "nil database" || tc.name == "wrong origin" {
+				if err == nil || handler != nil {
+					t.Fatal("invalid serving configuration admitted")
+				}
+			} else {
+				if err != nil {
+					t.Fatal(err)
+				}
+				handler.ServeHTTP(response, httptest.NewRequestWithContext(tc.ctx, http.MethodGet, "/health", nil))
+				if response.Code != 503 || response.Body.Len() != 0 || response.Header().Get("Cache-Control") != "no-store" {
+					t.Fatalf("readiness=%d want=503", response.Code)
+				}
 			}
 			select {
 			case <-identityCalls:
@@ -414,7 +431,11 @@ func TestHealthShortCircuitAndRecovery(t *testing.T) {
 		})
 	}
 	response := httptest.NewRecorder()
-	developmentHealth(healthy, identity.URL, dsh.URL).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/health", nil))
+	handler, err := wallet.NewHandler(healthy, identity.URL, dsh.URL, false, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/health", nil))
 	if response.Code != 200 {
 		t.Fatalf("recovery status=%d", response.Code)
 	}
@@ -578,7 +599,7 @@ func TestDevelopmentIngressRejectsAlternateTargets(t *testing.T) {
 	identity := healthyDependency(t, "{\"status\":\"ok\"}")
 	dsh := healthyDependency(t, "{\"service\":\"dsh\",\"status\":\"ok\"}")
 	config := servingConfiguration{identityOrigin: identity.URL, dshOrigin: dsh.URL}
-	handler, err := config.handler(db)
+	handler, err := wallet.NewHandler(db, config.identityOrigin, config.dshOrigin, config.containerMode, config.browserOrigins, config.grantCA)
 	if err != nil {
 		t.Fatal(err)
 	}

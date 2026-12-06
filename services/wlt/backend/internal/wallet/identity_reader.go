@@ -252,14 +252,15 @@ func (identity identityReader) readNative(ctx context.Context, auth string, dest
 }
 
 // Development readiness grants no session, serving or financial authority.
-func CheckDevelopmentIdentityHealth(ctx context.Context, origin string) error {
-	if origin != "http://identity:3302" && !validLoopbackOwnerOrigin(origin) {
-		return errors.New("invalid isolated Identity health origin")
+func (identity identityReader) checkHealth(ctx context.Context) error {
+	origin, ok := strings.CutSuffix(identity.endpoint, sessionPath)
+	if !ok {
+		return errors.New("Identity development dependency unavailable")
 	}
 	var health struct {
 		Status string `json:"status"`
 	}
-	status, err := requestOwnerDocument(ctx, isolatedOwnerClient, origin+"/health", "", &health, smallOwnerReplyLimit, identityHealthDocument)
+	status, err := requestOwnerDocument(ctx, identity.client, origin+"/health", "", &health, smallOwnerReplyLimit, identityHealthDocument)
 	if err != nil || status != http.StatusOK || health.Status != "ok" {
 		return errors.New("Identity development dependency unavailable")
 	}

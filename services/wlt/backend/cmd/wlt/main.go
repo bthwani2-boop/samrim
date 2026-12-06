@@ -79,34 +79,6 @@ func validPort(port string) bool {
 	return err == nil && value > 0
 }
 
-// The canonical constructor validates peer origins without I/O.
-// Construct the handler before querying the database admission contract.
-func (c servingConfiguration) handler(db *sql.DB) (http.Handler, error) {
-	return wallet.NewHandler(db, c.identityOrigin, c.dshOrigin, c.containerMode, developmentHealth(db, c.identityOrigin, c.dshOrigin), c.browserOrigins, c.grantCA)
-}
-
-func checkDatabase(ctx context.Context, db *sql.DB) error {
-	if db == nil {
-		return errors.New("WLT database unavailable")
-	}
-	return wallet.VerifyRuntimeAdmission(ctx, db)
-}
-
-func developmentHealth(db *sql.DB, identityOrigin, dshOrigin string) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "no-store")
-		// One shared deadline bounds database and peer observations.
-		ctx, cancel := context.WithTimeout(r.Context(), time.Second)
-		defer cancel()
-		if checkDatabase(ctx, db) != nil ||
-			wallet.CheckDevelopmentIdentityHealth(ctx, identityOrigin) != nil || wallet.CheckDevelopmentDSHHealth(ctx, dshOrigin) != nil || ctx.Err() != nil {
-			w.WriteHeader(http.StatusServiceUnavailable)
-			return
-		}
-		w.WriteHeader(http.StatusOK)
-	}
-}
-
 // The Compose default stop grace is ten seconds. Leave two seconds for
 // process cleanup after the bounded HTTP drain.
 const servingDrainTimeout = 8 * time.Second
@@ -158,14 +130,14 @@ func runDevelopment(ctx context.Context, getenv func(string) string) error {
 		return errors.New("WLT database connection rejected")
 	}
 	defer db.Close()
-	handler, err := config.handler(db)
+	handler, err := wallet.NewHandler(db, config.identityOrigin, config.dshOrigin, config.containerMode, config.browserOrigins, config.grantCA)
 	if err != nil {
 		return err
 	}
 	db.SetMaxOpenConns(6)
 	db.SetConnMaxLifetime(5 * time.Minute)
 	admission, cancel := context.WithTimeout(ctx, 4*time.Second)
-	err = checkDatabase(admission, db)
+	err = wallet.VerifyRuntimeAdmission(admission, db)
 	cancel()
 	if err != nil {
 		return err

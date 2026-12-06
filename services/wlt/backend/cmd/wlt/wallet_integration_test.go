@@ -22,6 +22,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/bthwani2-boop/samrim/services/wlt/backend/internal/wallet"
 )
 
 func TestFreshWalletRuntimeAdmission(t *testing.T) {
@@ -39,7 +41,7 @@ func TestFreshWalletRuntimeAdmission(t *testing.T) {
 	if err := db.PingContext(ctx); err != nil {
 		t.Fatalf("runtime connection unavailable: %v", err)
 	}
-	if err := checkDatabase(ctx, db); (err == nil) != (want == "admit") {
+	if err := wallet.VerifyRuntimeAdmission(ctx, db); (err == nil) != (want == "admit") {
 		t.Fatalf("runtime admission: want %s, got %v", want, err)
 	}
 	if want == "admit" {
@@ -81,7 +83,7 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 		executeFixture(t, ctx, owner, string(source))
 	}
 	apply("schema", "00_ledger.sql")
-	if err := checkDatabase(ctx, reader); err == nil {
+	if err := wallet.VerifyRuntimeAdmission(ctx, reader); err == nil {
 		t.Fatal("current runtime accepted a ledger without runtime projections and commands")
 	}
 	apply("schema", "10_projections.sql")
@@ -120,14 +122,14 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 		verifyCoreFundingIntent(t, ctx, owner, reader)
 	})
 	apply("sandbox", "10_test_funding.sql")
-	if err := checkDatabase(ctx, reader); err != nil {
+	if err := wallet.VerifyRuntimeAdmission(ctx, reader); err != nil {
 		t.Fatal("optional reversal command must not prevent core runtime admission", err)
 	}
 	apply("sandbox", "20_test_reversal.sql")
-	if err := checkDatabase(ctx, reader); err != nil {
+	if err := wallet.VerifyRuntimeAdmission(ctx, reader); err != nil {
 		t.Fatal(err)
 	}
-	if err := checkDatabase(ctx, owner); err == nil {
+	if err := wallet.VerifyRuntimeAdmission(ctx, owner); err == nil {
 		t.Fatal("runtime accepted the migration identity")
 	}
 	t.Run("reject persistent ownership outside WLT schema", func(t *testing.T) {
@@ -206,7 +208,7 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 		t.Run(privilege.name, func(t *testing.T) {
 			executeFixture(t, ctx, owner, privilege.grant)
 			defer executeFixture(t, ctx, owner, privilege.revoke)
-			if err := checkDatabase(ctx, reader); err == nil {
+			if err := wallet.VerifyRuntimeAdmission(ctx, reader); err == nil {
 				t.Fatal("runtime accepted excess privileges")
 			}
 		})
@@ -217,12 +219,12 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 	} {
 		t.Run("required execute "+signature, func(t *testing.T) {
 			withoutRuntimeExecute(t, ctx, owner, signature, func() {
-				if err := checkDatabase(ctx, reader); err == nil {
+				if err := wallet.VerifyRuntimeAdmission(ctx, reader); err == nil {
 					t.Fatal("runtime admitted without required command execution")
 				}
 
 			})
-			if err := checkDatabase(ctx, reader); err != nil {
+			if err := wallet.VerifyRuntimeAdmission(ctx, reader); err != nil {
 				t.Fatal("restored command grant rejected", err)
 			}
 		})
@@ -230,12 +232,12 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 			t.Run("unexpected execute recipient "+recipient+" "+signature, func(t *testing.T) {
 				executeFixture(t, ctx, owner, "GRANT EXECUTE ON FUNCTION "+signature+" TO "+recipient)
 				defer executeFixture(t, ctx, owner, "REVOKE EXECUTE ON FUNCTION "+signature+" FROM "+recipient)
-				if err := checkDatabase(ctx, reader); err == nil {
+				if err := wallet.VerifyRuntimeAdmission(ctx, reader); err == nil {
 					t.Error("runtime admitted a routine grant to an unauthorized recipient")
 				}
 				if recipient == "PUBLIC" {
 					withoutRuntimeExecute(t, ctx, owner, signature, func() {
-						if err := checkDatabase(ctx, reader); err == nil {
+						if err := wallet.VerifyRuntimeAdmission(ctx, reader); err == nil {
 							t.Error("runtime admitted a routine without its direct grant")
 						}
 					})
@@ -243,7 +245,7 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 			})
 		}
 	}
-	if err := checkDatabase(ctx, reader); err != nil {
+	if err := wallet.VerifyRuntimeAdmission(ctx, reader); err != nil {
 		t.Fatal(err)
 	}
 
@@ -273,30 +275,30 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 			t.Run(object.name, func(t *testing.T) {
 				executeFixture(t, ctx, owner, object.create)
 				defer executeFixture(t, ctx, owner, object.drop)
-				if err := checkDatabase(ctx, reader); err != nil {
+				if err := wallet.VerifyRuntimeAdmission(ctx, reader); err != nil {
 					t.Fatal("ungranted owner object incorrectly refused", err)
 				}
 				executeFixture(t, ctx, owner, object.grant)
-				if err := checkDatabase(ctx, reader); err == nil {
+				if err := wallet.VerifyRuntimeAdmission(ctx, reader); err == nil {
 					t.Error("unexpected catalog object admitted")
 				}
 				executeFixture(t, ctx, owner, object.revoke)
-				if err := checkDatabase(ctx, reader); err != nil {
+				if err := wallet.VerifyRuntimeAdmission(ctx, reader); err != nil {
 					t.Fatal("revoked grant did not restore admission", err)
 				}
 			})
 		}
 		executeFixture(t, ctx, owner, "GRANT TEMP ON DATABASE bthwani_wlt_dev TO bthwani_wlt_runtime")
-		if err := checkDatabase(ctx, reader); err == nil {
+		if err := wallet.VerifyRuntimeAdmission(ctx, reader); err == nil {
 			t.Error("temporary-object creation admitted")
 		}
 		executeFixture(t, ctx, owner, "REVOKE TEMP ON DATABASE bthwani_wlt_dev FROM bthwani_wlt_runtime")
 		executeFixture(t, ctx, owner, "ALTER VIEW wlt.commercial_agreement_review_states RENAME TO admission_test_missing_state")
-		if err := checkDatabase(ctx, reader); err == nil {
+		if err := wallet.VerifyRuntimeAdmission(ctx, reader); err == nil {
 			t.Error("missing required owner projection admitted")
 		}
 		executeFixture(t, ctx, owner, "ALTER VIEW wlt.admission_test_missing_state RENAME TO commercial_agreement_review_states")
-		if err := checkDatabase(ctx, reader); err != nil {
+		if err := wallet.VerifyRuntimeAdmission(ctx, reader); err != nil {
 			t.Fatal("restored owner baseline refused", err)
 		}
 		t.Log("WLT_RUNTIME_CATALOG_ADMISSION_PASS")
@@ -422,7 +424,7 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 			verifyProposalCommandAuthority(t, ctx, owner, reader, executor, identity, dshDB, origin, dshOrigin, merchant, proposer, other, revoked)
 		})
 	})
-	handler, err := (servingConfiguration{identityOrigin: origin, dshOrigin: dshOrigin}).handler(reader)
+	handler, err := wallet.NewHandler(reader, origin, dshOrigin, false, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1132,15 +1134,15 @@ func createFixtureOwnedObject(t *testing.T, ctx context.Context, db *sql.DB) fun
 
 func verifyRuntimeOwnershipDrift(t *testing.T, ctx context.Context, db *sql.DB) {
 	t.Helper()
-	if err := checkDatabase(ctx, db); err != nil {
+	if err := wallet.VerifyRuntimeAdmission(ctx, db); err != nil {
 		t.Fatal("valid initial runtime rejected", err)
 	}
 	remove := createFixtureOwnedObject(t, ctx, db)
-	if err := checkDatabase(ctx, db); err == nil {
+	if err := wallet.VerifyRuntimeAdmission(ctx, db); err == nil {
 		t.Error("runtime admitted while owning an object outside its schema")
 	}
 	remove()
-	if err := checkDatabase(ctx, db); err != nil {
+	if err := wallet.VerifyRuntimeAdmission(ctx, db); err != nil {
 		t.Fatal("runtime did not recover after removing its disposable object", err)
 	}
 }
@@ -1212,7 +1214,7 @@ func verifyCoreJournalAdmission(t *testing.T, ctx context.Context, owner, reader
 	if err := owner.QueryRowContext(ctx, "SELECT to_regprocedure('wlt.apply_sandbox_wallet_funding(text,text,bigint,bigint,text,text,bigint)') IS NULL AND to_regprocedure('wlt.reverse_sandbox_wallet_funding(text,text,text)') IS NULL AND to_regprocedure('wlt.record_sandbox_captain_financial_relationship(text,bigint,text,text,text,text,bigint)') IS NULL AND to_regprocedure('wlt.read_sandbox_funding_status(text,text,bigint,text,text)') IS NULL").Scan(&absent); err != nil || !absent {
 		t.Fatalf("core proof requires no sandbox command: %t %v", absent, err)
 	}
-	if err := checkDatabase(ctx, reader); err != nil {
+	if err := wallet.VerifyRuntimeAdmission(ctx, reader); err != nil {
 		t.Fatal("complete core baseline refused without sandbox commands", err)
 	}
 	for _, trigger := range []struct{ relation, name string }{
@@ -1231,14 +1233,14 @@ func verifyCoreJournalAdmission(t *testing.T, ctx context.Context, owner, reader
 		t.Run(name+" disabled", func(t *testing.T) {
 			executeFixture(t, ctx, owner, "ALTER TABLE "+table+" DISABLE TRIGGER "+name)
 			defer executeFixture(t, ctx, owner, "ALTER TABLE "+table+" ENABLE TRIGGER "+name)
-			if err := checkDatabase(ctx, reader); err == nil {
+			if err := wallet.VerifyRuntimeAdmission(ctx, reader); err == nil {
 				t.Fatal("reader admitted without required enabled financial trigger")
 			}
 		})
 		t.Run(name+" absent", func(t *testing.T) {
 			executeFixture(t, ctx, owner, "ALTER TRIGGER "+name+" ON "+table+" RENAME TO fixture_missing_trigger")
 			defer executeFixture(t, ctx, owner, "ALTER TRIGGER fixture_missing_trigger ON "+table+" RENAME TO "+name)
-			if err := checkDatabase(ctx, reader); err == nil {
+			if err := wallet.VerifyRuntimeAdmission(ctx, reader); err == nil {
 				t.Fatal("reader admitted without required financial trigger")
 			}
 		})
@@ -1255,12 +1257,12 @@ func verifyCoreJournalAdmission(t *testing.T, ctx context.Context, owner, reader
 			executeFixture(t, ctx, owner, "CREATE TRIGGER "+trigger.name+" BEFORE INSERT ON "+table+
 				" FOR EACH ROW WHEN (false) EXECUTE FUNCTION "+trigger.function)
 			defer executeFixture(t, ctx, owner, "DROP TRIGGER "+trigger.name+" ON "+table)
-			if err := checkDatabase(ctx, reader); err == nil {
+			if err := wallet.VerifyRuntimeAdmission(ctx, reader); err == nil {
 				t.Fatal("reader admitted a reversal trigger with an ineffective predicate")
 			}
 		})
 	}
-	if err := checkDatabase(ctx, reader); err != nil {
+	if err := wallet.VerifyRuntimeAdmission(ctx, reader); err != nil {
 		t.Fatal("restored financial trigger baseline refused", err)
 	}
 	t.Run("funding timestamp domain", func(t *testing.T) {
@@ -1394,11 +1396,11 @@ func verifyCoreJournalAdmission(t *testing.T, ctx context.Context, owner, reader
 		t.Run(name+" absent", func(t *testing.T) {
 			executeFixture(t, ctx, owner, "ALTER TABLE wlt."+check.relation+" RENAME CONSTRAINT "+name+" TO fixture_missing_check")
 			defer executeFixture(t, ctx, owner, "ALTER TABLE wlt."+check.relation+" RENAME CONSTRAINT fixture_missing_check TO "+name)
-			if err := checkDatabase(ctx, reader); err == nil {
+			if err := wallet.VerifyRuntimeAdmission(ctx, reader); err == nil {
 				t.Fatal("reader admitted without required financial constraint identity")
 			}
 		})
-		if err := checkDatabase(ctx, reader); err != nil {
+		if err := wallet.VerifyRuntimeAdmission(ctx, reader); err != nil {
 			t.Fatal("restored financial constraint refused", err)
 		}
 		if check.kind != "c" {
@@ -1412,7 +1414,7 @@ func verifyCoreJournalAdmission(t *testing.T, ctx context.Context, owner, reader
 				defer executeFixture(t, ctx, owner, "ALTER TABLE wlt."+check.relation+" RENAME CONSTRAINT fixture_original_check TO "+name)
 				executeFixture(t, ctx, owner, "ALTER TABLE wlt."+check.relation+" ADD CONSTRAINT "+name+" CHECK (true) "+mode)
 				defer executeFixture(t, ctx, owner, "ALTER TABLE wlt."+check.relation+" DROP CONSTRAINT "+name)
-				if err := checkDatabase(ctx, reader); err == nil {
+				if err := wallet.VerifyRuntimeAdmission(ctx, reader); err == nil {
 					t.Fatal("reader admitted without enforced and validated journal check")
 				}
 			})
@@ -1425,7 +1427,7 @@ func verifyCoreJournalAdmission(t *testing.T, ctx context.Context, owner, reader
 		defer executeFixture(t, ctx, owner, "ALTER TABLE "+table+" RENAME CONSTRAINT fixture_original_key TO "+key)
 		executeFixture(t, ctx, owner, "ALTER TABLE "+table+" ADD CONSTRAINT "+key+" UNIQUE (funding_id,provider_reference)")
 		defer executeFixture(t, ctx, owner, "ALTER TABLE "+table+" DROP CONSTRAINT "+key)
-		if err := checkDatabase(ctx, reader); err == nil {
+		if err := wallet.VerifyRuntimeAdmission(ctx, reader); err == nil {
 			t.Fatal("reader admitted an unrelated unique key under the required name")
 		}
 	})
@@ -1442,15 +1444,15 @@ func verifyCoreJournalAdmission(t *testing.T, ctx context.Context, owner, reader
 			statement := "ALTER TABLE wlt." + column.relation + " ALTER COLUMN " + column.name
 			executeFixture(t, ctx, owner, statement+" DROP NOT NULL")
 			defer executeFixture(t, ctx, owner, statement+" SET NOT NULL")
-			if err := checkDatabase(ctx, reader); err == nil {
+			if err := wallet.VerifyRuntimeAdmission(ctx, reader); err == nil {
 				t.Fatal("reader admitted a nullable required financial column")
 			}
 		})
-		if err := checkDatabase(ctx, reader); err != nil {
+		if err := wallet.VerifyRuntimeAdmission(ctx, reader); err != nil {
 			t.Fatal("restored not-null constraint refused", err)
 		}
 	}
-	if err := checkDatabase(ctx, reader); err != nil {
+	if err := wallet.VerifyRuntimeAdmission(ctx, reader); err != nil {
 		t.Fatal("restored complete core baseline refused", err)
 	}
 	// Direct owner fixture writes exercise the durable constraints, not an

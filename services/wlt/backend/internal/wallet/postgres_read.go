@@ -73,9 +73,9 @@ func commitFinancialTransaction(ctx context.Context, actor principal, verify fun
 }
 
 // NewHandler mounts one canonical read/write serving mux in either isolated mode.
-// The entrypoint supplies the existing readiness callback; its database
+// Readiness uses the same admitted database and peer configuration; its database
 // admission remains independent of financial authorization.
-func NewHandler(db *sql.DB, identityOrigin, dshOrigin string, containerMode bool, health http.HandlerFunc, browserOrigins, grantCA string) (http.Handler, error) {
+func NewHandler(db *sql.DB, identityOrigin, dshOrigin string, containerMode bool, browserOrigins, grantCA string) (http.Handler, error) {
 	origins, err := parseBrowserOrigins(browserOrigins)
 	if err != nil {
 		return nil, err
@@ -103,32 +103,28 @@ func NewHandler(db *sql.DB, identityOrigin, dshOrigin string, containerMode bool
 			return recordAgreementProposal(ctx, db, peers, token, p)
 		},
 	)
-	if health != nil {
-		mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
-			if r.Method != http.MethodGet {
-				w.Header().Set("Allow", "GET")
-				failure(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED")
-				return
-			}
-			if !admitWalletRead(r, false) {
-				failure(w, http.StatusBadRequest, "INVALID_REQUEST")
-				return
-			}
-			if len(origins) != 0 {
-				// The configured browser resolver and existing owner checks
-				// share the original bounded readiness lifetime.
-				ctx, cancel := context.WithTimeout(r.Context(), time.Second)
-				defer cancel()
-				if peers.identity.checkGrantReadiness(ctx) != nil {
-					w.Header().Set("Cache-Control", "no-store")
-					w.WriteHeader(http.StatusServiceUnavailable)
-					return
-				}
-				r = r.WithContext(ctx)
-			}
-			health(w, r)
-		})
-	}
+	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			w.Header().Set("Allow", "GET")
+			failure(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED")
+			return
+		}
+		if !admitWalletRead(r, false) {
+			failure(w, http.StatusBadRequest, "INVALID_REQUEST")
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		ctx, cancel := context.WithTimeout(r.Context(), time.Second)
+		defer cancel()
+		if (len(origins) != 0 && peers.identity.checkGrantReadiness(ctx) != nil) ||
+			VerifyRuntimeAdmission(ctx, db) != nil ||
+			peers.identity.checkHealth(ctx) != nil ||
+			peers.checkDSHHealth(ctx) != nil || ctx.Err() != nil {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	})
 	return walletTransport(mux, origins), nil
 }
 

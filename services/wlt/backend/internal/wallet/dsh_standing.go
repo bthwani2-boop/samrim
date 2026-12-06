@@ -169,17 +169,14 @@ func readSandboxCaptainStanding(ctx context.Context, auth, actor, origin string)
 	return result.Version, nil
 }
 
-// CheckDevelopmentDSHHealth verifies only DSH's public readiness document.
-// It cannot attest Store standing or grant financial authority.
-func CheckDevelopmentDSHHealth(ctx context.Context, origin string) error {
-	if origin != "http://dsh:8080" && !validLoopbackOwnerOrigin(origin) {
-		return errors.New("invalid isolated DSH health origin")
-	}
+// DSH readiness is an observation of the already admitted original peer.
+// It does not establish a Merchant or Captain's current standing.
+func (peers agreementPeers) checkDSHHealth(ctx context.Context) error {
 	var health struct {
 		Service string `json:"service"`
 		Status  string `json:"status"`
 	}
-	status, err := requestOwnerDocument(ctx, isolatedOwnerClient, origin+"/health", "", &health, smallOwnerReplyLimit, dshHealthDocument)
+	status, err := requestOwnerDocument(ctx, isolatedOwnerClient, peers.dshOrigin+"/health", "", &health, smallOwnerReplyLimit, dshHealthDocument)
 	if err != nil || status != http.StatusOK || health.Service != "dsh" || health.Status != "ok" {
 		return errors.New("DSH development dependency unavailable")
 	}
