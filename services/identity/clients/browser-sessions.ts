@@ -1,11 +1,11 @@
 import { parseInitialOperatorOptions, parsePasskeyOptions, validAssertion, validInitialOperatorPayload } from "./operator-passkeys.ts";
-import { canonicalOperatorPermissionCommand, isOperatorActorId, parseOperatorPermissionChange, parseOperatorPermissionReview } from "./operator-permissions.ts";
+import { canonicalOperatorPermissionCommand, parseOperatorPermissionChange, parseOperatorPermissionReview } from "./operator-permissions.ts";
 import { encodeFamilyContext, isIdentityFamilyId } from "./persistent-sessions.ts";
 import { issueCustomerPhoneChallenge, normalizeYemeniMobile, validatePhoneProof } from "./phone-challenge.ts";
 import {
   type BrowserIdentityRole,
   type BrowserOwnerOperation, browserOwnerOperationAdmits, browserRoleOrigin, browserSessionOwnerRequest, createIdentityExpiryClock, exactKeys,
-  IdentityClientError, isIdentityActorId, isIdentityCredential, sessionExpiryMilliseconds, sessionFrom,
+  IdentityClientError, isIdentityActorId, isIdentityCredential, isOperatorActorId, sessionExpiryMilliseconds, sessionFrom,
 } from "./transport.ts";
 import { type IdentityOperatorPermission, identityOperatorPermissions, type OperatorPermissionChange, type OperatorPermissionRevision, type VerifiedIdentitySession } from "./types.ts";
 

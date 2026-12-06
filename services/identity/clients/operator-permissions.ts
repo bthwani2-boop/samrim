@@ -3,8 +3,6 @@ import { exactKeys, IdentityClientError, isIdentityActorId, isOperatorActorId, o
 import type { IdentityOperatorPermission, OperatorPermissionChange, OperatorPermissionRevision } from "./types.ts";
 import { identityOperatorPermissions } from "./types.ts";
 
-export { isOperatorActorId } from "./transport.ts";
-
 /** Match the Identity Go owner: Unicode scalar count and Unicode White_Space,
  * not ECMAScript trim (which differs for NEL and BOM). Never replace malformed
  * UTF-16 or remove forbidden characters from an audit reason. */
