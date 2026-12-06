@@ -65,10 +65,6 @@ func TestCustomerCommandAdmission(t *testing.T) {
 					if tc.site != "" {
 						req.Header.Set("Sec-Fetch-Site", tc.site)
 					}
-					// Address validates Identity before command decoding; use its existing test actor.
-					if route.name == "address" {
-						req.Header.Set("Authorization", "Bearer "+strings.Repeat("A", 43))
-					}
 					w := httptest.NewRecorder()
 					handler.ServeHTTP(w, req)
 					if w.Code != http.StatusBadRequest {
@@ -99,7 +95,6 @@ func TestCustomerCommandAdmission(t *testing.T) {
 	} {
 		req := httptest.NewRequest("PUT", "/v1/addresses/"+commandAdmissionAddressID, strings.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Authorization", "Bearer "+strings.Repeat("A", 43))
 		w := httptest.NewRecorder()
 		handler.ServeHTTP(w, req)
 		if w.Code != 400 {

@@ -327,12 +327,12 @@ func TestBrowserCustomerCommerceGrantRouteSelection(t *testing.T) {
 		{"GET", "/v1/customers/me/favorite-stores/store-a", "", "getCurrentCustomerFavoriteStore", 503},
 		{"PUT", "/v1/customers/me/favorite-stores/store-a", "{\"favorite\":true}", "setCurrentCustomerFavoriteStore", 503},
 		{"GET", "/v1/addresses?actorId=foreign", "", "", 400},
-		{"PUT", "/v1/addresses/" + addressID, "{\"actorId\":\"foreign\"}", "saveCurrentCustomerAddress", 400},
+		{"PUT", "/v1/addresses/" + addressID, "{\"actorId\":\"foreign\"}", "", 400},
 		{"GET", "/v1/carts/store-a/serviceability?addressId=foreign", "", "", 400},
 		{"POST", "/v1/customers/me/multi-store-checkouts/compose-test-01", "{\"children\":[]}", "", 400},
 	} {
 		t.Run(tc.method+tc.path+tc.body, func(t *testing.T) {
-			owner := &browserIntentResolver{admitted: tc.status == 400 && tc.operation == "saveCurrentCustomerAddress"}
+			owner := &browserIntentResolver{}
 			h, err := mountCustomerRoutes(http.NewServeMux(), db, "dsh_test_checkout", owner)
 			if err != nil {
 				t.Fatal(err)

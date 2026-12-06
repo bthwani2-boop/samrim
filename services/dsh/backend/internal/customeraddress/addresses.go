@@ -110,7 +110,7 @@ func (h *Handler) listAddresses(w http.ResponseWriter, r *http.Request) {
 	params, err := url.ParseQuery(r.URL.RawQuery)
 	after := params.Get("after")
 	if err != nil ||
-		(len(params) != 0 && (len(params) != 1 || len(params["after"]) != 1 || !addressIDRule.MatchString(after))) {
+		(len(params) != 0 && (len(params) != 1 || len(params["after"]) != 1 || !ValidID(after))) {
 		jsonwire.WriteJSON(w, 400, map[string]string{"error": "INVALID_REQUEST"}, jsonwire.PlainErrorResponse)
 		return
 	}
@@ -160,7 +160,7 @@ func (h *Handler) listAddresses(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) getAddress(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("addressID")
-	if !addressIDRule.MatchString(id) || r.URL.RawQuery != "" {
+	if !ValidID(id) || r.URL.RawQuery != "" {
 		jsonwire.WriteJSON(w, 400, map[string]string{"error": "INVALID_REQUEST"}, jsonwire.PlainErrorResponse)
 		return
 	}
@@ -197,22 +197,23 @@ func (h *Handler) getAddress(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) saveAddress(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("addressID")
-	if !addressIDRule.MatchString(id) || r.URL.RawQuery != "" || r.URL.ForceQuery ||
-		!browseraccess.NativeOrAdmitted(r) {
-		jsonwire.WriteJSON(w, 400, map[string]string{"error": "INVALID_REQUEST"}, jsonwire.PlainErrorResponse)
-		return
-	}
-	token := customeraccess.Credential(r)
-	ctx, cancel := context.WithTimeout(r.Context(), 6*time.Second)
-	defer cancel()
-	actor, status := h.Actor(ctx, token)
-	if status != 200 {
-		jsonwire.WriteJSON(w, status, map[string]string{"error": "UNAUTHORIZED_OR_OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
+	// Admit the complete address representation once, before consulting
+	// Identity. Only a validated command can enter the private owner scope.
+	if !ValidID(id) {
+		jsonwire.WriteJSON(w, http.StatusBadRequest, map[string]string{"error": "INVALID_REQUEST"}, jsonwire.PlainErrorResponse)
 		return
 	}
 	change, ok := decodeAddressChange(w, r)
 	if !ok {
-		jsonwire.WriteJSON(w, 400, map[string]string{"error": "INVALID_REQUEST"}, jsonwire.PlainErrorResponse)
+		jsonwire.WriteJSON(w, http.StatusBadRequest, map[string]string{"error": "INVALID_REQUEST"}, jsonwire.PlainErrorResponse)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 6*time.Second)
+	defer cancel()
+	token := customeraccess.Credential(r)
+	actor, status := h.Actor(ctx, token)
+	if status != http.StatusOK {
+		jsonwire.WriteJSON(w, status, map[string]string{"error": "UNAUTHORIZED_OR_OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
 	}
 	result, status := h.writeAddress(ctx, actor, token, id, change)
