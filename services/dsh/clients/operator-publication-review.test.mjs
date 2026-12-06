@@ -132,3 +132,30 @@ test("direct publication evidence binds operator family, exact operation and sco
   assert.equal(calls,2);
   assert.throws(()=>createBrowserOperatorPublicationReview(identity,dsh,{...session,role:"merchant",familyId}),{status:401});
 });
+
+test("publication evidence refuses executable, inherited or hidden fields without reading them", () => {
+  let accessed = 0;
+  const accessor = (value, key) => Object.defineProperty({...value}, key, {
+    enumerable:true, get(){ accessed++; return value[key]; },
+  });
+  const rows = [item];
+  const invalid = [
+    accessor(page,"items"),
+    {...page,items:[accessor(item,"id")]},
+    {...page,items:[accessor(item,"catalogRecorded")]},
+    {...page,items:Object.defineProperty([...rows],"0",{enumerable:true,get(){accessed++;return item;}})},
+    {...page,items:Object.assign([...rows],{[Symbol.iterator](){accessed++;return rows.values();}})},
+    Object.assign(Object.create({cityId:"sanaa"}),{relation:"DIRECT",items:rows}),
+    Object.defineProperty({...page},"hidden",{value:true}),
+    {...page,items:[Object.defineProperty({...item},"hidden",{value:true})]},
+    {...page,items:[{...item,[Symbol("hidden")]:true}]},
+    {...page,items:new Array(1)},
+    {...page,items:Object.assign([...rows],{extra:true})},
+    {...page,nextCursor:undefined},
+  ];
+  for (const [index, candidate] of invalid.entries()) {
+    assert.equal(isPublicationReviewPage(candidate,"sanaa","DIRECT"),false,"invalid projection "+index);
+  }
+  assert.equal(accessed,0);
+  assert.equal(isPublicationReviewPage(page,"sanaa","DIRECT"),true);
+});

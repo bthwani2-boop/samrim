@@ -57,7 +57,3 @@ export function isDshInt64VersionCursor(value: unknown): value is string {
 export function isDshSafeVersionCursor(value: unknown): value is string {
   return isDshInt64VersionCursor(value) && BigInt(value) <= BigInt(Number.MAX_SAFE_INTEGER);
 }
-
-export function onlyKeys(value: Record<string, unknown>, allowed: readonly string[]): boolean {
-  return Object.keys(value).every(key => allowed.includes(key));
-}
