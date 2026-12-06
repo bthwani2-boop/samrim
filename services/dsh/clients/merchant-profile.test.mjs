@@ -60,8 +60,10 @@ test("profile command is exact, bounded and independently immutable", () => {
   assert.deepEqual(snapshot, command);
   assert.ok(Object.isFrozen(snapshot));
   assert.notEqual(snapshot, input);
-  const inheritedSerializer = Object.assign(Object.create({ toJSON() { return { wrong: true }; } }), command);
-  assert.deepEqual(JSON.parse(JSON.stringify(prepareMerchantStoreProfileChange(inheritedSerializer))), command);
+  const inheritedSerializer = Object.assign(Object.create({ toJSON() { reads++; return { wrong: true }; } }), command);
+  assert.throws(() => prepareMerchantStoreProfileChange(inheritedSerializer), { code: "INVALID_STORE_PROFILE" });
+  assert.equal(reads, 0);
+  assert.deepEqual(prepareMerchantStoreProfileChange(Object.assign(Object.create(null), command)), command);
 });
 
 test("profile scope, response structure and exact immutable receipt", () => {

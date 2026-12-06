@@ -228,11 +228,11 @@ test("all city command inputs admit only own enumerable data fields without invo
   });
   const cases = [
     [api.isCityDeliveryPolicyChange, input => api.replaceCityDeliveryPolicy(origin, "sanaa", bearer, input),
-      [accessor(delivery, "reason"), {...delivery, distanceBands: indexed(bands)}, {...delivery, distanceBands: [accessor(bands[0], "ratePerKmMinor")]}, {...delivery, [Symbol("extra")]: true}]],
+      [Object.assign(Object.create({ toJSON() { invoked++; return delivery; } }), delivery), accessor(delivery, "reason"), {...delivery, distanceBands: Object.assign(Object.create(Array.prototype), bands)}, {...delivery, distanceBands: indexed(bands)}, {...delivery, distanceBands: [accessor(bands[0], "ratePerKmMinor")]}, {...delivery, [Symbol("extra")]: true}]],
     [api.isCityDeliveryPolicyPreviewInput, input => api.previewCityDeliveryPolicy(origin, "sanaa", bearer, input),
-      [accessor(preview, "distanceMetres"), {...preview, distanceBands: indexed(bands)}, {...preview, distanceBands: [accessor(bands[0], "upToMeters")]}]],
+      [Object.assign(Object.create({ toJSON() { invoked++; return preview; } }), preview), accessor(preview, "distanceMetres"), {...preview, distanceBands: indexed(bands)}, {...preview, distanceBands: [accessor(bands[0], "upToMeters")]}]],
     [api.isCityFulfillmentPolicyChange, input => api.replaceCityFulfillmentPolicy(origin, "sanaa", "DIRECT", bearer, input),
-      [accessor(fulfillment, "reason"), {...fulfillment, allowedModes: indexed(fulfillment.allowedModes)}, {...fulfillment, [Symbol("extra")]: true}]],
+      [Object.assign(Object.create({ toJSON() { invoked++; return fulfillment; } }), fulfillment), {...fulfillment, allowedModes: Object.setPrototypeOf([...fulfillment.allowedModes], Object.create(Array.prototype))}, accessor(fulfillment, "reason"), {...fulfillment, allowedModes: indexed(fulfillment.allowedModes)}, {...fulfillment, [Symbol("extra")]: true}]],
   ];
   for (const [valid, send, inputs] of cases) {
     for (const input of inputs) {

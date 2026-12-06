@@ -34,13 +34,6 @@ export interface StoreOperationalResult {
   replay: boolean;
 }
 
-/** Domain keys are admitted on the canonical plain JSON snapshot. */
-function record(value: unknown, required: readonly string[], optional: readonly string[] = []): Record<string, unknown> | undefined {
-  const item = ownerRecord(value);
-  if (!item || !required.every(key => Object.hasOwn(item, key)) ||
-      !Object.keys(item).every(key => required.includes(key) || optional.includes(key))) return undefined;
-  return item;
-}
 function integer(value: unknown, min: number, max = Number.MAX_SAFE_INTEGER): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= min && value <= max;
 }
@@ -75,7 +68,7 @@ function weeklySnapshot(value: unknown): StoreWeeklyWindow[] | null {
   return weekly;
 }
 function commandSnapshot(value: unknown): StoreOperationalChange | null {
-  const item = record(value, ["operationId", "expectedVersion", "weekly", "preparationMinutes", "reason"], ["pausedUntil"]);
+  const item = ownerRecord(value, ["operationId", "expectedVersion", "weekly", "preparationMinutes", "reason"], ["pausedUntil"]);
   if (!item || !isDshOperationId(item.operationId) ||
     !integer(item.expectedVersion, 1, Number.MAX_SAFE_INTEGER - 1) || !integer(item.preparationMinutes, 0, 1440) ||
     typeof item.reason !== "string" || trimOwnerWhitespace(item.reason).length === 0 ||
@@ -90,7 +83,7 @@ function commandSnapshot(value: unknown): StoreOperationalChange | null {
   });
 }
 function availabilitySnapshot(value: unknown, storeId: string): StoreOperationalAvailability | null {
-  const item = record(value, ["storeId", "timezone", "weekly", "preparationMinutes", "version", "actingActorId", "reason"], ["pausedUntil"]);
+  const item = ownerRecord(value, ["storeId", "timezone", "weekly", "preparationMinutes", "version", "actingActorId", "reason"], ["pausedUntil"]);
   if (!item || !isPublicId(storeId) || item.storeId !== storeId || typeof item.timezone !== "string" ||
     item.timezone.length < 3 || item.timezone.length > 64 || item.timezone === "Local" ||
     (item.pausedUntil !== undefined && !isDateTime(item.pausedUntil)) ||
@@ -142,7 +135,7 @@ export function confirmStoreOperationalResult(
   value: unknown, storeId: string, change: StoreOperationalChange, actorId?: string,
 ): StoreOperationalResult {
   const command = commandSnapshot(change);
-  const result = record(value, ["availability", "replay"]);
+  const result = ownerRecord(value, ["availability", "replay"]);
   const availability = result && availabilitySnapshot(result.availability, storeId);
   const weekly = availability?.weekly;
   if (!command || !result || typeof result.replay !== "boolean" || !availability || !weekly ||

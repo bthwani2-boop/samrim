@@ -188,7 +188,7 @@ test("policy commands require exact own data fields without evaluating getters o
   const symbol = { ...change, [Symbol("extra")]: 1 };
   const custom = { ...change, toJSON() { evaluated++; return change; } };
   const calls = t.mock.method(globalThis, "fetch", async () => assert.fail("invalid command dispatched"));
-  for (const value of [Object.create(change), getter, hidden, symbol, custom]) {
+  for (const value of [Object.create(change), Object.assign(Object.create({ toJSON() { evaluated++; return change; } }), change), getter, hidden, symbol, custom]) {
     assert.equal(validOperatorStoreRegistrationChange(value), false);
     await assert.rejects(changeOperatorStoreRegistrationPolicy(origin, city, relation, bearer, value),
       { code: "INVALID_STORE_REGISTRATION" });
