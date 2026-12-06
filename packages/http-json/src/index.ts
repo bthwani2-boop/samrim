@@ -1,7 +1,7 @@
 /** Domain-neutral bounded HTTP representation admission. */
 type Message = Pick<Request, "headers" | "body"> & Partial<Pick<Request, "bodyUsed">>;
 export type BodyOptions = Readonly<{
-  mode: "json" | "form" | "empty";
+  mode: "json" | "empty";
   maxBytes: number;
   timeoutMs: number;
   signal?: AbortSignal | null;
@@ -10,7 +10,6 @@ export type BodyOptions = Readonly<{
   boundEncoded?: boolean;
   canonicalEmptyLength?: boolean;
   allowEmptyChunks?: boolean;
-  requireNullBody?: boolean;
   discardUnacquired?: boolean;
   admitHeaders?: (headers: Headers) => void;
 }>;
@@ -34,13 +33,9 @@ export function discardResponse(response: Pick<Response, "body"> & Partial<Pick<
 function jsonMedia(media: string | null): boolean {
   return media !== null && /^application\/json(?:[ \t]*;[ \t]*charset[ \t]*=[ \t]*(?:utf-8|"utf-8"))?$/i.test(media);
 }
-export function admitsJSONMediaType(headers: Headers): boolean { return jsonMedia(headers.get("Content-Type")); }
-export function admitsFormMediaType(headers: Headers): boolean {
-  const media = headers.get("Content-Type");
-  return media !== null && /^application\/x-www-form-urlencoded(?:[ \t]*;[ \t]*charset[ \t]*=[ \t]*(?:utf-8|"utf-8"))?$/i.test(media);
-}
 function admitFrame(headers: Headers, options: BodyOptions): Frame {
   const { maxBytes, mode } = options;
+  if (mode !== "json" && mode !== "empty") throw new HttpBodyError("media", "Unsupported body representation");
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 0 || (mode !== "empty" && maxBytes === 0)) {
     throw new HttpBodyError("bounds", "Invalid body bounds");
   }
@@ -48,7 +43,7 @@ function admitFrame(headers: Headers, options: BodyOptions): Frame {
   if (mode === "json") {
     const media = headers.get("Content-Type");
     if (!jsonMedia(media)) throw new HttpBodyError("media", "Invalid JSON media", media?.split(";")[0]?.trim().toLowerCase() === "application/json");
-  } else if (mode === "form" && !admitsFormMediaType(headers)) throw new HttpBodyError("media", "Invalid form media");
+  }
   const length = headers.get("Content-Length");
   const transfer = headers.get("Transfer-Encoding");
   const encoding = headers.get("Content-Encoding")?.toLowerCase() ?? "identity";
@@ -197,7 +192,6 @@ export async function readBoundedBody<T>(message: Message, options: BodyOptions,
       assertCurrent();
       return result;
     }
-    if (options.requireNullBody) throw new HttpBodyError("stream", "Unexpected body stream");
     if (!body?.getReader) throw new HttpBodyError("stream", "Body stream unavailable");
     reader = body.getReader();
     const acquired = reader;

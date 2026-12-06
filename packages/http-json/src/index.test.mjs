@@ -42,7 +42,6 @@ test("locked and absent bodies fail closed without stealing the reader",async()=
 test("native disturbed Request and Response bodies never admit a suffix as a complete representation", async () => {
   for (const [mode, suffix, media] of [
     ["json", '{"ok":true}', "application/json"],
-    ["form", "a=b", "application/x-www-form-urlencoded"],
     ["empty", "", null],
   ]) {
     for (const kind of ["request", "response"]) {
@@ -540,13 +539,32 @@ test("one body reader preserves independent representation and encoded-wire poli
   assert.deepEqual(await readBoundedBody(compressed(), { ...json, allowEncoded: true }, parse), {});
   await assert.rejects(readBoundedBody(compressed(), { ...json, allowEncoded: true, boundEncoded: true }, parse), { kind: "bounds" });
   await assert.rejects(readBoundedBody(compressed(), json, parse), { kind: "framing" });
-  const form = new Request("http://127.0.0.1/", { method: "POST", body: "a=b", headers: { "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8" } });
-  assert.equal(await readBoundedBody(form, { ...json, mode: "form" }, decodeHTTPText), "a=b");
   assert.equal(await readBoundedBody(new Response(null), { ...json, mode: "empty", maxBytes: 0 }, bytes => bytes.length), 0);
   const emptyChunk = () => new Response(new ReadableStream({ start(c) { c.enqueue(new Uint8Array(0)); c.close(); } }));
-  await assert.rejects(readBoundedBody(new Response(new ReadableStream({ start(c) { c.close(); } })), { ...json, mode: "empty", maxBytes: 0, requireNullBody: true }, bytes => bytes.length), { kind: "stream" });
+  assert.equal(await readBoundedBody(new Response(new ReadableStream({ start(c) { c.close(); } })), { ...json, mode: "empty", maxBytes: 0 }, bytes => bytes.length), 0);
   await assert.rejects(readBoundedBody(emptyChunk(), { ...json, mode: "empty", maxBytes: 0 }, bytes => bytes.length), { kind: "stream" });
   assert.equal(await readBoundedBody(emptyChunk(), { ...json, mode: "empty", maxBytes: 0, allowEmptyChunks: true }, bytes => bytes.length), 0);
+});
+
+test("only admitted JSON and empty representations can acquire or project bodies", async () => {
+  for (const mode of ["form", "unexpected", undefined, null, {}, 0]) {
+    for (const contentType of ["application/json", "application/x-www-form-urlencoded", "text/plain"]) {
+      let reads = 0, cancels = 0, headerAdmissions = 0;
+      const body = new ReadableStream({
+        pull(controller) { reads++; controller.enqueue(encoder.encode("{}")); controller.close(); },
+        cancel() { cancels++; },
+      }, { highWaterMark: 0 });
+      const message = new Response(body, { headers: { "Content-Type": contentType } });
+      await assert.rejects(readBoundedBody(message, {
+        mode, maxBytes: 32, timeoutMs: 1000,
+        admitHeaders() { headerAdmissions++; },
+      }, () => assert.fail("Unsupported representation reached projection")), {kind:"media"});
+      assert.deepEqual({reads,cancels,headerAdmissions,locked:body.locked},{reads:0,cancels:1,headerAdmissions:0,locked:false});
+    }
+    await assert.rejects(readBoundedBody(new Response(null), {
+      mode, maxBytes: 0, timeoutMs: 1000,
+    }, () => assert.fail("Unsupported empty representation")), {kind:"media"});
+  }
 });
 
 test("body reader cancels only the original unacquired stream, not a substituted accessor", async () => {
