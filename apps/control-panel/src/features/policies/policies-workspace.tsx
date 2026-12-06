@@ -13,7 +13,7 @@ import DeliveryPolicyPreview from "./delivery-policy-preview";
 import FulfillmentPolicyEditor from "./fulfillment-policy-editor";
 import styles from "./policies-workspace.module.css";
 import type { PolicyCityDirectory } from "./policy-city-directory";
-import { requestPolicyOwner } from "./policy-owner-web.ts";
+import { policyRefusal } from "./policy-reconciliation.ts";
 import { type RegistrationOverview, readRegistrationOverview } from "./store-registration-command";
 
 
@@ -109,30 +109,24 @@ export default function PoliciesWorkspace({ session, directory }: Readonly<{
     setAdmission(null);
     setDelivery(null);
     try {
+      const owner = createBrowserOperatorPolicies(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, session);
       const [response, overview, radius] = await Promise.allSettled([
-        requestPolicyOwner(() => createBrowserOperatorPolicies(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, session).operational(city, controller.signal)),
+        owner.operational(city, controller.signal),
         pending ? Promise.resolve(null) : readRegistrationOverview(city, session, controller.signal),
-        pending ? Promise.resolve(null) : requestPolicyOwner(() => createBrowserOperatorPolicies(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, session).delivery(city, controller.signal)).then(result => {
-          if (result.status === 401 || result.status === 403) return "denied" as const;
-          return result.status === 200
-            ? result.document : "unavailable" as const;
-        }),
+        pending ? Promise.resolve(null) : owner.delivery(city, controller.signal).then(result => result.value),
       ]);
       if (!isCurrent()) return;
-      if ((response.status === "fulfilled" && (response.value.status === 401 || response.value.status === 403)) ||
-          (radius.status === "fulfilled" && radius.value === "denied")) {
+      if ((response.status === "rejected" && policyRefusal(response.reason, controller.signal) === "denied") ||
+          (radius.status === "rejected" && policyRefusal(radius.reason, controller.signal) === "denied")) {
         setRequiresRead(true);
         throw new Error("Identity لا يثبت صلاحية إدارة السياسات الحالية.");
       }
       if (!pending) {
         if (overview.status === "fulfilled") setAdmission(overview.value);
-        setDelivery(radius.status === "fulfilled" && radius.value !== "denied" ? radius.value : "unavailable");
+        setDelivery(radius.status === "fulfilled" ? radius.value : "unavailable");
       }
       if (response.status === "rejected") throw new Error("تعذر التحقق من سياسة إتاحة المتاجر لدى DSH. أعد القراءة قبل التعديل.");
-      if (response.value.status !== 200) {
-        throw new Error("تعذر قراءة سياسة إتاحة المتاجر من DSH. لا توجد قيم افتراضية مفترضة؛ لا تعتبر 503 دليلًا على غياب السياسة.");
-      }
-      const document = response.value.document;
+      const document = response.value.value;
       if (document.version === 0) {
         setUnconfigured(true);
         setRequiresRead(false);

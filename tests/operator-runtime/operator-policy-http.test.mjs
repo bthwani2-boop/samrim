@@ -167,9 +167,18 @@ test("Operator policy controls read and reconcile versioned DSH owner commands w
     await deliveryArea.locator('[role="status"]').waitFor();
     assert.equal(delivery.version,4);
     await page.locator("#delivery-policy-reason").fill("Synthetic delivery review");
+    lose=true;
     await deliveryArea.getByRole("button",{name:/DSH/}).last().click();
     await eventually(()=>delivery.version===5,"delivery policy not recorded");
+    const recover=page.getByRole("button",{name:"إعادة نفس العملية والتحقق"});
+    await recover.waitFor();
+    await eventually(async()=>!(await recover.isDisabled()),"delivery command not available for recovery");
+    await recover.click();
     await eventually(async()=>await page.locator("#delivery-policy-radius").inputValue()==="20000","delivery readback missing");
+    const deliveryWrites=writes().filter(e=>e.operation==="replaceCityDeliveryPolicy");
+    assert.equal(deliveryWrites.length,2);
+    assert.deepEqual(deliveryWrites[0].body,deliveryWrites[1].body);
+    assert.equal(delivery.version,5);
     assert.equal(effects.size,3);
     // The two fulfillment relations are independent.
     const direct=page.locator('#city-fulfillment-policy [data-scope]').last();

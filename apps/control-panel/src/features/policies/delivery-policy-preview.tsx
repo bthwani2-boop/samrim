@@ -7,7 +7,7 @@ import { Alert, Button, Input, InputNumber, Space, Typography } from "antd";
 import { useEffect, useRef, useState } from "react";
 import { operatorOwnerOrigins } from "../session/operator-topology.ts";
 import { deliveryPolicyRecovery } from "./delivery-policy-command.ts";
-import { confirmsPolicyReadback, requestPolicyOwner } from "./policy-owner-web.ts";
+import { confirmsPolicyReadback, policyRefusal } from "./policy-reconciliation.ts";
 
 type Band = { draftId: string; upToMeters: number | null; ratePerKmMinor: number | null };
 
@@ -62,16 +62,15 @@ export default function DeliveryPolicyPreview({ policy, session, disabled, onDen
     active.current = controller;
     setBusy(true); setResult(null); setError("");
     try {
-      const response = await requestPolicyOwner(() => createBrowserOperatorPolicies(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, session).previewDelivery(policy.cityId, input, controller.signal));
-      if (controller.signal.aborted || active.current !== controller) return;
-      if (response.status === 401 || response.status === 403) { onDenied(); return; }
-      if (response.status === 409) { setStale(true); setError("تغير إصدار السياسة. أعد قراءة السياسة الحالية."); return; }
-      if (response.status !== 200) throw new Error("unavailable");
-      const value = response.document;
+      const { value } = await createBrowserOperatorPolicies(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, session).previewDelivery(policy.cityId, input, controller.signal);
       if (controller.signal.aborted || active.current !== controller) return;
       setResult(value);
-    } catch {
-      if (!controller.signal.aborted && active.current === controller) setError("تعذرت معاينة التعرفة من DSH.");
+    } catch (error) {
+      if (controller.signal.aborted || active.current !== controller) return;
+      const refusal = policyRefusal(error, controller.signal);
+      if (refusal === "denied") { onDenied(); return; }
+      if (refusal === "conflict") { setStale(true); setError("تغير إصدار السياسة. أعد قراءة السياسة الحالية."); return; }
+      setError("تعذرت معاينة التعرفة من DSH.");
     } finally {
       if (active.current === controller) { active.current = null; setBusy(false); }
     }
@@ -91,31 +90,30 @@ export default function DeliveryPolicyPreview({ policy, session, disabled, onDen
     const controller = new AbortController();
     active.current = controller;
     setPending(candidate); onLockChange(true); setBusy(true); setError("");
+    let receiptAdmitted = false;
     try {
-      const response = await requestPolicyOwner(() => createBrowserOperatorPolicies(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, session).replaceDelivery(policy.cityId, candidate, controller.signal));
+      const owner = createBrowserOperatorPolicies(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, session);
+      const { value: saved } = await owner.replaceDelivery(policy.cityId, candidate, controller.signal);
+      receiptAdmitted = true;
       if (controller.signal.aborted || active.current !== controller) return;
-      if (!pending && [400,401,403,409].includes(response.status)) {
-        clearPending(candidate);
-        if (response.status === 401 || response.status === 403) { onDenied(); return; }
-        setStale(response.status === 409); setError("رفض DSH التعديل أو تغير الإصدار. أعد قراءة السياسة قبل المحاولة.");
+      const { value: current } = await owner.delivery(policy.cityId, controller.signal);
+      if (controller.signal.aborted || active.current !== controller) return;
+      if (current.radiusMetres === undefined || !confirmsPolicyReadback(saved.policy, current, controller.signal)) throw new Error("unknown");
+      clearPending(candidate); onCommitted(current);
+    } catch (error) {
+      if (controller.signal.aborted || active.current !== controller) return;
+      const refusal = policyRefusal(error, controller.signal);
+      if (!receiptAdmitted && !pending && refusal !== "unknown") {
+        try { clearPending(candidate); } catch {
+          setError("تعذر مسح العملية المرفوضة من جلسة المتصفح. أعد التحقق قبل المحاولة.");
+          return;
+        }
+        if (refusal === "denied") { onDenied(); return; }
+        setStale(refusal === "conflict"); setError("رفض DSH التعديل أو تغير الإصدار. أعد قراءة السياسة قبل المحاولة.");
         return;
       }
-      if (response.status === 401 || response.status === 403) {
-        onLockChange(false); onDenied(); return;
-      }
-      const saved = response.status === 200 ? response.document : null;
-      if (controller.signal.aborted || active.current !== controller) return;
-      if (!saved) throw new Error("unknown");
-      const read = await requestPolicyOwner(() => createBrowserOperatorPolicies(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, session).delivery(policy.cityId, controller.signal));
-      if (controller.signal.aborted || active.current !== controller) return;
-      if (read.status === 401 || read.status === 403) { onLockChange(false); onDenied(); return; }
-      const current = read.status === 200 ? read.document : null;
-      if (controller.signal.aborted || active.current !== controller) return;
-      if (!current || current.radiusMetres === undefined || !confirmsPolicyReadback(saved.policy, current, controller.signal)) throw new Error("unknown");
-      clearPending(candidate); onCommitted(current);
-    } catch {
-      if (!controller.signal.aborted && active.current === controller)
-        setError("لم تتأكد نتيجة الحفظ. أعد إرسال نفس العملية دون تغيير معرّفها أو قيمها.");
+      if (refusal === "denied") { onLockChange(false); onDenied(); return; }
+      setError("لم تتأكد نتيجة الحفظ. أعد إرسال نفس العملية دون تغيير معرّفها أو قيمها.");
     } finally {
       if (active.current === controller) { active.current = null; setBusy(false); }
     }

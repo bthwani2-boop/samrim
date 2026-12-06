@@ -4,7 +4,7 @@ import type { BrowserIdentitySession } from "@bthwani/identity";
 import { isIdentityActorId } from "@bthwani/identity";
 import { createPendingCommandRecovery } from "../command-recovery/pending-command.ts";
 import { operatorOwnerOrigins } from "../session/operator-topology.ts";
-import { confirmsPolicyReadback, policyLifetime, requestPolicyOwner } from "./policy-owner-web.ts";
+import { confirmsPolicyReadback, policyLifetime, policyRefusal } from "./policy-reconciliation.ts";
 
 type CommandResult =
   | { status: "confirmed"; current: CityStoreOperationalPolicy; replay: boolean; superseded: boolean }
@@ -35,20 +35,18 @@ export async function reconcileCityPolicy(
   city: string, session: BrowserIdentitySession, change: CityStoreOperationalPolicyChange, signal?: AbortSignal,
 ): Promise<CommandResult> {
   if (!validScope(city, session.actorId)) return { status: "rejected" };
-  const owner = createBrowserOperatorPolicies(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, session);
   const lifetime = policyLifetime(signal);
   let submitted: Readonly<CityStoreOperationalPolicyChange>;
   try { submitted = prepareCityStoreOperationalPolicyChange(change); }
   catch { return { status: "rejected" }; }
   try {
-    const reply = await requestPolicyOwner(() => owner.replaceOperational(city, submitted, lifetime));
+    const owner = createBrowserOperatorPolicies(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, session);
+    const result = await owner.replaceOperational(city, submitted, lifetime).then(reply => reply.value, error => policyRefusal(error, lifetime));
+    if (typeof result === "string") return { status: result };
     if (lifetime.aborted) return { status: "unknown" };
-    if (reply.status !== 200) return { status: reply.status === 409 ? "conflict" : reply.status === 400 ? "rejected" : "denied" };
-    const result = reply.document;
     const committed = result.policy;
-    const verify = await requestPolicyOwner(() => owner.operational(city, lifetime));
-    if (verify.status !== 200 || !("maxPauseSeconds" in verify.document)) return { status: "unknown" };
-    const current = verify.document;
+    const { value: current } = await owner.operational(city, lifetime);
+    if (!("maxPauseSeconds" in current)) return { status: "unknown" };
     if (!confirmsPolicyReadback(committed, current, lifetime)) return { status: "unknown" };
     return { status: "confirmed", current, replay: result.replay, superseded: current.version > committed.version };
   } catch { return { status: "unknown" }; }
@@ -60,7 +58,7 @@ export async function readCityPolicyHistory(
     throw new Error("INVALID_HISTORY_SCOPE");
   }
   const lifetime = policyLifetime(signal);
-  const reply = await requestPolicyOwner(() => createBrowserOperatorPolicies(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, session).operationalHistory(city, lifetime, 10, beforeVersion));
-  if (reply.status !== 200 || lifetime.aborted) throw new Error("HISTORY_UNAVAILABLE");
-  return reply.document;
+  const { value } = await createBrowserOperatorPolicies(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, session).operationalHistory(city, lifetime, 10, beforeVersion);
+  if (lifetime.aborted) throw new Error("HISTORY_UNAVAILABLE");
+  return value;
 }

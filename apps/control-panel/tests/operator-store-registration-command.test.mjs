@@ -240,34 +240,34 @@ test("registration receipt cannot confirm a command with a different immutable a
 });
 
 test("one policy transport rejects malformed scope, nonprivate and oversized failures",async t=>{
-  const {requestPolicyOwner,policyLifetime}=await import("../src/features/policies/policy-owner-web.ts");
+  const {policyLifetime}=await import("../src/features/policies/policy-reconciliation.ts");
   let response=reply(policy);
   const calls=mockDsh(t, bound, async()=>response);
   for(const [badCity,badRelation] of [["a/b","DIRECT"],["a".repeat(65),"DIRECT"],["sanaa","OTHER"]]){
-    assert.equal((await requestPolicyOwner(()=>createBrowserOperatorPolicies(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, bound).registration(badCity,badRelation,policyLifetime()))).status,400)
+    await assert.rejects(async()=>createBrowserOperatorPolicies(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, bound).registration(badCity,badRelation,policyLifetime()),{status:400})
   }
   assert.equal(calls.mock.callCount(),0);
   for(const [status,code] of [[400,"INVALID_STORE_REGISTRATION"],[401,"UNAUTHENTICATED"],[403,"STORE_OPERATION_FORBIDDEN"],[409,"OPERATIONAL_POLICY_VERSION_CONFLICT"]]){
     response=reply({code},status);
-    assert.deepEqual(await requestPolicyOwner(()=>createBrowserOperatorPolicies(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, bound).replaceRegistration(city,relation,change,policyLifetime())),{status,document:null});
+    await assert.rejects(()=>createBrowserOperatorPolicies(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, bound).replaceRegistration(city,relation,change,policyLifetime()),{status,code});
   }
   for(const bad of [reply(null,409),reply({code:"WRONG"},409),reply({code:"OPERATIONAL_POLICY_VERSION_CONFLICT",extra:true},409),
     reply({code:"OPERATIONAL_POLICY_VERSION_CONFLICT",text:"x".repeat(4096)},409),Response.json({code:"STORE_OPERATION_FORBIDDEN"},{status:403}),
     reply({code:"DSH_OWNER_UNAVAILABLE"},503),reply(policy,201)]){
     response=bad;
-    await assert.rejects(requestPolicyOwner(()=>createBrowserOperatorPolicies(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, bound).replaceRegistration(city,relation,change,policyLifetime())),/OPERATION_RESULT_UNKNOWN|OWNER_RESPONSE_INVALID|OWNER_NETWORK_UNAVAILABLE|AbortError|aborted|response invalid/);
+    await assert.rejects(createBrowserOperatorPolicies(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, bound).replaceRegistration(city,relation,change,policyLifetime()),/OPERATION_RESULT_UNKNOWN|OWNER_RESPONSE_INVALID|OWNER_NETWORK_UNAVAILABLE|AbortError|aborted|response invalid/);
   }
 });
 test("policy transport cancels a stalled body and refuses late or pre-abandoned responses",async t=>{
-  const {requestPolicyOwner,policyLifetime}=await import("../src/features/policies/policy-owner-web.ts");
+  const {policyLifetime}=await import("../src/features/policies/policy-reconciliation.ts");
   const pre=new AbortController();pre.abort();
   let cancelled=0;
   let resolveFetch;
   const calls=mockDsh(t, bound, ()=>new Promise(resolve=>{resolveFetch=resolve}));
-  await assert.rejects(requestPolicyOwner(()=>createBrowserOperatorPolicies(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, bound).registration(city,relation,policyLifetime(pre.signal))),/OPERATION_RESULT_UNKNOWN|OWNER_RESPONSE_INVALID|OWNER_NETWORK_UNAVAILABLE|AbortError|aborted|response invalid/);
+  await assert.rejects(createBrowserOperatorPolicies(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, bound).registration(city,relation,policyLifetime(pre.signal)),/OPERATION_RESULT_UNKNOWN|OWNER_RESPONSE_INVALID|OWNER_NETWORK_UNAVAILABLE|AbortError|aborted|response invalid/);
   assert.equal(calls.mock.callCount(),0);
   const late=new AbortController();
-  const lateReply=requestPolicyOwner(()=>createBrowserOperatorPolicies(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, bound).registration(city,relation,policyLifetime(late.signal)));
+  const lateReply=createBrowserOperatorPolicies(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, bound).registration(city,relation,policyLifetime(late.signal));
   while(!resolveFetch) await new Promise(resolve=>setImmediate(resolve));
   late.abort();
   await assert.rejects(lateReply,/OPERATION_RESULT_UNKNOWN|OWNER_RESPONSE_INVALID|OWNER_NETWORK_UNAVAILABLE|AbortError|aborted|response invalid/);
@@ -279,7 +279,7 @@ test("policy transport cancels a stalled body and refuses late or pre-abandoned 
   const body=new ReadableStream({cancel(){cancelled++;}});
   calls.mock.mockImplementation(async()=>new Response(body,{headers:{"Content-Type":"application/json","Cache-Control":"no-store"}}));
   const interrupted=new AbortController();
-  const read=requestPolicyOwner(()=>createBrowserOperatorPolicies(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, bound).registration(city,relation,policyLifetime(interrupted.signal)));
+  const read=createBrowserOperatorPolicies(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, bound).registration(city,relation,policyLifetime(interrupted.signal));
   while(!body.locked) await new Promise(resolve=>setImmediate(resolve));
   assert.equal(body.locked,true);
   interrupted.abort();
@@ -301,11 +301,11 @@ test("registration reconciles immutable submitted snapshot even when caller muta
 });
 
 test("the shared policy deadline bounds even a fetch that ignores abort",async t=>{
-  const {requestPolicyOwner,policyLifetime}=await import("../src/features/policies/policy-owner-web.ts");
+  const {policyLifetime}=await import("../src/features/policies/policy-reconciliation.ts");
   t.mock.timers.enable({apis:["setTimeout"]});
   let signal;
   mockDsh(t, bound, (_url,init)=>{signal=init.signal;return new Promise(()=>{});});
-  const pending=requestPolicyOwner(()=>createBrowserOperatorPolicies(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, bound).registration(city,relation,policyLifetime()));
+  const pending=createBrowserOperatorPolicies(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, bound).registration(city,relation,policyLifetime());
   const refused=assert.rejects(pending,/OPERATION_RESULT_UNKNOWN|OWNER_RESPONSE_INVALID|OWNER_NETWORK_UNAVAILABLE|AbortError|aborted|response invalid/);
   while(!signal) await new Promise(resolve=>setImmediate(resolve));
   t.mock.timers.tick(10000);
@@ -437,7 +437,7 @@ test("recovery persists and clears only the captured command despite synchronous
 });
 
 test("policy owner admits only unambiguous private response documents", async t => {
-  const { requestPolicyOwner,policyLifetime } = await import("../src/features/policies/policy-owner-web.ts");
+  const {policyLifetime} = await import("../src/features/policies/policy-reconciliation.ts");
   const cases = [
     ['{"code":"OPERATIONAL_POLICY_VERSION_CONFLICT"}', 409, {}, true],
     ['{"code":"UNRELATED","code":"OPERATIONAL_POLICY_VERSION_CONFLICT"}', 409, {}, false],
@@ -453,11 +453,27 @@ test("policy owner admits only unambiguous private response documents", async t 
     response = new Response(body, { status, headers: {
       "Cache-Control": "no-store", "Content-Type": "application/json", ...extra,
     } });
-    const execute = () => requestPolicyOwner(() => status === 409 ? createBrowserOperatorPolicies(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, bound).replaceRegistration(city,relation,change,policyLifetime()) : createBrowserOperatorPolicies(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, bound).registration(city,relation,policyLifetime()));
-    if (valid) assert.equal((await execute()).status, status);
+    const execute = () => status === 409 ? createBrowserOperatorPolicies(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, bound).replaceRegistration(city,relation,change,policyLifetime()) : createBrowserOperatorPolicies(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, bound).registration(city,relation,policyLifetime());
+    if (valid && status === 409) await assert.rejects(execute,{status:409,code:"OPERATIONAL_POLICY_VERSION_CONFLICT"});
+    else if (valid) assert.deepEqual((await execute()).value, policy);
     else await assert.rejects(execute(), /OPERATION_RESULT_UNKNOWN|OWNER_RESPONSE_INVALID|OWNER_NETWORK_UNAVAILABLE|AbortError|aborted|response invalid/, body);
     assert.equal(response.body.locked, false);
   }
+});
+
+test("policy presentation consumes definitive SDK failures without reinterpreting Identity conflicts",async()=>{
+  const {policyRefusal}=await import("../src/features/policies/policy-reconciliation.ts");
+  const {DshPublicError}=await import("@bthwani/dsh");
+  const {IdentityClientError}=await import("@bthwani/identity");
+  const signal=new AbortController().signal;
+  for(const [status,expected] of [[400,"rejected"],[401,"denied"],[403,"denied"],[409,"conflict"],[503,"unknown"]]){
+    assert.equal(policyRefusal(new DshPublicError(status,"owner admitted"),signal),expected);
+  }
+  assert.equal(policyRefusal(new IdentityClientError(409,"SESSION_CONTEXT_CHANGED"),signal),"unknown");
+  assert.equal(policyRefusal(new IdentityClientError(401,"UNAUTHORIZED"),signal),"denied");
+  assert.equal(policyRefusal({status:409},signal),"unknown");
+  const cancelled=new AbortController();cancelled.abort();
+  assert.equal(policyRefusal(new DshPublicError(409,"OPERATIONAL_POLICY_VERSION_CONFLICT"),cancelled.signal),"unknown");
 });
 
 test("registration recovery normalizes invalid record admission through the shared JSON owner",async()=>{

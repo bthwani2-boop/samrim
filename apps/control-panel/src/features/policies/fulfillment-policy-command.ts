@@ -3,7 +3,7 @@ import type { BrowserIdentitySession } from "@bthwani/identity";
 import { isIdentityActorId } from "@bthwani/identity";
 import { createPendingCommandRecovery } from "../command-recovery/pending-command.ts";
 import { operatorOwnerOrigins } from "../session/operator-topology.ts";
-import { confirmsPolicyReadback, policyLifetime, requestPolicyOwner } from "./policy-owner-web.ts";
+import { confirmsPolicyReadback, policyLifetime, policyRefusal } from "./policy-reconciliation.ts";
 
 type Outcome =
   | { status: "confirmed"; policy: CityFulfillmentPolicy; superseded: boolean }
@@ -29,26 +29,23 @@ export async function readFulfillmentPolicy(city: string, relation: CityFulfillm
   signal?: AbortSignal): Promise<CityFulfillmentPolicy> {
   assertScope(city, relation, session.actorId);
   const lifetime = policyLifetime(signal);
-  const response = await requestPolicyOwner(() => createBrowserOperatorPolicies(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, session).fulfillment(city, relation, lifetime));
-  if (lifetime.aborted || response.status !== 200) {
-    throw new Error("FULFILLMENT_POLICY_UNAVAILABLE");
-  }
-  return response.document;
+  const { value } = await createBrowserOperatorPolicies(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, session).fulfillment(city, relation, lifetime);
+  if (lifetime.aborted) throw new Error("FULFILLMENT_POLICY_UNAVAILABLE");
+  return value;
 }
 
 export async function reconcileFulfillmentPolicy(city: string, relation: CityFulfillmentRelation, session: BrowserIdentitySession,
   change: CityFulfillmentPolicyChange, signal?: AbortSignal): Promise<Outcome> {
   const actor = session.actorId;
   const lifetime = policyLifetime(signal);
-  const owner = createBrowserOperatorPolicies(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, session);
   let submitted: CityFulfillmentPolicyChange;
   try { assertScope(city, relation, actor); submitted = prepareCityFulfillmentPolicyChange(change); }
   catch { return { status: "rejected" }; }
   try {
-    const reply = await requestPolicyOwner(() => owner.replaceFulfillment(city, relation, submitted, lifetime));
+    const owner = createBrowserOperatorPolicies(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, session);
+    const receipt = await owner.replaceFulfillment(city, relation, submitted, lifetime).then(reply => reply.value, error => policyRefusal(error, lifetime));
+    if (typeof receipt === "string") return { status: receipt };
     if (lifetime.aborted) return { status: "unknown" };
-    if (reply.status !== 200) return { status: reply.status === 409 ? "conflict" : reply.status === 400 ? "rejected" : "denied" };
-    const receipt = reply.document;
     const policy = await readFulfillmentPolicy(city, relation, session, lifetime);
     if (!confirmsPolicyReadback(receipt.policy, policy, lifetime)) return { status: "unknown" };
     return { status: "confirmed", policy, superseded: policy.version > receipt.policy.version };
