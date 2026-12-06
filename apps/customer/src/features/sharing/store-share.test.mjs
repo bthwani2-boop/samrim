@@ -236,3 +236,37 @@ test("canonical Customer browser Store and Offer links retain the verified hando
   assert.deepEqual(offer.handoffs, [canonical + "/storefront/store-a?offer=offer-a"]);
   assert.equal(offer.states.at(-1), "copied");
 });
+
+test("share rejects a corrupt initial clock before owner dispatch", async t => {
+  let now = NaN;
+  t.mock.method(performance, "now", () => now);
+  for (const invalid of [NaN, Infinity, -Infinity]) {
+    now = invalid;
+    const h = harness(t);
+    await h.action.start();
+    assert.equal(h.reads.length, 0);
+    assert.deepEqual(h.handoffs, []);
+    assert.equal(h.states.at(-1), "verification-failed");
+    now = 100;
+    await h.action.start();
+    assert.deepEqual(h.handoffs, [url]);
+  }
+});
+
+test("share rejects corrupt or regressing elapsed time before Store and Offer handoff", async t => {
+  let now = 100;
+  t.mock.method(performance, "now", () => now);
+  for (const offerId of [undefined, "offer-a"]) {
+    for (const invalid of [99, NaN, -Infinity]) {
+      now = 100;
+      const reading = deferred();
+      const h = harness(t, { offerId, read: () => reading.promise });
+      const pending = h.action.start();
+      now = invalid;
+      reading.resolve(offerId === undefined ? { id: "store-a" } : { id: offerId, storeId: "store-a" });
+      await pending;
+      assert.deepEqual(h.handoffs, []);
+      assert.equal(h.states.at(-1), "verification-failed");
+    }
+  }
+});

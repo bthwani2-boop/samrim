@@ -1,4 +1,5 @@
 import { publicStorefrontOfferUrl, publicStorefrontUrl } from "@bthwani/dsh";
+import { runCustomerOwnerOperation } from "../access/owner-operation-lifetime.ts";
 
 export type StoreShareState = "idle" | "verifying" | "handoff" | "copied" | "verification-failed" | "handoff-failed";
 
@@ -13,18 +14,15 @@ type ShareBoundary = Readonly<{
 }>;
 type Attempt = {
   controller: AbortController;
-  expiresAt: number;
   phase: "verifying" | "handoff";
   concealed: boolean;
 };
 
 const readBudget = 12_000;
 
-/** A share requires a fresh owner receipt within the visible action's
- * monotonic budget. Timers interrupt pending work, but are not proof that
- * a ready receipt arrived before expiry. A dispatched platform handoff
- * cannot be cancelled; retain its exclusive slot until settlement.
- */
+/** The existing Customer exchange owner admits the public receipt and the
+ * synchronous transition to a platform handoff. The platform operation is
+ * not a cancellable read: its exclusive slot survives until settlement. */
 export function createStorefrontShareAction(boundary: ShareBoundary) {
   const url = boundary.offerId === undefined
     ? publicStorefrontUrl(boundary.storeId, boundary.origin)
@@ -47,57 +45,45 @@ export function createStorefrontShareAction(boundary: ShareBoundary) {
     if (!stopped) boundary.publish("idle");
   }
 
-  function verifyDeadline(attempt: Attempt) {
-    if (performance.now() >= attempt.expiresAt) attempt.controller.abort();
-    attempt.controller.signal.throwIfAborted();
-  }
-
   async function start() {
     if (stopped || active || !url || !boundary.visible()) return;
     const attempt: Attempt = {
       controller: new AbortController(),
-      expiresAt: performance.now() + readBudget,
       phase: "verifying",
       concealed: false,
     };
-    const signal = attempt.controller.signal;
     active = attempt;
     let final: StoreShareState = "idle";
+    let dispatched: Promise<StoreShareState> | undefined;
     try {
-      boundary.publish("verifying");
-      if (!current(attempt)) return;
-      verifyDeadline(attempt);
+      await runCustomerOwnerOperation<void>(attempt.controller.signal, readBudget, async (signal, check) => {
+        boundary.publish("verifying");
+        if (!current(attempt)) return;
+        check();
+        const receipt = await boundary.read(boundary.storeId, signal);
+        check();
+        if (!current(attempt)) return;
+        if (boundary.offerId === undefined
+          ? receipt.id !== boundary.storeId
+          : receipt.id !== boundary.offerId || receipt.storeId !== boundary.storeId) {
+          throw new Error("Unexpected public destination");
+        }
 
-      let interrupt!: () => void;
-      const cancelled = new Promise<never>((_, reject) => {
-        interrupt = () => reject(signal.reason);
-        signal.addEventListener("abort", interrupt, { once: true });
-      });
-      const timer = setTimeout(() => attempt.controller.abort(), Math.max(0, Math.ceil(attempt.expiresAt - performance.now())));
-      let receipt: Awaited<ReturnType<ShareBoundary["read"]>>;
-      try {
-        receipt = await Promise.race([boundary.read(boundary.storeId, signal), cancelled]);
-      } finally {
-        clearTimeout(timer);
-        signal.removeEventListener("abort", interrupt);
-      }
-
-      if (!current(attempt)) return;
-      verifyDeadline(attempt);
-      if (boundary.offerId === undefined
-        ? receipt.id !== boundary.storeId
-        : receipt.id !== boundary.offerId || receipt.storeId !== boundary.storeId) {
-        throw new Error("Unexpected public destination");
-      }
-
-      boundary.publish("handoff");
-      if (!current(attempt)) return;
-      verifyDeadline(attempt);
-      attempt.phase = "handoff";
-      if (await boundary.handoff(url) === "copied") final = "copied";
+        boundary.publish("handoff");
+        if (!current(attempt)) return;
+        check();
+        // Reserve before the external call. The exchange deadline must not
+        // release a handoff that cannot be cancelled by an AbortSignal.
+        attempt.phase = "handoff";
+        dispatched = (async (): Promise<StoreShareState> => {
+          try { return await boundary.handoff(url) === "copied" ? "copied" : "idle"; }
+          catch { return "handoff-failed"; }
+        })();
+      }, cause => { throw cause; });
     } catch {
       final = attempt.phase === "verifying" ? "verification-failed" : "handoff-failed";
     } finally {
+      if (dispatched) final = await dispatched;
       if (active === attempt) {
         const attached = current(attempt);
         active = undefined;
