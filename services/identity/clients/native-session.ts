@@ -324,5 +324,42 @@ export function createNativeIdentitySession(store: NativeIdentityStore, rawOrigi
       return expiresAt;
     });
   }
-  return { read, requestCode, verify, signOut, current: (signal: AbortSignal) => serial(() => readCurrent(signal)), confirmCurrent };
+  // Identity owns the complete lifetime of an installed credential's use.
+  // Domain owners retain their operation and error semantics; no application
+  // independently admits or settles the initiating credential pair.
+  async function executeOwner<T>(signal: AbortSignal, operation: (bearer: string, actorId: string) => Promise<T>,
+    expectedActorId?: string): Promise<
+      | { kind: "unavailable" }
+      | { kind: "signed-out" }
+      | { kind: "context-changed" }
+      | { kind: "settlement-denied" }
+      | { kind: "settlement-failed"; error: unknown }
+      | { kind: "settled"; actorId: string; expiresAt: number; outcome: { ok: true; value: T } | { ok: false; error: unknown } }
+    > {
+    if (!configuredOrigin || (expectedActorId !== undefined && !isIdentityActorId(expectedActorId))) return { kind: "unavailable" };
+    const before = await serial(() => readCurrent(signal));
+    if (!before) return { kind: "signed-out" };
+    const actorId = before.session.actorId;
+    if (expectedActorId !== undefined && actorId !== expectedActorId) return { kind: "context-changed" };
+    signal.throwIfAborted();
+    const initialExpiry = identitySessionExpiryMilliseconds(before.session.sessionExpiresAt);
+    if (initialExpiry === null || initialExpiry <= expiryNow()) throw stale();
+    let outcome: { ok: true; value: T } | { ok: false; error: unknown };
+    try {
+      outcome = { ok: true, value: await operation(before.bearer, actorId) };
+    } catch (error) {
+      outcome = { ok: false, error };
+    }
+    try {
+      const expiresAt = await confirmCurrent(before, signal);
+      signal.throwIfAborted();
+      if (expiresAt === null) return { kind: "settlement-denied" };
+      if (expiresAt <= expiryNow()) throw stale();
+      return { kind: "settled", actorId, expiresAt, outcome };
+    } catch (error) {
+      return { kind: "settlement-failed", error };
+    }
+  }
+
+  return { read, requestCode, verify, signOut, executeOwner };
 }

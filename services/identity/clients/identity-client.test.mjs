@@ -1252,14 +1252,12 @@ test("native session binding rejects ambiguous stored identity before any owner 
       JSON.stringify({ origin: owner, actorId: 123 }),
       "null", "[]", "{}", JSON.stringify(actorId),
     ];
-    const verified = { actorId, role, sessionExpiresAt: expires() };
     const actions = [
       ["read", (session, signal) => session.read(signal)],
-      ["current", (session, signal) => session.current(signal)],
+      ["executeOwner", (session, signal) => session.executeOwner(signal, () => assert.fail("invalid binding dispatched"), actorId)],
       ["requestCode", (session, signal) => session.requestCode("770000001", signal)],
       ["verify", (session, signal) => session.verify("fixture-ticket", "123456", signal)],
       ["signOut", (session, signal) => session.signOut(signal, actorId)],
-      ["confirmCurrent", (session, signal) => session.confirmCurrent({ session: verified, bearer }, signal)],
     ];
     for (const raw of invalid) {
       for (const installed of [false, true]) {
@@ -2948,4 +2946,45 @@ test("Identity permission refusal is exact and never implies session revocation"
     }
   }
   assert.equal(isIdentityPermissionDenied({status:403,code:"FORBIDDEN"}),false);
+});
+
+test("native owner execution has one settlement path for both roles and no raw receipt escape", async () => {
+  const { createNativeIdentitySession } = await import("./index.ts");
+  for (const role of ["customer", "merchant"]) {
+    const owner = "http://127.0.0.1:3211", actorId = "fixture-actor";
+    const key = role === "customer" ? "bthwani.customer.synthetic-identity.v1" : "bthwani.merchant.synthetic-admission.v1";
+    const values = new Map([[key, bearer], [key + ".refresh.v1", rotatedBearer],
+      [key + ".binding.v1", JSON.stringify({ origin: owner, actorId })]]);
+    const original = new Map(values);
+    const store = { get: async k => values.get(k) ?? null,
+      put: async () => assert.fail("settlement must not write"), remove: async () => assert.fail("settlement must not retire") };
+    let revoked = false, observations = 0;
+    const refusal = new Error("owner refusal");
+    const sessionExpiresAt = expires();
+    await withFetch(async (_url, options) => {
+      assert.equal(options.method, "GET");
+      assert.equal(options.headers.Authorization, "Bearer " + bearer);
+      observations++;
+      return revoked ? response({ error: "UNAUTHORIZED" }, 401) : response({ actorId, role, sessionExpiresAt });
+    }, async () => {
+      const native = createNativeIdentitySession(store, owner, role);
+      assert.equal("current" in native, false);
+      assert.equal("confirmCurrent" in native, false);
+      const signal = new AbortController().signal;
+      const success = await native.executeOwner(signal, async (credential, actor) => {
+        assert.equal(credential, bearer);
+        assert.equal(actor, actorId);
+        return "owner receipt";
+      }, actorId);
+      assert.deepEqual(success, { kind: "settled", actorId, expiresAt: Date.parse(sessionExpiresAt), outcome: { ok: true, value: "owner receipt" } });
+      assert.equal(observations, 2);
+      const rejected = await native.executeOwner(signal, async () => { throw refusal; }, actorId);
+      assert.deepEqual(rejected, { kind: "settled", actorId, expiresAt: Date.parse(sessionExpiresAt), outcome: { ok: false, error: refusal } });
+      assert.equal(observations, 4);
+      const denied = await native.executeOwner(signal, async () => { revoked = true; throw refusal; }, actorId);
+      assert.deepEqual(denied, { kind: "settlement-denied" });
+      assert.equal(observations, 6);
+    });
+    assert.deepEqual(values, original);
+  }
 });
