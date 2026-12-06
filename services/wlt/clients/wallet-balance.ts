@@ -4,7 +4,17 @@ import { WltReadError } from "./errors.ts";
 import { aggregateYerValid } from "./financial-domain.ts";
 import { wltOperations } from "./generated/wlt-operations.ts";
 import { readOwner } from "./transport.ts";
-import type { CaptainPersonalFundingBalance, CustomerWalletBalance } from "./types.ts";
+export interface CustomerWalletBalance {
+  actorId: string;
+  currency: "YER";
+  balanceYer: string;
+  availableYer: string;
+}
+export interface CaptainPersonalFundingBalance {
+  actorId: string;
+  currency: "YER";
+  postedPersonalFundingYer: string;
+}
 
 export function parseCustomerWalletBalance(value: unknown): CustomerWalletBalance {
   const fields = captureJsonRecord(value, ["actorId", "currency", "balanceYer", "availableYer"]);

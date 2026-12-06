@@ -16,7 +16,7 @@ agreements or settle payments.
 | `order-payment-readback.ts` | Actor- and checkout-bound allocation/release or explicit absence |
 | `commercial-agreement.ts` | Operator and owned Merchant Store agreement proposal/review readback |
 | `agreement-terms.ts` | Shared exact fee, collector, fulfillment and effective-instant domain for review and proposal commands |
-| `types.ts`, `errors.ts` | Shared DTOs and bounded errors |
+| `errors.ts` | Bounded owner errors; wallet and funding DTOs reside with their respective parsers |
 | `financial-domain.ts` | Exact financial identifiers, YER and PostgreSQL instants |
 | `funding-cursor.ts` | Canonical funding keyset cursor encoding and admission |
 | `native-connection.ts` | Isolated native owner origin and Android connection selection |

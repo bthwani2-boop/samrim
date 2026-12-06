@@ -5,7 +5,19 @@ import { fundingIdValid, int64YerValid, postgresFinancialInstant } from "./finan
 import { decodeFundingHistoryCursor, encodeFundingHistoryCursor, type FundingKey, fundingKey } from "./funding-cursor.ts";
 import { wltOperations } from "./generated/wlt-operations.ts";
 import { readOwner } from "./transport.ts";
-import type { FundingHistory, FundingTransaction } from "./types.ts";
+export interface FundingTransaction {
+  fundingId: string;
+  amountYer: string;
+  postedAt: string;
+  reversesFundingId?: string;
+}
+export interface FundingHistory {
+  actorId: string;
+  currency: "YER";
+  items: FundingTransaction[];
+  hasMore: boolean;
+  nextCursor: string | null;
+}
 
 function strictlyOlder(key: FundingKey, previous: FundingKey): boolean {
   return key.timestamp < previous.timestamp ||
