@@ -173,7 +173,9 @@ test("DSH browser refusal carries only the immutable settlement expiry and unkno
   await assert.rejects(write(), error => {
     assert.equal(error.code, "CART_VERSION_CONFLICT");
     assert.equal(error.settledExpiresAt, shortened);
-    assert.equal(Object.getOwnPropertyDescriptor(error, "settledExpiresAt").writable, false);
+    assert.deepEqual(Object.getOwnPropertyDescriptor(error, "settledExpiresAt"), {
+      value: shortened, writable: false, configurable: false, enumerable: false,
+    });
     assert.throws(() => { error.settledExpiresAt = Date.parse(session.sessionExpiresAt); }, TypeError);
     return true;
   });
@@ -183,6 +185,7 @@ test("DSH browser refusal carries only the immutable settlement expiry and unkno
     await assert.rejects(write(), error => {
       assert.equal(error.code, "OPERATION_RESULT_UNKNOWN");
       assert.equal(error.settledExpiresAt, undefined);
+      assert.equal(Object.hasOwn(error, "settledExpiresAt"), false);
       return true;
     });
   }
