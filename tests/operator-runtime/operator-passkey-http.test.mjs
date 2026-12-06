@@ -86,6 +86,9 @@ test("Operator passkey uses native Chromium WebAuthn and direct Identity session
         assert.equal(verify("sha256",Buffer.concat([auth,createHash("sha256").update(client).digest()]),publicKey,Buffer.from(response.signature,"base64url")),true);
         finishes++;
         if(mode==="reject"){await send({error:"UNAUTHORIZED"},401);return true}
+        if(mode==="unconfirmed") {
+          await page.evaluate(()=>{window.dispatchEvent(new Event("blur"));window.dispatchEvent(new Event("focus"));});
+        }
         if(mode==="installed")ui.setSession(bound,["finance"]);
         await send(installed());
         return true;
@@ -117,15 +120,19 @@ test("Operator passkey uses native Chromium WebAuthn and direct Identity session
       for(const state of ["invalid","unavailable","foreign"]){
         mode=state;
         await signIn.click();
-        await page.getByRole("alert").first().waitFor();
+        await eventually(()=>optionsCount===["invalid","unavailable","foreign"].indexOf(state)+1,"expected ceremony options not dispatched");
+        await eventually(async()=>await signIn.isEnabled()&&await page.getByRole("alert").count()>0,"options failure did not settle");
         assert.equal(finishes,0);
       }
       mode="reject";await signIn.click();
       await eventually(()=>finishes===1,"native assertion was not delivered");
-      await page.getByRole("alert").first().waitFor();
+      await eventually(async()=>await signIn.isEnabled()&&await page.getByRole("alert").count()>0,"definitive denial did not settle");
       mode="unconfirmed";await signIn.click();
       await eventually(()=>finishes===2,"unknown cookie installation case was not delivered");
-      try { await eventually(async()=>!(await signIn.isDisabled()) && !(await signIn.innerText()).includes("\u0627\u0644\u062f\u062e\u0648\u0644"),"unknown result did not require restoration"); } catch (error) { console.error("PASSKEY_DIAGNOSTIC",JSON.stringify({button:await signIn.innerText({timeout:3000}).catch(()=>null),alerts:await page.getByRole("alert").allTextContents(),requests:ui.events.map(e=>[e.method,e.path]),errors:ui.errors})); throw error; }
+      const restoreLabel="\u0627\u0644\u062a\u062d\u0642\u0642 \u0645\u0646 \u0627\u0644\u062c\u0644\u0633\u0629 \u0644\u062f\u0649 Identity";
+      await eventually(async()=>await signIn.isEnabled()&&(await signIn.innerText()).trim()===restoreLabel,"unknown result did not require restoration");
+      await page.evaluate(()=>{window.dispatchEvent(new Event("blur"));window.dispatchEvent(new Event("focus"));});
+      await eventually(async()=>await signIn.isEnabled()&&(await signIn.innerText()).trim()===restoreLabel,"focus discarded unknown sign-in settlement");
       const before=optionsCount;
       await signIn.click();
       await page.waitForLoadState("domcontentloaded");
@@ -175,6 +182,7 @@ test("Initial Operator enrollment retains uncertain outcome across focus verific
       assert.equal(client.challenge,challenge);
       assert.equal(client.origin,"http://localhost:13000");
       finishes++;
+      assert.equal(await page.locator("#operator-passkey-sign-in").isDisabled(),true,"sign-in cannot overlap enrollment");
       // Simulate a genuine browser activation while owner settlement is outstanding.
       // The entry component must retain the mounted ceremony instead of admitting another.
       await page.evaluate(()=>{
