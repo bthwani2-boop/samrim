@@ -15,13 +15,6 @@ type sandboxRelationshipDecision struct {
 	revision, standingVersion                  int64
 }
 
-func optionalStanding(version int64) any {
-	if version == 0 {
-		return nil
-	}
-	return version
-}
-
 func (c sandboxRelationshipDecision) valid() bool {
 	if !validActorID(c.actor) || !relationshipTerms.MatchString(c.terms) || !financialIDPattern.MatchString(c.operation) || c.revision < 0 || c.revision > maxFinancialVersion-1 {
 		return false

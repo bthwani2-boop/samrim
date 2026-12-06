@@ -3,8 +3,15 @@ package wallet
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"time"
+)
+
+var (
+	errSandboxUnconfirmed  = errors.New("sandbox posting unconfirmed; retry with the same reference and payload")
+	errSandboxAuthority    = errors.New("sandbox funding requires a current session for the requested wallet role")
+	errSandboxActorChanged = fmt.Errorf("%w: actor changed", errSandboxAuthority)
 )
 
 // Preserve the reason that the first admitted lifetime ended. A caller
