@@ -118,14 +118,7 @@ export function createBrowserCustomerCommerce(identityOrigin: string, origin: st
       if (!isDshOperationId(operation) || !children) throw invalid();
       const id = "recordCurrentCustomerCheckoutComposition";
       return execute(signal, id, dshOperations[id].path.replace("{operationID}", operation), { children },
-        raw => {
-          const receipt = parseCustomerCheckoutComposition(raw, actorId, operation);
-          if (receipt.children.length !== children.length || children.some((child, i) =>
-            child.storeId !== receipt.children[i]?.storeId || child.operationId !== receipt.children[i]?.operationId)) {
-            throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
-          }
-          return receipt;
-        }, checkoutCompositionMaxBytes, dispatch);
+        raw => parseCustomerCheckoutComposition(raw, actorId, operation, children), checkoutCompositionMaxBytes, dispatch);
     },
     listFavorites(signal: AbortSignal, after?: string) {
       if (after !== undefined && !isPublicId(after)) throw invalid();

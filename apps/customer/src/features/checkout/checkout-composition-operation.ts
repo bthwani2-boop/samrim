@@ -34,9 +34,7 @@ export function createCompositionExchange(exchange: Exchange) {
       if ("kind" in verified) return sent ? uncertain() : verified;
       const { outcome, expiresAt } = verified;
       if (outcome.kind === "recorded") {
-        const receipt = parseCustomerCheckoutComposition(outcome.receipt, actor, operation);
-        if (children && (children.length !== receipt.children.length || children.some((child, i) =>
-          child.storeId !== receipt.children[i]?.storeId || child.operationId !== receipt.children[i]?.operationId))) return uncertain();
+        const receipt = parseCustomerCheckoutComposition(outcome.receipt, actor, operation, children);
         return { kind: "recorded", receipt, expiresAt };
       }
       if ((sent && outcome.kind === "conflict") || (children === undefined && outcome.kind === "not-found")) {

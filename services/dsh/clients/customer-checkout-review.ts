@@ -316,7 +316,11 @@ export function captureCheckoutCompositionChildren(raw: unknown): CheckoutCompos
   return children.sort((a, b) => a.storeId < b.storeId ? -1 : a.storeId > b.storeId ? 1 : 0);
 }
 
-export function parseCustomerCheckoutComposition(raw: unknown, actorId: string, operationId: string): CustomerCheckoutComposition {
+/** Read a composition or bind a mutation receipt to the exact submitted selection. */
+export function parseCustomerCheckoutComposition(raw: unknown, actorId: string, operationId: string,
+  selected?: readonly CheckoutCompositionChild[]): CustomerCheckoutComposition {
+  const expected = selected === undefined ? undefined : captureCheckoutCompositionChildren(selected);
+  if (selected !== undefined && expected === undefined) invalid();
   const value = captureJsonRecord(raw);
   if (!value || !isIdentityActorId(actorId) || !isDshOperationId(operationId) ||
       !exactJsonKeys(value, ["parentCheckoutId", "actorId", "operationId", "children", "status"]) ||
@@ -324,7 +328,7 @@ export function parseCustomerCheckoutComposition(raw: unknown, actorId: string, 
       typeof value.parentCheckoutId !== "string" || value.parentCheckoutId.length !== 47 ||
       !/^multi-checkout-[a-f0-9]{32}$/.test(value.parentCheckoutId)) invalid();
   const rows = captureJsonArray(value.children, checkoutCompositionMaxChildren);
-  if (!rows || rows.length < 2) invalid();
+  if (!rows || rows.length < 2 || (expected && rows.length !== expected.length)) invalid();
   const children: CustomerCheckoutIntentReceipt[] = [];
   const operations = new Set<string>(), checkouts = new Set<string>();
   let previous = "";
@@ -333,7 +337,9 @@ export function parseCustomerCheckoutComposition(raw: unknown, actorId: string, 
     if (!child || !isPublicId(child.storeId) || !isDshOperationId(child.operationId) ||
         child.storeId <= previous || operations.has(child.operationId)) invalid();
     const receipt = intentReceipt(child, actorId, child.storeId, child.operationId);
-    if (checkouts.has(receipt.checkoutId)) invalid();
+    const submitted = expected?.[children.length];
+    if (checkouts.has(receipt.checkoutId) ||
+      (submitted && (submitted.storeId !== receipt.storeId || submitted.operationId !== receipt.operationId))) invalid();
     children.push(receipt);
     operations.add(receipt.operationId);
     checkouts.add(receipt.checkoutId);
@@ -351,10 +357,7 @@ export async function recordCurrentCustomerCheckoutComposition(origin: string, b
     bearer, operation.method, { children }, signal, [200], checkoutCompositionMaxBytes);
   if (signal?.aborted) throw new DshPublicError(0, "OPERATION_RESULT_UNKNOWN");
   try {
-    const result = parseCustomerCheckoutComposition(raw, actorId, operationId);
-    if (result.children.length !== children.length || children.some((child, i) =>
-        child.storeId !== result.children[i]?.storeId || child.operationId !== result.children[i]?.operationId)) invalid();
-    return result;
+    return parseCustomerCheckoutComposition(raw, actorId, operationId, children);
   } catch { throw new DshPublicError(502, "OPERATION_RESULT_UNKNOWN"); }
 }
 
