@@ -43,6 +43,15 @@ function literal(node) {
   return null;
 }
 
+// One module identity rule for literal references and manifest targets.
+// Native URL loading can decode escapes, discard control characters and
+// select query/fragment instances. Authored paths and package exports do
+// not use those representations. Only recognized node: builtins use a scheme.
+function canonicalModuleSpecifier(value) {
+  return !/[\\%?#\s\p{Cc}\p{Cf}]/u.test(value) &&
+    (!value.includes(":") || (value.startsWith("node:") && isBuiltin(value)));
+}
+
 const traverse = babelTraverse.default;
 const processModules = new Set(["node:process", "process"]);
 const globals = new Set(["global", "globalThis"]);
@@ -139,12 +148,7 @@ export function moduleReferences(source, filename, testOnly = false) {
       issues.push("line " + line + ": computed or empty module reference");
       return;
     }
-    // Classify one literal module identity before interpreting owner paths.
-    // Node's native URL loader decodes escapes, ignores URL control characters
-    // and distinguishes query/fragment instances. None is an authored path or
-    // package export here. Only native node: builtins have an admitted scheme.
-    if (/[\\%?#\s\p{Cc}\p{Cf}]/u.test(specifier) ||
-        (specifier.includes(":") && !(specifier.startsWith("node:") && isBuiltin(specifier)))) {
+    if (!canonicalModuleSpecifier(specifier)) {
       issues.push("line " + line + ": noncanonical module reference [" + JSON.stringify(specifier) + "]");
       return;
     }
@@ -263,7 +267,8 @@ export function verifyApplicationBoundaries(checkout) {
     function target(value, key) {
       if (typeof value === "string") {
         const full = resolve(owner.path, value);
-        const local = value.startsWith("./") && !value.includes("*") && !value.includes("\\") && !value.slice(2).split("/").some(part => !part || part === "." || part === ".." || generated.has(part)) && inside(owner.path, full);
+        const local = canonicalModuleSpecifier(value) && value.startsWith("./") && !value.includes("*") &&
+          !value.slice(2).split("/").some(part => !part || part === "." || part === ".." || generated.has(part)) && inside(owner.path, full);
         const allowed = owner.kind === "services"
           ? key === "." && value === "./clients/index.ts"
           : value.startsWith("./src/") || (owner.name === "design-system" && value === "./theme.css");

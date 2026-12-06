@@ -65,6 +65,26 @@ test("module identity is canonical before owner and test-role classification", t
   assert.deepEqual(check().issues, []);
 });
 
+test("public export targets use the same canonical module identity as source references", t => {
+  const { put, pkg, check } = fixture(t);
+  put("packages/design-system/src/cart.test.mjs", "export const synthetic = 'fixture';");
+  put("packages/design-system/src/cart%2etest.mjs", "export const synthetic = 'literal';");
+  put("packages/design-system/src/cart.test.mjs#view", "export const synthetic = 'literal';");
+  put("packages/design-system/src/cart.mjs", "export const synthetic = 'runtime';");
+  pkg("packages/design-system", "design-system", {
+    ".": "./src/index.ts",
+    "./encoded": "./src/cart%2etest.mjs",
+    "./fragment": { import: "./src/cart.test.mjs#view", default: "./src/cart.mjs" },
+    "./valid": "./src/cart.mjs",
+  });
+  const result = check();
+  for (const key of ["./encoded", "./fragment"]) {
+    assert.ok(result.issues.some(issue => issue.includes("invalid public export " + key)), key);
+  }
+  pkg("packages/design-system", "design-system", { ".": "./src/index.ts", "./valid": "./src/cart.mjs" });
+  assert.deepEqual(check().issues, []);
+});
+
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), "bthwani-boundaries-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
