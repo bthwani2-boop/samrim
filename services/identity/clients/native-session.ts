@@ -1,6 +1,6 @@
 import { exactJsonKeys, parseJSONDocument } from "@bthwani/http-json";
 import type { VerifiedIdentitySession } from "./identity-evidence.ts";
-import { createIdentityExpiryClock, sessionExpiryMilliseconds as identitySessionExpiryMilliseconds, isIdentityActorId, isIdentityCredential } from "./identity-evidence.ts";
+import { createIdentityExpiryClock, sessionExpiryMilliseconds as identitySessionExpiryMilliseconds, isIdentityActorId, isIdentityCredential, sessionFrom } from "./identity-evidence.ts";
 import { isolatedIdentityStorageOrigin } from "./isolated-session-storage.ts";
 import { createNativeCredentialStorage, type NativeCredentialSnapshot, type NativeIdentityStore, sameNativeCredentialSnapshot } from "./native-credential-storage.ts";
 import { IdentityClientError } from "./owner-response.ts";
@@ -36,10 +36,14 @@ export function createNativeIdentitySettlement(
   requireInstalled: () => Promise<unknown>,
   verify: () => Promise<VerifiedIdentitySession>,
 ) {
-  const initial = Object.freeze({ ...receipt });
+  function admit(value: unknown): VerifiedIdentitySession {
+    try { return sessionFrom(value); } catch { throw stale(); }
+  }
+  const initial = admit(receipt);
   const firstExpiry = identitySessionExpiryMilliseconds(initial.sessionExpiresAt);
   function requireLifetime(expiresAt: number | null): number {
-    if (signal.aborted || expiresAt === null || expiresAt <= now()) throw stale();
+    const observed = now();
+    if (signal.aborted || !Number.isFinite(observed) || observed < 0 || expiresAt === null || expiresAt <= observed) throw stale();
     return expiresAt;
   }
   async function requireCurrent() {
@@ -51,7 +55,7 @@ export function createNativeIdentitySettlement(
     await requireCurrent();
     let latest: VerifiedIdentitySession;
     try {
-      latest = Object.freeze({ ...await verify() });
+      latest = admit(await verify());
     } catch (error) {
       // An exact owner refusal must still belong to the initiating snapshot.
       if (isIdentitySessionDenied(error)) await requireCurrent();
@@ -64,7 +68,7 @@ export function createNativeIdentitySettlement(
     requireLifetime(expiresAt);
     await requireInstalled();
     requireLifetime(expiresAt);
-    return { session: latestExpiry < firstExpiry ? latest : initial, expiresAt };
+    return Object.freeze({ session: latestExpiry < firstExpiry ? latest : initial, expiresAt });
   }
   return { requireCurrent, confirm };
 }

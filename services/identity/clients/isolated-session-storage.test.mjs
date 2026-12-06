@@ -51,7 +51,7 @@ test("only exact loopback origins with explicit port admit isolated credential s
 test("credential key is canonical across web and installed storage", () => {
   const origin = "http://127.0.0.1:3211";
   assert.equal(isolatedIdentityCredentialKey(origin, "session"), "identity." + Buffer.from(origin).toString("hex") + ".session");
-  for (const key of ["", "session/other", "a=b", "a; b"]) {
+  for (const key of ["", "session/other", "a=b", "a; b", "session\n", "session\r", "session\u2028", undefined, null, 1, ["session"], new String("session")]) {
     assert.throws(() => isolatedIdentityCredentialKey(origin, key), { code: "OWNER_UNAVAILABLE" });
   }
 });
@@ -120,4 +120,27 @@ test("canonical cookie binding rejects aliases, mixed actors and non-text values
   assert.throws(() => encodeIsolatedIdentityCookieCredential(origin, "invalid", "a"), {code:"OWNER_RESPONSE_INVALID"});
   assert.throws(() => encodeIsolatedIdentityCookieCredential(origin, token, ""), {code:"OWNER_RESPONSE_INVALID"});
   assert.throws(() => encodeIsolatedIdentityCookieCredential("https://127.0.0.1:3211", token, "a"), {code:"OWNER_RESPONSE_INVALID"});
+});
+
+test("all bound storage operations reject nonprimitive or non-ASCII keys before any storage effect", async () => {
+  const origin = "http://127.0.0.1:3211";
+  let reads = 0, effects = 0;
+  const forged = { toString() { reads++; return reads === 1 ? "session" : "different"; } };
+  const store = bindIsolatedIdentityStorage(origin, {
+    async get() { effects++; return null; },
+    async put() { effects++; },
+    async remove() { effects++; },
+  });
+  assert.ok(Object.isFrozen(store));
+  for (const key of [forged, ["session"], new String("session"), "session\n", "session\u2028", null]) {
+    assert.throws(() => isolatedIdentityCredentialKey(origin, key), { code: "OWNER_UNAVAILABLE" });
+    await assert.rejects(store.get(key), { code: "OWNER_UNAVAILABLE" });
+    await assert.rejects(store.put(key, "fixture"), { code: "OWNER_UNAVAILABLE" });
+    await assert.rejects(store.remove(key), { code: "OWNER_UNAVAILABLE" });
+  }
+  assert.equal(reads, 0);
+  assert.equal(effects, 0);
+  const token = Buffer.alloc(32, 11).toString("base64url");
+  const encoded = encodeIsolatedIdentityCookieCredential(origin, token, "fixture-a");
+  assert.ok(Object.isFrozen(parseIsolatedIdentityCookieCredential(encoded, origin)));
 });

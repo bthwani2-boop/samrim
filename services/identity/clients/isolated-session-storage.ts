@@ -1,13 +1,8 @@
 import { parseExplicitHttpOrigin } from "@bthwani/http-json";
 import { isIdentityActorId, isIdentityCredential } from "./identity-evidence.ts";
+import type { NativeIdentityStore } from "./native-credential-storage.ts";
 import { isolatedRoleBrowserOrigins } from "./owner-endpoint.ts";
 import { IdentityClientError } from "./owner-response.ts";
-
-type Storage = Readonly<{
-  get(key: string): Promise<string | null>;
-  put(key: string, value: string): Promise<void>;
-  remove(key: string): Promise<void>;
-}>;
 
 // Local owner endpoints are distinct credential contexts. Reject aliases.
 export function isolatedIdentityStorageOrigin(
@@ -38,19 +33,21 @@ export function isolatedIdentityBrowserOrigins(
 // One injective ASCII namespace for installed secure storage and HttpOnly cookies.
 export function isolatedIdentityCredentialKey(raw: string | null | undefined, key: string): string {
   const origin = isolatedIdentityStorageOrigin(raw);
-  if (origin === null || !/^[A-Za-z0-9_.-]+$/.test(key)) {
+  if (origin === null || typeof key !== "string" || key.length === 0 || /[^A-Za-z0-9_.-]/.test(key)) {
     throw new IdentityClientError(503, "OWNER_UNAVAILABLE");
   }
   const scope = Array.from(origin, char => char.charCodeAt(0).toString(16).padStart(2, "0")).join("");
   return "identity." + scope + "." + key;
 }
 
-export function bindIsolatedIdentityStorage(raw: string | null | undefined, storage: Storage): Storage {
-  return {
-    async get(key) { return storage.get(isolatedIdentityCredentialKey(raw, key)); },
-    async put(key, value) { await storage.put(isolatedIdentityCredentialKey(raw, key), value); },
-    async remove(key) { await storage.remove(isolatedIdentityCredentialKey(raw, key)); },
+export function bindIsolatedIdentityStorage(raw: string | null | undefined, storage: NativeIdentityStore): NativeIdentityStore {
+  const origin = isolatedIdentityStorageOrigin(raw);
+  const bound: NativeIdentityStore = {
+    async get(key) { return storage.get(isolatedIdentityCredentialKey(origin, key)); },
+    async put(key, value) { await storage.put(isolatedIdentityCredentialKey(origin, key), value); },
+    async remove(key) { await storage.remove(isolatedIdentityCredentialKey(origin, key)); },
   };
+  return Object.freeze(bound);
 }
 
 /** An encoded actor is an expectation, never an authentication credential. */
@@ -79,5 +76,5 @@ export function parseIsolatedIdentityCookieCredential(value: unknown, origin: st
   const [token, encodedOrigin, encodedActor] = fields;
   if (fields.length !== 3 || !isIdentityCredential(token) || encodedOrigin !== encodeURIComponent(origin)) return null;
   const actorId = parseIdentityActorExpectation(encodedActor);
-  return actorId === null ? null : {token, actorId};
+  return actorId === null ? null : Object.freeze({token, actorId});
 }

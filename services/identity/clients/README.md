@@ -15,7 +15,7 @@ and WLT owns financial authority. See the [owner guide](../README.md) and
 | `persistent-sessions.ts` | Family establishment, rotation, revocation and verified credential handoff |
 | `browser-sessions.ts` | Browser family observation, phone/passkey authentication, renewal, revocation, exact owner-operation grants and Operator access/permission commands |
 | `native-session.ts` | Native session lifecycle and verified account binding |
-| `isolated-session-storage.ts` | Isolated session storage coordination |
+| `isolated-session-storage.ts` | Exact primitive-key credential namespace, isolated storage binding and cookie evidence |
 | `operator-passkeys.ts` | Canonical Operator ceremony input and receipt validation |
 | `role-admission.ts` | Customer-bound Merchant/Captain admission and re-entry |
 | `operator-permissions.ts` | Original Operator permission read and versioned command |

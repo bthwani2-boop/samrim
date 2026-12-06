@@ -87,3 +87,35 @@ test("public permission vocabulary is immutable and cannot admit an injected gra
     { permission: "synthetic-unadmitted", state: "ACTIVE", version: 1 },
   ] }, "operator-a"), { code: "OWNER_RESPONSE_INVALID" });
 });
+
+test("native settlement admits exact detached receipts and refuses unusable expiry samples", async () => {
+  const { createNativeIdentitySettlement } = await import("./index.ts");
+  const initial = verified();
+  const signal = new AbortController().signal;
+  let getters = 0, installed = 0, observed = 0;
+  const check = async () => { installed++; };
+  const verify = async () => { observed++; return initial; };
+  const forged = { ...initial, get actorId() { getters++; return initial.actorId; } };
+  for (const bad of [forged, Object.create(initial), { ...initial, extra: true }]) {
+    assert.throws(() => createNativeIdentitySettlement(bad, signal, Date.now, check, verify), { code: "OWNER_RESPONSE_STALE" });
+  }
+  for (const fault of [NaN, Infinity, -Infinity, -1]) {
+    const settlement = createNativeIdentitySettlement(initial, signal, () => fault, check, verify);
+    await assert.rejects(settlement.confirm(), { code: "OWNER_RESPONSE_STALE" });
+  }
+  assert.equal(getters, 0);
+  assert.equal(installed, 0);
+  assert.equal(observed, 0);
+  const later = createNativeIdentitySettlement(initial, signal, Date.now, check, async () => forged);
+  await assert.rejects(later.confirm(), { code: "OWNER_RESPONSE_STALE" });
+  assert.equal(getters, 0);
+  const mutable = { ...initial };
+  const clean = createNativeIdentitySettlement(mutable, signal, Date.now, check, verify);
+  mutable.actorId = "different";
+  const result = await clean.confirm();
+  assert.equal(result.session.actorId, initial.actorId);
+  assert.ok(Object.isFrozen(result) && Object.isFrozen(result.session));
+  let sample = Date.now();
+  const interrupted = createNativeIdentitySettlement(initial, signal, () => sample, async () => { sample = NaN; }, verify);
+  await assert.rejects(interrupted.confirm(), { code: "OWNER_RESPONSE_STALE" });
+});
