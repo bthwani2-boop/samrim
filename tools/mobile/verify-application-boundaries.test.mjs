@@ -57,6 +57,27 @@ test("compiler dependency directives cannot create a parallel source admission p
   assert.deepEqual(moduleReferences('const text = \'/// <reference types="synthetic" />\';', "x.ts").issues, []);
 });
 
+test("native executable hosts cannot become application runtime module authorities", t => {
+  const { put, check } = fixture(t);
+  const entry = "apps/customer/src/features/cart/read.ts";
+  const hosts = ["vm", "worker_threads", "child_process", "cluster", "repl", "inspector", "inspector/promises"];
+  for (const host of hosts) {
+    for (const specifier of [host, "node:" + host]) {
+      const value = JSON.stringify(specifier);
+      for (const source of ["import " + value, "export * from " + value, "require(" + value + ")", "import(" + value + ")"]) {
+        assert.ok(moduleReferences(source, entry).issues.some(issue => issue.includes("native execution host")), source);
+      }
+    }
+  }
+  put(entry, 'import "node:vm";');
+  assert.ok(check().issues.some(issue => issue.includes("read.ts:") && issue.includes("native execution host")));
+  put(entry, 'import "node:path";');
+  put("apps/customer/src/features/cart/read.test.mjs", 'import { execFileSync } from "node:child_process";');
+  assert.deepEqual(check().issues, []);
+  assert.ok(moduleReferences('import "node:module";', "fixture.test.mjs", true).issues.length);
+  assert.ok(moduleReferences('import "node:vm";', "fixture.test.mjs", true).issues.length);
+});
+
 test("rejects computed and indirect module access without evaluating code", () => {
   for (const source of [
     "import(name)", "require(name)", "require.resolve(name)", "module.require(name)",

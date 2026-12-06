@@ -54,6 +54,18 @@ function canonicalModuleSpecifier(value) {
 }
 
 const traverse = babelTraverse.default;
+// Native modules that can acquire opaque executable code or another process
+// authority are not application dependencies. The actual test boundary may
+// invoke native child processes for isolated contract proof, but cannot load
+// code through a separate evaluator. Native Node identifies builtin names.
+const nativeExecutionHosts = new Set(["vm", "worker_threads", "child_process", "cluster", "repl", "inspector"]);
+function nativeHostIssue(specifier, testOnly) {
+  if (!isBuiltin(specifier)) return null;
+  const host = specifier.replace(/^node:/, "").split("/")[0];
+  if (host === "module") return "indirect module loader is not admitted";
+  if (nativeExecutionHosts.has(host) && !(testOnly && host === "child_process")) return "native execution host is not admitted: " + specifier;
+  return null;
+}
 const processModules = new Set(["node:process", "process"]);
 const globals = new Set(["global", "globalThis"]);
 const loaderHosts = new Set(["require", "module", "process"]);
@@ -164,7 +176,8 @@ export function moduleReferences(source, filename, testOnly = false) {
       return;
     }
     references.push({ specifier, line });
-    if (specifier === "node:module" || specifier === "module") issues.push("indirect module loader is not admitted");
+    const hostIssue = nativeHostIssue(specifier, testOnly);
+    if (hostIssue) issues.push(hostIssue);
     if (processModules.has(specifier) && !processReferenceAllowed(at)) reject(at);
   }
   function direct(path) {
