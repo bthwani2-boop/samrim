@@ -2734,3 +2734,49 @@ test("Operator enrollment uses only direct Identity proof routes", async t => {
     await rejectsAs(() => createBrowserIdentitySession(owner, "customer").beginEnrollment("initial", proof, signal), 400, "INVALID_REQUEST");
   });
 });
+
+
+test("direct Operator enrollment distinguishes exact refusal from malformed or unknown owner receipts", async t => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "location");
+  Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: "http://localhost:13000" } });
+  t.after(() => previous ? Object.defineProperty(globalThis, "location", previous) : Reflect.deleteProperty(globalThis, "location"));
+  const client = createBrowserIdentitySession("http://identity.bthwani.localhost:3211", "operator");
+  const guest = { enabled: true, session: null, familyId: null, renewalRequired: false };
+  const proof = Buffer.alloc(32, 10).toString("base64url");
+  const ceremonyId = Buffer.alloc(32, 11).toString("base64url");
+  const input = { proof, ceremonyId, credential: { id: "id", rawId: "id", type: "public-key", response: {} } };
+  const raw = (body, status, headers = {}) => new Response(body, {
+    status, headers: { "Content-Type": "application/json", "Cache-Control": "no-store", ...headers },
+  });
+  for (const mode of ["initial", "recovery"]) {
+    const field = mode === "initial" ? "registered" : "recovered";
+    const status = mode === "initial" ? 201 : 200;
+    const signal = AbortSignal.timeout(5000);
+    const finish = () => client.finishEnrollment(mode, input, signal);
+    for (const [make, expected, code] of [
+      [() => response({ error: "INVALID_REQUEST" }, 400), 400, "INVALID_REQUEST"],
+      [() => response({ error: "UNAUTHORIZED" }, 401), 401, "UNAUTHORIZED"],
+      [() => response({ error: "OTHER" }, 400), 502, "OPERATION_RESULT_UNKNOWN"],
+      [() => response({ error: "UNAUTHORIZED", extra: true }, 401), 502, "OPERATION_RESULT_UNKNOWN"],
+      [() => response({ error: "OWNER_UNAVAILABLE" }, 503), 503, "OPERATION_RESULT_UNKNOWN"],
+      [() => response({ error: "OTHER" }, 418), 502, "OPERATION_RESULT_UNKNOWN"],
+      [() => response({ [field]: true }, 202), 502, "OPERATION_RESULT_UNKNOWN"],
+      [() => response({ [field]: false }, status), 502, "OPERATION_RESULT_UNKNOWN"],
+      [() => response({ [field]: true, extra: "x".repeat(65536) }, status), 502, "OPERATION_RESULT_UNKNOWN"],
+      [() => raw('{"' + field + '":false,"' + field + '":true}', status), 502, "OPERATION_RESULT_UNKNOWN"],
+      [() => response({ [field]: true }, status, {"Cache-Control":"public"}), 502, "OPERATION_RESULT_UNKNOWN"],
+      [() => response({ [field]: true }, status, {"Content-Type":"text/html"}), 502, "OPERATION_RESULT_UNKNOWN"],
+      [() => { throw Error("connection lost"); }, 0, "OPERATION_RESULT_UNKNOWN"],
+    ]) {
+      let dispatched = 0;
+      await withFetch(async (_url, init) => {
+        if (init.method === "GET") return response(guest);
+        dispatched++;
+        return make();
+      }, () => rejectsAs(finish, expected, code));
+      assert.equal(dispatched, 1, mode + " must not replay a ceremony");
+    }
+    await withFetch(async () => response({ ...guest, renewalRequired: true }),
+      () => rejectsAs(finish, 409, "SIGN_OUT_REQUIRED"));
+  }
+});

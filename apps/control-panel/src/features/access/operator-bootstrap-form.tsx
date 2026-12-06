@@ -1,34 +1,35 @@
 "use client";
 
 
-import { isIdentityCredential, parseInitialOperatorOptions } from "@bthwani/identity";
+import { createBrowserIdentitySession, IdentityClientError, isIdentityCredential } from "@bthwani/identity";
 import { Button, Input } from "antd";
-import { useState } from "react";
-import { classifyPasskeyReceipt, requestOperatorPasskey } from "./operator-passkey-validation";
+import { useRef, useState } from "react";
+
+// Canonical isolated development origin already admitted by the Operator CSP.
+const identity = createBrowserIdentitySession("http://identity.bthwani.localhost:3211", "operator");
 
 export default function OperatorBootstrapForm({ mode = "initial" }: Readonly<{ mode?: "initial" | "recovery" }>) {
+  const active = useRef(false);
   const [proof,setProof]=useState("");
   const [busy,setBusy]=useState(false);
   const [message,setMessage]=useState("");
   const [enrollment, setEnrollment] = useState<"ready" | "confirmed" | "unconfirmed">("ready");
 
   async function enroll() {
-    if (busy || enrollment !== "ready") return;
+    if (active.current || busy || enrollment !== "ready") return;
+    active.current = true;
     setBusy(true);
     setMessage("");
     let finishDispatched = false;
     try {
+      if (!identity.configured()) throw new Error("عنوان Identity غير معتمد لهذه البيئة.");
       if (!isIdentityCredential(proof)) throw new Error("رمز التهيئة المحلي غير صالح.");
       if (!window.isSecureContext || !navigator.credentials ||
           typeof PublicKeyCredential==="undefined" ||
           typeof PublicKeyCredential.parseCreationOptionsFromJSON !== "function") {
         throw new Error("Windows Hello / WebAuthn غير متاح في هذا المتصفح.");
       }
-      const reply = await requestOperatorPasskey(mode === "recovery" ? "recovery/options" : "bootstrap/options", {proof});
-      const body = reply.status === 200 ? parseInitialOperatorOptions(reply.document) : null;
-      if (!body) throw new Error(mode==="recovery"
-        ? "تعذّر بدء الاستعادة. يجب أن يصدر رمز استعادة لحسابك الأصلي بعد التحقق من ملكيته."
-        : "تعذّر بدء تهيئة المالك الأول. تحقق من التفويض والبيئة المعزولة.");
+      const body = await identity.beginEnrollment(mode, proof, AbortSignal.timeout(15000));
       const publicKey = PublicKeyCredential.parseCreationOptionsFromJSON(body.options.publicKey);
       const credential=await navigator.credentials.create({publicKey});
       if (!(credential instanceof PublicKeyCredential) ||
@@ -37,13 +38,13 @@ export default function OperatorBootstrapForm({ mode = "initial" }: Readonly<{ m
       }
       const finishBody = { proof, ceremonyId: body.ceremonyId, credential: credential.toJSON() };
       finishDispatched = true;
-      const done = await requestOperatorPasskey(mode === "recovery" ? "recovery" : "bootstrap", finishBody);
-      const receipt = classifyPasskeyReceipt(done, mode === "recovery" ? "recovered" : "registered");
-      if (receipt === "rejected") {
-        finishDispatched = false;
-        throw new Error("رُفض طلب تسجيل المفتاح. تحقّق من الرمز أو جرّب الدخول إذا كنت قد سجّلت المفتاح سابقًا.");
+      try {
+        await identity.finishEnrollment(mode, finishBody, AbortSignal.timeout(15000));
+      } catch (error) {
+        if (error instanceof IdentityClientError &&
+          ((error.status === 400 && error.code === "INVALID_REQUEST") || (error.status === 401 && error.code === "UNAUTHORIZED") || (error.status === 409 && error.code === "SIGN_OUT_REQUIRED"))) finishDispatched = false;
+        throw error;
       }
-      if (receipt !== "confirmed") throw new Error("لم يصل تأكيد Identity.");
       setProof("");
       setEnrollment("confirmed");
       setMessage(mode==="recovery"
@@ -60,6 +61,7 @@ export default function OperatorBootstrapForm({ mode = "initial" }: Readonly<{ m
         ? "أُلغيت نافذة Windows Hello أو لم يكتمل التحقق."
         : error instanceof Error?error.message:"تعذر تسجيل المفتاح.");
     } finally {
+      active.current = false;
       setBusy(false);
     }
   }

@@ -7,7 +7,7 @@ import {
   type VerifiedIdentitySession,
 } from "@bthwani/identity";
 
-export function object(value: unknown): Record<string, unknown> | null {
+function object(value: unknown): Record<string, unknown> | null {
   return value !== null && typeof value === "object" && !Array.isArray(value)
     ? value as Record<string, unknown> : null;
 }
@@ -50,7 +50,7 @@ export function parseVerifiedOperatorPrincipal(value: unknown, token: IssuedOper
   }
 }
 
-type PasskeyPath = "options" | "authentication" | "bootstrap/options" | "bootstrap" | "recovery/options" | "recovery";
+type PasskeyPath = "options" | "authentication";
 type PasskeyReply = Readonly<{ status: number; document: unknown }>;
 
 /** Admit the private browser receipt before interpreting any ceremony outcome. */
@@ -85,9 +85,9 @@ export async function requestOperatorPasskey(path: PasskeyPath, body?: object): 
 }
 
 /** Only exact receipts settle the presentation; an unknown effect must not be retried. */
-export function classifyPasskeyReceipt(reply: PasskeyReply, outcome: "registered" | "recovered" | "authenticated"): "confirmed" | "rejected" | "unknown" {
+export function classifyPasskeyReceipt(reply: PasskeyReply, outcome: "authenticated"): "confirmed" | "rejected" | "unknown" {
   const value = object(reply.document);
-  if (reply.status === (outcome === "registered" ? 201 : 200) && exact(value, [outcome]) && value[outcome] === true) return "confirmed";
+  if (reply.status === 200 && exact(value, [outcome]) && value[outcome] === true) return "confirmed";
   if (exact(value, ["code"]) && ((reply.status === 400 && value.code === "INVALID_REQUEST") ||
       (reply.status === 401 && value.code === "UNAUTHORIZED"))) return "rejected";
   return "unknown";

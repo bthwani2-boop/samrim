@@ -52,7 +52,7 @@ test("browser passkey receipts require exact status, shape, privacy and JSON rep
  const {readOperatorPasskeyReply,classifyPasskeyReceipt}=await import('./operator-passkey-validation.ts');
  const headers={"Content-Type":"application/json","Cache-Control":"private, no-store, max-age=0"};
  const read=(raw,status,extra={})=>readOperatorPasskeyReply(new Response(raw,{status,headers:{...headers,...extra}}),AbortSignal.timeout(2000),performance.now()+2000);
- for (const [outcome,status] of [["registered",201],["recovered",200],["authenticated",200]]) {
+ for (const [outcome,status] of [["authenticated",200]]) {
   assert.equal(classifyPasskeyReceipt(await read(JSON.stringify({[outcome]:true}),status),outcome),"confirmed");
   assert.equal(classifyPasskeyReceipt(await read(JSON.stringify({[outcome]:true,extra:true}),status),outcome),"unknown");
   assert.equal(classifyPasskeyReceipt(await read(JSON.stringify({[outcome]:true}),202),outcome),"unknown");
@@ -61,10 +61,10 @@ test("browser passkey receipts require exact status, shape, privacy and JSON rep
   assert.equal(classifyPasskeyReceipt(await read('{"code":"OTHER"}',400),outcome),"unknown");
   assert.equal(classifyPasskeyReceipt(await read('{"code":"UNAUTHORIZED","extra":true}',401),outcome),"unknown");
  }
- await assert.rejects(read('{"registered":false,"registered":true}',201));
- await assert.rejects(read('{"registered":true}',201,{"Cache-Control":"public"}));
- await assert.rejects(read('{"registered":true}',201,{"Content-Type":"text/html"}));
- await assert.rejects(read(JSON.stringify({registered:true,extra:"x".repeat(65536)}),201));
- await assert.rejects(readOperatorPasskeyReply(new Response('{"registered":true}',{status:201,headers}),AbortSignal.abort(),performance.now()+2000));
- await assert.rejects(readOperatorPasskeyReply(new Response('{"registered":true}',{status:201,headers}),AbortSignal.timeout(2000),performance.now()-1));
+ await assert.rejects(read('{"authenticated":false,"authenticated":true}',200));
+ await assert.rejects(read('{"authenticated":true}',200,{"Cache-Control":"public"}));
+ await assert.rejects(read('{"authenticated":true}',200,{"Content-Type":"text/html"}));
+ await assert.rejects(read(JSON.stringify({authenticated:true,extra:"x".repeat(65536)}),200));
+ await assert.rejects(readOperatorPasskeyReply(new Response('{"authenticated":true}',{status:200,headers}),AbortSignal.abort(),performance.now()+2000));
+ await assert.rejects(readOperatorPasskeyReply(new Response('{"authenticated":true}',{status:200,headers}),AbortSignal.timeout(2000),performance.now()-1));
 });

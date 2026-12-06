@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { test } from "node:test";
-import { validAssertion, validInitialOperatorPayload } from "../../apps/control-panel/src/features/access/operator-passkey-validation.ts";
+import { validAssertion, validInitialOperatorPayload } from "../../services/identity/clients/index.ts";
 import { operatorInvocation, withOperatorHost } from "../../tools/dev/verify-operator-http.mjs";
 
 const proof = Buffer.alloc(32, 10).toString("base64url");
@@ -12,6 +12,8 @@ const credential = { type: "public-key", id: "synthetic", rawId: "synthetic", re
 const cases = [
   ["options", null, "authentication/options", 200, false],
   ["authentication", { ceremonyId, credential }, "authentication", 200, true],
+];
+const retiredEnrollment = [
   ["bootstrap/options", { proof }, "bootstrap/options", 200, true],
   ["bootstrap", { proof, ceremonyId, credential }, "bootstrap", 201, true],
   ["recovery/options", { proof }, "recovery/options", 200, true],
@@ -30,7 +32,7 @@ function noncanonicalAlias(value) {
 
 test("Passkey synthetic fixtures satisfy actual request admission; same-byte aliases do not", () => {
   assert.notEqual(proof, ceremonyId);
-  for (const [route, body] of cases) {
+  for (const [route, body] of [...cases, ...retiredEnrollment]) {
     if (!body) continue;
     const admit = route === "authentication" ? validAssertion : value => validInitialOperatorPayload(value, !route.endsWith("/options"));
     assert.equal(admit(body), true, route);
@@ -131,5 +133,18 @@ test("Passkey BFF preserves authoritative Identity rejection, never sets cookies
       }
     }
     assert.deepEqual(actual, expected);
+    // Enrollment moved to the Identity browser contract. The existing
+    // owner HTTP and SDK suites now prove its wire admission and receipts.
+    for (const [route, body] of retiredEnrollment) {
+      const before = calls.length;
+      const reply = await fetch(origin + "/api/auth/passkey/" + route, {
+        method: "POST", headers: { origin, "Content-Type": "application/json" },
+        body: JSON.stringify(body), redirect: "manual", signal: AbortSignal.timeout(7000),
+      });
+      assert.equal(reply.status, 404, route + " retired");
+      assert.equal(reply.headers.get("set-cookie"), null);
+      assert.equal(calls.length, before, route + " must not relay");
+      await reply.body?.cancel();
+    }
   });
 });
