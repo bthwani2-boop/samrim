@@ -49,7 +49,7 @@ test("all candidate checkout consumers use one fail-closed admission before proc
       }
     }
     const fixture = (head = candidate, output = "", statusExit = 0, headExit = 0, expected = candidate, index = "H source.txt", indexExit = 0, blobExit = 0, diffExit = 0, treeExit = 0, refreshExit = 0) => run(
-      'git() { while [[ "$1" == --no-replace-objects || "$1" == -c ]]; do if [[ "$1" == -c ]]; then shift 2; else shift; fi; done; case "$1" in cat-file) cat "$FIXTURE_SCRIPT"; return "$BLOB_EXIT";; rev-parse) printf "%s" "$FIXTURE_HEAD"; return "$HEAD_EXIT";; ls-files) printf "%s" "$FIXTURE_INDEX"; return "$INDEX_EXIT";; diff-index) return "$DIFF_EXIT";; read-tree) [[ -n "$GIT_INDEX_FILE" ]] || return 98; return "$TREE_EXIT";; update-index) [[ -n "$GIT_INDEX_FILE" ]] || return 98; return "$REFRESH_EXIT";; status) [[ -n "$GIT_INDEX_FILE" ]] || return 98; printf "%s" "$FIXTURE_STATUS"; return "$STATUS_EXIT";; *) return 99;; esac; }; export -f git',
+      'git() { while [[ "$1" == --no-replace-objects || "$1" == -c ]]; do if [[ "$1" == -c ]]; then shift 2; else shift; fi; done; case "$1" in cat-file) cat "$FIXTURE_SCRIPT"; return "$BLOB_EXIT";; rev-parse) if [[ "$2" == --show-toplevel ]]; then pwd -P; else printf "%s" "$FIXTURE_HEAD"; return "$HEAD_EXIT"; fi;; ls-files) printf "%s" "$FIXTURE_INDEX"; return "$INDEX_EXIT";; diff-index) return "$DIFF_EXIT";; read-tree) [[ -n "$GIT_INDEX_FILE" ]] || return 98; return "$TREE_EXIT";; update-index) [[ -n "$GIT_INDEX_FILE" ]] || return 98; return "$REFRESH_EXIT";; status) [[ -n "$GIT_INDEX_FILE" ]] || return 98; printf "%s" "$FIXTURE_STATUS"; return "$STATUS_EXIT";; *) return 99;; esac; }; export -f git',
       command, { env: { ...process.env, [shaKey]: expected, FIXTURE_SCRIPT: fileURLToPath(new URL("./verify-ci-candidate.sh", import.meta.url)), FIXTURE_HEAD: head, FIXTURE_INDEX: index, FIXTURE_STATUS: output, STATUS_EXIT: String(statusExit), HEAD_EXIT: String(headExit), INDEX_EXIT: String(indexExit), BLOB_EXIT: String(blobExit), DIFF_EXIT: String(diffExit), TREE_EXIT: String(treeExit), REFRESH_EXIT: String(refreshExit) } });
     assert.equal(fixture().status, 0);
     assert.equal(fixture(candidate, "", 42).status, 42);
@@ -117,6 +117,69 @@ test("candidate admission verifies real Git identity and rejects actual worktree
     }
     assert.equal(verify().status, 0);
     assert.notEqual(verify(candidate, directory).status, 0);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("candidate admission binds the actual checkout and index despite ambient Git selectors", () => {
+  const directory = mkdtempSync(join(tmpdir(), "ci-selector-"));
+  const repository = join(directory, "repo");
+  const foreign = join(directory, "foreign");
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.toUpperCase().startsWith("GIT_")));
+  mkdirSync(repository);
+  try {
+    const git = (args, extra = {}) => {
+      const result = spawnSync("git", args, { cwd: repository, env: { ...env, ...extra }, encoding: "utf8", windowsHide: true, timeout: 10000 });
+      assert.equal(result.status, 0, result.stderr);
+      return result.stdout.trim();
+    };
+    git(["init", "--quiet"]);
+    const verifier = "tools/dev/verify-ci-candidate.sh";
+    mkdirSync(join(repository, "tools", "dev"), { recursive: true });
+    writeFileSync(join(repository, verifier), readFileSync(new URL("./verify-ci-candidate.sh", import.meta.url)));
+    const file = join(repository, "source.txt");
+    const index = join(repository, ".git", "index");
+    writeFileSync(file, "original\n");
+    git(["add", "source.txt", verifier]);
+    git(["-c", "user.name=CI fixture", "-c", "user.email=ci-fixture@example.invalid", "-c", "commit.gpgsign=false", "-c", "core.hooksPath="+directory, "commit", "--quiet", "-m", "fixture"]);
+    const candidate = git(["rev-parse", "HEAD"]);
+    git(["clone", "--quiet", "--no-hardlinks", repository, foreign]);
+    const command = step("workspace", "Verify exact candidate checkout");
+    const verify = (extra = {}, cwd = repository) => run("", command, { cwd, env: { ...env, CI_SOURCE_SHA: candidate, ...extra } });
+    assert.equal(verify().status, 0);
+    const alternate = join(directory, "alternate-index");
+    git(["read-tree", candidate], { GIT_INDEX_FILE: alternate });
+    const cleanAlternate = readFileSync(alternate);
+    writeFileSync(file, "modified\n");
+    git(["add", "source.txt"]);
+    writeFileSync(file, "original\n");
+    const staged = readFileSync(index);
+    assert.notEqual(verify().status, 0);
+    assert.notEqual(verify({ GIT_INDEX_FILE: alternate }).status, 0, "alternate clean index cannot conceal actual staged changes");
+    assert.deepEqual(readFileSync(index), staged);
+    assert.deepEqual(readFileSync(alternate), cleanAlternate);
+    git(["restore", "--staged", "--worktree", "source.txt"]);
+    const cleanIndex = readFileSync(index);
+    writeFileSync(file, "modified\n");
+    for (const selectors of [
+      { GIT_WORK_TREE: foreign },
+      { GIT_DIR: join(foreign, ".git"), GIT_WORK_TREE: foreign },
+      { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "core.worktree", GIT_CONFIG_VALUE_0: foreign },
+    ]) {
+      assert.notEqual(verify(selectors).status, 0, JSON.stringify(selectors));
+      assert.deepEqual(readFileSync(index), cleanIndex);
+    }
+    writeFileSync(file, "original\n");
+    assert.equal(verify().status, 0);
+    assert.notEqual(verify({}, join(repository, "tools")).status, 0, "subdirectory is not the exact checkout root");
+    git(["config", "core.worktree", foreign]);
+    assert.notEqual(verify().status, 0, "persistent worktree redirection is not the actual checkout");
+    git(["config", "--unset", "core.worktree"]);
+    writeFileSync(join(foreign, "source.txt"), "foreign change\n");
+    assert.equal(verify({ GIT_WORK_TREE: foreign }).status, 0, "foreign worktree must not influence a clean actual checkout");
+    assert.deepEqual(readFileSync(index), cleanIndex);
+    assert.deepEqual(readFileSync(alternate), cleanAlternate);
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
