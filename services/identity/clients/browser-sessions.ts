@@ -107,6 +107,22 @@ export function createBrowserIdentitySession(baseUrl: string, role: IdentityRole
   async function observe(signal: AbortSignal, family?: BrowserFamily): Promise<BrowserSessionState> {
     return constrain(parseState(await browserSessionOwnerRequest(baseUrl, role, "getBrowserSession", signal)), family);
   }
+  // A successful mutation receipt is not proof that the browser installed
+  // its cookies. Keep the role lock until one exact owner observation settles
+  // the issued family and its earliest lifetime. Never replay the mutation.
+  async function settleIssued(state: BrowserSessionState, signal: AbortSignal, expected?: BrowserFamily): Promise<BrowserIdentitySession> {
+    const issued = issuedSession(state, expected);
+    try {
+      const current = await observe(signal, issued);
+      if (signal.aborted || !current.enabled || !current.session || current.renewalRequired) throw unknown();
+      const firstEnd = sessionExpiryMilliseconds(issued.sessionExpiresAt);
+      const finalEnd = sessionExpiryMilliseconds(current.session.sessionExpiresAt);
+      if (firstEnd === null || finalEnd === null || Math.min(firstEnd, finalEnd) <= expiryNow()) throw unknown();
+      return parseBrowserIdentitySession({ ...current.session,
+        sessionExpiresAt: firstEnd <= finalEnd ? issued.sessionExpiresAt : current.session.sessionExpiresAt }, expiryNow);
+    } catch { throw unknown(); }
+  }
+
   async function requireGuest(signal: AbortSignal) {
     const state = await observe(signal);
     if (!state.enabled) throw unavailable();
@@ -188,10 +204,11 @@ export function createBrowserIdentitySession(baseUrl: string, role: IdentityRole
         const observed = await observe(signal, family);
         if (!observed.renewalRequired) return observed;
         const bound = family ?? observed.session ?? undefined;
-        const renewed = await mutate(signal, async () => parseState(
-          await browserSessionOwnerRequest(baseUrl, role, "renewBrowserSession", undefined, undefined, encodeFamilyContext(bound)), true));
-        issuedSession(renewed, bound);
-        return renewed;
+        return mutate(signal, async () => {
+          const renewed = parseState(await browserSessionOwnerRequest(baseUrl, role, "renewBrowserSession", undefined, undefined, encodeFamilyContext(bound)), true);
+          const session = await settleIssued(renewed, signal, bound);
+          return Object.freeze({ enabled: true, session, renewalRequired: false });
+        });
       });
     },
     async requestCode(phone: string, signal: AbortSignal): Promise<string> {
@@ -206,9 +223,8 @@ export function createBrowserIdentitySession(baseUrl: string, role: IdentityRole
       validatePhoneProof(ticket, code);
       return serial(signal, async () => {
         await requireGuest(signal);
-        const state = await mutate(signal, async () => parseState(
-          await browserSessionOwnerRequest(baseUrl, role, "verifyBrowserPhoneSession", undefined, { ticket, code }), true));
-        return issuedSession(state);
+        return mutate(signal, async () => settleIssued(parseState(
+          await browserSessionOwnerRequest(baseUrl, role, "verifyBrowserPhoneSession", undefined, { ticket, code }), true), signal));
       });
     },
     async beginEnrollment(mode: "initial" | "recovery", proof: string, signal: AbortSignal) {
@@ -268,13 +284,7 @@ export function createBrowserIdentitySession(baseUrl: string, role: IdentityRole
         await requireGuest(signal);
         return mutate(signal, async () => {
           const state = parseState(await browserSessionOwnerRequest(baseUrl, role, "finishBrowserOperatorPasskey", undefined, captured), true);
-          const issued = issuedSession(state);
-          // A JSON receipt alone does not prove installation of the cookies.
-          try {
-            const installed = await observe(signal, issued);
-            if (!installed.enabled || !installed.session || installed.renewalRequired) throw unknown();
-            return installed.session;
-          } catch { throw unknown(); }
+          return settleIssued(state, signal);
         });
       });
     },

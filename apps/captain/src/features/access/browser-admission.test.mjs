@@ -125,12 +125,13 @@ test("browser guest and phone verification remain owner-managed, no application 
   const app = browser(t);
   const actor = session();
   const calls = [];
+  let installed = false;
   const ticket = "a".repeat(48);
   t.mock.method(globalThis, "fetch", async (url, init) => {
     calls.push([url, init.method]);
     assert.equal(init.headers.Authorization, undefined);
     if (url === identity + "/v1/browser/sessions/current") {
-      return json({ enabled: true, renewalRequired: false, session: null, familyId: null });
+      return json({ enabled: true, renewalRequired: false, session: installed ? actor : null, familyId: installed ? familyId : null });
     }
     if (url === identity + "/v1/customer-auth/phone-challenges") {
       assert.equal(init.credentials, "omit");
@@ -139,10 +140,11 @@ test("browser guest and phone verification remain owner-managed, no application 
     }
     assert.equal(url, identity + "/v1/browser/sessions/phone-verification");
     assert.deepEqual(JSON.parse(init.body), { ticket, code: "123456" });
+    installed = true;
     return json({ enabled: true, renewalRequired: false, session: actor, familyId });
   });
   assert.deepEqual(await app.read(signal()), { enabled: true, standingReady: true, recoveryRequired: false, session: null });
   assert.equal(await app.requestCode("+967771234567", signal()), ticket);
   assert.deepEqual(await app.verify(ticket, "123456", signal()), { state: "approved", session: actor, familyId });
-  assert.equal(calls.length, 5);
+  assert.equal(calls.length, 6);
 });

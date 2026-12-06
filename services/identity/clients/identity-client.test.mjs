@@ -3064,3 +3064,53 @@ test("browser build destination defaults only when absent and never repairs expl
     assert.equal(resolveIdentityBrowserOrigin(configured), configured);
   }
 });
+
+test("all browser credential handoffs require exact installed family and the earliest issued deadline", async t => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "location");
+  t.after(() => previous ? Object.defineProperty(globalThis, "location", previous) : Reflect.deleteProperty(globalThis, "location"));
+  const locations = {customer:"http://customer.bthwani.localhost:8081",merchant:"http://merchant.bthwani.localhost:8082",captain:"http://captain.bthwani.localhost:8083",operator:"http://localhost:13000"};
+  const familyId = "01234567-89ab-4def-8123-456789abcdef";
+  const otherFamily = "11234567-89ab-4def-8123-456789abcdef";
+  const guest = {enabled:true,session:null,familyId:null,renewalRequired:false};
+  let wall = Date.now(), mono = 100;
+  t.mock.method(Date,"now",()=>wall);
+  t.mock.method(performance,"now",()=>mono);
+  for (const role of Object.keys(locations)) {
+    Object.defineProperty(globalThis,"location",{configurable:true,value:{origin:locations[role]}});
+    for (const action of ["issue","renew"]) {
+      for (const result of ["longer","shorter","missing","replacement","foreign","pending","expired","aborted"]) {
+        wall = Date.now() + 100000; mono += 100000;
+        const client = createBrowserIdentitySession("http://identity.bthwani.localhost:3211",role);
+        const original = { ...principal(),role,sessionExpiresAt:new Date(wall+1000).toISOString() };
+        const issued = {enabled:true,session:original,familyId,renewalRequired:false};
+        const starting = action === "renew" ? {...guest,renewalRequired:true} : guest;
+        let installed = {...issued,session:{...original,sessionExpiresAt:new Date(wall+(result==="shorter"?500:60000)).toISOString()}};
+        if(result==="missing") installed=guest;
+        if(result==="replacement") installed={...installed,familyId:otherFamily};
+        if(result==="foreign") installed={...installed,session:{...installed.session,actorId:"foreign"}};
+        if(result==="pending") installed={...installed,renewalRequired:true};
+        const controller = new AbortController();
+        const trace=[];
+        let wrote=false;
+        const run=()=>action==="renew"?client.renew(controller.signal):role==="operator"?
+          client.verifyPasskey({ceremonyId:passkeyTestToken,credential:{id:"id",rawId:"id",type:"public-key",response:{}}},controller.signal):
+          client.verify("a".repeat(48),"123456",controller.signal);
+        await withFetch(async (_url,init)=>{
+          trace.push(init.method);
+          if(init.method==="POST"){wrote=true;return response(issued);}
+          if(!wrote)return response(starting);
+          if(result==="expired"){mono+=1001;wall-=10000;}
+          if(result==="aborted")controller.abort();
+          return response(installed);
+        },async()=>{
+          if(result==="longer"||result==="shorter"){
+            const value=await run();
+            const session=action==="renew"?value.session:value;
+            assert.deepEqual(session,{...original,familyId,sessionExpiresAt:result==="shorter"?installed.session.sessionExpiresAt:original.sessionExpiresAt});
+          }else await rejectsAs(run,0,"OPERATION_RESULT_UNKNOWN");
+        });
+        assert.deepEqual(trace,["GET","POST","GET"],role+" "+action+" "+result);
+      }
+    }
+  }
+});
