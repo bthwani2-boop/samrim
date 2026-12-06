@@ -96,9 +96,8 @@ export function createStoreAvailabilityController({ actorId, storeId, port, read
       if (!current(request)) return;
       if (snapshot.storeId !== storeId) throw Error("OWNER_RESPONSE_INVALID");
       const pending = recovery.record && !recovery.record.attempt.settled;
-      const verified = Object.freeze({ ...snapshot, weekly: snapshot.weekly === null ? null :
-        Object.freeze(snapshot.weekly.map(period => Object.freeze({ ...period }))) as StoreWeeklyWindow[] });
-      publish({ ...view, snapshot: verified, recovery, loading: false, schedule: pending ? fromSnapshot(verified) : null });
+      // The original DSH read contract already returns a detached immutable record.
+      publish({ ...view, snapshot, recovery, loading: false, schedule: pending ? fromSnapshot(snapshot) : null });
     } catch (error) {
       if (current(request)) publish({ ...view, loading: false, error: error instanceof DshPublicError &&
         (error.status === 401 || error.status === 403) ? "DENIED" : "UNAVAILABLE" });

@@ -442,12 +442,36 @@ for (const role of ["merchant", "operator"]) test(role+" availability uses exact
     if(mode==="replace")current="12345678-1234-4234-8234-123456789abd";
     return ownerJson(result);
   });
-  assert.deepEqual((await sdk.read(storeId,signal())).value,projection);
+  const observed = (await sdk.read(storeId,signal())).value;
+  assert.deepEqual(observed,projection);
+  assert.ok(Object.isFrozen(observed));
+  assert.ok(Object.isFrozen(observed.weekly));
   operation="updateStoreOperationalAvailability";
-  assert.deepEqual((await sdk.save(storeId,change,signal())).value,result);
+  const confirmed = (await sdk.save(storeId,change,signal())).value;
+  assert.deepEqual(confirmed,result);
+  assert.ok(Object.isFrozen(confirmed));
+  assert.ok(Object.isFrozen(confirmed.availability));
+  assert.ok(Object.isFrozen(confirmed.availability.weekly[0]));
   mode="deny";await assert.rejects(sdk.save(storeId,change,signal()));assert.equal(calls,2);
   mode="lost";await rejectsAs(()=>sdk.save(storeId,change,signal()),"OPERATION_RESULT_UNKNOWN");
   mode="replace";await rejectsAs(()=>sdk.save(storeId,change,signal()),"OPERATION_RESULT_UNKNOWN");
   assert.equal(calls,4);
   await assert.rejects(sdk.save(storeId,change,signal()));assert.equal(calls,4);
+});
+
+test("owner availability reads and command receipts are detached immutable records", async () => {
+  await withFetch(async (_url, init) => ownerJson(init.method === "GET" ? availability : { availability: updatedAvailability, replay: false }), async () => {
+    const current = await getStoreOperationalAvailability(base, storeId, bearer);
+    const result = await updateStoreOperationalAvailability(base, storeId, bearer, change);
+    for (const record of [current, result.availability]) {
+      assert.ok(Object.isFrozen(record));
+      assert.ok(Object.isFrozen(record.weekly));
+      assert.ok(Object.isFrozen(record.weekly[0]));
+      assert.throws(() => { record.version = 99; }, TypeError);
+      assert.throws(() => { record.weekly[0].opens = 0; }, TypeError);
+      assert.throws(() => { record.weekly.push({weekday: 1, opens: 0, closes: 60}); }, TypeError);
+    }
+    assert.ok(Object.isFrozen(result));
+    assert.throws(() => { result.replay = true; }, TypeError);
+  });
 });

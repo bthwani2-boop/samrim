@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { DshPublicError } from "@bthwani/dsh";
+import { DshPublicError, parseStoreOperationalAvailability } from "@bthwani/dsh";
 import { withNativeMerchantCommand } from "../mutation-recovery/native-command-exclusion.ts";
 import { createStoreAvailabilityController } from "./store-availability-controller.ts";
 import { executeAvailabilityChange, openAvailabilityRecovery } from "./store-command-recovery.ts";
@@ -32,7 +32,13 @@ function fixture(t) {
   const source = { getSnapshot: () => parent, subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); } };
   const publish = next => { parent = next; for (const fn of [...listeners]) fn(); };
   const create = () => createStoreAvailabilityController({ actorId, storeId, port,
-    read: (id, signal, actor) => new Promise((resolve, reject) => reads.push({ id, actor, signal, resolve, reject })),
+    read: (id, signal, actor) => new Promise((resolve, reject) => {
+      const request = { id, actor, signal, reject, resolve(value) {
+        try { request.admitted = parseStoreOperationalAvailability(value, id); resolve(request.admitted); }
+        catch (error) { reject(error); }
+      } };
+      reads.push(request);
+    }),
     save: (id, actor, command, signal) => new Promise((resolve, reject) => saves.push({ id, actor, command, signal, resolve, reject })),
   });
   const owner = create(), stop = owner.bindWorkspace(source);
@@ -146,6 +152,8 @@ test("actor/Store/foreground withdrawal suppresses old reads, edits and callback
   assert.equal(f.view(), initial);
   await f.open();
   const prior = f.view();
+  assert.equal(prior.snapshot, f.reads.at(-1).admitted);
+  assert.ok(Object.isFrozen(prior.snapshot));
   assert.ok(Object.isFrozen(prior.snapshot.weekly));
   f.edit({ minutes: "٣٠", reason: "first" });
   f.publish({ ...f.admitted, busy: true });

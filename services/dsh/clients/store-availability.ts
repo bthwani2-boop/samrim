@@ -8,33 +8,33 @@ import { isDshOperationId, isPublicId, trimOwnerWhitespace } from "./wire-values
 
 
 /** DSH owns Store availability; the same wire contract serves native and browser projections. */
-export interface StoreWeeklyWindow {
+export type StoreWeeklyWindow = Readonly<{
   weekday: number;
   opens: number;
   closes: number;
-}
-export interface StoreOperationalAvailability {
+}>;
+export type StoreOperationalAvailability = Readonly<{
   storeId: string;
   timezone: string;
-  weekly: StoreWeeklyWindow[] | null;
+  weekly: readonly StoreWeeklyWindow[] | null;
   pausedUntil?: string;
   preparationMinutes: number;
   version: number;
   actingActorId: string;
   reason: string;
-}
-export interface StoreOperationalChange {
+}>;
+export type StoreOperationalChange = Readonly<{
   operationId: string;
   expectedVersion: number;
-  weekly: StoreWeeklyWindow[];
+  weekly: readonly StoreWeeklyWindow[];
   pausedUntil?: string | null;
   preparationMinutes: number;
   reason: string;
-}
-export interface StoreOperationalResult {
+}>;
+export type StoreOperationalResult = Readonly<{
   availability: StoreOperationalAvailability;
   replay: boolean;
-}
+}>;
 
 function integer(value: unknown, min: number, max = Number.MAX_SAFE_INTEGER): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= min && value <= max;
@@ -47,7 +47,7 @@ const weekMinutes = 7 * dayMinutes;
  * endpoints are valid, overnight wraps, and equal endpoints are ambiguous.
  * The same immutable snapshot admits requests, reads and historical receipts.
  */
-function weeklySnapshot(value: unknown): StoreWeeklyWindow[] | null {
+function weeklySnapshot(value: unknown): readonly StoreWeeklyWindow[] | null {
   const rows = captureJsonArray(value, weekMinutes);
   if (!rows) return null;
   const occupied = new Uint8Array(weekMinutes);
@@ -66,8 +66,7 @@ function weeklySnapshot(value: unknown): StoreWeeklyWindow[] | null {
     }
     weekly.push(Object.freeze({ weekday: item.weekday, opens: item.opens, closes: item.closes }));
   }
-  Object.freeze(weekly);
-  return weekly;
+  return Object.freeze(weekly);
 }
 function commandSnapshot(value: unknown): StoreOperationalChange | null {
   const item = captureJsonRecord(value, ["operationId", "expectedVersion", "weekly", "preparationMinutes", "reason"], ["pausedUntil"]);
@@ -95,11 +94,11 @@ function availabilitySnapshot(value: unknown, storeId: string): StoreOperational
     typeof item.reason !== "string" || Array.from(item.reason).length > 300) return null;
   const weekly = item.weekly === null ? null : weeklySnapshot(item.weekly);
   if (weekly === null && item.weekly !== null) return null;
-  return {
+  return Object.freeze({
     storeId, timezone: item.timezone, weekly, preparationMinutes: item.preparationMinutes,
     version: item.version, actingActorId: item.actingActorId, reason: item.reason,
     ...(item.pausedUntil !== undefined ? { pausedUntil: item.pausedUntil } : {}),
-  };
+  });
 }
 export function validStoreOperationalChange(value: unknown): value is StoreOperationalChange {
   return commandSnapshot(value) !== null;
@@ -116,7 +115,7 @@ export function parseStoreOperationalAvailability(value: unknown, storeId: strin
   return availability;
 }
 
-function sameWeekly(actual: StoreWeeklyWindow[], expected: StoreWeeklyWindow[]): boolean {
+function sameWeekly(actual: readonly StoreWeeklyWindow[], expected: readonly StoreWeeklyWindow[]): boolean {
   if (actual.length !== expected.length) return false;
   const order = (a: StoreWeeklyWindow, b: StoreWeeklyWindow) =>
     a.weekday - b.weekday || a.opens - b.opens || a.closes - b.closes;
@@ -150,7 +149,7 @@ export function confirmStoreOperationalResult(
     !sameWeekly(weekly, command.weekly)) {
     throw new DshPublicError(502, "OPERATION_RESULT_UNKNOWN");
   }
-  return { availability, replay: result.replay };
+  return Object.freeze({ availability, replay: result.replay });
 }
 
 function assertStoreId(storeId: string) {
