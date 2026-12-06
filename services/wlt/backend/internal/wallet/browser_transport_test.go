@@ -402,16 +402,16 @@ func TestDirectOperatorBrowserAgreementGrants(t *testing.T) {
 					effects++
 					return nil
 				}
-				mountAgreementCommandRoutes(mux, nil, func(ctx context.Context, token string, d AgreementDecision) (string, error) {
+				mountAgreementCommandRoutes(mux, nil, func(ctx context.Context, token string, d AgreementDecision) (string, time.Time, error) {
 					if err := verify(ctx, token, d.StoreID, financeDecision); err != nil {
-						return "", err
+						return "", time.Time{}, err
 					}
-					return "RECORDED", nil
-				}, func(ctx context.Context, token string, p AgreementProposal) (AgreementProposalReceipt, error) {
+					return "RECORDED", time.Now().Add(time.Minute), nil
+				}, func(ctx context.Context, token string, p AgreementProposal) (AgreementProposalReceipt, time.Time, error) {
 					if err := verify(ctx, token, p.StoreID, financeProposal); err != nil {
-						return AgreementProposalReceipt{}, err
+						return AgreementProposalReceipt{}, time.Time{}, err
 					}
-					return AgreementProposalReceipt{Version: p.ExpectedVersion + 1}, nil
+					return AgreementProposalReceipt{Version: p.ExpectedVersion + 1}, time.Now().Add(time.Minute), nil
 				})
 				origins, err := parseBrowserOrigins(origin + ",http://merchant.bthwani.localhost:8082")
 				if err != nil {

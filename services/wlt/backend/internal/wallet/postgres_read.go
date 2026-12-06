@@ -93,13 +93,13 @@ func NewHandler(db *sql.DB, identityOrigin, dshOrigin string, containerMode bool
 		return nil, err
 	}
 	mountAgreementCommandRoutes(mux,
-		func(ctx context.Context, token string, d AgreementDecision) (string, error) {
+		func(ctx context.Context, token string, d AgreementDecision) (string, time.Time, error) {
 			return recordAgreementDecision(ctx, db, peers, token, d, merchantStage)
 		},
-		func(ctx context.Context, token string, d AgreementDecision) (string, error) {
+		func(ctx context.Context, token string, d AgreementDecision) (string, time.Time, error) {
 			return recordAgreementDecision(ctx, db, peers, token, d, financeStage)
 		},
-		func(ctx context.Context, token string, p AgreementProposal) (AgreementProposalReceipt, error) {
+		func(ctx context.Context, token string, p AgreementProposal) (AgreementProposalReceipt, time.Time, error) {
 			return recordAgreementProposal(ctx, db, peers, token, p)
 		},
 	)

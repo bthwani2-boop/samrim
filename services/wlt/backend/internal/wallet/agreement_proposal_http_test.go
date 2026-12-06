@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 const proposalPath = "/v1/operators/stores/store-a/commercial-agreement/proposals"
@@ -16,9 +17,9 @@ func TestAgreementProposalRejectsAmbiguousMedia(t *testing.T) {
 	for _, media := range []string{"application/json; charset=utf-8; charset=utf-8", "application/json; charset*=utf-8''utf-8", "application/json;", "\u00a0application/json"} {
 		t.Run(media, func(t *testing.T) {
 			calls := 0
-			propose := func(context.Context, string, AgreementProposal) (AgreementProposalReceipt, error) {
+			propose := func(context.Context, string, AgreementProposal) (AgreementProposalReceipt, time.Time, error) {
 				calls++
-				return AgreementProposalReceipt{Version: 1, Replay: true}, nil
+				return AgreementProposalReceipt{Version: 1, Replay: true}, time.Now().Add(time.Minute), nil
 			}
 			req := decisionRequest(proposalPath, proposalBody)
 			req.Header.Set("Content-Type", media)
@@ -53,14 +54,14 @@ func TestAgreementProposalHTTPAdmission(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			calls := 0
-			propose := func(_ context.Context, token string, p AgreementProposal) (AgreementProposalReceipt, error) {
+			propose := func(_ context.Context, token string, p AgreementProposal) (AgreementProposalReceipt, time.Time, error) {
 				calls++
 				if token != strings.Repeat("A", 43) || p.StoreID != "store-a" || p.ExpectedVersion != 0 ||
 					p.SubscriptionAmountYER == nil || *p.SubscriptionAmountYER != 9007199254740993 ||
 					p.ProposedEffectiveAt.UTC().Hour() != 7 {
 					t.Fatalf("unexpected proposal: %+v", p)
 				}
-				return AgreementProposalReceipt{Version: 1, Replay: true}, nil
+				return AgreementProposalReceipt{Version: 1, Replay: true}, time.Now().Add(time.Minute), nil
 			}
 			rec := httptest.NewRecorder()
 			agreementCommandRoutes(nil, nil, propose).ServeHTTP(rec, decisionRequest(tc.path, tc.body))

@@ -181,15 +181,15 @@ func serveAuthorizedRead(w http.ResponseWriter, r *http.Request, verify func(con
 		identityFailure(w, status)
 		return
 	}
-	if _, status = reconcilePrincipal(ctx, actor, current); status != http.StatusOK {
+	if current, status = reconcilePrincipal(ctx, actor, current); status != http.StatusOK {
 		identityFailure(w, status)
 		return
 	}
-	reply(w, http.StatusOK, result, "OWNER_UNAVAILABLE")
+	reply(w, http.StatusOK, result, "OWNER_UNAVAILABLE", ctx, current.Expires)
 }
 
 func failure(w http.ResponseWriter, status int, code string) {
-	reply(w, status, map[string]string{"error": code}, "OWNER_UNAVAILABLE")
+	reply(w, status, map[string]string{"error": code}, "OWNER_UNAVAILABLE", nil, time.Time{})
 }
 
 func identityFailure(w http.ResponseWriter, status int) {
@@ -206,9 +206,22 @@ func identityFailure(w http.ResponseWriter, status int) {
 // Encode the complete strict owner document before committing a status.
 // The caller owns its unavailable/unknown outcome: a failed command receipt
 // never proves that the underlying financial effect was rejected or rolled back.
-func reply(w http.ResponseWriter, status int, body any, unavailableCode string) {
+// Bound every private success or conflict to the earliest admitted owner and
+// request deadline, including response encoding. No public error can extend it.
+func financialDisclosureDeadline(ctx context.Context, expires time.Time) time.Time {
+	if deadline, ok := ctx.Deadline(); ok && deadline.Before(expires) {
+		return deadline
+	}
+	return expires
+}
+
+func financialDisclosureCurrent(ctx context.Context, expires time.Time) bool {
+	return ctx != nil && !expires.IsZero() && ctx.Err() == nil && time.Now().Before(financialDisclosureDeadline(ctx, expires))
+}
+
+func reply(w http.ResponseWriter, status int, body any, unavailableCode string, ctx context.Context, expires time.Time) {
 	encoded, err := json.Marshal(body)
-	if err != nil {
+	if err != nil || ((status == http.StatusOK || status == http.StatusConflict) && !financialDisclosureCurrent(ctx, expires)) {
 		status = http.StatusServiceUnavailable
 		// Every caller supplies a fixed owner-defined ASCII error code.
 		encoded = []byte(`{"error":"` + unavailableCode + `"}`)

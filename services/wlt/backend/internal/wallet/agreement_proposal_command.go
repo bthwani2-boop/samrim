@@ -57,14 +57,14 @@ func freezeAgreementProposal(input AgreementProposal) (AgreementProposal, bool) 
 	return input, true
 }
 
-func recordAgreementProposal(ctx context.Context, db *sql.DB, peers agreementPeers, token string, input AgreementProposal) (AgreementProposalReceipt, error) {
+func recordAgreementProposal(ctx context.Context, db *sql.DB, peers agreementPeers, token string, input AgreementProposal) (AgreementProposalReceipt, time.Time, error) {
 	proposal, valid := freezeAgreementProposal(input)
 	if db == nil || !valid {
-		return AgreementProposalReceipt{}, ErrAgreementInvalid
+		return AgreementProposalReceipt{}, time.Time{}, ErrAgreementInvalid
 	}
 	authority, err := agreementCommandAuthority(peers, token, proposal.StoreID, financeProposal)
 	if err != nil {
-		return AgreementProposalReceipt{}, err
+		return AgreementProposalReceipt{}, time.Time{}, err
 	}
 	return executeAgreementCommand(ctx, db, authority, func(ctx context.Context, tx *sql.Tx, actor principal, standing financialStanding) (AgreementProposalReceipt, error) {
 		var receipt AgreementProposalReceipt

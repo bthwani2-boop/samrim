@@ -3,6 +3,7 @@ package wallet
 import (
 	"context"
 	"net/http"
+	"time"
 )
 
 type agreementProposalWire struct {
@@ -25,7 +26,7 @@ type agreementProposalHTTPReceipt struct {
 	State       string `json:"state"`
 }
 
-type agreementProposalExecutor func(context.Context, string, AgreementProposal) (AgreementProposalReceipt, error)
+type agreementProposalExecutor func(context.Context, string, AgreementProposal) (AgreementProposalReceipt, time.Time, error)
 
 func decodeAgreementProposal(w http.ResponseWriter, r *http.Request) (AgreementProposal, bool) {
 	var wire agreementProposalWire
@@ -54,22 +55,22 @@ func decodeAgreementProposal(w http.ResponseWriter, r *http.Request) (AgreementP
 
 func agreementProposalHandler(execute agreementProposalExecutor) walletOperationHandler {
 	return agreementCommandHandler("PROPOSAL_CONFLICT", "PROPOSAL_UNCONFIRMED", decodeAgreementProposal,
-		func(ctx context.Context, token string, input AgreementProposal) (agreementProposalHTTPReceipt, error) {
+		func(ctx context.Context, token string, input AgreementProposal) (agreementProposalHTTPReceipt, time.Time, error) {
 			if execute == nil {
-				return agreementProposalHTTPReceipt{}, ErrAgreementUnconfirmed
+				return agreementProposalHTTPReceipt{}, time.Time{}, ErrAgreementUnconfirmed
 			}
-			receipt, err := execute(ctx, token, input)
+			receipt, expires, err := execute(ctx, token, input)
 			if err != nil {
-				return agreementProposalHTTPReceipt{}, err
+				return agreementProposalHTTPReceipt{}, expires, err
 			}
 			if receipt.Version != input.ExpectedVersion+1 {
-				return agreementProposalHTTPReceipt{}, ErrAgreementUnconfirmed
+				return agreementProposalHTTPReceipt{}, time.Time{}, ErrAgreementUnconfirmed
 			}
 			state := "RECORDED"
 			if receipt.Replay {
 				state = "REPLAYED"
 			}
 			return agreementProposalHTTPReceipt{StoreID: input.StoreID, Version: receipt.Version,
-				OperationID: input.OperationID, State: state}, nil
+				OperationID: input.OperationID, State: state}, expires, nil
 		})
 }

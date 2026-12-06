@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -1317,13 +1318,13 @@ func TestAllProtectedWalletRoutesEmitCanonicalAuthenticationChallenge(t *testing
 		return walletAmounts{}, nil
 	}, nil, nil, nil, nil)
 	var commandCalls atomic.Int32
-	deniedDecision := func(context.Context, string, AgreementDecision) (string, error) {
+	deniedDecision := func(context.Context, string, AgreementDecision) (string, time.Time, error) {
 		commandCalls.Add(1)
-		return "", ErrAgreementUnauthorized
+		return "", time.Time{}, ErrAgreementUnauthorized
 	}
-	deniedProposal := func(context.Context, string, AgreementProposal) (AgreementProposalReceipt, error) {
+	deniedProposal := func(context.Context, string, AgreementProposal) (AgreementProposalReceipt, time.Time, error) {
 		commandCalls.Add(1)
-		return AgreementProposalReceipt{}, ErrAgreementUnauthorized
+		return AgreementProposalReceipt{}, time.Time{}, ErrAgreementUnauthorized
 	}
 	mountAgreementCommandRoutes(mux, deniedDecision, deniedDecision, deniedProposal)
 	handler := walletTransport(mux, nil)
@@ -1446,13 +1447,13 @@ func TestWalletCompleteRequestAdmission(t *testing.T) {
 		})
 	}
 	var commands atomic.Int32
-	decision := func(context.Context, string, AgreementDecision) (string, error) {
+	decision := func(context.Context, string, AgreementDecision) (string, time.Time, error) {
 		commands.Add(1)
-		return "RECORDED", nil
+		return "RECORDED", time.Now().Add(time.Minute), nil
 	}
-	proposal := func(context.Context, string, AgreementProposal) (AgreementProposalReceipt, error) {
+	proposal := func(context.Context, string, AgreementProposal) (AgreementProposalReceipt, time.Time, error) {
 		commands.Add(1)
-		return AgreementProposalReceipt{Version: 1}, nil
+		return AgreementProposalReceipt{Version: 1}, time.Now().Add(time.Minute), nil
 	}
 	handler := agreementCommandRoutes(decision, decision, proposal)
 	for _, route := range []struct{ path, body string }{{merchantDecisionPath, validDecisionBody}, {financeDecisionPath, strings.Replace(validDecisionBody, "ACCEPTED", "FINANCE_APPROVED", 1)}, {proposalPath, proposalBody}} {
@@ -1645,6 +1646,141 @@ func fixtureAgreementPeers(t *testing.T, origin string) agreementPeers {
 	return peers
 }
 
+type delayedFinancialDocument struct {
+	delay  time.Duration
+	cancel func()
+}
+
+func (d delayedFinancialDocument) MarshalJSON() ([]byte, error) {
+	time.Sleep(d.delay)
+	if d.cancel != nil {
+		d.cancel()
+	}
+	return []byte("{\"privateFact\":\"synthetic\"}"), nil
+}
+
+func TestPrivateReadSettlementRejectsExpiredOrCancelledEncoding(t *testing.T) {
+	for _, tc := range []struct {
+		name                 string
+		first, second, delay time.Duration
+		cancel               bool
+		status               int
+	}{
+		{"current", 2 * time.Second, time.Second, 0, false, 200},
+		{"earlier original expiry", time.Second, 2 * time.Second, time.Second, false, 503},
+		{"shorter final expiry", 2 * time.Second, time.Second, time.Second, false, 503},
+		{"cancelled during encoding", 2 * time.Second, time.Second, 0, true, 503},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				start := time.Now()
+				parent, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				calls := 0
+				verify := func(context.Context, string) (principal, int) {
+					calls++
+					expiry := tc.first
+					if calls == 2 {
+						expiry = tc.second
+					}
+					return principal{ActorID: "wallet-one", Role: "customer", Expires: start.Add(expiry)}, 200
+				}
+				req := httptest.NewRequest(http.MethodGet, "/v1/wallets/me", nil).WithContext(parent)
+				req.Header.Set("Authorization", "Bearer "+strings.Repeat("A", 43))
+				rec := httptest.NewRecorder()
+				serveAuthorizedRead(rec, req, verify, func(context.Context, string) (any, error) {
+					doc := delayedFinancialDocument{delay: tc.delay}
+					if tc.cancel {
+						doc.cancel = cancel
+					}
+					return doc, nil
+				})
+				if rec.Code != tc.status || strings.Contains(rec.Body.String(), "privateFact") != (tc.status == 200) || calls != 2 {
+					t.Fatalf("status=%d calls=%d body=%s", rec.Code, calls, rec.Body.String())
+				}
+			})
+		})
+	}
+}
+
+func TestPrivateCommandSettlementRequiresCurrentEvidence(t *testing.T) {
+	for _, path := range []string{merchantDecisionPath, financeDecisionPath, proposalPath} {
+		t.Run(path, func(t *testing.T) {
+			for _, tc := range []struct {
+				name                      string
+				expiry                    time.Duration
+				missing, cancel, conflict bool
+				status                    int
+			}{
+				{name: "current receipt", expiry: time.Second, status: 200},
+				{name: "current conflict", expiry: time.Second, conflict: true, status: 409},
+				{name: "expired receipt", expiry: -time.Second, status: 503},
+				{name: "expired conflict", expiry: -time.Second, conflict: true, status: 503},
+				{name: "missing receipt evidence", missing: true, status: 503},
+				{name: "missing conflict evidence", missing: true, conflict: true, status: 503},
+				{name: "cancelled receipt", expiry: time.Second, cancel: true, status: 503},
+				{name: "cancelled conflict", expiry: time.Second, cancel: true, conflict: true, status: 503},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					ctx, cancel := context.WithCancel(t.Context())
+					defer cancel()
+					expires := time.Now().Add(tc.expiry)
+					if tc.missing {
+						expires = time.Time{}
+					}
+					var outcome error
+					if tc.conflict {
+						outcome = ErrAgreementConflict
+					}
+					calls := 0
+					decision := func(context.Context, string, AgreementDecision) (string, time.Time, error) {
+						calls++
+						if tc.cancel {
+							cancel()
+						}
+						return "RECORDED", expires, outcome
+					}
+					proposal := func(context.Context, string, AgreementProposal) (AgreementProposalReceipt, time.Time, error) {
+						calls++
+						if tc.cancel {
+							cancel()
+						}
+						return AgreementProposalReceipt{Version: 1}, expires, outcome
+					}
+					body := validDecisionBody
+					unavailable, conflict := "DECISION_UNCONFIRMED", "DECISION_CONFLICT"
+					if path == financeDecisionPath {
+						body = strings.Replace(body, "ACCEPTED", "FINANCE_APPROVED", 1)
+					}
+					if path == proposalPath {
+						body = proposalBody
+						unavailable, conflict = "PROPOSAL_UNCONFIRMED", "PROPOSAL_CONFLICT"
+					}
+					rec := httptest.NewRecorder()
+					agreementCommandRoutes(decision, decision, proposal).ServeHTTP(rec, decisionRequest(path, body).WithContext(ctx))
+					if rec.Code != tc.status || calls != 1 {
+						t.Fatalf("status=%d calls=%d body=%s", rec.Code, calls, rec.Body.String())
+					}
+					switch tc.status {
+					case 200:
+						if !strings.Contains(rec.Body.String(), "\"state\":\"RECORDED\"") {
+							t.Fatal(rec.Body.String())
+						}
+					case 409:
+						if rec.Body.String() != "{\"error\":\""+conflict+"\"}\n" {
+							t.Fatal(rec.Body.String())
+						}
+					case 503:
+						if rec.Body.String() != "{\"error\":\""+unavailable+"\"}\n" {
+							t.Fatal(rec.Body.String())
+						}
+					}
+				})
+			}
+		})
+	}
+}
+
 func TestOwnerReplyRefusesUnserializableDocuments(t *testing.T) {
 	for _, code := range []string{"OWNER_UNAVAILABLE", "PROPOSAL_UNCONFIRMED", "DECISION_UNCONFIRMED"} {
 		for _, value := range []any{
@@ -1653,7 +1789,7 @@ func TestOwnerReplyRefusesUnserializableDocuments(t *testing.T) {
 		} {
 			rec := httptest.NewRecorder()
 			rec.Header().Set("WWW-Authenticate", "stale challenge")
-			reply(rec, http.StatusOK, value, code)
+			reply(rec, http.StatusOK, value, code, t.Context(), time.Now().Add(time.Minute))
 			if rec.Code != http.StatusServiceUnavailable || rec.Body.String() != "{\"error\":\""+code+"\"}\n" {
 				t.Fatalf("invalid document admitted: %d %q", rec.Code, rec.Body.String())
 			}

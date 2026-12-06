@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 const merchantDecisionPath = "/v1/merchants/stores/store-a/commercial-agreement/decisions"
@@ -60,12 +61,12 @@ func TestAgreementDecisionAdmission(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var calls int
-			exec := func(_ context.Context, token string, d AgreementDecision) (string, error) {
+			exec := func(_ context.Context, token string, d AgreementDecision) (string, time.Time, error) {
 				calls++
 				if token != strings.Repeat("A", 43) || d.StoreID != "store-a" || d.Version != 1 || d.ProposalOperationID != "proposal-001" || d.OperationID != "decision-001" || d.Reason != "موافقة" {
 					t.Fatalf("incorrect command admission %+v", d)
 				}
-				return "RECORDED", nil
+				return "RECORDED", time.Now().Add(time.Minute), nil
 			}
 			r := decisionRequest(tc.path, tc.body)
 			if tc.adjust != nil {
@@ -108,7 +109,9 @@ func TestAgreementDecisionOwnerOutcomes(t *testing.T) {
 		{"invalid state", "ACTIVE", nil, 503, "DECISION_UNCONFIRMED"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			exec := func(_ context.Context, _ string, _ AgreementDecision) (string, error) { return tc.state, tc.err }
+			exec := func(_ context.Context, _ string, _ AgreementDecision) (string, time.Time, error) {
+				return tc.state, time.Now().Add(time.Minute), tc.err
+			}
 			rec := httptest.NewRecorder()
 			agreementCommandRoutes(exec, nil, nil).ServeHTTP(rec, decisionRequest(merchantDecisionPath, validDecisionBody))
 			if rec.Code != tc.code {
@@ -126,9 +129,9 @@ func TestAgreementDecisionOwnerOutcomes(t *testing.T) {
 
 func TestAgreementDecisionCancellationAndReadOnlyBoundary(t *testing.T) {
 	calls := 0
-	exec := func(_ context.Context, _ string, _ AgreementDecision) (string, error) {
+	exec := func(_ context.Context, _ string, _ AgreementDecision) (string, time.Time, error) {
 		calls++
-		return "RECORDED", nil
+		return "RECORDED", time.Now().Add(time.Minute), nil
 	}
 	r := decisionRequest(merchantDecisionPath, validDecisionBody)
 	ctx, cancel := context.WithCancel(r.Context())

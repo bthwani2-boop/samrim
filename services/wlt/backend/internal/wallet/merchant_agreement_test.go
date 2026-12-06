@@ -217,13 +217,20 @@ func TestAgreementCommandReceiptRequiresCurrentAuthority(t *testing.T) {
 					}
 					return current, scope, tc.after
 				}
-				got, err := completeAgreementCommand(ctx, observe, actor, standing, receipt, tc.outcome, func(context.Context) error { return nil }, func() error {
+				got, expires, err := completeAgreementCommand(ctx, observe, actor, standing, receipt, tc.outcome, func(context.Context) error { return nil }, func() error {
 					commits++
 					if tc.cancelAfter {
 						cancel()
 					}
 					return tc.commitErr
 				})
+				if tc.want == nil || tc.want == ErrAgreementConflict {
+					if !expires.Equal(actor.Expires) {
+						t.Fatalf("missing owner disclosure expiry: %v", expires)
+					}
+				} else if !expires.IsZero() {
+					t.Fatalf("unconfirmed or rejected result carries disclosure authority: %v", expires)
+				}
 				cancel()
 				wantReceipt := receipt
 				if tc.want != nil {
@@ -351,7 +358,7 @@ func TestAgreementReceiptDoesNotObserveAfterCommitExpiry(t *testing.T) {
 		actor := principal{ActorID: "actor-one", Role: "operator", Expires: start.Add(time.Hour)}
 		standing := financialStanding{ActorID: actor.ActorID, StoreID: "store-a", Relation: "DIRECT", OwnerActorID: "merchant-one"}
 		observations, commits := 0, 0
-		got, err := completeAgreementCommand(t.Context(), func(ctx context.Context) (principal, financialStanding, error) {
+		got, _, err := completeAgreementCommand(t.Context(), func(ctx context.Context) (principal, financialStanding, error) {
 			observations++
 			deadline, ok := ctx.Deadline()
 			if !ok || !deadline.Equal(actor.Expires) {
@@ -374,7 +381,7 @@ func TestAgreementCommandCannotCommitAfterObservedExpiry(t *testing.T) {
 		current := actor
 		current.Expires = time.Now().Add(time.Second)
 		commits := 0
-		got, err := completeAgreementCommand(t.Context(), func(context.Context) (principal, financialStanding, error) {
+		got, _, err := completeAgreementCommand(t.Context(), func(context.Context) (principal, financialStanding, error) {
 			return current, standing, nil
 		}, actor, standing, "RECORDED", nil, func(context.Context) error {
 			time.Sleep(2 * time.Second) // final database admission delay
@@ -681,14 +688,14 @@ func TestBrowserMerchantAgreementUsesSeparateScopedDirectoryGrant(t *testing.T) 
 			if err != nil {
 				t.Fatal(err)
 			}
-			mountAgreementCommandRoutes(mux, func(ctx context.Context, token string, d AgreementDecision) (string, error) {
+			mountAgreementCommandRoutes(mux, func(ctx context.Context, token string, d AgreementDecision) (string, time.Time, error) {
 				authority, err := agreementCommandAuthority(peers, token, d.StoreID, merchantDecision)
 				if err != nil {
-					return "", err
+					return "", time.Time{}, err
 				}
 				actor, standing, err := authority.current(ctx)
 				if err != nil {
-					return "", err
+					return "", time.Time{}, err
 				}
 				if actor.ActorID != "merchant-one" || standing.OwnerActorID != actor.ActorID || standing.StoreID != "store-a" || d.OperationID != "decision-001" {
 					t.Fatal("wrong owner effect")
@@ -697,9 +704,9 @@ func TestBrowserMerchantAgreementUsesSeparateScopedDirectoryGrant(t *testing.T) 
 				// The synthetic executor proves the authority and receipt path,
 				// not a durable PostgreSQL mutation.
 				if tc.mode == "replay" {
-					return "REPLAYED", nil
+					return "REPLAYED", actor.Expires, nil
 				}
-				return "RECORDED", nil
+				return "RECORDED", actor.Expires, nil
 			}, nil, nil)
 			origins, err := parseBrowserOrigins(origin + ",http://customer.bthwani.localhost:8081")
 			if err != nil {

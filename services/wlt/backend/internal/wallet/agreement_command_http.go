@@ -28,7 +28,7 @@ type agreementDecisionReceipt struct {
 	State               string `json:"state"`
 }
 
-type agreementDecisionExecutor func(context.Context, string, AgreementDecision) (string, error)
+type agreementDecisionExecutor func(context.Context, string, AgreementDecision) (string, time.Time, error)
 
 func mountAgreementCommandRoutes(mux *walletRoutes, merchant, finance agreementDecisionExecutor, propose agreementProposalExecutor) {
 	mux.mountBrowser("POST /v1/merchants/stores/{storeID}/commercial-agreement/decisions", browserMerchant, walletTargetStore, agreementDecisionHandler(merchantStage, merchant))
@@ -68,25 +68,25 @@ func agreementDecisionHandler(stage decisionStage, execute agreementDecisionExec
 		func(w http.ResponseWriter, r *http.Request) (AgreementDecision, bool) {
 			return decodeAgreementDecision(w, r, stage)
 		},
-		func(ctx context.Context, token string, d AgreementDecision) (agreementDecisionReceipt, error) {
+		func(ctx context.Context, token string, d AgreementDecision) (agreementDecisionReceipt, time.Time, error) {
 			if execute == nil {
-				return agreementDecisionReceipt{}, ErrAgreementUnconfirmed
+				return agreementDecisionReceipt{}, time.Time{}, ErrAgreementUnconfirmed
 			}
-			state, err := execute(ctx, token, d)
+			state, expires, err := execute(ctx, token, d)
 			if err != nil {
-				return agreementDecisionReceipt{}, err
+				return agreementDecisionReceipt{}, expires, err
 			}
 			if state != "RECORDED" && state != "REPLAYED" {
-				return agreementDecisionReceipt{}, ErrAgreementUnconfirmed
+				return agreementDecisionReceipt{}, time.Time{}, ErrAgreementUnconfirmed
 			}
 			return agreementDecisionReceipt{StoreID: d.StoreID, Version: d.Version,
-				ProposalOperationID: d.ProposalOperationID, OperationID: d.OperationID, State: state}, nil
+				ProposalOperationID: d.ProposalOperationID, OperationID: d.OperationID, State: state}, expires, nil
 		})
 }
 
 func agreementCommandHandler[I, R any](conflict, unconfirmed string,
 	decode func(http.ResponseWriter, *http.Request) (I, bool),
-	execute func(context.Context, string, I) (R, error)) walletOperationHandler {
+	execute func(context.Context, string, I) (R, time.Time, error)) walletOperationHandler {
 	return func(w http.ResponseWriter, r *http.Request, _ *historyCursor) {
 		if r.Method != http.MethodPost {
 			w.Header().Set("Allow", "POST")
@@ -109,8 +109,10 @@ func agreementCommandHandler[I, R any](conflict, unconfirmed string,
 			failure(w, http.StatusServiceUnavailable, unconfirmed)
 			return
 		}
-		result, err := execute(ctx, strings.TrimPrefix(auth, "Bearer "), input)
+		result, expires, err := execute(ctx, strings.TrimPrefix(auth, "Bearer "), input)
 		switch {
+		case ctx.Err() != nil:
+			failure(w, http.StatusServiceUnavailable, unconfirmed)
 		case errors.Is(err, ErrAgreementInvalid):
 			failure(w, http.StatusBadRequest, "INVALID_REQUEST")
 		case errors.Is(err, ErrAgreementUnauthorized):
@@ -118,13 +120,13 @@ func agreementCommandHandler[I, R any](conflict, unconfirmed string,
 		case errors.Is(err, ErrAgreementForbidden):
 			failure(w, http.StatusForbidden, "FORBIDDEN")
 		case errors.Is(err, ErrAgreementConflict):
-			failure(w, http.StatusConflict, conflict)
-		case err != nil || ctx.Err() != nil:
+			reply(w, http.StatusConflict, map[string]string{"error": conflict}, unconfirmed, ctx, expires)
+		case err != nil:
 			// The owner may have committed before transport confirmation was lost.
 			// Never claim rejection, activate terms or retry with a new operation ID.
 			failure(w, http.StatusServiceUnavailable, unconfirmed)
 		default:
-			reply(w, http.StatusOK, result, unconfirmed)
+			reply(w, http.StatusOK, result, unconfirmed, ctx, expires)
 		}
 	}
 }

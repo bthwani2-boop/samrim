@@ -166,32 +166,32 @@ func confirmAgreementRuntime(ctx context.Context, tx *sql.Tx) error {
 }
 
 func executeAgreementCommand[T any](ctx context.Context, db *sql.DB, authority agreementAuthority,
-	write func(context.Context, *sql.Tx, principal, financialStanding) (T, error)) (T, error) {
+	write func(context.Context, *sql.Tx, principal, financialStanding) (T, error)) (T, time.Time, error) {
 	var empty T
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
 	actor, standing, err := authority.current(ctx)
 	if err != nil {
-		return empty, err
+		return empty, time.Time{}, err
 	}
 	ctx, cancelExpiry := context.WithDeadline(ctx, actor.Expires)
 	defer cancelExpiry()
 	tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
-		return empty, ErrAgreementUnconfirmed
+		return empty, time.Time{}, ErrAgreementUnconfirmed
 	}
 	defer tx.Rollback()
 	if _, err = tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(hashtextextended('wlt:commercial-proposal:'||$1,0))", authority.store); err != nil {
-		return empty, ErrAgreementUnconfirmed
+		return empty, time.Time{}, ErrAgreementUnconfirmed
 	}
 	// The Store lock can outlive the prior permission observation. Both this
 	// check and the pre-commit check run in fresh READ COMMITTED snapshots.
 	if err = confirmAgreementRuntime(ctx, tx); err != nil {
-		return empty, err
+		return empty, time.Time{}, err
 	}
 	result, outcome := write(ctx, tx, actor, standing)
 	if outcome != nil && !errors.Is(outcome, ErrAgreementConflict) {
-		return empty, outcome
+		return empty, time.Time{}, outcome
 	}
 	return completeAgreementCommand(ctx, authority.current, actor, standing, result, outcome,
 		func(ctx context.Context) error { return confirmAgreementRuntime(ctx, tx) }, tx.Commit)
@@ -203,7 +203,7 @@ func executeAgreementCommand[T any](ctx context.Context, db *sql.DB, authority a
 // assert a definite rejection. Recovery retains the original operation ID.
 func completeAgreementCommand[T any](ctx context.Context,
 	observe func(context.Context) (principal, financialStanding, error),
-	actor principal, standing financialStanding, result T, outcome error, verify func(context.Context) error, commit func() error) (T, error) {
+	actor principal, standing financialStanding, result T, outcome error, verify func(context.Context) error, commit func() error) (T, time.Time, error) {
 	var empty T
 	confirm := func() error {
 		// Each re-observation retains the earliest admitted expiry, including
@@ -228,18 +228,18 @@ func completeAgreementCommand[T any](ctx context.Context,
 		return nil
 	}
 	if err := confirm(); err != nil {
-		return empty, err
+		return empty, time.Time{}, err
 	}
 	if outcome != nil {
-		return empty, outcome
+		return empty, financialDisclosureDeadline(ctx, actor.Expires), outcome
 	}
 	if commitFinancialTransaction(ctx, actor, verify, commit) != nil {
-		return empty, ErrAgreementUnconfirmed
+		return empty, time.Time{}, ErrAgreementUnconfirmed
 	}
 	if err := confirm(); err != nil {
-		return empty, ErrAgreementUnconfirmed
+		return empty, time.Time{}, ErrAgreementUnconfirmed
 	}
-	return result, nil
+	return result, financialDisclosureDeadline(ctx, actor.Expires), nil
 }
 
 func agreementWriteError(err error) error {
@@ -250,9 +250,9 @@ func agreementWriteError(err error) error {
 	return ErrAgreementUnconfirmed
 }
 
-func recordAgreementDecision(ctx context.Context, db *sql.DB, peers agreementPeers, token string, d AgreementDecision, stage decisionStage) (string, error) {
+func recordAgreementDecision(ctx context.Context, db *sql.DB, peers agreementPeers, token string, d AgreementDecision, stage decisionStage) (string, time.Time, error) {
 	if db == nil || !validAgreementDecision(d, stage) {
-		return "", ErrAgreementInvalid
+		return "", time.Time{}, ErrAgreementInvalid
 	}
 	operation := merchantDecision
 	if stage == financeStage {
@@ -260,7 +260,7 @@ func recordAgreementDecision(ctx context.Context, db *sql.DB, peers agreementPee
 	}
 	authority, err := agreementCommandAuthority(peers, token, d.StoreID, operation)
 	if err != nil {
-		return "", err
+		return "", time.Time{}, err
 	}
 	return executeAgreementCommand(ctx, db, authority, func(ctx context.Context, tx *sql.Tx, actor principal, standing financialStanding) (string, error) {
 		// Under the same Store lock as the decision writer, reconcile the
