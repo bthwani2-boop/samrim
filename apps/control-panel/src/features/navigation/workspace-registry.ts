@@ -58,3 +58,30 @@ export function findWorkspaceEntry(pathname: string): WorkspaceEntry | null {
     .sort((a, b) => b.href.length - a.href.length)
     .find((item) => normalized === item.href || normalized.startsWith(`${item.href}/`)) ?? null;
 }
+
+// Presentation-only hint. Identity must authorize every protected API request.
+export function canEnterOperatorWorkspace(
+  verifiedGrants: readonly IdentityOperatorPermission[],
+  pathname: string,
+  originalOperator = false,
+): boolean {
+  const entry = findWorkspaceEntry(pathname);
+  return entry !== null && canOpenWorkspaceEntry(verifiedGrants, entry, originalOperator);
+}
+
+function canOpenWorkspaceEntry(
+  grants: readonly IdentityOperatorPermission[], entry: WorkspaceEntry, originalOperator: boolean,
+): boolean {
+  if (entry.href === "/access") return originalOperator;
+  if (grants.length === 0) return false;
+  // Read-only landing without private metrics is available to any operator
+  // holding at least one current Identity-owned permission.
+  if (entry.href === "/workspace") return true;
+  return entry.permission !== null && grants.includes(entry.permission);
+}
+
+export function visibleWorkspaceEntries(
+  grants: readonly IdentityOperatorPermission[], originalOperator = false,
+): WorkspaceEntry[] {
+  return workspaceRegistry.filter(entry => canOpenWorkspaceEntry(grants, entry, originalOperator));
+}

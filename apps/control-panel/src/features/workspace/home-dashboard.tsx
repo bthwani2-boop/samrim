@@ -1,8 +1,8 @@
 import type { IdentityOperatorPermission } from "@bthwani/identity";
 import { Alert, Card, Tag } from "antd";
 import type { ReactNode } from "react";
+import { visibleWorkspaceEntries } from "../navigation/workspace-registry";
 import { OperatorIcon, workspaceEntryIcons } from "../operator-shell/operator-icon";
-import { visibleWorkspaceEntries } from "../session/operator-permissions";
 import styles from "./home-dashboard.module.css";
 
 const descriptions: Readonly<Record<string, string>> = {

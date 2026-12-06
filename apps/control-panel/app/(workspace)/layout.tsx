@@ -3,7 +3,7 @@
 import { usePathname } from "next/navigation";
 import type { ReactNode } from "react";
 import OperatorWorkspaceGate from "../../src/features/access/operator-workspace-gate";
-import { canEnterOperatorWorkspace } from "../../src/features/session/operator-permissions";
+import { canEnterOperatorWorkspace } from "../../src/features/navigation/workspace-registry";
 import { useOperatorSession } from "../../src/features/session/operator-session-context";
 
 export default function OperatorWorkspaceLayout({ children }: Readonly<{ children: ReactNode }>) {

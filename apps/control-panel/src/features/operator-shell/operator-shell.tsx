@@ -3,9 +3,8 @@
 import { Button, Drawer } from "antd";
 import { usePathname } from "next/navigation";
 import { type ReactNode, useEffect, useRef, useState } from "react";
-import { findWorkspaceEntry, workspaceGroupLabels, workspaceSubsections } from "../navigation/workspace-registry";
+import { canEnterOperatorWorkspace, findWorkspaceEntry, visibleWorkspaceEntries, workspaceGroupLabels, workspaceSubsections } from "../navigation/workspace-registry";
 import { endOperatorBrowserSession, notifyOperatorSessionChanged } from "../session/operator-browser-session";
-import { canEnterOperatorWorkspace, visibleWorkspaceEntries } from "../session/operator-permissions";
 import { useOperatorSession } from "../session/operator-session-context";
 import { OperatorIcon, workspaceEntryIcons } from "./operator-icon";
 import OperatorNavigationSearch from "./operator-navigation-search";

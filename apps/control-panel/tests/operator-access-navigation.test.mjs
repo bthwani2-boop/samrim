@@ -2,13 +2,12 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import test from "node:test";
 import { identityOperatorPermissions } from "@bthwani/identity";
+import { operatorPermissionLabels } from "../src/features/access/operator-permission-labels.ts";
+import { operatorPermissionRecovery } from "../src/features/access/operator-permission-recovery.ts";
 import {
-  findWorkspaceEntry, workspaceGroupLabels, workspaceRegistry, workspaceSubsections,
-} from "../navigation/workspace-registry.ts";
-import {
-  canEnterOperatorWorkspace, operatorPermissionLabels, visibleWorkspaceEntries,
-} from "../session/operator-permissions.ts";
-import { operatorPermissionRecovery } from "./operator-permission-recovery.ts";
+  canEnterOperatorWorkspace,
+  findWorkspaceEntry, visibleWorkspaceEntries, workspaceGroupLabels, workspaceRegistry, workspaceSubsections,
+} from "../src/features/navigation/workspace-registry.ts";
 
 test("permission recovery preserves exact original command across reload and refuses foreign or invalid generations", () => {
   const values = new Map();
@@ -118,7 +117,7 @@ test("each subsection has an existing page and inherits its canonical parent per
     assert.equal(findWorkspaceEntry(section.href), parent);
     assert.equal(canEnterOperatorWorkspace([], section.href), false);
     for (const grant of grants) assert.equal(canEnterOperatorWorkspace([grant], section.href), grant === parent.permission);
-    assert.ok(existsSync(new URL(`../../../app/(workspace)${section.href}/page.tsx`, import.meta.url)), section.href);
+    assert.ok(existsSync(new URL(`../app/(workspace)${section.href}/page.tsx`, import.meta.url)), section.href);
   }
 });
 
@@ -136,7 +135,7 @@ test("canonical merchant and store labels remain without changing grants", () =>
     ["app/(workspace)/merchants/public-stores/page.tsx", "صلاحية إدارة التجار"],
     ["app/(workspace)/merchants/public-stores/[storeId]/page.tsx", "صلاحية إدارة التجار"],
   ]) {
-    const source = readFileSync(new URL(`../../../${relative}`, import.meta.url), "utf8");
+    const source = readFileSync(new URL(`../${relative}`, import.meta.url), "utf8");
     assert.ok(source.includes(label), relative);
     assert.doesNotMatch(source, /الشركاء|شريك/, relative);
   }
@@ -145,7 +144,7 @@ test("canonical merchant and store labels remain without changing grants", () =>
 test("retired nonfunctional destinations are absent from the route tree and navigation", () => {
   const retired = ["/catalog/import","/catalog/proposals","/catalog/trash","/customers/[actorId]","/customers","/finance/beneficiary-settlement/[actorType]","/finance/cash-custody","/finance/customer-withdrawals","/marketing/content","/marketing/customers/[actorId]","/marketing/customers","/marketing/promotions","/merchants/[caseId]","/merchants/actors/[actorId]","/merchants/new","/merchants/store-access","/notifications","/operations/customer-withdrawals","/policies/stage-sla","/studio"];
   for (const href of retired) {
-    assert.equal(existsSync(new URL(`../../../app/(workspace)${href}/page.tsx`, import.meta.url)), false, href);
+    assert.equal(existsSync(new URL(`../app/(workspace)${href}/page.tsx`, import.meta.url)), false, href);
     assert.equal(workspaceRegistry.some(entry => entry.href === href), false, href);
     assert.equal(workspaceSubsections.some(entry => entry.href === href), false, href);
   }
@@ -156,7 +155,7 @@ test("retired nonfunctional destinations are absent from the route tree and navi
 });
 
 test("finance entry exposes the admitted agreement workflow instead of an unavailable placeholder", () => {
-  const source = readFileSync(new URL("../../../app/(workspace)/finance/page.tsx", import.meta.url), "utf8");
+  const source = readFileSync(new URL("../app/(workspace)/finance/page.tsx", import.meta.url), "utf8");
   assert.match(source, /action="\/finance\/merchant-store-commissions"/);
   assert.match(source, /name="storeId"/);
   assert.match(source, /method="get"/);

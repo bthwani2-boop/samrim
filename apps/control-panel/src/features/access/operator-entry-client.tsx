@@ -3,9 +3,9 @@
 import { IdentityClientError, isIdentityCredential, isIdentitySessionDenied } from "@bthwani/identity";
 import { Alert, Button, Input } from "antd";
 import { useEffect, useRef, useState } from "react";
+import { visibleWorkspaceEntries } from "../navigation/workspace-registry";
 import styles from "../operator-shell/operator-shell.module.css";
 import { notifyOperatorSessionChanged, operatorIdentity, readOperatorBrowserAccess } from "../session/operator-browser-session";
-import { visibleWorkspaceEntries } from "../session/operator-permissions";
 import { useOperatorSession } from "../session/operator-session-context";
 import { operatorIdentityUnavailableMessage } from "./operator-workspace-gate";
 

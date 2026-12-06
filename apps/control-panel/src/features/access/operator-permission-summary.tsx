@@ -1,6 +1,6 @@
 import { identityOperatorPermissions, type OperatorPermissionRevision } from "@bthwani/identity";
 import styles from "../operator-shell/operator-shell.module.css";
-import { operatorPermissionLabels } from "../session/operator-permissions";
+import { operatorPermissionLabels } from "./operator-permission-labels";
 
 export default function OperatorPermissionSummary({ permissions }: Readonly<{
   permissions: readonly OperatorPermissionRevision[];

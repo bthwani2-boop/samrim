@@ -3,7 +3,7 @@ import { type BrowserIdentitySession, canChangeOperatorPermissionRevision, Ident
 import { Alert, Button, Form, Input, Select } from "antd";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { operatorIdentity } from "../session/operator-browser-session.ts";
-import { operatorPermissionLabels } from "../session/operator-permissions";
+import { operatorPermissionLabels } from "./operator-permission-labels";
 import { operatorPermissionRecovery, type PermissionAttempt } from "./operator-permission-recovery";
 
 const choices = identityOperatorPermissions.map(value => ({ value, label: operatorPermissionLabels[value] }));
