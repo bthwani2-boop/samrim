@@ -15,10 +15,12 @@ export function mergePublicPage<T>(
   items: readonly T[],
   revision: number | undefined,
   cursor: string | undefined,
-  page: PublicPage<T>,
+  page: Readonly<{ items: readonly T[]; revision?: number | undefined; nextCursor?: string | undefined }>,
   key: (item: T) => string,
+  consumedCursors?: ReadonlySet<string>,
 ): T[] | null {
-  if (cursor !== undefined && (page.revision !== revision || page.nextCursor === cursor)) return null;
+  if (cursor !== undefined && (page.revision !== revision || page.nextCursor === cursor ||
+      (page.nextCursor !== undefined && consumedCursors?.has(page.nextCursor)))) return null;
   const seen = new Set(items.map(key));
   for (const item of page.items) {
     const id = key(item);
@@ -55,7 +57,7 @@ export function createPublicPageAccess<T, Context = never>(port: PublicPagePort<
   type Snapshot = PublicPageSnapshot<T, Context>;
   const initial: Snapshot = Object.freeze({ items: Object.freeze([]), loading: true, loadingMore: false });
   let snapshot = initial;
-  let visit: object | undefined;
+  let visit: { consumedCursors: Set<string> } | undefined;
   let pending: AbortController | undefined;
   const listeners = new Set<() => void>();
 
@@ -79,6 +81,7 @@ export function createPublicPageAccess<T, Context = never>(port: PublicPagePort<
     const request = new AbortController();
     pending = request;
     const cursor = previous?.nextCursor;
+    if (cursor === undefined) scope.consumedCursors.clear();
     const active = () => visit === scope && pending === request && !request.signal.aborted;
     publish(cursor !== undefined && previous
       ? { ...previous, loading: false, loadingMore: true, error: undefined }
@@ -86,20 +89,17 @@ export function createPublicPageAccess<T, Context = never>(port: PublicPagePort<
     previousRequest?.abort();
     if (!active()) return;
     try {
-      let next: Snapshot;
-      if (cursor !== undefined && previous) {
-        const page = await port.next(cursor, request.signal);
-        if (!active()) return;
-        const items = mergePublicPage(previous.items, previous.revision, cursor, page, port.key);
-        if (items === null) throw new DshPublicError(409, "STALE_CURSOR");
-        next = { context: previous.context, ...page, items, loading: false, loadingMore: false };
-      } else {
-        const page = await port.first(request.signal);
-        if (!active()) return;
-        next = { ...page, loading: false, loadingMore: false };
-      }
+      const page: Projection<T, Context> = cursor !== undefined && previous
+        ? { context: previous.context, ...await port.next(cursor, request.signal) }
+        : await port.first(request.signal);
+      if (!active()) return;
+      const items = mergePublicPage(previous?.items ?? [], previous?.revision, cursor, page, port.key, scope.consumedCursors);
+      if (items === null) throw cursor === undefined
+        ? new DshPublicError(502, "OWNER_RESPONSE_INVALID")
+        : new DshPublicError(409, "STALE_CURSOR");
+      if (cursor !== undefined) scope.consumedCursors.add(cursor);
       pending = undefined;
-      publish(next);
+      publish({ ...page, items, loading: false, loadingMore: false });
     } catch (error) {
       if (!active()) return;
       pending = undefined;
@@ -122,7 +122,7 @@ export function createPublicPageAccess<T, Context = never>(port: PublicPagePort<
       return () => { listeners.delete(listener); };
     },
     open() {
-      const scope = {};
+      const scope = { consumedCursors: new Set<string>() };
       visit = scope;
       void load();
       return () => {

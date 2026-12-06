@@ -214,3 +214,32 @@ test("fatal first-read failure aborts sibling reads; verified partial Store rece
   assert.equal(owner.getSnapshot().error, "OWNER_NETWORK_UNAVAILABLE");
   close();
 });
+
+test("a cursor cycle invalidates the whole public directory even when every row is new", async () => {
+  const { owner, calls } = fixture();
+  const close = owner.open();
+  calls[0].resolve(page(["a"], 3, "cursor-a")); await flush();
+  owner.more(owner.getSnapshot());
+  calls[1].resolve(page(["b"], 3, "cursor-b")); await flush();
+  owner.more(owner.getSnapshot());
+  calls[2].resolve(page(["c"], 3, "cursor-a")); await flush();
+  assert.equal(owner.getSnapshot().error, "STALE_CURSOR");
+  assert.deepEqual(owner.getSnapshot().items, []);
+  assert.equal(owner.getSnapshot().nextCursor, undefined);
+  owner.more(owner.getSnapshot()); assert.equal(calls.length, 3);
+  owner.refresh(owner.getSnapshot());
+  calls[3].resolve(page(["new"], 3, "cursor-a")); await flush();
+  assert.deepEqual(owner.getSnapshot().items, [item("new")]);
+  assert.equal(owner.getSnapshot().nextCursor, "cursor-a");
+  close();
+});
+
+test("initial pages and continuations use the same duplicate admission boundary", async () => {
+  const { owner, calls } = fixture();
+  const close = owner.open();
+  calls[0].resolve(page(["a", "a"], 3, "next")); await flush();
+  assert.equal(owner.getSnapshot().error, "OWNER_RESPONSE_INVALID");
+  assert.deepEqual(owner.getSnapshot().items, []);
+  owner.more(owner.getSnapshot()); assert.equal(calls.length, 1);
+  close();
+});
