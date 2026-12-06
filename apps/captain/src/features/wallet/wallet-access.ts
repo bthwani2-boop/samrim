@@ -6,8 +6,8 @@ import {
 } from "@bthwani/wlt";
 import { createCaptainAccessLifetime } from "../access/access-lifetime.ts";
 
-export type WalletReadback = Readonly<{ actorId: string; balance: CaptainPersonalFundingBalance; history: FundingHistory }>;
-export type Receipt<T> = Readonly<{ value: T; expiresAt: number }>;
+type WalletReadback = Readonly<{ actorId: string; balance: CaptainPersonalFundingBalance; history: FundingHistory }>;
+type Receipt<T> = Readonly<{ value: T; expiresAt: number }>;
 type Reader = (expected: CaptainStanding, signal: AbortSignal) => Promise<Receipt<WalletReadback>>;
 type PageReader = (expected: CaptainStanding, cursor: string, signal: AbortSignal) => Promise<Receipt<FundingHistory>>;
 type Ready = Readonly<{
