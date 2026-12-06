@@ -1,5 +1,4 @@
 import { DshPublicError, deriveStorePauseChange, formatStoreScheduleMinute, parseStoreScheduleMinute, type StoreOperationalAvailability, type StoreOperationalChange, type StoreWeeklyWindow, storePauseActive, validStoreOperationalChange } from "@bthwani/dsh";
-import type { MerchantWorkspaceAccess } from "../access/entry-access";
 import { createMerchantStoreViewLifetime, type MerchantStoreViewLifetime } from "../access/store-view-lifetime";
 import type { MerchantCommandRecoveryPort } from "../mutation-recovery/command-journal";
 import type { readMerchantAvailability, saveMerchantAvailability } from "./store-availability-transport";
@@ -38,7 +37,7 @@ export function createStoreAvailabilityController({ actorId, storeId, port, read
   read: typeof readMerchantAvailability; save: typeof saveMerchantAvailability;
 }) {
   let view = initial;
-  const lifetime = createMerchantStoreViewLifetime(actorId, storeId);
+  const lifetime = createMerchantStoreViewLifetime(actorId, storeId, reconcile);
   let active: AbortController | null = null;
   let visit: MerchantStoreViewLifetime | null = null;
   const listeners = new Set<() => void>();
@@ -91,15 +90,9 @@ export function createStoreAvailabilityController({ actorId, storeId, port, read
         (error.status === 401 || error.status === 403) ? "DENIED" : "UNAVAILABLE" });
     }
   }
-  function bindWorkspace(source: MerchantWorkspaceAccess) {
-    const unsubscribe = lifetime.subscribe(() => {
-      if (active && !current(active)) retire();
-      if (!active && lifetime.getSnapshot()) void load();
-    });
-    try {
-      const stop = lifetime.bindWorkspace(source);
-      return () => { try { stop(); } finally { unsubscribe(); } };
-    } catch (error) { unsubscribe(); throw error; }
+  function reconcile() {
+    if (active && !current(active)) retire();
+    if (!active && lifetime.getSnapshot()) void load();
   }
   function editable(expected: View) {
     return !!active && current(active) && expected.visit === view.visit && !!view.snapshot &&
@@ -172,6 +165,6 @@ export function createStoreAvailabilityController({ actorId, storeId, port, read
   return {
     getSnapshot: () => active && current(active) ? view : initial, getServerSnapshot: () => initial,
     subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
-    bindWorkspace, edit, beginSchedule, cancelSchedule, canSave, refresh, commit,
+    bindWorkspace: lifetime.bindWorkspace, edit, beginSchedule, cancelSchedule, canSave, refresh, commit,
   };
 }

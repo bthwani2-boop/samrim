@@ -1,5 +1,4 @@
 import { type MerchantStoreProfile, validMerchantStoreProfileChange } from "@bthwani/dsh";
-import type { MerchantWorkspaceAccess } from "../access/entry-access";
 import { createMerchantStoreViewLifetime, type MerchantStoreViewLifetime } from "../access/store-view-lifetime";
 import type { MerchantCommandRecoveryPort } from "../mutation-recovery/command-journal";
 import { executeProfileChange, openProfileRecovery, type ProfileRecovery } from "./store-command-recovery";
@@ -33,7 +32,7 @@ export function createStoreProfileController({ actorId, storeId, recoveryPort, r
   save: typeof saveStoreProfile;
 }) {
   let view = initial;
-  const lifetime = createMerchantStoreViewLifetime(actorId, storeId);
+  const lifetime = createMerchantStoreViewLifetime(actorId, storeId, reconcile);
   let active: AbortController | null = null;
   let visit: MerchantStoreViewLifetime | null = null;
   const listeners = new Set<() => void>();
@@ -73,15 +72,9 @@ export function createStoreProfileController({ actorId, storeId, recoveryPort, r
       if (current(controller)) publish({ ...view, loading: false, message: readFailure });
     }
   }
-  function bindWorkspace(source: MerchantWorkspaceAccess) {
-    const unsubscribe = lifetime.subscribe(() => {
-      if (active && !current(active)) retire();
-      if (!active && lifetime.getSnapshot()) void load();
-    });
-    try {
-      const stop = lifetime.bindWorkspace(source);
-      return () => { try { stop(); } finally { unsubscribe(); } };
-    } catch (error) { unsubscribe(); throw error; }
+  function reconcile() {
+    if (active && !current(active)) retire();
+    if (!active && lifetime.getSnapshot()) void load();
   }
   function editable(expected: ProfileView) {
     return !!active && current(active) && expected.visit === view.visit && !!view.profile &&
@@ -150,6 +143,6 @@ export function createStoreProfileController({ actorId, storeId, recoveryPort, r
   return {
     getSnapshot: () => active && current(active) ? view : initial, getServerSnapshot: () => initial,
     subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
-    bindWorkspace, editable, canSave, edit, refresh, commit,
+    bindWorkspace: lifetime.bindWorkspace, editable, canSave, edit, refresh, commit,
   };
 }

@@ -128,3 +128,29 @@ test("same-lease Store changes notify consumers and silent withdrawal is visible
   assert.equal(lease.store(), null);
   off(); stop();
 });
+
+test("feature reconciliation belongs to the Store lifetime across binding, retirement and rebind", () => {
+  const f = fixture();
+  const observed = [];
+  const owner = createMerchantStoreViewLifetime("actor-a", "store-a", () => observed.push(owner.getSnapshot()));
+  f.publish(f.admitted);
+  const stop = owner.bindWorkspace(f.source);
+  const first = owner.getSnapshot();
+  assert.deepEqual(observed, [first]);
+  const request = first.request();
+  assert.throws(() => owner.bindWorkspace(f.source), /ALREADY_BOUND/);
+  f.publish({ ...f.admitted, foreground: false });
+  assert.equal(request.signal.aborted, true);
+  assert.deepEqual(observed, [first, null]);
+  f.publish(f.admitted);
+  const second = owner.getSnapshot();
+  stop();
+  assert.deepEqual(observed, [first, null, second, null]);
+  assert.equal(f.listeners.size, 0);
+  assert.throws(() => owner.bindWorkspace({ ...f.source, subscribe() { throw Error("subscribe failed"); } }), /subscribe failed/);
+  const again = owner.bindWorkspace(f.source);
+  const third = owner.getSnapshot();
+  assert.deepEqual(observed, [first, null, second, null, third]);
+  again();
+  assert.deepEqual(observed, [first, null, second, null, third, null]);
+});

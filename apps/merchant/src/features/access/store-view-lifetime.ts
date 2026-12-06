@@ -10,13 +10,18 @@ export type MerchantStoreViewLifetime = Readonly<{
 
 // A presentation lease derived from the existing workspace owner. No new
 // Identity or Store authorization, credential, or platform event source.
-export function createMerchantStoreViewLifetime(actorId: string, storeId: string) {
+export function createMerchantStoreViewLifetime(actorId: string, storeId: string, reconcileView?: () => void) {
   let binding: { source: MerchantWorkspaceAccess } | null = null;
   let active: { visit: MerchantStoreViewLifetime; parentVisit: object; session: MerchantSession; store: MerchantStoreVisit["store"]; requests: Set<AbortController> } | null = null;
   let revision = 0;
   const listeners = new Set<() => void>();
 
-  function publish() { for (const listener of listeners) listener(); }
+  // Reconciliation belongs to the bound Store lifetime, not to a second
+  // consumer-managed subscription. External React subscribers remain independent.
+  function publish() {
+    reconcileView?.();
+    for (const listener of listeners) listener();
+  }
   function admitted(source: MerchantWorkspaceAccess) {
     return merchantStoreVisit(source.getSnapshot(), actorId, storeId);
   }

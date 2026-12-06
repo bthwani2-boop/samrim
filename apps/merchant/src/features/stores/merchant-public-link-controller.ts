@@ -1,5 +1,5 @@
 import { identitySessionClock } from "@bthwani/identity";
-import type { MerchantSession, MerchantWorkspaceAccess } from "../access/entry-access";
+import type { MerchantSession } from "../access/entry-access";
 import { createMerchantStoreViewLifetime, type MerchantStoreViewLifetime } from "../access/store-view-lifetime";
 import { captureMerchantPublicLinkTarget, type MerchantPublicLinkTarget, merchantPublicUrl } from "./merchant-public-link-proof";
 
@@ -15,7 +15,7 @@ export function createMerchantPublicLinkController(input: Scope, published: bool
   const link = merchantPublicUrl(scope);
   const target = scope.offer ? "العرض" : "المتجر";
   let view = hidden;
-  const lifetime = createMerchantStoreViewLifetime(scope.actorId, scope.storeId);
+  const lifetime = createMerchantStoreViewLifetime(scope.actorId, scope.storeId, reconcile);
   let active: AbortController | null = null;
   let visibleVisit: MerchantStoreViewLifetime | null = null;
   // The platform owns a started handoff; it cannot be recalled on blur.
@@ -59,13 +59,7 @@ export function createMerchantPublicLinkController(input: Scope, published: bool
     if (replaced || view.foreground !== next.foreground || view.published !== next.published ||
         view.available !== next.available || view.busy !== next.busy || view.notice !== next.notice) publish(next);
   }
-  function bindWorkspace(source: MerchantWorkspaceAccess) {
-    const unsubscribe = lifetime.subscribe(reconcile);
-    try {
-      const stop = lifetime.bindWorkspace(source);
-      return () => { try { stop(); } finally { unsubscribe(); } };
-    } catch (error) { unsubscribe(); throw error; }
-  }
+
   async function act(expected: View, action: SharingAction) {
     if (expected !== view || expected !== getSnapshot() || !view.available || !link || active || delivery ||
         !visibleVisit || (action === "share" && !native)) return;
@@ -98,6 +92,6 @@ export function createMerchantPublicLinkController(input: Scope, published: bool
   return {
     getSnapshot, getServerSnapshot: () => hidden,
     subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
-    bindWorkspace, act,
+    bindWorkspace: lifetime.bindWorkspace, act,
   };
 }
