@@ -303,3 +303,21 @@ test("retired receipt readback cannot replace a new admitted visit or invoke old
   assert.equal(updated, 0);
   assert.equal(f.view().name, "Current Store");
 });
+
+test("a replacement admitted workspace visit retires the old Store profile read and edit", async t => {
+  const f = fixture(t);
+  const first = { ...f.admitted, visit: {} };
+  f.publish(first);
+  await f.answer();
+  const retained = f.view();
+  const replacement = { ...first, visit: {} };
+  f.publish(replacement);
+  assert.equal(f.reads[0].signal.aborted, true);
+  assert.equal(f.reads.length, 2);
+  assert.equal(f.view().profile, null);
+  await f.answer({ ...profile, version: 4, name: "Fresh Store" });
+  f.owner.edit(retained, "name", "Old edit");
+  await f.owner.commit(retained);
+  assert.equal(f.view().name, "Fresh Store");
+  assert.equal(f.writes.length, 0);
+});

@@ -1,4 +1,4 @@
-import { type MerchantSession, type MerchantWorkspaceAccess, merchantWorkspaceAdmitted } from "../access/entry-access";
+import { type MerchantSession, type MerchantStoreVisit, type MerchantWorkspaceAccess, merchantStoreVisit, sameMerchantStoreVisit } from "../access/entry-access";
 import { type MerchantPublicLinkTarget, merchantPublicUrl } from "./merchant-public-link-proof";
 
 export type SharingAction = "open" | "copy" | "share";
@@ -15,6 +15,7 @@ export function createMerchantPublicLinkController(input: Scope, published: bool
   let view = hidden;
   let binding: { source: MerchantWorkspaceAccess } | null = null;
   let active: AbortController | null = null;
+  let visibleVisit: MerchantStoreVisit | null = null;
   // The platform owns a started handoff; it cannot be recalled on blur.
   // Do not start a second one while that platform request is outstanding.
   let delivery: AbortController | null = null;
@@ -23,34 +24,46 @@ export function createMerchantPublicLinkController(input: Scope, published: bool
     view = next === hidden ? hidden : Object.freeze(next);
     for (const listener of listeners) listener();
   }
-  function admission(): "hidden" | "unpublished" | "published" {
-    if (!binding) return "hidden";
-    const parent = binding.source.getSnapshot();
-    if (!merchantWorkspaceAdmitted(parent) || parent.session?.actorId !== scope.actorId) return "hidden";
-    const store = parent.standing?.value.stores.find(item => item.id === scope.storeId);
-    return !store ? "hidden" : published && store.published ? "published" : "unpublished";
+  function scopeVisit() {
+    return binding ? merchantStoreVisit(binding.source.getSnapshot(), scope.actorId, scope.storeId) : null;
   }
   function current(request: AbortController) {
-    return active === request && !request.signal.aborted && admission() === "published";
+    const admitted = scopeVisit();
+    return active === request && !request.signal.aborted && sameMerchantStoreVisit(visibleVisit, admitted) &&
+      published && admitted?.store.published === true;
+  }
+  function getSnapshot() {
+    const admitted = scopeVisit();
+    return sameMerchantStoreVisit(visibleVisit, admitted) && view.published === (published && admitted?.store.published === true) ? view : hidden;
   }
   function reconcile() {
-    if (admission() !== "published" && active) {
+    const owned = binding;
+    const previous = visibleVisit;
+    let admitted = scopeVisit();
+    const changed = !sameMerchantStoreVisit(previous, admitted);
+    if ((changed || !published || !admitted?.store.published) && active) {
       const request = active;
       active = null;
       request.abort();
+      if (binding !== owned) return;
+      admitted = scopeVisit();
     }
-    const admitted = admission();
-    if (admitted === "hidden") {
+    if (binding !== owned) return;
+    // Replacement visits always get a new view identity; old callbacks
+    // cannot act on a coincidentally identical publication state.
+    const replaced = !sameMerchantStoreVisit(previous, admitted);
+    visibleVisit = replaced ? admitted : previous;
+    if (!admitted) {
       if (view !== hidden) publish(hidden);
       return;
     }
-    const visible = admitted === "published";
+    const visible = published && admitted.store.published;
     const next = {
       foreground: true, published: visible, available: visible && link !== null,
-      busy: visible && Boolean(active || delivery), notice: visible && view.published ? view.notice : "",
+      busy: visible && Boolean(active || delivery), notice: !replaced && visible && view.published ? view.notice : "",
     };
-    if (view.foreground !== next.foreground || view.published !== next.published ||
-      view.available !== next.available || view.busy !== next.busy || view.notice !== next.notice) publish(next);
+    if (replaced || view.foreground !== next.foreground || view.published !== next.published ||
+        view.available !== next.available || view.busy !== next.busy || view.notice !== next.notice) publish(next);
   }
   function bindWorkspace(source: MerchantWorkspaceAccess) {
     if (binding) throw Error("Public link already mounted");
@@ -67,9 +80,9 @@ export function createMerchantPublicLinkController(input: Scope, published: bool
     catch (error) { stop(); throw error; }
   }
   async function act(expected: View, action: SharingAction) {
-    if (expected !== view || !view.available || !link || active || delivery ||
-        admission() !== "published" || (action === "share" && !native)) return;
-    const session = binding?.source.getSnapshot().session;
+    if (expected !== view || expected !== getSnapshot() || !view.available || !link || active || delivery ||
+        !visibleVisit || (action === "share" && !native)) return;
+    const session = visibleVisit?.session;
     if (!session) return;
     const request = new AbortController();
     active = request;
@@ -78,7 +91,7 @@ export function createMerchantPublicLinkController(input: Scope, published: bool
     try {
       if (!current(request)) return;
       const verified = await read(scope, request.signal, session);
-      if (!current(request) || binding?.source.getSnapshot().session?.familyId !== session.familyId) return;
+      if (!current(request)) return;
       if (verified !== link) throw Error("Unexpected public link");
       delivery = request;
       notice = await deliver(action, verified, target);
@@ -93,7 +106,7 @@ export function createMerchantPublicLinkController(input: Scope, published: bool
     }
   }
   return {
-    getSnapshot: () => view, getServerSnapshot: () => hidden,
+    getSnapshot, getServerSnapshot: () => hidden,
     subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
     bindWorkspace, act,
   };

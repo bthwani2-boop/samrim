@@ -1,5 +1,5 @@
 import { DshPublicError, type StoreOperationalAvailability, type StoreOperationalChange, type StoreWeeklyWindow, validStoreOperationalChange } from "@bthwani/dsh";
-import { type MerchantSession, type MerchantWorkspaceAccess, merchantWorkspaceAdmitted } from "../access/entry-access";
+import { type MerchantStoreVisit, type MerchantWorkspaceAccess, merchantStoreVisit, sameMerchantStoreVisit } from "../access/entry-access";
 import type { MerchantCommandRecoveryPort } from "../mutation-recovery/command-journal";
 import type { readMerchantAvailability, saveMerchantAvailability } from "./store-availability-transport";
 import { type AvailabilityRecovery, executeAvailabilityChange, openAvailabilityRecovery } from "./store-command-recovery";
@@ -49,7 +49,7 @@ export function createStoreAvailabilityController({ actorId, storeId, port, read
   let view = initial;
   let binding: { source: MerchantWorkspaceAccess } | null = null;
   let active: AbortController | null = null;
-  let session: MerchantSession | null = null;
+  let visit: MerchantStoreVisit | null = null;
   const listeners = new Set<() => void>();
   function publish(next: View) {
     const schedule = next.schedule && next.schedule !== view.schedule
@@ -58,20 +58,16 @@ export function createStoreAvailabilityController({ actorId, storeId, port, read
     view = next === initial ? initial : Object.freeze({ ...next, schedule });
     for (const listener of listeners) listener();
   }
-  function admittedSession() {
-    if (!binding) return null;
-    const parent = binding.source.getSnapshot();
-    return merchantWorkspaceAdmitted(parent) && parent.session?.actorId === actorId &&
-      parent.standing?.value.stores.some(store => store.id === storeId) ? parent.session : null;
+  function admittedVisit() {
+    return binding ? merchantStoreVisit(binding.source.getSnapshot(), actorId, storeId) : null;
   }
-  function current(request: AbortController) {
-    const admitted = admittedSession();
-    return active === request && !request.signal.aborted && admitted !== null && admitted.familyId === session?.familyId;
+  function current(controller: AbortController) {
+    return active === controller && !controller.signal.aborted && sameMerchantStoreVisit(visit, admittedVisit());
   }
   function retire() {
     const request = active;
     active = null;
-    session = null;
+    visit = null;
     try { if (view !== initial) publish(initial); } finally { request?.abort(); }
   }
   function fromSnapshot(snapshot: StoreOperationalAvailability): ScheduleDraft {
@@ -81,12 +77,12 @@ export function createStoreAvailabilityController({ actorId, storeId, port, read
       closedWeek: snapshot.weekly?.length === 0 };
   }
   async function load(notice = "") {
-    const admitted = admittedSession();
+    const admitted = admittedVisit();
     if (!admitted) return;
     const old = active;
     const request = new AbortController();
     active = request;
-    session = admitted;
+    visit = admitted;
     old?.abort();
     if (!current(request)) return;
     publish({ ...initial, visit: {}, foreground: true, loading: true, notice });
@@ -96,7 +92,7 @@ export function createStoreAvailabilityController({ actorId, storeId, port, read
       // Read the current owner only after that generation has settled or failed.
       const recovery = await openAvailabilityRecovery(port, actorId, storeId);
       if (!current(request)) return;
-      const snapshot = await read(storeId, request.signal, actorId, admitted);
+      const snapshot = await read(storeId, request.signal, actorId, admitted.session);
       if (!current(request)) return;
       if (snapshot.storeId !== storeId) throw Error("OWNER_RESPONSE_INVALID");
       const pending = recovery.record && !recovery.record.attempt.settled;
@@ -115,9 +111,8 @@ export function createStoreAvailabilityController({ actorId, storeId, port, read
     let unsubscribe: (() => void) | undefined;
     function reconcile() {
       if (binding !== owned) return;
-      const admitted = admittedSession();
-      if (!admitted || (active && admitted.familyId !== session?.familyId)) retire();
-      if (admitted && !active) void load();
+      if (active && !current(active)) retire();
+      if (binding === owned && !active && admittedVisit()) void load();
     }
     function stop() {
       if (binding !== owned) return;
@@ -177,7 +172,7 @@ export function createStoreAvailabilityController({ actorId, storeId, port, read
       const outcome = await executeAvailabilityChange(port, proposed.recovery, proposed.draft, request.signal,
         command => {
           if (!current(request)) throw new DshPublicError(0, "OWNER_RESPONSE_STALE");
-          return save(storeId, actorId, command, request.signal, session ?? undefined);
+          return save(storeId, actorId, command, request.signal, visit?.session);
         });
       if (!current(request)) return;
       await load(outcome === "saved" ? "أكد DSH نتيجة العملية الأصلية. لا يُعرض السجل إلا بعد قراءة الإتاحة الحالية."
@@ -193,7 +188,7 @@ export function createStoreAvailabilityController({ actorId, storeId, port, read
     }
   }
   return {
-    getSnapshot: () => view, getServerSnapshot: () => initial,
+    getSnapshot: () => active && current(active) ? view : initial, getServerSnapshot: () => initial,
     subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
     bindWorkspace, edit, beginSchedule, cancelSchedule, canSave, refresh, commit,
   };

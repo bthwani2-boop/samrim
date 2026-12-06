@@ -66,6 +66,26 @@ function requireCurrent(session: VerifiedIdentitySession) {
 function sameMerchantFamily(left: MerchantSession, right: MerchantSession) {
   return left.actorId === right.actorId && left.familyId === right.familyId;
 }
+
+// A Store presentation belongs to the original admitted workspace visit.
+// Same-actor renewal can retain the visit, but cannot extend its evidence.
+// This is a presentation scope, not DSH authorization or another session owner.
+export type MerchantStoreVisit = Readonly<{
+  visit: object;
+  session: MerchantSession;
+  store: MerchantDSHStanding["stores"][number];
+}>;
+export function merchantStoreVisit(view: Entry, actorId: string, storeId: string): MerchantStoreVisit | null {
+  if (!merchantWorkspaceAdmitted(view) || !view.session || view.session.actorId !== actorId) return null;
+  const store = view.standing?.value.stores.find(item => item.id === storeId);
+  return store ? { visit: view.visit, session: view.session, store } : null;
+}
+export function sameMerchantStoreVisit(original: MerchantStoreVisit | null, current: MerchantStoreVisit | null): boolean {
+  return original !== null && current !== null && original.visit === current.visit &&
+    original.store.id === current.store.id && sameMerchantFamily(original.session, current.session) &&
+    merchantSessionRemaining(original.session) > 0;
+}
+
 function verified(value: unknown, now = createIdentityExpiryClock()): MerchantSession {
   const session = value && typeof value === "object" && "familyId" in value
     ? parseBrowserIdentitySession(value)

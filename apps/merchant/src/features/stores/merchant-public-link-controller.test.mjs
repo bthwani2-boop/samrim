@@ -126,3 +126,30 @@ test("server snapshot remains hidden and immutable before or during live admissi
   const f=fixture(t);const initial=f.owner.getServerSnapshot();assert.equal(initial.foreground,false);assert.equal(Object.isFrozen(initial),true);
   f.publish(f.admitted);assert.equal(f.view().foreground,true);assert.equal(f.owner.getServerSnapshot(),initial);
 });
+
+test("a replaced workspace visit cannot deliver a previously verified public link", async t => {
+  const f = fixture(t);
+  const first = { ...f.admitted, visit: {} };
+  f.publish(first);
+  const retained = f.view();
+  const pending = f.owner.act(retained, "copy");
+  f.setParent({ ...first, visit: {} });
+  f.reads[0].resolve(targetLink);
+  await turn();
+  for (const handoff of f.handoffs) handoff.resolve("unexpected");
+  await pending;
+  assert.equal(f.handoffs.length, 0);
+  assert.notEqual(f.view(), retained);
+  await f.owner.act(retained, "open");
+  assert.equal(f.reads.length, 1);
+});
+
+test("unnotified publication withdrawal conceals a previously actionable link", async t => {
+  const f = fixture(t);
+  f.publish(f.admitted);
+  const old = f.view();
+  f.setParent({ ...f.admitted, standing: { ...f.admitted.standing, value: { actorId, stores: [{ id: storeId, published: false }] } } });
+  assert.equal(f.view().available, false);
+  await f.owner.act(old, "copy");
+  assert.equal(f.reads.length, 0);
+});

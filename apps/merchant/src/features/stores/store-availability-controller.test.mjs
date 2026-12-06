@@ -409,3 +409,21 @@ test("availability recovery rejects noncanonical calendar values before admittin
   values.set(opened.key, JSON.stringify({ expectedVersion: 3, pausedUntil, attempt }));
   assert.equal((await openAvailabilityRecovery(port, actorId, storeId)).record.pausedUntil, pausedUntil);
 });
+
+test("a same-family replacement workspace visit cannot retain the old availability projection", async t => {
+  const f = fixture(t);
+  const first = { ...f.admitted, visit: {} };
+  f.publish(first);
+  await f.answer();
+  const retained = f.view();
+  const replacement = { ...first, visit: {} };
+  f.setParent(replacement);
+  assert.equal(f.view().snapshot, null);
+  f.publish(replacement);
+  await turn();
+  assert.equal(f.reads[0].signal.aborted, true);
+  assert.equal(f.reads.length, 2);
+  await f.answer({ ...snapshot, version: 4 });
+  f.owner.edit(retained, () => ({ reason: "stale edit" }));
+  assert.equal(f.view().reason, "");
+});

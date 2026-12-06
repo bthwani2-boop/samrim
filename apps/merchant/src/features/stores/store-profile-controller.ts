@@ -1,5 +1,5 @@
 import { type MerchantStoreProfile, validMerchantStoreProfileChange } from "@bthwani/dsh";
-import { type MerchantSession, type MerchantWorkspaceAccess, merchantWorkspaceAdmitted } from "../access/entry-access";
+import { type MerchantStoreVisit, type MerchantWorkspaceAccess, merchantStoreVisit, sameMerchantStoreVisit } from "../access/entry-access";
 import type { MerchantCommandRecoveryPort } from "../mutation-recovery/command-journal";
 import { claimProfileChange, openProfileRecovery, type ProfileRecovery, profileRejection, settleProfileChange } from "./store-command-recovery";
 import type { readStoreProfile, saveStoreProfile } from "./store-profile-transport";
@@ -34,44 +34,40 @@ export function createStoreProfileController({ actorId, storeId, recoveryPort, r
   let view = initial;
   let binding: { source: MerchantWorkspaceAccess } | null = null;
   let active: AbortController | null = null;
-  let session: MerchantSession | null = null;
+  let visit: MerchantStoreVisit | null = null;
   const listeners = new Set<() => void>();
 
   function publish(next: ProfileView) {
     view = Object.freeze(next);
     for (const listener of listeners) listener();
   }
-  function admittedSession() {
-    if (!binding) return null;
-    const parent = binding.source.getSnapshot();
-    return merchantWorkspaceAdmitted(parent) && parent.session?.actorId === actorId &&
-      parent.standing?.value.stores.some(store => store.id === storeId) ? parent.session : null;
+  function admittedVisit() {
+    return binding ? merchantStoreVisit(binding.source.getSnapshot(), actorId, storeId) : null;
   }
   function current(controller: AbortController) {
-    const admitted = admittedSession();
-    return active === controller && !controller.signal.aborted && admitted !== null && admitted.familyId === session?.familyId;
+    return active === controller && !controller.signal.aborted && sameMerchantStoreVisit(visit, admittedVisit());
   }
   function retire() {
     const previous = active;
     active = null;
-    session = null;
+    visit = null;
     previous?.abort();
     if (!active && view !== initial) publish(initial);
   }
   async function load() {
-    const admitted = admittedSession();
+    const admitted = admittedVisit();
     if (!admitted) return;
     const previous = active;
     const controller = new AbortController();
     active = controller;
-    session = admitted;
+    visit = admitted;
     previous?.abort();
     if (!current(controller)) return;
     publish({ ...initial, visit: {}, foreground: true, loading: true });
     if (!current(controller)) return;
     try {
       const [profile, recovery] = await Promise.all([
-        read(storeId, actorId, controller.signal, admitted),
+        read(storeId, actorId, controller.signal, admitted.session),
         openProfileRecovery(recoveryPort, { actorId, storeId }),
       ]);
       if (!current(controller)) return;
@@ -87,9 +83,8 @@ export function createStoreProfileController({ actorId, storeId, recoveryPort, r
     let unsubscribe: (() => void) | undefined;
     function reconcile() {
       if (binding !== owned) return;
-      const admitted = admittedSession();
-      if (!admitted || (active && admitted.familyId !== session?.familyId)) retire();
-      if (admitted && !active) void load();
+      if (active && !current(active)) retire();
+      if (binding === owned && !active && admittedVisit()) void load();
     }
     function stop() {
       if (binding !== owned) return;
@@ -134,7 +129,7 @@ export function createStoreProfileController({ actorId, storeId, recoveryPort, r
   async function commit(expected: ProfileView, onUpdated?: () => void) {
     const controller = active;
     const proposed = proposal(expected);
-    const admitted = session;
+    const admitted = visit?.session;
     if (!controller || !proposed || !admitted) return;
     publish({ ...view, saving: true, message: "" });
     let outcome: "saved" | "published" | "version" | null = null;
@@ -180,7 +175,7 @@ export function createStoreProfileController({ actorId, storeId, recoveryPort, r
   }
 
   return {
-    getSnapshot: () => view, getServerSnapshot: () => initial,
+    getSnapshot: () => active && current(active) ? view : initial, getServerSnapshot: () => initial,
     subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
     bindWorkspace, editable, canSave, edit, refresh, commit,
   };
