@@ -1,8 +1,8 @@
 import { type CaptainStanding, captainStandingFrom } from "@bthwani/dsh";
-import { IdentityClientError, identitySessionExpiryMilliseconds, isIdentitySessionContextChanged } from "@bthwani/identity";
+import { IdentityClientError, isIdentitySessionContextChanged } from "@bthwani/identity";
 import { createCaptainAccessLifetime } from "./access-lifetime.ts";
 import type { CaptainAdmissionPort } from "./admission-contract.ts";
-import { type CaptainSessionView, captainSessionClock, hasActiveCaptainSession } from "./captain-session.ts";
+import { type CaptainSessionView, captureCaptainSession, hasActiveCaptainSession } from "./captain-session.ts";
 
 type Verified = Readonly<{ kind: "allowed"; session: CaptainSessionView; familyId?: string; standing: CaptainStanding; expiresAt: number }>;
 export type CaptainRouteAccess = Verified | Readonly<{
@@ -35,7 +35,7 @@ export function createCaptainProtectedAccess(port: Port) {
     for (const notify of listeners) notify();
   }
   function getSnapshot(): CaptainRouteAccess {
-    return snapshot.kind === "allowed" && !lifetime.isLive(snapshot.expiresAt) ? initial : snapshot;
+    return snapshot.kind === "allowed" && (!lifetime.isLive(snapshot.expiresAt) || !hasActiveCaptainSession(snapshot.session)) ? initial : snapshot;
   }
   function unavailable() {
     lifetime.clearExpiry();
@@ -60,21 +60,17 @@ export function createCaptainProtectedAccess(port: Port) {
         const family = expected?.familyId === undefined ? undefined : { actorId: expected.actorId, familyId: expected.familyId };
         const result = family ? await port.read(signal, family) : await port.read(signal);
         signal.throwIfAborted();
-        const session = result.session;
-        if (expected && (session?.actorId !== expected.actorId || result.familyId !== expected.familyId)) return null;
-        const expiresAt = session && identitySessionExpiryMilliseconds(session.sessionExpiresAt);
-        if (result.enabled && result.standingReady && !result.recoveryRequired &&
-            hasActiveCaptainSession(session) && expiresAt !== null && lifetime.isLive(expiresAt)) {
+        const evidence = captureCaptainSession(result.session, lifetime.now);
+        if (evidence && result.enabled && result.standingReady && !result.recoveryRequired) {
+          const { session, expiresAt } = evidence;
+          if (expected && (session.actorId !== expected.actorId || result.familyId !== expected.familyId)) return null;
           try {
             const previous = getSnapshot();
-            // Retain identical admitted evidence across ordinary owner polling,
-            // without rebinding consumers or restarting an in-flight interaction.
             const receipt = previous.kind === "allowed" &&
               previous.session.actorId === session.actorId &&
               previous.familyId === result.familyId &&
               previous.session.sessionExpiresAt === session.sessionExpiresAt
-              ? previous.session : Object.freeze({ ...session });
-            captainSessionClock(receipt, lifetime.now);
+              ? previous.session : session;
             return Object.freeze({ kind: "allowed" as const, session: receipt,
               ...(result.familyId === undefined ? {} : { familyId: result.familyId }),
               standing: Object.freeze(captainStandingFrom(result.standing, session.actorId)), expiresAt });

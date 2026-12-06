@@ -6,6 +6,7 @@ import * as identity from "@bthwani/identity";
 import { IdentityClientError } from "@bthwani/identity";
 import { createNativeCaptainWalletReaders } from "../wallet/wallet-native-readers.ts";
 import { createCaptainAdmission } from "./captain-admission.ts";
+import { captureCaptainSession } from "./captain-session.ts";
 
 const bearer = "fixture-captain";
 const customer = "fixture-customer";
@@ -867,4 +868,31 @@ test("native Captain initial receipt expiring across standing and command settle
       assert.deepEqual([...h.stored], before);
     });
   }
+});
+
+test("native owner reinitialization cannot regain a retired presentation receipt", async t => {
+  const epoch = Date.parse("2026-12-03T00:00:00Z");
+  let wall = epoch, mono = 100, storageReads = 0;
+  t.mock.method(Date, "now", () => wall);
+  t.mock.method(performance, "now", () => mono);
+  const initiating = captureCaptainSession({ ...session, sessionExpiresAt: new Date(epoch + 500).toISOString() });
+  assert.ok(initiating);
+  mono += 1000;
+  wall -= 10000;
+  const expected = { actorId: session.actorId, status: "APPROVED", version: 2 };
+  const h = fixture({ installed: true, standing: () => expected, beforeStorageRead() { storageReads++; } });
+  const config = { platform: "android", development: true, identityOrigin: "http://127.0.0.1:3211", wltOrigin: "http://127.0.0.1:3213" };
+  const cursor = Buffer.from("2026-12-03T00:00:00Z|funding-0001").toString("base64url");
+  const signal = AbortSignal.timeout(1000);
+  const action = async () => assert.fail("expired evidence dispatched a private operation");
+  const fetch = t.mock.method(globalThis, "fetch", () => assert.fail("expired evidence reached WLT"));
+  const readers = createNativeCaptainWalletReaders(initiating.session, undefined, config, h.api.withVerifiedCaptainOwner);
+  for (const mutation of [false, true]) {
+    await assert.rejects(h.api.withVerifiedCaptainOwner(signal, expected, initiating.session, undefined, mutation, action),
+      { code: "CAPTAIN_CONTEXT_CHANGED" });
+  }
+  await assert.rejects(readers.read(expected, signal), { code: "CAPTAIN_CONTEXT_CHANGED" });
+  await assert.rejects(readers.page(expected, cursor, signal), { code: "CAPTAIN_CONTEXT_CHANGED" });
+  assert.equal(storageReads, 0);
+  assert.equal(fetch.mock.callCount(), 0);
 });

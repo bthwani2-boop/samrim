@@ -1,7 +1,7 @@
 import type { CaptainStanding } from "@bthwani/dsh";
 import { decodeFundingHistoryCursor, isolatedNativeWltOrigin, readCurrentCaptainPersonalFunding, readCurrentCaptainPersonalFundingTransactions, WltReadError } from "@bthwani/wlt";
 import type { withVerifiedCaptainOwner } from "../access/admission-transport";
-import type { CaptainSessionView } from "../access/captain-session.ts";
+import { type CaptainSessionView, captureCaptainSession } from "../access/captain-session.ts";
 
 type NativeConfig = Readonly<{
   platform: string;
@@ -14,7 +14,7 @@ type NativeConfig = Readonly<{
  * DSH still own credential and standing admission; WLT owns financial truth. */
 export function createNativeCaptainWalletReaders(session: CaptainSessionView, familyId: string | undefined,
   config: NativeConfig, withOwner: typeof withVerifiedCaptainOwner) {
-  const initiating = Object.freeze({ ...session });
+  const initiating = captureCaptainSession(session)?.session ?? null;
   const origin = isolatedNativeWltOrigin(config.platform, undefined, config.identityOrigin, config.wltOrigin, config.development);
   async function execute<T extends { actorId: string }>(expected: CaptainStanding, signal: AbortSignal,
     read: (origin: string, bearer: string, actor: string, lifetime: AbortSignal) => Promise<T>) {

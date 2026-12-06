@@ -1,9 +1,9 @@
 import type * as DshSdk from "@bthwani/dsh";
 import { type CaptainStanding, CaptainStandingError, captainStandingFrom } from "@bthwani/dsh";
 import type * as IdentitySdk from "@bthwani/identity";
-import { createIdentityExpiryClock, createNativeCredentialStorage, createNativeIdentitySettlement, IdentityClientError, identitySessionExpiryMilliseconds, isIdentityActorId, isIdentitySessionDenied, type NativeCredentialSnapshot, parseNativeIdentityBinding, parseVerifiedIdentitySession, sameNativeCredentialSnapshot } from "@bthwani/identity";
+import { createIdentityExpiryClock, createNativeCredentialStorage, createNativeIdentitySettlement, IdentityClientError, isIdentityActorId, isIdentitySessionDenied, type NativeCredentialSnapshot, parseNativeIdentityBinding, sameNativeCredentialSnapshot } from "@bthwani/identity";
 import type { CaptainAdmissionState, CaptainVerifiedResult } from "./admission-contract.ts";
-import type { CaptainSessionView } from "./captain-session.ts";
+import { type CaptainSessionView, captureCaptainSession } from "./captain-session.ts";
 
 type Binding = Readonly<{
   platform: string;
@@ -315,24 +315,21 @@ export function createCaptainAdmission(binding: Binding) {
   // DSH revision before entering credential storage. A new owner observation
   // may shorten this authority, never extend it or replace the actor.
   async function withVerifiedCaptainOwner<T extends { actorId: string }>(
-    signal: AbortSignal, expected: CaptainStanding, initiating: CaptainSessionView, familyId: string | undefined,
+    signal: AbortSignal, expected: CaptainStanding, initiating: CaptainSessionView | null, familyId: string | undefined,
     mutation: boolean, action: (origin: string, bearer: string, actorId: string, signal: AbortSignal) => Promise<T>,
   ): Promise<Readonly<{ value: T; expiresAt: number }>> {
     requireOwners();
     checkActive(signal);
     if (familyId !== undefined) throw contextChanged();
-    let session: IdentitySdk.VerifiedIdentitySession, standing: CaptainStanding;
-    try {
-      session = parseVerifiedIdentitySession(initiating);
-      standing = captainStandingFrom(expected, session.actorId);
-    } catch {
-      throw contextChanged();
-    }
-    if (session.role !== "captain") throw contextChanged();
-    const initialExpiry = identitySessionExpiryMilliseconds(session.sessionExpiresAt);
+    const evidence = captureCaptainSession(initiating, expiryNow);
+    if (!evidence) throw contextChanged();
+    const { session, expiresAt: initialExpiry, now } = evidence;
+    let standing: CaptainStanding;
+    try { standing = captainStandingFrom(expected, session.actorId); }
+    catch { throw contextChanged(); }
     const actor = session.actorId, version = standing.version;
     function requireInitiating(): number {
-      if (initialExpiry === null || initialExpiry <= expiryNow()) throw contextChanged();
+      if (initialExpiry <= Math.max(now(), expiryNow())) throw contextChanged();
       return initialExpiry;
     }
     requireInitiating();

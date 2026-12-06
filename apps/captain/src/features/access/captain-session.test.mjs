@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { hasActiveCaptainSession } from "./captain-session.ts";
+import { captureCaptainSession, hasActiveCaptainSession } from "./captain-session.ts";
 
 const now = Date.parse("2026-11-29T00:00:00Z");
 const valid = Object.freeze({
@@ -51,4 +51,30 @@ test("actor identity follows the original Identity owner UTF-8 contract", t => {
     "\ud800", "x".repeat(129), "ش".repeat(65), null, 1]) {
     assert.equal(hasActiveCaptainSession({ ...valid, actorId }), false);
   }
+});
+
+test("canonical detached receipt retains its original monotonic deadline across consumers", t => {
+  let wall = now, mono = 100;
+  t.mock.method(Date, "now", () => wall);
+  t.mock.method(performance, "now", () => mono);
+  const input = { ...valid, sessionExpiresAt: new Date(now + 500).toISOString() };
+  const original = captureCaptainSession(input);
+  assert.ok(original);
+  assert.ok(Object.isFrozen(original.session));
+  assert.notEqual(original.session, input);
+  input.actorId = "different";
+  input.sessionExpiresAt = new Date(now + 60000).toISOString();
+  const copy = captureCaptainSession(original.session);
+  assert.ok(copy);
+  assert.equal(copy.session.actorId, valid.actorId);
+  assert.equal(copy.now, original.now);
+  assert.equal(copy.expiresAt, now + 500);
+  mono += 1000;
+  wall -= 10000;
+  assert.equal(captureCaptainSession(original.session), null);
+  assert.equal(captureCaptainSession(copy.session), null);
+  assert.equal(hasActiveCaptainSession(original.session), false);
+  let getterCalls = 0;
+  assert.equal(captureCaptainSession({ ...valid, get actorId() { getterCalls++; return "forged"; } }), null);
+  assert.equal(getterCalls, 0);
 });

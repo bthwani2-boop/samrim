@@ -1,29 +1,29 @@
 import { type CaptainStanding, captainStandingFrom, readBrowserCaptainStanding } from "@bthwani/dsh";
-import { type BrowserIdentitySession, IdentityClientError, identitySessionExpiryMilliseconds, parseBrowserIdentitySession, parseVerifiedIdentitySession } from "@bthwani/identity";
-import { type CaptainSessionView, captainSessionClock } from "./captain-session.ts";
+import { type BrowserIdentitySession, IdentityClientError, parseBrowserIdentitySession } from "@bthwani/identity";
+import { type CaptainSessionView, captureCaptainSession } from "./captain-session.ts";
 import { captainOwnerConfiguration } from "./owner-configuration.ts";
 
 const { identityOrigin, dshOrigin } = captainOwnerConfiguration("web");
 
 // Retain the initiating receipt and time basis through all owner observations.
 export async function withCurrentBrowserCaptain<T extends { actorId: string }>(
-  signal: AbortSignal, expected: CaptainStanding, session: CaptainSessionView, familyId: string | undefined,
+  signal: AbortSignal, expected: CaptainStanding, session: CaptainSessionView | null, familyId: string | undefined,
   mutation: boolean, action: (session: BrowserIdentitySession) => Promise<{ value: T; expiresAt: number }>,
 ) {
   signal.throwIfAborted();
   const changed = () => new IdentityClientError(409, "CAPTAIN_CONTEXT_CHANGED");
+  const evidence = captureCaptainSession(session);
+  if (!evidence) throw changed();
   let initiating: BrowserIdentitySession, standing: CaptainStanding;
   try {
-    initiating = parseBrowserIdentitySession({ ...parseVerifiedIdentitySession(session), familyId });
+    initiating = parseBrowserIdentitySession({ ...evidence.session, familyId });
     standing = captainStandingFrom(expected, initiating.actorId);
   } catch { throw changed(); }
-  if (initiating.role !== "captain") throw changed();
-  const now = captainSessionClock(session);
-  const initialExpiry = identitySessionExpiryMilliseconds(initiating.sessionExpiresAt);
+  const { expiresAt: initialExpiry, now } = evidence;
   const { actorId, version } = standing;
   function requireLifetime(): number {
     signal.throwIfAborted();
-    if (initialExpiry === null || initialExpiry <= now()) throw changed();
+    if (initialExpiry <= now()) throw changed();
     return initialExpiry;
   }
   async function verify() {

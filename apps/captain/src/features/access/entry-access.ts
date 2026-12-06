@@ -2,7 +2,7 @@ import { CaptainStandingError, captainStandingFrom } from "@bthwani/dsh";
 import { IdentityClientError, identitySessionExpiryMilliseconds, isIdentityPhoneCode, normalizeYemeniMobile } from "@bthwani/identity";
 import { createCaptainAccessLifetime } from "./access-lifetime.ts";
 import { type CaptainAdmissionPort, type CaptainAdmissionState, captainFamily } from "./admission-contract.ts";
-import { hasActiveCaptainSession } from "./captain-session.ts";
+import { captureCaptainSession, hasActiveCaptainSession } from "./captain-session.ts";
 
 type Admission = CaptainAdmissionState;
 type Port = CaptainAdmissionPort;
@@ -80,7 +80,7 @@ export function createCaptainEntryAccess(port: Port) {
     const session = value.admission?.session;
     if (!session) return true;
     const at = identitySessionExpiryMilliseconds(session.sessionExpiresAt);
-    return at !== null && lifetime.isLive(at);
+    return at !== null && lifetime.isLive(at) && hasActiveCaptainSession(session);
   }
   function getSnapshot() {
     return sessionLive(snapshot) ? snapshot : initial;
@@ -90,17 +90,17 @@ export function createCaptainEntryAccess(port: Port) {
       !value.admission.recoveryRequired && value.admission.session === null;
   }
   function verified(value: Admission) {
-    if (!value.session) return null;
-    if (!value.enabled || !hasActiveCaptainSession(value.session)) throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
+    if (!value.session) return { admission: Object.freeze({ ...value, session: null }), expiresAt: null };
+    const evidence = captureCaptainSession(value.session, lifetime.now);
+    if (!value.enabled || !evidence) throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
+    const { session, expiresAt } = evidence;
     if (value.recoveryRequired) {
       if (value.familyId === undefined || value.standing !== undefined) throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
-    } else {
-      if (!value.standingReady) throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
-      captainStandingFrom(value.standing, value.session.actorId);
+      return { admission: Object.freeze({ ...value, session }), expiresAt };
     }
-    const at = identitySessionExpiryMilliseconds(value.session.sessionExpiresAt);
-    if (at === null || !lifetime.isLive(at)) throw new IdentityClientError(401, "UNAUTHORIZED");
-    return at;
+    if (!value.standingReady) throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
+    const standing = Object.freeze(captainStandingFrom(value.standing, session.actorId));
+    return { admission: Object.freeze({ ...value, session, standing }), expiresAt };
   }
   function consumed(error: unknown) {
     return error instanceof IdentityClientError &&
@@ -157,14 +157,10 @@ export function createCaptainEntryAccess(port: Port) {
       const expected = expectedActor !== undefined && familyId !== undefined ? { actorId: expectedActor, familyId } : undefined;
       const observed = expected ? await port.read(signal, expected) : await port.read(signal);
       signal.throwIfAborted();
-      const at = verified(observed);
-      if ((expectedActor !== undefined && observed.session?.actorId !== expectedActor) || (familyId !== undefined && observed.familyId !== familyId)) {
+      const { admission, expiresAt: at } = verified(observed);
+      if ((expectedActor !== undefined && admission.session?.actorId !== expectedActor) || (familyId !== undefined && admission.familyId !== familyId)) {
         throw new IdentityClientError(409, "CAPTAIN_CONTEXT_CHANGED");
       }
-      const admission = Object.freeze({ ...observed,
-        session: observed.session ? Object.freeze({ ...observed.session }) : null,
-        ...(observed.standing ? { standing: Object.freeze({ ...observed.standing }) } : {}),
-      });
       const change = admission.session || admission.recoveryRequired || !admission.enabled
         ? { admission, phone: "", ticket: "", code: "", pending: false }
         : { admission };
