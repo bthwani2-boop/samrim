@@ -1,7 +1,7 @@
 import type * as DshSdk from "@bthwani/dsh";
 import { type CaptainStanding, CaptainStandingError } from "@bthwani/dsh";
 import type * as IdentitySdk from "@bthwani/identity";
-import { confirmIdentityRevocation, createIdentityExpiryClock, createNativeIdentitySettlement, IdentityClientError, isIdentityActorId, isIdentitySessionContextLost, isIdentitySessionDenied, parseNativeIdentityBinding } from "@bthwani/identity";
+import { confirmIdentityRevocation, createIdentityExpiryClock, createNativeCredentialStorage, createNativeIdentitySettlement, IdentityClientError, isIdentityActorId, isIdentitySessionContextLost, isIdentitySessionDenied, type NativeCredentialSnapshot, parseNativeIdentityBinding, sameNativeCredentialSnapshot } from "@bthwani/identity";
 import type { CaptainAdmissionState, CaptainVerifiedResult } from "./admission-contract.ts";
 
 type Binding = Readonly<{
@@ -21,14 +21,7 @@ type Binding = Readonly<{
   }>;
 }>;
 
-// Preserve installed-device storage identifiers for recovery.
-const accessKey = "bthwani.captain.synthetic-admission.v1";
-const refreshKey = accessKey + ".refresh.v1";
-const pendingKey = accessKey + ".pending.v1";
-const bindingKey = accessKey + ".binding.v1";
-
-type Marker = "in-flight" | "refreshing" | "sign-out" | "owner-denied";
-type InstalledCredentials = Readonly<{ marker: string | null; bearer: string | null; refresh: string | null; binding: string | null }>;
+type InstalledCredentials = NativeCredentialSnapshot;
 type Retirement = Readonly<{ kind: "bound"; actorId: string } | { kind: "installed"; receivedRefresh?: string | null }>;
 type Current = Awaited<ReturnType<typeof IdentitySdk.readPersistentIdentityRole>> & Readonly<{ snapshot: InstalledCredentials }>;
 // Each bound admission owner owns its queues and credential handoff. The native
@@ -42,13 +35,9 @@ export function createCaptainAdmission(binding: Binding) {
     revokeVerifiedIdentitySession, verifyCustomerPhoneChallenge,
   } = identity;
   const { readApprovedCaptainStanding, readCaptainApplication, requestCaptainApplication } = dsh;
-  const get = (key: string) => secureStorage.get(key);
-  const put = (key: string, value: string) => secureStorage.put(key, value);
-  const remove = (key: string) => secureStorage.remove(key);
-  const mark = async (state: Marker) => {
-    await put(pendingKey, state).catch(() => undefined);
-    if (await get(pendingKey) !== state) throw unknown();
-  };
+  const credentials = createNativeCredentialStorage(secureStorage, "captain");
+  const installed = credentials.read;
+  const sameInstalled = sameNativeCredentialSnapshot;
   const unknown = () => new IdentityClientError(0, "OPERATION_RESULT_UNKNOWN");
   const stale = () => new IdentityClientError(0, "OWNER_RESPONSE_STALE");
   const unavailable = () => new IdentityClientError(503, "OWNER_UNAVAILABLE");
@@ -87,12 +76,6 @@ export function createCaptainAdmission(binding: Binding) {
 
   // The storage queue owns the exact installed snapshot. An incomplete
   // family blocks new admission until explicitly retired.
-  async function installed(): Promise<InstalledCredentials> {
-    return { marker: await get(pendingKey), bearer: await get(accessKey), refresh: await get(refreshKey), binding: await get(bindingKey) };
-  }
-  function sameInstalled(left: InstalledCredentials, right: InstalledCredentials): boolean {
-    return left.marker === right.marker && left.bearer === right.bearer && left.refresh === right.refresh && left.binding === right.binding;
-  }
   function actorOf(saved: InstalledCredentials): string | null {
     if (saved.binding === null) return null;
     const actor = parseNativeIdentityBinding(saved.binding, identityOrigin);
@@ -109,10 +92,6 @@ export function createCaptainAdmission(binding: Binding) {
   }
   async function entryGuest(standingReady: boolean): Promise<CaptainAdmissionState> {
     return storage.run(async () => guest(true, standingReady, await hasLocalCredentials()));
-  }
-  async function removeConfirmed(key: string): Promise<void> {
-    await remove(key).catch(() => undefined);
-    if (await get(key) !== null) throw unknown();
   }
 
   // One retirement foundation owns all installed credential removal.
@@ -156,10 +135,7 @@ export function createCaptainAdmission(binding: Binding) {
     }
     if (!sameInstalled(saved, await installed())) throw unknown();
     checkActive(signal);
-    if (saved.refresh) await removeConfirmed(refreshKey);
-    if (saved.bearer) await removeConfirmed(accessKey);
-    if (saved.binding !== null) await removeConfirmed(bindingKey);
-    await removeConfirmed(pendingKey);
+    await credentials.clear(saved);
   }
 
   // Cleanup must remain bounded even when the original UI request is cancelled.
@@ -190,19 +166,17 @@ export function createCaptainAdmission(binding: Binding) {
           identityOrigin, saved.bearer, saved.refresh, "captain", signal,
           () => storage.run(async () => {
             if (signal.aborted || expected.marker || !sameInstalled(expected, await installed())) throw stale();
-            await mark("refreshing");
-            expected = { ...expected, marker: "refreshing" };
+            expected = await credentials.change(expected, "marker", "refreshing");
             if (!sameInstalled(expected, await installed())) throw unknown();
           }),
           (issued, previous, rotated) => storage.run(async () => {
             if (!sameInstalled(expected, await installed()) || expected.bearer !== previous ||
                 (rotated ? expected.marker !== "refreshing" : Boolean(expected.marker) || signal.aborted)) return false;
-            await put(refreshKey, issued.refreshToken);
+            expected = await credentials.change(expected, "refresh", issued.refreshToken);
             if (rotated) {
-              await put(accessKey, issued.accessToken);
-              await releaseCredentialHandoff(issued.accessToken, issued.refreshToken, "refreshing", expected.binding);
+              expected = await credentials.change(expected, "bearer", issued.accessToken);
+              expected = await credentials.release(expected);
             }
-            expected = { ...expected, refresh: issued.refreshToken, bearer: rotated ? issued.accessToken : expected.bearer, marker: null };
             if (!sameInstalled(expected, await installed())) throw unknown();
             return true;
           }),
@@ -216,8 +190,7 @@ export function createCaptainAdmission(binding: Binding) {
           // expired unbound credential never supplies an actor expectation.
           if (expected.binding === null) {
             const binding = bindingFor(result.session.actorId);
-            await put(bindingKey, binding);
-            expected = { ...expected, binding };
+            expected = await credentials.change(expected, "binding", binding);
             if (!sameInstalled(expected, await installed())) throw unknown();
           }
           if (signal.aborted) throw stale();
@@ -227,7 +200,7 @@ export function createCaptainAdmission(binding: Binding) {
         if (!isIdentitySessionDenied(error) || signal.aborted) throw error;
         await storage.run(async () => {
           if (!sameInstalled(expected, await installed())) return;
-          if (!expected.marker) await mark("owner-denied");
+          if (!expected.marker) await credentials.change(expected, "marker", "owner-denied");
         });
         return null;
       }
@@ -295,28 +268,20 @@ export function createCaptainAdmission(binding: Binding) {
     }
   }
 
-  // Caller holds storage queue. Access and refresh remain quarantined until
-  // their exact values and the absence of the marker are read back. Losing an
-  // acknowledgement is not evidence of either success or failure.
-  async function releaseCredentialHandoff(bearer: string, refresh: string, marker: Marker, binding: string | null): Promise<void> {
-    if (await get(pendingKey) !== marker || await get(accessKey) !== bearer ||
-        await get(refreshKey) !== refresh || await get(bindingKey) !== binding) throw unknown();
-    await removeConfirmed(pendingKey);
-  }
-
   async function commitAdmission(bearer: string, refresh: string, actorId: string, signal: AbortSignal): Promise<void> {
     await storage.run(async () => {
       checkActive(signal);
-      if (await hasLocalCredentials()) throw signOutRequired();
+      let expected = await installed();
+      if (expected.marker || expected.bearer || expected.refresh || expected.binding) throw signOutRequired();
       const binding = bindingFor(actorId);
       try {
-        await mark("in-flight");
-        await put(accessKey, bearer);
+        expected = await credentials.change(expected, "marker", "in-flight");
+        expected = await credentials.change(expected, "bearer", bearer);
         checkActive(signal);
-        await put(refreshKey, refresh);
-        await put(bindingKey, binding);
+        expected = await credentials.change(expected, "refresh", refresh);
+        expected = await credentials.change(expected, "binding", binding);
         checkActive(signal);
-        await releaseCredentialHandoff(bearer, refresh, "in-flight", binding);
+        await credentials.release(expected);
       } catch {
         // Identity already issued a session; storage failure is not a
         // definitive rejection of that owner operation.
@@ -325,15 +290,15 @@ export function createCaptainAdmission(binding: Binding) {
     });
   }
 
-  async function abandonCaptain(bearer: string, refresh: string | null): Promise<void> {
+  async function abandonCaptain(bearer: string, refresh: string | null, actorId: string | null): Promise<void> {
     const saved = await storage.run(async () => {
-      if (await get(accessKey) !== bearer) return null;
-      // Quarantine the exact issued bearer; a delayed cleanup never adopts
-      // an installed snapshot belonging to a different admission.
-      if (!await get(pendingKey)) await mark("in-flight");
-      if (refresh && !await get(refreshKey)) await put(refreshKey, refresh).catch(() => undefined);
-      const current = await installed();
-      if (current.bearer !== bearer || !current.marker) return null;
+      let current = await installed();
+      if (current.bearer !== bearer || (current.refresh !== null && current.refresh !== refresh) ||
+          (current.binding !== null && (!actorId || current.binding !== bindingFor(actorId))) ||
+          (current.marker !== null && current.marker !== "in-flight")) return null;
+      // Only the issued handoff may be quarantined; never adopt successor state.
+      if (!current.marker) current = await credentials.change(current, "marker", "in-flight");
+      if (refresh && !current.refresh) current = await credentials.change(current, "refresh", refresh);
       return current;
     }).catch(() => null);
     if (saved) {
@@ -357,6 +322,7 @@ export function createCaptainAdmission(binding: Binding) {
       const customerIssued = await verifyCustomerPhoneChallenge(identityOrigin, ticket, code, signal);
       let captainBearer: string | null = null;
       let refresh: string | null = null;
+      let actorId: string | null = null;
       try {
         const customer = await readVerifiedIdentitySession(identityOrigin, customerIssued.accessToken, signal);
         if (customer.role !== "customer") throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
@@ -368,6 +334,7 @@ export function createCaptainAdmission(binding: Binding) {
         if (captain.role !== "captain" || captain.actorId !== customer.actorId) {
           throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
         }
+        actorId = captain.actorId;
         await readApprovedCaptainStanding(dshOrigin, captainBearer, "captain", captain.actorId, signal);
         checkActive(signal);
         refresh = (await establishPersistentIdentitySession(identityOrigin, captainBearer, signal)).refreshToken;
@@ -375,7 +342,7 @@ export function createCaptainAdmission(binding: Binding) {
         captainBearer = null;
         return { state: "approved", session: captain };
       } catch (error) {
-        if (captainBearer) await abandonCaptain(captainBearer, refresh);
+        if (captainBearer) await abandonCaptain(captainBearer, refresh, actorId);
         if (signal.aborted ||
           (error instanceof IdentityClientError && error.code === "OPERATION_RESULT_UNKNOWN") ||
           (error instanceof CaptainStandingError &&
@@ -408,8 +375,7 @@ export function createCaptainAdmission(binding: Binding) {
       }
       if (!sameInstalled(before, await installed())) throw contextChanged();
       checkActive(signal);
-      const saved = before.marker ? before : { ...before, marker: "sign-out" };
-      if (!before.marker) await mark("sign-out");
+      const saved = before.marker ? before : await credentials.change(before, "marker", "sign-out");
       try {
         await retireInstalled(saved, scope, signal);
       } catch (error) {
@@ -418,7 +384,7 @@ export function createCaptainAdmission(binding: Binding) {
         // or an existing recovery marker. Unknown effects stay quarantined.
         if (!before.marker && error instanceof IdentityClientError && error.code === "CAPTAIN_CONTEXT_CHANGED") {
           if (!sameInstalled(saved, await installed())) throw unknown();
-          await removeConfirmed(pendingKey);
+          await credentials.change(saved, "marker", null);
         }
         throw error;
       }

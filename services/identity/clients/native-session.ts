@@ -1,5 +1,6 @@
 import { parseJSONDocument } from "@bthwani/http-json";
 import { isolatedIdentityStorageOrigin } from "./isolated-session-storage.ts";
+import { createNativeCredentialStorage, type NativeCredentialSnapshot, type NativeIdentityStore, sameNativeCredentialSnapshot } from "./native-credential-storage.ts";
 import { establishPersistentIdentitySession, readPersistentIdentityRole, revokePersistentIdentitySession } from "./persistent-sessions.ts";
 import { issueCustomerPhoneChallenge, verifyCustomerPhoneChallenge } from "./phone-challenge.ts";
 import { verifyMerchantAdmission } from "./role-admission.ts";
@@ -7,11 +8,6 @@ import { confirmIdentityRevocation, isIdentitySessionContextChanged, isIdentityS
 import { createIdentityExpiryClock, exactKeys, IdentityClientError, sessionExpiryMilliseconds as identitySessionExpiryMilliseconds, isIdentityActorId, isIdentityCredential } from "./transport.ts";
 import type { VerifiedIdentitySession } from "./types.ts";
 
-export type NativeIdentityStore = Readonly<{
-  get(key: string): Promise<string | null>;
-  put(key: string, value: string): Promise<void>;
-  remove(key: string): Promise<void>;
-}>;
 type Binding = Readonly<{ origin: string; actorId: string }>;
 
 // Stored bindings are untrusted representations of the original owner context.
@@ -81,10 +77,7 @@ const unknown = () => new IdentityClientError(0, "OPERATION_RESULT_UNKNOWN");
 // Device credential handoff is app-owned; session verification and rotation are Identity-owned.
 export function createNativeIdentitySession(store: NativeIdentityStore, rawOrigin: string | null | undefined, role: "customer" | "merchant") {
   const configuredOrigin = isolatedIdentityStorageOrigin(rawOrigin, role === "merchant" ? "http" : "http-or-https");
-  const accessKey = role === "customer" ? "bthwani.customer.synthetic-identity.v1" : "bthwani.merchant.synthetic-admission.v1";
-  const refreshKey = accessKey + ".refresh.v1";
-  const pendingKey = accessKey + ".pending.v1";
-  const bindingKey = accessKey + ".binding.v1";
+  const credentials = createNativeCredentialStorage(store, role);
   const changed = () => new IdentityClientError(409, role === "customer" ? "CUSTOMER_CONTEXT_CHANGED" : "MERCHANT_CONTEXT_CHANGED");
   const unverified = () => role === "customer" ? unavailable() : new IdentityClientError(409, "SESSION_BINDING_UNVERIFIED");
   const expiryNow = createIdentityExpiryClock();
@@ -98,10 +91,8 @@ export function createNativeIdentitySession(store: NativeIdentityStore, rawOrigi
     if (!configuredOrigin) throw unavailable();
     return configuredOrigin;
   }
-  async function snapshot() {
-    const [access, refresh, pending, raw] = await Promise.all([
-      store.get(accessKey), store.get(refreshKey), store.get(pendingKey), store.get(bindingKey),
-    ]);
+  function project(stored: NativeCredentialSnapshot) {
+    const { bearer: access, refresh, marker: pending, binding: raw } = stored;
     const binding = raw === null ? null : parseNativeIdentityBinding(raw, configuredOrigin);
     // Preserve unrecognized stored state; never send it to another owner.
     if (raw !== null && !binding) throw unverified();
@@ -112,36 +103,14 @@ export function createNativeIdentitySession(store: NativeIdentityStore, rawOrigi
     if (pending !== null && !["issuing", "refreshing", "sign-out", "owner-denied", ...(role === "merchant" ? ["in-flight"] : [])].includes(pending)) {
       throw role === "merchant" ? unverified() : signOutRequired();
     }
-    return { access, refresh, pending, binding };
+    return { access, refresh, pending, binding, stored };
   }
-  async function mark(marker: "issuing" | "refreshing" | "sign-out" | "owner-denied") {
-    await store.put(pendingKey, marker).catch(() => undefined);
-    if (await store.get(pendingKey) !== marker) throw unknown();
-  }
-  async function removeConfirmed(key: string) {
-    await store.remove(key).catch(() => undefined);
-    if (await store.get(key) !== null) throw unknown();
-  }
-  async function clear() {
-    // Keep the owner binding and recovery marker until credentials are gone.
-    await removeConfirmed(refreshKey);
-    await removeConfirmed(accessKey);
-    await removeConfirmed(bindingKey);
-    await removeConfirmed(pendingKey);
-  }
-  async function release(access: string, refresh: string, actor: string, marker: "issuing" | "refreshing") {
-    const saved = await snapshot();
-    if (saved.pending !== marker || saved.access !== access || saved.refresh !== refresh ||
-        saved.binding?.actorId !== actor) throw unknown();
-    await removeConfirmed(pendingKey);
-  }
+  async function snapshot() { return project(await credentials.read()); }
   type Snapshot = Awaited<ReturnType<typeof snapshot>>;
   // A receipt is a local capability for precisely the installed credential pair, not a reusable actor assertion.
   const admitted = new WeakMap<Current, Snapshot>();
   function sameSnapshot(before: Snapshot, after: Snapshot) {
-    return before.pending === after.pending && before.access === after.access &&
-      before.refresh === after.refresh && before.binding?.actorId === after.binding?.actorId &&
-      before.binding?.origin === after.binding?.origin;
+    return sameNativeCredentialSnapshot(before.stored, after.stored);
   }
   async function requireSnapshot(expected: Snapshot, signal?: AbortSignal): Promise<Snapshot> {
     const observed = await snapshot();
@@ -184,7 +153,7 @@ export function createNativeIdentitySession(store: NativeIdentityStore, rawOrigi
       await confirmIdentityRevocation(() => revokeVerifiedIdentitySession(owner(), access, signal));
     }
     await requireSnapshot(saved, signal);
-    await clear();
+    await credentials.clear(saved.stored);
   }
   async function readCurrent(signal: AbortSignal): Promise<Current | null> {
     signal.throwIfAborted();
@@ -201,8 +170,7 @@ export function createNativeIdentitySession(store: NativeIdentityStore, rawOrigi
         async () => {
           signal.throwIfAborted();
           await requireSnapshot(expected, signal);
-          await mark("refreshing");
-          expected = { ...expected, pending: "refreshing" };
+          expected = project(await credentials.change(expected.stored, "marker", "refreshing"));
           await requireSnapshot(expected);
         },
         async (issued, previous, rotated) => {
@@ -213,13 +181,11 @@ export function createNativeIdentitySession(store: NativeIdentityStore, rawOrigi
           const verified = await readVerifiedIdentitySession(owner(), issued.accessToken);
           if (verified.role !== role || verified.actorId !== actor) return false;
           await requireSnapshot(expected);
-          await store.put(refreshKey, issued.refreshToken);
+          expected = project(await credentials.change(expected.stored, "refresh", issued.refreshToken));
           if (rotated) {
-            await store.put(accessKey, issued.accessToken);
-            await release(issued.accessToken, issued.refreshToken, actor, "refreshing");
+            expected = project(await credentials.change(expected.stored, "bearer", issued.accessToken));
+            expected = project(await credentials.release(expected.stored));
           }
-          expected = { ...expected, refresh: issued.refreshToken,
-            access: rotated ? issued.accessToken : expected.access, pending: null };
           await requireSnapshot(expected);
           return true;
         }, actor);
@@ -235,8 +201,8 @@ export function createNativeIdentitySession(store: NativeIdentityStore, rawOrigi
     } catch (cause) {
       if (!isIdentitySessionDenied(cause) || signal.aborted) throw cause;
       await requireSnapshot(expected, signal);
-      await mark("owner-denied");
-      await recover(signal, { ...expected, pending: "owner-denied" });
+      expected = project(await credentials.change(expected.stored, "marker", "owner-denied"));
+      await recover(signal, expected);
       return null;
     }
   }
@@ -262,7 +228,7 @@ export function createNativeIdentitySession(store: NativeIdentityStore, rawOrigi
       const saved = await snapshot();
       if (saved.access || saved.refresh) throw signOutRequired();
       signal.throwIfAborted();
-      await mark("issuing");
+      let expected = await credentials.change(saved.stored, "marker", "issuing");
       let bearer: string | undefined;
       let refresh: string | undefined;
       let binding: Binding | undefined;
@@ -282,13 +248,13 @@ export function createNativeIdentitySession(store: NativeIdentityStore, rawOrigi
         const grant = await establishPersistentIdentitySession(owner(), bearer, signal);
         refresh = grant.refreshToken;
         signal.throwIfAborted();
-        await store.put(bindingKey, JSON.stringify(binding));
-        await store.put(accessKey, bearer);
-        await store.put(refreshKey, refresh);
+        expected = await credentials.change(expected, "binding", JSON.stringify(binding));
+        expected = await credentials.change(expected, "bearer", bearer);
+        expected = await credentials.change(expected, "refresh", refresh);
         signal.throwIfAborted();
         const expiry = identitySessionExpiryMilliseconds(verified.sessionExpiresAt);
         if (expiry === null || expiry <= expiryNow()) throw role === "merchant" ? unknown() : stale();
-        await release(bearer, refresh, verified.actorId, "issuing");
+        expected = await credentials.release(expected);
         signal.throwIfAborted();
         return verified;
       } catch (cause) {
@@ -301,12 +267,16 @@ export function createNativeIdentitySession(store: NativeIdentityStore, rawOrigi
           if (receivedRefresh) await confirmIdentityRevocation(() => revokePersistentIdentitySession(owner(), receivedRefresh, AbortSignal.timeout(2000)));
           if (receivedAccess) await confirmIdentityRevocation(() => revokeVerifiedIdentitySession(owner(), receivedAccess, AbortSignal.timeout(2000)));
         } catch { confirmed = false; }
-        if (confirmed && receivedAccess) await clear();
-        else if (binding && receivedAccess) {
-          await mark("issuing");
-          await store.put(bindingKey, JSON.stringify(binding));
-          await store.put(accessKey, receivedAccess);
-          if (receivedRefresh) await store.put(refreshKey, receivedRefresh);
+        // Never compensate local state that no longer belongs to this
+        // issuance, including a replacement installed while cleanup ran.
+        if (sameNativeCredentialSnapshot(expected, await credentials.read()) && receivedAccess) {
+          if (!expected.marker) expected = await credentials.change(expected, "marker", "issuing");
+          if (confirmed) await credentials.clear(expected);
+          else if (binding) {
+            expected = await credentials.change(expected, "binding", JSON.stringify(binding));
+            expected = await credentials.change(expected, "bearer", receivedAccess);
+            if (receivedRefresh) expected = await credentials.change(expected, "refresh", receivedRefresh);
+          }
         }
         throw cause;
       }
@@ -334,8 +304,7 @@ export function createNativeIdentitySession(store: NativeIdentityStore, rawOrigi
       const before = await snapshot();
       if (!sameSnapshot(saved, before)) throw changed();
       signal.throwIfAborted();
-      await mark("sign-out");
-      await recover(signal, { ...before, pending: "sign-out" });
+      await recover(signal, project(await credentials.change(before.stored, "marker", "sign-out")));
     });
   }
 

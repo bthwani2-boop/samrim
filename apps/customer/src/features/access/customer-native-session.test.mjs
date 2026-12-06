@@ -639,3 +639,20 @@ test("native recovery retires a matching family once without a second access rev
   assert.equal(writes.length, 1);
   assert.equal(writes[0].path, ops.revokePersistentIdentitySession.path);
 });
+
+test("Customer retirement cannot remove a successor installed between credential deletions", async t => {
+  const f = await fixture(t);
+  const local = storage({ [accessKey]: access, [refreshKey]: refresh,
+    [bindingKey]: JSON.stringify({ origin: f.origin, actorId: actor }) });
+  const successor = new Map([[accessKey, nextAccess],
+    [bindingKey, JSON.stringify({ origin: f.origin, actorId: "replacement-actor" })]]);
+  const remove = local.store.remove;
+  local.store.remove = async key => {
+    await remove(key);
+    if (key === refreshKey) for (const [name, value] of successor) local.values.set(name, value);
+  };
+  await assert.rejects(createCustomerNativeSession(local.store, f.origin).signOut(signal(), actor),
+    { code: "OPERATION_RESULT_UNKNOWN" });
+  for (const [key, value] of successor) assert.equal(local.values.get(key), value);
+  assert.equal(local.values.get(pendingKey), "sign-out");
+});

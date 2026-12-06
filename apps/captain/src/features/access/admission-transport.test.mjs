@@ -66,6 +66,7 @@ function fixture(options = {}) {
         if (key === options.retainRemovalKey) return;
         if (key === pendingKey && options.markerDelete === "before") throw new Error("marker retained");
         stored.delete(key);
+        options.afterStorageRemove?.(key, stored);
         if (key === pendingKey && options.markerDelete === "after") throw new Error("acknowledgement lost");
       },
     },
@@ -759,4 +760,15 @@ test("Captain settlement rejects a replaced refresh credential even with the sam
     assert.equal(h.stored.has(pendingKey), false);
     assert.equal(h.count("revoke-refresh"), 0);
   }
+});
+
+test("Captain retirement cannot remove a successor installed between credential deletions", async () => {
+  const successor = new Map([[accessKey, "replacement-access"],
+    [bindingKey, JSON.stringify({ origin: "http://127.0.0.1:3201", actorId: "replacement-actor" })]]);
+  const h = fixture({ installed: true, afterStorageRemove(key, stored) {
+    if (key === refreshKey) for (const [name, value] of successor) stored.set(name, value);
+  } });
+  await assert.rejects(h.leave(session.actorId), { code: "OPERATION_RESULT_UNKNOWN" });
+  for (const [key, value] of successor) assert.equal(h.stored.get(key), value);
+  assert.equal(h.stored.get(pendingKey), "sign-out");
 });

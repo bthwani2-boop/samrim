@@ -3,7 +3,8 @@
 export { type BrowserIdentitySession, type BrowserOperatorWorkspaceAccess, type BrowserSessionState, createBrowserIdentitySession, parseBrowserIdentitySession } from "./browser-sessions.ts";
 export { identityOperations } from "./generated/identity-operations.ts";
 export { bindIsolatedIdentityStorage, encodeIsolatedIdentityCookieCredential, isolatedIdentityBrowserOrigins, isolatedIdentityCredentialKey, isolatedIdentityStorageOrigin, parseIdentityActorExpectation, parseIsolatedIdentityCookieCredential } from "./isolated-session-storage.ts";
-export { createNativeIdentitySession, createNativeIdentitySettlement, type NativeIdentityStore, parseNativeIdentityBinding } from "./native-session.ts";
+export { createNativeCredentialStorage, type NativeCredentialSnapshot, type NativeIdentityStore, sameNativeCredentialSnapshot } from "./native-credential-storage.ts";
+export { createNativeIdentitySession, createNativeIdentitySettlement, parseNativeIdentityBinding } from "./native-session.ts";
 export { parseInitialOperatorOptions, parsePasskeyOptions, validAssertion, validInitialOperatorPayload } from "./operator-passkeys.ts";
 export { canChangeOperatorPermissionRevision, changeOriginalOperatorPermission, normalizeOperatorPermissionReason, readEffectiveOperatorPermission, reviewOriginalOperatorPermissions } from "./operator-permissions.ts";
 export { establishPersistentIdentitySession, readPersistentIdentityRole, revokePersistentIdentitySession, rotatePersistentIdentitySession } from "./persistent-sessions.ts";

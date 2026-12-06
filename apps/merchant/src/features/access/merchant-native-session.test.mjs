@@ -770,3 +770,21 @@ test("Merchant native topology uses the canonical owner selectors and no financi
     assert.match(await source(path),/withNativeMerchantSession\("wlt", signal,/);
   }
 });
+
+test("Merchant retirement cannot remove a successor installed between credential deletions", async t => {
+  const f = await fixture(t);
+  const refreshKey = key + ".refresh.v1", bindingKey = key + ".binding.v1", pendingKey = key + ".pending.v1";
+  const saved = storage([[key, access], [refreshKey, refresh],
+    [bindingKey, JSON.stringify({ origin: f.origin, actorId: actor })]]);
+  const successor = new Map([[key, Buffer.alloc(32, 91).toString("base64url")],
+    [bindingKey, JSON.stringify({ origin: f.origin, actorId: "replacement-actor" })]]);
+  const remove = saved.remove;
+  saved.remove = async name => {
+    await remove(name);
+    if (name === refreshKey) for (const [field, value] of successor) saved.values.set(field, value);
+  };
+  await assert.rejects(createMerchantNativeSession(saved, f.origin).signOut(signal(), actor),
+    { code: "OPERATION_RESULT_UNKNOWN" });
+  for (const [name, value] of successor) assert.equal(saved.values.get(name), value);
+  assert.equal(saved.values.get(pendingKey), "sign-out");
+});
