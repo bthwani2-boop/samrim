@@ -1,4 +1,4 @@
-import { type MerchantCatalogImportResult, validMerchantCatalogImportChange } from "@bthwani/dsh";
+import { type MerchantCatalogImportOutcome, type MerchantCatalogImportResult, validMerchantCatalogImportChange } from "@bthwani/dsh";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { useLayoutEffect, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
@@ -10,7 +10,7 @@ import { buildImportManifest, type previewCatalogCsv } from "./catalog-import-da
 import { requestCatalogImport } from "./catalog-transport";
 
 type Rows=ReturnType<typeof previewCatalogCsv>;
-const reasons:Record<string,string>={UPDATED:"تم التعديل",UNSELECTED:"لم يُعتمد للتعديل",DUPLICATE:"مكرر",INVALID_VALUES:"قيم غير صالحة",AMBIGUOUS_OR_CHANGED:"مطابقة ملتبسة أو متغيرة",INELIGIBLE:"غير مؤهل",STALE_VERSION_OR_NAME:"تغيرت المسودة",OPERATION_CONFLICT:"تعارض العملية"};
+const reasons:Record<MerchantCatalogImportOutcome["reason"],string>={UPDATED:"تم التعديل",UNSELECTED:"لم يُعتمد للتعديل",DUPLICATE:"مكرر",INVALID_VALUES:"قيم غير صالحة",AMBIGUOUS_OR_CHANGED:"مطابقة ملتبسة أو متغيرة",INELIGIBLE:"غير مؤهل",STALE_VERSION_OR_NAME:"تغيرت المسودة",OPERATION_CONFLICT:"تعارض العملية"};
 export default function CatalogImportRun({visit,actorId,storeId,rows,sourceSha256,onChanged,blocked,running,beginRun}:Readonly<{
   visit:MerchantStoreViewLifetime;actorId:string;storeId:string;rows:Rows;sourceSha256:string;onChanged?:(()=>void)|undefined;blocked:boolean;running:boolean;beginRun:()=> (()=>void)|null;
 }>){
@@ -168,7 +168,7 @@ export default function CatalogImportRun({visit,actorId,storeId,rows,sourceSha25
     {result?<View style={{gap:6}}>
       <Text accessibilityLiveRegion="polite" style={{color:theme.color}}>تمت معالجة {result.processed} من {result.total}</Text>
       <Text style={{color:theme.colorSecondary}}>المعدّلة: {result.accepted} · الموقوفة دون تعديل: {result.held} · الفاشلة: {result.failed} · المتبقية: {result.total-result.processed}</Text>
-      {result.outcomes.map(o=><Text key={o.row} style={{color:theme.colorSecondary}}>السجل {o.row}: {reasons[o.reason]??o.reason}{o.resultVersion?" · نسخة "+o.resultVersion:""}</Text>)}
+      {result.outcomes.map(o=><Text key={o.row} style={{color:theme.colorSecondary}}>السجل {o.row}: {reasons[o.reason]}{o.resultVersion?" · نسخة "+o.resultVersion:""}</Text>)}
       <Pressable accessibilityRole="button" disabled={disabled||result.offset===0} style={button} onPress={()=>void execute("read",Math.max(0,result.offset-25))}><Text style={{color:theme.interactiveText}}>نتائج سابقة</Text></Pressable>
       <Pressable accessibilityRole="button" disabled={disabled||result.offset+result.outcomes.length>=result.processed} style={button} onPress={()=>void execute("read",result.offset+result.outcomes.length)}><Text style={{color:theme.interactiveText}}>نتائج تالية</Text></Pressable>
       <Pressable accessibilityRole="button" disabled={disabled||result.processed!==result.total} style={button} onPress={()=>void execute("finish")}><Text style={{color:theme.interactiveText}}>إنهاء متابعة الدفعة</Text></Pressable>

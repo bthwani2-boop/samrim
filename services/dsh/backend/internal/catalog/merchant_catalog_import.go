@@ -28,6 +28,17 @@ import (
 const catalogImportMaxRows = 5000
 const catalogImportChunk = 25
 
+const (
+	importUpdated            = "UPDATED"
+	importUnselected         = "UNSELECTED"
+	importDuplicate          = "DUPLICATE"
+	importInvalidValues      = "INVALID_VALUES"
+	importAmbiguousOrChanged = "AMBIGUOUS_OR_CHANGED"
+	importIneligible         = "INELIGIBLE"
+	importStaleVersionOrName = "STALE_VERSION_OR_NAME"
+	importOperationConflict  = "OPERATION_CONFLICT"
+)
+
 var importSourceDigest = regexp.MustCompile("^[a-f0-9]{64}$")
 
 // A run stores one confirmed CSV manifest. Only explicitly selected existing
@@ -313,40 +324,55 @@ func (result *MerchantCatalogImportResult) projectPage(offset int, rows []Mercha
 	return nil
 }
 
+// The durable result must agree with both the declared outcome vocabulary and
+// the immutable manifest row. A rejected row never gains an edit identity.
 func validCatalogImportOutcome(outcome MerchantCatalogImportOutcome, row MerchantCatalogImportRow) bool {
+	selected := row.OfferID != ""
+	if row.SourceIssue == "INVALID_ROW" && (outcome.Status != "HELD" || outcome.Reason != importInvalidValues) {
+		return false
+	}
 	switch outcome.Status {
 	case "ACCEPTED":
-		return outcome.Reason == "UPDATED" && row.OfferID != "" && outcome.OfferID == row.OfferID &&
+		return outcome.Reason == importUpdated && selected && outcome.OfferID == row.OfferID &&
 			jsonwire.ValidExpectedVersion(row.ExpectedVersion) && outcome.ResultVersion == row.ExpectedVersion+1 &&
 			outcome.ResultVersion >= 2 && outcome.ResultVersion <= jsonwire.MaxExactInteger
 	case "FAILED":
-		return outcome.Reason == "OPERATION_CONFLICT" && outcome.OfferID == "" && outcome.ResultVersion == 0
+		return selected && outcome.Reason == importOperationConflict && outcome.OfferID == "" && outcome.ResultVersion == 0
 	case "HELD":
-		return outcome.Reason != "UPDATED" && outcome.Reason != "OPERATION_CONFLICT" && outcome.OfferID == "" && outcome.ResultVersion == 0
-	default:
-		return false
+		if outcome.OfferID != "" || outcome.ResultVersion != 0 {
+			return false
+		}
+		switch outcome.Reason {
+		case importInvalidValues, importDuplicate:
+			return true
+		case importUnselected:
+			return !selected
+		case importAmbiguousOrChanged, importIneligible, importStaleVersionOrName:
+			return selected
+		}
 	}
+	return false
 }
 
 func (s *Catalog) processCatalogImportRow(ctx context.Context, tx *sql.Tx, actor, store, run string, row MerchantCatalogImportRow, duplicate bool) (MerchantCatalogImportOutcome, error) {
-	out := MerchantCatalogImportOutcome{Row: row.Row, Status: "HELD", Reason: "UNSELECTED"}
+	out := MerchantCatalogImportOutcome{Row: row.Row, Status: "HELD", Reason: importUnselected}
 	if row.SourceIssue == "INVALID_ROW" {
-		out.Reason = "INVALID_VALUES"
+		out.Reason = importInvalidValues
 		return out, nil
 	}
 	units, err := strconv.ParseInt(row.StockUnits, 10, 64)
 	if err != nil || len(row.StockUnits) < 1 || len(row.StockUnits) > 10 ||
 		strings.ContainsFunc(row.StockUnits, func(r rune) bool { return r < '0' || r > '9' }) {
-		out.Reason = "INVALID_VALUES"
+		out.Reason = importInvalidValues
 		return out, nil
 	}
 	input := MerchantCatalogDraftChange{OperationID: catalogImportRowOperation(actor, store, run, row.Row), Name: row.Name, PriceYER: row.PriceYER, StockUnits: units}
 	if _, _, err = validateMerchantCatalogDraft(input); err != nil {
-		out.Reason = "INVALID_VALUES"
+		out.Reason = importInvalidValues
 		return out, nil
 	}
 	if duplicate {
-		out.Reason = "DUPLICATE"
+		out.Reason = importDuplicate
 		return out, nil
 	}
 	if row.OfferID == "" {
@@ -361,7 +387,7 @@ func (s *Catalog) processCatalogImportRow(ctx context.Context, tx *sql.Tx, actor
 		return out, storeaccess.ErrStoreOwnerUnavailable
 	}
 	if count != 1 || matchingID != row.OfferID {
-		out.Reason = "AMBIGUOUS_OR_CHANGED"
+		out.Reason = importAmbiguousOrChanged
 		return out, nil
 	}
 	// This is the same edit writer as individual draft edits. A selected
@@ -370,19 +396,19 @@ func (s *Catalog) processCatalogImportRow(ctx context.Context, tx *sql.Tx, actor
 	edited, err := s.editCatalogDraftTx(ctx, tx, actor, store, row.OfferID, change, true)
 	switch {
 	case errors.Is(err, identityaccess.ErrForbidden):
-		out.Reason = "INELIGIBLE"
+		out.Reason = importIneligible
 	case errors.Is(err, ErrCatalogDraftVersionConflict):
-		out.Reason = "STALE_VERSION_OR_NAME"
+		out.Reason = importStaleVersionOrName
 	case errors.Is(err, ErrInvalidCatalogChange):
-		out.Reason = "INVALID_VALUES"
+		out.Reason = importInvalidValues
 	case errors.Is(err, storeaccess.ErrOperationConflict):
 		out.Status = "FAILED"
-		out.Reason = "OPERATION_CONFLICT"
+		out.Reason = importOperationConflict
 	case err != nil:
 		return out, err
 	default:
 		out.Status = "ACCEPTED"
-		out.Reason = "UPDATED"
+		out.Reason = importUpdated
 		out.OfferID = edited.Offer.ID
 		out.ResultVersion = edited.Offer.DraftVersion
 	}

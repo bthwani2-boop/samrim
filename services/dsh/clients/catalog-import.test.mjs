@@ -81,6 +81,24 @@ test("an invalid runtime method cannot dispatch an advance",async t=>{
 });
 
 
+test("replayed manifest receipt cannot report impossible row outcomes or permit mutation of admitted facts", async t => {
+  const malformed = {...change.rows[1], sourceIssue: "INVALID_ROW"};
+  const manifest = {...change, rows:[change.rows[0], malformed]};
+  let reply = {...complete, outcomes:[complete.outcomes[0], {...complete.outcomes[1], reason:"INVALID_VALUES"}]};
+  t.mock.method(globalThis,"fetch",async()=>Response.json(reply,{headers:{"Cache-Control":"no-store"}}));
+  const invoke=()=>merchantCatalogImport("http://127.0.0.1:3202",actor,store,run,fixtureBearer,"PUT",new AbortController().signal,manifest);
+  const admitted = await invoke();
+  assert.ok(Object.isFrozen(admitted) && Object.isFrozen(admitted.outcomes) && admitted.outcomes.every(Object.isFrozen));
+  for (const outcomes of [
+    [{row:2,status:"HELD",reason:"UNSELECTED"}, {row:3,status:"HELD",reason:"INVALID_VALUES"}],
+    [complete.outcomes[0], {row:3,status:"HELD",reason:"DUPLICATE"}],
+    [complete.outcomes[0], {row:3,status:"FAILED",reason:"OPERATION_CONFLICT"}],
+  ]) {
+    reply = {...complete, outcomes, accepted:outcomes.filter(o=>o.status==="ACCEPTED").length, held:outcomes.filter(o=>o.status==="HELD").length, failed:outcomes.filter(o=>o.status==="FAILED").length};
+    await assert.rejects(invoke(),{code:"OPERATION_RESULT_UNKNOWN"});
+  }
+});
+
 test("a replayed start receipt must identify the exact selected draft and next version",async t=>{
   let reply=complete;
   t.mock.method(globalThis,"fetch",async()=>Response.json(reply,{headers:{"Cache-Control":"no-store"}}));

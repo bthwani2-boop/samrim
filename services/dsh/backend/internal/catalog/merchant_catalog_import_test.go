@@ -310,6 +310,35 @@ func TestCatalogImportStoredManifestRequiresExactRepresentation(t *testing.T) {
 	}
 }
 
+func TestCatalogImportOutcomeAdmissionRejectsImpossibleFacts(t *testing.T) {
+	selected := MerchantCatalogImportRow{Row: 2, OfferID: "of-a", ExpectedVersion: 1}
+	unselected := MerchantCatalogImportRow{Row: 2}
+	malformed := MerchantCatalogImportRow{Row: 2, SourceIssue: "INVALID_ROW"}
+	for _, tc := range []struct {
+		row            MerchantCatalogImportRow
+		status, reason string
+		valid          bool
+	}{
+		{selected, "HELD", "UNKNOWN", false},
+		{selected, "HELD", "", false},
+		{selected, "HELD", "UNSELECTED", false},
+		{unselected, "HELD", "INELIGIBLE", false},
+		{unselected, "FAILED", "OPERATION_CONFLICT", false},
+		{malformed, "HELD", "DUPLICATE", false},
+		{malformed, "HELD", "INVALID_VALUES", true},
+		{selected, "HELD", "STALE_VERSION_OR_NAME", true},
+		{selected, "FAILED", "OPERATION_CONFLICT", true},
+		{unselected, "HELD", "UNSELECTED", true},
+		{unselected, "HELD", "DUPLICATE", true},
+	} {
+		result := MerchantCatalogImportResult{Total: 1, Outcomes: []MerchantCatalogImportOutcome{{Row: 2, Status: tc.status, Reason: tc.reason}}}
+		err := result.projectPage(0, []MerchantCatalogImportRow{tc.row})
+		if tc.valid && err != nil || !tc.valid && !errors.Is(err, storeaccess.ErrStoreOwnerUnavailable) {
+			t.Errorf("row %+v status %s reason %q: got %v want valid=%v", tc.row, tc.status, tc.reason, err, tc.valid)
+		}
+	}
+}
+
 func TestCatalogImportWholeRunProjection(t *testing.T) {
 	outcomes := make([]MerchantCatalogImportOutcome, 27)
 	rows := make([]MerchantCatalogImportRow, 28)
@@ -322,6 +351,8 @@ func TestCatalogImportWholeRunProjection(t *testing.T) {
 	rows[0].OfferID = "of-a"
 	rows[0].ExpectedVersion = 1
 	outcomes[0] = MerchantCatalogImportOutcome{Row: 2, Status: "ACCEPTED", Reason: "UPDATED", OfferID: "of-a", ResultVersion: 2}
+	rows[26].OfferID = "of-b"
+	rows[26].ExpectedVersion = 1
 	outcomes[26] = MerchantCatalogImportOutcome{Row: 28, Status: "FAILED", Reason: "OPERATION_CONFLICT"}
 	for _, offset := range []int{0, 25, 27, 5000} {
 		result := MerchantCatalogImportResult{Total: 28, Outcomes: outcomes}
