@@ -231,3 +231,44 @@ test("keyboard selection rechecks source, destination and owner after focus", ()
     assert.deepEqual(f.calls, []);
   }
 });
+
+
+test("ambiguous option identities disable the complete group on Web and Native", () => {
+  for (const web of [true, false]) {
+    for (const values of [["x", "x"], ["x", "y", "x"], [undefined, false, undefined], [true, false, true]]) {
+      for (const selected of [values[0], values[1], null]) {
+        const f = fixture(values, selected, { web });
+        for (const [index, option] of f.options.entries()) {
+          assert.equal(option["aria-checked"], false);
+          assert.deepEqual(option.accessibilityState, { checked: false, disabled: true });
+          assert.equal(option.disabled, true);
+          assert.equal(f.radio.label(values[index], "choice"), "○ choice");
+          if (web) assert.equal(option.tabIndex, -1);
+          option.onPress();
+          f.key(option, "ArrowRight");
+          f.key(option, "ArrowLeft");
+          f.radio.restoreFocus(f.hosts[index]);
+        }
+        assert.deepEqual(f.calls, []);
+        assert.equal(f.focused(), undefined);
+      }
+    }
+  }
+});
+
+test("undeclared options cannot expose an enabled native or Web radio", () => {
+  for (const web of [true, false]) {
+    const f = fixture(["a", "b"], "b", { web });
+    const foreign = f.radio("absent");
+    foreign.ref({ focus() { throw new Error("foreign host focused"); } });
+    assert.equal(foreign.disabled, true);
+    assert.deepEqual(foreign.accessibilityState, { checked: false, disabled: true });
+    if (web) assert.equal(foreign.tabIndex, -1);
+    foreign.onPress();
+    f.key(foreign, "ArrowRight");
+    assert.deepEqual(f.calls, []);
+    assert.deepEqual(f.options.map(p => p["aria-checked"]), [false, true]);
+    f.options[0].onPress();
+    assert.deepEqual(f.calls, [["a"]]);
+  }
+});
