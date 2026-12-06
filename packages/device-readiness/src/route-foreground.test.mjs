@@ -230,3 +230,79 @@ test("page departure and freeze invalidate the Web route until actual restoratio
     delete globalThis.document;
   }
 });
+
+
+test("initial foreground admission samples the platform after listener installation", () => {
+  for (const platform of ["android", "ios"]) {
+    for (const [before, after, expected] of [
+      ["background", "active", "sync"],
+      ["active", "background", "hide"],
+      [null, "active", "sync"],
+    ]) {
+      const native = nativeState(before);
+      const log = record();
+      const dispose = bindRouteForeground(platform, native, active => {
+        assert.equal(active(), false);
+        native.currentState = after;
+        return log.open(active);
+      });
+      assert.deepEqual(log.events, [expected], platform + " " + before + " -> " + after);
+      dispose();
+      assert.equal(native.handlers.size, 0);
+    }
+  }
+  for (const [before, after, expected] of [[false, true, "sync"], [true, false, "hide"]]) {
+    const win = new EventTarget(), doc = new EventTarget();
+    doc.visibilityState = "visible";
+    let focused = before;
+    doc.hasFocus = () => focused;
+    globalThis.window = win;
+    globalThis.document = doc;
+    try {
+      const log = record();
+      const dispose = bindRouteForeground("web", nativeState(), active => {
+        assert.equal(active(), false);
+        focused = after;
+        return log.open(active);
+      });
+      assert.deepEqual(log.events, [expected]);
+      dispose();
+    } finally { delete globalThis.window; delete globalThis.document; }
+  }
+});
+
+test("events received during admission cannot be erased by the initial platform snapshot", () => {
+  const native = nativeState("active");
+  const add = native.addEventListener.bind(native);
+  native.addEventListener = (name, listener) => {
+    if (name === "blur") listener();
+    return add(name, listener);
+  };
+  const nativeLog = record();
+  const stop = bindRouteForeground("android", native, nativeLog.open);
+  assert.deepEqual(nativeLog.events, ["hide"]);
+  native.emit("focus");
+  assert.deepEqual(nativeLog.events, ["hide", "sync"]);
+  stop();
+
+  const win = new EventTarget(), doc = new EventTarget();
+  doc.visibilityState = "visible";
+  doc.hasFocus = () => true;
+  const attach = win.addEventListener.bind(win);
+  win.addEventListener = (name, listener) => {
+    attach(name, listener);
+    if (name === "blur") win.dispatchEvent(new Event("blur"));
+  };
+  globalThis.window = win;
+  globalThis.document = doc;
+  try {
+    const log = record();
+    const dispose = bindRouteForeground("web", nativeState(), log.open);
+    assert.deepEqual(log.events, ["hide"]);
+    doc.dispatchEvent(new Event("visibilitychange"));
+    assert.equal(log.active(), false);
+    win.dispatchEvent(new Event("focus"));
+    assert.equal(log.active(), true);
+    dispose();
+  } finally { delete globalThis.window; delete globalThis.document; }
+});
