@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { wltOperations } from "./generated/wlt-operations.ts";
-import { admitRequest, financialRoleAdmitted } from "./request-admission.ts";
+import { admitRequest, financialRoleAdmitted, resolveWltBrowserOrigin } from "./request-admission.ts";
 
 const native = Buffer.alloc(32, 8).toString("base64url");
 const grant = Buffer.alloc(68, 7).toString("base64url");
@@ -94,4 +94,11 @@ test("WLT uses the same exact Identity grant wire format without coercion",t=>{
   }
   assert.equal(coerced,0);
   assert.equal(admitRequest(browser,grant,"GET","/v1/wallets/me",undefined,undefined,"customer").token,grant);
+});
+
+test("WLT browser configuration distinguishes absent settings from explicit disabled or foreign destinations", () => {
+  assert.equal(resolveWltBrowserOrigin(undefined), browser);
+  for (const configured of ["", "http://wlt.bthwani.localhost:4213", "http://foreign.invalid:3213", "http://wlt.bthwani.localhost:3213/", " http://wlt.bthwani.localhost:3213"]) {
+    assert.equal(resolveWltBrowserOrigin(configured), configured);
+  }
 });

@@ -14,6 +14,6 @@ export {
 } from "./isolated-agreement-command.ts";
 export { isolatedNativeWltOrigin, isolatedWltAddress } from "./native-connection.ts";
 export { type CustomerOrderPaymentReadback, type OrderPaymentAllocation, parseCustomerOrderPaymentReadback } from "./order-payment-readback.ts";
-export { wltDevelopmentBrowserOrigin } from "./request-admission.ts";
+export { resolveWltBrowserOrigin, wltDevelopmentBrowserOrigin } from "./request-admission.ts";
 export { type CaptainPersonalFundingBalance, type CustomerWalletBalance, parseCaptainPersonalFundingBalance, parseCustomerWalletBalance } from "./wallet-balance.ts";
 export { createBrowserWallet, readCurrentCaptainPersonalFunding, readCurrentCaptainPersonalFundingTransactions, readCurrentCustomerOrderPaymentAllocation, readCurrentCustomerWallet, readCurrentCustomerWalletTransactions } from "./wallet-read.ts";

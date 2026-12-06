@@ -1,6 +1,6 @@
 import { dshDevelopmentBrowserOrigin, isolatedNativeDshOrigin } from "@bthwani/dsh";
 import { identityDevelopmentBrowserOrigin, isolatedIdentityStorageOrigin } from "@bthwani/identity";
-import { isolatedNativeWltOrigin, wltDevelopmentBrowserOrigin } from "@bthwani/wlt";
+import { isolatedNativeWltOrigin, resolveWltBrowserOrigin } from "@bthwani/wlt";
 
 type OwnerConfiguration = Readonly<{
   platform: string;
@@ -28,7 +28,7 @@ export function captainOwnerConfiguration(platform: string, development = false)
       platform,
       identityOrigin: process.env.EXPO_PUBLIC_BTHWANI_BROWSER_IDENTITY_ORIGIN ?? identityDevelopmentBrowserOrigin,
       dshOrigin,
-      wltOrigin: process.env.EXPO_PUBLIC_BTHWANI_BROWSER_WLT_ORIGIN ?? wltDevelopmentBrowserOrigin,
+      wltOrigin: resolveWltBrowserOrigin(process.env.EXPO_PUBLIC_BTHWANI_BROWSER_WLT_ORIGIN),
       publicDshOrigin: dshOrigin,
     });
   }

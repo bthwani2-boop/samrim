@@ -10,6 +10,13 @@ import { isolatedWltAddress } from "./native-connection.ts";
 /** Default direct browser origin for isolated development; SDK admission remains independent. */
 export const wltDevelopmentBrowserOrigin = "http://wlt.bthwani.localhost:3213";
 
+/** Resolve the explicit browser build setting once at the WLT owner.
+ * Undefined selects the development default; empty or foreign values are
+ * never repaired. Role and destination admission remain at dispatch. */
+export function resolveWltBrowserOrigin(configured: string | undefined): string {
+  return configured === undefined ? wltDevelopmentBrowserOrigin : configured;
+}
+
 export type FinancialOperation = Exclude<keyof typeof wltOperations, "getWltDevelopmentHealth">;
 type FinancialRole = BrowserIdentitySession["role"];
 type FinancialMethod = "GET" | "POST";
