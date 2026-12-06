@@ -113,13 +113,12 @@ const browserOwnerOperations = {
   markCurrentActorNotificationRead: ["customer", "captain"],
 } as const satisfies Record<string, readonly IdentityRole[]>;
 export type BrowserOwnerOperation = keyof typeof browserOwnerOperations;
-export function browserOwnerOperationAdmits(value: unknown, role: BrowserIdentityRole): boolean {
+export function browserOwnerOperationAdmits(value: unknown, role: IdentityRole): boolean {
   if (typeof value !== "string" || !Object.hasOwn(browserOwnerOperations, value)) return false;
   const allowed: readonly string[] = browserOwnerOperations[value as BrowserOwnerOperation];
   return allowed.includes(role);
 }
 
-export type BrowserIdentityRole = IdentityRole;
 type RequestScope = Readonly<{
   signal: AbortSignal;
   caller: AbortSignal | undefined;
@@ -500,7 +499,7 @@ export async function ownerRequest(
   return exchange(endpoint(baseUrl, path, method, bearer), path, bearer, method, expectedStatus, caller, payload, cleanup, sessionContext);
 }
 
-export function browserRoleOrigin(baseUrl: string, role: BrowserIdentityRole): string | null {
+export function browserRoleOrigin(baseUrl: string, role: IdentityRole): string | null {
   // Preserve the original Operator relying-party origin. This SDK boundary
   // cannot issue a session; Identity must independently admit its cookies.
   if (role === "operator") {
@@ -523,7 +522,7 @@ export function isOperatorActorId(value: unknown): value is string {
 type BrowserPermissionTarget = Readonly<{ actorId: string; permission?: IdentityOperatorPermission }>;
 
 export function browserSessionOwnerRequest(
-  baseUrl: string, role: BrowserIdentityRole, operation: BrowserOperation, caller?: AbortSignal,
+  baseUrl: string, role: IdentityRole, operation: BrowserOperation, caller?: AbortSignal,
   payload?: BrowserPayload, sessionContext?: string, grantOperation?: BrowserOwnerOperation,
   permissionTarget?: BrowserPermissionTarget,
 ): Promise<unknown> {

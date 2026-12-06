@@ -1,13 +1,12 @@
 import { parseInitialOperatorOptions, parsePasskeyOptions, validAssertion, validInitialOperatorPayload } from "./operator-passkeys.ts";
 import { canonicalOperatorPermissionCommand, parseOperatorPermissionChange, parseOperatorPermissionReview } from "./operator-permissions.ts";
-import { encodeFamilyContext, isIdentityFamilyId } from "./persistent-sessions.ts";
+import { captureIdentityFamilyContext, encodeFamilyContext, isIdentityFamilyId } from "./persistent-sessions.ts";
 import { issueCustomerPhoneChallenge, normalizeYemeniMobile, validatePhoneProof } from "./phone-challenge.ts";
 import {
-  type BrowserIdentityRole,
   type BrowserOwnerOperation, browserOwnerOperationAdmits, browserRoleOrigin, browserSessionOwnerRequest, createIdentityExpiryClock, exactKeys,
-  IdentityClientError, isIdentityActorId, isIdentityCredential, isIdentityOwnerGrant, isOperatorActorId, sessionExpiryMilliseconds, sessionFrom,
+  IdentityClientError, isIdentityCredential, isIdentityOwnerGrant, isOperatorActorId, sessionExpiryMilliseconds, sessionFrom,
 } from "./transport.ts";
-import { type IdentityOperatorPermission, identityOperatorPermissions, type OperatorPermissionChange, type OperatorPermissionRevision, type VerifiedIdentitySession } from "./types.ts";
+import { type IdentityOperatorPermission, type IdentityRole, identityOperatorPermissions, type OperatorPermissionChange, type OperatorPermissionRevision, type VerifiedIdentitySession } from "./types.ts";
 
 export type BrowserIdentitySession = Readonly<VerifiedIdentitySession & { familyId: string }>;
 type BrowserFamily = Pick<BrowserIdentitySession, "actorId" | "familyId">;
@@ -30,16 +29,7 @@ const stale = () => new IdentityClientError(0, "OWNER_RESPONSE_STALE");
 const changed = () => new IdentityClientError(409, "SESSION_CONTEXT_CHANGED");
 const invalidReply = (mutation = false) => new IdentityClientError(502, mutation ? "OPERATION_RESULT_UNKNOWN" : "OWNER_RESPONSE_INVALID");
 
-/** Detach the initiating family before any asynchronous observation or lock
- * admission. This is a constraint, never a source of actor authority. */
-function captureFamily(expected: BrowserFamily): BrowserFamily {
-  if (!expected || typeof expected !== "object") throw invalidRequest();
-  const { actorId, familyId } = expected;
-  if (!isIdentityActorId(actorId) || !isIdentityFamilyId(familyId)) throw invalidRequest();
-  return Object.freeze({ actorId, familyId });
-}
-
-function stateFrom(value: unknown, role: BrowserIdentityRole, now: number, mutation = false): BrowserSessionState {
+function stateFrom(value: unknown, role: IdentityRole, now: number, mutation = false): BrowserSessionState {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw invalidReply(mutation);
   const state = value as Record<string, unknown>;
   if (!exactKeys(state, ["enabled", "session", "renewalRequired", "familyId"]) ||
@@ -87,14 +77,12 @@ function grantFrom(value: unknown, session: BrowserIdentitySession, now: number)
 /** Identity owns browser cookies and durable families. No application storage.
  * Credential-changing commands retain the native cross-tab lock through
  * bounded settlement, even if the initiating view departs. */
-export function createBrowserIdentitySession(baseUrl: string, role: BrowserIdentityRole) {
+export function createBrowserIdentitySession(baseUrl: string, role: IdentityRole) {
   const configured = () => browserRoleOrigin(baseUrl, role) !== null;
   const expiryNow = createIdentityExpiryClock();
   // One time basis for all browser session receipts, including Operator access
   // and grant issuance. This projection is never an authorization authority.
   const parseState = (value: unknown, mutation = false) => stateFrom(value, role, expiryNow(), mutation);
-  const context = (family?: BrowserFamily) => family === undefined ? undefined :
-    encodeFamilyContext({ ...family, role });
 
   async function serial<T>(signal: AbortSignal, run: () => Promise<T>): Promise<T> {
     if (signal.aborted) throw stale();
@@ -128,9 +116,9 @@ export function createBrowserIdentitySession(baseUrl: string, role: BrowserIdent
     configured,
     async readOperatorAccess(signal: AbortSignal, expected: BrowserFamily): Promise<BrowserOperatorWorkspaceAccess> {
       if (role !== "operator") throw invalidRequest();
-      const family = captureFamily(expected);
+      const family = captureIdentityFamilyContext(expected, role);
       return serial(signal, async () => {
-        const raw = await browserSessionOwnerRequest(baseUrl, role, "getBrowserOperatorAccess", signal, undefined, context(family));
+        const raw = await browserSessionOwnerRequest(baseUrl, role, "getBrowserOperatorAccess", signal, undefined, encodeFamilyContext(family));
         if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw invalidReply();
         const value = raw as Record<string, unknown>;
         if (!exactKeys(value, ["session", "familyId", "grants", "originalOperator"]) ||
@@ -144,9 +132,9 @@ export function createBrowserIdentitySession(baseUrl: string, role: BrowserIdent
     },
     async reviewOperatorPermissions(signal: AbortSignal, expected: BrowserFamily, targetActorId: string): Promise<OperatorPermissionRevision[]> {
       if (role !== "operator" || !isOperatorActorId(targetActorId)) throw invalidRequest();
-      const family = captureFamily(expected);
+      const family = captureIdentityFamilyContext(expected, role);
       return serial(signal, async () => {
-        const raw = await browserSessionOwnerRequest(baseUrl, role, "reviewBrowserOriginalOperatorPermissions", signal, undefined, context(family), undefined, { actorId: targetActorId });
+        const raw = await browserSessionOwnerRequest(baseUrl, role, "reviewBrowserOriginalOperatorPermissions", signal, undefined, encodeFamilyContext(family), undefined, { actorId: targetActorId });
         const result = parseOperatorPermissionReview(raw, targetActorId);
         const current = await observe(signal, family);
         if (!current.enabled || !current.session || current.renewalRequired) throw changed();
@@ -156,9 +144,9 @@ export function createBrowserIdentitySession(baseUrl: string, role: BrowserIdent
     async changeOperatorPermission(signal: AbortSignal, expected: BrowserFamily, targetActorId: string, permission: IdentityOperatorPermission, command: OperatorPermissionChange): Promise<OperatorPermissionRevision> {
       const input = canonicalOperatorPermissionCommand(command);
       if (role !== "operator" || !input || !isOperatorActorId(targetActorId) || !identityOperatorPermissions.includes(permission)) throw invalidRequest();
-      const family = captureFamily(expected);
+      const family = captureIdentityFamilyContext(expected, role);
       return serial(signal, () => mutate(signal, async () => {
-        const raw = await browserSessionOwnerRequest(baseUrl, role, "manageBrowserOriginalOperatorPermission", undefined, input, context(family), undefined, { actorId: targetActorId, permission });
+        const raw = await browserSessionOwnerRequest(baseUrl, role, "manageBrowserOriginalOperatorPermission", undefined, input, encodeFamilyContext(family), undefined, { actorId: targetActorId, permission });
         const receipt = parseOperatorPermissionChange(raw, targetActorId, permission, input);
         try {
           const current = await observe(signal, family);
@@ -169,28 +157,28 @@ export function createBrowserIdentitySession(baseUrl: string, role: BrowserIdent
     },
     async authorizeOwner(signal: AbortSignal, expected: BrowserFamily, operation: BrowserOwnerOperation) {
       if (!browserOwnerOperationAdmits(operation, role)) throw invalidRequest();
-      const family = captureFamily(expected);
+      const family = captureIdentityFamilyContext(expected, role);
       return serial(signal, async () => {
         const state = await observe(signal, family);
         if (!state.enabled) throw unavailable();
         if (!state.session || state.renewalRequired) throw changed();
-        const receipt = await browserSessionOwnerRequest(baseUrl, role, "issueBrowserOwnerGrant", signal, undefined, context(family), operation);
+        const receipt = await browserSessionOwnerRequest(baseUrl, role, "issueBrowserOwnerGrant", signal, undefined, encodeFamilyContext(family), operation);
         return grantFrom(receipt, state.session, expiryNow());
       });
     },
     async observe(signal: AbortSignal, expected?: BrowserFamily) {
-      const family = expected === undefined ? undefined : captureFamily(expected);
+      const family = expected === undefined ? undefined : captureIdentityFamilyContext(expected, role);
       return serial(signal, () => observe(signal, family));
     },
     /** Only initial reload can recover an installed unobserved family. */
     async renew(signal: AbortSignal, expected?: BrowserFamily) {
-      const family = expected === undefined ? undefined : captureFamily(expected);
+      const family = expected === undefined ? undefined : captureIdentityFamilyContext(expected, role);
       return serial(signal, async () => {
         const observed = await observe(signal, family);
         if (!observed.renewalRequired) return observed;
         const bound = family ?? observed.session ?? undefined;
         const renewed = await mutate(signal, async () => parseState(
-          await browserSessionOwnerRequest(baseUrl, role, "renewBrowserSession", undefined, undefined, context(bound)), true));
+          await browserSessionOwnerRequest(baseUrl, role, "renewBrowserSession", undefined, undefined, encodeFamilyContext(bound)), true));
         issuedSession(renewed, bound);
         return renewed;
       });
@@ -281,14 +269,14 @@ export function createBrowserIdentitySession(baseUrl: string, role: BrowserIdent
     },
     /** Null denotes explicit recovery, never ordinary logout of a live actor. */
     async leave(signal: AbortSignal, expected: BrowserFamily | null): Promise<void> {
-      const family = expected === null ? undefined : captureFamily(expected);
+      const family = expected === null ? undefined : captureIdentityFamilyContext(expected, role);
       return serial(signal, async () => {
         const observed = await observe(signal, family);
         if (!observed.enabled) throw unavailable();
         if (expected === null && observed.session !== null) throw changed();
         if (expected === null && !observed.renewalRequired) return;
         await mutate(signal, () => browserSessionOwnerRequest(
-          baseUrl, role, "revokeBrowserSession", undefined, undefined, context(family)));
+          baseUrl, role, "revokeBrowserSession", undefined, undefined, encodeFamilyContext(family)));
       });
     },
   };

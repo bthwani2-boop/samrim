@@ -10,9 +10,9 @@ import {
   establishPersistentIdentitySession,
   IdentityClientError,
   isIdentityOwnerGrant,
-  isIdentitySessionDenied,
   isIdentitySessionContextChanged,
   isIdentitySessionContextLost,
+  isIdentitySessionDenied,
   issueCustomerPhoneChallenge,
   normalizeOperatorPermissionReason,
   normalizeYemeniMobile,
@@ -2387,6 +2387,47 @@ test("native family context shares the browser UUID encoding and rejects malform
     }
   });
   assert.equal(calls, 2);
+});
+
+test("session family admission rejects inherited and accessor context before any owner dispatch", async t => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "location");
+  Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: "http://customer.bthwani.localhost:8081" } });
+  t.after(() => previous ? Object.defineProperty(globalThis, "location", previous) : Reflect.deleteProperty(globalThis, "location"));
+  const familyId = "01234567-89ab-4def-8123-456789abcdef";
+  const context = { actorId: "actor-123", role: "customer", familyId };
+  const client = createBrowserIdentitySession("http://identity.bthwani.localhost:3211", "customer");
+  const signal = new AbortController().signal;
+  let reads = 0;
+  const accessor = key => Object.defineProperty({ ...context }, key, { get() { reads++; return context[key]; } });
+  const invalid = [Object.create(context), Object.assign([], context),
+    accessor("actorId"), accessor("familyId"),
+    Object.assign(Object.create({ familyId }), { actorId: context.actorId, role: context.role }),
+    new Proxy(context, { getOwnPropertyDescriptor() { throw new Error("unavailable context"); } })];
+  await withFetch(async () => assert.fail("Unadmitted family dispatched"), async () => {
+    for (const operate of [rotatePersistentIdentitySession, revokePersistentIdentitySession]) {
+      for (const value of [...invalid, accessor("role")]) {
+        await rejectsAs(() => operate(origin, bearer, signal, value), 400, "INVALID_REQUEST");
+      }
+    }
+    for (const operation of ["observe", "renew", "leave", "authorizeOwner"]) {
+      for (const value of invalid) {
+        await rejectsAs(() => client[operation](signal, value, ...(operation === "authorizeOwner" ? ["listCurrentCustomerCarts"] : [])), 400, "INVALID_REQUEST");
+      }
+    }
+  });
+  assert.equal(reads, 0, "A getter is not a verified own data field");
+  const own = Object.assign(Object.create(null), context);
+  await withFetch(async (_url, options) => {
+    assert.equal(options.headers["X-Session-Context"], "customer:actor-123:" + familyId);
+    return response({ error: "SESSION_CONTEXT_CHANGED" }, 409);
+  }, async () => {
+    for (const operate of [rotatePersistentIdentitySession, revokePersistentIdentitySession]) {
+      await rejectsAs(() => operate(origin, bearer, signal, own), 409, "SESSION_CONTEXT_CHANGED");
+    }
+  });
+  await withFetch(async () => response({ enabled: true, session: principal(), familyId, renewalRequired: false }), async () => {
+    assert.equal((await client.observe(signal, own)).session.familyId, familyId);
+  });
 });
 
 test("Identity transport receipts distinguish confirmed origin denial from uncertain mutation", async () => {

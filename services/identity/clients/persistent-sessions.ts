@@ -41,13 +41,38 @@ export async function establishPersistentIdentitySession(
 export const isIdentityFamilyId = (value: unknown): value is string =>
   typeof value === "string" && /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(value);
 
-export function encodeFamilyContext(expected?: FamilyContext): string | undefined {
-  if (expected === undefined) return undefined;
-  if (!expected || !isIdentityActorId(expected.actorId) || !["customer", "merchant", "captain", "operator"].includes(expected.role) ||
-      (expected.familyId !== undefined && !isIdentityFamilyId(expected.familyId))) {
+/** Capture one detached family constraint from own data fields. Browser
+ * callers supply their fixed role and must identify the exact family; native
+ * refresh callers may constrain just the actor and role. No accessor or
+ * inherited field can change the meaning between validation and encoding. */
+type BrowserFamilyContext = Readonly<{ actorId: string; role: IdentityRole; familyId: string }>;
+export function captureIdentityFamilyContext(expected: unknown, browserRole: IdentityRole): BrowserFamilyContext;
+export function captureIdentityFamilyContext(expected: unknown): FamilyContext;
+export function captureIdentityFamilyContext(expected: unknown, browserRole?: IdentityRole): FamilyContext {
+  try {
+    if (!expected || typeof expected !== "object" || Array.isArray(expected)) throw new Error();
+    const actor = Object.getOwnPropertyDescriptor(expected, "actorId");
+    const family = Object.getOwnPropertyDescriptor(expected, "familyId");
+    const nativeRole = browserRole === undefined ? Object.getOwnPropertyDescriptor(expected, "role") : undefined;
+    if (!actor || !Object.hasOwn(actor, "value") ||
+        (family ? !Object.hasOwn(family, "value") : "familyId" in expected) ||
+        (browserRole === undefined && (!nativeRole || !Object.hasOwn(nativeRole, "value")))) throw new Error();
+    const actorId: unknown = actor.value;
+    const familyId: unknown = family?.value;
+    const role: unknown = browserRole ?? nativeRole?.value;
+    if (!isIdentityActorId(actorId) ||
+        (role !== "customer" && role !== "merchant" && role !== "captain" && role !== "operator") ||
+        ((browserRole !== undefined || familyId !== undefined) && !isIdentityFamilyId(familyId))) throw new Error();
+    return Object.freeze({ actorId, role, ...(familyId === undefined ? {} : { familyId: familyId as string }) });
+  } catch {
     throw new IdentityClientError(400, "INVALID_REQUEST");
   }
-  return expected.role + ":" + encodeURIComponent(expected.actorId) + (expected.familyId === undefined ? "" : ":" + expected.familyId);
+}
+
+export function encodeFamilyContext(expected?: FamilyContext): string | undefined {
+  if (expected === undefined) return undefined;
+  const { actorId, role, familyId } = captureIdentityFamilyContext(expected);
+  return role + ":" + encodeURIComponent(actorId) + (familyId === undefined ? "" : ":" + familyId);
 }
 
 export async function rotatePersistentIdentitySession(
