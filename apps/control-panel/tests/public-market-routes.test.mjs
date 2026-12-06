@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { marketplaceOfferHref, parseCatalogTaxonomyQuery, parseOperatorHomeCity, parsePublicCatalogQuery, parsePublicStoreBrowse, parsePublicStoreDetail, parsePublicVerticalQuery, parsePublishedOfferQuery, publicStoreDetailHref, publicStorePageHref, publishedOfferHref } from "./public-store-query.ts";
+import { marketplaceOfferHref, parseCatalogTaxonomyQuery, parsePublicCatalogQuery, parsePublicVerticalQuery, parsePublishedOfferQuery, publishedOfferHref } from "../src/features/catalog/catalog-route-query.ts";
+import { parsePublicStoreBrowse, parsePublicStoreDetail, publicStoreDetailHref, publicStorePageHref } from "../src/features/stores/public-store-query.ts";
+import { parseOperatorHomeCity } from "../src/features/workspace/public-market-query.ts";
 
 test("directory empty state and scoped filters round trip", () => {
   assert.deepEqual(parsePublicStoreBrowse({}), { city: "", query: "" });

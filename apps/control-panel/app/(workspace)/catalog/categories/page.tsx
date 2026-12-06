@@ -2,13 +2,13 @@
 
 import { type CatalogCategoryPage, type CatalogVerticalPage, createBrowserOperatorCatalog, listPublicCities, listPublicVerticals, type PublicPage, type PublicVertical, publicIdInputPattern } from "@bthwani/dsh";
 import type { BrowserOperatorWorkspaceAccess } from "@bthwani/identity";
+import { parseCatalogTaxonomyQuery, parsePublicVerticalQuery } from "../../../../src/features/catalog/catalog-route-query";
 import CategoryEditor from "../../../../src/features/catalog/category-editor";
 import VerticalEditor from "../../../../src/features/catalog/vertical-editor";
 import styles from "../../../../src/features/operator-shell/operator-shell.module.css";
 import WorkspaceUnavailable from "../../../../src/features/operator-shell/workspace-unavailable";
 import { OperatorOwnerView } from "../../../../src/features/session/operator-owner-view";
 import { operatorOwnerOrigins } from "../../../../src/features/session/operator-topology";
-import { parseCatalogTaxonomyQuery, parsePublicVerticalQuery } from "../../../../src/features/stores/public-store-query";
 
 
 function verticalPageHref(city: string, cursor?: string): string {

@@ -4,9 +4,10 @@ import { listPublicStores, listPublicVerticals, type PublicPage, type PublicStor
 import type { BrowserOperatorWorkspaceAccess } from "@bthwani/identity";
 import styles from "../../../../src/features/operator-shell/operator-shell.module.css";
 import WorkspaceUnavailable from "../../../../src/features/operator-shell/workspace-unavailable";
+import { publicSearchInputTitle } from "../../../../src/features/route-admission/query";
 import { OperatorOwnerView } from "../../../../src/features/session/operator-owner-view";
 import { operatorOwnerOrigins } from "../../../../src/features/session/operator-topology";
-import { parsePublicStoreBrowse, publicSearchInputTitle, publicStoreDetailHref, publicStorePageHref } from "../../../../src/features/stores/public-store-query";
+import { parsePublicStoreBrowse, publicStoreDetailHref, publicStorePageHref } from "../../../../src/features/stores/public-store-query";
 
 
 const orderabilityLabels: Record<PublicStore["orderabilityStatus"], string> = {

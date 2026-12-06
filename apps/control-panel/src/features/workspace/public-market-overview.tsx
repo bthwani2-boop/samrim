@@ -5,9 +5,11 @@ import { isPublicId, listPublicCities, listPublicStores, listPublicVerticals, pu
 import type { BrowserOperatorWorkspaceAccess } from "@bthwani/identity";
 import { Alert, Button, Flex, Input, Tag } from "antd";
 import styles from "../operator-shell/operator-shell.module.css";
+import { publicSearchInputTitle } from "../route-admission/query";
 import { OperatorOwnerView } from "../session/operator-owner-view";
 import { operatorOwnerOrigins } from "../session/operator-topology";
-import { parseOperatorHomeCity, publicSearchInputTitle, type StoreBrowse } from "../stores/public-store-query";
+import type { StoreBrowse } from "../stores/public-store-query";
+import { parseOperatorHomeCity } from "./public-market-query";
 
 const orderabilityLabels: Record<PublicStore["orderabilityStatus"], string> = {
   OPEN_FOR_ORDERS: "متاح للطلبات وفق حالة DSH",

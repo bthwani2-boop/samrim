@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { parseCaptainInterestQuery } from "../captains/captain-interest-query.ts";
+import { parsePublicCatalogQuery } from "../catalog/catalog-route-query.ts";
 import { parseStoreAvailabilityQuery } from "../operations/store-availability-query.ts";
-import { parsePublicCatalogQuery } from "../stores/public-store-query.ts";
 import { parsePublicationReviewScope } from "../stores/publication-review-query.ts";
 import { admitsRouteQuery } from "./query.ts";
 
