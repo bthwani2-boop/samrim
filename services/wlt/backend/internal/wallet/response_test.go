@@ -324,3 +324,41 @@ func TestOwnerReplyRefusesUnserializableDocuments(t *testing.T) {
 		t.Fatalf("wrong denial representation: %d %s %v", rec.Code, rec.Body.String(), rec.Header())
 	}
 }
+
+func TestReadAdmissionDistinguishesRequestInterruptionFromSessionExpiry(t *testing.T) {
+	for _, tc := range []struct {
+		name                           string
+		cancelRequest                  bool
+		requestBudget, delay, lifetime time.Duration
+		want                           int
+	}{
+		{"caller cancellation", true, 3 * time.Second, 0, time.Minute, 503},
+		{"caller deadline", false, time.Second, time.Second, time.Minute, 503},
+		{"owner read budget", false, time.Minute, 4 * time.Second, time.Minute, 503},
+		{"expired session", false, time.Minute, time.Second, time.Second, 401},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				start := time.Now()
+				ctx, cancel := context.WithTimeout(t.Context(), tc.requestBudget)
+				defer cancel()
+				req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/v1/wallets/me", nil)
+				req.Header.Set("Authorization", "Bearer "+strings.Repeat("A", 43))
+				w := httptest.NewRecorder()
+				serveAuthorizedRead(w, req, func(context.Context, string) (principal, int) {
+					time.Sleep(tc.delay)
+					if tc.cancelRequest {
+						cancel()
+					}
+					return principal{ActorID: "wallet-one", Role: "customer", Expires: start.Add(tc.lifetime)}, 200
+				}, func(context.Context, string) (any, error) {
+					t.Fatal("interrupted or expired read reached the financial projection")
+					return nil, nil
+				})
+				if w.Code != tc.want {
+					t.Fatalf("status=%d want=%d body=%s", w.Code, tc.want, w.Body.String())
+				}
+			})
+		})
+	}
+}

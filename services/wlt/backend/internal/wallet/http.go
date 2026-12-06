@@ -131,6 +131,12 @@ func serveAuthorizedRead(w http.ResponseWriter, r *http.Request, verify func(con
 		return
 	}
 	actor, status := verify(ctx, auth)
+	if status == http.StatusOK {
+		// Admit the first observation under the still-independent request
+		// lifetime. A cancelled caller or elapsed read budget does not
+		// establish expired Identity authority.
+		actor, status = reconcilePrincipal(ctx, actor, actor)
+	}
 	if status != http.StatusOK {
 		identityFailure(w, status)
 		return
@@ -139,16 +145,17 @@ func serveAuthorizedRead(w http.ResponseWriter, r *http.Request, verify func(con
 		failure(w, http.StatusServiceUnavailable, "OWNER_UNAVAILABLE")
 		return
 	}
-	// Do not continue private owner work after the earliest observed
-	// session expiry, even when the outer HTTP budget is still available.
+	// All subsequent work belongs to the admitted session and request.
+	// Loss of that lifetime prevents dispatch or disclosure; it is not
+	// a new definitive Identity rejection.
 	ctx, cancelExpiry := context.WithDeadline(ctx, actor.Expires)
 	defer cancelExpiry()
-	if ctx.Err() != nil {
-		failure(w, http.StatusUnauthorized, "UNAUTHORIZED")
+	if !financialDisclosureCurrent(ctx, actor.Expires) {
+		failure(w, http.StatusServiceUnavailable, "OWNER_UNAVAILABLE")
 		return
 	}
 	result, err := read(ctx, actor.ActorID)
-	if err != nil || ctx.Err() != nil {
+	if err != nil || !financialDisclosureCurrent(ctx, actor.Expires) {
 		failure(w, http.StatusServiceUnavailable, "OWNER_UNAVAILABLE")
 		return
 	}
