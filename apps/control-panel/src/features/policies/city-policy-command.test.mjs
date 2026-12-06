@@ -187,18 +187,18 @@ test("operational command rejects custom serialization, accessors, unsafe values
 });
 
 test("an unknown operation is restored for exactly the same actor and city, and cannot be replaced or cleared by another command", async t => {
-  const { readPendingCityPolicy, savePendingCityPolicy, clearPendingCityPolicy } = await import("./city-policy-command.ts");
+  const { cityPolicyRecovery } = await import("./city-policy-command.ts");
   const data = new Map();
   const storage = { getItem: key => data.get(key) ?? null, setItem: (key, value) => data.set(key, value), removeItem: key => data.delete(key) };
   const pending = { cityId: "sanaa", change: { ...change } };
-  savePendingCityPolicy(storage, actorId, pending);
+  cityPolicyRecovery(actorId).retain(storage, pending);
   pending.change.reason = "caller changed";
   const saved = { cityId: "sanaa", change };
-  assert.deepEqual(readPendingCityPolicy(storage, actorId), saved);
-  assert.equal(readPendingCityPolicy(storage, "operator-2"), null);
+  assert.deepEqual(cityPolicyRecovery(actorId).read(storage), saved);
+  assert.equal(cityPolicyRecovery("operator-2").read(storage), null);
   for (const other of [{ ...saved, cityId: "aden" }, { ...saved, change: { ...change, operationId: "different-op" } }, { ...saved, change: { ...change, reason: "different" } }]) {
-    assert.throws(() => savePendingCityPolicy(storage, actorId, other));
-    assert.throws(() => clearPendingCityPolicy(storage, actorId, other));
+    assert.throws(() => cityPolicyRecovery(actorId).retain(storage, other));
+    assert.throws(() => cityPolicyRecovery(actorId).clear(storage, other));
   }
   let calls = 0;
   const bodies = [];
@@ -210,47 +210,47 @@ test("an unknown operation is restored for exactly the same actor and city, and 
     }
     return privateReply(committed);
   });
-  const first = readPendingCityPolicy(storage, actorId);
+  const first = cityPolicyRecovery(actorId).read(storage);
   assert.deepEqual(await reconcileCityPolicy(first.cityId, bound, first.change), { status: "unknown" });
-  const restored = readPendingCityPolicy(storage, actorId);
+  const restored = cityPolicyRecovery(actorId).read(storage);
   assert.deepEqual(await reconcileCityPolicy(restored.cityId, bound, restored.change),
     { status: "confirmed", current: committed, replay: true, superseded: false });
   assert.deepEqual(bodies, [JSON.stringify(change), JSON.stringify(change)]);
-  clearPendingCityPolicy(storage, actorId, restored);
-  assert.equal(readPendingCityPolicy(storage, actorId), null);
-  savePendingCityPolicy(storage, actorId, saved);
+  cityPolicyRecovery(actorId).clear(storage, restored);
+  assert.equal(cityPolicyRecovery(actorId).read(storage), null);
+  cityPolicyRecovery(actorId).retain(storage, saved);
   data.set([...data.keys()][0], "{broken");
-  assert.throws(() => readPendingCityPolicy(storage, actorId));
-  assert.throws(() => savePendingCityPolicy(storage, actorId, saved));
-  assert.throws(() => clearPendingCityPolicy(storage, actorId, saved));
+  assert.throws(() => cityPolicyRecovery(actorId).read(storage));
+  assert.throws(() => cityPolicyRecovery(actorId).retain(storage, saved));
+  assert.throws(() => cityPolicyRecovery(actorId).clear(storage, saved));
 });
 
 test("pending policy recovery fails closed for malformed storage and invalid scope", async () => {
-  const { readPendingCityPolicy, savePendingCityPolicy, clearPendingCityPolicy } = await import("./city-policy-command.ts");
+  const { cityPolicyRecovery } = await import("./city-policy-command.ts");
   let raw = null;
   const storage = { getItem: () => raw, setItem: (_key, value) => { raw = value; }, removeItem: () => { raw = null; } };
   const pending = { cityId: "sanaa", change };
-  assert.throws(() => readPendingCityPolicy(storage, ""));
-  assert.throws(() => clearPendingCityPolicy(storage, actorId, pending));
+  assert.throws(() => cityPolicyRecovery("").read(storage));
+  assert.throws(() => cityPolicyRecovery(actorId).clear(storage, pending));
   for (const value of [null, [], {}, { ...pending, extra: true }, { cityId: "../sanaa", change },
     { cityId: "sanaa", change: { ...change, expectedVersion: -1 } }]) {
     raw = JSON.stringify(value);
-    assert.throws(() => readPendingCityPolicy(storage, actorId));
+    assert.throws(() => cityPolicyRecovery(actorId).read(storage));
   }
   raw = null;
   let getterCalls = 0;
-  assert.throws(() => savePendingCityPolicy(storage, actorId, { get cityId() { getterCalls++; return "sanaa"; }, change }));
+  assert.throws(() => cityPolicyRecovery(actorId).retain(storage, { get cityId() { getterCalls++; return "sanaa"; }, change }));
   assert.equal(getterCalls, 0);
-  assert.throws(() => savePendingCityPolicy(storage, actorId, { cityId: "sanaa", [Symbol("extra")]: true }));
+  assert.throws(() => cityPolicyRecovery(actorId).retain(storage, { cityId: "sanaa", [Symbol("extra")]: true }));
   const failure = { ...storage, setItem: () => { throw new Error("quota"); } };
-  assert.throws(() => savePendingCityPolicy(failure, actorId, pending), /quota/);
+  assert.throws(() => cityPolicyRecovery(actorId).retain(failure, pending), /quota/);
   assert.equal(raw, null);
-  const saved = savePendingCityPolicy(storage, actorId, pending);
+  const saved = cityPolicyRecovery(actorId).retain(storage, pending);
   assert.equal(Object.isFrozen(saved), true);
   assert.equal(Object.isFrozen(saved.change), true);
-  assert.deepEqual(savePendingCityPolicy(storage, actorId, pending), saved);
-  assert.throws(() => clearPendingCityPolicy({ ...storage, removeItem: () => { throw new Error("unavailable"); } }, actorId, saved), /unavailable/);
-  assert.deepEqual(readPendingCityPolicy(storage, actorId), saved);
+  assert.deepEqual(cityPolicyRecovery(actorId).retain(storage, pending), saved);
+  assert.throws(() => cityPolicyRecovery(actorId).clear({ ...storage, removeItem: () => { throw new Error("unavailable"); } }, saved), /unavailable/);
+  assert.deepEqual(cityPolicyRecovery(actorId).read(storage), saved);
 });
 
 test("operational reconciliation never confirms an abandoned or denied readback", async t => {

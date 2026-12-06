@@ -86,22 +86,22 @@ test("A stale DSH readback after confirmed PATCH remains uncertain", async t => 
 });
 
 test("initial registration policy command survives reload, scoped to its operator", async () => {
-  const { savePendingRegistrationPolicy, readPendingRegistrationPolicy, clearPendingRegistrationPolicy } =
+  const { registrationPolicyRecovery } =
     await import("../src/features/policies/store-registration-command.ts");
   const data = new Map();
   const storage = { getItem: key => data.get(key) ?? null, setItem: (key, value) => data.set(key, value), removeItem: key => data.delete(key) };
   const pending = { cityId: city, relation, change };
-  savePendingRegistrationPolicy(storage, actor, pending);
-  assert.deepEqual(readPendingRegistrationPolicy(storage, actor), pending);
-  assert.equal(readPendingRegistrationPolicy(storage, "operator-b"), null);
-  assert.throws(() => savePendingRegistrationPolicy(storage, actor, { ...pending, change: { ...change, operationId: "different-op-001" } }));
-  clearPendingRegistrationPolicy(storage, actor, pending);
-  assert.equal(readPendingRegistrationPolicy(storage, actor), null);
-  savePendingRegistrationPolicy(storage, actor, pending);
+  registrationPolicyRecovery(actor).retain(storage, pending);
+  assert.deepEqual(registrationPolicyRecovery(actor).read(storage), pending);
+  assert.equal(registrationPolicyRecovery("operator-b").read(storage), null);
+  assert.throws(() => registrationPolicyRecovery(actor).retain(storage, { ...pending, change: { ...change, operationId: "different-op-001" } }));
+  registrationPolicyRecovery(actor).clear(storage, pending);
+  assert.equal(registrationPolicyRecovery(actor).read(storage), null);
+  registrationPolicyRecovery(actor).retain(storage, pending);
   const key = [...data.keys()][0];
   data.set(key, "{broken");
-  assert.throws(() => readPendingRegistrationPolicy(storage, actor));
-  assert.throws(() => savePendingRegistrationPolicy(storage, actor, pending));
+  assert.throws(() => registrationPolicyRecovery(actor).read(storage));
+  assert.throws(() => registrationPolicyRecovery(actor).retain(storage, pending));
 });
 
 
@@ -184,20 +184,20 @@ test("audit accepts exclusive int64 cursor and rejects malformed page", async t 
 });
 
 test("recovery refuses invalid or mismatched pending data and retains the original command", async () => {
-  const { savePendingRegistrationPolicy, readPendingRegistrationPolicy, clearPendingRegistrationPolicy } = await import("../src/features/policies/store-registration-command.ts");
+  const { registrationPolicyRecovery } = await import("../src/features/policies/store-registration-command.ts");
   const data = new Map();
   const storage = { getItem: key => data.get(key) ?? null, setItem: (key, value) => data.set(key, value), removeItem: key => data.delete(key) };
   const pending = { cityId: city, relation, change };
-  assert.throws(() => clearPendingRegistrationPolicy(storage, actor, pending));
-  assert.throws(() => savePendingRegistrationPolicy(storage, actor, { ...pending, relation: "OTHER" }));
-  savePendingRegistrationPolicy(storage, actor, pending);
-  savePendingRegistrationPolicy(storage, actor, pending);
+  assert.throws(() => registrationPolicyRecovery(actor).clear(storage, pending));
+  assert.throws(() => registrationPolicyRecovery(actor).retain(storage, { ...pending, relation: "OTHER" }));
+  registrationPolicyRecovery(actor).retain(storage, pending);
+  registrationPolicyRecovery(actor).retain(storage, pending);
   for (const different of [{ ...pending, cityId: "aden" }, { ...pending, relation: "DIRECT" }, ...Object.keys(change).map(key => ({ ...pending, change: { ...change, [key]: key === "enabled" ? false : key === "expectedVersion" ? 1 : "different-value" } }))]) {
-    assert.throws(() => clearPendingRegistrationPolicy(storage, actor, different));
+    assert.throws(() => registrationPolicyRecovery(actor).clear(storage, different));
   }
-  assert.deepEqual(readPendingRegistrationPolicy(storage, actor), pending);
+  assert.deepEqual(registrationPolicyRecovery(actor).read(storage), pending);
   data.set([...data.keys()][0], JSON.stringify({ ...pending, extra: true }));
-  assert.throws(() => readPendingRegistrationPolicy(storage, actor), /Invalid pending/);
+  assert.throws(() => registrationPolicyRecovery(actor).read(storage), /Invalid pending/);
 });
 
 test("mutation cannot confirm unexpected response status or malformed envelope", async t => {
@@ -397,7 +397,7 @@ test("Operator policy audit reader refuses bad cursors, mismatched pages and den
 });
 
 test("browser and storage reject accessor and hidden commands before execution", async t => {
-  const {savePendingRegistrationPolicy, readPendingRegistrationPolicy}=await import("../src/features/policies/store-registration-command.ts");
+  const { registrationPolicyRecovery }=await import("../src/features/policies/store-registration-command.ts");
   let evaluated=0;
   const getter={...change};
   Object.defineProperty(getter,"reason",{enumerable:true,get(){evaluated++;return change.reason;}});
@@ -408,15 +408,15 @@ test("browser and storage reject accessor and hidden commands before execution",
   const storage={getItem:key=>data.get(key)??null,setItem:(key,value)=>data.set(key,value),removeItem:key=>data.delete(key)};
   for(const input of [Object.create(change),getter,hidden,{...change,[Symbol("extra")]:true}]){
     assert.deepEqual(await reconcileRegistrationPolicy(city,relation,bound,input),{status:"rejected"});
-    assert.throws(()=>savePendingRegistrationPolicy(storage,actor,{cityId:city,relation,change:input}));
+    assert.throws(()=>registrationPolicyRecovery(actor).retain(storage, {cityId:city,relation,change:input}));
   }
-  assert.throws(()=>savePendingRegistrationPolicy(storage,actor,Object.create({cityId:city,relation,change})));
+  assert.throws(()=>registrationPolicyRecovery(actor).retain(storage, Object.create({cityId:city,relation,change})));
   assert.equal(evaluated,0);
   assert.equal(calls.mock.callCount(),0);
-  assert.equal(readPendingRegistrationPolicy(storage,actor),null);
+  assert.equal(registrationPolicyRecovery(actor).read(storage),null);
 });
 test("recovery persists and clears only the captured command despite synchronous storage callbacks",async()=>{
-  const {savePendingRegistrationPolicy,readPendingRegistrationPolicy,clearPendingRegistrationPolicy}=await import("../src/features/policies/store-registration-command.ts");
+  const { registrationPolicyRecovery }=await import("../src/features/policies/store-registration-command.ts");
   const data=new Map();
   const input={...change};
   const pending={cityId:city,relation,change:input};
@@ -424,16 +424,16 @@ test("recovery persists and clears only the captured command despite synchronous
     getItem:key=>{input.reason="Altered during storage read";return data.get(key)??null;},
     setItem:(key,value)=>data.set(key,value),removeItem:key=>data.delete(key),
   };
-  savePendingRegistrationPolicy(storage,actor,pending);
-  const stored=readPendingRegistrationPolicy(storage,actor);
+  registrationPolicyRecovery(actor).retain(storage, pending);
+  const stored=registrationPolicyRecovery(actor).read(storage);
   assert.deepEqual(stored,{cityId:city,relation,change});
   assert.equal(Object.isFrozen(stored),true);
   assert.equal(Object.isFrozen(stored.change),true);
-  assert.throws(()=>clearPendingRegistrationPolicy(storage,actor,pending),/mismatch/);
-  assert.deepEqual(readPendingRegistrationPolicy(storage,actor),stored);
+  assert.throws(()=>registrationPolicyRecovery(actor).clear(storage, pending),/PENDING_COMMAND_CHANGED/);
+  assert.deepEqual(registrationPolicyRecovery(actor).read(storage),stored);
   input.reason=change.reason;
-  clearPendingRegistrationPolicy(storage,actor,pending);
-  assert.equal(readPendingRegistrationPolicy(storage,actor),null);
+  registrationPolicyRecovery(actor).clear(storage, pending);
+  assert.equal(registrationPolicyRecovery(actor).read(storage),null);
 });
 
 test("policy owner admits only unambiguous private response documents", async t => {

@@ -5,7 +5,7 @@ import { type CityDeliveryPolicy, type CityDeliveryPolicyChange, type CityDelive
 import type { BrowserIdentitySession } from "@bthwani/identity";
 import { Alert, Button, Input, InputNumber, Space, Typography } from "antd";
 import { useEffect, useRef, useState } from "react";
-import { clearPendingDeliveryPolicy, readPendingDeliveryPolicy, savePendingDeliveryPolicy } from "./delivery-policy-command.ts";
+import { deliveryPolicyRecovery } from "./delivery-policy-command.ts";
 import { policyOwner, requestPolicyOwner } from "./policy-owner-web.ts";
 
 type Band = { draftId: string; upToMeters: number | null; ratePerKmMinor: number | null };
@@ -29,7 +29,7 @@ export default function DeliveryPolicyPreview({ policy, session, disabled, onDen
   useEffect(() => {
     setRecoveryReady(false);
     try {
-      const restored = readPendingDeliveryPolicy(window.sessionStorage, policy.cityId, actorId);
+      const restored = deliveryPolicyRecovery(policy.cityId, actorId).read(window.sessionStorage);
       setPending(restored);
       if (restored) onLockChange(true);
       setRecoveryReady(true);
@@ -38,7 +38,7 @@ export default function DeliveryPolicyPreview({ policy, session, disabled, onDen
     }
   }, [actorId,policy.cityId,onLockChange]);
   function clearPending(candidate: CityDeliveryPolicyChange) {
-    clearPendingDeliveryPolicy(window.sessionStorage, policy.cityId, actorId, candidate);
+    deliveryPolicyRecovery(policy.cityId, actorId).clear(window.sessionStorage, candidate);
     setPending(null);
     onLockChange(false);
   }
@@ -83,7 +83,7 @@ export default function DeliveryPolicyPreview({ policy, session, disabled, onDen
     if (!isCityDeliveryPolicyChange(proposed) || (!pending && !result)) return;
     let candidate: CityDeliveryPolicyChange;
     try {
-      candidate = savePendingDeliveryPolicy(window.sessionStorage, policy.cityId, actorId, proposed);
+      candidate = deliveryPolicyRecovery(policy.cityId, actorId).retain(window.sessionStorage, proposed);
     } catch {
       setError("تعذر حفظ معرّف العملية في جلسة المتصفح. لم يُرسل التعديل.");
       return;

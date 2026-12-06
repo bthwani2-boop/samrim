@@ -8,10 +8,7 @@ import {
 import type { BrowserIdentitySession } from "@bthwani/identity";
 import { Alert, Button, Card, Checkbox, Input, Space, Typography } from "antd";
 import { useEffect, useRef, useState } from "react";
-import {
-  clearPendingFulfillment, readFulfillmentPolicy, readPendingFulfillment,
-  reconcileFulfillmentPolicy, savePendingFulfillment,
-} from "./fulfillment-policy-command";
+import { fulfillmentPolicyRecovery, readFulfillmentPolicy, reconcileFulfillmentPolicy } from "./fulfillment-policy-command";
 
 const options: ReadonlyArray<{ value: CityFulfillmentMode; label: string }> = [
   { value: "BTHWANI_CAPTAIN", label: "التوصيل بواسطة كابتن بثواني" },
@@ -49,7 +46,7 @@ export default function FulfillmentPolicyEditor({ session, city, relation, disab
     setMessage("");
     setFailure("");
     try {
-      setPending(readPendingFulfillment(window.sessionStorage, city, relation, actorId));
+      setPending(fulfillmentPolicyRecovery(city, relation, actorId).read(window.sessionStorage));
       setRecoveryReady(true);
     } catch {
       setFailure("تعذر قراءة سجل العملية السابقة. لن يُرسل أمر جديد.");
@@ -113,7 +110,7 @@ export default function FulfillmentPolicyEditor({ session, city, relation, disab
     if (!command || !isCityFulfillmentPolicyChange(command)) return;
     let attempt: CityFulfillmentPolicyChange;
     try {
-      attempt = savePendingFulfillment(window.sessionStorage, city, relation, actorId, command);
+      attempt = fulfillmentPolicyRecovery(city, relation, actorId).retain(window.sessionStorage, command);
     } catch {
       setFailure("تعذر حفظ هوية العملية. لم يُرسل أمر جديد.");
       return;
@@ -125,14 +122,14 @@ export default function FulfillmentPolicyEditor({ session, city, relation, disab
       const result = await reconcileFulfillmentPolicy(city, relation, session, attempt, controller.signal);
       if (!isCurrent(controller)) return;
       if (result.status === "confirmed") {
-        clearPendingFulfillment(window.sessionStorage, city, relation, actorId, attempt);
+        fulfillmentPolicyRecovery(city, relation, actorId).clear(window.sessionStorage, attempt);
         setPending(null);
         display(result.policy);
         setMessage(result.superseded
           ? "تم تأكيد العملية؛ يعرض النموذج إصدارًا أحدث من DSH."
           : "تم حفظ السياسة والتحقق من الإصدار الحالي لدى DSH.");
       } else if (!recovering && result.status !== "unknown") {
-        clearPendingFulfillment(window.sessionStorage, city, relation, actorId, attempt);
+        fulfillmentPolicyRecovery(city, relation, actorId).clear(window.sessionStorage, attempt);
         setPending(null);
         setFailure(result.status === "denied" ? "لم تُثبت صلاحية التعديل." :
           "رفض DSH العملية أو تغير الإصدار. اقرأ السياسة الحالية مجددًا.");

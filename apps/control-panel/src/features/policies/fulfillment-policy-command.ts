@@ -1,10 +1,9 @@
 import { type CityFulfillmentPolicy, type CityFulfillmentPolicyChange, type CityFulfillmentRelation, isCityFulfillmentPolicy, isPublicId, prepareCityFulfillmentPolicyChange } from "@bthwani/dsh";
-import { parseJSONDocument } from "@bthwani/http-json";
 import type { BrowserIdentitySession } from "@bthwani/identity";
 import { isIdentityActorId } from "@bthwani/identity";
+import { createPendingCommandRecovery } from "../command-recovery/pending-command.ts";
 import { policyLifetime, policyOwner, policyRecord, requestPolicyOwner } from "./policy-owner-web.ts";
 
-type RecoveryStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 type Outcome =
   | { status: "confirmed"; policy: CityFulfillmentPolicy; superseded: boolean }
   | { status: "conflict" | "denied" | "rejected" | "unknown" };
@@ -21,23 +20,8 @@ function key(city: string, relation: CityFulfillmentRelation, actor: string) {
   return "bthwani:city-fulfillment-policy:pending:" + JSON.stringify([actor, city, relation]);
 }
 
-export function readPendingFulfillment(storage: RecoveryStorage, city: string, relation: CityFulfillmentRelation, actor: string) {
-  const raw = storage.getItem(key(city, relation, actor));
-  return raw === null ? null : prepareCityFulfillmentPolicyChange(parseJSONDocument(raw, "integer"));
-}
-export function savePendingFulfillment(storage: RecoveryStorage, city: string, relation: CityFulfillmentRelation, actor: string,
-  value: CityFulfillmentPolicyChange): CityFulfillmentPolicyChange {
-  const next = prepareCityFulfillmentPolicyChange(value);
-  const prior = readPendingFulfillment(storage, city, relation, actor);
-  if (prior && JSON.stringify(prior) !== JSON.stringify(next)) throw new Error("PENDING_FULFILLMENT_EXISTS");
-  storage.setItem(key(city, relation, actor), JSON.stringify(next));
-  return next;
-}
-export function clearPendingFulfillment(storage: RecoveryStorage, city: string, relation: CityFulfillmentRelation, actor: string,
-  value: CityFulfillmentPolicyChange) {
-  const prior = readPendingFulfillment(storage, city, relation, actor);
-  if (!prior || JSON.stringify(prior) !== JSON.stringify(prepareCityFulfillmentPolicyChange(value))) throw new Error("PENDING_FULFILLMENT_CHANGED");
-  storage.removeItem(key(city, relation, actor));
+export function fulfillmentPolicyRecovery(city: string, relation: CityFulfillmentRelation, actor: string) {
+  return createPendingCommandRecovery(key(city, relation, actor), prepareCityFulfillmentPolicyChange);
 }
 
 function matches(policy: CityFulfillmentPolicy, change: CityFulfillmentPolicyChange, actor: string): boolean {

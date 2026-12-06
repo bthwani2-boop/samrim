@@ -6,16 +6,7 @@ import type { BrowserIdentitySession } from "@bthwani/identity";
 import { Alert, Button, Card, Checkbox, Form, Input, Radio, Select, Space, Typography } from "antd";
 import { useEffect, useRef, useState } from "react";
 import type { PolicyCityDirectory } from "./policy-city-directory";
-import {
-  clearPendingRegistrationPolicy,
-  type RegistrationOverview,
-  readPendingRegistrationPolicy,
-  readRegistrationHistory,
-  readRegistrationOverview,
-  readStoreRegistrationPolicy,
-  reconcileRegistrationPolicy,
-  savePendingRegistrationPolicy,
-} from "./store-registration-command";
+import { type RegistrationOverview, readRegistrationHistory, readRegistrationOverview, readStoreRegistrationPolicy, reconcileRegistrationPolicy, registrationPolicyRecovery } from "./store-registration-command";
 
 
 export default function StoreRegistrationPolicyEditor({ session, directory = { cities: [], status: "unavailable" } }: Readonly<{
@@ -47,7 +38,7 @@ export default function StoreRegistrationPolicyEditor({ session, directory = { c
   const reading = useRef(false);
   useEffect(() => {
     try {
-      const saved = readPendingRegistrationPolicy(window.sessionStorage, actorId);
+      const saved = registrationPolicyRecovery(actorId).read(window.sessionStorage);
       if (saved) {
         setCity(saved.cityId);
         setRelation(saved.relation);
@@ -170,7 +161,7 @@ export default function StoreRegistrationPolicyEditor({ session, directory = { c
     };
     const recovery = { cityId: city, relation, change };
     try {
-      savePendingRegistrationPolicy(window.sessionStorage, actorId, recovery);
+      registrationPolicyRecovery(actorId).retain(window.sessionStorage, recovery);
     } catch {
       setError("تعذر حفظ معرّف العملية بأمان. لم يُرسل التعديل.");
       return;
@@ -188,7 +179,7 @@ export default function StoreRegistrationPolicyEditor({ session, directory = { c
     setBusy(false);
     if (result.status === "confirmed" || (!unknown && result.status !== "unknown")) {
       try {
-        clearPendingRegistrationPolicy(window.sessionStorage, actorId, recovery);
+        registrationPolicyRecovery(actorId).clear(window.sessionStorage, recovery);
       } catch {
         setUnknown(true);
         setError("تعذر تحديث سجل العملية. أعد نفس العملية للتحقق، ولا تبدأ عملية جديدة.");

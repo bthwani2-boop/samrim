@@ -1,7 +1,7 @@
 import { type CityStoreOperationalPolicy as CityPolicy, type CityStoreOperationalPolicyChange as CityPolicyChange, type CityStoreOperationalPolicyHistoryPage, isCityStoreOperationalPolicy, isCityStoreOperationalPolicyHistoryPage, isPublicId, matchesCityStoreOperationalPolicyChange, prepareCityStoreOperationalPolicyChange } from "@bthwani/dsh";
-import { parseJSONDocument } from "@bthwani/http-json";
 import type { BrowserIdentitySession } from "@bthwani/identity";
 import { isIdentityActorId } from "@bthwani/identity";
+import { createPendingCommandRecovery } from "../command-recovery/pending-command.ts";
 import { policyLifetime, policyOwner, policyRecord, requestPolicyOwner } from "./policy-owner-web.ts";
 
 export type { CityStoreOperationalPolicy as CityPolicy, CityStoreOperationalPolicyChange as CityPolicyChange } from "@bthwani/dsh";
@@ -21,7 +21,6 @@ function validCursor(value: unknown): value is string {
 }
 
 export type PendingCityPolicy = Readonly<{ cityId: string; change: Readonly<CityPolicyChange> }>;
-type RecoveryStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 
 function recoveryKey(actorId: string): string {
   if (!isIdentityActorId(actorId)) throw new Error("INVALID_POLICY_RECOVERY_SCOPE");
@@ -29,6 +28,8 @@ function recoveryKey(actorId: string): string {
 }
 function pendingSnapshot(value: unknown): PendingCityPolicy {
   if (!policyRecord(value)) throw new Error("INVALID_PENDING_POLICY");
+  const prototype = Object.getPrototypeOf(value);
+  if (prototype !== null && prototype !== Object.prototype) throw new Error("INVALID_PENDING_POLICY");
   const descriptors = Object.getOwnPropertyDescriptors(value);
   if (Reflect.ownKeys(descriptors).length !== 2 ||
       !["cityId", "change"].every(key => Object.hasOwn(descriptors, key) && descriptors[key]?.enumerable &&
@@ -37,25 +38,8 @@ function pendingSnapshot(value: unknown): PendingCityPolicy {
   if (!isPublicId(cityId)) throw new Error("INVALID_PENDING_POLICY");
   return Object.freeze({ cityId, change: prepareCityStoreOperationalPolicyChange(descriptors.change?.value) });
 }
-export function readPendingCityPolicy(storage: RecoveryStorage, actorId: string): PendingCityPolicy | null {
-  const raw = storage.getItem(recoveryKey(actorId));
-  return raw === null ? null : pendingSnapshot(parseJSONDocument(raw, "integer"));
-}
-function samePending(left: PendingCityPolicy, right: PendingCityPolicy): boolean {
-  return left.cityId === right.cityId &&
-    JSON.stringify(left.change) === JSON.stringify(right.change);
-}
-export function savePendingCityPolicy(storage: RecoveryStorage, actorId: string, value: PendingCityPolicy): PendingCityPolicy {
-  const next = pendingSnapshot(value);
-  const previous = readPendingCityPolicy(storage, actorId);
-  if (previous && !samePending(previous, next)) throw new Error("PENDING_POLICY_EXISTS");
-  storage.setItem(recoveryKey(actorId), JSON.stringify(next));
-  return next;
-}
-export function clearPendingCityPolicy(storage: RecoveryStorage, actorId: string, value: PendingCityPolicy): void {
-  const previous = readPendingCityPolicy(storage, actorId);
-  if (!previous || !samePending(previous, pendingSnapshot(value))) throw new Error("PENDING_POLICY_MISMATCH");
-  storage.removeItem(recoveryKey(actorId));
+export function cityPolicyRecovery(actorId: string) {
+  return createPendingCommandRecovery(recoveryKey(actorId), pendingSnapshot);
 }
 
 export async function reconcileCityPolicy(

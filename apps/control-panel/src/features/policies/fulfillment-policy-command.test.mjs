@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { mockDsh, session } from "../../../tests/operator-browser-fixture.mjs";
 import { operatorOwnerOrigins } from "../session/operator-topology.ts";
-import { clearPendingFulfillment, readFulfillmentPolicy, readPendingFulfillment, reconcileFulfillmentPolicy, savePendingFulfillment } from "./fulfillment-policy-command.ts";
+import { fulfillmentPolicyRecovery, readFulfillmentPolicy, reconcileFulfillmentPolicy } from "./fulfillment-policy-command.ts";
 
 const city = "sanaa", relation = "DIRECT", actor = "operator-a";
 const bound = session(actor);
@@ -61,15 +61,15 @@ test("forged receipts, stale reads and malformed rejection never confirm", async
 test("pending recovery is bound to exact scope and cannot be replaced by another operation", () => {
   const data = new Map();
   const storage = { getItem: key => data.get(key) ?? null, setItem: (key, value) => data.set(key, value), removeItem: key => data.delete(key) };
-  savePendingFulfillment(storage, city, relation, actor, change);
-  assert.deepEqual(readPendingFulfillment(storage, city, relation, actor), change);
-  assert.equal(readPendingFulfillment(storage, city, "MARKETPLACE", actor), null);
-  assert.equal(readPendingFulfillment(storage, city, relation, "operator-b"), null);
+  fulfillmentPolicyRecovery(city, relation, actor).retain(storage, change);
+  assert.deepEqual(fulfillmentPolicyRecovery(city, relation, actor).read(storage), change);
+  assert.equal(fulfillmentPolicyRecovery(city, "MARKETPLACE", actor).read(storage), null);
+  assert.equal(fulfillmentPolicyRecovery(city, relation, "operator-b").read(storage), null);
   const other = { ...change, operationId: "another-operation" };
-  assert.throws(() => savePendingFulfillment(storage, city, relation, actor, other));
-  assert.throws(() => clearPendingFulfillment(storage, city, relation, actor, other));
-  clearPendingFulfillment(storage, city, relation, actor, change);
-  assert.equal(readPendingFulfillment(storage, city, relation, actor), null);
+  assert.throws(() => fulfillmentPolicyRecovery(city, relation, actor).retain(storage, other));
+  assert.throws(() => fulfillmentPolicyRecovery(city, relation, actor).clear(storage, other));
+  fulfillmentPolicyRecovery(city, relation, actor).clear(storage, change);
+  assert.equal(fulfillmentPolicyRecovery(city, relation, actor).read(storage), null);
 });
 
 test("rejects accessor commands and custom iterators without sending or invoking them", async t => {

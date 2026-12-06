@@ -1,7 +1,7 @@
 import { isOperatorStoreRegistrationPolicy, isPublicId, isStoreRegistrationPolicyHistoryPage, matchesOperatorStoreRegistrationChange, type OperatorStoreRegistrationChange, type OperatorStoreRegistrationPolicy, type OperatorStoreRegistrationPolicyHistoryPage, prepareOperatorStoreRegistrationChange, type StoreRegistrationRelation } from "@bthwani/dsh";
-import { parseJSONDocument } from "@bthwani/http-json";
 import type { BrowserIdentitySession } from "@bthwani/identity";
 import { isIdentityActorId } from "@bthwani/identity";
+import { createPendingCommandRecovery } from "../command-recovery/pending-command.ts";
 import { policyLifetime, policyOwner, policyRecord, requestPolicyOwner } from "./policy-owner-web.ts";
 
 export type RegistrationPolicyResult =
@@ -13,12 +13,11 @@ type RegistrationOverviewEntry =
   | { status: "unavailable" };
 export type RegistrationOverview = Record<StoreRegistrationRelation, RegistrationOverviewEntry>;
 
-export type PendingRegistrationPolicy = {
+type PendingRegistrationPolicy = {
   cityId: string;
   relation: StoreRegistrationRelation;
   change: OperatorStoreRegistrationChange;
 };
-type RecoveryStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 
 const historyLimit = 10;
 
@@ -113,6 +112,8 @@ function recoveryKey(actorId: string): string {
 }
 function pendingSnapshot(value: unknown): PendingRegistrationPolicy {
   if (!policyRecord(value)) throw new Error("Invalid pending registration policy");
+  const prototype = Object.getPrototypeOf(value);
+  if (prototype !== null && prototype !== Object.prototype) throw new Error("Invalid pending registration policy");
   const fields = Object.getOwnPropertyDescriptors(value);
   const keys = ["cityId", "relation", "change"] as const;
   if (Reflect.ownKeys(fields).length !== keys.length || !keys.every(key =>
@@ -127,27 +128,6 @@ function pendingSnapshot(value: unknown): PendingRegistrationPolicy {
     return Object.freeze({ cityId, relation, change: prepareOperatorStoreRegistrationChange(fields.change?.value) });
   } catch { throw new Error("Invalid pending registration policy"); }
 }
-export function readPendingRegistrationPolicy(storage: RecoveryStorage, actorId: string): PendingRegistrationPolicy | null {
-  const raw = storage.getItem(recoveryKey(actorId));
-  return raw === null ? null : pendingSnapshot(parseJSONDocument(raw, "integer"));
-}
-function samePending(a: PendingRegistrationPolicy, b: PendingRegistrationPolicy): boolean {
-  return a.cityId === b.cityId && a.relation === b.relation
-    && a.change.operationId === b.change.operationId && a.change.expectedVersion === b.change.expectedVersion
-    && a.change.enabled === b.change.enabled && a.change.termsVersion === b.change.termsVersion
-    && a.change.termsText === b.change.termsText && a.change.reason === b.change.reason;
-}
-export function savePendingRegistrationPolicy(storage: RecoveryStorage, actorId: string, pending: PendingRegistrationPolicy): void {
-  const key = recoveryKey(actorId);
-  const submitted = pendingSnapshot(pending);
-  const existing = readPendingRegistrationPolicy(storage, actorId);
-  if (existing && !samePending(existing, submitted)) throw new Error("Another registration policy command is pending");
-  storage.setItem(key, JSON.stringify(submitted));
-}
-export function clearPendingRegistrationPolicy(storage: RecoveryStorage, actorId: string, pending: PendingRegistrationPolicy): void {
-  const key = recoveryKey(actorId);
-  const submitted = pendingSnapshot(pending);
-  const existing = readPendingRegistrationPolicy(storage, actorId);
-  if (!existing || !samePending(existing, submitted)) throw new Error("Pending registration policy mismatch");
-  storage.removeItem(key);
+export function registrationPolicyRecovery(actorId: string) {
+  return createPendingCommandRecovery(recoveryKey(actorId), pendingSnapshot);
 }

@@ -6,9 +6,7 @@ import type { BrowserIdentitySession } from "@bthwani/identity";
 import { Alert, Button, Card, Checkbox, Form, Input, InputNumber, Select, Space } from "antd";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
-import {
-  type CityPolicy, type CityPolicyChange, clearPendingCityPolicy, type PendingCityPolicy, parseCityPolicy, readPendingCityPolicy, reconcileCityPolicy, savePendingCityPolicy,
-} from "./city-policy-command";
+import { type CityPolicy, type CityPolicyChange, cityPolicyRecovery, type PendingCityPolicy, parseCityPolicy, reconcileCityPolicy } from "./city-policy-command";
 import CityPolicyHistory from "./city-policy-history";
 import DeliveryPolicyPreview from "./delivery-policy-preview";
 import FulfillmentPolicyEditor from "./fulfillment-policy-editor";
@@ -45,7 +43,7 @@ export default function PoliciesWorkspace({ session, directory }: Readonly<{
 
   useEffect(() => {
     try {
-      const restored = readPendingCityPolicy(window.sessionStorage, actorId);
+      const restored = cityPolicyRecovery(actorId).read(window.sessionStorage);
       if (restored) {
         setCity(restored.cityId);
         setPending(restored.change);
@@ -189,7 +187,7 @@ export default function PoliciesWorkspace({ session, directory }: Readonly<{
     }
     let attempt: PendingCityPolicy;
     try {
-      attempt = savePendingCityPolicy(window.sessionStorage, actorId, { cityId: city, change });
+      attempt = cityPolicyRecovery(actorId).retain(window.sessionStorage, { cityId: city, change });
     } catch {
       setErrorMessage("تعذر حفظ أمر السياسة الأصلي أو التحقق منه؛ لم يُرسل الطلب.");
       return;
@@ -205,7 +203,7 @@ export default function PoliciesWorkspace({ session, directory }: Readonly<{
       const result = await reconcileCityPolicy(city, session, attempt.change, controller.signal);
       if (!isCurrent()) return;
       if (result.status === "confirmed") {
-        clearPendingCityPolicy(window.sessionStorage, actorId, attempt);
+        cityPolicyRecovery(actorId).clear(window.sessionStorage, attempt);
         setPolicy(result.current);
         setUnconfigured(false);
         setMaxPause(result.current.maxPauseSeconds);
@@ -235,7 +233,7 @@ export default function PoliciesWorkspace({ session, directory }: Readonly<{
           : "نتيجة التعديل غير مؤكدة. أعد إرسال الأمر بنفس المعرّف للتحقق منه.");
         return;
       }
-      clearPendingCityPolicy(window.sessionStorage, actorId, attempt);
+      cityPolicyRecovery(actorId).clear(window.sessionStorage, attempt);
       setPending(null);
       setUncertain(false);
       if (result.status === "conflict") {

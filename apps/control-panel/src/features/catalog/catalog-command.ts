@@ -1,10 +1,9 @@
 import { type CatalogCategoryChange, type CatalogCategoryReceipt, type CatalogVerticalChange, type CatalogVerticalReceipt, createBrowserOperatorCatalog, DshPublicError, isPublicId, prepareCatalogCategoryChange, prepareCatalogVerticalChange } from "@bthwani/dsh";
-import { parseJSONDocument } from "@bthwani/http-json";
 import { type BrowserIdentitySession, IdentityClientError, isIdentityActorId } from "@bthwani/identity";
 import { useEffect, useRef, useState } from "react";
+import { createPendingCommandRecovery } from "../command-recovery/pending-command.ts";
 import { operatorOwnerOrigins } from "../session/operator-topology.ts";
 
-type StorageAccess = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 type Attempt<C> = Readonly<{ id: string; change: Readonly<C> }>;
 type Outcome<R> = { status: "confirmed"; receipt: R } | { status: "rejected" | "denied" | "conflict" | "unknown" };
 
@@ -26,22 +25,8 @@ function catalogCommands<C, R>(actor: string, key: string, prepare: (id: string,
     if (!command) throw new Error("INVALID_CATALOG_COMMAND");
     return Object.freeze({ id, change: Object.freeze(command) });
   }
-  function read(storage: StorageAccess): Attempt<C> | null {
-    const raw = storage.getItem(key);
-    return raw === null ? null : attemptFrom(parseJSONDocument(raw, "integer"));
-  }
-  function retain(storage: StorageAccess, input: Attempt<C>): Attempt<C> {
-    const attempt = attemptFrom(input);
-    const previous = read(storage);
-    if (previous && JSON.stringify(previous) !== JSON.stringify(attempt)) throw new Error("CATALOG_ATTEMPT_PENDING");
-    storage.setItem(key, JSON.stringify(attempt));
-    return attempt;
-  }
-  function clear(storage: StorageAccess, input: Attempt<C>) {
-    const previous = read(storage);
-    if (!previous || JSON.stringify(previous) !== JSON.stringify(attemptFrom(input))) throw new Error("CATALOG_ATTEMPT_CHANGED");
-    storage.removeItem(key);
-  }
+  const recovery = createPendingCommandRecovery(key, attemptFrom);
+
   async function reconcile(input: Attempt<C>, signal: AbortSignal): Promise<Outcome<R>> {
     try {
       const attempt = attemptFrom(input);
@@ -60,7 +45,7 @@ function catalogCommands<C, R>(actor: string, key: string, prepare: (id: string,
     }
     return { status: "unknown" };
   }
-  return { read, retain, clear, reconcile };
+  return { ...recovery, reconcile };
 }
 
 export function categoryCommands(session: BrowserIdentitySession, vertical: string) {

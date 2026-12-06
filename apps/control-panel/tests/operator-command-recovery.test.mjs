@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { categoryCommands, verticalCommands } from "../src/features/catalog/catalog-command.ts";
-import { clearPendingCityPolicy, readPendingCityPolicy, savePendingCityPolicy } from "../src/features/policies/city-policy-command.ts";
-import { clearPendingDeliveryPolicy, readPendingDeliveryPolicy, savePendingDeliveryPolicy } from "../src/features/policies/delivery-policy-command.ts";
-import { clearPendingFulfillment, readPendingFulfillment, savePendingFulfillment } from "../src/features/policies/fulfillment-policy-command.ts";
-import { clearPendingRegistrationPolicy, readPendingRegistrationPolicy, savePendingRegistrationPolicy } from "../src/features/policies/store-registration-command.ts";
+import { cityPolicyRecovery } from "../src/features/policies/city-policy-command.ts";
+import { deliveryPolicyRecovery } from "../src/features/policies/delivery-policy-command.ts";
+import { fulfillmentPolicyRecovery } from "../src/features/policies/fulfillment-policy-command.ts";
+import { registrationPolicyRecovery } from "../src/features/policies/store-registration-command.ts";
 
 import { session } from "./operator-browser-fixture.mjs";
 
@@ -12,28 +12,12 @@ const actor = "operator-a", city = "sanaa", relation = "DIRECT";
 const base = { operationId: "fixture-op-001", expectedVersion: 1, reason: "Reviewed policy" };
 const delivery = { ...base, radiusMetres: 10000, distanceBands: [{ upToMeters: 5000, ratePerKmMinor: 100 }, { upToMeters: null, ratePerKmMinor: 200 }] };
 const cases = [
-  ["delivery policy", {
-    read: s => readPendingDeliveryPolicy(s, city, actor),
-    retain: (s, v) => savePendingDeliveryPolicy(s, city, actor, v),
-    clear: (s, v) => clearPendingDeliveryPolicy(s, city, actor, v),
-  }, delivery],
+  ["delivery policy", deliveryPolicyRecovery(city, actor), delivery],
   ["catalog category", categoryCommands(session(actor), "food"), { id: "root", change: { ...base, parentId: null, name: "تصنيف", active: true } }],
   ["catalog vertical", verticalCommands(session(actor)), { id: "food", change: { ...base, active: true } }],
-  ["operational policy", {
-    read: s => readPendingCityPolicy(s, actor),
-    retain: (s, v) => savePendingCityPolicy(s, actor, v),
-    clear: (s, v) => clearPendingCityPolicy(s, actor, v),
-  }, { cityId: city, change: { ...base, maxPauseSeconds: 600, maxPreparationMinutes: 20 } }],
-  ["fulfillment policy", {
-    read: s => readPendingFulfillment(s, city, relation, actor),
-    retain: (s, v) => savePendingFulfillment(s, city, relation, actor, v),
-    clear: (s, v) => clearPendingFulfillment(s, city, relation, actor, v),
-  }, { ...base, allowedModes: ["CUSTOMER_PICKUP"] }],
-  ["registration policy", {
-    read: s => readPendingRegistrationPolicy(s, actor),
-    retain: (s, v) => savePendingRegistrationPolicy(s, actor, v),
-    clear: (s, v) => clearPendingRegistrationPolicy(s, actor, v),
-  }, { cityId: city, relation, change: { ...base, enabled: true, termsVersion: "terms-v1", termsText: "Merchant consent" } }],
+  ["operational policy", cityPolicyRecovery(actor), { cityId: city, change: { ...base, maxPauseSeconds: 600, maxPreparationMinutes: 20 } }],
+  ["fulfillment policy", fulfillmentPolicyRecovery(city, relation, actor), { ...base, allowedModes: ["CUSTOMER_PICKUP"] }],
+  ["registration policy", registrationPolicyRecovery(actor), { cityId: city, relation, change: { ...base, enabled: true, termsVersion: "terms-v1", termsText: "Merchant consent" } }],
 ];
 
 for (const [name, commands, input] of cases) {
@@ -78,23 +62,66 @@ test("delivery recovery never overwrites or clears another command and retains s
     setItem: (k, v) => { effects.push("write"); data.set(k, v); },
     removeItem: k => { effects.push("remove"); data.delete(k); },
   };
-  const original = savePendingDeliveryPolicy(storage, city, actor, delivery);
+  const original = deliveryPolicyRecovery(city, actor).retain(storage, delivery);
   assert.deepEqual(original, delivery);
   assert.deepEqual([...data.keys()], ["bthwani:delivery-policy:pending:operator-a:sanaa"]);
-  assert.equal(readPendingDeliveryPolicy(storage, "aden", actor), null);
-  assert.equal(readPendingDeliveryPolicy(storage, city, "operator-b"), null);
+  assert.equal(deliveryPolicyRecovery("aden", actor).read(storage), null);
+  assert.equal(deliveryPolicyRecovery(city, "operator-b").read(storage), null);
   const other = { ...delivery, operationId: "fixture-op-002" };
   effects.length = 0;
-  assert.throws(() => savePendingDeliveryPolicy(storage, city, actor, other));
-  assert.throws(() => clearPendingDeliveryPolicy(storage, city, actor, other));
+  assert.throws(() => deliveryPolicyRecovery(city, actor).retain(storage, other));
+  assert.throws(() => deliveryPolicyRecovery(city, actor).clear(storage, other));
   assert.deepEqual(effects, []);
-  assert.deepEqual(readPendingDeliveryPolicy(storage, city, actor), original);
+  assert.deepEqual(deliveryPolicyRecovery(city, actor).read(storage), original);
   const key = [...data.keys()][0];
   const ambiguous = data.get(key).replace('"ratePerKmMinor":100', '"ratePerKmMinor":1,"ratePerKmMinor":100');
   data.set(key, ambiguous);
-  assert.throws(() => readPendingDeliveryPolicy(storage, city, actor));
-  assert.throws(() => savePendingDeliveryPolicy(storage, city, actor, original));
-  assert.throws(() => clearPendingDeliveryPolicy(storage, city, actor, original));
+  assert.throws(() => deliveryPolicyRecovery(city, actor).read(storage));
+  assert.throws(() => deliveryPolicyRecovery(city, actor).retain(storage, original));
+  assert.throws(() => deliveryPolicyRecovery(city, actor).clear(storage, original));
   assert.deepEqual(effects, []);
   assert.equal(data.get(key), ambiguous);
 });
+
+const originalKeys = [
+  "bthwani:delivery-policy:pending:operator-a:sanaa",
+  'bthwani:catalog-category:pending:["operator-a","food"]',
+  'bthwani:catalog-vertical:pending:["operator-a"]',
+  "bthwani:city-operational-policy:pending:operator-a",
+  'bthwani:city-fulfillment-policy:pending:["operator-a","sanaa","DIRECT"]',
+  "bthwani:store-registration-policy:pending:operator-a",
+];
+
+for (const [index, [name, commands, original]] of cases.entries()) {
+  test(name + " preserves the original namespace and captures before synchronous storage callbacks", () => {
+    const key = originalKeys[index], data = new Map(), draft = structuredClone(original);
+    const command = draft.change ?? draft;
+    let mutate = true, writes = 0, removals = 0;
+    const storage = {
+      getItem: k => {
+        if (mutate) command.reason = "Changed during storage read";
+        return data.get(k) ?? null;
+      },
+      setItem: (k, value) => { writes++; data.set(k, value); },
+      removeItem: k => { removals++; data.delete(k); },
+    };
+    const retained = commands.retain(storage, draft);
+    assert.deepEqual(retained, original);
+    assert.deepEqual([...data.keys()], [key]);
+    assert.equal(writes, 1);
+    assert.deepEqual(commands.read(storage), original);
+    assert.throws(() => commands.clear(storage, draft), /PENDING_COMMAND_CHANGED/);
+    assert.throws(() => commands.retain(storage, draft), /PENDING_COMMAND_EXISTS/);
+    assert.equal(writes, 1);
+    assert.equal(removals, 0);
+    command.reason = (original.change ?? original).reason;
+    commands.clear(storage, draft);
+    assert.equal(removals, 1);
+    assert.equal(data.has(key), false);
+    mutate = false;
+    data.set(key, JSON.stringify(original));
+    assert.deepEqual(commands.read(storage), original);
+    assert.throws(() => commands.clear({ ...storage, removeItem: () => { throw Error("Storage unavailable"); } }, original), /Storage unavailable/);
+    assert.deepEqual(commands.read(storage), original);
+  });
+}
