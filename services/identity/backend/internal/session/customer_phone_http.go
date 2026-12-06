@@ -97,7 +97,7 @@ func (h *customerPhoneHandler) admitBrowser(w http.ResponseWriter, r *http.Reque
 	target := r.URL.EscapedPath()
 	if len(r.Header.Values("Authorization")) != 0 || len(r.Header.Values("Cookie")) != 0 ||
 		len(r.Header.Values("Access-Control-Request-Private-Network")) != 0 ||
-		r.URL.RawPath != "" {
+		!canonicalRequestPath(r) {
 		return deny()
 	}
 	if len(origin) == 0 {

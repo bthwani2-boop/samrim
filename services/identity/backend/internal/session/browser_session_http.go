@@ -157,7 +157,7 @@ func (h *browserSessionHTTP) admit(w http.ResponseWriter, r *http.Request) (brow
 	}
 	origin := r.Header.Values("Origin")
 	if len(origin) != 1 || r.Host != h.host || r.TLS != nil ||
-		r.URL.RawPath != "" || !admitsRequestEnvelope(r) || browserMethods(r.URL.Path) == "" {
+		!admitsRequestEnvelope(r) || browserMethods(r.URL.Path) == "" {
 		return deny()
 	}
 	scope, allowed := h.scopes[origin[0]]

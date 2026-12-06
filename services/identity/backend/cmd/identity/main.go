@@ -248,7 +248,7 @@ func runIdentity(verifyOnly bool) error {
 	verifier := session.NewHandler(session.NewVerifier(reader))
 	routes.Handle("/", verifier)
 	server := &http.Server{
-		Addr: address, Handler: routes,
+		Addr: address, Handler: session.AdmitRequestTargets(routes),
 		ReadHeaderTimeout: 4 * time.Second, ReadTimeout: 6 * time.Second, WriteTimeout: 6 * time.Second,
 		IdleTimeout: 20 * time.Second, MaxHeaderBytes: 8192,
 	}
@@ -272,14 +272,14 @@ func runIdentity(verifyOnly bool) error {
 	return serveIdentityListeners(lifetime, endpoints, 8*time.Second)
 }
 
-func isolatedVerifierRoutes(verifier, browserSession http.Handler) *http.ServeMux {
+func isolatedVerifierRoutes(verifier, browserSession http.Handler) http.Handler {
 	routes := http.NewServeMux()
 	routes.Handle("GET /v1/sessions/current", verifier)
 	routes.Handle("GET /v1/operators/me/permissions/{permission}", verifier)
 	if browserSession != nil {
 		routes.Handle("GET "+session.OwnerGrantReadPath, browserSession)
 	}
-	return routes
+	return session.AdmitRequestTargets(routes)
 }
 
 type identityListener struct {
