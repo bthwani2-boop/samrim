@@ -1,7 +1,7 @@
 import { type CaptainStanding, captainStandingFrom } from "@bthwani/dsh";
-import { identitySessionExpiryMilliseconds, IdentityClientError, isIdentitySessionContextChanged } from "@bthwani/identity";
+import { IdentityClientError, identitySessionExpiryMilliseconds, isIdentitySessionContextChanged } from "@bthwani/identity";
 import { createCaptainAccessLifetime } from "./access-lifetime.ts";
-import { type CaptainAdmissionPort, type CaptainFamily, captainFamily } from "./admission-contract.ts";
+import type { CaptainAdmissionPort } from "./admission-contract.ts";
 import { type CaptainSessionView, hasActiveCaptainSession } from "./captain-session.ts";
 
 type Verified = Readonly<{ kind: "allowed"; session: CaptainSessionView; familyId?: string; standing: CaptainStanding; expiresAt: number }>;
@@ -20,7 +20,7 @@ export function createCaptainProtectedAccess(port: Port) {
   let snapshot: CaptainRouteAccess = initial;
   const listeners = new Set<() => void>();
   let pending: Readonly<{ actorId: string; familyId?: string }> | undefined;
-  let bound: CaptainFamily | undefined;
+  let bound: Readonly<{ actorId: string; familyId: string | undefined }> | undefined;
   const lifetime = createCaptainAccessLifetime(() => {
     bound = undefined;
     publish(initial);
@@ -57,7 +57,8 @@ export function createCaptainProtectedAccess(port: Port) {
         }
       },
       async task(signal) {
-        const result = expected ? await port.read(signal, expected) : await port.read(signal);
+        const family = expected?.familyId === undefined ? undefined : { actorId: expected.actorId, familyId: expected.familyId };
+        const result = family ? await port.read(signal, family) : await port.read(signal);
         signal.throwIfAborted();
         const session = result.session;
         if (expected && (session?.actorId !== expected.actorId || result.familyId !== expected.familyId)) return null;
@@ -80,7 +81,7 @@ export function createCaptainProtectedAccess(port: Port) {
           denied();
           return;
         }
-        bound = captainFamily(grant.session, grant.familyId);
+        bound = Object.freeze({ actorId: grant.session.actorId, familyId: grant.familyId });
         lifetime.scheduleExpiry(visit, grant.expiresAt, () => {
           if (snapshot !== grant) return;
           publish(initial);

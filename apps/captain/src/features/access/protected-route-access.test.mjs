@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { IdentityClientError } from "@bthwani/identity";
 import { bindRouteFocus } from "@bthwani/device-readiness/route-foreground";
+import { IdentityClientError } from "@bthwani/identity";
 import { createCaptainProtectedAccess } from "./protected-route-access.ts";
 
 const now = Date.parse("2026-12-01T00:00:00Z");
@@ -85,9 +85,14 @@ test("polling keeps a current grant only until expiry; a stalled read releases o
   h.owner.retry(unavailable);
   h.reads[2].resolve(admitted("captain-b", 2, 100_000));
   await settle();
-  assert.equal(h.owner.getSnapshot().session.actorId, "captain-b");
+  assert.equal(h.owner.getSnapshot().kind, "denied");
   h.owner.signOut(initial);
   assert.equal(h.leaves.length, 0);
+  h.emit("blur");
+  h.emit("focus");
+  h.reads[3].resolve(admitted("captain-b", 2, 100_000));
+  await settle();
+  assert.equal(h.owner.getSnapshot().session.actorId, "captain-b");
 });
 
 test("denied or inconsistent owner results cannot mount a workspace", async t => {
@@ -286,4 +291,31 @@ test("interrupted browser logout retries only the initiating family, including a
   leaves[1].reject(new IdentityClientError(409, "SESSION_CONTEXT_CHANGED"));
   await settle();
   assert.equal(owner.getSnapshot().kind, "denied");
+});
+
+test("native protected visit rejects replacement actor and platform family on ordinary polling", async t => {
+  const h = harness(t);
+  h.reads[0].resolve(admitted());
+  await settle();
+  const first = h.owner.getSnapshot();
+  assert.equal(first.session.actorId, "captain-a");
+  t.mock.timers.tick(30_000);
+  h.reads[1].resolve(admitted("captain-a", 2, 120_000));
+  await settle();
+  assert.equal(h.owner.getSnapshot().standing.version, 2);
+  t.mock.timers.tick(30_000);
+  h.reads[2].resolve(admitted("captain-b", 1, 120_000));
+  await settle();
+  assert.equal(h.owner.getSnapshot().kind, "denied");
+  h.owner.signOut(first);
+  assert.equal(h.leaves.length, 0);
+  h.emit("blur");
+  h.emit("focus");
+  h.reads[3].resolve(admitted("captain-b", 1, 120_000));
+  await settle();
+  assert.equal(h.owner.getSnapshot().session.actorId, "captain-b");
+  t.mock.timers.tick(30_000);
+  h.reads[4].resolve({ ...admitted("captain-b", 1, 180_000), familyId: "12345678-1234-4234-8234-123456789abc" });
+  await settle();
+  assert.equal(h.owner.getSnapshot().kind, "denied");
 });
