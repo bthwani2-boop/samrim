@@ -36,7 +36,7 @@ async function load({ actorId }: Readonly<{ actorId: string }>, browserAccess: B
           <p>معرّف المشغّل <bdi>{actorId}</bdi></p>
           <OperatorPermissionSummary permissions={review.permissions} />
           {actorId !== review.originalActorId && (
-            <OperatorPermissionForm session={browserAccess.session} actorId={actorId} originalActorId={review.originalActorId}
+            <OperatorPermissionForm key={JSON.stringify([browserAccess.session.actorId, browserAccess.session.familyId, actorId])} session={browserAccess.session} actorId={actorId} originalActorId={review.originalActorId}
               permissions={review.permissions} />
           )}
         </>

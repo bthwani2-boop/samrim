@@ -290,6 +290,11 @@ test("Operator authority review and session settlement remain bound to the admit
     await form.locator(".ant-alert-warning").waitFor();
     assert.equal(writes.length,1);
     assert.ok(await page.locator("#operator-permission-change-reason").isDisabled());
+    await page.reload();
+    await form.locator(".ant-alert-warning").waitFor();
+    assert.ok(await page.locator("#operator-permission-change-reason").isDisabled());
+    assert.equal(await page.locator("#operator-permission-change-reason").inputValue(), "Reviewed synthetic permission");
+    assert.equal(writes.length,1);
     await form.locator('button[type="submit"]').click();
     await eventually(()=>writes.length===2,"permission replay missing");
     await eventually(()=>reviews.filter(x=>x===target).length>=5,"permission readback missing");

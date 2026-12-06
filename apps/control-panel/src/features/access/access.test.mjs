@@ -8,6 +8,33 @@ import {
 import {
   canEnterOperatorWorkspace, operatorPermissionLabels, visibleWorkspaceEntries,
 } from "../session/operator-permissions.ts";
+import { operatorPermissionRecovery } from "./operator-permission-recovery.ts";
+
+test("permission recovery preserves exact original command across reload and refuses foreign or invalid generations", () => {
+  const values = new Map();
+  const storage = {
+    getItem: key => values.get(key) ?? null,
+    setItem: (key, value) => values.set(key, value),
+    removeItem: key => values.delete(key),
+  };
+  const attempt = { permission: "operations", state: "ACTIVE", expectedVersion: 0, operationId: "operation-0001", reason: "Reviewed synthetic permission" };
+  const open = () => operatorPermissionRecovery("operator-original", "operator-target");
+  assert.deepEqual(open().retain(storage, attempt), attempt);
+  assert.deepEqual(open().read(storage), attempt);
+  assert.equal(operatorPermissionRecovery("operator-other", "operator-target").read(storage), null);
+  assert.equal(operatorPermissionRecovery("operator-original", "operator-other").read(storage), null);
+  assert.throws(() => open().retain(storage, { ...attempt, operationId: "operation-0002" }));
+  assert.throws(() => open().clear(storage, { ...attempt, permission: "finance" }));
+  assert.deepEqual(open().read(storage), attempt);
+  assert.throws(() => open().clear({ ...storage, removeItem() {} }, attempt), /UNCONFIRMED/);
+  open().clear(storage, attempt);
+  assert.equal(open().read(storage), null);
+  assert.throws(() => open().retain({ ...storage, setItem() {} }, attempt), /UNCONFIRMED/);
+  for (const invalid of [{ ...attempt, permission: "invalid" }, { ...attempt, expectedVersion: -1 }, { ...attempt, reason: "short" }, { ...attempt, extra: true }]) {
+    assert.throws(() => open().retain(storage, invalid));
+  }
+  assert.throws(() => operatorPermissionRecovery("operator-original", "operator-original"));
+});
 
 // Independent expected projection; the actual server authorization is separate.
 const routesByGrant = {
