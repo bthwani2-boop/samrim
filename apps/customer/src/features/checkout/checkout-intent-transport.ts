@@ -8,20 +8,17 @@ export const { recordCheckoutIntent, readCheckoutIntent, listCheckoutIntents } =
   const origin = customerOwnerConfiguration.nativeDshOrigin;
   if (!origin) return { kind: "unavailable" };
   const verified = await withVerifiedNativeCustomerRead(signal, async bearer => {
-    try {
-      signal.throwIfAborted();
-      if (directory) {
-        const page = await listCurrentCustomerCheckoutIntents(origin, bearer, actor, store, directory.after, signal);
-        return { actorId: page.actorId, outcome: { kind: "directory", page } as const };
-      }
-      if (input !== undefined) dispatch();
-      const receipt = input === undefined
-        ? await readCurrentCustomerCheckoutIntent(origin, bearer, actor, store, operation, signal)
-        : await recordCurrentCustomerCheckoutIntent(origin, bearer, actor, store, operation, input, signal);
-      return { actorId: receipt.actorId, outcome: { kind: "recorded", receipt } as const };
-    } catch (error) {
-      return { actorId: actor, outcome: intentFailure(error) };
+    signal.throwIfAborted();
+    if (directory) {
+      const page = await listCurrentCustomerCheckoutIntents(origin, bearer, actor, store, directory.after, signal);
+      return { actorId: page.actorId, outcome: { kind: "directory", page } as const };
     }
+    if (input !== undefined) dispatch();
+    const receipt = input === undefined
+      ? await readCurrentCustomerCheckoutIntent(origin, bearer, actor, store, operation, signal)
+      : await recordCurrentCustomerCheckoutIntent(origin, bearer, actor, store, operation, input, signal);
+    return { actorId: receipt.actorId, outcome: { kind: "recorded", receipt } as const };
   }, actor);
+  if (verified.kind === "settled-error") return { outcome: intentFailure(verified.error), expiresAt: verified.expiresAt };
   return verified.kind === "ready" ? { outcome: verified.value.outcome, expiresAt: verified.expiresAt } : verified;
 });

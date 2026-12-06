@@ -14,19 +14,17 @@ async function execute<T>(actor: string, signal: AbortSignal,
   const target = customerOwnerConfiguration.nativeDshOrigin;
   if (target === null) throw new DshCartError(503, "OWNER_UNAVAILABLE");
   const result = await withVerifiedNativeCustomerRead(signal, async bearer => {
-    try {
-      const value = await operation(target, bearer);
-      return { actorId: actorOf(value), value, error: null } as const;
-    } catch (error) { return { actorId: actor, value: null, error } as const; }
+    const value = await operation(target, bearer);
+    return { actorId: actorOf(value), value };
   }, actor);
   if (result.kind === "signed-out") throw new IdentityClientError(401, "UNAUTHORIZED");
-  if (result.kind !== "ready") throw new DshCartError(503, "OWNER_UNAVAILABLE");
   signal.throwIfAborted();
-  if (result.value.value === null) {
-    const error = result.value.error;
+  if (result.kind === "settled-error") {
+    const error = result.error;
     if (error instanceof DshCartError) throw new DshCartError(error.status, error.code, result.expiresAt);
     throw error;
   }
+  if (result.kind !== "ready") throw new DshCartError(503, "OWNER_UNAVAILABLE");
   return { value: result.value.value, expiresAt: result.expiresAt };
 }
 

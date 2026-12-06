@@ -70,14 +70,7 @@ export function createNativeCartDirectoryTransport(binding: NativeOwnerDependenc
     if (origin === null) throw unavailable();
     const result = await withRead(signal, async bearer => {
       ensureCurrent();
-      try {
-        const value = await listCurrentCustomerCarts(origin, bearer, before.actorId, after, signal);
-        ensureCurrent();
-        return value;
-      } catch {
-        ensureCurrent();
-        throw unavailable();
-      }
+      return listCurrentCustomerCarts(origin, bearer, before.actorId, after, signal);
     }, before.actorId);
     ensureCurrent();
     if (result.kind === "signed-out") throw denied();

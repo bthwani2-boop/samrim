@@ -7,14 +7,12 @@ export const exchangeCheckoutComposition = createCompositionExchange(async (acto
   if (familyId !== undefined) return { kind: "signed-out" };
   const origin = customerOwnerConfiguration.nativeDshOrigin;
   if (!origin) return { kind: "unavailable" };
-  const verified = await withVerifiedNativeCustomerRead(signal, async bearer => {
+  const verified = await withVerifiedNativeCustomerRead(signal, bearer => {
     signal.throwIfAborted();
     if (children) dispatch();
-    try {
-      const receipt = children ? await recordCurrentCustomerCheckoutComposition(origin, bearer, actor, operation, children, signal)
-        : await readCurrentCustomerCheckoutComposition(origin, bearer, actor, operation, signal);
-      return { actorId: actor, outcome: { kind: "recorded", receipt } as const };
-    } catch (error) { return { actorId: actor, outcome: compositionOwnerFailure(error) }; }
+    return children ? recordCurrentCustomerCheckoutComposition(origin, bearer, actor, operation, children, signal)
+      : readCurrentCustomerCheckoutComposition(origin, bearer, actor, operation, signal);
   }, actor);
-  return verified.kind === "ready" ? { outcome: verified.value.outcome, expiresAt: verified.expiresAt } : verified;
+  if (verified.kind === "settled-error") return { outcome: compositionOwnerFailure(verified.error), expiresAt: verified.expiresAt };
+  return verified.kind === "ready" ? { outcome: { kind: "recorded", receipt: verified.value }, expiresAt: verified.expiresAt } : verified;
 });

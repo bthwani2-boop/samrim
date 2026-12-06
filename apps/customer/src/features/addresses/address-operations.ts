@@ -57,29 +57,22 @@ export function createNativeAddressTransport(binding: NativeBinding) {
     return runAddressOperation(signal, kind, async (lifetime, dispatch, now, constrain) => {
       if (origin === null) throw addressUnavailable();
       const before = await readNativeCustomerAdmission(readAdmission, lifetime, expected, now);
-      // Keep the callback's outcome within the original Identity settlement.
-      const result = await withRead(lifetime, async bearer => {
+      const result = await withRead(lifetime, bearer => {
         if (before.expiresAt <= now()) throw addressDenied();
         dispatch();
-        try {
-          const value = await operation(origin, bearer, before.session.actorId, lifetime);
-          return { actorId: value.actorId, value, error: null } as const;
-        } catch (error) {
-          return { actorId: before.session.actorId, value: null, error } as const;
-        }
+        return operation(origin, bearer, before.session.actorId, lifetime);
       }, before.session.actorId);
       lifetime.throwIfAborted();
-      if (result.kind !== "ready") throw result.kind === "signed-out" ? addressDenied() : addressUnavailable();
+      if (result.kind !== "ready" && result.kind !== "settled-error") throw result.kind === "signed-out" ? addressDenied() : addressUnavailable();
       const expiresAt = Math.min(before.expiresAt, result.expiresAt);
       if (!Number.isFinite(expiresAt) || expiresAt <= now()) throw addressDenied();
-      if (result.value.actorId !== before.session.actorId) throw addressUnavailable();
       constrain(expiresAt);
-      if (result.value.value === null) {
-        const error = result.value.error;
-        if (definitiveAddressRejection(error, kind)) throw new DshPublicError(error.status, error.code, expiresAt);
+      if (result.kind === "settled-error") {
+        if (definitiveAddressRejection(result.error, kind)) throw new DshPublicError(result.error.status, result.error.code, expiresAt);
         throw addressUnavailable();
       }
-      return { value: result.value.value, expiresAt };
+      if (result.value.actorId !== before.session.actorId) throw addressUnavailable();
+      return { value: result.value, expiresAt };
     });
   }
 

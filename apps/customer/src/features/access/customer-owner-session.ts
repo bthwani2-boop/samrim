@@ -86,7 +86,7 @@ export function createNativeCustomerOwner(dependencies: NativeOwnerDependencies)
       const { session: before, expiresAt: initialExpiry } = await readNativeCustomerAdmission(dependencies.readAdmission, lifetime, expected, now);
       const result = await dependencies.withRead(lifetime, bearer => {
         dispatch(initialExpiry);
-        return operation(origin, bearer, before.actorId, lifetime).catch(() => { throw unavailable(); });
+        return operation(origin, bearer, before.actorId, lifetime);
       }, before.actorId);
       lifetime.throwIfAborted();
       if (result.kind !== "ready") throw result.kind === "signed-out" ? denied() : unavailable();

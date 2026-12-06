@@ -483,7 +483,10 @@ test("native owner failure is retained only after current Identity readback", as
   const failure = new Error("synthetic owner denial or unknown operation outcome");
   const count = () => f.calls.filter(call => call.path === ops.getVerifiedIdentitySession.path && call.method === "GET").length;
   const before = count();
-  await assert.rejects(native.withRead(signal(), async () => { throw failure; }, actor), error => error === failure);
+  const refusal = await native.withRead(signal(), async () => { f.short(); throw failure; }, actor);
+  assert.equal(refusal.kind, "settled-error");
+  assert.equal(refusal.error, failure);
+  assert.ok(refusal.expiresAt > Date.now() && refusal.expiresAt <= Date.now() + 60000);
   assert.ok(count() >= before + 2);
   assert.equal((await native.withRead(signal(), async () => ({ actorId: actor }), actor)).kind, "ready");
   assert.deepEqual(await native.withRead(signal(), async () => ({ actorId: "other" }), actor), { kind: "unavailable" });

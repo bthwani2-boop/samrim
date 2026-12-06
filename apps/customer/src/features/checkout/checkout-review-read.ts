@@ -48,19 +48,15 @@ export function createNativeCheckoutReview(origin: string | null, withRead: Retu
     return runCheckoutReview(actor, store, input, signal, async (submitted, lifetime) => {
       if (familyId !== undefined) return { kind: "signed-out" };
       if (!origin) return { kind: "unavailable" };
-      const result = await withRead(lifetime, async bearer => {
-        // Preserve the Identity readback even if the commerce exchange fails.
-        try {
-          const review = await reviewCurrentCustomerCheckout(origin, bearer, actor, store, submitted, lifetime);
-          return { actorId: review.actorId, outcome: { kind: "ready", review } as CheckoutReviewOwnerOutcome };
-        } catch (error) {
-          return { actorId: actor, outcome: checkoutReviewFailure(error) };
-        }
-      }, actor);
+      const result = await withRead(lifetime, bearer =>
+        reviewCurrentCustomerCheckout(origin, bearer, actor, store, submitted, lifetime), actor);
       lifetime.throwIfAborted();
+      if (result.kind === "settled-error") {
+        const outcome = checkoutReviewFailure(result.error);
+        return outcome.kind === "unavailable" ? outcome : { ...outcome, expiresAt: result.expiresAt };
+      }
       if (result.kind !== "ready") return result;
-      const outcome = result.value.outcome;
-      return outcome.kind === "unavailable" ? outcome : { ...outcome, expiresAt: result.expiresAt };
+      return { kind: "ready", review: result.value, expiresAt: result.expiresAt };
     });
   }
 }

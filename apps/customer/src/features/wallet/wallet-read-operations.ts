@@ -37,6 +37,7 @@ export function createNativeWalletReaders(origin: string | null, withRead: Nativ
         return read(origin, bearer, signal, actorId);
       }, expectedActorId);
       check();
+      if (result.kind === "settled-error") return { kind: "unavailable" };
       if (result.kind === "ready" && expectedActorId !== undefined && result.value.actorId !== expectedActorId) {
         return { kind: "unavailable" };
       }

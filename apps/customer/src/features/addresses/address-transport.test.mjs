@@ -170,8 +170,9 @@ test("native missing address retains the original settled expiry, never a fresh 
     origin: "http://127.0.0.1:3212",
     readAdmission: async () => { reads++; return { enabled: true, session: { ...session(), sessionExpiresAt: new Date(before).toISOString() } }; },
     withRead: async (_signal, read) => {
-      const value = await read(Buffer.alloc(32, 14).toString("base64url"), actor);
-      return { kind: "ready", value, expiresAt: settled };
+      try {
+        return { kind: "ready", value: await read(Buffer.alloc(32, 14).toString("base64url"), actor), expiresAt: settled };
+      } catch (error) { return { kind: "settled-error", error, expiresAt: settled }; }
     },
   });
   // The native SDK request rejects through the real HTTP parser.

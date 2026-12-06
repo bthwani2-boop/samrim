@@ -136,10 +136,12 @@ test("native review obtains the DSH result through the initiating native Identit
   const read=createNativeCheckoutReview(origin,async (lifetime,exchange,expected)=>{
     assert.equal(expected,actorId);
     admissions++;
-    const value=await exchange(token,actorId);
+    let outcome;
+    try { outcome={kind:"ready",value:await exchange(token,actorId),expiresAt}; }
+    catch(error) { outcome={kind:"settled-error",error,expiresAt}; }
     lifetime.throwIfAborted();
     settlements++;
-    return settled ? {kind:"ready",value,expiresAt} : {kind:"signed-out"};
+    return settled ? outcome : {kind:"signed-out"};
   });
   const fetch=t.mock.method(globalThis,"fetch",async (url,init)=>{
     assert.equal(String(url),origin+"/v1/carts/"+storeId+"/checkout-review");
