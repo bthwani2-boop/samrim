@@ -41,57 +41,78 @@ function literal(node) {
 
 const traverse = babelTraverse.default;
 const processModules = new Set(["node:process", "process"]);
-const moduleHosts = new Set(["require", "module", "process"]);
-const globalHosts = new Set(["global", "globalThis"]);
-const memberTypes = new Set(["MemberExpression", "OptionalMemberExpression"]);
-const callTypes = new Set(["CallExpression", "OptionalCallExpression"]);
-const processAuthority = new Set(["default", "getBuiltinModule", "mainModule"]);
-
+const globals = new Set(["global", "globalThis"]);
+const loaderHosts = new Set(["require", "module", "process"]);
+const processData = new Set(["argv", "env", "execPath"]);
+const metaData = new Set(["url", "dirname", "filename", "main"]);
+const fixtureGlobals = new Set(["document", "fetch", "location", "navigator", "window"]);
+const members = new Set(["MemberExpression", "OptionalMemberExpression"]);
+const calls = new Set(["CallExpression", "OptionalCallExpression"]);
 function memberName(node) {
   return node.computed ? literal(node.property) : node.property.name;
 }
-
 function identifierName(node) {
   return node.name ?? node.value;
 }
-
-function globalName(path, names) {
-  return path.isIdentifier() && names.has(path.node.name) && !path.scope.getBinding(path.node.name);
+function unbound(path, name) {
+  return path.isIdentifier({ name }) && !path.scope.getBinding(name);
 }
 
-function processBinding(path) {
-  const binding = path.scope.getBinding(path.node.name)?.path;
-  if (!binding?.parent?.source || !processModules.has(binding.parent.source.value)) return false;
-  return binding.isImportDefaultSpecifier() || binding.isImportNamespaceSpecifier() ||
-    (binding.isImportSpecifier() && identifierName(binding.node.imported) === "default");
-}
-
-function host(path) {
+// Native loader authority retains lexical provenance, including nested global
+// member access. A local variable with the same name is not a loader host.
+function authority(path) {
   const node = path.node;
-  if (globalName(path, moduleHosts)) return node.name;
-  if (path.isIdentifier() && processBinding(path)) return "process";
+  if (path.isIdentifier()) {
+    const binding = path.scope.getBinding(node.name)?.path;
+    if (!binding) {
+      if (globals.has(node.name)) return "global";
+      if (loaderHosts.has(node.name)) return node.name;
+    }
+    if (processModules.has(binding?.parent?.source?.value) &&
+        (binding.isImportDefaultSpecifier() || binding.isImportNamespaceSpecifier() ||
+          (binding.isImportSpecifier() && identifierName(binding.node.imported) === "default"))) return "process";
+  }
   if (path.isMetaProperty() && node.meta.name === "import" && node.property.name === "meta") return "import.meta";
-  if (memberTypes.has(node.type) && globalName(path.get("object"), globalHosts)) {
+  if (members.has(node.type) && authority(path.get("object")) === "global") {
     const name = memberName(node);
-    if (moduleHosts.has(name)) return name;
+    if (globals.has(name)) return "global";
+    if (loaderHosts.has(name)) return name;
   }
   return null;
 }
 
-// A process namespace carries native module-loading authority. Track it via
-// lexical imports rather than permit opaque CommonJS/dynamic acquisition or
-// forwarding it to another module. Ordinary named process data stays legal.
 function processReferenceAllowed(at) {
   if (at.type === "TSImportType") return true;
   if (at.type === "ImportDeclaration") return at.specifiers.every(s =>
-    s.type !== "ImportSpecifier" || identifierName(s.imported) === "default" ||
-      !processAuthority.has(identifierName(s.imported)));
+    s.type !== "ImportSpecifier" || identifierName(s.imported) === "default" || processData.has(identifierName(s.imported)));
   if (at.type === "ExportNamedDeclaration") return at.specifiers.every(s =>
-    s.type === "ExportSpecifier" && !processAuthority.has(identifierName(s.local)));
+    s.type === "ExportSpecifier" && processData.has(identifierName(s.local)));
   return false;
 }
+function processDestructure(path) {
+  const parent = path.parent;
+  const pattern = parent.type === "VariableDeclarator" && parent.init === path.node ? parent.id :
+    parent.type === "AssignmentExpression" && parent.operator === "=" && parent.right === path.node ? parent.left : null;
+  return pattern?.type === "ObjectPattern" && pattern.properties.every(p =>
+    p.type === "ObjectProperty" && processData.has(p.computed ? literal(p.key) : identifierName(p.key)));
+}
 
-export function moduleReferences(source, filename) {
+// Existing native browser test fixtures may read, replace and restore specific
+// properties, never acquire or transfer an opaque global namespace.
+function fixtureGlobalUse(path) {
+  const parent = path.parent;
+  if (!calls.has(parent.type) || parent.arguments[0] !== path.node || !fixtureGlobals.has(literal(parent.arguments[1]))) return false;
+  const callee = path.parentPath.get("callee");
+  if (!members.has(callee.node.type)) return false;
+  const receiver = callee.get("object");
+  const name = memberName(callee.node);
+  if (unbound(receiver, "Object")) return name === "defineProperty" || name === "getOwnPropertyDescriptor";
+  if (unbound(receiver, "Reflect")) return name === "deleteProperty";
+  return name === "method" && members.has(receiver.node.type) && memberName(receiver.node) === "mock" &&
+    receiver.get("object").isIdentifier() && !!receiver.get("object").scope.getBinding(receiver.node.object.name);
+}
+
+export function moduleReferences(source, filename, testOnly = false) {
   const references = [];
   const issues = [];
   const extension = extname(filename).toLowerCase();
@@ -110,17 +131,37 @@ export function moduleReferences(source, filename) {
   function record(node, at) {
     const specifier = literal(node);
     const line = at.loc.start.line;
-    if (typeof specifier !== "string" || !specifier.length) issues.push("line " + line + ": computed or empty module reference");
-    else {
-      references.push({ specifier, line });
-      if (["node:module", "module"].includes(specifier)) issues.push("indirect module loader is not admitted");
-      if (processModules.has(specifier) && !processReferenceAllowed(at)) reject(at);
+    if (typeof specifier !== "string" || !specifier.length) {
+      issues.push("line " + line + ": computed or empty module reference");
+      return;
     }
+    references.push({ specifier, line });
+    if (specifier === "node:module" || specifier === "module") issues.push("indirect module loader is not admitted");
+    if (processModules.has(specifier) && !processReferenceAllowed(at)) reject(at);
   }
   function direct(path) {
     const parent = path.parent;
-    if (callTypes.has(parent.type) && parent.callee === path.node) record(parent.arguments[0], parent);
+    if (calls.has(parent.type) && parent.callee === path.node) record(parent.arguments[0], parent);
     else reject(path.node);
+  }
+  function inspect(path, kind) {
+    const node = path.node;
+    const parent = path.parent;
+    if (members.has(parent.type) && parent.object === node) {
+      const key = memberName(parent);
+      if (kind === "global") {
+        if (!key || ["constructor", "prototype", "__proto__"].includes(key)) reject(parent);
+      } else if (((kind === "require" || kind === "import.meta") && key === "resolve") ||
+                 (kind === "module" && key === "require")) {
+        direct(path.parentPath);
+      } else if (!((kind === "module" && key === "exports") ||
+                   (kind === "process" && processData.has(key)) ||
+                   (kind === "import.meta" && metaData.has(key)))) reject(parent);
+      return;
+    }
+    if (kind === "require") direct(path);
+    else if (!(kind === "process" && processDestructure(path)) &&
+             !(kind === "global" && testOnly && fixtureGlobalUse(path))) reject(node);
   }
   traverse(tree, {
     enter(path) {
@@ -129,23 +170,9 @@ export function moduleReferences(source, filename) {
       else if (node.type === "ImportExpression") record(node.source, node);
       else if (node.type === "TSImportType") record(node.argument ?? node.source, node);
       else if (node.type === "TSExternalModuleReference") record(node.expression, node);
-
       if (path.isIdentifier() && !path.isReferencedIdentifier()) return;
-      const name = host(path);
-      if (!name) return;
-      const parent = path.parent;
-      if (memberTypes.has(parent.type) && parent.object === node) {
-        const key = memberName(parent);
-        if (((name === "require" || name === "import.meta") && key === "resolve") ||
-            (name === "module" && key === "require")) {
-          direct(path.parentPath);
-        } else if (!key || name === "require" ||
-            (name === "module" && key !== "exports") ||
-            (name === "process" && processAuthority.has(key))) {
-          reject(parent);
-        }
-      } else if (name === "require") direct(path);
-      else reject(node);
+      const kind = authority(path);
+      if (kind) inspect(path, kind);
     },
   });
   return { references, issues };
@@ -344,9 +371,9 @@ export function verifyApplicationBoundaries(checkout) {
       const raw = text(path);
       if (raw === null) continue;
       scanned++;
-      const { references, issues: syntaxIssues } = moduleReferences(raw, path);
-      for (const issue of syntaxIssues) report(path, issue);
       const testOnly = testOnlyPath(rel.join("/"));
+      const { references, issues: syntaxIssues } = moduleReferences(raw, path, testOnly);
+      for (const issue of syntaxIssues) report(path, issue);
       if (owner.kind === "apps" && rel[0] === "app" && testOnly) report(path, "test source in route root");
       for (const { specifier, line } of references) checkReference(owner, path, specifier, line, testOnly);
     }

@@ -41,10 +41,17 @@ function harness(t, initial = "hidden") {
     const {familyId, ...session} = current.bound;
     return json({session,familyId,grants:current.grants,originalOperator:current.originalOperator});
   });
-  const previous = ["window","document"].map(name => [name,Object.getOwnPropertyDescriptor(globalThis,name)]);
+  const previousWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+  const previousDocument = Object.getOwnPropertyDescriptor(globalThis, "document");
   Object.defineProperty(globalThis,"window",{configurable:true,value:window});
   Object.defineProperty(globalThis,"document",{configurable:true,value:document});
-  t.after(() => { dispose?.(); for(const [name,old] of previous) old ? Object.defineProperty(globalThis,name,old) : Reflect.deleteProperty(globalThis,name); });
+  t.after(() => {
+    dispose?.();
+    if (previousWindow) Object.defineProperty(globalThis, "window", previousWindow);
+    else Reflect.deleteProperty(globalThis, "window");
+    if (previousDocument) Object.defineProperty(globalThis, "document", previousDocument);
+    else Reflect.deleteProperty(globalThis, "document");
+  });
   return {window,document,states,get calls(){return calls},get accessCalls(){return accessCalls},
     get status(){return states.at(-1)?.status},
     start(){dispose=observeOperatorWorkspace(value=>states.push(value))},

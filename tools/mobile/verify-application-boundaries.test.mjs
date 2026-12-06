@@ -313,3 +313,34 @@ test("runtime imports and public exports cannot depend on explicitly test-only s
   assert.ok(issues.some(issue => issue.includes("./test") && issue.includes("invalid public export")));
   assert.ok(!issues.some(issue => issue.startsWith("apps/customer/tests/cart.test.mjs:")));
 });
+
+test("contains opaque global authority and admits explicit native fixture properties", () => {
+  for (const source of [
+    "const g = globalThis; g.process.getBuiltinModule(name)",
+    "const {process: p} = globalThis; p.getBuiltinModule(name)",
+    "globalThis['pro' + 'cess'].getBuiltinModule(name)",
+    "globalThis.globalThis.process.getBuiltinModule(name)",
+    "globalThis.global.require(name)",
+    "const {env, ...rest} = process",
+    "const {getBuiltinModule: load} = process",
+    "const p = Object.getOwnPropertyDescriptor(globalThis, 'process')",
+    "Object.defineProperty(globalThis, key, descriptor)",
+    "const p = process.binding(name)",
+  ]) {
+    assert.ok(moduleReferences(source, "x.mjs").issues.length, source);
+    assert.ok(moduleReferences(source, "x.test.mjs", true).issues.length, source);
+  }
+  assert.ok(moduleReferences("Object.defineProperty(globalThis, 'location', descriptor)", "x.mjs").issues.length);
+  for (const source of [
+    "const {env: config, argv} = process; const e = config.NODE_ENV;",
+    "globalThis.location?.origin",
+    "const globalThis = {process: {name: 'local'}}; const g = globalThis;",
+    "import {env} from 'node:process'; export {env};",
+  ]) assert.deepEqual(moduleReferences(source, "x.mjs").issues, [], source);
+  for (const source of [
+    "Object.getOwnPropertyDescriptor(globalThis, 'location')",
+    "Object.defineProperty(globalThis, 'window', descriptor)",
+    "Reflect.deleteProperty(globalThis, 'document')",
+    "function fixture(t) { t.mock.method(globalThis, 'fetch', () => {}); }",
+  ]) assert.deepEqual(moduleReferences(source, "x.test.mjs", true).issues, [], source);
+});
