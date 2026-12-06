@@ -1,7 +1,7 @@
 import { isCustomerCheckoutId, isPublicId } from "@bthwani/dsh";
-import { isIdentitySessionContextLost, identitySessionExpiryMilliseconds } from "@bthwani/identity";
+import { isIdentitySessionContextLost } from "@bthwani/identity";
 import { createBrowserWallet, decodeFundingHistoryCursor } from "@bthwani/wlt";
-import { directCustomerOwnerOrigins, directCustomerSession } from "../access/customer-session-transport.web.ts";
+import { directCustomerOwnerOrigins, readCustomerBrowserAdmission } from "../access/customer-session-transport.web.ts";
 import { runWalletRead, type WalletReadResult } from "./wallet-read-lifetime.ts";
 
 type BrowserWallet = ReturnType<typeof createBrowserWallet>;
@@ -10,16 +10,12 @@ type Read<T> = (wallet: BrowserWallet, signal: AbortSignal) => Promise<{ value: 
 function verifiedRead<T extends { actorId: string }>(caller: AbortSignal, actor: string | undefined, familyId: string | undefined, read: Read<T>): Promise<WalletReadResult<T>> {
   return runWalletRead(caller, async (signal, check) => {
     check();
-    if ((actor === undefined) !== (familyId === undefined)) return { kind: "signed-out" };
-    const identity = directCustomerSession();
-    const expected = actor !== undefined && familyId !== undefined ? Object.freeze({ actorId: actor, familyId }) : undefined;
     try {
-      const before = await identity.renew(signal, expected);
+      const before = await readCustomerBrowserAdmission(signal, actor, familyId, true);
       check();
       if (!before.enabled) return { kind: "unavailable" };
       const session = before.session;
-      if (!session || before.renewalRequired || session.role !== "customer" || (actor !== undefined && actor !== session.actorId) ||
-          (identitySessionExpiryMilliseconds(session.sessionExpiresAt) ?? 0) <= Date.now()) return { kind: "signed-out" };
+      if (!session || before.renewalRequired) return { kind: "signed-out" };
       const origins = directCustomerOwnerOrigins();
       const receipt = await read(createBrowserWallet(origins.identity, origins.wlt, session), signal);
       check();

@@ -1,6 +1,6 @@
 import { type CustomerAddressChange, createBrowserCustomerCommerce, isCustomerAddressId, isPublicId, normalizeCustomerAddressChange } from "@bthwani/dsh";
-import { IdentityClientError, identitySessionExpiryMilliseconds, isIdentitySessionContextLost } from "@bthwani/identity";
-import { directCustomerOwnerOrigins, directCustomerSession } from "../access/customer-session-transport.web.ts";
+import { IdentityClientError, isIdentitySessionContextLost } from "@bthwani/identity";
+import { directCustomerOwnerOrigins, readCustomerBrowserAdmission } from "../access/customer-session-transport.web.ts";
 import { type AddressOperation, addressDenied, addressInvalid, addressUnavailable, definitiveAddressRejection, runAddressOperation } from "./address-session.ts";
 
 type BrowserOwner = ReturnType<typeof createBrowserCustomerCommerce>;
@@ -9,16 +9,10 @@ function identityFailure(error: unknown): never {
   throw error;
 }
 async function currentSession(signal: AbortSignal, actor: string | undefined, familyId: string | undefined, renew: boolean) {
-  if ((actor === undefined) !== (familyId === undefined)) throw addressDenied();
-  const expected = actor !== undefined && familyId !== undefined ? Object.freeze({ actorId: actor, familyId }) : undefined;
-  const identity = directCustomerSession();
   try {
-    const state = renew ? await identity.renew(signal, expected) : await identity.observe(signal, expected);
-    signal.throwIfAborted();
+    const state = await readCustomerBrowserAdmission(signal, actor, familyId, renew);
     if (!state.enabled) throw addressUnavailable();
     if (!state.session || state.renewalRequired) throw addressDenied();
-    const expiresAt = identitySessionExpiryMilliseconds(state.session.sessionExpiresAt);
-    if (expiresAt === null || expiresAt <= Date.now()) throw addressDenied();
     return state.session;
   } catch (error) { return identityFailure(error); }
 }

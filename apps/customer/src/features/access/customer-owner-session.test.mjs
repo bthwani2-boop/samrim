@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { IdentityClientError } from "@bthwani/identity";
-import { createDirectCustomerOwner, createNativeCustomerOwner } from "./customer-owner-session.ts";
+import { createDirectCustomerOwner, createNativeCustomerOwner, readCustomerBrowserState } from "./customer-owner-session.ts";
 
 const actorId = "fixture-customer";
 const familyId = "12345678-1234-4234-8234-123456789abc";
@@ -168,4 +168,51 @@ test("only the exact Identity status and code can deny a Customer browser sessio
     const owner = direct(async () => { throw new IdentityClientError(status, code); });
     await assert.rejects(owner.execute(signal(), undefined, false, async () => assert.fail("invalid session dispatched")), { code: expected });
   }
+});
+
+test("all Customer browser operations share one actor-family and expiry projection", async t => {
+  clock(t);
+  const otherFamily = "12345678-1234-4234-8234-123456789abd";
+  const good = { enabled: true, renewalRequired: false, session: { ...proof(), familyId } };
+  let state = good;
+  const calls = [];
+  const identity = {
+    configured: () => true,
+    async observe(_signal, expected) { calls.push(["observe", expected]); return state; },
+    async renew(_signal, expected) { calls.push(["renew", expected]); return state; },
+  };
+  await assert.rejects(readCustomerBrowserState(identity, signal(), actorId), { code: "UNAUTHORIZED" });
+  await assert.rejects(readCustomerBrowserState(identity, signal(), undefined, familyId), { code: "UNAUTHORIZED" });
+  assert.equal(calls.length, 0);
+  const admitted = await readCustomerBrowserState(identity, signal(), actorId, familyId, true);
+  assert.equal(admitted.expiresAt, expiresAt);
+  assert.deepEqual(admitted.session, good.session);
+  assert.deepEqual(calls[0], ["renew", { actorId, familyId }]);
+  state = { ...good, renewalRequired: true };
+  const pending = await readCustomerBrowserState(identity, signal(), actorId, familyId);
+  assert.equal(pending.renewalRequired, true);
+  assert.deepEqual(calls[1], ["observe", { actorId, familyId }]);
+  for (const session of [
+    { ...good.session, actorId: "other-customer" },
+    { ...good.session, familyId: otherFamily },
+  ]) {
+    state = { ...good, session };
+    await assert.rejects(readCustomerBrowserState(identity, signal(), actorId, familyId), { code: "SESSION_CONTEXT_CHANGED" });
+  }
+  for (const session of [
+    { ...good.session, role: "merchant" },
+    { ...good.session, actorId: " malformed" },
+    { ...good.session, sessionExpiresAt: new Date(now).toISOString() },
+    { ...good.session, sessionExpiresAt: "2027-02-30T00:00:00Z" },
+  ]) {
+    state = { ...good, session };
+    const rejected = await readCustomerBrowserState(identity, signal());
+    assert.equal(rejected.session, null);
+    assert.equal(rejected.expiresAt, null);
+  }
+  state = { enabled: false, renewalRequired: false, session: null };
+  assert.deepEqual(await readCustomerBrowserState(identity, signal()), { enabled: false, renewalRequired: false, session: null, expiresAt: null });
+  const abort = new AbortController();
+  const interrupted = { ...identity, async observe() { abort.abort(); return good; } };
+  await assert.rejects(readCustomerBrowserState(interrupted, abort.signal), { name: "AbortError" });
 });

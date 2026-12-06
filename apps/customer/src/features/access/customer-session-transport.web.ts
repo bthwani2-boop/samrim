@@ -1,4 +1,5 @@
 import { type BrowserIdentitySession, createBrowserIdentitySession, IdentityClientError, isIdentityActorId } from "@bthwani/identity";
+import { readCustomerBrowserState } from "./customer-owner-session.ts";
 
 export function directCustomerOwnerOrigins() {
   return {
@@ -8,14 +9,18 @@ export function directCustomerOwnerOrigins() {
   };
 }
 
-export function directCustomerSession() {
+function directCustomerSession() {
   const identity = createBrowserIdentitySession(directCustomerOwnerOrigins().identity, "customer");
   if (!identity.configured()) throw new IdentityClientError(503, "OWNER_UNAVAILABLE");
   return identity;
 }
 
+export function readCustomerBrowserAdmission(signal: AbortSignal, actor?: string, familyId?: string, renew = false) {
+  return readCustomerBrowserState(directCustomerSession(), signal, actor, familyId, renew);
+}
+
 export async function readCustomerAdmission(signal: AbortSignal): Promise<{ enabled: boolean; session: BrowserIdentitySession | null }> {
-  const { enabled, session, renewalRequired } = await directCustomerSession().renew(signal);
+  const { enabled, session, renewalRequired } = await readCustomerBrowserAdmission(signal, undefined, undefined, true);
   return { enabled, session: renewalRequired ? null : session };
 }
 

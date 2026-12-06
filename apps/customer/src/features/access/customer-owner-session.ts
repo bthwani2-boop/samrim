@@ -1,5 +1,5 @@
 import { DshPublicError, isolatedNativeDshOrigin } from "@bthwani/dsh";
-import { type BrowserIdentitySession, type createBrowserIdentitySession, IdentityClientError, identitySessionExpiryMilliseconds, isIdentityActorId, type VerifiedIdentitySession, isIdentitySessionContextLost, isIdentitySessionDenied } from "@bthwani/identity";
+import { type BrowserIdentitySession, type createBrowserIdentitySession, IdentityClientError, identitySessionExpiryMilliseconds, isIdentityActorId, isIdentitySessionContextLost, isIdentitySessionDenied, type VerifiedIdentitySession } from "@bthwani/identity";
 import type { createCustomerNativeSession } from "./customer-native-session.ts";
 
 type Admission = (signal: AbortSignal) => Promise<{ enabled: boolean; session: VerifiedIdentitySession | null }>;
@@ -111,16 +111,44 @@ export function createNativeCustomerOwner(dependencies: NativeOwnerDependencies)
   return { verifySession, execute };
 }
 
+type BrowserIdentity = Pick<ReturnType<typeof createBrowserIdentitySession>, "configured" | "observe" | "renew">;
+type CustomerBrowserState =
+  | Readonly<{ enabled: boolean; renewalRequired: boolean; session: null; expiresAt: null }>
+  | Readonly<{ enabled: true; renewalRequired: boolean; session: BrowserIdentitySession; expiresAt: number }>;
+
+/** Project the Identity SDK's session receipt once for all Customer browser
+ * consumers. The caller chooses observe versus renew and owns its operation lifetime.
+ */
+export async function readCustomerBrowserState(
+  identity: BrowserIdentity, signal: AbortSignal, actor?: string, familyId?: string, renew = false,
+): Promise<CustomerBrowserState> {
+  signal.throwIfAborted();
+  if ((actor === undefined) !== (familyId === undefined)) throw new IdentityClientError(401, "UNAUTHORIZED");
+  if (!identity.configured()) throw new IdentityClientError(503, "OWNER_UNAVAILABLE");
+  const expected = actor === undefined || familyId === undefined ? undefined : Object.freeze({ actorId: actor, familyId });
+  const state = renew ? await identity.renew(signal, expected) : await identity.observe(signal, expected);
+  signal.throwIfAborted();
+  const session = state.session;
+  if (session && expected && (session.actorId !== expected.actorId || session.familyId !== expected.familyId)) {
+    throw new IdentityClientError(409, "SESSION_CONTEXT_CHANGED");
+  }
+  const expiresAt = session && identitySessionExpiryMilliseconds(session.sessionExpiresAt);
+  if (!state.enabled || session?.role !== "customer" || !isIdentityActorId(session.actorId) ||
+      expiresAt === null || expiresAt <= Date.now()) {
+    return { enabled: state.enabled, renewalRequired: state.renewalRequired, session: null, expiresAt: null };
+  }
+  return { enabled: true, renewalRequired: state.renewalRequired, session, expiresAt };
+}
+
 // One foreground visit owns one browser family, even if a replacement family belongs to the same actor.
 export function createDirectCustomerOwner(identity: ReturnType<typeof createBrowserIdentitySession>) {
   let family: Pick<BrowserIdentitySession, "actorId" | "familyId"> | undefined;
   async function admit(signal: AbortSignal, actor: string | undefined, renew: boolean) {
     signal.throwIfAborted();
-    if (!identity.configured()) throw unavailable();
     if (actor !== undefined && (!family || actor !== family.actorId)) throw denied();
-    let state: Awaited<ReturnType<typeof identity.observe>>;
+    let state: CustomerBrowserState;
     try {
-      state = renew ? await identity.renew(signal, family) : await identity.observe(signal, family);
+      state = await readCustomerBrowserState(identity, signal, family?.actorId, family?.familyId, renew);
     } catch (cause) {
       if (isIdentitySessionContextLost(cause)) throw denied();
       throw cause;
@@ -128,7 +156,7 @@ export function createDirectCustomerOwner(identity: ReturnType<typeof createBrow
     signal.throwIfAborted();
     if (!state.enabled) throw unavailable();
     const session = state.session;
-    if (session?.role !== "customer" || state.renewalRequired ||
+    if (!session || state.renewalRequired ||
         (family && (session.actorId !== family.actorId || session.familyId !== family.familyId))) throw denied();
     requireLive(sessionExpiry(session));
     family ??= Object.freeze({ actorId: session.actorId, familyId: session.familyId });
