@@ -1,5 +1,5 @@
 import { captureJsonRecord } from "@bthwani/http-json";
-import { type BrowserIdentitySession, createBrowserIdentitySession, createIdentityExpiryClock, IdentityClientError, identitySessionExpiryMilliseconds, isIdentityActorId, isIdentityCredential, isIdentityOwnerGrant } from "@bthwani/identity";
+import { type BrowserIdentitySession, createBrowserIdentitySession, createIdentityExpiryClock, IdentityClientError, identitySessionExpiryMilliseconds, isIdentityActorId, isIdentityCredential, isIdentityOwnerGrant, parseBrowserIdentitySession } from "@bthwani/identity";
 import { dshBrowserGrantRoles, dshOperations } from "./generated/dsh-operations.ts";
 /** Shared authenticated DSH transport for fixed owner-authored routes. */
 import { browserDshOriginAdmitted, endpoint } from "./owner-endpoint.ts";
@@ -197,18 +197,22 @@ type BrowserRole = Parameters<typeof createBrowserIdentitySession>[1];
  * expiry once. Presentation callbacks are not authority: revalidate before
  * and after them, and after the owner response and Identity observation.
  * A dispatched command with an unproved outcome remains unknown. */
-export function createBrowserDshAccess(identityOrigin: string, origin: string, session: BrowserIdentitySession, expectedRole: BrowserRole) {
-  const { actorId, role, familyId, sessionExpiresAt } = session;
+export function createBrowserDshAccess(identityOrigin: string, origin: string, input: BrowserIdentitySession, roles: readonly BrowserRole[]) {
   const denied = () => new DshPublicError(401, "UNAUTHENTICATED");
   const unavailable = () => new DshPublicError(503, "OWNER_UNAVAILABLE");
   const unknown = () => new DshPublicError(503, "OPERATION_RESULT_UNKNOWN");
-  if (!isIdentityActorId(actorId) || role !== expectedRole) throw denied();
+  let session: BrowserIdentitySession;
+  try { session = parseBrowserIdentitySession(input); }
+  catch { throw denied(); }
+  const { actorId, role, familyId, sessionExpiresAt } = session;
+  if (!roles.includes(role)) throw denied();
+  const expectedRole = role;
   const family = Object.freeze({ actorId, familyId });
   const initialExpiry = identitySessionExpiryMilliseconds(sessionExpiresAt);
   const expiryNow = createIdentityExpiryClock();
   const identity = createBrowserIdentitySession(identityOrigin, expectedRole);
 
-  return async function execute<T>(signal: AbortSignal, operation: BrowserOperation, path: string, change: unknown,
+  async function execute<T>(signal: AbortSignal, operation: BrowserOperation, path: string, change: unknown,
     parse: (value: unknown) => T, limit?: number, dispatch: () => void = () => {}): Promise<{ value: T; expiresAt: number }> {
     const method = dshOperations[operation].method;
     const policy: FailurePolicy = failurePolicies[operation];
@@ -271,7 +275,8 @@ export function createBrowserDshAccess(identityOrigin: string, origin: string, s
       throw failure;
     }
     return { value: result.value, expiresAt };
-  };
+  }
+  return Object.freeze({ session, execute });
 }
 
 export function browserOwnerRequest(origin: string, path: string, grant: string, method: OwnerMethod,

@@ -512,8 +512,8 @@ export async function attachMerchantSharedVariant(origin: string, storeId: strin
 }
 
 export function createBrowserMerchantCatalog(identityOrigin: string, origin: string, session: BrowserIdentitySession) {
-  const actorId = session.actorId;
-  const execute = createBrowserDshAccess(identityOrigin, origin, session, "merchant");
+  const { execute, session: admitted } = createBrowserDshAccess(identityOrigin, origin, session, ["merchant"]);
+  const actorId = admitted.actorId;
   function storePath(operation: keyof typeof dshOperations, storeId: string) {
     if (!isPublicId(storeId)) throw new DshPublicError(400,"INVALID_REQUEST");
     return dshOperations[operation].path.replace("{storeID}",storeId);

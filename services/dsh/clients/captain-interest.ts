@@ -226,7 +226,7 @@ export async function markOperatorCaptainInterestContacted(
 
 /** Candidate contact data remains private DSH data. No standing or account is created. */
 export function createBrowserCaptainInterest(identityOrigin: string, origin: string, session: BrowserIdentitySession) {
-  const execute = createBrowserDshAccess(identityOrigin, origin, session, "operator");
+  const { execute } = createBrowserDshAccess(identityOrigin, origin, session, ["operator"]);
   return {
     list(signal: AbortSignal, options: OperatorCaptainInterestFilter = {}) {
       const request = prepareInterestPage(options);

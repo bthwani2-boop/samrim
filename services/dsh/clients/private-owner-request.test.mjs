@@ -338,7 +338,7 @@ test("browser DSH dispatch rechecks exact admission after presentation callback"
         ownerCalls++;
         return json({ actorId, operationId: body.operationId, vertical: { id: "food", active: true, version: 1 }, replay: false });
       });
-      const execute = createBrowserDshAccess(identity, dsh, { ...session, familyId }, "operator");
+      const { execute } = createBrowserDshAccess(identity, dsh, { ...session, familyId }, ["operator"]);
       await assert.rejects(execute(controller.signal, "changeOperatorCatalogVertical", "/v1/operators/verticals/food", body,
         value => value, undefined, () => {
           callbackCalls++;
@@ -436,9 +436,9 @@ test("browser grant selection rejects a different contracted route before Identi
   Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: "http://localhost:13000" } });
   t.after(() => previous ? Object.defineProperty(globalThis, "location", previous) : Reflect.deleteProperty(globalThis, "location"));
   const fetch = t.mock.method(globalThis, "fetch", async () => assert.fail("mismatched operation reached an owner"));
-  const execute = createBrowserDshAccess("http://identity.bthwani.localhost:3211", "http://dsh.bthwani.localhost:3212", {
+  const { execute } = createBrowserDshAccess("http://identity.bthwani.localhost:3211", "http://dsh.bthwani.localhost:3212", {
     actorId: "operator-boundary", role: "operator", familyId: "12345678-1234-4234-8234-123456789abc", sessionExpiresAt: new Date(Date.now()+60000).toISOString(),
-  }, "operator");
+  }, ["operator"]);
   for (const [operation, route] of [
     ["getCityDeliveryPolicy", "/v1/operators/cities/sanaa/store-availability-policy"],
     ["listCompanyEmployees", "/v1/operators/verticals"],
@@ -446,4 +446,89 @@ test("browser grant selection rejects a different contracted route before Identi
     ["getCityDeliveryPolicy", "http://dsh.bthwani.localhost:3212/v1/operators/cities/sanaa/delivery-policy"],
   ]) await errorCode(() => execute(new AbortController().signal, operation, route, undefined, value => value), 0, "DSH_ENDPOINT_UNSAFE");
   assert.equal(fetch.mock.callCount(),0);
+});
+
+test("every DSH browser entrypoint rejects malformed Identity receipts without invoking accessors or dispatching", async t => {
+  const sdk = await import("./index.ts");
+  const identity = "http://identity.bthwani.localhost:3211";
+  const dsh = "http://dsh.bthwani.localhost:3212";
+  const signal = new AbortController().signal;
+  const calls = [
+    ["customer", s => sdk.createBrowserCustomerCommerce(identity, dsh, s)],
+    ["customer", s => sdk.createBrowserCustomerOrders(identity, dsh, s)],
+    ["customer", s => sdk.createBrowserActorNotifications(identity, dsh, s)],
+    ["captain", s => sdk.createBrowserActorNotifications(identity, dsh, s)],
+    ["captain", s => sdk.readBrowserCaptainStanding(identity, dsh, s, signal)],
+    ["merchant", s => sdk.readBrowserMerchantDSHStanding(identity, dsh, s, signal)],
+    ["merchant", s => sdk.createBrowserMerchantCatalogImport(identity, dsh, s)],
+    ["merchant", s => sdk.createBrowserMerchantCatalog(identity, dsh, s)],
+    ["merchant", s => sdk.createBrowserMerchantStoreProfile(identity, dsh, s)],
+    ["merchant", s => sdk.createBrowserMerchantRegistration(identity, dsh, s)],
+    ["merchant", s => sdk.createBrowserStoreAvailability(identity, dsh, s)],
+    ["merchant", s => sdk.createBrowserEmployees(identity, dsh, s, { kind: "merchant", storeId: "store-a" })],
+    ["operator", s => sdk.createBrowserStoreAvailability(identity, dsh, s)],
+    ["operator", s => sdk.createBrowserEmployees(identity, dsh, s, { kind: "company" })],
+    ["operator", s => sdk.createBrowserCaptainInterest(identity, dsh, s)],
+    ["operator", s => sdk.createBrowserOperatorPolicies(identity, dsh, s)],
+    ["operator", s => sdk.createBrowserCaptainReview(identity, dsh, s)],
+    ["operator", s => sdk.createBrowserOperatorCatalog(identity, dsh, s)],
+    ["operator", s => sdk.readBrowserOperatorStoreFinancialStanding(identity, dsh, s, "store-a", signal)],
+    ["operator", s => sdk.createBrowserOperatorPublicationReview(identity, dsh, s)],
+    ["operator", s => sdk.createBrowserOperatorOrderPreparation(identity, dsh, s)],
+  ];
+  const fetch = t.mock.method(globalThis, "fetch", async () => assert.fail("invalid receipt dispatched"));
+  let accessed = 0;
+  for (const [role, create] of calls) {
+    const valid = { actorId: role + "-a", role, familyId: "12345678-1234-4234-8234-123456789abc",
+      sessionExpiresAt: new Date(Date.now()+60000).toISOString() };
+    for (const field of ["actorId", "role", "familyId", "sessionExpiresAt"]) {
+      const accessor = { ...valid };
+      Object.defineProperty(accessor, field, { enumerable: true, get() { accessed++; return valid[field]; } });
+      await assert.rejects(async () => create(accessor), { status: 401 });
+    }
+    for (const invalid of [null, Object.create(valid), { ...valid, extra: true },
+      Object.defineProperty({ ...valid }, "hidden", { value: true }),
+      { ...valid, familyId: "invalid-family" }, { ...valid, sessionExpiresAt: "invalid" },
+      { ...valid, role: "foreign" }]) {
+      await assert.rejects(async () => create(invalid), { status: 401 });
+    }
+  }
+  assert.equal(accessed, 0);
+  assert.equal(fetch.mock.callCount(), 0);
+});
+
+test("DSH browser access exposes the same frozen detached receipt used for grant settlement", async t => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "location");
+  Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: "http://customer.bthwani.localhost:8081" } });
+  t.after(() => previous ? Object.defineProperty(globalThis, "location", previous) : Reflect.deleteProperty(globalThis, "location"));
+  const identity = "http://identity.bthwani.localhost:3211";
+  const dsh = "http://dsh.bthwani.localhost:3212";
+  const familyId = "12345678-1234-4234-8234-123456789abc";
+  const receipt = { actorId: "customer-a", role: "customer", familyId, sessionExpiresAt: new Date(Date.now()+60000).toISOString() };
+  const original = { ...receipt };
+  const access = createBrowserDshAccess(identity, dsh, receipt, ["customer"]);
+  assert.notEqual(access.session, receipt);
+  assert.ok(Object.isFrozen(access) && Object.isFrozen(access.session));
+  assert.deepEqual(access.session, original);
+  Object.assign(receipt, { actorId: "customer-b", role: "merchant", familyId: "12345678-1234-4234-8234-123456789abd" });
+  let ownerCalls = 0;
+  const grant = Buffer.alloc(68, 7).toString("base64url");
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (String(url) === identity + "/v1/browser/sessions/current") {
+      return json({ enabled: true, renewalRequired: false, session: { actorId: original.actorId, role: original.role, sessionExpiresAt: original.sessionExpiresAt }, familyId });
+    }
+    if (String(url) === identity + "/v1/browser/sessions/owner-grant") {
+      assert.equal(init.headers["X-Session-Context"], "customer:customer-a:" + familyId);
+      return json({ grant, expiresAt: new Date(Date.now()+15000).toISOString() });
+    }
+    assert.equal(String(url), dsh + "/v1/addresses");
+    ownerCalls++;
+    return json({ actorId: original.actorId, items: [] });
+  });
+  const result = await access.execute(new AbortController().signal, "listCurrentCustomerAddresses", "/v1/addresses", undefined, value => {
+    assert.equal(value.actorId, access.session.actorId);
+    return value;
+  });
+  assert.deepEqual(result.value, { actorId: "customer-a", items: [] });
+  assert.equal(ownerCalls, 1);
 });

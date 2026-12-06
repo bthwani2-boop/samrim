@@ -164,7 +164,7 @@ function parsePreparation(raw: unknown, storeId: string, orderId: string): Order
 }
 
 
-function browserPreparation(execute: ReturnType<typeof createBrowserDshAccess>) {
+function browserPreparation(execute: ReturnType<typeof createBrowserDshAccess>["execute"]) {
   return (signal: AbortSignal, storeId: string, orderId: string) =>
     execute(signal, "readOrderPreparation", preparationPath(storeId, orderId), undefined,
       raw => parsePreparation(raw, storeId, orderId), 4096);
@@ -172,14 +172,14 @@ function browserPreparation(execute: ReturnType<typeof createBrowserDshAccess>) 
 
 /** Operator can read one scoped preparation milestone, not the customer directory. */
 export function createBrowserOperatorOrderPreparation(identityOrigin: string, dshOrigin: string, session: BrowserIdentitySession) {
-  return browserPreparation(createBrowserDshAccess(identityOrigin, dshOrigin, session, "operator"));
+  return browserPreparation(createBrowserDshAccess(identityOrigin, dshOrigin, session, ["operator"]).execute);
 }
 
 /** The same owner projections and validation serve native and browser reads.
  * Browser grants are role-, destination-, operation- and family-bound. */
 export function createBrowserCustomerOrders(identityOrigin: string, dshOrigin: string, session: BrowserIdentitySession) {
-  const { actorId } = session;
-  const execute = createBrowserDshAccess(identityOrigin, dshOrigin, session, "customer");
+  const { execute, session: admitted } = createBrowserDshAccess(identityOrigin, dshOrigin, session, ["customer"]);
+  const { actorId } = admitted;
 
   return {
     list(signal: AbortSignal, after?: string) {

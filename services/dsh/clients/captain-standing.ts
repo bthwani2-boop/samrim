@@ -101,9 +101,9 @@ export async function requestCaptainApplication(
  * DSH operations; only the Captain projection and error contract differ. */
 export async function readBrowserCaptainStanding(identityOrigin: string, dshOrigin: string,
   session: BrowserIdentitySession, signal: AbortSignal): Promise<{ value: CaptainStanding; expiresAt: number }> {
-  const actorId = session.actorId;
   try {
-    const execute = createBrowserDshAccess(identityOrigin, dshOrigin, session, "captain");
+    const { execute, session: admitted } = createBrowserDshAccess(identityOrigin, dshOrigin, session, ["captain"]);
+    const actorId = admitted.actorId;
     const operation = "getCurrentCaptainStanding";
     return await execute(signal, operation, dshOperations[operation].path, undefined,
       value => captainStandingFrom(value, actorId), 4096);

@@ -170,7 +170,7 @@ export async function readMerchantRegistrationReceipt(origin: string, bearer: st
     bearer, "GET", undefined, signal, [200], receiptLimit), operationId);
 }
 export function createBrowserMerchantRegistration(identityOrigin: string, origin: string, session: BrowserIdentitySession) {
-  const execute = createBrowserDshAccess(identityOrigin, origin, session, "merchant");
+  const { execute } = createBrowserDshAccess(identityOrigin, origin, session, ["merchant"]);
   return {
     options(signal: AbortSignal) {
       const id = "getMerchantStoreRegistrationOptions";

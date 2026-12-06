@@ -129,7 +129,7 @@ export async function listOperatorStorePublicationReview(
 /** Direct publication evidence read using the existing owner grant lifecycle.
  * Neither the browser nor the projection authorizes publication. */
 export function createBrowserOperatorPublicationReview(identityOrigin: string, origin: string, session: BrowserIdentitySession) {
-  const execute = createBrowserDshAccess(identityOrigin, origin, session, "operator");
+  const { execute } = createBrowserDshAccess(identityOrigin, origin, session, ["operator"]);
   return (signal: AbortSignal, city: string, relation: StoreRelation, after?: string) =>
     execute(signal, "listOperatorStorePublicationReview", reviewPath(city, relation, after), undefined,
       raw => reviewPage(raw, city, relation, after));

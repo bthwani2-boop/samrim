@@ -42,8 +42,8 @@ function standingFrom(value: unknown, actorId: string, storeId: string): Operato
 export async function readBrowserOperatorStoreFinancialStanding(identityOrigin: string, dshOrigin: string,
   session: BrowserIdentitySession, storeId: string, signal: AbortSignal) {
   if (!isPublicId(storeId)) throw new DshPublicError(400, "INVALID_REQUEST");
-  const actorId = session.actorId;
-  const execute = createBrowserDshAccess(identityOrigin, dshOrigin, session, "operator");
+  const { execute, session: admitted } = createBrowserDshAccess(identityOrigin, dshOrigin, session, ["operator"]);
+  const actorId = admitted.actorId;
   const operation = "getOperatorStoreFinancialStanding";
   return execute(signal, operation, dshOperations[operation].path.replace("{storeID}", storeId), undefined,
     value => standingFrom(value, actorId, storeId), 4096);

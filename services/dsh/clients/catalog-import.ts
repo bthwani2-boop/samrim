@@ -154,9 +154,9 @@ export async function merchantCatalogImport(origin: string, actorId: string, sto
 }
 
 export function createBrowserMerchantCatalogImport(identityOrigin: string,origin: string,session: BrowserIdentitySession) {
-  const execute=createBrowserDshAccess(identityOrigin,origin,session,"merchant");
+  const { execute, session: admitted }=createBrowserDshAccess(identityOrigin,origin,session,["merchant"]);
   return (storeId: string,runId: string,method: ImportMethod,signal: AbortSignal,change?: MerchantCatalogImportChange,offset=0)=>{
-    const prepared=prepareMerchantCatalogImport(session.actorId,storeId,runId,method,change,offset);
+    const prepared=prepareMerchantCatalogImport(admitted.actorId,storeId,runId,method,change,offset);
     const id=method==="GET"?"readMerchantCatalogImport":method==="PUT"?"startMerchantCatalogImport":"advanceMerchantCatalogImport";
     const path=dshOperations[id].path.replace("{storeID}",storeId).replace("{runID}",runId)+(method==="GET"&&offset?"?offset="+offset:"");
     return execute(signal,id,path,prepared.change,prepared.acceptResult);

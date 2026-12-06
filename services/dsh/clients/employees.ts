@@ -334,7 +334,7 @@ export function createBrowserEmployees(identityOrigin: string, origin: string, s
   scope: Readonly<{ kind: "company" } | { kind: "merchant"; storeId: string }>) {
   const company = scope.kind === "company";
   const store = scope.kind === "merchant" ? scope.storeId : undefined;
-  const execute = createBrowserDshAccess(identityOrigin, origin, session, company ? "operator" : "merchant");
+  const { execute, session: admitted } = createBrowserDshAccess(identityOrigin, origin, session, [company ? "operator" : "merchant"]);
   if (!company && !isPublicId(store)) throw invalidQuery();
   const operations = company ? {
     list: "listCompanyEmployees", detail: "getCompanyEmployee", audit: "getCompanyEmployeeRegistrationAudit",
@@ -365,7 +365,7 @@ export function createBrowserEmployees(identityOrigin: string, origin: string, s
     },
     correct(employeeId:string,input:EmployeeProfileChange,signal:AbortSignal) {
       const id=operations.correct,change=normalizeEmployeeProfileChange(input);
-      return execute(signal,id,employeePath(path(id),employeeId),change,value=>parseEmployeeProfileChangeReceipt(value,employeeId,session.actorId,change));
+      return execute(signal,id,employeePath(path(id),employeeId),change,value=>parseEmployeeProfileChangeReceipt(value,employeeId,admitted.actorId,change));
     },
     history(employeeId:string,signal:AbortSignal,beforeVersion?:number) {
       const query = employeeHistoryQuery(beforeVersion);

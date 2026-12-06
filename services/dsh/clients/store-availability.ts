@@ -180,8 +180,7 @@ export async function updateStoreOperationalAvailability(
 }
 
 export function createBrowserStoreAvailability(identityOrigin: string, origin: string, session: BrowserIdentitySession) {
-  if (session.role !== "merchant" && session.role !== "operator") throw new DshPublicError(401, "UNAUTHENTICATED");
-  const execute = createBrowserDshAccess(identityOrigin, origin, session, session.role);
+  const { execute, session: admitted } = createBrowserDshAccess(identityOrigin, origin, session, ["merchant", "operator"]);
   return {
     read(storeId: string, signal: AbortSignal) {
       assertStoreId(storeId);
@@ -194,7 +193,7 @@ export function createBrowserStoreAvailability(identityOrigin: string, origin: s
       const command = prepareStoreOperationalChange(change);
       const id = "updateStoreOperationalAvailability";
       return execute(signal, id, dshOperations[id].path.replace("{storeID}", encodeURIComponent(storeId)), command,
-        value => confirmStoreOperationalResult(value, storeId, command, session.actorId));
+        value => confirmStoreOperationalResult(value, storeId, command, admitted.actorId));
     },
   };
 }

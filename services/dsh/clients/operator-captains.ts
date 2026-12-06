@@ -177,7 +177,7 @@ export async function getOperatorCaptainStanding(baseUrl: string, actorId: strin
 
 /** Both transports share the exact DSH review command and receipt admission. */
 export function createBrowserCaptainReview(identityOrigin: string, origin: string, session: BrowserIdentitySession) {
-  const execute = createBrowserDshAccess(identityOrigin, origin, session, "operator");
+  const { execute } = createBrowserDshAccess(identityOrigin, origin, session, ["operator"]);
   return {
     list(signal: AbortSignal, options: Omit<ReviewOptions, "signal"> = {}) {
       const request = preparePage(options);

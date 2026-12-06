@@ -430,21 +430,21 @@ export async function replaceCityFulfillmentPolicy(baseUrl:string,city:string,re
 /** All four policy families share the original owner grant transport and
  * the exact native request preparation, response admission and receipt rules. */
 export function createBrowserOperatorPolicies(identityOrigin:string,origin:string,session:BrowserIdentitySession){
-  const execute=createBrowserDshAccess(identityOrigin,origin,session,"operator");
+  const { execute, session: admitted }=createBrowserDshAccess(identityOrigin,origin,session,["operator"]);
   function run<T>(signal:AbortSignal,request:PolicyRequest<T>){
     return execute(signal,request.operation,request.path,request.change,value=>request.admit(value,signal),request.limit);
   }
   return {
     operational(city:string,signal:AbortSignal){return run(signal,prepareOperationalRead(city));},
-    replaceOperational(city:string,change:CityStoreOperationalPolicyChange,signal:AbortSignal){return run(signal,prepareOperationalWrite(city,change,session.actorId));},
+    replaceOperational(city:string,change:CityStoreOperationalPolicyChange,signal:AbortSignal){return run(signal,prepareOperationalWrite(city,change,admitted.actorId));},
     operationalHistory(city:string,signal:AbortSignal,limit=20,beforeVersion?:string){return run(signal,prepareOperationalHistory(city,limit,beforeVersion));},
     delivery(city:string,signal:AbortSignal){return run(signal,prepareDeliveryRead(city));},
     previewDelivery(city:string,input:CityDeliveryPolicyPreviewInput,signal:AbortSignal){return run(signal,prepareDeliveryPreview(city,input));},
     replaceDelivery(city:string,change:CityDeliveryPolicyChange,signal:AbortSignal){return run(signal,prepareDeliveryWrite(city,change));},
     fulfillment(city:string,relation:CityFulfillmentRelation,signal:AbortSignal){return run(signal,prepareFulfillmentRead(city,relation));},
-    replaceFulfillment(city:string,relation:CityFulfillmentRelation,change:CityFulfillmentPolicyChange,signal:AbortSignal){return run(signal,prepareFulfillmentWrite(city,relation,change,session.actorId));},
+    replaceFulfillment(city:string,relation:CityFulfillmentRelation,change:CityFulfillmentPolicyChange,signal:AbortSignal){return run(signal,prepareFulfillmentWrite(city,relation,change,admitted.actorId));},
     registration(city:string,relation:StoreRelation,signal:AbortSignal){return run(signal,prepareRegistrationPolicyRead(city,relation));},
-    replaceRegistration(city:string,relation:StoreRelation,change:OperatorStoreRegistrationChange,signal:AbortSignal){return run(signal,prepareRegistrationPolicyWrite(city,relation,change,session.actorId));},
+    replaceRegistration(city:string,relation:StoreRelation,change:OperatorStoreRegistrationChange,signal:AbortSignal){return run(signal,prepareRegistrationPolicyWrite(city,relation,change,admitted.actorId));},
     registrationHistory(city:string,relation:StoreRelation,signal:AbortSignal,limit=20,beforeVersion?:string){return run(signal,prepareRegistrationPolicyHistory(city,relation,limit,beforeVersion));},
   };
 }

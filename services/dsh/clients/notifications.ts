@@ -132,9 +132,8 @@ export async function markActorNotificationRead(origin: string, bearer: string, 
 /** The initiating family is a constraint. Identity grants only the selected
  * operation; DSH owns recipient authorization and the notification records. */
 export function createBrowserActorNotifications(identityOrigin: string, dshOrigin: string, session: BrowserIdentitySession) {
-  const { actorId, role } = session;
-  if (role !== "captain" && role !== "customer") throw new DshPublicError(401, "UNAUTHENTICATED");
-  const execute = createBrowserDshAccess(identityOrigin, dshOrigin, session, role);
+  const { execute, session: admitted } = createBrowserDshAccess(identityOrigin, dshOrigin, session, ["captain", "customer"]);
+  const { actorId, role } = admitted;
 
   return {
     list(signal: AbortSignal, after?: string, includeOrderReadiness = false) {

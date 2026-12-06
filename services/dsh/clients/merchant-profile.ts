@@ -127,8 +127,8 @@ export async function changeMerchantStoreProfile(
 }
 
 export function createBrowserMerchantStoreProfile(identityOrigin: string, origin: string, session: BrowserIdentitySession) {
-  const { actorId } = session;
-  const execute = createBrowserDshAccess(identityOrigin, origin, session, "merchant");
+  const { execute, session: admitted } = createBrowserDshAccess(identityOrigin, origin, session, ["merchant"]);
+  const { actorId } = admitted;
   return {
     read(storeId: string, signal: AbortSignal) {
       const id = "getMerchantStoreProfile";

@@ -100,10 +100,10 @@ export async function readMerchantDSHStanding(origin: string, bearer: string, si
  * the initiating Merchant family before it can become visible. */
 export async function readBrowserMerchantDSHStanding(identityOrigin: string, dshOrigin: string,
   session: BrowserIdentitySession, signal: AbortSignal): Promise<{ value: MerchantDSHStanding; expiresAt: number }> {
-  const actorId = session.actorId;
   let dispatched = false;
   try {
-    const execute = createBrowserDshAccess(identityOrigin, dshOrigin, session, "merchant");
+    const { execute, session: admitted } = createBrowserDshAccess(identityOrigin, dshOrigin, session, ["merchant"]);
+    const actorId = admitted.actorId;
     const operation = "listCurrentMerchantStores";
     return await execute(signal, operation, dshOperations[operation].path, undefined, body => {
       const value = standingFrom(body);

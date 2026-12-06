@@ -30,8 +30,8 @@ function verticalPath(path: string, vertical: string) {
 /** Direct Operator catalog presentation port. All six operations use the
  * existing DSH grant lifecycle and canonical native input/receipt parsers. */
 export function createBrowserOperatorCatalog(identityOrigin: string, origin: string, session: BrowserIdentitySession) {
-  const actor = session.actorId;
-  const execute = createBrowserDshAccess(identityOrigin, origin, session, "operator");
+  const { execute, session: admitted } = createBrowserDshAccess(identityOrigin, origin, session, ["operator"]);
+  const actor = admitted.actorId;
   return {
     listVerticals(signal: AbortSignal, after?: string) {
       const path = pagePath(dshOperations.listOperatorCatalogVerticals.path, after);

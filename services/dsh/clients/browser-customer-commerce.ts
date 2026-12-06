@@ -14,8 +14,8 @@ const invalid = () => new DshPublicError(400, "INVALID_REQUEST");
 /** The owner remains responsible for pricing, eligibility, persistence and
  * idempotency. The browser never carries the native credential. */
 export function createBrowserCustomerCommerce(identityOrigin: string, origin: string, session: BrowserIdentitySession) {
-  const { actorId } = session;
-  const execute = createBrowserDshAccess(identityOrigin, origin, session, "customer");
+  const { execute, session: admitted } = createBrowserDshAccess(identityOrigin, origin, session, ["customer"]);
+  const { actorId } = admitted;
 
   // Preserve the Cart feature's existing typed rejection contract without a
   // second browser credential, grant, request or settlement implementation.

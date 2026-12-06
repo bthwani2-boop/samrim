@@ -138,3 +138,13 @@ test("foreign role, credential and route cannot dispatch commerce",async t=>{
   globalThis.location.origin="http://captain.bthwani.localhost:8083";
   assert.throws(()=>browserOwnerRequest(dsh,"/v1/addresses",grant,"GET",undefined,signal(),4096),{code:"DSH_ENDPOINT_UNSAFE"});
 });
+
+test("browser commerce rejects contradictory getter identity before any owner call", async t => {
+  const session = setup(t);
+  let reads = 0;
+  const receipt = { ...session, get actorId() { return ++reads === 1 ? actor : "customer-b"; } };
+  const fetch = t.mock.method(globalThis, "fetch", async () => assert.fail("invalid receipt dispatched"));
+  assert.throws(() => createBrowserCustomerCommerce(identity, dsh, receipt), { status: 401, code: "UNAUTHENTICATED" });
+  assert.equal(reads, 0);
+  assert.equal(fetch.mock.callCount(), 0);
+});
