@@ -39,7 +39,7 @@ func (c sandboxRelationshipDecision) read(ctx context.Context, identity identity
 	var p principal
 	var status int
 	if c.action == "ACCEPT" || c.action == "END_CAPTAIN" {
-		p, status = identity.readRole(ctx, auth, "captain")
+		p, status = identity.readOperation(ctx, auth, "captain", "")
 	} else {
 		p, status = identity.finance(ctx, auth)
 	}

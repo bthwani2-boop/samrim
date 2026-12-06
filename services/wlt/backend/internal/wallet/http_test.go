@@ -372,7 +372,7 @@ func TestOwnerTransportRejectsAmbientProxy(t *testing.T) {
 		return (&net.Dialer{}).DialContext(ctx, network, addr)
 	}
 	reader.client = &http.Client{Transport: tr, Timeout: reader.client.Timeout, CheckRedirect: reader.client.CheckRedirect}
-	actor, status := reader.readRole(t.Context(), token, "merchant")
+	actor, status := reader.readOperation(t.Context(), token, "merchant", "")
 	relation, standingStatus := ownedStoreRelation(t.Context(), reader.client, "http://dsh:8080", token, "merchant-one", "store-a", true)
 	if status != http.StatusOK || actor.ActorID != "merchant-one" ||
 		standingStatus != http.StatusOK || relation != "DIRECT" || ownerCalls.Load() != 2 || proxied.Load() != 0 {
@@ -512,10 +512,10 @@ func TestFinanceOwnerDecisionAndRecovery(t *testing.T) {
 
 func TestOwnerReadRejectsInvalidTransportInputs(t *testing.T) {
 	token := "Bearer " + base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{4}, 32))
-	if _, status := (identityReader{}).read(t.Context(), token); status != 503 {
+	if _, status := (identityReader{}).readOperation(t.Context(), token, "customer", ""); status != 503 {
 		t.Fatal(status)
 	}
-	if _, status := (identityReader{}).read(t.Context(), "invalid"); status != 401 {
+	if _, status := (identityReader{}).readOperation(t.Context(), "invalid", "customer", ""); status != 401 {
 		t.Fatal(status)
 	}
 	reader, err := newIdentityReader("http://127.0.0.1:1", false)
@@ -523,7 +523,7 @@ func TestOwnerReadRejectsInvalidTransportInputs(t *testing.T) {
 		t.Fatal(err)
 	}
 	reader.endpoint = "http://["
-	if _, status := reader.read(t.Context(), token); status != 503 {
+	if _, status := reader.readOperation(t.Context(), token, "customer", ""); status != 503 {
 		t.Fatal(status)
 	}
 	for _, tc := range []struct {
@@ -548,7 +548,7 @@ func TestOwnerReadRejectsInvalidTransportInputs(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if actor, status := reader.read(t.Context(), token); status != 503 || actor.ActorID != "" {
+			if actor, status := reader.readOperation(t.Context(), token, "customer", ""); status != 503 || actor.ActorID != "" {
 				t.Fatalf("invalid response admitted %v %d", actor, status)
 			}
 		})
@@ -573,7 +573,7 @@ func TestOwnerJSONWireAdmission(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, status := reader.read(t.Context(), token)
+			_, status := reader.readOperation(t.Context(), token, "customer", "")
 			want := http.StatusServiceUnavailable
 			if encoding == "" || encoding == "identity" {
 				want = http.StatusOK
@@ -613,7 +613,7 @@ func TestOwnerJSONMediaAdmission(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, status := reader.read(t.Context(), token)
+			_, status := reader.readOperation(t.Context(), token, "customer", "")
 			if status != tc.want {
 				t.Fatalf("status=%d want=%d", status, tc.want)
 			}
@@ -681,10 +681,10 @@ func TestOwnerJSONRejectsActualCompressedHTTPAndRecovers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, status := reader.read(t.Context(), token); status != http.StatusServiceUnavailable {
+	if _, status := reader.readOperation(t.Context(), token, "customer", ""); status != http.StatusServiceUnavailable {
 		t.Fatalf("compressed owner accepted: %d", status)
 	}
-	if actor, status := reader.read(t.Context(), token); status != http.StatusOK || actor.ActorID != "wallet-one" {
+	if actor, status := reader.readOperation(t.Context(), token, "customer", ""); status != http.StatusOK || actor.ActorID != "wallet-one" {
 		t.Fatalf("plain recovery failed: %d", status)
 	}
 }
@@ -804,7 +804,7 @@ func TestOwnerRepresentationTrailers(t *testing.T) {
 					}
 					switch target {
 					case sessionPath:
-						actor, status := reader.readRole(t.Context(), token, "operator")
+						actor, status := reader.readOperation(t.Context(), token, "operator", "")
 						if status != wantStatus || (tc.reject && actor.ActorID != "") || (!tc.reject && actor.ActorID != "wallet-one") {
 							t.Fatalf("session status=%d actor=%+v", status, actor)
 						}
@@ -899,12 +899,12 @@ func TestOwnerTransportRejectsRedirectAndCancellation(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer owner.Close()
-	if p, status := reader.read(t.Context(), token); status != 503 || p.ActorID != "" || calls.Load() != 1 || redirected.Load() != 0 {
+	if p, status := reader.readOperation(t.Context(), token, "customer", ""); status != 503 || p.ActorID != "" || calls.Load() != 1 || redirected.Load() != 0 {
 		t.Fatal("redirect escaped the direct owner boundary")
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if p, status := reader.read(ctx, token); status != 503 || p.ActorID != "" || calls.Load() != 1 {
+	if p, status := reader.readOperation(ctx, token, "customer", ""); status != 503 || p.ActorID != "" || calls.Load() != 1 {
 		t.Fatal("cancelled owner read admitted or reached network")
 	}
 }
@@ -975,7 +975,7 @@ func TestFinancialActorRepresentationMatchesIdentity(t *testing.T) {
 			if tc.admitted {
 				want = http.StatusOK
 			}
-			actor, status := reader.readRole(t.Context(), token, "operator")
+			actor, status := reader.readOperation(t.Context(), token, "operator", "")
 			if status != want || (tc.admitted && actor.ActorID != tc.actor) || (!tc.admitted && actor.ActorID != "") {
 				t.Errorf("Identity admission status=%d want=%d", status, want)
 			}
@@ -1066,7 +1066,7 @@ func TestOwnerDenialRepresentation(t *testing.T) {
 					var got int
 					switch boundary.name {
 					case "session":
-						actor, result := reader.readRole(t.Context(), token, "operator")
+						actor, result := reader.readOperation(t.Context(), token, "operator", "")
 						got = result
 						if actor != (principal{}) {
 							t.Fatal("rejection disclosed principal")
@@ -1139,7 +1139,7 @@ func TestIdentityDenialChallenge(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			actor, got := reader.readRole(t.Context(), token, "operator")
+			actor, got := reader.readOperation(t.Context(), token, "operator", "")
 			if got != tc.want || actor != (principal{}) {
 				t.Fatalf("classification=%d want=%d actor=%v", got, tc.want, actor)
 			}
@@ -1625,7 +1625,7 @@ func TestAllAuthorizedReadsUseEarliestSessionDeadline(t *testing.T) {
 			req := httptest.NewRequest(http.MethodGet, "/v1/wallets/me", nil).WithContext(parent)
 			req.Header.Set("Authorization", token)
 			rec := httptest.NewRecorder()
-			serveAuthorizedRead(rec, req, verify, read, false, true)
+			serveAuthorizedRead(rec, req, verify, read, false)
 			if rec.Code != tc.want || calls != tc.verifies || reads != tc.reads ||
 				strings.Contains(rec.Body.String(), "privateFact") != (tc.want == 200) {
 				t.Fatalf("status=%d reads=%d observations=%d body=%s", rec.Code, reads, calls, rec.Body.String())

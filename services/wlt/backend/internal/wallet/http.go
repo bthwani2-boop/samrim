@@ -22,7 +22,9 @@ func newWalletReadRoutes(peers agreementPeers, balance balanceReader, history hi
 	mux.mountBrowser("GET /v1/merchants/stores/{storeID}/commercial-agreement", browserMerchant, agreementReadHandler(peers, merchantReview, agreement))
 	mux.mountBrowser("GET /v1/operators/stores/{storeID}/commercial-agreement", browserOperator, agreementReadHandler(peers, financeReview, agreement))
 	mux.mountBrowser("GET /v1/wallets/me", browserCustomer, func(w http.ResponseWriter, r *http.Request) {
-		serveAuthorizedRead(w, r, identity.operationRead("customer", "getCurrentCustomerWalletBalance"), func(ctx context.Context, actorID string) (any, error) {
+		serveAuthorizedRead(w, r, func(ctx context.Context, auth string) (principal, int) {
+			return identity.readOperation(ctx, auth, "customer", "getCurrentCustomerWalletBalance")
+		}, func(ctx context.Context, actorID string) (any, error) {
 			value, err := balance(ctx, actorID)
 			if err != nil {
 				return nil, err
@@ -38,7 +40,7 @@ func newWalletReadRoutes(peers agreementPeers, balance balanceReader, history hi
 				BalanceYER   string `json:"balanceYer"`
 				AvailableYER string `json:"availableYer"`
 			}{actorID, "YER", value.Posted, value.Available}, nil
-		}, false, true)
+		}, false)
 	})
 	mux.mountBrowser("GET /v1/captains/me/personal-funding", browserCaptain, func(w http.ResponseWriter, r *http.Request) {
 		verify := func(ctx context.Context, auth string) (principal, int) {
@@ -60,7 +62,7 @@ func newWalletReadRoutes(peers agreementPeers, balance balanceReader, history hi
 				Currency                 string `json:"currency"`
 				PostedPersonalFundingYER string `json:"postedPersonalFundingYer"`
 			}{actorID, "YER", posted}, nil
-		}, false, true)
+		}, false)
 	})
 	for _, scope := range []struct{ path, role, operation string }{
 		{"/v1/wallets/me/transactions", "customer", "listCurrentCustomerWalletTransactions"},
@@ -92,10 +94,10 @@ func newWalletReadRoutes(peers agreementPeers, balance balanceReader, history hi
 						return nil, errors.New("invalid funding history")
 					}
 					return page, nil
-				}, true, true)
+				}, true)
 				return
 			}
-			serveAuthorizedRead(w, r, verify, nil, false, true)
+			serveAuthorizedRead(w, r, verify, nil, false)
 		})
 	}
 	mux.mountBrowser("GET /v1/wallets/me/order-payment-allocations/{checkoutID}", browserCustomer, func(w http.ResponseWriter, r *http.Request) {
@@ -104,7 +106,9 @@ func newWalletReadRoutes(peers agreementPeers, balance balanceReader, history hi
 			failure(w, http.StatusBadRequest, "INVALID_REQUEST")
 			return
 		}
-		serveAuthorizedRead(w, r, identity.operationRead("customer", "getCurrentCustomerOrderPaymentAllocation"), func(ctx context.Context, actor string) (any, error) {
+		serveAuthorizedRead(w, r, func(ctx context.Context, auth string) (principal, int) {
+			return identity.readOperation(ctx, auth, "customer", "getCurrentCustomerOrderPaymentAllocation")
+		}, func(ctx context.Context, actor string) (any, error) {
 			if allocation == nil {
 				return nil, errors.New("allocation read unavailable")
 			}
@@ -116,7 +120,7 @@ func newWalletReadRoutes(peers agreementPeers, balance balanceReader, history hi
 				return nil, errors.New("invalid allocation readback")
 			}
 			return result, nil
-		}, false, true)
+		}, false)
 	})
 	return mux
 }
@@ -145,7 +149,7 @@ func admitWalletRead(r *http.Request, allowCursor bool) bool {
 // The same Identity bearer is verified before and after the PostgreSQL read.
 // No caller-supplied actor, role or other query input can choose the ledger scope.
 func serveAuthorizedRead(w http.ResponseWriter, r *http.Request, verify func(context.Context, string) (principal, int),
-	read func(context.Context, string) (any, error), allowCursor bool, grantAllowed ...bool,
+	read func(context.Context, string) (any, error), allowCursor bool,
 ) {
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", "GET")
@@ -156,7 +160,7 @@ func serveAuthorizedRead(w http.ResponseWriter, r *http.Request, verify func(con
 		failure(w, http.StatusBadRequest, "INVALID_REQUEST")
 		return
 	}
-	auth, admitted := admitAuthorization(r.Header, grantAllowed...)
+	auth, admitted := admitAuthorization(r.Header)
 	if !admitted {
 		failure(w, http.StatusUnauthorized, "UNAUTHORIZED")
 		return

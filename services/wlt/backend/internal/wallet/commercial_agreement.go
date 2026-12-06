@@ -169,6 +169,6 @@ func agreementReadHandler(peers agreementPeers, operation agreementOperation, re
 		authority := agreementReadAuthority{scope: agreementAuthority{agreementPeers: peers, store: store, operation: operation}}
 		serveAuthorizedRead(w, r, authority.verify, func(ctx context.Context, _ string) (any, error) {
 			return authority.read(ctx, reader)
-		}, false, true)
+		}, false)
 	}
 }

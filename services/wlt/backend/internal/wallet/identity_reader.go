@@ -127,9 +127,9 @@ func validBearer(header string) bool {
 
 // admitAuthorization applies the same unambiguous credential boundary to all
 // HTTP reads and commands. The actual session and authority remain with Identity.
-func admitAuthorization(headers http.Header, grantAllowed ...bool) (string, bool) {
+func admitAuthorization(headers http.Header) (string, bool) {
 	values := headers.Values("Authorization")
-	if len(values) != 1 || (!validBearer(values[0]) && !(len(grantAllowed) == 1 && grantAllowed[0] && validOwnerGrant(values[0]))) {
+	if len(values) != 1 || (!validBearer(values[0]) && !validOwnerGrant(values[0])) {
 		return "", false
 	}
 	return values[0], true
@@ -139,14 +139,6 @@ func admitAuthorization(headers http.Header, grantAllowed ...bool) (string, bool
 func validActorID(id string) bool {
 	return id != "" && len(id) <= 128 && utf8.ValidString(id) &&
 		strings.TrimSpace(id) == id && !strings.ContainsFunc(id, unicode.IsControl)
-}
-
-func (identity identityReader) read(ctx context.Context, auth string) (principal, int) {
-	return identity.readRole(ctx, auth, "customer")
-}
-
-func (identity identityReader) readRole(ctx context.Context, auth, role string) (principal, int) {
-	return identity.readOperation(ctx, auth, role, "")
 }
 
 func (identity identityReader) readOperation(ctx context.Context, auth, role, operation string) (principal, int) {
@@ -185,7 +177,7 @@ func (identity identityReader) readOperation(ctx context.Context, auth, role, op
 // The explicit Finance grant is bracketed by current Identity sessions.
 // A delayed grant cannot revive a revoked, expired or replaced session.
 func (identity identityReader) finance(ctx context.Context, auth string) (principal, int) {
-	before, status := identity.readRole(ctx, auth, "operator")
+	before, status := identity.readOperation(ctx, auth, "operator", "")
 	if status != http.StatusOK {
 		return principal{}, status
 	}
@@ -208,7 +200,7 @@ func (identity identityReader) finance(ctx context.Context, auth string) (princi
 	if grant.ActorID != before.ActorID || grant.Permission != "finance" {
 		return principal{}, http.StatusForbidden
 	}
-	after, status := identity.readRole(ctx, auth, "operator")
+	after, status := identity.readOperation(ctx, auth, "operator", "")
 	if status != http.StatusOK {
 		return principal{}, status
 	}
@@ -267,12 +259,6 @@ func (identity identityReader) checkHealth(ctx context.Context) error {
 	return nil
 }
 
-func (identity identityReader) operationRead(role, operation string) func(context.Context, string) (principal, int) {
-	return func(ctx context.Context, auth string) (principal, int) {
-		return identity.readOperation(ctx, auth, role, operation)
-	}
-}
-
 // Resolve exactly one admitted agreement operation. Native and browser
 // credentials share the operation boundary, but the two Identity receipt
 // schemas remain distinct: Merchant must not carry Finance permission.
@@ -291,7 +277,7 @@ func (identity identityReader) agreementPrincipal(ctx context.Context, auth stri
 		if stage == financeStage {
 			actor, status = identity.finance(ctx, auth)
 		} else {
-			actor, status = identity.readRole(ctx, auth, role)
+			actor, status = identity.readOperation(ctx, auth, role, "")
 		}
 		if status != http.StatusOK {
 			return principal{}, "", status
