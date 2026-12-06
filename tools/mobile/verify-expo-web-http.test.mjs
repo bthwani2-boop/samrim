@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 import React from "react";
 import { renderToPipeableStream } from "react-dom/server";
 import { assertHtmlDocument, assertIsolatedSsrEnvironment, assertNoSsrEnvironmentFiles, elements, htmlElement, isExecutableScriptEntry, isolatedSsrEnvironment, mimeEssence, parseDocument, requestSsr } from "../dev/ssr-document.mjs";
-import { assertAssetResponse, assertRenderedPage, assertSpaDocument, documentAssets, spaApplication, withLoopback } from "./verify-expo-web-http.mjs";
+import { assertAssetResponse, assertRenderedPage, assertSpaDocument, documentAssets, spaApplication, verifySpaExport, withLoopback } from "./verify-expo-web-http.mjs";
 
 const page = { route: "merchant/", title: "بثواني — التاجر", body: "تسجيل الدخول أو الانضمام" };
 const document = (body, title = page.title, attrs = 'lang="ar" dir="rtl"') =>
@@ -243,7 +243,7 @@ test("native SPA export serves only the empty public shell and exact assets; no 
     index.replace('<div id="root"></div>', '<div id="root"></div><main>private</main>'),
     index.replace('<div id="root"></div>', '<div id="root"></div><div id="root"></div>'),
   ]) assert.throws(() => assertSpaDocument(bad), /SPA/);
-  await withLoopback(spaApplication(base), async address => {
+  await withLoopback(spaApplication(base, "merchant"), async address => {
     for (const route of ["/", "/orders", "/activate", "/retired"]) {
       const r = await requestSsr(address + route);
       assert.equal(r.status, 200);
@@ -266,11 +266,18 @@ test("native SPA export serves only the empty public shell and exact assets; no 
     assert.equal((await requestSsr(address + "/_expo/static/missing.js")).status, 404);
     assert.equal((await requestSsr(address + "/_expo/static/%00.js")).status, 400);
   });
+  // Exercise the same complete host inventory and receipt logic as the CLI
+  // for both operational surfaces, rather than a separate Captain harness.
+  const merchant = await verifySpaExport("merchant", base);
+  const captain = await verifySpaExport("captain", base);
+  assert.deepEqual(merchant, { routes: 213, assets: 1 });
+  assert.deepEqual(captain, { routes: 93, assets: 1 });
+  await assert.rejects(() => verifySpaExport("customer", base), /Unknown native SPA surface/);
   mkdirSync(join(base, "server"));
-  assert.throws(() => spaApplication(base), /no server artifacts/);
+  assert.throws(() => spaApplication(base, "merchant"), /no server artifacts/);
   rmdirSync(join(base, "server"));
   writeFileSync(join(base, "private.html"), "not a single-page artifact");
-  assert.throws(() => spaApplication(base), /exactly one HTML/);
+  assert.throws(() => spaApplication(base, "merchant"), /exactly one HTML/);
 });
 
 test("SSR assets include actual Expo JS preloads and styles, deduplicated", () => {
@@ -722,7 +729,7 @@ test("isolated SSR admits only an inspectable directory with no environment entr
 
 test("Expo smoke CLI rejects unsupported surfaces and malformed dispatch before starting a host", () => {
   const script = fileURLToPath(new URL("./verify-expo-web-http.mjs", import.meta.url));
-  for (const args of [["--app", "captain"], ["--app"], ["--app", "merchant", "customer"], ["--host", "captain"], ["--other", "customer"]]) {
+  for (const args of [["--app", "unknown"], ["--app"], ["--app", "merchant", "customer"], ["--host", "unknown"], ["--other", "customer"]]) {
     const result = spawnSync(process.execPath, [script, ...args], { encoding: "utf8", timeout: 10000 });
     assert.equal(result.error, undefined, result.error?.message);
     assert.notEqual(result.status, 0, args.join(" "));

@@ -53,12 +53,14 @@ The [repository structure](REPOSITORY-STRUCTURE.md) owns renderer and applicatio
     pnpm --dir apps/customer exec expo export --platform web
     pnpm --dir apps/merchant exec expo export --platform web
     node tools/mobile/verify-expo-web-http.mjs
+    pnpm --dir apps/captain exec expo export --platform web
+    node tools/mobile/verify-expo-web-http.mjs --app captain
     pnpm --dir apps/control-panel build
     node tools/dev/verify-operator-http.mjs
 
 For Merchant and Captain the SPA artifact contains one public shell, not server or API code. An eventual admitted static host must serve the shell for document GET/HEAD deep links, serve emitted assets directly, and reject application API paths and unsafe methods without forwarding them. Native Expo Router applies the existing navigation redirects in the client. Owner services, never the presentation host, enforce authorization and mutations. This describes the required hosting contract; it does not authorize deployment.
 
-These commands prove only their actual build/loopback scope, not browser hydration, native binaries or owner journeys. Test affected Chrome and Android surfaces directly. Use the actual registered manifests and app identity verifier. Registered identities, EAS configuration and signing are governed by [platform](governance/platform.md) and [engineering](governance/engineering.md). The [donor manifest inventory](https://github.com/bthwani2-boop/samrim/blob/1a50fce55cc0eacca61152ac86b5621f344c92db/docs/reference/MOBILE-FOUNDATION-SOURCE-MANIFESTS.json) is historical provenance.
+The explicit Captain export check is isolated development artifact evidence only, not authorization for a Captain Web release. These commands prove only their actual build/loopback scope, not browser hydration, native binaries or owner journeys. Test affected Chrome and Android surfaces directly. Use the actual registered manifests and app identity verifier. Registered identities, EAS configuration and signing are governed by [platform](governance/platform.md) and [engineering](governance/engineering.md). The [donor manifest inventory](https://github.com/bthwani2-boop/samrim/blob/1a50fce55cc0eacca61152ac86b5621f344c92db/docs/reference/MOBILE-FOUNDATION-SOURCE-MANIFESTS.json) is historical provenance.
 
 Run `pnpm --dir apps/control-panel dev` on Surface and open `http://localhost:13000`. The loopback IP at the same port redirects to the canonical `localhost` origin for Passkey. Sign-in requires a separately admitted Identity runtime and an enrolled Operator credential under [Identity law](governance/identity.md).
 
