@@ -2,9 +2,9 @@
 
 import { dshDevelopmentBrowserOrigin, getPublicStore, listMarketplaceOffers, listPublicCities, listPublicOffers, listPublicVerticals, type MarketplaceOffer, type PublicOffer, type PublicPage, type PublicStore, type PublicVertical, publicIdInputPattern, publicSearchInputPattern } from "@bthwani/dsh";
 import type { BrowserOperatorWorkspaceAccess } from "@bthwani/identity";
+import { publicSearchInputTitle } from "../navigation/public-search-query";
 import styles from "../operator-shell/operator-shell.module.css";
 import WorkspaceUnavailable from "../operator-shell/workspace-unavailable";
-import { publicSearchInputTitle } from "../route-admission/query";
 import { OperatorOwnerView } from "../session/operator-owner-view";
 import PublicMarketOverview from "../workspace/public-market-overview";
 import { marketplaceOfferHref, parsePublicCatalogQuery, publishedOfferHref } from "./catalog-route-query";

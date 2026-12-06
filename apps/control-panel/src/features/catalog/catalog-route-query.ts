@@ -1,7 +1,7 @@
 /** Catalog offer, category and marketplace URL state; no competing Store directory. */
 import { isPublicId } from "@bthwani/dsh";
 import { captureJsonRecord } from "@bthwani/http-json";
-import { type PublicSearchPage, parsePublicSearchPage, publicSearchParams } from "../route-admission/query.ts";
+import { type PublicSearchPage, parsePublicSearchPage, publicSearchParams } from "../navigation/public-search-query.ts";
 import { parsePublicStoreBrowse, publicStoreDirectoryParams, type StoreBrowse } from "../stores/public-store-query.ts";
 
 type OfferBrowse = PublicSearchPage & Readonly<{ storeId: string }>;

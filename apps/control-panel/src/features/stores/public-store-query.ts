@@ -1,7 +1,7 @@
 /** Store directory and Store-detail URL state. DSH owns public read admission. */
 import { isPublicId, normalizePublicSearch } from "@bthwani/dsh";
 import { captureJsonRecord } from "@bthwani/http-json";
-import { type PublicSearchPage, parsePublicSearchPage, publicSearchParams } from "../route-admission/query.ts";
+import { type PublicSearchPage, parsePublicSearchPage, publicSearchParams } from "../navigation/public-search-query.ts";
 
 export type StoreBrowse = PublicSearchPage & Readonly<{ city: string; vertical?: string | undefined }>;
 type OfferFilter = Readonly<{ offerQuery?: string | undefined }>;

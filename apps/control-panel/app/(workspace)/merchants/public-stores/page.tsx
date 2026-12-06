@@ -2,9 +2,9 @@
 
 import { dshDevelopmentBrowserOrigin, listPublicStores, listPublicVerticals, type PublicPage, type PublicStore, type PublicVertical, publicIdInputPattern, publicSearchInputPattern } from "@bthwani/dsh";
 import type { BrowserOperatorWorkspaceAccess } from "@bthwani/identity";
+import { publicSearchInputTitle } from "../../../../src/features/navigation/public-search-query";
 import styles from "../../../../src/features/operator-shell/operator-shell.module.css";
 import WorkspaceUnavailable from "../../../../src/features/operator-shell/workspace-unavailable";
-import { publicSearchInputTitle } from "../../../../src/features/route-admission/query";
 import { OperatorOwnerView } from "../../../../src/features/session/operator-owner-view";
 import { parsePublicStoreBrowse, publicStoreDetailHref, publicStorePageHref } from "../../../../src/features/stores/public-store-query";
 
