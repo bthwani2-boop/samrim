@@ -5,6 +5,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import YAML from "yaml";
 
 const workflow = YAML.parse(readFileSync(new URL("../../.github/workflows/ci.yml", import.meta.url), "utf8"));
@@ -27,15 +28,76 @@ function run(setup, command, options = {}) {
   return { status: result.status, output: result.stdout.replaceAll("\r\n", "\n"), error: result.stderr };
 }
 
-test("candidate admission rejects a different SHA, dirty source and Git failure", () => {
-  const check = step("workspace", "Verify exact candidate checkout");
-  const fixture = (status, output = "", head = "candidate") => run(
-    'git() { case "$1" in rev-parse) printf "%s" "$FIXTURE_HEAD";; status) printf "%s" "$FIXTURE_STATUS"; return "$FIXTURE_EXIT";; *) return 99;; esac; }',
-    check, { env: { ...process.env, CI_SOURCE_SHA: "candidate", FIXTURE_HEAD: head, FIXTURE_STATUS: output, FIXTURE_EXIT: String(status) } });
-  assert.equal(fixture(0).status, 0);
-  assert.equal(fixture(17).status, 17);
-  assert.notEqual(fixture(0, "dirty").status, 0);
-  assert.notEqual(fixture(0, "", "another-commit").status, 0);
+test("all candidate checkout consumers use one fail-closed admission before processing", () => {
+  const codeql = YAML.parse(readFileSync(new URL("../../.github/workflows/codeql.yml", import.meta.url), "utf8"));
+  const security = YAML.parse(readFileSync(new URL("../../.github/workflows/security.yml", import.meta.url), "utf8"));
+  const candidate = "a".repeat(40);
+  for (const [definition, shaKey] of [[workflow, "CI_SOURCE_SHA"], [codeql, "CODEQL_SOURCE_SHA"], [security, "SECURITY_SOURCE_SHA"]]) {
+    assert.equal(definition.env[shaKey], expression("github.event.pull_request.head.sha || github.sha"));
+    const command = 'bash tools/dev/verify-ci-candidate.sh "$' + shaKey + '"';
+    for (const job of Object.values(definition.jobs)) {
+      const steps = job.steps ?? [];
+      for (const [i, item] of steps.entries()) {
+        if (item.uses?.startsWith("actions/checkout@")) {
+          assert.equal(item.with.ref, expression("env." + shaKey));
+          assert.equal(steps[i + 1].run, command);
+          assert.equal(steps[i + 1].shell, "bash");
+          assert.equal(steps[i + 1].if, undefined);
+          assert.equal(steps[i + 1]["continue-on-error"], undefined);
+        }
+        if (item.name === "Verify exact candidate checkout") assert.equal(item.run, command);
+      }
+    }
+    const fixture = (head = candidate, output = "", statusExit = 0, headExit = 0, expected = candidate) => run(
+      'git() { case "$1" in rev-parse) printf "%s" "$FIXTURE_HEAD"; return "$HEAD_EXIT";; status) printf "%s" "$FIXTURE_STATUS"; return "$STATUS_EXIT";; *) return 99;; esac; }; export -f git',
+      command, { env: { ...process.env, [shaKey]: expected, FIXTURE_HEAD: head, FIXTURE_STATUS: output, STATUS_EXIT: String(statusExit), HEAD_EXIT: String(headExit) } });
+    assert.equal(fixture().status, 0);
+    assert.equal(fixture(candidate, "", 42).status, 42);
+    assert.equal(fixture(candidate, "", 0, 43).status, 43);
+    assert.notEqual(fixture(candidate, " M file").status, 0);
+    assert.notEqual(fixture(candidate, "?? file").status, 0);
+    assert.notEqual(fixture("b".repeat(40)).status, 0);
+    for (const invalid of ["", "HEAD", "a".repeat(39), "A".repeat(40)]) {
+      assert.notEqual(fixture(invalid, "", 0, 0, invalid).status, 0);
+    }
+  }
+});
+
+test("candidate admission verifies real Git identity and rejects actual worktree changes", () => {
+  const directory = mkdtempSync(join(tmpdir(), "ci-candidate-"));
+  const repository = join(directory, "repo");
+  mkdirSync(repository);
+  try {
+    const git = (...args) => {
+      const result = spawnSync("git", args, { cwd: repository, encoding: "utf8", windowsHide: true, timeout: 10000 });
+      assert.equal(result.status, 0, result.stderr);
+      return result.stdout.trim();
+    };
+    git("init", "--quiet");
+    writeFileSync(join(repository, "source.txt"), "original\n");
+    git("add", "source.txt");
+    git("-c", "user.name=CI fixture", "-c", "user.email=ci-fixture@example.invalid", "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "fixture");
+    const candidate = git("rev-parse", "HEAD");
+    const script = new URL("./verify-ci-candidate.sh", import.meta.url);
+    const command = 'bash "$FIXTURE_SCRIPT" "$FIXTURE_SHA"';
+    const verify = (sha = candidate, cwd = repository) => run("", command, {
+      cwd, env: { ...process.env, FIXTURE_SCRIPT: fileURLToPath(script), FIXTURE_SHA: sha },
+    });
+    assert.equal(verify().status, 0);
+    assert.notEqual(verify("0".repeat(40)).status, 0);
+    writeFileSync(join(repository, "source.txt"), "modified\n");
+    assert.notEqual(verify().status, 0);
+    git("add", "source.txt");
+    assert.notEqual(verify().status, 0);
+    git("restore", "--staged", "--worktree", "source.txt");
+    writeFileSync(join(repository, "untracked.txt"), "untracked\n");
+    assert.notEqual(verify().status, 0);
+    rmSync(join(repository, "untracked.txt"));
+    assert.equal(verify().status, 0);
+    assert.notEqual(verify(candidate, directory).status, 0);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
 });
 
 test("package-store admission rejects command failure and empty output", () => {
@@ -96,7 +158,13 @@ test("Sonar consumes same-run reports from the exact tested source", () => {
   assert.deepEqual(sonar.needs, ["typescript_tests", "backend"]);
   for (const job of [...sonar.needs, "sonar"]) {
     assert.equal(workflow.jobs[job].steps[0].with.ref, checkoutRef);
-    step(job, "Verify exact candidate checkout");
+    const steps = workflow.jobs[job].steps;
+    const checks = steps.filter(item => item.name === "Verify exact candidate checkout");
+    assert.equal(checks.length, 2);
+    assert.equal(steps[1], checks[0]);
+    const evidence = steps.findIndex(item => item.uses?.startsWith(job === "sonar" ? "actions/download-artifact@" : "actions/upload-artifact@"));
+    assert.ok(evidence > 1);
+    assert.equal(steps[evidence + (job === "sonar" ? 1 : -1)], checks[1]);
   }
   const download = sonar.steps.find(item => item.uses?.startsWith("actions/download-artifact@"));
   assert.deepEqual(download.with, {
@@ -575,13 +643,6 @@ test("CodeQL preserves full default-setup language coverage and exact-candidate 
   ]);
   assert.equal(scan.steps[0].with.ref, expression("env.CODEQL_SOURCE_SHA"));
   assert.equal(scan.steps[0].with["persist-credentials"], false);
-  const check = scan.steps.find(item => item.name === "Verify exact candidate").run;
-  const checkout = (head, status) => run(
-    'git() { case "$1" in rev-parse) printf "%s" "$FIXTURE_HEAD";; status) printf "%s" "$FIXTURE_STATUS";; *) return 99;; esac; }',
-    check, { env: { ...process.env, CODEQL_SOURCE_SHA: "candidate", FIXTURE_HEAD: head, FIXTURE_STATUS: status } });
-  assert.equal(checkout("candidate", "").status, 0);
-  assert.notEqual(checkout("different", "").status, 0);
-  assert.notEqual(checkout("candidate", "dirty").status, 0);
   const go = scan.steps.find(item => item.name === "Set up pinned Go");
   assert.equal(go.if, expression("matrix.language == 'go'"));
   assert.equal(go.with["go-version-file"], ".go-version");

@@ -75,6 +75,10 @@ jobs:
           ref: ${{ env.CI_SOURCE_SHA }}
           fetch-depth: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/heads/codex/') && 2 || 1 }}
           persist-credentials: false
+      - &source
+        name: Verify exact candidate checkout
+        shell: bash
+        run: bash tools/dev/verify-ci-candidate.sh "$CI_SOURCE_SHA"
       - &node
         name: Set up pinned Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
@@ -85,14 +89,6 @@ jobs:
         run: |
           node tools/dev/verify-workspace.mjs
           node tools/security/verify-secrets.mjs
-      - &source
-        name: Verify exact candidate checkout
-        shell: bash
-        run: |
-          head="$(git rev-parse HEAD)"
-          test "$head" = "$CI_SOURCE_SHA"
-          status="$(git status --porcelain)"
-          test -z "$status"
       - name: Validate GitHub Actions definitions with checksum-pinned Actionlint
         shell: bash
         env:
@@ -127,6 +123,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - *checkout
+      - *source
       - *node
       - &pnpm
         name: Activate pinned pnpm
@@ -169,6 +166,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - *checkout
+      - *source
       - *node
       - *pnpm
       - *store
@@ -215,6 +213,7 @@ jobs:
       CC: gcc
     steps:
       - *checkout
+      - *source
       - *node
       - *go
       - name: Verify real Go modules with race detector and measured coverage
@@ -262,13 +261,13 @@ jobs:
           ref: ${{ env.CI_SOURCE_SHA }}
           fetch-depth: ${{ inputs.check == 'shared-tests' && 1 || 0 }}
           persist-credentials: false
+      - *source
       - *node
       - *pnpm
       - *store
       - *install
       - *go
       - *go_executable
-      - *source
       - name: Run native affected project checks
         if: ${{ inputs.check == 'affected' }}
         shell: bash
@@ -324,9 +323,9 @@ jobs:
       CC: gcc
     steps:
       - *checkout
+      - *source
       - *node
       - *go
-      - *source
       - name: Execute scoped hosted Go Race
         shell: bash
         env:
@@ -360,6 +359,7 @@ jobs:
           ref: ${{ env.CI_SOURCE_SHA }}
           fetch-depth: 0
           persist-credentials: false
+      - *source
       - *node
       - *pnpm
       - *store
