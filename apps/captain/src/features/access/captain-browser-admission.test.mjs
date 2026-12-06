@@ -10,11 +10,11 @@ const grant = Buffer.alloc(68, 7).toString("base64url");
 const json = (body, status = 200) => Response.json(body, { status, headers: { "Cache-Control": "no-store" } });
 const session = () => ({ actorId: "captain-a", role: "captain", sessionExpiresAt: new Date(Date.now() + 60_000).toISOString() });
 const standing = { actorId: "captain-a", status: "APPROVED", version: 3 };
-function browser(t, origin = "http://captain.bthwani.localhost:8083") {
+function browser(t, origin = "http://captain.bthwani.localhost:8083", owner = dsh) {
   const previous = Object.getOwnPropertyDescriptor(globalThis, "location");
   Object.defineProperty(globalThis, "location", { configurable: true, value: { origin } });
   t.after(() => previous ? Object.defineProperty(globalThis, "location", previous) : Reflect.deleteProperty(globalThis, "location"));
-  return createCaptainBrowserAdmission(identity, dsh);
+  return createCaptainBrowserAdmission(identity, owner);
 }
 const signal = () => new AbortController().signal;
 
@@ -25,6 +25,35 @@ test("unadmitted host cannot dispatch native or browser credentials", async t =>
   await assert.rejects(app.requestCode("+967771234567", signal()), { code: "OWNER_UNAVAILABLE" });
   await assert.rejects(app.verify("ticket", "123456", signal()), { code: "OWNER_UNAVAILABLE" });
   await assert.rejects(app.leave(signal()), { code: "OWNER_UNAVAILABLE" });
+});
+
+test("unadmitted DSH destination blocks new admission but retains verified Identity logout", async t => {
+  for (const owner of ["", "http://127.0.0.1:3212", "https://dsh.bthwani.localhost:3212", "http://dsh.bthwani.localhost:3212/", "http://dsh.bthwani.localhost", "http://dsh.bthwani.localhost:0"]) {
+    await t.test(owner || "missing DSH origin", async t => {
+      const app = browser(t, "http://captain.bthwani.localhost:8083", owner);
+      const actor = session();
+      let current = null;
+      let deletions = 0;
+      const network = t.mock.method(globalThis, "fetch", async (url, init) => {
+        assert.equal(url, identity + "/v1/browser/sessions/current");
+        if (init.method === "DELETE") {
+          assert.equal(init.headers["X-Session-Context"], "captain:captain-a:" + familyId);
+          deletions++;
+          return new Response(null, { status: 204, headers: { "Cache-Control": "no-store" } });
+        }
+        return json({ enabled: true, renewalRequired: false, session: current, familyId: current ? familyId : null });
+      });
+      assert.deepEqual(await app.read(signal()), { enabled: true, standingReady: false, recoveryRequired: false, session: null });
+      const before = network.mock.callCount();
+      await assert.rejects(app.requestCode("fixture", signal()), { code: "OWNER_UNAVAILABLE" });
+      await assert.rejects(app.verify("fixture", "fixture", signal()), { code: "OWNER_UNAVAILABLE" });
+      assert.equal(network.mock.callCount(), before);
+      current = actor;
+      assert.deepEqual(await app.read(signal()), { enabled: true, standingReady: false, recoveryRequired: true, session: actor, familyId });
+      await app.leave(signal(), actor.actorId, familyId);
+      assert.equal(deletions, 1);
+    });
+  }
 });
 
 test("browser admission returns exact Identity projection and bound DSH standing", async t => {

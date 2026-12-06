@@ -1,4 +1,4 @@
-import { CaptainStandingError, readBrowserCaptainStanding } from "@bthwani/dsh";
+import { browserDshOriginAdmitted, CaptainStandingError, readBrowserCaptainStanding } from "@bthwani/dsh";
 import {
   type BrowserIdentitySession, createBrowserIdentitySession, IdentityClientError,
   identitySessionExpiryMilliseconds, type VerifiedIdentitySession,
@@ -18,15 +18,9 @@ function projection(session: BrowserIdentitySession, expiresAt?: number): Verifi
 
 export function createCaptainBrowserAdmission(identityOrigin: string, dshOrigin: string): CaptainAdmissionPort {
   const identity = createBrowserIdentitySession(identityOrigin, "captain");
-  const ready = () => {
-    try {
-      const url = new URL(dshOrigin);
-      return dshOrigin === url.origin && url.protocol === "http:" &&
-        url.hostname === "dsh.bthwani.localhost" && Boolean(url.port) && url.port !== "0";
-    } catch { return false; }
-  };
+  const standingReady = browserDshOriginAdmitted(dshOrigin);
   function requireOwners() {
-    if (!identity.configured() || !ready()) throw unavailable();
+    if (!identity.configured() || !standingReady) throw unavailable();
   }
   async function read(signal: AbortSignal, expected?: CaptainFamily): Promise<CaptainAdmissionState> {
     signal.throwIfAborted();
@@ -37,13 +31,13 @@ export function createCaptainBrowserAdmission(identityOrigin: string, dshOrigin:
     const session = state.session;
     if (!session) {
       if (expected) throw changed();
-      return guest(true, ready(), state.renewalRequired);
+      return guest(true, standingReady, state.renewalRequired);
     }
     if (expected && (session.actorId !== expected.actorId || session.familyId !== expected.familyId)) throw changed();
     const logoutOnly = (standingReady: boolean): CaptainAdmissionState => ({
       enabled: true, standingReady, recoveryRequired: true, session: projection(session), familyId: session.familyId,
     });
-    if (!ready()) return logoutOnly(false);
+    if (!standingReady) return logoutOnly(false);
     try {
       const { value: standing, expiresAt } = await readBrowserCaptainStanding(identityOrigin, dshOrigin, session, signal);
       signal.throwIfAborted();
