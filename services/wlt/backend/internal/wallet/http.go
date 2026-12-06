@@ -7,11 +7,8 @@ import (
 	"io"
 	"net/http"
 	"path"
-	"regexp"
 	"time"
 )
-
-var decimalYER = regexp.MustCompile(`^(0|[1-9][0-9]{0,37})$`)
 
 type walletAmounts struct{ Posted, Available string }
 type balanceReader func(context.Context, string) (walletAmounts, error)
@@ -128,7 +125,7 @@ func newHandlerWithPeers(peers agreementPeers, balance balanceReader, history hi
 	}
 	mux.mountBrowser("GET /v1/wallets/me/order-payment-allocations/{checkoutID}", browserCustomer, func(w http.ResponseWriter, r *http.Request) {
 		checkout := r.PathValue("checkoutID")
-		if !fundingIDPattern.MatchString(checkout) {
+		if !financialIDPattern.MatchString(checkout) {
 			failure(w, http.StatusBadRequest, "INVALID_REQUEST")
 			return
 		}
@@ -202,6 +199,14 @@ func serveAuthorizedRead(w http.ResponseWriter, r *http.Request, verify func(con
 	}
 	if read == nil {
 		failure(w, http.StatusServiceUnavailable, "OWNER_UNAVAILABLE")
+		return
+	}
+	// Do not continue private owner work after the earliest observed
+	// session expiry, even when the outer HTTP budget is still available.
+	ctx, cancelExpiry := context.WithDeadline(ctx, actor.Expires)
+	defer cancelExpiry()
+	if ctx.Err() != nil {
+		failure(w, http.StatusUnauthorized, "UNAUTHORIZED")
 		return
 	}
 	result, err := read(ctx, actor.ActorID)

@@ -9,7 +9,6 @@ import (
 )
 
 var relationshipTerms = regexp.MustCompile("^[0-9a-f]{64}$")
-var relationshipOperation = regexp.MustCompile("^[a-zA-Z0-9._-]{8,128}$")
 
 type sandboxRelationshipDecision struct {
 	actor, terms, operation, action, dshOrigin string
@@ -24,7 +23,7 @@ func optionalStanding(version int64) any {
 }
 
 func (c sandboxRelationshipDecision) valid() bool {
-	if !validActorID(c.actor) || !relationshipTerms.MatchString(c.terms) || !relationshipOperation.MatchString(c.operation) || c.revision < 0 || c.revision > 9007199254740990 {
+	if !validActorID(c.actor) || !relationshipTerms.MatchString(c.terms) || !financialIDPattern.MatchString(c.operation) || c.revision < 0 || c.revision > maxFinancialVersion-1 {
 		return false
 	}
 	switch c.action {

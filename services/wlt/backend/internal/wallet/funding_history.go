@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"errors"
-	"regexp"
 	"strings"
 	"time"
 )
@@ -37,15 +36,13 @@ type historyCursor struct {
 	fundingID string
 }
 
-var fundingIDPattern = regexp.MustCompile(`^[A-Za-z0-9._-]{8,128}$`)
-
 // The immutable key is the exact PostgreSQL UTC instant and ASCII funding ID.
 func (entry fundingTransaction) valid() bool {
 	amount, ok := parseInt64YER(entry.AmountYER)
-	return ok && amount > 0 && fundingIDPattern.MatchString(entry.FundingID) &&
+	return ok && amount > 0 && financialIDPattern.MatchString(entry.FundingID) &&
 		validFinancialInstant(entry.PostedAt) && entry.PostedAt.Location() == time.UTC &&
 		(entry.ReversesFundingID == nil ||
-			(fundingIDPattern.MatchString(*entry.ReversesFundingID) && *entry.ReversesFundingID != entry.FundingID))
+			(financialIDPattern.MatchString(*entry.ReversesFundingID) && *entry.ReversesFundingID != entry.FundingID))
 }
 
 func (entry fundingTransaction) olderThan(cursor historyCursor) bool {
@@ -124,7 +121,7 @@ func parseHistoryCursor(raw string) (*historyCursor, error) {
 		return nil, errors.New("invalid cursor encoding")
 	}
 	stamp, id, ok := strings.Cut(string(decoded), "|")
-	if !ok || !fundingIDPattern.MatchString(id) || !strings.HasSuffix(stamp, "Z") {
+	if !ok || !financialIDPattern.MatchString(id) || !strings.HasSuffix(stamp, "Z") {
 		return nil, errors.New("invalid cursor data")
 	}
 	posted, err := time.Parse(time.RFC3339Nano, stamp)

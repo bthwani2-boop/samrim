@@ -72,13 +72,6 @@ func commitFinancialTransaction(ctx context.Context, actor principal, verify fun
 	return commit()
 }
 
-// Financial instants must be exact PostgreSQL microseconds and nonzero
-// UTC RFC 3339 dates. Rounding changes replay and keyset identity.
-func validFinancialInstant(at time.Time) bool {
-	at = at.UTC()
-	return !at.IsZero() && at.Year() >= 1 && at.Year() <= 9999 && at.Nanosecond()%1000 == 0
-}
-
 // NewHandler mounts one canonical read/write serving mux in either isolated mode.
 // The entrypoint supplies the existing readiness callback; its database
 // admission remains independent of financial authorization.

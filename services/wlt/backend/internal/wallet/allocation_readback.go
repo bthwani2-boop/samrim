@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"strconv"
 )
 
 type allocationReader func(context.Context, string, string) (allocationReadback, error)
@@ -29,7 +28,7 @@ type paymentAllocation struct {
 // Check the complete owner projection against the verified request and exact
 // bigint domain before returning it to any consumer, including absence.
 func (r allocationReadback) validFor(actor, checkout string) bool {
-	if !validActorID(actor) || !fundingIDPattern.MatchString(checkout) ||
+	if !validActorID(actor) || !financialIDPattern.MatchString(checkout) ||
 		r.ActorID != actor || r.CheckoutID != checkout {
 		return false
 	}
@@ -59,14 +58,6 @@ func (r allocationReadback) validFor(actor, checkout string) bool {
 	default:
 		return false
 	}
-}
-
-func parseInt64YER(raw string) (int64, bool) {
-	if !decimalYER.MatchString(raw) {
-		return 0, false
-	}
-	amount, err := strconv.ParseInt(raw, 10, 64)
-	return amount, err == nil
 }
 
 // Absent and another Customer's checkout have identical owner read semantics.

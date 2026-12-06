@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"net/http"
-	"regexp"
 	"strings"
 	"time"
 	"unicode"
@@ -31,7 +30,6 @@ var (
 	ErrAgreementForbidden    = errors.New("current agreement authority required")
 	ErrAgreementConflict     = errors.New("agreement decision conflicts with recorded terms")
 	ErrAgreementUnconfirmed  = errors.New("agreement decision unconfirmed; retry the same operation and payload")
-	agreementOperationID     = regexp.MustCompile(`^[A-Za-z0-9._-]{8,128}$`)
 )
 
 type decisionStage uint8
@@ -44,8 +42,8 @@ const (
 func validAgreementDecision(d AgreementDecision, stage decisionStage) bool {
 	validMode := (stage == merchantStage && (d.Decision == "ACCEPTED" || d.Decision == "DECLINED")) ||
 		(stage == financeStage && (d.Decision == "FINANCE_APPROVED" || d.Decision == "FINANCE_REJECTED"))
-	return validMode && storeIDRule.MatchString(d.StoreID) && d.Version >= 1 && d.Version <= 9007199254740991 &&
-		agreementOperationID.MatchString(d.ProposalOperationID) && agreementOperationID.MatchString(d.OperationID) &&
+	return validMode && storeIDRule.MatchString(d.StoreID) && d.Version >= 1 && d.Version <= maxFinancialVersion &&
+		financialIDPattern.MatchString(d.ProposalOperationID) && financialIDPattern.MatchString(d.OperationID) &&
 		validAgreementReason(d.Reason)
 }
 

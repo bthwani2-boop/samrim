@@ -3,9 +3,6 @@ package wallet
 import (
 	"context"
 	"net/http"
-	"regexp"
-	"strconv"
-	"time"
 )
 
 type agreementProposalWire struct {
@@ -30,23 +27,19 @@ type agreementProposalHTTPReceipt struct {
 
 type agreementProposalExecutor func(context.Context, string, AgreementProposal) (AgreementProposalReceipt, error)
 
-// Admit exact microseconds before parsing, which can discard extra precision.
-var agreementProposalInstant = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,6}0*)?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$`)
-
 func decodeAgreementProposal(w http.ResponseWriter, r *http.Request) (AgreementProposal, bool) {
 	var wire agreementProposalWire
-	if !decodeAgreementCommandBody(w, r, &wire) || wire.ExpectedVersion == nil ||
-		!agreementProposalInstant.MatchString(wire.ProposedEffectiveAt) {
+	if !decodeAgreementCommandBody(w, r, &wire) || wire.ExpectedVersion == nil {
 		return AgreementProposal{}, false
 	}
-	proposedAt, err := time.Parse(time.RFC3339, wire.ProposedEffectiveAt)
-	if err != nil {
+	proposedAt, valid := parseAgreementInstant(wire.ProposedEffectiveAt)
+	if !valid {
 		return AgreementProposal{}, false
 	}
 	var amount *int64
 	if wire.SubscriptionAmountYER != nil {
-		parsed, err := strconv.ParseInt(*wire.SubscriptionAmountYER, 10, 64)
-		if err != nil || parsed < 1 || strconv.FormatInt(parsed, 10) != *wire.SubscriptionAmountYER {
+		parsed, valid := parseInt64YER(*wire.SubscriptionAmountYER)
+		if !valid || parsed < 1 {
 			return AgreementProposal{}, false
 		}
 		amount = &parsed

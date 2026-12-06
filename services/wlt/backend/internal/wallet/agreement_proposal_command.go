@@ -31,8 +31,8 @@ type AgreementProposalReceipt struct {
 }
 
 func freezeAgreementProposal(input AgreementProposal) (AgreementProposal, bool) {
-	if !storeIDRule.MatchString(input.StoreID) || !agreementOperationID.MatchString(input.OperationID) ||
-		input.ExpectedVersion < 0 || input.ExpectedVersion >= 9007199254740991 ||
+	if !storeIDRule.MatchString(input.StoreID) || !financialIDPattern.MatchString(input.OperationID) ||
+		input.ExpectedVersion < 0 || input.ExpectedVersion >= maxFinancialVersion ||
 		!validAgreementReason(input.Reason) || len(input.FulfillmentModes) < 1 || len(input.FulfillmentModes) > 3 {
 		return AgreementProposal{}, false
 	}

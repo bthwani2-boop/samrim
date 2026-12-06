@@ -5,13 +5,10 @@ import (
 	"database/sql"
 	"errors"
 	"net/http"
-	"regexp"
 	"time"
 
 	"github.com/lib/pq"
 )
-
-var storeIDRule = regexp.MustCompile("^[a-z0-9-]{1,64}$")
 
 type agreementReader func(context.Context, string) (agreementResult, error)
 
@@ -65,7 +62,7 @@ func (r agreementResult) validFor(store string) bool {
 	if p == nil {
 		return true
 	}
-	if p.Version < 1 || p.Version > 9007199254740991 || !agreementOperationID.MatchString(p.OperationID) ||
+	if p.Version < 1 || p.Version > maxFinancialVersion || !financialIDPattern.MatchString(p.OperationID) ||
 		(p.Relation != "DIRECT" && p.Relation != "MARKETPLACE") || p.Currency != "YER" ||
 		p.ProposedEffectiveAt.Location() != time.UTC {
 		return false

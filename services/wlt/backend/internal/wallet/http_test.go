@@ -1588,3 +1588,66 @@ func TestOwnerControlTokensUseASCII(t *testing.T) {
 		})
 	}
 }
+
+func TestAllAuthorizedReadsUseEarliestSessionDeadline(t *testing.T) {
+	token := "Bearer " + base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{4}, 32))
+	for _, tc := range []struct {
+		name                              string
+		expired, cancelRead, cancelVerify bool
+		want, reads, verifies             int
+	}{
+		{"current", false, false, false, 200, 1, 2},
+		{"expired-before-read", true, false, false, 401, 0, 1},
+		{"cancelled-during-read", false, true, false, 503, 1, 1},
+		{"cancelled-during-verification", false, false, true, 503, 1, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			parent, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			expiry := time.Now().Add(2 * time.Second)
+			if tc.expired {
+				expiry = time.Now().Add(-time.Second)
+			}
+			calls, reads := 0, 0
+			verify := func(ctx context.Context, auth string) (principal, int) {
+				calls++
+				if auth != token {
+					t.Fatal("wrong credential")
+				}
+				if calls == 2 {
+					if deadline, ok := ctx.Deadline(); !ok || !deadline.Equal(expiry) {
+						t.Fatal("final authority observation escaped first expiry")
+					}
+					if tc.cancelVerify {
+						cancel()
+					}
+				}
+				// A later observation may report a longer lifetime, but
+				// must never extend the original request.
+				at := expiry
+				if calls == 2 {
+					at = at.Add(time.Hour)
+				}
+				return principal{ActorID: "wallet-one", Role: "customer", Expires: at}, http.StatusOK
+			}
+			read := func(ctx context.Context, actor string) (any, error) {
+				reads++
+				if deadline, ok := ctx.Deadline(); !ok || !deadline.Equal(expiry) || actor != "wallet-one" {
+					t.Fatal("read escaped original authority")
+				}
+				if tc.cancelRead {
+					cancel()
+				}
+				return map[string]string{"privateFact": "synthetic"}, nil
+			}
+			req := httptest.NewRequest(http.MethodGet, "/v1/wallets/me", nil).WithContext(parent)
+			req.Header.Set("Authorization", token)
+			rec := httptest.NewRecorder()
+			serveAuthorizedRead(rec, req, verify, read, false, true)
+			if rec.Code != tc.want || calls != tc.verifies || reads != tc.reads ||
+				strings.Contains(rec.Body.String(), "privateFact") != (tc.want == 200) {
+				t.Fatalf("status=%d reads=%d observations=%d body=%s", rec.Code, reads, calls, rec.Body.String())
+			}
+		})
+	}
+}
