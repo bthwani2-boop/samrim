@@ -1,5 +1,5 @@
 import { type CustomerCart, type CustomerCartChange, type CustomerCartMerchandiseEstimate, type CustomerCartResult, DshCartError, isDefinitiveCustomerCartRejection, isPublicId } from "@bthwani/dsh";
-import { IdentityClientError, identitySessionExpiryMilliseconds, type VerifiedIdentitySession } from "@bthwani/identity";
+import { IdentityClientError, identitySessionExpiryMilliseconds, type VerifiedIdentitySession, isIdentitySessionContextLost } from "@bthwani/identity";
 import type { MutationRecoveryPort } from "../mutation-recovery/recovery-core.ts";
 import { createCartRecovery } from "./cart-session.ts";
 
@@ -43,9 +43,7 @@ async function current(admit: Admission, signal: AbortSignal, expected?: CartCon
   try { state = await admit(signal, expected, renew); }
   catch (error) {
     signal.throwIfAborted();
-    if (error instanceof IdentityClientError &&
-        ((error.status === 401 && error.code === "UNAUTHORIZED") || (error.status === 403 && error.code === "FORBIDDEN") ||
-         (error.status === 409 && error.code === "SESSION_CONTEXT_CHANGED"))) throw denied();
+    if (isIdentitySessionContextLost(error) || (error instanceof IdentityClientError && error.status === 403 && error.code === "FORBIDDEN")) throw denied();
     throw unavailable();
   }
   signal.throwIfAborted();

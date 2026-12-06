@@ -11,6 +11,8 @@ import {
   IdentityClientError,
   isIdentityOwnerGrant,
   isIdentitySessionDenied,
+  isIdentitySessionContextChanged,
+  isIdentitySessionContextLost,
   issueCustomerPhoneChallenge,
   normalizeOperatorPermissionReason,
   normalizeYemeniMobile,
@@ -2867,5 +2869,22 @@ test("Identity canonical owner grant wire format is shared with issuance admissi
       if(invalid instanceof String)return; // JSON serialization changes boxed strings to primitive wire values.
       await rejectsAs(()=>client.authorizeOwner(new AbortController().signal,expected,"listCurrentCustomerCarts"),502,"OWNER_RESPONSE_INVALID");
     });
+  }
+});
+
+test("session context loss never conflates replacement, revocation or unverified refusal", async () => {
+  for (const status of [0, 400, 401, 403, 409, 500, 503]) {
+    for (const code of ["UNAUTHORIZED", "SESSION_CONTEXT_CHANGED", "FORBIDDEN", "OPERATION_RESULT_UNKNOWN"]) {
+      const error = new IdentityClientError(status, code);
+      const denied = status === 401 && code === "UNAUTHORIZED";
+      const changed = status === 409 && code === "SESSION_CONTEXT_CHANGED";
+      assert.equal(isIdentitySessionDenied(error), denied);
+      assert.equal(isIdentitySessionContextChanged(error), changed);
+      assert.equal(isIdentitySessionContextLost(error), denied || changed);
+      if (changed) await assert.rejects(confirmIdentityRevocation(async () => { throw error; }), actual => actual === error);
+    }
+  }
+  for (const value of [null, new Error("SESSION_CONTEXT_CHANGED"), { status: 409, code: "SESSION_CONTEXT_CHANGED" }, { status: 401, code: "UNAUTHORIZED" }]) {
+    assert.equal(isIdentitySessionContextLost(value), false);
   }
 });

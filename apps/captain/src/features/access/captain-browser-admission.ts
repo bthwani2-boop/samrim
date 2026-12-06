@@ -1,7 +1,7 @@
 import { browserDshOriginAdmitted, CaptainStandingError, readBrowserCaptainStanding } from "@bthwani/dsh";
 import {
   type BrowserIdentitySession, createBrowserIdentitySession, IdentityClientError,
-  identitySessionExpiryMilliseconds, type VerifiedIdentitySession,
+  identitySessionExpiryMilliseconds, type VerifiedIdentitySession, isIdentitySessionContextChanged,
 } from "@bthwani/identity";
 import type { CaptainAdmissionPort, CaptainAdmissionState, CaptainFamily } from "./admission-contract.ts";
 
@@ -71,7 +71,7 @@ export function createCaptainBrowserAdmission(identityOrigin: string, dshOrigin:
       try {
         await identity.leave(signal, expected);
       } catch (error) {
-        if (error instanceof IdentityClientError && error.code === "SESSION_CONTEXT_CHANGED") throw changed();
+        if (isIdentitySessionContextChanged(error)) throw changed();
         throw error;
       }
     },

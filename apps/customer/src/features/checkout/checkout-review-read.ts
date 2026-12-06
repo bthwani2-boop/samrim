@@ -1,5 +1,5 @@
 import { type CustomerCheckoutReview, type CustomerCheckoutReviewInput, DshPublicError, isPublicId, validCustomerCheckoutReviewInput } from "@bthwani/dsh";
-import { IdentityClientError } from "@bthwani/identity";
+import { isIdentitySessionDenied } from "@bthwani/identity";
 
 // Presentation recovery for the finite conflict codes admitted by the DSH SDK.
 export const checkoutConflictRecovery = {
@@ -57,8 +57,7 @@ export async function runCheckoutReview(actor: string, store: string, input: Cus
     return result;
   } catch (error) {
     // Commerce errors and expired evidence are never proof of Identity session loss.
-    if (current() && error instanceof IdentityClientError &&
-        error.status === 401 && error.code === "UNAUTHORIZED") return { kind: "signed-out" };
+    if (current() && isIdentitySessionDenied(error)) return { kind: "signed-out" };
     return unavailable;
   } finally {
     clearTimeout(timer);

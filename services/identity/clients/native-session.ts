@@ -3,7 +3,7 @@ import { isolatedIdentityStorageOrigin } from "./isolated-session-storage.ts";
 import { establishPersistentIdentitySession, readPersistentIdentityRole, revokePersistentIdentitySession } from "./persistent-sessions.ts";
 import { issueCustomerPhoneChallenge, verifyCustomerPhoneChallenge } from "./phone-challenge.ts";
 import { verifyMerchantAdmission } from "./role-admission.ts";
-import { confirmIdentityRevocation, isIdentitySessionDenied, readVerifiedIdentitySession, revokeVerifiedIdentitySession } from "./sessions.ts";
+import { confirmIdentityRevocation, isIdentitySessionContextChanged, isIdentitySessionDenied, readVerifiedIdentitySession, revokeVerifiedIdentitySession } from "./sessions.ts";
 import { createIdentityExpiryClock, exactKeys, IdentityClientError, sessionExpiryMilliseconds as identitySessionExpiryMilliseconds, isIdentityActorId, isIdentityCredential } from "./transport.ts";
 import type { VerifiedIdentitySession } from "./types.ts";
 
@@ -130,7 +130,7 @@ export function createNativeIdentitySession(store: NativeIdentityStore, rawOrigi
         await revokePersistentIdentitySession(owner(), refresh, signal, { actorId: binding.actorId, role });
         familyEnded = true;
       } catch (cause) {
-        if (cause instanceof IdentityClientError && cause.code === "SESSION_CONTEXT_CHANGED") {
+        if (isIdentitySessionContextChanged(cause)) {
           throw changed();
         }
         if (!isIdentitySessionDenied(cause)) throw cause;

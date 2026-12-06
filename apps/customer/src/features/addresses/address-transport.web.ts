@@ -1,12 +1,11 @@
 import { type CustomerAddressChange, createBrowserCustomerCommerce, isCustomerAddressId, isPublicId, normalizeCustomerAddressChange } from "@bthwani/dsh";
-import { IdentityClientError, identitySessionExpiryMilliseconds } from "@bthwani/identity";
+import { IdentityClientError, identitySessionExpiryMilliseconds, isIdentitySessionContextLost } from "@bthwani/identity";
 import { directCustomerOwnerOrigins, directCustomerSession } from "../access/customer-session-transport.web.ts";
 import { type AddressOperation, addressDenied, addressInvalid, addressUnavailable, definitiveAddressRejection, runAddressOperation } from "./address-session.ts";
 
 type BrowserOwner = ReturnType<typeof createBrowserCustomerCommerce>;
 function identityFailure(error: unknown): never {
-  if (error instanceof IdentityClientError &&
-      (error.code === "SESSION_CONTEXT_CHANGED" || (error.status === 401 && error.code === "UNAUTHORIZED"))) throw addressDenied();
+  if (isIdentitySessionContextLost(error)) throw addressDenied();
   throw error;
 }
 async function currentSession(signal: AbortSignal, actor: string | undefined, familyId: string | undefined, renew: boolean) {

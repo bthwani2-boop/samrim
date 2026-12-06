@@ -1,13 +1,7 @@
 import { createBrowserCustomerCommerce } from "@bthwani/dsh";
-import { IdentityClientError, identitySessionExpiryMilliseconds } from "@bthwani/identity";
+import { isIdentitySessionContextLost, identitySessionExpiryMilliseconds } from "@bthwani/identity";
 import { directCustomerOwnerOrigins, directCustomerSession } from "../access/customer-session-transport.web.ts";
 import { createCheckoutIntentTransport, intentFailure } from "./checkout-intent-transport-core.ts";
-
-function sessionChanged(error: unknown) {
-  return error instanceof IdentityClientError &&
-    ((error.status === 409 && error.code === "SESSION_CONTEXT_CHANGED") ||
-      (error.status === 401 && error.code === "UNAUTHORIZED"));
-}
 
 export const { recordCheckoutIntent, readCheckoutIntent, listCheckoutIntents } = createCheckoutIntentTransport(async (actor, store, operation, input, signal, dispatch, directory, familyId) => {
   const expected = directory ? directory.familyId : familyId;
@@ -43,7 +37,7 @@ export const { recordCheckoutIntent, readCheckoutIntent, listCheckoutIntents } =
     }
   } catch (error) {
     signal.throwIfAborted();
-    if (sessionChanged(error)) return { kind: "signed-out" };
+    if (isIdentitySessionContextLost(error)) return { kind: "signed-out" };
     throw error;
   }
 });

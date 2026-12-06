@@ -1,13 +1,7 @@
 import { createBrowserCustomerCommerce } from "@bthwani/dsh";
-import { IdentityClientError, identitySessionExpiryMilliseconds } from "@bthwani/identity";
+import { isIdentitySessionContextLost, identitySessionExpiryMilliseconds } from "@bthwani/identity";
 import { directCustomerOwnerOrigins, directCustomerSession } from "../access/customer-session-transport.web.ts";
 import { compositionOwnerFailure, createCompositionExchange } from "./checkout-composition-core.ts";
-
-function sessionChanged(error: unknown) {
-  return error instanceof IdentityClientError &&
-    ((error.status === 409 && error.code === "SESSION_CONTEXT_CHANGED") ||
-      (error.status === 401 && error.code === "UNAUTHORIZED"));
-}
 
 export const exchangeCheckoutComposition = createCompositionExchange(async (actor, operation, children, signal, dispatch, familyId) => {
   if (!familyId) return { kind: "signed-out" };
@@ -39,7 +33,7 @@ export const exchangeCheckoutComposition = createCompositionExchange(async (acto
     }
   } catch (error) {
     signal.throwIfAborted();
-    if (sessionChanged(error)) return { kind: "signed-out" };
+    if (isIdentitySessionContextLost(error)) return { kind: "signed-out" };
     throw error;
   }
 });

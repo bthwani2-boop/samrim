@@ -1,7 +1,7 @@
 import type * as DshSdk from "@bthwani/dsh";
 import { type CaptainStanding, CaptainStandingError } from "@bthwani/dsh";
 import type * as IdentitySdk from "@bthwani/identity";
-import { confirmIdentityRevocation, IdentityClientError, identitySessionExpiryMilliseconds, isIdentityActorId, isIdentitySessionDenied, parseNativeIdentityBinding } from "@bthwani/identity";
+import { confirmIdentityRevocation, IdentityClientError, identitySessionExpiryMilliseconds, isIdentityActorId, isIdentitySessionDenied, parseNativeIdentityBinding, isIdentitySessionContextLost } from "@bthwani/identity";
 import type { CaptainAdmissionState, CaptainVerifiedResult } from "./admission-contract.ts";
 
 type Binding = Readonly<{
@@ -139,8 +139,7 @@ export function createCaptainAdmission(binding: Binding) {
         } catch (error) {
           // A missing/revoked refresh does not prove its actor. A mismatch
           // or unverified family cannot admit further deletion or fallback.
-          if (isIdentitySessionDenied(error) || (error instanceof IdentityClientError &&
-              error.status === 409 && error.code === "SESSION_CONTEXT_CHANGED")) throw contextChanged();
+          if (isIdentitySessionContextLost(error)) throw contextChanged();
           throw error;
         }
       } else {

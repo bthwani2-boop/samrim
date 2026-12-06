@@ -1,17 +1,11 @@
 import { isCustomerCheckoutId, isPublicId } from "@bthwani/dsh";
-import { IdentityClientError, identitySessionExpiryMilliseconds } from "@bthwani/identity";
+import { isIdentitySessionContextLost, identitySessionExpiryMilliseconds } from "@bthwani/identity";
 import { createBrowserWallet, decodeFundingHistoryCursor } from "@bthwani/wlt";
 import { directCustomerOwnerOrigins, directCustomerSession } from "../access/customer-session-transport.web.ts";
 import { runWalletRead, type WalletReadResult } from "./wallet-read-lifetime.ts";
 
 type BrowserWallet = ReturnType<typeof createBrowserWallet>;
 type Read<T> = (wallet: BrowserWallet, signal: AbortSignal) => Promise<{ value: T; expiresAt: number }>;
-
-function identityDenied(error: unknown) {
-  return error instanceof IdentityClientError &&
-    ((error.status === 409 && error.code === "SESSION_CONTEXT_CHANGED") ||
-      (error.status === 401 && error.code === "UNAUTHORIZED"));
-}
 
 function verifiedRead<T extends { actorId: string }>(caller: AbortSignal, actor: string | undefined, familyId: string | undefined, read: Read<T>): Promise<WalletReadResult<T>> {
   return runWalletRead(caller, async (signal, check) => {
@@ -32,7 +26,7 @@ function verifiedRead<T extends { actorId: string }>(caller: AbortSignal, actor:
       return { kind: "ready", value: receipt.value, expiresAt: receipt.expiresAt, familyId: session.familyId };
     } catch (error) {
       check();
-      if (identityDenied(error)) return { kind: "signed-out" };
+      if (isIdentitySessionContextLost(error)) return { kind: "signed-out" };
       throw error;
     }
   });

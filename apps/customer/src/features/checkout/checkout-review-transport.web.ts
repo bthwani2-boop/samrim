@@ -1,13 +1,7 @@
 import { type CustomerCheckoutReviewInput, createBrowserCustomerCommerce } from "@bthwani/dsh";
-import { IdentityClientError, identitySessionExpiryMilliseconds } from "@bthwani/identity";
+import { isIdentitySessionContextLost, identitySessionExpiryMilliseconds } from "@bthwani/identity";
 import { directCustomerOwnerOrigins, directCustomerSession } from "../access/customer-session-transport.web.ts";
 import { checkoutReviewFailure, runCheckoutReview } from "./checkout-review-read.ts";
-
-function denied(error: unknown) {
-  return error instanceof IdentityClientError &&
-    ((error.status === 409 && error.code === "SESSION_CONTEXT_CHANGED") ||
-      (error.status === 401 && error.code === "UNAUTHORIZED"));
-}
 
 async function review(actor: string, familyId: string | undefined, store: string,
   submitted: CustomerCheckoutReviewInput, signal: AbortSignal) {
@@ -40,7 +34,7 @@ async function review(actor: string, familyId: string | undefined, store: string
     }
   } catch (error) {
     signal.throwIfAborted();
-    if (denied(error)) return { kind: "signed-out" } as const;
+    if (isIdentitySessionContextLost(error)) return { kind: "signed-out" } as const;
     throw error;
   }
 }

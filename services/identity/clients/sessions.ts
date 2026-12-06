@@ -19,6 +19,16 @@ export function isIdentitySessionDenied(error: unknown): boolean {
   return error instanceof IdentityClientError && error.status === 401 && error.code === "UNAUTHORIZED";
 }
 
+/** A different session family is not proof that the former credential was revoked. */
+export function isIdentitySessionContextChanged(error: unknown): boolean {
+  return error instanceof IdentityClientError && error.status === 409 && error.code === "SESSION_CONTEXT_CHANGED";
+}
+
+/** An initiating session context cannot authorize further presentation or requests. */
+export function isIdentitySessionContextLost(error: unknown): boolean {
+  return isIdentitySessionDenied(error) || isIdentitySessionContextChanged(error);
+}
+
 export async function confirmIdentityRevocation(action: () => Promise<void>): Promise<void> {
   try { await action(); } catch (error) { if (!isIdentitySessionDenied(error)) throw error; }
 }

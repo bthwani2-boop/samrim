@@ -1,5 +1,5 @@
 import { DshPublicError, isolatedNativeDshOrigin } from "@bthwani/dsh";
-import { type BrowserIdentitySession, type createBrowserIdentitySession, IdentityClientError, identitySessionExpiryMilliseconds, isIdentityActorId, type VerifiedIdentitySession } from "@bthwani/identity";
+import { type BrowserIdentitySession, type createBrowserIdentitySession, IdentityClientError, identitySessionExpiryMilliseconds, isIdentityActorId, type VerifiedIdentitySession, isIdentitySessionContextLost, isIdentitySessionDenied } from "@bthwani/identity";
 import type { createCustomerNativeSession } from "./customer-native-session.ts";
 
 type Admission = (signal: AbortSignal) => Promise<{ enabled: boolean; session: VerifiedIdentitySession | null }>;
@@ -71,9 +71,7 @@ async function verify(admission: Admission, signal: AbortSignal, actor?: string)
   signal.throwIfAborted();
   const state = await admission(signal).catch(cause => {
     signal.throwIfAborted();
-    if (cause instanceof IdentityClientError &&
-      ((cause.status === 401 && cause.code === "UNAUTHORIZED") ||
-        (cause.status === 403 && cause.code === "FORBIDDEN"))) throw denied();
+    if (isIdentitySessionDenied(cause) || (cause instanceof IdentityClientError && cause.status === 403 && cause.code === "FORBIDDEN")) throw denied();
     throw unavailable();
   });
   signal.throwIfAborted();
@@ -124,8 +122,7 @@ export function createDirectCustomerOwner(identity: ReturnType<typeof createBrow
     try {
       state = renew ? await identity.renew(signal, family) : await identity.observe(signal, family);
     } catch (cause) {
-      if (cause instanceof IdentityClientError &&
-          (cause.code === "SESSION_CONTEXT_CHANGED" || (cause.status === 401 && cause.code === "UNAUTHORIZED"))) throw denied();
+      if (isIdentitySessionContextLost(cause)) throw denied();
       throw cause;
     }
     signal.throwIfAborted();

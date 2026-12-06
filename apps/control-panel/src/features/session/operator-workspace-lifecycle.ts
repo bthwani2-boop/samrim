@@ -1,4 +1,4 @@
-import { type BrowserOperatorWorkspaceAccess, createIdentityExpiryClock, IdentityClientError, identitySessionExpiryMilliseconds } from "@bthwani/identity";
+import { type BrowserOperatorWorkspaceAccess, createIdentityExpiryClock, isIdentitySessionContextChanged, identitySessionExpiryMilliseconds } from "@bthwani/identity";
 import { readOperatorBrowserAccess, subscribeOperatorSessionChanged } from "./operator-browser-session.ts";
 
 export type OperatorWorkspaceState =
@@ -61,7 +61,7 @@ export function observeOperatorWorkspace(present: (state: OperatorWorkspaceState
       present({ status: "verified", access: verified });
     } catch (error) {
       if (current()) {
-        if (error instanceof IdentityClientError && error.code === "SESSION_CONTEXT_CHANGED") {
+        if (isIdentitySessionContextChanged(error)) {
           withdraw("invalidated"); terminal = true; clearTimeout(timer);
         } else { activation = false; withdraw("unavailable"); }
       }

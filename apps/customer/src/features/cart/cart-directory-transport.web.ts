@@ -1,5 +1,5 @@
 import { createBrowserCustomerCommerce, DshPublicError } from "@bthwani/dsh";
-import { IdentityClientError } from "@bthwani/identity";
+import { isIdentitySessionContextLost } from "@bthwani/identity";
 import { directCustomerOwnerOrigins, directCustomerSession } from "../access/customer-session-transport.web.ts";
 import { createCartDirectoryTransport } from "./cart-directory-session.ts";
 
@@ -23,9 +23,7 @@ export const { verifyCartDirectorySession, readVerifiedCartDirectory } = createC
       return result;
     } catch (cause) {
       ensureCurrent();
-      if (cause instanceof IdentityClientError &&
-          ((cause.status === 409 && cause.code === "SESSION_CONTEXT_CHANGED") ||
-           (cause.status === 401 && cause.code === "UNAUTHORIZED"))) throw new DshPublicError(401, "UNAUTHORIZED");
+      if (isIdentitySessionContextLost(cause)) throw new DshPublicError(401, "UNAUTHORIZED");
       throw cause;
     }
   },

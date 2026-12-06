@@ -1,5 +1,5 @@
 import { type CustomerCartDirectory, DshPublicError, isolatedNativeDshOrigin, isPublicId, listCurrentCustomerCarts } from "@bthwani/dsh";
-import { IdentityClientError, identitySessionExpiryMilliseconds, type VerifiedIdentitySession } from "@bthwani/identity";
+import { IdentityClientError, identitySessionExpiryMilliseconds, type VerifiedIdentitySession, isIdentitySessionContextLost } from "@bthwani/identity";
 
 import type { createCustomerNativeSession } from "../access/customer-native-session.ts";
 
@@ -65,10 +65,7 @@ export function createCartDirectoryTransport(admit: Admission, exchange: Exchang
       return { session: state.session, expiresAt };
     } catch (error) {
       ensureCurrent();
-      if (error instanceof IdentityClientError &&
-        ((error.status === 401 && error.code === "UNAUTHORIZED") ||
-         (error.status === 403 && error.code === "FORBIDDEN") ||
-         (error.status === 409 && error.code === "SESSION_CONTEXT_CHANGED"))) throw denied();
+      if (isIdentitySessionContextLost(error) || (error instanceof IdentityClientError && error.status === 403 && error.code === "FORBIDDEN")) throw denied();
       throw error;
     }
   }

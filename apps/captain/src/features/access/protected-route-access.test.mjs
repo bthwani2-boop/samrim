@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { IdentityClientError } from "@bthwani/identity";
 import { bindRouteFocus } from "@bthwani/device-readiness/route-foreground";
 import { createCaptainProtectedAccess } from "./protected-route-access.ts";
 
@@ -138,7 +139,7 @@ test("unknown logout never auto-replays on polling or focus; explicit retry is a
   assert.equal(h.owner.getSnapshot(), retry);
   h.owner.retry(retry);
   assert.equal(h.leaves[1].actorId, "captain-a");
-  h.leaves[1].reject({ code: "CAPTAIN_CONTEXT_CHANGED" });
+  h.leaves[1].reject(new IdentityClientError(409, "CAPTAIN_CONTEXT_CHANGED"));
   await settle();
   assert.equal(h.owner.getSnapshot().kind, "denied");
 });
@@ -282,7 +283,7 @@ test("interrupted browser logout retries only the initiating family, including a
   owner.retry(owner.getSnapshot());
   assert.equal(leaves[1].actorId, "captain-a");
   assert.equal(leaves[1].family, familyId);
-  leaves[1].reject({ code: "SESSION_CONTEXT_CHANGED" });
+  leaves[1].reject(new IdentityClientError(409, "SESSION_CONTEXT_CHANGED"));
   await settle();
   assert.equal(owner.getSnapshot().kind, "denied");
 });

@@ -155,3 +155,17 @@ test("direct Customer visits share one family admission for initial reads, follo
   await assert.rejects(visit.verifySession(signal(), actorId), { code: "UNAUTHORIZED" });
   assert.equal((await acquire(direct(current), signal())).familyId, second);
 });
+
+test("only the exact Identity status and code can deny a Customer browser session context", async t => {
+  clock(t);
+  for (const [status, code, expected] of [
+    [409, "SESSION_CONTEXT_CHANGED", "UNAUTHORIZED"],
+    [401, "UNAUTHORIZED", "UNAUTHORIZED"],
+    [503, "SESSION_CONTEXT_CHANGED", "OWNER_UNAVAILABLE"],
+    [409, "UNAUTHORIZED", "OWNER_UNAVAILABLE"],
+    [403, "SESSION_CONTEXT_CHANGED", "OWNER_UNAVAILABLE"],
+  ]) {
+    const owner = direct(async () => { throw new IdentityClientError(status, code); });
+    await assert.rejects(owner.execute(signal(), undefined, false, async () => assert.fail("invalid session dispatched")), { code: expected });
+  }
+});

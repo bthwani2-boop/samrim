@@ -1,5 +1,5 @@
 import { type CaptainStanding, captainStandingFrom } from "@bthwani/dsh";
-import { identitySessionExpiryMilliseconds } from "@bthwani/identity";
+import { identitySessionExpiryMilliseconds, IdentityClientError, isIdentitySessionContextChanged } from "@bthwani/identity";
 import { createCaptainAccessLifetime } from "./access-lifetime.ts";
 import { type CaptainAdmissionPort, type CaptainFamily, captainFamily } from "./admission-contract.ts";
 import { type CaptainSessionView, hasActiveCaptainSession } from "./captain-session.ts";
@@ -11,8 +11,8 @@ export type CaptainRouteAccess = Verified | Readonly<{
 type Port = Pick<CaptainAdmissionPort, "read" | "leave">;
 const initial = Object.freeze({ kind: "checking" } as const);
 function contextChanged(error: unknown) {
-  return error !== null && typeof error === "object" && "code" in error &&
-    ["CAPTAIN_CONTEXT_CHANGED", "SESSION_CONTEXT_CHANGED"].includes(String(error.code));
+  return isIdentitySessionContextChanged(error) ||
+    (error instanceof IdentityClientError && error.status === 409 && error.code === "CAPTAIN_CONTEXT_CHANGED");
 }
 
 /** Presentation only: Identity and DSH still own authority. */
