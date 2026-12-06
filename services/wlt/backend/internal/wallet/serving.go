@@ -1,0 +1,99 @@
+package wallet
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"net/http"
+	"time"
+)
+
+const balanceSQL = `SELECT COALESCE(b.balance_yer,0)::text,COALESCE(b.available_yer,0)::text
+	FROM (SELECT $1::text AS actor_id) a
+	LEFT JOIN wlt.customer_wallet_availability b ON b.actor_id=a.actor_id
+	LIMIT 2`
+
+const captainPersonalFundingSQL = `SELECT COALESCE(b.balance_yer,0)::text
+    FROM (SELECT $1::text AS actor_id) a
+    LEFT JOIN wlt.captain_personal_funding_balances b ON b.actor_id=a.actor_id
+    LIMIT 2`
+
+// NewHandler mounts one canonical read/write serving mux in either isolated mode.
+// Readiness uses the same admitted database and peer configuration; its database
+// admission remains independent of financial authorization.
+func NewHandler(db *sql.DB, identityOrigin, dshOrigin string, containerMode bool, browserOrigins, grantCA string) (http.Handler, error) {
+	origins, err := parseBrowserOrigins(browserOrigins)
+	if err != nil {
+		return nil, err
+	}
+	peers, err := newAgreementPeers(identityOrigin, dshOrigin, containerMode)
+	if err != nil {
+		return nil, err
+	}
+	peers.identity, err = peers.identity.withGrantVerifier(grantCA, len(origins) != 0, containerMode)
+	if err != nil {
+		return nil, err
+	}
+	if db == nil {
+		return nil, errors.New("WLT financial reader unavailable")
+	}
+	mux := newWalletReadRoutes(peers, func(ctx context.Context, actorID string) (walletAmounts, error) {
+		return readAdmittedRuntime(ctx, db, func(tx *sql.Tx) (walletAmounts, error) {
+			var balance walletAmounts
+			err := scanUniqueOwnerRow(ctx, tx, balanceSQL, []any{actorID}, &balance.Posted, &balance.Available)
+			return balance, err
+		})
+	}, func(ctx context.Context, actorID, role string, cursor *historyCursor) (fundingHistory, error) {
+		return readAdmittedRuntime(ctx, db, func(tx *sql.Tx) (fundingHistory, error) {
+			return readFundingHistory(ctx, tx, actorID, role, cursor)
+		})
+	}, func(ctx context.Context, storeID string) (agreementResult, error) {
+		return readAdmittedRuntime(ctx, db, func(tx *sql.Tx) (agreementResult, error) {
+			return readAgreement(ctx, tx, storeID)
+		})
+	}, func(ctx context.Context, actor, checkout string) (allocationReadback, error) {
+		return readAdmittedRuntime(ctx, db, func(tx *sql.Tx) (allocationReadback, error) {
+			return readOrderPaymentAllocation(ctx, tx, actor, checkout)
+		})
+	}, func(ctx context.Context, actorID string) (string, error) {
+		return readAdmittedRuntime(ctx, db, func(tx *sql.Tx) (string, error) {
+			var posted string
+			err := scanUniqueOwnerRow(ctx, tx, captainPersonalFundingSQL, []any{actorID}, &posted)
+			return posted, err
+		})
+	})
+	mountAgreementCommandRoutes(mux,
+		func(ctx context.Context, token string, d AgreementDecision) (string, time.Time, error) {
+			return recordAgreementDecision(ctx, db, peers, token, d, merchantStage)
+		},
+		func(ctx context.Context, token string, d AgreementDecision) (string, time.Time, error) {
+			return recordAgreementDecision(ctx, db, peers, token, d, financeStage)
+		},
+		func(ctx context.Context, token string, p AgreementProposal) (AgreementProposalReceipt, time.Time, error) {
+			return recordAgreementProposal(ctx, db, peers, token, p)
+		},
+	)
+	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			w.Header().Set("Allow", "GET")
+			failure(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED")
+			return
+		}
+		if _, valid := walletTargetPlain.admit(r); !valid || !admitWalletRead(r) {
+			failure(w, http.StatusBadRequest, "INVALID_REQUEST")
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		ctx, cancel := context.WithTimeout(r.Context(), time.Second)
+		defer cancel()
+		if (len(origins) != 0 && peers.identity.checkGrantReadiness(ctx) != nil) ||
+			VerifyRuntimeAdmission(ctx, db) != nil ||
+			peers.identity.checkHealth(ctx) != nil ||
+			peers.checkDSHHealth(ctx) != nil || ctx.Err() != nil {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	})
+	return walletTransport(mux, origins), nil
+}

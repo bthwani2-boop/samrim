@@ -3,12 +3,39 @@ package wallet
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/url"
 	"path"
 	"strconv"
 	"strings"
 )
+
+// Admit the native route path without repairing or redirecting the target.
+func canonicalWalletPath(r *http.Request) bool {
+	return r.URL.RawPath == "" && path.Clean(r.URL.Path) == r.URL.Path
+}
+
+func admitsWalletEnvelope(r *http.Request) bool {
+	return canonicalWalletPath(r) &&
+		r.URL.Fragment == "" &&
+		len(r.Header.Values("Content-Encoding")) == 0 &&
+		len(r.Header.Values("Trailer")) == 0 && len(r.Trailer) == 0
+}
+
+func admitWalletRead(r *http.Request) bool {
+	if !admitsWalletEnvelope(r) || r.ContentLength != 0 ||
+		len(r.TransferEncoding) != 0 || len(r.Header.Values("Content-Type")) != 0 {
+		return false
+	}
+	if r.Body != nil {
+		var probe [1]byte
+		if n, err := io.ReadFull(r.Body, probe[:]); n != 0 || err != io.EOF {
+			return false
+		}
+	}
+	return admitsWalletEnvelope(r)
+}
 
 // Only explicitly configured isolated loopback browser origins are admitted.
 // This transport does not establish a browser session or issue credentials.
@@ -186,7 +213,7 @@ func admittedPreflight(r *http.Request) (string, bool) {
 func walletTransport(mux *walletRoutes, origins map[string]browserOriginRole) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Vary", browserVary)
-		if r.URL.RawPath != "" || path.Clean(r.URL.Path) != r.URL.Path {
+		if !canonicalWalletPath(r) {
 			failure(w, http.StatusBadRequest, "INVALID_REQUEST")
 			return
 		}

@@ -3,7 +3,7 @@
 WLT is the authoritative read/write financial owner. The
 [owner HTTP contract](../contracts/openapi/README.md) defines financial
 reads and transactional agreement commands. One canonical read/write
-handler in [wallet](internal/wallet/postgres_read.go) mounts both in the
+handler in [wallet](internal/wallet/serving.go) mounts both in the
 development binary in [cmd/wlt](cmd/wlt/). Follow the
 [WLT transition decision](../../../governance/engineering.md#local-development-data-lifecycle)
 for the least-privilege read/write runtime and required proof.
