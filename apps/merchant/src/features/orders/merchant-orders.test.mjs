@@ -395,3 +395,20 @@ test("old order evidence cannot resurrect after the initiating session expires a
   f.owner.open(old, id);
   assert.equal(f.calls.length, 1);
 });
+
+test("a replacement session family within the same route cannot reuse an earlier order projection",async t=>{
+  const f=fixture();t.after(f.close);
+  f.publish(f.admitted);
+  f.calls[0].resolve(page());await settle();
+  const old=f.owner.getSnapshot();
+  const session={...f.admitted.session,familyId:"22222222-2222-4222-a222-222222222222"};
+  const replacement={...f.admitted,session,standing:{...f.admitted.standing,session}};
+  f.silent(replacement);
+  assert.equal(f.owner.getSnapshot().kind,"hidden");
+  f.owner.open(old,id);
+  assert.equal(f.calls.length,1);
+  f.publish(replacement);
+  assert.equal(f.calls.length,2);
+  f.calls[1].resolve(page([],null));await settle();
+  assert.equal(f.owner.getSnapshot().content.page.orders.length,0);
+});

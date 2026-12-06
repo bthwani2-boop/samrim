@@ -5,7 +5,7 @@ import {
   settleEmployeeRegistration, validEmployeeRegistration,
 } from "@bthwani/dsh";
 import { IdentityClientError } from "@bthwani/identity";
-import { type MerchantSession, type MerchantWorkspaceAccess, merchantWorkspaceAdmitted } from "../access/entry-access";
+import { type MerchantSession, type MerchantWorkspaceAccess, merchantStoreVisit } from "../access/entry-access";
 import type * as EmployeeTransport from "./employee-transport";
 
 type ProfileOutcome = "confirmed" | "denied" | "conflict" | "invalid" | "unknown";
@@ -28,8 +28,8 @@ type DirectoryView = Readonly<{
   locked: boolean;
 }>;
 type Request = { controller: AbortController; kind: "read" | "write" };
-type Session = { ownerSession: MerchantSession | undefined; controller: AbortController; request: Request | null; refresh: boolean };
-type Mount = { ownerSession: () => MerchantSession | undefined; endState: EmployeeEndState | undefined; admitted: () => boolean };
+type Session = { ownerVisit: object | undefined; ownerSession: MerchantSession | undefined; controller: AbortController; request: Request | null; refresh: boolean };
+type Mount = { ownerVisit: () => object | undefined; ownerSession: () => MerchantSession | undefined; endState: EmployeeEndState | undefined; admitted: () => boolean };
 const emptyDraft: EmployeeRegistrationDraft = { displayName: "", department: "", jobTitle: "", startDate: "" };
 const initialView: DirectoryView = {
   items: [], cursor: null, endState: undefined, detail: null, foreground: false, ready: false, busy: false,
@@ -64,7 +64,7 @@ export function createEmployeeDirectoryController({
     for (const listener of listeners) listener();
   }
   function current(s: Session, r?: Request) {
-    return session === s && !!lifetime?.admitted() && lifetime.ownerSession() === s.ownerSession && !s.controller.signal.aborted && (!r || s.request === r && !r.controller.signal.aborted);
+    return session === s && !!lifetime?.admitted() && lifetime.ownerVisit() === s.ownerVisit && lifetime.ownerSession() === s.ownerSession && !s.controller.signal.aborted && (!r || s.request === r && !r.controller.signal.aborted);
   }
   function publish(s: Session, changes: Partial<DirectoryView>) {
     if (!current(s)) return false;
@@ -142,14 +142,14 @@ export function createEmployeeDirectoryController({
   }
   async function resume() {
     if (!lifetime || session || !lifetime.admitted()) return;
-    const s: Session = { ownerSession: lifetime.ownerSession(), controller: new AbortController(), request: null, refresh: false };
+    const s: Session = { ownerVisit: lifetime.ownerVisit(), ownerSession: lifetime.ownerSession(), controller: new AbortController(), request: null, refresh: false };
     session = s;
     notify({ ...initialView, foreground: true, endState: lifetime.endState });
     await Promise.all([load(s, view.endState), restore(s)]);
   }
-  function mount(foreground = true, admitted = () => true, ownerSession: () => MerchantSession | undefined = () => undefined) {
+  function mount(foreground = true, admitted = () => true, ownerSession: () => MerchantSession | undefined = () => undefined, ownerVisit: () => object | undefined = () => undefined) {
     if (lifetime) throw new Error("Employee directory already mounted");
-    const currentMount: Mount = { endState: undefined, admitted, ownerSession };
+    const currentMount: Mount = { endState: undefined, admitted, ownerSession, ownerVisit };
     lifetime = currentMount;
     if (foreground) void resume();
     else notify(initialView);
@@ -163,17 +163,14 @@ export function createEmployeeDirectoryController({
   // The verified parent owns interaction and Store admission; a hidden child
   // has no independent platform subscription or permission to resume.
   function bindWorkspace(source: MerchantWorkspaceAccess) {
-    const admitted = () => {
-      const parent = source.getSnapshot();
-      return merchantWorkspaceAdmitted(parent) && parent.session?.actorId === actorId &&
-        !!parent.standing?.value.stores.some(store => store.id === storeId);
-    };
-    const unmount = mount(false, admitted, () => source.getSnapshot().session ?? undefined);
+    const scope = () => merchantStoreVisit(source.getSnapshot(), actorId, storeId);
+    const admitted = () => scope() !== null;
+    const unmount = mount(false, admitted, () => scope()?.session, () => scope()?.visit);
     let disposed = false;
     let unsubscribe: (() => void) | undefined;
     const reconcile = () => {
       if (disposed) return;
-      if (session && (!admitted() || session.ownerSession !== source.getSnapshot().session)) suspend();
+      if (session && !current(session)) suspend();
       if (admitted()) void resume();
     };
     function stop() {
@@ -394,7 +391,7 @@ export function createEmployeeDirectoryController({
   }
 
   return {
-    getSnapshot: () => view, getServerSnapshot: () => initialView,
+    getSnapshot: () => session && !current(session) ? initialView : view, getServerSnapshot: () => initialView,
     subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
     bindWorkspace, mount, suspend, resume, refresh, selectFilter, loadMore, openDetail, closeDetail, edit, canSave, save,
     editProfile, canCorrectProfile, correctProfile, loadProfileHistory,

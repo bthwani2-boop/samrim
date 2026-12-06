@@ -1,6 +1,6 @@
 import { DshPublicError, isOrderId, type MerchantOrderDirectory, type OrderPreparation } from "@bthwani/dsh";
 import { identitySessionExpiryMilliseconds } from "@bthwani/identity";
-import { type MerchantWorkspaceAccess, merchantSessionClock, merchantWorkspaceAdmitted } from "../access/entry-access.ts";
+import { type MerchantStoreVisit, type MerchantWorkspaceAccess, merchantSessionClock, merchantStoreVisit, sameMerchantStoreVisit } from "../access/entry-access.ts";
 
 type DirectoryPage = Readonly<{ kind: "list"; after?: string; previous?: DirectoryPage }>;
 type Target = DirectoryPage | Readonly<{ kind: "detail"; orderId: string; returnTo: DirectoryPage }>;
@@ -13,7 +13,7 @@ const budgetMs = 20_000;
 // Presentation only: Identity and DSH remain responsible for session and Store authorization.
 export function createMerchantOrders(actorId: string, storeId: string, read: (target: Target, signal: AbortSignal) => Promise<OrderContent>) {
   let binding: { source: MerchantWorkspaceAccess } | undefined;
-  let visit: object | undefined;
+  let visit: MerchantStoreVisit | null = null;
   let view: View = hidden;
   let validUntil = 0;
   let evidenceNow: (() => number) | undefined;
@@ -23,10 +23,8 @@ export function createMerchantOrders(actorId: string, storeId: string, read: (ta
   const listeners = new Set<() => void>();
 
   function scope() {
-    const entry = binding?.source.getSnapshot();
-    if (!entry || !merchantWorkspaceAdmitted(entry) || entry.session?.actorId !== actorId ||
-      !entry.standing?.value.stores.some(store => store.id === storeId)) return undefined;
-    return { visit: entry.visit, expiry: identitySessionExpiryMilliseconds(entry.session.sessionExpiresAt) ?? 0, now: merchantSessionClock(entry.session) };
+    const current = binding ? merchantStoreVisit(binding.source.getSnapshot(), actorId, storeId) : null;
+    return current ? { ...current, expiry: identitySessionExpiryMilliseconds(current.session.sessionExpiresAt) ?? 0, now: merchantSessionClock(current.session) } : null;
   }
   function publish(next: View) {
     view = next;
@@ -45,7 +43,7 @@ export function createMerchantOrders(actorId: string, storeId: string, read: (ta
   }
   function current() {
     const owner = scope();
-    return owner && owner.visit === visit ? owner : undefined;
+    return owner && sameMerchantStoreVisit(visit, owner) ? owner : undefined;
   }
   function getSnapshot(): View {
     const owner = current();
@@ -69,7 +67,7 @@ export function createMerchantOrders(actorId: string, storeId: string, read: (ta
   function load(target: Target) {
     const owner = current();
     if (!owner) return;
-    if (!retire() || current()?.visit !== owner.visit) return;
+    if (!retire() || !sameMerchantStoreVisit(owner, current() ?? null)) return;
     const controller = new AbortController();
     request = controller;
     const deadline = performance.now() + budgetMs;
@@ -93,7 +91,7 @@ export function createMerchantOrders(actorId: string, storeId: string, read: (ta
             content.page.orders.some(order => order.storeId !== storeId)) throw new Error("ORDER_SCOPE_CHANGED");
         } else if (content.kind !== "detail" || content.preparation.storeId !== storeId ||
           content.preparation.orderId !== target.orderId) throw new Error("ORDER_SCOPE_CHANGED");
-        if (!retire() || current()?.visit !== owner.visit) return;
+        if (!retire() || !sameMerchantStoreVisit(owner, current() ?? null)) return;
         armExpiry(expiry, now);
         publish({ kind: "ready", target, content });
       } catch (error) {
@@ -107,11 +105,11 @@ export function createMerchantOrders(actorId: string, storeId: string, read: (ta
   }
   function reconcile() {
     const owner = scope();
-    if (owner?.visit !== visit) {
-      visit = owner?.visit;
+    if (owner ? !sameMerchantStoreVisit(visit, owner) : visit !== null) {
+      visit = owner;
       if (!retire()) return;
       publish(hidden);
-      if (owner && current()?.visit === owner.visit && !request) load({ kind: "list" });
+      if (owner && sameMerchantStoreVisit(owner, current() ?? null) && !request) load({ kind: "list" });
     } else if (owner && view.kind === "ready" && owner.expiry < validUntil && evidenceNow) {
       armExpiry(owner.expiry, evidenceNow);
     }
@@ -134,7 +132,7 @@ export function createMerchantOrders(actorId: string, storeId: string, read: (ta
       function stop() {
         if (binding !== owned) return;
         binding = undefined;
-        visit = undefined;
+        visit = null;
         try { unsubscribe?.(); } finally { if (retire()) publish(hidden); }
       }
       try {

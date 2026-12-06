@@ -1,4 +1,4 @@
-import { type MerchantSession, type MerchantWorkspaceAccess, merchantWorkspaceAdmitted } from "../access/entry-access.ts";
+import { type MerchantSession, type MerchantWorkspaceAccess, merchantStoreVisit } from "../access/entry-access.ts";
 
 export type CatalogVisit = Readonly<{
   revision: number;
@@ -17,9 +17,7 @@ export function createCatalogVisit(actorId: string, storeId: string) {
 
   function publish() { for (const listener of listeners) listener(); }
   function admitted(source: MerchantWorkspaceAccess) {
-    const parent = source.getSnapshot();
-    return merchantWorkspaceAdmitted(parent) && parent.session?.actorId === actorId &&
-      parent.standing?.value.stores.some(store => store.id === storeId) ? parent : null;
+    return merchantStoreVisit(source.getSnapshot(), actorId, storeId);
   }
   function retire() {
     const retired = active;
@@ -73,7 +71,7 @@ export function createCatalogVisit(actorId: string, storeId: string) {
   }
 
   return {
-    getSnapshot: () => active?.visit ?? null,
+    getSnapshot: () => active?.visit.current() ? active.visit : null,
     getServerSnapshot: () => null,
     subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
     bindWorkspace,

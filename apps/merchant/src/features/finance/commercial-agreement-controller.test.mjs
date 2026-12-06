@@ -542,3 +542,18 @@ test("elapsed financial evidence cannot authorize consent after wall-clock rollb
   await f.owner.decide(old, "ACCEPTED", "السبب");
   assert.equal(writes, 0);
 });
+
+test("same-family replacement workspace visit conceals previous financial terms before notification",async t=>{
+  const f=fixture(t);
+  const first={...f.admitted,visit:{}};
+  f.publish(first);
+  await f.answer(proposal);
+  assert.equal(f.view().state,"ready");
+  const replacement={...first,visit:{}};
+  f.setParent(replacement);
+  assert.equal(f.view().state,"hidden");
+  f.publish(replacement);
+  assert.equal(f.reads.length,2);
+  await f.answer(absent);
+  assert.equal(f.view().review.proposal,null);
+});

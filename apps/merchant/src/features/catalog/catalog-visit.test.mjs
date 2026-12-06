@@ -105,3 +105,15 @@ test("retirement cannot revive a stale visit from a reentrant abort or failed su
   assert.equal(owner.getSnapshot().current(),true);
   again();
 });
+
+test("unnotified Store withdrawal conceals the old catalog lease at snapshot read",()=>{
+  const f=fixture(), owner=createCatalogVisit("actor-a","store-a");
+  f.publish(f.admitted);
+  const stop=owner.bindWorkspace(f.source);
+  try {
+    const old=owner.getSnapshot();
+    f.silent({...f.admitted,visit:{}});
+    assert.equal(owner.getSnapshot(),null);
+    assert.equal(old.current(),false);
+  } finally { stop(); }
+});

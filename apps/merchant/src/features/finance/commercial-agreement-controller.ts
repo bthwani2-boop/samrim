@@ -1,6 +1,6 @@
 import { identitySessionExpiryMilliseconds } from "@bthwani/identity";
 import { type CommercialAgreementReview, parseCommercialAgreementReview, WltDecisionError } from "@bthwani/wlt";
-import { type MerchantSession, type MerchantWorkspaceAccess, merchantSessionClock, merchantSessionRemaining, merchantWorkspaceAdmitted } from "../access/entry-access";
+import { type MerchantSession, type MerchantStoreVisit, type MerchantWorkspaceAccess, merchantSessionClock, merchantSessionRemaining, merchantStoreVisit, sameMerchantStoreVisit } from "../access/entry-access";
 import type { DecisionDraft, MerchantDecision } from "./commercial-agreement-recovery";
 
 type DecisionStatus = "sending" | "uncertain" | "rejected" | "invalid";
@@ -15,6 +15,7 @@ export function createCommercialAgreementController(actorId: string, storeId: st
   let view: View = hidden;
   let binding: { source: MerchantWorkspaceAccess; familyId?: string } | null = null;
   let active: Request | null = null;
+  let visit: MerchantStoreVisit | null = null;
   let reviewExpiry = 0;
   let reviewNow: (() => number) | undefined;
   let reviewTimer: ReturnType<typeof setTimeout> | undefined;
@@ -24,11 +25,14 @@ export function createCommercialAgreementController(actorId: string, storeId: st
     view = Object.freeze(next);
     for (const listener of listeners) listener();
   }
+  function scope() {
+    const owner = binding;
+    if (!owner) return null;
+    const current = merchantStoreVisit(owner.source.getSnapshot(), actorId, storeId);
+    return current && current.session.familyId === owner.familyId ? current : null;
+  }
   function admitted() {
-    if (!binding) return false;
-    const parent = binding.source.getSnapshot();
-    return merchantWorkspaceAdmitted(parent) && parent.session?.actorId === actorId && parent.session.familyId === binding.familyId &&
-      !!parent.standing?.value.stores.some(store => store.id === storeId);
+    return sameMerchantStoreVisit(visit, scope());
   }
   // The parent grants current access; an individual financial receipt also
   // has its own non-extendable deadline. Session renewal cannot extend it.
@@ -176,12 +180,18 @@ export function createCommercialAgreementController(actorId: string, storeId: st
     let unsubscribe: (() => void) | undefined;
     function reconcile() {
       if (binding !== owned) return;
-      if (!admitted() || !reviewCurrent()) conceal();
-      if (admitted() && view === hidden && !active) void load();
+      if (!admitted()) {
+        visit = null;
+        conceal();
+        if (binding !== owned) return;
+        visit = scope();
+      } else if (!reviewCurrent()) conceal();
+      if (binding === owned && admitted() && view === hidden && !active) void load();
     }
     function stop() {
       if (binding !== owned) return;
       binding = null;
+      visit = null;
       try { unsubscribe?.(); } finally { conceal(); }
     }
     try {

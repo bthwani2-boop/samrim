@@ -590,3 +590,31 @@ test("retirement during controller publication cannot dispatch stale employee re
   assert.equal(f.calls.length, 1);
   assert.equal(f.view().foreground, false);
 });
+
+test("same-session replacement visit cannot retain or publish prior employee data", async t => {
+  const f=await fixture(t);
+  f.unmount();
+  const calls=[];
+  const c=createEmployeeDirectoryController({...f.options,readEmployees:(_actor,_store,signal)=>new Promise(resolve=>calls.push({signal,resolve}))});
+  const session={actorId:actor,role:"merchant",sessionExpiresAt:new Date(Date.now()+120000).toISOString()};
+  const first={foreground:true,enabled:true,busy:false,visit:{},session,standing:{session,value:{actorId:actor,stores:[{id:"store-a"}]}}};
+  let parent=first;
+  const listeners=new Set();
+  const stop=c.bindWorkspace({getSnapshot:()=>parent,subscribe(fn){listeners.add(fn);return()=>listeners.delete(fn);}});
+  t.after(stop);
+  calls[0].resolve({items:[employee],nextCursor:null});
+  await turn();
+  assert.deepEqual(c.getSnapshot().items,[employee]);
+  parent={...first,visit:{}};
+  assert.deepEqual(c.getSnapshot().items,[]);
+  for(const fn of [...listeners])fn();
+  assert.equal(calls.length,2);
+  parent={...first,visit:{}};
+  for(const fn of [...listeners])fn();
+  assert.equal(calls[1].signal.aborted,true);
+  assert.equal(calls.length,3);
+  calls[1].resolve({items:[employee],nextCursor:null});
+  calls[2].resolve({items:[],nextCursor:null});
+  await turn();
+  assert.deepEqual(c.getSnapshot().items,[]);
+});
