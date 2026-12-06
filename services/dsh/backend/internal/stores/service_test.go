@@ -79,7 +79,6 @@ func (x fakeRepo) ReplayAuthorized(context.Context, AuthorizedChange) (Snapshot,
 	return Snapshot{}, false, nil
 }
 
-func (x fakeRepo) Read(context.Context, string) (Snapshot, error) { return Snapshot{Version: 1}, nil }
 func (x fakeRepo) ReadAuthorized(_ context.Context, storeID, actorID, authority string) (Snapshot, error) {
 	if storeID == "" || actorID == "" || authority == "" {
 		return Snapshot{}, identityaccess.ErrForbidden
@@ -179,9 +178,6 @@ type readAuthorizationRecorder struct {
 	authority string
 }
 
-func (r *readAuthorizationRecorder) Read(context.Context, string) (Snapshot, error) {
-	panic("unscoped Store availability read reached from authenticated handler")
-}
 func (r *readAuthorizationRecorder) ReadAuthorized(_ context.Context, storeID, actorID, authority string) (Snapshot, error) {
 	r.calls++
 	r.actor, r.authority = actorID, authority

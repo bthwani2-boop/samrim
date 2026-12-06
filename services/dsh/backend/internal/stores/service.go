@@ -76,7 +76,6 @@ type AuthorizedChange struct {
 	PolicyVersion   int64
 }
 type Repository interface {
-	Read(context.Context, string) (Snapshot, error)
 	ReadAuthorized(context.Context, string, string, string) (Snapshot, error)
 	// ReplayAuthorized rechecks current Store scope and compares the exact
 	// original request against immutable command/audit metadata, without writes.
@@ -170,10 +169,8 @@ func (s *AvailabilityService) readForActor(ctx context.Context, credential avail
 		return Snapshot{}, err
 	}
 	snapshot, err := s.repo.ReadAuthorized(ctx, storeID, actor.Subject, authority)
-	if credential.operation != "" {
-		if check := s.confirmAvailabilityActor(ctx, credential, storeID, actor, authority); check != nil {
-			return Snapshot{}, check
-		}
+	if check := s.confirmAvailabilityActor(ctx, credential, storeID, actor, authority); check != nil {
+		return Snapshot{}, check
 	}
 	return snapshot, err
 }
@@ -206,7 +203,7 @@ func (s *AvailabilityService) change(ctx context.Context, credential availabilit
 	if previous, found, replayErr := s.repo.ReplayAuthorized(ctx, AuthorizedChange{
 		Change: change, ActorID: actor.Subject, AuthoritySource: authority,
 	}); replayErr != nil || found {
-		if credential.operation != "" && found {
+		if found {
 			if check := s.confirmAvailabilityActor(ctx, credential, change.StoreID, actor, authority); check != nil {
 				return Snapshot{}, false, storeaccess.ErrUnknownResult
 			}
@@ -249,15 +246,15 @@ func (s *AvailabilityService) change(ctx context.Context, credential availabilit
 			return Snapshot{}, false, storeaccess.ErrInvalidChange
 		}
 	}
-	if credential.operation != "" {
-		if check := s.confirmAvailabilityActor(ctx, credential, change.StoreID, actor, authority); check != nil {
-			return Snapshot{}, false, check
-		}
+	// Both credential types must retain the admitted actor and Store
+	// authority at dispatch, not merely when policy evaluation began.
+	if check := s.confirmAvailabilityActor(ctx, credential, change.StoreID, actor, authority); check != nil {
+		return Snapshot{}, false, check
 	}
 	snapshot, replay, err := s.repo.Apply(ctx, AuthorizedChange{
 		Change: change, ActorID: actor.Subject, AuthoritySource: authority, PolicyVersion: limits.Version,
 	})
-	if credential.operation != "" && err == nil {
+	if err == nil {
 		if check := s.confirmAvailabilityActor(ctx, credential, change.StoreID, actor, authority); check != nil {
 			return Snapshot{}, false, storeaccess.ErrUnknownResult
 		}

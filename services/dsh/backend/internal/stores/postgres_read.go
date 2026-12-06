@@ -13,28 +13,6 @@ import (
 	"github.com/lib/pq"
 )
 
-func (r *PostgresRepository) Read(ctx context.Context, storeID string) (Snapshot, error) {
-	if strings.TrimSpace(storeID) == "" {
-		return Snapshot{}, storeaccess.ErrStoreMissing
-	}
-	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
-	if err != nil {
-		return Snapshot{}, err
-	}
-	defer tx.Rollback()
-	if err = r.ensureStore(ctx, tx, storeID); err != nil {
-		return Snapshot{}, err
-	}
-	snapshot, err := r.readSnapshot(ctx, tx, storeID, snapshotUnlocked)
-	if err != nil {
-		return Snapshot{}, err
-	}
-	if err = tx.Commit(); err != nil {
-		return Snapshot{}, storeaccess.ErrUnknownResult
-	}
-	return snapshot, nil
-}
-
 // ReadAuthorized holds a canonical Store row lock while reading its current
 // availability. The earlier service-level grant check cannot itself prevent
 // an ownership transfer between the check and a separate snapshot query.
@@ -74,23 +52,10 @@ func (r *PostgresRepository) ReadAuthorized(ctx context.Context, storeID, actorI
 	return snapshot, nil
 }
 
-func (r *PostgresRepository) ensureStore(ctx context.Context, tx *sql.Tx, storeID string) error {
-	query := "SELECT id FROM " + pq.QuoteIdentifier(r.schema) + ".stores WHERE id=$1"
-	var id string
-	if err := tx.QueryRowContext(ctx, query, storeID).Scan(&id); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return storeaccess.ErrStoreMissing
-		}
-		return err
-	}
-	return nil
-}
-
 type snapshotRowLock uint8
 
 const (
-	snapshotUnlocked snapshotRowLock = iota
-	snapshotSharedLock
+	snapshotSharedLock snapshotRowLock = iota
 	snapshotExclusiveLock
 )
 
@@ -98,7 +63,6 @@ func (r *PostgresRepository) readSnapshot(ctx context.Context, tx *sql.Tx, id st
 	q := `SELECT store_timezone,paused_until,preparation_minutes,version,changed_by_actor,change_reason
 		FROM ` + pq.QuoteIdentifier(r.schema) + `.store_operational_availability WHERE store_id=$1`
 	switch rowLock {
-	case snapshotUnlocked:
 	case snapshotSharedLock:
 		q += " FOR SHARE"
 	case snapshotExclusiveLock:

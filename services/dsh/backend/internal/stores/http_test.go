@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -421,6 +422,17 @@ func (i *availabilityBrowserIdentity) ResolveBrowserOwnerGrant(_ context.Context
 	return i.actor, nil
 }
 
+func (i *availabilityBrowserIdentity) ResolveCurrentSession(_ context.Context, token string) (identityaccess.VerifiedActor, error) {
+	i.calls++
+	if token != testfixture.Bearer("native") || i.operation != "" {
+		return identityaccess.VerifiedActor{}, identityaccess.ErrUnauthorized
+	}
+	if i.calls == i.revokeAt {
+		return identityaccess.VerifiedActor{}, identityaccess.ErrUnauthorized
+	}
+	return i.actor, nil
+}
+
 func TestAvailabilityBrowserGrantAdmissionAndSettlement(t *testing.T) {
 	const origin = "http://merchant.bthwani.localhost:8082"
 	const path = "/v1/stores/store-one/availability"
@@ -431,6 +443,16 @@ func TestAvailabilityBrowserGrantAdmissionAndSettlement(t *testing.T) {
 		revokeAt, want, calls, writes                          int
 		denied                                                 bool
 	}{
+		{"native merchant read", "GET", "", "", "", testfixture.Bearer("native"), identityaccess.MerchantRole, 0, 200, 2, 0, false},
+		{"native merchant write", "PATCH", "", "", body, testfixture.Bearer("native"), identityaccess.MerchantRole, 0, 200, 3, 1, false},
+		{"native merchant revoked read", "GET", "", "", "", testfixture.Bearer("native"), identityaccess.MerchantRole, 2, 401, 2, 0, false},
+		{"native merchant revoked before write", "PATCH", "", "", body, testfixture.Bearer("native"), identityaccess.MerchantRole, 2, 401, 2, 0, false},
+		{"native merchant revoked after write", "PATCH", "", "", body, testfixture.Bearer("native"), identityaccess.MerchantRole, 3, 503, 3, 1, false},
+		{"native operator read", "GET", "", "", "", testfixture.Bearer("native"), identityaccess.OperatorRole, 0, 200, 2, 0, false},
+		{"native operator write", "PATCH", "", "", body, testfixture.Bearer("native"), identityaccess.OperatorRole, 0, 200, 3, 1, false},
+		{"native operator revoked read", "GET", "", "", "", testfixture.Bearer("native"), identityaccess.OperatorRole, 2, 401, 2, 0, false},
+		{"native operator revoked before write", "PATCH", "", "", body, testfixture.Bearer("native"), identityaccess.OperatorRole, 2, 401, 2, 0, false},
+		{"native operator revoked after write", "PATCH", "", "", body, testfixture.Bearer("native"), identityaccess.OperatorRole, 3, 503, 3, 1, false},
 		{"read", "GET", "getStoreOperationalAvailability", origin, "", strings.Repeat("A", 91), identityaccess.MerchantRole, 0, 200, 2, 0, false},
 		{"write", "PATCH", "updateStoreOperationalAvailability", origin, body, strings.Repeat("A", 91), identityaccess.MerchantRole, 0, 200, 3, 1, false},
 		{"wrong grant", "PATCH", "getStoreOperationalAvailability", origin, body, strings.Repeat("A", 91), identityaccess.MerchantRole, 0, 401, 1, 0, false},
@@ -451,11 +473,13 @@ func TestAvailabilityBrowserGrantAdmissionAndSettlement(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			count := 0
-			identity := &availabilityBrowserIdentity{fakeIdentity: fakeIdentity{actor: identityaccess.VerifiedActor{Subject: "merchant-a", Role: tc.role}}, operation: tc.operation, revokeAt: tc.revokeAt}
+			identity := &availabilityBrowserIdentity{fakeIdentity: fakeIdentity{actor: identityaccess.VerifiedActor{Subject: "merchant-a", Role: tc.role}, permission: "operations"}, operation: tc.operation, revokeAt: tc.revokeAt}
 			service, _ := NewAvailabilityService(identity, fakeGrant{denied: tc.denied}, fakePolicy{}, fakeRepo{&count})
 			handler, _ := MountAvailabilityRoutes(http.NewServeMux(), service)
 			req := httptest.NewRequest(tc.method, path, strings.NewReader(tc.payload))
-			req.Header.Set("Origin", tc.requestOrigin)
+			if tc.requestOrigin != "" {
+				req.Header.Set("Origin", tc.requestOrigin)
+			}
 			req.Header.Set("Authorization", "Bearer "+tc.token)
 			if tc.payload != "" {
 				req.Header.Set("Content-Type", "application/json")
@@ -469,5 +493,20 @@ func TestAvailabilityBrowserGrantAdmissionAndSettlement(t *testing.T) {
 				t.Fatal("lost acknowledgement must stay unknown")
 			}
 		})
+	}
+}
+
+func TestAvailabilityNativeReplayWithholdsRevokedReceipt(t *testing.T) {
+	writes := 0
+	repo := &historicalReplayRepo{fakeRepo: fakeRepo{&writes}, found: true}
+	identity := &availabilityBrowserIdentity{fakeIdentity: fakeIdentity{actor: identityaccess.VerifiedActor{Subject: "merchant-a", Role: identityaccess.MerchantRole}}, revokeAt: 2}
+	service, err := NewAvailabilityService(identity, fakeGrant{}, fakePolicy{}, repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot, replay, err := service.Change(t.Context(), testfixture.Bearer("native"), validChange())
+	if !errors.Is(err, storeaccess.ErrUnknownResult) || replay || snapshot.Version != 0 ||
+		identity.calls != 2 || repo.reads != 1 || writes != 0 {
+		t.Fatalf("revoked receipt: version=%d replay=%v err=%v identity=%d reads=%d writes=%d", snapshot.Version, replay, err, identity.calls, repo.reads, writes)
 	}
 }

@@ -216,7 +216,7 @@ func TestRealPostgresVersionIdempotencyAuditAndReadback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = isolatedRepo.Read(ctx, id); err != nil {
+	if _, err = isolatedRepo.ReadAuthorized(ctx, id, "synthetic-merchant-01", "MERCHANT_STORE_GRANT"); err != nil {
 		t.Fatalf("Store read on one pooled connection: %v", err)
 	}
 	if err = isolatedGrants.RequireStoreAction(ctx, "synthetic-merchant-01", id, "store_operations"); err != nil {
@@ -225,7 +225,7 @@ func TestRealPostgresVersionIdempotencyAuditAndReadback(t *testing.T) {
 	if _, err = NewPostgresRepository(singleConnDB, "public"); !errors.Is(err, storeaccess.ErrInvalidChange) {
 		t.Fatal("foreign schema incorrectly admitted")
 	}
-	if _, err = isolatedRepo.Read(ctx, id); err != nil {
+	if _, err = isolatedRepo.ReadAuthorized(ctx, id, "synthetic-merchant-01", "MERCHANT_STORE_GRANT"); err != nil {
 		t.Fatalf("schema was not restored after failed read: %v", err)
 	}
 	if err = singleConnDB.QueryRowContext(ctx, "SELECT current_setting('search_path')").Scan(&afterSearchPath); err != nil {
@@ -248,7 +248,7 @@ func TestRealPostgresVersionIdempotencyAuditAndReadback(t *testing.T) {
 	if err != nil || zone != "Asia/Aden" {
 		t.Fatalf("canonical city timezone %q: %v", zone, err)
 	}
-	first, err := repo.Read(ctx, id)
+	first, err := repo.ReadAuthorized(ctx, id, "synthetic-merchant-01", "MERCHANT_STORE_GRANT")
 	if err != nil || first.Version != 1 || first.Timezone != "Asia/Aden" || first.Weekly != nil {
 		t.Fatalf("unexpected empty Store availability %+v %v", first, err)
 	}
@@ -280,7 +280,7 @@ func TestRealPostgresVersionIdempotencyAuditAndReadback(t *testing.T) {
 	if err != nil || replay || committed.Version != 2 {
 		t.Fatalf("first commit %+v replay %v err %v", committed, replay, err)
 	}
-	readback, err := repo.Read(ctx, id)
+	readback, err := repo.ReadAuthorized(ctx, id, "synthetic-merchant-01", "MERCHANT_STORE_GRANT")
 	if err != nil || readback.Version != 2 || readback.Reason != command.Reason ||
 		len(readback.Weekly) != 2 || readback.Timezone != "Asia/Aden" ||
 		readback.PausedUntil == nil || committed.PausedUntil == nil || !readback.PausedUntil.Equal(pause) ||
@@ -349,7 +349,7 @@ func TestRealPostgresVersionIdempotencyAuditAndReadback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	final, err := secondRepo.Read(ctx, id)
+	final, err := secondRepo.ReadAuthorized(ctx, id, "synthetic-merchant-01", "MERCHANT_STORE_GRANT")
 	if err != nil || final.Version != 3 {
 		t.Fatalf("durable read from different DB connection %+v %v", final, err)
 	}
@@ -398,7 +398,7 @@ func TestRealPostgresVersionIdempotencyAuditAndReadback(t *testing.T) {
 	if patchResponse.Code != http.StatusOK {
 		t.Fatalf("owner-backed PATCH HTTP failure: %d %s", patchResponse.Code, patchResponse.Body.String())
 	}
-	afterHTTP, err := secondRepo.Read(ctx, id)
+	afterHTTP, err := secondRepo.ReadAuthorized(ctx, id, "synthetic-merchant-01", "MERCHANT_STORE_GRANT")
 	if err != nil || afterHTTP.Version != 4 || afterHTTP.PreparationMinutes != 20 {
 		t.Fatalf("HTTP change is not persistent %+v %v", afterHTTP, err)
 	}
@@ -425,7 +425,7 @@ func TestRealPostgresVersionIdempotencyAuditAndReadback(t *testing.T) {
 	if revokedResponse.Code != http.StatusUnauthorized {
 		t.Fatalf("revoked Identity PATCH returned %d", revokedResponse.Code)
 	}
-	finalReadback, err := secondRepo.Read(ctx, id)
+	finalReadback, err := secondRepo.ReadAuthorized(ctx, id, "synthetic-merchant-01", "MERCHANT_STORE_GRANT")
 	if err != nil || finalReadback.Version != 4 {
 		t.Fatalf("denied requests changed state %+v %v", finalReadback, err)
 	}
@@ -477,7 +477,7 @@ func TestRealPostgresVersionIdempotencyAuditAndReadback(t *testing.T) {
 		}
 		nextVersion++
 	}
-	afterSame, err := secondRepo.Read(ctx, id)
+	afterSame, err := secondRepo.ReadAuthorized(ctx, id, "synthetic-merchant-01", "MERCHANT_STORE_GRANT")
 	if err != nil || afterSame.Version != nextVersion {
 		t.Fatalf("concurrent duplicate not durable %+v %v", afterSame, err)
 	}
