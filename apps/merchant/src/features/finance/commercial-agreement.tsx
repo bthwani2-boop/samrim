@@ -1,33 +1,10 @@
-import { isPublicId } from "@bthwani/dsh";
-import { identitySessionExpiryMilliseconds } from "@bthwani/identity";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
-import { type CommercialAgreementReview, createBrowserMerchantAgreement, readOwnedMerchantCommercialAgreementReview, WltReadError } from "@bthwani/wlt";
 import { useLayoutEffect, useMemo, useState, useSyncExternalStore } from "react";
-import { Platform, Pressable, Text, TextInput, View } from "react-native";
+import { Pressable, Text, TextInput, View } from "react-native";
 import MerchantCapabilityScreen from "../../components/merchant-capability-screen";
-import { withNativeMerchantSession } from "../access/admission-transport";
-import { merchantBrowserOrigins } from "../access/browser-owner-configuration.ts";
-import { type MerchantSession, type MerchantWorkspaceAccess, merchantSessionRemaining, requireMerchantBrowserSession } from "../access/entry-access";
-import { merchantOwnerConfiguration } from "../access/owner-configuration";
+import type { MerchantWorkspaceAccess } from "../access/entry-access";
 import { createCommercialAgreementController } from "./commercial-agreement-controller";
-import { submitMerchantAgreementDecision } from "./commercial-agreement-decision";
-
-/** WLT owns review and its receipt lifetime; no application relay. */
-async function readMerchantCommercialAgreement(actorId: string, storeId: string, signal: AbortSignal, session?: MerchantSession): Promise<{ value: CommercialAgreementReview; expiresAt: number }> {
-  if (!actorId || !isPublicId(storeId)) throw new WltReadError(400);
-  const expiresAt = session && session.actorId === actorId && session.role === "merchant"
-    ? identitySessionExpiryMilliseconds(session.sessionExpiresAt) : null;
-  if (!session || expiresAt === null || merchantSessionRemaining(session) <= 0) throw new WltReadError(401);
-  signal.throwIfAborted();
-  if (Platform.OS === "web") {
-    const { identity, wlt } = merchantBrowserOrigins();
-    return createBrowserMerchantAgreement(identity, wlt, requireMerchantBrowserSession(actorId, session, () => new WltReadError(401))).review(storeId, signal);
-  }
-  if (!merchantOwnerConfiguration.wltOrigin) throw new WltReadError(503);
-  const value = await withNativeMerchantSession("wlt", signal, (bearer, origin) =>
-    readOwnedMerchantCommercialAgreementReview(origin, bearer, storeId, signal), actorId);
-  return { value, expiresAt };
-}
+import { readMerchantCommercialAgreement, submitMerchantAgreementDecision } from "./commercial-agreement-transport";
 
 const stateLabels = {
   AWAITING_MERCHANT_CONSENT: "بانتظار موافقة التاجر",

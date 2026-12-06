@@ -512,17 +512,16 @@ test("expiry during decision conceals old terms, aborts the request and ignores 
 // The transport owner is exercised by the WLT SDK and Merchant browser tests.
 // This source assertion prevents reintroducing the retired relay in either consumer.
 test("Merchant financial read and decision use owner SDKs without an application relay", () => {
-  const read = readFileSync(new URL("./commercial-agreement.tsx", import.meta.url), "utf8");
-  const write = readFileSync(new URL("./commercial-agreement-decision.ts", import.meta.url), "utf8");
-  for (const source of [read, write]) {
-    assert.doesNotMatch(source, /requestMerchantOwnerDocument|usesDirectMerchantSession|\/api\/admission/);
-    assert.doesNotMatch(source, /\bfetch\s*\(/);
-  }
-  assert.match(read, /createBrowserMerchantAgreement\(identity, wlt, requireMerchantBrowserSession\(actorId, session, \(\) => new WltReadError\(401\)\)\)\.review\(storeId, signal\)/);
-  assert.match(read, /readOwnedMerchantCommercialAgreementReview\(origin, bearer, storeId, signal\)/);
-  assert.match(write, /owner\.decide\(storeId, command, signal, admitted\)/);
-  assert.match(write, /recordIsolatedMerchantAgreementDecision\(origin, bearer, storeId, command, signal\)/);
-  assert.match(write, /submitAgreementDecision\(port, actorId, storeId, draft, admitted,/);
+  const source = readFileSync(new URL("./commercial-agreement-transport.ts", import.meta.url), "utf8");
+  assert.doesNotMatch(source, /requestMerchantOwnerDocument|usesDirectMerchantSession|\/api\/admission/);
+  assert.doesNotMatch(source, /\bfetch\s*\(/);
+  assert.match(source, /createBrowserMerchantAgreement\(identity, wlt, requireMerchantBrowserSession\(actorId, session, \(\) => new WltReadError\(401\)\)\)/);
+  assert.match(source, /owner\.browser\.review\(storeId, signal\)/);
+  assert.match(source, /readOwnedMerchantCommercialAgreementReview\(origin, bearer, storeId, signal\)/);
+  assert.match(source, /owner\.browser\.decide\(storeId, command, signal, current\)/);
+  assert.match(source, /recordIsolatedMerchantAgreementDecision\(origin, bearer, storeId, command, signal\)/);
+  assert.match(source, /submitAgreementDecision\(port, actorId, storeId, draft, current,/);
+  assert.match(source, /const current = \(\) => !signal\.aborted && admitted\(\) && merchantSessionRemaining\(owner\.session\) > 0/);
 });
 
 test("elapsed financial evidence cannot authorize consent after wall-clock rollback", async t => {
@@ -556,4 +555,12 @@ test("same-family replacement workspace visit conceals previous financial terms 
   assert.equal(f.reads.length,2);
   await f.answer(absent);
   assert.equal(f.view().review.proposal,null);
+});
+
+test("agreement UI has no owner transport and the feature has exactly one read/write admission selector", () => {
+  const ui = readFileSync(new URL("./commercial-agreement.tsx", import.meta.url), "utf8");
+  assert.doesNotMatch(ui, /createBrowserMerchantAgreement|withNativeMerchantSession|merchantBrowserOrigins|merchantOwnerConfiguration/);
+  const transport = readFileSync(new URL("./commercial-agreement-transport.ts", import.meta.url), "utf8");
+  assert.equal([...transport.matchAll(/createBrowserMerchantAgreement\(/g)].length, 1);
+  assert.equal([...transport.matchAll(/Platform\.OS === "web"/g)].length, 1);
 });

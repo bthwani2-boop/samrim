@@ -766,7 +766,7 @@ test("Merchant native topology uses the canonical owner selectors and no financi
   assert.match(configuration,/wltOrigin: isolatedNativeWltOrigin\(Platform\.OS, isDevice, identityOrigin,/);
   const admission = await source("./admission-transport.ts");
   assert.match(admission,/owner === "dsh" \? merchantOwnerConfiguration\.dshOrigin : merchantOwnerConfiguration\.wltOrigin/);
-  for(const path of ["../finance/commercial-agreement.tsx","../finance/commercial-agreement-decision.ts"]){
+  for(const path of ["../finance/commercial-agreement-transport.ts"]){
     assert.match(await source(path),/withNativeMerchantSession\("wlt", signal,/);
   }
 });

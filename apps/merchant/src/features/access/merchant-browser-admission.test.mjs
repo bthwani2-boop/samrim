@@ -128,7 +128,7 @@ test("public sharing uses the exact configured browser DSH for anonymous and own
 test("Merchant feature consumers call the original SDK, not a combined application owner facade", async () => {
   const { readFile, access } = await import("node:fs/promises");
   await assert.rejects(access(new URL("./merchant-owner-web.ts", import.meta.url)), { code: "ENOENT" });
-  const consumers = {"../catalog/catalog-transport.ts":"createBrowserMerchantCatalog","../catalog/catalog-import-transport.ts":"createBrowserMerchantCatalogImport","../employees/employee-transport.ts":"createBrowserEmployees","../stores/store-profile-transport.ts":"createBrowserMerchantStoreProfile","../stores/store-availability-transport.ts":"createBrowserStoreAvailability","../onboarding/store-registration-transport.ts":"createBrowserMerchantRegistration","../finance/commercial-agreement.tsx":"createBrowserMerchantAgreement","../finance/commercial-agreement-decision.ts":"createBrowserMerchantAgreement"};
+  const consumers = {"../catalog/catalog-transport.ts":"createBrowserMerchantCatalog","../catalog/catalog-import-transport.ts":"createBrowserMerchantCatalogImport","../employees/employee-transport.ts":"createBrowserEmployees","../stores/store-profile-transport.ts":"createBrowserMerchantStoreProfile","../stores/store-availability-transport.ts":"createBrowserStoreAvailability","../onboarding/store-registration-transport.ts":"createBrowserMerchantRegistration","../finance/commercial-agreement-transport.ts":"createBrowserMerchantAgreement"};
   for (const [file,sdk] of Object.entries(consumers)) {
     const source = await readFile(new URL(file,import.meta.url),"utf8");
     assert.ok(source.includes(sdk+"("),file);
@@ -162,7 +162,7 @@ test("merchant financial topology denial belongs to the canonical SDK before any
   assert.equal(requests,0,"no Identity grant or financial owner request may be dispatched");
   assert.equal(Object.hasOwn(merchantBrowserOrigins(),"surfaceAdmitted"),false);
   const {readFile}=await import("node:fs/promises");
-  for(const file of ["../finance/commercial-agreement.tsx","../finance/commercial-agreement-decision.ts"]){
+  for(const file of ["../finance/commercial-agreement-transport.ts"]){
     const source=await readFile(new URL(file,import.meta.url),"utf8");
     assert.doesNotMatch(source,/surfaceAdmitted|globalThis\.location|merchant\.bthwani\.localhost/);
     assert.match(source,/createBrowserMerchantAgreement\(identity, wlt,/);
