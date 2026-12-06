@@ -29,8 +29,8 @@ export async function readFulfillmentPolicy(city: string, relation: StoreRelatio
   assertScope(city, relation, session.actorId);
   const lifetime = policyLifetime(signal);
   lifetime.requireCurrent();
-  const { value } = await createBrowserOperatorPolicies(identityDevelopmentBrowserOrigin, dshDevelopmentBrowserOrigin, session).fulfillment(city, relation, lifetime.signal);
-  lifetime.requireCurrent();
+  const { value, expiresAt } = await createBrowserOperatorPolicies(identityDevelopmentBrowserOrigin, dshDevelopmentBrowserOrigin, session).fulfillment(city, relation, lifetime.signal);
+  lifetime.admit(expiresAt);
   return value;
 }
 
@@ -44,8 +44,8 @@ export async function reconcileFulfillmentPolicy(city: string, relation: StoreRe
   try {
     const owner = createBrowserOperatorPolicies(identityDevelopmentBrowserOrigin, dshDevelopmentBrowserOrigin, session);
     const result = await reconcilePolicyReceipt(lifetime,
-      async () => (await owner.replaceFulfillment(city, relation, submitted, lifetime.signal)).value,
-      async () => (await owner.fulfillment(city, relation, lifetime.signal)).value);
+      () => owner.replaceFulfillment(city, relation, submitted, lifetime.signal),
+      () => owner.fulfillment(city, relation, lifetime.signal));
     return result.status === "confirmed"
       ? { status: "confirmed", policy: result.current, superseded: result.superseded }
       : { status: result.status };

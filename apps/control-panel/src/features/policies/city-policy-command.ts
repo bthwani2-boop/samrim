@@ -41,10 +41,10 @@ export async function reconcileCityPolicy(
   try {
     const owner = createBrowserOperatorPolicies(identityDevelopmentBrowserOrigin, dshDevelopmentBrowserOrigin, session);
     const result = await reconcilePolicyReceipt(lifetime,
-      async () => (await owner.replaceOperational(city, submitted, lifetime.signal)).value,
+      () => owner.replaceOperational(city, submitted, lifetime.signal),
       async () => {
-        const { value } = await owner.operational(city, lifetime.signal);
-        return "maxPauseSeconds" in value ? value : null;
+        const { value, expiresAt } = await owner.operational(city, lifetime.signal);
+        return { value: "maxPauseSeconds" in value ? value : null, expiresAt };
       });
     return result.status === "confirmed" ? result : { status: result.status };
   } catch { return { status: "unknown" }; }
@@ -57,7 +57,7 @@ export async function readCityPolicyHistory(
   }
   const lifetime = policyLifetime(signal);
   lifetime.requireCurrent();
-  const { value } = await createBrowserOperatorPolicies(identityDevelopmentBrowserOrigin, dshDevelopmentBrowserOrigin, session).operationalHistory(city, lifetime.signal, 10, beforeVersion);
-  lifetime.requireCurrent();
+  const { value, expiresAt } = await createBrowserOperatorPolicies(identityDevelopmentBrowserOrigin, dshDevelopmentBrowserOrigin, session).operationalHistory(city, lifetime.signal, 10, beforeVersion);
+  lifetime.admit(expiresAt);
   return value;
 }

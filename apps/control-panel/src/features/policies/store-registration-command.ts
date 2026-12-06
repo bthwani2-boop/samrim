@@ -41,7 +41,7 @@ export async function readStoreRegistrationPolicy(
   const lifetime = policyLifetime(signal);
   lifetime.requireCurrent();
   const result = await createBrowserOperatorPolicies(identityDevelopmentBrowserOrigin, dshDevelopmentBrowserOrigin, session).registration(cityId, relation, lifetime.signal);
-  lifetime.requireCurrent();
+  lifetime.admit(result.expiresAt);
   return result.value;
 }
 export async function readRegistrationOverview(cityId: string, session: BrowserIdentitySession, signal?: AbortSignal): Promise<RegistrationOverview> {
@@ -63,7 +63,7 @@ export async function readRegistrationHistory(
   const lifetime = policyLifetime(signal);
   lifetime.requireCurrent();
   const result = await createBrowserOperatorPolicies(identityDevelopmentBrowserOrigin, dshDevelopmentBrowserOrigin, session).registrationHistory(cityId, relation, lifetime.signal, historyLimit, beforeVersion);
-  lifetime.requireCurrent();
+  lifetime.admit(result.expiresAt);
   return result.value;
 }
 
@@ -81,8 +81,8 @@ export async function reconcileRegistrationPolicy(
   try {
     const owner = createBrowserOperatorPolicies(identityDevelopmentBrowserOrigin, dshDevelopmentBrowserOrigin, session);
     const result = await reconcilePolicyReceipt(lifetime,
-      async () => (await owner.replaceRegistration(cityId, relation, submitted, lifetime.signal)).value,
-      async () => (await owner.registration(cityId, relation, lifetime.signal)).value);
+      () => owner.replaceRegistration(cityId, relation, submitted, lifetime.signal),
+      () => owner.registration(cityId, relation, lifetime.signal));
     return result.status === "confirmed" ? result : { status: result.status };
   } catch { return { status: "unknown" }; }
 }

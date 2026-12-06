@@ -6,7 +6,6 @@ import type { BrowserIdentitySession } from "@bthwani/identity";
 import { identityDevelopmentBrowserOrigin } from "@bthwani/identity";
 import { Alert, Button, Input, InputNumber, Space, Typography } from "antd";
 import { useLayoutEffect, useRef, useState } from "react";
-import { dshCommandRefusal } from "../command-recovery/dsh-command-refusal.ts";
 import { deliveryPolicyRecovery } from "./delivery-policy-command.ts";
 import { policyLifetime, reconcilePolicyReceipt } from "./policy-reconciliation.ts";
 
@@ -68,13 +67,13 @@ export default function DeliveryPolicyPreview({ policy, session, disabled, onDen
     setBusy(true); setResult(null); setError("");
     try {
       lifetime.requireCurrent();
-      const { value } = await createBrowserOperatorPolicies(identityDevelopmentBrowserOrigin, dshDevelopmentBrowserOrigin, session).previewDelivery(policy.cityId, input, signal);
+      const { value, expiresAt } = await createBrowserOperatorPolicies(identityDevelopmentBrowserOrigin, dshDevelopmentBrowserOrigin, session).previewDelivery(policy.cityId, input, signal);
       if (controller.signal.aborted || active.current !== controller) return;
-      lifetime.requireCurrent();
+      lifetime.admit(expiresAt);
       setResult(value);
     } catch (error) {
       if (controller.signal.aborted || active.current !== controller) return;
-      const refusal = lifetime.current() ? dshCommandRefusal("store-policy", error, signal).status : "unknown";
+      const refusal = lifetime.refusal(error);
       if (refusal === "denied") { onDenied(); return; }
       if (refusal === "conflict") { setStale(true); setError("تغير إصدار السياسة. أعد قراءة السياسة الحالية."); return; }
       setError("تعذرت معاينة التعرفة من DSH.");
@@ -101,10 +100,10 @@ export default function DeliveryPolicyPreview({ policy, session, disabled, onDen
     try {
       const owner = createBrowserOperatorPolicies(identityDevelopmentBrowserOrigin, dshDevelopmentBrowserOrigin, session);
       const outcome = await reconcilePolicyReceipt<CityDeliveryPolicy>(lifetime,
-        async () => (await owner.replaceDelivery(policy.cityId, candidate, signal)).value,
+        () => owner.replaceDelivery(policy.cityId, candidate, signal),
         async () => {
-          const { value } = await owner.delivery(policy.cityId, signal);
-          return value.radiusMetres === undefined ? null : value;
+          const { value, expiresAt } = await owner.delivery(policy.cityId, signal);
+          return { value: value.radiusMetres === undefined ? null : value, expiresAt };
         });
       if (controller.signal.aborted || active.current !== controller) return;
       if (outcome.status === "confirmed" && lifetime.current()) {

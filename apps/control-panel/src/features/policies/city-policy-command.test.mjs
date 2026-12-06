@@ -282,3 +282,36 @@ test("operational recovery normalizes invalid record admission through the share
   }
   assert.deepEqual(recovery.retain(storage,Object.assign(Object.create(null),pending)),pending);
 });
+
+test("operational policy cannot join an expired write receipt with newer readback", async t => {
+  const { browserLocation, currentSession, json } = await import("../../../tests/operator-browser-fixture.mjs");
+  const { identityDevelopmentBrowserOrigin: identity } = await import("@bthwani/identity");
+  browserLocation(t);
+  const start = Date.parse("2026-12-06T12:00:00Z");
+  let mono = 0, phase = "initial", expire = false;
+  t.mock.timers.enable({apis:["Date"], now:start});
+  t.mock.method(performance,"now",()=>mono);
+  const admitted = session(actorId,new Date(start+60000).toISOString());
+  const grant=Buffer.alloc(68,7).toString("base64url"), calls=[];
+  t.mock.method(globalThis,"fetch",async(raw,init)=>{
+    const url=String(raw);
+    if(url===identity+"/v1/browser/sessions/current"){
+      const expires=phase==="write-settlement"?start+2000:start+60000;
+      if(phase==="write-settlement")phase="read-admission";
+      return json(currentSession({...admitted,sessionExpiresAt:new Date(expires).toISOString()}));
+    }
+    if(url===identity+"/v1/browser/sessions/owner-grant")return json({grant,expiresAt:new Date(start+15000).toISOString()});
+    assert.equal(url,endpoint);
+    assert.equal(init.headers.Authorization,"Bearer "+grant);
+    calls.push(init.method);
+    if(init.method==="PATCH"){phase="write-settlement";return json({policy:committed,replay:false});}
+    assert.equal(init.method,"GET");
+    if(expire)mono=2001;
+    return json({...committed,version:3});
+  });
+  assert.deepEqual(await reconcileCityPolicy("sanaa",admitted,change),{status:"confirmed",current:{...committed,version:3},replay:false,superseded:true});
+  phase="initial";
+  expire=true;
+  assert.deepEqual(await reconcileCityPolicy("sanaa",admitted,change),{status:"unknown"});
+  assert.deepEqual(calls,["PATCH","GET","PATCH","GET"]);
+});
