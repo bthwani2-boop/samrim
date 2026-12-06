@@ -1,10 +1,10 @@
-export const brandRoots = {
+export const brandRoots = Object.freeze({
   brandAction: "#F36B21",
   surfaceBase: "#FFFFFF",
   brandStructure: "#102B4E",
   brandTurquoise: "#83DDF3",
   brandBurgundy: "#7B1E3A"
-} as const;
+} as const);
 
 export type BrandRoot = keyof typeof brandRoots;
 
@@ -20,8 +20,8 @@ export function alpha(color: string, opacity: number): string {
   return `rgba(${(rgb >> 16) & 255}, ${(rgb >> 8) & 255}, ${rgb & 255}, ${opacity})`;
 }
 
-export const brandScale = {
-  action: {
+export const brandScale = Object.freeze({
+  action: Object.freeze({
     50: "#FFF7F0",
     100: "#FDE9D9",
     200: "#FBCBAD",
@@ -32,8 +32,8 @@ export const brandScale = {
     700: "#C2410C",
     800: "#9A3412",
     900: "#7C2D12"
-  },
-  structure: {
+  } as const),
+  structure: Object.freeze({
     50: "#ECF3F8",
     100: "#D8E5EF",
     200: "#AEC9DD",
@@ -44,18 +44,18 @@ export const brandScale = {
     700: "#0D2442",
     800: "#0A1E37",
     900: "#071628"
-  },
-  surface: {
+  } as const),
+  surface: Object.freeze({
     0: brandRoots.surfaceBase,
     50: "#FFF7F0",
     100: "#F8F5F0",
     200: "#EFE9E0",
     300: "#E3DACE",
     400: "#D2C7B8"
-  }
-} as const;
+  } as const)
+} as const);
 
-export const statusScale = {
+export const statusScale = Object.freeze({
   successSoft: "#ECFDF3",
   success: "#1F8B4C",
   successStrong: "#16653A",
@@ -68,9 +68,9 @@ export const statusScale = {
   infoSoft: "#EFF6FF",
   info: "#295FAA",
   infoStrong: "#214D89"
-} as const;
+} as const);
 
-export const colorRoles = {
+export const colorRoles = Object.freeze({
   brandAction: brandRoots.brandAction,
   brandTurquoise: brandRoots.brandTurquoise,
   brandBurgundy: brandRoots.brandBurgundy,
@@ -117,11 +117,11 @@ export const colorRoles = {
   infoText: statusScale.infoStrong,
 
   shadowBase: "#000000"
-} as const;
+} as const);
 
 export type ColorRole = keyof typeof colorRoles;
 
-export const neutralScale = {
+export const neutralScale = Object.freeze({
   0: "#FFFFFF",
   50: "#F8FAFC",
   100: "#F1F5F9",
@@ -134,4 +134,4 @@ export const neutralScale = {
   800: "#1E293B",
   900: "#0F172A",
   950: "#020617"
-} as const;
+} as const);
