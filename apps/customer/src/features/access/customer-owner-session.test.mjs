@@ -32,6 +32,12 @@ function direct(read = async () => ({ enabled: true, renewalRequired: false, ses
   return createDirectCustomerOwner({ configured: () => true, observe: read, renew: read });
 }
 
+async function acquire(owner, lifetime, actor) {
+  return (await owner.execute(lifetime, actor, false, async session => ({
+    value: session, expiresAt: Date.parse(session.sessionExpiresAt),
+  }))).value;
+}
+
 test("native Customer verification rejects expiry at the final delivery boundary", async t => {
   clock(t, 2);
   await assert.rejects(native().verifySession(signal(), actorId), { code: "UNAUTHORIZED" });
@@ -40,7 +46,7 @@ test("direct Customer verification rejects expiry at final delivery after initia
   let wall = now, checks = 0;
   t.mock.method(Date, "now", () => wall);
   const owner = direct();
-  await owner.acquireSession(signal());
+  await acquire(owner, signal());
   t.mock.method(performance, "now", () => { if (++checks === 2) wall = expiresAt; return 0; });
   await assert.rejects(owner.verifySession(signal(), actorId), { code: "UNAUTHORIZED" });
 });
@@ -62,7 +68,7 @@ test("native owner does not dispatch a read after the original Identity proof ex
 test("direct owner cannot dispatch an operation after its initial proof expires", async t => {
   const expire = clock(t);
   const owner = direct();
-  await owner.acquireSession(signal());
+  await acquire(owner, signal());
   let sent = 0;
   await assert.rejects(owner.execute(signal(), actorId, true, async (_session, _signal, dispatch) => {
     expire();
@@ -81,7 +87,7 @@ test("direct owner rejects expired final reads and reports dispatched writes as 
     await t.test(String(mutation), async sub => {
       const expire = clock(sub);
       const owner = direct();
-      await owner.acquireSession(signal());
+      await acquire(owner, signal());
       let dispatched = 0;
       await assert.rejects(owner.execute(signal(), actorId, mutation, async (_session, _signal, dispatch) => {
         dispatch(); dispatched++;
@@ -101,7 +107,7 @@ test("late Identity denial is unavailable evidence even before the operation tim
       const read = async () => { elapsed = 15000; throw new IdentityClientError(401, "UNAUTHORIZED"); };
       const pending = platform === "native"
         ? native({ readAdmission: read }).verifySession(signal(), actorId)
-        : direct(read).acquireSession(signal());
+        : acquire(direct(read), signal());
       await assert.rejects(pending, { code: "OWNER_UNAVAILABLE" });
     });
   }
@@ -135,17 +141,17 @@ test("direct Customer visits share one family admission for initial reads, follo
     } };
   };
   const visit = direct(current);
-  await assert.rejects(visit.acquireSession(signal(), actorId), { code: "UNAUTHORIZED" });
+  await assert.rejects(acquire(visit, signal(), actorId), { code: "UNAUTHORIZED" });
   assert.equal(observations, 0);
-  assert.equal((await visit.acquireSession(signal())).familyId, first);
+  assert.equal((await acquire(visit, signal())).familyId, first);
   assert.equal((await visit.verifySession(signal(), actorId)).familyId, first);
-  assert.equal((await visit.acquireSession(signal(), actorId)).familyId, first);
+  assert.equal((await acquire(visit, signal(), actorId)).familyId, first);
   enabled = false;
-  await assert.rejects(visit.acquireSession(signal(), actorId), { code: "OWNER_UNAVAILABLE" });
+  await assert.rejects(acquire(visit, signal(), actorId), { code: "OWNER_UNAVAILABLE" });
   enabled = true;
   family = second;
-  await assert.rejects(visit.acquireSession(signal(), actorId), { code: "UNAUTHORIZED" });
-  await assert.rejects(visit.acquireSession(signal()), { code: "UNAUTHORIZED" });
+  await assert.rejects(acquire(visit, signal(), actorId), { code: "UNAUTHORIZED" });
+  await assert.rejects(acquire(visit, signal()), { code: "UNAUTHORIZED" });
   await assert.rejects(visit.verifySession(signal(), actorId), { code: "UNAUTHORIZED" });
-  assert.equal((await direct(current).acquireSession(signal())).familyId, second);
+  assert.equal((await acquire(direct(current), signal())).familyId, second);
 });

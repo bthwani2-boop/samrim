@@ -141,10 +141,10 @@ export function createBrowserActorNotifications(identityOrigin: string, dshOrigi
       return execute(signal, "listCurrentActorNotifications", notificationPath(after, includeOrderReadiness), undefined,
         raw => notificationPage(raw, actorId, after, includeOrderReadiness), 8192);
     },
-    acknowledge(signal: AbortSignal, id: string) {
+    acknowledge(signal: AbortSignal, id: string, dispatch?: () => void) {
       if (role === "captain" && id.startsWith("order-ready-")) throw new DshPublicError(400, "INVALID_REQUEST");
       return execute(signal, "markCurrentActorNotificationRead", acknowledgementPath(id), undefined,
-        raw => parseNotificationReadReceipt(raw, actorId, id), 8192);
+        raw => parseNotificationReadReceipt(raw, actorId, id), 8192, dispatch);
     },
   };
 }
