@@ -189,17 +189,7 @@ func TestRealCustomerCartPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	var admitted bool
-	if err = db.QueryRowContext(ctx, `SELECT current_database()='bthwani_dsh_regression_test'
-		AND current_user='bthwani_dsh_regression_owner' AND session_user=current_user
-		AND pg_catalog.inet_server_addr()='127.0.0.1'::inet
-		AND d.datdba=r.oid AND r.rolcanlogin
-		AND NOT (r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls)
-		AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m WHERE m.member=r.oid OR m.roleid=r.oid)
-		FROM pg_catalog.pg_roles r JOIN pg_catalog.pg_database d ON d.datname=current_database()
-		WHERE r.rolname=current_user`).Scan(&admitted); err != nil || !admitted {
-		t.Fatal("Customer Cart fixture requires its disposable non-elevated owner")
-	}
+	testfixture.RequireRegressionPrincipal(t, ctx, db)
 	const schema = "dsh_test_cart_ci"
 	root := "/agent02/services/dsh/database/schema"
 	if err := customeraccess.VerifyRuntime(ctx, db, schema); err == nil || strings.Count(err.Error(), "checkout_intents:missing") != 1 {

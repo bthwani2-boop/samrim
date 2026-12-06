@@ -31,21 +31,26 @@ func OpenRegressionOwner(t *testing.T) (*sql.DB, string) {
 	t.Cleanup(func() { db.Close() })
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
-	var isolated bool
-	if err := db.QueryRowContext(ctx, `SELECT current_database()='bthwani_dsh_regression_test'
-		AND current_user='bthwani_dsh_regression_owner' AND session_user=current_user
-		AND pg_catalog.inet_server_addr()='127.0.0.1'::inet AND d.datdba=r.oid AND r.rolcanlogin
-		AND NOT (r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls)
-		AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m WHERE m.member=r.oid OR m.roleid=r.oid)
-		FROM pg_catalog.pg_roles r JOIN pg_catalog.pg_database d ON d.datname=current_database()
-		WHERE r.rolname=current_user`).Scan(&isolated); err != nil || !isolated {
-		t.Fatalf("disposable fixture principal not proven: %v", err)
-	}
+	RequireRegressionPrincipal(t, ctx, db)
 	var nonce [16]byte
 	if _, err := rand.Read(nonce[:]); err != nil {
 		t.Fatal(err)
 	}
 	return db, "dsh_test_discovery_" + hex.EncodeToString(nonce[:])
+}
+
+// RequireRegressionPrincipal is the same isolated login admission for
+// discovery, fresh owner bootstrap proofs, Customer and employee fixtures.
+// It deliberately does not grant regression access to Fresh's other stages.
+func RequireRegressionPrincipal(t testing.TB, ctx context.Context, db *sql.DB) {
+	t.Helper()
+	if db == nil {
+		t.Fatal("disposable regression database required")
+	}
+	login, err := readFixtureLogin(ctx, db)
+	if err != nil || !login.matches(ownerschema.RegressionDatabase, ownerschema.RegressionOwnerRole) {
+		t.Fatalf("disposable regression fixture principal not proven: %v", err)
+	}
 }
 
 func DSHBaselineDirectory() string {

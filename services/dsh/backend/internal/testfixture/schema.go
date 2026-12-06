@@ -137,16 +137,8 @@ func Fresh(t testing.TB, ctx context.Context, db *sql.DB, owner, schema, directo
 	defer tx.Rollback()
 	// Prove the actual loopback session and restricted owner in the same
 	// transaction that creates the fresh namespace.
-	var database, user, sessionUser string
-	var localOwner bool
-	err = tx.QueryRowContext(ctx, `SELECT current_database(), current_user, session_user,
-   pg_catalog.inet_server_addr()='127.0.0.1'::inet
-   AND d.datdba = r.oid AND r.rolcanlogin
-   AND NOT (r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls)
-   AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m WHERE m.member = r.oid OR m.roleid = r.oid)
-   FROM pg_catalog.pg_roles r JOIN pg_catalog.pg_database d ON d.datname = current_database()
-   WHERE r.rolname = current_user`).Scan(&database, &user, &sessionUser, &localOwner)
-	if err != nil || !localOwner || user != sessionUser || !fixturePrincipalAllowed(owner, database, user) {
+	login, err := readFixtureLogin(ctx, tx)
+	if err != nil || !login.valid() || !fixturePrincipalAllowed(owner, login.database, login.user) {
 		t.Fatal("fixture database and role not admitted")
 	}
 	var exists bool
@@ -161,6 +153,38 @@ func Fresh(t testing.TB, ctx context.Context, db *sql.DB, owner, schema, directo
 	if err = tx.Commit(); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// fixtureLogin is the shared native proof of the actual database owner,
+// not an environment-variable claim. Fresh and regression stages retain
+// their distinct allowed database/role pairs.
+type fixtureLogin struct {
+	database, user, sessionUser string
+	localOwner                  bool
+}
+
+func (p fixtureLogin) valid() bool {
+	return p.localOwner && p.database != "" && p.user != "" && p.user == p.sessionUser
+}
+
+func (p fixtureLogin) matches(database, role string) bool {
+	return p.valid() && p.database == database && p.user == role
+}
+
+type fixtureLoginQuery interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+func readFixtureLogin(ctx context.Context, query fixtureLoginQuery) (fixtureLogin, error) {
+	var p fixtureLogin
+	err := query.QueryRowContext(ctx, `SELECT current_database(), current_user, session_user,
+   pg_catalog.inet_server_addr()='127.0.0.1'::inet
+   AND d.datdba = r.oid AND r.rolcanlogin
+   AND NOT (r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls)
+   AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m WHERE m.member = r.oid OR m.roleid = r.oid)
+   FROM pg_catalog.pg_roles r JOIN pg_catalog.pg_database d ON d.datname = current_database()
+   WHERE r.rolname = current_user`).Scan(&p.database, &p.user, &p.sessionUser, &p.localOwner)
+	return p, err
 }
 
 const (

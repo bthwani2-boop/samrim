@@ -22,6 +22,7 @@ import (
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerbootstrap"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerschema"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/testfixture"
 )
 
 // Deterministic synthetic credentials match Identity's wire format but grant no real authority.
@@ -43,17 +44,7 @@ func TestCompanyEmployeeDirectoryPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	var admitted bool
-	if err := db.QueryRowContext(t.Context(), `SELECT current_database()='bthwani_dsh_regression_test'
-		AND current_user='bthwani_dsh_regression_owner' AND session_user=current_user
-		AND pg_catalog.inet_server_addr()='127.0.0.1'::inet
-		AND d.datdba=r.oid AND r.rolcanlogin
-		AND NOT (r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls)
-		AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m WHERE m.member=r.oid OR m.roleid=r.oid)
-		FROM pg_catalog.pg_roles r JOIN pg_catalog.pg_database d ON d.datname=current_database()
-		WHERE r.rolname=current_user`).Scan(&admitted); err != nil || !admitted {
-		t.Fatal("requires the disposable non-elevated CI database owner")
-	}
+	testfixture.RequireRegressionPrincipal(t, t.Context(), db)
 	suffix := make([]byte, 5)
 	if _, err := rand.Read(suffix); err != nil {
 		t.Fatal(err)
