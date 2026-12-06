@@ -3,7 +3,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { test } from "node:test";
 
 test("every Captain SPA page uses its descriptive title for focused Web navigation", () => {
-  const app = new URL("../../app/", import.meta.url);
+  const app = new URL("../app/", import.meta.url);
   const routes = readdirSync(app, { recursive: true }).map(name => name.replaceAll("\\", "/"))
     .filter(name => name.endsWith(".tsx") && !/(^|\/)[_+][^/]+\.tsx$/.test(name));
   assert.ok(routes.includes("index.tsx") && routes.includes("join.tsx"));
