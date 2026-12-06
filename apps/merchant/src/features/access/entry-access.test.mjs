@@ -63,8 +63,10 @@ function visible(view) {
 }
 
 test("merchant gate uses the single route boundary and no private AppState listeners", () => {
-  const source = readFileSync(new URL("./identity-gate.tsx", import.meta.url), "utf8");
-  assert.match(source, /useFocusEffect\(useCallback\(\(\) => bindRouteForeground\(Platform.OS, AppState, owner.open\)/);
+  const source = readFileSync(new URL("./merchant-admission-provider.tsx", import.meta.url), "utf8");
+  const gate = readFileSync(new URL("./identity-gate.tsx", import.meta.url), "utf8");
+  assert.match(source, /useEffect\(\(\) => bindRouteForeground\(Platform.OS, AppState, owner.open\)/);
+  assert.doesNotMatch(gate, /createMerchantEntryAccess|bindRouteForeground|AppState/);
   assert.match(source, /useSyncExternalStore\(owner.subscribe, owner.getSnapshot, owner.getServerSnapshot\)/);
   assert.doesNotMatch(source, /AppState\.addEventListener|AppState\.currentState|setInterval|setTimeout/);
 });

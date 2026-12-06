@@ -1,30 +1,20 @@
-import { bindRouteForeground } from "@bthwani/device-readiness/route-foreground";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
-import { Link, useFocusEffect } from "expo-router";
-import { useCallback, useState, useSyncExternalStore } from "react";
-import { AppState, Platform, Pressable, ScrollView, Text, TextInput, View } from "react-native";
+import { Link, Redirect } from "expo-router";
+import { Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import MerchantEntryShell from "../navigation/merchant-entry-shell";
 import MerchantWorkspace from "../navigation/merchant-workspace";
-import {
-  readAdmission,
-  readMerchantStanding,
-  requestAdmissionCode,
-  signOutOfAdmission,
-  submitAdmissionCode,
-} from "./admission-transport";
-import { createMerchantEntryAccess, merchantEntryErrorMessage, merchantInstalledRecoveryAvailable, merchantWorkspaceAdmitted } from "./entry-access";
+import type { MerchantSection } from "../navigation/merchant-workspace-model";
+import { merchantEntryErrorMessage, merchantInstalledRecoveryAvailable, merchantWorkspaceAdmitted } from "./entry-access";
+import { useMerchantAdmission } from "./merchant-admission-provider";
 
-export default function MerchantIdentityGate({ mode = "login" }: Readonly<{ mode?: "login" | "join" }>) {
+export default function MerchantIdentityGate({ mode = "login", section }: Readonly<{ mode?: "login" | "join"; section?: MerchantSection }>) {
   const { theme } = useMobileAppearance();
-  const [owner] = useState(() => createMerchantEntryAccess({
-    read: readAdmission, standing: readMerchantStanding, requestCode: requestAdmissionCode,
-    verify: submitAdmissionCode, leave: signOutOfAdmission,
-  }));
-  const view = useSyncExternalStore(owner.subscribe, owner.getSnapshot, owner.getServerSnapshot);
-  useFocusEffect(useCallback(() => bindRouteForeground(Platform.OS, AppState, owner.open), [owner]));
+  const { owner, view } = useMerchantAdmission();
   const { foreground, enabled, session, standing, busy, entryState, error, standingError, phone, ticket, code } = view;
   const message = merchantEntryErrorMessage(error);
-  const workspaceVisible = merchantWorkspaceAdmitted(view);
+  const workspaceVisible = Boolean(section && merchantWorkspaceAdmitted(view));
+  // Initial SSR and uncertain admission render only the public shell. Router
+  // redirects only after an owner-confirmed result, never on transient blur.
   const recoveryAvailable = merchantInstalledRecoveryAvailable(view);
   const refresh = () => owner.refresh(view);
 
@@ -40,6 +30,9 @@ export default function MerchantIdentityGate({ mode = "login" }: Readonly<{ mode
       <Text style={{ color: primary ? theme.onAction : theme.interactiveText, fontWeight: "700", textAlign: "center" }}>{label}</Text>
     </Pressable>
   );
+
+  if (!section && merchantWorkspaceAdmitted(view)) return <Redirect href="/home" />;
+  if (section && foreground && !busy && enabled === true && !session && entryState === "confirmed") return <Redirect href="/" />;
 
   const entry = workspaceVisible ? null : (
     <MerchantEntryShell>
@@ -139,7 +132,7 @@ export default function MerchantIdentityGate({ mode = "login" }: Readonly<{ mode
 
   return (
     <>
-      {standing ? (
+      {section && standing ? (
         <View key={JSON.stringify([standing.session.actorId, standing.session.familyId, standing.value.stores.map(store =>
           JSON.stringify([store.id, store.relation, store.published])).sort((a, b) => a < b ? -1 : a > b ? 1 : 0)])}
           testID="merchant-verified-workspace"
@@ -147,7 +140,7 @@ export default function MerchantIdentityGate({ mode = "login" }: Readonly<{ mode
           pointerEvents={workspaceVisible ? "auto" : "none"}
           accessibilityElementsHidden={!workspaceVisible}
           importantForAccessibility={workspaceVisible ? "auto" : "no-hide-descendants"}>
-          <MerchantWorkspace access={owner} actorId={standing.session.actorId} stores={standing.value.stores}
+          <MerchantWorkspace section={section} access={owner} actorId={standing.session.actorId} stores={standing.value.stores}
             onRefresh={refresh} onSignOut={() => { if (workspaceVisible) owner.signOut(view); }} />
         </View>
       ) : null}

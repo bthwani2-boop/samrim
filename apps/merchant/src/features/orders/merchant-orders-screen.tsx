@@ -85,17 +85,17 @@ function StoreOrders({ access, actorId, storeId }: Readonly<{ access: MerchantWo
   </View>;
 }
 
-export default function MerchantOrdersScreen({ access, actorId, stores }: Readonly<{
+export default function MerchantOrdersScreen({ access, actorId, stores, storeId, onSelectStore }: Readonly<{
   access: MerchantWorkspaceAccess; actorId: string; stores: MerchantDSHStanding["stores"];
+  storeId: string | undefined; onSelectStore: (storeId: string) => void;
 }>) {
   const { theme } = useMobileAppearance();
-  const [selected, select] = useState<string>();
-  const store = stores.find(item => item.id === selected) ?? (stores.length === 1 ? stores[0] : undefined);
+  const store = storeId ? stores.find(item => item.id === storeId) : (stores.length === 1 ? stores[0] : undefined);
   return <View style={{ gap: 12 }}>
     <Text accessibilityRole="header" style={{ color: theme.color, fontSize: 20, fontWeight: "700" }}>طلبات المتجر</Text>
     {stores.length === 0 ? <Text style={{ color: theme.colorSecondary }}>لا يوجد متجر متاح.</Text> : null}
     {stores.length > 1 ? stores.map(item => <Pressable key={item.id} accessibilityRole="button"
-      accessibilityState={{ selected: item.id === store?.id }} onPress={() => select(item.id)}
+      accessibilityState={{ selected: item.id === store?.id }} onPress={() => { if (item.id !== store?.id) onSelectStore(item.id); }}
       style={{ minHeight: 44, justifyContent: "center", borderWidth: 1, borderColor: theme.borderColor, borderRadius: 10, paddingHorizontal: 12,
         backgroundColor: item.id === store?.id ? theme.actionSoft : theme.surface }}>
       <Text style={{ color: theme.color }}>{item.name}</Text>

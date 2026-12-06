@@ -26,12 +26,8 @@ const hosts = [
   {
     name: "merchant",
     pages: [{ route: "/", body: "تسجيل الدخول أو الانضمام", title: "بثواني — التاجر" }],
-    protectedRoutes: [
-      "/orders", "/orders/example", "/products", "/products/import", "/products/export",
-      "/products/quick-prices", "/wallet", "/more", "/onboarding", "/promotions", "/store",
-      "/store/profile", "/store/availability", "/store/captains", "/store/agreements",
-      "/store/public-link", "/store/team", "/account", "/activity", "/employees", "/insights", "/notifications",
-    ],
+    protectedRoutes: ["/home", "/orders", "/products", "/products/quick-prices", "/wallet", "/more", "/store", "/account", "/employees", "/insights"],
+    retiredMerchantRoutes: ["/orders/example", "/products/example", "/products/import", "/products/export", "/onboarding", "/promotions", "/store/profile", "/store/availability", "/store/captains", "/store/agreements", "/store/public-link", "/store/team", "/activity", "/notifications"],
   },
 ];
 
@@ -192,7 +188,7 @@ export function assertRenderedPage(html, page) {
   }
 }
 
-async function verifyHost({ name, pages, protectedRoutes = [] }) {
+async function verifyHost({ name, pages, protectedRoutes = [], retiredMerchantRoutes = [] }) {
   const receipt = await withLoopback(exportedApplication(path.join(root, "apps", name)), async (origin, client) => {
     const assets = new Map();
     const request = (route, method = "GET") =>
@@ -244,8 +240,30 @@ async function verifyHost({ name, pages, protectedRoutes = [] }) {
     }
     for (const route of protectedRoutes) {
       const response = await request(route);
-      assert.equal(response.status, 302, name + route + ": protected route must redirect");
-      assertPublicRedirect(response.headers.get("location"), origin, route);
+      assert.equal(response.status, 200, name + route + ": private route must render only the unverified entry shell");
+      assert.equal(mimeEssence(response), "text/html");
+      const html = await response.text();
+      assertRenderedPage(html, { route: name + route, body: "تسجيل الدخول أو الانضمام" });
+      assert.ok(!html.includes("merchant-verified-workspace"), route + ": private workspace rendered before admission");
+      for (const asset of documentAssets(html, origin, route)) {
+        if (!assets.has(asset.url)) {
+          const expected = readFileSync(path.join(client, ...asset.file.split("/")));
+          await assertAssetResponse(await request(asset.url), expected, asset);
+          assets.set(asset.url, asset);
+        }
+      }
+      routes++;
+      for (const method of ["POST", "PUT", "PATCH", "DELETE"]) {
+        const denied = await request(route, method);
+        assert.equal(denied.status, 403, method + " " + route + ": application must not accept owner mutations");
+        assert.equal(denied.headers.get("location"), null, route + ": unsafe method must not redirect");
+        await denied.arrayBuffer();
+        routes++;
+      }
+    }
+    for (const route of retiredMerchantRoutes) {
+      const response = await request(route);
+      assert.equal(response.status, 404, name + route + ": retired route is reachable");
       await response.arrayBuffer();
       routes++;
     }
@@ -271,12 +289,6 @@ async function verifyHost({ name, pages, protectedRoutes = [] }) {
         await denied.arrayBuffer();
         routes++;
       }
-    }
-    if (protectedRoutes.length) {
-      const denied = await request("/orders", "POST");
-      assert.equal(denied.status, 403, "unauthenticated Merchant mutation must be denied");
-      await denied.arrayBuffer();
-      routes++;
     }
     return { routes, assets: assets.size };
   });

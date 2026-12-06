@@ -3,7 +3,7 @@ import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import AppearancePreferences from "@bthwani/tamagui-config/appearance-preferences";
 import { usePrimaryNavigation } from "@bthwani/tamagui-config/navigation";
 import { DeviceNotificationSettings } from "@bthwani/tamagui-config/notification-settings";
-import { useState } from "react";
+import { useLocalSearchParams, useRouter } from "expo-router";
 import { Platform, Pressable, ScrollView, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import type { MerchantWorkspaceAccess } from "../access/entry-access";
@@ -15,18 +15,18 @@ import MerchantStoreRegistration from "../onboarding/merchant-store-registration
 import MerchantOrdersScreen from "../orders/merchant-orders-screen";
 import MerchantStoreDirectory from "./merchant-store-directory";
 import {
-  defaultMerchantDirectoryFilters,
+  type MerchantDirectoryFilters,
   type MerchantPublicationFilter,
   type MerchantSection,
-  type MerchantWorkspaceLocation,
   merchantMobileSections,
   merchantNavigation,
+  merchantRouteSelection,
+  merchantSectionPaths,
   merchantStoreSummary,
-  navigateMerchantWorkspace,
-  workspaceStoreId,
 } from "./merchant-workspace-model";
 
-export default function MerchantWorkspace({ access, actorId, stores, onRefresh, onSignOut }: Readonly<{
+export default function MerchantWorkspace({ section, access, actorId, stores, onRefresh, onSignOut }: Readonly<{
+  section: MerchantSection;
   access: MerchantWorkspaceAccess;
   actorId: string;
   stores: MerchantDSHStanding["stores"];
@@ -37,26 +37,31 @@ export default function MerchantWorkspace({ access, actorId, stores, onRefresh, 
   const { desktop } = usePrimaryNavigation();
   const web = Platform.OS === "web";
   const webNavigation = merchantNavigation.filter(item => item.id !== "more");
-  const [location, setLocation] = useState<MerchantWorkspaceLocation>({ section: "home" });
-  const { section } = location;
-  const target = "target" in location ? location.target : undefined;
-  const scopedStoreId = workspaceStoreId(target, actorId, stores);
-  const returnTo = "returnTo" in location ? location.returnTo : undefined;
+  const router = useRouter();
+  const params = useLocalSearchParams();
+  const { storeId: scopedStoreId, invalidStore, invalidStatus, status, filters } = merchantRouteSelection(params, stores);
   const staffStore = section === "staff" ? stores.find(store => store.id === scopedStoreId) : undefined;
-  const navigate = (action: Parameters<typeof navigateMerchantWorkspace>[3]) => {
-    setLocation(previous => navigateMerchantWorkspace(previous, actorId, stores, action));
+  const owns = (storeId: string) => Boolean(actorId) && stores.some(store => store.id === storeId);
+  const openSection = (next: MerchantSection) => { if (next !== section) router.push(merchantSectionPaths[next]); };
+  const openStores = (publication: MerchantPublicationFilter) => router.push({ pathname: "/store", params: { publication } });
+  const openStore = (storeId: string) => { if (owns(storeId)) router.push({ pathname: "/store", params: { ...(section === "stores" ? filters : {}), storeId } }); };
+  const selectStore = (storeId: string) => {
+    if (owns(storeId) && storeId !== scopedStoreId) router.replace({ pathname: merchantSectionPaths[section], params: { storeId } });
   };
-  const openSection = (next: MerchantSection) => navigate({ type: "section", section: next });
-  const openStores = (publication: MerchantPublicationFilter) => navigate({ type: "stores", publication });
-  const openStore = (storeId: string) => navigate({ type: "store", section: "stores", storeId });
-  const openStaff = (storeId: string) => navigate({ type: "store", section: "staff", storeId });
-  const openReport = (storeId: string) => navigate({ type: "store", section: "insights", storeId });
-  const openCatalog = (storeId: string, priceStockOnly = false) =>
-    navigate({ type: "store", section: priceStockOnly ? "inventory" : "products", storeId });
-  const openReportCatalog = (storeId: string, status: MerchantCatalogStatus | undefined) =>
-    navigate({ type: "report-catalog", storeId, status });
-  const backLabel = returnTo?.section === "insights" ? "العودة إلى التقرير" :
-    workspaceStoreId(returnTo?.target, actorId, stores) ? "العودة إلى تفاصيل المتجر" : "العودة إلى المتاجر";
+  const openStaff = (storeId: string) => {
+    if (section === "staff") selectStore(storeId);
+    else if (owns(storeId)) router.push({ pathname: "/employees", params: { storeId } });
+  };
+  const openReport = (storeId: string) => { if (owns(storeId)) router.push({ pathname: "/insights", params: { storeId } }); };
+  const openCatalog = (storeId: string, priceStockOnly = false) => {
+    if (owns(storeId)) router.push({ pathname: priceStockOnly ? "/products/quick-prices" : "/products", params: { storeId } });
+  };
+  const openReportCatalog = (storeId: string, status: MerchantCatalogStatus | undefined) => {
+    if (owns(storeId)) router.push({ pathname: "/products/quick-prices", params: { storeId, ...(status ? { status } : {}) } });
+  };
+  const changeFilters = (change: Partial<MerchantDirectoryFilters>) => { if (!scopedStoreId) router.setParams({ ...filters, ...change }); };
+  const closeStore = () => router.replace({ pathname: "/store", params: filters });
+  const back = () => { if (router.canGoBack()) router.back(); else router.replace("/store"); };
   const summary = merchantStoreSummary(stores);
   const selected = merchantNavigation.find(item => item.id === section) ?? merchantNavigation[0];
 
@@ -149,15 +154,20 @@ export default function MerchantWorkspace({ access, actorId, stores, onRefresh, 
             </View>
           </View>
 
-          {returnTo ? (
-            <Pressable accessibilityRole="button" accessibilityLabel={backLabel}
-              onPress={() => navigate({ type: "back" })}
+          {scopedStoreId && (section === "products" || section === "inventory" || section === "insights") ? (
+            <Pressable accessibilityRole="button" accessibilityLabel="العودة"
+              onPress={back}
               style={{ alignSelf: "flex-start", minHeight: 44, justifyContent: "center" }}>
-              <Text style={{ color: theme.interactiveText }}>{backLabel}</Text>
+              <Text style={{ color: theme.interactiveText }}>العودة</Text>
             </Pressable>
           ) : null}
 
-          {section === "home" ? (
+          {(invalidStore || invalidStatus) && ["stores", "products", "inventory", "staff", "insights", "wallet", "orders"].includes(section) ? (
+            <View style={{ gap: 12 }}>
+              <Text accessibilityRole="alert" style={{ color: theme.warningText }}>المتجر أو التصفية المحددة غير متاحة لحسابك.</Text>
+              {showStores}
+            </View>
+          ) : section === "home" ? (
             <>
               {stores.length > 0 ? (
                 <View style={{ backgroundColor: theme.surface, borderWidth: 1, borderColor: theme.borderColor, borderRadius: 14, padding: 14, gap: 8 }}>
@@ -263,28 +273,18 @@ export default function MerchantWorkspace({ access, actorId, stores, onRefresh, 
             <>
               <MerchantStoreDirectory key={JSON.stringify([actorId, scopedStoreId])}
                 access={access} actorId={actorId} stores={stores}
-                filters={{
-                  query: location.query ?? defaultMerchantDirectoryFilters.query,
-                  publication: location.publication ?? defaultMerchantDirectoryFilters.publication,
-                  relation: location.relation ?? defaultMerchantDirectoryFilters.relation,
-                }}
+                filters={filters}
                 selectedStoreId={scopedStoreId}
-                onFilterChange={filters => navigate({ type: "directory-filter", filters })}
-                onOpenStore={openStore} onCloseStore={() => navigate({ type: "directory-list" })}
+                onFilterChange={changeFilters}
+                onOpenStore={openStore} onCloseStore={closeStore}
                 onOpenCatalog={openCatalog} onOpenReport={openReport} onRefresh={onRefresh} />
               <MerchantStoreRegistration access={access} actorId={actorId} onCreated={onRefresh} />
             </>
           ) : section === "products" || section === "inventory" ? (
-            target && !scopedStoreId ? (
-              <Text accessibilityRole="alert" style={{ color: theme.warningText }}>
-                المتجر المحدد لم يعد متاحًا لحسابك.
-              </Text>
-            ) : (
-              <MerchantPrivateCatalog access={access}
-                key={JSON.stringify([actorId, section, scopedStoreId, location.status])}
-                actorId={actorId} stores={stores} initialStoreId={scopedStoreId}
-                initialStatus={location.status} inventoryOnly={section === "inventory"} />
-            )
+            <MerchantPrivateCatalog access={access}
+              key={JSON.stringify([actorId, section, scopedStoreId, status])}
+              actorId={actorId} stores={stores} storeId={scopedStoreId} onSelectStore={selectStore}
+              initialStatus={status} inventoryOnly={section === "inventory"} />
           ) : section === "staff" ? (
             <View style={{ gap: 12 }}>
               <Text accessibilityRole="header" style={{ color: theme.color, fontSize: 19, fontWeight: "700" }}>اختر المتجر لإدارة الموظفين</Text>
@@ -307,11 +307,11 @@ export default function MerchantWorkspace({ access, actorId, stores, onRefresh, 
             </View>
           ) : section === "insights" ? (
             <InsightsScreen access={access} key={JSON.stringify([actorId, scopedStoreId])} actorId={actorId} stores={stores}
-              initialStoreId={scopedStoreId} onOpenCatalog={openReportCatalog} />
+              storeId={scopedStoreId} onSelectStore={selectStore} onOpenCatalog={openReportCatalog} />
           ) : section === "orders" && !web ? (
-            <MerchantOrdersScreen key={actorId} access={access} actorId={actorId} stores={stores} />
+            <MerchantOrdersScreen key={actorId} access={access} actorId={actorId} stores={stores} storeId={scopedStoreId} onSelectStore={selectStore} />
           ) : section === "wallet" ? (
-            <WalletScreen access={access} key={actorId} actorId={actorId} stores={stores} />
+            <WalletScreen access={access} key={actorId} actorId={actorId} stores={stores} storeId={scopedStoreId} onSelectStore={selectStore} />
           ) : section === "account" ? (
             <View style={{ gap: 10 }}>
               <AppearancePreferences />

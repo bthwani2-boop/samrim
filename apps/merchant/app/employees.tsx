@@ -1,14 +1,10 @@
 import { WebDocumentTitle } from "@bthwani/tamagui-config/navigation";
 import type { Metadata } from "expo-router/server";
-import Screen from "../src/features/employees/employees-screen";
+import MerchantIdentityGate from "../src/features/access/identity-gate";
 
-// Expo Router route; access is enforced by the existing parent boundary where applicable.
 const pageTitle = "بثواني — الموظفون";
+export function generateMetadata(): Metadata { return { title: pageTitle }; }
 
-export function generateMetadata(): Metadata {
-  return { title: pageTitle };
-}
-
-export default function TitledRoute() {
-  return <><WebDocumentTitle title={pageTitle} /><Screen /></>;
+export default function MerchantRoute() {
+  return <><WebDocumentTitle title={pageTitle} /><MerchantIdentityGate section="staff" /></>;
 }

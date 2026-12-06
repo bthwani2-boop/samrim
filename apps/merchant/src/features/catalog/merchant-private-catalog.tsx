@@ -36,25 +36,24 @@ function canEditDraft(offer: MerchantCatalogOffer) {
   return isEditableCatalogDraft(offer) && /^of-[a-f0-9]{32}$/.test(offer.id);
 }
 
-export default function MerchantPrivateCatalog({ access, actorId, stores, initialStoreId = "", initialPriceStockOnly = false, inventoryOnly = false, initialStatus }: Readonly<{
+export default function MerchantPrivateCatalog({ access, actorId, stores, storeId, onSelectStore, inventoryOnly = false, initialStatus }: Readonly<{
   access: MerchantWorkspaceAccess;
   actorId: string;
   stores: MerchantDSHStanding["stores"];
-  initialStoreId?: string | undefined;
-  initialPriceStockOnly?: boolean;
+  storeId: string | undefined;
+  onSelectStore: (storeId: string) => void;
   inventoryOnly?: boolean;
   initialStatus?: MerchantCatalogStatus | undefined;
 }>) {
   const { theme } = useMobileAppearance();
-  const [selection, setSelection] = useState({ id: initialStoreId, initial: true });
-  const selected = selection.id ? stores.find(store => store.id === selection.id) : stores[0];
+  const selected = storeId ? stores.find(store => store.id === storeId) : stores[0];
   const button = { minHeight: 44, borderWidth: 1, borderColor: theme.borderColor,
     borderRadius: 10, paddingHorizontal: 14, paddingVertical: 10, justifyContent: "center" as const };
   return <View testID="merchant-private-catalog" style={{ gap: 14 }}>
     <Text style={{ color: theme.colorSecondary, lineHeight: 24 }}>
       يعرض DSH منتجات وعروض متجرك. يمكن تعديل المسودات المؤهلة، أما العروض المنشورة فتظل للقراءة فقط.
     </Text>
-    {selection.id && !selected ? <Text accessibilityRole="alert" style={{ color: theme.warningText }}>
+    {storeId && !selected ? <Text accessibilityRole="alert" style={{ color: theme.warningText }}>
       المتجر المحدد غير متاح في حسابك الآن.
     </Text> : null}
     {stores.length === 0 ? <Text style={{ color: theme.color }}>سجّل متجرًا لعرض كتالوجه.</Text> :
@@ -62,22 +61,21 @@ export default function MerchantPrivateCatalog({ access, actorId, stores, initia
         {stores.map(store => <Pressable key={store.id} accessibilityRole="button"
           accessibilityLabel={`كتالوج ${store.name}`}
           accessibilityState={{ selected: store.id === selected?.id }}
-          onPress={() => setSelection(previous => store.id === selected?.id ? previous : { id: store.id, initial: false })}
+          onPress={() => { if (store.id !== selected?.id) onSelectStore(store.id); }}
           style={{ ...button, backgroundColor: store.id === selected?.id ? theme.actionSoft : theme.surface }}>
           <Text style={{ color: theme.color }}>{store.name}</Text>
         </Pressable>)}
       </View>}
     {selected && actorId ? <CatalogVisitBoundary access={access} actorId={actorId} storeId={selected.id}>
       {visit => <StoreCatalog access={access} visit={visit} actorId={actorId} selected={selected}
-        initialPriceStockOnly={selection.initial && initialPriceStockOnly} inventoryOnly={inventoryOnly}
-        initialStatus={selection.initial ? initialStatus : undefined} />}
+        inventoryOnly={inventoryOnly} initialStatus={initialStatus} />}
     </CatalogVisitBoundary> : null}
   </View>;
 }
 
-function StoreCatalog({ access, visit, actorId, selected, initialPriceStockOnly, inventoryOnly, initialStatus }: Readonly<{
+function StoreCatalog({ access, visit, actorId, selected, inventoryOnly, initialStatus }: Readonly<{
   access: MerchantWorkspaceAccess; visit: CatalogVisit; actorId: string;
-  selected: MerchantDSHStanding["stores"][number]; initialPriceStockOnly: boolean; inventoryOnly: boolean;
+  selected: MerchantDSHStanding["stores"][number]; inventoryOnly: boolean;
   initialStatus: MerchantCatalogStatus | undefined;
 }>) {
   const { theme } = useMobileAppearance();
@@ -86,9 +84,7 @@ function StoreCatalog({ access, visit, actorId, selected, initialPriceStockOnly,
   const [editingId, setEditingId] = useState<string | null>(null);
   const [history, setHistory] = useState<{ scope: string; offerId: string } | null>(null);
   const [publicLink, setPublicLink] = useState<{ scope: string; offerId: string } | null>(null);
-  const [priceScope, setPriceScope] = useState<string | null>(
-    initialPriceStockOnly ? JSON.stringify([actorId, storeId]) : null,
-  );
+  const [priceScope, setPriceScope] = useState<string | null>(null);
   const [filter, setFilter] = useState<{ scope: string; status: MerchantCatalogStatus | undefined }>({
     scope: JSON.stringify([actorId, storeId]), status: initialStatus,
   });

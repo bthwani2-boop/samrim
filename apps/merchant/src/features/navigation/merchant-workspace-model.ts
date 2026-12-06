@@ -1,4 +1,4 @@
-import type { MerchantCatalogStatus, MerchantOwnedStore } from "@bthwani/dsh";
+import { isPublicId, type MerchantCatalogStatus, type MerchantOwnedStore } from "@bthwani/dsh";
 
 export const merchantNavigation = [
   { id: "home", label: "الرئيسية", description: "ملخص المتاجر المرتبطة بحسابك" },
@@ -49,106 +49,34 @@ export function filterMerchantStores(
   );
 }
 
-type StoreTarget = Readonly<{ actorId: string; storeId: string }>;
-type StoreDirectoryLocation = Readonly<{
-  section: "stores";
-  target?: StoreTarget;
-}> & Partial<MerchantDirectoryFilters>;
-type ReportLocation = Readonly<{
-  section: "insights";
-  target?: StoreTarget;
-  returnTo?: StoreDirectoryLocation;
-}>;
-type CatalogLocation = Readonly<{
-  section: "products" | "inventory";
-  target?: StoreTarget;
-  status?: MerchantCatalogStatus | undefined;
-  returnTo?: StoreDirectoryLocation | ReportLocation;
-}>;
-export type MerchantWorkspaceLocation =
-  | StoreDirectoryLocation
-  | ReportLocation
-  | CatalogLocation
-  | Readonly<{ section: "staff"; target?: StoreTarget }>
-  | Readonly<{ section: Exclude<MerchantSection, "stores" | "insights" | "products" | "inventory" | "staff"> }>;
+export const merchantSectionPaths = {
+  "home": "/home",
+  "stores": "/store",
+  "orders": "/orders",
+  "products": "/products",
+  "inventory": "/products/quick-prices",
+  "staff": "/employees",
+  "insights": "/insights",
+  "wallet": "/wallet",
+  "account": "/account",
+  "more": "/more"
+} as const satisfies Record<MerchantSection, string>;
 
-type WorkspaceAction =
-  | Readonly<{ type: "section"; section: MerchantSection }>
-  | Readonly<{ type: "stores"; publication: MerchantPublicationFilter }>
-  | Readonly<{ type: "directory-filter"; filters: Partial<MerchantDirectoryFilters> }>
-  | Readonly<{ type: "directory-list" }>
-  | Readonly<{ type: "store"; section: "stores" | "products" | "inventory" | "insights" | "staff"; storeId: string }>
-  | Readonly<{ type: "report-catalog"; storeId: string; status: MerchantCatalogStatus | undefined }>
-  | Readonly<{ type: "back" }>;
-
-export function workspaceStoreId(
-  target: StoreTarget | undefined,
-  actorId: string,
-  stores: readonly MerchantOwnedStore[],
-): string | undefined {
-  return actorId && target?.actorId === actorId && stores.some(store => store.id === target.storeId)
-    ? target.storeId : undefined;
-}
-
-function directoryList(location: StoreDirectoryLocation): StoreDirectoryLocation {
-  const { target: _target, ...list } = location;
-  return list;
-}
-
-export function navigateMerchantWorkspace(
-  current: MerchantWorkspaceLocation,
-  actorId: string,
-  stores: readonly MerchantOwnedStore[],
-  action: WorkspaceAction,
-): MerchantWorkspaceLocation {
-  switch (action.type) {
-    case "section":
-      return current.section === action.section ? current : { section: action.section };
-    case "stores":
-      return { section: "stores", publication: action.publication };
-    case "directory-filter":
-      return current.section === "stores" && !workspaceStoreId(current.target, actorId, stores)
-        ? { ...directoryList(current), ...action.filters } : current;
-    case "directory-list":
-      return current.section === "stores" ? directoryList(current) : current;
-    case "back": {
-      if (!("returnTo" in current) || !current.returnTo) return current;
-      const destination = current.returnTo;
-      if (!destination.target) return destination;
-      if (!workspaceStoreId(destination.target, actorId, stores)) {
-        return destination.section === "stores" && destination.target.actorId === actorId
-          ? directoryList(destination) : { section: destination.section };
-      }
-      if (destination.section === "insights" && destination.returnTo &&
-          !workspaceStoreId(destination.returnTo.target, actorId, stores)) {
-        return { section: "insights", target: destination.target };
-      }
-      return destination;
-    }
-    case "report-catalog": {
-      if (current.section !== "insights") return current;
-      const target = { actorId, storeId: action.storeId };
-      if (!workspaceStoreId(target, actorId, stores)) return current;
-      return { section: "inventory", target, status: action.status, returnTo: { ...current, target } };
-    }
-    case "store": {
-      const target = { actorId, storeId: action.storeId };
-      if (!workspaceStoreId(target, actorId, stores)) return current;
-      const details: StoreDirectoryLocation = {
-        ...(current.section === "stores" ? directoryList(current) : { section: "stores", publication: "all" }),
-        target,
-      };
-      switch (action.section) {
-        case "stores":
-          return details;
-        case "staff":
-          return { section: "staff", target };
-        case "insights":
-          return { section: "insights", target, returnTo: details };
-        case "products":
-        case "inventory":
-          return { section: action.section, target, returnTo: details };
-      }
-    }
-  }
+// Route selectors are untrusted presentation inputs, never Store authority.
+type RouteParameters = Readonly<Record<string, string | string[] | undefined>>;
+const one = (value: string | string[] | undefined) => typeof value === "string" ? value : undefined;
+export function merchantRouteSelection(params: RouteParameters, stores: readonly MerchantOwnedStore[]) {
+  const raw = one(params.storeId);
+  const storeId = raw && isPublicId(raw) && stores.some(store => store.id === raw) ? raw : undefined;
+  const status = one(params.status);
+  const catalogStatus: MerchantCatalogStatus | undefined = status === "published" || status === "unpublished" ||
+    status === "available" || status === "unavailable" || status === "stockout" ? status : undefined;
+  const publication = one(params.publication), relation = one(params.relation);
+  const filters: MerchantDirectoryFilters = {
+    query: one(params.query) ?? "",
+    publication: publication === "published" || publication === "unpublished" ? publication : "all",
+    relation: relation === "MARKETPLACE" || relation === "DIRECT" ? relation : "all",
+  };
+  return { storeId, invalidStore: params.storeId !== undefined && !storeId,
+    invalidStatus: params.status !== undefined && !catalogStatus, status: catalogStatus, filters };
 }
