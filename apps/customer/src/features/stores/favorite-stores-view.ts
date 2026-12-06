@@ -1,6 +1,6 @@
 import type { FavoriteStorePage, FavoriteStoreState, PublicStore } from "@bthwani/dsh";
-import { createIdentityExpiryClock, identitySessionExpiryMilliseconds } from "@bthwani/identity";
-import { type CancelEvidenceExpiry, scheduleCustomerEvidenceExpiry } from "../access/presentation-expiry.ts";
+import { identitySessionExpiryMilliseconds } from "@bthwani/identity";
+import { createPrivatePresentationScope, type PrivatePresentationScope } from "../access/private-presentation-scope.ts";
 
 type Detail = Readonly<{ kind: "detail"; actor: string; storeId: string; favorite: boolean; expiresAt: number }>;
 type Page = Readonly<{ kind: "list"; actor: string; items: readonly PublicStore[]; next?: string | undefined; expiresAt: number }>;
@@ -19,7 +19,7 @@ type Readers = {
 type Scope = {
   controller: AbortController;
   action?: AbortController | undefined;
-  expiry?: CancelEvidenceExpiry | undefined;
+  lease: PrivatePresentationScope;
   poll?: ReturnType<typeof setInterval> | undefined;
   checking: boolean;
 };
@@ -29,11 +29,10 @@ export const emptyFavoriteStoresView: FavoriteStoresViewState = { view: null, me
 // The favorite presentation owns one foreground entry at a time. Transport
 // retains Identity/DSH admission and deadlines; no private fact is cached here.
 export function createFavoriteStoresView(readers: Readers, publish: (state: FavoriteStoresViewState) => void) {
-  const now = createIdentityExpiryClock();
-  const live = (expiresAt: number) => Number.isFinite(expiresAt) && expiresAt > now();
   let state = emptyFavoriteStoresView;
   let scope: Scope | undefined;
   let stopped = false;
+  const lifetime = createPrivatePresentationScope(readers.active, open);
 
   function update(next: FavoriteStoresViewState) {
     state = next;
@@ -43,20 +42,11 @@ export function createFavoriteStoresView(readers: Readers, publish: (state: Favo
     return !stopped && scope === entry && !entry.controller.signal.aborted && readers.active();
   }
   function isCurrent(view: FavoriteStoreView | null): view is FavoriteStoreView {
-    return scope !== undefined && current(scope) && view !== null && state.view === view && live(view.expiresAt);
-  }
-  function retire() {
-    const previous = scope;
-    scope = undefined;
-    if (previous) {
-      previous.expiry?.();
-      clearInterval(previous.poll);
-      previous.controller.abort();
-      previous.action?.abort();
-    }
+    return scope !== undefined && current(scope) && scope.lease.isCurrent() && view !== null && state.view === view;
   }
   function hide(message = "") {
-    retire();
+    scope = undefined;
+    lifetime.hide();
     update(message ? { ...emptyFavoriteStoresView, message } : emptyFavoriteStoresView);
   }
   function fail(entry: Scope, message: string) {
@@ -64,21 +54,13 @@ export function createFavoriteStoresView(readers: Readers, publish: (state: Favo
   }
   function admit(entry: Scope, signal: AbortSignal, expiresAt?: number) {
     signal.throwIfAborted();
-    if (!current(entry) || (expiresAt !== undefined && !live(expiresAt)) ||
-      (state.view !== null && !live(state.view.expiresAt))) throw new Error("FAVORITE_SCOPE_INVALID");
-  }
-  function scheduleExpiry(entry: Scope) {
-    entry.expiry?.();
-    const expiresAt = state.view?.expiresAt;
-    if (!current(entry) || expiresAt === undefined) return;
-    entry.expiry = scheduleCustomerEvidenceExpiry(now, expiresAt, () => {
-      if (current(entry)) refresh();
-    }, entry.controller.signal);
+    if (!current(entry) || !entry.lease.isCurrent() ||
+        (expiresAt !== undefined && (!Number.isFinite(expiresAt) || !entry.lease.admitExpiry(expiresAt))))
+      throw new Error("FAVORITE_SCOPE_INVALID");
   }
   function show(entry: Scope, view: FavoriteStoreView) {
     admit(entry, entry.controller.signal, view.expiresAt);
     update({ ...state, view, message: "" });
-    scheduleExpiry(entry);
   }
   async function readList(entry: Scope, signal: AbortSignal, actor?: string, after?: string): Promise<Page> {
     admit(entry, signal);
@@ -92,13 +74,14 @@ export function createFavoriteStoresView(readers: Readers, publish: (state: Favo
     const verifiedExpiry = identitySessionExpiryMilliseconds(verified.sessionExpiresAt);
     if (verifiedExpiry === null) throw new Error("FAVORITE_SCOPE_INVALID");
     const expiresAt = Math.min(receipt.expiresAt, verifiedExpiry);
-    if (verified.actorId !== receipt.value.actorId || !live(expiresAt)) throw new Error("FAVORITE_SCOPE_INVALID");
+    if (verified.actorId !== receipt.value.actorId) throw new Error("FAVORITE_SCOPE_INVALID");
+    admit(entry, signal, expiresAt);
     return { kind: "list", actor: receipt.value.actorId, items, next: receipt.value.nextCursor, expiresAt };
   }
   async function revalidate(entry: Scope) {
     const view = state.view;
     if (!current(entry) || !view) return;
-    if (!live(view.expiresAt)) { refresh(); return; }
+    if (!entry.lease.isCurrent()) { refresh(); return; }
     if (entry.checking || entry.action) return;
     entry.checking = true;
     try {
@@ -107,9 +90,10 @@ export function createFavoriteStoresView(readers: Readers, publish: (state: Favo
       admit(entry, entry.controller.signal);
       const latest = state.view;
       const expiresAt = identitySessionExpiryMilliseconds(verified.sessionExpiresAt);
-      if (!latest || latest.actor !== verified.actorId || expiresAt === null || !live(expiresAt)) {
+      if (!latest || latest.actor !== verified.actorId || expiresAt === null) {
         throw new Error("FAVORITE_SCOPE_INVALID");
       }
+      admit(entry, entry.controller.signal, expiresAt);
       // A periodic read can shorten, never extend, already admitted proof.
       if (expiresAt < latest.expiresAt) show(entry, { ...latest, expiresAt });
     } catch {
@@ -118,11 +102,8 @@ export function createFavoriteStoresView(readers: Readers, publish: (state: Favo
       entry.checking = false;
     }
   }
-  function sync() {
-    if (stopped) return;
-    if (!readers.active()) { hide(); return; }
-    if (scope) return;
-    const entry: Scope = { controller: new AbortController(), checking: false };
+  function open(lease: PrivatePresentationScope) {
+    const entry: Scope = { controller: new AbortController(), checking: false, lease };
     scope = entry;
     update(emptyFavoriteStoresView);
     void (async () => {
@@ -137,15 +118,29 @@ export function createFavoriteStoresView(readers: Readers, publish: (state: Favo
           if (result.value.storeId !== storeId) throw new Error("FAVORITE_SCOPE_INVALID");
           show(entry, { kind: "detail", actor: result.value.actorId, storeId, favorite: result.value.favorite, expiresAt: result.expiresAt });
         }
-        if (current(entry)) entry.poll = setInterval(() => { void revalidate(entry); }, 15000);
+        if (current(entry) && lease.isCurrent()) entry.poll = setInterval(() => { void revalidate(entry); }, 15000);
       } catch {
         fail(entry, "سجّل الدخول أو أعد المحاولة للتحقق من المفضلة.");
       }
     })();
+    return () => {
+      clearInterval(entry.poll);
+      entry.controller.abort();
+      entry.action?.abort();
+      if (scope === entry) {
+        scope = undefined;
+        update(emptyFavoriteStoresView);
+      }
+    };
+  }
+  function sync() {
+    if (stopped) return;
+    if (!readers.active()) { hide(); return; }
+    lifetime.sync();
   }
   function refresh() {
     if (stopped) return;
-    retire();
+    hide();
     sync();
   }
   async function action(
@@ -186,7 +181,7 @@ export function createFavoriteStoresView(readers: Readers, publish: (state: Favo
     await action(view, "لم تتأكد نتيجة التغيير. أعد قراءة المفضلة قبل تعديل جديد.", async (_entry, signal) => {
       const result = await readers.write(signal, view.actor, id, favorite);
       if (result.value.actorId !== view.actor || result.value.storeId !== id || result.value.favorite !== favorite ||
-        !live(result.expiresAt)) throw new Error("FAVORITE_RECEIPT_UNCONFIRMED");
+        !Number.isFinite(result.expiresAt)) throw new Error("FAVORITE_RECEIPT_UNCONFIRMED");
       return latest => {
         const expiresAt = Math.min(latest.expiresAt, result.expiresAt);
         return latest.kind === "detail" ? { ...latest, favorite, expiresAt } :
@@ -210,6 +205,6 @@ export function createFavoriteStoresView(readers: Readers, publish: (state: Favo
   return {
     sync, refresh, isCurrent, change, more,
     hide: () => hide(),
-    stop() { if (!stopped) { stopped = true; hide(); } },
+    stop() { if (!stopped) { stopped = true; hide(); lifetime.dispose(); } },
   };
 }

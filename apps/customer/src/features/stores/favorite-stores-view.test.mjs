@@ -459,3 +459,27 @@ test("expired favorite evidence cannot reappear or authorize a mutation after cl
   await h.owner.change(original,"store-a",false);
   assert.equal(h.writes.length,0);
 });
+
+test("favorites never start or renew a private entry when the Identity clock is invalid", async t => {
+  let mono = NaN;
+  t.mock.method(performance, "now", () => mono);
+  const invalid = harness(t, "store-a");
+  invalid.visible(true); await settle();
+  assert.equal(invalid.reads.length, 0);
+  assert.equal(invalid.state().view, null);
+  invalid.owner.stop();
+  t.mock.timers.reset();
+  mono = 100;
+  let reads = 0;
+  const current = harness(t, "store-a", { readDetail: async () => { reads++; return detail(true, now + 1000); } });
+  current.visible(true); await settle();
+  assert.equal(current.state().view.favorite, true);
+  mono = NaN;
+  current.tick(1000); await settle();
+  assert.equal(current.state().view, null);
+  assert.equal(reads, 1);
+  mono = 200;
+  current.owner.refresh(); await settle();
+  assert.equal(current.state().view, null);
+  assert.equal(reads, 1);
+});
