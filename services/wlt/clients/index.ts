@@ -2,7 +2,7 @@
 // The owner alone selects and writes financial facts.
 
 export { type AgreementDecisionInput, type AgreementProposalInput, prepareFinanceAgreementDecision, prepareFinanceAgreementProposal, prepareMerchantAgreementDecision, prepareMerchantAgreementDecisionDraft } from "./agreement-command-input.ts";
-export { claimAgreementRecovery, isAgreementRecoveryFingerprint, resolveAgreementRecovery } from "./agreement-recovery.ts";
+export { claimAgreementRecovery, isAgreementRecoveryFingerprint } from "./agreement-recovery.ts";
 export { createBrowserWallet } from "./browser-wallet.ts";
 export { type CommercialAgreementReview, parseCommercialAgreementReview, readOperatorCommercialAgreementReview, readOwnedMerchantCommercialAgreementReview } from "./commercial-agreement.ts";
 export { WltDecisionError, WltProposalError, WltReadError } from "./errors.ts";

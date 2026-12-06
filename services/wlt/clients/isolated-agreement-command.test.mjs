@@ -21,24 +21,37 @@ const proposal = Object.freeze({
 });
 const proposed = { storeId: store, version: 1, operationId: proposal.operationId, state: "RECORDED" };
 
-test("shared agreement recovery accepts only exact SHA256 and UUIDv4 records, never replaces an existing identity", () => {
+test("shared agreement claim admits exact SHA256 and UUIDv4, never replaces persisted identity", async () => {
   const fingerprint = "a".repeat(64), previous = "b".repeat(64);
   const id = "6408a285-10ac-4657-be4f-000000000001";
   const create = () => assert.fail("must not allocate");
+  const unconfirmed = { outcome: "UNCONFIRMED" };
+  assert.equal(Object.hasOwn(sdk, "resolveAgreementRecovery"), false);
   for (const invalid of [null, 7, "", "a".repeat(63), "a".repeat(65), "A".repeat(64), fingerprint + "\n"]) {
     assert.equal(sdk.isAgreementRecoveryFingerprint(invalid), false);
-    assert.equal(sdk.resolveAgreementRecovery(null, [invalid], create), null);
+    assert.deepEqual(await sdk.claimAgreementRecovery([invalid], create,
+      async () => assert.fail("invalid fingerprint read storage"), async () => assert.fail("wrote"), () => true), unconfirmed);
   }
-  assert.equal(sdk.resolveAgreementRecovery(null, [], create), null);
-  assert.equal(sdk.resolveAgreementRecovery(null, [fingerprint, "bad"], create), null);
+  for (const invalid of [[], [fingerprint, "bad"]]) {
+    assert.deepEqual(await sdk.claimAgreementRecovery(invalid, create,
+      async () => assert.fail("invalid fingerprint read storage"), async () => assert.fail("wrote"), () => true), unconfirmed);
+  }
   for (const invalid of [undefined, 7, {}, "", `${fingerprint}:${id}\n`, `${"c".repeat(64)}:${id}`, `${fingerprint}:------------------------------------`]) {
-    assert.equal(sdk.resolveAgreementRecovery(invalid, [fingerprint, previous], create), null);
+    assert.deepEqual(await sdk.claimAgreementRecovery([fingerprint, previous], create,
+      async () => invalid, async () => assert.fail("replaced invalid generation"), () => true), unconfirmed);
   }
-  assert.deepEqual(sdk.resolveAgreementRecovery(`${previous}:${id}`, [fingerprint, previous], create), { operationId: id, record: null });
+  const historical = `${previous}:${id}`;
+  assert.deepEqual(await sdk.claimAgreementRecovery([fingerprint, previous], create,
+    async () => historical, async () => assert.fail("rewrote historical generation"), () => true),
+    { outcome: "CONFIRMED", operationId: id });
   for (const invalid of [null, 7, {}, id + "\n", "------------------------------------"]) {
-    assert.equal(sdk.resolveAgreementRecovery(null, [fingerprint], () => invalid), null);
+    assert.deepEqual(await sdk.claimAgreementRecovery([fingerprint], () => invalid,
+      async () => null, async () => assert.fail("wrote invalid ID"), () => true), unconfirmed);
   }
-  assert.deepEqual(sdk.resolveAgreementRecovery(null, [fingerprint, previous], () => id), { operationId: id, record: `${fingerprint}:${id}` });
+  let stored = null;
+  assert.deepEqual(await sdk.claimAgreementRecovery([fingerprint, previous], () => id,
+    async () => stored, async value => { stored = value; }, () => true), { outcome: "CONFIRMED", operationId: id });
+  assert.equal(stored, `${fingerprint}:${id}`);
 });
 
 test("agreement claim requires readback and refuses replaced generations without changing historical records", async () => {
@@ -418,7 +431,7 @@ test("native agreement commands cancelled before the queued wire dispatch are NO
   assert.equal(fetch.mock.callCount(), 0);
 });
 
-test("agreement recovery admits a detached exact fingerprint sequence before resolving persisted identity", () => {
+test("agreement recovery admits a detached exact fingerprint sequence before claiming persisted identity", async () => {
   const fingerprint = "a".repeat(64), alias = "b".repeat(64);
   const id = "6408a285-10ac-4657-be4f-000000000001";
   const saved = alias + ":" + id;
@@ -437,14 +450,21 @@ test("agreement recovery admits a detached exact fingerprint sequence before res
   delete inherited[1];
   Object.setPrototypeOf(inherited, Object.assign(Object.create(Array.prototype), { 1: alias }));
   for (const invalid of [sparse, accessor, auxiliary, custom, inherited, null, {}]) {
-    assert.equal(sdk.resolveAgreementRecovery(saved, invalid, create), null);
-    assert.equal(sdk.resolveAgreementRecovery(null, invalid, create), null);
+    for (const stored of [saved, null]) {
+      assert.deepEqual(await sdk.claimAgreementRecovery(invalid, create,
+        async () => assert.fail("invalid sequence read storage " + stored), async () => assert.fail("wrote"), () => true),
+        { outcome: "UNCONFIRMED" });
+    }
   }
   assert.equal(invoked, 0);
   assert.equal(allocations, 0);
-  assert.deepEqual(sdk.resolveAgreementRecovery(saved, Object.freeze([fingerprint, alias]), create), { operationId: id, record: null });
+  assert.deepEqual(await sdk.claimAgreementRecovery(Object.freeze([fingerprint, alias]), create,
+    async () => saved, async () => assert.fail("rewrote historical record"), () => true), { outcome: "CONFIRMED", operationId: id });
   assert.equal(allocations, 0);
-  assert.deepEqual(sdk.resolveAgreementRecovery(null, Object.freeze([fingerprint, alias]), create), { operationId: id, record: fingerprint + ":" + id });
+  let stored = null;
+  assert.deepEqual(await sdk.claimAgreementRecovery(Object.freeze([fingerprint, alias]), create,
+    async () => stored, async value => { stored = value; }, () => true), { outcome: "CONFIRMED", operationId: id });
+  assert.equal(stored, fingerprint + ":" + id);
   assert.equal(allocations, 1);
 });
 
@@ -487,5 +507,6 @@ test("agreement recovery retains the initiating fingerprint set through asynchro
   assert.deepEqual(await sdk.claimAgreementRecovery([fingerprint], () => assert.fail("allocated"),
     async () => assert.fail("read without admission"), async () => assert.fail("wrote"), () => false),
     { outcome: "NOT_ADMITTED" });
-  assert.ok(Object.isFrozen(sdk.resolveAgreementRecovery(original, [fingerprint], () => id)));
+  assert.ok(Object.isFrozen(await sdk.claimAgreementRecovery([fingerprint], () => assert.fail("allocated"),
+    async () => original, async () => assert.fail("wrote"), () => true)));
 });

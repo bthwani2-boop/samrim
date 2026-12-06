@@ -16,7 +16,7 @@ type Recovery = Readonly<{ operationId: string; record: string | null }>;
 // effect. Later caller mutations cannot select another operation identity.
 function admitFingerprints(value: unknown): readonly string[] | null {
   const candidates = captureJsonArray(value, Number.MAX_SAFE_INTEGER, 1);
-  if (!candidates || !candidates.every(isAgreementRecoveryFingerprint)) return null;
+  if (!candidates?.every(isAgreementRecoveryFingerprint)) return null;
   return Object.freeze(candidates);
 }
 
@@ -34,12 +34,6 @@ function resolveAdmitted(saved: string | null, candidates: readonly string[],
   if (typeof operationId !== "string") return null;
   const record = canonical + ":" + operationId;
   return recordPattern.exec(record)?.[0] === record ? Object.freeze({ operationId, record }) : null;
-}
-
-export function resolveAgreementRecovery(saved: string | null, fingerprints: readonly string[],
-  createOperationId: () => string): Recovery | null {
-  const candidates = admitFingerprints(fingerprints);
-  return candidates ? resolveAdmitted(saved, candidates, createOperationId) : null;
 }
 
 type Claim = Readonly<{ outcome: "CONFIRMED"; operationId: string } | { outcome: "UNCONFIRMED" | "NOT_ADMITTED" }>;
