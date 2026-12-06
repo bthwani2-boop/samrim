@@ -109,9 +109,12 @@ test("wallet transport binds verified Captain context and only the configured WL
     assert.equal(init.headers.Authorization, `Bearer ${credential}`);
     return Response.json(path.endsWith("/transactions") ? history() : balance(), { headers: { "Cache-Control": "no-store" } });
   });
-  const withOwner = async (lifetime, expected, mutation, read) => {
+  const withOwner = async (lifetime, expected, initiating, family, mutation, read) => {
     assert.equal(lifetime, signal);
     assert.deepEqual(expected, standing);
+    assert.equal(initiating.actorId, standing.actorId);
+    assert.equal(initiating.role, "captain");
+    assert.equal(family, undefined);
     assert.equal(mutation, false);
     return { value: await read("http://127.0.0.1:3212", credential, standing.actorId, lifetime), expiresAt: Date.now() + 60_000 };
   };
@@ -281,24 +284,6 @@ test("Captain native continuation must be a canonical WLT cursor before credenti
   assert.equal(calls,0);
 });
 
-test("native wallet never admits a browser family, foreign actor, wrong role or expired initiating view", async () => {
-  const config = {platform:"android",development:true,identityOrigin:"http://127.0.0.1:3211",wltOrigin:"http://127.0.0.1:3213"};
-  const cursor = Buffer.from("2026-12-03T00:00:00Z|funding-0001").toString("base64url");
-  let calls = 0;
-  const owner = async () => { calls++; assert.fail("invalid initiating view reached owner"); };
-  for (const [session, family] of [
-    [nativeSession(), "12345678-1234-4234-8234-123456789abc"],
-    [{...nativeSession(),actorId:"captain-b"},undefined],
-    [{...nativeSession(),role:"customer"},undefined],
-    [{...nativeSession(),sessionExpiresAt:new Date(Date.now()-1).toISOString()},undefined],
-  ]) {
-    const readers = createNativeCaptainWalletReaders(session,family,config,owner);
-    await assert.rejects(readers.read(standing,AbortSignal.timeout(1000)),{code:"CAPTAIN_CONTEXT_CHANGED"});
-    await assert.rejects(readers.page(standing,cursor,AbortSignal.timeout(1000)),{code:"CAPTAIN_CONTEXT_CHANGED"});
-  }
-  assert.equal(calls,0);
-});
-
 test("wallet cannot regain expired financial evidence after a wall clock rollback", async t => {
   let mono = 100;
   t.mock.method(performance, "now", () => mono);
@@ -315,22 +300,4 @@ test("wallet cannot regain expired financial evidence after a wall clock rollbac
   assert.equal(owner.getSnapshot().kind, "checking");
   owner.refresh(original);
   assert.equal(requests.length, 1);
-});
-
-test("native wallet reader cannot dispatch from an expired initiating view after wall clock rollback", async t => {
-  let wall = now, mono = 100, calls = 0;
-  t.mock.method(Date, "now", () => wall);
-  t.mock.method(performance, "now", () => mono);
-  const config = { platform: "android", development: true, identityOrigin: "http://127.0.0.1:3211", wltOrigin: "http://127.0.0.1:3213" };
-  const session = { ...nativeSession(), sessionExpiresAt: new Date(now + 500).toISOString() };
-  const readers = createNativeCaptainWalletReaders(session, undefined, config, async () => {
-    calls++;
-    assert.fail("expired evidence reached credential owner");
-  });
-  const cursor = Buffer.from("2026-12-03T00:00:00Z|funding-0001").toString("base64url");
-  mono += 1000;
-  wall = now - 10000;
-  await assert.rejects(readers.read(standing, AbortSignal.timeout(1000)), { code: "CAPTAIN_CONTEXT_CHANGED" });
-  await assert.rejects(readers.page(standing, cursor, AbortSignal.timeout(1000)), { code: "CAPTAIN_CONTEXT_CHANGED" });
-  assert.equal(calls, 0);
 });

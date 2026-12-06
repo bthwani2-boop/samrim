@@ -1,8 +1,9 @@
 import type * as DshSdk from "@bthwani/dsh";
-import { type CaptainStanding, CaptainStandingError } from "@bthwani/dsh";
+import { type CaptainStanding, CaptainStandingError, captainStandingFrom } from "@bthwani/dsh";
 import type * as IdentitySdk from "@bthwani/identity";
-import { createIdentityExpiryClock, createNativeCredentialStorage, createNativeIdentitySettlement, IdentityClientError, isIdentityActorId, isIdentitySessionDenied, type NativeCredentialSnapshot, parseNativeIdentityBinding, sameNativeCredentialSnapshot } from "@bthwani/identity";
+import { createIdentityExpiryClock, createNativeCredentialStorage, createNativeIdentitySettlement, IdentityClientError, identitySessionExpiryMilliseconds, isIdentityActorId, isIdentitySessionDenied, type NativeCredentialSnapshot, parseNativeIdentityBinding, parseVerifiedIdentitySession, sameNativeCredentialSnapshot } from "@bthwani/identity";
 import type { CaptainAdmissionState, CaptainVerifiedResult } from "./admission-contract.ts";
+import type { CaptainSessionView } from "./captain-session.ts";
 
 type Binding = Readonly<{
   platform: string;
@@ -310,37 +311,53 @@ export function createCaptainAdmission(binding: Binding) {
       }
     });
   }
-  // Only the installed admission owner may exchange a Captain bearer for an
-  // owner receipt. Bind the operation to the rendered actor and DSH revision;
-  // sign-out and role changes remain independent of in-flight owner requests.
+  // Bind each private operation to the original rendered Identity receipt and
+  // DSH revision before entering credential storage. A new owner observation
+  // may shorten this authority, never extend it or replace the actor.
   async function withVerifiedCaptainOwner<T extends { actorId: string }>(
-    signal: AbortSignal, expected: CaptainStanding, mutation: boolean,
-    action: (origin: string, bearer: string, actorId: string, signal: AbortSignal) => Promise<T>,
+    signal: AbortSignal, expected: CaptainStanding, initiating: CaptainSessionView, familyId: string | undefined,
+    mutation: boolean, action: (origin: string, bearer: string, actorId: string, signal: AbortSignal) => Promise<T>,
   ): Promise<Readonly<{ value: T; expiresAt: number }>> {
     requireOwners();
     checkActive(signal);
+    if (familyId !== undefined) throw contextChanged();
+    let session: IdentitySdk.VerifiedIdentitySession, standing: CaptainStanding;
+    try {
+      session = parseVerifiedIdentitySession(initiating);
+      standing = captainStandingFrom(expected, session.actorId);
+    } catch {
+      throw contextChanged();
+    }
+    if (session.role !== "captain") throw contextChanged();
+    const initialExpiry = identitySessionExpiryMilliseconds(session.sessionExpiresAt);
+    const actor = session.actorId, version = standing.version;
+    function requireInitiating(): number {
+      if (initialExpiry === null || initialExpiry <= expiryNow()) throw contextChanged();
+      return initialExpiry;
+    }
+    requireInitiating();
     const current = await currentCredential(signal);
-    const actor = expected.actorId;
-    if (!current || !actor || current.session.actorId !== actor ||
-        expected.status !== "APPROVED" || !Number.isSafeInteger(expected.version) || expected.version < 1) throw stale();
+    requireInitiating();
+    if (!current || current.session.actorId !== actor || current.session.role !== "captain") throw stale();
     const bearer = current.bearer;
-    const version = expected.version;
     const settlement = settlementFor(current, signal);
-    const matches = (standing: CaptainStanding) => standing.actorId === actor &&
-      standing.status === "APPROVED" && standing.version === version;
+    const matches = (observed: CaptainStanding) => observed.actorId === actor &&
+      observed.status === "APPROVED" && observed.version === version;
     await settlement.requireCurrent();
+    requireInitiating();
     if (!matches(await readApprovedCaptainStanding(dshOrigin, bearer, "captain", actor, signal))) throw stale();
     await settlement.requireCurrent();
+    requireInitiating();
     try {
       const value = await action(dshOrigin, bearer, actor, signal);
+      requireInitiating();
       if (value.actorId !== actor) throw stale();
       if (!matches(await readApprovedCaptainStanding(dshOrigin, bearer, "captain", actor, signal))) throw stale();
       const confirmed = await settlement.confirm();
-      return { value, expiresAt: confirmed.expiresAt };
+      return { value, expiresAt: Math.min(requireInitiating(), confirmed.expiresAt) };
     } catch (error) {
-      // Once dispatched, an interruption or lost/rejected receipt does not
-      // authorize a new operation. Notification acknowledgements recover by
-      // rereading the same recipient/event, never by inventing confirmation.
+      // A dispatched write with an unconfirmed outcome must be reconciled
+      // against the same recipient/event, not repeated as a fresh operation.
       if (mutation) throw unknown();
       throw error;
     }

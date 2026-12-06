@@ -4,6 +4,7 @@ import { test } from "node:test";
 import * as dsh from "@bthwani/dsh";
 import * as identity from "@bthwani/identity";
 import { IdentityClientError } from "@bthwani/identity";
+import { createNativeCaptainWalletReaders } from "../wallet/wallet-native-readers.ts";
 import { createCaptainAdmission } from "./captain-admission.ts";
 
 const bearer = "fixture-captain";
@@ -297,9 +298,9 @@ for (const admissionStatus of [201, 409, 503]) {
       assert.deepEqual(await api.readCaptainAdmission(signal), {
         enabled: true, standingReady: true, recoveryRequired: false, session: principal("captain"), standing,
       });
-      const readInbox = () => api.withVerifiedCaptainOwner(signal, standing, false,
+      const readInbox = () => api.withVerifiedCaptainOwner(signal, standing, principal("captain"), undefined, false,
         (origin, token, actor, lifetime) => dsh.listActorNotifications(origin, token, actor, undefined, lifetime));
-      const mark = () => api.withVerifiedCaptainOwner(signal, standing, true,
+      const mark = () => api.withVerifiedCaptainOwner(signal, standing, principal("captain"), undefined, true,
         (origin, token, actor, lifetime) => dsh.markActorNotificationRead(origin, token, actor, eventId, lifetime));
       assert.equal((await readInbox()).value.unreadCount, 1);
       assert.deepEqual((await mark()).value, { actorId, id: eventId, read: true });
@@ -450,7 +451,7 @@ test("Captain owner operation binds the current actor and standing before and af
   const standing = { actorId: session.actorId, status: "APPROVED", version: 2 };
   const h = fixture({ rotate: true, standing: () => standing });
   const signal = new AbortController().signal;
-  const receipt = await h.api.withVerifiedCaptainOwner(signal, standing, false, async (origin, token, actor) => {
+  const receipt = await h.api.withVerifiedCaptainOwner(signal, standing, session, undefined, false, async (origin, token, actor) => {
     assert.equal(origin, "http://127.0.0.1:3202");
     assert.equal(token, bearer);
     assert.equal(actor, session.actorId);
@@ -468,7 +469,7 @@ test("Captain owner operation rejects changed recipient, standing, credentials a
     const controller = new AbortController();
     let dispatched = false;
     const expected = change === "actor" ? { ...standing, actorId: "foreign" } : standing;
-    await assert.rejects(h.api.withVerifiedCaptainOwner(controller.signal, expected, false, async () => {
+    await assert.rejects(h.api.withVerifiedCaptainOwner(controller.signal, expected, session, undefined, false, async () => {
       dispatched = true;
       if (change === "version") current = { ...standing, version: 3 };
       if (change === "credential") h.stored.set(accessKey, "different");
@@ -482,7 +483,7 @@ test("Captain owner operation rejects changed recipient, standing, credentials a
 test("Captain acknowledgement with uncertain result is never reported as confirmed", async () => {
   const standing = { actorId: session.actorId, status: "APPROVED", version: 2 };
   const h = fixture({ rotate: true, standing: () => standing });
-  await assert.rejects(h.api.withVerifiedCaptainOwner(new AbortController().signal, standing, true, async () => {
+  await assert.rejects(h.api.withVerifiedCaptainOwner(new AbortController().signal, standing, session, undefined, true, async () => {
     h.stored.set(pendingKey, "sign-out");
     return { actorId: session.actorId };
   }), { code: "OPERATION_RESULT_UNKNOWN" });
@@ -570,7 +571,7 @@ test("Captain owner receipt expires or cancels during asynchronous storage readb
       h.stored.set(bindingKey, JSON.stringify({ origin: "http://127.0.0.1:3201", actorId: session.actorId }));
       const before = [...h.stored];
       const mutation = scenario.startsWith("mutation");
-      await assert.rejects(h.api.withVerifiedCaptainOwner(controller.signal, standing, mutation, async () => {
+      await assert.rejects(h.api.withVerifiedCaptainOwner(controller.signal, standing, session, undefined, mutation, async () => {
         dispatched = true;
         return { actorId: session.actorId };
       }), { code: mutation ? "OPERATION_RESULT_UNKNOWN" : "OWNER_RESPONSE_STALE" });
@@ -753,7 +754,7 @@ test("Captain settlement rejects a replaced refresh credential even with the sam
       return { actorId: session.actorId };
     };
     const run = phase === "entry" ? h.read : () => h.api.withVerifiedCaptainOwner(
-      new AbortController().signal, standing, phase === "after-write", action);
+      new AbortController().signal, standing, session, undefined, phase === "after-write", action);
     await assert.rejects(run, { code: phase === "after-write" ? "OPERATION_RESULT_UNKNOWN" : "OWNER_RESPONSE_STALE" }, phase);
     assert.equal(dispatched, phase === "after-read" || phase === "after-write", phase);
     assert.equal(h.stored.get(accessKey), bearer);
@@ -784,4 +785,86 @@ test("Captain cancellation during durable quarantine prevents owner rotation", a
   assert.equal(h.stored.get(accessKey), "previous-bearer");
   assert.equal(h.stored.get(refreshKey), "previous-refresh");
   assert.equal(h.stored.get(pendingKey), "refreshing");
+});
+
+test("native Captain private operations reject stale or foreign initiating evidence before credential admission", async t => {
+  const expected = { actorId: session.actorId, status: "APPROVED", version: 2 };
+  let storageReads = 0, dispatched = 0;
+  const h = fixture({ installed: true, standing: () => expected, beforeStorageRead() { storageReads++; } });
+  const config = { platform: "android", development: true, identityOrigin: "http://127.0.0.1:3211", wltOrigin: "http://127.0.0.1:3213" };
+  const cursor = Buffer.from("2026-12-03T00:00:00Z|funding-0001").toString("base64url");
+  const fetch = t.mock.method(globalThis, "fetch", () => { assert.fail("invalid evidence reached WLT"); });
+  const action = async () => { dispatched++; return { actorId: session.actorId }; };
+  for (const [initiating, family] of [
+    [session, "12345678-1234-4234-8234-123456789abc"],
+    [{ ...session, actorId: "foreign" }, undefined],
+    [{ ...session, role: "customer" }, undefined],
+    [{ ...session, sessionExpiresAt: new Date(Date.now() - 1).toISOString() }, undefined],
+    [{ ...session, sessionExpiresAt: "invalid" }, undefined],
+  ]) {
+    for (const mutation of [false, true]) {
+      await assert.rejects(h.api.withVerifiedCaptainOwner(AbortSignal.timeout(1000), expected, initiating, family, mutation, action),
+        { code: "CAPTAIN_CONTEXT_CHANGED" });
+    }
+    const readers = createNativeCaptainWalletReaders(initiating, family, config, h.api.withVerifiedCaptainOwner);
+    await assert.rejects(readers.read(expected, AbortSignal.timeout(1000)), { code: "CAPTAIN_CONTEXT_CHANGED" });
+    await assert.rejects(readers.page(expected, cursor, AbortSignal.timeout(1000)), { code: "CAPTAIN_CONTEXT_CHANGED" });
+  }
+  assert.equal(storageReads, 0);
+  assert.equal(dispatched, 0);
+  assert.equal(fetch.mock.callCount(), 0);
+});
+
+test("native Captain owner cannot extend the initiating receipt or regain its authority after clock rollback", async t => {
+  const epoch = Date.parse("2026-12-03T00:00:00Z");
+  let wall = epoch, mono = 100, storageReads = 0;
+  t.mock.method(Date, "now", () => wall);
+  t.mock.method(performance, "now", () => mono);
+  const expected = { actorId: session.actorId, status: "APPROVED", version: 2 };
+  const h = fixture({ installed: true, standing: () => expected, beforeStorageRead() { storageReads++; } });
+  const initiating = { ...session, sessionExpiresAt: new Date(epoch + 500).toISOString() };
+  const config = { platform: "android", development: true, identityOrigin: "http://127.0.0.1:3211", wltOrigin: "http://127.0.0.1:3213" };
+  const cursor = Buffer.from("2026-12-03T00:00:00Z|funding-0001").toString("base64url");
+  const signal = AbortSignal.timeout(1000);
+  const action = async () => ({ actorId: session.actorId });
+  h.stored.set(bindingKey, JSON.stringify({ origin: "http://127.0.0.1:3201", actorId: session.actorId }));
+  const readers = createNativeCaptainWalletReaders(initiating, undefined, config, h.api.withVerifiedCaptainOwner);
+  assert.equal((await h.api.withVerifiedCaptainOwner(signal, expected, initiating, undefined, false, action)).expiresAt, epoch + 500);
+  const before = storageReads;
+  mono += 1000;
+  wall = epoch - 10000;
+  const fetch = t.mock.method(globalThis, "fetch", () => { assert.fail("expired evidence reached WLT"); });
+  await assert.rejects(h.api.withVerifiedCaptainOwner(signal, expected, initiating, undefined, true, action), { code: "CAPTAIN_CONTEXT_CHANGED" });
+  await assert.rejects(readers.read(expected, signal), { code: "CAPTAIN_CONTEXT_CHANGED" });
+  await assert.rejects(readers.page(expected, cursor, signal), { code: "CAPTAIN_CONTEXT_CHANGED" });
+  assert.equal(storageReads, before);
+  assert.equal(fetch.mock.callCount(), 0);
+});
+
+test("native Captain initial receipt expiring across standing and command settlement cannot authorize or confirm a write", async t => {
+  const epoch = Date.parse("2026-12-03T00:00:00Z");
+  for (const phase of ["before-dispatch", "after-read", "after-write"]) {
+    await t.test(phase, async child => {
+      let wall = epoch, mono = 100, dispatched = 0;
+      child.mock.method(Date, "now", () => wall);
+      child.mock.method(performance, "now", () => mono);
+      const expected = { actorId: session.actorId, status: "APPROVED", version: 2 };
+      const initiating = { ...session, sessionExpiresAt: new Date(epoch + 500).toISOString() };
+      const expire = () => { mono += 1000; wall = epoch - 10000; };
+      const h = fixture({ installed: true, standing: () => {
+        if (phase === "before-dispatch") expire();
+        return expected;
+      } });
+      h.stored.set(bindingKey, JSON.stringify({ origin: "http://127.0.0.1:3201", actorId: session.actorId }));
+      const before = [...h.stored];
+      await assert.rejects(h.api.withVerifiedCaptainOwner(AbortSignal.timeout(1000), expected, initiating, undefined,
+        phase === "after-write", async () => {
+          dispatched++;
+          expire();
+          return { actorId: session.actorId };
+        }), { code: phase === "after-write" ? "OPERATION_RESULT_UNKNOWN" : "CAPTAIN_CONTEXT_CHANGED" });
+      assert.equal(dispatched, phase === "before-dispatch" ? 0 : 1);
+      assert.deepEqual([...h.stored], before);
+    });
+  }
 });
