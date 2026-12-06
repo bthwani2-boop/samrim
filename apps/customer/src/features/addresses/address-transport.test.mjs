@@ -62,8 +62,12 @@ test("direct address list, detail, serviceability and save bind the initiating b
   const beforeVerification = observations;
   await assert.rejects(verifyAddressSession(signal(), actor, undefined), { code: "UNAUTHORIZED" });
   assert.equal(observations, beforeVerification, "unbound checkout must not observe or renew Identity");
+  await assert.rejects(readVerifiedAddresses(signal(), actor, undefined, undefined), { code: "UNAUTHORIZED" });
+  await assert.rejects(readVerifiedDeliveryServiceability(actor, store, id, signal(), undefined), { code: "UNAUTHORIZED" });
+  assert.equal(observations, beforeVerification, "missing checkout family must fail before Identity or DSH reads");
   assert.equal((await verifyAddressSession(signal(), actor, family)).familyId, family);
   assert.equal(observations, beforeVerification + 1, "checkout verifies the initiating family without renewal");
+  assert.deepEqual((await readVerifiedAddresses(signal(), actor, undefined, family)).page.items, [address]);
   assert.equal((await readVerifiedDeliveryServiceability(actor, store, id, signal(), family)).value.status, "UNAVAILABLE");
   assert.deepEqual(await writeVerifiedAddress(actor, id, change, signal(), family), { actorId: actor, address, replay: false });
   let before = observations;

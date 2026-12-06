@@ -14,7 +14,7 @@ type Page = {items:CustomerAddress[];next:string|undefined};
 export default function DeliveryAddressReview({ actorId, storeId, familyId, onSelectionChange, showFeePreview = true }: Readonly<{
   actorId: string;
   storeId: string;
-  familyId?: string | undefined;
+  familyId: string | undefined;
   onSelectionChange?: (address: Pick<CustomerAddress, "id" | "version"> | null) => void;
   showFeePreview?: boolean;
 }>) {

@@ -254,7 +254,7 @@ export default function CheckoutReviewForm({ actorId, storeId, cartVersion, fami
       })}
       <FulfillmentChoice value={draft.mode} onChange={changeMode} />
       {draft.mode && draft.mode !== "CUSTOMER_PICKUP"
-        ? <DeliveryAddressReview actorId={actorId} storeId={storeId}
+        ? <DeliveryAddressReview actorId={actorId} storeId={storeId} familyId={familyId}
           onSelectionChange={selectAddress} showFeePreview={!result} /> : null}
       <RecipientForm value={draft.recipient} pickup={draft.mode === "CUSTOMER_PICKUP"}
         onChange={recipient => changeDraft({ ...draft, recipient: { ...recipient } })} />
