@@ -20,7 +20,6 @@ import (
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/policies"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/stores"
-	"github.com/lib/pq"
 )
 
 // Review is a non-persisted, version-bound DSH snapshot, not a quote or Order.
@@ -189,9 +188,8 @@ func (h *Handler) readCheckoutReview(ctx context.Context, tx *sql.Tx, actor, sto
 		return checkoutReviewResult{}, code, nil
 	}
 	var city, relation string
-	err = tx.QueryRowContext(ctx, `SELECT s.city_id,s.relation FROM `+pq.QuoteIdentifier(h.Schema())+`.stores s JOIN `+pq.QuoteIdentifier(h.Schema())+`.service_cities c ON c.id=s.city_id
-		JOIN `+pq.QuoteIdentifier(h.Schema())+`.verticals v ON v.id=s.vertical_id
-		WHERE s.id=$1 AND s.published AND c.active AND v.active
+	err = tx.QueryRowContext(ctx, `SELECT s.city_id,s.relation FROM `+stores.CustomerStoreRelationsSQL(h.Schema())+`
+		WHERE s.id=$1 AND `+stores.CustomerStoreVisibleSQL+`
 		AND (($2='DIRECT' AND s.relation IN ('DIRECT','MARKETPLACE'))
 		  OR ($2='MARKETPLACE' AND s.relation='MARKETPLACE'))`, store, input.SalesChannel).Scan(&city, &relation)
 	if errors.Is(err, sql.ErrNoRows) {

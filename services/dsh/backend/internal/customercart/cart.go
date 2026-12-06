@@ -15,6 +15,7 @@ import (
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/customeraccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/stores"
 	"github.com/lib/pq"
 )
 
@@ -294,10 +295,8 @@ func (h *Handler) admitCartLines(ctx context.Context, tx *sql.Tx, actor, store s
 	schema := pq.QuoteIdentifier(h.Schema())
 	err := tx.QueryRowContext(ctx, `
 SELECT EXISTS (
-    SELECT 1 FROM `+schema+`.stores s
-    JOIN `+schema+`.service_cities c ON c.id=s.city_id
-    JOIN `+schema+`.verticals v ON v.id=s.vertical_id
-    WHERE s.id=$2 AND s.published AND c.active AND v.active
+    SELECT 1 FROM `+stores.CustomerStoreRelationsSQL(h.Schema())+`
+    WHERE s.id=$2 AND `+stores.CustomerStoreVisibleSQL+`
 ) AND NOT EXISTS (
     SELECT 1 FROM unnest($3::text[], $4::bigint[]) AS desired(offer_id, quantity)
     LEFT JOIN `+schema+`.customer_cart_lines previous

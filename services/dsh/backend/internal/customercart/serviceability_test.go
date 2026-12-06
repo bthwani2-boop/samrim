@@ -168,9 +168,21 @@ func verifyServiceabilityOnRealPostgres(t *testing.T, ctx context.Context, db *s
 	exec("UPDATE " + schema + ".service_cities SET active=false WHERE id='aden'")
 	status("customer-a", "UNAVAILABLE")
 	exec("UPDATE "+schema+".customer_addresses SET city_id='sanaa' WHERE actor_id='customer-a' AND id=$1", serviceAddressID)
-	exec("UPDATE " + schema + ".stores SET published=false WHERE id='store-a'")
-	status("customer-a", "UNAVAILABLE")
-	exec("UPDATE " + schema + ".stores SET published=true,latitude=NULL,longitude=NULL WHERE id='store-a'")
+	for _, gate := range []struct{ name, disable, restore string }{
+		{"publication", ".stores SET published=false WHERE id='store-a'", ".stores SET published=true WHERE id='store-a'"},
+		{"city", ".service_cities SET active=false WHERE id='sanaa'", ".service_cities SET active=true WHERE id='sanaa'"},
+		{"vertical", ".verticals SET active=false WHERE id='grocery'", ".verticals SET active=true WHERE id='grocery'"},
+	} {
+		exec("UPDATE " + schema + gate.disable)
+		if got := status("customer-a", "UNAVAILABLE"); got.Evidence != nil || got.DistanceFee != nil {
+			t.Fatalf("%s: hidden Store leaked geographic evidence: %+v", gate.name, got)
+		}
+		exec("UPDATE " + schema + gate.restore)
+		if got := status("customer-a", "SERVICEABLE"); got.Evidence == nil {
+			t.Fatalf("%s: restored Store lost eligibility evidence", gate.name)
+		}
+	}
+	exec("UPDATE " + schema + ".stores SET latitude=NULL,longitude=NULL WHERE id='store-a'")
 	status("customer-a", "UNAVAILABLE")
 	sessions.SetRevoked(true)
 	read("customer-a", path, 401)

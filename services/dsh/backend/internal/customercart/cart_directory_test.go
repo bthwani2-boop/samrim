@@ -81,11 +81,20 @@ func verifyCartDirectoryOnPostgres(t *testing.T, ctx context.Context, db *sql.DB
 	if page := read("customer-b", ""); len(page.Carts) != 1 || page.Carts[0].StoreID != "store-b" {
 		t.Fatalf("empty cart not excluded or wrong scope: %+v", page)
 	}
-	exec("UPDATE " + schema + ".stores SET published=false WHERE id='store-b'")
-	if page := read("customer-b", ""); len(page.Carts) != 1 || page.Carts[0].StoreName != "" {
-		t.Fatalf("hidden Store name disclosed or draft omitted: %+v", page)
+	for _, gate := range []struct{ name, disable, restore string }{
+		{"publication", ".stores SET published=false WHERE id='store-b'", ".stores SET published=true WHERE id='store-b'"},
+		{"city", ".service_cities SET active=false WHERE id=(SELECT city_id FROM " + schema + ".stores WHERE id='store-b')", ".service_cities SET active=true WHERE id=(SELECT city_id FROM " + schema + ".stores WHERE id='store-b')"},
+		{"vertical", ".verticals SET active=false WHERE id=(SELECT vertical_id FROM " + schema + ".stores WHERE id='store-b')", ".verticals SET active=true WHERE id=(SELECT vertical_id FROM " + schema + ".stores WHERE id='store-b')"},
+	} {
+		exec("UPDATE " + schema + gate.disable)
+		if page := read("customer-b", ""); len(page.Carts) != 1 || page.Carts[0] != (cartDirectoryEntry{StoreID: "store-b", Version: 1, LineCount: 1}) {
+			t.Fatalf("%s: hidden Store name disclosed or draft changed: %+v", gate.name, page)
+		}
+		exec("UPDATE " + schema + gate.restore)
+		if page := read("customer-b", ""); len(page.Carts) != 1 || page.Carts[0].StoreName == "" || page.Carts[0].Version != 1 || page.Carts[0].LineCount != 1 {
+			t.Fatalf("%s: restored Store name or draft lost: %+v", gate.name, page)
+		}
 	}
-	exec("UPDATE " + schema + ".stores SET published=true WHERE id='store-b'")
 	exec("DELETE FROM " + schema + ".customer_carts WHERE actor_id='customer-b' AND store_id IN ('store-a','store-b')")
 	// Dedicated paging proof: 21 nonempty drafts plus one empty, isolated actor.
 	exec("INSERT INTO " + schema + ".stores(id,owner_actor_id,city_id,vertical_id,relation,name,published) SELECT 'page-'||lpad(n::text,2,'0'),'merchant-a','sanaa','grocery','MARKETPLACE','Paging Store '||n,true FROM generate_series(1,22) n")

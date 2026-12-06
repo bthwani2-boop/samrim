@@ -11,7 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
-	"github.com/lib/pq"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/stores"
 )
 
 // listVerticals projects the DSH vertical identities with currently published
@@ -39,10 +39,8 @@ func (s *Server) listVerticals(ctx context.Context, w http.ResponseWriter, r *ht
 		cursorError(w, err)
 		return
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT v.id, COUNT(s.id) FROM `+pq.QuoteIdentifier(s.Owner.Schema)+`.stores s
-		JOIN `+pq.QuoteIdentifier(s.Owner.Schema)+`.verticals v ON v.id=s.vertical_id
-		JOIN `+pq.QuoteIdentifier(s.Owner.Schema)+`.service_cities c ON c.id=s.city_id
-		WHERE s.city_id=$1 AND c.active AND v.active AND s.published
+	rows, err := tx.QueryContext(ctx, `SELECT v.id, COUNT(s.id) FROM `+stores.CustomerStoreRelationsSQL(s.Owner.Schema)+`
+		WHERE s.city_id=$1 AND `+stores.CustomerStoreVisibleSQL+`
 		  AND s.relation='MARKETPLACE' AND v.id>$2
 		GROUP BY v.id ORDER BY v.id LIMIT $3`, city, after, limit+1)
 	if err != nil {

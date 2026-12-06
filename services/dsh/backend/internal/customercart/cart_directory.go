@@ -8,6 +8,7 @@ import (
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/customeraccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/stores"
 	"github.com/lib/pq"
 )
 
@@ -47,17 +48,15 @@ func (h *Handler) listCarts(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback()
 
-	rows, err := tx.QueryContext(ctx, `SELECT c.store_id,
-   CASE WHEN s.published AND sc.active AND v.active THEN trim(s.name) ELSE '' END,
-   c.version, lines.count
- FROM `+pq.QuoteIdentifier(h.Schema())+`.customer_carts c
- JOIN `+pq.QuoteIdentifier(h.Schema())+`.stores s ON s.id=c.store_id
- JOIN `+pq.QuoteIdentifier(h.Schema())+`.service_cities sc ON sc.id=s.city_id
- JOIN `+pq.QuoteIdentifier(h.Schema())+`.verticals v ON v.id=s.vertical_id
+	rows, err := tx.QueryContext(ctx, `SELECT cart.store_id,
+   CASE WHEN `+stores.CustomerStoreVisibleSQL+` THEN trim(s.name) ELSE '' END,
+   cart.version, lines.count
+ FROM `+stores.CustomerStoreRelationsSQL(h.Schema())+`
+ JOIN `+pq.QuoteIdentifier(h.Schema())+`.customer_carts cart ON cart.store_id=s.id
  JOIN LATERAL (SELECT count(*) AS count FROM `+pq.QuoteIdentifier(h.Schema())+`.customer_cart_lines l
-   WHERE l.actor_id=c.actor_id AND l.store_id=c.store_id) lines ON lines.count>0
- WHERE c.actor_id=$1 AND c.store_id COLLATE "C">$2
- ORDER BY c.store_id COLLATE "C" LIMIT $3`, actor, after, cartDirectoryLimit+1)
+   WHERE l.actor_id=cart.actor_id AND l.store_id=cart.store_id) lines ON lines.count>0
+ WHERE cart.actor_id=$1 AND cart.store_id COLLATE "C">$2
+ ORDER BY cart.store_id COLLATE "C" LIMIT $3`, actor, after, cartDirectoryLimit+1)
 	if err != nil {
 		jsonwire.WriteJSON(w, 503, map[string]string{"error": "OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return

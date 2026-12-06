@@ -11,6 +11,7 @@ import (
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/customeraddress"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/stores"
 	"github.com/lib/pq"
 )
 
@@ -88,13 +89,11 @@ func (h *Handler) readDeliveryServiceability(ctx context.Context, tx *sql.Tx, ac
       public.ST_SetSRID(public.ST_MakePoint(a.longitude,a.latitude),4326),
       6371008.8::double precision
     ) AS distance_metres
-  FROM `+schema+`.stores s
-  JOIN `+schema+`.service_cities sc ON sc.id=s.city_id AND sc.active
-  JOIN `+schema+`.verticals v ON v.id=s.vertical_id AND v.active
+  FROM `+stores.CustomerStoreRelationsSQL(h.Schema())+`
   JOIN `+schema+`.customer_addresses a ON a.actor_id=$1 AND a.id=$3
   JOIN `+schema+`.service_cities ac ON ac.id=a.city_id AND ac.active
   JOIN `+schema+`.service_city_delivery_policies p ON p.city_id=s.city_id
-  WHERE s.id=$2 AND s.published AND s.city_id<>'' AND a.city_id<>''
+  WHERE s.id=$2 AND `+stores.CustomerStoreVisibleSQL+` AND s.city_id<>'' AND a.city_id<>''
     AND s.latitude BETWEEN -90 AND 90 AND s.longitude BETWEEN -180 AND 180
     AND a.latitude BETWEEN -90 AND 90 AND a.longitude BETWEEN -180 AND 180
     AND p.radius_metres>0
