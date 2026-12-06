@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { presentCatalogOffer } from "./price-format.ts";
+import { presentCatalogOffer } from "./offer-price.ts";
 
 const offer = Object.freeze({ id: "offer-a", storeId: "store-a", name: "Product", variantId: "variant-a", priceYer: 500, available: true });
 const line = Object.freeze({ offerId: "offer-a", variantId: "variant-a", name: "Product", quantity: 2, previewUnitYer: "550", previewAvailable: true });

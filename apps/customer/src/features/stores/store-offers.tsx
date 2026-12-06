@@ -1,6 +1,6 @@
 import type { CustomerCartLine, PublicOffer } from "@bthwani/dsh";
 import OfferCard from "./offer-card";
-import { presentCatalogOffer } from "./price-format";
+import { presentCatalogOffer } from "./offer-price";
 
 export default function StoreOffers({ offers, ownerOrigin, cartLines, adjustmentDisabled, onAdjust }: Readonly<{
   offers: readonly PublicOffer[];

@@ -19,7 +19,7 @@ test("Customer admission, checkout and address renderers delegate platform foreg
     assert.match(source, /useFocusEffect\(useCallback\(\(\)\s*=>\s*\{?\s*(?:return\s+)?bindRouteForeground\(/, path);
     assert.doesNotMatch(source, /AppState\.addEventListener|document\.addEventListener|window\.addEventListener|AppState\.currentState|document\.hasFocus/, path);
   }
-  const sharing = readFileSync(new URL("../sharing/store-share-button.tsx", import.meta.url), "utf8");
+  const sharing = readFileSync(new URL("../stores/store-share-button.tsx", import.meta.url), "utf8");
   assert.match(sharing, /useFocusEffect\(/);
   assert.match(sharing, /bindRouteForeground\(/);
   assert.doesNotMatch(sharing, /AppState\.addEventListener|window\.addEventListener|document\.addEventListener/);

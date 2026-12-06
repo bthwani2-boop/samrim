@@ -7,15 +7,15 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { customerOwnerConfiguration } from "../access/owner-configuration";
 import StoreCartBar from "../cart/store-cart-bar";
 import { useStoreCart } from "../cart/use-store-cart";
-import StoreOffers from "../catalog/store-offers";
 import FavoriteStores from "../discovery/favorite-stores";
 import { createPublicPageAccess } from "../discovery/public-page";
 import { usePublicPage } from "../discovery/use-public-page";
 import { serviceCityLabel } from "../location/service-city-label";
-import StoreShareButton from "../sharing/store-share-button";
 import { describeStoreOrderability } from "./orderability";
 import { capturePublicSearchDraft, INVALID_PUBLIC_SEARCH_MESSAGE, readStoreBrowseScope } from "./store-browse";
 import { readLinkedOffer, resolvePublicStoreDetail } from "./store-detail-loader";
+import StoreOffers from "./store-offers";
+import StoreShareButton from "./store-share-button";
 
 type Props = Readonly<{ storeID: string; fullPage?: boolean }>;
 type RouteScope = Readonly<{

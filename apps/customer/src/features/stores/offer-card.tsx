@@ -1,7 +1,7 @@
 import type { PublicOffer } from "@bthwani/dsh";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { Pressable, Text, View } from "react-native";
-import StoreShareButton from "../sharing/store-share-button";
+import StoreShareButton from "./store-share-button";
 
 export default function OfferCard({ offer, ownerOrigin, priceText, quantity, disabled, onAdjust }: Readonly<{
   offer: PublicOffer;
