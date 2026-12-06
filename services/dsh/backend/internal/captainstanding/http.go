@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -53,7 +54,41 @@ type standingRoute struct {
 	operatorList       bool
 }
 
-func resolveStandingRoute(path, method string) (standingRoute, bool) {
+func resolveStandingRoute(target *url.URL, method string) (standingRoute, bool) {
+	if target == nil {
+		return standingRoute{}, false
+	}
+	// Static route segments have one literal spelling. The dynamic actor ID
+	// retains its existing opaque Unicode contract, including URL escaping.
+	// RawPath preserves the actual received spelling, including literal
+	// Unicode. Do not treat encoded static segments as routes.
+	if target.RawPath != "" {
+		escaped := target.RawPath
+		if !strings.HasPrefix(escaped, operatorCaptainPrefix) || !strings.HasSuffix(escaped, "/standing") {
+			return standingRoute{}, false
+		}
+		segment := strings.TrimSuffix(strings.TrimPrefix(escaped, operatorCaptainPrefix), "/standing")
+		if strings.Contains(segment, "/") {
+			return standingRoute{}, false
+		}
+		// RFC 3986 unreserved ASCII must use its literal spelling. Required
+		// escapes for Unicode or reserved opaque actor characters remain valid.
+		for i := 0; i+2 < len(segment); i++ {
+			if segment[i] != '%' {
+				continue
+			}
+			decoded, err := url.PathUnescape(segment[i : i+3])
+			if err != nil || len(decoded) != 1 {
+				return standingRoute{}, false
+			}
+			c := decoded[0]
+			if c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || strings.ContainsRune("-._~", rune(c)) {
+				return standingRoute{}, false
+			}
+			i += 2
+		}
+	}
+	path := target.Path
 	switch path {
 	case CaptainStandingPath:
 		return standingRoute{method: http.MethodGet, role: identityaccess.CaptainRole}, true
@@ -85,7 +120,7 @@ func resolveStandingRoute(path, method string) (standingRoute, bool) {
 
 // AllowsMethod implements the side-effect-free owner route admission contract.
 func (h *HTTPHandler) AllowsMethod(r *http.Request, method string) bool {
-	route, ok := resolveStandingRoute(r.URL.Path, method)
+	route, ok := resolveStandingRoute(r.URL, method)
 	return h != nil && h.service != nil && ok && route.method == method
 }
 
@@ -97,7 +132,7 @@ func (h *HTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		errorReply(w, ErrOwnerUnavailable)
 		return
 	}
-	route, ok := resolveStandingRoute(r.URL.Path, r.Method)
+	route, ok := resolveStandingRoute(r.URL, r.Method)
 	if !ok {
 		jsonwire.WriteJSON(w, http.StatusNotFound, map[string]string{"error": "NOT_FOUND"}, jsonwire.ErrorResponse)
 		return

@@ -129,7 +129,11 @@ type interestRoute struct {
 }
 
 // Resolve exact owner paths without performing any lookup or mutation.
-func resolveInterestRoute(path string) (interestRoute, bool) {
+func resolveInterestRoute(target *url.URL) (interestRoute, bool) {
+	if target == nil || target.RawPath != "" {
+		return interestRoute{}, false
+	}
+	path := target.Path
 	switch path {
 	case CaptainInterestPath:
 		return interestRoute{method: http.MethodPost, submit: true}, true
@@ -149,7 +153,7 @@ func resolveInterestRoute(path string) (interestRoute, bool) {
 }
 
 func (h *interestHTTPHandler) AllowsMethod(r *http.Request, method string) bool {
-	route, ok := resolveInterestRoute(r.URL.Path)
+	route, ok := resolveInterestRoute(r.URL)
 	return h != nil && h.service != nil && ok && route.method == method &&
 		(route.submit || route.list || route.contactID > 0)
 }
@@ -162,7 +166,7 @@ func (h *interestHTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 		errorReply(w, ErrOwnerUnavailable)
 		return
 	}
-	route, ok := resolveInterestRoute(r.URL.Path)
+	route, ok := resolveInterestRoute(r.URL)
 	if !ok {
 		jsonwire.WriteJSON(w, http.StatusNotFound, map[string]string{"error": "NOT_FOUND"}, jsonwire.ErrorResponse)
 		return

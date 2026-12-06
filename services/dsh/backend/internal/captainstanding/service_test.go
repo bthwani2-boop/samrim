@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
+	"net/url"
 	"strings"
 	"testing"
 )
@@ -92,7 +93,7 @@ func TestCaptainActorAdmissionAtEveryOwnerBoundary(t *testing.T) {
 	}
 	for _, actorID := range []string{".", "..", "a/b", "a\\b", "a\x00b", "a\x01b", "a\u0085b", "a\xffb"} {
 		for _, method := range []string{"GET", "PATCH"} {
-			if _, ok := resolveStandingRoute(operatorCaptainPrefix+actorID+"/standing", method); ok {
+			if _, ok := resolveStandingRoute(&url.URL{Path: operatorCaptainPrefix + actorID + "/standing"}, method); ok {
 				t.Errorf("%s admitted invalid path actor %q", method, actorID)
 			}
 		}
