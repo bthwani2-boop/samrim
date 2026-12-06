@@ -1,9 +1,9 @@
+import { isCustomerCheckoutId, isPublicId } from "@bthwani/dsh";
 import {
   readCurrentCustomerOrderPaymentAllocation, readCurrentCustomerWallet, readCurrentCustomerWalletTransactions,
 } from "@bthwani/wlt";
 import { withVerifiedNativeCustomerRead } from "../access/customer-session-transport";
 import { customerNativeWalletOrigin } from "../access/owner-configuration";
-import { isCheckoutPaymentReference } from "./order-payment-selector";
 import { readNativeFinance as readBoundFinance } from "./wallet-read-lifetime";
 
 async function readNativeFinance<T extends { actorId: string }>(
@@ -31,7 +31,7 @@ export async function readNativeWalletTransactions(signal: AbortSignal, cursor?:
 
 export async function readOrderPayment(actorId: string, storeId: string, checkoutId: string, signal: AbortSignal, familyId?: string) {
   if (familyId !== undefined) return { kind: "signed-out" } as const;
-  if (!isCheckoutPaymentReference(storeId, checkoutId)) return { kind: "unavailable" } as const;
+  if (!isPublicId(storeId) || !isCustomerCheckoutId(checkoutId)) return { kind: "unavailable" } as const;
   const result = await readNativeFinance(signal, (origin, bearer, lifetime) =>
     readCurrentCustomerOrderPaymentAllocation(origin, bearer, actorId, checkoutId, lifetime), actorId);
   return result.kind === "ready" && result.value.allocation && result.value.allocation.storeId !== storeId

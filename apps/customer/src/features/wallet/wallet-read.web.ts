@@ -1,7 +1,7 @@
+import { isCustomerCheckoutId, isPublicId } from "@bthwani/dsh";
 import { IdentityClientError, identitySessionExpiryMilliseconds } from "@bthwani/identity";
 import { createBrowserWallet } from "@bthwani/wlt";
 import { directCustomerOwnerOrigins, directCustomerSession } from "../access/customer-session-transport.web.ts";
-import { isCheckoutPaymentReference } from "./order-payment-selector";
 import { runWalletRead, type WalletReadResult } from "./wallet-read-lifetime.ts";
 
 type BrowserWallet = ReturnType<typeof createBrowserWallet>;
@@ -53,7 +53,7 @@ export async function readVerifiedWalletTransactions(signal: AbortSignal, cursor
 }
 
 export async function readOrderPayment(actorId: string, storeId: string, checkoutId: string, signal: AbortSignal, familyId?: string) {
-  if (!isCheckoutPaymentReference(storeId, checkoutId)) return { kind: "unavailable" } as const;
+  if (!isPublicId(storeId) || !isCustomerCheckoutId(checkoutId)) return { kind: "unavailable" } as const;
   const result = await verifiedRead(signal, actorId, familyId, (wallet, lifetime) => wallet.customerAllocation(lifetime, checkoutId));
   return result.kind === "ready" && result.value.allocation && result.value.allocation.storeId !== storeId
     ? { kind: "unavailable" } as const : result;

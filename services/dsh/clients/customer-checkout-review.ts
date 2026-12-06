@@ -186,12 +186,17 @@ export type CustomerCheckoutIntentReceipt = Readonly<{
   fulfillmentMode: CheckoutFulfillmentMode; status: "INTENT_RECORDED";
 }>;
 
+/** The DSH-issued checkout identity, distinct from broader WLT funding references. */
+export function isCustomerCheckoutId(value: unknown): value is string {
+  return typeof value === "string" && value.length === 41 && /^checkout-[a-f0-9]{32}$/.test(value);
+}
+
 function intentReceipt(raw: unknown, actorId: string, storeId: string, operationId: string): CustomerCheckoutIntentReceipt {
   const value = ownerRecord(raw);
   if (!value || !exactOwnerKeys(value, ["checkoutId", "operationId", "actorId", "storeId", "cartVersion",
     "salesChannel", "recipientPurpose", "fulfillmentMode", "status"])) invalid();
   const { checkoutId, cartVersion, salesChannel, recipientPurpose, fulfillmentMode, status } = value;
-  if (typeof checkoutId !== "string" || checkoutId.length !== 41 || !/^checkout-[a-f0-9]{32}$/.test(checkoutId) ||
+  if (!isCustomerCheckoutId(checkoutId) ||
     value.actorId !== actorId || value.storeId !== storeId || value.operationId !== operationId ||
     !version(cartVersion) || (salesChannel !== "DIRECT" && salesChannel !== "MARKETPLACE") ||
     (recipientPurpose !== "SELF" && recipientPurpose !== "OTHER") ||

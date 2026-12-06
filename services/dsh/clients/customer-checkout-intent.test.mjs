@@ -187,3 +187,11 @@ test("composition rejects invalid caller scopes and incomplete owner success", a
   f.mock.mockImplementation(async () => json(value));
   await assert.rejects(checkout.recordCurrentCustomerCheckoutComposition(origin,bearer,actor,parent,[...selection,{storeId:"store-c",operationId:"third-child"}]), {code:"OPERATION_RESULT_UNKNOWN"});
 });
+
+test("canonical checkout identity is the same for receipt admission and public consumers", () => {
+  assert.equal(checkout.isCustomerCheckoutId(receipt.checkoutId),true);
+  for (const id of [null,undefined,123,{},new String(receipt.checkoutId),"",receipt.checkoutId+"\n",receipt.checkoutId.slice(0,-1),receipt.checkoutId+"0",receipt.checkoutId.toUpperCase(),"multi-"+receipt.checkoutId,receipt.checkoutId.replace(/.$/,"g")]) {
+    assert.equal(checkout.isCustomerCheckoutId(id),false);
+    assert.throws(()=>checkout.parseCustomerCheckoutIntentReceipt({...receipt,checkoutId:id},actor,store,operation),{status:502,code:"OWNER_RESPONSE_INVALID"});
+  }
+});

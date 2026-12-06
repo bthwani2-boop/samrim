@@ -152,3 +152,12 @@ test("financial read settlement observes the initiating family without rotating 
   assert.equal(dispatches, 3);
   assert.equal(refreshes, 0);
 });
+
+test("DSH checkout identity and Store selector are verified before financial admission", async t => {
+  const fetch=t.mock.method(globalThis,"fetch",()=>assert.fail("invalid reference must not reach an owner"));
+  const family="12345678-1234-4234-8234-123456789abc";
+  for (const [store,id] of [["store-a",checkoutId+"\n"],["store-a",checkoutId.slice(0,-1)],["store-a",checkoutId.toUpperCase()],["store-a","multi-"+checkoutId],["store-a","funding-001"],["../store",checkoutId],["",checkoutId],["store-a",null]]) {
+    assert.deepEqual(await readOrderPayment(actorId,store,id,signal(),family),{kind:"unavailable"});
+  }
+  assert.equal(fetch.mock.callCount(),0);
+});
