@@ -1,10 +1,10 @@
 "use client";
 
-import { type OperatorCaptainStanding as CaptainStanding, captainStandingChangeVersionValid, createBrowserCaptainReview, type OperatorCaptainStandingChange } from "@bthwani/dsh";
+import { type OperatorCaptainStanding as CaptainStanding, captainStandingChangeVersionValid, createBrowserCaptainReview, dshDevelopmentBrowserOrigin, type OperatorCaptainStandingChange } from "@bthwani/dsh";
 import type { BrowserIdentitySession } from "@bthwani/identity";
+import { identityDevelopmentBrowserOrigin } from "@bthwani/identity";
 import { Alert, Button, Card, Input, Popconfirm, Select, Space, Spin, Typography } from "antd";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { operatorOwnerOrigins } from "../session/operator-topology";
 import { captainStandingRecovery, captainStatusLabels, submitCaptainStanding } from "./captain-standing-browser";
 
 type ReviewTarget = "APPROVED" | "SUSPENDED" | "REVOKED";
@@ -57,7 +57,7 @@ export default function CaptainStandingDetail({ actorId, session }: Readonly<{ a
     try {
       const restored = recovery.read(window.sessionStorage);
       const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]);
-      const { value } = await createBrowserCaptainReview(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, session).detail(signal, actorId);
+      const { value } = await createBrowserCaptainReview(identityDevelopmentBrowserOrigin, dshDevelopmentBrowserOrigin, session).detail(signal, actorId);
       if (!signal.aborted && request.current === controller && mounted.current) {
         setPending(restored);
         setWriteBlocked(false);

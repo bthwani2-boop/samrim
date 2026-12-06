@@ -1,13 +1,13 @@
 "use client";
 
-import { DshPublicError, isPublicId, type OperatorStoreFinancialStanding, publicIdInputPattern, readBrowserOperatorStoreFinancialStanding } from "@bthwani/dsh";
+import { DshPublicError, dshDevelopmentBrowserOrigin, isPublicId, type OperatorStoreFinancialStanding, publicIdInputPattern, readBrowserOperatorStoreFinancialStanding } from "@bthwani/dsh";
 import { captureJsonRecord } from "@bthwani/http-json";
 import type { BrowserOperatorWorkspaceAccess } from "@bthwani/identity";
-import { type CommercialAgreementReview, createBrowserFinanceAgreement, WltReadError } from "@bthwani/wlt";
+import { identityDevelopmentBrowserOrigin } from "@bthwani/identity";
+import { type CommercialAgreementReview, createBrowserFinanceAgreement, WltReadError, wltDevelopmentBrowserOrigin } from "@bthwani/wlt";
 import styles from "../operator-shell/operator-shell.module.css";
 import WorkspaceUnavailable from "../operator-shell/workspace-unavailable";
 import { OperatorOwnerView } from "../session/operator-owner-view";
-import { operatorOwnerOrigins } from "../session/operator-topology";
 import CommercialAgreementCommandForm from "./commercial-agreement-command-form";
 
 const states = {
@@ -42,13 +42,13 @@ async function load({ title, query }: Readonly<{ title: string; query: Query }>,
   let standing: StandingRead | null = null;
   let message = valid ? "" : "معرّف المتجر أو معاملات البحث غير صالحة.";
   if (storeId) {
-    const dshOrigin = operatorOwnerOrigins.dsh;
-    const wltOrigin = operatorOwnerOrigins.wlt;
+    const dshOrigin = dshDevelopmentBrowserOrigin;
+    const wltOrigin = wltDevelopmentBrowserOrigin;
     if (!dshOrigin) {
       standing = { status: "unavailable" };
     } else {
       try {
-        const read = (await readBrowserOperatorStoreFinancialStanding(operatorOwnerOrigins.identity, dshOrigin, browserAccess.session, storeId, signal)).value;
+        const read = (await readBrowserOperatorStoreFinancialStanding(identityDevelopmentBrowserOrigin, dshOrigin, browserAccess.session, storeId, signal)).value;
         standing = { status: "ready", relation: read.relation };
       } catch (error) {
         standing = { status: error instanceof DshPublicError
@@ -63,7 +63,7 @@ async function load({ title, query }: Readonly<{ title: string; query: Query }>,
         message = "اتصال WLT المعزول غير مهيأ؛ لا يمكن إثبات حالة الاتفاقية.";
       } else {
         try {
-          result = (await createBrowserFinanceAgreement(operatorOwnerOrigins.identity, wltOrigin, browserAccess.session).review(storeId, signal)).value;
+          result = (await createBrowserFinanceAgreement(identityDevelopmentBrowserOrigin, wltOrigin, browserAccess.session).review(storeId, signal)).value;
         } catch (error) {
           if (error instanceof WltReadError && (error.status === 401 || error.status === 403)) {
             standing = { status: "denied" };

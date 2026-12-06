@@ -1,8 +1,7 @@
 "use client";
-
 import {
   claimEmployeeRegistration,
-  createBrowserEmployees,
+  createBrowserEmployees, dshDevelopmentBrowserOrigin,
   type EmployeeRegistrationDraft,
   type EmployeeRegistrationOutcome,
   type EmployeeRegistrationRecovery,
@@ -11,8 +10,8 @@ import {
   settleEmployeeRegistration,
 } from "@bthwani/dsh";
 import type { BrowserIdentitySession } from "@bthwani/identity";
+import { identityDevelopmentBrowserOrigin } from "@bthwani/identity";
 import { type FormEvent, useLayoutEffect, useRef, useState } from "react";
-import { operatorOwnerOrigins } from "../session/operator-topology";
 import styles from "./employees.module.css";
 
 type EmployeeRegistrationResult =
@@ -145,7 +144,7 @@ export default function EmployeeRegistration({
       const lifetime = AbortSignal.any([signal, AbortSignal.timeout(10000)]);
       try {
         lifetime.throwIfAborted();
-        const owner = createBrowserEmployees(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, identitySession, { kind: "company" });
+        const owner = createBrowserEmployees(identityDevelopmentBrowserOrigin, dshDevelopmentBrowserOrigin, identitySession, { kind: "company" });
         const id = (await owner.register(claimed.input, lifetime)).value;
         lifetime.throwIfAborted();
         outcome = { status: "confirmed", id, message: "تم تأكيد حفظ سجل الموظف لدى DSH." };

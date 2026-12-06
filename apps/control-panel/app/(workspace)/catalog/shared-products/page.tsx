@@ -1,12 +1,12 @@
 "use client";
 
-import { type CatalogVerticalPage, createBrowserOperatorCatalog, DshPublicError, isPublicId, type SharedCatalogProductPage } from "@bthwani/dsh";
+import { type CatalogVerticalPage, createBrowserOperatorCatalog, DshPublicError, dshDevelopmentBrowserOrigin, isPublicId, type SharedCatalogProductPage } from "@bthwani/dsh";
 import { captureJsonRecord } from "@bthwani/http-json";
 import type { BrowserOperatorWorkspaceAccess } from "@bthwani/identity";
+import { identityDevelopmentBrowserOrigin } from "@bthwani/identity";
 import styles from "../../../../src/features/operator-shell/operator-shell.module.css";
 import WorkspaceUnavailable from "../../../../src/features/operator-shell/workspace-unavailable";
 import { OperatorOwnerView } from "../../../../src/features/session/operator-owner-view";
-import { operatorOwnerOrigins } from "../../../../src/features/session/operator-topology";
 
 
 const route = "/catalog/shared-products";
@@ -27,8 +27,8 @@ async function load({ searchParams }: Readonly<{
   const query = captureJsonRecord(await searchParams, [], ["vertical", "after"]);
   const vertical = query?.vertical;
   const after = query?.after;
-  const origin = operatorOwnerOrigins.dsh;
-  const catalog = createBrowserOperatorCatalog(operatorOwnerOrigins.identity, origin, browserAccess.session);
+  const origin = dshDevelopmentBrowserOrigin;
+  const catalog = createBrowserOperatorCatalog(identityDevelopmentBrowserOrigin, origin, browserAccess.session);
   let products: SharedCatalogProductPage | undefined;
   let verticals: CatalogVerticalPage | undefined;
   let error = "";

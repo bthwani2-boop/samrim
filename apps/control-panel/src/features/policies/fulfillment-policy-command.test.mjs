@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { dshDevelopmentBrowserOrigin } from "@bthwani/dsh";
 import { mockDsh, session } from "../../../tests/operator-browser-fixture.mjs";
-import { operatorOwnerOrigins } from "../session/operator-topology.ts";
 import { fulfillmentPolicyRecovery, readFulfillmentPolicy, reconcileFulfillmentPolicy } from "./fulfillment-policy-command.ts";
 
 const city = "sanaa", relation = "DIRECT", actor = "operator-a";
 const bound = session(actor);
-const endpoint = operatorOwnerOrigins.dsh + "/v1/operators/cities/sanaa/fulfillment-policy/DIRECT";
+const endpoint = dshDevelopmentBrowserOrigin + "/v1/operators/cities/sanaa/fulfillment-policy/DIRECT";
 const change = { operationId: "fulfillment-test-001", expectedVersion: 0, allowedModes: ["CUSTOMER_PICKUP"], reason: "Reviewed ceiling" };
 const current = { cityId: city, relation, version: 1, allowedModes: ["CUSTOMER_PICKUP"], changedByActor: actor, reason: change.reason, updatedAt: "2026-12-01T00:00:00Z" };
 const reply = (body, status = 200) => Response.json(body, { status, headers: { "Cache-Control": "no-store" } });

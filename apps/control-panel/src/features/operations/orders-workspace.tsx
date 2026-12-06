@@ -1,11 +1,11 @@
 "use client";
 
-import { createBrowserOperatorOrderPreparation, DshPublicError, type OrderPreparation } from "@bthwani/dsh";
+import { createBrowserOperatorOrderPreparation, DshPublicError, dshDevelopmentBrowserOrigin, type OrderPreparation } from "@bthwani/dsh";
 import type { BrowserOperatorWorkspaceAccess } from "@bthwani/identity";
+import { identityDevelopmentBrowserOrigin } from "@bthwani/identity";
 import styles from "../operator-shell/operator-shell.module.css";
 import WorkspaceUnavailable from "../operator-shell/workspace-unavailable";
 import { OperatorOwnerView } from "../session/operator-owner-view";
-import { operatorOwnerOrigins } from "../session/operator-topology";
 import { parseOrderSelection } from "./order-selection";
 
 const stageLabels: Record<OrderPreparation["stage"], string> = {
@@ -32,9 +32,9 @@ async function load({ searchParams }: Input, access: BrowserOperatorWorkspaceAcc
   } else if (selection.kind === "selected") {
     try {
       signal.throwIfAborted();
-      const origin = operatorOwnerOrigins.dsh;
+      const origin = dshDevelopmentBrowserOrigin;
       if (!origin) throw new DshPublicError(503, "OWNER_UNAVAILABLE");
-      snapshot = (await createBrowserOperatorOrderPreparation(operatorOwnerOrigins.identity, origin, access.session)(signal, selection.storeId, selection.orderId)).value;
+      snapshot = (await createBrowserOperatorOrderPreparation(identityDevelopmentBrowserOrigin, origin, access.session)(signal, selection.storeId, selection.orderId)).value;
     } catch (error) {
       signal.throwIfAborted();
       if (error instanceof DshPublicError && (error.status === 401 || error.status === 403)) {

@@ -1,11 +1,11 @@
 "use client";
 
-import { createBrowserStoreAvailability, type StoreOperationalAvailability, type StoreOperationalChange, validStoreOperationalChange } from "@bthwani/dsh";
+import { createBrowserStoreAvailability, dshDevelopmentBrowserOrigin, type StoreOperationalAvailability, type StoreOperationalChange, validStoreOperationalChange } from "@bthwani/dsh";
 import type { BrowserIdentitySession } from "@bthwani/identity";
+import { identityDevelopmentBrowserOrigin } from "@bthwani/identity";
 import { Alert, Button, Form, Input, Space } from "antd";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { storeCommandRefusal } from "../command-recovery/store-command-refusal";
-import { operatorOwnerOrigins } from "../session/operator-topology";
 import { storePauseRecovery } from "./store-pause-recovery";
 
 type Props = Readonly<{ snapshot: StoreOperationalAvailability; session: BrowserIdentitySession }>;
@@ -72,7 +72,7 @@ export default function StorePauseForm({ snapshot, session }: Props) {
     setBusy(true);
     setNotice("");
     try {
-      const owner = createBrowserStoreAvailability(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, session);
+      const owner = createBrowserStoreAvailability(identityDevelopmentBrowserOrigin, dshDevelopmentBrowserOrigin, session);
       await owner.save(snapshot.storeId, command, signal);
       if (!current()) throw new Error("OPERATION_RESULT_UNKNOWN");
       // The owner SDK admitted the exact command receipt; the subsequent

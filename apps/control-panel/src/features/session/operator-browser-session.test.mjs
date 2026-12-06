@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { identityDevelopmentBrowserOrigin } from "@bthwani/identity";
 import { browserLocation, currentSession, json, replacementFamilyId, session } from "../../../tests/operator-browser-fixture.mjs";
 import { endOperatorBrowserSession, notifyOperatorSessionChanged, readOperatorBrowserAccess, subscribeOperatorSessionChanged } from "./operator-browser-session.ts";
-import { operatorOwnerOrigins } from "./operator-topology.ts";
 
 const sessionLock = "bthwani-operator-session";
 test("native session notifications recognize only the change signal and close their channels", { timeout: 5000 }, async t => {
@@ -71,7 +71,7 @@ function owner(t, bound = session()) {
     assert.equal(init.redirect,"error");
     assert.ok((await navigator.locks.query()).held.some(lock=>lock.name==="bthwani.operator.session"));
     calls.push({url,method:init.method,context:init.headers["X-Session-Context"]});
-    if(url===operatorOwnerOrigins.identity+"/v1/browser/sessions/current"){
+    if(url===identityDevelopmentBrowserOrigin+"/v1/browser/sessions/current"){
       if(init.method==="DELETE"){
         assert.equal(init.headers["X-Session-Context"],"operator:"+bound.actorId+":"+bound.familyId);
         if(revokeReply)return revokeReply();
@@ -81,7 +81,7 @@ function owner(t, bound = session()) {
       if(currentReply)return currentReply();
       return json(current?currentSession(current):{enabled:true,session:null,familyId:null,renewalRequired:false});
     }
-    assert.equal(url,operatorOwnerOrigins.identity+"/v1/browser/operators/me/access");
+    assert.equal(url,identityDevelopmentBrowserOrigin+"/v1/browser/operators/me/access");
     assert.equal(init.method,"GET");assert.equal(init.headers["X-Session-Context"],"operator:"+bound.actorId+":"+bound.familyId);
     if(accessReply)return accessReply();
     const {familyId,...session}=bound;

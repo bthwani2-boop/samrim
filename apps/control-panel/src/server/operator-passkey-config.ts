@@ -1,5 +1,4 @@
-import { operatorBrowserOrigin } from "../features/session/operator-topology.ts";
-
+const operatorBrowserOrigin = "http://localhost:13000";
 type Settings = Readonly<Record<string, string | undefined>>;
 type OperatorEntryConfig = Readonly<{ browserOrigin: string; bootstrap: boolean; recovery: boolean }>;
 

@@ -1,18 +1,18 @@
 "use client";
 
-import { type CompanyEmployeeRegistrationAudit, createBrowserEmployees, DshPublicError, type EmployeeProfileHistory, isCompanyEmployeeId, isDshSafeVersionCursor } from "@bthwani/dsh";
+import { type CompanyEmployeeRegistrationAudit, createBrowserEmployees, DshPublicError, dshDevelopmentBrowserOrigin, type EmployeeProfileHistory, isCompanyEmployeeId, isDshSafeVersionCursor } from "@bthwani/dsh";
 import { captureJsonRecord } from "@bthwani/http-json";
 import type { BrowserOperatorWorkspaceAccess } from "@bthwani/identity";
+import { identityDevelopmentBrowserOrigin } from "@bthwani/identity";
 import shellStyles from "../operator-shell/operator-shell.module.css";
 import WorkspaceUnavailable from "../operator-shell/workspace-unavailable";
 import { OperatorOwnerView } from "../session/operator-owner-view";
-import { operatorOwnerOrigins } from "../session/operator-topology";
 import EmployeeProfileForm from "./employee-profile-form";
 import styles from "./employees.module.css";
 
 async function load({ id, searchParams }: Readonly<{ id: string; searchParams: Promise<Record<string, string | string[] | undefined>> }>, browserAccess: BrowserOperatorWorkspaceAccess, signal: AbortSignal) {
   if (!browserAccess.grants.includes("hr")) return <WorkspaceUnavailable title="ملف الموظف" description="لا توجد صلاحية حالية." reason="access-unverified" />;
-  const owner = createBrowserEmployees(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, browserAccess.session, { kind: "company" });
+  const owner = createBrowserEmployees(identityDevelopmentBrowserOrigin, dshDevelopmentBrowserOrigin, browserAccess.session, { kind: "company" });
   const actorId = browserAccess.session.actorId;
   if (!isCompanyEmployeeId(id)) return <UnavailableRecord message="معرّف سجل الموظف غير صالح." />;
   const query = captureJsonRecord(await searchParams, [], ["beforeVersion"]);

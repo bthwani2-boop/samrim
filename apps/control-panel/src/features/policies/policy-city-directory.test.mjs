@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { test } from "node:test";
-import { operatorOwnerOrigins } from "../session/operator-topology.ts";
+import { dshDevelopmentBrowserOrigin } from "@bthwani/dsh";
 import { loadPolicyCities } from "./policy-city-directory.ts";
 
 const unavailable = { cities: [], status: "unavailable" };
@@ -42,7 +42,7 @@ test("policy city directory admits only complete, bounded, single-revision owner
   const nativeFetch = globalThis.fetch;
   t.mock.method(globalThis, "fetch", (input, init) => {
     const url = new URL(String(input));
-    assert.equal(url.origin, operatorOwnerOrigins.dsh);
+    assert.equal(url.origin, dshDevelopmentBrowserOrigin);
     assert.equal(init.credentials, "omit");
     return nativeFetch("http://127.0.0.1:" + server.address().port + url.pathname + url.search, init);
   });

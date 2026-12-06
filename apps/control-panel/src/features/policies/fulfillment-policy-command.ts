@@ -1,8 +1,7 @@
-import { type CityFulfillmentPolicy, type CityFulfillmentPolicyChange, type CityFulfillmentRelation, createBrowserOperatorPolicies, isPublicId, prepareCityFulfillmentPolicyChange } from "@bthwani/dsh";
+import { type CityFulfillmentPolicy, type CityFulfillmentPolicyChange, type CityFulfillmentRelation, createBrowserOperatorPolicies, dshDevelopmentBrowserOrigin, isPublicId, prepareCityFulfillmentPolicyChange } from "@bthwani/dsh";
 import type { BrowserIdentitySession } from "@bthwani/identity";
-import { isIdentityActorId } from "@bthwani/identity";
+import { identityDevelopmentBrowserOrigin, isIdentityActorId } from "@bthwani/identity";
 import { createPendingCommandRecovery } from "../command-recovery/pending-command.ts";
-import { operatorOwnerOrigins } from "../session/operator-topology.ts";
 import { policyLifetime, reconcilePolicyReceipt } from "./policy-reconciliation.ts";
 
 type Outcome =
@@ -29,7 +28,7 @@ export async function readFulfillmentPolicy(city: string, relation: CityFulfillm
   signal?: AbortSignal): Promise<CityFulfillmentPolicy> {
   assertScope(city, relation, session.actorId);
   const lifetime = policyLifetime(signal);
-  const { value } = await createBrowserOperatorPolicies(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, session).fulfillment(city, relation, lifetime);
+  const { value } = await createBrowserOperatorPolicies(identityDevelopmentBrowserOrigin, dshDevelopmentBrowserOrigin, session).fulfillment(city, relation, lifetime);
   if (lifetime.aborted) throw new Error("FULFILLMENT_POLICY_UNAVAILABLE");
   return value;
 }
@@ -42,7 +41,7 @@ export async function reconcileFulfillmentPolicy(city: string, relation: CityFul
   try { assertScope(city, relation, actor); submitted = prepareCityFulfillmentPolicyChange(change); }
   catch { return { status: "rejected" }; }
   try {
-    const owner = createBrowserOperatorPolicies(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, session);
+    const owner = createBrowserOperatorPolicies(identityDevelopmentBrowserOrigin, dshDevelopmentBrowserOrigin, session);
     const result = await reconcilePolicyReceipt(lifetime,
       async () => (await owner.replaceFulfillment(city, relation, submitted, lifetime)).value,
       async () => (await owner.fulfillment(city, relation, lifetime)).value);

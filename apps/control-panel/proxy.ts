@@ -1,6 +1,8 @@
+import { dshDevelopmentBrowserOrigin } from "@bthwani/dsh";
+import { identityDevelopmentBrowserOrigin } from "@bthwani/identity";
+import { wltDevelopmentBrowserOrigin } from "@bthwani/wlt";
 import type { NextRequest } from "next/server";
 import { NextResponse } from "next/server.js";
-import { operatorOwnerOrigins } from "./src/features/session/operator-topology";
 
 // The Operator host is request-rendered: its CSP nonce must never be reused in cached HTML.
 // Authorization is enforced by Identity/owner APIs, not by this presentation-layer Proxy.
@@ -10,7 +12,7 @@ export async function proxy(request: NextRequest) {
   // Only the canonical isolated development owner destinations are admitted.
   // Production remains fail-closed until its own direct-owner topology is admitted.
   const connections = development
-    ? ["'self'", "ws:", ...Object.values(operatorOwnerOrigins)].join(" ")
+    ? ["'self'", "ws:", identityDevelopmentBrowserOrigin, dshDevelopmentBrowserOrigin, wltDevelopmentBrowserOrigin].join(" ")
     : "'self'";
 
   const policy = [

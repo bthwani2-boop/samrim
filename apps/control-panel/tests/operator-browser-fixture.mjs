@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { operatorOwnerOrigins } from "../src/features/session/operator-topology.ts";
+import { dshDevelopmentBrowserOrigin } from "@bthwani/dsh";
+import { identityDevelopmentBrowserOrigin } from "@bthwani/identity";
 
 const familyId = "12345678-1234-4234-8234-123456789abc";
 export const replacementFamilyId = "12345678-1234-4234-8234-123456789abd";
@@ -26,13 +27,13 @@ export function mockDsh(t, bound, handler, operation) {
   const events = [];
   t.mock.method(globalThis,"fetch",async (raw,init)=>{
     const url = String(raw);
-    if(url === operatorOwnerOrigins.identity + "/v1/browser/sessions/current") {
+    if(url === identityDevelopmentBrowserOrigin + "/v1/browser/sessions/current") {
       assert.equal(init.credentials,"include");
       assert.equal(init.method,"GET");
       events.push("observe");
       return json(currentSession(current));
     }
-    if(url === operatorOwnerOrigins.identity + "/v1/browser/sessions/owner-grant") {
+    if(url === identityDevelopmentBrowserOrigin + "/v1/browser/sessions/owner-grant") {
       assert.equal(init.credentials,"include");
       assert.equal(init.headers["X-Session-Context"], "operator:"+encodeURIComponent(bound.actorId)+":"+bound.familyId);
       const selected = init.headers["X-Bthwani-Owner-Operation"];
@@ -42,7 +43,7 @@ export function mockDsh(t, bound, handler, operation) {
       events.push(selected);
       return denied ? json({error:"FORBIDDEN"},403) : json({grant,expiresAt:new Date(Date.now()+15000).toISOString()});
     }
-    assert.ok(url.startsWith(operatorOwnerOrigins.dsh+"/v1/"), "unexpected direct destination "+url);
+    assert.ok(url.startsWith(dshDevelopmentBrowserOrigin+"/v1/"), "unexpected direct destination "+url);
     assert.equal(init.credentials,"omit");
     assert.equal(init.headers.Authorization,"Bearer "+grant);
     assert.ok(admitted, "DSH dispatch before Identity grant");

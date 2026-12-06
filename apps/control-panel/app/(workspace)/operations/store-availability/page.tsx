@@ -1,13 +1,13 @@
 "use client";
 
-import { createBrowserStoreAvailability, publicIdInputPattern, type StoreOperationalAvailability } from "@bthwani/dsh";
+import { createBrowserStoreAvailability, dshDevelopmentBrowserOrigin, publicIdInputPattern, type StoreOperationalAvailability } from "@bthwani/dsh";
 import type { BrowserOperatorWorkspaceAccess } from "@bthwani/identity";
+import { identityDevelopmentBrowserOrigin } from "@bthwani/identity";
 import { parseStoreAvailabilityQuery } from "../../../../src/features/operations/store-availability-query";
 import StorePauseForm from "../../../../src/features/operations/store-pause-form";
 import styles from "../../../../src/features/operator-shell/operator-shell.module.css";
 import WorkspaceUnavailable from "../../../../src/features/operator-shell/workspace-unavailable";
 import { OperatorOwnerView } from "../../../../src/features/session/operator-owner-view";
-import { operatorOwnerOrigins } from "../../../../src/features/session/operator-topology";
 
 
 const weekdays = ["الأحد", "الإثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة", "السبت"];
@@ -23,7 +23,7 @@ async function load({
   }
 
   const storeId = parseStoreAvailabilityQuery(await searchParams);
-  const owner = operatorOwnerOrigins.dsh;
+  const owner = dshDevelopmentBrowserOrigin;
   let snapshot: StoreOperationalAvailability | null = null;
   let message = "";
   if (storeId === null) {
@@ -34,7 +34,7 @@ async function load({
       message = "اتصال DSH المعزول غير مهيأ؛ لا يمكن عرض بيانات التشغيل.";
     } else {
       try {
-        snapshot = (await createBrowserStoreAvailability(operatorOwnerOrigins.identity, owner, browserAccess.session).read(storeId, signal)).value;
+        snapshot = (await createBrowserStoreAvailability(identityDevelopmentBrowserOrigin, owner, browserAccess.session).read(storeId, signal)).value;
       } catch {
         message = "رفض المالك قراءة المتجر أو تعذّر الاتصال. لا تُعرض بيانات تشغيل غير مؤكدة.";
       }

@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createBrowserCaptainReview, operatorCaptainStandingFrom } from "@bthwani/dsh";
+import { createBrowserCaptainReview, dshDevelopmentBrowserOrigin, operatorCaptainStandingFrom } from "@bthwani/dsh";
+import { identityDevelopmentBrowserOrigin } from "@bthwani/identity";
 import { captainProfilePath, captainStandingRecovery, submitCaptainStanding } from "./captain-standing-browser.ts";
 
 const actor = "captain-1";
 
 import { mockDsh, session } from "../../../tests/operator-browser-fixture.mjs";
-import { operatorOwnerOrigins } from "../session/operator-topology.ts";
 
 const operator = "operator-1";
 const bound = session(operator);
@@ -21,10 +21,10 @@ const page = (items = [row], nextCursor) => ({ items, ...(nextCursor === undefin
 const receipt = { ...row, status: "APPROVED", version: 2 };
 // Exercise the original SDK with explicit fixture selectors and binding.
 const listFixture = async (status, cursor, session, signal) =>
-  (await createBrowserCaptainReview(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, session)
+  (await createBrowserCaptainReview(identityDevelopmentBrowserOrigin, dshDevelopmentBrowserOrigin, session)
     .list(signal, { status, limit: 20, ...(cursor === undefined ? {} : { cursor }) })).value;
 const detailFixture = async (actor, session, signal) =>
-  (await createBrowserCaptainReview(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, session).detail(signal, actor)).value;
+  (await createBrowserCaptainReview(identityDevelopmentBrowserOrigin, dshDevelopmentBrowserOrigin, session).detail(signal, actor)).value;
 const read = () => listFixture("PENDING", undefined, bound, signal());
 const submit = () => submitCaptainStanding(actor, bound, change, signal());
 
@@ -51,7 +51,7 @@ test("canonical list and detail are bound to the server actor", async t => {
     assert.equal(init.credentials, "omit");
     assert.equal(init.redirect, "error");
     assert.equal(init.cache, "no-store");
-    if (path === operatorOwnerOrigins.dsh + "/v1/operators/captains/captain-1/standing") return reply(row);
+    if (path === dshDevelopmentBrowserOrigin + "/v1/operators/captains/captain-1/standing") return reply(row);
     assert.equal(path, `http://dsh.bthwani.localhost:3212/v1/operators/captains?status=PENDING&limit=20&cursor=${cursor}`);
     return reply(page([]));
   });
@@ -98,7 +98,7 @@ test("canonical projection rejects malformed and foreign fields", () => {
 test("mutation dispatches the exact immutable command and confirms its receipt", async t => {
   const draft = { ...change };
   const fetch = mockDsh(t, bound, async (path, init) => {
-    assert.equal(path, operatorOwnerOrigins.dsh + "/v1/operators/captains/captain-1/standing");
+    assert.equal(path, dshDevelopmentBrowserOrigin + "/v1/operators/captains/captain-1/standing");
     assert.equal(init.method, "PATCH");
     assert.equal(init.headers["Content-Type"], "application/json");
     assert.deepEqual(JSON.parse(init.body), change);

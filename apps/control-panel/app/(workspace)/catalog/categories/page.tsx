@@ -1,15 +1,15 @@
 "use client";
 
-import { type CatalogCategoryPage, type CatalogVerticalPage, createBrowserOperatorCatalog, listPublicCities, listPublicVerticals, type PublicPage, type PublicVertical, publicIdInputPattern } from "@bthwani/dsh";
+import { type CatalogCategoryPage, type CatalogVerticalPage, createBrowserOperatorCatalog, dshDevelopmentBrowserOrigin, listPublicCities, listPublicVerticals, type PublicPage, type PublicVertical, publicIdInputPattern } from "@bthwani/dsh";
 import { captureJsonRecord } from "@bthwani/http-json";
 import type { BrowserOperatorWorkspaceAccess } from "@bthwani/identity";
+import { identityDevelopmentBrowserOrigin } from "@bthwani/identity";
 import { parseCatalogTaxonomyQuery, parsePublicVerticalQuery } from "../../../../src/features/catalog/catalog-route-query";
 import CategoryEditor from "../../../../src/features/catalog/category-editor";
 import VerticalEditor from "../../../../src/features/catalog/vertical-editor";
 import styles from "../../../../src/features/operator-shell/operator-shell.module.css";
 import WorkspaceUnavailable from "../../../../src/features/operator-shell/workspace-unavailable";
 import { OperatorOwnerView } from "../../../../src/features/session/operator-owner-view";
-import { operatorOwnerOrigins } from "../../../../src/features/session/operator-topology";
 
 
 function verticalPageHref(city: string, cursor?: string): string {
@@ -30,8 +30,8 @@ async function load({ searchParams }: Readonly<{
   const params = captureJsonRecord(await searchParams, [], ["vertical", "after", "verticalAfter", "city", "cursor"]);
   const taxonomy = parseCatalogTaxonomyQuery(params);
   if (taxonomy) {
-    const owner = operatorOwnerOrigins.dsh;
-    const catalog = createBrowserOperatorCatalog(operatorOwnerOrigins.identity, owner, browserAccess.session);
+    const owner = dshDevelopmentBrowserOrigin;
+    const catalog = createBrowserOperatorCatalog(identityDevelopmentBrowserOrigin, owner, browserAccess.session);
     let page: CatalogCategoryPage | null = null;
     let directory: CatalogVerticalPage | null = null;
     let error = "";
@@ -68,7 +68,7 @@ async function load({ searchParams }: Readonly<{
     </main>;
   }
   const scope = parsePublicVerticalQuery(params);
-  const owner = operatorOwnerOrigins.dsh;
+  const owner = dshDevelopmentBrowserOrigin;
   let cities: PublicPage<string> | null = null;
   let verticals: PublicPage<PublicVertical> | null = null;
   let error = "";

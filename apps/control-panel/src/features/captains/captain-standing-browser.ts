@@ -1,8 +1,7 @@
 import { type CaptainStandingStatus,
-  createBrowserCaptainReview, DshPublicError, isCaptainStandingActorId, type OperatorCaptainStanding, type OperatorCaptainStandingChange, operatorCaptainStandingChangeFrom } from "@bthwani/dsh";
-import { type BrowserIdentitySession, IdentityClientError, isIdentityActorId } from "@bthwani/identity";
+  createBrowserCaptainReview, DshPublicError, dshDevelopmentBrowserOrigin, isCaptainStandingActorId, type OperatorCaptainStanding, type OperatorCaptainStandingChange, operatorCaptainStandingChangeFrom } from "@bthwani/dsh";
+import { type BrowserIdentitySession, IdentityClientError, identityDevelopmentBrowserOrigin, isIdentityActorId } from "@bthwani/identity";
 import { createPendingCommandRecovery } from "../command-recovery/pending-command.ts";
-import { operatorOwnerOrigins } from "../session/operator-topology.ts";
 
 export function captainStandingRecovery(operatorId: string, actorId: string) {
   if (!isIdentityActorId(operatorId) || !isCaptainStandingActorId(actorId)) throw Error("INVALID_CAPTAIN_RECOVERY_SCOPE");
@@ -28,7 +27,7 @@ type CaptainReviewOutcome =
   | { status: "conflict" | "rejected" | "unknown" };
 export async function submitCaptainStanding(actorId: string, session: BrowserIdentitySession, change: OperatorCaptainStandingChange, signal: AbortSignal): Promise<CaptainReviewOutcome> {
   try {
-    const receipt = await createBrowserCaptainReview(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, session).change(signal, actorId, change);
+    const receipt = await createBrowserCaptainReview(identityDevelopmentBrowserOrigin, dshDevelopmentBrowserOrigin, session).change(signal, actorId, change);
     return signal.aborted ? { status: "unknown" } : { status: "confirmed", standing: receipt.value };
   }
   catch (error) {

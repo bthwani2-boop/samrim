@@ -1,8 +1,7 @@
-import { type BrowserIdentitySession, type BrowserOperatorWorkspaceAccess, createBrowserIdentitySession, IdentityClientError } from "@bthwani/identity";
+import { type BrowserIdentitySession, type BrowserOperatorWorkspaceAccess, createBrowserIdentitySession, IdentityClientError, identityDevelopmentBrowserOrigin } from "@bthwani/identity";
 
-import { operatorOwnerOrigins } from "./operator-topology.ts";
 
-export const operatorIdentity = createBrowserIdentitySession(operatorOwnerOrigins.identity, "operator");
+export const operatorIdentity = createBrowserIdentitySession(identityDevelopmentBrowserOrigin, "operator");
 
 export async function readOperatorBrowserAccess(signal: AbortSignal, expected?: BrowserIdentitySession): Promise<BrowserOperatorWorkspaceAccess | null> {
   const state = await operatorIdentity.renew(signal, expected);

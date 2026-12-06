@@ -1,9 +1,8 @@
-import { type CatalogCategoryChange, type CatalogCategoryReceipt, type CatalogVerticalChange, type CatalogVerticalReceipt, createBrowserOperatorCatalog, DshPublicError, isPublicId, prepareCatalogCategoryChange, prepareCatalogVerticalChange } from "@bthwani/dsh";
+import { type CatalogCategoryChange, type CatalogCategoryReceipt, type CatalogVerticalChange, type CatalogVerticalReceipt, createBrowserOperatorCatalog, DshPublicError, dshDevelopmentBrowserOrigin, isPublicId, prepareCatalogCategoryChange, prepareCatalogVerticalChange } from "@bthwani/dsh";
 import { captureJsonRecord } from "@bthwani/http-json";
-import { type BrowserIdentitySession, IdentityClientError, isIdentityActorId } from "@bthwani/identity";
+import { type BrowserIdentitySession, IdentityClientError, identityDevelopmentBrowserOrigin, isIdentityActorId } from "@bthwani/identity";
 import { useEffect, useRef, useState } from "react";
 import { createPendingCommandRecovery } from "../command-recovery/pending-command.ts";
-import { operatorOwnerOrigins } from "../session/operator-topology.ts";
 
 type CatalogResource = "category" | "vertical";
 type Attempt<C> = Readonly<{ id: string; change: Readonly<C> }>;
@@ -62,14 +61,14 @@ function catalogCommands<C, R>(resource: CatalogResource, actor: string, key: st
 export function categoryCommands(session: BrowserIdentitySession, vertical: string) {
   if (!isPublicId(vertical)) throw new Error("INVALID_CATALOG_SCOPE");
   const actor = session.actorId;
-  const execute = createBrowserOperatorCatalog(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, session);
+  const execute = createBrowserOperatorCatalog(identityDevelopmentBrowserOrigin, dshDevelopmentBrowserOrigin, session);
   return catalogCommands<CatalogCategoryChange, CatalogCategoryReceipt>("category", actor,
     "bthwani:catalog-category:pending:" + JSON.stringify([actor, vertical]),
     prepareCatalogCategoryChange, (id, change, signal) => execute.changeCategory(signal, vertical, id, change));
 }
 export function verticalCommands(session: BrowserIdentitySession) {
   const actor = session.actorId;
-  const execute = createBrowserOperatorCatalog(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, session);
+  const execute = createBrowserOperatorCatalog(identityDevelopmentBrowserOrigin, dshDevelopmentBrowserOrigin, session);
   return catalogCommands<CatalogVerticalChange, CatalogVerticalReceipt>("vertical", actor,
     "bthwani:catalog-vertical:pending:" + JSON.stringify([actor]),
     prepareCatalogVerticalChange, (id, change, signal) => execute.changeVertical(signal, id, change));

@@ -1,12 +1,12 @@
 "use client";
 
 
-import { type CityDeliveryPolicy, type CityDeliveryPolicyChange, type CityDeliveryPolicyPreview, type CityDeliveryPolicyState, createBrowserOperatorPolicies, isCityDeliveryPolicyChange, isCityDeliveryPolicyPreviewInput } from "@bthwani/dsh";
+import { type CityDeliveryPolicy, type CityDeliveryPolicyChange, type CityDeliveryPolicyPreview, type CityDeliveryPolicyState, createBrowserOperatorPolicies, dshDevelopmentBrowserOrigin, isCityDeliveryPolicyChange, isCityDeliveryPolicyPreviewInput } from "@bthwani/dsh";
 import type { BrowserIdentitySession } from "@bthwani/identity";
+import { identityDevelopmentBrowserOrigin } from "@bthwani/identity";
 import { Alert, Button, Input, InputNumber, Space, Typography } from "antd";
 import { useLayoutEffect, useRef, useState } from "react";
 import { storeCommandRefusal } from "../command-recovery/store-command-refusal.ts";
-import { operatorOwnerOrigins } from "../session/operator-topology.ts";
 import { deliveryPolicyRecovery } from "./delivery-policy-command.ts";
 import { policyLifetime, reconcilePolicyReceipt } from "./policy-reconciliation.ts";
 
@@ -66,7 +66,7 @@ export default function DeliveryPolicyPreview({ policy, session, disabled, onDen
     const signal = policyLifetime(controller.signal);
     setBusy(true); setResult(null); setError("");
     try {
-      const { value } = await createBrowserOperatorPolicies(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, session).previewDelivery(policy.cityId, input, signal);
+      const { value } = await createBrowserOperatorPolicies(identityDevelopmentBrowserOrigin, dshDevelopmentBrowserOrigin, session).previewDelivery(policy.cityId, input, signal);
       if (controller.signal.aborted || active.current !== controller) return;
       signal.throwIfAborted();
       setResult(value);
@@ -96,7 +96,7 @@ export default function DeliveryPolicyPreview({ policy, session, disabled, onDen
     const signal = policyLifetime(controller.signal);
     setPending(candidate); onLockChange(true); setBusy(true); setError("");
     try {
-      const owner = createBrowserOperatorPolicies(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, session);
+      const owner = createBrowserOperatorPolicies(identityDevelopmentBrowserOrigin, dshDevelopmentBrowserOrigin, session);
       const outcome = await reconcilePolicyReceipt<CityDeliveryPolicy>(signal,
         async () => (await owner.replaceDelivery(policy.cityId, candidate, signal)).value,
         async () => {

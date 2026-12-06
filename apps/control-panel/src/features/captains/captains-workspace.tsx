@@ -1,12 +1,12 @@
 "use client";
 
 
-import { captainStandingStatuses, createBrowserCaptainReview, type OperatorCaptainStandingPage as Page, type OperatorCaptainStanding as Standing, type CaptainStandingStatus as Status } from "@bthwani/dsh";
+import { captainStandingStatuses, createBrowserCaptainReview, dshDevelopmentBrowserOrigin, type OperatorCaptainStandingPage as Page, type OperatorCaptainStanding as Standing, type CaptainStandingStatus as Status } from "@bthwani/dsh";
 import type { BrowserIdentitySession } from "@bthwani/identity";
+import { identityDevelopmentBrowserOrigin } from "@bthwani/identity";
 import { Alert, Button, Card, Flex, Input, Radio, Space, Table, Tag, Typography } from "antd";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { operatorOwnerOrigins } from "../session/operator-topology";
 import { captainProfilePath, captainStatusLabels as labels } from "./captain-standing-browser";
 
 const statuses = captainStandingStatuses.map(value => ({ value, label: labels[value] }));
@@ -59,7 +59,7 @@ export default function CaptainsWorkspace({ session, title = "الكباتن" }:
     invalidate();
     const controller = new AbortController();
     listAbort.current = controller;
-    const owner = createBrowserCaptainReview(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, session);
+    const owner = createBrowserCaptainReview(identityDevelopmentBrowserOrigin, dshDevelopmentBrowserOrigin, session);
     void Promise.resolve().then(() => owner.list(controller.signal, { status, limit: 20, ...(cursor ? { cursor } : {}) }))
       .then(({ value }) => {
         if (controller.signal.aborted) return;
@@ -85,7 +85,7 @@ export default function CaptainsWorkspace({ session, title = "الكباتن" }:
     setError("");
     try {
       const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]);
-      const { value } = await createBrowserCaptainReview(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, session).detail(signal, actorId);
+      const { value } = await createBrowserCaptainReview(identityDevelopmentBrowserOrigin, dshDevelopmentBrowserOrigin, session).detail(signal, actorId);
       if (!controller.signal.aborted && activePage.current === page) setSelected(value);
     } catch (reason) {
       if (!controller.signal.aborted && activePage.current === page) {

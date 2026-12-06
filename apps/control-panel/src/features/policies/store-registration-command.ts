@@ -1,9 +1,8 @@
-import { createBrowserOperatorPolicies, isDshInt64VersionCursor, isPublicId, type OperatorStoreRegistrationChange, type OperatorStoreRegistrationPolicy, type OperatorStoreRegistrationPolicyHistoryPage, prepareOperatorStoreRegistrationChange, type StoreRegistrationRelation } from "@bthwani/dsh";
+import { createBrowserOperatorPolicies, dshDevelopmentBrowserOrigin, isDshInt64VersionCursor, isPublicId, type OperatorStoreRegistrationChange, type OperatorStoreRegistrationPolicy, type OperatorStoreRegistrationPolicyHistoryPage, prepareOperatorStoreRegistrationChange, type StoreRegistrationRelation } from "@bthwani/dsh";
 import { captureJsonRecord } from "@bthwani/http-json";
 import type { BrowserIdentitySession } from "@bthwani/identity";
-import { isIdentityActorId } from "@bthwani/identity";
+import { identityDevelopmentBrowserOrigin, isIdentityActorId } from "@bthwani/identity";
 import { createPendingCommandRecovery } from "../command-recovery/pending-command.ts";
-import { operatorOwnerOrigins } from "../session/operator-topology.ts";
 import { policyLifetime, reconcilePolicyReceipt } from "./policy-reconciliation.ts";
 
 export type RegistrationPolicyResult =
@@ -40,7 +39,7 @@ export async function readStoreRegistrationPolicy(
 ): Promise<OperatorStoreRegistrationPolicy> {
   assertScope(cityId, relation, session.actorId);
   const lifetime = policyLifetime(signal);
-  const result = await createBrowserOperatorPolicies(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, session).registration(cityId, relation, lifetime);
+  const result = await createBrowserOperatorPolicies(identityDevelopmentBrowserOrigin, dshDevelopmentBrowserOrigin, session).registration(cityId, relation, lifetime);
   if (lifetime.aborted) throw new Error("DSH policy owner response stale");
   return result.value;
 }
@@ -61,7 +60,7 @@ export async function readRegistrationHistory(
   if (beforeVersion !== undefined && !isDshInt64VersionCursor(beforeVersion)) throw new Error("Invalid DSH history scope");
   assertScope(cityId, relation, session.actorId);
   const lifetime = policyLifetime(signal);
-  const result = await createBrowserOperatorPolicies(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, session).registrationHistory(cityId, relation, lifetime, historyLimit, beforeVersion);
+  const result = await createBrowserOperatorPolicies(identityDevelopmentBrowserOrigin, dshDevelopmentBrowserOrigin, session).registrationHistory(cityId, relation, lifetime, historyLimit, beforeVersion);
   if (lifetime.aborted) throw new Error("DSH policy history stale");
   return result.value;
 }
@@ -78,7 +77,7 @@ export async function reconcileRegistrationPolicy(
     submitted = prepareOperatorStoreRegistrationChange(change);
   } catch { return { status: "rejected" }; }
   try {
-    const owner = createBrowserOperatorPolicies(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, session);
+    const owner = createBrowserOperatorPolicies(identityDevelopmentBrowserOrigin, dshDevelopmentBrowserOrigin, session);
     const result = await reconcilePolicyReceipt(lifetime,
       async () => (await owner.replaceRegistration(cityId, relation, submitted, lifetime)).value,
       async () => (await owner.registration(cityId, relation, lifetime)).value);

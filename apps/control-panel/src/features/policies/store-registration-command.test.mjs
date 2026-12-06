@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createBrowserOperatorPolicies, isOperatorStoreRegistrationPolicy, matchesOperatorStoreRegistrationChange } from "@bthwani/dsh";
+import { createBrowserOperatorPolicies, dshDevelopmentBrowserOrigin, isOperatorStoreRegistrationPolicy, matchesOperatorStoreRegistrationChange } from "@bthwani/dsh";
+import { identityDevelopmentBrowserOrigin } from "@bthwani/identity";
 import { mockDsh, session } from "../../../tests/operator-browser-fixture.mjs";
-import { operatorOwnerOrigins } from "../session/operator-topology.ts";
 import { readRegistrationHistory, readRegistrationOverview, readStoreRegistrationPolicy, reconcileRegistrationPolicy,
 } from "./store-registration-command.ts";
 
-const endpoint = operatorOwnerOrigins.dsh + "/v1/operators/cities/sanaa/store-registration-policy/MARKETPLACE";
+const endpoint = dshDevelopmentBrowserOrigin + "/v1/operators/cities/sanaa/store-registration-policy/MARKETPLACE";
 const city = "sanaa", relation = "MARKETPLACE", actor = "operator-a";
 const bound = session(actor);
 const change = { operationId: "policy-test-001", expectedVersion: 0, enabled: true,
@@ -244,18 +244,18 @@ test("one policy transport rejects malformed scope, nonprivate and oversized fai
   let response=reply(policy);
   const calls=mockDsh(t, bound, async()=>response);
   for(const [badCity,badRelation] of [["a/b","DIRECT"],["a".repeat(65),"DIRECT"],["sanaa","OTHER"]]){
-    await assert.rejects(async()=>createBrowserOperatorPolicies(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, bound).registration(badCity,badRelation,policyLifetime()),{status:400})
+    await assert.rejects(async()=>createBrowserOperatorPolicies(identityDevelopmentBrowserOrigin, dshDevelopmentBrowserOrigin, bound).registration(badCity,badRelation,policyLifetime()),{status:400})
   }
   assert.equal(calls.mock.callCount(),0);
   for(const [status,code] of [[400,"INVALID_STORE_REGISTRATION"],[401,"UNAUTHENTICATED"],[403,"STORE_OPERATION_FORBIDDEN"],[409,"OPERATIONAL_POLICY_VERSION_CONFLICT"]]){
     response=reply({code},status);
-    await assert.rejects(()=>createBrowserOperatorPolicies(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, bound).replaceRegistration(city,relation,change,policyLifetime()),{status,code});
+    await assert.rejects(()=>createBrowserOperatorPolicies(identityDevelopmentBrowserOrigin, dshDevelopmentBrowserOrigin, bound).replaceRegistration(city,relation,change,policyLifetime()),{status,code});
   }
   for(const bad of [reply(null,409),reply({code:"WRONG"},409),reply({code:"OPERATIONAL_POLICY_VERSION_CONFLICT",extra:true},409),
     reply({code:"OPERATIONAL_POLICY_VERSION_CONFLICT",text:"x".repeat(4096)},409),Response.json({code:"STORE_OPERATION_FORBIDDEN"},{status:403}),
     reply({code:"DSH_OWNER_UNAVAILABLE"},503),reply(policy,201)]){
     response=bad;
-    await assert.rejects(createBrowserOperatorPolicies(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, bound).replaceRegistration(city,relation,change,policyLifetime()),/OPERATION_RESULT_UNKNOWN|OWNER_RESPONSE_INVALID|OWNER_NETWORK_UNAVAILABLE|AbortError|aborted|response invalid/);
+    await assert.rejects(createBrowserOperatorPolicies(identityDevelopmentBrowserOrigin, dshDevelopmentBrowserOrigin, bound).replaceRegistration(city,relation,change,policyLifetime()),/OPERATION_RESULT_UNKNOWN|OWNER_RESPONSE_INVALID|OWNER_NETWORK_UNAVAILABLE|AbortError|aborted|response invalid/);
   }
 });
 test("policy transport cancels a stalled body and refuses late or pre-abandoned responses",async t=>{
@@ -264,10 +264,10 @@ test("policy transport cancels a stalled body and refuses late or pre-abandoned 
   let cancelled=0;
   let resolveFetch;
   const calls=mockDsh(t, bound, ()=>new Promise(resolve=>{resolveFetch=resolve}));
-  await assert.rejects(createBrowserOperatorPolicies(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, bound).registration(city,relation,policyLifetime(pre.signal)),/OPERATION_RESULT_UNKNOWN|OWNER_RESPONSE_INVALID|OWNER_NETWORK_UNAVAILABLE|AbortError|aborted|response invalid/);
+  await assert.rejects(createBrowserOperatorPolicies(identityDevelopmentBrowserOrigin, dshDevelopmentBrowserOrigin, bound).registration(city,relation,policyLifetime(pre.signal)),/OPERATION_RESULT_UNKNOWN|OWNER_RESPONSE_INVALID|OWNER_NETWORK_UNAVAILABLE|AbortError|aborted|response invalid/);
   assert.equal(calls.mock.callCount(),0);
   const late=new AbortController();
-  const lateReply=createBrowserOperatorPolicies(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, bound).registration(city,relation,policyLifetime(late.signal));
+  const lateReply=createBrowserOperatorPolicies(identityDevelopmentBrowserOrigin, dshDevelopmentBrowserOrigin, bound).registration(city,relation,policyLifetime(late.signal));
   while(!resolveFetch) await new Promise(resolve=>setImmediate(resolve));
   late.abort();
   await assert.rejects(lateReply,/OPERATION_RESULT_UNKNOWN|OWNER_RESPONSE_INVALID|OWNER_NETWORK_UNAVAILABLE|AbortError|aborted|response invalid/);
@@ -279,7 +279,7 @@ test("policy transport cancels a stalled body and refuses late or pre-abandoned 
   const body=new ReadableStream({cancel(){cancelled++;}});
   calls.mock.mockImplementation(async()=>new Response(body,{headers:{"Content-Type":"application/json","Cache-Control":"no-store"}}));
   const interrupted=new AbortController();
-  const read=createBrowserOperatorPolicies(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, bound).registration(city,relation,policyLifetime(interrupted.signal));
+  const read=createBrowserOperatorPolicies(identityDevelopmentBrowserOrigin, dshDevelopmentBrowserOrigin, bound).registration(city,relation,policyLifetime(interrupted.signal));
   while(!body.locked) await new Promise(resolve=>setImmediate(resolve));
   assert.equal(body.locked,true);
   interrupted.abort();
@@ -305,7 +305,7 @@ test("the shared policy deadline bounds even a fetch that ignores abort",async t
   t.mock.timers.enable({apis:["setTimeout"]});
   let signal;
   mockDsh(t, bound, (_url,init)=>{signal=init.signal;return new Promise(()=>{});});
-  const pending=createBrowserOperatorPolicies(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, bound).registration(city,relation,policyLifetime());
+  const pending=createBrowserOperatorPolicies(identityDevelopmentBrowserOrigin, dshDevelopmentBrowserOrigin, bound).registration(city,relation,policyLifetime());
   const refused=assert.rejects(pending,/OPERATION_RESULT_UNKNOWN|OWNER_RESPONSE_INVALID|OWNER_NETWORK_UNAVAILABLE|AbortError|aborted|response invalid/);
   while(!signal) await new Promise(resolve=>setImmediate(resolve));
   t.mock.timers.tick(10000);
@@ -331,7 +331,7 @@ test("policy overview reports independent DSH relation reads and no implicit adm
   });
   const overview = await readRegistrationOverview("sanaa", bound);
   assert.deepEqual(seen.sort(), [
-    operatorOwnerOrigins.dsh + "/v1/operators/cities/sanaa/store-registration-policy/DIRECT",
+    dshDevelopmentBrowserOrigin + "/v1/operators/cities/sanaa/store-registration-policy/DIRECT",
     endpoint,
   ]);
   assert.equal(overview.DIRECT.status, "current");
@@ -375,7 +375,7 @@ test("Operator policy audit pages bind the request to current city and relation"
 });
 
 test("Operator policy audit reader refuses bad cursors, mismatched pages and denied access", async t => {
-  const endpoint = operatorOwnerOrigins.dsh + "/v1/operators/cities/sanaa/store-registration-policy/DIRECT";
+  const endpoint = dshDevelopmentBrowserOrigin + "/v1/operators/cities/sanaa/store-registration-policy/DIRECT";
   const fetch = mockDsh(t, bound, async url => {
     assert.equal(url, `${endpoint}/history?limit=10&beforeVersion=2`);
     return reply({ cityId: "sanaa", relation: "DIRECT", entries: [{
@@ -453,7 +453,7 @@ test("policy owner admits only unambiguous private response documents", async t 
     response = new Response(body, { status, headers: {
       "Cache-Control": "no-store", "Content-Type": "application/json", ...extra,
     } });
-    const execute = () => status === 409 ? createBrowserOperatorPolicies(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, bound).replaceRegistration(city,relation,change,policyLifetime()) : createBrowserOperatorPolicies(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, bound).registration(city,relation,policyLifetime());
+    const execute = () => status === 409 ? createBrowserOperatorPolicies(identityDevelopmentBrowserOrigin, dshDevelopmentBrowserOrigin, bound).replaceRegistration(city,relation,change,policyLifetime()) : createBrowserOperatorPolicies(identityDevelopmentBrowserOrigin, dshDevelopmentBrowserOrigin, bound).registration(city,relation,policyLifetime());
     if (valid && status === 409) await assert.rejects(execute,{status:409,code:"OPERATIONAL_POLICY_VERSION_CONFLICT"});
     else if (valid) assert.deepEqual((await execute()).value, policy);
     else await assert.rejects(execute(), /OPERATION_RESULT_UNKNOWN|OWNER_RESPONSE_INVALID|OWNER_NETWORK_UNAVAILABLE|AbortError|aborted|response invalid/, body);

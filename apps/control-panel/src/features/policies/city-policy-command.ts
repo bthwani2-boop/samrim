@@ -1,9 +1,8 @@
-import { type CityStoreOperationalPolicy, type CityStoreOperationalPolicyChange, type CityStoreOperationalPolicyHistoryPage, createBrowserOperatorPolicies, isDshSafeVersionCursor, isPublicId, prepareCityStoreOperationalPolicyChange } from "@bthwani/dsh";
+import { type CityStoreOperationalPolicy, type CityStoreOperationalPolicyChange, type CityStoreOperationalPolicyHistoryPage, createBrowserOperatorPolicies, dshDevelopmentBrowserOrigin, isDshSafeVersionCursor, isPublicId, prepareCityStoreOperationalPolicyChange } from "@bthwani/dsh";
 import { captureJsonRecord } from "@bthwani/http-json";
 import type { BrowserIdentitySession } from "@bthwani/identity";
-import { isIdentityActorId } from "@bthwani/identity";
+import { identityDevelopmentBrowserOrigin, isIdentityActorId } from "@bthwani/identity";
 import { createPendingCommandRecovery } from "../command-recovery/pending-command.ts";
-import { operatorOwnerOrigins } from "../session/operator-topology.ts";
 import { policyLifetime, reconcilePolicyReceipt } from "./policy-reconciliation.ts";
 
 type CommandResult =
@@ -40,7 +39,7 @@ export async function reconcileCityPolicy(
   try { submitted = prepareCityStoreOperationalPolicyChange(change); }
   catch { return { status: "rejected" }; }
   try {
-    const owner = createBrowserOperatorPolicies(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, session);
+    const owner = createBrowserOperatorPolicies(identityDevelopmentBrowserOrigin, dshDevelopmentBrowserOrigin, session);
     const result = await reconcilePolicyReceipt(lifetime,
       async () => (await owner.replaceOperational(city, submitted, lifetime)).value,
       async () => {
@@ -57,7 +56,7 @@ export async function readCityPolicyHistory(
     throw new Error("INVALID_HISTORY_SCOPE");
   }
   const lifetime = policyLifetime(signal);
-  const { value } = await createBrowserOperatorPolicies(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, session).operationalHistory(city, lifetime, 10, beforeVersion);
+  const { value } = await createBrowserOperatorPolicies(identityDevelopmentBrowserOrigin, dshDevelopmentBrowserOrigin, session).operationalHistory(city, lifetime, 10, beforeVersion);
   if (lifetime.aborted) throw new Error("HISTORY_UNAVAILABLE");
   return value;
 }

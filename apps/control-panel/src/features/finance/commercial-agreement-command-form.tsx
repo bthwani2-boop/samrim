@@ -1,9 +1,9 @@
 "use client";
 import type { BrowserIdentitySession } from "@bthwani/identity";
-import { claimAgreementRecovery, createBrowserFinanceAgreement, WltDecisionError, WltProposalError } from "@bthwani/wlt";
+import { identityDevelopmentBrowserOrigin } from "@bthwani/identity";
+import { claimAgreementRecovery, createBrowserFinanceAgreement, WltDecisionError, WltProposalError, wltDevelopmentBrowserOrigin } from "@bthwani/wlt";
 import { Alert, Button } from "antd";
 import { type FormEvent, useEffect, useId, useRef, useState } from "react";
-import { operatorOwnerOrigins } from "../session/operator-topology";
 import { type AgreementCommandScope, agreementFingerprintInputs, prepareAgreementCommand } from "./commercial-agreement-command-input";
 
 async function agreementDigest(value: string): Promise<string> {
@@ -48,7 +48,7 @@ export default function CommercialAgreementCommandForm({ session, ...scope }: Ag
           async record => { window.localStorage.setItem(key, record); }, admitted);
         if (recovery.outcome !== "CONFIRMED" || !admitted()) return "uncertain";
         const { operationId } = recovery;
-        const owner = createBrowserFinanceAgreement(operatorOwnerOrigins.identity, operatorOwnerOrigins.wlt, session);
+        const owner = createBrowserFinanceAgreement(identityDevelopmentBrowserOrigin, wltDevelopmentBrowserOrigin, session);
         const command = { ...preview, operationId };
         try {
           if ("decision" in command) await owner.decide(scope.storeId, command, signal, admitted);

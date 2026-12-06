@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { identityDevelopmentBrowserOrigin } from "@bthwani/identity";
 import { browserLocation, currentSession, json, replacementFamilyId, session } from "../../../tests/operator-browser-fixture.mjs";
 import { notifyOperatorSessionChanged } from "./operator-browser-session.ts";
-import { operatorOwnerOrigins } from "./operator-topology.ts";
 import { observeOperatorWorkspace, sameOperatorWorkspaceAccess } from "./operator-workspace-lifecycle.ts";
 
 const principal = (bound = session(), grants = ["finance"], originalOperator = false) => ({bound, grants, originalOperator});
@@ -25,14 +25,14 @@ function harness(t, initial = "hidden") {
     assert.equal(init.credentials, "include");
     assert.equal(init.method, "GET");
     assert.ok((await navigator.locks.query()).held.some(lock => lock.name === "bthwani.operator.session"));
-    if (url === operatorOwnerOrigins.identity + "/v1/browser/sessions/current") {
+    if (url === identityDevelopmentBrowserOrigin + "/v1/browser/sessions/current") {
       calls++;
       if (offline) return json({error:"OWNER_UNAVAILABLE"},503);
       const captured = current;
       if (blocked) { const gate = blocked; blocked = null; await gate.promise; }
       return json(captured ? currentSession(captured.bound) : {enabled:true,session:null,familyId:null,renewalRequired:false});
     }
-    assert.equal(url, operatorOwnerOrigins.identity + "/v1/browser/operators/me/access");
+    assert.equal(url, identityDevelopmentBrowserOrigin + "/v1/browser/operators/me/access");
     accessCalls++;
     if (denial) return json({error:"UNAUTHORIZED"},401);
     if (onAccess) { const effect = onAccess; onAccess = null; effect(); }

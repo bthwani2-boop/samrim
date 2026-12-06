@@ -1,12 +1,11 @@
 "use client";
 
-import { getPublicStore, listMarketplaceOffers, listPublicCities, listPublicOffers, listPublicVerticals, type MarketplaceOffer, type PublicOffer, type PublicPage, type PublicStore, type PublicVertical, publicIdInputPattern, publicSearchInputPattern } from "@bthwani/dsh";
+import { dshDevelopmentBrowserOrigin, getPublicStore, listMarketplaceOffers, listPublicCities, listPublicOffers, listPublicVerticals, type MarketplaceOffer, type PublicOffer, type PublicPage, type PublicStore, type PublicVertical, publicIdInputPattern, publicSearchInputPattern } from "@bthwani/dsh";
 import type { BrowserOperatorWorkspaceAccess } from "@bthwani/identity";
 import styles from "../operator-shell/operator-shell.module.css";
 import WorkspaceUnavailable from "../operator-shell/workspace-unavailable";
 import { publicSearchInputTitle } from "../route-admission/query";
 import { OperatorOwnerView } from "../session/operator-owner-view";
-import { operatorOwnerOrigins } from "../session/operator-topology";
 import PublicMarketOverview from "../workspace/public-market-overview";
 import { marketplaceOfferHref, parsePublicCatalogQuery, publishedOfferHref } from "./catalog-route-query";
 import catalogStyles from "./published-offers.module.css";
@@ -26,7 +25,7 @@ async function load({ searchParams, pathname = "/catalog" }: Readonly<{
   const marketplace = selection.kind === "marketplace";
   const scope = selection.kind === "offers" ? selection.scope : null;
   const marketScope = marketplace ? selection.scope : null;
-  const owner = operatorOwnerOrigins.dsh;
+  const owner = dshDevelopmentBrowserOrigin;
   let store: PublicStore | null = null;
   let offers: PublicPage<PublicOffer> | null = null;
   let marketOffers: PublicPage<MarketplaceOffer> | null = null;

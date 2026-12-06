@@ -1,13 +1,13 @@
 "use client";
 
 
-import { type CityDeliveryPolicyState, type CityStoreOperationalPolicy, type CityStoreOperationalPolicyChange, createBrowserOperatorPolicies, isPublicId, prepareCityStoreOperationalPolicyChange } from "@bthwani/dsh";
+import { type CityDeliveryPolicyState, type CityStoreOperationalPolicy, type CityStoreOperationalPolicyChange, createBrowserOperatorPolicies, dshDevelopmentBrowserOrigin, isPublicId, prepareCityStoreOperationalPolicyChange } from "@bthwani/dsh";
 import type { BrowserIdentitySession } from "@bthwani/identity";
+import { identityDevelopmentBrowserOrigin } from "@bthwani/identity";
 import { Alert, Button, Card, Checkbox, Form, Input, InputNumber, Select, Space } from "antd";
 import Link from "next/link";
 import { useLayoutEffect, useRef, useState } from "react";
 import { storeCommandRefusal } from "../command-recovery/store-command-refusal.ts";
-import { operatorOwnerOrigins } from "../session/operator-topology.ts";
 import { cityPolicyRecovery, type PendingCityPolicy, reconcileCityPolicy } from "./city-policy-command";
 import CityPolicyHistory from "./city-policy-history";
 import DeliveryPolicyPreview from "./delivery-policy-preview";
@@ -112,7 +112,7 @@ export default function PoliciesWorkspace({ session, directory }: Readonly<{
     setAdmission(null);
     setDelivery(null);
     try {
-      const owner = createBrowserOperatorPolicies(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, session);
+      const owner = createBrowserOperatorPolicies(identityDevelopmentBrowserOrigin, dshDevelopmentBrowserOrigin, session);
       const [response, overview, radius] = await Promise.allSettled([
         owner.operational(city, controller.signal),
         pending ? Promise.resolve(null) : readRegistrationOverview(city, session, controller.signal),

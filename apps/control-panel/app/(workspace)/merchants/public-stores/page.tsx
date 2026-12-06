@@ -1,12 +1,11 @@
 "use client";
 
-import { listPublicStores, listPublicVerticals, type PublicPage, type PublicStore, type PublicVertical, publicIdInputPattern, publicSearchInputPattern } from "@bthwani/dsh";
+import { dshDevelopmentBrowserOrigin, listPublicStores, listPublicVerticals, type PublicPage, type PublicStore, type PublicVertical, publicIdInputPattern, publicSearchInputPattern } from "@bthwani/dsh";
 import type { BrowserOperatorWorkspaceAccess } from "@bthwani/identity";
 import styles from "../../../../src/features/operator-shell/operator-shell.module.css";
 import WorkspaceUnavailable from "../../../../src/features/operator-shell/workspace-unavailable";
 import { publicSearchInputTitle } from "../../../../src/features/route-admission/query";
 import { OperatorOwnerView } from "../../../../src/features/session/operator-owner-view";
-import { operatorOwnerOrigins } from "../../../../src/features/session/operator-topology";
 import { parsePublicStoreBrowse, publicStoreDetailHref, publicStorePageHref } from "../../../../src/features/stores/public-store-query";
 
 
@@ -27,7 +26,7 @@ async function load({
   }
 
   const scope = parsePublicStoreBrowse(await searchParams);
-  const owner = operatorOwnerOrigins.dsh;
+  const owner = dshDevelopmentBrowserOrigin;
   let page: PublicPage<PublicStore> | null = null;
   let verticals: PublicPage<PublicVertical> | null = null;
   let error = "";

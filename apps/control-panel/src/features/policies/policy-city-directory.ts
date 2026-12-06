@@ -1,5 +1,4 @@
-import { listPublicCities } from "@bthwani/dsh";
-import { operatorOwnerOrigins } from "../session/operator-topology.ts";
+import { dshDevelopmentBrowserOrigin, listPublicCities } from "@bthwani/dsh";
 
 export type PolicyCityDirectory = Readonly<{
   cities: readonly { value: string; label: string }[];
@@ -13,7 +12,7 @@ const pageBudget = 10;
 // A directory is published only after a complete, live, single-revision read.
 export async function loadPolicyCities(caller?: AbortSignal): Promise<PolicyCityDirectory> {
   const unavailable: PolicyCityDirectory = { cities: [], status: "unavailable" };
-  const origin = operatorOwnerOrigins.dsh;
+  const origin = dshDevelopmentBrowserOrigin;
   if (!origin) return unavailable;
 
   const signal = AbortSignal.any([AbortSignal.timeout(5000), ...(caller ? [caller] : [])]);

@@ -1,11 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { isCityStoreOperationalPolicy } from "@bthwani/dsh";
+import { dshDevelopmentBrowserOrigin, isCityStoreOperationalPolicy } from "@bthwani/dsh";
 import { mockDsh, session } from "../../../tests/operator-browser-fixture.mjs";
-import { operatorOwnerOrigins } from "../session/operator-topology.ts";
 import { readCityPolicyHistory, reconcileCityPolicy } from "./city-policy-command.ts";
 
-const endpoint = operatorOwnerOrigins.dsh + "/v1/operators/cities/sanaa/store-availability-policy";
+const endpoint = dshDevelopmentBrowserOrigin + "/v1/operators/cities/sanaa/store-availability-policy";
 const privateReply = (body, init = {}) => Response.json(body, {
   ...init, headers: { "Cache-Control": "no-store", ...init.headers },
 });

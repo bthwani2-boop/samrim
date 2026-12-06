@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { dshDevelopmentBrowserOrigin } from "@bthwani/dsh";
 import { mockDsh, session } from "../../../tests/operator-browser-fixture.mjs";
-import { operatorOwnerOrigins } from "../session/operator-topology.ts";
 import { categoryCommands, verticalCommands } from "./catalog-command.ts";
 
 const actor = "operator-a";
@@ -32,7 +32,7 @@ test("only a matching owner receipt confirms a category attempt", async t => {
   let calls = 0;
   mockDsh(t, bound, async (url, options) => {
     calls++;
-    assert.equal(url, operatorOwnerOrigins.dsh + "/v1/operators/verticals/food/categories/root");
+    assert.equal(url, dshDevelopmentBrowserOrigin + "/v1/operators/verticals/food/categories/root");
     assert.equal(options.method, "PUT");
     assert.equal(options.credentials, "omit");
     assert.deepEqual(JSON.parse(options.body), attempt.change);
@@ -64,7 +64,7 @@ test("vertical recovery retains the exact command independently of category scop
   const receipt={actorId:actor,operationId:input.change.operationId,vertical:{id:"food",active:false,version:2},replay:true};
   let response=receipt;
   const fetch=mockDsh(t, bound, async(url,opts)=>{
-    assert.equal(url,operatorOwnerOrigins.dsh + "/v1/operators/verticals/food");
+    assert.equal(url,dshDevelopmentBrowserOrigin + "/v1/operators/verticals/food");
     assert.deepEqual(JSON.parse(opts.body),input.change);
     return new Response(JSON.stringify(response),{headers:{"content-type":"application/json","cache-control":"no-store"}});
   });

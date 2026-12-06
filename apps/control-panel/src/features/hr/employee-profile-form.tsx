@@ -1,9 +1,8 @@
 "use client";
-import { createBrowserEmployees, DshPublicError, type EmployeeProfileChange, type EmployeeRecord, normalizeEmployeeProfileChange } from "@bthwani/dsh";
-import { type BrowserIdentitySession, isIdentityPermissionDenied, isIdentitySessionContextLost } from "@bthwani/identity";
+import { createBrowserEmployees, DshPublicError, dshDevelopmentBrowserOrigin, type EmployeeProfileChange, type EmployeeRecord, normalizeEmployeeProfileChange } from "@bthwani/dsh";
+import { type BrowserIdentitySession, identityDevelopmentBrowserOrigin, isIdentityPermissionDenied, isIdentitySessionContextLost } from "@bthwani/identity";
 import { type FormEvent, useLayoutEffect, useRef, useState } from "react";
 import { useOperatorSession } from "../session/operator-session-context";
-import { operatorOwnerOrigins } from "../session/operator-topology";
 import styles from "./employees.module.css";
 
 type ProfileCorrectionOutcome = "confirmed" | "denied" | "conflict" | "invalid" | "unknown";
@@ -63,7 +62,7 @@ export default function EmployeeProfileForm({ employee, session }: Readonly<{ em
     const current = () => !signal.aborted && performance.now() < deadline;
     let result: ProfileCorrectionOutcome = "unknown";
     try {
-      await createBrowserEmployees(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, session, { kind: "company" })
+      await createBrowserEmployees(identityDevelopmentBrowserOrigin, dshDevelopmentBrowserOrigin, session, { kind: "company" })
         .correct(employee.id, command, signal);
       if (current()) result = "confirmed";
     } catch (error) {

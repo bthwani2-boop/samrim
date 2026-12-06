@@ -1,11 +1,10 @@
 "use client";
 
-import { listPublicCities, publicIdInputPattern } from "@bthwani/dsh";
+import { dshDevelopmentBrowserOrigin, listPublicCities, publicIdInputPattern } from "@bthwani/dsh";
 import type { BrowserOperatorWorkspaceAccess } from "@bthwani/identity";
 import styles from "../../../../src/features/operator-shell/operator-shell.module.css";
 import WorkspaceUnavailable from "../../../../src/features/operator-shell/workspace-unavailable";
 import { OperatorOwnerView } from "../../../../src/features/session/operator-owner-view";
-import { operatorOwnerOrigins } from "../../../../src/features/session/operator-topology";
 import { readOperatorPublicationReview } from "../../../../src/features/stores/operator-publication-review";
 import { parsePublicationReviewScope, publicationReviewHref } from "../../../../src/features/stores/publication-review-query";
 import { PublicationReviewFacts, PublicationReviewPageSummary } from "../../../../src/features/stores/store-details";
@@ -21,7 +20,7 @@ async function load({ searchParams }: Readonly<{ searchParams: Promise<Record<st
     ? parsePublicationReviewScope({ ...input, after: undefined })
     : null;
   const scope = "scope" in review ? review.scope : restartScope;
-  const origin = operatorOwnerOrigins.dsh;
+  const origin = dshDevelopmentBrowserOrigin;
   const cityDirectory = scope && origin
     ? await listPublicCities(origin, { limit: 50, signal: AbortSignal.any([signal, AbortSignal.timeout(3000)]) }).catch(() => null)
     : null;
