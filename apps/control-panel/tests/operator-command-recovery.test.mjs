@@ -128,3 +128,70 @@ for (const [index, [name, commands, original]] of cases.entries()) {
     assert.deepEqual(commands.read(storage), original);
   });
 }
+
+for (const [name, commands, original] of cases) {
+  test(name + " requires exact storage readback before returning a claim or confirming removal", () => {
+    let raw = null, writes = 0, removals = 0;
+    let mode = "lost";
+    const storage = {
+      getItem: () => raw,
+      setItem: (_key, value) => {
+        writes++;
+        if (mode === "changed") raw = value.replace("fixture-op-001", "fixture-op-002");
+        if (mode === "normal") raw = value;
+        if (mode === "ack-lost") { raw = value; throw Error("Storage acknowledgement lost"); }
+      },
+      removeItem: () => { removals++; if (mode === "normal") raw = null; },
+    };
+    assert.throws(() => commands.retain(storage, original), /PENDING_COMMAND_UNCONFIRMED/);
+    assert.equal(raw, null);
+    mode = "changed";
+    assert.throws(() => commands.retain(storage, original), /PENDING_COMMAND_UNCONFIRMED/);
+    assert.match(raw, /fixture-op-002/);
+    assert.throws(() => commands.retain(storage, original), /PENDING_COMMAND_EXISTS/);
+    assert.equal(writes, 2);
+    raw = null;
+    mode = "ack-lost";
+    assert.throws(() => commands.retain(storage, original), /Storage acknowledgement lost/);
+    const saved = raw;
+    mode = "normal";
+    assert.deepEqual(commands.retain(storage, original), original);
+    assert.equal(raw, saved);
+    assert.equal(writes, 3, "retry must not rewrite the admitted original");
+    mode = "lost";
+    assert.throws(() => commands.clear(storage, original), /PENDING_COMMAND_UNCONFIRMED/);
+    assert.equal(raw, saved);
+    mode = "normal";
+    commands.clear(storage, original);
+    assert.equal(removals, 2);
+    assert.equal(raw, null);
+  });
+
+  test(name + " preserves historical admitted bytes and refuses a changed storage generation", () => {
+    let raw = JSON.stringify(original).replace('"operationId":', '"\\u006fperationId":');
+    const historical = raw;
+    const replacement = historical.replace("fixture-op-001", "fixture-op-002");
+    let writes = 0, removals = 0, drift = false;
+    const storage = {
+      getItem: () => {
+        const seen = raw;
+        if (drift) { drift = false; raw = replacement; }
+        return seen;
+      },
+      setItem: (_key, value) => { writes++; raw = value; },
+      removeItem: () => { removals++; raw = null; },
+    };
+    assert.deepEqual(commands.retain(storage, original), original);
+    assert.equal(raw, historical);
+    assert.equal(writes, 0);
+    drift = true;
+    assert.throws(() => commands.retain(storage, original), /PENDING_COMMAND_CHANGED/);
+    assert.equal(raw, replacement);
+    assert.equal(writes, 0);
+    raw = historical;
+    drift = true;
+    assert.throws(() => commands.clear(storage, original), /PENDING_COMMAND_CHANGED/);
+    assert.equal(raw, replacement);
+    assert.equal(removals, 0);
+  });
+}
