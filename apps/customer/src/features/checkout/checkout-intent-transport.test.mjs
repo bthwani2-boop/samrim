@@ -326,3 +326,25 @@ test("intent record, read and pagination admit the exact owner operation identit
     assert.equal(calls, isDshOperationId(value) ? 3 : 0, String(value));
   }
 });
+
+test("intent lifetime aborts its actual exchange at elapsed cutoff and never restores expired evidence", async t => {
+  const start=Date.now();
+  let wall=start, mono=100;
+  t.mock.method(Date,"now",()=>wall);
+  t.mock.method(performance,"now",()=>mono);
+  let observed;
+  const late=createCheckoutIntentTransport(async (_a,_s,_op,_data,lifetime,dispatch)=>{
+    observed=lifetime;
+    mono+=12001;
+    dispatch();
+    assert.fail("late dispatch");
+  });
+  assert.deepEqual(await late.recordCheckoutIntent(actor,store,operation,input,signal()),{kind:"unavailable"});
+  assert.equal(observed.aborted,true);
+  const expired=createCheckoutIntentTransport(async (_a,_s,_op,_data,_lifetime,dispatch)=>{
+    dispatch(); wall=start-10000; mono+=1000;
+    return {outcome:{kind:"recorded",receipt},expiresAt:start+500};
+  });
+  wall=start; mono=20000;
+  assert.deepEqual(await expired.recordCheckoutIntent(actor,store,operation,input,signal()),{kind:"unknown"});
+});

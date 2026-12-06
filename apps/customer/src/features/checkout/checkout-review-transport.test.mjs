@@ -155,3 +155,40 @@ test("native review obtains the DSH result through the initiating native Identit
   assert.equal(settlements,3);
   assert.equal(fetch.mock.callCount(),3);
 });
+
+test("checkout review consumes only the owner-captured selection, not a second property read", async () => {
+  const { runCheckoutReview } = await import("./checkout-review-read.ts");
+  let reads = 0;
+  const command = new Proxy({...input}, {get(target, key, receiver) {
+    reads++;
+    return key === "expectedCartVersion" ? 5 : Reflect.get(target,key,receiver);
+  }});
+  const expiresAt = Date.now()+60000;
+  const result = await runCheckoutReview(actorId,storeId,command,signal(),async submitted => {
+    assert.deepEqual(submitted,input);
+    assert.ok(Object.isFrozen(submitted));
+    return {kind:"ready",review,expiresAt};
+  });
+  assert.deepEqual(result,{kind:"ready",review,expiresAt});
+  assert.equal(reads,0);
+});
+test("checkout review cannot regain expired evidence after a backward wall-clock correction", async t => {
+  const { runCheckoutReview } = await import("./checkout-review-read.ts");
+  const start=Date.now();
+  let wall=start, mono=100;
+  t.mock.method(Date,"now",()=>wall);
+  t.mock.method(performance,"now",()=>mono);
+  const result=await runCheckoutReview(actorId,storeId,input,signal(),async()=>{
+    wall=start-10000; mono+=1000;
+    return {kind:"ready",review,expiresAt:start+500};
+  });
+  assert.deepEqual(result,{kind:"unavailable"});
+});
+
+test("checkout lifetime rejects invalid clocks and cancelled admission before any exchange", async t => {
+  const { runCheckoutReview } = await import("./checkout-review-read.ts");
+  const operation = async () => assert.fail("invalid clock or cancellation admitted");
+  assert.deepEqual(await runCheckoutReview(actorId,storeId,input,AbortSignal.abort(),operation),{kind:"unavailable"});
+  t.mock.method(performance,"now",()=>NaN);
+  assert.deepEqual(await runCheckoutReview(actorId,storeId,input,signal(),operation),{kind:"unavailable"});
+});

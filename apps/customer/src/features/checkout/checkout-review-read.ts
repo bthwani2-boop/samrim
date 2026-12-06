@@ -1,6 +1,7 @@
-import { type CustomerCheckoutReview, type CustomerCheckoutReviewInput, DshPublicError, isPublicId, reviewCurrentCustomerCheckout, validCustomerCheckoutReviewInput } from "@bthwani/dsh";
-import { isIdentitySessionDenied } from "@bthwani/identity";
+import { type CustomerCheckoutReview, type CustomerCheckoutReviewInput, captureCustomerCheckoutReviewInput, DshPublicError, isPublicId, reviewCurrentCustomerCheckout } from "@bthwani/dsh";
+import { isIdentityActorId, isIdentitySessionDenied } from "@bthwani/identity";
 import type { createCustomerNativeSession } from "../access/customer-native-session.ts";
+import { runCheckoutLifetime } from "./checkout-lifetime.ts";
 
 // Presentation recovery for the finite conflict codes admitted by the DSH SDK.
 export const checkoutConflictRecovery = {
@@ -32,38 +33,13 @@ export function checkoutReviewFailure(error: unknown): CheckoutReviewOwnerOutcom
 export async function runCheckoutReview(actor: string, store: string, input: CustomerCheckoutReviewInput, caller: AbortSignal,
   operation: (submitted: CustomerCheckoutReviewInput, signal: AbortSignal) => Promise<ReviewState>): Promise<ReviewState> {
   const unavailable = { kind: "unavailable" } as const;
-  if (caller.aborted || typeof actor !== "string" || !actor || typeof store !== "string" ||
-      !isPublicId(store)) return unavailable;
-  const cutoff = performance.now() + 12000;
-  const deadline = new AbortController();
-  const signal = AbortSignal.any([caller, deadline.signal]);
-  const current = () => {
-    if (performance.now() >= cutoff) deadline.abort();
-    return !signal.aborted;
-  };
-  let interrupt!: () => void;
-  const stopped = new Promise<ReviewState>(resolve => {
-    interrupt = () => resolve(unavailable);
-    signal.addEventListener("abort", interrupt, { once: true });
-  });
-  const timer = setTimeout(() => deadline.abort(), 12000);
-  try {
-    if (!validCustomerCheckoutReviewInput(input)) return unavailable;
-    const submitted = Object.freeze({ ...input });
-    if (!validCustomerCheckoutReviewInput(submitted) || !current()) return unavailable;
-    const result = await Promise.race([operation(submitted, signal), stopped]);
-    if (!current()) return unavailable;
-    if ((result.kind === "ready" || result.kind === "conflict") &&
-        (!Number.isFinite(result.expiresAt) || result.expiresAt <= Date.now())) return unavailable;
-    return result;
-  } catch (error) {
-    // Commerce errors and expired evidence are never proof of Identity session loss.
-    if (current() && isIdentitySessionDenied(error)) return { kind: "signed-out" };
-    return unavailable;
-  } finally {
-    clearTimeout(timer);
-    signal.removeEventListener("abort", interrupt);
-  }
+  if (caller.aborted || !isIdentityActorId(actor) || !isPublicId(store)) return unavailable;
+  const submitted = captureCustomerCheckoutReviewInput(input);
+  if (!submitted) return unavailable;
+  return runCheckoutLifetime<ReviewState>(caller,
+    signal => operation(submitted, signal),
+    result => result.kind === "ready" || result.kind === "conflict" ? result.expiresAt : null,
+    (error, interrupted) => !interrupted && isIdentitySessionDenied(error) ? { kind: "signed-out" } : unavailable);
 }
 
 /** Native review preserves Identity readback and rejects browser families before dispatch. */

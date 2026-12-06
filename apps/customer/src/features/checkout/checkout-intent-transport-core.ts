@@ -1,5 +1,6 @@
 import { type CustomerCheckoutIntentPage, type CustomerCheckoutIntentReceipt, type CustomerCheckoutReviewInput, captureCustomerCheckoutReviewInput, DshPublicError, isDshOperationId, isPublicId, parseCustomerCheckoutIntentPage, parseCustomerCheckoutIntentReceipt } from "@bthwani/dsh";
 import { isIdentityActorId } from "@bthwani/identity";
+import { runCheckoutLifetime } from "./checkout-lifetime.ts";
 import { type CheckoutReviewConflict, checkoutReviewFailure } from "./checkout-review-read.ts";
 
 type SelectionConflict = { kind: "selection-conflict"; code: CheckoutReviewConflict | "ADDRESS_UNSERVICEABLE" };
@@ -38,42 +39,30 @@ export function createCheckoutIntentTransport(exchange: Exchange) {
       (directory ? directory.after !== undefined && !isDshOperationId(directory.after) : !isDshOperationId(operation))) return { kind: "unavailable" };
     const submitted = captureCustomerCheckoutReviewInput(input);
     if (input !== undefined && submitted === undefined) return { kind: "unavailable" };
-    const cutoff = performance.now() + 12000;
-    const signal = AbortSignal.any([caller, AbortSignal.timeout(12000)]);
-    const current = () => !signal.aborted && performance.now() < cutoff;
     let dispatched = false;
     const uncertain = (): CheckoutIntentState => ({ kind: dispatched ? "unknown" : "unavailable" });
-    let stop!: () => void;
-    const stopped = new Promise<CheckoutIntentState>(resolve => {
-      stop = () => resolve(uncertain());
-      signal.addEventListener("abort", stop, { once: true });
-    });
-    try {
-      const pending = exchange(actor, store, operation, submitted, signal, () => {
-        if (!current()) throw Error("CHECKOUT_INTENT_DEADLINE");
+    return runCheckoutLifetime<CheckoutIntentState | CheckoutIntentDirectoryState>(caller, async (signal, check) => {
+      const verified = await exchange(actor, store, operation, submitted, signal, () => {
+        check();
         dispatched = submitted !== undefined;
-      }, directory, familyId).then((verified): CheckoutIntentState | CheckoutIntentDirectoryState => {
-        if (!current()) return uncertain();
-        if ("kind" in verified) return dispatched ? uncertain() : verified;
-        const { outcome, expiresAt } = verified;
-        if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) return uncertain();
-        if (directory) {
-          if (outcome.kind !== "directory") return uncertain();
-          const page = parseCustomerCheckoutIntentPage(outcome.page, actor, store, directory.after);
-          return { kind: "directory", page, expiresAt };
-        }
-        if (outcome.kind === "recorded") {
-          const receipt = parseCustomerCheckoutIntentReceipt(outcome.receipt, actor, store, operation, submitted);
-          return { kind: "recorded", receipt, expiresAt };
-        }
-        if (outcome.kind === "conflict" && dispatched) return { kind: "conflict", expiresAt };
-        if (outcome.kind === "selection-conflict" && dispatched) return { ...outcome, expiresAt };
-        if (outcome.kind === "not-found" && submitted === undefined) return { kind: "not-found", expiresAt };
-        return uncertain();
-      });
-      return await Promise.race([pending, stopped]);
-    } catch { return uncertain(); }
-    finally { signal.removeEventListener("abort", stop); }
+      }, directory, familyId);
+      check();
+      if ("kind" in verified) return dispatched ? uncertain() : verified;
+      const { outcome, expiresAt } = verified;
+      if (directory) {
+        if (outcome.kind !== "directory") return uncertain();
+        const page = parseCustomerCheckoutIntentPage(outcome.page, actor, store, directory.after);
+        return { kind: "directory", page, expiresAt };
+      }
+      if (outcome.kind === "recorded") {
+        const receipt = parseCustomerCheckoutIntentReceipt(outcome.receipt, actor, store, operation, submitted);
+        return { kind: "recorded", receipt, expiresAt };
+      }
+      if (outcome.kind === "conflict" && dispatched) return { kind: "conflict", expiresAt };
+      if (outcome.kind === "selection-conflict" && dispatched) return { ...outcome, expiresAt };
+      if (outcome.kind === "not-found" && submitted === undefined) return { kind: "not-found", expiresAt };
+      return uncertain();
+    }, result => "expiresAt" in result ? result.expiresAt : null, uncertain);
   }
   async function exact(actor: string, store: string, operation: string, input: CustomerCheckoutReviewInput | undefined, signal: AbortSignal, familyId?: string): Promise<CheckoutIntentState> {
     const result = await execute(actor, store, operation, input, signal, undefined, familyId);

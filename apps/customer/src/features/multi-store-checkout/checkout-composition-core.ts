@@ -1,5 +1,6 @@
 import { type CheckoutCompositionChild, type CustomerCheckoutComposition, captureCheckoutCompositionChildren, DshPublicError, isDshOperationId, parseCustomerCheckoutComposition } from "@bthwani/dsh";
 import { isIdentityActorId } from "@bthwani/identity";
+import { runCheckoutLifetime } from "../checkout/checkout-lifetime.ts";
 
 type Outcome = { kind: "recorded"; receipt: CustomerCheckoutComposition } | { kind: "not-found" | "conflict" | "unavailable" };
 export type CompositionResult = { kind: "recorded"; receipt: CustomerCheckoutComposition; expiresAt: number } |
@@ -22,38 +23,26 @@ export function createCompositionExchange(exchange: Exchange) {
     if (caller.aborted || !isIdentityActorId(actor) || !isDshOperationId(operation)) return { kind: "unavailable" };
     const children = captureCheckoutCompositionChildren(selected);
     if (selected !== undefined && children === undefined) return { kind: "unavailable" };
-    const cutoff = performance.now() + 12_000;
-    const signal = AbortSignal.any([caller, AbortSignal.timeout(12_000)]);
-    const current = () => !signal.aborted && performance.now() < cutoff;
     let sent = false;
     const uncertain = (): CompositionResult => ({ kind: sent ? "unknown" : "unavailable" });
-    let stop!: () => void;
-    const stopped = new Promise<CompositionResult>(resolve => {
-      stop = () => resolve(uncertain());
-      signal.addEventListener("abort", stop, { once: true });
-    });
-    try {
-      const pending = exchange(actor, operation, children, signal, () => {
-        if (!current()) throw new Error("Checkout composition deadline elapsed");
+    return runCheckoutLifetime<CompositionResult>(caller, async (signal, check) => {
+      const verified = await exchange(actor, operation, children, signal, () => {
+        check();
         sent = children !== undefined;
-      }, familyId).then((verified): CompositionResult => {
-        if (!current()) return uncertain();
-        if ("kind" in verified) return sent ? uncertain() : verified;
-        const { outcome, expiresAt } = verified;
-        if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) return uncertain();
-        if (outcome.kind === "recorded") {
-          const receipt = parseCustomerCheckoutComposition(outcome.receipt, actor, operation);
-          if (children && (children.length !== receipt.children.length || children.some((child, i) =>
-            child.storeId !== receipt.children[i]?.storeId || child.operationId !== receipt.children[i]?.operationId))) return uncertain();
-          return { kind: "recorded", receipt, expiresAt };
-        }
-        if ((sent && outcome.kind === "conflict") || (children === undefined && outcome.kind === "not-found")) {
-          return { kind: outcome.kind, expiresAt };
-        }
-        return uncertain();
-      });
-      return await Promise.race([pending, stopped]);
-    } catch { return uncertain(); }
-    finally { signal.removeEventListener("abort", stop); }
+      }, familyId);
+      check();
+      if ("kind" in verified) return sent ? uncertain() : verified;
+      const { outcome, expiresAt } = verified;
+      if (outcome.kind === "recorded") {
+        const receipt = parseCustomerCheckoutComposition(outcome.receipt, actor, operation);
+        if (children && (children.length !== receipt.children.length || children.some((child, i) =>
+          child.storeId !== receipt.children[i]?.storeId || child.operationId !== receipt.children[i]?.operationId))) return uncertain();
+        return { kind: "recorded", receipt, expiresAt };
+      }
+      if ((sent && outcome.kind === "conflict") || (children === undefined && outcome.kind === "not-found")) {
+        return { kind: outcome.kind, expiresAt };
+      }
+      return uncertain();
+    }, result => "expiresAt" in result ? result.expiresAt : null, uncertain);
   };
 }
