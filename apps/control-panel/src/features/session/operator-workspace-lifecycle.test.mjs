@@ -172,6 +172,41 @@ test("route projections consume the exact admitted document generation through f
   assert.equal(await fresh.readProjection(signal, async () => value), value);
 });
 
+test("definitive final projection authority loss retires the whole workspace",async t=>{
+  t.mock.timers.enable({apis:["Date"],now:Date.now()+300000});
+  for(const mode of ["grants","denial"]){
+    await t.test(mode,async child=>{
+      const h=harness(child);h.start();await verified(h);
+      const initial=h.states.at(-1);
+      if(mode==="grants")h.set(principal(session(),["catalog"]));else h.deny(true);
+      await assert.rejects(initial.readProjection(new AbortController().signal,async()=>"private"));
+      assert.equal(initial.current(),false);
+      assert.equal(h.status,"invalidated");
+      assert.equal(h.states.at(-1).access,null);
+    });
+  }
+});
+
+test("final projection observation shortens the entire admitted document generation", async t => {
+  const start = Date.now()+600000;
+  t.mock.timers.enable({apis:["Date","setTimeout","setInterval"],now:start});
+  const h=harness(t);
+  const long=session("operator-a",new Date(start+120000).toISOString());
+  h.set(principal(long));h.start();await verified(h);
+  const initial=h.states.at(-1), signal=new AbortController().signal;
+  h.set(principal({...long,sessionExpiresAt:new Date(start+1000).toISOString()}));
+  assert.equal(await initial.readProjection(signal,async()=>"projection"),"projection");
+  h.set(principal(long));
+  assert.equal(await initial.readProjection(signal,async()=>"newer observation"),"newer observation");
+  t.mock.timers.tick(1001);
+  assert.equal(initial.current(),false);
+  assert.equal(h.status,"checking");
+  await assert.rejects(initial.readProjection(signal,async()=>assert.fail("elapsed projection dispatched")),/Workspace changed/);
+  h.focus();await verified(h);
+  assert.notEqual(h.states.at(-1),initial);
+  assert.equal(initial.current(),false);
+});
+
 test("wall rollback and same-family renewal cannot revive an elapsed initiating projection", async t => {
   // Prior timer fixtures advance the shared Identity observation clock.
   const start = Date.now() + 3600000;

@@ -448,3 +448,45 @@ test("Catalog operation-identity reuse preserves the original command across rel
     } finally { await page.close(); }
   });
 });
+
+test("Operator conceals the entire projection at the shorter final Identity expiry", {timeout:120000},async()=>{
+  await withOperatorBrowser(async ui=>{
+    const actor=principal(), route="/operations/store-availability?storeId=store-a";
+    const value={storeId:"store-a",timezone:"Asia/Aden",weekly:[{weekday:1,opens:540,closes:720}],preparationMinutes:15,version:1,actingActorId:actor.actorId,reason:"Synthetic expiring projection"};
+    let loaded=false, shortened=false, renewing=false, expiry=0;
+    let release;
+    const gate=new Promise(resolve=>{release=resolve});
+    ui.setSession(actor,["operations"]);
+    ui.onDsh(async(req,send)=>{
+      if(req.path!=="/v1/stores/store-a/availability"||req.method!=="GET")return false;
+      loaded=true;await send(value);return true;
+    });
+    ui.onIdentity(async(req,send)=>{
+      if(loaded&&!shortened&&req.path==="/v1/browser/operators/me/access"){
+        shortened=true;expiry=Date.now()+5000;
+        const {familyId,...session}=actor;
+        await send({session:{...session,sessionExpiresAt:new Date(expiry).toISOString()},familyId,grants:["operations"],originalOperator:false});return true;
+      }
+      if(shortened&&req.path==="/v1/browser/sessions/current"&&req.method==="GET"){
+        renewing=true;await gate;
+      }
+      return false;
+    });
+    const page=await ui.page();
+    try{
+      await navigate(page,route);
+      const text=page.getByText("Synthetic expiring projection",{exact:false});
+      const form=page.locator('section[aria-labelledby="store-pause-heading"]');
+      await text.waitFor();await form.waitFor();
+      assert.ok(shortened&&Date.now()<expiry);
+      await eventually(async()=>!(await text.isVisible())&&!(await form.isVisible()),"expired owner projection or controls remain visible");
+      assert.ok(Date.now()>=expiry-100,"projection was concealed before its admitted deadline");
+      // The document shell may remove or conceal the route. Either way, a retained form must be inert through its actual ancestor.
+      if(await form.count())assert.equal(await form.evaluate(el=>Boolean(el.closest("[inert]"))),true);
+      release();
+      // Foreground renewal or a fresh activation may obtain new evidence,
+      // but the expired generation must not be used to reopen controls.
+      if(renewing)await eventually(async()=>await form.isVisible(),"fresh projection did not restore");
+    }finally{release();await page.close()}
+  });
+});

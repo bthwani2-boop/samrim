@@ -95,14 +95,16 @@ export function observeOperatorWorkspace(present: (state: OperatorWorkspaceState
         verified = next;
         proof = null;
       }
-      deadline = expiry;
+      // A periodic observation with the same admitted generation cannot
+      // extend a bound already shortened by a final route observation.
+      deadline = proof ? Math.min(deadline, expiry) : expiry;
       schedule();
       if (!proof) {
         const access = verified;
         // The route receives this exact document verification generation and
         // its original monotonic clock. Renewal can issue a new proof, never
         // extend an already dispatched projection or revive a retired visit.
-        const current = () => running() && proof === receipt && expiry > now();
+        const current = () => running() && proof === receipt && deadline > now();
         function checkProjection(signal: AbortSignal) {
           signal.throwIfAborted();
           if (!current()) throw new Error("Workspace changed");
@@ -113,12 +115,35 @@ export function observeOperatorWorkspace(present: (state: OperatorWorkspaceState
             checkProjection(signal);
             const value = await load();
             checkProjection(signal);
-            const observed = await operatorIdentity.readOperatorAccess(signal, access.session);
+            let observed: BrowserOperatorWorkspaceAccess;
+            try {
+              observed = await operatorIdentity.readOperatorAccess(signal, access.session);
+            } catch (error) {
+              // A retired request must not invalidate its successor. An
+              // authoritative denial of the current family, however, applies
+              // to the whole document, not just the initiating route.
+              if (current() && !signal.aborted) {
+                if (isIdentitySessionContextLost(error)) retire();
+                else withdraw("unavailable");
+              }
+              throw error;
+            }
             checkProjection(signal);
-            const observedExpiry = identitySessionExpiryMilliseconds(observed.session.sessionExpiresAt);
-            if (!sameOperatorWorkspaceAccess(access, observed) || observedExpiry === null || observedExpiry <= now()) {
+            if (!sameOperatorWorkspaceAccess(access, observed)) {
+              retire();
               throw new Error("Workspace changed");
             }
+            const observedExpiry = identitySessionExpiryMilliseconds(observed.session.sessionExpiresAt);
+            if (observedExpiry === null || observedExpiry <= now()) {
+              withdraw("checking");
+              throw new Error("Workspace changed");
+            }
+            // Every route shares this document verification generation.
+            // Tighten its original deadline; schedule concealment with the
+            // existing timer. A later observation cannot renew this proof.
+            deadline = Math.min(deadline, observedExpiry);
+            schedule();
+            checkProjection(signal);
             return value;
           },
         });
