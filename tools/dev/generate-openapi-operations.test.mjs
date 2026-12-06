@@ -15,6 +15,10 @@ function fixture(t, owner) {
   t.after(() => rmSync(base, { recursive: true, force: true }));
   const dir = path.join("services", owner, "contracts", "openapi");
   cpSync(path.join(root, dir), path.join(base, dir), { recursive: true });
+  if (owner !== "identity") {
+    const identity = path.join("services", "identity", "contracts", "openapi");
+    cpSync(path.join(root, identity), path.join(base, identity), { recursive: true });
+  }
   return { base, contract: path.join(base, dir) };
 }
 
@@ -875,4 +879,21 @@ test("Identity browser transport cannot replace native authority or broaden cook
   main.components.securitySchemes.BrowserCustomerRefresh.name = "__Host-bthwani-merchant-refresh";
   writeFileSync(entry, YAML.stringify(main));
   assert.throws(() => operationRows("identity", base), /Invalid browser cookie scheme/);
+});
+
+test("one grant contract rejects ambiguous groups and destination drift", t => {
+  const {base,contract} = fixture(t,"identity");
+  const file = path.join(contract,"identity.openapi.yaml");
+  const original = readFileSync(file,"utf8");
+  for (const [mutate, expected] of [
+    [groups => groups[1].enum.push(groups[0].enum[0]), /Duplicate or invalid grant operation/],
+    [groups => groups[0]["x-bthwani-destination"] = "wlt", /Grant destinations differ/],
+    [groups => groups[0]["x-bthwani-roles"].push("operator"), /Invalid grant group/],
+    [groups => groups.find(group => group["x-bthwani-roles"].includes("operator"))["x-bthwani-operator-permission"] = "", /Invalid grant group/],
+  ]) {
+    const doc = YAML.parse(original);
+    mutate(doc.components.parameters.BrowserOwnerOperation.schema.oneOf);
+    writeFileSync(file,YAML.stringify(doc));
+    assert.throws(()=>generatedOperationSource("identity",base),expected);
+  }
 });

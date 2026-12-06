@@ -15,3 +15,16 @@ export const wltOperations = {
   recordIsolatedFinanceAgreementProposal: { method: "POST", path: "/v1/operators/stores/{storeID}/commercial-agreement/proposals" },
   recordIsolatedMerchantAgreementDecision: { method: "POST", path: "/v1/merchants/stores/{storeID}/commercial-agreement/decisions" },
 } as const;
+
+export const wltBrowserGrantRoles = {
+  getCurrentCaptainPersonalFundingBalance: ["captain"],
+  getCurrentCustomerOrderPaymentAllocation: ["customer"],
+  getCurrentCustomerWalletBalance: ["customer"],
+  getOperatorCommercialAgreementReview: ["operator"],
+  getOwnedMerchantCommercialAgreementReview: ["merchant"],
+  listCurrentCaptainPersonalFundingTransactions: ["captain"],
+  listCurrentCustomerWalletTransactions: ["customer"],
+  recordIsolatedFinanceAgreementDecision: ["operator"],
+  recordIsolatedFinanceAgreementProposal: ["operator"],
+  recordIsolatedMerchantAgreementDecision: ["merchant"],
+} as const;

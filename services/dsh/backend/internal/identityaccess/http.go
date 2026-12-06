@@ -281,25 +281,8 @@ func (identity *IdentitySessionHTTP) ResolveBrowserOwnerGrant(ctx context.Contex
 	if identity == nil || identity.client == nil || identity.ownerGrantEndpoint == "" {
 		return VerifiedActor{}, ErrIdentityUnavailable
 	}
-	var customer, captain, merchant, operator bool
-	switch operation {
-	case "listCurrentCustomerCarts", "getCurrentCustomerCart", "estimateCurrentCustomerCartMerchandise", "replaceCurrentCustomerCart",
-		"listCurrentCustomerCheckoutIntents", "readCurrentCustomerCheckoutIntent", "recordCurrentCustomerCheckoutIntent", "listCurrentCustomerOrders",
-		"listCurrentCustomerAddresses", "getCurrentCustomerAddress", "saveCurrentCustomerAddress", "evaluateCurrentCustomerDeliveryAddress", "reviewCurrentCustomerCheckout", "readCurrentCustomerCheckoutComposition", "recordCurrentCustomerCheckoutComposition", "listCurrentCustomerFavoriteStores", "getCurrentCustomerFavoriteStore", "setCurrentCustomerFavoriteStore":
-		customer = true
-	case "listOperatorStorePublicationReview", "getOperatorStoreFinancialStanding", "listCompanyEmployees", "registerCompanyEmployee", "getCompanyEmployee", "changeCompanyEmployeeProfile", "listCompanyEmployeeProfileChanges", "getCompanyEmployeeRegistrationAudit", "listOperatorCaptainStandings", "getOperatorCaptainStanding", "changeCaptainStandingByAuthorizedOperator", "listOperatorCatalogVerticals", "changeOperatorCatalogVertical", "listOperatorCatalogCategories", "changeOperatorCatalogCategory", "listOperatorSharedCatalogProducts", "createOperatorSharedCatalogDraft", "getCityStoreOperationalPolicy", "replaceCityStoreOperationalPolicy", "listCityStoreOperationalPolicyHistory", "getCityDeliveryPolicy", "replaceCityDeliveryPolicy", "previewCityDeliveryPolicy", "getCityFulfillmentPolicy", "replaceCityFulfillmentPolicy", "getOperatorStoreRegistrationPolicy", "changeOperatorStoreRegistrationPolicy", "listOperatorStoreRegistrationPolicyHistory", "listOperatorCaptainInterest", "markOperatorCaptainInterestContacted":
-		operator = true
-	case "listCurrentMerchantStores", "getMerchantStoreProfile", "changeMerchantStoreProfile", "getMerchantStoreRegistrationOptions", "registerMerchantStore", "getMerchantStoreRegistrationReceipt", "listCurrentMerchantStoreCatalog", "createCurrentMerchantCatalogDraft", "listCurrentMerchantSharedVariants", "attachCurrentMerchantSharedVariant", "updateCurrentMerchantCatalogDraft", "readCurrentMerchantCatalogDraftHistory", "readCurrentMerchantInventorySummary", "readMerchantCatalogImport", "startMerchantCatalogImport", "advanceMerchantCatalogImport", "listMerchantEmployees", "registerMerchantEmployee", "getMerchantEmployee", "changeMerchantEmployeeProfile", "listMerchantEmployeeProfileChanges", "getMerchantEmployeeRegistrationAudit":
-		merchant = true
-	case "readOrderPreparation":
-		customer, operator = true, true
-	case "getStoreOperationalAvailability", "updateStoreOperationalAvailability":
-		merchant, operator = true, true
-	case "getCurrentCaptainStanding":
-		captain = true
-	case "listCurrentActorNotifications", "markCurrentActorNotificationRead":
-		customer, captain = true, true
-	default:
+	customer, captain, merchant, operator := browserGrantRoles(operation)
+	if !customer && !captain && !merchant && !operator {
 		return VerifiedActor{}, ErrUnauthorized
 	}
 	if !validTokenSize(token, 68) {

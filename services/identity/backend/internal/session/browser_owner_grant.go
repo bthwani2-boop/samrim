@@ -34,48 +34,7 @@ func ownerOperationFrom(headers http.Header) (ownerGrantOperation, bool) {
 	if len(values) != 1 {
 		return ownerGrantOperation{}, false
 	}
-	var roles []string
-	destination := "dsh"
-	permission := ""
-	switch values[0] {
-	case "listCurrentCustomerCarts", "getCurrentCustomerCart", "estimateCurrentCustomerCartMerchandise", "replaceCurrentCustomerCart",
-		"listCurrentCustomerCheckoutIntents", "readCurrentCustomerCheckoutIntent", "recordCurrentCustomerCheckoutIntent", "listCurrentCustomerOrders",
-		"listCurrentCustomerAddresses", "getCurrentCustomerAddress", "saveCurrentCustomerAddress", "evaluateCurrentCustomerDeliveryAddress", "reviewCurrentCustomerCheckout", "readCurrentCustomerCheckoutComposition", "recordCurrentCustomerCheckoutComposition", "listCurrentCustomerFavoriteStores", "getCurrentCustomerFavoriteStore", "setCurrentCustomerFavoriteStore":
-		roles = []string{"customer"}
-	case "getCurrentCustomerWalletBalance", "listCurrentCustomerWalletTransactions", "getCurrentCustomerOrderPaymentAllocation":
-		destination, roles = "wlt", []string{"customer"}
-	case "getCurrentCaptainPersonalFundingBalance", "listCurrentCaptainPersonalFundingTransactions":
-		destination, roles = "wlt", []string{"captain"}
-	case "listCurrentMerchantStores", "getMerchantStoreProfile", "changeMerchantStoreProfile", "getMerchantStoreRegistrationOptions", "registerMerchantStore", "getMerchantStoreRegistrationReceipt", "listCurrentMerchantStoreCatalog", "createCurrentMerchantCatalogDraft", "listCurrentMerchantSharedVariants", "attachCurrentMerchantSharedVariant", "updateCurrentMerchantCatalogDraft", "readCurrentMerchantCatalogDraftHistory", "readCurrentMerchantInventorySummary", "readMerchantCatalogImport", "startMerchantCatalogImport", "advanceMerchantCatalogImport", "listMerchantEmployees", "registerMerchantEmployee", "getMerchantEmployee", "changeMerchantEmployeeProfile", "listMerchantEmployeeProfileChanges", "getMerchantEmployeeRegistrationAudit":
-		roles = []string{"merchant"}
-	case "getOwnedMerchantCommercialAgreementReview", "recordIsolatedMerchantAgreementDecision":
-		destination, roles = "wlt", []string{"merchant"}
-	case "getOperatorCommercialAgreementReview", "recordIsolatedFinanceAgreementProposal", "recordIsolatedFinanceAgreementDecision":
-		destination, roles, permission = "wlt", []string{"operator"}, "finance"
-	case "getOperatorStoreFinancialStanding":
-		roles, permission = []string{"operator"}, "finance"
-	case "listOperatorStorePublicationReview":
-		roles, permission = []string{"operator"}, "merchant"
-	case "listCompanyEmployees", "registerCompanyEmployee", "getCompanyEmployee", "changeCompanyEmployeeProfile", "listCompanyEmployeeProfileChanges", "getCompanyEmployeeRegistrationAudit":
-		roles, permission = []string{"operator"}, "hr"
-	case "listOperatorCatalogVerticals", "changeOperatorCatalogVertical", "listOperatorCatalogCategories", "changeOperatorCatalogCategory", "listOperatorSharedCatalogProducts", "createOperatorSharedCatalogDraft":
-		roles, permission = []string{"operator"}, "catalog"
-	case "listOperatorCaptainStandings", "getOperatorCaptainStanding", "changeCaptainStandingByAuthorizedOperator", "listOperatorCaptainInterest", "markOperatorCaptainInterestContacted":
-		roles, permission = []string{"operator"}, "operations"
-	case "readOrderPreparation":
-		roles, permission = []string{"customer", "operator"}, "operations"
-	case "getStoreOperationalAvailability", "updateStoreOperationalAvailability":
-		roles, permission = []string{"merchant", "operator"}, "operations"
-	case "getCityStoreOperationalPolicy", "replaceCityStoreOperationalPolicy", "listCityStoreOperationalPolicyHistory", "getCityDeliveryPolicy", "replaceCityDeliveryPolicy", "previewCityDeliveryPolicy", "getCityFulfillmentPolicy", "replaceCityFulfillmentPolicy", "getOperatorStoreRegistrationPolicy", "changeOperatorStoreRegistrationPolicy", "listOperatorStoreRegistrationPolicyHistory":
-		roles, permission = []string{"operator"}, "platform_policies"
-	case "getCurrentCaptainStanding":
-		roles = []string{"captain"}
-	case "listCurrentActorNotifications", "markCurrentActorNotificationRead":
-		roles = []string{"customer", "captain"}
-	default:
-		return ownerGrantOperation{}, false
-	}
-	return ownerGrantOperation{destination: destination, id: values[0], roles: roles, permission: permission}, true
+	return ownerGrantPolicy(values[0])
 }
 
 func (o ownerGrantOperation) purpose(role string) ([]byte, bool) {
@@ -268,8 +227,12 @@ func (h *browserSessionHTTP) resolveOwnerGrant(w http.ResponseWriter, r *http.Re
 	// Issue a distinct read-only DSH grant from the very same access digest,
 	// without forwarding the WLT grant to DSH or extending its lifetime.
 	if operation.destination == "wlt" && role == "operator" {
-		standing := ownerGrantOperation{destination: "dsh", id: "getOperatorStoreFinancialStanding", roles: []string{"operator"}}
-		purpose, _ := standing.purpose(role)
+		standing, _ := ownerGrantPolicy("getOperatorStoreFinancialStanding")
+		purpose, admitted := standing.purpose(role)
+		if !admitted {
+			browserFailure(w, ErrForbidden)
+			return
+		}
 		respond(w, http.StatusOK, struct {
 			Principal
 			Permission    string `json:"permission"`
@@ -278,8 +241,12 @@ func (h *browserSessionHTTP) resolveOwnerGrant(w http.ResponseWriter, r *http.Re
 		return
 	}
 	if operation.destination == "wlt" && role == "merchant" {
-		standing := ownerGrantOperation{destination: "dsh", id: "listCurrentMerchantStores", roles: []string{"merchant"}}
-		purpose, _ := standing.purpose(role)
+		standing, _ := ownerGrantPolicy("listCurrentMerchantStores")
+		purpose, admitted := standing.purpose(role)
+		if !admitted {
+			browserFailure(w, ErrForbidden)
+			return
+		}
 		respond(w, http.StatusOK, struct {
 			Principal
 			StandingGrant string `json:"standingGrant"`

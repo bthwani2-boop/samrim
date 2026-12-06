@@ -86,6 +86,199 @@ paths:
   /v1/operators/{actorId}/permissions/{permission}:
     $ref: './paths/internal-actor-administration.yaml#/paths/~1v1~1operators~1{actorId}~1permissions~1{permission}'
 components:
+  parameters:
+    BrowserOwnerOperation:
+      name: X-Bthwani-Owner-Operation
+      in: header
+      required: true
+      description: Exact destination- and role-bound operation. Operator operations require the current explicit permission specified in the applicable group; participant operations still require the receiving owner's resource authority. Each operation occurs in exactly one group.
+      schema:
+        oneOf:
+          - type: string
+            enum:
+              - listCurrentCustomerCarts
+              - getCurrentCustomerCart
+              - estimateCurrentCustomerCartMerchandise
+              - replaceCurrentCustomerCart
+              - listCurrentCustomerCheckoutIntents
+              - readCurrentCustomerCheckoutIntent
+              - recordCurrentCustomerCheckoutIntent
+              - listCurrentCustomerOrders
+              - listCurrentCustomerAddresses
+              - getCurrentCustomerAddress
+              - saveCurrentCustomerAddress
+              - evaluateCurrentCustomerDeliveryAddress
+              - reviewCurrentCustomerCheckout
+              - readCurrentCustomerCheckoutComposition
+              - recordCurrentCustomerCheckoutComposition
+              - listCurrentCustomerFavoriteStores
+              - getCurrentCustomerFavoriteStore
+              - setCurrentCustomerFavoriteStore
+            x-bthwani-destination: dsh
+            x-bthwani-roles:
+              - customer
+            x-bthwani-operator-permission: ""
+          - type: string
+            enum:
+              - getCurrentCustomerWalletBalance
+              - listCurrentCustomerWalletTransactions
+              - getCurrentCustomerOrderPaymentAllocation
+            x-bthwani-destination: wlt
+            x-bthwani-roles:
+              - customer
+            x-bthwani-operator-permission: ""
+          - type: string
+            enum:
+              - getCurrentCaptainPersonalFundingBalance
+              - listCurrentCaptainPersonalFundingTransactions
+            x-bthwani-destination: wlt
+            x-bthwani-roles:
+              - captain
+            x-bthwani-operator-permission: ""
+          - type: string
+            enum:
+              - listCurrentMerchantStores
+              - getMerchantStoreProfile
+              - changeMerchantStoreProfile
+              - getMerchantStoreRegistrationOptions
+              - registerMerchantStore
+              - getMerchantStoreRegistrationReceipt
+              - listCurrentMerchantStoreCatalog
+              - createCurrentMerchantCatalogDraft
+              - listCurrentMerchantSharedVariants
+              - attachCurrentMerchantSharedVariant
+              - updateCurrentMerchantCatalogDraft
+              - readCurrentMerchantCatalogDraftHistory
+              - readCurrentMerchantInventorySummary
+              - readMerchantCatalogImport
+              - startMerchantCatalogImport
+              - advanceMerchantCatalogImport
+              - listMerchantEmployees
+              - registerMerchantEmployee
+              - getMerchantEmployee
+              - changeMerchantEmployeeProfile
+              - listMerchantEmployeeProfileChanges
+              - getMerchantEmployeeRegistrationAudit
+            x-bthwani-destination: dsh
+            x-bthwani-roles:
+              - merchant
+            x-bthwani-operator-permission: ""
+          - type: string
+            enum:
+              - getOwnedMerchantCommercialAgreementReview
+              - recordIsolatedMerchantAgreementDecision
+            x-bthwani-destination: wlt
+            x-bthwani-roles:
+              - merchant
+            x-bthwani-operator-permission: ""
+          - type: string
+            enum:
+              - getOperatorCommercialAgreementReview
+              - recordIsolatedFinanceAgreementProposal
+              - recordIsolatedFinanceAgreementDecision
+            x-bthwani-destination: wlt
+            x-bthwani-roles:
+              - operator
+            x-bthwani-operator-permission: finance
+          - type: string
+            enum:
+              - getOperatorStoreFinancialStanding
+            x-bthwani-destination: dsh
+            x-bthwani-roles:
+              - operator
+            x-bthwani-operator-permission: finance
+          - type: string
+            enum:
+              - listOperatorStorePublicationReview
+            x-bthwani-destination: dsh
+            x-bthwani-roles:
+              - operator
+            x-bthwani-operator-permission: merchant
+          - type: string
+            enum:
+              - listCompanyEmployees
+              - registerCompanyEmployee
+              - getCompanyEmployee
+              - changeCompanyEmployeeProfile
+              - listCompanyEmployeeProfileChanges
+              - getCompanyEmployeeRegistrationAudit
+            x-bthwani-destination: dsh
+            x-bthwani-roles:
+              - operator
+            x-bthwani-operator-permission: hr
+          - type: string
+            enum:
+              - listOperatorCatalogVerticals
+              - changeOperatorCatalogVertical
+              - listOperatorCatalogCategories
+              - changeOperatorCatalogCategory
+              - listOperatorSharedCatalogProducts
+              - createOperatorSharedCatalogDraft
+            x-bthwani-destination: dsh
+            x-bthwani-roles:
+              - operator
+            x-bthwani-operator-permission: catalog
+          - type: string
+            enum:
+              - listOperatorCaptainStandings
+              - getOperatorCaptainStanding
+              - changeCaptainStandingByAuthorizedOperator
+              - listOperatorCaptainInterest
+              - markOperatorCaptainInterestContacted
+            x-bthwani-destination: dsh
+            x-bthwani-roles:
+              - operator
+            x-bthwani-operator-permission: operations
+          - type: string
+            enum:
+              - readOrderPreparation
+            x-bthwani-destination: dsh
+            x-bthwani-roles:
+              - customer
+              - operator
+            x-bthwani-operator-permission: operations
+          - type: string
+            enum:
+              - getStoreOperationalAvailability
+              - updateStoreOperationalAvailability
+            x-bthwani-destination: dsh
+            x-bthwani-roles:
+              - merchant
+              - operator
+            x-bthwani-operator-permission: operations
+          - type: string
+            enum:
+              - getCityStoreOperationalPolicy
+              - replaceCityStoreOperationalPolicy
+              - listCityStoreOperationalPolicyHistory
+              - getCityDeliveryPolicy
+              - replaceCityDeliveryPolicy
+              - previewCityDeliveryPolicy
+              - getCityFulfillmentPolicy
+              - replaceCityFulfillmentPolicy
+              - getOperatorStoreRegistrationPolicy
+              - changeOperatorStoreRegistrationPolicy
+              - listOperatorStoreRegistrationPolicyHistory
+            x-bthwani-destination: dsh
+            x-bthwani-roles:
+              - operator
+            x-bthwani-operator-permission: platform_policies
+          - type: string
+            enum:
+              - getCurrentCaptainStanding
+            x-bthwani-destination: dsh
+            x-bthwani-roles:
+              - captain
+            x-bthwani-operator-permission: ""
+          - type: string
+            enum:
+              - listCurrentActorNotifications
+              - markCurrentActorNotificationRead
+            x-bthwani-destination: dsh
+            x-bthwani-roles:
+              - customer
+              - captain
+            x-bthwani-operator-permission: ""
   securitySchemes:
     BrowserOwnerGrant:
       type: http

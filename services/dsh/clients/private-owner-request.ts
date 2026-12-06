@@ -2,7 +2,7 @@ import { captureJsonRecord } from "@bthwani/http-json";
 import { type BrowserIdentitySession, createBrowserIdentitySession, createIdentityExpiryClock, IdentityClientError, identitySessionExpiryMilliseconds, isIdentityActorId, isIdentityCredential, isIdentityOwnerGrant } from "@bthwani/identity";
 /** Shared authenticated DSH transport for fixed owner-authored routes. */
 import { browserDshOriginAdmitted, consumeOwnerResponse, DshPublicError, endpoint, fetchOwnerHeaders, isDshOperationId, isPublicId, readBoundedOwnerJSON } from "./client-core.ts";
-import { dshOperations } from "./generated/dsh-operations.ts";
+import { dshBrowserGrantRoles, dshOperations } from "./generated/dsh-operations.ts";
 
 const defaultTextLimit = 32 * 1024;
 type OwnerMethod = "GET" | "PATCH" | "POST" | "PUT";
@@ -150,7 +150,7 @@ const failurePolicies = {
 // The same owner-authored operation registry admits the outbound request
 // and interprets its rejection. Unknown paths/methods must never carry a
 // bearer, even when an otherwise trusted origin is configured.
-function admitPrivateOperation(url: URL, method: OwnerMethod): FailurePolicy {
+function admitPrivateOperation(url: URL, method: OwnerMethod): { name: Operation; policy: FailurePolicy } {
   const segments = url.pathname.split("/");
   for (const [name, policy] of Object.entries(failurePolicies) as [Operation, FailurePolicy][]) {
     const operation = dshOperations[name];
@@ -158,7 +158,7 @@ function admitPrivateOperation(url: URL, method: OwnerMethod): FailurePolicy {
     const template = operation.path.split("/");
     if (template.length === segments.length && template.every((part, index) =>
       part === "{operationID}" || part === "{runID}" ? isDshOperationId(segments[index]) :
-        part.startsWith("{") ? Boolean(segments[index]) : part === segments[index])) return policy;
+        part.startsWith("{") ? Boolean(segments[index]) : part === segments[index])) return { name, policy };
   }
   throw new DshPublicError(0, "DSH_ENDPOINT_UNSAFE");
 }
@@ -222,6 +222,13 @@ export function createBrowserDshAccess(identityOrigin: string, origin: string, s
       return observedExpiry === undefined ? initialExpiry : Math.min(initialExpiry, observedExpiry);
     }
     current();
+    const requested = new URL(path, origin);
+    if (requested.origin !== origin || path !== requested.pathname + requested.search ||
+      admitPrivateOperation(requested, method).name !== operation ||
+      !Object.hasOwn(dshBrowserGrantRoles, operation) ||
+      !(dshBrowserGrantRoles[operation as keyof typeof dshBrowserGrantRoles] as readonly string[]).includes(expectedRole)) {
+      throw new DshPublicError(0, "DSH_ENDPOINT_UNSAFE");
+    }
     const authorization = await identity.authorizeOwner(signal, family, operation);
     grantExpiry = authorization.expiresAt;
     current();
@@ -419,14 +426,14 @@ export function browserOwnerRequest(origin: string, path: string, grant: string,
       !isIdentityOwnerGrant(grant)) {
     throw new DshPublicError(0, "DSH_ENDPOINT_UNSAFE");
   }
-  return exchangePrivateOwner(url, grant, method, change, signal, admitPrivateOperation(url, method).creationReplay ? [200, 201] : [200], responseByteLimit, dispatch);
+  return exchangePrivateOwner(url, grant, method, change, signal, admitPrivateOperation(url, method).policy.creationReplay ? [200, 201] : [200], responseByteLimit, dispatch);
 }
 
 async function exchangePrivateOwner(
   url: URL, bearer: string, method: OwnerMethod, change: unknown, signal: AbortSignal | undefined,
   acceptedStatuses: readonly number[], responseByteLimit: number | undefined, dispatch?: () => void,
 ): Promise<unknown> {
-  const policy = admitPrivateOperation(url, method);
+  const { policy } = admitPrivateOperation(url, method);
   // POST can carry read-only owner input. Only a contracted state-changing
   // operation can have an unknown mutation outcome.
   const mutating = method !== "GET" && !(method === "POST" && policy.readOnlyPost);

@@ -2,7 +2,7 @@ import { isPublicId } from "@bthwani/dsh";
 import { parseExplicitHttpOrigin } from "@bthwani/http-json";
 import { type BrowserIdentitySession, isIdentityCredential, isIdentityOwnerGrant } from "@bthwani/identity";
 import { WltReadError } from "./errors.ts";
-import { wltOperations } from "./generated/wlt-operations.ts";
+import { wltBrowserGrantRoles, wltOperations } from "./generated/wlt-operations.ts";
 import { decodeFundingHistoryCursor, fundingIdValid, isolatedWltAddress } from "./validation.ts";
 
 export type FinancialOperation = Exclude<keyof typeof wltOperations, "getWltDevelopmentHealth">;
@@ -10,21 +10,9 @@ type FinancialRole = BrowserIdentitySession["role"];
 type FinancialMethod = "GET" | "POST";
 type OperationPolicy = Readonly<{ role: FinancialRole; cursor?: true }>;
 
-// OpenAPI supplies every method and path. This exhaustive table adds only
-// the SDK's role and cursor admission; no independent route vocabulary.
-const policies: Readonly<Record<FinancialOperation, OperationPolicy>> = {
-  getCurrentCaptainPersonalFundingBalance: { role: "captain" },
-  getCurrentCustomerOrderPaymentAllocation: { role: "customer" },
-  getCurrentCustomerWalletBalance: { role: "customer" },
-  getOperatorCommercialAgreementReview: { role: "operator" },
-  getOwnedMerchantCommercialAgreementReview: { role: "merchant" },
-  listCurrentCaptainPersonalFundingTransactions: { role: "captain", cursor: true },
-  listCurrentCustomerWalletTransactions: { role: "customer", cursor: true },
-  recordIsolatedFinanceAgreementDecision: { role: "operator" },
-  recordIsolatedFinanceAgreementProposal: { role: "operator" },
-  recordIsolatedMerchantAgreementDecision: { role: "merchant" },
-};
-const financialOperations = Object.keys(policies) as FinancialOperation[];
+// Identity's generated role projection binds each WLT operation.
+// Cursor rules and resource authorization remain WLT-owned.
+const financialOperations = Object.keys(wltBrowserGrantRoles) as FinancialOperation[];
 
 function operationPolicy(method: FinancialMethod, path: string): OperationPolicy | undefined {
   const segments = path.split("/");
@@ -38,13 +26,14 @@ function operationPolicy(method: FinancialMethod, path: string): OperationPolicy
       if (part === "{storeID}") return isPublicId(value);
       if (part === "{checkoutID}") return fundingIdValid(value);
       return part === value;
-    })) return policies[operation];
+    })) return { role: wltBrowserGrantRoles[operation][0],
+      ...(operation === "listCurrentCaptainPersonalFundingTransactions" || operation === "listCurrentCustomerWalletTransactions" ? {cursor:true} : {}) };
   }
   return undefined;
 }
 
 export function financialRoleAdmitted(operation: FinancialOperation, role: FinancialRole): boolean {
-  return Object.hasOwn(policies, operation) && policies[operation].role === role;
+  return Object.hasOwn(wltBrowserGrantRoles, operation) && wltBrowserGrantRoles[operation][0] === role;
 }
 
 function nativeConnection(origin: unknown, bearer: unknown, financeCommand: boolean) {

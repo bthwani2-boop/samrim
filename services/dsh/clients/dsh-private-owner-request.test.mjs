@@ -430,3 +430,20 @@ test("browser grant must be a canonical Identity string without coercion at the 
   assert.deepEqual(await browserOwnerRequest(dsh,"/v1/addresses",grant,"GET",undefined,undefined,4096),{admitted:true});
   assert.equal(fetch.mock.callCount(),1);
 });
+
+test("browser grant selection rejects a different contracted route before Identity dispatch", async t => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "location");
+  Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: "http://localhost:13000" } });
+  t.after(() => previous ? Object.defineProperty(globalThis, "location", previous) : Reflect.deleteProperty(globalThis, "location"));
+  const fetch = t.mock.method(globalThis, "fetch", async () => assert.fail("mismatched operation reached an owner"));
+  const execute = createBrowserDshAccess("http://identity.bthwani.localhost:3211", "http://dsh.bthwani.localhost:3212", {
+    actorId: "operator-boundary", role: "operator", familyId: "12345678-1234-4234-8234-123456789abc", sessionExpiresAt: new Date(Date.now()+60000).toISOString(),
+  }, "operator");
+  for (const [operation, route] of [
+    ["getCityDeliveryPolicy", "/v1/operators/cities/sanaa/store-availability-policy"],
+    ["listCompanyEmployees", "/v1/operators/verticals"],
+    ["getCurrentCaptainStanding", "/v1/captains/me/standing"],
+    ["getCityDeliveryPolicy", "http://dsh.bthwani.localhost:3212/v1/operators/cities/sanaa/delivery-policy"],
+  ]) await errorCode(() => execute(new AbortController().signal, operation, route, undefined, value => value), 0, "DSH_ENDPOINT_UNSAFE");
+  assert.equal(fetch.mock.callCount(),0);
+});

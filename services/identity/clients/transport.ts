@@ -1,5 +1,5 @@
 import { decodeHTTPText, discardResponse, parseExplicitHttpOrigin, parseJSONDocument, readBoundedBody } from "@bthwani/http-json";
-import { identityOperations } from "./generated/identity-operations.ts";
+import { browserOwnerOperations, identityOperations } from "./generated/identity-operations.ts";
 import { type IdentityOperatorPermission, type IdentityRole, type IssuedRoleSession, identityOperatorPermissions, type VerifiedIdentitySession } from "./types.ts";
 
 export class IdentityClientError extends Error {
@@ -24,98 +24,10 @@ type Payload = Record<string, string | number>;
 type BrowserPayload = Payload | { ceremonyId: string; credential: Record<string, unknown>; proof?: string };
 type Representation = "json" | "empty";
 type BrowserOperation = "beginBrowserOperatorBootstrap" | "finishBrowserOperatorBootstrap" | "beginBrowserOperatorRecovery" | "finishBrowserOperatorRecovery" | "reviewBrowserOriginalOperatorPermissions" | "manageBrowserOriginalOperatorPermission" | "getBrowserOperatorAccess" | "getBrowserSession" | "verifyBrowserPhoneSession" | "beginBrowserOperatorPasskey" | "finishBrowserOperatorPasskey" | "renewBrowserSession" | "revokeBrowserSession" | "issueBrowserOwnerGrant";
-const browserOwnerOperations = {
-  listCurrentCustomerCarts: ["customer"],
-  getCurrentCustomerCart: ["customer"],
-  estimateCurrentCustomerCartMerchandise: ["customer"],
-  replaceCurrentCustomerCart: ["customer"],
-  listCurrentCustomerCheckoutIntents: ["customer"],
-  readCurrentCustomerCheckoutIntent: ["customer"],
-  recordCurrentCustomerCheckoutIntent: ["customer"],
-  listCurrentCustomerOrders: ["customer"],
-  readOrderPreparation: ["customer", "operator"],
-  listCurrentCustomerAddresses: ["customer"],
-  getCurrentCustomerAddress: ["customer"],
-  saveCurrentCustomerAddress: ["customer"],
-  evaluateCurrentCustomerDeliveryAddress: ["customer"],
-  reviewCurrentCustomerCheckout: ["customer"],
-  readCurrentCustomerCheckoutComposition: ["customer"],
-  recordCurrentCustomerCheckoutComposition: ["customer"],
-  listCurrentCustomerFavoriteStores: ["customer"],
-  getCurrentCustomerFavoriteStore: ["customer"],
-  setCurrentCustomerFavoriteStore: ["customer"],
-  getCityStoreOperationalPolicy: ["operator"],
-  replaceCityStoreOperationalPolicy: ["operator"],
-  listCityStoreOperationalPolicyHistory: ["operator"],
-  getCityDeliveryPolicy: ["operator"],
-  replaceCityDeliveryPolicy: ["operator"],
-  previewCityDeliveryPolicy: ["operator"],
-  getCityFulfillmentPolicy: ["operator"],
-  replaceCityFulfillmentPolicy: ["operator"],
-  getOperatorStoreRegistrationPolicy: ["operator"],
-  changeOperatorStoreRegistrationPolicy: ["operator"],
-  listOperatorStoreRegistrationPolicyHistory: ["operator"],
-  getCurrentCaptainStanding: ["captain"],
-  listOperatorCatalogVerticals: ["operator"],
-  changeOperatorCatalogVertical: ["operator"],
-  listOperatorCatalogCategories: ["operator"],
-  changeOperatorCatalogCategory: ["operator"],
-  listOperatorSharedCatalogProducts: ["operator"],
-  createOperatorSharedCatalogDraft: ["operator"],
-  listOperatorCaptainStandings: ["operator"],
-  listOperatorStorePublicationReview: ["operator"],
-  listOperatorCaptainInterest: ["operator"],
-  markOperatorCaptainInterestContacted: ["operator"],
-  getOperatorCaptainStanding: ["operator"],
-  changeCaptainStandingByAuthorizedOperator: ["operator"],
-  listCurrentMerchantStores: ["merchant"],
-  getMerchantStoreProfile: ["merchant"],
-  changeMerchantStoreProfile: ["merchant"],
-  getStoreOperationalAvailability: ["merchant", "operator"],
-  updateStoreOperationalAvailability: ["merchant", "operator"],
-  getMerchantStoreRegistrationOptions: ["merchant"],
-  registerMerchantStore: ["merchant"],
-  getMerchantStoreRegistrationReceipt: ["merchant"],
-  listCurrentMerchantStoreCatalog: ["merchant"],
-  createCurrentMerchantCatalogDraft: ["merchant"],
-  listCurrentMerchantSharedVariants: ["merchant"],
-  attachCurrentMerchantSharedVariant: ["merchant"],
-  updateCurrentMerchantCatalogDraft: ["merchant"],
-  readCurrentMerchantCatalogDraftHistory: ["merchant"],
-  readCurrentMerchantInventorySummary: ["merchant"],
-  readMerchantCatalogImport: ["merchant"],
-  startMerchantCatalogImport: ["merchant"],
-  advanceMerchantCatalogImport: ["merchant"],
-  listMerchantEmployees: ["merchant"],
-  registerMerchantEmployee: ["merchant"],
-  getMerchantEmployee: ["merchant"],
-  changeMerchantEmployeeProfile: ["merchant"],
-  listMerchantEmployeeProfileChanges: ["merchant"],
-  getMerchantEmployeeRegistrationAudit: ["merchant"],
-  getOperatorStoreFinancialStanding: ["operator"],
-  listCompanyEmployees: ["operator"],
-  registerCompanyEmployee: ["operator"],
-  getCompanyEmployee: ["operator"],
-  changeCompanyEmployeeProfile: ["operator"],
-  listCompanyEmployeeProfileChanges: ["operator"],
-  getCompanyEmployeeRegistrationAudit: ["operator"],
-  getOperatorCommercialAgreementReview: ["operator"],
-  recordIsolatedFinanceAgreementProposal: ["operator"],
-  recordIsolatedFinanceAgreementDecision: ["operator"],
-  getOwnedMerchantCommercialAgreementReview: ["merchant"],
-  recordIsolatedMerchantAgreementDecision: ["merchant"],
-  getCurrentCustomerWalletBalance: ["customer"],
-  listCurrentCustomerWalletTransactions: ["customer"],
-  getCurrentCustomerOrderPaymentAllocation: ["customer"],
-  getCurrentCaptainPersonalFundingBalance: ["captain"],
-  listCurrentCaptainPersonalFundingTransactions: ["captain"],
-  listCurrentActorNotifications: ["customer", "captain"],
-  markCurrentActorNotificationRead: ["customer", "captain"],
-} as const satisfies Record<string, readonly IdentityRole[]>;
 export type BrowserOwnerOperation = keyof typeof browserOwnerOperations;
 export function browserOwnerOperationAdmits(value: unknown, role: IdentityRole): boolean {
   if (typeof value !== "string" || !Object.hasOwn(browserOwnerOperations, value)) return false;
-  const allowed: readonly string[] = browserOwnerOperations[value as BrowserOwnerOperation];
+  const allowed: readonly string[] = browserOwnerOperations[value as BrowserOwnerOperation].roles;
   return allowed.includes(role);
 }
 
