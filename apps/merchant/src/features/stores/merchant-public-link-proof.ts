@@ -1,7 +1,5 @@
 import { browserDshOriginAdmitted, createBrowserMerchantStoreProfile, DshPublicError, getPublicOffer, getPublicStore, isPublicId, type MerchantStoreProfile, publicStorefrontOfferUrl, publicStorefrontUrl } from "@bthwani/dsh";
-import { createBrowserIdentitySession, isIdentityActorId } from "@bthwani/identity";
-import { merchantBrowserOrigins } from "../access/browser-owner-configuration.ts";
-import { type MerchantSession, requireMerchantBrowserSession } from "../access/entry-access.ts";
+import { type BrowserIdentitySession, createBrowserIdentitySession, isIdentityActorId } from "@bthwani/identity";
 
 export type MerchantPublicLinkTarget = Readonly<{
   actorId: string;
@@ -42,14 +40,20 @@ export async function verifyMerchantPublicLink(scope: LinkScope, readProfile: Re
   return link;
 }
 
-export async function readBrowserMerchantPublicLink(scope: MerchantPublicLinkTarget, signal: AbortSignal, session?: MerchantSession) {
-  if (!isPublicId(scope.storeId) || !isIdentityActorId(scope.actorId)) throw new DshPublicError(400, "INVALID_STORE_PROFILE");
-  const admitted = requireMerchantBrowserSession(scope.actorId, session);
-  const { identity, dsh } = merchantBrowserOrigins();
-  if (!browserDshOriginAdmitted(dsh) || !createBrowserIdentitySession(identity, "merchant").configured()) {
-    throw new DshPublicError(503, "OWNER_UNAVAILABLE");
-  }
-  // Public and authenticated evidence must refer to the same browser owner.
-  const owner = createBrowserMerchantStoreProfile(identity, dsh, admitted);
-  return verifyMerchantPublicLink({ ...scope, dshOrigin: dsh }, async (storeId, _actorId, lifetime) => (await owner.read(storeId, lifetime)).value, signal);
+export function createBrowserMerchantPublicLink(identity: string, dsh: string, admitted: BrowserIdentitySession) {
+  return async (scope: MerchantPublicLinkTarget, signal: AbortSignal, current: () => void) => {
+    if (!isPublicId(scope.storeId) || !isIdentityActorId(scope.actorId)) throw new DshPublicError(400, "INVALID_STORE_PROFILE");
+    if (admitted.actorId !== scope.actorId || admitted.role !== "merchant") throw new DshPublicError(401, "UNAUTHENTICATED");
+    current();
+    if (!browserDshOriginAdmitted(dsh) || !createBrowserIdentitySession(identity, "merchant").configured()) {
+      throw new DshPublicError(503, "OWNER_UNAVAILABLE");
+    }
+    const owner = createBrowserMerchantStoreProfile(identity, dsh, admitted);
+    const value = await verifyMerchantPublicLink({ ...scope, dshOrigin: dsh }, async (storeId, _actorId, lifetime) => {
+      current();
+      return (await owner.read(storeId, lifetime)).value;
+    }, signal);
+    current();
+    return value;
+  };
 }

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createBrowserEmployees } from "@bthwani/dsh";
 import { createBrowserMerchantAgreement, WltReadError } from "@bthwani/wlt";
-import { readBrowserMerchantPublicLink } from "../stores/merchant-public-link-proof.ts";
+import { createBrowserMerchantPublicLink } from "../stores/merchant-public-link-proof.ts";
 import { merchantBrowserOrigins } from "./browser-owner-configuration.ts";
 import { requireMerchantBrowserSession } from "./entry-access.ts";
 import { readBrowserAdmission, readBrowserStanding } from "./merchant-browser-admission.ts";
@@ -87,6 +87,14 @@ test("public sharing uses the exact configured browser DSH for anonymous and own
   const grant = Buffer.alloc(68,7).toString("base64url");
   const signal = () => new AbortController().signal;
   const reply = value => Response.json(value,{headers:{"Cache-Control":"no-store"}});
+  async function readBrowserMerchantPublicLink(scope, signal, receipt) {
+    const {identity,dsh}=merchantBrowserOrigins();
+    const admitted=requireMerchantBrowserSession(scope.actorId,receipt);
+    return createBrowserMerchantPublicLink(identity,dsh,admitted)(scope,signal,()=> {
+      signal.throwIfAborted();
+      requireMerchantBrowserSession(scope.actorId,receipt);
+    });
+  }
   const calls = [];
   let withdrawn = false, foreign = false;
   t.mock.method(globalThis, "fetch", async (raw, init) => {
@@ -130,13 +138,14 @@ test("Merchant feature consumers call the original SDK, not a combined applicati
   await assert.rejects(access(new URL("./merchant-owner-web.ts", import.meta.url)), { code: "ENOENT" });
   const consumers = {"../employees/employee-transport.ts":"createBrowserEmployees","../stores/store-profile-transport.ts":"createBrowserMerchantStoreProfile","../stores/store-availability-transport.ts":"createBrowserStoreAvailability","../onboarding/store-registration-transport.ts":"createBrowserMerchantRegistration","../finance/commercial-agreement-transport.ts":"createBrowserMerchantAgreement"};
   const catalog = await readFile(new URL("../catalog/catalog-transport.ts",import.meta.url),"utf8");
-  for (const factory of ["createBrowserMerchantCatalog","createBrowserMerchantCatalogImport"]) assert.match(catalog,new RegExp("executeCatalogOperation\\([^;]+, "+factory+","));
+  for (const factory of ["createBrowserMerchantCatalog","createBrowserMerchantCatalogImport"]) assert.match(catalog,new RegExp("executeMerchantDshOperation\\([^;]+, "+factory+","));
   assert.doesNotMatch(catalog,/merchant-owner-web|directMerchantCatalog/);
   for (const [file,sdk] of Object.entries(consumers)) {
     const source = await readFile(new URL(file,import.meta.url),"utf8");
-    assert.ok(source.includes(sdk+"("),file);
+    assert.match(source, new RegExp("\\b"+sdk+"\\b"),file);
     assert.doesNotMatch(source,/merchant-owner-web|directMerchant(?:Agreement|Catalog|StoreProfile|Availability|Registration|Employees)/,file);
-    assert.match(source,/requireMerchantBrowserSession\(/,file);
+    if (file.includes("/finance/")) assert.match(source,/requireMerchantBrowserSession\(/,file);
+    else assert.match(source,/executeMerchantDshOperation\(/,file);
   }
 });
 
@@ -198,9 +207,9 @@ test("Merchant defaults and explicit empty/alternate browser origins retain the 
 test("catalog and import select the same original transport boundary", async () => {
   const {readFile,access}=await import("node:fs/promises");
   const source=await readFile(new URL("../catalog/catalog-transport.ts",import.meta.url),"utf8");
-  assert.equal([...source.matchAll(/Platform\.OS\s*[!=]==?\s*"web"/g)].length,1);
-  assert.equal([...source.matchAll(/withNativeMerchantSession\(/g)].length,1);
-  assert.equal([...source.matchAll(/requireMerchantBrowserSession\(/g)].length,1);
+  assert.doesNotMatch(source,/Platform\.OS/);
+  assert.doesNotMatch(source,/withNativeMerchantSession\(/);
+  assert.doesNotMatch(source,/requireMerchantBrowserSession\(/);
   assert.match(source,/export async function requestCatalogImport\(/);
   assert.match(source,/createBrowserMerchantCatalogImport/);
   await assert.rejects(access(new URL("../catalog/catalog-import-transport.ts",import.meta.url)),{code:"ENOENT"});
@@ -221,4 +230,42 @@ test("browser owner client cannot be constructed from an elapsed original Mercha
   assert.throws(() => requireMerchantBrowserSession("merchant-a", session, () => new WltReadError(401)), { status: 401 });
   const fresh = Object.freeze({ ...session, sessionExpiresAt: new Date(start + 120000).toISOString() });
   assert.deepEqual(requireMerchantBrowserSession("merchant-a", fresh), fresh);
+});
+
+test("private DSH features share the existing Merchant admission transport, not independent platform selectors", async () => {
+  const {readFile}=await import("node:fs/promises");
+  for (const file of ["../catalog/catalog-transport.ts","../employees/employee-transport.ts","../onboarding/store-registration-transport.ts","../stores/store-profile-transport.ts","../stores/store-availability-transport.ts"]) {
+    const source=await readFile(new URL(file,import.meta.url),"utf8");
+    assert.doesNotMatch(source,/Platform\.OS|withNativeMerchantSession\(|requireMerchantBrowserSession\(/,file);
+    assert.match(source,/executeMerchantDshOperation\(/,file);
+  }
+  const owner=await readFile(new URL("./admission-transport.ts",import.meta.url),"utf8");
+  assert.match(owner,/export async function executeMerchantDshOperation</);
+});
+
+test("public link proof cannot start private owner admission after the initiating receipt expires", async t => {
+  const {merchantSessionRemaining}=await import("./entry-access.ts");
+  const previous=Object.getOwnPropertyDescriptor(globalThis,"location");
+  Object.defineProperty(globalThis,"location",{configurable:true,value:{origin:"http://merchant.bthwani.localhost:8082"}});
+  t.after(()=>previous ? Object.defineProperty(globalThis,"location",previous) : Reflect.deleteProperty(globalThis,"location"));
+  const start=Date.parse("2026-12-06T12:00:00Z");
+  let mono=0;
+  t.mock.timers.enable({apis:["Date"],now:start});
+  t.mock.method(performance,"now",()=>mono);
+  const session=Object.freeze({actorId:"merchant-a",role:"merchant",familyId:"11111111-1111-4111-a111-111111111111",sessionExpiresAt:new Date(start+1000).toISOString()});
+  assert.equal(merchantSessionRemaining(session),1000);
+  const calls=[];
+  t.mock.method(globalThis,"fetch",async raw=>{
+    calls.push(String(raw));
+    assert.equal(String(raw),"http://dsh.bthwani.localhost:3212/v1/public/stores/store-a");
+    mono=1001;
+    t.mock.timers.setTime(start-10000);
+    return Response.json({id:"store-a",name:"Store",cityId:"sanaa",verticalId:"grocery",orderabilityStatus:"CLOSED_BY_SCHEDULE",orderingAvailable:false},{headers:{"Cache-Control":"no-store"}});
+  });
+  const {identity,dsh}=merchantBrowserOrigins();
+  const owner=createBrowserMerchantPublicLink(identity,dsh,requireMerchantBrowserSession(session.actorId,session));
+  await assert.rejects(owner({actorId:session.actorId,storeId:"store-a",customerOrigin:"http://customer.bthwani.localhost:8081"},new AbortController().signal,()=>{
+    requireMerchantBrowserSession(session.actorId,session);
+  }),{status:401});
+  assert.equal(calls.length,1);
 });
