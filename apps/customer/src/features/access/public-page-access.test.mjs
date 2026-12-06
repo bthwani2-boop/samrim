@@ -204,3 +204,103 @@ test("initial pages and continuations use the same duplicate admission boundary"
   owner.more(owner.getSnapshot()); assert.equal(calls.length, 1);
   close();
 });
+
+test("a retired failure cannot replace a newer synchronous failure during abort notification", async () => {
+  const first = Promise.withResolvers();
+  let calls = 0;
+  const owner = createPublicPageAccess({
+    first(signal) {
+      if (++calls === 1) {
+        signal.addEventListener("abort", () => owner.refresh(owner.getSnapshot()), { once: true });
+        return first.promise;
+      }
+      throw new DshPublicError(404, "NOT_FOUND");
+    },
+    next: () => Promise.resolve(page([])),
+    key,
+  });
+  const close = owner.open();
+  try {
+    first.reject(new DshPublicError(503, "OWNER_UNAVAILABLE"));
+    await flush();
+    assert.equal(calls, 2);
+    assert.equal(owner.getSnapshot().error, "NOT_FOUND");
+    assert.deepEqual(owner.getSnapshot().items, []);
+  } finally { close(); }
+});
+
+
+test("reentrant continuation rejection cannot displace the newest refresh outcome", async () => {
+  const continuation = Promise.withResolvers();
+  let firstReads = 0;
+  let continuations = 0;
+  const owner = createPublicPageAccess({
+    first() {
+      if (++firstReads === 1) return Promise.resolve(page(["first"], 3, "next"));
+      throw new DshPublicError(404, "NOT_FOUND");
+    },
+    next(_cursor, signal) {
+      continuations++;
+      signal.addEventListener("abort", () => owner.refresh(owner.getSnapshot()), { once: true });
+      return continuation.promise;
+    },
+    key,
+  });
+  const close = owner.open();
+  try {
+    await flush();
+    owner.more(owner.getSnapshot());
+    continuation.reject(new DshPublicError(503, "OWNER_UNAVAILABLE"));
+    await flush();
+    assert.equal(firstReads, 2);
+    assert.equal(continuations, 1);
+    assert.equal(owner.getSnapshot().error, "NOT_FOUND");
+    assert.deepEqual(owner.getSnapshot().items, []);
+    assert.equal(owner.getSnapshot().nextCursor, undefined);
+  } finally { close(); }
+});
+
+test("a successor opened by abort notification exclusively owns its projection", async () => {
+  const first = Promise.withResolvers();
+  let reads = 0;
+  let closeReplacement;
+  const owner = createPublicPageAccess({
+    first(signal) {
+      if (++reads === 1) {
+        signal.addEventListener("abort", () => { closeReplacement = owner.open(); }, { once: true });
+        return first.promise;
+      }
+      return Promise.resolve(page(["replacement"]));
+    },
+    next: () => Promise.resolve(page([])),
+    key,
+  });
+  const close = owner.open();
+  try {
+    first.reject(new DshPublicError(503, "OWNER_UNAVAILABLE"));
+    await flush();
+    assert.equal(reads, 2);
+    assert.deepEqual(owner.getSnapshot().items, [item("replacement")]);
+    close();
+    assert.deepEqual(owner.getSnapshot().items, [item("replacement")]);
+  } finally { close(); closeReplacement?.(); }
+});
+
+test("refresh during loading notification prevents the superseded request from dispatching", async () => {
+  const { owner, calls } = fixture();
+  let once = true;
+  const unsubscribe = owner.subscribe(() => {
+    if (once) {
+      once = false;
+      owner.refresh(owner.getSnapshot());
+    }
+  });
+  const close = owner.open();
+  try {
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].signal.aborted, false);
+    calls[0].resolve(page(["current"]));
+    await flush();
+    assert.deepEqual(owner.getSnapshot().items, [item("current")]);
+  } finally { unsubscribe(); close(); }
+});
