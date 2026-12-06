@@ -86,27 +86,48 @@ test("contracted submission conflicts preserve their code and readback never adm
   assert.deepEqual(await denied.readCheckoutIntent(actor, store, operation, signal()), { kind: "signed-out" });
 });
 
-test("browser uses current session before and after original POST and GET", async t => {
-  const old = Object.getOwnPropertyDescriptor(globalThis, "navigator");
-  Object.defineProperty(globalThis, "navigator", { configurable: true, value: { locks: { request: (_name, _options, run) => run() } } });
-  t.after(() => { if (old) Object.defineProperty(globalThis, "navigator", old); else delete globalThis.navigator; });
-  const expiresAt = Date.now() + 30000;
-  let calls = 0, swap = false, enabled = true, currentActor = actor, response = () => json(receipt);
-  t.mock.method(globalThis, "fetch", async (url, init) => {
-    if (url === "/api/customer-auth") return json({ enabled, renewalRequired: false, session: enabled
-      ? { actorId: swap && calls > 0 ? "customer-b" : currentActor, role: "customer", sessionExpiresAt: new Date(expiresAt).toISOString() } : null });
-    assert.equal(url, "/api/customer-auth/checkout-intent?storeId=store-a&operationId=intent-operation");
-    assert.equal(init.credentials, "same-origin");
+function directIntentFixture(t, expiresAt, ownerReply) {
+  const location = Object.getOwnPropertyDescriptor(globalThis, "location");
+  Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: "http://customer.bthwani.localhost:8081" } });
+  t.after(() => location ? Object.defineProperty(globalThis, "location", location) : Reflect.deleteProperty(globalThis, "location"));
+  const familyId = "11111111-1111-4111-a111-111111111111";
+  const grant = Buffer.alloc(68, 7).toString("base64url");
+  const identity = "http://identity.bthwani.localhost:3211/v1/browser/sessions/";
+  const dsh = "http://dsh.bthwani.localhost:3212/v1/carts/" + store + "/checkout-intents";
+  const state = { enabled: true, actorId: actor, calls: 0, swapAfter: false, lastOperation: undefined };
+  t.mock.method(globalThis, "fetch", async (raw, init) => {
+    const url = String(raw);
+    if (url === identity + "current") {
+      return json({ enabled: state.enabled, renewalRequired: false, familyId: state.enabled ? familyId : null,
+        session: state.enabled ? { actorId: state.swapAfter && state.calls > 0 ? "customer-b" : state.actorId,
+          role: "customer", sessionExpiresAt: new Date(expiresAt).toISOString() } : null });
+    }
+    if (url === identity + "owner-grant") {
+      assert.equal(new Headers(init.headers).get("X-Session-Context"), "customer:" + actor + ":" + familyId);
+      state.lastOperation = new Headers(init.headers).get("X-Bthwani-Owner-Operation");
+      return json({ grant, expiresAt: new Date(Math.min(expiresAt, Date.now() + 15000)).toISOString() });
+    }
+    assert.equal(init.credentials, "omit");
     assert.equal(init.redirect, "error");
-    assert.equal(init.headers["X-Customer-Context"], actor);
-    assert.equal(init.headers.Authorization, undefined);
+    assert.equal(new Headers(init.headers).get("Authorization"), "Bearer " + grant);
+    state.calls++;
+    return ownerReply(url, init, dsh, state);
+  });
+  return { state, familyId };
+}
+
+test("direct browser uses the initiating family before and after original POST and GET", async t => {
+  const expiresAt = Date.now() + 30000;
+  let response = () => json(receipt);
+  const { state, familyId } = directIntentFixture(t, expiresAt, (url, init, dsh, state) => {
+    assert.equal(url, dsh + "/" + operation);
+    assert.equal(state.lastOperation, init.method === "POST" ? "recordCurrentCustomerCheckoutIntent" : "readCurrentCustomerCheckoutIntent");
     if (init.method === "POST") assert.deepEqual(JSON.parse(init.body), input);
     else { assert.equal(init.method, "GET"); assert.equal(init.body, undefined); }
-    calls++;
     return response();
   });
-  const write = () => recordCheckoutIntent(actor, store, operation, input, signal());
-  const read = () => readCheckoutIntent(actor, store, operation, signal());
+  const write = () => recordCheckoutIntent(actor, store, operation, input, signal(), familyId);
+  const read = () => readCheckoutIntent(actor, store, operation, signal(), familyId);
   assert.deepEqual(await write(), { kind: "recorded", receipt, expiresAt });
   assert.deepEqual(await read(), { kind: "recorded", receipt, expiresAt });
   response = () => json({ error: "CHECKOUT_INTENT_NOT_FOUND" }, 404);
@@ -123,13 +144,13 @@ test("browser uses current session before and after original POST and GET", asyn
     assert.deepEqual(await write(), { kind: "unknown" });
   }
   response = () => json({ error: "CART_VERSION_CONFLICT" }, 409);
-  calls = 0; swap = true;
+  state.calls = 0; state.swapAfter = true;
   assert.deepEqual(await write(), { kind: "unknown" });
-  calls = 0;
+  state.calls = 0;
   assert.deepEqual(await read(), { kind: "signed-out" });
-  swap = false; currentActor = "customer-b";
+  state.swapAfter = false; state.actorId = "customer-b";
   assert.deepEqual(await write(), { kind: "signed-out" });
-  enabled = false;
+  state.enabled = false;
   assert.deepEqual(await write(), { kind: "unavailable" });
 });
 
@@ -184,28 +205,23 @@ test("directory scope and exact receipt are separate read-only outcomes", async 
   assert.deepEqual(await pending, { kind: "unavailable" });
   complete({ outcome: { kind: "directory", page }, expiresAt });
 });
-test("browser directory reads verified actor and exact Store before and after", async t => {
-  const old = Object.getOwnPropertyDescriptor(globalThis, "navigator");
-  Object.defineProperty(globalThis, "navigator", { configurable: true, value: { locks: { request: (_name, _options, run) => run() } } });
-  t.after(() => { if (old) Object.defineProperty(globalThis, "navigator", old); else delete globalThis.navigator; });
+test("direct directory reads verified family and exact Store before and after", async t => {
   const expiresAt = Date.now() + 30000;
   const page = { actorId: actor, storeId: store, intents: [] };
-  let calls = 0, swapped = false, response = () => json(page);
-  t.mock.method(globalThis, "fetch", async (url, init) => {
-    if (url === "/api/customer-auth") return json({ enabled: true, renewalRequired: false,
-      session: { actorId: swapped && calls > 0 ? "other" : actor, role: "customer", sessionExpiresAt: new Date(expiresAt).toISOString() } });
-    assert.equal(url, "/api/customer-auth/checkout-intent?storeId=store-a&after=intent-operation");
+  let response = () => json(page);
+  const { state, familyId } = directIntentFixture(t, expiresAt, (url, init, dsh, state) => {
+    assert.equal(url, dsh + "?after=" + operation);
+    assert.equal(state.lastOperation, "listCurrentCustomerCheckoutIntents");
     assert.equal(init.method, "GET");
     assert.equal(init.body, undefined);
-    calls++;
     return response();
   });
-  const read = () => listCheckoutIntents(actor, store, operation, signal());
+  const read = () => listCheckoutIntents(actor, store, operation, signal(), familyId);
   assert.deepEqual(await read(), { kind: "directory", page, expiresAt });
   response = () => json({ ...page, actorId: "other" });
   assert.deepEqual(await read(), { kind: "unavailable" });
   response = () => json(page);
-  calls = 0; swapped = true;
+  state.calls = 0; state.swapAfter = true;
   assert.deepEqual(await read(), { kind: "signed-out" });
 });
 

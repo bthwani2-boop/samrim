@@ -1,24 +1,11 @@
-import { discardResponse, readBoundedJSON } from "@bthwani/http-json";
-import { IdentityClientError, identitySessionExpiryMilliseconds, type VerifiedIdentitySession } from "@bthwani/identity";
-import { createBrowserWallet, parseCustomerOrderPaymentReadback, parseCustomerWalletBalance, parseFundingHistory } from "@bthwani/wlt";
-import { directCustomerOwnerOrigins, directCustomerSession, readCustomerAdmission, usesDirectCustomerSession } from "../access/customer-session-transport.web.ts";
-import { orderPaymentQuery } from "./order-payment-selector.ts";
+import { IdentityClientError, identitySessionExpiryMilliseconds } from "@bthwani/identity";
+import { createBrowserWallet } from "@bthwani/wlt";
+import { directCustomerOwnerOrigins, directCustomerSession } from "../access/customer-session-transport.web.ts";
+import { isCheckoutPaymentReference } from "./order-payment-selector";
 import { runWalletRead, type WalletReadResult } from "./wallet-read-lifetime.ts";
 
-type Session = VerifiedIdentitySession & { familyId?: string };
-type Admission = (signal: AbortSignal) => Promise<{ enabled: boolean; session: Session | null }>;
 type BrowserWallet = ReturnType<typeof createBrowserWallet>;
-type Read<T> = Readonly<{
-  path: string;
-  limit: number;
-  parse: (value: unknown) => T;
-  direct: (wallet: BrowserWallet, signal: AbortSignal) => Promise<{ value: T; expiresAt: number }>;
-}>;
-
-function expiry(session: Session | null, actor?: string) {
-  return session?.role === "customer" && (actor === undefined || session.actorId === actor)
-    ? identitySessionExpiryMilliseconds(session.sessionExpiresAt) ?? 0 : 0;
-}
+type Read<T> = (wallet: BrowserWallet, signal: AbortSignal) => Promise<{ value: T; expiresAt: number }>;
 
 function identityDenied(error: unknown) {
   return error instanceof IdentityClientError &&
@@ -26,117 +13,48 @@ function identityDenied(error: unknown) {
       (error.status === 401 && error.code === "UNAUTHORIZED"));
 }
 
-// The initial renewal binds the requested family. The WLT SDK owns grant
-// admission, actor validation and final Identity settlement; do not repeat
-// those observations at the application or classify WLT denial as logout.
-async function directRead<T extends { actorId: string }>(
-  signal: AbortSignal, check: () => void, actor: string | undefined, familyId: string | undefined, read: Read<T>,
-): Promise<WalletReadResult<T>> {
-  if ((actor === undefined) !== (familyId === undefined)) return { kind: "signed-out" };
-  const identity = directCustomerSession();
-  const expected = actor !== undefined && familyId !== undefined ? Object.freeze({ actorId: actor, familyId }) : undefined;
-  try {
-    const before = await identity.renew(signal, expected);
+function verifiedRead<T extends { actorId: string }>(caller: AbortSignal, actor: string | undefined, familyId: string | undefined, read: Read<T>): Promise<WalletReadResult<T>> {
+  return runWalletRead(caller, async (signal, check) => {
     check();
-    if (!before.enabled) return { kind: "unavailable" };
-    const session = before.session;
-    if (!session || before.renewalRequired || expiry(session, actor) <= Date.now()) return { kind: "signed-out" };
-    const origins = directCustomerOwnerOrigins();
-    const receipt = await read.direct(createBrowserWallet(origins.identity, origins.wlt, session), signal);
-    check();
-    return { kind: "ready", value: receipt.value, expiresAt: receipt.expiresAt, familyId: session.familyId };
-  } catch (error) {
-    check();
-    if (identityDenied(error)) return { kind: "signed-out" };
-    throw error;
-  }
-}
-
-// The existing isolated localhost transition retains its own current actor
-// checks until the original session/consumer cutover is proven. It is never
-// a fallback for the direct owner topology.
-async function transitionRead<T extends { actorId: string }>(
-  admission: Admission, signal: AbortSignal, check: () => void, actor: string | undefined, familyId: string | undefined, read: Read<T>,
-): Promise<WalletReadResult<T>> {
-  const before = await admission(signal);
-  check();
-  if (!before.enabled) return { kind: "unavailable" };
-  const session = before.session;
-  const initial = expiry(session, actor);
-  if (!session || initial <= Date.now() || (actor !== undefined && session.familyId !== familyId)) return { kind: "signed-out" };
-  const expected = session.actorId;
-  const family = session.familyId;
-  let value: T | null = null;
-  try {
-    const reply = await fetch(read.path, {
-      method: "GET", credentials: "same-origin", redirect: "error", cache: "no-store", signal,
-      headers: { "X-Customer-Context": encodeURIComponent(expected) },
-    });
+    if ((actor === undefined) !== (familyId === undefined)) return { kind: "signed-out" };
+    const identity = directCustomerSession();
+    const expected = actor !== undefined && familyId !== undefined ? Object.freeze({ actorId: actor, familyId }) : undefined;
     try {
+      const before = await identity.renew(signal, expected);
       check();
-      if (reply.status === 200 && reply.headers.get("Cache-Control")?.toLowerCase() === "no-store") {
-        const body = await readBoundedJSON(reply, { direction: "response", signal, maxBytes: read.limit, timeoutMs: 2000 });
-        check();
-        value = read.parse(body);
-      }
-    } finally { discardResponse(reply); }
-  } catch {
-    value = null;
-  }
-  check();
-  const after = await admission(signal);
-  check();
-  if (!after.enabled) return { kind: "unavailable" };
-  const expiresAt = Math.min(initial, expiry(after.session, expected));
-  if (!(expiresAt > Date.now()) || after.session?.familyId !== family) return { kind: "signed-out" };
-  return value?.actorId === expected
-    ? { kind: "ready", value, expiresAt, ...(family === undefined ? {} : { familyId: family }) }
-    : { kind: "unavailable" };
-}
-
-function verifiedRead<T extends { actorId: string }>(
-  admission: Admission, caller: AbortSignal, actor: string | undefined, familyId: string | undefined, read: Read<T>,
-): Promise<WalletReadResult<T>> {
-  return runWalletRead(caller, (signal, check) => {
-    check();
-    return usesDirectCustomerSession()
-      ? directRead(signal, check, actor, familyId, read)
-      : transitionRead(admission, signal, check, actor, familyId, read);
+      if (!before.enabled) return { kind: "unavailable" };
+      const session = before.session;
+      if (!session || before.renewalRequired || session.role !== "customer" || (actor !== undefined && actor !== session.actorId) ||
+          (identitySessionExpiryMilliseconds(session.sessionExpiresAt) ?? 0) <= Date.now()) return { kind: "signed-out" };
+      const origins = directCustomerOwnerOrigins();
+      const receipt = await read(createBrowserWallet(origins.identity, origins.wlt, session), signal);
+      check();
+      return { kind: "ready", value: receipt.value, expiresAt: receipt.expiresAt, familyId: session.familyId };
+    } catch (error) {
+      check();
+      if (identityDenied(error)) return { kind: "signed-out" };
+      throw error;
+    }
   });
 }
 
-export async function readVerifiedWallet(admission: Admission, signal: AbortSignal, actor?: string, familyId?: string) {
-  const result = await verifiedRead(admission, signal, actor, familyId, {
-    path: "/api/customer-auth/wallet", limit: 4096, parse: parseCustomerWalletBalance,
-    direct: (wallet, lifetime) => wallet.customerBalance(lifetime),
-  });
+export async function readVerifiedWallet(signal: AbortSignal, actor?: string, familyId?: string) {
+  const result = await verifiedRead(signal, actor, familyId, (wallet, lifetime) => wallet.customerBalance(lifetime));
   return result.kind === "ready"
     ? { kind: "ready" as const, balance: result.value, expiresAt: result.expiresAt, ...(result.familyId === undefined ? {} : { familyId: result.familyId }) } : result;
 }
 
-export async function readVerifiedWalletTransactions(admission: Admission, signal: AbortSignal, cursor?: string, actor?: string, familyId?: string) {
+export async function readVerifiedWalletTransactions(signal: AbortSignal, cursor?: string, actor?: string, familyId?: string) {
   signal.throwIfAborted();
-  if (cursor !== undefined && (typeof cursor !== "string" || !/^[A-Za-z0-9_-]{20,240}$/.test(cursor))) {
-    return { kind: "unavailable" } as const;
-  }
-  const path = "/api/customer-auth/wallet-transactions" +
-    (cursor === undefined ? "" : "?cursor=" + encodeURIComponent(cursor));
-  const result = await verifiedRead(admission, signal, actor, familyId, {
-    path, limit: 8192, parse: body => parseFundingHistory(body, cursor),
-    direct: (wallet, lifetime) => wallet.history(lifetime, cursor),
-  });
+  if (cursor !== undefined && (typeof cursor !== "string" || !/^[A-Za-z0-9_-]{20,240}$/.test(cursor))) return { kind: "unavailable" } as const;
+  const result = await verifiedRead(signal, actor, familyId, (wallet, lifetime) => wallet.history(lifetime, cursor));
   return result.kind === "ready"
     ? { kind: "ready" as const, history: result.value, expiresAt: result.expiresAt, ...(result.familyId === undefined ? {} : { familyId: result.familyId }) } : result;
 }
 
 export async function readOrderPayment(actorId: string, storeId: string, checkoutId: string, signal: AbortSignal, familyId?: string) {
-  const query = orderPaymentQuery(storeId, checkoutId);
-  if (!query) return { kind: "unavailable" } as const;
-  const result = await verifiedRead(readCustomerAdmission, signal, actorId, familyId, {
-    path: "/api/customer-auth/wallet-order-payment" + query, limit: 4096,
-    parse: body => parseCustomerOrderPaymentReadback(body, actorId, checkoutId),
-    direct: (wallet, lifetime) => wallet.customerAllocation(lifetime, checkoutId),
-  });
+  if (!isCheckoutPaymentReference(storeId, checkoutId)) return { kind: "unavailable" } as const;
+  const result = await verifiedRead(signal, actorId, familyId, (wallet, lifetime) => wallet.customerAllocation(lifetime, checkoutId));
   return result.kind === "ready" && result.value.allocation && result.value.allocation.storeId !== storeId
     ? { kind: "unavailable" } as const : result;
 }

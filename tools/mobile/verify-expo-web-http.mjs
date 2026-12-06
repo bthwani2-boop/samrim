@@ -211,22 +211,24 @@ async function verifyHost({ name, pages, protectedRoutes = [] }) {
     await malformedAsset.arrayBuffer();
     routes++;
     if (name === "customer") {
-      for (const route of [
-        "/api/customer-auth/wallet",
-        "/api/customer-auth/wallet-order-payment?storeId=store-a&checkoutId=checkout-00000000000000000000000000000001",
-      ]) {
-        const wallet = await request(route);
-        assert.equal(wallet.status, 503, `${route} requires the isolated preview`);
-        assert.equal(wallet.headers.get("cache-control"), "no-store");
-        assert.equal(mimeEssence(wallet), "application/json");
-        assert.deepEqual(await wallet.json(), { error: "OWNER_UNAVAILABLE" });
-        routes++;
+      // The retired relay must not exist in the exported router, including
+      // mutations. Actual owner authorization is tested at Identity/DSH/WLT.
+      const paths = [
+        "/api/customer-auth",
+        ...["addresses", "cart", "cart-estimate", "carts", "checkout-composition",
+          "checkout-intent", "checkout-review", "favorite-stores", "notifications",
+          "serviceability", "wallet", "wallet-order-payment", "wallet-transactions"]
+          .map(path => "/api/customer-auth/" + path),
+      ];
+      for (const route of paths) {
+        for (const method of ["GET", "POST", "PUT", "PATCH", "DELETE"]) {
+          const retired = await request(route, method);
+          assert.equal(retired.status, 404, method + " " + route + ": retired relay is reachable");
+          assert.equal(retired.headers.get("location"), null, route + ": relay redirected");
+          await retired.arrayBuffer();
+          routes++;
+        }
       }
-      const composition = await request("/api/customer-auth/checkout-composition?operationId=synthetic-multi-store-operation");
-      assert.equal(composition.status, 503, "checkout composition requires the isolated preview");
-      assert.equal(composition.headers.get("cache-control"), "no-store");
-      assert.deepEqual(await composition.json(), { error: "OWNER_UNAVAILABLE" });
-      routes++;
     }
     for (const route of protectedRoutes) {
       const response = await request(route);
@@ -236,6 +238,13 @@ async function verifyHost({ name, pages, protectedRoutes = [] }) {
       routes++;
     }
     if (name === "merchant") {
+      for (const method of ["GET","HEAD","POST","PUT","PATCH","DELETE"]) {
+        const retired=await request("/api/admission",method);
+        assert.equal(retired.status,404,method+" retired Merchant relay is reachable");
+        assert.equal(retired.headers.get("location"),null);
+        await retired.arrayBuffer();
+        routes++;
+      }
       for (const route of ["/activate", "/setup"]) {
         for (const method of ["GET", "HEAD"]) {
           const response = await request(route, method);

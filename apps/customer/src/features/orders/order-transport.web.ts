@@ -1,13 +1,12 @@
 import { createBrowserCustomerOrders, DshPublicError } from "@bthwani/dsh";
 import { identitySessionExpiryMilliseconds } from "@bthwani/identity";
-import { directCustomerOwnerOrigins, directCustomerSession, usesDirectCustomerSession } from "../access/customer-session-transport.web.ts";
+import { directCustomerOwnerOrigins, directCustomerSession } from "../access/customer-session-transport.web.ts";
 import type { OrderReceipt, OrderTarget } from "./order-view";
 
 const unavailable = () => new DshPublicError(503, "OWNER_UNAVAILABLE");
 const denied = () => new DshPublicError(401, "UNAUTHORIZED");
 
 async function currentSession(signal: AbortSignal, actor?: string, familyId?: string) {
-  if (!usesDirectCustomerSession()) throw unavailable();
   if ((actor === undefined) !== (familyId === undefined)) throw denied();
   const identity = directCustomerSession();
   const expected = actor === undefined || familyId === undefined ? undefined : { actorId: actor, familyId };
@@ -16,7 +15,7 @@ async function currentSession(signal: AbortSignal, actor?: string, familyId?: st
   if (!state.enabled) throw unavailable();
   const session = state.session;
   const expiry = session && identitySessionExpiryMilliseconds(session.sessionExpiresAt);
-  if (!session || expiry === null || expiry <= Date.now()) throw denied();
+  if (!session || state.renewalRequired || expiry === null || expiry <= Date.now()) throw denied();
   return session;
 }
 

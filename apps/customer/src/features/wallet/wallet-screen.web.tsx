@@ -3,12 +3,10 @@ import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { useFocusEffect } from "expo-router";
 import { useCallback, useRef, useState } from "react";
 import { AppState, SafeAreaView } from "react-native";
-import { readCustomerAdmission } from "../access/customer-session-transport";
 import WalletContent from "./wallet-content";
 import { createWalletLifecycle, emptyWalletView } from "./wallet-lifecycle";
 import { readVerifiedWallet, readVerifiedWalletTransactions } from "./wallet-read.web";
 
-// Browser visibility and owner-bound financial reads.
 export default function WalletScreen() {
   const { theme } = useMobileAppearance();
   const [view, setView] = useState(emptyWalletView);
@@ -16,8 +14,8 @@ export default function WalletScreen() {
   useFocusEffect(useCallback(() => bindRouteForeground("web", AppState, active => {
     const owner = createWalletLifecycle({
       active,
-      readBalance: (signal, actor, familyId) => readVerifiedWallet(readCustomerAdmission, signal, actor, familyId),
-      readHistory: (signal, cursor, actor, familyId) => readVerifiedWalletTransactions(readCustomerAdmission, signal, cursor, actor, familyId),
+      readBalance: readVerifiedWallet,
+      readHistory: readVerifiedWalletTransactions,
     }, next => { if (lifecycle.current === owner) setView(next); });
     lifecycle.current = owner;
     return {

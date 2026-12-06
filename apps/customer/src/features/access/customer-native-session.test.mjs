@@ -2,13 +2,8 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { test } from "node:test";
 import { isIdentityActorId, isIdentityCredential, isolatedIdentityStorageOrigin, identityOperations as ops } from "@bthwani/identity";
-import { DELETE, GET, POST } from "../../../app/api/customer-auth+api.ts";
 import { createCustomerNativeSession } from "./customer-native-session.ts";
-import { customerCookieName, customerRefreshCookieName, readCustomerCookies } from "./customer-session-cookie.ts";
-import { customerWebConfig, readCustomerContext, trustedCustomerRequest } from "./customer-web-boundary.ts";
 
-const cookieOwner = () => process.env.BTHWANI_ISOLATED_IDENTITY_ORIGIN ?? "http://127.0.0.1:18102";
-const browser = "http://localhost:18101";
 const token = n => Buffer.alloc(32, n).toString("base64url");
 const access = token(1);
 const refresh = token(2);
@@ -18,17 +13,7 @@ const ticket = "f".repeat(48);
 const actor = "fixture-customer-a";
 const expiry = seconds => new Date(Date.now() + seconds * 1000).toISOString();
 const session = (seconds = 600, actorId = actor, role = "customer") => ({ actorId, role, sessionExpiresAt: expiry(seconds) });
-const cookiePair = (a = access, r = refresh) => customerCookieName(cookieOwner()) + "=" + a + "; " + customerRefreshCookieName(cookieOwner()) + "=" + r;
 const signal = () => new AbortController().signal;
-
-function request(method = "GET", data, cookie, overrides = {}, url = browser + "/api/customer-auth") {
-  return new Request(url, { method, headers: {
-    Host: new URL(browser).host, "Sec-Fetch-Site": "same-origin",
-    ...(method === "GET" ? {} : { Origin: browser }),
-    ...(data === undefined ? {} : { "Content-Type": "application/json" }),
-    ...(cookie === undefined ? {} : { Cookie: cookie }), ...overrides,
-  }, ...(data === undefined ? {} : { body: JSON.stringify(data) }) });
-}
 
 async function fixture(t) {
   const calls = [];
@@ -89,15 +74,6 @@ async function fixture(t) {
   await new Promise((resolve, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", resolve); });
   t.after(() => { server.closeAllConnections(); return new Promise(resolve => server.close(resolve)); });
   const origin = "http://127.0.0.1:" + server.address().port;
-  const config = { BTHWANI_ISOLATED_TEST_MODE: "true", BTHWANI_ISOLATED_CUSTOMER_WEB_ORIGIN: browser,
-    BTHWANI_ISOLATED_IDENTITY_ORIGIN: origin, EXPO_PUBLIC_BTHWANI_ISOLATED_IDENTITY_ORIGIN: origin };
-  const old = Object.fromEntries(Object.keys(config).map(name => [name, process.env[name]]));
-  Object.assign(process.env, config);
-  t.after(() => {
-    for (const [name, value] of Object.entries(old)) {
-      if (value === undefined) delete process.env[name]; else process.env[name] = value;
-    }
-  });
   return { origin, calls, short: () => { verified = session(60); },
     outage: value => { outage = value; }, actor: value => { rotatedActor = value; },
     wrongRole: () => { verified = session(600, actor, "merchant"); },
@@ -106,99 +82,6 @@ async function fixture(t) {
     issuedRole: value => { issuedRole = value; }, retire: () => { live = null; family = null; },
     current: () => live, family: () => family };
 }
-
-test("cookie admission rejects ambiguity and noncanonical credentials", () => {
-  assert.deepEqual(readCustomerCookies(request(), cookieOwner()), { access: null, refresh: null, actorId: null });
-  assert.deepEqual(readCustomerCookies(request("GET", undefined, cookiePair()), cookieOwner()), { access, refresh, actorId: null });
-  for (const value of [customerCookieName(cookieOwner()), customerCookieName(cookieOwner()) + "=invalid", customerCookieName(cookieOwner()) + "=" + token(1).slice(0, -1) + "B",
-    cookiePair() + "; " + customerCookieName(cookieOwner()) + "=" + access, cookiePair() + "; " + customerRefreshCookieName(cookieOwner()) + "=" + refresh,
-    customerCookieName(cookieOwner()) + "=" + access + "," + refresh, "other=" + "x".repeat(8193)]) {
-    assert.equal(readCustomerCookies(request("GET", undefined, value), cookieOwner()), null);
-  }
-});
-
-test("disabled or foreign browser boundaries cannot call Identity", async t => {
-  const owner = await fixture(t);
-  process.env.BTHWANI_ISOLATED_TEST_MODE = "false";
-  assert.deepEqual(await (await GET(request())).json(), { enabled: false, session: null, renewalRequired: false });
-  assert.equal((await POST(request("POST", { phone: "+967770000001" }))).status, 503);
-  process.env.BTHWANI_ISOLATED_TEST_MODE = "true";
-  for (const overrides of [{ Host: "foreign.invalid" }, { "Sec-Fetch-Site": "same-site" },
-    { Origin: "http://localhost:18102" }, { Authorization: "Bearer caller" }, { "X-Actor-Id": "other" },
-    { "X-Forwarded-Host": "other.invalid" }, { "X-Forwarded-Proto": "https" }]) {
-    assert.equal((await GET(request("GET", undefined, cookiePair(), overrides))).status, 403);
-    assert.equal((await POST(request("POST", { refresh: true }, cookiePair(), overrides))).status, 403);
-  }
-  assert.equal((await GET(request("GET", undefined, cookiePair(), {}, browser + "/api/customer-auth?x=1"))).status, 403);
-  assert.equal((await GET(request("GET", undefined, cookiePair() + "; " + customerCookieName(cookieOwner()) + "=" + access))).status, 400);
-  assert.equal((await DELETE(request("DELETE", { unexpected: true }, cookiePair()))).status, 400);
-  assert.equal(owner.calls.length, 0);
-});
-
-test("Web authenticates via original SDK, GET is observation, renewal and logout are explicit", async t => {
-  const owner = await fixture(t);
-  const removed = await POST(request("POST", { phone: "+967770000001" }));
-  assert.equal(removed.status, 400);
-  assert.equal(owner.calls.length, 0);
-  const login = await POST(request("POST", { ticket, code: "123456" }));
-  assert.equal(login.status, 200);
-  assert.equal(login.headers.get("Cache-Control"), "no-store");
-  const cookies = login.headers.getSetCookie();
-  assert.equal(cookies.length, 2);
-  assert.ok(cookies.every(value => value.includes("HttpOnly; SameSite=Strict") && !value.includes("Domain=")));
-  const body = await login.json();
-  assert.equal(body.session.actorId, actor);
-  assert.ok(!JSON.stringify(body).includes(access) && !JSON.stringify(body).includes(refresh));
-  assert.equal((await POST(request("POST", { ticket, code: "123456" }, cookiePair()))).status, 409);
-  owner.short();
-  const observed = await GET(request("GET", undefined, cookiePair()));
-  assert.equal((await observed.json()).renewalRequired, true);
-  assert.equal(observed.headers.getSetCookie().length, 0);
-  assert.ok(!owner.calls.some(call => call.path === ops.rotatePersistentIdentitySession.path));
-  const renewed = await POST(request("POST", { refresh: true }, cookiePair()));
-  assert.equal(renewed.status, 200);
-  assert.equal((await renewed.json()).session.actorId, actor);
-  assert.ok(renewed.headers.getSetCookie()[0].includes(nextAccess));
-  const logoutRequest = request("DELETE", undefined, cookiePair(nextAccess, nextRefresh), { "X-Customer-Context": actor });
-  const logout = await DELETE(new Request(logoutRequest, {
-    // Expo's Node adapter exposes a stream even when DELETE has no body.
-    body: new ReadableStream({ start(controller) { controller.close(); } }),
-    duplex: "half",
-  }));
-  assert.equal(logout.status, 204);
-  assert.ok(logout.headers.getSetCookie().every(value => value.endsWith("Max-Age=0")));
-  assert.equal(owner.current(), null);
-  assert.equal(owner.family(), null);
-});
-
-test("Web fails closed on wrong role, mixed actor renewal, owner outage and unconfirmed logout", async t => {
-  const owner = await fixture(t);
-  owner.outage(true);
-  assert.equal((await GET(request("GET", undefined, cookiePair()))).status, 503);
-  assert.equal((await DELETE(request("DELETE", undefined, cookiePair(), { "X-Customer-Context": actor }))).headers.getSetCookie().length, 0);
-  owner.outage(false);
-  owner.revokeFailure(true);
-  const deniedLogout = await DELETE(request("DELETE", undefined, cookiePair(), { "X-Customer-Context": actor }));
-  assert.equal(deniedLogout.status, 503);
-  assert.equal(deniedLogout.headers.getSetCookie().length, 0);
-  owner.revokeFailure(false);
-  owner.short(); owner.actor("fixture-other");
-  const rejected = await POST(request("POST", { refresh: true }, cookiePair()));
-  assert.equal(rejected.status, 403);
-  assert.equal(owner.family(), null);
-  assert.equal(owner.current(), null);
-});
-
-test("Web wrong-role proof and failed enrollment never issue browser credentials", async t => {
-  const owner = await fixture(t);
-  owner.wrongRole();
-  assert.equal((await GET(request("GET", undefined, cookiePair()))).status, 403);
-  owner.enrollFailure(true);
-  const result = await POST(request("POST", { ticket, code: "123456" }));
-  assert.equal(result.status, 503);
-  assert.equal(result.headers.getSetCookie().length, 0);
-  assert.equal(owner.current(), null);
-});
 
 const accessKey = "bthwani.customer.synthetic-identity.v1";
 const refreshKey = accessKey + ".refresh.v1";
@@ -344,40 +227,6 @@ test("native rotation to a different actor is rejected and quarantined", async t
   assert.equal((await native.read(signal())).session, null);
 });
 
-test("Customer DSH context admits exactly canonical UTF-8 actor IDs", () => {
-  const read = value => readCustomerContext(request("GET", undefined, undefined, {"X-Customer-Context":value}));
-  for (const actorId of ["a".repeat(128), "\u0634".repeat(64), "\u{1f600}".repeat(32), "\ufeff", "a%b", "a\u00a0b"]) {
-    assert.equal(read(encodeURIComponent(actorId)), actorId);
-  }
-  for (const actorId of ["a".repeat(129), "\u0634".repeat(65), "\u{1f600}".repeat(33), "a\u0000b", "\u0085a", "a ", "\u00a0a"]) {
-    assert.equal(read(encodeURIComponent(actorId)), null);
-  }
-  for (const encoded of ["", "%", "%FF", "%ED%A0%80", "%61"]) assert.equal(read(encoded), null);
-});
-
-test("Customer context request boundary accepts only the configured origin and permitted query", async t => {
-  const f = await fixture(t);
-  const target = { browser, owner: f.origin };
-  assert.deepEqual(customerWebConfig(), target);
-  const path = "/api/customer-auth";
-  const url = browser + path;
-  const check = (input, allowQuery = false) => trustedCustomerRequest(input, target, "GET", path, allowQuery);
-  assert.equal(check(request("GET", undefined, undefined, { Origin: browser, "X-Forwarded-Host": new URL(browser).host, "X-Forwarded-Proto": "http" })), true);
-  assert.equal(check(request("GET", undefined, undefined, {}, url + "?page=2")), false);
-  assert.equal(check(request("GET", undefined, undefined, {}, url + "?page=2"), true), true);
-  assert.equal(check(request("GET", undefined, undefined, {}, url + "#fragment")), false);
-  assert.equal(check(request("GET", undefined, undefined, {}, browser + "/wrong")), false);
-  assert.equal(check(request("POST")), false);
-  for (const headers of [{ Origin: "http://localhost:18103" }, { "X-Forwarded-Host": "foreign.invalid" }, { "X-Forwarded-Proto": "https" }, { "X-Role": "customer" }, { "X-Operator-Role": "operator" }]) {
-    assert.equal(check(request("GET", undefined, undefined, headers)), false);
-  }
-  for (const origin of ["", "not a URL", "https://127.0.0.1:18101", "http://external.invalid:18101", "http://127.0.0.1", browser + "/path", f.origin, "http://localhost:" + new URL(f.origin).port, "http://localhost:0"]) {
-    process.env.BTHWANI_ISOLATED_CUSTOMER_WEB_ORIGIN = origin;
-    assert.equal(customerWebConfig(), null);
-  }
-  assert.equal(f.calls.length, 0);
-});
-
 test("native rejects malformed stored bindings and unknown recovery markers without dispatch or deletion", async t => {
   const f = await fixture(t);
   const base = { [accessKey]: access, [refreshKey]: refresh, [bindingKey]: JSON.stringify({ origin: f.origin, actorId: actor }) };
@@ -461,7 +310,7 @@ test("native disabled, incomplete and foreign storage snapshots never dispatch",
   await assert.rejects(disabled.requestCode("+967770000001", signal()), /OWNER_UNAVAILABLE/);
   await assert.rejects(disabled.signOut(signal(), actor), /OWNER_UNAVAILABLE/);
   const binding = JSON.stringify({origin:f.origin,actorId:actor});
-  for (const raw of ["{", "null", "{}", JSON.stringify({origin:123,actorId:actor}), JSON.stringify({origin:browser,actorId:actor})]) {
+  for (const raw of ["{", "null", "{}", JSON.stringify({origin:123,actorId:actor}), JSON.stringify({origin:"http://localhost:18101",actorId:actor})]) {
     const local = storage({[bindingKey]:raw});
     await assert.rejects(createCustomerNativeSession(local.store, f.origin).read(signal()), /OWNER_UNAVAILABLE/);
     assert.equal(local.values.get(bindingKey), raw);
@@ -597,28 +446,6 @@ test("native owner failure is retained only after current Identity readback", as
   assert.equal(local.values.size, 0);
 });
 
-test("verified logout rejects an unrelated actor before Web credential revocation", async t => {
-  const f = await fixture(t);
-  const result = await DELETE(request("DELETE", undefined, cookiePair(), { "X-Customer-Context": "fixture-other" }));
-  assert.equal(result.status, 409);
-  assert.equal(result.headers.getSetCookie().length, 0);
-  assert.equal(f.calls.filter(c => c.method !== "GET").length, 0);
-  assert.equal(f.current(), access);
-  assert.equal(f.family(), refresh);
-});
-
-test("verified logout rejects a missing or malformed Web actor context", async t => {
-  const f = await fixture(t);
-  for (const headers of [{}, { "X-Customer-Context": "%61" }, { "X-Customer-Context": "%FF" }]) {
-    const result = await DELETE(request("DELETE", undefined, cookiePair(), headers));
-    assert.equal(result.status, 400);
-    assert.equal(result.headers.getSetCookie().length, 0);
-  }
-  assert.equal(f.calls.length, 0);
-  assert.equal(f.current(), access);
-  assert.equal(f.family(), refresh);
-});
-
 test("verified logout rejects a stale native actor without changing storage or Identity", async t => {
   const f = await fixture(t);
   const local = storage({ [accessKey]: access, [refreshKey]: refresh,
@@ -630,36 +457,6 @@ test("verified logout rejects a stale native actor without changing storage or I
   assert.equal(f.calls.filter(c => c.method !== "GET").length, 0);
   assert.equal(f.current(), access);
   assert.equal(f.family(), refresh);
-});
-
-test("logout uses scoped refresh authority after access expiry without rotation or foreign revocation", async t => {
-  for (const savedAccess of [undefined, token(6)]) {
-    const f = await fixture(t);
-    const cookies = savedAccess === undefined ? customerRefreshCookieName(cookieOwner()) + "=" + refresh : cookiePair(savedAccess);
-    f.foreignFamily("fixture-other");
-    const wrong = await DELETE(request("DELETE", undefined, cookies, { "X-Customer-Context": actor }));
-    assert.equal(wrong.status, 409);
-    assert.deepEqual(await wrong.json(), { code: "CUSTOMER_CONTEXT_CHANGED" });
-    assert.equal(wrong.headers.getSetCookie().length, 0);
-    assert.equal(f.family(), refresh);
-    f.foreignFamily(actor, "merchant");
-    const wrongRole = await DELETE(request("DELETE", undefined, cookies, { "X-Customer-Context": actor }));
-    assert.equal(wrongRole.status, 409);
-    assert.equal(f.family(), refresh);
-    f.foreignFamily(actor);
-    f.revokeFailure(true);
-    const outage = await DELETE(request("DELETE", undefined, cookies, { "X-Customer-Context": actor }));
-    assert.equal(outage.status, 503);
-    assert.equal(outage.headers.getSetCookie().length, 0);
-    assert.equal(f.family(), refresh);
-    f.revokeFailure(false);
-    const result = await DELETE(request("DELETE", undefined, cookies, { "X-Customer-Context": actor }));
-    assert.equal(result.status, 204);
-    assert.ok(result.headers.getSetCookie().every(value => value.endsWith("Max-Age=0")));
-    assert.equal(f.family(), null);
-    assert.equal(f.current(), null);
-    assert.ok(!f.calls.some(c => c.method === "POST" || c.method === "DELETE" && c.path !== ops.revokePersistentIdentitySession.path));
-  }
 });
 
 test("native logout retires refresh-only or expired access with the bound actor and role", async t => {
@@ -712,211 +509,6 @@ test("verified native logout rejects a changed snapshot before creating a recove
   assert.equal(local.values.has(pendingKey), false);
   assert.equal(f.calls.filter(c => c.method !== "GET").length, 0);
   assert.equal(f.family(), refresh);
-});
-
-test("verified browser logout transports the exact actor under the existing credential lock without changing admission", async t => {
-  const { signOutCustomer, readCustomerAdmission, requestCustomerCode, verifyCustomerCode } =
-    await import("./customer-session-transport.web.ts");
-  const f = await fixture(t);
-  const priorLocation = Object.getOwnPropertyDescriptor(globalThis, "location");
-  Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: browser } });
-  t.after(() => { if (priorLocation) Object.defineProperty(globalThis, "location", priorLocation); else Reflect.deleteProperty(globalThis, "location"); });
-  const previous = Object.getOwnPropertyDescriptor(navigator, "locks");
-  let locks = 0;
-  Object.defineProperty(navigator, "locks", { configurable: true, value: {
-    request: async (name, options, run) => {
-      assert.equal(name, "bthwani.customer.session");
-      assert.equal(options.mode, "exclusive");
-      locks++;
-      return run();
-    },
-  } });
-  t.after(() => {
-    if (previous) Object.defineProperty(navigator, "locks", previous);
-    else Reflect.deleteProperty(navigator, "locks");
-  });
-  const originalFetch = globalThis.fetch;
-  let cookies;
-  t.mock.method(globalThis, "fetch", async (url, init) => {
-    if (url !== "/api/customer-auth") {
-      if (url === f.origin + ops.issueCustomerPhoneChallenge.path) {
-        assert.equal(init.credentials, "omit");
-        assert.equal(new Headers(init.headers).has("Authorization"), false);
-        assert.equal(new Headers(init.headers).has("Cookie"), false);
-        assert.deepEqual(JSON.parse(init.body), { phone: "+967770000001" });
-      }
-      return originalFetch(url, init);
-    }
-    const context = new Headers(init.headers).get("X-Customer-Context");
-    assert.equal(context !== null, init.method === "DELETE" || (init.method === "POST" && JSON.parse(init.body).refresh === true));
-    const input = request(init.method, init.body === undefined ? undefined : JSON.parse(init.body), cookies,
-      context === null ? {} : { "X-Customer-Context": context });
-    const result = await ({ GET, POST, DELETE })[init.method](input);
-    const received = result.headers.getSetCookie();
-    if (received.length) cookies = received.every(value => value.endsWith("Max-Age=0")) ? undefined :
-      received.map(value => value.split(";")[0]).join("; ");
-    return result;
-  });
-  await assert.rejects(signOutCustomer(signal(), undefined), { code: "CUSTOMER_CONTEXT_CHANGED" });
-  assert.equal(locks, 0);
-  assert.deepEqual(await readCustomerAdmission(signal()), { enabled: true, session: null });
-  assert.equal(await requestCustomerCode("+967770000001", signal()), ticket);
-  assert.equal(f.calls.filter(call => call.path === ops.issueCustomerPhoneChallenge.path).length, 1);
-  assert.equal((await verifyCustomerCode(ticket, "123456", signal())).actorId, actor);
-  await assert.rejects(requestCustomerCode("+967770000001", signal()), { code: "SIGN_OUT_REQUIRED" });
-  assert.equal(f.calls.filter(call => call.path === ops.issueCustomerPhoneChallenge.path).length, 1);
-  assert.equal((await readCustomerAdmission(signal())).session.actorId, actor);
-  f.short();
-  assert.equal((await readCustomerAdmission(signal())).session.actorId, actor);
-  assert.equal(f.family(), nextRefresh);
-  await assert.rejects(signOutCustomer(signal(), "fixture-other"), { code: "CUSTOMER_CONTEXT_CHANGED" });
-  assert.equal(f.family(), nextRefresh);
-  await signOutCustomer(signal(), actor);
-  assert.equal(locks, 8);
-  assert.equal(f.family(), null);
-});
-
-test("foreign-environment and legacy browser cookies never reach the selected Identity owner", async t => {
-  const owner = await fixture(t);
-  const prior = "http://127.0.0.1:3201";
-  const old = customerCookieName(prior) + "=" + access + "; " +
-    customerRefreshCookieName(prior) + "=" + refresh + "; bthwani_customer_auth=" + access;
-  const result = await GET(request("GET", undefined, old));
-  assert.equal(result.status, 200);
-  assert.deepEqual(await result.json(), { enabled: true, session: null, renewalRequired: false });
-  assert.equal(result.headers.getSetCookie().length, 0);
-  assert.equal(owner.calls.length, 0);
-});
-
-test("direct browser challenge refuses invalid topology, pending session and elapsed owner receipt", async t => {
-  const { requestCustomerCode } = await import("./customer-session-transport.web.ts");
-  const f = await fixture(t);
-  const priorLocation = Object.getOwnPropertyDescriptor(globalThis, "location");
-  const priorLocks = Object.getOwnPropertyDescriptor(navigator, "locks");
-  Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: browser } });
-  Object.defineProperty(navigator, "locks", { configurable: true, value: {
-    request: async (_name, options, run) => {
-      assert.equal(options.mode, "exclusive");
-      options.signal.throwIfAborted();
-      return run();
-    },
-  } });
-  t.after(() => {
-    if (priorLocation) Object.defineProperty(globalThis, "location", priorLocation); else Reflect.deleteProperty(globalThis, "location");
-    if (priorLocks) Object.defineProperty(navigator, "locks", priorLocks); else Reflect.deleteProperty(navigator, "locks");
-  });
-  let pending = false, observations = 0, commands = 0, now = 100;
-  t.mock.method(performance, "now", () => now);
-  t.mock.method(globalThis, "fetch", async (url, init) => {
-    const headers = { "Cache-Control": "no-store" };
-    if (url === "/api/customer-auth") {
-      observations++;
-      assert.equal(init.method, "GET");
-      assert.equal(init.body, undefined);
-      return Response.json({ enabled: true, session: null, renewalRequired: pending }, { headers });
-    }
-    commands++;
-    assert.equal(url, f.origin + ops.issueCustomerPhoneChallenge.path);
-    assert.equal(init.credentials, "omit");
-    assert.equal(new Headers(init.headers).has("Authorization"), false);
-    now += 10001;
-    return Response.json({ ticket }, { status: 201, headers });
-  });
-  process.env.EXPO_PUBLIC_BTHWANI_ISOLATED_IDENTITY_ORIGIN = browser;
-  await assert.rejects(requestCustomerCode("+967770000001", signal()), { code: "OWNER_UNAVAILABLE" });
-  assert.equal(observations, 0);
-  assert.equal(commands, 0);
-  process.env.EXPO_PUBLIC_BTHWANI_ISOLATED_IDENTITY_ORIGIN = f.origin;
-  pending = true;
-  await assert.rejects(requestCustomerCode("+967770000001", signal()), { code: "SIGN_OUT_REQUIRED" });
-  assert.equal(commands, 0);
-  pending = false;
-  await assert.rejects(requestCustomerCode("+967770000001", signal()), { code: "OPERATION_RESULT_UNKNOWN" });
-  assert.equal(commands, 1);
-});
-
-test("browser session receipts cannot establish outcomes after the dispatch deadline", async t => {
-  const { signOutCustomer, readCustomerAdmission, verifyCustomerCode } =
-    await import("./customer-session-transport.web.ts");
-  const previous = Object.getOwnPropertyDescriptor(navigator, "locks");
-  Object.defineProperty(navigator, "locks", { configurable: true, value: {
-    request: async (_name, _options, run) => run(),
-  } });
-  t.after(() => {
-    if (previous) Object.defineProperty(navigator, "locks", previous);
-    else Reflect.deleteProperty(navigator, "locks");
-  });
-  let now = 100;
-  t.mock.method(performance, "now", () => now);
-  let response;
-  t.mock.method(globalThis, "fetch", async () => {
-    now += 15001;
-    return response;
-  });
-  const json = (status, document) => Response.json(document, { status, headers: { "Cache-Control": "no-store" } });
-  const cases = [
-    ["read", () => readCustomerAdmission(signal()), () => json(200, { enabled: true, session: session(), renewalRequired: false }), "OWNER_NETWORK_UNAVAILABLE"],
-    ["verification", () => verifyCustomerCode(ticket, "123456", signal()), () => json(200, { session: session() }), "OPERATION_RESULT_UNKNOWN"],
-    ["logout", () => signOutCustomer(signal(), actor), () => new Response(null, { status: 204, headers: { "Cache-Control": "no-store" } }), "OPERATION_RESULT_UNKNOWN"],
-    ["denial", () => signOutCustomer(signal(), actor), () => json(409, { code: "CUSTOMER_CONTEXT_CHANGED" }), "OPERATION_RESULT_UNKNOWN"],
-  ];
-  for (const [name, call, reply, code] of cases) {
-    await t.test(name, async () => {
-      response = reply();
-      await assert.rejects(call(), { code });
-    });
-  }
-});
-
-
-test("browser session lifetime bounds stalled headers and discards late bodies", async t => {
-  const { signOutCustomer, readCustomerAdmission } = await import("./customer-session-transport.web.ts");
-  const previous = Object.getOwnPropertyDescriptor(navigator, "locks");
-  let active = 0;
-  Object.defineProperty(navigator, "locks", { configurable: true, value: {
-    request: async (_name, _options, run) => {
-      active++;
-      try { return await run(); } finally { active--; }
-    },
-  } });
-  t.after(() => {
-    if (previous) Object.defineProperty(navigator, "locks", previous);
-    else Reflect.deleteProperty(navigator, "locks");
-  });
-  const nativeTimer = globalThis.setTimeout;
-  let expire;
-  t.mock.method(globalThis, "setTimeout", (callback, delay, ...args) => {
-    if (delay === 15000) expire = callback;
-    return nativeTimer(callback, delay, ...args);
-  });
-  let release;
-  t.mock.method(globalThis, "fetch", () => new Promise(resolve => { release = resolve; }));
-  const pending = signOutCustomer(signal(), actor);
-  assert.equal(active, 1);
-  expire();
-  await assert.rejects(pending, { code: "OPERATION_RESULT_UNKNOWN" });
-  assert.equal(active, 0);
-  let discarded = false;
-  release(new Response(new ReadableStream({ cancel() { discarded = true; } }), {
-    status: 409, headers: { "Cache-Control": "no-store", "Content-Type": "application/json" },
-  }));
-  await Promise.resolve();
-  assert.equal(discarded, true);
-
-  const caller = new AbortController();
-  const reading = readCustomerAdmission(caller.signal);
-  caller.abort();
-  await assert.rejects(reading, { code: "OWNER_NETWORK_UNAVAILABLE" });
-  assert.equal(active, 0);
-  release(Response.json({ enabled: true, session: null, renewalRequired: false }, { headers: { "Cache-Control": "no-store" } }));
-
-  const leaving = new AbortController();
-  const writing = signOutCustomer(leaving.signal, actor);
-  leaving.abort();
-  assert.equal(active, 1);
-  release(new Response(null, { status: 204, headers: { "Cache-Control": "no-store" } }));
-  await assert.rejects(writing, { name: "AbortError" });
-  assert.equal(active, 0);
 });
 
 test("native recovery never retires another actor or role under any installed marker", async t => {
@@ -996,86 +588,4 @@ test("native recovery retires a matching family once without a second access rev
   const writes = f.calls.filter(c => c.method !== "GET");
   assert.equal(writes.length, 1);
   assert.equal(writes[0].path, ops.revokePersistentIdentitySession.path);
-});
-
-test("Web cannot renew a legacy refresh-only family without a verified actor expectation", async t => {
-  const f = await fixture(t);
-  f.foreignFamily("fixture-other");
-  const saved = customerRefreshCookieName(cookieOwner()) + "=" + refresh;
-  const response = await POST(request("POST", { refresh: true }, saved));
-  assert.equal(response.status, 409);
-  assert.deepEqual(await response.json(), { code: "CUSTOMER_CONTEXT_CHANGED" });
-  assert.equal(response.headers.getSetCookie().length, 0);
-  assert.equal(f.calls.length, 0);
-  assert.equal(f.family(), refresh);
-});
-
-test("Web issued credentials retain a matching owner and actor after access expiry", async t => {
-  const f = await fixture(t);
-  const login = await POST(request("POST", { ticket, code: "123456" }));
-  assert.equal(login.status, 200);
-  const pair = login.headers.getSetCookie().map(value => value.split(";")[0]);
-  assert.deepEqual(readCustomerCookies(request("GET", undefined, pair.join("; ")), f.origin), { access, refresh, actorId: actor });
-  const onlyRefresh = pair[1];
-  for (const [id, role] of [["fixture-other", "customer"], [actor, "merchant"]]) {
-    f.foreignFamily(id, role);
-    for (const saved of [pair.join("; "), onlyRefresh]) {
-      f.short();
-      const rejected = await POST(request("POST", { refresh: true }, saved));
-      assert.equal(rejected.status, 409);
-      assert.deepEqual(await rejected.json(), { code: "CUSTOMER_CONTEXT_CHANGED" });
-      assert.equal(rejected.headers.getSetCookie().length, 0);
-      assert.equal(f.family(), refresh);
-      assert.equal(f.current(), access);
-    }
-  }
-  f.foreignFamily(actor);
-  const renewed = await POST(request("POST", { refresh: true }, onlyRefresh));
-  assert.equal(renewed.status, 200);
-  assert.equal((await renewed.json()).session.actorId, actor);
-  assert.equal(f.family(), nextRefresh);
-  const renewedCookies = renewed.headers.getSetCookie().map(value => value.split(";")[0]).join("; ");
-  assert.deepEqual(readCustomerCookies(request("GET", undefined, renewedCookies), f.origin), {access: nextAccess, refresh: nextRefresh, actorId: actor});
-});
-
-test("Web rejects mixed installed cookie context and preserves the legacy transition", async t => {
-  const f = await fixture(t);
-  const bound = (name, token, id, origin = f.origin) => name + "=" + token + "|" + encodeURIComponent(origin) + "|" + encodeURIComponent(id);
-  const a = bound(customerCookieName(f.origin), access, actor);
-  const r = bound(customerRefreshCookieName(f.origin), refresh, actor);
-  for (const saved of [a + "; " + bound(customerRefreshCookieName(f.origin), refresh, "fixture-other"),
-    a + "; " + customerRefreshCookieName(f.origin) + "=" + refresh,
-    a + "; " + bound(customerRefreshCookieName(f.origin), refresh, actor, "http://localhost:3211"),
-    r + "; " + r]) {
-    assert.equal((await GET(request("GET", undefined, saved))).status, 400);
-    assert.equal((await POST(request("POST", { refresh: true }, saved))).status, 400);
-  }
-  assert.equal(f.calls.length, 0);
-  f.short();
-  const transition = await POST(request("POST", {refresh: true}, cookiePair()));
-  assert.equal(transition.status, 200);
-  const saved = transition.headers.getSetCookie().map(value => value.split(";")[0]).join("; ");
-  assert.deepEqual(readCustomerCookies(request("GET", undefined, saved), f.origin), {access: nextAccess, refresh: nextRefresh, actorId: actor});
-  const rejected = await DELETE(request("DELETE", undefined, saved, {"X-Customer-Context":"fixture-other"}));
-  assert.equal(rejected.status, 409);
-  assert.equal(rejected.headers.getSetCookie().length, 0);
-  assert.equal(f.family(), nextRefresh);
-});
-
-test("Web renewal retains the observed actor expectation across the credential mutation", async t => {
-  const f = await fixture(t);
-  const login = await POST(request("POST", {ticket, code: "123456"}));
-  const saved = login.headers.getSetCookie().map(value => value.split(";")[0]).join("; ");
-  f.short();
-  const prior = f.calls.length;
-  const changed = await POST(request("POST", {refresh: true}, saved, {"X-Customer-Context":"fixture-other"}));
-  assert.equal(changed.status, 409);
-  assert.equal(changed.headers.getSetCookie().length, 0);
-  assert.equal(f.calls.length, prior);
-  const malformed = await POST(request("POST", {refresh: true}, saved, {"X-Customer-Context":"%61"}));
-  assert.equal(malformed.status, 400);
-  assert.equal(f.calls.length, prior);
-  const renewed = await POST(request("POST", {refresh: true}, saved, {"X-Customer-Context":actor}));
-  assert.equal(renewed.status, 200);
-  assert.equal((await renewed.json()).session.actorId, actor);
 });

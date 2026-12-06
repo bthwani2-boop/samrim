@@ -1,5 +1,4 @@
 import { DshPublicError, isolatedNativeDshOrigin } from "@bthwani/dsh";
-import { discardResponse, readBoundedJSON } from "@bthwani/http-json";
 import { type BrowserIdentitySession, type createBrowserIdentitySession, IdentityClientError, identitySessionExpiryMilliseconds, isIdentityActorId, type VerifiedIdentitySession } from "@bthwani/identity";
 import type { createCustomerNativeSession } from "./customer-native-session.ts";
 
@@ -28,9 +27,7 @@ function sessionExpiry(session: VerifiedIdentitySession): number {
   return expiresAt;
 }
 
-// One monotonic operation budget covers verification, exchange and readback.
-// The owner's absolute session expiry also bounds dispatch and final delivery.
-// An interrupted dispatched command is not a definitive rejection.
+// Shared bounded operation lifetime; a dispatched command cannot be reported as a definitive failure on interruption.
 async function run<T>(caller: AbortSignal, mutation: boolean,
   operation: (signal: AbortSignal, dispatch: (expiresAt: number) => void) => Promise<T>,
   expiryOf: (value: T) => number | null): Promise<T> {
@@ -116,49 +113,7 @@ export function createNativeCustomerOwner(dependencies: NativeOwnerDependencies)
   return { verifySession, execute };
 }
 
-// The route is selected by the feature's static local contract, never by user
-// input. No cross-origin credentials, arbitrary forwarding, or browser bearer.
-export function createWebCustomerOwner(admission: Admission, path: string, maxBytes: number) {
-  if (!/^\/api\/customer-auth\/[a-z-]+$/.test(path)) throw ownerInvalid();
-  function verifySession(signal: AbortSignal, actor?: string) {
-    return run(signal, false, lifetime => verify(admission, lifetime, actor), sessionExpiry);
-  }
-  function execute<T extends { actorId: string }>(
-    signal: AbortSignal, actor: string | undefined, query: URLSearchParams, method: "GET" | "PUT" | "POST",
-    parse: (value: unknown, current: string) => T,
-  ) {
-    const target = `${path}?${query.toString()}`;
-    return run(signal, method !== "GET", async (lifetime, dispatch) => {
-      const before = await verify(admission, lifetime, actor);
-      const initialExpiry = requireLive(sessionExpiry(before));
-      dispatch(initialExpiry);
-      let value: T | undefined;
-      try {
-        const reply = await fetch(target, {
-          method, credentials: "same-origin", redirect: "error", cache: "no-store", signal: lifetime,
-          headers: { "X-Customer-Context": encodeURIComponent(before.actorId) },
-        });
-        try {
-          lifetime.throwIfAborted();
-          if (reply.status === 200 && reply.headers.get("Cache-Control")?.toLowerCase() === "no-store") {
-            const body = await readBoundedJSON(reply, { direction: "response", signal: lifetime, maxBytes, timeoutMs: 2000 });
-            lifetime.throwIfAborted();
-            value = parse(body, before.actorId);
-          }
-        } finally { discardResponse(reply); }
-      } catch { lifetime.throwIfAborted(); }
-      const current = await verify(admission, lifetime, before.actorId);
-      const expiresAt = requireLive(Math.min(initialExpiry, sessionExpiry(current)));
-      lifetime.throwIfAborted();
-      if (!value || value.actorId !== current.actorId) throw unavailable();
-      return { value, expiresAt };
-    }, receipt => receipt.expiresAt);
-  }
-  return { verifySession, execute };
-}
-
-// A single foreground visit owns one browser family. Never perform an
-// unbound renewal for a follow-up or write, including same-actor replacement.
+// One foreground visit owns one browser family, even if a replacement family belongs to the same actor.
 export function createDirectCustomerOwner(identity: ReturnType<typeof createBrowserIdentitySession>) {
   let family: Pick<BrowserIdentitySession, "actorId" | "familyId"> | undefined;
   async function admit(signal: AbortSignal, actor: string | undefined, renew: boolean) {
@@ -176,7 +131,7 @@ export function createDirectCustomerOwner(identity: ReturnType<typeof createBrow
     signal.throwIfAborted();
     if (!state.enabled) throw unavailable();
     const session = state.session;
-    if (!session || session.role !== "customer" || state.renewalRequired ||
+    if (session?.role !== "customer" || state.renewalRequired ||
         (family && (session.actorId !== family.actorId || session.familyId !== family.familyId))) throw denied();
     requireLive(sessionExpiry(session));
     family ??= Object.freeze({ actorId: session.actorId, familyId: session.familyId });

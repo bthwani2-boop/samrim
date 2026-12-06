@@ -18,13 +18,13 @@ export const addressDenied = () => new DshPublicError(401, "UNAUTHORIZED");
 export const addressUnavailable = () => new DshPublicError(503, "OWNER_UNAVAILABLE");
 const addressUnknown = () => new DshPublicError(503, "OPERATION_RESULT_UNKNOWN");
 
-export function addressIdentityDenial(cause: unknown): cause is IdentityClientError {
+function addressIdentityDenial(cause: unknown): cause is IdentityClientError {
   return cause instanceof IdentityClientError && (
     (cause.status === 401 && cause.code === "UNAUTHORIZED") ||
     (cause.status === 403 && cause.code === "FORBIDDEN"));
 }
 
-export async function verifyAddressActor(admit: Admission, signal: AbortSignal, expected?: string) {
+async function verifyAddressActor(admit: Admission, signal: AbortSignal, expected?: string) {
   signal.throwIfAborted();
   const state = await admit(signal).catch(cause => {
     signal.throwIfAborted();

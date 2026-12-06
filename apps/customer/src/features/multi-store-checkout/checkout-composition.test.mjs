@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
-import { compositionRoute, createCompositionExchange } from "./checkout-composition-core.ts";
+import { createCompositionExchange } from "./checkout-composition-core.ts";
 import { exchangeCheckoutComposition } from "./checkout-composition-exchange.web.ts";
 import { createCheckoutCompositionRecovery } from "./checkout-composition-recovery.ts";
 
@@ -116,31 +116,40 @@ test("composition transport suppresses late results and rejects a different Stor
   assert.deepEqual(await mismatch(actor, original, selected, new AbortController().signal), { kind: "unknown" });
 });
 
-test("web sends the exact owner operation and keeps a posted result unknown if the verified actor changes", async t => {
-  const previous = Object.getOwnPropertyDescriptor(navigator, "locks");
-  Object.defineProperty(navigator, "locks", { configurable: true, value: { request: async (_name, _options, run) => run() } });
-  t.after(() => {
-    if (previous) Object.defineProperty(navigator, "locks", previous);
-    else Reflect.deleteProperty(navigator, "locks");
-  });
-  let allowAfter = true;
-  let switched = false;
+test("direct web sends the exact owner operation and keeps a posted result unknown if the verified actor changes", async t => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "location");
+  Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: "http://customer.bthwani.localhost:8081" } });
+  t.after(() => previous ? Object.defineProperty(globalThis, "location", previous) : Reflect.deleteProperty(globalThis, "location"));
+  const family = "12345678-1234-4234-8234-123456789abc";
+  const identity = "http://identity.bthwani.localhost:3211/v1/browser/sessions/";
+  const owner = "http://dsh.bthwani.localhost:3212/v1/customers/me/multi-store-checkouts/" + original;
+  const grant = Buffer.alloc(68, 7).toString("base64url");
+  const sessionExpiry = Date.now() + 60000;
+  let allowAfter = true, switched = false, operation;
   const ownerCalls = [];
+  const json = value => Response.json(value, { headers: { "Cache-Control": "no-store" } });
   t.mock.method(globalThis, "fetch", async (url, init) => {
-    if (url === "/api/customer-auth") return Response.json({ enabled: true, renewalRequired: false,
-      session: { actorId: switched ? "customer-b" : actor, role: "customer", sessionExpiresAt: new Date(expires()).toISOString() },
-    }, { headers: { "Cache-Control": "no-store" } });
-    assert.equal(url, `${compositionRoute}?operationId=${original}`);
-    assert.equal(init.headers["X-Customer-Context"], actor);
+    if (url === identity + "current") return json({ enabled: true, renewalRequired: false, familyId: family,
+      session: { actorId: switched ? "customer-b" : actor, role: "customer", sessionExpiresAt: new Date(sessionExpiry).toISOString() } });
+    if (url === identity + "owner-grant") {
+      const headers = new Headers(init.headers);
+      assert.equal(headers.get("X-Session-Context"), "customer:" + actor + ":" + family);
+      operation = headers.get("X-Bthwani-Owner-Operation");
+      return json({ grant, expiresAt: new Date(Date.now() + 15000).toISOString() });
+    }
+    assert.equal(url, owner);
+    assert.equal(init.credentials, "omit");
+    assert.equal(new Headers(init.headers).get("Authorization"), "Bearer " + grant);
+    assert.equal(operation, init.method === "POST" ? "recordCurrentCustomerCheckoutComposition" : "readCurrentCustomerCheckoutComposition");
     ownerCalls.push([init.method, init.body ? JSON.parse(init.body) : undefined]);
     switched = !allowAfter;
-    return Response.json(receipt(selected), { headers: { "Cache-Control": "no-store" } });
+    return json(receipt(selected));
   });
   const signal = new AbortController().signal;
-  assert.equal((await exchangeCheckoutComposition(actor, original, [...selected].reverse(), signal)).kind, "recorded");
-  assert.equal((await exchangeCheckoutComposition(actor, original, undefined, signal)).kind, "recorded");
+  assert.equal((await exchangeCheckoutComposition(actor, original, [...selected].reverse(), signal, family)).kind, "recorded");
+  assert.equal((await exchangeCheckoutComposition(actor, original, undefined, signal, family)).kind, "recorded");
   allowAfter = false;
-  assert.deepEqual(await exchangeCheckoutComposition(actor, original, selected, signal), { kind: "unknown" });
+  assert.deepEqual(await exchangeCheckoutComposition(actor, original, selected, signal, family), { kind: "unknown" });
   assert.deepEqual(ownerCalls, [["POST", { children: selected }], ["GET", undefined], ["POST", { children: selected }]]);
 });
 

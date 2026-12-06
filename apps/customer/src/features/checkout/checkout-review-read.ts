@@ -26,13 +26,6 @@ export function checkoutReviewFailure(error: unknown): CheckoutReviewOwnerOutcom
     ? { kind: "conflict", code: error.code } : { kind: "unavailable" };
 }
 
-export function parseCheckoutReviewConflict(body: unknown): CheckoutReviewOwnerOutcome {
-  if (typeof body !== "object" || body === null || Array.isArray(body) ||
-      Object.keys(body).length !== 1 || !Object.hasOwn(body, "error")) return { kind: "unavailable" };
-  const code = (body as { error: unknown }).error;
-  return isCheckoutReviewConflict(code) ? { kind: "conflict", code } : { kind: "unavailable" };
-}
-
 // Snapshot before dispatch. One monotonic budget covers Identity, DSH and
 // readback; one absolute Identity expiry bounds the admitted presentation.
 export async function runCheckoutReview(actor: string, store: string, input: CustomerCheckoutReviewInput, caller: AbortSignal,

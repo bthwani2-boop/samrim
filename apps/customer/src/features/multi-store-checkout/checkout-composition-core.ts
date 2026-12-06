@@ -1,8 +1,7 @@
 import { type CheckoutCompositionChild, type CustomerCheckoutComposition, captureCheckoutCompositionChildren, DshPublicError, parseCustomerCheckoutComposition } from "@bthwani/dsh";
 import { isIdentityActorId } from "@bthwani/identity";
 
-export const compositionRoute = "/api/customer-auth/checkout-composition";
-export function compositionOperation(value: unknown): value is string {
+function compositionOperation(value: unknown): value is string {
   return typeof value === "string" && value.length >= 8 && value.length <= 128 && !/[^A-Za-z0-9._-]/.test(value);
 }
 
