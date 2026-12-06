@@ -76,7 +76,7 @@ export async function listOperatorCatalogCategories(origin: string, actor: strin
   return page;
 }
 
-/** The browser relay and direct DSH transport admit the identical immutable result. */
+/** Native bearer and direct browser-grant transports admit the identical immutable owner result. */
 export function parseCatalogCategoryReceipt(value: unknown, actor: string, vertical: string, id: string, input: CatalogCategoryChange): CatalogCategoryReceipt | undefined {
   const change = prepareCatalogCategoryChange(id, input);
   if (!isIdentityActorId(actor) || !isPublicId(vertical) || !change) return;

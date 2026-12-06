@@ -308,18 +308,16 @@ test("public detail only accepts a Store description in the requested profile pr
     () => rejectsAs(() => getPublicStore(base, store.id, undefined, { includeProfile: true }), 502, "OWNER_RESPONSE_INVALID"));
 });
 
-test("public profile rollout preserves the unqualified owner read and respects withdrawal", async () => {
-  const queries = [];
-  await withFetch(async url => {
-    const search = new URL(url).search;
-    queries.push(search);
-    return search ? json({ error: "INVALID_REQUEST" }, 400) : json(store);
-  }, async () => assert.deepEqual(await getPublicStore(base, store.id, undefined, { includeProfile: true }), store));
-  assert.deepEqual(queries, ["?profile=1", ""]);
-  await withFetch(async url => {
-    assert.equal(new URL(url).search, "?profile=1");
-    return json({ error: "NOT_FOUND" }, 404);
-  }, () => rejectsAs(() => getPublicStore(base, store.id, undefined, { includeProfile: true }), 404, "NOT_FOUND"));
+test("public profile refusal never retries with a weaker owner projection", async () => {
+  for (const [status, error] of [[400, "INVALID_REQUEST"], [404, "NOT_FOUND"], [503, "OWNER_READ_FAILED"]]) {
+    const queries = [];
+    await withFetch(async url => {
+      const search = new URL(url).search;
+      queries.push(search);
+      return search ? json({ error }, status) : json(store);
+    }, () => rejectsAs(() => getPublicStore(base, store.id, undefined, { includeProfile: true }), status, error));
+    assert.deepEqual(queries, ["?profile=1"]);
+  }
 });
 
 test("owner 409 stale cursor and other explicit owner errors propagate safely", async () => {

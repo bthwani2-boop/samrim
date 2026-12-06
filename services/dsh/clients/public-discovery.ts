@@ -343,17 +343,7 @@ export async function getPublicStore(
   const includeProfile = options.includeProfile === true;
   const url = anonymousOwnerEndpoint(baseUrl, dshOperations.getPublicStore.path.replace("{id}", encodeURIComponent(storeId)));
   if (includeProfile) url.searchParams.set("profile", "1");
-  let value: unknown;
-  try {
-    value = await ownerRead(url, "detail", signal);
-  } catch (error) {
-    // Older DSH deployments reject the optional selector. Re-read the
-    // unqualified projection from the same owner under the same signal.
-    if (includeProfile && error instanceof DshPublicError && error.status === 400 && error.code === "INVALID_REQUEST") {
-      return getPublicStore(baseUrl, storeId, signal);
-    }
-    throw error;
-  }
+  const value = await ownerRead(url, "detail", signal);
   if (!isStoreDetail(value, includeProfile) || value.id !== storeId) throw invalidReceipt();
   return value;
 }
