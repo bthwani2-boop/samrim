@@ -1,10 +1,17 @@
 import { type BrowserOperatorWorkspaceAccess, createIdentityExpiryClock, identitySessionExpiryMilliseconds, isIdentitySessionContextLost } from "@bthwani/identity";
-import { readOperatorBrowserAccess, subscribeOperatorSessionChanged } from "./operator-browser-session.ts";
+import { operatorIdentity, readOperatorBrowserAccess, subscribeOperatorSessionChanged } from "./operator-browser-session.ts";
+
+type VerifiedWorkspace = Readonly<{
+  status: "verified";
+  access: BrowserOperatorWorkspaceAccess;
+  current: () => boolean;
+  readProjection: <T>(signal: AbortSignal, load: () => Promise<T>) => Promise<T>;
+}>;
 
 export type OperatorWorkspaceState =
   | { status: "checking" | "unavailable"; access: BrowserOperatorWorkspaceAccess | null }
   | { status: "guest" | "invalidated"; access: null }
-  | { status: "verified"; access: BrowserOperatorWorkspaceAccess };
+  | VerifiedWorkspace;
 
 export function sameOperatorWorkspaceAccess(a: BrowserOperatorWorkspaceAccess, b: BrowserOperatorWorkspaceAccess): boolean {
   return a.session.actorId === b.session.actorId && a.session.familyId === b.session.familyId &&
@@ -21,6 +28,7 @@ export function observeOperatorWorkspace(present: (state: OperatorWorkspaceState
   let generation = 0;
   let activation = false;
   let verified: BrowserOperatorWorkspaceAccess | null = null;
+  let proof: VerifiedWorkspace | null = null;
   let deadline = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let pending: AbortController | null = null;
@@ -28,11 +36,13 @@ export function observeOperatorWorkspace(present: (state: OperatorWorkspaceState
   const foreground = () => document.visibilityState === "visible" || document.hasFocus();
 
   function withdraw(status: "checking" | "unavailable") {
+    proof = null;
     if (phase === "active" || phase === "suspended") present({ status, access: verified });
   }
   function retire() {
     if (!running()) return;
     phase = "terminal";
+    proof = null;
     generation++;
     deadline = 0;
     verified = null;
@@ -73,6 +83,7 @@ export function observeOperatorWorkspace(present: (state: OperatorWorkspaceState
         retire(); return;
       }
       if (!next) {
+        proof = null;
         deadline = 0;
         clearTimeout(timer);
         present({ status: "guest", access: null });
@@ -80,10 +91,40 @@ export function observeOperatorWorkspace(present: (state: OperatorWorkspaceState
       }
       const expiry = identitySessionExpiryMilliseconds(next.session.sessionExpiresAt);
       if (expiry === null || expiry <= now()) throw new Error("Expired Operator access");
-      if (!verified || verified.session.sessionExpiresAt !== next.session.sessionExpiresAt) verified = next;
+      if (!verified || verified.session.sessionExpiresAt !== next.session.sessionExpiresAt) {
+        verified = next;
+        proof = null;
+      }
       deadline = expiry;
       schedule();
-      present({ status: "verified", access: verified });
+      if (!proof) {
+        const access = verified;
+        // The route receives this exact document verification generation and
+        // its original monotonic clock. Renewal can issue a new proof, never
+        // extend an already dispatched projection or revive a retired visit.
+        const current = () => running() && proof === receipt && expiry > now();
+        function checkProjection(signal: AbortSignal) {
+          signal.throwIfAborted();
+          if (!current()) throw new Error("Workspace changed");
+        }
+        const receipt: VerifiedWorkspace = Object.freeze({
+          status: "verified", access, current,
+          async readProjection<T>(signal: AbortSignal, load: () => Promise<T>): Promise<T> {
+            checkProjection(signal);
+            const value = await load();
+            checkProjection(signal);
+            const observed = await operatorIdentity.readOperatorAccess(signal, access.session);
+            checkProjection(signal);
+            const observedExpiry = identitySessionExpiryMilliseconds(observed.session.sessionExpiresAt);
+            if (!sameOperatorWorkspaceAccess(access, observed) || observedExpiry === null || observedExpiry <= now()) {
+              throw new Error("Workspace changed");
+            }
+            return value;
+          },
+        });
+        proof = receipt;
+      }
+      present(proof);
     } catch (error) {
       if (current()) {
         if (isIdentitySessionContextLost(error)) retire();
@@ -144,6 +185,7 @@ export function observeOperatorWorkspace(present: (state: OperatorWorkspaceState
   void check();
   return () => {
     phase = "disposed";
+    proof = null;
     pending?.abort();
     clearTimeout(timer);
     clearInterval(interval);

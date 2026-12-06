@@ -1,38 +1,35 @@
 "use client";
 
-import { type BrowserOperatorWorkspaceAccess, createIdentityExpiryClock, identitySessionExpiryMilliseconds } from "@bthwani/identity";
+import type { BrowserOperatorWorkspaceAccess } from "@bthwani/identity";
 import { type ReactNode, useLayoutEffect, useMemo, useState } from "react";
-import { operatorIdentity } from "./operator-browser-session";
 import { useOperatorSession } from "./operator-session-context";
 import { sameOperatorWorkspaceAccess } from "./operator-workspace-lifecycle";
 
-/** Route-local presentation admission. Owner SDKs authorize every operation.
- * A projection belongs to one verification generation, not merely an actor
- * or a reused access object. During revalidation the same-route subtree is
- * retained but concealed and inert; a different scope is never retained. */
+/** Route-local presentation only. The document's original admission owns
+ * the lifetime of each projection and its final Identity observation.
+ * During revalidation retain the same-scope subtree concealed and inert. */
 export function OperatorOwnerView<P>({ input, load }: Readonly<{ input: P; load: (input: P, access: BrowserOperatorWorkspaceAccess, signal: AbortSignal) => Promise<ReactNode> }>) {
-  const { status, access } = useOperatorSession();
-  // Discarding this memo is safe: it requires another owner read and never
-  // makes old evidence current.
-  const request = useMemo(() => ({ input, load, status, access }), [input, load, status, access]);
+  const state = useOperatorSession();
+  const { status, access } = state;
+  const proof = state.status === "verified" ? state : null;
+  const request = useMemo(() => ({ input, load, status, access, proof }), [input, load, status, access, proof]);
   const [result, setResult] = useState<{ request: typeof request; view: ReactNode } | null>(null);
 
   useLayoutEffect(() => {
-    if (request.status !== "verified" || !request.access) return;
-    const scope = request.access;
+    const admitted = request.proof;
+    if (!admitted) return;
     const controller = new AbortController();
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(30000)]);
-    const now = createIdentityExpiryClock();
     void (async () => {
       try {
-        const view = await request.load(request.input, scope, signal);
-        const current = await operatorIdentity.readOperatorAccess(signal, scope.session);
-        const expiry = identitySessionExpiryMilliseconds(current.session.sessionExpiresAt);
-        if (!sameOperatorWorkspaceAccess(scope, current) || expiry === null || expiry <= now()) throw new Error("Workspace changed");
+        const view = await admitted.readProjection(signal, () => request.load(request.input, admitted.access, signal));
+        if (!admitted.current()) return;
         signal.throwIfAborted();
         setResult({ request, view });
       } catch {
-        if (!controller.signal.aborted) setResult({ request, view: <p role="alert">تعذر التحقق من بيانات المالك. أعد فتح الصفحة.</p> });
+        if (!controller.signal.aborted && admitted.current()) {
+          setResult({ request, view: <p role="alert">تعذر التحقق من بيانات المالك. أعد فتح الصفحة.</p> });
+        }
       }
     })();
     return () => controller.abort();
@@ -41,7 +38,7 @@ export function OperatorOwnerView<P>({ input, load }: Readonly<{ input: P; load:
   const retained = result && access && result.request.access &&
     result.request.input === input && result.request.load === load &&
     sameOperatorWorkspaceAccess(result.request.access, access) ? result : null;
-  const current = status === "verified" && retained?.request === request;
+  const current = !!proof?.current() && retained?.request === request;
   return <>
     {!current && <p role="status">جارٍ التحقق من البيانات.</p>}
     {retained && <div hidden={!current} inert={!current} style={{ display: current ? "contents" : "none" }}>

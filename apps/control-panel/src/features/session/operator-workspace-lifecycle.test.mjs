@@ -133,3 +133,71 @@ test("definitive access refusal retires the admitted document and cannot revive 
   assert.equal(h.status,"invalidated");assert.equal(h.states.at(-1).access,null);
   h.deny(false);h.blur();h.focus();await settled();assert.equal(h.calls,2);assert.equal(h.status,"invalidated");
 });
+
+test("route projections consume the exact admitted document generation through final Identity observation", async t => {
+  const h = harness(t);
+  h.start();
+  await verified(h);
+  const initial = h.states.at(-1);
+  const signal = new AbortController().signal;
+  const value = Object.freeze({ projection: "owner" });
+  const calls = h.accessCalls;
+  assert.equal(await initial.readProjection(signal, async () => value), value);
+  assert.equal(h.accessCalls, calls + 1);
+
+  const gate = Promise.withResolvers();
+  const entered = Promise.withResolvers();
+  const pending = initial.readProjection(signal, async () => {
+    entered.resolve();
+    return gate.promise;
+  });
+  await entered.promise;
+  h.focus();
+  assert.equal(initial.current(), false);
+  await verified(h);
+  const fresh = h.states.at(-1);
+  assert.notEqual(fresh, initial);
+  const observations = h.accessCalls;
+  gate.resolve(value);
+  await assert.rejects(pending, /Workspace changed/);
+  await assert.rejects(initial.readProjection(signal, async () => assert.fail("retired generation dispatched")), /Workspace changed/);
+  assert.equal(h.accessCalls, observations);
+  assert.equal(await fresh.readProjection(signal, async () => value), value);
+});
+
+test("wall rollback and same-family renewal cannot revive an elapsed initiating projection", async t => {
+  // Prior timer fixtures advance the shared Identity observation clock.
+  const start = Date.now() + 3600000;
+  t.mock.timers.enable({ apis: ["Date"], now: start });
+  const realNow = performance.now.bind(performance);
+  let offset = 0;
+  t.mock.method(performance, "now", () => realNow() + offset);
+  const h = harness(t);
+  h.set(principal(session("operator-a", new Date(start + 1000).toISOString())));
+  h.start();
+  await verified(h);
+  const initial = h.states.at(-1);
+  const signal = new AbortController().signal;
+  const gate = Promise.withResolvers();
+  const entered = Promise.withResolvers();
+  const pending = initial.readProjection(signal, async () => {
+    entered.resolve();
+    return gate.promise;
+  });
+  await entered.promise;
+  const observations = h.accessCalls;
+  offset = 1001;
+  t.mock.timers.setTime(start - 10000);
+  h.set(principal(session("operator-a", new Date(start + 120000).toISOString())));
+  gate.resolve({ old: true });
+  await assert.rejects(pending, /Workspace changed/);
+  assert.equal(h.accessCalls, observations);
+  assert.equal(initial.current(), false);
+  await assert.rejects(initial.readProjection(signal, async () => assert.fail("elapsed generation dispatched")), /Workspace changed/);
+  h.focus();
+  await verified(h);
+  const fresh = h.states.at(-1);
+  assert.notEqual(initial, fresh);
+  assert.equal(await fresh.readProjection(signal, async () => "fresh"), "fresh");
+  assert.equal(initial.current(), false);
+});
