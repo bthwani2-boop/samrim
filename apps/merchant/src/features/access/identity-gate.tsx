@@ -1,7 +1,7 @@
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { Link, Redirect } from "expo-router";
 import { Pressable, ScrollView, Text, TextInput, View } from "react-native";
-import MerchantEntryShell from "../navigation/merchant-entry-shell";
+import { SafeAreaView } from "react-native-safe-area-context";
 import MerchantWorkspace from "../navigation/merchant-workspace";
 import type { MerchantSection } from "../navigation/merchant-workspace-model";
 import { merchantEntryErrorMessage, merchantInstalledRecoveryAvailable, merchantWorkspaceAdmitted } from "./entry-access";
@@ -35,7 +35,7 @@ export default function MerchantIdentityGate({ mode = "login", section }: Readon
   if (section && foreground && !busy && enabled === true && !session && entryState === "confirmed") return <Redirect href="/" />;
 
   const entry = workspaceVisible ? null : (
-    <MerchantEntryShell>
+    <SafeAreaView style={{ flex: 1, backgroundColor: theme.background }}>
       <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{
         flexGrow: 1, padding: 24, justifyContent: "center", width: "100%", maxWidth: 500, alignSelf: "center",
       }}>
@@ -127,7 +127,7 @@ export default function MerchantIdentityGate({ mode = "login", section }: Readon
           ) : null}
         </View>
       </ScrollView>
-    </MerchantEntryShell>
+    </SafeAreaView>
   );
 
   return (

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { test } from "node:test";
 import { bindRouteForeground } from "@bthwani/device-readiness/route-foreground";
 import { DshPublicError, MerchantStandingError } from "@bthwani/dsh";
@@ -660,4 +660,13 @@ test("canonical actor visit rejects same-family replacement and elapsed original
   assert.equal(sameMerchantActorVisit(original, merchantActorVisit(later,"merchant-a")), true);
   mono=1001;
   assert.equal(sameMerchantActorVisit(original, merchantActorVisit(later,"merchant-a")), false);
+});
+
+test("identity gate directly owns its only public shell", () => {
+  const source = readFileSync(new URL("./identity-gate.tsx", import.meta.url), "utf8");
+  assert.equal(existsSync(new URL("../navigation/merchant-entry-shell.tsx", import.meta.url)), false);
+  assert.doesNotMatch(source, /MerchantEntryShell/);
+  assert.match(source, /<SafeAreaView style=\{\{ flex: 1, backgroundColor: theme.background \}\}>/);
+  assert.match(source, /pointerEvents=\{workspaceVisible \? "auto" : "none"\}/);
+  assert.match(source, /accessibilityElementsHidden=\{!workspaceVisible\}/);
 });
