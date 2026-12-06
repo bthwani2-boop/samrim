@@ -1,5 +1,5 @@
 import { type CaptainStanding, readBrowserCaptainStanding } from "@bthwani/dsh";
-import { type BrowserIdentitySession, IdentityClientError } from "@bthwani/identity";
+import { type BrowserIdentitySession, createIdentityExpiryClock, IdentityClientError } from "@bthwani/identity";
 import type { CaptainSessionView } from "./captain-session.ts";
 import { captainOwnerConfiguration } from "./owner-configuration.ts";
 
@@ -11,6 +11,7 @@ export async function withCurrentBrowserCaptain<T extends { actorId: string }>(
   signal: AbortSignal, expected: CaptainStanding, session: CaptainSessionView, familyId: string | undefined,
   mutation: boolean, action: (session: BrowserIdentitySession) => Promise<{ value: T; expiresAt: number }>,
 ) {
+  const now = createIdentityExpiryClock();
   signal.throwIfAborted();
   const changed = () => new IdentityClientError(409, "CAPTAIN_CONTEXT_CHANGED");
   if (!familyId || session.role !== "captain" || expected.actorId !== session.actorId ||
@@ -25,11 +26,12 @@ export async function withCurrentBrowserCaptain<T extends { actorId: string }>(
     return result.expiresAt;
   }
   const before = await verify();
+  if (!Number.isFinite(before) || before <= now()) throw changed();
   try {
     const result = await action(initiating);
     const after = await verify();
     const expiresAt = Math.min(before, result.expiresAt, after);
-    if (result.value.actorId !== actorId || !Number.isFinite(expiresAt) || expiresAt <= Date.now()) throw changed();
+    if (result.value.actorId !== actorId || !Number.isFinite(expiresAt) || expiresAt <= now()) throw changed();
     signal.throwIfAborted();
     return { value: result.value, expiresAt };
   } catch (error) {

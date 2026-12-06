@@ -503,3 +503,19 @@ test("DSH-denied browser session permits only explicit logout of its exact famil
   assert.equal(leaves[0].actorId, "captain-a");
   assert.equal(leaves[0].family, familyId);
 });
+
+test("entry cannot regain an expired grant after a wall clock rollback", async t => {
+  let mono = 100;
+  t.mock.method(performance, "now", () => mono);
+  const h = harness(t);
+  await h.answer(approved("captain-a", 500));
+  const original = h.state();
+  assert.equal(original.admission.session.actorId, "captain-a");
+  mono += 1000;
+  t.mock.timers.setTime(now + 1000);
+  assert.equal(h.state().admission, null);
+  t.mock.timers.setTime(now - 10000);
+  assert.equal(h.state().admission, null);
+  h.owner.signOut(original);
+  assert.equal(h.leaves.length, 0);
+});

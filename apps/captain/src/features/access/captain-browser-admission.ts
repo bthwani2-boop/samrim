@@ -1,6 +1,6 @@
 import { browserDshOriginAdmitted, CaptainStandingError, readBrowserCaptainStanding } from "@bthwani/dsh";
 import {
-  type BrowserIdentitySession, createBrowserIdentitySession, IdentityClientError,
+  type BrowserIdentitySession, createBrowserIdentitySession, createIdentityExpiryClock, IdentityClientError,
   identitySessionExpiryMilliseconds, isIdentitySessionContextChanged, type VerifiedIdentitySession,
 } from "@bthwani/identity";
 import type { CaptainAdmissionPort, CaptainAdmissionState, CaptainFamily } from "./admission-contract.ts";
@@ -23,6 +23,7 @@ export function createCaptainBrowserAdmission(identityOrigin: string, dshOrigin:
     if (!identity.configured() || !standingReady) throw unavailable();
   }
   async function read(signal: AbortSignal, expected?: CaptainFamily): Promise<CaptainAdmissionState> {
+    const now = createIdentityExpiryClock();
     signal.throwIfAborted();
     if (!identity.configured()) return guest(false, false);
     const state = await identity.renew(signal, expected);
@@ -34,15 +35,16 @@ export function createCaptainBrowserAdmission(identityOrigin: string, dshOrigin:
       return guest(true, standingReady, state.renewalRequired);
     }
     if (expected && (session.actorId !== expected.actorId || session.familyId !== expected.familyId)) throw changed();
-    const logoutOnly = (standingReady: boolean): CaptainAdmissionState => ({
-      enabled: true, standingReady, recoveryRequired: true, session: projection(session), familyId: session.familyId,
-    });
+    const original = identitySessionExpiryMilliseconds(session.sessionExpiresAt);
+    const logoutOnly = (standingReady: boolean): CaptainAdmissionState => {
+      if (original === null || original <= now()) throw changed();
+      return { enabled: true, standingReady, recoveryRequired: true, session: projection(session), familyId: session.familyId };
+    };
     if (!standingReady) return logoutOnly(false);
     try {
       const { value: standing, expiresAt } = await readBrowserCaptainStanding(identityOrigin, dshOrigin, session, signal);
       signal.throwIfAborted();
-      const original = identitySessionExpiryMilliseconds(session.sessionExpiresAt);
-      if (original === null || expiresAt <= Date.now() || expiresAt > original) throw changed();
+      if (original === null || !Number.isFinite(expiresAt) || expiresAt <= now() || expiresAt > original) throw changed();
       return { enabled: true, standingReady: true, recoveryRequired: false,
         session: projection(session, expiresAt), familyId: session.familyId, standing };
     } catch (error) {

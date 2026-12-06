@@ -37,7 +37,7 @@ export function createCaptainWalletAccess(standing: CaptainStanding, read: Reade
     for (const notify of listeners) notify();
   }
   function currentExpiry(at: number) {
-    return Number.isSafeInteger(at) && at > Date.now();
+    return Number.isSafeInteger(at) && lifetime.isLive(at);
   }
   function getSnapshot(): CaptainWalletView {
     return snapshot.kind === "ready" && !currentExpiry(snapshot.expiresAt) ? checking : snapshot;

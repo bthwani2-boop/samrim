@@ -319,3 +319,20 @@ test("native protected visit rejects replacement actor and platform family on or
   await settle();
   assert.equal(h.owner.getSnapshot().kind, "denied");
 });
+
+test("protected access cannot regain an expired grant after a wall clock rollback", async t => {
+  let mono = 100;
+  t.mock.method(performance, "now", () => mono);
+  const h = harness(t);
+  h.reads[0].resolve(admitted("captain-a", 1, 500));
+  await settle();
+  const original = h.owner.getSnapshot();
+  assert.equal(original.kind, "allowed");
+  mono += 1000;
+  t.mock.timers.setTime(now + 1000);
+  assert.equal(h.owner.getSnapshot().kind, "checking");
+  t.mock.timers.setTime(now - 10000);
+  assert.equal(h.owner.getSnapshot().kind, "checking");
+  h.owner.signOut(original);
+  assert.equal(h.leaves.length, 0);
+});

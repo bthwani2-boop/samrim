@@ -1,5 +1,5 @@
 import type { CaptainStanding } from "@bthwani/dsh";
-import { IdentityClientError, identitySessionExpiryMilliseconds } from "@bthwani/identity";
+import { createIdentityExpiryClock, IdentityClientError, identitySessionExpiryMilliseconds } from "@bthwani/identity";
 import { decodeFundingHistoryCursor, isolatedNativeWltOrigin, readCurrentCaptainPersonalFunding, readCurrentCaptainPersonalFundingTransactions, WltReadError } from "@bthwani/wlt";
 import type { withVerifiedCaptainOwner } from "../access/admission-transport";
 import type { CaptainSessionView } from "../access/captain-session.ts";
@@ -15,6 +15,7 @@ type NativeConfig = Readonly<{
  * DSH still own credential and standing admission; WLT owns financial truth. */
 export function createNativeCaptainWalletReaders(session: CaptainSessionView, familyId: string | undefined,
   config: NativeConfig, withOwner: typeof withVerifiedCaptainOwner) {
+  const now = createIdentityExpiryClock();
   const { actorId, role, sessionExpiresAt } = session;
   const initialExpiry = identitySessionExpiryMilliseconds(sessionExpiresAt);
   const origin = isolatedNativeWltOrigin(config.platform, undefined, config.identityOrigin, config.wltOrigin, config.development);
@@ -22,7 +23,7 @@ export function createNativeCaptainWalletReaders(session: CaptainSessionView, fa
   function current(expected: CaptainStanding, signal: AbortSignal) {
     signal.throwIfAborted();
     if (familyId !== undefined || role !== "captain" || expected.actorId !== actorId ||
-      initialExpiry === null || initialExpiry <= Date.now()) throw changed();
+      initialExpiry === null || initialExpiry <= now()) throw changed();
     if (!origin) throw new WltReadError(503);
     return origin;
   }
@@ -36,7 +37,7 @@ export function createNativeCaptainWalletReaders(session: CaptainSessionView, fa
     });
     current(expected, signal);
     const expiresAt = Math.min(initialExpiry ?? 0, receipt.expiresAt);
-    if (receipt.value.actorId !== actorId || !Number.isFinite(expiresAt) || expiresAt <= Date.now()) throw changed();
+    if (receipt.value.actorId !== actorId || !Number.isFinite(expiresAt) || expiresAt <= now()) throw changed();
     return { value: receipt.value, expiresAt };
   }
   return {

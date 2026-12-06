@@ -35,7 +35,7 @@ export function createCaptainProtectedAccess(port: Port) {
     for (const notify of listeners) notify();
   }
   function getSnapshot(): CaptainRouteAccess {
-    return snapshot.kind === "allowed" && snapshot.expiresAt <= Date.now() ? initial : snapshot;
+    return snapshot.kind === "allowed" && !lifetime.isLive(snapshot.expiresAt) ? initial : snapshot;
   }
   function unavailable() {
     lifetime.clearExpiry();
@@ -64,7 +64,7 @@ export function createCaptainProtectedAccess(port: Port) {
         if (expected && (session?.actorId !== expected.actorId || result.familyId !== expected.familyId)) return null;
         const expiresAt = session && identitySessionExpiryMilliseconds(session.sessionExpiresAt);
         if (result.enabled && result.standingReady && !result.recoveryRequired &&
-            hasActiveCaptainSession(session) && expiresAt !== null && expiresAt > Date.now()) {
+            hasActiveCaptainSession(session) && expiresAt !== null && lifetime.isLive(expiresAt)) {
           try {
             return Object.freeze({ kind: "allowed" as const, session: Object.freeze({ ...session }),
               ...(result.familyId === undefined ? {} : { familyId: result.familyId }),
@@ -77,7 +77,7 @@ export function createCaptainProtectedAccess(port: Port) {
       },
       success(grant) {
         lifetime.clearExpiry();
-        if (!grant || grant.expiresAt <= Date.now()) {
+        if (!grant || !lifetime.isLive(grant.expiresAt)) {
           denied();
           return;
         }

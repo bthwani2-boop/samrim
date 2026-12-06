@@ -298,3 +298,39 @@ test("native wallet never admits a browser family, foreign actor, wrong role or 
   }
   assert.equal(calls,0);
 });
+
+test("wallet cannot regain expired financial evidence after a wall clock rollback", async t => {
+  let mono = 100;
+  t.mock.method(performance, "now", () => mono);
+  const { owner, requests, focus } = harness(t);
+  focus.setActive(true);
+  requests[0].resolve({ value: wallet(), expiresAt: now + 500 });
+  await settle();
+  const original = owner.getSnapshot();
+  assert.equal(original.kind, "ready");
+  mono += 1000;
+  t.mock.timers.setTime(now + 1000);
+  assert.equal(owner.getSnapshot().kind, "checking");
+  t.mock.timers.setTime(now - 10000);
+  assert.equal(owner.getSnapshot().kind, "checking");
+  owner.refresh(original);
+  assert.equal(requests.length, 1);
+});
+
+test("native wallet reader cannot dispatch from an expired initiating view after wall clock rollback", async t => {
+  let wall = now, mono = 100, calls = 0;
+  t.mock.method(Date, "now", () => wall);
+  t.mock.method(performance, "now", () => mono);
+  const config = { platform: "android", development: true, identityOrigin: "http://127.0.0.1:3211", wltOrigin: "http://127.0.0.1:3213" };
+  const session = { ...nativeSession(), sessionExpiresAt: new Date(now + 500).toISOString() };
+  const readers = createNativeCaptainWalletReaders(session, undefined, config, async () => {
+    calls++;
+    assert.fail("expired evidence reached credential owner");
+  });
+  const cursor = Buffer.from("2026-12-03T00:00:00Z|funding-0001").toString("base64url");
+  mono += 1000;
+  wall = now - 10000;
+  await assert.rejects(readers.read(standing, AbortSignal.timeout(1000)), { code: "CAPTAIN_CONTEXT_CHANGED" });
+  await assert.rejects(readers.page(standing, cursor, AbortSignal.timeout(1000)), { code: "CAPTAIN_CONTEXT_CHANGED" });
+  assert.equal(calls, 0);
+});

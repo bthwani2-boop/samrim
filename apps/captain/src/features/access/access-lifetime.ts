@@ -1,3 +1,5 @@
+import { createIdentityExpiryClock } from "@bthwani/identity";
+
 type Visit = object;
 type Timer = ReturnType<typeof setTimeout>;
 type Request = { visit: Visit; controller: AbortController; deadline: number; timer: Timer };
@@ -14,6 +16,8 @@ type Operation<T> = {
 // The platform foreground binder owns interaction admission; this owner never decides credentials or business authority.
 export function createCaptainAccessLifetime(reset: () => void,
   activated: (visit: Visit) => void, poll: (visit: Visit) => void) {
+  const now = createIdentityExpiryClock();
+  const isLive = (at: number) => Number.isFinite(at) && at > now();
   let binding: object | undefined;
   let visit: Visit | undefined;
   let current: Request | undefined;
@@ -30,14 +34,16 @@ export function createCaptainAccessLifetime(reset: () => void,
   function scheduleExpiry(expected: Visit, at: number, expired: () => void) {
     if (!owns(expected)) return;
     clearExpiry();
+    const instant = now();
+    const remaining = Number.isFinite(at) && Number.isFinite(instant) ? Math.max(0, at - instant) : 0;
     expiry = setTimeout(() => {
       if (!owns(expected)) return;
-      if (at > Date.now()) scheduleExpiry(expected, at, expired);
+      if (isLive(at)) scheduleExpiry(expected, at, expired);
       else {
         expiry = undefined;
         expired();
       }
-    }, Math.min(2_147_483_647, Math.max(0, at - Date.now())));
+    }, Math.min(2_147_483_647, Math.ceil(remaining)));
   }
   function retire(request: Request) {
     if (current !== request) return false;
@@ -82,7 +88,7 @@ export function createCaptainAccessLifetime(reset: () => void,
     current = request;
     function admit() {
       if (!owns(expected) || current !== request || controller.signal.aborted) return false;
-      if (performance.now() < request.deadline) return true;
+      if (Number.isFinite(now()) && performance.now() < request.deadline) return true;
       timedOut();
       return false;
     }
@@ -102,7 +108,7 @@ export function createCaptainAccessLifetime(reset: () => void,
   return {
     capture: () => visit,
     busy: () => current !== undefined,
-    clearExpiry, scheduleExpiry, cancel, run,
+    isLive, clearExpiry, scheduleExpiry, cancel, run,
     focus(interactive: boolean) {
       const token = {};
       binding = token;

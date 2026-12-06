@@ -80,7 +80,7 @@ export function createCaptainEntryAccess(port: Port) {
     const session = value.admission?.session;
     if (!session) return true;
     const at = identitySessionExpiryMilliseconds(session.sessionExpiresAt);
-    return at !== null && at > Date.now();
+    return at !== null && lifetime.isLive(at);
   }
   function getSnapshot() {
     return sessionLive(snapshot) ? snapshot : initial;
@@ -99,7 +99,7 @@ export function createCaptainEntryAccess(port: Port) {
       captainStandingFrom(value.standing, value.session.actorId);
     }
     const at = identitySessionExpiryMilliseconds(value.session.sessionExpiresAt);
-    if (at === null || at <= Date.now()) throw new IdentityClientError(401, "UNAUTHORIZED");
+    if (at === null || !lifetime.isLive(at)) throw new IdentityClientError(401, "UNAUTHORIZED");
     return at;
   }
   function consumed(error: unknown) {
@@ -127,7 +127,7 @@ export function createCaptainEntryAccess(port: Port) {
         }
         const next = { ...snapshot, ...change, busy: false };
         if (expiresAt !== undefined) {
-          if (expiresAt <= Date.now()) {
+          if (!lifetime.isLive(expiresAt)) {
             publish({ ...initial, error: { kind: "operation", operation: kind, cause: new IdentityClientError(401, "UNAUTHORIZED") } });
             return;
           }
