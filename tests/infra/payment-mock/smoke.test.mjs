@@ -3,9 +3,10 @@ import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writ
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import test from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
-import { capturePaymentProof, paymentFixtureSpec, requestFunding, verifyPaymentFixture, verifyPaymentImage, verifyProvider } from "./smoke.mjs";
+import { paymentFixtureSpec, requestFunding, verifyPaymentFixture, verifyPaymentImage, verifyProvider } from "./smoke.mjs";
 
 test("native fixture admission binds ownership, platform, isolation and bounded lifetime", () => {
   const id = "a".repeat(64);
@@ -110,18 +111,22 @@ function serveFixtures(transform = response => response, missingHeaders = {}) {
   };
 }
 
-test("local fixture proof accepts saved edits and rejects changed inputs and extra mappings", t => {
+test("one fixture proof binds module-relative executable inputs and saved fixture bytes", async t => {
   const repo = mkdtempSync(join(tmpdir(), "bthwani-payment-proof-"));
   t.after(() => rmSync(repo, { recursive: true, force: true }));
-  const owner = join(repo, "payment");
-  mkdirSync(owner);
+  const owner = join(repo, "tests", "infra", "payment-mock");
+  const security = join(repo, "tools", "security", "verify-secrets.mjs");
+  mkdirSync(owner, { recursive: true });
+  mkdirSync(join(repo, "tools", "security"), { recursive: true });
   cpSync(directory, join(owner, "mappings"), { recursive: true });
-  cpSync(new URL("./Dockerfile", import.meta.url), join(owner, "Dockerfile"));
-  cpSync(new URL("./.dockerignore", import.meta.url), join(owner, ".dockerignore"));
-  writeFileSync(join(owner, "smoke.mjs"), "// fixture proof\n");
+  for (const name of ["Dockerfile", ".dockerignore", "smoke.mjs"]) {
+    cpSync(new URL("./" + name, import.meta.url), join(owner, name));
+  }
+  cpSync(new URL("../../../tools/security/verify-secrets.mjs", import.meta.url), security);
   const nodeVersion = join(repo, ".node-version");
   writeFileSync(nodeVersion, process.versions.node + "\n");
-  const proof = capturePaymentProof(owner, nodeVersion);
+  const { capturePaymentProof } = await import(pathToFileURL(join(owner, "smoke.mjs")).href);
+  const proof = capturePaymentProof();
   proof.verifyCurrent();
   writeFileSync(join(repo, "unrelated.txt"), "peer work\n");
   proof.verifyCurrent();
@@ -130,23 +135,33 @@ test("local fixture proof accepts saved edits and rejects changed inputs and ext
   writeFileSync(extra, "{}");
   assert.throws(() => proof.verifyCurrent(), /PAYMENT_FIXTURE_PATH/);
   rmSync(extra);
-  const source = join(owner, "smoke.mjs");
-  writeFileSync(source, "// changed proof\n");
-  assert.throws(() => proof.verifyCurrent(), /PAYMENT_PROOF_INPUTS_CHANGED/);
-  const next = capturePaymentProof(owner, nodeVersion);
+  for (const source of [join(owner, "smoke.mjs"), security]) {
+    const original = readFileSync(source);
+    writeFileSync(source, Buffer.concat([original, Buffer.from("\n// Changed executable input.\n")]));
+    assert.throws(() => proof.verifyCurrent(), /PAYMENT_PROOF_INPUTS_CHANGED/);
+    assert.throws(() => capturePaymentProof(), /PAYMENT_PROOF_INPUTS_CHANGED/);
+    writeFileSync(source, original);
+    proof.verifyCurrent();
+  }
   const accepted = join(owner, "mappings", "cash-in-accepted-01.json");
   const mapping = JSON.parse(readFileSync(accepted, "utf8"));
   mapping.response.jsonBody.amountYer = "999";
   writeFileSync(accepted, JSON.stringify(mapping));
-  assert.throws(() => next.verifyCurrent(), /PAYMENT_PROOF_INPUTS_CHANGED/);
-  assert.equal(next.cases.get("cash-in-accepted-01").jsonBody.amountYer, "17");
-  const updated = capturePaymentProof(owner, nodeVersion);
+  assert.throws(() => proof.verifyCurrent(), /PAYMENT_PROOF_INPUTS_CHANGED/);
+  assert.equal(proof.cases.get("cash-in-accepted-01").jsonBody.amountYer, "17");
+  const updated = capturePaymentProof();
   assert.equal(updated.cases.get("cash-in-accepted-01").jsonBody.amountYer, "999");
   updated.verifyCurrent();
-  writeFileSync(join(owner, ".dockerignore"), "**\n");
-  assert.throws(() => updated.verifyCurrent(), /PAYMENT_PROOF_INPUTS_CHANGED/);
+  for (const name of [".dockerignore", "Dockerfile"]) {
+    const path = join(owner, name);
+    const original = readFileSync(path);
+    writeFileSync(path, Buffer.concat([original, Buffer.from("\n# Changed build input.\n")]));
+    assert.throws(() => updated.verifyCurrent(), /PAYMENT_PROOF_INPUTS_CHANGED/);
+    writeFileSync(path, original);
+    updated.verifyCurrent();
+  }
   writeFileSync(nodeVersion, "0.0.0\n");
-  assert.throws(() => capturePaymentProof(owner, nodeVersion), /PAYMENT_NODE_VERSION/);
+  assert.throws(() => capturePaymentProof(), /PAYMENT_NODE_VERSION/);
 });
 
 test("direct loopback client distinguishes connected deadline, refusal, reset and partial response", async t => {

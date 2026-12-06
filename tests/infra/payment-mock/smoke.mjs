@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { readdirSync, readFileSync } from "node:fs";
+import { readdirSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
@@ -108,11 +108,6 @@ export function requestFunding(port, reference, timeout) {
 }
 
 function fixtureCases(mappings) {
-  if (!mappings) {
-    const directory = join(root, "mappings");
-    mappings = readdirSync(directory).filter(file => file.endsWith(".json")).sort()
-      .map(file => JSON.parse(readFileSync(join(directory, file), "utf8")));
-  }
   const cases = mappings.map(mapping => {
     const reference = mapping.request.url.split("/").at(-1);
     assert.match(reference, fixtureName, "PAYMENT_FIXTURE_NAME");
@@ -185,7 +180,7 @@ async function waitForProvider(request) {
   }
 }
 
-async function verifyRequests(request, cases = fixtureCases()) {
+async function verifyRequests(request, cases) {
   verifyResponse(await waitForProvider(request), cases.get(accepted), accepted);
   for (const [reference, expected] of cases) {
     if (reference !== accepted) verifyResponse(await request(reference), expected, reference);
@@ -199,28 +194,50 @@ async function verifyRequests(request, cases = fixtureCases()) {
   verifyResponse(await request(accepted), cases.get(accepted), accepted);
 }
 
-export function verifyProvider(port) { return verifyRequests((reference, timeout) => requestFunding(port, reference, timeout)); }
+export async function verifyProvider(port) {
+  const proof = capturePaymentProof();
+  await verifyRequests((reference, timeout) => requestFunding(port, reference, timeout), proof.cases);
+  proof.verifyCurrent();
+}
 
 function docker(args, timeout = 30000) {
   return execFileSync("docker", args, { encoding: "utf8", windowsHide: true, timeout }).trim();
 }
 
-// Bind the probe to actual local bytes, including uncommitted fixture edits.
-export function capturePaymentProof(directory, nodeVersion = join(directory, "../../../.node-version")) {
-  const snapshot = () => {
-    const names = readdirSync(join(directory, "mappings")).sort();
-    assert.ok(names.length === fixtureCount && names.every(name => name.endsWith(".json") && fixtureName.test(name.slice(0, -5))),
-      "PAYMENT_FIXTURE_PATH");
-    const files = new Map(["Dockerfile", ".dockerignore", "smoke.mjs", ...names.map(name => "mappings/" + name)]
-      .map(path => [path, readVerifiedFile(join(directory, path), 4 * 1024 * 1024).bytes]));
-    const version = readVerifiedFile(nodeVersion, 128).bytes;
-    assert.equal(version.toString("utf8").trim(), process.versions.node, "PAYMENT_NODE_VERSION");
+// Both native probes consume one module-relative input inventory. Executable
+// inputs are bound when this module loads, so later fixture captures cannot
+// relabel already loaded code after a source edit.
+const inputLimit = 4 * 1024 * 1024;
+const executablePaths = new Map([
+  ["smoke.mjs", fileURLToPath(import.meta.url)],
+  ["../../../tools/security/verify-secrets.mjs",
+    fileURLToPath(import.meta.resolve("../../../tools/security/verify-secrets.mjs"))],
+]);
+function readExecutableInputs() {
+  return new Map([...executablePaths].map(([name, path]) =>
+    [name, readVerifiedFile(path, inputLimit).bytes]));
+}
+const loadedExecutableInputs = readExecutableInputs();
+
+export function capturePaymentProof() {
+  function snapshot() {
+    const files = readExecutableInputs();
+    assert.deepEqual(files, loadedExecutableInputs, "PAYMENT_PROOF_INPUTS_CHANGED: executable source; start a fresh process");
+    const names = readdirSync(join(root, "mappings")).sort();
+    assert.ok(names.length === fixtureCount &&
+      names.every(name => name.endsWith(".json") && fixtureName.test(name.slice(0, -5))),
+    "PAYMENT_FIXTURE_PATH");
+    for (const path of ["Dockerfile", ".dockerignore", ...names.map(name => "mappings/" + name)]) {
+      files.set(path, readVerifiedFile(join(root, path), inputLimit).bytes);
+    }
+    const version = readVerifiedFile(join(root, "../../../.node-version"), 128).bytes;
+    assert.equal(utf8.decode(version).trim(), process.versions.node, "PAYMENT_NODE_VERSION");
     files.set(".node-version", version);
     return files;
-  };
+  }
   const files = snapshot();
   const mappings = new Map([...files].filter(([path]) => path.startsWith("mappings/")));
-  const base = /^FROM (wiremock\/wiremock:[^\s@]+@sha256:[a-f0-9]{64})$/m.exec(files.get("Dockerfile").toString("utf8"))?.[1];
+  const base = /^FROM (wiremock\/wiremock:[^\s@]+@sha256:[a-f0-9]{64})$/m.exec(utf8.decode(files.get("Dockerfile")))?.[1];
   assert.ok(base, "PAYMENT_PINNED_BASE");
   return {
     base, mappings, cases: fixtureCases([...mappings.values()].map(bytes => JSON.parse(utf8.decode(bytes)))),
@@ -340,7 +357,7 @@ async function runDockerSmoke() {
     "ssh://bthwani-docker", "PAYMENT_DOCKER_CONTEXT");
   assert.equal(process.argv.length, 2, "PAYMENT_LOCAL_FIXTURE_ONLY");
   const image = "bthwani/payment-mock:dev";
-  const proof = capturePaymentProof(root);
+  const proof = capturePaymentProof();
   const run = args => docker(["--context", context, ...args]);
   const candidate = readPaymentImage(run, image);
   const base = readPaymentImage(run, proof.base);
