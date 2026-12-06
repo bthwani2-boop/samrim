@@ -246,16 +246,21 @@ function withPublication(root, operation) {
   return outcome.result;
 }
 
-// The current Cloud scanner analyzes the whole project; obsolete initial-root
-// settings are ignored by that scanner. Apply only the existing configured
-// exclusions here. Source admission and scanner classification remain separate.
+// The Cloud scanner owns analysis and coverage scope. Preserve its separate
+// coverage-only exclusions without removing those sources from static analysis,
+// native test discovery or source admission.
 function sonarScope(root) {
-  const source = readVerifiedFile(join(root, "sonar-project.properties"), 1024 * 1024).bytes.toString("utf8");
-  const key = "sonar.exclusions=";
-  const matches = source.split(/\r?\n/).filter(line => line.startsWith(key));
-  assert.equal(matches.length, 1, "Expected one Sonar scope property: sonar.exclusions");
-  const exclusions = matches[0].slice(key.length).split(",").map(value => value.trim());
-  assert.ok(exclusions.every(value => value && !/[\\{}[\]!]/.test(value)), "Unsupported Sonar scope: sonar.exclusions");
+  const lines = readVerifiedFile(join(root, "sonar-project.properties"), 1024 * 1024).bytes.toString("utf8").split(/\r?\n/);
+  function patterns(property, required) {
+    const key = property + "=";
+    const matches = lines.filter(line => line.startsWith(key));
+    if (!required && matches.length === 0) return [];
+    assert.equal(matches.length, 1, "Expected one Sonar scope property: " + property);
+    const values = matches[0].slice(key.length).split(",").map(value => value.trim());
+    assert.ok(values.every(value => value && !/[\\{}[\]!]/.test(value)), "Unsupported Sonar scope: " + property);
+    return values;
+  }
+  const exclusions = [...patterns("sonar.exclusions", true), ...patterns("sonar.coverage.exclusions", false)];
   return file => !exclusions.some(pattern => posix.matchesGlob(file, pattern));
 }
 
