@@ -1,23 +1,24 @@
-import { type CustomerCart, type CustomerCartChange, type CustomerCartMerchandiseEstimate, type CustomerCartResult, DshCartError, isDefinitiveCustomerCartRejection, isPublicId } from "@bthwani/dsh";
-import { identitySessionExpiryMilliseconds, isIdentityActorId, isIdentityPermissionDenied, isIdentitySessionContextLost, type VerifiedIdentitySession } from "@bthwani/identity";
+import { type CustomerCart, type CustomerCartChange, type CustomerCartMerchandiseEstimate, type CustomerCartResult, DshCartError, DshPublicError, isDefinitiveCustomerCartRejection, isPublicId } from "@bthwani/dsh";
+import { isIdentityPermissionDenied, isIdentitySessionContextLost, type VerifiedIdentitySession } from "@bthwani/identity";
 import { type OwnerOperationClock, runCustomerOwnerOperation } from "../access/owner-operation-lifetime.ts";
 import type { MutationRecoveryPort } from "../mutation-recovery/mutation-recovery.ts";
 import { createCartRecovery } from "./cart-recovery.ts";
 
 type CartSession = VerifiedIdentitySession & { familyId?: string };
 type CartContext = Readonly<{ actorId: string; familyId: string | undefined }>;
-type Admission = (signal: AbortSignal, expected?: CartContext, renew?: boolean) => Promise<{ enabled: boolean; session: CartSession | null }>;
+type Admitted<S extends CartSession> = Readonly<{ session: S; expiresAt: number }>;
+type Admission<S extends CartSession> = (signal: AbortSignal, expected: CartContext | undefined, now: OwnerOperationClock) => Promise<Admitted<S>>;
 type Denied = { kind: "signed-out" | "unavailable" };
 type VerifiedRead<T> = { kind: "ready"; value: T; expiresAt: number; familyId?: string } | Denied;
 export type CartReadState = { kind: "ready"; cart: CustomerCart; expiresAt: number; familyId?: string; pending?: CustomerCartChange } | Denied;
 export type MerchandiseEstimateReadState = { kind: "ready"; estimate: CustomerCartMerchandiseEstimate; expiresAt: number } | Denied;
 type VerifiedCartResult = CustomerCartResult & { expiresAt: number; familyId?: string };
 type OwnerReceipt<T> = { value: T; expiresAt: number };
-type Boundary = {
-  admit: Admission;
-  cart: (store: string, actor: string, signal: AbortSignal, session: CartSession) => Promise<OwnerReceipt<CustomerCart>>;
-  estimate: (store: string, actor: string, version: number, signal: AbortSignal, session: CartSession) => Promise<OwnerReceipt<CustomerCartMerchandiseEstimate>>;
-  replace: (store: string, actor: string, change: CustomerCartChange, signal: AbortSignal, dispatch: () => void, session: CartSession) => Promise<OwnerReceipt<CustomerCartResult>>;
+type Boundary<S extends CartSession> = {
+  admit: Admission<S>;
+  cart: (store: string, actor: string, signal: AbortSignal, session: S) => Promise<OwnerReceipt<CustomerCart>>;
+  estimate: (store: string, actor: string, version: number, signal: AbortSignal, session: S) => Promise<OwnerReceipt<CustomerCartMerchandiseEstimate>>;
+  replace: (store: string, actor: string, change: CustomerCartChange, signal: AbortSignal, dispatch: () => void, session: S) => Promise<OwnerReceipt<CustomerCartResult>>;
 };
 
 const unavailable = () => new DshCartError(503, "OWNER_UNAVAILABLE");
@@ -25,34 +26,23 @@ const invalid = () => new DshCartError(400, "INVALID_REQUEST");
 const denied = () => new DshCartError(401, "UNAUTHORIZED");
 const unknown = () => new DshCartError(503, "OPERATION_RESULT_UNKNOWN");
 
-function expiry(session: VerifiedIdentitySession): number {
-  return identitySessionExpiryMilliseconds(session.sessionExpiresAt) ?? 0;
-}
-
-async function current(admit: Admission, signal: AbortSignal, now: OwnerOperationClock, expected?: CartContext, renew = false) {
+// The platform adapter consumes the original Identity admission. This feature
+// maps its refusal into the Cart contract; it does not parse a second receipt.
+async function current<S extends CartSession>(admit: Admission<S>, signal: AbortSignal, now: OwnerOperationClock, expected?: CartContext): Promise<Admitted<S>> {
   signal.throwIfAborted();
-  let state: Awaited<ReturnType<Admission>>;
-  try { state = await admit(signal, expected, renew); }
+  try { return await admit(signal, expected, now); }
   catch (error) {
     signal.throwIfAborted();
-    if (isIdentitySessionContextLost(error) || isIdentityPermissionDenied(error)) throw denied();
+    if (isIdentityDenial(error) || (error instanceof DshPublicError && error.status === 401 && error.code === "UNAUTHORIZED")) throw denied();
     throw unavailable();
   }
-  signal.throwIfAborted();
-  if (!state.enabled) throw unavailable();
-  // Undefined is the native/transition context, not a wildcard permitting
-  // an observed browser family to replace the one that initiated the view.
-  if (state.session?.role !== "customer" || !isIdentityActorId(state.session.actorId) ||
-      (expected !== undefined && (state.session.actorId !== expected.actorId || state.session.familyId !== expected.familyId)) ||
-      expiry(state.session) <= now()) throw denied();
-  return state.session;
 }
 
 // The owner SDK and the native Identity exchange settle the initiating actor.
 // Local recovery may consume that evidence, but cannot re-observe or extend it.
-function settledExpiry(before: CartSession, ownerExpiry: number, now: OwnerOperationClock): number {
+function settledExpiry(initialExpiry: number, ownerExpiry: number, now: OwnerOperationClock): number {
   if (!Number.isFinite(ownerExpiry)) throw unavailable();
-  const expiresAt = Math.min(expiry(before), ownerExpiry);
+  const expiresAt = Math.min(initialExpiry, ownerExpiry);
   if (expiresAt <= now()) throw denied();
   return expiresAt;
 }
@@ -73,25 +63,25 @@ async function run<T>(caller: AbortSignal, write: boolean,
   });
 }
 
-async function verifiedRead<T extends { actorId: string }>(admit: Admission, caller: AbortSignal,
-  exchange: (actor: string, signal: AbortSignal, session: CartSession) => Promise<OwnerReceipt<T>>, expected?: CartContext): Promise<VerifiedRead<T>> {
+async function verifiedRead<S extends CartSession, T extends { actorId: string }>(admit: Admission<S>, caller: AbortSignal,
+  exchange: (actor: string, signal: AbortSignal, session: S) => Promise<OwnerReceipt<T>>, expected?: CartContext): Promise<VerifiedRead<T>> {
   try {
     return await run(caller, false, async (signal, _dispatch, now, constrain) => {
-      const before = await current(admit, signal, now, expected, true);
+      const before = await current(admit, signal, now, expected);
       let receipt: OwnerReceipt<T>;
-      try { receipt = await exchange(before.actorId, signal, before); }
+      try { receipt = await exchange(before.session.actorId, signal, before.session); }
       catch (error) { if (isIdentityDenial(error)) throw denied(); throw unavailable(); }
       signal.throwIfAborted();
-      if (receipt.value.actorId !== before.actorId) throw unavailable();
-      const expiresAt = constrain(settledExpiry(before, receipt.expiresAt, now));
-      return { kind: "ready", value: receipt.value, expiresAt, ...(before.familyId ? { familyId: before.familyId } : {}) };
+      if (receipt.value.actorId !== before.session.actorId) throw unavailable();
+      const expiresAt = constrain(settledExpiry(before.expiresAt, receipt.expiresAt, now));
+      return { kind: "ready", value: receipt.value, expiresAt, ...(before.session.familyId ? { familyId: before.session.familyId } : {}) };
     });
   } catch (error) {
     return { kind: !caller.aborted && error instanceof DshCartError && error.status === 401 &&
       error.code === "UNAUTHORIZED" ? "signed-out" : "unavailable" };
   }
 }
-export function createCartTransport(boundary: Boundary, port: MutationRecoveryPort) {
+export function createCartTransport<S extends CartSession>(boundary: Boundary<S>, port: MutationRecoveryPort) {
   const recovery = createCartRecovery(port);
   async function readVerifiedCart(store: string, caller: AbortSignal): Promise<CartReadState> {
     if (!isPublicId(store)) return { kind: "unavailable" };
@@ -117,22 +107,22 @@ export function createCartTransport(boundary: Boundary, port: MutationRecoveryPo
     if (!isPublicId(store)) throw invalid();
     const sendPrepared = recovery.prepareSend(input);
     return run(caller, true, async (signal, dispatch, now, constrain, check) => {
-      const before = await current(boundary.admit, signal, now, Object.freeze({ actorId: actor, familyId }), true);
+      const before = await current(boundary.admit, signal, now, Object.freeze({ actorId: actor, familyId }));
       return sendPrepared(actor, store, signal, async (admitted, markDispatched) => {
-        if (expiry(before) <= now()) throw denied();
-        const send = () => { dispatch(); markDispatched(); };
+        if (before.expiresAt <= now()) throw denied();
+        const send = () => { if (before.expiresAt <= now()) throw denied(); dispatch(); markDispatched(); };
         try {
-          const { value, expiresAt: ownerExpiry } = await boundary.replace(store, actor, admitted, signal, send, before);
+          const { value, expiresAt: ownerExpiry } = await boundary.replace(store, actor, admitted, signal, send, before.session);
           check();
-          if (value.cart.actorId !== before.actorId || value.cart.storeId !== store) throw unavailable();
-          const expiresAt = constrain(settledExpiry(before, ownerExpiry, now));
-          return { ...value, expiresAt, ...(before.familyId ? { familyId: before.familyId } : {}) };
+          if (value.cart.actorId !== before.session.actorId || value.cart.storeId !== store) throw unavailable();
+          const expiresAt = constrain(settledExpiry(before.expiresAt, ownerExpiry, now));
+          return { ...value, expiresAt, ...(before.session.familyId ? { familyId: before.session.familyId } : {}) };
         } catch (error) {
           check();
           if (isDefinitiveCustomerCartRejection(error)) {
             // Only an actual settled owner refusal can retire a dispatched command.
             if (error.settledExpiresAt === undefined) throw unknown();
-            constrain(settledExpiry(before, error.settledExpiresAt, now));
+            constrain(settledExpiry(before.expiresAt, error.settledExpiresAt, now));
           }
           throw error;
         }

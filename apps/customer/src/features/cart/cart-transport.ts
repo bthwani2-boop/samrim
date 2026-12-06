@@ -3,6 +3,7 @@ import {
   readCurrentCustomerCartMerchandiseEstimate, replaceCurrentCustomerCart,
 } from "@bthwani/dsh";
 import { IdentityClientError } from "@bthwani/identity";
+import { readNativeCustomerAdmission } from "../access/customer-owner-session";
 import { readCustomerAdmission, withVerifiedNativeCustomerRead } from "../access/customer-session-transport";
 import { customerOwnerConfiguration } from "../access/owner-configuration";
 import { customerRecoveryStorage } from "../mutation-recovery/recovery-storage";
@@ -30,7 +31,11 @@ async function execute<T>(actor: string, signal: AbortSignal,
 }
 
 export const { readVerifiedCart, readVerifiedCartMerchandiseEstimate, replaceVerifiedCart } = createCartTransport({
-  admit: readCustomerAdmission,
+  admit(signal, expected, now) {
+    if (customerOwnerConfiguration.nativeDshOrigin === null) throw new DshCartError(503, "OWNER_UNAVAILABLE");
+    if (expected?.familyId !== undefined) throw new IdentityClientError(409, "SESSION_CONTEXT_CHANGED");
+    return readNativeCustomerAdmission(readCustomerAdmission, signal, expected?.actorId, now);
+  },
   cart: (store, actor, signal) => execute(actor, signal, (owner, bearer) =>
     readCurrentCustomerCart(owner, bearer, store, actor, signal), value => value.actorId),
   estimate: (store, actor, version, signal) => execute(actor, signal, (owner, bearer) =>

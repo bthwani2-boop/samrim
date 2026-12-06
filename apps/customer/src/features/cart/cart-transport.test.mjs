@@ -4,6 +4,7 @@ import { test } from "node:test";
 import { DshCartError } from "@bthwani/dsh";
 import { IdentityClientError } from "@bthwani/identity";
 import { customerBrowserOrigins } from "../access/browser-owner-configuration.ts";
+import { readNativeCustomerAdmission, requireCustomerBrowserState } from "../access/customer-owner-session.ts";
 import { createCartTransport } from "./cart-operations.ts";
 import { createCartRecovery } from "./cart-recovery.ts";
 import { cartRecoveryFixture } from "./cart-recovery-fixture.mjs";
@@ -23,6 +24,12 @@ const signal = () => AbortSignal.timeout(5000);
 const ownerReceipt = value => ({ value, expiresAt: Date.now() + 120000 });
 const readPending = (port, actor = actorId, store = storeId) => createCartRecovery(port).read(actor, store, signal(), async pending => pending);
 const unexpected = async () => assert.fail("unexpected owner exchange");
+const nativeAdmission = read => (lifetime, expected, now) => {
+  if (expected?.familyId !== undefined) throw new IdentityClientError(409, "SESSION_CONTEXT_CHANGED");
+  return readNativeCustomerAdmission(read, lifetime, expected?.actorId, now);
+};
+const browserAdmission = read => (lifetime, expected, now) => requireCustomerBrowserState(
+  { configured: () => true, observe: read, renew: read }, lifetime, expected?.actorId, expected?.familyId, true, now);
 const json = (value, status = 200) => Response.json(value, { status, headers: { "Cache-Control": "no-store" } });
 
 function browser(t, nativeLocks) {
@@ -212,7 +219,7 @@ test("replacement during a dispatched direct write is unknown and retains the pe
 
 test("transport pre-dispatch failure releases a fresh operation and cancellation prevents late dispatch", async () => {
   const { port } = cartRecoveryFixture();
-  const admit = async () => ({ enabled: true, session: session() });
+  const admit = nativeAdmission(async () => ({ enabled: true, session: session() }));
   const transport = createCartTransport({ admit, cart: unexpected, estimate: unexpected,
     replace: async () => { throw new DshCartError(503, "OWNER_UNAVAILABLE"); },
   }, port);
@@ -248,7 +255,7 @@ test("cart and estimate distinguish settled owner failure from Identity context 
         const { port } = cartRecoveryFixture();
         let admissions = 0;
         const fail = async () => { throw error; };
-        const transport = createCartTransport({ admit: async () => { admissions++; return { enabled: true, session: session() }; },
+        const transport = createCartTransport({ admit: nativeAdmission(async () => { admissions++; return { enabled: true, session: session() }; }),
           cart: fail, estimate: fail, replace: unexpected }, port);
         const result = kind === "cart" ? await transport.readVerifiedCart(storeId, signal()) : await transport.readVerifiedCartMerchandiseEstimate(storeId, 1, actorId, signal());
         assert.deepEqual(result, { kind: expected });
@@ -263,7 +270,7 @@ test("cart, estimate and write preserve the earlier verified Identity expiry", a
   for (const pair of [[before, after], [after, before]]) {
     const { port } = cartRecoveryFixture();
     let calls = 0;
-    const transport = createCartTransport({ admit: async () => { calls++; return { enabled: true, session: { ...session(), sessionExpiresAt: pair[0] } }; },
+    const transport = createCartTransport({ admit: nativeAdmission(async () => { calls++; return { enabled: true, session: { ...session(), sessionExpiresAt: pair[0] } }; }),
       cart: async () => ({ value: cart, expiresAt: Date.parse(pair[1]) }), estimate: async () => ({ value: estimate, expiresAt: Date.parse(pair[1]) }),
       replace: async (_store, _actor, _change, _signal, dispatch) => { dispatch(); return { value: receipt, expiresAt: Date.parse(pair[1]) }; },
     }, port);
@@ -281,13 +288,14 @@ test("expired, malformed and foreign Identity evidence cannot dispatch an owner 
   const good = { actorId: actor, role: "customer", sessionExpiresAt: "2026-12-01T00:01:00Z" };
   const { port } = cartRecoveryFixture();
   for (const value of [null, { ...good, role: "merchant" }, { ...good, sessionExpiresAt: "2026-11-31T00:01:00Z" }, { ...good, sessionExpiresAt: "2026-12-01T00:00:00Z" }]) {
-    const transport = createCartTransport({ admit: async () => ({ enabled: true, session: value }), cart: unexpected, estimate: unexpected, replace: unexpected }, port);
-    assert.deepEqual(await transport.readVerifiedCart(storeId, signal()), { kind: "signed-out" });
-    await assert.rejects(transport.replaceVerifiedCart(storeId, change, actor, signal()), { code: "UNAUTHORIZED" });
+    const transport = createCartTransport({ admit: nativeAdmission(async () => ({ enabled: true, session: value })), cart: unexpected, estimate: unexpected, replace: unexpected }, port);
+    const malformed = value?.sessionExpiresAt === "2026-11-31T00:01:00Z";
+    assert.deepEqual(await transport.readVerifiedCart(storeId, signal()), { kind: malformed ? "unavailable" : "signed-out" });
+    await assert.rejects(transport.replaceVerifiedCart(storeId, change, actor, signal()), { code: malformed ? "OWNER_UNAVAILABLE" : "UNAUTHORIZED" });
     assert.equal(await readPending(port, actor), undefined);
   }
   const first = { ...good, sessionExpiresAt: "2026-12-01T00:00:01Z" };
-  const transport = createCartTransport({ admit: async () => ({ enabled: true, session: first }),
+  const transport = createCartTransport({ admit: nativeAdmission(async () => ({ enabled: true, session: first })),
     cart: async () => { t.mock.timers.setTime(Date.parse("2026-12-01T00:00:02Z")); return ownerReceipt({ ...cart, actorId: actor }); },
     estimate: unexpected,
     replace: async (_store, _actor, _change, _signal, dispatch) => { dispatch(); t.mock.timers.setTime(Date.parse("2026-12-01T00:00:02Z")); return ownerReceipt({ ...receipt, cart: { ...receipt.cart, actorId: actor } }); },
@@ -296,7 +304,7 @@ test("expired, malformed and foreign Identity evidence cannot dispatch an owner 
   t.mock.timers.setTime(Date.parse("2026-12-01T00:00:00Z"));
   await assert.rejects(transport.replaceVerifiedCart(storeId, change, actor, signal()), { code: "OPERATION_RESULT_UNKNOWN" });
   assert.deepEqual(await readPending(port, actor), change);
-  const recovery = createCartTransport({ admit: async () => ({ enabled: true, session: good }), cart: unexpected, estimate: unexpected,
+  const recovery = createCartTransport({ admit: nativeAdmission(async () => ({ enabled: true, session: good })), cart: unexpected, estimate: unexpected,
     replace: async (_store, _actor, _change, _signal, dispatch) => { dispatch(); return ownerReceipt({ ...receipt, cart: { ...receipt.cart, actorId: actor }, replay: true }); },
   }, port);
   assert.equal((await recovery.replaceVerifiedCart(storeId, change, actor, signal())).replay, true);
@@ -308,7 +316,7 @@ test("cart follow-up binds exact family rather than actor alone", async () => {
   let family = familyId;
   let writes = 0;
   let estimates = 0;
-  const transport = createCartTransport({ admit: async () => ({ enabled: true, session: { ...session(), familyId: family } }),
+  const transport = createCartTransport({ admit: browserAdmission(async () => ({ enabled: true, renewalRequired: false, session: { ...session(), familyId: family } })),
     cart: async () => ownerReceipt(cart), estimate: async () => { estimates++; return ownerReceipt(estimate); },
     replace: async (_store, _actor, _change, _signal, dispatch) => { writes++; dispatch(); return ownerReceipt(receipt); },
   }, port);
@@ -333,7 +341,7 @@ test("cart transport freezes the caller command before asynchronous Identity adm
   const input = structuredClone(change), original = structuredClone(change);
   const entered = Promise.withResolvers(), release = Promise.withResolvers();
   const transport = createCartTransport({
-    admit: async () => { entered.resolve(); await release.promise; return {enabled: true, session: session()}; },
+    admit: nativeAdmission(async () => { entered.resolve(); await release.promise; return {enabled: true, session: session()}; }),
     cart: unexpected, estimate: unexpected,
     replace: async (_store, _actor, payload, _signal, dispatch) => {
       dispatch();
@@ -365,4 +373,41 @@ test("settled Cart refusal expires while journal retirement waits and must retai
   assert.equal(state.observations(), 3, "the owner settles exactly once");
   assert.equal(state.storage.size, 1);
   assert.deepEqual(JSON.parse([...state.storage.values()][0]), change);
+});
+
+test("native cart rejects an extra field and a browser family before touching commerce", async () => {
+  for (const [value, expected] of [
+    [{ ...session(), extra: true }, "unavailable"],
+    [{ ...session(), familyId }, "signed-out"],
+  ]) {
+    const { port } = cartRecoveryFixture();
+    let reads = 0;
+    const transport = createCartTransport({
+      admit: nativeAdmission(async () => ({ enabled: true, session: value })),
+      cart: async () => { reads++; return ownerReceipt(cart); },
+      estimate: unexpected, replace: unexpected,
+    }, port);
+    assert.deepEqual(await transport.readVerifiedCart(storeId, signal()), { kind: expected });
+    assert.equal(reads, 0);
+  }
+});
+
+test("an expired initiating native receipt cannot authorize a delayed cart dispatch", async t => {
+  const start = Date.now();
+  let wall = start, sent = 0;
+  t.mock.method(Date, "now", () => wall);
+  const { port } = cartRecoveryFixture();
+  const transport = createCartTransport({
+    admit: nativeAdmission(async () => ({ enabled: true, session: { ...session(), sessionExpiresAt: new Date(start + 1000).toISOString() } })),
+    cart: unexpected, estimate: unexpected,
+    replace: async (_store, _actor, _change, _signal, dispatch) => {
+      wall = start + 2000;
+      dispatch();
+      sent++;
+      return ownerReceipt(receipt);
+    },
+  }, port);
+  await assert.rejects(transport.replaceVerifiedCart(storeId, change, actorId, signal()), { code: "UNAUTHORIZED" });
+  assert.equal(sent, 0);
+  assert.equal(await readPending(port), undefined);
 });
