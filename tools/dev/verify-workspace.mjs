@@ -64,20 +64,41 @@ export function verifyServicePlacement(base) {
         if (area === "contracts" && section === "openapi" && domain === "path") report("OpenAPI paths/ required");
         walk(owner, full, parts);
       } else if (stat.isFile()) {
-        const ext = extname(entry).toLowerCase();
-        if (ext === ".go" && !(area === "backend" &&
-          ((section === "cmd" && domain === owner && parts.length === 4) ||
-           (section === "internal" && parts.length >= 4 && parts.slice(2, -1).every(namedDomain)))))
-          report("Go source outside owner command/domain");
-        if (ext === ".sql" && !(area === "database" && parts.length === 3 &&
-          (section === "schema" ||
-            ((owner === "identity" || owner === "dsh") && section === "access" && domain === "00_runtime.sql") ||
-            (owner === "wlt" && section === "sandbox")) &&
-          /^\d{2}_[a-z][a-z0-9]*(?:_[a-z0-9]+)*\.sql$/.test(domain))) report("SQL outside numbered owner baseline, dedicated serving access or WLT sandbox");
-        if ([".yaml", ".yml"].includes(ext) && !(area === "contracts" && section === "openapi" &&
-          ((parts.length === 3 && domain === owner + ".openapi.yaml") ||
-           (parts.length === 4 && domain === "paths" && /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*\.yaml$/.test(file)))))
-          report("OpenAPI outside owner entrypoint/flat domain fragments");
+        // Classify every supported source family at its owning service boundary.
+        // Native generators and compilers still own language/contract semantics.
+        switch (extname(entry).toLowerCase()) {
+          case ".go":
+            if (!(area === "backend" &&
+              ((section === "cmd" && domain === owner && parts.length === 4) ||
+               (section === "internal" && parts.length >= 4 && parts.slice(2, -1).every(namedDomain)))))
+              report("Go source outside owner command/domain");
+            break;
+          case ".sql":
+            if (!(area === "database" && parts.length === 3 &&
+              (section === "schema" ||
+                ((owner === "identity" || owner === "dsh") && section === "access" && domain === "00_runtime.sql") ||
+                (owner === "wlt" && section === "sandbox")) &&
+              /^\d{2}_[a-z][a-z0-9]*(?:_[a-z0-9]+)*\.sql$/.test(domain)))
+              report("SQL outside numbered owner baseline, dedicated serving access or WLT sandbox");
+            break;
+          case ".yaml":
+          case ".yml":
+            if (!(area === "contracts" && section === "openapi" &&
+              ((parts.length === 3 && domain === owner + ".openapi.yaml") ||
+               (parts.length === 4 && domain === "paths" && /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*\.yaml$/.test(file)))))
+              report("OpenAPI outside owner entrypoint/flat domain fragments");
+            break;
+          case ".ts":
+          case ".tsx":
+          case ".mts":
+          case ".cts":
+          case ".js":
+          case ".jsx":
+          case ".mjs":
+          case ".cjs":
+            if (area !== "clients" || parts.length < 2) report("Client source outside owner clients");
+            break;
+        }
       } else report("source must be a regular file or directory");
     }
   }

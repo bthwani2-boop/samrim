@@ -66,12 +66,24 @@ test("exact Go toolchain admission rejects PATH-resolved command names", () => {
 test("owner placement admits command, domain, baseline, sandbox and OpenAPI sources", t => {
   const base = serviceFixture(t);
   put(base, "services/wlt/database/schema/50_additional_domain.sql", "SELECT 1;\n");
+  put(base, "services/identity/clients/index.ts", "export {};\n");
+  put(base, "services/dsh/clients/generated/dsh-operations.ts", "export {};\n");
+  put(base, "services/wlt/clients/owner.test.mjs", "export {};\n");
   verifyServicePlacement(base);
 });
 
 for (const [name, error] of [
   ["services/hr/backend/cmd/hr/main.go", /Service owner inventory/],
   ["services/dsh/backend/main.go", /Go source outside/],
+  ["services/dsh/backend/owner.ts", /Client source outside/],
+  ["services/identity/database/owner.mjs", /Client source outside/],
+  ["services/wlt/contracts/owner.cjs", /Client source outside/],
+  ["services/dsh/owner.tsx", /Client source outside/],
+  ["services/identity/backend/owner.mts", /Client source outside/],
+  ["services/wlt/backend/owner.cts", /Client source outside/],
+  ["services/dsh/backend/owner.js", /Client source outside/],
+  ["services/identity/contracts/owner.jsx", /Client source outside/],
+  ["services/wlt/Clients/owner.ts", /Client source outside/],
   ["services/dsh/backend/internal/misc/handler.go", /named owner domain/],
   ["services/identity/database/migrations/01_old.sql", /baseline-first/],
   ["services/dsh/database/migrations/01_new.sql", /baseline-first/],
