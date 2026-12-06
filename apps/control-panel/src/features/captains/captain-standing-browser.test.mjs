@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { operatorCaptainStandingFrom } from "@bthwani/dsh";
-import { captainProfilePath, readCaptainPage, readCaptainStanding, submitCaptainStanding } from "./captain-standing-browser.ts";
+import { createBrowserCaptainReview, operatorCaptainStandingFrom } from "@bthwani/dsh";
+import { captainProfilePath, submitCaptainStanding } from "./captain-standing-browser.ts";
 
 const actor = "captain-1";
 
@@ -19,7 +19,13 @@ const reply = (value, status = 200, headers = {}) => new Response(JSON.stringify
 });
 const page = (items = [row], nextCursor) => ({ items, ...(nextCursor === undefined ? {} : { nextCursor }) });
 const receipt = { ...row, status: "APPROVED", version: 2 };
-const read = () => readCaptainPage("PENDING", undefined, bound, signal());
+// Exercise the original SDK with explicit fixture selectors and binding.
+const listFixture = async (status, cursor, session, signal) =>
+  (await createBrowserCaptainReview(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, session)
+    .list(signal, { status, limit: 20, ...(cursor === undefined ? {} : { cursor }) })).value;
+const detailFixture = async (actor, session, signal) =>
+  (await createBrowserCaptainReview(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, session).detail(signal, actor)).value;
+const read = () => listFixture("PENDING", undefined, bound, signal());
 const submit = () => submitCaptainStanding(actor, bound, change, signal());
 
 test("canonical list and detail are bound to the server actor", async t => {
@@ -32,8 +38,8 @@ test("canonical list and detail are bound to the server actor", async t => {
     assert.equal(path, `http://dsh.bthwani.localhost:3212/v1/operators/captains?status=PENDING&limit=20&cursor=${cursor}`);
     return reply(page([]));
   });
-  assert.deepEqual(await readCaptainPage("PENDING", cursor, bound, signal()), page([]));
-  assert.deepEqual(await readCaptainStanding(actor, bound, signal()), row);
+  assert.deepEqual(await listFixture("PENDING", cursor, bound, signal()), page([]));
+  assert.deepEqual(await detailFixture(actor, bound, signal()), row);
   assert.equal(fetch.mock.callCount(), 2);
 });
 test("rejects private representation and projection violations", async t => {
@@ -57,13 +63,13 @@ test("rejects private representation and projection violations", async t => {
 test("rejects wrong detail, repeated cursor and invalid request selectors", async t => {
   const fetch = mockDsh(t, bound, async path =>
     path.includes("standing") ? reply({ ...row, actorId: "other" }) : reply(page(Array.from({ length: 20 }, (_, n) => ({ ...row, actorId: "captain-" + String(n).padStart(2, "0") })), cursor)));
-  await assert.rejects(readCaptainStanding(actor, bound, signal()));
-  await assert.rejects(readCaptainPage("PENDING", cursor, bound, signal()));
-  await assert.rejects(readCaptainStanding("", bound, signal()));
-  await assert.rejects(readCaptainPage("UNKNOWN", undefined, bound, signal()));
-  await assert.rejects(readCaptainPage("PENDING", "!", bound, signal()));
-  await assert.rejects(readCaptainPage("PENDING", undefined, session(""), signal()));
-  await assert.rejects(readCaptainPage("PENDING", undefined, session("\ud800"), signal()));
+  await assert.rejects(detailFixture(actor, bound, signal()));
+  await assert.rejects(listFixture("PENDING", cursor, bound, signal()));
+  await assert.rejects(detailFixture("", bound, signal()));
+  await assert.rejects(listFixture("UNKNOWN", undefined, bound, signal()));
+  await assert.rejects(listFixture("PENDING", "!", bound, signal()));
+  await assert.rejects(listFixture("PENDING", undefined, session(""), signal()));
+  await assert.rejects(listFixture("PENDING", undefined, session("\ud800"), signal()));
   assert.equal(fetch.mock.callCount(), 2);
 });
 test("canonical projection rejects malformed and foreign fields", () => {
@@ -112,13 +118,13 @@ test("read refusals do not return data", async t => {
   let status = 401;
   const codes = { 401: "UNAUTHORIZED", 403: "FORBIDDEN", 404: "NOT_FOUND", 409: "CAPTAIN_STANDING_VERSION_CONFLICT" };
   mockDsh(t, bound, async () => reply({ error: codes[status] }, status));
-  for (status of [401, 403, 404, 409]) await assert.rejects(readCaptainStanding(actor, bound, signal()));
+  for (status of [401, 403, 404, 409]) await assert.rejects(detailFixture(actor, bound, signal()));
 });
 test("pre-abort prevents dispatch; loss of response remains unknown without retry", async t => {
   const fetch = mockDsh(t, bound, async () => { throw new Error("network lost"); });
   const controller = new AbortController();
   controller.abort();
-  await assert.rejects(readCaptainStanding(actor, bound, controller.signal));
+  await assert.rejects(detailFixture(actor, bound, controller.signal));
   assert.equal(fetch.mock.callCount(), 0);
   assert.deepEqual(await submit(), { status: "unknown" });
   assert.equal(fetch.mock.callCount(), 1);
@@ -139,7 +145,7 @@ test("shared contract independently rejects invalid pagination and command value
 
 test("browser rejects a short continuation even with a different cursor", async t => {
   mockDsh(t, bound, async () => reply(page([row], "later")));
-  await assert.rejects(readCaptainPage("PENDING", cursor, bound, signal()));
+  await assert.rejects(listFixture("PENDING", cursor, bound, signal()));
 });
 
 test("direct profile navigation accepts only the canonical actor route", () => {
@@ -154,7 +160,7 @@ test("browser refuses invalid or foreign cursor without making a request", async
   const fetch = mockDsh(t, bound, async () => reply(page()));
   const foreign = Buffer.from("APPROVED\ncaptain-a").toString("base64url");
   for (const invalid of [foreign, "next", cursor + "="]) {
-    await assert.rejects(readCaptainPage("PENDING", invalid, bound, signal()));
+    await assert.rejects(listFixture("PENDING", invalid, bound, signal()));
   }
   assert.equal(fetch.mock.callCount(), 0);
 });
@@ -192,9 +198,9 @@ test("operator binding uses canonical Identity actor IDs before dispatch", async
   const invalid = ["", " a", "a ", "a\n", "a\u0000", "a\u0085b", "\ud800", "ت".repeat(65), "x".repeat(129)];
   const fetch = mockDsh(t, bound, async (_path, init) =>
     reply(page()));
-  for (const id of invalid) await assert.rejects(readCaptainPage("PENDING", undefined, session(id), signal()), undefined, JSON.stringify(id));
+  for (const id of invalid) await assert.rejects(listFixture("PENDING", undefined, session(id), signal()), undefined, JSON.stringify(id));
   assert.equal(fetch.mock.callCount(), 0);
-  assert.deepEqual(await readCaptainPage("PENDING", undefined, bound, signal()), page());
+  assert.deepEqual(await listFixture("PENDING", undefined, bound, signal()), page());
   assert.equal(fetch.mock.callCount(),1);
 });
 test("the total receipt budget rejects late bodies even before its timer fires", async t => {
@@ -220,7 +226,7 @@ test("the total receipt budget rejects late bodies even before its timer fires",
         });
       });
       if (scenario === "page") await assert.rejects(read());
-      else if (scenario === "detail") await assert.rejects(readCaptainStanding(actor, bound, signal()));
+      else if (scenario === "detail") await assert.rejects(detailFixture(actor, bound, signal()));
       else assert.deepEqual(await submit(), { status: "unknown" });
       assert.equal(fetch.mock.callCount(), 1);
     });

@@ -1,10 +1,11 @@
 "use client";
 
-import { type OperatorCaptainStanding as CaptainStanding, captainStandingChangeVersionValid } from "@bthwani/dsh";
+import { type OperatorCaptainStanding as CaptainStanding, captainStandingChangeVersionValid, createBrowserCaptainReview } from "@bthwani/dsh";
 import type { BrowserIdentitySession } from "@bthwani/identity";
 import { Alert, Button, Card, Input, Popconfirm, Select, Space, Spin, Typography } from "antd";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { captainStatusLabels, readCaptainStanding, submitCaptainStanding } from "./captain-standing-browser";
+import { operatorOwnerOrigins } from "../session/operator-topology";
+import { captainStatusLabels, submitCaptainStanding } from "./captain-standing-browser";
 
 type ReviewTarget = "APPROVED" | "SUSPENDED" | "REVOKED";
 type ReviewDraft = { target: ReviewTarget; reason: string };
@@ -52,7 +53,7 @@ export default function CaptainStandingDetail({ actorId, session }: Readonly<{ a
     setStanding(null);
     try {
       const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]);
-      const value = await readCaptainStanding(actorId, session, signal);
+      const { value } = await createBrowserCaptainReview(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, session).detail(signal, actorId);
       if (!controller.signal.aborted) {
         activeStanding.current = value;
         setStanding(value);
