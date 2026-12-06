@@ -1,4 +1,4 @@
-import { type MerchantCatalogOffer, type MerchantCatalogPage, type MerchantCatalogStatus, type MerchantDSHStanding, validMerchantCatalogSearch } from "@bthwani/dsh";
+import { type MerchantCatalogOffer, type MerchantCatalogStatus, type MerchantDSHStanding, validMerchantCatalogSearch } from "@bthwani/dsh";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { useEffect, useRef, useState } from "react";
 import { ActivityIndicator, Pressable, Text, TextInput, View } from "react-native";
@@ -7,6 +7,7 @@ import MerchantPublicLink from "../stores/merchant-public-link";
 import CatalogDraftHistory from "./catalog-draft-history";
 import CatalogExport from "./catalog-export";
 import CatalogImport from "./catalog-import";
+import { readVerifiedCatalogPage } from "./catalog-pages";
 import { readMerchantCatalogPage } from "./catalog-transport";
 import type { CatalogVisit } from "./catalog-visit";
 import CatalogVisitBoundary from "./catalog-visit-boundary";
@@ -96,9 +97,8 @@ function StoreCatalog({ access, visit, actorId, selected, inventoryOnly, initial
   const draftSearch = search.scope === storeScope ? search.draft : "";
   const searchQuery = search.scope === storeScope ? search.query : "";
   const status = filter.scope === storeScope ? filter.status : undefined;
-  const scope = JSON.stringify([actorId, storeId, searchQuery, status]);
-  const historyScope = JSON.stringify([scope, retry]);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: retry intentionally refreshes the current DSH catalog page.
+  const scope = JSON.stringify([actorId, storeId, searchQuery, status, retry]);
+  const historyScope = scope;
   useEffect(() => {
     const epoch = ++generation.current;
     active.current?.abort();
@@ -112,7 +112,9 @@ function StoreCatalog({ access, visit, actorId, selected, inventoryOnly, initial
     if (controller.signal.aborted) return;
     active.current = controller;
     setState({ scope, loading: true, more: false, items: [] });
-    void readMerchantCatalogPage(storeId, actorId, controller.signal, { limit: 20, ...(searchQuery ? { query: searchQuery } : {}), ...(status ? { status } : {}) }, visit.session)
+    void readVerifiedCatalogPage(actorId, storeId, controller.signal,
+      (store, actor, signal, options) => readMerchantCatalogPage(store, actor, signal, options, visit.session),
+      { limit: 20, ...(searchQuery ? { query: searchQuery } : {}), ...(status ? { status } : {}) })
       .then(page => {
         if (!visit.current() || controller.signal.aborted || epoch !== generation.current) return;
         setVerifiedStoreScope(storeScope);
@@ -126,7 +128,7 @@ function StoreCatalog({ access, visit, actorId, selected, inventoryOnly, initial
           error: "تعذّر التحقق من كتالوج هذا المتجر لدى DSH. تأكد من الصلاحية والاتصال." });
       });
     return () => { active.current?.abort(); active.current = null; generation.current++; };
-  }, [scope, storeId, actorId, storeScope, searchQuery, status, retry, visit]);
+  }, [scope, storeId, actorId, storeScope, searchQuery, status, visit]);
 
   const visible: CatalogState = state.scope === scope ? state : {
     scope, loading: true, more: false, items: [],
@@ -147,12 +149,10 @@ function StoreCatalog({ access, visit, actorId, selected, inventoryOnly, initial
     active.current = controller;
     setState(previous => previous.scope === scope ? { ...previous, more: true } : previous);
     try {
-      const page: MerchantCatalogPage = await readMerchantCatalogPage(storeId, actorId, controller.signal,
-        { cursor, limit: 20, ...(searchQuery ? { query: searchQuery } : {}), ...(status ? { status } : {}) }, visit.session);
+      const page = await readVerifiedCatalogPage(actorId, storeId, controller.signal,
+        (store, actor, signal, options) => readMerchantCatalogPage(store, actor, signal, options, visit.session),
+        { cursor, limit: 20, ...(searchQuery ? { query: searchQuery } : {}), ...(status ? { status } : {}) });
       if (!visit.current() || controller.signal.aborted || epoch !== generation.current) return;
-      if (page.items.some(item => item.id <= cursor) || (page.nextCursor && page.nextCursor <= cursor)) {
-        throw new Error("CATALOG_CURSOR_INVALID");
-      }
       setState(previous => {
         if (previous.scope !== scope || previous.cursor !== cursor) return previous;
         return { ...previous, more: false, items: [...previous.items, ...page.items],

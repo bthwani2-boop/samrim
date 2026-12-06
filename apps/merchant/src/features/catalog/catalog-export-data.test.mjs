@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { collectCatalogExport } from "./catalog-export-data.ts";
+import { readVerifiedCatalogPage } from "./catalog-pages.ts";
 
 const offer = (id, name = "قهوة يمنية") => ({
   id, storeId: "store-a", productId: "product-"+id, name, variantId: "variant-"+id,
@@ -12,6 +13,22 @@ const page = (items, nextCursor) => ({ actorId: "merchant-a", storeId: "store-a"
   ...(nextCursor ? { nextCursor } : {}) });
 const run = (read, signal = new AbortController().signal) =>
   collectCatalogExport("merchant-a", "store-a", signal, read);
+
+test("interactive and complete traversal share exact continuation admission", async () => {
+  const signal = new AbortController().signal;
+  const read = async () => page([]);
+  assert.deepEqual(await readVerifiedCatalogPage("merchant-a", "store-a", signal, read, { limit: 20 }), page([]));
+  for (const response of [page([]), page([offer("of-a")]), page([offer("of-b"), offer("of-b")]),
+    { ...page([offer("of-b")]), storeId: "foreign" }]) {
+    await assert.rejects(readVerifiedCatalogPage("merchant-a", "store-a", signal, async () => response,
+      { limit: 20, cursor: "of-a" }), /CATALOG_EXPORT_SCOPE/);
+  }
+  const controller = new AbortController();
+  await assert.rejects(readVerifiedCatalogPage("merchant-a", "store-a", controller.signal, async () => {
+    controller.abort();
+    return page([offer("of-b")]);
+  }, { limit: 20, cursor: "of-a" }));
+});
 
 test("export reads fresh owner pages and preserves exact YER and draft status", async () => {
   const calls = [];

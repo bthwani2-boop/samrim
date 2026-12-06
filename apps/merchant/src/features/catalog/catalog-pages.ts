@@ -48,6 +48,29 @@ export async function runCatalogRead<T>(
   }
 }
 
+// One consumer-side traversal boundary for interactive and complete catalog
+// reads. The DSH SDK owns row, filter and cursor admission; the traversal owns
+// the obligation to reject a continuation that disappeared between requests.
+export async function readVerifiedCatalogPage(
+  actorId: string, storeId: string, signal: AbortSignal, read: CatalogReader,
+  options: { limit: number; cursor?: string } & CatalogSelectors,
+): Promise<MerchantCatalogPage> {
+  signal.throwIfAborted();
+  const selection = { ...options };
+  const response = await read(storeId, actorId, signal, { ...selection });
+  signal.throwIfAborted();
+  let page: MerchantCatalogPage;
+  try {
+    page = parseMerchantCatalogPage(response, actorId, storeId, selection);
+  } catch (cause) {
+    throw new Error("CATALOG_EXPORT_SCOPE", { cause });
+  }
+  if (selection.cursor !== undefined && page.items.length === 0) {
+    throw new Error("CATALOG_EXPORT_SCOPE");
+  }
+  return page;
+}
+
 const pageSize = 50;
 const maxRows = 5000;
 
@@ -67,23 +90,8 @@ export async function collectMerchantCatalogOffers(
   let cursor: string | undefined;
 
   while (offers.length < maxRows) {
-    signal.throwIfAborted();
     const options = { ...selection, ...(cursor === undefined ? {} : { cursor }) };
-    const response = await read(storeId, actorId, signal, { ...options });
-    signal.throwIfAborted();
-
-    // Admit every page through the existing owner contract, which also
-    // captures independent row values before the next asynchronous read.
-    let page: MerchantCatalogPage;
-    try {
-      page = parseMerchantCatalogPage(response, actorId, storeId, options);
-    } catch (cause) {
-      throw new Error("CATALOG_EXPORT_SCOPE", { cause });
-    }
-    // A previously advertised continuation must actually contain a row.
-    if (cursor !== undefined && page.items.length === 0) {
-      throw new Error("CATALOG_EXPORT_SCOPE");
-    }
+    const page = await readVerifiedCatalogPage(actorId, storeId, signal, read, options);
     offers.push(...page.items);
     if (page.nextCursor === undefined) return offers;
     cursor = page.nextCursor;
