@@ -27,3 +27,118 @@ export function mergePublicPage<T>(
   }
   return [...items, ...page.items];
 }
+
+type Projection<T, Context> = Readonly<{
+  items: readonly T[];
+  nextCursor?: string | undefined;
+  revision?: number | undefined;
+  context?: Context | undefined;
+  error?: string | undefined;
+}>;
+
+type PublicPageSnapshot<T, Context> = Projection<T, Context> & Readonly<{
+  loading: boolean;
+  loadingMore: boolean;
+}>;
+
+type PublicPagePort<T, Context> = Readonly<{
+  first: (signal: AbortSignal) => Promise<Projection<T, Context>>;
+  next: (cursor: string, signal: AbortSignal) => Promise<PublicPage<T>>;
+  key: (item: T) => string;
+}>;
+
+/** One presentation lifetime for every public directory and Store Offer page.
+ * DSH owns receipt validation and publication; this owner admits only the
+ * current view's continuation, and retires all requests when that view closes.
+ */
+export function createPublicPageAccess<T, Context = never>(port: PublicPagePort<T, Context>) {
+  type Snapshot = PublicPageSnapshot<T, Context>;
+  const initial: Snapshot = Object.freeze({ items: Object.freeze([]), loading: true, loadingMore: false });
+  let snapshot = initial;
+  let visit: object | undefined;
+  let pending: AbortController | undefined;
+  const listeners = new Set<() => void>();
+
+  function publish(next: Snapshot) {
+    snapshot = Object.freeze({ ...next, items: Object.freeze([...next.items]) });
+    for (const listener of listeners) listener();
+  }
+
+  function current(expected: Snapshot) { return visit !== undefined && snapshot === expected; }
+
+  function retire() {
+    const previous = pending;
+    pending = undefined;
+    previous?.abort();
+  }
+
+  async function load(previous?: Snapshot) {
+    const scope = visit;
+    if (!scope) return;
+    const previousRequest = pending;
+    const request = new AbortController();
+    pending = request;
+    const cursor = previous?.nextCursor;
+    const active = () => visit === scope && pending === request && !request.signal.aborted;
+    publish(cursor !== undefined && previous
+      ? { ...previous, loading: false, loadingMore: true, error: undefined }
+      : initial);
+    previousRequest?.abort();
+    if (!active()) return;
+    try {
+      let next: Snapshot;
+      if (cursor !== undefined && previous) {
+        const page = await port.next(cursor, request.signal);
+        if (!active()) return;
+        const items = mergePublicPage(previous.items, previous.revision, cursor, page, port.key);
+        if (items === null) throw new DshPublicError(409, "STALE_CURSOR");
+        next = { context: previous.context, ...page, items, loading: false, loadingMore: false };
+      } else {
+        const page = await port.first(request.signal);
+        if (!active()) return;
+        next = { ...page, loading: false, loadingMore: false };
+      }
+      pending = undefined;
+      publish(next);
+    } catch (error) {
+      if (!active()) return;
+      pending = undefined;
+      // Initial Store and Offer reads may have an unresolved sibling.
+      request.abort();
+      if (visit !== scope || pending !== undefined) return;
+      const code = publicFailureCode(error);
+      publish(previous && retainsPublicContinuation(code)
+        ? { ...previous, loading: false, loadingMore: false, error: code }
+        : { items: [], loading: false, loadingMore: false, error: code,
+            context: code === "NOT_FOUND" ? undefined : previous?.context });
+    }
+  }
+
+  return {
+    getSnapshot: () => snapshot,
+    getServerSnapshot: () => initial,
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+    open() {
+      const scope = {};
+      visit = scope;
+      void load();
+      return () => {
+        if (visit !== scope) return;
+        visit = undefined;
+        retire();
+        if (visit === undefined) publish(initial);
+      };
+    },
+    current,
+    refresh(expected: Snapshot) {
+      if (current(expected)) void load();
+    },
+    more(expected: Snapshot) {
+      if (current(expected) && pending === undefined && !expected.loading &&
+          !expected.loadingMore && expected.nextCursor !== undefined) void load(expected);
+    },
+  };
+}

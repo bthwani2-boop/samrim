@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { DshPublicError } from "@bthwani/dsh";
-import { mergePublicPage, publicFailureCode, retainsPublicContinuation } from "./public-page.ts";
+import { createPublicPageAccess, mergePublicPage, publicFailureCode, retainsPublicContinuation } from "./public-page.ts";
 
 const key = item => item.id;
 const item = id => Object.freeze({ id });
@@ -70,4 +70,147 @@ test("only classified SDK outage codes retain the verified continuation", () => 
   for (const reason of [null, undefined, "OWNER_UNAVAILABLE", { code: "OWNER_UNAVAILABLE" }]) {
     assert.equal(publicFailureCode(reason), "UNKNOWN");
   }
+});
+
+function fixture() {
+  const calls = [];
+  const read = (signal, cursor) => {
+    const pending = Promise.withResolvers();
+    calls.push({ signal, cursor, ...pending });
+    return pending.promise;
+  };
+  const owner = createPublicPageAccess({
+    first: signal => read(signal),
+    next: (cursor, signal) => read(signal, cursor),
+    key,
+  });
+  return { owner, calls };
+}
+const flush = () => new Promise(resolve => setImmediate(resolve));
+
+test("scope retirement immediately aborts owner reads and rejects stale callbacks and replies", async () => {
+  const { owner, calls } = fixture();
+  const ssr = owner.getServerSnapshot();
+  assert.equal(owner.getSnapshot(), ssr);
+  assert.equal(owner.getSnapshot(), owner.getSnapshot());
+  owner.refresh(ssr);
+  assert.equal(calls.length, 0);
+  const close = owner.open();
+  const loading = owner.getSnapshot();
+  assert.notEqual(loading, ssr);
+  owner.refresh(loading);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].signal.aborted, true);
+  calls[0].resolve(page(["obsolete"]));
+  await flush();
+  assert.equal(owner.getSnapshot().loading, true);
+  calls[1].resolve(page(["current"], 3, "next"));
+  await flush();
+  const current = owner.getSnapshot();
+  assert.deepEqual(current.items, [item("current")]);
+  owner.more(current);
+  assert.equal(calls.length, 3);
+  owner.more(current);
+  owner.refresh(current);
+  assert.equal(calls.length, 3);
+  close();
+  assert.equal(calls[2].signal.aborted, true);
+  calls[2].resolve(page(["late"]));
+  await flush();
+  assert.deepEqual(owner.getSnapshot().items, []);
+  owner.more(current);
+  owner.refresh(current);
+  assert.equal(calls.length, 3);
+  const closeNew = owner.open();
+  close();
+  assert.equal(calls[3].signal.aborted, false);
+  calls[3].resolve(page(["new"]));
+  await flush();
+  assert.deepEqual(owner.getSnapshot().items, [item("new")]);
+  closeNew();
+});
+
+test("only a current, unconsumed continuation can publish the same-revision owner page", async () => {
+  const { owner, calls } = fixture();
+  const close = owner.open();
+  calls[0].resolve(page(["a"], 3, "next"));
+  await flush();
+  const first = owner.getSnapshot();
+  owner.more(first);
+  assert.equal(calls[1].cursor, "next");
+  calls[1].resolve(page(["b"], 3, "last"));
+  await flush();
+  const merged = owner.getSnapshot();
+  assert.deepEqual(merged.items, [item("a"), item("b")]);
+  assert.ok(Object.isFrozen(merged.items));
+  owner.more(first);
+  assert.equal(calls.length, 2);
+  owner.more(merged);
+  calls[2].resolve(page(["c"], 4));
+  await flush();
+  assert.deepEqual(owner.getSnapshot().items, []);
+  assert.equal(owner.getSnapshot().nextCursor, undefined);
+  assert.equal(owner.getSnapshot().error, "STALE_CURSOR");
+  close();
+});
+
+test("Store Offer continuation recovery retains only explicitly authorized temporary snapshots", async () => {
+  const store = Object.freeze({ id: "store-1" });
+  for (const reason of [
+    new DshPublicError(404, "NOT_FOUND"),
+    new DshPublicError(503, "OWNER_UNAVAILABLE"),
+    new DshPublicError(0, "OWNER_NETWORK_UNAVAILABLE"),
+    new DshPublicError(409, "STALE_CURSOR"),
+    new DshPublicError(400, "INVALID_CURSOR"),
+    new DshPublicError(502, "OWNER_RESPONSE_INVALID"),
+    new DshPublicError(400, "INVALID_REQUEST"),
+    new DshPublicError(0, "OWNER_RESPONSE_STALE"),
+    new Error("OWNER_UNAVAILABLE"), new Error("OWNER_NETWORK_UNAVAILABLE"), null,
+  ]) {
+    const { owner, calls } = fixture();
+    const close = owner.open();
+    calls[0].resolve({ ...page(["a"], 3, "next"), context: store });
+    await flush();
+    const prior = owner.getSnapshot();
+    owner.more(prior);
+    calls[1].reject(reason);
+    await flush();
+    const result = owner.getSnapshot();
+    const code = publicFailureCode(reason);
+    assert.equal(result.error, code);
+    assert.equal(result.loadingMore, false);
+    assert.equal(result.context, code === "NOT_FOUND" ? undefined : store);
+    if (retainsPublicContinuation(code)) {
+      assert.deepEqual(result.items, prior.items);
+      assert.equal(result.nextCursor, "next");
+      assert.equal(result.revision, 3);
+      owner.more(result);
+      assert.equal(calls[2].cursor, "next");
+    } else {
+      assert.deepEqual(result.items, []);
+      assert.equal(result.nextCursor, undefined);
+      assert.equal(result.revision, undefined);
+      owner.more(result);
+      assert.equal(calls.length, 2);
+    }
+    close();
+  }
+});
+
+test("fatal first-read failure aborts sibling reads; verified partial Store receipt is distinct", async () => {
+  const { owner, calls } = fixture();
+  const close = owner.open();
+  calls[0].reject(new DshPublicError(404, "NOT_FOUND"));
+  await flush();
+  assert.equal(calls[0].signal.aborted, true);
+  const denied = owner.getSnapshot();
+  assert.equal(denied.error, "NOT_FOUND");
+  assert.equal(denied.context, undefined);
+  owner.refresh(denied);
+  const store = { id: "store-1" };
+  calls[1].resolve({ context: store, items: [], error: "OWNER_NETWORK_UNAVAILABLE" });
+  await flush();
+  assert.equal(owner.getSnapshot().context, store);
+  assert.equal(owner.getSnapshot().error, "OWNER_NETWORK_UNAVAILABLE");
+  close();
 });

@@ -1,4 +1,4 @@
-import { DshPublicError, getPublicOffer, getPublicStore, listPublicOffers, normalizePublicSearch } from "@bthwani/dsh";
+import { getPublicOffer, getPublicStore, listPublicOffers, normalizePublicSearch, type PublicOffer, type PublicStoreDetail as StoreReceipt } from "@bthwani/dsh";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { Link, useLocalSearchParams } from "expo-router";
 import * as React from "react";
@@ -8,11 +8,12 @@ import { customerOwnerConfiguration } from "../access/owner-configuration";
 import { useStoreCart } from "../cart/use-store-cart";
 import StoreProducts, { StoreCartBar } from "../catalog/store-products";
 import FavoriteStores from "../discovery/favorite-stores";
-import { mergePublicPage, publicFailureCode } from "../discovery/public-page";
+import { createPublicPageAccess } from "../discovery/public-page";
+import { usePublicPage } from "../discovery/use-public-page";
 import { capturePublicSearchDraft, INVALID_PUBLIC_SEARCH_MESSAGE, readStoreBrowseScope, serviceCityLabel } from "../location/serviceability";
 import StoreShareButton from "../sharing/store-share-button";
 import { describeStoreOrderability } from "./orderability";
-import { type PublicStoreDetailState, readLinkedOffer, recoverPublicStoreDetail, resolvePublicStoreDetail } from "./store-detail-loader";
+import { readLinkedOffer, resolvePublicStoreDetail } from "./store-detail-loader";
 
 type Props = Readonly<{ storeID: string; fullPage?: boolean }>;
 type RouteScope = Readonly<{
@@ -66,68 +67,36 @@ function AdmittedStoreDetail({ id, fullPage, browse, linkedOffer }: RouteScope) 
   const api = customerOwnerConfiguration.publicDshOrigin;
   // Route q describes the Store directory, not an Offer search within this Store.
   const [{ draft, query }, setSearch] = React.useState({ draft: "", query: "" });
-  const scope = JSON.stringify([api, id, fullPage, query, linkedOffer !== undefined, linkedOffer]);
-  const [retry, setRetry] = React.useState(0);
-  const [state, setState] = React.useState<PublicStoreDetailState>({ scope: "", loading: true, offers: [] });
-  const revision = React.useRef(0);
-  const pending = React.useRef<AbortController | null>(null);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: A retry intentionally reloads this Store from DSH.
-  React.useEffect(() => {
-    const current = ++revision.current;
-    const abort = new AbortController();
-    pending.current?.abort();
-    pending.current = abort;
-    setState({ scope, loading: true, offers: [] });
-    resolvePublicStoreDetail(
-      getPublicStore(api, id, abort.signal, { includeProfile: fullPage }),
-      linkedOffer === undefined
-        ? listPublicOffers(api, id, { query, signal: abort.signal, limit: 20 })
-        : getPublicOffer(api, id, linkedOffer, abort.signal).then(offer => ({ items: [offer] })),
-    ).then(({ store, offers, nextCursor, offersRevision, offersError }) => {
-      if (!abort.signal.aborted && revision.current === current)
-        setState({ scope, loading: false, store, offers, cursor: nextCursor, offersRevision, offersError });
-    }).catch((error: unknown) => {
-        if (!abort.signal.aborted && revision.current === current)
-          setState({ scope, loading: false, offers: [], error: publicFailureCode(error) });
-      });
-    return () => { revision.current++; pending.current?.abort(); };
-  }, [api, id, query, linkedOffer, scope, retry, fullPage]);
-  const visible: PublicStoreDetailState = state.scope === scope ? state : { scope, loading: true, offers: [] };
+  const owner = React.useMemo(() => createPublicPageAccess<PublicOffer, StoreReceipt>({
+    async first(signal) {
+      const result = await resolvePublicStoreDetail(
+        getPublicStore(api, id, signal, { includeProfile: fullPage }),
+        linkedOffer === undefined
+          ? listPublicOffers(api, id, { query, signal, limit: 20 })
+          : getPublicOffer(api, id, linkedOffer, signal).then(offer => ({ items: [offer] })),
+      );
+      return { context: result.store, items: result.offers, nextCursor: result.nextCursor,
+        revision: result.offersRevision, error: result.offersError };
+    },
+    next: (cursor, signal) => listPublicOffers(api, id, { query, cursor, limit: 20, signal }),
+    key: item => item.id,
+  }), [id, query, linkedOffer, fullPage]);
+  const page = usePublicPage(owner);
+  const visible = {
+    store: page.context, offers: page.items, loading: page.loading, more: page.loadingMore,
+    cursor: page.nextCursor, error: page.context ? undefined : page.error,
+    offersError: page.context ? page.error : undefined,
+  };
   const cartSession = useStoreCart(visible.store?.id);
   const textStyle = { color: theme.color };
   const availability = visible.store ? describeStoreOrderability(visible.store) : undefined;
-  const renderedRevision = revision.current;
-  const more = async () => {
-    if (!visible.cursor || visible.loading || visible.more || renderedRevision !== revision.current) return;
-    // A continuation belongs to one rendered owner snapshot and can be consumed only once.
-    const current = ++revision.current;
-    const abort = new AbortController();
-    pending.current?.abort();
-    pending.current = abort;
-    setState((v) => ({ ...v, more: true, offersError: undefined }));
-    try {
-      const page = await listPublicOffers(api, id, { query, cursor: visible.cursor, limit: 20, signal: abort.signal });
-      if (!abort.signal.aborted && revision.current === current) {
-        setState((v) => {
-          if (v.scope !== scope) return v;
-          const offers = mergePublicPage(v.offers, v.offersRevision, visible.cursor, page, item => item.id);
-          if (offers === null) {
-            return recoverPublicStoreDetail(v, new DshPublicError(409, "STALE_CURSOR"));
-          }
-          return { ...v, more: false, offers,
-            cursor: page.nextCursor, offersRevision: page.revision, offersError: undefined };
-        });
-      }
-    } catch (error) {
-      if (!abort.signal.aborted && revision.current === current)
-        setState((v) => v.scope !== scope ? v : recoverPublicStoreDetail(v, error));
-    }
-  };
+  const more = () => owner.more(page);
+  const refresh = () => owner.refresh(page);
   const admittedDraft = normalizePublicSearch(draft);
   const submitSearch = () => {
     if (admittedDraft === null) return;
     setSearch({ draft, query: admittedDraft });
-    if (admittedDraft === query) setRetry(value => value + 1);
+    if (admittedDraft === query) refresh();
   };
   return (
     <StoreDetailFrame id={id} fullPage={fullPage} browse={browse} linkedOffer={linkedOffer}
@@ -183,7 +152,7 @@ function AdmittedStoreDetail({ id, fullPage, browse, linkedOffer }: RouteScope) 
                 : "تعذّر تحميل بعض العروض. بيانات المتجر لا تزال متاحة."}
             </Text>
             <Pressable accessibilityRole="button" accessibilityLabel="إعادة تحميل عروض المتجر"
-              onPress={() => visible.cursor ? more() : setRetry((v) => v + 1)}
+              onPress={() => visible.cursor ? more() : refresh()}
               style={{ padding: 14, borderWidth: 1, borderColor: theme.borderColor, borderRadius: 10 }}>
               <Text style={{ color: theme.interactiveText, textAlign: "center" }}>إعادة تحميل العروض</Text>
             </Pressable>
@@ -198,7 +167,7 @@ function AdmittedStoreDetail({ id, fullPage, browse, linkedOffer }: RouteScope) 
           <Text testID="store-error" accessibilityRole="alert" style={{ ...textStyle, color: theme.dangerText }}>
             {visible.error === "NOT_FOUND" ? (linkedOffer === undefined ? "المتجر غير منشور أو غير متاح." : "العرض أو المتجر غير منشور أو غير متاح.") : "تعذّر التحقق من بيانات المتجر. حاول مجددًا."}
           </Text>
-          <Pressable accessibilityRole="button" onPress={() => setRetry((v) => v + 1)}
+          <Pressable accessibilityRole="button" onPress={refresh}
             style={{ padding: 14, borderWidth: 1, borderColor: theme.borderColor, borderRadius: 10 }}>
             <Text style={{ color: theme.interactiveText, textAlign: "center" }}>إعادة المحاولة</Text>
           </Pressable>

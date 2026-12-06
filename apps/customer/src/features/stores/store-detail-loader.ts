@@ -1,5 +1,5 @@
 import { isPublicId, type PublicOffer, type PublicPage, type PublicStoreDetail } from "@bthwani/dsh";
-import { publicFailureCode, retainsPublicContinuation } from "../discovery/public-page";
+import { publicFailureCode } from "../discovery/public-page";
 
 export interface PublicStoreDetailResult {
   store: PublicStoreDetail;
@@ -7,18 +7,6 @@ export interface PublicStoreDetailResult {
   nextCursor?: string | undefined;
   offersRevision?: number | undefined;
   offersError?: string;
-}
-
-export interface PublicStoreDetailState {
-  scope: string;
-  loading: boolean;
-  store?: PublicStoreDetail | undefined;
-  offers: PublicOffer[];
-  offersRevision?: number | undefined;
-  cursor?: string | undefined;
-  more?: boolean;
-  error?: string | undefined;
-  offersError?: string | undefined;
 }
 
 /** Undefined is the directory; null is a malformed explicit link. */
@@ -32,23 +20,6 @@ type OffersOutcome =
   | { kind: "verified"; page: OfferSelection }
   | { kind: "failed"; code: string };
 
-
-// Only an explicit temporary outage permits retrying a previously verified
-// continuation. Any other failure requires a fresh Offer snapshot.
-export function recoverPublicStoreDetail(
-  state: PublicStoreDetailState,
-  reason: unknown,
-): PublicStoreDetailState {
-  const code = publicFailureCode(reason);
-  const empty = { scope: state.scope, loading: false, offers: [] };
-  if (code === "NOT_FOUND") return { ...empty, error: code };
-
-  if (retainsPublicContinuation(code)) {
-    return { ...state, more: false, offersError: code };
-  }
-
-  return { ...empty, store: state.store, more: false, offersError: code };
-}
 
 // The Store and its first Offer page are separate owner reads. Observe both
 // immediately: publication denial on either read must not wait for the other.

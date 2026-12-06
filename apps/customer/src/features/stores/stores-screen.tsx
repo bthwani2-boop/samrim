@@ -7,15 +7,14 @@ import { ActivityIndicator, Text as NativeText, Platform, Pressable, ScrollView,
 import { SafeAreaView } from "react-native-safe-area-context";
 import { formatExactYer } from "../../components/format-exact-yer";
 import { customerOwnerConfiguration } from "../access/owner-configuration";
-import { mergePublicPage, publicFailureCode, retainsPublicContinuation } from "../discovery/public-page";
+import { createPublicPageAccess } from "../discovery/public-page";
+import { usePublicPage } from "../discovery/use-public-page";
 import ServiceCityScope from "../location/service-city-scope";
 import { capturePublicSearchDraft, INVALID_PUBLIC_SEARCH_MESSAGE, publicVerticalLabel, readStoreBrowseScope, serviceCityLabel } from "../location/serviceability";
 import { describeStoreOrderability } from "./orderability";
 
 const INITIAL_CITY = customerOwnerConfiguration.initialCity;
 type BrowseItem = PublicStore | MarketplaceOffer;
-type PageState = { scope: string; loading: boolean; loadingMore: boolean; items: BrowseItem[]; revision?: number; cursor?: string | undefined; error?: string | undefined };
-type VerticalState = { scope: string; loading: boolean; loadingMore: boolean; items: PublicVertical[]; revision?: number; cursor?: string | undefined; error?: string | undefined };
 function browseItemId(item: BrowseItem): string {
   return "offer" in item ? item.offer.id : item.id;
 }
@@ -50,142 +49,29 @@ export default function PublicStoresScreen({ variant = "directory" }: Props) {
   React.useEffect(() => {
     if (chooseCity) setShowCityPicker(true);
   }, [chooseCity]);
-  const verticalScope = JSON.stringify([api, cityId]);
-  const [verticalRetry, setVerticalRetry] = React.useState(0);
-  const [verticalState, setVerticalState] = React.useState<VerticalState>({
-    scope: "", loading: true, loadingMore: false, items: [],
-  });
-  const verticalGeneration = React.useRef(0);
-  const verticalAbort = React.useRef<AbortController | null>(null);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: Retry intentionally refreshes the same DSH city classification.
-  React.useEffect(() => {
-    const current = ++verticalGeneration.current;
-    const abort = new AbortController();
-    verticalAbort.current?.abort();
-    verticalAbort.current = abort;
-    setVerticalState({ scope: verticalScope, loading: true, loadingMore: false, items: [] });
-    listPublicVerticals(api, cityId, { limit: 20, signal: abort.signal })
-      .then(page => {
-        if (!abort.signal.aborted && verticalGeneration.current === current) {
-          setVerticalState({ scope: verticalScope, loading: false, loadingMore: false,
-            items: page.items, cursor: page.nextCursor, revision: page.revision });
-        }
-      }).catch((error: unknown) => {
-        if (!abort.signal.aborted && verticalGeneration.current === current) {
-          setVerticalState({ scope: verticalScope, loading: false, loadingMore: false,
-            items: [], error: publicFailureCode(error) });
-        }
-      });
-    return () => { verticalGeneration.current++; verticalAbort.current?.abort(); };
-  }, [api, cityId, verticalScope, verticalRetry]);
-  const visibleVerticals: VerticalState = verticalState.scope === verticalScope ? verticalState :
-    { scope: verticalScope, loading: true, loadingMore: false, items: [] };
-  const renderedVerticalGeneration = verticalGeneration.current;
-  const loadMoreVerticals = async () => {
-    if (!visibleVerticals.cursor || visibleVerticals.loading || visibleVerticals.loadingMore ||
-      renderedVerticalGeneration !== verticalGeneration.current) return;
-    const cursor = visibleVerticals.cursor;
-    // Consume this rendered continuation before it can cancel a newer owner read.
-    const current = ++verticalGeneration.current;
-    const abort = new AbortController();
-    verticalAbort.current?.abort();
-    verticalAbort.current = abort;
-    setVerticalState(old => old.scope === verticalScope ? { ...old, loadingMore: true, error: undefined } : old);
-    try {
-      const page = await listPublicVerticals(api, cityId, { cursor, limit: 20, signal: abort.signal });
-      if (abort.signal.aborted || current !== verticalGeneration.current) return;
-      setVerticalState(old => {
-        if (old.scope !== verticalScope) return old;
-        const items = mergePublicPage(old.items, old.revision, cursor, page, item => item.id);
-        if (items === null) {
-          return { scope: verticalScope, loading: false, loadingMore: false, items: [], error: "STALE_CURSOR" };
-        }
-        return { ...old, loadingMore: false,
-          items, cursor: page.nextCursor,
-          revision: page.revision, error: undefined };
-      });
-    } catch (error) {
-      if (abort.signal.aborted || current !== verticalGeneration.current) return;
-      const code = publicFailureCode(error);
-      setVerticalState(old => old.scope !== verticalScope ? old : !retainsPublicContinuation(code)
-        ? { scope: verticalScope, loading: false, loadingMore: false, items: [], error: code }
-        : { ...old, loadingMore: false, error: code });
-    }
-  };
-  const scope = JSON.stringify([api, cityId, query, vertical, mode]);
-  const [retry, setRetry] = React.useState(0);
-  const [state, setState] = React.useState<PageState>({ scope: "", loading: true, loadingMore: false, items: [] });
-  const generation = React.useRef(0);
-  const pageAbort = React.useRef<AbortController | null>(null);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: A retry intentionally reloads the same city from DSH.
-  React.useEffect(() => {
-    const current = ++generation.current;
-    const abort = new AbortController();
-    pageAbort.current?.abort();
-    pageAbort.current = abort;
-    setState({ scope, loading: true, loadingMore: false, items: [] });
-    readBrowsePage(api, cityId, mode, { query, ...(vertical ? { verticalId: vertical } : {}), limit: 20, signal: abort.signal })
-      .then((page) => {
-        if (!abort.signal.aborted && generation.current === current)
-          setState({ scope, loading: false, loadingMore: false, items: page.items, cursor: page.nextCursor, revision: page.revision });
-      })
-      .catch((error: unknown) => {
-        if (!abort.signal.aborted && generation.current === current)
-          setState({ scope, loading: false, loadingMore: false, items: [], error: publicFailureCode(error) });
-      });
-    return () => { generation.current++; pageAbort.current?.abort(); };
-  }, [api, cityId, query, vertical, mode, scope, retry]);
-  const visible: PageState = state.scope === scope
-    ? state : { scope, loading: true, loadingMore: false, items: [] };
-  const renderedGeneration = generation.current;
-  const loadMore = async () => {
-    if (!visible.cursor || visible.loadingMore || visible.loading ||
-      renderedGeneration !== generation.current) return;
-    const scopedCity = cityId;
-    const current = ++generation.current;
-    const abort = new AbortController();
-    pageAbort.current?.abort();
-    pageAbort.current = abort;
-    setState((old) => ({ ...old, loadingMore: true, error: undefined }));
-    try {
-      const page = await readBrowsePage(api, scopedCity, mode, { query, ...(vertical ? { verticalId: vertical } : {}), cursor: visible.cursor, limit: 20, signal: abort.signal });
-      if (generation.current !== current || abort.signal.aborted) return;
-      setState((old) => {
-        if (old.scope !== scope) return old;
-        const items = mergePublicPage(old.items, old.revision, visible.cursor, page, browseItemId);
-        if (items === null) {
-          // Do not expose a mixed owner snapshot after an invalid continuation.
-          return { scope, loading: false, loadingMore: false, items: [], error: "STALE_CURSOR" };
-        }
-        return { ...old, loadingMore: false, items,
-          cursor: page.nextCursor, revision: page.revision };
-      });
-    } catch (error) {
-      if (generation.current !== current || abort.signal.aborted) return;
-      const code = publicFailureCode(error);
-      setState((old) => {
-        if (old.scope !== scope) return old;
-        // DSH has rejected the list snapshot. Reload before showing its cards again.
-        if (!retainsPublicContinuation(code)) return { scope, loading: false, loadingMore: false, items: [], error: code };
-        return { ...old, loadingMore: false, error: code };
-      });
-    }
-  };
+  const verticalOwner = React.useMemo(() => createPublicPageAccess<PublicVertical>({
+    first: signal => listPublicVerticals(api, cityId, { limit: 20, signal }),
+    next: (cursor, signal) => listPublicVerticals(api, cityId, { limit: 20, cursor, signal }),
+    key: item => item.id,
+  }), [cityId]);
+  const visibleVerticals = usePublicPage(verticalOwner);
+  const browseOwner = React.useMemo(() => createPublicPageAccess<BrowseItem>({
+    first: signal => readBrowsePage(api, cityId, mode, { query, ...(vertical ? { verticalId: vertical } : {}), limit: 20, signal }),
+    next: (cursor, signal) => readBrowsePage(api, cityId, mode, { query, ...(vertical ? { verticalId: vertical } : {}), limit: 20, cursor, signal }),
+    key: browseItemId,
+  }), [cityId, mode, query, vertical]);
+  const visible = usePublicPage(browseOwner);
+  const loadMoreVerticals = () => verticalOwner.more(visibleVerticals);
+  const loadMore = () => browseOwner.more(visible);
   const browseParams = { city: cityId, ...(mode === "offers" ? { mode } : {}), ...(query ? { q: query } : {}), ...(vertical ? { vertical } : {}) };
   const admittedDraft = normalizePublicSearch(draftQuery);
   const submitSearch = () => {
     if (admittedDraft !== null) router.setParams({ q: admittedDraft || undefined });
   };
   const refresh = () => {
-    if (renderedGeneration !== generation.current || renderedVerticalGeneration !== verticalGeneration.current) return;
-    generation.current++;
-    verticalGeneration.current++;
-    pageAbort.current?.abort();
-    verticalAbort.current?.abort();
-    setState({ scope, loading: true, loadingMore: false, items: [] });
-    setVerticalState({ scope: verticalScope, loading: true, loadingMore: false, items: [] });
-    setRetry(value => value + 1);
-    setVerticalRetry(value => value + 1);
+    if (!browseOwner.current(visible) || !verticalOwner.current(visibleVerticals)) return;
+    browseOwner.refresh(visible);
+    verticalOwner.refresh(visibleVerticals);
   };
   const scrollRef = React.useRef<React.ComponentRef<typeof ScrollView>>(null);
   const openCity = () => {
@@ -212,7 +98,7 @@ export default function PublicStoresScreen({ variant = "directory" }: Props) {
   const verticalRadio = createRadioGroup({
     values: ["", ...visibleVerticals.items.map(item => item.id)], selected: vertical,
     web: Platform.OS === "web",
-    canSelect: () => renderedVerticalGeneration === verticalGeneration.current,
+    canSelect: () => verticalOwner.current(visibleVerticals),
     onSelect: value => {
       if (!value || visibleVerticals.items.some(item => item.id === value)) {
         router.setParams({ vertical: value || undefined });
@@ -337,11 +223,11 @@ export default function PublicStoresScreen({ variant = "directory" }: Props) {
               </Pressable>;
             })}
           </View>
-          {visibleVerticals.cursor && !visibleVerticals.error ?
+          {visibleVerticals.nextCursor && !visibleVerticals.error ?
             action(visibleVerticals.loadingMore ? "جاري التحميل" : "أنواع أخرى", loadMoreVerticals,
               { testID: "vertical-options-more", disabled: visibleVerticals.loadingMore }) : null}
           {visibleVerticals.error ? action("تعذّر تحميل الأنواع — إعادة المحاولة",
-            () => setVerticalRetry(value => value + 1), { testID: "vertical-options-retry" }) : null}
+            () => verticalOwner.refresh(visibleVerticals), { testID: "vertical-options-retry" }) : null}
           {!visibleVerticals.loading && !visibleVerticals.error && !visibleVerticals.items.length ?
             <NativeText style={{ color: theme.colorSecondary }}>لا توجد أنواع متاجر متاحة لهذه المدينة حاليًا.</NativeText> : null}
         </View>
@@ -407,9 +293,9 @@ export default function PublicStoresScreen({ variant = "directory" }: Props) {
             {message(visible.error)}
           </NativeText>
           {visible.error !== "DSH_ENDPOINT_NOT_CONFIGURED" ?
-            action("إعادة المحاولة", () => setRetry(value => value + 1)) : null}
+            action("إعادة المحاولة", () => browseOwner.refresh(visible)) : null}
         </View> : null}
-        {visible.cursor && !visible.error ? action(visible.loadingMore ? "جارٍ التحميل" : "عرض المزيد",
+        {visible.nextCursor && !visible.error ? action(visible.loadingMore ? "جارٍ التحميل" : "عرض المزيد",
           loadMore, { disabled: visible.loadingMore }) : null}
       </ScrollView>
     </SafeAreaView>

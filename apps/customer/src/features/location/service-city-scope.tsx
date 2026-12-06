@@ -1,9 +1,10 @@
-import { DshPublicError, listPublicCities } from "@bthwani/dsh";
+import { listPublicCities } from "@bthwani/dsh";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { createRadioGroup } from "@bthwani/tamagui-config/radio-group";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useMemo, useRef } from "react";
 import { ActivityIndicator, Platform, Pressable, Text, View } from "react-native";
-import { mergePublicPage, publicFailureCode, retainsPublicContinuation } from "../discovery/public-page";
+import { createPublicPageAccess, retainsPublicContinuation } from "../discovery/public-page";
+import { usePublicPage } from "../discovery/use-public-page";
 import { serviceCityLabel } from "./serviceability";
 
 type Props = Readonly<{
@@ -13,70 +14,22 @@ type Props = Readonly<{
   onApply: (cityId: string) => void;
 }>;
 
-type Directory = {
-  origin: string;
-  items: string[];
-  loading: boolean;
-  error?: string | undefined;
-  nextCursor?: string;
-  revision?: number;
-};
-
-function emptyDirectory(origin: string): Directory {
-  return { origin, items: [], loading: true };
-}
-
-
 export default function ServiceCityScope({ origin, currentCity, onApply, disabled = false }: Props) {
   const { theme } = useMobileAppearance();
-  const [snapshot, setSnapshot] = useState<Directory>(emptyDirectory(origin));
-  const directory = snapshot.origin === origin ? snapshot : emptyDirectory(origin);
-  const pending = useRef<AbortController | null>(null);
-  // Only the latest committed view may dispatch. Revocation applies to every
-  // choice and continuation, including after origin changes and unmount.
+  const owner = useMemo(() => createPublicPageAccess<string>({
+    first: signal => listPublicCities(origin, { signal }),
+    next: (cursor, signal) => listPublicCities(origin, { cursor, signal }),
+    key: id => id,
+  }), [origin]);
+  const directory = usePublicPage(owner);
   const view = { directory, currentCity, disabled, onApply };
   const committed = useRef<typeof view | null>(null);
   useLayoutEffect(() => {
     committed.current = view;
     return () => { committed.current = null; };
   });
-  const canAct = () => committed.current === view && !view.disabled;
-
-  const load = useCallback(async (previous?: Directory) => {
-    if (pending.current) return;
-    const request = new AbortController();
-    pending.current = request;
-    const items = previous?.items ?? [];
-    const cursor = previous?.nextCursor;
-    setSnapshot({ ...previous, origin, items, loading: true, error: undefined });
-    try {
-      const page = await listPublicCities(origin, {
-        signal: request.signal, ...(cursor ? { cursor } : {}),
-      });
-      if (request.signal.aborted || pending.current !== request) return;
-      const merged = mergePublicPage(items, previous?.revision, cursor, page, id => id);
-      if (merged === null) {
-        throw new DshPublicError(409, "STALE_CURSOR");
-      }
-      setSnapshot({ ...page, origin, items: merged, loading: false });
-    } catch (error) {
-      if (request.signal.aborted || pending.current !== request) return;
-      setSnapshot(!retainsPublicContinuation(publicFailureCode(error))
-        ? { origin, items: [], loading: false, error: "تغيّرت المدن المتاحة. حدّث القائمة." }
-        : { ...previous, origin, items, loading: false, error: "تعذّر تحميل المدن المتاحة." });
-    } finally {
-      if (pending.current === request) pending.current = null;
-    }
-  }, [origin]);
-
-  useEffect(() => {
-    void load();
-    return () => {
-      pending.current?.abort();
-      pending.current = null;
-    };
-  }, [load]);
-
+  const canAct = () => committed.current === view && !view.disabled && owner.current(directory);
+  const loading = directory.loading || directory.loadingMore;
   const buttonStyle = {
     minHeight: 44, justifyContent: "center" as const, paddingHorizontal: 12,
     borderRadius: 10, borderWidth: 1, borderColor: theme.borderColor,
@@ -100,16 +53,16 @@ export default function ServiceCityScope({ origin, currentCity, onApply, disable
           );
         })}
       </View>
-      {directory.loading ? <ActivityIndicator color={theme.interactiveText} accessibilityLabel="جارٍ تحميل المدن" /> : null}
+      {loading ? <ActivityIndicator color={theme.interactiveText} accessibilityLabel="جارٍ تحميل المدن" /> : null}
       {directory.error ? (
-        <Text accessibilityRole="alert" style={{ color: theme.dangerText }}>{directory.error}</Text>
+        <Text accessibilityRole="alert" style={{ color: theme.dangerText }}>{retainsPublicContinuation(directory.error) ? "تعذّر تحميل المدن المتاحة." : "تغيّرت المدن المتاحة. حدّث القائمة."}</Text>
       ) : null}
-      {!directory.loading && !directory.error && directory.items.length === 0 ? (
+      {!loading && !directory.error && directory.items.length === 0 ? (
         <Text style={{ color: theme.colorSecondary }}>لا توجد مدن متاحة للتسوّق حاليًا.</Text>
       ) : null}
-      {!directory.loading && (directory.error || directory.nextCursor) ? (
+      {!loading && (directory.error || directory.nextCursor) ? (
         <Pressable accessibilityRole="button" disabled={disabled}
-          onPress={() => { if (canAct()) void load(directory.nextCursor ? directory : undefined); }}
+          onPress={() => { if (canAct()) { if (directory.nextCursor) owner.more(directory); else owner.refresh(directory); } }}
           style={{ ...buttonStyle, alignSelf: "flex-end" }}>
           <Text style={{ color: theme.interactiveText }}>
             {directory.error ? "إعادة المحاولة" : "عرض المزيد من المدن"}
