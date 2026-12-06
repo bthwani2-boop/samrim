@@ -1,9 +1,10 @@
 import { createHttpDeadline, decodeHTTPText, discardResponse, type HttpDeadline, parseJSONDocument, readBoundedBody } from "@bthwani/http-json";
 import { identityOperations } from "./generated/identity-operations.ts";
+import type { IdentityRole } from "./identity-evidence.ts";
 import { isIdentityCredential, isOperatorActorId } from "./identity-evidence.ts";
+import { type IdentityOperatorPermission, identityOperatorPermissions } from "./operator-permission-evidence.ts";
 import { type BrowserOwnerOperation, browserOwnerOperationAdmits, browserRoleOrigin, endpoint } from "./owner-endpoint.ts";
 import { confirmedOwnerError, IdentityClientError, type Method } from "./owner-response.ts";
-import { type IdentityOperatorPermission, type IdentityRole, identityOperatorPermissions } from "./types.ts";
 
 type Payload = Record<string, string | number>;
 type BrowserPayload = Payload | { ceremonyId: string; credential: Record<string, unknown>; proof?: string };

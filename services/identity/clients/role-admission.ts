@@ -1,10 +1,10 @@
 import { identityOperations } from "./generated/identity-operations.ts";
+import type { IssuedRoleSession } from "./identity-evidence.ts";
 import { issuedSessionFrom, sessionExpiryMilliseconds } from "./identity-evidence.ts";
 import { IdentityClientError } from "./owner-response.ts";
 import { verifyCustomerPhoneChallenge } from "./phone-challenge.ts";
 import { confirmIdentityRevocation, readVerifiedIdentitySession, revokeVerifiedIdentitySession } from "./sessions.ts";
 import { ownerRequest } from "./transport.ts";
-import type { IssuedRoleSession } from "./types.ts";
 
 /** Requires a verified Customer session. Never implies a DSH Store grant. */
 export async function admitCurrentCustomerAsMerchant(

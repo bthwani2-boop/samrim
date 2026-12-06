@@ -23,7 +23,7 @@ and WLT owns financial authority. See the [owner guide](../README.md) and
 | `owner-endpoint.ts` | Native and browser origin admission, exact endpoint and browser operation scope |
 | `owner-response.ts` | Stable owner errors and operation-specific refusal admission |
 | `transport.ts` | One request deadline, dispatch, bounded response stream and settlement |
-| `types.ts` | Shared public DTOs |
+| `operator-permission-evidence.ts` | Immutable permission identifiers, command and receipt admission; independent of HTTP dispatch |
 | `generated/identity-operations.ts` | Contract-derived method/path metadata |
 
 ## One bounded owner transport

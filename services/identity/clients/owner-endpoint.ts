@@ -1,7 +1,7 @@
 import { parseExplicitHttpOrigin } from "@bthwani/http-json";
 import { browserOwnerOperations, identityOperations } from "./generated/identity-operations.ts";
+import type { IdentityRole } from "./identity-evidence.ts";
 import { IdentityClientError, type Method } from "./owner-response.ts";
-import type { IdentityRole } from "./types.ts";
 
 /** Default direct browser origin for isolated development; SDK admission remains independent. */
 export const identityDevelopmentBrowserOrigin = "http://identity.bthwani.localhost:3211";

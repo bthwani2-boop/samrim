@@ -1,4 +1,5 @@
 import { exactJsonKeys, parseJSONDocument } from "@bthwani/http-json";
+import type { VerifiedIdentitySession } from "./identity-evidence.ts";
 import { createIdentityExpiryClock, sessionExpiryMilliseconds as identitySessionExpiryMilliseconds, isIdentityActorId, isIdentityCredential } from "./identity-evidence.ts";
 import { isolatedIdentityStorageOrigin } from "./isolated-session-storage.ts";
 import { createNativeCredentialStorage, type NativeCredentialSnapshot, type NativeIdentityStore, sameNativeCredentialSnapshot } from "./native-credential-storage.ts";
@@ -7,7 +8,6 @@ import { establishPersistentIdentitySession, type readPersistentIdentityRole, re
 import { issueCustomerPhoneChallenge, verifyCustomerPhoneChallenge } from "./phone-challenge.ts";
 import { verifyMerchantAdmission } from "./role-admission.ts";
 import { confirmIdentityRevocation, isIdentitySessionDenied, readVerifiedIdentitySession, revokeVerifiedIdentitySession } from "./sessions.ts";
-import type { VerifiedIdentitySession } from "./types.ts";
 
 type Binding = Readonly<{ origin: string; actorId: string }>;
 

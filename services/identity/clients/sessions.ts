@@ -1,8 +1,8 @@
 import { identityOperations } from "./generated/identity-operations.ts";
+import type { VerifiedIdentitySession } from "./identity-evidence.ts";
 import { sessionFrom } from "./identity-evidence.ts";
 import { IdentityClientError } from "./owner-response.ts";
 import { ownerRequest } from "./transport.ts";
-import type { VerifiedIdentitySession } from "./types.ts";
 
 export async function revokeVerifiedIdentitySession(
   baseUrl: string, bearer: string, signal?: AbortSignal,

@@ -1,9 +1,9 @@
 import { captureJsonRecord } from "@bthwani/http-json";
 import { identityOperations } from "./generated/identity-operations.ts";
+import type { IssuedRoleSession } from "./identity-evidence.ts";
 import { issuedSessionFrom } from "./identity-evidence.ts";
 import { IdentityClientError } from "./owner-response.ts";
 import { ownerRequest } from "./transport.ts";
-import type { IssuedRoleSession } from "./types.ts";
 
 const canonicalPhone = /^\+9677[01237][0-9]{7}$/;
 const phoneTicket = /^[a-f0-9]{48}$/;

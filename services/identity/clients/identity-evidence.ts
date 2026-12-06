@@ -1,6 +1,15 @@
 import { captureJsonRecord } from "@bthwani/http-json";
 import { IdentityClientError } from "./owner-response.ts";
-import type { IssuedRoleSession, VerifiedIdentitySession } from "./types.ts";
+export type IdentityRole = "customer" | "merchant" | "captain" | "operator";
+export interface VerifiedIdentitySession {
+  actorId: string;
+  role: IdentityRole;
+  sessionExpiresAt: string;
+}
+export interface IssuedRoleSession {
+  accessToken: string;
+  sessionExpiresAt: string;
+}
 
 const credential = /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/;
 export function isIdentityCredential(value: unknown): value is string {

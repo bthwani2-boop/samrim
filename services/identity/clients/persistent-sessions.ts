@@ -1,13 +1,17 @@
 import { captureJsonRecord } from "@bthwani/http-json";
 import { identityOperations } from "./generated/identity-operations.ts";
+import type { IdentityRole, IssuedRoleSession, VerifiedIdentitySession } from "./identity-evidence.ts";
 import { isIdentityActorId, isIdentityCredential, issuedSessionFrom, sessionExpiryMilliseconds, validSessionExpiry } from "./identity-evidence.ts";
 import { IdentityClientError } from "./owner-response.ts";
 import { isIdentitySessionDenied, readVerifiedIdentitySession } from "./sessions.ts";
 import { ownerRequest } from "./transport.ts";
-import type {
-  IdentityRole, PersistedIdentityCredentials, PersistentIdentityGrant,
-  RotatedIdentitySession, VerifiedIdentitySession,
-} from "./types.ts";
+
+export type PersistentIdentityGrant = {
+  refreshToken: string;
+  refreshExpiresAt: string;
+};
+export type RotatedIdentitySession = IssuedRoleSession & PersistentIdentityGrant;
+export type PersistedIdentityCredentials = Readonly<{accessToken:string;refreshToken:string}>;
 
 type CredentialHandoff = (
   credentials: PersistedIdentityCredentials, previousBearer: string, rotated: boolean,

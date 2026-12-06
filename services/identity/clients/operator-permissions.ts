@@ -1,51 +1,10 @@
-import { captureJsonArray, captureJsonRecord } from "@bthwani/http-json";
+import { captureJsonRecord } from "@bthwani/http-json";
 import { identityOperations } from "./generated/identity-operations.ts";
 import { isIdentityActorId, isOperatorActorId } from "./identity-evidence.ts";
+import { canonicalOperatorPermissionCommand, type IdentityOperatorPermission, identityOperatorPermissions, type OperatorPermissionChange, type OperatorPermissionRevision, parseOperatorPermissionChange, parseOperatorPermissionReview } from "./operator-permission-evidence.ts";
 import { IdentityClientError } from "./owner-response.ts";
 import { isIdentityPermissionDenied } from "./sessions.ts";
 import { ownerRequest } from "./transport.ts";
-import type { IdentityOperatorPermission, OperatorPermissionChange, OperatorPermissionRevision } from "./types.ts";
-import { identityOperatorPermissions } from "./types.ts";
-
-/** Match the Identity Go owner: Unicode scalar count and Unicode White_Space,
- * not ECMAScript trim (which differs for NEL and BOM). Never replace malformed
- * UTF-16 or remove forbidden characters from an audit reason. */
-export function normalizeOperatorPermissionReason(value: unknown): string | undefined {
-  if (typeof value !== "string" || value.includes("\0") || /[\r\n\uD800-\uDFFF]/u.test(value)) return undefined;
-  const whitespace = /\p{White_Space}/u;
-  let start = 0;
-  let end = value.length;
-  while (start < end && whitespace.test(value.charAt(start))) start++;
-  while (end > start && whitespace.test(value.charAt(end - 1))) end--;
-
-  // A valid Unicode scalar uses at most two UTF-16 code units.
-  if (end - start < 10 || end - start > 1000) return undefined;
-  const reason = value.slice(start, end);
-  const length = Array.from(reason).length;
-  return length >= 10 && length <= 500 ? reason : undefined;
-}
-
-/** An active grant must retain one exact JSON-number successor for revocation. */
-function validPermissionRevision(state: unknown, version: number): boolean {
-  return Number.isSafeInteger(version) && version >= 1 &&
-    (state === "REVOKED" || state === "ACTIVE" && version < Number.MAX_SAFE_INTEGER);
-}
-
-export function canChangeOperatorPermissionRevision(state: unknown, expectedVersion: number): boolean {
-  return Number.isSafeInteger(expectedVersion) && expectedVersion >= 0 &&
-    expectedVersion < Number.MAX_SAFE_INTEGER && validPermissionRevision(state, expectedVersion + 1);
-}
-
-export function canonicalOperatorPermissionCommand(value: unknown): OperatorPermissionChange | null {
-  const record = captureJsonRecord(value, ["state", "expectedVersion", "operationId", "reason"]);
-  if (!record) return null;
-  const { state, expectedVersion, operationId, reason } = record;
-  if ((state !== "ACTIVE" && state !== "REVOKED") ||
-      typeof expectedVersion !== "number" || !canChangeOperatorPermissionRevision(state, expectedVersion) ||
-      typeof operationId !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_-]{7,63}$/.test(operationId) ||
-      typeof reason !== "string" || normalizeOperatorPermissionReason(reason) !== reason) return null;
-  return Object.freeze({ state, expectedVersion, operationId, reason });
-}
 
 /** Identity independently verifies the original Operator and records each command once. */
 export async function changeOriginalOperatorPermission(
@@ -62,16 +21,6 @@ export async function changeOriginalOperatorPermission(
   return parseOperatorPermissionChange(body,targetActorId,permission,input);
 }
 
-export function parseOperatorPermissionChange(body: unknown,targetActorId:string,permission:IdentityOperatorPermission,input:OperatorPermissionChange):OperatorPermissionRevision {
-  const record = captureJsonRecord(body, ["targetActorId", "permission", "state", "version"]);
-  if (!record ||
-      record.targetActorId !== targetActorId || record.permission !== permission ||
-      record.state !== input.state || record.version !== input.expectedVersion + 1) {
-    throw new IdentityClientError(502, "OPERATION_RESULT_UNKNOWN");
-  }
-  return Object.freeze({ permission, state: input.state, version: input.expectedVersion + 1 });
-}
-
 /** Identity checks the current original Operator before reading the requested actor. */
 export async function reviewOriginalOperatorPermissions(
   baseUrl: string, bearer: string, targetActorId: string, signal?: AbortSignal,
@@ -81,26 +30,6 @@ export async function reviewOriginalOperatorPermissions(
   const body = await ownerRequest(baseUrl, operation.path.replace("{actorId}", targetActorId),
     bearer, operation.method, 200, signal);
   return parseOperatorPermissionReview(body,targetActorId);
-}
-
-export function parseOperatorPermissionReview(body:unknown,targetActorId:string):OperatorPermissionRevision[] {
-  const envelope = captureJsonRecord(body, ["targetActorId", "permissions"]);
-  const permissions = captureJsonArray(envelope?.permissions, identityOperatorPermissions.length);
-  if (!envelope || envelope.targetActorId !== targetActorId || !permissions) {
-    throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
-  }
-  const seen = new Set<IdentityOperatorPermission>();
-  return permissions.map(row => {
-    const record = captureJsonRecord(row, ["permission", "state", "version"]);
-    const permission = identityOperatorPermissions.find(item => item === record?.permission);
-    if (!record || !permission || seen.has(permission) ||
-        (record.state !== "ACTIVE" && record.state !== "REVOKED") ||
-        typeof record.version !== "number" || !validPermissionRevision(record.state, record.version)) {
-      throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
-    }
-    seen.add(permission);
-    return Object.freeze({ permission, state: record.state, version: record.version });
-  });
 }
 
 /** Read one effective grant bound to the previously verified principal.

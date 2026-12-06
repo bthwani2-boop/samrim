@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { canonicalOperatorPermissionCommand, changeOriginalOperatorPermission, parseCustomerPhoneChallenge, parseIssuedIdentitySession, parseVerifiedIdentitySession } from "./index.ts";
-import { parseOperatorPermissionChange, parseOperatorPermissionReview } from "./operator-permissions.ts";
+import { parseOperatorPermissionChange, parseOperatorPermissionReview } from "./operator-permission-evidence.ts";
 
 const future = () => new Date(Date.now()+60_000).toISOString();
 const verified = () => ({ actorId:"fixture-actor",role:"customer",sessionExpiresAt:future() });
@@ -75,4 +75,15 @@ test("permission mutation keeps detached receipt and rejects computed response o
     await assert.rejects(()=>changeOriginalOperatorPermission("http://127.0.0.1:3211","A".repeat(43),"fixture-actor","finance",computed),{code:"INVALID_REQUEST"});
   }finally{globalThis.fetch=original}
   assert.equal(reads,0);assert.equal(dispatches,0);
+});
+
+test("public permission vocabulary is immutable and cannot admit an injected grant", async () => {
+  const { identityOperatorPermissions } = await import("./index.ts");
+  assert.equal(Object.isFrozen(identityOperatorPermissions), true);
+  assert.throws(() => identityOperatorPermissions.push("synthetic-unadmitted"), TypeError);
+  assert.throws(() => { identityOperatorPermissions[0] = "synthetic-unadmitted"; }, TypeError);
+  assert.equal(identityOperatorPermissions.includes("synthetic-unadmitted"), false);
+  assert.throws(() => parseOperatorPermissionReview({ targetActorId: "operator-a", permissions: [
+    { permission: "synthetic-unadmitted", state: "ACTIVE", version: 1 },
+  ] }, "operator-a"), { code: "OWNER_RESPONSE_INVALID" });
 });

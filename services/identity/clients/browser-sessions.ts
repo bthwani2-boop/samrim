@@ -1,13 +1,13 @@
 import { captureJsonArray, captureJsonRecord } from "@bthwani/http-json";
+import type { IdentityRole, VerifiedIdentitySession } from "./identity-evidence.ts";
 import { createIdentityExpiryClock, isIdentityCredential, isIdentityOwnerGrant, isOperatorActorId, sessionExpiryMilliseconds, sessionFrom } from "./identity-evidence.ts";
 import { parseInitialOperatorOptions, parsePasskeyOptions, validAssertion, validInitialOperatorPayload } from "./operator-passkeys.ts";
-import { canonicalOperatorPermissionCommand, parseOperatorPermissionChange, parseOperatorPermissionReview } from "./operator-permissions.ts";
+import { canonicalOperatorPermissionCommand, type IdentityOperatorPermission, identityOperatorPermissions, type OperatorPermissionChange, type OperatorPermissionRevision, parseOperatorPermissionChange, parseOperatorPermissionReview } from "./operator-permission-evidence.ts";
 import { type BrowserOwnerOperation, browserOwnerOperationAdmits, browserRoleOrigin } from "./owner-endpoint.ts";
 import { IdentityClientError } from "./owner-response.ts";
 import { captureIdentityFamilyContext, encodeFamilyContext, isIdentityFamilyId } from "./persistent-sessions.ts";
 import { issueCustomerPhoneChallenge, normalizeYemeniMobile, validatePhoneProof } from "./phone-challenge.ts";
 import { browserSessionOwnerRequest } from "./transport.ts";
-import { type IdentityOperatorPermission, type IdentityRole, identityOperatorPermissions, type OperatorPermissionChange, type OperatorPermissionRevision, type VerifiedIdentitySession } from "./types.ts";
 
 export type BrowserIdentitySession = Readonly<VerifiedIdentitySession & { familyId: string }>;
 type BrowserFamily = Pick<BrowserIdentitySession, "actorId" | "familyId">;
