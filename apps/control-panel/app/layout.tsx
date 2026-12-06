@@ -4,8 +4,8 @@ import { AntdRegistry } from "@ant-design/nextjs-registry";
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import type { ReactNode } from "react";
+import OperatorRoot from "../src/providers/operator-root";
 import { canonicalOperatorEntryRedirect, resolveIsolatedOperatorConfig } from "../src/server/operator-passkey-config";
-import OperatorRoot from "./operator-root";
 
 export const metadata = { title: "بثواني — لوحة التحكم", robots: { index: false, follow: false } };
 

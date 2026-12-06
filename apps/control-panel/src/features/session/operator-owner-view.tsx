@@ -1,7 +1,7 @@
 "use client";
 
 import { type BrowserOperatorWorkspaceAccess, createIdentityExpiryClock, identitySessionExpiryMilliseconds } from "@bthwani/identity";
-import { type ReactNode, useEffect, useMemo, useState } from "react";
+import { type ReactNode, useLayoutEffect, useMemo, useState } from "react";
 import { operatorIdentity } from "./operator-browser-session";
 import { useOperatorSession } from "./operator-session-context";
 import { sameOperatorWorkspaceAccess } from "./operator-workspace-lifecycle";
@@ -17,7 +17,7 @@ export function OperatorOwnerView<P>({ input, load }: Readonly<{ input: P; load:
   const request = useMemo(() => ({ input, load, status, access }), [input, load, status, access]);
   const [result, setResult] = useState<{ request: typeof request; view: ReactNode } | null>(null);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (request.status !== "verified" || !request.access) return;
     const scope = request.access;
     const controller = new AbortController();

@@ -43,9 +43,20 @@ test("transient verification retains the admitted workspace frame and conceals o
 });
 
 test("workspace shell consumes only the canonical session context", () => {
-  const root = readFileSync(new URL("../../../app/operator-root.tsx", import.meta.url), "utf8");
+  const root = readFileSync(new URL("../../providers/operator-root.tsx", import.meta.url), "utf8");
   assert.match(shell, /const state = useOperatorSession\(\)/);
   assert.match(shell, /const grants = access\?\.grants \?\? \[\]/);
   assert.doesNotMatch(shell, /verifiedActorId|verifiedGrants/);
   assert.doesNotMatch(root, /<OperatorShell[^>]*(?:verifiedGrants|verifiedActorId|originalOperator)=/s);
+});
+
+test("session provider owns the observer and retires disabled generations", () => {
+  const root = readFileSync(new URL("../../providers/operator-root.tsx", import.meta.url), "utf8");
+  const provider = readFileSync(new URL("../session/operator-session-context.tsx", import.meta.url), "utf8");
+  const view = readFileSync(new URL("../session/operator-owner-view.tsx", import.meta.url), "utf8");
+  assert.doesNotMatch(root, /observeOperatorWorkspace|useState\(|useEffect\(/);
+  assert.match(root, /<OperatorSessionProvider enabled=\{enabled\}/);
+  assert.match(provider, /<SessionScope key=\{enabled \? "enabled" : "disabled"\}/);
+  assert.match(provider, /useLayoutEffect\(\(\) => \{\s*if \(!enabled\) return;\s*return observeOperatorWorkspace\(setState\)/);
+  assert.match(view, /useLayoutEffect\(\(\) => \{[\s\S]*?return \(\) => controller\.abort\(\)/);
 });
