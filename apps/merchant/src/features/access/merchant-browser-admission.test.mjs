@@ -205,3 +205,20 @@ test("catalog and import select the same original transport boundary", async () 
   assert.match(source,/createBrowserMerchantCatalogImport/);
   await assert.rejects(access(new URL("../catalog/catalog-import-transport.ts",import.meta.url)),{code:"ENOENT"});
 });
+
+test("browser owner client cannot be constructed from an elapsed original Merchant receipt after clock rollback", async t => {
+  const { merchantSessionRemaining } = await import("./entry-access.ts");
+  const start = Date.parse("2026-12-06T12:00:00Z");
+  t.mock.timers.enable({ apis: ["Date"], now: start });
+  let mono = 0;
+  t.mock.method(performance, "now", () => mono);
+  const session = Object.freeze({ actorId: "merchant-a", role: "merchant", familyId: "11111111-1111-4111-a111-111111111111", sessionExpiresAt: new Date(start + 1000).toISOString() });
+  assert.equal(merchantSessionRemaining(session), 1000);
+  assert.deepEqual(requireMerchantBrowserSession("merchant-a", session), session);
+  mono = 1001;
+  t.mock.timers.setTime(start - 10000);
+  assert.throws(() => requireMerchantBrowserSession("merchant-a", session), { status: 401 });
+  assert.throws(() => requireMerchantBrowserSession("merchant-a", session, () => new WltReadError(401)), { status: 401 });
+  const fresh = Object.freeze({ ...session, sessionExpiresAt: new Date(start + 120000).toISOString() });
+  assert.deepEqual(requireMerchantBrowserSession("merchant-a", fresh), fresh);
+});

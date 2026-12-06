@@ -15,7 +15,8 @@ export function requireMerchantBrowserSession(actorId: string, session?: Merchan
   let admitted: BrowserIdentitySession;
   try { admitted = parseBrowserIdentitySession(session); }
   catch { throw failure(); }
-  if (admitted.actorId !== actorId || admitted.role !== "merchant") throw failure();
+  if (!session || admitted.actorId !== actorId || admitted.role !== "merchant" ||
+      expiry(admitted) <= merchantSessionClock(session)()) throw failure();
   return admitted;
 }
 type Standing = Readonly<{ session: MerchantSession; value: MerchantDSHStanding }>;
