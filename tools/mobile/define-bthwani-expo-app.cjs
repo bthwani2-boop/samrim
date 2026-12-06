@@ -85,17 +85,16 @@ const designSystemSurfaceColors = readDesignSystemSurfaceColors();
 
 function buildPlugins(appKey, { cameraMode, locationMode, web }) {
   const plugins = [
-    // SDK 58 Web route splitting stays enabled in production; use synchronous routes in dev.
-    web
-      ? ["expo-router", {
-          asyncRoutes: { web: "production" },
-          ...(appKey === "merchant" ? {
-            redirects: ["/activate", "/setup"].map(source => ({
-              source, destination: "/", methods: ["GET", "HEAD"],
-            })),
-          } : {}),
-        }]
-      : "expo-router",
+    // Native Router owns recovery; never expose the generated developer sitemap.
+    ["expo-router", {
+      sitemap: false,
+      ...(web ? { asyncRoutes: { web: "production" } } : {}),
+      ...(web && appKey === "merchant" ? {
+        redirects: ["/activate", "/setup"].map(source => ({
+          source, destination: "/", methods: ["GET", "HEAD"],
+        })),
+      } : {}),
+    }],
     "expo-updates", "expo-system-ui",
     "expo-asset", "expo-font", "expo-image", "expo-status-bar", "expo-video",
   ];
