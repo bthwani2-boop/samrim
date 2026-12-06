@@ -7,8 +7,6 @@ import { customerNativeDshOrigin } from "../access/owner-configuration";
 import { mutationRecoveryStorage } from "../mutation-recovery/recovery-storage";
 import { createCartTransport } from "./cart-transport-core";
 
-export type { CartReadState, MerchandiseEstimateReadState } from "./cart-transport-core";
-
 async function execute<T>(actor: string, signal: AbortSignal,
   operation: (origin: string, bearer: string) => Promise<T>, actorOf: (value: T) => string): Promise<{ value: T; expiresAt: number }> {
   const target = customerNativeDshOrigin;

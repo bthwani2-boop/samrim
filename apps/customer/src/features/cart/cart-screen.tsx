@@ -8,7 +8,8 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { formatExactYer } from "../../components/format-exact-yer";
 import { previewLineSubtotalYer, summarizeCartPreview } from "./cart-preview";
 import type { CartDisplayScope } from "./cart-session";
-import { type CartReadState, readVerifiedCart, readVerifiedCartMerchandiseEstimate, replaceVerifiedCart } from "./cart-transport";
+import { readVerifiedCart, readVerifiedCartMerchandiseEstimate, replaceVerifiedCart } from "./cart-transport";
+import type { CartReadState } from "./cart-transport-core";
 import { useCartForeground } from "./use-cart-foreground";
 
 export default function CartScreen() {
