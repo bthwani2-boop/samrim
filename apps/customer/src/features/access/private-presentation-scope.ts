@@ -6,80 +6,96 @@ export type PrivatePresentationScope = Readonly<{
   isCurrent: () => boolean;
 }>;
 
-// Foreground entries own their reads and earliest admitted evidence deadline.
-// Identity supplies the time authority for entry, settlement and renewal.
-// An invalid clock retires the presentation rather than restarting reads.
+type Idle = Readonly<{ kind: "idle" }>;
+type Entry = Readonly<{ kind: "entry"; stop: () => void }>;
+type Closed = Readonly<{ kind: "closed" }>;
+
+// One presentation generation owns its reads and earliest admitted evidence.
+// Retiring it installs a new idle identity before calling consumer cleanup.
+// A reentrant open, hide or dispose invalidates that retirement's renewal.
 export function createPrivatePresentationScope(
   visible: () => boolean,
   start: (scope: PrivatePresentationScope) => () => void,
   options: Readonly<{ onExpired?: () => void }> = {},
 ) {
   const now = createIdentityExpiryClock();
-  let current: { stop: () => void } | null = null;
-  let disposed = false;
+  let state: Idle | Entry | Closed = { kind: "idle" };
+
+  function owns(expected: Idle | Entry | Closed) {
+    return state === expected;
+  }
+
+  function retire(next: Idle | Closed) {
+    if (state.kind === "closed") return;
+    const previous = state;
+    state = next;
+    if (previous.kind === "entry") previous.stop();
+  }
 
   function hide() {
-    const previous = current;
-    current = null;
-    previous?.stop();
+    retire({ kind: "idle" });
   }
 
   function sync() {
-    if (disposed || !visible() || !Number.isFinite(now())) {
+    if (state.kind === "closed") return;
+    if (!visible() || !Number.isFinite(now())) {
       hide();
       return;
     }
-    if (current) return;
+    if (state.kind !== "idle") return;
     let limit = Infinity;
     let cancelExpiry: CancelEvidenceExpiry | undefined;
     let cleanup: (() => void) | undefined;
-    const entry = {
+    const entry: Entry = {
+      kind: "entry",
       stop() {
         cancelExpiry?.();
         cleanup?.();
       },
     };
-    current = entry;
+    state = entry;
 
     function isCurrent() {
-      if (current !== entry || disposed || !visible()) return false;
+      if (!owns(entry) || !visible()) return false;
       const instant = now();
       return Number.isFinite(instant) && instant < limit;
     }
 
+    function expired() {
+      if (!owns(entry)) return;
+      const retirement: Idle = { kind: "idle" };
+      retire(retirement);
+      // An empty slot does not establish ownership. Only this exact
+      // retirement may notify or reopen after consumer cleanup.
+      if (!owns(retirement) || !visible()) return;
+      if (options.onExpired) options.onExpired();
+      else sync();
+    }
+
     function admitExpiry(expiresAt: number) {
-      if (current !== entry || disposed) return false;
+      if (!owns(entry)) return false;
       if (!visible() || !Number.isFinite(now()) || !Number.isFinite(expiresAt)) {
         hide();
         return false;
       }
       limit = Math.min(limit, expiresAt);
       cancelExpiry?.();
-      cancelExpiry = scheduleCustomerEvidenceExpiry(now, limit, () => {
-        if (current === entry) {
-          hide();
-          if (current || disposed || !visible()) return;
-          // A consumer that requires explicit refresh may report retirement
-          // instead of automatically opening another owner read.
-          if (options.onExpired) options.onExpired();
-          else sync();
-        }
-      });
+      cancelExpiry = scheduleCustomerEvidenceExpiry(now, limit, expired);
       return isCurrent();
     }
 
     try {
       cleanup = start({ admitExpiry, isCurrent });
     } catch (error) {
-      if (current === entry) hide();
+      if (owns(entry)) hide();
       throw error;
     }
-    if (current !== entry) cleanup();
+    if (!owns(entry)) cleanup();
   }
 
   function isTimeValid(expiresAt?: number) {
     const instant = now();
-    return !disposed && visible() && Number.isFinite(instant) &&
+    return state.kind !== "closed" && visible() && Number.isFinite(instant) &&
       (expiresAt === undefined || (Number.isFinite(expiresAt) && instant < expiresAt));
   }
 
@@ -87,6 +103,6 @@ export function createPrivatePresentationScope(
     isTimeValid,
     sync,
     hide,
-    dispose() { disposed = true; hide(); },
+    dispose() { retire({ kind: "closed" }); },
   };
 }

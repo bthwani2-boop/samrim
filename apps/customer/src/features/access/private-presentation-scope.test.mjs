@@ -211,3 +211,90 @@ test("candidate time validation cannot renew or revive an admitted generation", 
     assert.equal(lifetime.isTimeValid(), false);
   } finally { lifetime.dispose(); }
 });
+
+test("a retired expiry cannot reopen a successor explicitly concealed during cleanup", t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000 });
+  t.mock.method(performance, "now", () => Date.now() - 1000);
+  const scopes = [];
+  const retired = [];
+  const lifetime = createPrivatePresentationScope(() => true, scope => {
+    const i = scopes.push(scope) - 1;
+    return () => {
+      retired.push(i);
+      if (i === 0) {
+        lifetime.sync();
+        lifetime.hide();
+      }
+    };
+  });
+  try {
+    lifetime.sync();
+    assert.equal(scopes[0].admitExpiry(1500), true);
+    t.mock.timers.tick(500);
+    assert.deepEqual(retired, [0, 1]);
+    assert.equal(scopes.length, 2);
+    assert.equal(scopes[1].isCurrent(), false);
+  } finally { lifetime.dispose(); }
+});
+
+
+test("a newer explicit hide suppresses the expired generation notification even without a replacement read", t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000 });
+  t.mock.method(performance, "now", () => Date.now() - 1000);
+  let scope, expired = 0, stops = 0;
+  const lifetime = createPrivatePresentationScope(() => true, entry => {
+    scope = entry;
+    return () => { stops++; lifetime.hide(); };
+  }, { onExpired: () => expired++ });
+  try {
+    lifetime.sync();
+    assert.equal(scope.admitExpiry(1500), true);
+    t.mock.timers.tick(500);
+    assert.equal(stops, 1);
+    assert.equal(expired, 0);
+    assert.equal(scope.isCurrent(), false);
+    lifetime.sync();
+    assert.equal(scope.isCurrent(), true);
+  } finally { lifetime.dispose(); }
+});
+
+test("disposal during expiry cleanup permanently retires admission and suppresses notification", t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000 });
+  t.mock.method(performance, "now", () => Date.now() - 1000);
+  const entries = [];
+  let expired = 0;
+  const lifetime = createPrivatePresentationScope(() => true, scope => {
+    entries.push(scope);
+    return () => { lifetime.dispose(); lifetime.sync(); };
+  }, { onExpired: () => expired++ });
+  lifetime.sync();
+  assert.equal(entries[0].admitExpiry(1500), true);
+  t.mock.timers.tick(500);
+  lifetime.hide();
+  lifetime.sync();
+  assert.equal(entries.length, 1);
+  assert.equal(expired, 0);
+  assert.equal(lifetime.isTimeValid(), false);
+});
+
+test("an entry retired during start releases its delayed cleanup exactly once", () => {
+  let starts = 0, stopped = 0;
+  let old;
+  const lifetime = createPrivatePresentationScope(() => true, scope => {
+    starts++;
+    if (starts === 1) {
+      old = scope;
+      lifetime.hide();
+      lifetime.sync();
+    }
+    return () => stopped++;
+  });
+  try {
+    lifetime.sync();
+    assert.equal(starts, 2);
+    assert.equal(stopped, 1);
+    assert.equal(old.isCurrent(), false);
+    assert.equal(old.admitExpiry(Date.now() + 10000), false);
+  } finally { lifetime.dispose(); }
+  assert.equal(stopped, 2);
+});
