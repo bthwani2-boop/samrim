@@ -3,7 +3,7 @@ import { customerOwnerConfiguration } from "../access/owner-configuration";
 import { createNativeCartDirectoryTransport } from "./cart-directory-operations.ts";
 
 
-export const { cartDirectoryConfigured, verifyCartDirectorySession, readVerifiedCartDirectory } = createNativeCartDirectoryTransport({
+export const { isCartDirectoryConfigured, verifyCartDirectorySession, readVerifiedCartDirectory } = createNativeCartDirectoryTransport({
   origin: customerOwnerConfiguration.nativeDshOrigin,
   readAdmission: readCustomerAdmission,
   withRead: withVerifiedNativeCustomerRead,

@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { customerBrowserOrigins } from "../access/browser-owner-configuration.ts";
 import { readNativeCustomerAdmission } from "../access/customer-owner-session.ts";
 import { createCartDirectoryTransport, createNativeCartDirectoryTransport } from "./cart-directory-operations.ts";
-import { readVerifiedCartDirectory, verifyCartDirectorySession } from "./cart-directory-transport.web.ts";
+import { isCartDirectoryConfigured, readVerifiedCartDirectory, verifyCartDirectorySession } from "./cart-directory-transport.web.ts";
 
 const actorId = "synthetic-customer";
 const familyId = "12345678-1234-4234-8234-123456789abc";
@@ -70,12 +70,12 @@ test("directory owner denial and foreign receipts cannot manufacture a successfu
 test("directory shared lifetime refuses expired initial evidence and late owner completion",async t=>{
   const session=principal(); let now=0, calls=0;
   t.mock.method(performance,"now",()=>now);
-  const transport=createCartDirectoryTransport((signal, actor, _family, _renew, now)=>readNativeCustomerAdmission(async()=>({enabled:true,session}),signal,actor,now),async()=>{
+  const transport=createCartDirectoryTransport(() => true, (signal, actor, _family, _renew, now)=>readNativeCustomerAdmission(async()=>({enabled:true,session}),signal,actor,now),async()=>{
     calls++; now=12001; return {value:page,expiresAt:Date.parse(session.sessionExpiresAt)};
   });
   await assert.rejects(transport.readVerifiedCartDirectory(signal()));
   assert.equal(calls,1);
-  const expired=createCartDirectoryTransport((signal,actor,_family,_renew,now)=>readNativeCustomerAdmission(async()=>({enabled:true,session:{...session,sessionExpiresAt:new Date(Date.now()-1000).toISOString()}}),signal,actor,now),async()=>assert.fail("expired admission dispatched"));
+  const expired=createCartDirectoryTransport(() => true, (signal,actor,_family,_renew,now)=>readNativeCustomerAdmission(async()=>({enabled:true,session:{...session,sessionExpiresAt:new Date(Date.now()-1000).toISOString()}}),signal,actor,now),async()=>assert.fail("expired admission dispatched"));
   await assert.rejects(expired.readVerifiedCartDirectory(signal()),{code:"UNAUTHORIZED"});
 });
 
@@ -86,10 +86,10 @@ test("native cart directory consumes only the selected origin and denies a missi
     withRead: async () => assert.fail("unconfigured owner acquired credentials"),
   };
   const unavailable = createNativeCartDirectoryTransport({ ...binding, origin: null });
-  assert.equal(unavailable.cartDirectoryConfigured, false);
+  assert.equal(unavailable.isCartDirectoryConfigured(), false);
   await assert.rejects(unavailable.readVerifiedCartDirectory(signal()), { code: "OWNER_UNAVAILABLE" });
   const selected = createNativeCartDirectoryTransport({ ...binding, origin: "http://127.0.0.1:3212" });
-  assert.equal(selected.cartDirectoryConfigured, true);
+  assert.equal(selected.isCartDirectoryConfigured(), true);
 });
 
 test("native directory rejects browser-family receipts before session publication or credential acquisition", async () => {
@@ -136,4 +136,20 @@ test("native directory shares the access owner's refusal and does not acquire an
   const configured = createNativeCartDirectoryTransport({ ...binding, origin: "http://127.0.0.1:3212" });
   await assert.rejects(configured.verifyCartDirectorySession(signal()), { code: "OWNER_UNAVAILABLE" });
   assert.equal(acquired, 1);
+});
+
+test("browser directory refuses an unconfigured DSH destination before acquiring Identity evidence", async t => {
+  const key = "EXPO_PUBLIC_BTHWANI_BROWSER_DSH_ORIGIN";
+  const original = process.env[key];
+  t.after(() => { if (original === undefined) delete process.env[key]; else process.env[key] = original; });
+  const location = Object.getOwnPropertyDescriptor(globalThis, "location");
+  Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: "http://customer.bthwani.localhost:8081" } });
+  t.after(() => { if (location) Object.defineProperty(globalThis, "location", location); else Reflect.deleteProperty(globalThis, "location"); });
+  const fetch = t.mock.method(globalThis, "fetch", async () => assert.fail("unconfigured directory acquired Identity evidence"));
+  for (const origin of ["", "http://foreign.invalid:3212", "http://dsh.bthwani.localhost:3212/path"]) {
+    process.env[key] = origin;
+    assert.equal(isCartDirectoryConfigured(), false);
+    await assert.rejects(readVerifiedCartDirectory(signal()), { code: "OWNER_UNAVAILABLE" });
+  }
+  assert.equal(fetch.mock.callCount(), 0);
 });

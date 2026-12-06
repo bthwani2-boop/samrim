@@ -7,7 +7,7 @@ import { useCallback, useRef, useState } from "react";
 import { AppState, Platform, Pressable, ScrollView, Text } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { type CancelEvidenceExpiry, scheduleCustomerEvidenceExpiry } from "../access/presentation-expiry";
-import { cartDirectoryConfigured, readVerifiedCartDirectory, verifyCartDirectorySession } from "../cart/cart-directory-transport";
+import { isCartDirectoryConfigured, readVerifiedCartDirectory, verifyCartDirectorySession } from "../cart/cart-directory-transport";
 import MultiStoreComposition from "./multi-store-composition";
 
 type Context = { after: string | undefined; actor: string | undefined; familyId: string | undefined };
@@ -171,7 +171,7 @@ export default function MultiStoreCheckoutScreen() {
   }, [conceal, publish, stop, now]);
 
   const resume = useCallback(() => {
-    if (cartDirectoryConfigured && focused.current && foreground.current() && !active.current) load();
+    if (isCartDirectoryConfigured() && focused.current && foreground.current() && !active.current) load();
   }, [load]);
 
   useFocusEffect(useCallback(() => bindRouteForeground(Platform.OS, AppState, isForeground => {
@@ -214,7 +214,7 @@ export default function MultiStoreCheckoutScreen() {
       <ScrollView contentContainerStyle={{ gap: 16, padding: 20, maxWidth: 720, width: "100%", alignSelf: "center" }}>
         <Text accessibilityRole="header" style={{ color: theme.color, fontSize: 26, fontWeight: "700" }}>سلال التسوق المحفوظة</Text>
         <Text style={{ color: theme.colorSecondary }}>راجع سلة كل متجر على حدة.</Text>
-        {!cartDirectoryConfigured ? (
+        {!isCartDirectoryConfigured() ? (
           <Text testID="cart-directory-device-unavailable" accessibilityRole="alert" style={{ color: theme.color }}>
             عرض السلال المحفوظة غير متاح في إعداد هذا التطبيق على الجهاز الحالي.
           </Text>

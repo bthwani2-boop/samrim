@@ -1,12 +1,11 @@
-import { createBrowserCustomerCommerce, DshPublicError } from "@bthwani/dsh";
+import { browserDshOriginAdmitted, createBrowserCustomerCommerce, DshPublicError } from "@bthwani/dsh";
 import { isIdentitySessionContextLost } from "@bthwani/identity";
 import { customerBrowserOrigins } from "../access/browser-owner-configuration.ts";
 import { readCustomerBrowserAdmission } from "../access/customer-session-transport.web.ts";
 import { createCartDirectoryTransport } from "./cart-directory-operations.ts";
 
-export const cartDirectoryConfigured = true;
-
-export const { verifyCartDirectorySession, readVerifiedCartDirectory } = createCartDirectoryTransport(
+export const { isCartDirectoryConfigured, verifyCartDirectorySession, readVerifiedCartDirectory } = createCartDirectoryTransport(
+  () => browserDshOriginAdmitted(customerBrowserOrigins().dsh),
   readCustomerBrowserAdmission,
   async (before, after, signal, ensureCurrent) => {
     ensureCurrent();

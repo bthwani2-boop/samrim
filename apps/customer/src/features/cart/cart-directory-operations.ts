@@ -30,7 +30,7 @@ async function withinRead<T extends { expiresAt: number }>(caller: AbortSignal, 
 
 // Directory owns only its read and poll lifetime. Both platform bindings
 // consume the original Customer access admission, on this operation's clock.
-export function createCartDirectoryTransport(admit: Admit, exchange: Exchange) {
+export function createCartDirectoryTransport(configured: () => boolean, admit: Admit, exchange: Exchange) {
   async function verifyCartDirectorySession(signal: AbortSignal, actor?: string, familyId?: string) {
     const receipt = await withinRead(signal, sessionPollTimeoutMs, async (current, check, now) => {
       check();
@@ -44,6 +44,7 @@ export function createCartDirectoryTransport(admit: Admit, exchange: Exchange) {
   function readVerifiedCartDirectory(caller: AbortSignal, after?: string, actor?: string, familyId?: string): Promise<DirectoryResult> {
     return withinRead(caller, directoryReadTimeoutMs, async (signal, check, now) => {
       if (after !== undefined && !isPublicId(after)) throw new DshPublicError(400, "INVALID_REQUEST");
+      if (!configured()) throw unavailable();
       check();
       const before = await admit(signal, actor, familyId, true, now);
       const ensureCurrent = () => {
@@ -57,14 +58,13 @@ export function createCartDirectoryTransport(admit: Admit, exchange: Exchange) {
       return { value: result.value, expiresAt: Math.min(before.expiresAt, result.expiresAt), ...(before.session.familyId ? { familyId: before.session.familyId } : {}) };
     });
   }
-  return { verifyCartDirectorySession, readVerifiedCartDirectory };
+  return { isCartDirectoryConfigured: configured, verifyCartDirectorySession, readVerifiedCartDirectory };
 }
 
 export function createNativeCartDirectoryTransport(binding: NativeOwnerDependencies) {
   const { origin, readAdmission, withRead } = binding;
-  const transport = createCartDirectoryTransport(async (signal, actor, familyId, reading, now) => {
+  return createCartDirectoryTransport(() => origin !== null, async (signal, actor, familyId, _reading, now) => {
     if (familyId !== undefined) throw denied();
-    if (reading && origin === null) throw unavailable();
     return readNativeCustomerAdmission(readAdmission, signal, actor, now);
   }, async (before, after, signal, ensureCurrent) => {
     if (origin === null) throw unavailable();
@@ -77,5 +77,4 @@ export function createNativeCartDirectoryTransport(binding: NativeOwnerDependenc
     if (result.kind !== "ready") throw unavailable();
     return { value: result.value, expiresAt: result.expiresAt };
   });
-  return { ...transport, cartDirectoryConfigured: origin !== null };
 }
