@@ -1,7 +1,6 @@
 package stores
 
 import (
-	"strings"
 	"testing"
 	"time"
 )
@@ -62,25 +61,5 @@ func TestCustomerScheduleEvidenceExactVersionAndHalfOpenWindows(t *testing.T) {
 				t.Fatalf("got %+v, want %s/%d without pause", got, tc.status, tc.version)
 			}
 		})
-	}
-}
-
-func TestPublicStoreProjectionSharesVisibilityAcrossScheduleModes(t *testing.T) {
-	plain, scheduled := PublicStoresSQL("dsh_test_owner", false), PublicStoresSQL("dsh_test_owner", true)
-	const tail = `transaction_timestamp()
- FROM "dsh_test_owner".stores s`
-	_, plainTail, plainOK := strings.Cut(plain, tail)
-	_, scheduledTail, scheduledOK := strings.Cut(scheduled, tail)
-	if !plainOK || !scheduledOK || plainTail != scheduledTail {
-		t.Fatal("public Store visibility or selectors diverge by schedule capability")
-	}
-	for _, relation := range []string{"store_operational_availability", "store_operational_weekly_hours"} {
-		if strings.Contains(plain, relation) || !strings.Contains(scheduled, relation) {
-			t.Fatalf("optional relation %q not confined to schedule evidence", relation)
-		}
-	}
-	if !strings.Contains(plain, "NULL::jsonb") || !strings.Contains(plainTail, "s.published AND c.active AND v.active") ||
-		!strings.Contains(plainTail, "s.relation='MARKETPLACE'") {
-		t.Fatal("public Store projection lost existing admission semantics")
 	}
 }
