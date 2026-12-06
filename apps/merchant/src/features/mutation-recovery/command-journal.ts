@@ -22,10 +22,13 @@ export type MerchantCommandJournal<T> = Readonly<{
   replace: (next: T | null, signal?: AbortSignal) => Promise<void>;
 }>;
 
-/** The one Merchant storage-generation protocol. Native exclusion owns the
- * slot until the actual work ends. Each domain supplies its record parser and
- * decides what owner outcome permits a transition; storage proves no effect.
- * A failed, overlapping or retired visit cannot write again. */
+type VisitState = { kind: "open" } | { kind: "failed"; error: unknown } | { kind: "retired" };
+
+/** One storage-generation owner. A visit cannot report success after a
+ * failed transition, even when its callback handles that failure. Hold the
+ * native exclusion until every admitted storage effect actually settles.
+ * Domain owners alone decide which business outcomes authorize retirement.
+ */
 export async function withMerchantCommandJournal<T, R>(
   port: MerchantCommandJournalPort, key: string, parse: (raw: string | null) => T | null,
   action: (journal: MerchantCommandJournal<T>) => Promise<R>, prefix = "RECOVERY",
@@ -34,31 +37,40 @@ export async function withMerchantCommandJournal<T, R>(
   return port.lock(key, async () => {
     let raw = await port.read(key);
     let attempt = parse(raw);
-    let active = true;
-    let poisoned = false;
+    let state: VisitState = { kind: "open" };
     let pending: Promise<void> | null = null;
-    const check = (signal?: AbortSignal) => {
-      if (!active || poisoned) throw changed();
+    function fail(error: unknown) {
+      if (state.kind === "open") state = { kind: "failed", error };
+    }
+    function check(signal?: AbortSignal) {
+      if (state.kind !== "open") throw changed();
       signal?.throwIfAborted();
-    };
-    const confirm = async (signal?: AbortSignal) => {
+    }
+    async function confirm(signal?: AbortSignal) {
       check(signal);
       const observed = await port.read(key);
       check(signal);
       if (observed !== raw) throw changed();
-    };
+    }
     function transition(signal: AbortSignal | undefined, operation: () => Promise<void>): Promise<void> {
-      if (!active || poisoned || pending !== null) {
-        poisoned = true;
-        return Promise.reject(changed());
+      if (state.kind !== "open" || pending !== null) {
+        const error = changed();
+        fail(error);
+        return Promise.reject(error);
       }
-      const work = (async () => {
-        try { check(signal); await operation(); }
-        catch (error) { poisoned = true; throw error; }
-      })();
+      // Assign the in-flight generation before invoking any storage code,
+      // including synchronously re-entrant implementations of the port.
+      const work = Promise.resolve().then(async () => {
+        try {
+          check(signal);
+          await operation();
+        } catch (error) {
+          fail(error);
+          throw error;
+        }
+      });
       const tracked = work.finally(() => { pending = null; });
       pending = tracked;
-      // The enclosing lock also observes unawaited work before release.
       void tracked.catch(() => undefined);
       return tracked;
     }
@@ -82,12 +94,15 @@ export async function withMerchantCommandJournal<T, R>(
     });
     try {
       const result = await action(journal);
+      // TypeScript cannot track state changes through the async closures.
+      const completed = (): VisitState => state;
+      const outcome = completed();
       if (pending !== null) throw changed();
+      if (outcome.kind === "failed") throw outcome.error;
+      if (outcome.kind !== "open") throw changed();
       return result;
     } finally {
-      active = false;
-      // A callback that accidentally returns early cannot release the actual
-      // lock ahead of a possibly durable write. Do not retry unknown effects.
+      state = { kind: "retired" };
       if (pending !== null) await (pending as Promise<void>).catch(() => undefined);
     }
   });

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { withMerchantCommandJournal } from "./command-journal.ts";
 import { withNativeMerchantCommand } from "./native-command-exclusion.ts";
 
 const deferred = () => Promise.withResolvers();
@@ -53,4 +54,134 @@ test("native Merchant exclusion rejects unsupported and browser platforms", asyn
   for (const platform of ["unknown", "web"]) {
     await assert.rejects(withNativeMerchantCommand(platform, "fixture", async () => assert.fail("unexpected action")), /MUTATION_RECOVERY_LOCK_UNAVAILABLE/);
   }
+});
+
+test("command journal requires durable readback and never removes a successor", async () => {
+  const attempt = { runId: "fixture-run-001", fingerprint: "a".repeat(64) };
+  let raw = null, suppress = true, dispatched = 0;
+  const port = {
+    read: async () => raw,
+    write: async (_key, next) => { if (!suppress) raw = next; },
+    lock: async (_key, action) => action(),
+  };
+  const run = action => withMerchantCommandJournal(port, "original-key", parseAttempt, action);
+  await assert.rejects(run(async journal => {
+    await journal.replace(attempt);
+    dispatched++;
+  }), /RECOVERY_UNCONFIRMED/);
+  assert.equal(dispatched, 0);
+  suppress = false;
+  await run(async journal => { await journal.replace(attempt); await journal.confirm(); dispatched++; });
+  assert.equal(dispatched, 1);
+  suppress = true;
+  await assert.rejects(run(async journal => journal.replace(null)), /RECOVERY_UNCONFIRMED/);
+  assert.deepEqual(parseAttempt(raw), attempt);
+  const successor = { ...attempt, runId: "fixture-run-002" };
+  await assert.rejects(run(async journal => { raw = JSON.stringify(successor); await journal.replace(null); }), /RECOVERY_CHANGED/);
+  assert.deepEqual(parseAttempt(raw), successor);
+  suppress = false;
+  await run(async journal => journal.replace(null));
+  assert.equal(raw, null);
+});
+
+test("a retired command journal cannot confirm or mutate an unchanged retained generation", async () => {
+  const original={runId:"fixture-run-001",fingerprint:"a".repeat(64)};
+  const replacement={...original,runId:"fixture-run-002"};
+  let raw=JSON.stringify(original),writes=0,old;
+  const port={read:async()=>raw,write:async(_key,next)=>{writes++;raw=next;},lock:async(_key,action)=>action()};
+  await withMerchantCommandJournal(port,"scope",parseAttempt,async j=>{old=j;});
+  await assert.rejects(old.confirm(),/RECOVERY_CHANGED/);
+  await assert.rejects(old.replace(replacement),/RECOVERY_CHANGED/);
+  assert.equal(writes,0);
+  assert.deepEqual(parseAttempt(raw),original);
+});
+
+test("an unknown command storage transition poisons the visit instead of permitting a second write", async () => {
+  const attempt={runId:"fixture-run-001",fingerprint:"a".repeat(64)};
+  let raw=null,writes=0;
+  const port={read:async()=>raw,write:async(_key,next)=>{writes++;if(writes>1)raw=next;},lock:async(_key,action)=>action()};
+  await assert.rejects(withMerchantCommandJournal(port,"scope",parseAttempt,async journal=>{
+    await assert.rejects(journal.replace(attempt),/RECOVERY_UNCONFIRMED/);
+    await assert.rejects(journal.replace(attempt),/RECOVERY_CHANGED/);
+    return "claimed";
+  }),/RECOVERY_UNCONFIRMED/);
+  assert.equal(raw,null);
+  assert.equal(writes,1);
+});
+
+test("command exclusion is retained until an unawaited storage effect actually finishes",async()=>{
+  const attempt={runId:"fixture-run-001",fingerprint:"a".repeat(64)};
+  let raw=null,tail=Promise.resolve(),work;
+  const entered=Promise.withResolvers(),release=Promise.withResolvers();
+  const port={read:async()=>raw,write:async(_key,next)=>{entered.resolve();await release.promise;raw=next;},
+    lock:(_key,action)=>{const next=tail.then(action);tail=next.then(()=>undefined,()=>undefined);return next;}};
+  const first=withMerchantCommandJournal(port,"scope",parseAttempt,async journal=>{
+    work=journal.replace(attempt);void work.catch(()=>undefined);await entered.promise;
+  });
+  const result=first.then(()=> "returned",()=> "rejected");
+  await entered.promise;
+  const next=withMerchantCommandJournal(port,"scope",parseAttempt,async journal=>journal.attempt);
+  try{
+    assert.equal(await Promise.race([next,new Promise(resolve=>setImmediate(()=>resolve("locked")))]),"locked");
+    assert.equal(await Promise.race([result,new Promise(resolve=>setImmediate(()=>resolve("held")))]),"held");
+  }finally{release.resolve();}
+  assert.equal(await result,"rejected");
+  await work.catch(()=>undefined);
+  assert.deepEqual(await next,attempt);
+});
+
+
+const parseAttempt = raw => raw === null ? null : Object.freeze(JSON.parse(raw));
+
+test("a swallowed readback, cancellation or storage failure cannot become a successful claim", async () => {
+  const attempt = { runId: "fixture-run-001", fingerprint: "a".repeat(64) };
+  for (const mode of ["lost", "throw", "cancel", "generation"]) {
+    let raw = null, writes = 0;
+    const controller = new AbortController();
+    const failure = Error("storage refused");
+    const port = {
+      read: async () => raw,
+      write: async (_key, next) => {
+        writes++;
+        if (mode === "throw") throw failure;
+        if (mode === "cancel") { raw = next; controller.abort(); }
+      },
+      lock: async (_key, action) => action(),
+    };
+    const operation = withMerchantCommandJournal(port, "scope", parseAttempt, async journal => {
+      if (mode === "generation") raw = JSON.stringify({ ...attempt, runId: "successor" });
+      try { await journal.replace(attempt, controller.signal); } catch {}
+      return "claimed";
+    });
+    await assert.rejects(operation, mode === "throw" ? error => error === failure :
+      mode === "cancel" ? { name: "AbortError" } : mode === "generation" ? /RECOVERY_CHANGED/ : /RECOVERY_UNCONFIRMED/);
+    assert.equal(writes, mode === "generation" ? 0 : 1);
+    assert.equal(raw, mode === "cancel" ? JSON.stringify(attempt) :
+      mode === "generation" ? JSON.stringify({ ...attempt, runId: "successor" }) : null);
+  }
+});
+
+test("a re-entrant storage callback cannot admit a second transition before the in-flight claim", async () => {
+  const attempt = { runId: "fixture-run-001", fingerprint: "a".repeat(64) };
+  let journal, raw = null, writes = 0, reentered = false, inner;
+  const port = {
+    read: async () => {
+      if (journal && !reentered) {
+        reentered = true;
+        inner = journal.replace({ ...attempt, runId: "second" });
+        void inner.catch(() => undefined);
+      }
+      return raw;
+    },
+    write: async (_key, next) => { writes++; raw = next; },
+    lock: async (_key, action) => action(),
+  };
+  await assert.rejects(withMerchantCommandJournal(port, "scope", parseAttempt, async owner => {
+    journal = owner;
+    await assert.rejects(owner.replace(attempt), /RECOVERY_CHANGED/);
+    return "claimed";
+  }), /RECOVERY_CHANGED/);
+  await assert.rejects(inner, /RECOVERY_CHANGED/);
+  assert.equal(writes, 0);
+  assert.equal(raw, null);
 });
