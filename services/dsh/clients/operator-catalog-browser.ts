@@ -1,9 +1,9 @@
 import type { BrowserIdentitySession } from "@bthwani/identity";
 import { DshPublicError, isPublicId } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
-import { parseCatalogVerticalPage, parseCatalogVerticalReceipt, prepareCatalogVerticalChange, type CatalogVerticalChange } from "./operator-catalog-verticals.ts";
-import { parseCatalogCategoryPage, parseCatalogCategoryReceipt, prepareCatalogCategoryChange, type CatalogCategoryChange } from "./operator-catalog-categories.ts";
-import { parseSharedCatalogProductPage, parseSharedCatalogDraftReceipt, prepareSharedCatalogDraftChange, type SharedCatalogDraftChange } from "./operator-shared-catalog.ts";
+import { type CatalogCategoryChange, parseCatalogCategoryPage, parseCatalogCategoryReceipt, prepareCatalogCategoryChange } from "./operator-catalog-categories.ts";
+import { type CatalogVerticalChange, parseCatalogVerticalPage, parseCatalogVerticalReceipt, prepareCatalogVerticalChange } from "./operator-catalog-verticals.ts";
+import { parseSharedCatalogDraftReceipt, parseSharedCatalogProductPage, prepareSharedCatalogDraftChange, type SharedCatalogDraftChange } from "./operator-shared-catalog.ts";
 import { createBrowserDshAccess } from "./private-owner-request.ts";
 
 function invalid(): never {

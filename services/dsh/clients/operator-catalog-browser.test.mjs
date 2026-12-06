@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createBrowserOperatorCatalog } from "./index.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
+import { createBrowserOperatorCatalog } from "./index.ts";
 
 test("Operator catalog admits all six exact direct owner operations and rejects stale or revoked authority", async t => {
   const identity = "http://identity.bthwani.localhost:3211";
