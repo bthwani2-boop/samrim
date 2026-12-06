@@ -45,7 +45,7 @@ Pre-commit checks the actual commit index, including Git's alternate index for p
 
 ## Applications and design
 
-The [repository structure](REPOSITORY-STRUCTURE.md) owns renderer and application placement. The design system owns brand/semantic colors; Expo uses Tamagui and Operator uses Ant Design. Customer/Merchant/Captain use the same app source for native Android/iOS and the Expo Web SSR renderer; Captain Web is development-only and protected Captain admission remains native until browser-session integration is verified. Operator uses Next.js Web. The Expo apps intentionally omit type: module for the CommonJS SSR renderer. Expo localization and Web document boundaries own Arabic RTL.
+The [repository structure](REPOSITORY-STRUCTURE.md) owns renderer and application placement. The design system owns brand/semantic colors; Expo uses Tamagui and Operator uses Ant Design. Customer/Merchant/Captain share their native Android/iOS application source with Expo Web. Customer retains Expo server output for public discovery; Merchant retains it pending its client-only transition. Captain uses native Expo single-page output (CSR), with the Arabic document in its native public/index.html template and route-owned client titles. Captain Web remains development-only and protected Captain admission remains native until browser-session integration is verified. Operator retains Next.js Web. Expo packages preserve their registered CommonJS semantics. Expo localization and Web document boundaries own Arabic RTL.
 
     pnpm check:design
     pnpm check:apps:source

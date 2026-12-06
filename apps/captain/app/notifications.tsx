@@ -6,7 +6,6 @@ import { NotificationInboxPanel } from "@bthwani/tamagui-config/notification-inb
 import { createNotificationInbox, emptyNotificationInbox, type InboxState } from "@bthwani/tamagui-config/notification-inbox-state";
 import { DeviceNotificationSettings } from "@bthwani/tamagui-config/notification-settings";
 import { Link, useFocusEffect } from "expo-router";
-import type { Metadata } from "expo-router/server";
 import { useCallback, useRef, useState } from "react";
 import { AppState, Platform, ScrollView, Text } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
@@ -15,10 +14,6 @@ import CaptainProtectedRoute, { useCaptainWorkspace } from "../src/features/acce
 import { acknowledgeCaptainNotification, readCaptainNotifications } from "../src/features/notifications/inbox-transport";
 
 const pageTitle = "بثواني — إشعارات الكابتن";
-
-export function generateMetadata(): Metadata {
-  return { title: pageTitle };
-}
 
 const titles: Record<NotificationKind, string> = {
   CAPTAIN_STANDING_APPROVED: "تم اعتماد طلب الكابتن",

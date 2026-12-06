@@ -5,6 +5,7 @@ import { extname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse } from "@babel/parser";
 import babelTraverse from "@babel/traverse";
+import { parse as parseHtml } from "parse5";
 import { readVerifiedFile, samePath } from "../security/verify-secrets.mjs";
 
 const traverse = babelTraverse.default;
@@ -12,8 +13,12 @@ const checkoutRoot = resolve(fileURLToPath(new URL("../..", import.meta.url)));
 const apps = ["customer", "merchant", "captain"];
 const documentOwner = "packages/tamagui-config/src/web-document.tsx";
 const documentModule = "@bthwani/tamagui-config/web-document";
-const documentEntrypoints = new Set(apps.map(app => "apps/" + app + "/app/+html.tsx"));
-const documents = new Set([...documentEntrypoints, documentOwner]);
+// Expo's single-page output uses the native public/index.html template,
+// while server output uses the framework's +html document projection.
+const spaDocument = "apps/captain/public/index.html";
+const retiredCaptainDocument = "apps/captain/app/+html.tsx";
+const documentEntrypoints = new Set(["customer", "merchant"].map(app => "apps/" + app + "/app/+html.tsx"));
+const documents = new Set([...documentEntrypoints, documentOwner, spaDocument]);
 const extensions = new Set([".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts"]);
 const generated = new Set(["node_modules", ".git", ".expo", ".next", ".nx"]);
 const mutationNames = new Set(["forceRTL", "allowRTL", "swapLeftAndRightInRTL"]);
@@ -331,6 +336,7 @@ function isExpoDocumentSpread(attribute, tag) {
 
 export function sourceViolations(source, filename) {
   const file = filename.replaceAll("\\", "/");
+  if (file === retiredCaptainDocument) return [file + ": retired Expo server document must remain absent"];
   const issues = [];
   const issue = (node, label) => issues.push(file + ":" + (node?.loc?.start?.line ?? 1) + " " + label);
   let tree;
@@ -390,6 +396,24 @@ export function sourceViolations(source, filename) {
     issue(error.node, "authored source lexical analysis failed");
   }
   return [...new Set(issues)];
+}
+
+// This is source-only admission of the native SPA document, not a renderer.
+function spaDocumentViolations(source) {
+  const errors = [];
+  const document = parseHtml(source, { sourceCodeLocationInfo: true, onParseError: error => errors.push(error.code) });
+  const html = document.childNodes.find(node => node.tagName === "html");
+  const body = html?.childNodes.find(node => node.tagName === "body");
+  const attr = (node, name) => node?.attrs?.find(item => item.name === name)?.value;
+  const root = body?.childNodes.filter(node => node.tagName === "div" && attr(node, "id") === "root");
+  if (errors.length || !html?.sourceCodeLocation?.startTag || !body?.sourceCodeLocation?.startTag ||
+      attr(html, "lang") !== "ar" || attr(html, "dir") !== "rtl" ||
+      attr(body, "lang") !== undefined || attr(body, "dir") !== undefined ||
+      attr(html, "style") !== undefined || attr(body, "style") !== undefined ||
+      root?.length !== 1 || root[0].childNodes.length !== 0) {
+    return [spaDocument + ": native SPA must provide one explicit Arabic RTL document and empty Expo root"];
+  }
+  return [];
 }
 
 export function verifyRtl(checkout = checkoutRoot) {
@@ -479,6 +503,15 @@ export function verifyRtl(checkout = checkoutRoot) {
         if (directory(folder, dir === "src")) scan(folder);
       }
     }
+  }
+  const spa = join(root, spaDocument);
+  if (directory(join(root, "apps", "captain", "public"))) {
+    const entry = inspect(spa);
+    if (entry?.isFile()) {
+      seenDocuments.add(spaDocument);
+      filesChecked++;
+      read(spa, spaDocumentViolations);
+    } else if (entry) issues.push(spaDocument + ": expected native SPA document file");
   }
   const manifest = join(root, "packages", "tamagui-config", "package.json");
   const manifestEntry = inspect(manifest);

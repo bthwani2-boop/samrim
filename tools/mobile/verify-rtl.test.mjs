@@ -10,6 +10,8 @@ import { sourceViolations, verifyRtl } from "./verify-rtl.mjs";
 const screen = "apps/customer/app/index.tsx";
 const document = "packages/tamagui-config/src/web-document.tsx";
 const entrypoint = 'export { default } from "@bthwani/tamagui-config/web-document";';
+const spa = "apps/captain/public/index.html";
+const spaTemplate = '<!doctype html><html lang="ar" dir="rtl"><head><title>Captain</title></head><body><div id="root"></div></body></html>';
 const rootDocument = 'export default function Document(){return <html lang="ar" dir="rtl"><body /></html>;}';
 
 function rejected(source, file = screen) {
@@ -79,7 +81,8 @@ test("only the actual exported Arabic document root owns explicit direction", ()
   ]) rejected(source, document);
   rejected(rootDocument, "apps/customer/src/features/copied/app/+html.tsx");
   rejected(rootDocument, "apps/captain/app/+html.tsx");
-  for (const app of ["customer", "merchant", "captain"]) {
+  rejected(entrypoint, "apps/captain/app/+html.tsx");
+  for (const app of ["customer", "merchant"]) {
     const entry = "apps/" + app + "/app/+html.tsx";
     assert.deepEqual(sourceViolations(entrypoint, entry), []);
     rejected(rootDocument, entry);
@@ -139,7 +142,8 @@ function fixture(t) {
     return target;
   };
   for (const app of ["customer", "merchant", "captain"]) mkdirSync(join(root,"apps",app,"app"), { recursive: true });
-  for (const app of ["customer", "merchant", "captain"]) put("apps/"+app+"/app/+html.tsx", entrypoint);
+  for (const app of ["customer", "merchant"]) put("apps/"+app+"/app/+html.tsx", entrypoint);
+  put(spa, spaTemplate);
   for (const pkg of ["design-system","tamagui-config"]) mkdirSync(join(root,"packages",pkg,"src"), { recursive: true });
   for (const owner of ["identity","dsh","wlt"]) mkdirSync(join(root,"services",owner,"clients"), { recursive: true });
   put(document, rootDocument);
@@ -205,6 +209,28 @@ test("the document export cannot be redirected or lose its implementation", t =>
   assert.ok(issues.some(issue=>issue.includes(document)));
 });
 
+test("Captain native SPA retains Arabic RTL and rejects retired server documents", t => {
+  const {root,put}=fixture(t);
+  assert.deepEqual(verifyRtl(root).issues, []);
+  for (const value of [
+    spaTemplate.replace(' dir="rtl"', ''),
+    spaTemplate.replace('lang="ar"', 'lang="en"'),
+    spaTemplate.replace('<body>', '<body dir="ltr">'),
+    spaTemplate.replace('dir="rtl"', 'dir="rtl" dir="ltr"'),
+    spaTemplate.replace('<div id="root"></div>', '<div id="root">preloaded</div>'),
+    spaTemplate.replace('<div id="root"></div>', ''),
+  ]) {
+    put(spa,value);
+    assert.ok(verifyRtl(root).issues.some(issue=>issue.includes(spa)),value);
+  }
+  put(spa,spaTemplate);
+  put("apps/captain/app/+html.tsx",entrypoint);
+  assert.ok(verifyRtl(root).issues.some(issue=>issue.includes("retired Expo server document")));
+  rmSync(join(root,"apps/captain/app/+html.tsx"));
+  rmSync(join(root,spa));
+  assert.ok(verifyRtl(root).issues.some(issue=>issue.includes(spa)));
+});
+
 test("missing canonical documents and linked source entries fail closed", t => {
   const {root,put}=fixture(t);
   rmSync(join(root,"apps/customer/app/+html.tsx"));
@@ -262,10 +288,11 @@ test("source inventory rejects wrong roots, generated trees and invalid bytes", 
   put("apps/customer/src/notes.txt", 'I18nManager.forceRTL(true);');
   put("apps/merchant/src", "not a directory");
   rmSync(join(root,"apps/captain/app"),{recursive:true});
+  rmSync(join(root,spa));
   rmSync(join(root,"packages/design-system"),{recursive:true});
   const {issues}=verifyRtl(root);
-  for(const expected of ["malformed.ts", ".expo", "apps/merchant/src", "apps/captain/app", "apps/captain/app/+html.tsx", "packages/design-system"]) assert.ok(issues.some(issue=>issue.includes(expected)),expected);
-  assert.equal(issues.length,6);
+  for(const expected of ["malformed.ts", ".expo", "apps/merchant/src", "apps/captain/app", spa, "packages/design-system"]) assert.ok(issues.some(issue=>issue.includes(expected)),expected);
+  assert.equal(issues.length,7);
   assert.ok(verifyRtl(join(root,"missing")).issues.length);
   assert.ok(verifyRtl(join(root,"apps/merchant/src")).issues.length);
 });

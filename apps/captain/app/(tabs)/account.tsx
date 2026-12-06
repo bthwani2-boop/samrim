@@ -1,16 +1,11 @@
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import AppearancePreferences from "@bthwani/tamagui-config/appearance-preferences";
 import { WebDocumentTitle } from "@bthwani/tamagui-config/navigation";
-import type { Metadata } from "expo-router/server";
 import { Pressable, ScrollView, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useCaptainWorkspace } from "../../src/features/access/protected-route";
 
 const pageTitle = "بثواني — حساب الكابتن";
-
-export function generateMetadata(): Metadata {
-  return { title: pageTitle };
-}
 
 export default function CaptainAccountRoute() {
   const { theme } = useMobileAppearance();

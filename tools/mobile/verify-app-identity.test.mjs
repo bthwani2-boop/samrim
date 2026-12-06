@@ -228,7 +228,7 @@ function resolvedFixture(name) {
     updates: { url: "https://u.expo.dev/" + manifest.projectId }, runtimeVersion: { policy: "appVersion" },
     platforms: ["ios", "android", "web"],
     icon: "./assets/icon.png",
-    web: { bundler: "metro", output: "server", favicon: "./assets/icon.png" },
+    web: { bundler: "metro", output: name === "captain" ? "single" : "server", favicon: "./assets/icon.png" },
     plugins: [["expo-localization", { supportedLocales: { ios: ["ar"], android: ["ar"] },
       forcesRTL: true, allowDynamicLocaleChangesAndroid: false }]],
   } };
@@ -253,10 +253,10 @@ test("resolved identity rejects contract drift and malformed configuration", () 
     [c => { c.runtimeVersion = { policy: "nativeVersion" }; }, /runtime policy drift/],
     [c => { c.platforms = null; }, /unapproved presentation platform/],
     [c => { c.platforms = ["ios", "android", "android"]; }, /unapproved presentation platform/],
-    [c => { c.web = null; }, /approved server renderer/],
-    [c => { c.web.output = "static"; }, /approved server renderer/],
-    [c => { c.web.bundler = "webpack"; }, /approved server renderer/],
-    [c => { c.web.extra = true; }, /approved server renderer/],
+    [c => { c.web = null; }, /approved renderer/],
+    [c => { c.web.output = "static"; }, /approved renderer/],
+    [c => { c.web.bundler = "webpack"; }, /approved renderer/],
+    [c => { c.web.extra = true; }, /approved renderer/],
     [c => { delete c.web.favicon; }, /registered app icon/],
     [c => { c.web.favicon = "./assets/other.png"; }, /registered app icon/],
     [c => { c.icon = "./assets/other.png"; c.web.favicon = c.icon; }, /registered app icon/],
@@ -275,8 +275,8 @@ test("resolved identity rejects contract drift and malformed configuration", () 
     assert.match(resolvedConfigIssues("customer", manifest, value).join("; "), expected);
   }
   const captain = resolvedFixture("captain");
-  captain.config.web = { output: "server" };
-  assert.match(resolvedConfigIssues("captain", captain.manifest, captain.config).join("; "), /approved server renderer/);
+  captain.config.web = { ...captain.config.web, output: "server" };
+  assert.match(resolvedConfigIssues("captain", captain.manifest, captain.config).join("; "), /approved renderer/);
 });
 test("EAS profile validation rejects malformed and unapproved build overrides", () => {
   const config = JSON.parse(readFileSync(join(root, "apps/customer/eas.json"), "utf8"));
