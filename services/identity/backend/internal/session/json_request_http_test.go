@@ -380,3 +380,47 @@ func TestIdentityJSONNativeHTTPRepresentation(t *testing.T) {
 		})
 	}
 }
+
+func TestIdentityNativeRouteAliasesBeforeAuthority(t *testing.T) {
+	for _, tc := range []struct {
+		name, method, path string
+		handler            http.Handler
+	}{
+		{"current", "GET", "/v1/sessions/current", NewHandler(nil)},
+		{"logout", "DELETE", "/v1/sessions/current", NewHandler(nil)},
+		{"merchant role", "POST", "/v1/actors/me/merchant-role", NewHandler(nil)},
+		{"merchant session", "POST", "/v1/actors/me/merchant-session", NewHandler(nil)},
+		{"permission self", "GET", "/v1/operators/me/permissions/operations", NewHandler(nil)},
+		{"captain", "POST", CaptainAdmitPath, NewCaptainHandler(nil)},
+		{"captain reentry", "POST", CaptainReentryPath, NewCaptainHandler(nil)},
+		{"persistent", "DELETE", PersistentRefreshPath, NewPersistentSessionHandler(nil)},
+		{"passkey options", "POST", OperatorPasskeyOptionsPath, NewOperatorPasskeyHandler(nil)},
+		{"passkey finish", "POST", OperatorPasskeyFinishPath, NewOperatorPasskeyHandler(nil)},
+		{"bootstrap options", "POST", OperatorInitialRegistrationOptionsPath, NewOperatorInitialRegistrationHandler(nil)},
+		{"bootstrap finish", "POST", OperatorInitialRegistrationFinishPath, NewOperatorInitialRegistrationHandler(nil)},
+		{"recovery options", "POST", OperatorPasskeyRecoveryOptionsPath, NewOperatorPasskeyRecoveryHandler(nil)},
+		{"recovery finish", "POST", OperatorPasskeyRecoveryFinishPath, NewOperatorPasskeyRecoveryHandler(nil)},
+		{"permission review", "GET", "/v1/operators/synthetic-operator-b/permissions", NewOperatorPermissionReviewHandler(nil, false)},
+		{"permission change", "PATCH", "/v1/operators/synthetic-operator-b/permissions/operations", NewOperatorPermissionManagementHandler(&operatorPermissionManagerSpy{})},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			target := strings.Replace(tc.path, "/v1/", "/%761/", 1)
+			var body io.Reader
+			if strings.Contains(tc.name, "finish") || tc.method == "PATCH" {
+				body = strings.NewReader("{}")
+			}
+			r := httptest.NewRequest(tc.method, target, body)
+			if r.URL.RawPath == "" || r.URL.Path != tc.path {
+				t.Fatal("bad alias fixture")
+			}
+			if body != nil {
+				r.Header.Set("Content-Type", "application/json")
+			}
+			w := httptest.NewRecorder()
+			tc.handler.ServeHTTP(w, r)
+			if w.Code != http.StatusBadRequest || w.Body.String() != "{\"error\":\"INVALID_REQUEST\"}\n" {
+				t.Errorf("alternate route admitted: %d %s", w.Code, w.Body.String())
+			}
+		})
+	}
+}

@@ -100,7 +100,7 @@ func admitsJSONMedia(values []string) bool {
 // authority or representation metadata may arrive in trailers.
 func admitsRequestEnvelope(r *http.Request) bool {
 	return r.Context().Err() == nil &&
-		r.URL.RawQuery == "" && !r.URL.ForceQuery && r.URL.Fragment == "" &&
+		r.URL != nil && r.URL.RawPath == "" && r.URL.RawQuery == "" && !r.URL.ForceQuery && r.URL.Fragment == "" &&
 		len(r.Header.Values("Content-Encoding")) == 0 &&
 		len(r.Header.Values("Trailer")) == 0 && len(r.Trailer) == 0
 }
