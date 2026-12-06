@@ -1,5 +1,6 @@
 import { bindRouteForeground } from "@bthwani/device-readiness/route-foreground";
 import type { NotificationKind } from "@bthwani/dsh";
+import { createIdentityExpiryClock } from "@bthwani/identity";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { NotificationInboxPanel } from "@bthwani/tamagui-config/notification-inbox";
 import { createNotificationInbox, emptyNotificationInbox, type InboxState } from "@bthwani/tamagui-config/notification-inbox-state";
@@ -23,7 +24,7 @@ export default function CustomerNotificationsScreen() {
   const lifecycle = useRef<ReturnType<typeof createNotificationInbox<NotificationKind>> | null>(null);
   useFocusEffect(useCallback(() => bindRouteForeground(Platform.OS, AppState, active => {
     const transport = createCustomerNotificationTransport();
-    const owner = createNotificationInbox({ active, ...transport }, setState);
+    const owner = createNotificationInbox({ ...transport, active, expiryNow: createIdentityExpiryClock() }, setState);
     lifecycle.current = owner;
     return {
       sync: owner.sync,

@@ -16,6 +16,7 @@ function fixture(t, options = {}) {
   const calls = [];
   const inbox = createNotificationInbox({
     active: () => active,
+    expiryNow: () => Date.now(),
     read: async (_signal, expected, after) => { calls.push(["read", expected, after]); return receipt(); },
     acknowledge: async (_signal, expected, event) => { calls.push(["ack", expected, event]); return { expiresAt, value: { actorId: actor, id, read: true } }; },
     ...options,
@@ -270,6 +271,7 @@ test("publishing busy state cannot dispatch a synchronously retired operation", 
   let state = emptyNotificationInbox;
   const inbox = createNotificationInbox({
     active: () => true,
+    expiryNow: () => Date.now(),
     read: async () => { reads++; return receipt(); },
     acknowledge: async () => { writes++; return { expiresAt, value: { actorId: actor, id, read: true } }; },
   }, next => {
@@ -384,4 +386,43 @@ test("confirmed readback recovery retains the original cursor without replaying 
   assert.equal(f.state().view.after, id);
   assert.deepEqual(f.state().view.page.items, []);
   assert.equal(writes, 1);
+});
+
+test("owner evidence expiry cannot be extended by the presentation wall clock", async t => {
+  const wall = Date.now();
+  let current = wall;
+  const deadline = wall + 60000;
+  const f = fixture(t, {
+    expiryNow: () => current,
+    read: async () => ({ ...receipt(), expiresAt: deadline }),
+  });
+  f.inbox.sync(); await turn();
+  const original = f.state().view;
+  assert.equal(f.inbox.isCurrent(original), true);
+  current = deadline;
+  assert.equal(f.inbox.isCurrent(original), false);
+  await f.inbox.mark(original, id);
+  assert.deepEqual(f.calls, []);
+  await f.inbox.refresh();
+  assert.equal(f.state().view, null);
+});
+
+test("acknowledgement readback cannot renew an elapsed original receipt", async t => {
+  const wall = Date.now();
+  let current = wall;
+  const deadline = wall + 60000;
+  let reads = 0;
+  const g = fixture(t, {
+    expiryNow: () => current,
+    read: async () => {
+      if (++reads === 1) return receipt();
+      current = deadline;
+      return receipt(true);
+    },
+    acknowledge: async () => ({ expiresAt: deadline, value: { actorId: actor, id, read: true } }),
+  });
+  g.inbox.sync(); await turn();
+  await g.inbox.mark(g.state().view, id);
+  assert.equal(g.state().view, null);
+  assert.ok(g.state().message);
 });

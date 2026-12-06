@@ -8,6 +8,8 @@ type View<K extends string> = Readonly<{ page: InboxPage<K>; expiresAt: number; 
 export type InboxState<K extends string> = Readonly<{ view: View<K> | null; busy: boolean; message: string }>;
 type Owner<K extends string> = Readonly<{
   active: () => boolean;
+  // The initiating owner supplies the canonical, nondecreasing evidence clock.
+  expiryNow: () => number;
   actorId?: string;
   read: (signal: AbortSignal, expected?: string, after?: string) => Promise<Verified<InboxPage<K>>>;
   acknowledge: (signal: AbortSignal, expected: string, id: string) => Promise<Verified<Receipt>>;
@@ -23,7 +25,6 @@ type Entry = {
 type Confirmation = Readonly<{ actorId: string; id: string; after?: string | undefined }>;
 export const emptyNotificationInbox = { view: null, busy: false, message: "" } as const;
 const ownerReadDeadlineMs = 20000;
-const live = (expiresAt: number) => Number.isFinite(expiresAt) && expiresAt > Date.now();
 const readFailure = "تعذّر التحقق من الإشعارات. أعد القراءة بعد التحقق من حسابك.";
 const unknownAcknowledgement = "لم تتأكد نتيجة تحديد الإشعار كمقروء. أعد قراءة الإشعارات قبل المحاولة.";
 const inconsistentReadback = "تأكد إقرار القراءة، ولم يتأكد اتساق أحدث حالة الإشعارات. أعد القراءة.";
@@ -37,6 +38,10 @@ export function createNotificationInbox<K extends string>(owner: Owner<K>, publi
   let stopped = false;
   let recipient = owner.actorId;
   let confirmation: Confirmation | undefined;
+
+  function live(expiresAt: number, now = owner.expiryNow()) {
+    return Number.isFinite(expiresAt) && Number.isFinite(now) && expiresAt > now;
+  }
 
   function update(next: InboxState<K>) {
     state = next;
@@ -112,7 +117,8 @@ export function createNotificationInbox<K extends string>(owner: Owner<K>, publi
       if (!admitPending()) return;
       const expiresAt = Math.min(receiptExpiry, result.expiresAt);
       const page = result.value;
-      if (!live(expiresAt) || typeof page.actorId !== "string" || page.actorId.length === 0 ||
+      const admittedAt = owner.expiryNow();
+      if (!live(expiresAt, admittedAt) || typeof page.actorId !== "string" || page.actorId.length === 0 ||
           (expected !== undefined && page.actorId !== expected)) throw new Error("INVALID_RECEIPT");
       if (confirmation && (page.actorId !== confirmation.actorId ||
           page.items.some(item => item.id === confirmation?.id && !item.read))) {
@@ -125,7 +131,7 @@ export function createNotificationInbox<K extends string>(owner: Owner<K>, publi
       scope.phase = "visible";
       scope.timer = setTimeout(() => {
         if (current(scope)) void load({ kind: "read", after });
-      }, Math.min(15000, Math.max(0, expiresAt - Date.now())));
+      }, Math.min(15000, Math.max(0, expiresAt - admittedAt)));
       update({ view: { page, expiresAt, after }, busy: false, message: "" });
     } catch {
       if (current(scope)) hide(failure());

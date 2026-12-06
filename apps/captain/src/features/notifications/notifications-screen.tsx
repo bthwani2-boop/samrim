@@ -1,5 +1,6 @@
 import { bindRouteForeground } from "@bthwani/device-readiness/route-foreground";
 import type { CaptainStanding, NotificationKind } from "@bthwani/dsh";
+import { createIdentityExpiryClock } from "@bthwani/identity";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { NotificationInboxPanel } from "@bthwani/tamagui-config/notification-inbox";
 import { createNotificationInbox, emptyNotificationInbox, type InboxState } from "@bthwani/tamagui-config/notification-inbox-state";
@@ -29,7 +30,7 @@ function CaptainInbox({ standing, session, familyId }: Readonly<{ standing: Capt
     const initiating: CaptainSessionView = { actorId: sessionActor, role, sessionExpiresAt };
     return bindRouteForeground(Platform.OS, AppState, active => {
       const inbox = createNotificationInbox({
-        actorId, active,
+        actorId, active, expiryNow: createIdentityExpiryClock(),
         read: (signal, _actor, after) => readCaptainNotifications(signal, expected, initiating, familyId, after),
         acknowledge: (signal, _actor, id) => acknowledgeCaptainNotification(signal, expected, initiating, familyId, id),
       }, setState);
