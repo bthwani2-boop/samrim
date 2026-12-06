@@ -1,10 +1,11 @@
 import type { CaptainStanding } from "@bthwani/dsh";
-import { createBrowserWallet, decodeFundingHistoryCursor } from "@bthwani/wlt";
+import { resolveIdentityBrowserOrigin } from "@bthwani/identity";
+import { createBrowserWallet, decodeFundingHistoryCursor, resolveWltBrowserOrigin } from "@bthwani/wlt";
 import { withCurrentBrowserCaptain } from "../access/browser-standing-access.ts";
 import { type CaptainSessionView, captureCaptainSession } from "../access/captain-session.ts";
-import { captainOwnerConfiguration } from "../access/owner-configuration.ts";
 
-const { identityOrigin, wltOrigin } = captainOwnerConfiguration("web");
+const identityOrigin = resolveIdentityBrowserOrigin(process.env.EXPO_PUBLIC_BTHWANI_BROWSER_IDENTITY_ORIGIN);
+const wltOrigin = resolveWltBrowserOrigin(process.env.EXPO_PUBLIC_BTHWANI_BROWSER_WLT_ORIGIN);
 
 export function createCaptainWalletReaders(session: CaptainSessionView, familyId: string | undefined) {
   const original = captureCaptainSession(session)?.session ?? null;

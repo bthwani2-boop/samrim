@@ -1,12 +1,12 @@
 import { bindRouteFocus } from "@bthwani/device-readiness/route-foreground";
 import type { CaptainPhoneType, CaptainVehicleType } from "@bthwani/dsh";
+import { resolveDshBrowserOrigin } from "@bthwani/dsh";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { createRadioGroup } from "@bthwani/tamagui-config/radio-group";
 import { Link, useFocusEffect } from "expo-router";
 import { useCallback, useState, useSyncExternalStore } from "react";
 import { AppState, Platform, Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { captainOwnerConfiguration } from "../access/owner-configuration";
 import { createCaptainInterestForm } from "./captain-interest-form";
 
 type Choice<T> = Readonly<{ value: T; label: string }>;
@@ -29,7 +29,9 @@ const yesNo: readonly Choice<boolean>[] = [
 /** Public contact intake only; DSH owns validation, storage and the receipt. */
 export default function CaptainInterestScreen() {
   const { theme } = useMobileAppearance();
-  const { publicDshOrigin } = captainOwnerConfiguration(Platform.OS, __DEV__);
+  const publicDshOrigin = Platform.OS === "web"
+    ? resolveDshBrowserOrigin(process.env.EXPO_PUBLIC_BTHWANI_BROWSER_DSH_ORIGIN)
+    : process.env.EXPO_PUBLIC_BTHWANI_ISOLATED_DSH_ORIGIN ?? "";
   const [form] = useState(() => createCaptainInterestForm(publicDshOrigin));
   const reading = useSyncExternalStore(form.subscribe, form.getSnapshot, form.getServerSnapshot);
   const { draft, kind, message, needsPlate, canSubmit, interaction } = reading;

@@ -1,9 +1,10 @@
-import { type CaptainStanding, createBrowserActorNotifications } from "@bthwani/dsh";
+import { type CaptainStanding, createBrowserActorNotifications, resolveDshBrowserOrigin } from "@bthwani/dsh";
+import { resolveIdentityBrowserOrigin } from "@bthwani/identity";
 import { withCurrentBrowserCaptain } from "../access/browser-standing-access.ts";
 import type { CaptainSessionView } from "../access/captain-session.ts";
-import { captainOwnerConfiguration } from "../access/owner-configuration.ts";
 
-const { identityOrigin, dshOrigin } = captainOwnerConfiguration("web");
+const identityOrigin = resolveIdentityBrowserOrigin(process.env.EXPO_PUBLIC_BTHWANI_BROWSER_IDENTITY_ORIGIN);
+const dshOrigin = resolveDshBrowserOrigin(process.env.EXPO_PUBLIC_BTHWANI_BROWSER_DSH_ORIGIN);
 
 export async function readCaptainNotifications(signal: AbortSignal, expected: CaptainStanding, session: CaptainSessionView,
   familyId: string | undefined, after?: string) {

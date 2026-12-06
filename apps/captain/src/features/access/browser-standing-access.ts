@@ -1,9 +1,9 @@
-import { type CaptainStanding, captainStandingFrom, readBrowserCaptainStanding } from "@bthwani/dsh";
-import { type BrowserIdentitySession, IdentityClientError, parseBrowserIdentitySession } from "@bthwani/identity";
+import { type CaptainStanding, captainStandingFrom, readBrowserCaptainStanding, resolveDshBrowserOrigin } from "@bthwani/dsh";
+import { type BrowserIdentitySession, IdentityClientError, parseBrowserIdentitySession, resolveIdentityBrowserOrigin } from "@bthwani/identity";
 import { type CaptainSessionView, captureCaptainSession } from "./captain-session.ts";
-import { captainOwnerConfiguration } from "./owner-configuration.ts";
 
-const { identityOrigin, dshOrigin } = captainOwnerConfiguration("web");
+const identityOrigin = resolveIdentityBrowserOrigin(process.env.EXPO_PUBLIC_BTHWANI_BROWSER_IDENTITY_ORIGIN);
+const dshOrigin = resolveDshBrowserOrigin(process.env.EXPO_PUBLIC_BTHWANI_BROWSER_DSH_ORIGIN);
 
 // Retain the initiating receipt and time basis through all owner observations.
 export async function withCurrentBrowserCaptain<T extends { actorId: string }>(

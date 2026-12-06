@@ -1,9 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { captainOwnerConfiguration } from "../access/owner-configuration.ts";
+import { resolveDshBrowserOrigin } from "@bthwani/dsh";
+import { resolveIdentityBrowserOrigin } from "@bthwani/identity";
+import { resolveWltBrowserOrigin } from "@bthwani/wlt";
 import { createCaptainWalletReaders } from "./wallet-transport.web.ts";
 
-const {identityOrigin: identity, dshOrigin: dsh, wltOrigin: wlt} = captainOwnerConfiguration("web");
+const identity = resolveIdentityBrowserOrigin(process.env.EXPO_PUBLIC_BTHWANI_BROWSER_IDENTITY_ORIGIN);
+const dsh = resolveDshBrowserOrigin(process.env.EXPO_PUBLIC_BTHWANI_BROWSER_DSH_ORIGIN);
+const wlt = resolveWltBrowserOrigin(process.env.EXPO_PUBLIC_BTHWANI_BROWSER_WLT_ORIGIN);
 const familyId = "12345678-1234-4234-8234-123456789abc";
 const replacement = "12345678-1234-4234-8234-123456789abd";
 const actorId = "captain-a";
