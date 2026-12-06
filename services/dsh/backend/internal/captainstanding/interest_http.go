@@ -5,7 +5,6 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -93,15 +92,17 @@ func interestFilter(raw string) (InterestFilter, error) {
 		value := list[0]
 		switch key {
 		case "limit":
-			filter.Limit, err = strconv.Atoi(value)
-			if err != nil || strconv.Itoa(filter.Limit) != value {
+			limit, valid := jsonwire.ParseCanonicalNonnegativeInt64(value)
+			if !valid || limit < 1 || limit > 50 {
 				return InterestFilter{}, ErrInvalidChange
 			}
+			filter.Limit = int(limit)
 		case "before":
-			filter.BeforeID, err = strconv.ParseInt(value, 10, 64)
-			if err != nil || !validInterestID(filter.BeforeID) || strconv.FormatInt(filter.BeforeID, 10) != value {
+			before, valid := jsonwire.ParseCanonicalNonnegativeInt64(value)
+			if !valid || !validInterestID(before) {
 				return InterestFilter{}, ErrInvalidChange
 			}
+			filter.BeforeID = before
 		case "city":
 			filter.City = value
 		case "vehicle":
@@ -144,8 +145,8 @@ func resolveInterestRoute(target *url.URL) (interestRoute, bool) {
 			return interestRoute{}, false
 		}
 		value := strings.TrimSuffix(strings.TrimPrefix(path, OperatorCaptainInterestPath+"/"), "/contact")
-		id, err := strconv.ParseInt(value, 10, 64)
-		if err != nil || !validInterestID(id) || strconv.FormatInt(id, 10) != value {
+		id, valid := jsonwire.ParseCanonicalNonnegativeInt64(value)
+		if !valid || !validInterestID(id) {
 			id = 0
 		}
 		return interestRoute{method: http.MethodPatch, contactID: id}, true

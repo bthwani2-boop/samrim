@@ -411,12 +411,12 @@ func NewMerchantCatalogImportHandler(service *Catalog) (http.Handler, error) {
 				writeFailure(w, ErrInvalidCatalogChange)
 				return
 			}
-			var e error
-			offset, e = strconv.Atoi(q.Get("offset"))
-			if e != nil || len(q) != 1 || len(q["offset"]) != 1 || offset < 0 || offset > catalogImportMaxRows || strconv.Itoa(offset) != q.Get("offset") {
+			parsed, valid := jsonwire.ParseCanonicalNonnegativeInt64(q.Get("offset"))
+			if !valid || len(q) != 1 || len(q["offset"]) != 1 || parsed > catalogImportMaxRows {
 				writeFailure(w, ErrInvalidCatalogChange)
 				return
 			}
+			offset = int(parsed)
 		} else if r.URL.RawQuery != "" {
 			writeFailure(w, ErrInvalidCatalogChange)
 			return

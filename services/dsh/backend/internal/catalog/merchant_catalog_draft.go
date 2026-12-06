@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -41,17 +40,11 @@ func validateMerchantCatalogDraft(input MerchantCatalogDraftChange) (MerchantCat
 	if !publicid.ValidOperation(input.OperationID) ||
 		!utf8.ValidString(input.Name) || len([]rune(input.Name)) < 1 || len([]rune(input.Name)) > 160 ||
 		strings.ContainsFunc(input.Name, unicode.IsControl) ||
-		len(input.PriceYER) < 1 || len(input.PriceYER) > 19 || (len(input.PriceYER) > 1 && input.PriceYER[0] == '0') ||
 		input.StockUnits < 0 || input.StockUnits > maxCatalogStockUnits {
 		return input, 0, ErrInvalidCatalogChange
 	}
-	for _, digit := range input.PriceYER {
-		if digit < '0' || digit > '9' {
-			return input, 0, ErrInvalidCatalogChange
-		}
-	}
-	price, err := strconv.ParseInt(input.PriceYER, 10, 64)
-	if err != nil || price < 1 {
+	price, valid := jsonwire.ParseCanonicalNonnegativeInt64(input.PriceYER)
+	if !valid || price == 0 {
 		return input, 0, ErrInvalidCatalogChange
 	}
 	return input, price, nil

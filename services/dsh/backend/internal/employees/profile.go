@@ -6,7 +6,6 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
-	"strconv"
 	"time"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
@@ -206,9 +205,8 @@ func profileHistorySelectors(r *http.Request) (string, int64, bool) {
 	if err != nil || len(q) != 1 || len(q["beforeVersion"]) != 1 {
 		return "", 0, false
 	}
-	raw := q.Get("beforeVersion")
-	before, err := strconv.ParseInt(raw, 10, 64)
-	if err != nil || before < 2 || before > jsonwire.MaxExactInteger || strconv.FormatInt(before, 10) != raw {
+	before, valid := jsonwire.ParseCanonicalNonnegativeInt64(q.Get("beforeVersion"))
+	if !valid || before < 2 || !jsonwire.ValidVersion(before) {
 		return "", 0, false
 	}
 	return id, before, true

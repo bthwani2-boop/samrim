@@ -4,10 +4,11 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
+	"math"
 	"net/http"
 	"net/url"
-	"strconv"
+
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
 )
 
 type offerEstimate struct {
@@ -24,9 +25,8 @@ func estimateQuantity(rawQuery string) (int64, bool) {
 	if err != nil || len(parameters) != 1 || len(parameters["quantity"]) != 1 {
 		return 0, false
 	}
-	raw := parameters.Get("quantity")
-	quantity, err := strconv.ParseInt(raw, 10, 32)
-	return quantity, err == nil && quantity > 0 && strconv.FormatInt(quantity, 10) == raw
+	quantity, valid := jsonwire.ParseCanonicalNonnegativeInt64(parameters.Get("quantity"))
+	return quantity, valid && quantity > 0 && quantity <= math.MaxInt32
 }
 
 func (s *Server) estimateOffer(ctx context.Context, w http.ResponseWriter, r *http.Request, storeID, offerID string) {

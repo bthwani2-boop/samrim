@@ -5,11 +5,11 @@ import (
 	"encoding/base64"
 	"errors"
 	"net/url"
-	"strconv"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
 )
 
 type StandingPage struct {
@@ -62,10 +62,11 @@ func parseReviewQuery(raw string) (Status, int, string, error) {
 		return "", 0, "", ErrInvalidChange
 	}
 	if values.Has("limit") {
-		limit, err = strconv.Atoi(values.Get("limit"))
-		if err != nil || limit < 1 || limit > 50 || strconv.Itoa(limit) != values.Get("limit") {
+		parsed, valid := jsonwire.ParseCanonicalNonnegativeInt64(values.Get("limit"))
+		if !valid || parsed < 1 || parsed > 50 {
 			return "", 0, "", ErrInvalidChange
 		}
+		limit = int(parsed)
 	}
 	cursor := values.Get("cursor")
 	if _, err = reviewAfter(status, cursor); err != nil {

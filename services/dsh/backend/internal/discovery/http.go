@@ -336,8 +336,11 @@ func limitParam(r *http.Request) (int, bool) {
 	if len(values) != 1 {
 		return 0, false
 	}
-	n, e := strconv.Atoi(values[0])
-	return n, e == nil && n >= 1 && n <= 50 && strconv.Itoa(n) == values[0]
+	n, valid := jsonwire.ParseCanonicalNonnegativeInt64(values[0])
+	if !valid || n < 1 || n > 50 {
+		return 0, false
+	}
+	return int(n), true
 }
 
 // A page and its revision must come from the same PostgreSQL snapshot.

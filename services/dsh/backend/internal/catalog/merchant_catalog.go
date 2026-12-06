@@ -7,7 +7,6 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -199,20 +198,11 @@ func merchantCatalogPageParameters(r *http.Request, kind merchantCatalogReadKind
 		}
 		switch key {
 		case "limit":
-			raw := values[0]
-			if len(raw) > 2 || (len(raw) > 1 && raw[0] == '0') {
+			n, valid := jsonwire.ParseCanonicalNonnegativeInt64(values[0])
+			if !valid || n < 1 || n > 50 {
 				return 0, "", "", "", false
 			}
-			for _, digit := range raw {
-				if digit < '0' || digit > '9' {
-					return 0, "", "", "", false
-				}
-			}
-			n, e := strconv.Atoi(raw)
-			if e != nil || n < 1 || n > 50 {
-				return 0, "", "", "", false
-			}
-			limit = n
+			limit = int(n)
 		case "cursor":
 			if !publicid.Valid(values[0]) {
 				return 0, "", "", "", false

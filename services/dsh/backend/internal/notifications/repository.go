@@ -6,7 +6,6 @@ import (
 	"database/sql"
 	"errors"
 	"regexp"
-	"strconv"
 	"strings"
 	"time"
 
@@ -22,7 +21,6 @@ var (
 	ErrInvalid     = errors.New("INVALID_REQUEST")
 	ErrNotFound    = errors.New("NOT_FOUND")
 	ErrUnavailable = errors.New("OWNER_UNAVAILABLE")
-	idRule         = regexp.MustCompile("^captain-standing-[1-9][0-9]{0,18}$")
 	orderReadyRule = regexp.MustCompile("^order-ready-[a-f0-9]{32}$")
 )
 
@@ -60,11 +58,12 @@ func validID(id string) bool {
 	if orderReadyRule.MatchString(id) {
 		return true
 	}
-	if !idRule.MatchString(id) {
+	raw, found := strings.CutPrefix(id, "captain-standing-")
+	if !found {
 		return false
 	}
-	v, err := strconv.ParseInt(id[len("captain-standing-"):], 10, 64)
-	return err == nil && v >= 2
+	v, valid := jsonwire.ParseCanonicalNonnegativeInt64(raw)
+	return valid && v >= 2
 }
 func validItemKind(id, kind string) bool {
 	if strings.HasPrefix(id, "order-ready-") {

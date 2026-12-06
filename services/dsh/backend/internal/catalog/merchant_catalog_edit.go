@@ -113,7 +113,7 @@ func (s *Catalog) editCatalogDraftTx(ctx context.Context, tx *sql.Tx, actor, sto
 			return MerchantCatalogDraftEditResult{}, readErr
 		}
 		snapshot.Name = name
-		snapshot.PriceYER = fmtPriceYER(priorPrice)
+		snapshot.PriceYER = strconv.FormatInt(priorPrice, 10)
 		snapshot.StockUnits = priorStock
 		snapshot.DraftVersion = priorResult
 		snapshot.ProductActive = false
@@ -194,7 +194,6 @@ func (s *Catalog) editCatalogDraftTx(ctx context.Context, tx *sql.Tx, actor, sto
 	offer.DraftEditable = catalogDraftEditable(offer, draftExists)
 	return MerchantCatalogDraftEditResult{Offer: offer, Replay: false}, nil
 }
-func fmtPriceYER(value int64) string { return strconv.FormatInt(value, 10) }
 
 func NewMerchantCatalogEditHandler(service *Catalog) (http.Handler, error) {
 	if !service.configured() {

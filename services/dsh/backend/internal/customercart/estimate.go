@@ -51,8 +51,8 @@ func estimateFromSnapshot(cart Snapshot) (MerchandiseEstimate, string) {
 		if !line.PreviewAvailable || line.Quantity <= 0 || line.Quantity > math.MaxInt32 {
 			return MerchandiseEstimate{}, "CART_LINE_UNAVAILABLE"
 		}
-		price, err := strconv.ParseInt(line.PreviewUnitYER, 10, 64)
-		if err != nil || price <= 0 {
+		price, valid := jsonwire.ParseCanonicalNonnegativeInt64(line.PreviewUnitYER)
+		if !valid || price == 0 {
 			return MerchandiseEstimate{}, "CART_LINE_UNAVAILABLE"
 		}
 		if line.Quantity > math.MaxInt64/price {
@@ -81,17 +81,8 @@ func validExpectedVersion(r *http.Request) (int64, bool) {
 	if err != nil || len(params) != 1 || len(params["expectedVersion"]) != 1 {
 		return 0, false
 	}
-	raw := params.Get("expectedVersion")
-	if raw == "" || len(raw) > 16 || (len(raw) > 1 && raw[0] == '0') {
-		return 0, false
-	}
-	for _, char := range raw {
-		if char < '0' || char > '9' {
-			return 0, false
-		}
-	}
-	value, err := strconv.ParseInt(raw, 10, 64)
-	return value, err == nil && jsonwire.ValidCounter(value)
+	value, valid := jsonwire.ParseCanonicalNonnegativeInt64(params.Get("expectedVersion"))
+	return value, valid && jsonwire.ValidCounter(value)
 }
 
 func (h *Handler) merchandiseEstimate(w http.ResponseWriter, r *http.Request) {
