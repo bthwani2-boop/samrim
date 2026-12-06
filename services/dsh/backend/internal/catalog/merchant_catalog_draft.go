@@ -2,7 +2,6 @@ package catalog
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -11,8 +10,6 @@ import (
 	"net/http"
 	"strings"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/browseraccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
@@ -38,8 +35,7 @@ type MerchantCatalogDraftResult struct {
 func validateMerchantCatalogDraft(input MerchantCatalogDraftChange) (MerchantCatalogDraftChange, int64, error) {
 	input.Name = strings.TrimSpace(input.Name)
 	if !publicid.ValidOperation(input.OperationID) ||
-		!utf8.ValidString(input.Name) || len([]rune(input.Name)) < 1 || len([]rune(input.Name)) > 160 ||
-		strings.ContainsFunc(input.Name, unicode.IsControl) ||
+		!catalogText(input.Name, 160) ||
 		input.StockUnits < 0 || input.StockUnits > maxCatalogStockUnits {
 		return input, 0, ErrInvalidCatalogChange
 	}
@@ -173,14 +169,6 @@ func (s *Catalog) recordCatalogCreation(ctx context.Context, tx *sql.Tx, actorID
 		return storeaccess.ErrUnknownResult
 	}
 	return nil
-}
-
-func catalogCreationSuffix() (string, error) {
-	var random [16]byte
-	if _, err := rand.Read(random[:]); err != nil {
-		return "", storeaccess.ErrStoreOwnerUnavailable
-	}
-	return hex.EncodeToString(random[:]), nil
 }
 
 func (s *Catalog) createCatalogDraftTx(ctx context.Context, tx *sql.Tx, actorID, storeID string, input MerchantCatalogDraftChange, price int64, fingerprint string) (MerchantCatalogDraftResult, error) {

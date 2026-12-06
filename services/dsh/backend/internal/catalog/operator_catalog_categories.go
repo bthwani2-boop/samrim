@@ -11,8 +11,6 @@ import (
 	"net/url"
 	"strings"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/browseraccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
@@ -56,11 +54,6 @@ type catalogCategoryReceipt struct {
 	OperationID string          `json:"operationId"`
 	Category    CatalogCategory `json:"category"`
 	Replay      bool            `json:"replay"`
-}
-
-func catalogText(value string, limit int) bool {
-	return value != "" && utf8.ValidString(value) && utf8.RuneCountInString(value) <= limit &&
-		strings.TrimSpace(value) == value && !strings.ContainsFunc(value, unicode.IsControl)
 }
 
 func (c catalogCategoryChange) valid(id string) bool {

@@ -2,7 +2,6 @@ package catalog
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -77,11 +76,10 @@ func (g *Catalog) createSharedCatalogDraft(ctx context.Context, tx *sql.Tx, acto
 	if err != nil {
 		return receipt, storeaccess.ErrStoreOwnerUnavailable
 	}
-	var random [16]byte
-	if _, err = rand.Read(random[:]); err != nil {
-		return receipt, storeaccess.ErrStoreOwnerUnavailable
+	suffix, err := catalogCreationSuffix()
+	if err != nil {
+		return receipt, err
 	}
-	suffix := hex.EncodeToString(random[:])
 	receipt.ProductID, receipt.VariantID = "p-shared-"+suffix, "v-shared-"+suffix
 	if _, err = tx.ExecContext(ctx, "INSERT INTO products(id,shared_vertical_id,name) VALUES($1,$2,$3)",
 		receipt.ProductID, vertical, change.Name); err != nil {

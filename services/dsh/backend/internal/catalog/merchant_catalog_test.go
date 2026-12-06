@@ -1431,3 +1431,40 @@ func TestCatalogEmptyRequestRepresentationAcrossOwners(t *testing.T) {
 		}
 	}
 }
+
+func TestCatalogAuthoringTextAndCreationIdentity(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		canonical string
+		valid     bool
+	}{
+		{"name", "name", true},
+		{"\u0085name\u2003", "name", true},
+		{"name\uFEFF", "name\uFEFF", true},
+		{strings.Repeat("\U0001F600", 160), strings.Repeat("\U0001F600", 160), true},
+		{strings.Repeat("\U0001F600", 161), "", false},
+		{"\u0085", "", false},
+		{"a\u0000b", "", false},
+		{"a\u0081b", "", false},
+		{string([]byte{0xff}), "", false},
+	} {
+		draft := MerchantCatalogDraftChange{OperationID: "catalog-text-001", Name: tc.name, PriceYER: "1", StockUnits: 0}
+		got, _, err := validateMerchantCatalogDraft(draft)
+		edit, _, editErr := validateMerchantCatalogEdit(MerchantCatalogDraftEditChange{OperationID: draft.OperationID, ExpectedVersion: 1, Name: tc.name, PriceYER: draft.PriceYER, StockUnits: draft.StockUnits})
+		_, sharedErr := validateSharedOffer(MerchantSharedOfferChange{OperationID: draft.OperationID, VariantID: "variant-a", Name: tc.name, PriceYER: draft.PriceYER, StockUnits: draft.StockUnits})
+		if (err == nil) != tc.valid || (editErr == nil) != tc.valid || (sharedErr == nil) != (tc.valid && tc.name == tc.canonical) {
+			t.Fatalf("catalog text admission diverged for %q: draft=%v edit=%v shared=%v", tc.name, err, editErr, sharedErr)
+		}
+		if tc.valid && (got.Name != tc.canonical || edit.Name != tc.canonical || !catalogText(tc.canonical, 160)) {
+			t.Fatalf("canonical catalog name changed: %q / %q", got.Name, edit.Name)
+		}
+	}
+	seen := map[string]bool{}
+	for range 64 {
+		suffix, err := catalogCreationSuffix()
+		if err != nil || len(suffix) != 32 || strings.IndexFunc(suffix, func(r rune) bool { return !strings.ContainsRune("0123456789abcdef", r) }) != -1 || seen[suffix] {
+			t.Fatalf("invalid catalog creation identity: %v", err)
+		}
+		seen[suffix] = true
+	}
+}
