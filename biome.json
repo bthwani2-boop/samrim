@@ -73,7 +73,10 @@
   "linter": {
     "enabled": true,
     "rules": {
-      "preset": "recommended"
+      "preset": "recommended",
+      "nursery": {
+        "noImpliedEval": "error"
+      }
     }
   }
 }
