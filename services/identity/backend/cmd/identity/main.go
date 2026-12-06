@@ -125,6 +125,7 @@ func runIdentity(verifyOnly bool) error {
 	var captainAdmission *session.CaptainAdmission
 	var browserSession http.Handler
 	var operatorPasskey *session.OperatorPasskeyAuth
+	var operatorEnrollment session.BrowserOperatorEnrollment
 	if os.Getenv("IDENTITY_SYNTHETIC_PHONE_AUTH") == "true" {
 		ca, err := os.ReadFile(os.Getenv("IDENTITY_SYNTHETIC_PHONE_SMTP_CA"))
 		if err != nil {
@@ -197,6 +198,7 @@ func runIdentity(verifyOnly bool) error {
 					return errors.New("local First Operator guard refused")
 				}
 			}
+			operatorEnrollment.Bootstrap = true
 			initial := session.NewOperatorInitialRegistrationHandler(auth)
 			routes.Handle(session.OperatorInitialRegistrationOptionsPath, initial)
 			routes.Handle(session.OperatorInitialRegistrationFinishPath, initial)
@@ -207,6 +209,7 @@ func runIdentity(verifyOnly bool) error {
 				!isLocalDevelopmentFirstOperatorDatabase(ctx, db, schema) {
 				return errors.New("Operator recovery requires exact authorized development Identity owner and origin")
 			}
+			operatorEnrollment.Recovery = true
 			recovery := session.NewOperatorPasskeyRecoveryHandler(auth)
 			routes.Handle(session.OperatorPasskeyRecoveryOptionsPath, recovery)
 			routes.Handle(session.OperatorPasskeyRecoveryFinishPath, recovery)
@@ -216,13 +219,17 @@ func runIdentity(verifyOnly bool) error {
 		return errors.New("Operator bootstrap/recovery requires the isolated WebAuthn owner")
 	}
 	if origin := os.Getenv("IDENTITY_BROWSER_SESSION_ORIGIN"); origin != "" {
-		browser, err := session.NewBrowserSessionHandler(browserPhone, captainAdmission, operatorPasskey, origin, operatorPermissionAdmin)
+		browser, err := session.NewBrowserSessionHandler(browserPhone, captainAdmission, operatorPasskey, origin, operatorPermissionAdmin, operatorEnrollment)
 		if err != nil {
 			return err
 		}
 		routes.Handle(session.BrowserPhoneVerifyPath, browser)
 		routes.Handle(session.BrowserPasskeyOptionsPath, browser)
 		routes.Handle(session.BrowserPasskeyFinishPath, browser)
+		routes.Handle(session.BrowserBootstrapOptionsPath, browser)
+		routes.Handle(session.BrowserBootstrapFinishPath, browser)
+		routes.Handle(session.BrowserRecoveryOptionsPath, browser)
+		routes.Handle(session.BrowserRecoveryFinishPath, browser)
 		routes.Handle(session.BrowserSessionPath, browser)
 		routes.Handle(session.BrowserOperatorAccessPath, browser)
 		routes.Handle(session.BrowserPermissionReviewPath, browser)

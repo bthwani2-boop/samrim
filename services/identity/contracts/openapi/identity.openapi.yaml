@@ -23,6 +23,14 @@ paths:
     $ref: './paths/browser-sessions.yaml#/paths/~1v1~1browser~1sessions~1owner-grant'
   /v1/internal/browser/owner-session:
     $ref: './paths/browser-sessions.yaml#/paths/~1v1~1internal~1browser~1owner-session'
+  /v1/browser/operators/passkey/bootstrap/options:
+      $ref: './paths/browser-sessions.yaml#/paths/~1v1~1browser~1operators~1passkey~1bootstrap~1options'
+  /v1/browser/operators/passkey/bootstrap:
+      $ref: './paths/browser-sessions.yaml#/paths/~1v1~1browser~1operators~1passkey~1bootstrap'
+  /v1/browser/operators/passkey/recovery/options:
+      $ref: './paths/browser-sessions.yaml#/paths/~1v1~1browser~1operators~1passkey~1recovery~1options'
+  /v1/browser/operators/passkey/recovery:
+      $ref: './paths/browser-sessions.yaml#/paths/~1v1~1browser~1operators~1passkey~1recovery'
   /v1/browser/sessions/passkey/options:
     $ref: './paths/browser-sessions.yaml#/paths/~1v1~1browser~1sessions~1passkey~1options'
   /v1/browser/sessions/passkey:

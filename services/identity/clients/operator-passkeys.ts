@@ -38,14 +38,22 @@ export function parsePasskeyOptions(value: unknown): CeremonyOptions<Authenticat
     ? value as CeremonyOptions<AuthenticationJSON> : null;
 }
 
-export function parseInitialOperatorOptions(value: unknown): CeremonyOptions<RegistrationJSON> | null {
+export function parseInitialOperatorOptions(value: unknown, mode: "initial" | "recovery" = "initial"): CeremonyOptions<RegistrationJSON> | null {
   const key = ceremonyKey(value);
   const rp = object(key?.rp);
   const selection = object(key?.authenticatorSelection);
   const user = object(key?.user);
   return rp?.id === "localhost" && selection?.userVerification === "required" &&
-    selection.residentKey === "required" && isIdentityCredential(user?.id)
+    selection.residentKey === "required" && (mode === "initial" ? isIdentityCredential(user?.id) : mode === "recovery" && recoveryHandle(user?.id))
     ? value as CeremonyOptions<RegistrationJSON> : null;
+}
+
+function recoveryHandle(value: unknown): boolean {
+  if (typeof value !== "string" || !/^[A-Za-z0-9_-]{22,86}$/.test(value)) return false;
+  try {
+    const raw = atob(value.replaceAll("-", "+").replaceAll("_", "/"));
+    return raw.length >= 16 && raw.length <= 64 && btoa(raw).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "") === value;
+  } catch { return false; }
 }
 
 function validCredential(value: unknown): value is Record<string, unknown> {

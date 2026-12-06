@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"database/sql"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -28,7 +30,7 @@ func browserTestRequest(method, path, origin, body string) *http.Request {
 }
 
 func TestBrowserSessionAdmission(t *testing.T) {
-	h, err := NewBrowserSessionHandler(&customerPhoneHandler{owner: &PostgresReader{}, browserOrigins: map[string]struct{}{browserTestOrigin: {}}}, nil, nil, browserTestOwner, false)
+	h, err := NewBrowserSessionHandler(&customerPhoneHandler{owner: &PostgresReader{}, browserOrigins: map[string]struct{}{browserTestOrigin: {}}}, nil, nil, browserTestOwner, false, BrowserOperatorEnrollment{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,7 +141,7 @@ func testBrowserOwnerPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	phone := &customerPhoneHandler{owner: owner, key: key, browserOrigins: map[string]struct{}{browserTestOrigin: {}, merchantOrigin: {}, captainOrigin: {}}}
-	h, err := NewBrowserSessionHandler(phone, NewCaptainAdmission(owner, standing), nil, browserTestOwner, false)
+	h, err := NewBrowserSessionHandler(phone, NewCaptainAdmission(owner, standing), nil, browserTestOwner, false, BrowserOperatorEnrollment{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -519,7 +521,7 @@ func testBrowserOwnerPostgres(t *testing.T) {
 }
 
 func TestOwnerGrantPreflightRequiresExactSelectorAndFamily(t *testing.T) {
-	h, err := NewBrowserSessionHandler(&customerPhoneHandler{owner: &PostgresReader{}, browserOrigins: map[string]struct{}{browserTestOrigin: {}}}, nil, nil, browserTestOwner, false)
+	h, err := NewBrowserSessionHandler(&customerPhoneHandler{owner: &PostgresReader{}, browserOrigins: map[string]struct{}{browserTestOrigin: {}}}, nil, nil, browserTestOwner, false, BrowserOperatorEnrollment{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -556,7 +558,7 @@ func TestOperatorBrowserTransportExactOriginAndPartition(t *testing.T) {
 	owner := &PostgresReader{}
 	passkey := &OperatorPasskeyAuth{owner: owner, rpID: "localhost", initialRootOrigin: localOperatorOrigin}
 	phone := &customerPhoneHandler{owner: owner, browserOrigins: map[string]struct{}{browserTestOrigin: {}}}
-	h, err := NewBrowserSessionHandler(phone, nil, passkey, browserTestOwner, false)
+	h, err := NewBrowserSessionHandler(phone, nil, passkey, browserTestOwner, false, BrowserOperatorEnrollment{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -607,7 +609,7 @@ func TestOperatorBrowserTransportExactOriginAndPartition(t *testing.T) {
 			}
 		})
 	}
-	if _, err := NewBrowserSessionHandler(phone, nil, &OperatorPasskeyAuth{owner: &PostgresReader{}, rpID: "localhost", initialRootOrigin: localOperatorOrigin}, browserTestOwner, false); err == nil {
+	if _, err := NewBrowserSessionHandler(phone, nil, &OperatorPasskeyAuth{owner: &PostgresReader{}, rpID: "localhost", initialRootOrigin: localOperatorOrigin}, browserTestOwner, false, BrowserOperatorEnrollment{}); err == nil {
 		t.Fatal("competing Identity writer admitted")
 	}
 	scope, err := newBrowserSessionScope(localOperatorOrigin, browserTestOwner, "operator")
@@ -635,4 +637,169 @@ func TestOperatorBrowserTransportExactOriginAndPartition(t *testing.T) {
 	if bytes.Equal(operatorCeremonyKey(id, &scope), operatorCeremonyKey(id, nil)) {
 		t.Fatal("native and browser ceremony crossed")
 	}
+}
+
+func TestBrowserOperatorEnrollmentTransport(t *testing.T) {
+	owner := &PostgresReader{}
+	passkey := &OperatorPasskeyAuth{owner: owner, rpID: "localhost", initialRootOrigin: localOperatorOrigin}
+	phone := &customerPhoneHandler{owner: owner, browserOrigins: map[string]struct{}{browserTestOrigin: {}}}
+	for _, enabled := range []bool{false, true} {
+		h, err := NewBrowserSessionHandler(phone, nil, passkey, browserTestOwner, false, BrowserOperatorEnrollment{Bootstrap: enabled, Recovery: enabled})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, path := range []string{BrowserBootstrapOptionsPath, BrowserBootstrapFinishPath, BrowserRecoveryOptionsPath, BrowserRecoveryFinishPath} {
+			for _, tc := range []struct {
+				origin, site, fields string
+				status               int
+			}{
+				{localOperatorOrigin, "cross-site", "x-bthwani-session,content-type", 204},
+				{localOperatorOrigin, "cross-site", "x-bthwani-session", 403},
+				{browserTestOrigin, "same-site", "x-bthwani-session,content-type", 403},
+				{"http://localhost:13001", "cross-site", "x-bthwani-session,content-type", 403},
+			} {
+				r := browserTestRequest("OPTIONS", path, tc.origin, "")
+				r.Header.Set("Sec-Fetch-Site", tc.site)
+				r.Header.Del("X-Bthwani-Session")
+				r.Header.Set("Access-Control-Request-Method", "POST")
+				r.Header.Set("Access-Control-Request-Headers", tc.fields)
+				w := httptest.NewRecorder()
+				h.ServeHTTP(w, r)
+				if w.Code != tc.status {
+					t.Fatalf("%s: status %d want %d", path, w.Code, tc.status)
+				}
+				if tc.status == 403 && w.Header().Get("Access-Control-Allow-Origin") != "" {
+					t.Fatal("foreign origin admitted")
+				}
+				if len(w.Result().Cookies()) != 0 {
+					t.Fatal("preflight issued cookies")
+				}
+			}
+			r := browserTestRequest("POST", path, localOperatorOrigin, "{}")
+			r.Header.Set("Sec-Fetch-Site", "cross-site")
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+			if w.Code != 503 || len(w.Result().Cookies()) != 0 {
+				t.Fatalf("unavailable enrollment: %s status %d", path, w.Code)
+			}
+			if w.Header().Get("Cache-Control") != "no-store" {
+				t.Fatal("cacheable enrollment reply")
+			}
+		}
+	}
+}
+
+// The existing disposable owner is exercised through actual loopback HTTP.
+// No application relay, browser cookie jar or retained credential is used.
+type browserEnrollmentFixture struct {
+	server *httptest.Server
+	client *http.Client
+}
+
+func newBrowserEnrollmentFixture(t *testing.T, owner *OperatorPasskeyAuth, enrollment BrowserOperatorEnrollment) browserEnrollmentFixture {
+	t.Helper()
+	handler, err := NewBrowserSessionHandler(nil, nil, owner, browserTestOwner, false, enrollment)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(handler)
+	t.Cleanup(server.Close)
+	return browserEnrollmentFixture{server, &http.Client{Timeout: 8 * time.Second, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }}}
+}
+
+func (f browserEnrollmentFixture) post(path, document string) (int, []byte, error) {
+	r, err := http.NewRequest(http.MethodPost, f.server.URL+path, strings.NewReader(document))
+	if err != nil {
+		return 0, nil, err
+	}
+	r.Host = strings.TrimPrefix(browserTestOwner, "http://")
+	r.Header.Set("Origin", localOperatorOrigin)
+	r.Header.Set("Sec-Fetch-Site", "cross-site")
+	r.Header.Set("Sec-Fetch-Mode", "cors")
+	r.Header.Set("Sec-Fetch-Dest", "empty")
+	r.Header.Set("X-Bthwani-Session", "1")
+	r.Header.Set("Content-Type", "application/json")
+	w, err := f.client.Do(r)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer w.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(w.Body, 65537))
+	if err != nil || len(body) > 65536 || w.Header.Get("Cache-Control") != "no-store" ||
+		w.Header.Get("Access-Control-Allow-Origin") != localOperatorOrigin ||
+		w.Header.Get("Access-Control-Allow-Credentials") != "true" ||
+		len(w.Header.Values("Set-Cookie")) != 0 || !admitsJSONMedia(w.Header.Values("Content-Type")) {
+		return 0, nil, errors.New("unsafe enrollment HTTP receipt")
+	}
+	return w.StatusCode, body, nil
+}
+
+func enrollmentDocument(t *testing.T, proof, ceremony string, credential []byte) string {
+	t.Helper()
+	body := map[string]any{"proof": proof}
+	if ceremony != "" {
+		body["ceremonyId"] = ceremony
+		body["credential"] = json.RawMessage(credential)
+	}
+	raw, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal("invalid synthetic enrollment document")
+	}
+	return string(raw)
+}
+func exactEnrollmentReceipt(body []byte, name string) bool {
+	var result map[string]bool
+	return json.Unmarshal(body, &result) == nil && len(result) == 1 && result[name]
+}
+func exactEnrollmentFailure(body []byte, code string) bool {
+	var result map[string]string
+	return json.Unmarshal(body, &result) == nil && len(result) == 1 && result["error"] == code
+}
+func (f browserEnrollmentFixture) begin(t *testing.T, path, proof string) OperatorInitialRegistrationOptions {
+	t.Helper()
+	status, body, err := f.post(path, enrollmentDocument(t, proof, "", nil))
+	var result OperatorInitialRegistrationOptions
+	var envelope map[string]json.RawMessage
+	if err != nil || status != http.StatusOK || json.Unmarshal(body, &result) != nil || result.Options == nil || len(result.CeremonyID) != 43 ||
+		json.Unmarshal(body, &envelope) != nil || len(envelope) != 2 || envelope["ceremonyId"] == nil || envelope["options"] == nil {
+		t.Fatalf("direct enrollment start failed: status=%d err=%v", status, err)
+	}
+	return result
+}
+func (f browserEnrollmentFixture) expect(t *testing.T, path, document string, want int, receipt string) {
+	t.Helper()
+	status, body, err := f.post(path, document)
+	valid := exactEnrollmentFailure(body, receipt)
+	if want == http.StatusOK || want == http.StatusCreated {
+		valid = exactEnrollmentReceipt(body, receipt)
+	}
+	if err != nil || status != want || !valid {
+		t.Fatalf("direct enrollment %s: status=%d want=%d err=%v", path, status, want, err)
+	}
+}
+func noncanonicalEnrollmentValue(t *testing.T, value string) string {
+	t.Helper()
+	const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+	if len(value) != 43 {
+		t.Fatal("invalid synthetic proof length")
+	}
+	i := strings.IndexByte(alphabet, value[len(value)-1])
+	if i < 0 || i%4 != 0 {
+		t.Fatal("invalid synthetic proof encoding")
+	}
+	return value[:len(value)-1] + string(alphabet[i+1])
+}
+func (f browserEnrollmentFixture) rejectMalformed(t *testing.T, start, finish, proof string) {
+	t.Helper()
+	encoded, err := json.Marshal(proof)
+	if err != nil {
+		t.Fatal(err)
+	}
+	duplicate := "{\"proof\":\"forged\",\"proof\":" + string(encoded) + "}"
+	f.expect(t, start, duplicate, http.StatusBadRequest, "INVALID_REQUEST")
+	f.expect(t, start, enrollmentDocument(t, noncanonicalEnrollmentValue(t, proof), "", nil), http.StatusBadRequest, "INVALID_REQUEST")
+	f.expect(t, start, "{\"proof\":"+string(encoded)+",\"actorId\":\"foreign\"}", http.StatusBadRequest, "INVALID_REQUEST")
+	f.expect(t, finish, duplicate, http.StatusBadRequest, "INVALID_REQUEST")
+	f.expect(t, finish, enrollmentDocument(t, proof, noncanonicalEnrollmentValue(t, proof), []byte("{}")), http.StatusBadRequest, "INVALID_REQUEST")
+	f.expect(t, finish, enrollmentDocument(t, noncanonicalEnrollmentValue(t, proof), proof, []byte("{}")), http.StatusBadRequest, "INVALID_REQUEST")
 }

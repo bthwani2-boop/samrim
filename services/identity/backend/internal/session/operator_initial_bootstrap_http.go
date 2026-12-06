@@ -59,27 +59,36 @@ func (h *operatorInitialRegistrationHandler) ServeHTTP(w http.ResponseWriter, r 
 		return
 	}
 	start := r.URL.Path == OperatorInitialRegistrationOptionsPath
-	finish := r.URL.Path == OperatorInitialRegistrationFinishPath
-	if !start && !finish {
+	if !start && r.URL.Path != OperatorInitialRegistrationFinishPath {
 		respond(w, http.StatusNotFound, map[string]string{"error": "NOT_FOUND"})
 		return
 	}
+	serveNativeOperatorEnrollment(w, r, h.owner, start, false)
+}
+
+func serveNativeOperatorEnrollment(w http.ResponseWriter, r *http.Request, owner *OperatorPasskeyAuth, start, recovery bool) {
 	w.Header().Set("Allow", "POST")
 	if r.Method != http.MethodPost {
 		respond(w, http.StatusMethodNotAllowed, map[string]string{"error": "METHOD_NOT_ALLOWED"})
 		return
 	}
-	// The token cannot travel in a URL, cookie, header impersonation field, or
-	// cross-origin browser request. BFF checks same-origin before proxying.
-	if r.URL.RawQuery != "" || r.URL.Fragment != "" ||
-		len(r.Header.Values("Authorization")) > 0 ||
-		len(r.Header.Values("X-Actor-ID")) > 0 ||
-		len(r.Header.Values("X-Role")) > 0 ||
-		!admitJSONRequest(r, 65536) {
+	for _, name := range []string{"Authorization", "X-Actor-ID", "X-Role"} {
+		if len(r.Header.Values(name)) != 0 {
+			respond(w, http.StatusBadRequest, map[string]string{"error": "INVALID_REQUEST"})
+			return
+		}
+	}
+	serveOperatorEnrollment(w, r, owner, start, recovery)
+}
+
+// All enrollment commands use the same proof-bound owner operations. This
+// function is called only after the appropriate native or exact browser gate.
+func serveOperatorEnrollment(w http.ResponseWriter, r *http.Request, owner *OperatorPasskeyAuth, start, recovery bool) {
+	if !admitJSONRequest(r, 65536) {
 		respond(w, http.StatusBadRequest, map[string]string{"error": "INVALID_REQUEST"})
 		return
 	}
-	if h == nil || h.owner == nil || !h.owner.initialOwnerAvailable() {
+	if owner == nil || (recovery && !owner.recoveryAvailable()) || (!recovery && !owner.initialOwnerAvailable()) {
 		respond(w, http.StatusServiceUnavailable, map[string]string{"error": "OWNER_UNAVAILABLE"})
 		return
 	}
@@ -88,32 +97,35 @@ func (h *operatorInitialRegistrationHandler) ServeHTTP(w http.ResponseWriter, r 
 		respond(w, http.StatusBadRequest, map[string]string{"error": "INVALID_REQUEST"})
 		return
 	}
-	proof, ceremonyID, credential, err := parseInitialRegistrationBody(raw, finish)
+	proof, ceremonyID, credential, err := parseInitialRegistrationBody(raw, !start)
 	if err != nil {
 		respond(w, http.StatusBadRequest, map[string]string{"error": "INVALID_REQUEST"})
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
+	status := http.StatusOK
+	var result any
 	if start {
-		options, e := h.owner.BeginInitialOperatorRegistration(ctx, proof)
-		switch {
-		case errors.Is(e, ErrUnauthorized), errors.Is(e, ErrInitialOperatorBootstrapUnavailable):
-			respond(w, http.StatusUnauthorized, map[string]string{"error": "UNAUTHORIZED"})
-		case e != nil:
-			respond(w, http.StatusServiceUnavailable, map[string]string{"error": "OWNER_UNAVAILABLE"})
-		default:
-			respond(w, http.StatusOK, options)
+		if recovery {
+			result, err = owner.BeginRecovery(ctx, proof)
+		} else {
+			result, err = owner.BeginInitialOperatorRegistration(ctx, proof)
 		}
-		return
+	} else if recovery {
+		err = owner.FinishRecovery(ctx, proof, ceremonyID, credential)
+		result = map[string]bool{"recovered": true}
+	} else {
+		err = owner.FinishInitialOperatorRegistration(ctx, proof, ceremonyID, credential)
+		status = http.StatusCreated
+		result = map[string]bool{"registered": true}
 	}
-	e := h.owner.FinishInitialOperatorRegistration(ctx, proof, ceremonyID, credential)
 	switch {
-	case errors.Is(e, ErrUnauthorized), errors.Is(e, ErrInitialOperatorBootstrapUnavailable):
+	case errors.Is(err, ErrUnauthorized), errors.Is(err, ErrInitialOperatorBootstrapUnavailable):
 		respond(w, http.StatusUnauthorized, map[string]string{"error": "UNAUTHORIZED"})
-	case e != nil:
+	case err != nil:
 		respond(w, http.StatusServiceUnavailable, map[string]string{"error": "OWNER_UNAVAILABLE"})
 	default:
-		respond(w, http.StatusCreated, map[string]bool{"registered": true})
+		respond(w, status, result)
 	}
 }

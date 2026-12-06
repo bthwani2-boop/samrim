@@ -1,11 +1,11 @@
-import { parsePasskeyOptions, validAssertion } from "./operator-passkeys.ts";
+import { parseInitialOperatorOptions, parsePasskeyOptions, validAssertion, validInitialOperatorPayload } from "./operator-passkeys.ts";
 import { canonicalOperatorPermissionCommand, isOperatorActorId, parseOperatorPermissionChange, parseOperatorPermissionReview } from "./operator-permissions.ts";
 import { encodeFamilyContext } from "./persistent-sessions.ts";
 import { issueCustomerPhoneChallenge, normalizeYemeniMobile, validatePhoneProof } from "./phone-challenge.ts";
 import {
   type BrowserIdentityRole,
   type BrowserOwnerOperation, browserOwnerOperationAdmits, browserRoleOrigin, browserSessionOwnerRequest, exactKeys,
-  IdentityClientError, isIdentityActorId, sessionExpiryMilliseconds, sessionFrom,
+  IdentityClientError, isIdentityActorId, isIdentityCredential, sessionExpiryMilliseconds, sessionFrom,
 } from "./transport.ts";
 import { type IdentityOperatorPermission, identityOperatorPermissions, type OperatorPermissionChange, type OperatorPermissionRevision, type VerifiedIdentitySession } from "./types.ts";
 
@@ -208,6 +208,37 @@ export function createBrowserIdentitySession(baseUrl: string, role: BrowserIdent
         const state = await mutate(signal, async () => stateFrom(
           await browserSessionOwnerRequest(baseUrl, role, "verifyBrowserPhoneSession", undefined, { ticket, code }), role, true));
         return issuedSession(state);
+      });
+    },
+    async beginEnrollment(mode: "initial" | "recovery", proof: string, signal: AbortSignal) {
+      if (role !== "operator" || (mode !== "initial" && mode !== "recovery") || !isIdentityCredential(proof)) throw invalidRequest();
+      return serial(signal, async () => {
+        await requireGuest(signal);
+        return mutate(signal, async () => {
+          const operation = mode === "initial" ? "beginBrowserOperatorBootstrap" : "beginBrowserOperatorRecovery";
+          const options = parseInitialOperatorOptions(await browserSessionOwnerRequest(baseUrl, role, operation, undefined, { proof }), mode);
+          if (!options) throw invalidReply(true);
+          return options;
+        });
+      });
+    },
+    async finishEnrollment(mode: "initial" | "recovery", input: unknown, signal: AbortSignal): Promise<void> {
+      if (role !== "operator" || (mode !== "initial" && mode !== "recovery") || !validInitialOperatorPayload(input, true)) throw invalidRequest();
+      let captured: { proof: string; ceremonyId: string; credential: Record<string, unknown> };
+      try {
+        const text = JSON.stringify(input);
+        if (new TextEncoder().encode(text).byteLength > 65536) throw invalidRequest();
+        captured = JSON.parse(text);
+        if (!validInitialOperatorPayload(captured, true)) throw invalidRequest();
+      } catch { throw invalidRequest(); }
+      return serial(signal, async () => {
+        await requireGuest(signal);
+        await mutate(signal, async () => {
+          const operation = mode === "initial" ? "finishBrowserOperatorBootstrap" : "finishBrowserOperatorRecovery";
+          const receipt = await browserSessionOwnerRequest(baseUrl, role, operation, undefined, captured);
+          const field = mode === "initial" ? "registered" : "recovered";
+          if (!receipt || typeof receipt !== "object" || Array.isArray(receipt) || !exactKeys(receipt as Record<string, unknown>, [field]) || (receipt as Record<string, unknown>)[field] !== true) throw invalidReply(true);
+        });
       });
     },
     async beginPasskey(signal: AbortSignal) {

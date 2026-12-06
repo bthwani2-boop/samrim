@@ -144,6 +144,102 @@ paths:
                 allOf:
                   - {$ref: '../identity.openapi.yaml#/components/schemas/Error'}
                   - {properties: {error: {const: OWNER_UNAVAILABLE}}}
+  /v1/browser/operators/passkey/bootstrap/options:
+    post:
+      operationId: beginBrowserOperatorBootstrap
+      description: Proof-bound isolated Operator enrollment only from the canonical Operator origin, with exact browser metadata and the CSRF marker. Separate Identity owner enablement and offline owner-issued proof are required. No session, bearer, or refresh credential is returned. Installed live or refresh credentials require sign-out.
+      security: []
+      parameters:
+        - {name: X-Bthwani-Session, in: header, required: true, schema: {type: string, const: "1"}}
+      requestBody:
+        $ref: './operator-passkey-access.yaml#/paths/~1v1~1operators~1passkey~1bootstrap~1options/post/requestBody'
+      responses:
+        '200':
+          $ref: './operator-passkey-access.yaml#/paths/~1v1~1operators~1passkey~1bootstrap~1options/post/responses/200'
+        '400':
+          $ref: './operator-passkey-access.yaml#/paths/~1v1~1operators~1passkey~1bootstrap~1options/post/responses/400'
+        '401':
+          $ref: './operator-passkey-access.yaml#/paths/~1v1~1operators~1passkey~1bootstrap~1options/post/responses/401'
+        '403':
+          $ref: './operator-passkey-access.yaml#/paths/~1v1~1operators~1passkey~1bootstrap~1options/post/responses/403'
+        '405':
+          $ref: './operator-passkey-access.yaml#/paths/~1v1~1operators~1passkey~1bootstrap~1options/post/responses/405'
+        '503':
+          $ref: './operator-passkey-access.yaml#/paths/~1v1~1operators~1passkey~1bootstrap~1options/post/responses/503'
+        '409':
+          $ref: '#/paths/~1v1~1browser~1sessions~1phone-verification/post/responses/409'
+  /v1/browser/operators/passkey/bootstrap:
+    post:
+      operationId: finishBrowserOperatorBootstrap
+      description: Proof-bound isolated Operator enrollment only from the canonical Operator origin, with exact browser metadata and the CSRF marker. Separate Identity owner enablement and offline owner-issued proof are required. No session, bearer, or refresh credential is returned. Installed live or refresh credentials require sign-out.
+      security: []
+      parameters:
+        - {name: X-Bthwani-Session, in: header, required: true, schema: {type: string, const: "1"}}
+      requestBody:
+        $ref: './operator-passkey-access.yaml#/paths/~1v1~1operators~1passkey~1bootstrap/post/requestBody'
+      responses:
+        '201':
+          $ref: './operator-passkey-access.yaml#/paths/~1v1~1operators~1passkey~1bootstrap/post/responses/201'
+        '400':
+          $ref: './operator-passkey-access.yaml#/paths/~1v1~1operators~1passkey~1bootstrap/post/responses/400'
+        '401':
+          $ref: './operator-passkey-access.yaml#/paths/~1v1~1operators~1passkey~1bootstrap/post/responses/401'
+        '403':
+          $ref: './operator-passkey-access.yaml#/paths/~1v1~1operators~1passkey~1bootstrap/post/responses/403'
+        '405':
+          $ref: './operator-passkey-access.yaml#/paths/~1v1~1operators~1passkey~1bootstrap/post/responses/405'
+        '503':
+          $ref: './operator-passkey-access.yaml#/paths/~1v1~1operators~1passkey~1bootstrap/post/responses/503'
+        '409':
+          $ref: '#/paths/~1v1~1browser~1sessions~1phone-verification/post/responses/409'
+  /v1/browser/operators/passkey/recovery/options:
+    post:
+      operationId: beginBrowserOperatorRecovery
+      description: Proof-bound isolated Operator enrollment only from the canonical Operator origin, with exact browser metadata and the CSRF marker. Separate Identity owner enablement and offline owner-issued proof are required. No session, bearer, or refresh credential is returned. Installed live or refresh credentials require sign-out.
+      security: []
+      parameters:
+        - {name: X-Bthwani-Session, in: header, required: true, schema: {type: string, const: "1"}}
+      requestBody:
+        $ref: './operator-passkey-recovery.yaml#/paths/~1v1~1operators~1passkey~1recovery~1options/post/requestBody'
+      responses:
+        '200':
+          $ref: './operator-passkey-recovery.yaml#/paths/~1v1~1operators~1passkey~1recovery~1options/post/responses/200'
+        '400':
+          $ref: './operator-passkey-recovery.yaml#/paths/~1v1~1operators~1passkey~1recovery~1options/post/responses/400'
+        '401':
+          $ref: './operator-passkey-recovery.yaml#/paths/~1v1~1operators~1passkey~1recovery~1options/post/responses/401'
+        '403':
+          $ref: './operator-passkey-recovery.yaml#/paths/~1v1~1operators~1passkey~1recovery~1options/post/responses/403'
+        '405':
+          $ref: './operator-passkey-recovery.yaml#/paths/~1v1~1operators~1passkey~1recovery~1options/post/responses/405'
+        '503':
+          $ref: './operator-passkey-recovery.yaml#/paths/~1v1~1operators~1passkey~1recovery~1options/post/responses/503'
+        '409':
+          $ref: '#/paths/~1v1~1browser~1sessions~1phone-verification/post/responses/409'
+  /v1/browser/operators/passkey/recovery:
+    post:
+      operationId: finishBrowserOperatorRecovery
+      description: Proof-bound isolated Operator enrollment only from the canonical Operator origin, with exact browser metadata and the CSRF marker. Separate Identity owner enablement and offline owner-issued proof are required. No session, bearer, or refresh credential is returned. Installed live or refresh credentials require sign-out.
+      security: []
+      parameters:
+        - {name: X-Bthwani-Session, in: header, required: true, schema: {type: string, const: "1"}}
+      requestBody:
+        $ref: './operator-passkey-recovery.yaml#/paths/~1v1~1operators~1passkey~1recovery/post/requestBody'
+      responses:
+        '200':
+          $ref: './operator-passkey-recovery.yaml#/paths/~1v1~1operators~1passkey~1recovery/post/responses/200'
+        '400':
+          $ref: './operator-passkey-recovery.yaml#/paths/~1v1~1operators~1passkey~1recovery/post/responses/400'
+        '401':
+          $ref: './operator-passkey-recovery.yaml#/paths/~1v1~1operators~1passkey~1recovery/post/responses/401'
+        '403':
+          $ref: './operator-passkey-recovery.yaml#/paths/~1v1~1operators~1passkey~1recovery/post/responses/403'
+        '405':
+          $ref: './operator-passkey-recovery.yaml#/paths/~1v1~1operators~1passkey~1recovery/post/responses/405'
+        '503':
+          $ref: './operator-passkey-recovery.yaml#/paths/~1v1~1operators~1passkey~1recovery/post/responses/503'
+        '409':
+          $ref: '#/paths/~1v1~1browser~1sessions~1phone-verification/post/responses/409'
   /v1/browser/sessions/passkey/options:
     post:
       operationId: beginBrowserOperatorPasskey

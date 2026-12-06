@@ -968,7 +968,6 @@ for (const status of [200, 401]) {
 
 test("non-cooperative Identity POST remains unknown and is not retried", async () => {
   const controller = new AbortController(), stalled = Promise.withResolvers(), started = Promise.withResolvers();
-  let ownerSignal;
   let calls = 0;
   await withFetch((_url, opts) => { calls++; assert.equal(opts.method, "POST"); started.resolve(); return stalled.promise; },
     () => expectPromptCancellation(() => admitCurrentCustomerAsMerchant(origin, bearer, controller.signal),
@@ -1406,7 +1405,7 @@ test("unverified rotation never releases quarantine even if revocation fails", a
     let quarantine = false;
     let published = null;
     let revocations = 0;
-    await withFetch(async (url, options) => {
+    await withFetch(async (_url, options) => {
       if (options.method === "DELETE") { revocations++; throw new Error("revocation unavailable"); }
       if (options.method === "POST") return response({ ...admission(), refreshToken: next, refreshExpiresAt: expires() });
       if (options.headers.Authorization === "Bearer " + bearer) return response(current);
@@ -2040,7 +2039,7 @@ test("Identity admits only exact, operation-scoped rejection and unambiguous JSO
   const { createServer } = await import("node:http");
   let reply;
   let calls = 0;
-  const server = createServer((req, res) => {
+  const server = createServer((_req, res) => {
     calls++;
     res.writeHead(reply.status, reply.headers ?? {"Content-Type":"application/json","Cache-Control":"no-store",...(reply.status === 401 ? {"WWW-Authenticate": 'Bearer realm="identity"'} : {})});
     res.end(reply.body);
@@ -2676,5 +2675,62 @@ test("Operator permission read and write share canonical owner receipts and exac
     await rejectsAs(() => client.changeOperatorPermission(signal, expected, target, "admin", command), 400, "INVALID_REQUEST");
     await rejectsAs(() => client.reviewOperatorPermissions(signal, expected, "../foreign"), 400, "INVALID_REQUEST");
     await rejectsAs(() => createBrowserIdentitySession(origin, "customer").changeOperatorPermission(signal, expected, target, "finance", command), 400, "INVALID_REQUEST");
+  });
+});
+
+test("Operator enrollment uses only direct Identity proof routes", async t => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "location");
+  Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: "http://localhost:13000" } });
+  t.after(() => previous ? Object.defineProperty(globalThis, "location", previous) : Reflect.deleteProperty(globalThis, "location"));
+  const owner = "http://identity.bthwani.localhost:3211";
+  const client = createBrowserIdentitySession(owner, "operator");
+  const guest = { enabled: true, session: null, familyId: null, renewalRequired: false };
+  const proof = passkeyTestToken;
+  const options = { ceremonyId: proof, options: { publicKey: { challenge: proof, rp: {id: "localhost"}, authenticatorSelection: {userVerification: "required", residentKey: "required"}, user: {id: proof} } } };
+  const input = { proof, ceremonyId: proof, credential: { id: "id", rawId: "id", type: "public-key", response: {} } };
+  const signal = new AbortController().signal;
+  for (const mode of ["initial", "recovery"]) {
+    const base = "/v1/browser/operators/passkey/" + (mode === "initial" ? "bootstrap" : "recovery");
+    const field = mode === "initial" ? "registered" : "recovered";
+    const status = mode === "initial" ? 201 : 200;
+    let writes = 0;
+    await withFetch(async (url, init) => {
+      assert.equal(new URL(url).origin, owner);
+      assert.equal(init.credentials, "include");
+      assert.equal(init.headers.Authorization, undefined);
+      assert.equal(init.headers["X-Bthwani-Session"], "1");
+      const path = new URL(url).pathname;
+      if (path === "/v1/browser/sessions/current") return response(guest);
+      assert.equal(init.method, "POST");
+      if (path === base + "/options") { assert.deepEqual(JSON.parse(init.body), {proof}); return response(options); }
+      assert.equal(path, base);
+      assert.deepEqual(JSON.parse(init.body), input);
+      writes++;
+      return response({[field]: true}, status);
+    }, async () => {
+      assert.deepEqual(await client.beginEnrollment(mode, proof, signal), options);
+      await client.finishEnrollment(mode, input, signal);
+    });
+    assert.equal(writes, 1);
+    await withFetch(async (_url, init) => init.method === "GET" ? response(guest) : response({[field]: true, extra: true}, status),
+      () => rejectsAs(() => client.finishEnrollment(mode, input, signal), 502, "OPERATION_RESULT_UNKNOWN"));
+    await withFetch(async (_url, init) => init.method === "GET" ? response(guest) : response({error: "UNAUTHORIZED"}, 401),
+      () => rejectsAs(() => client.finishEnrollment(mode, input, signal), 401, "UNAUTHORIZED"));
+  }
+  const { parseInitialOperatorOptions } = await import("./index.ts");
+  for (const length of [16, 32, 64]) {
+    const key = {...options.options.publicKey, user: {id: Buffer.alloc(length, 17).toString("base64url")}};
+    const registration = {...options, options: {publicKey: key}};
+    assert.deepEqual(parseInitialOperatorOptions(registration, "recovery"), registration);
+    if (length !== 32) assert.equal(parseInitialOperatorOptions(registration), null);
+  }
+  for (const length of [15, 65]) {
+    const key = {...options.options.publicKey, user: {id: Buffer.alloc(length, 17).toString("base64url")}};
+    assert.equal(parseInitialOperatorOptions({...options, options: {publicKey: key}}, "recovery"), null);
+  }
+  await withFetch(async () => assert.fail("invalid enrollment reached owner"), async () => {
+    await rejectsAs(() => client.beginEnrollment("initial", "invalid", signal), 400, "INVALID_REQUEST");
+    await rejectsAs(() => client.finishEnrollment("initial", {...input, extra: true}, signal), 400, "INVALID_REQUEST");
+    await rejectsAs(() => createBrowserIdentitySession(owner, "customer").beginEnrollment("initial", proof, signal), 400, "INVALID_REQUEST");
   });
 });

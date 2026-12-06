@@ -352,14 +352,11 @@ func TestOperatorPasskeyRealWebAuthnSignatureSQL(t *testing.T) {
 	if _, err = db.ExecContext(ctx, "INSERT INTO "+q("operator_passkey_recovery_proofs")+"(proof_digest,actor_id,expires_at) VALUES($1,$3,clock_timestamp()+interval '9 minutes'),($2,$3,clock_timestamp()+interval '9 minutes')", proofDigest[:], competingDigest[:], actor); err != nil {
 		t.Fatal(err)
 	}
-	recovery, err := service.BeginRecovery(ctx, proof)
-	if err != nil {
-		t.Fatal(err)
-	}
-	competingRecovery, err := service.BeginRecovery(ctx, competing)
-	if err != nil {
-		t.Fatal(err)
-	}
+	enrollmentHTTP := newBrowserEnrollmentFixture(t, service, BrowserOperatorEnrollment{Recovery: true})
+	enrollmentHTTP.rejectMalformed(t, BrowserRecoveryOptionsPath, BrowserRecoveryFinishPath, proof)
+	enrollmentHTTP.expect(t, BrowserBootstrapOptionsPath, enrollmentDocument(t, proof, "", nil), http.StatusServiceUnavailable, "OWNER_UNAVAILABLE")
+	recovery := enrollmentHTTP.begin(t, BrowserRecoveryOptionsPath, proof)
+	competingRecovery := enrollmentHTTP.begin(t, BrowserRecoveryOptionsPath, competing)
 	newID, err := operatorPasskeyRandom32()
 	if err != nil {
 		t.Fatal(err)
@@ -399,9 +396,7 @@ func TestOperatorPasskeyRealWebAuthnSignatureSQL(t *testing.T) {
 		}
 		return payload
 	}
-	if err = service.FinishRecovery(ctx, proof, recovery.CeremonyID, buildRecovery(recovery, "https://evil.example")); !errors.Is(err, ErrUnauthorized) {
-		t.Fatalf("foreign recovery origin admitted: %v", err)
-	}
+	enrollmentHTTP.expect(t, BrowserRecoveryFinishPath, enrollmentDocument(t, proof, recovery.CeremonyID, buildRecovery(recovery, "https://evil.example")), http.StatusUnauthorized, "UNAUTHORIZED")
 	if _, err = owner.LookupPermission(ctx, maxDigest, "finance"); err != nil {
 		t.Fatalf("failed recovery revoked active authority: %v", err)
 	}
@@ -409,15 +404,10 @@ func TestOperatorPasskeyRealWebAuthnSignatureSQL(t *testing.T) {
 	if err = readback.QueryRowContext(ctx, "SELECT count(*) FROM "+q("auth_sessions")+" WHERE actor_id=$1", actor).Scan(&sessionsBefore); err != nil {
 		t.Fatal(err)
 	}
-	if err = service.FinishRecovery(ctx, proof, recovery.CeremonyID, buildRecovery(recovery, origin)); err != nil {
-		t.Fatalf("actual WebAuthn recovery failed at max epoch: %v", err)
-	}
-	if err = service.FinishRecovery(ctx, proof, recovery.CeremonyID, buildRecovery(recovery, origin)); !errors.Is(err, ErrUnauthorized) {
-		t.Fatalf("recovery proof replay: %v", err)
-	}
-	if err = service.FinishRecovery(ctx, competing, competingRecovery.CeremonyID, buildRecovery(competingRecovery, origin)); !errors.Is(err, ErrUnauthorized) {
-		t.Fatalf("competing recovery proof admitted: %v", err)
-	}
+	document := enrollmentDocument(t, proof, recovery.CeremonyID, buildRecovery(recovery, origin))
+	enrollmentHTTP.expect(t, BrowserRecoveryFinishPath, document, http.StatusOK, "recovered")
+	enrollmentHTTP.expect(t, BrowserRecoveryFinishPath, document, http.StatusUnauthorized, "UNAUTHORIZED")
+	enrollmentHTTP.expect(t, BrowserRecoveryFinishPath, enrollmentDocument(t, competing, competingRecovery.CeremonyID, buildRecovery(competingRecovery, origin)), http.StatusUnauthorized, "UNAUTHORIZED")
 	if err = readback.QueryRowContext(ctx, "SELECT version FROM "+q("actor_roles")+" WHERE actor_id=$1 AND role='operator'", actor).Scan(&epoch); err != nil || epoch != 1 {
 		t.Fatalf("recovery did not rotate exhausted epoch: %d %v", epoch, err)
 	}
@@ -459,7 +449,7 @@ func TestOperatorPasskeyRealWebAuthnSignatureSQL(t *testing.T) {
 	t.Log("ROLE_EPOCH_RECOVERY: actual WebAuthn attestation, exhausted epoch retired, stale and current access/families denied, competing proof and old key rejected, separate same-actor login and grant continuity")
 
 	t.Run("original passkey browser family and current Finance grant", func(t *testing.T) {
-		handler, err := NewBrowserSessionHandler(nil, nil, service, browserTestOwner, true)
+		handler, err := NewBrowserSessionHandler(nil, nil, service, browserTestOwner, true, BrowserOperatorEnrollment{})
 		if err != nil {
 			t.Fatal(err)
 		}

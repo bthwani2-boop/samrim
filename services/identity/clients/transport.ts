@@ -21,9 +21,9 @@ export class IdentityClientError extends Error {
 
 type Method = "GET" | "POST" | "PATCH" | "DELETE";
 type Payload = Record<string, string | number>;
-type BrowserPayload = Payload | { ceremonyId: string; credential: Record<string, unknown> };
+type BrowserPayload = Payload | { ceremonyId: string; credential: Record<string, unknown>; proof?: string };
 type Representation = "json" | "empty";
-type BrowserOperation = "reviewBrowserOriginalOperatorPermissions" | "manageBrowserOriginalOperatorPermission" | "getBrowserOperatorAccess" | "getBrowserSession" | "verifyBrowserPhoneSession" | "beginBrowserOperatorPasskey" | "finishBrowserOperatorPasskey" | "renewBrowserSession" | "revokeBrowserSession" | "issueBrowserOwnerGrant";
+type BrowserOperation = "beginBrowserOperatorBootstrap" | "finishBrowserOperatorBootstrap" | "beginBrowserOperatorRecovery" | "finishBrowserOperatorRecovery" | "reviewBrowserOriginalOperatorPermissions" | "manageBrowserOriginalOperatorPermission" | "getBrowserOperatorAccess" | "getBrowserSession" | "verifyBrowserPhoneSession" | "beginBrowserOperatorPasskey" | "finishBrowserOperatorPasskey" | "renewBrowserSession" | "revokeBrowserSession" | "issueBrowserOwnerGrant";
 const browserOwnerOperations = {
   listCurrentCustomerCarts: ["customer"],
   getCurrentCustomerCart: ["customer"],
@@ -134,7 +134,7 @@ function confirmedOwnerError(path: string, method: Method, status: number, value
         case "SESSION_CONTEXT_CHANGED":
           return browserFamily || persistentContext || (contextBound && is("issueBrowserOwnerGrant")) ? code : undefined;
         case "SIGN_OUT_REQUIRED":
-          return is("verifyBrowserPhoneSession", "beginBrowserOperatorPasskey", "finishBrowserOperatorPasskey") ? code : undefined;
+          return is("verifyBrowserPhoneSession", "beginBrowserOperatorPasskey", "finishBrowserOperatorPasskey", "beginBrowserOperatorBootstrap", "finishBrowserOperatorBootstrap", "beginBrowserOperatorRecovery", "finishBrowserOperatorRecovery") ? code : undefined;
         case "ALREADY_PROVISIONED":
           return is("admitVerifiedCurrentCustomerAsMerchant", "admitVerifiedCustomerAsApprovedCaptain") ? code : undefined;
         case "CONFLICT":
@@ -445,7 +445,8 @@ export function browserSessionOwnerRequest(
 ): Promise<unknown> {
   const origin = browserRoleOrigin(baseUrl, role);
   if (origin === null) throw new IdentityClientError(0, "IDENTITY_ENDPOINT_UNSAFE");
-  if (operation !== "getBrowserOperatorAccess" && operation !== "getBrowserSession" && operation !== "verifyBrowserPhoneSession" &&
+  const enrollment = operation === "beginBrowserOperatorBootstrap" || operation === "finishBrowserOperatorBootstrap" || operation === "beginBrowserOperatorRecovery" || operation === "finishBrowserOperatorRecovery";
+  if (!enrollment && operation !== "getBrowserOperatorAccess" && operation !== "getBrowserSession" && operation !== "verifyBrowserPhoneSession" &&
       operation !== "renewBrowserSession" && operation !== "revokeBrowserSession" &&
       operation !== "issueBrowserOwnerGrant" && operation !== "beginBrowserOperatorPasskey" && operation !== "finishBrowserOperatorPasskey" &&
       operation !== "reviewBrowserOriginalOperatorPermissions" && operation !== "manageBrowserOriginalOperatorPermission") {
@@ -457,8 +458,8 @@ export function browserSessionOwnerRequest(
   const operatorAccess = operation === "getBrowserOperatorAccess" || permissionAdmin;
   const familyRequired = operatorAccess || operation === "issueBrowserOwnerGrant";
   if ((operatorAccess && role !== "operator") || (familyRequired && sessionContext === undefined) ||
-      (passkey && role !== "operator") || (role === "operator" && operation === "verifyBrowserPhoneSession") ||
-      (payload !== undefined) !== (permissionChange || operation === "verifyBrowserPhoneSession" || operation === "finishBrowserOperatorPasskey") ||
+      ((passkey || enrollment) && role !== "operator") || (role === "operator" && operation === "verifyBrowserPhoneSession") ||
+      (payload !== undefined) !== (enrollment || permissionChange || operation === "verifyBrowserPhoneSession" || operation === "finishBrowserOperatorPasskey") ||
       (sessionContext !== undefined && !familyRequired && operation !== "renewBrowserSession" && operation !== "revokeBrowserSession") ||
       (operation === "issueBrowserOwnerGrant" && !browserOwnerOperationAdmits(grantOperation, role)) ||
       (grantOperation !== undefined && operation !== "issueBrowserOwnerGrant") ||
@@ -473,7 +474,7 @@ export function browserSessionOwnerRequest(
     path = template.replace("{actorId}", permissionTarget.actorId);
     if (permissionChange && permissionTarget.permission !== undefined) path = path.replace("{permission}", permissionTarget.permission);
   }
-  return exchange(new URL(path, origin), path, null, method, operation === "revokeBrowserSession" ? 204 : 200,
+  return exchange(new URL(path, origin), path, null, method, operation === "revokeBrowserSession" ? 204 : operation === "finishBrowserOperatorBootstrap" ? 201 : 200,
     caller, payload, false, sessionContext, true, grantOperation);
 }
 

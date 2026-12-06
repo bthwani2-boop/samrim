@@ -90,10 +90,11 @@ func TestInitialOperatorBootstrapRealPostgresAndWebAuthn(t *testing.T) {
 	if _, err = auth.BeginInitialOperatorRegistration(ctx, invalidProof); !errors.Is(err, ErrUnauthorized) {
 		t.Fatalf("wrong offline proof accepted: %v", err)
 	}
-	options, err := auth.BeginInitialOperatorRegistration(ctx, ticket)
-	if err != nil {
-		t.Fatal(err)
-	}
+	enrollmentHTTP := newBrowserEnrollmentFixture(t, auth, BrowserOperatorEnrollment{Bootstrap: true})
+	enrollmentHTTP.rejectMalformed(t, BrowserBootstrapOptionsPath, BrowserBootstrapFinishPath, ticket)
+	enrollmentHTTP.expect(t, BrowserBootstrapOptionsPath, enrollmentDocument(t, invalidProof, "", nil), http.StatusUnauthorized, "UNAUTHORIZED")
+	enrollmentHTTP.expect(t, BrowserRecoveryOptionsPath, enrollmentDocument(t, ticket, "", nil), http.StatusServiceUnavailable, "OWNER_UNAVAILABLE")
+	options := enrollmentHTTP.begin(t, BrowserBootstrapOptionsPath, ticket)
 	if options.Options == nil || options.Options.Response.RelyingParty.ID != "localhost" ||
 		options.Options.Response.AuthenticatorSelection.UserVerification != "required" ||
 		options.Options.Response.AuthenticatorSelection.ResidentKey != "required" {
@@ -234,6 +235,7 @@ func TestInitialOperatorBootstrapRealPostgresAndWebAuthn(t *testing.T) {
 
 	// Competing submissions race for a single Owner marker.
 	const contenders = 6
+	document := enrollmentDocument(t, ticket, options.CeremonyID, proof)
 	var succeeded atomic.Int32
 	var failed atomic.Int32
 	var wg sync.WaitGroup
@@ -241,11 +243,13 @@ func TestInitialOperatorBootstrapRealPostgresAndWebAuthn(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			e := auth.FinishInitialOperatorRegistration(ctx, ticket, options.CeremonyID, proof)
-			if e == nil {
+			status, body, e := enrollmentHTTP.post(BrowserBootstrapFinishPath, document)
+			if e == nil && status == http.StatusCreated && exactEnrollmentReceipt(body, "registered") {
 				succeeded.Add(1)
-			} else {
+			} else if e == nil && status == http.StatusUnauthorized && exactEnrollmentFailure(body, "UNAUTHORIZED") {
 				failed.Add(1)
+			} else {
+				t.Errorf("unexpected concurrent enrollment receipt: status=%d err=%v", status, e)
 			}
 		}()
 	}
@@ -253,6 +257,7 @@ func TestInitialOperatorBootstrapRealPostgresAndWebAuthn(t *testing.T) {
 	if succeeded.Load() != 1 || failed.Load() != contenders-1 {
 		t.Fatalf("concurrent registration: successful=%d rejected=%d", succeeded.Load(), failed.Load())
 	}
+	enrollmentHTTP.expect(t, BrowserBootstrapFinishPath, document, http.StatusUnauthorized, "UNAUTHORIZED")
 	if _, err = auth.IssueInitialOperatorTicket(ctx); !errors.Is(err, ErrInitialOperatorBootstrapUnavailable) {
 		t.Fatalf("second original Owner created: %v", err)
 	}
@@ -425,11 +430,11 @@ func TestInitialOperatorBootstrapRealPostgresAndWebAuthn(t *testing.T) {
 	if _, err = db.ExecContext(ctx, "INSERT INTO "+q("actor_roles")+" (actor_id,role,status) VALUES($1,'operator','ACTIVE')", target); err != nil {
 		t.Fatal(err)
 	}
-	browserHandler, err := NewBrowserSessionHandler(nil, nil, auth, browserTestOwner, true)
+	browserHandler, err := NewBrowserSessionHandler(nil, nil, auth, browserTestOwner, true, BrowserOperatorEnrollment{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	disabledHandler, err := NewBrowserSessionHandler(nil, nil, auth, browserTestOwner, false)
+	disabledHandler, err := NewBrowserSessionHandler(nil, nil, auth, browserTestOwner, false, BrowserOperatorEnrollment{})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -10,15 +10,22 @@ import (
 )
 
 const (
-	BrowserPhoneVerifyPath    = "/v1/browser/sessions/phone-verification"
-	BrowserPasskeyOptionsPath = "/v1/browser/sessions/passkey/options"
-	BrowserPasskeyFinishPath  = "/v1/browser/sessions/passkey"
-	BrowserSessionPath        = "/v1/browser/sessions/current"
-	BrowserOperatorAccessPath = "/v1/browser/operators/me/access"
-	BrowserRefreshPath        = "/v1/browser/sessions/refresh"
+	BrowserBootstrapOptionsPath = "/v1/browser/operators/passkey/bootstrap/options"
+	BrowserBootstrapFinishPath  = "/v1/browser/operators/passkey/bootstrap"
+	BrowserRecoveryOptionsPath  = "/v1/browser/operators/passkey/recovery/options"
+	BrowserRecoveryFinishPath   = "/v1/browser/operators/passkey/recovery"
+	BrowserPhoneVerifyPath      = "/v1/browser/sessions/phone-verification"
+	BrowserPasskeyOptionsPath   = "/v1/browser/sessions/passkey/options"
+	BrowserPasskeyFinishPath    = "/v1/browser/sessions/passkey"
+	BrowserSessionPath          = "/v1/browser/sessions/current"
+	BrowserOperatorAccessPath   = "/v1/browser/operators/me/access"
+	BrowserRefreshPath          = "/v1/browser/sessions/refresh"
 )
 
+type BrowserOperatorEnrollment struct{ Bootstrap, Recovery bool }
+
 type browserSessionHTTP struct {
+	enrollment      BrowserOperatorEnrollment
 	owner           *PostgresReader
 	passkey         *OperatorPasskeyAuth
 	phone           *customerPhoneHandler
@@ -31,11 +38,11 @@ type browserSessionHTTP struct {
 
 // Register only on the isolated browser-facing owner listener. The original
 // native proof handler and persistent owner remain the only credential writers.
-func NewBrowserSessionHandler(phone http.Handler, captain *CaptainAdmission, passkey *OperatorPasskeyAuth, ownerOrigin string, permissionAdmin bool) (http.Handler, error) {
+func NewBrowserSessionHandler(phone http.Handler, captain *CaptainAdmission, passkey *OperatorPasskeyAuth, ownerOrigin string, permissionAdmin bool, enrollment BrowserOperatorEnrollment) (http.Handler, error) {
 	if !isolatedBrowserOrigin(ownerOrigin, "identity.bthwani.localhost") {
 		return nil, errors.New("browser session requires an isolated Identity host")
 	}
-	h := &browserSessionHTTP{permissionAdmin: permissionAdmin, captain: captain, passkey: passkey, host: strings.TrimPrefix(ownerOrigin, "http://"), scopes: make(map[string]browserSessionScope)}
+	h := &browserSessionHTTP{enrollment: enrollment, permissionAdmin: permissionAdmin, captain: captain, passkey: passkey, host: strings.TrimPrefix(ownerOrigin, "http://"), scopes: make(map[string]browserSessionScope)}
 	if phone != nil {
 		original, ok := phone.(*customerPhoneHandler)
 		if !ok || original == nil || original.owner == nil {
@@ -67,6 +74,9 @@ func NewBrowserSessionHandler(phone http.Handler, captain *CaptainAdmission, pas
 		}
 		h.owner, h.scopes[scope.origin] = passkey.owner, scope
 	}
+	if (enrollment.Bootstrap || enrollment.Recovery) && passkey == nil {
+		return nil, errors.New("Operator enrollment requires its canonical owner")
+	}
 	if len(h.scopes) == 0 {
 		return nil, errors.New("no exact isolated browser session origins")
 	}
@@ -83,7 +93,7 @@ func browserPermissionRoute(path string) (string, string, bool) {
 }
 func browserOperatorOnly(path string) bool {
 	_, _, permission := browserPermissionRoute(path)
-	return permission || browserPasskeyPath(path) || path == BrowserOperatorAccessPath
+	return permission || browserPasskeyPath(path) || browserEnrollmentPath(path) || path == BrowserOperatorAccessPath
 }
 func browserRequiresFamily(path string) bool {
 	_, _, permission := browserPermissionRoute(path)
@@ -97,7 +107,7 @@ func browserMethods(path string) string {
 		return "PATCH"
 	}
 	switch path {
-	case BrowserPhoneVerifyPath, BrowserPasskeyOptionsPath, BrowserPasskeyFinishPath, BrowserRefreshPath, BrowserOwnerGrantPath:
+	case BrowserPhoneVerifyPath, BrowserPasskeyOptionsPath, BrowserPasskeyFinishPath, BrowserRefreshPath, BrowserOwnerGrantPath, BrowserBootstrapOptionsPath, BrowserBootstrapFinishPath, BrowserRecoveryOptionsPath, BrowserRecoveryFinishPath:
 		return "POST"
 	case BrowserOperatorAccessPath:
 		return "GET"
@@ -124,8 +134,16 @@ func browserMethod(path, method string) bool {
 func browserPasskeyPath(path string) bool {
 	return path == BrowserPasskeyOptionsPath || path == BrowserPasskeyFinishPath
 }
+func browserEnrollmentPath(path string) bool {
+	switch path {
+	case BrowserBootstrapOptionsPath, BrowserBootstrapFinishPath, BrowserRecoveryOptionsPath, BrowserRecoveryFinishPath:
+		return true
+	default:
+		return false
+	}
+}
 func browserJSONPath(path string) bool {
-	return path == BrowserPhoneVerifyPath || path == BrowserPasskeyFinishPath || browserMethods(path) == "PATCH"
+	return browserEnrollmentPath(path) || path == BrowserPhoneVerifyPath || path == BrowserPasskeyFinishPath || browserMethods(path) == "PATCH"
 }
 func exactBrowserHeader(h http.Header, name, value string) bool {
 	v := h.Values(name)
@@ -411,7 +429,14 @@ func (h *browserSessionHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		respond(w, http.StatusOK, result)
 		return
 	}
-	if r.URL.Path == BrowserPhoneVerifyPath || browserPasskeyPath(r.URL.Path) {
+	if browserEnrollmentPath(r.URL.Path) {
+		recovery := r.URL.Path == BrowserRecoveryOptionsPath || r.URL.Path == BrowserRecoveryFinishPath
+		if (recovery && !h.enrollment.Recovery) || (!recovery && !h.enrollment.Bootstrap) {
+			phoneError(w, 503, "OWNER_UNAVAILABLE")
+			return
+		}
+	}
+	if r.URL.Path == BrowserPhoneVerifyPath || browserPasskeyPath(r.URL.Path) || browserEnrollmentPath(r.URL.Path) {
 		if credentials.refresh != nil {
 			phoneError(w, 409, "SIGN_OUT_REQUIRED")
 			return
@@ -426,6 +451,12 @@ func (h *browserSessionHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				browserFailure(w, err)
 				return
 			}
+		}
+		if browserEnrollmentPath(r.URL.Path) {
+			start := r.URL.Path == BrowserBootstrapOptionsPath || r.URL.Path == BrowserRecoveryOptionsPath
+			recovery := r.URL.Path == BrowserRecoveryOptionsPath || r.URL.Path == BrowserRecoveryFinishPath
+			serveOperatorEnrollment(w, r, h.passkey, start, recovery)
+			return
 		}
 		if browserPasskeyPath(r.URL.Path) {
 			if r.URL.Path == BrowserPasskeyOptionsPath {
