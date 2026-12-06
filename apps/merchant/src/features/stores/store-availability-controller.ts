@@ -1,5 +1,6 @@
 import { DshPublicError, deriveStorePauseChange, formatStoreScheduleMinute, parseStoreScheduleMinute, type StoreOperationalAvailability, type StoreOperationalChange, type StoreWeeklyWindow, storePauseActive, validStoreOperationalChange } from "@bthwani/dsh";
-import { type MerchantStoreVisit, type MerchantWorkspaceAccess, merchantStoreVisit, sameMerchantStoreVisit } from "../access/entry-access";
+import type { MerchantWorkspaceAccess } from "../access/entry-access";
+import { createMerchantStoreViewLifetime, type MerchantStoreViewLifetime } from "../access/store-view-lifetime";
 import type { MerchantCommandRecoveryPort } from "../mutation-recovery/command-journal";
 import type { readMerchantAvailability, saveMerchantAvailability } from "./store-availability-transport";
 import { type AvailabilityRecovery, executeAvailabilityChange, openAvailabilityRecovery } from "./store-command-recovery";
@@ -37,9 +38,9 @@ export function createStoreAvailabilityController({ actorId, storeId, port, read
   read: typeof readMerchantAvailability; save: typeof saveMerchantAvailability;
 }) {
   let view = initial;
-  let binding: { source: MerchantWorkspaceAccess } | null = null;
+  const lifetime = createMerchantStoreViewLifetime(actorId, storeId);
   let active: AbortController | null = null;
-  let visit: MerchantStoreVisit | null = null;
+  let visit: MerchantStoreViewLifetime | null = null;
   const listeners = new Set<() => void>();
   function publish(next: View) {
     const schedule = next.schedule && next.schedule !== view.schedule
@@ -48,11 +49,8 @@ export function createStoreAvailabilityController({ actorId, storeId, port, read
     view = next === initial ? initial : Object.freeze({ ...next, schedule });
     for (const listener of listeners) listener();
   }
-  function admittedVisit() {
-    return binding ? merchantStoreVisit(binding.source.getSnapshot(), actorId, storeId) : null;
-  }
   function current(controller: AbortController) {
-    return active === controller && !controller.signal.aborted && sameMerchantStoreVisit(visit, admittedVisit());
+    return active === controller && !controller.signal.aborted && visit?.current() === true;
   }
   function retire() {
     const request = active;
@@ -67,10 +65,10 @@ export function createStoreAvailabilityController({ actorId, storeId, port, read
       closedWeek: snapshot.weekly?.length === 0 };
   }
   async function load(notice = "") {
-    const admitted = admittedVisit();
+    const admitted = lifetime.getSnapshot();
     if (!admitted) return;
     const old = active;
-    const request = new AbortController();
+    const request = admitted.request();
     active = request;
     visit = admitted;
     old?.abort();
@@ -94,22 +92,14 @@ export function createStoreAvailabilityController({ actorId, storeId, port, read
     }
   }
   function bindWorkspace(source: MerchantWorkspaceAccess) {
-    if (binding) throw Error("Availability already mounted");
-    const owned = { source };
-    binding = owned;
-    let unsubscribe: (() => void) | undefined;
-    function reconcile() {
-      if (binding !== owned) return;
+    const unsubscribe = lifetime.subscribe(() => {
       if (active && !current(active)) retire();
-      if (binding === owned && !active && admittedVisit()) void load();
-    }
-    function stop() {
-      if (binding !== owned) return;
-      binding = null;
-      try { unsubscribe?.(); } finally { retire(); }
-    }
-    try { unsubscribe = source.subscribe(reconcile); reconcile(); return stop; }
-    catch (error) { stop(); throw error; }
+      if (!active && lifetime.getSnapshot()) void load();
+    });
+    try {
+      const stop = lifetime.bindWorkspace(source);
+      return () => { try { stop(); } finally { unsubscribe(); } };
+    } catch (error) { unsubscribe(); throw error; }
   }
   function editable(expected: View) {
     return !!active && current(active) && expected.visit === view.visit && !!view.snapshot &&

@@ -1,5 +1,6 @@
 import { type MerchantStoreProfile, validMerchantStoreProfileChange } from "@bthwani/dsh";
-import { type MerchantStoreVisit, type MerchantWorkspaceAccess, merchantStoreVisit, sameMerchantStoreVisit } from "../access/entry-access";
+import type { MerchantWorkspaceAccess } from "../access/entry-access";
+import { createMerchantStoreViewLifetime, type MerchantStoreViewLifetime } from "../access/store-view-lifetime";
 import type { MerchantCommandRecoveryPort } from "../mutation-recovery/command-journal";
 import { claimProfileChange, openProfileRecovery, type ProfileRecovery, profileRejection, settleProfileChange } from "./store-command-recovery";
 import type { readStoreProfile, saveStoreProfile } from "./store-profile-transport";
@@ -32,20 +33,17 @@ export function createStoreProfileController({ actorId, storeId, recoveryPort, r
   save: typeof saveStoreProfile;
 }) {
   let view = initial;
-  let binding: { source: MerchantWorkspaceAccess } | null = null;
+  const lifetime = createMerchantStoreViewLifetime(actorId, storeId);
   let active: AbortController | null = null;
-  let visit: MerchantStoreVisit | null = null;
+  let visit: MerchantStoreViewLifetime | null = null;
   const listeners = new Set<() => void>();
 
   function publish(next: ProfileView) {
     view = Object.freeze(next);
     for (const listener of listeners) listener();
   }
-  function admittedVisit() {
-    return binding ? merchantStoreVisit(binding.source.getSnapshot(), actorId, storeId) : null;
-  }
   function current(controller: AbortController) {
-    return active === controller && !controller.signal.aborted && sameMerchantStoreVisit(visit, admittedVisit());
+    return active === controller && !controller.signal.aborted && visit?.current() === true;
   }
   function retire() {
     const previous = active;
@@ -55,10 +53,10 @@ export function createStoreProfileController({ actorId, storeId, recoveryPort, r
     if (!active && view !== initial) publish(initial);
   }
   async function load() {
-    const admitted = admittedVisit();
+    const admitted = lifetime.getSnapshot();
     if (!admitted) return;
     const previous = active;
-    const controller = new AbortController();
+    const controller = admitted.request();
     active = controller;
     visit = admitted;
     previous?.abort();
@@ -77,28 +75,14 @@ export function createStoreProfileController({ actorId, storeId, recoveryPort, r
     }
   }
   function bindWorkspace(source: MerchantWorkspaceAccess) {
-    if (binding) throw new Error("Store profile already mounted");
-    const owned = { source };
-    binding = owned;
-    let unsubscribe: (() => void) | undefined;
-    function reconcile() {
-      if (binding !== owned) return;
+    const unsubscribe = lifetime.subscribe(() => {
       if (active && !current(active)) retire();
-      if (binding === owned && !active && admittedVisit()) void load();
-    }
-    function stop() {
-      if (binding !== owned) return;
-      binding = null;
-      try { unsubscribe?.(); } finally { retire(); }
-    }
+      if (!active && lifetime.getSnapshot()) void load();
+    });
     try {
-      unsubscribe = source.subscribe(reconcile);
-      reconcile();
-      return stop;
-    } catch (error) {
-      stop();
-      throw error;
-    }
+      const stop = lifetime.bindWorkspace(source);
+      return () => { try { stop(); } finally { unsubscribe(); } };
+    } catch (error) { unsubscribe(); throw error; }
   }
   function editable(expected: ProfileView) {
     return !!active && current(active) && expected.visit === view.visit && !!view.profile &&

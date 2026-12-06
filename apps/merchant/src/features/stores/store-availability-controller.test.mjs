@@ -374,7 +374,7 @@ test("owner read errors, mismatched Store, stale refresh and interrupted save hi
 
 test("subscription failure, stale stop and reentrant edit cannot cross replacement visit", async t => {
   const f = fixture(t);
-  assert.throws(() => f.owner.bindWorkspace(f.source), /already mounted/);
+  assert.throws(() => f.owner.bindWorkspace(f.source), /STORE_VIEW_ALREADY_BOUND/);
   const retained = [...f.listeners][0];
   f.stop();
   assert.throws(() => f.owner.bindWorkspace({ getSnapshot: f.source.getSnapshot, subscribe() { throw Error("setup failed"); } }), /setup failed/);

@@ -211,7 +211,7 @@ test("current explicit refresh and version conflict read the owner; failure conc
 
 test("subscription teardown and setup failure cannot resurrect a retired profile", async t => {
   const f = fixture(t);
-  assert.throws(() => f.owner.bindWorkspace(f.source), /already mounted/);
+  assert.throws(() => f.owner.bindWorkspace(f.source), /STORE_VIEW_ALREADY_BOUND/);
   const retained = [...f.listeners][0];
   f.stop();
   assert.throws(() => f.owner.bindWorkspace({
@@ -320,4 +320,18 @@ test("a replacement admitted workspace visit retires the old Store profile read 
   await f.owner.commit(retained);
   assert.equal(f.view().name, "Fresh Store");
   assert.equal(f.writes.length, 0);
+});
+
+test("replacement Store session receipt retires profile just as the canonical Store lease does", async t => {
+  const f = fixture(t);
+  const first = { ...f.admitted, visit: {} };
+  f.publish(first); await f.answer();
+  const retained = f.view();
+  const session = { ...first.session };
+  f.publish({ ...first, session, standing: { ...first.standing, session } });
+  assert.equal(f.reads[0].signal.aborted, true);
+  assert.equal(f.view().profile, null);
+  await f.answer();
+  f.owner.edit(retained, "name", "retired");
+  assert.equal(f.view().name, profile.name);
 });
