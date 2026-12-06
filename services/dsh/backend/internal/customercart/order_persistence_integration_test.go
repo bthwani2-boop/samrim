@@ -14,6 +14,7 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/browseraccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/notifications"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/orders"
@@ -244,47 +245,70 @@ func verifyPreparationHTTPTransport(t *testing.T, db *sql.DB, schema, orderID st
 
 func verifyOperationsPreparationHTTP(t *testing.T, db *sql.DB, schema, orderID string, progress orders.Progress) {
 	t.Helper()
-	for _, tc := range []struct {
-		name, store string
-		status      int
-		denyAt      int
-		checks      int
-	}{
-		{"authorized operations", "store-a", 200, 0, 2},
-		{"wrong Store", "store-b", 404, 0, 2},
-		{"no operations permission", "store-a", 403, 1, 1},
-		{"grant revoked before response", "store-a", 403, 2, 2},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			checks := 0
-			identity := preparationOperationsIdentity{orderProofIdentity: func() (identityaccess.VerifiedActor, error) {
-				return identityaccess.VerifiedActor{Subject: "order-proof-operator", Role: identityaccess.OperatorRole}, nil
-			}, permission: func() error {
-				checks++
-				if checks == tc.denyAt {
-					return identityaccess.ErrForbidden
-				}
-				return nil
-			}}
-			mux := http.NewServeMux()
-			mux.Handle(orders.PreparationPath, orders.NewPreparationHandler(db, schema, identity))
-			request := httptest.NewRequest(http.MethodGet, "/v1/stores/"+tc.store+"/orders/"+orderID+"/preparation", nil)
-			request.Header.Set("Authorization", "Bearer "+base64.RawURLEncoding.EncodeToString(make([]byte, 32)))
-			response := httptest.NewRecorder()
-			mux.ServeHTTP(response, request)
-			if response.Code != tc.status || checks != tc.checks || response.Header().Get("Cache-Control") != "no-store" {
-				t.Fatalf("got %d %s, operations checks %d", response.Code, response.Body, checks)
-			}
-			want := map[string]any{"error": "FORBIDDEN"}
-			if tc.status == http.StatusNotFound {
-				want["error"] = "NOT_FOUND"
-			}
-			if tc.status == http.StatusOK {
-				want = map[string]any{"orderId": orderID, "storeId": tc.store, "fulfillmentMode": string(progress.Mode), "stage": string(progress.Stage), "version": float64(progress.Version)}
-			}
-			var got map[string]any
-			if err := json.Unmarshal(response.Body.Bytes(), &got); err != nil || !reflect.DeepEqual(got, want) {
-				t.Fatalf("preparation payload %v, want %v (%v)", got, want, err)
+	const origin = "http://localhost:13000"
+	// Both transports prove the same persisted milestone and permission
+	// settlement; the browser must never send a native bearer or read it.
+	for _, browser := range []bool{false, true} {
+		t.Run(fmt.Sprintf("operations-browser-%t", browser), func(t *testing.T) {
+			for _, tc := range []struct {
+				name, store            string
+				status, denyAt, checks int
+			}{
+				{"authorized operations", "store-a", 200, 0, 2},
+				{"wrong Store", "store-b", 404, 0, 2},
+				{"no operations permission", "store-a", 403, 1, 1},
+				{"grant revoked before response", "store-a", 403, 2, 2},
+				{"revoked out of scope", "store-b", 403, 2, 2},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					checks := 0
+					permission := func() error {
+						checks++
+						if checks == tc.denyAt {
+							return identityaccess.ErrForbidden
+						}
+						return nil
+					}
+					actor := identityaccess.VerifiedActor{Subject: "order-proof-operator", Role: identityaccess.OperatorRole}
+					var identity orderHTTPIdentity
+					var token string
+					if browser {
+						identity, token = orderReadProof(t, func() (identityaccess.VerifiedActor, error) {
+							if err := permission(); err != nil {
+								return identityaccess.VerifiedActor{}, err
+							}
+							return actor, nil
+						}, "readOrderPreparation", true)
+					} else {
+						identity = preparationOperationsIdentity{orderProofIdentity: func() (identityaccess.VerifiedActor, error) { return actor, nil }, permission: permission}
+						token = base64.RawURLEncoding.EncodeToString(make([]byte, 32))
+					}
+					handler := browseraccess.PrivateReadRoute(orders.PreparationPath, orders.NewPreparationHandler(db, schema, identity), map[string]bool{origin: true})
+					request := httptest.NewRequest(http.MethodGet, "/v1/stores/"+tc.store+"/orders/"+orderID+"/preparation", nil)
+					request.Header.Set("Authorization", "Bearer "+token)
+					if browser {
+						request.Header.Set("Origin", origin)
+					}
+					response := httptest.NewRecorder()
+					handler.ServeHTTP(response, request)
+					if response.Code != tc.status || checks != tc.checks || response.Header().Get("Cache-Control") != "no-store" {
+						t.Fatalf("status=%d body=%s operations checks=%d", response.Code, response.Body, checks)
+					}
+					if browser && response.Header().Get("Access-Control-Allow-Origin") != origin {
+						t.Fatal("missing admitted origin")
+					}
+					want := map[string]any{"error": "FORBIDDEN"}
+					if tc.status == http.StatusNotFound {
+						want["error"] = "NOT_FOUND"
+					}
+					if tc.status == http.StatusOK {
+						want = map[string]any{"orderId": orderID, "storeId": tc.store, "fulfillmentMode": string(progress.Mode), "stage": string(progress.Stage), "version": float64(progress.Version)}
+					}
+					var got map[string]any
+					if err := json.Unmarshal(response.Body.Bytes(), &got); err != nil || !reflect.DeepEqual(got, want) {
+						t.Fatalf("preparation payload %v, want %v (%v)", got, want, err)
+					}
+				})
 			}
 		})
 	}
