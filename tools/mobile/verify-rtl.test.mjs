@@ -58,7 +58,7 @@ test("platform-local styles and unrelated business data are not document authori
     '<Text writingDirection="ltr">+967</Text>;',
     'const message={direction:"incoming"};',
     'const style={get direction(){return "rtl"}};',
-    'import {readBoundedJSON} from "@bthwani/http-json";readBoundedJSON(reply,{direction:"response"});',
+    'import {readBoundedBody,decodeHTTPText} from "@bthwani/http-json";const policy={direction:"response"};readBoundedBody(reply,{mode:"json",allowEncoded:policy.direction==="response"},decodeHTTPText);',
     'const payload={direction:unknown};',
     'const layout={[compact?"textAlign":"color"]:"right"};',
     `const layout={[\`text\${"Align"}\`]:"right"};`,

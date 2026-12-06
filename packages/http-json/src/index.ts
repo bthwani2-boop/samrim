@@ -14,13 +14,6 @@ export type BodyOptions = Readonly<{
   discardUnacquired?: boolean;
   admitHeaders?: (headers: Headers) => void;
 }>;
-type Options = Readonly<{
-  direction: "request" | "response";
-  signal: AbortSignal;
-  maxBytes: number;
-  timeoutMs: number;
-  expectedDocument?: string;
-}>;
 type Frame = { ceiling: number; expected: number | null };
 export class HttpBodyError extends Error {
   constructor(readonly kind: "media" | "bounds" | "length" | "framing" | "stream" | "deadline" | "cancelled" | "text", message: string, readonly jsonMedia = false) {
@@ -247,15 +240,4 @@ export async function readBoundedBody<T>(message: Message, options: BodyOptions,
       void discard(() => !message.bodyUsed && body && !body.locked ? body : null);
     }
   }
-}
-
-/** Existing same-origin JSON boundary: malformed input returns null. */
-export async function readBoundedJSON(message: Message, options: Options): Promise<unknown> {
-  try {
-    return await readBoundedBody(message, { mode: "json", maxBytes: options.maxBytes, timeoutMs: options.timeoutMs, signal: options.signal, allowEncoded: options.direction === "response" }, bytes => {
-      const text = decodeHTTPText(bytes);
-      if (options.expectedDocument !== undefined && text !== options.expectedDocument) return null;
-      return parseJSONDocument(text);
-    });
-  } catch { return null; }
 }
