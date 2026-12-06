@@ -39,7 +39,7 @@ const intentRecorded = "INTENT_RECORDED"
 var checkoutIDRule = regexp.MustCompile(`^checkout-[a-f0-9]{32}$`)
 
 func validIntentSelector(r *http.Request) bool {
-	return r.URL.RawPath == "" && r.URL.RawQuery == "" && !r.URL.ForceQuery &&
+	return r.URL.RawQuery == "" &&
 		publicid.Valid(r.PathValue("storeID")) && publicid.ValidOperation(r.PathValue("operationID"))
 }
 
@@ -108,7 +108,7 @@ type checkoutIntentPage struct {
 func (h *Handler) listCheckoutIntents(w http.ResponseWriter, r *http.Request) {
 	store := r.PathValue("storeID")
 	query, err := url.ParseQuery(r.URL.RawQuery)
-	if r.URL.RawPath != "" || r.URL.ForceQuery || !publicid.Valid(store) || err != nil ||
+	if !publicid.Valid(store) || err != nil ||
 		len(query) > 1 || (len(query) != 0 && (len(query["after"]) != 1 || !publicid.ValidOperation(query.Get("after")))) {
 		fail(w, 400, "INVALID_REQUEST")
 		return

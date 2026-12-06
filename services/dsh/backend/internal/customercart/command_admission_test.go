@@ -339,3 +339,72 @@ func TestCustomerCommandFullWireDomains(t *testing.T) {
 		})
 	}
 }
+
+func TestCustomerRoutesRejectNoncanonicalTargetsBeforeIdentity(t *testing.T) {
+	const address = "/v1/addresses/addr-00000000000000000000000000000001"
+	const cart = "/v1/carts/store-a"
+	const favorite = "/v1/customers/me/favorite-stores/store-a"
+	const intent = cart + "/checkout-intents/intent-test-01"
+	const composition = "/v1/customers/me/multi-store-checkouts/compose-op-0001"
+	routes := []struct{ method, target, body string }{
+		{"GET", "/v1/carts", ""},
+		{"GET", cart, ""},
+		{"PUT", cart, `{"operationId":"cart-op-0001","expectedVersion":0,"lines":[]}`},
+		{"GET", cart + "/merchandise-estimate?expectedVersion=1", ""},
+		{"GET", cart + "/serviceability?addressId=addr-00000000000000000000000000000001", ""},
+		{"POST", cart + "/checkout-review", intentSelection},
+		{"GET", cart + "/checkout-intents", ""},
+		{"GET", intent, ""},
+		{"POST", intent, intentSelection},
+		{"GET", composition, ""},
+		{"POST", composition, `{"children":[{"storeId":"store-a","operationId":"checkout-op-0001"},{"storeId":"store-b","operationId":"checkout-op-0002"}]}`},
+		{"GET", "/v1/customers/me/favorite-stores", ""},
+		{"GET", favorite, ""},
+		{"PUT", favorite, `{"favorite":false}`},
+		{"GET", "/v1/addresses", ""},
+		{"GET", address, ""},
+		{"PUT", address, `{"cityId":"sanaa","label":"Home","details":"Street","latitude":15.3,"longitude":44.2,"expectedVersion":0}`},
+	}
+	for _, route := range routes {
+		t.Run(route.method+" "+route.target, func(t *testing.T) {
+			for _, credential := range []string{strings.Repeat("A", 43), strings.Repeat("A", 91)} {
+				for _, alias := range []string{strings.Replace(route.target, "/v1/", "/%761/", 1)} {
+					owner := &browserIntentResolver{}
+					h, err := MountRoutes(http.NewServeMux(), &sql.DB{}, "dsh_test_commands", owner)
+					if err != nil {
+						t.Fatal(err)
+					}
+					r := httptest.NewRequest(route.method, alias, strings.NewReader(route.body))
+					r.Header.Set("Authorization", "Bearer "+credential)
+					if route.body != "" {
+						r.Header.Set("Content-Type", "application/json")
+					}
+					w := httptest.NewRecorder()
+					h.ServeHTTP(w, r)
+					if w.Code != http.StatusBadRequest || owner.operation != "" || w.Body.String() != "{\"error\":\"INVALID_REQUEST\"}\n" {
+						t.Errorf("noncanonical target %s: status=%d operation=%q body=%s", alias, w.Code, owner.operation, w.Body.String())
+					}
+				}
+			}
+			if route.method == http.MethodGet {
+				allowed := "GET"
+				for _, other := range routes {
+					if strings.SplitN(other.target, "?", 2)[0] == strings.SplitN(route.target, "?", 2)[0] && other.method != "GET" {
+						allowed += ", " + other.method
+					}
+				}
+				owner := &browserIntentResolver{}
+				h, err := MountRoutes(http.NewServeMux(), &sql.DB{}, "dsh_test_commands", owner)
+				if err != nil {
+					t.Fatal(err)
+				}
+				r := httptest.NewRequest(http.MethodHead, route.target, nil)
+				w := httptest.NewRecorder()
+				h.ServeHTTP(w, r)
+				if w.Code != http.StatusMethodNotAllowed || w.Header().Get("Allow") != allowed {
+					t.Errorf("implicit HEAD: status=%d Allow=%q", w.Code, w.Header().Get("Allow"))
+				}
+			}
+		})
+	}
+}

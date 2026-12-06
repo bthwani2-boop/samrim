@@ -65,35 +65,42 @@ func MountRoutes(mux *http.ServeMux, db *sql.DB, schema string, identity Identit
 		return nil, errors.New("Customer Cart requires isolated DSH owner and Identity")
 	}
 	h := &Handler{db: db, schema: schema, identity: identity}
-	read := func(pattern string, handler http.HandlerFunc) {
-		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
-			if !jsonwire.ReadEmpty(r) {
-				fail(w, 400, "INVALID_REQUEST")
-				return
-			}
-			handler(w, r)
-		})
+	// One native route table binds the HTTP method, owner operation and handler.
+	// Group methods by path so rejection advertises only contracted methods,
+	// not the implicit HEAD method that ServeMux adds to GET patterns.
+	routes := []struct {
+		method, path string
+		operation    browserCustomerOperation
+		handler      http.HandlerFunc
+	}{
+		{"GET", "/v1/customers/me/multi-store-checkouts/{operationID}", "readCurrentCustomerCheckoutComposition", h.getCheckoutComposition},
+		{"POST", "/v1/customers/me/multi-store-checkouts/{operationID}", "recordCurrentCustomerCheckoutComposition", h.createCheckoutComposition},
+		{"GET", "/v1/carts", directoryGrant, h.listCarts},
+		{"GET", "/v1/carts/{storeID}", detailGrant, h.get},
+		{"GET", "/v1/carts/{storeID}/merchandise-estimate", estimateGrant, h.merchandiseEstimate},
+		{"GET", "/v1/carts/{storeID}/serviceability", "evaluateCurrentCustomerDeliveryAddress", h.deliveryServiceability},
+		{"POST", "/v1/carts/{storeID}/checkout-review", "reviewCurrentCustomerCheckout", h.checkoutReview},
+		{"GET", "/v1/carts/{storeID}/checkout-intents", listIntentsGrant, h.listCheckoutIntents},
+		{"GET", "/v1/carts/{storeID}/checkout-intents/{operationID}", readIntentGrant, h.getCheckoutIntent},
+		{"POST", "/v1/carts/{storeID}/checkout-intents/{operationID}", recordIntentGrant, h.createCheckoutIntent},
+		{"PUT", "/v1/carts/{storeID}", replaceGrant, h.put},
+		{"GET", "/v1/customers/me/favorite-stores", "listCurrentCustomerFavoriteStores", h.favorites},
+		{"GET", "/v1/customers/me/favorite-stores/{storeID}", "getCurrentCustomerFavoriteStore", h.favorites},
+		{"PUT", "/v1/customers/me/favorite-stores/{storeID}", "setCurrentCustomerFavoriteStore", h.favorites},
+		{"GET", "/v1/addresses", "listCurrentCustomerAddresses", h.listAddresses},
+		{"GET", "/v1/addresses/{addressID}", "getCurrentCustomerAddress", h.getAddress},
+		{"PUT", "/v1/addresses/{addressID}", "saveCurrentCustomerAddress", h.saveAddress},
 	}
-	readCustomer := func(pattern string, operation browserCustomerOperation, handler http.HandlerFunc) {
-		read(pattern, browserCustomerRequest(http.MethodGet, operation, handler))
+	methods := make(map[string]string)
+	for _, route := range routes {
+		if methods[route.path] != "" {
+			methods[route.path] += ", "
+		}
+		methods[route.path] += route.method
 	}
-	readCustomer("GET /v1/customers/me/multi-store-checkouts/{operationID}", "readCurrentCustomerCheckoutComposition", h.getCheckoutComposition)
-	mux.HandleFunc("POST /v1/customers/me/multi-store-checkouts/{operationID}", browserCustomerRequest("POST", "recordCurrentCustomerCheckoutComposition", h.createCheckoutComposition))
-	readCustomer("GET /v1/carts", directoryGrant, h.listCarts)
-	readCustomer("GET /v1/carts/{storeID}", detailGrant, h.get)
-	readCustomer("GET /v1/carts/{storeID}/merchandise-estimate", estimateGrant, h.merchandiseEstimate)
-	readCustomer("GET /v1/carts/{storeID}/serviceability", "evaluateCurrentCustomerDeliveryAddress", h.deliveryServiceability)
-	mux.HandleFunc("POST /v1/carts/{storeID}/checkout-review", browserCustomerRequest("POST", "reviewCurrentCustomerCheckout", h.checkoutReview))
-	readCustomer("GET /v1/carts/{storeID}/checkout-intents", listIntentsGrant, h.listCheckoutIntents)
-	readCustomer("GET /v1/carts/{storeID}/checkout-intents/{operationID}", readIntentGrant, h.getCheckoutIntent)
-	mux.HandleFunc("POST /v1/carts/{storeID}/checkout-intents/{operationID}", browserCustomerRequest(http.MethodPost, recordIntentGrant, h.createCheckoutIntent))
-	mux.HandleFunc("PUT /v1/carts/{storeID}", browserCustomerRequest(http.MethodPut, replaceGrant, h.put))
-	readCustomer("GET /v1/customers/me/favorite-stores", "listCurrentCustomerFavoriteStores", h.favorites)
-	readCustomer("GET /v1/customers/me/favorite-stores/{storeID}", "getCurrentCustomerFavoriteStore", h.favorites)
-	mux.HandleFunc("PUT /v1/customers/me/favorite-stores/{storeID}", browserCustomerRequest("PUT", "setCurrentCustomerFavoriteStore", h.favorites))
-	readCustomer("GET /v1/addresses", "listCurrentCustomerAddresses", h.listAddresses)
-	readCustomer("GET /v1/addresses/{addressID}", "getCurrentCustomerAddress", h.getAddress)
-	mux.HandleFunc("PUT /v1/addresses/{addressID}", browserCustomerRequest("PUT", "saveCurrentCustomerAddress", h.saveAddress))
+	for _, route := range routes {
+		mux.HandleFunc(route.method+" "+route.path, customerRequest(route.method, methods[route.path], route.operation, route.handler))
+	}
 	return mux, nil
 }
 func fail(w http.ResponseWriter, status int, code string) {

@@ -119,7 +119,7 @@ func (h *Handler) readComposition(ctx context.Context, tx *sql.Tx, actor, operat
 }
 
 func validCompositionSelector(r *http.Request) bool {
-	return r.URL.RawPath == "" && r.URL.RawQuery == "" && !r.URL.ForceQuery && publicid.ValidOperation(r.PathValue("operationID"))
+	return r.URL.RawQuery == "" && publicid.ValidOperation(r.PathValue("operationID"))
 }
 
 func (h *Handler) getCheckoutComposition(w http.ResponseWriter, r *http.Request) {
