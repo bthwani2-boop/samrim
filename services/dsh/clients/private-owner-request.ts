@@ -327,6 +327,24 @@ export function browserOwnerRequest(origin: string, path: string, grant: string,
       ((method === "GET" && change === undefined && catalogQuery(["offset"])) ||
        (url.search === "" && ((method === "PUT" && change !== undefined) || (method === "PATCH" && change === undefined)))))
   );
+  const operatorCatalogRoot = "/v1/operators/verticals";
+  const catalogSegments = url.pathname.split("/").slice(4);
+  const catalogVertical = catalogSegments[0];
+  const catalogResource = catalogSegments[1];
+  const catalogCategory = catalogSegments[2];
+  const catalogList = (url.search === "" ||
+    (url.searchParams.size === 1 && url.search === "?after=" + url.searchParams.get("after") &&
+      isPublicId(url.searchParams.get("after")))) && method === "GET" && change === undefined;
+  const operatorCatalog = here === "http://localhost:13000" && (
+    (url.pathname === operatorCatalogRoot && catalogList) ||
+    (url.pathname.startsWith(operatorCatalogRoot + "/") && isPublicId(catalogVertical) && (
+      (catalogSegments.length === 1 && method === "PUT" && change !== undefined && url.search === "") ||
+      (catalogSegments.length === 2 && (catalogResource === "categories" || catalogResource === "shared-products") && catalogList) ||
+      (catalogSegments.length === 2 && catalogResource === "shared-products" && method === "POST" && change !== undefined && url.search === "") ||
+      (catalogSegments.length === 3 && catalogResource === "categories" && isPublicId(catalogCategory) &&
+        method === "PUT" && change !== undefined && url.search === "")
+    ))
+  );
   // Both employer scopes use one wire admission with an exact origin and route root.
   const employeeRoot = here === "http://localhost:13000"
     ? "/v1/operators/employees"
@@ -372,7 +390,7 @@ export function browserOwnerRequest(origin: string, path: string, grant: string,
   const financeStanding = here === "http://localhost:13000" && method === "GET" &&
     isPublicId(store) && url.pathname === dshOperations.getOperatorStoreFinancialStanding.path.replace("{storeID}", store) &&
     url.search === "" && change === undefined;
-  if (url.origin !== origin || (!cart && !customerCommerce && !standing && !merchant && !availability && !merchantCatalog && !employees && !inbox && !acknowledgement && !orderRead && !financeStanding && !captainReview) ||
+  if (url.origin !== origin || (!cart && !customerCommerce && !standing && !merchant && !availability && !merchantCatalog && !operatorCatalog && !employees && !inbox && !acknowledgement && !orderRead && !financeStanding && !captainReview) ||
       !/^[A-Za-z0-9_-]{90}[AEIMQUYcgkosw048]$/.test(grant)) {
     throw new DshPublicError(0, "DSH_ENDPOINT_UNSAFE");
   }

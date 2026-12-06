@@ -12,7 +12,7 @@ export type SharedCatalogDraftReceipt = Readonly<{
   actorId: string; verticalId: string; operationId: string; productId: string; variantId: string; name: string; replay: boolean;
 }>;
 
-function parsePage(value: unknown, actorId: string, verticalId: string, after: string): SharedCatalogProductPage {
+export function parseSharedCatalogProductPage(value: unknown, actorId: string, verticalId: string, after: string): SharedCatalogProductPage {
   const page = ownerRecord(value);
   if (!page || page.actorId !== actorId || page.verticalId !== verticalId ||
     !exactOwnerKeys(page, Object.hasOwn(page, "nextCursor") ? ["actorId", "verticalId", "items", "nextCursor"] : ["actorId", "verticalId", "items"])) {
@@ -34,7 +34,7 @@ export async function listOperatorSharedCatalogProducts(origin: string, actorId:
   }
   const path = dshOperations.listOperatorSharedCatalogProducts.path.replace("{verticalID}", verticalId);
   const value = await privateOwnerRequest(origin, after ? `${path}?after=${after}` : path, bearer, "GET", undefined, signal);
-  return parsePage(value, actorId, verticalId, after ?? "");
+  return parseSharedCatalogProductPage(value, actorId, verticalId, after ?? "");
 }
 
 export function prepareSharedCatalogDraftChange(verticalId: string, input: unknown): SharedCatalogDraftChange | undefined {

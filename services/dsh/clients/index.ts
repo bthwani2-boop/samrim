@@ -1,6 +1,7 @@
 /** DSH SDK entrypoint: preserve the package's public exports and owner boundaries. */
 
 
+export { createBrowserOperatorCatalog } from "./operator-catalog-browser.ts";
 export { createBrowserCustomerCommerce } from "./browser-customer-commerce.ts";
 export type { CaptainInterestInput, CaptainPhoneType, CaptainVehicleType, OperatorCaptainInterest, OperatorCaptainInterestFilter, OperatorCaptainInterestPage } from "./captain-interest.ts";
 export { captainInterestFilterQuery, captainPhoneTypes, captainVehicleTypes, isOperatorCaptainInterest, listOperatorCaptainInterest, markOperatorCaptainInterestContacted, submitCaptainInterest, validCaptainInterest } from "./captain-interest.ts";

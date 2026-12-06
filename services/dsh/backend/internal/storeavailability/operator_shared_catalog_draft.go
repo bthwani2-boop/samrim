@@ -95,19 +95,19 @@ func (g *PostgresStoreGrants) createSharedCatalogDraft(ctx context.Context, tx *
 	return receipt, nil
 }
 
-func writeOperatorSharedCatalogDraft(ctx context.Context, w http.ResponseWriter, r *http.Request, identity IdentitySessions, grants *PostgresStoreGrants, token, vertical string) {
+func writeOperatorSharedCatalogDraft(ctx context.Context, w http.ResponseWriter, r *http.Request, identity IdentitySessions, grants *PostgresStoreGrants, credential catalogCredential, vertical string) {
 	var change sharedCatalogDraftChange
 	if r.URL.RawQuery != "" || decodeUniqueJSON(w, r, 16*1024, &change) != nil || !operationIDRule.MatchString(change.OperationID) ||
 		!catalogText(change.Name, 160) || !catalogText(change.Reason, 500) {
 		writeFailure(w, ErrInvalidChange)
 		return
 	}
-	actor, err := currentCatalogOperator(ctx, identity, token)
+	actor, err := currentCatalogOperator(ctx, identity, credential)
 	if err != nil {
 		writeFailure(w, err)
 		return
 	}
-	receipt, err := commitCatalogCommand(ctx, grants, identity, token, actor, func(tx *sql.Tx) (sharedCatalogDraftReceipt, error) {
+	receipt, err := commitCatalogCommand(ctx, grants, identity, credential, actor, func(tx *sql.Tx) (sharedCatalogDraftReceipt, error) {
 		return grants.createSharedCatalogDraft(ctx, tx, actor, vertical, change)
 	})
 	if errors.Is(err, errSharedDraftVerticalUnavailable) {

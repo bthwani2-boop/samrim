@@ -14,6 +14,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/browseraccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 	"github.com/lib/pq"
@@ -68,11 +69,43 @@ func (c catalogCategoryChange) valid(id string) bool {
 		(c.ParentID == nil || (*c.ParentID != id && publicid.Valid(*c.ParentID)))
 }
 
-func currentCatalogOperator(ctx context.Context, identity IdentitySessions, token string) (string, error) {
-	if identity == nil {
+type catalogCredential struct {
+	token     string
+	operation string // empty only for the native session contract
+}
+
+// The mounted operation chooses the sealed purpose. Both transports share
+// the owner transaction and revalidate the same current authority.
+func catalogCredentialFor(r *http.Request, operation string) (catalogCredential, bool) {
+	if !browseraccess.NativeOrAdmitted(r) || len(r.Header.Values("Cookie")) != 0 {
+		return catalogCredential{}, false
+	}
+	if token, ok := identityaccess.Bearer(r.Header); ok {
+		return catalogCredential{token: token}, true
+	}
+	if token, ok := identityaccess.BrowserOwnerGrant(r.Header); ok && operation != "" {
+		return catalogCredential{token: token, operation: operation}, true
+	}
+	return catalogCredential{}, false
+}
+
+func currentCatalogOperator(ctx context.Context, identity IdentitySessions, credential catalogCredential) (string, error) {
+	if identity == nil || ctx.Err() != nil {
 		return "", ErrIdentityUnavailable
 	}
-	actor, err := identity.ResolveCurrentSession(ctx, token)
+	var actor VerifiedActor
+	var err error
+	if credential.operation == "" {
+		actor, err = identity.ResolveCurrentSession(ctx, credential.token)
+	} else {
+		resolver, ok := identity.(interface {
+			ResolveBrowserOwnerGrant(context.Context, string, string) (VerifiedActor, error)
+		})
+		if !ok {
+			return "", ErrIdentityUnavailable
+		}
+		actor, err = resolver.ResolveBrowserOwnerGrant(ctx, credential.token, credential.operation)
+	}
 	if err != nil {
 		return "", err
 	}
@@ -82,8 +115,13 @@ func currentCatalogOperator(ctx context.Context, identity IdentitySessions, toke
 	if actor.Role != OperatorRole {
 		return "", ErrForbidden
 	}
-	if err := identity.RequireOperatorPermission(ctx, token, actor.Subject, "catalog"); err != nil {
-		return "", err
+	if credential.operation == "" {
+		if err := identity.RequireOperatorPermission(ctx, credential.token, actor.Subject, "catalog"); err != nil {
+			return "", err
+		}
+	}
+	if ctx.Err() != nil {
+		return "", ErrIdentityUnavailable
 	}
 	return actor.Subject, nil
 }
@@ -144,8 +182,8 @@ func catalogCategoryDBError(err error) error {
 // One current-principal boundary protects both registry reads and mutation
 // decisions. A committed result whose authority cannot be reconfirmed is
 // uncertain to the caller, not a new mutation or a definitive rejection.
-func confirmCatalogOperator(ctx context.Context, identity IdentitySessions, token, actor string) error {
-	current, err := currentCatalogOperator(ctx, identity, token)
+func confirmCatalogOperator(ctx context.Context, identity IdentitySessions, credential catalogCredential, actor string) error {
+	current, err := currentCatalogOperator(ctx, identity, credential)
 	if err != nil {
 		return err
 	}
@@ -160,7 +198,7 @@ func confirmCatalogOperator(ctx context.Context, identity IdentitySessions, toke
 
 // The registry and taxonomy commands share one current-authority transaction
 // boundary. Each resource owns its data and immutable command receipt.
-func commitCatalogCommand[R any](ctx context.Context, g *PostgresStoreGrants, identity IdentitySessions, token, actor string, execute func(*sql.Tx) (R, error)) (R, error) {
+func commitCatalogCommand[R any](ctx context.Context, g *PostgresStoreGrants, identity IdentitySessions, credential catalogCredential, actor string, execute func(*sql.Tx) (R, error)) (R, error) {
 	var zero R
 	if g == nil || g.db == nil {
 		return zero, ErrStoreOwnerUnavailable
@@ -171,7 +209,7 @@ func commitCatalogCommand[R any](ctx context.Context, g *PostgresStoreGrants, id
 	}
 	defer tx.Rollback()
 	result, decisionErr := execute(tx)
-	if err := confirmCatalogOperator(ctx, identity, token, actor); err != nil {
+	if err := confirmCatalogOperator(ctx, identity, credential, actor); err != nil {
 		return zero, err
 	}
 	if decisionErr != nil {
@@ -180,7 +218,7 @@ func commitCatalogCommand[R any](ctx context.Context, g *PostgresStoreGrants, id
 	if err := tx.Commit(); err != nil {
 		return zero, ErrUnknownResult
 	}
-	if err := confirmCatalogOperator(ctx, identity, token, actor); err != nil {
+	if err := confirmCatalogOperator(ctx, identity, credential, actor); err != nil {
 		return zero, ErrUnknownResult
 	}
 	return result, nil
@@ -274,7 +312,14 @@ func NewOperatorCatalogCategoriesHandler(identity IdentitySessions, grants *Post
 			writeFailure(w, ErrInvalidChange)
 			return
 		}
-		token, ok := identityaccess.Bearer(r.Header)
+		operation := ""
+		switch r.Method {
+		case http.MethodGet:
+			operation = "listOperatorCatalogCategories"
+		case http.MethodPut:
+			operation = "changeOperatorCatalogCategory"
+		}
+		credential, ok := catalogCredentialFor(r, operation)
 		if !ok {
 			writeFailure(w, ErrUnauthorized)
 			return
@@ -283,9 +328,9 @@ func NewOperatorCatalogCategoriesHandler(identity IdentitySessions, grants *Post
 		defer cancel()
 		switch r.Method {
 		case http.MethodGet:
-			readOperatorCatalogCategories(ctx, w, r, identity, grants, token, route)
+			readOperatorCatalogCategories(ctx, w, r, identity, grants, credential, route)
 		case http.MethodPut:
-			writeOperatorCatalogCategory(ctx, w, r, identity, grants, token, route)
+			writeOperatorCatalogCategory(ctx, w, r, identity, grants, credential, route)
 		default:
 			w.Header().Set("Allow", "GET, PUT")
 			w.WriteHeader(http.StatusMethodNotAllowed)
@@ -294,19 +339,19 @@ func NewOperatorCatalogCategoriesHandler(identity IdentitySessions, grants *Post
 }
 
 // Read and mutation have distinct admission and receipt rules.
-func readOperatorCatalogCategories(ctx context.Context, w http.ResponseWriter, r *http.Request, identity IdentitySessions, grants *PostgresStoreGrants, token string, route catalogCategoryRoute) {
+func readOperatorCatalogCategories(ctx context.Context, w http.ResponseWriter, r *http.Request, identity IdentitySessions, grants *PostgresStoreGrants, credential catalogCredential, route catalogCategoryRoute) {
 	after, ok := catalogListAfter(r.URL.RawQuery)
 	if !ok || route.id != "" || r.ContentLength != 0 || len(r.TransferEncoding) != 0 {
 		writeFailure(w, ErrInvalidChange)
 		return
 	}
-	actor, err := currentCatalogOperator(ctx, identity, token)
+	actor, err := currentCatalogOperator(ctx, identity, credential)
 	if err != nil {
 		writeFailure(w, err)
 		return
 	}
 	page, readErr := grants.listCatalogCategories(ctx, actor, route.vertical, after)
-	if err := confirmCatalogOperator(ctx, identity, token, actor); err != nil {
+	if err := confirmCatalogOperator(ctx, identity, credential, actor); err != nil {
 		writeFailure(w, err)
 		return
 	}
@@ -317,19 +362,19 @@ func readOperatorCatalogCategories(ctx context.Context, w http.ResponseWriter, r
 	writeJSON(w, http.StatusOK, page)
 }
 
-func writeOperatorCatalogCategory(ctx context.Context, w http.ResponseWriter, r *http.Request, identity IdentitySessions, grants *PostgresStoreGrants, token string, route catalogCategoryRoute) {
+func writeOperatorCatalogCategory(ctx context.Context, w http.ResponseWriter, r *http.Request, identity IdentitySessions, grants *PostgresStoreGrants, credential catalogCredential, route catalogCategoryRoute) {
 	var change catalogCategoryChange
 	if !publicid.Valid(route.id) || r.URL.RawQuery != "" ||
 		decodeUniqueJSON(w, r, 4096, &change) != nil || !change.valid(route.id) {
 		writeFailure(w, ErrInvalidChange)
 		return
 	}
-	actor, err := currentCatalogOperator(ctx, identity, token)
+	actor, err := currentCatalogOperator(ctx, identity, credential)
 	if err != nil {
 		writeFailure(w, err)
 		return
 	}
-	result, err := commitCatalogCommand(ctx, grants, identity, token, actor, func(tx *sql.Tx) (catalogCategoryReceipt, error) {
+	result, err := commitCatalogCommand(ctx, grants, identity, credential, actor, func(tx *sql.Tx) (catalogCategoryReceipt, error) {
 		return grants.changeCatalogCategoryInTransaction(ctx, tx, actor, route.vertical, route.id, change)
 	})
 	if err != nil {

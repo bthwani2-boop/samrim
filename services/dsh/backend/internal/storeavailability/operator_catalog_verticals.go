@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 	"github.com/lib/pq"
 )
@@ -138,7 +137,11 @@ func NewOperatorCatalogVerticalsHandler(identity IdentitySessions, grants *Postg
 			writeFailure(w, ErrInvalidChange)
 			return
 		}
-		token, ok := identityaccess.Bearer(r.Header)
+		operation := "listOperatorCatalogVerticals"
+		if r.Method == http.MethodPut {
+			operation = "changeOperatorCatalogVertical"
+		}
+		credential, ok := catalogCredentialFor(r, operation)
 		if !ok {
 			writeFailure(w, ErrUnauthorized)
 			return
@@ -152,13 +155,13 @@ func NewOperatorCatalogVerticalsHandler(identity IdentitySessions, grants *Postg
 				writeFailure(w, ErrInvalidChange)
 				return
 			}
-			actor, err := currentCatalogOperator(ctx, identity, token)
+			actor, err := currentCatalogOperator(ctx, identity, credential)
 			if err != nil {
 				writeFailure(w, err)
 				return
 			}
 			page, readErr := grants.listCatalogVerticals(ctx, actor, after)
-			if err := confirmCatalogOperator(ctx, identity, token, actor); err != nil {
+			if err := confirmCatalogOperator(ctx, identity, credential, actor); err != nil {
 				writeFailure(w, err)
 				return
 			}
@@ -173,12 +176,12 @@ func NewOperatorCatalogVerticalsHandler(identity IdentitySessions, grants *Postg
 				writeFailure(w, ErrInvalidChange)
 				return
 			}
-			actor, err := currentCatalogOperator(ctx, identity, token)
+			actor, err := currentCatalogOperator(ctx, identity, credential)
 			if err != nil {
 				writeFailure(w, err)
 				return
 			}
-			receipt, err := commitCatalogCommand(ctx, grants, identity, token, actor, func(tx *sql.Tx) (catalogVerticalReceipt, error) {
+			receipt, err := commitCatalogCommand(ctx, grants, identity, credential, actor, func(tx *sql.Tx) (catalogVerticalReceipt, error) {
 				return grants.changeCatalogVerticalInTransaction(ctx, tx, actor, id, change)
 			})
 			if errors.Is(err, errVerticalConflict) {

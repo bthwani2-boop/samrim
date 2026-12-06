@@ -63,6 +63,12 @@ func TestOwnerGrantSealing(t *testing.T) {
 		{"getCurrentCaptainPersonalFundingBalance", []string{"captain"}},
 		{"listCurrentCaptainPersonalFundingTransactions", []string{"captain"}},
 		{"getCurrentCaptainStanding", []string{"captain"}},
+		{"listOperatorCatalogVerticals", []string{"operator"}},
+		{"changeOperatorCatalogVertical", []string{"operator"}},
+		{"listOperatorCatalogCategories", []string{"operator"}},
+		{"changeOperatorCatalogCategory", []string{"operator"}},
+		{"listOperatorSharedCatalogProducts", []string{"operator"}},
+		{"createOperatorSharedCatalogDraft", []string{"operator"}},
 		{"listOperatorCaptainStandings", []string{"operator"}},
 		{"getOperatorCaptainStanding", []string{"operator"}},
 		{"changeCaptainStandingByAuthorizedOperator", []string{"operator"}},
@@ -239,5 +245,14 @@ func TestOperatorOwnerGrantPermissionBinding(t *testing.T) {
 	}
 	if grantOperation(t, "listMerchantEmployees").permission != "" {
 		t.Fatal("merchant must not acquire operator scope")
+	}
+}
+
+func TestOperatorCatalogGrantPurpose(t *testing.T) {
+	for _, op := range []string{"listOperatorCatalogVerticals", "changeOperatorCatalogVertical", "listOperatorCatalogCategories", "changeOperatorCatalogCategory", "listOperatorSharedCatalogProducts", "createOperatorSharedCatalogDraft"} {
+		grant := grantOperation(t, op)
+		if grant.permission != "catalog" || grant.destination != "dsh" || len(grant.roles) != 1 || grant.roles[0] != "operator" {
+			t.Fatal("invalid catalog authority", op)
+		}
 	}
 }
