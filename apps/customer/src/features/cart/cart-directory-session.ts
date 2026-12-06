@@ -2,6 +2,7 @@ import { type CustomerCartDirectory, DshPublicError, isolatedNativeDshOrigin, is
 import { identitySessionExpiryMilliseconds, isIdentityActorId, isIdentityPermissionDenied, isIdentitySessionContextLost, type VerifiedIdentitySession } from "@bthwani/identity";
 
 import type { createCustomerNativeSession } from "../access/customer-native-session.ts";
+import { type OwnerOperationClock, runCustomerOwnerOperation } from "../access/owner-operation-lifetime.ts";
 
 type CartSession = VerifiedIdentitySession & { familyId?: string };
 type Admission = (signal: AbortSignal, expected?: string, familyId?: string, renew?: boolean) => Promise<{ enabled: boolean; session: CartSession | null }>;
@@ -17,41 +18,21 @@ const sessionPollTimeoutMs = 5000;
 const unavailable = () => new DshPublicError(503, "OWNER_UNAVAILABLE");
 const denied = () => new DshPublicError(401, "UNAUTHORIZED");
 
-async function withinRead<T>(caller: AbortSignal, timeoutMs: number, run: (signal: AbortSignal, ensureCurrent: Checkpoint) => Promise<T>): Promise<T> {
+async function withinRead<T>(caller: AbortSignal, timeoutMs: number, run: (signal: AbortSignal, ensureCurrent: Checkpoint, now: OwnerOperationClock) => Promise<T>): Promise<T> {
   caller.throwIfAborted();
-  const deadline = new AbortController();
-  const signal = AbortSignal.any([caller, deadline.signal]);
-  const cutoff = performance.now() + timeoutMs;
-  const ensureCurrent = () => {
-    if (!signal.aborted && performance.now() >= cutoff) deadline.abort(unavailable());
-    signal.throwIfAborted();
-  };
-  let interrupt!: () => void;
-  const stopped = new Promise<never>((_, reject) => {
-    interrupt = () => reject(signal.reason);
-    signal.addEventListener("abort", interrupt, { once: true });
-  });
-  const timer = setTimeout(() => deadline.abort(unavailable()), timeoutMs);
-  try {
-    const result = await Promise.race([run(signal, ensureCurrent), stopped]);
-    ensureCurrent();
-    return result;
-  } catch (error) {
-    ensureCurrent();
-    if (error instanceof DshPublicError &&
+  return runCustomerOwnerOperation(caller, timeoutMs, run, (error, interrupted) => {
+    caller.throwIfAborted();
+    if (!interrupted && error instanceof DshPublicError &&
       ((error.status === 401 && error.code === "UNAUTHORIZED") ||
        (error.status === 400 && error.code === "INVALID_REQUEST"))) throw error;
     throw unavailable();
-  } finally {
-    clearTimeout(timer);
-    signal.removeEventListener("abort", interrupt);
-  }
+  });
 }
 
 // Both platforms use one bounded admission and expiry policy; the platform
 // exchange must establish a fresh owner-bound result before returning.
 export function createCartDirectoryTransport(admit: Admission, exchange: Exchange) {
-  async function verify(signal: AbortSignal, ensureCurrent: Checkpoint, expected?: string, familyId?: string, renew = false): Promise<VerifiedAdmission> {
+  async function verify(signal: AbortSignal, ensureCurrent: Checkpoint, now: OwnerOperationClock, expected?: string, familyId?: string, renew = false): Promise<VerifiedAdmission> {
     ensureCurrent();
     try {
       const state = await admit(signal, expected, familyId, renew);
@@ -61,7 +42,7 @@ export function createCartDirectoryTransport(admit: Admission, exchange: Exchang
           (expected !== undefined && state.session.actorId !== expected) ||
           ((expected !== undefined || familyId !== undefined) && state.session.familyId !== familyId)) throw denied();
       const expiresAt = identitySessionExpiryMilliseconds(state.session.sessionExpiresAt);
-      if (expiresAt === null || expiresAt <= Date.now()) throw denied();
+      if (expiresAt === null || expiresAt <= now()) throw denied();
       return { session: state.session, expiresAt };
     } catch (error) {
       ensureCurrent();
@@ -71,20 +52,20 @@ export function createCartDirectoryTransport(admit: Admission, exchange: Exchang
   }
 
   function verifyCartDirectorySession(signal: AbortSignal, actor?: string, familyId?: string) {
-    return withinRead(signal, sessionPollTimeoutMs, async (current, ensureCurrent) => (await verify(current, ensureCurrent, actor, familyId)).session);
+    return withinRead(signal, sessionPollTimeoutMs, async (current, ensureCurrent, now) => (await verify(current, ensureCurrent, now, actor, familyId)).session);
   }
 
   function readVerifiedCartDirectory(caller: AbortSignal, after?: string, actor?: string, familyId?: string): Promise<DirectoryResult> {
-    return withinRead(caller, directoryReadTimeoutMs, async (signal, ensureCurrent) => {
+    return withinRead(caller, directoryReadTimeoutMs, async (signal, ensureCurrent, now) => {
       if (after !== undefined && !isPublicId(after)) throw new DshPublicError(400, "INVALID_REQUEST");
-      const verifyCurrent: Verify = (expected, family) => verify(signal, ensureCurrent, expected, family);
-      const before = await verify(signal, ensureCurrent, actor, familyId, true);
+      const verifyCurrent: Verify = (expected, family) => verify(signal, ensureCurrent, now, expected, family);
+      const before = await verify(signal, ensureCurrent, now, actor, familyId, true);
       ensureCurrent();
       const result = await exchange(before.session, after, signal, verifyCurrent, ensureCurrent);
       ensureCurrent();
       const expiresAt = Math.min(before.expiresAt, result.expiresAt);
       if (result.value.actorId !== before.session.actorId || !Number.isFinite(result.expiresAt)) throw unavailable();
-      if (expiresAt <= Date.now()) throw denied();
+      if (expiresAt <= now()) throw denied();
       return { value: result.value, expiresAt, ...(before.session.familyId ? { familyId: before.session.familyId } : {}) };
     });
   }

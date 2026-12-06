@@ -1,4 +1,4 @@
-import { createIdentityExpiryClock } from "@bthwani/identity";
+import { runCustomerOwnerOperation } from "../access/owner-operation-lifetime.ts";
 
 export type MutationRecoveryPort = Readonly<{
   read: (key: string) => Promise<string | null>;
@@ -91,73 +91,19 @@ const budgetMs = 30_000;
 export async function runMutationRecovery<T extends { kind: string; expiresAt?: number }>(
   caller: AbortSignal, recover: (lifetime: Lifetime) => Promise<T>,
 ): Promise<T | Interrupted> {
-  if (caller.aborted) return { kind: "unavailable" };
-  const start = performance.now();
-  const expiryNow = createIdentityExpiryClock();
-  const deadline = new AbortController();
-  const signal = AbortSignal.any([caller, deadline.signal]);
-  let evidenceExpiry = Infinity;
   let dispatched = false;
-  let retired = false;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const interrupted = (): Interrupted => ({ kind: dispatched ? "unknown" : "unavailable" });
-
-  // Both the monotonic operation budget and the earliest admitted owner
-  // expiry bound all later work, not just the receipt which supplied them.
-  const remaining = () => {
-    const elapsed = performance.now() - start;
-    const now = expiryNow();
-    if (!Number.isFinite(elapsed) || elapsed < 0 || !Number.isFinite(now)) return 0;
-    return Math.min(budgetMs - elapsed, evidenceExpiry - now);
-  };
-  const check = () => {
-    if (retired || remaining() <= 0) deadline.abort();
-    signal.throwIfAborted();
-  };
-  const arm = () => {
-    clearTimeout(timer);
-    const left = remaining();
-    if (left <= 0) deadline.abort();
-    else timer = setTimeout(() => deadline.abort(), Math.ceil(left));
-  };
-  const admit = (result: { kind: string; expiresAt?: number }) => {
-    check();
-    if ("expiresAt" in result) {
-      if (typeof result.expiresAt !== "number" || !Number.isFinite(result.expiresAt)) {
-        deadline.abort();
-        signal.throwIfAborted();
-      }
-      const expiry = result.expiresAt as number;
-      if (expiry < evidenceExpiry) {
-        evidenceExpiry = expiry;
-        check();
-        arm();
-      }
-    }
-    check();
-  };
-  const dispatch = () => { check(); dispatched = true; };
-  let stop!: () => void;
-  const stopped = new Promise<{ interrupted: true }>(resolve => {
-    stop = () => resolve({ interrupted: true });
-    signal.addEventListener("abort", stop, { once: true });
-  });
-  try {
-    check();
-    arm();
-    const work = recover({ signal, check, admit, dispatch }).then(result => ({ interrupted: false as const, result }));
-    const outcome = await Promise.race([work, stopped]);
-    if (outcome.interrupted) return interrupted();
-    admit(outcome.result);
-    // The returned projection cannot extend the evidence on which it relies.
-    return "expiresAt" in outcome.result && outcome.result.expiresAt !== evidenceExpiry
-      ? { ...outcome.result, expiresAt: evidenceExpiry }
-      : outcome.result;
-  } catch {
-    return interrupted();
-  } finally {
-    retired = true;
-    clearTimeout(timer);
-    signal.removeEventListener("abort", stop);
-  }
+  return runCustomerOwnerOperation<T | Interrupted>(caller, budgetMs, async (signal, check, _now, constrainExpiry) => {
+    let evidenceExpiry = Infinity;
+    const admit = (result: { kind: string; expiresAt?: number }) => {
+      check();
+      if ("expiresAt" in result) evidenceExpiry = constrainExpiry(result.expiresAt ?? NaN);
+    };
+    const dispatch = () => { check(); dispatched = true; };
+    const result = await recover({ signal, check, admit, dispatch });
+    admit(result);
+    // Projection cannot extend the earliest owner evidence admitted in this operation.
+    return "expiresAt" in result && result.expiresAt !== evidenceExpiry
+      ? { ...result, expiresAt: evidenceExpiry }
+      : result;
+  }, () => ({ kind: dispatched ? "unknown" : "unavailable" }));
 }

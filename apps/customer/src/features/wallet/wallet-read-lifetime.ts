@@ -1,9 +1,9 @@
 import { isCustomerCheckoutId, isPublicId } from "@bthwani/dsh";
-import { createIdentityExpiryClock } from "@bthwani/identity";
 import {
   decodeFundingHistoryCursor, readCurrentCustomerOrderPaymentAllocation, readCurrentCustomerWallet, readCurrentCustomerWalletTransactions,
 } from "@bthwani/wlt";
 import type { createCustomerNativeSession } from "../access/customer-native-session.ts";
+import { runCustomerOwnerOperation } from "../access/owner-operation-lifetime.ts";
 
 export type WalletReadResult<T> = { kind: "ready"; value: T; expiresAt: number; familyId?: string } | { kind: "signed-out" | "unavailable" };
 type NativeRead = ReturnType<typeof createCustomerNativeSession>["withRead"];
@@ -17,35 +17,11 @@ export async function runWalletRead<T>(
   read: (signal: AbortSignal, check: () => void) => Promise<WalletReadResult<T>>,
 ): Promise<WalletReadResult<T>> {
   caller.throwIfAborted();
-  const expiryNow = createIdentityExpiryClock();
-  const cutoff = performance.now() + readBudgetMs;
-  const deadline = new AbortController();
-  const signal = AbortSignal.any([caller, deadline.signal]);
-  const check = () => {
-    if (!Number.isFinite(expiryNow()) || !(performance.now() < cutoff)) deadline.abort();
-    signal.throwIfAborted();
-  };
-  let interrupt!: () => void;
-  const stopped = new Promise<never>((_, reject) => {
-    interrupt = () => reject(signal.reason);
-    signal.addEventListener("abort", interrupt, { once: true });
-  });
-  const timer = setTimeout(() => deadline.abort(), readBudgetMs);
-  try {
-    check();
-    const result = await Promise.race([read(signal, check), stopped]);
-    check();
-    if (result.kind === "ready" && (!Number.isFinite(result.expiresAt) || result.expiresAt <= expiryNow())) {
-      return { kind: "unavailable" };
-    }
-    return result;
-  } catch {
+  return runCustomerOwnerOperation<WalletReadResult<T>>(caller, readBudgetMs, read, () => {
     caller.throwIfAborted();
     return { kind: "unavailable" };
-  } finally {
-    clearTimeout(timer);
-    signal.removeEventListener("abort", interrupt);
-  }
+  }, (result, now) => result.kind === "ready" && (!Number.isFinite(result.expiresAt) || result.expiresAt <= now())
+    ? { kind: "unavailable" } : result);
 }
 
 /** Native readers cannot consume a browser family. */

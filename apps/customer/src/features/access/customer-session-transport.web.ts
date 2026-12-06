@@ -2,6 +2,7 @@ import { dshDevelopmentBrowserOrigin } from "@bthwani/dsh";
 import { type BrowserIdentitySession, createBrowserIdentitySession, IdentityClientError, identityDevelopmentBrowserOrigin, isIdentityActorId } from "@bthwani/identity";
 import { wltDevelopmentBrowserOrigin } from "@bthwani/wlt";
 import { readCustomerBrowserState } from "./customer-owner-session.ts";
+import type { OwnerOperationClock } from "./owner-operation-lifetime.ts";
 
 export function directCustomerOwnerOrigins() {
   return {
@@ -17,8 +18,8 @@ function directCustomerSession() {
   return identity;
 }
 
-export function readCustomerBrowserAdmission(signal: AbortSignal, actor?: string, familyId?: string, renew = false) {
-  return readCustomerBrowserState(directCustomerSession(), signal, actor, familyId, renew);
+export function readCustomerBrowserAdmission(signal: AbortSignal, actor?: string, familyId?: string, renew = false, now?: OwnerOperationClock) {
+  return readCustomerBrowserState(directCustomerSession(), signal, actor, familyId, renew, now);
 }
 
 export async function readCustomerAdmission(signal: AbortSignal): Promise<{ enabled: boolean; session: BrowserIdentitySession | null }> {

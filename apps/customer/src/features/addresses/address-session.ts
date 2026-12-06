@@ -2,6 +2,7 @@ import { type CustomerAddressChange, DshPublicError, evaluateDeliveryServiceabil
 import type { VerifiedIdentitySession } from "@bthwani/identity";
 import type { createCustomerNativeSession } from "../access/customer-native-session.ts";
 import { readNativeCustomerAdmission } from "../access/customer-owner-session.ts";
+import { type OwnerOperationClock, runCustomerOwnerOperation } from "../access/owner-operation-lifetime.ts";
 
 type Admission = (signal: AbortSignal) => Promise<{ enabled: boolean; session: (VerifiedIdentitySession & { familyId?: string }) | null }>;
 type NativeBinding = Readonly<{
@@ -32,43 +33,19 @@ export function definitiveAddressRejection(cause: unknown, kind: AddressOperatio
       : kind === "read" && cause.status === 404 && cause.code === "ADDRESS_NOT_FOUND"));
 }
 
-// One lifetime across session verification, owner exchange and readback.
 // Only an exact, currently authorized rejection can clear a dispatched write.
 export async function runAddressOperation<T>(signal: AbortSignal, kind: AddressOperation,
-  operation: (lifetime: AbortSignal, dispatch: () => void) => Promise<T>): Promise<T> {
+  operation: (lifetime: AbortSignal, dispatch: () => void, now: OwnerOperationClock) => Promise<T>): Promise<T> {
   signal.throwIfAborted();
-  const deadline = new AbortController();
-  const cutoff = performance.now() + 15000;
-  const lifetime = AbortSignal.any([signal, deadline.signal]);
-  const check = () => {
-    if (performance.now() >= cutoff) deadline.abort();
-    lifetime.throwIfAborted();
-  };
-  const timer = setTimeout(() => deadline.abort(), 15000);
   let dispatched = false;
-  let interrupt!: () => void;
-  const stopped = new Promise<never>((_, reject) => {
-    interrupt = () => reject(dispatched ? addressUnknown() : addressUnavailable());
-    lifetime.addEventListener("abort", interrupt, { once: true });
-  });
-  try {
-    const value = await Promise.race([operation(lifetime, () => {
-      check();
-      dispatched = kind === "save";
-    }), stopped]);
-    check();
-    return value;
-  } catch (cause) {
-    if (performance.now() >= cutoff) deadline.abort();
-    if (dispatched && (lifetime.aborted || !definitiveAddressRejection(cause, kind))) throw addressUnknown();
-    if (lifetime.aborted) throw addressUnavailable();
-    if (definitiveAddressRejection(cause, kind) ||
-      (cause instanceof DshPublicError && cause.status === 401 && cause.code === "UNAUTHORIZED")) throw cause;
+  return runCustomerOwnerOperation(signal, 15000, (lifetime, check, now) =>
+    operation(lifetime, () => { check(); dispatched = kind === "save"; }, now),
+  (cause, interrupted) => {
+    if (dispatched && (interrupted || !definitiveAddressRejection(cause, kind))) throw addressUnknown();
+    if (!interrupted && (definitiveAddressRejection(cause, kind) ||
+      (cause instanceof DshPublicError && cause.status === 401 && cause.code === "UNAUTHORIZED"))) throw cause;
     throw addressUnavailable();
-  } finally {
-    clearTimeout(timer);
-    lifetime.removeEventListener("abort", interrupt);
-  }
+  });
 }
 
 // Native entry binds the actual platform and existing Identity session owner.
@@ -76,18 +53,18 @@ export function createNativeAddressTransport(binding: NativeBinding) {
   const { platform, isDevice, identityOrigin, dshOrigin, development, readAdmission, withRead } = binding;
   function verifyAddressSession(signal: AbortSignal, actor: string | undefined, familyId: string | undefined) {
     if (familyId !== undefined) return Promise.reject(addressDenied());
-    return runAddressOperation(signal, "session", async lifetime => (await readNativeCustomerAdmission(readAdmission, lifetime, actor)).session);
+    return runAddressOperation(signal, "session", async (lifetime, _dispatch, now) => (await readNativeCustomerAdmission(readAdmission, lifetime, actor, now)).session);
   }
 
   async function execute<T extends { actorId: string }>(signal: AbortSignal, expected: string | undefined, kind: AddressOperation,
     operation: (origin: string, bearer: string, actor: string, lifetime: AbortSignal) => Promise<T>) {
-    return runAddressOperation(signal, kind, async (lifetime, dispatch) => {
+    return runAddressOperation(signal, kind, async (lifetime, dispatch, now) => {
       const origin = isolatedNativeDshOrigin(platform, isDevice, identityOrigin, dshOrigin, development);
       if (origin === null) throw addressUnavailable();
-      const before = await readNativeCustomerAdmission(readAdmission, lifetime, expected);
+      const before = await readNativeCustomerAdmission(readAdmission, lifetime, expected, now);
       // The canonical native session owner revalidates even rejected callbacks.
       const result = await withRead(lifetime, bearer => {
-        if (before.expiresAt <= Date.now()) throw addressDenied();
+        if (before.expiresAt <= now()) throw addressDenied();
         dispatch();
         return operation(origin, bearer, before.session.actorId, lifetime).catch(cause => {
           throw definitiveAddressRejection(cause, kind) ? cause : addressUnavailable();
@@ -96,7 +73,7 @@ export function createNativeAddressTransport(binding: NativeBinding) {
       lifetime.throwIfAborted();
       if (result.kind !== "ready") throw result.kind === "signed-out" ? addressDenied() : addressUnavailable();
       const expiresAt = Math.min(before.expiresAt, result.expiresAt);
-      if (!(expiresAt > Date.now())) throw addressDenied();
+      if (!(expiresAt > now())) throw addressDenied();
       if (result.value.actorId !== before.session.actorId) throw addressUnavailable();
       return { value: result.value, expiresAt };
     });

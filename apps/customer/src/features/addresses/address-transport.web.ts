@@ -1,6 +1,7 @@
 import { type CustomerAddressChange, createBrowserCustomerCommerce, isCustomerAddressId, isPublicId, normalizeCustomerAddressChange } from "@bthwani/dsh";
 import { IdentityClientError, isIdentitySessionContextLost } from "@bthwani/identity";
 import { directCustomerOwnerOrigins, readCustomerBrowserAdmission } from "../access/customer-session-transport.web.ts";
+import type { OwnerOperationClock } from "../access/owner-operation-lifetime.ts";
 import { type AddressOperation, addressDenied, addressInvalid, addressUnavailable, definitiveAddressRejection, runAddressOperation } from "./address-session.ts";
 
 type BrowserOwner = ReturnType<typeof createBrowserCustomerCommerce>;
@@ -8,9 +9,9 @@ function identityFailure(error: unknown): never {
   if (isIdentitySessionContextLost(error)) throw addressDenied();
   throw error;
 }
-async function currentSession(signal: AbortSignal, actor: string | undefined, familyId: string | undefined, renew: boolean) {
+async function currentSession(signal: AbortSignal, actor: string | undefined, familyId: string | undefined, renew: boolean, now: OwnerOperationClock) {
   try {
-    const state = await readCustomerBrowserAdmission(signal, actor, familyId, renew);
+    const state = await readCustomerBrowserAdmission(signal, actor, familyId, renew, now);
     if (!state.enabled) throw addressUnavailable();
     if (!state.session || state.renewalRequired) throw addressDenied();
     return state.session;
@@ -18,20 +19,20 @@ async function currentSession(signal: AbortSignal, actor: string | undefined, fa
 }
 
 export function verifyAddressSession(signal: AbortSignal, actor: string | undefined, familyId: string | undefined) {
-  return runAddressOperation(signal, "session", lifetime => currentSession(lifetime, actor, familyId, false));
+  return runAddressOperation(signal, "session", (lifetime, _dispatch, now) => currentSession(lifetime, actor, familyId, false, now));
 }
 
 async function execute<T extends { actorId: string }>(
   signal: AbortSignal, actor: string | undefined, familyId: string | undefined, kind: AddressOperation,
   operation: (owner: BrowserOwner, signal: AbortSignal, dispatch: () => void) => Promise<{ value: T; expiresAt: number }>,
 ) {
-  return runAddressOperation<{ value: T; expiresAt: number; familyId: string }>(signal, kind, async (lifetime, dispatch) => {
-    const session = await currentSession(lifetime, actor, familyId, true);
+  return runAddressOperation<{ value: T; expiresAt: number; familyId: string }>(signal, kind, async (lifetime, dispatch, now) => {
+    const session = await currentSession(lifetime, actor, familyId, true, now);
     const origins = directCustomerOwnerOrigins();
     try {
       const receipt = await operation(createBrowserCustomerCommerce(origins.identity, origins.dsh, session), lifetime, dispatch);
       lifetime.throwIfAborted();
-      if (receipt.expiresAt <= Date.now()) throw addressUnavailable();
+      if (receipt.expiresAt <= now()) throw addressUnavailable();
       return { ...receipt, familyId: session.familyId };
     } catch (error) {
       lifetime.throwIfAborted();

@@ -225,3 +225,40 @@ test("native Customer admission cannot silently accept browser session evidence"
   await assert.rejects(owner.execute(signal(),actorId,false,async()=>assert.fail("operation reached")),{code:"UNAUTHORIZED"});
   assert.equal(dispatched,0);
 });
+
+
+test("Customer owner admission and dispatch cannot regain expired authority after clock rollback", async t => {
+  let wall=now, mono=100;
+  t.mock.method(Date,"now",()=>wall);
+  t.mock.method(performance,"now",()=>mono);
+  let dispatched=0;
+  const rollBack=()=>{wall=now-10000;mono+=2000;};
+  const nativeOwner=native({async withRead(_signal,read){
+    rollBack();
+    return {kind:"ready",value:await read("synthetic"),expiresAt};
+  }});
+  await assert.rejects(nativeOwner.execute(signal(),actorId,false,async()=>{
+    dispatched++;return {actorId};
+  }),{code:"UNAUTHORIZED"});
+  assert.equal(dispatched,0);
+  wall=now;mono=3000;
+  const owner=direct();
+  await acquire(owner,signal());
+  await assert.rejects(owner.execute(signal(),actorId,true,async(_session,_lifetime,dispatch)=>{
+    rollBack();dispatch();dispatched++;
+    return {value:{actorId},expiresAt};
+  }),{code:"UNAUTHORIZED"});
+  assert.equal(dispatched,0);
+});
+test("standalone Customer browser admission refuses an expired observation after clock rollback",async t=>{
+  let wall=now,mono=100;
+  t.mock.method(Date,"now",()=>wall);
+  t.mock.method(performance,"now",()=>mono);
+  const observe=async()=>{
+    wall=now-10000;mono+=2000;
+    return {enabled:true,renewalRequired:false,session:{...proof(),familyId}};
+  };
+  const result=await readCustomerBrowserState({configured:()=>true,observe,renew:observe},signal());
+  assert.equal(result.session,null);
+  assert.equal(result.expiresAt,null);
+});
