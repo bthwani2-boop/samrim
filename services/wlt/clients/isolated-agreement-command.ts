@@ -1,12 +1,11 @@
 import { isPublicId } from "@bthwani/dsh";
 import { captureJsonRecord } from "@bthwani/http-json";
 import type { BrowserIdentitySession } from "@bthwani/identity";
-import { type AgreementDecisionInput, type AgreementProposalInput, admitDecision, type Decision, type FinanceDecision, type MerchantDecision, prepareFinanceAgreementDecision, prepareFinanceAgreementProposal, prepareMerchantAgreementDecision } from "./agreement-command-input.ts";
+import { type AgreementDecisionInput, type AgreementProposalInput, type FinanceDecision, type MerchantDecision, prepareFinanceAgreementDecision, prepareFinanceAgreementProposal, prepareMerchantAgreementDecision } from "./agreement-command-input.ts";
 import { createBrowserFinancialAccess } from "./browser-financial-access.ts";
 import { parseCommercialAgreementReview } from "./commercial-agreement.ts";
 import { WltDecisionError, WltProposalError, WltReadError } from "./errors.ts";
 import { wltOperations } from "./generated/wlt-operations.ts";
-import { admitAgreementCommandConnection } from "./request-admission.ts";
 import { commonOwnerRejectionCode, readBrowserOwner, requestIsolatedAgreementCommand } from "./transport.ts";
 
 type AgreementReceipt = Readonly<{
@@ -25,15 +24,6 @@ type DecisionOperation = typeof wltOperations.recordIsolatedMerchantAgreementDec
 type CommandOperation = DecisionOperation | typeof wltOperations.recordIsolatedFinanceAgreementProposal;
 
 
-function admitConnection(origin: string, bearer: string, storeId: string, operation: CommandOperation, ErrorType: CommandError): void {
-  if (!isPublicId(storeId)) throw new ErrorType("NOT_SENT", 400);
-  try {
-    admitAgreementCommandConnection(origin, bearer, operation.path.replace("{storeID}", storeId));
-  } catch (error) {
-    throw new ErrorType("NOT_SENT", error instanceof WltReadError ? error.status : 503);
-  }
-}
-
 // Only an exact receipt or a recognized owner rejection resolves a command.
 // Unknown outcomes preserve the caller's operation identity and payload.
 async function submit<T extends Omit<AgreementReceipt, "state">>(
@@ -41,6 +31,7 @@ async function submit<T extends Omit<AgreementReceipt, "state">>(
   command: AgreementDecisionInput | AgreementProposalInput, signal: AbortSignal,
   ErrorType: CommandError, conflict: string, browserRole?: "merchant" | "operator", dispatch?: () => void,
 ): Promise<Readonly<T & Pick<AgreementReceipt, "state">>> {
+  if (!isPublicId(expected.storeId)) throw new ErrorType("NOT_SENT", 400);
   if (signal.aborted) throw new ErrorType("NOT_SENT", 503);
   let sent = false;
   try {
@@ -61,6 +52,9 @@ async function submit<T extends Omit<AgreementReceipt, "state">>(
     }
   } catch (error) {
     if (error instanceof ErrorType) throw error;
+    // The actual request admission owns connection refusal. Once dispatch
+    // occurred, transport failure cannot certify a definitive rejection.
+    if (!sent && error instanceof WltReadError) throw new ErrorType("NOT_SENT", error.status);
   }
   throw new ErrorType(sent ? "UNCONFIRMED" : "NOT_SENT", 503);
 }
@@ -73,12 +67,11 @@ function confirmReceipt<T extends Omit<AgreementReceipt, "state">>(value: unknow
 }
 
 
-async function recordDecision<D extends Decision>(
-  operation: DecisionOperation, choices: readonly D[], origin: string,
-  bearer: string, storeId: string, input: AgreementDecisionInput<D>, signal: AbortSignal,
+async function recordDecision(
+  operation: DecisionOperation, prepare: (input: unknown) => AgreementDecisionInput, origin: string,
+  bearer: string, storeId: string, input: AgreementDecisionInput, signal: AbortSignal,
 ): Promise<AgreementDecisionReceipt> {
-  admitConnection(origin, bearer, storeId, operation, WltDecisionError);
-  const command = admitDecision(input, choices);
+  const command = prepare(input);
   return submit(operation, origin, bearer, {
     storeId,
     version: command.version,
@@ -91,7 +84,6 @@ async function recordDecision<D extends Decision>(
 export async function recordIsolatedFinanceAgreementProposal(
   origin: string, bearer: string, storeId: string, input: AgreementProposalInput, signal: AbortSignal,
 ): Promise<AgreementProposalReceipt> {
-  admitConnection(origin, bearer, storeId, wltOperations.recordIsolatedFinanceAgreementProposal, WltProposalError);
   const command = prepareFinanceAgreementProposal(input);
   return submit(wltOperations.recordIsolatedFinanceAgreementProposal, origin, bearer, {
     storeId,
@@ -103,14 +95,14 @@ export async function recordIsolatedFinanceAgreementProposal(
 export function recordIsolatedMerchantAgreementDecision(
   origin: string, bearer: string, storeId: string, input: AgreementDecisionInput<MerchantDecision>, signal: AbortSignal,
 ): Promise<AgreementDecisionReceipt> {
-  return recordDecision(wltOperations.recordIsolatedMerchantAgreementDecision, ["ACCEPTED", "DECLINED"],
+  return recordDecision(wltOperations.recordIsolatedMerchantAgreementDecision, prepareMerchantAgreementDecision,
     origin, bearer, storeId, input, signal);
 }
 
 export function recordIsolatedFinanceAgreementDecision(
   origin: string, bearer: string, storeId: string, input: AgreementDecisionInput<FinanceDecision>, signal: AbortSignal,
 ): Promise<AgreementDecisionReceipt> {
-  return recordDecision(wltOperations.recordIsolatedFinanceAgreementDecision, ["FINANCE_APPROVED", "FINANCE_REJECTED"],
+  return recordDecision(wltOperations.recordIsolatedFinanceAgreementDecision, prepareFinanceAgreementDecision,
     origin, bearer, storeId, input, signal);
 }
 

@@ -43,7 +43,7 @@ function admitDecisionTerms<D extends Decision>(fields: Record<string, unknown>,
   return Object.freeze({ version, proposalOperationId, decision, reason });
 }
 
-export function admitDecision<D extends Decision>(input: unknown, choices: readonly D[]): AgreementDecisionInput<D> {
+function admitDecision<D extends Decision>(input: unknown, choices: readonly D[]): AgreementDecisionInput<D> {
   try {
     const fields = captureJsonRecord(input, [...decisionFields, "operationId"]);
     if (!fields) throw new WltDecisionError("NOT_SENT", 400);

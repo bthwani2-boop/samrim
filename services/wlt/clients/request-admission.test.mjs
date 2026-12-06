@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { wltOperations } from "./generated/wlt-operations.ts";
-import { admitAgreementCommandConnection, admitRequest, financialRoleAdmitted } from "./request-admission.ts";
+import { admitRequest, financialRoleAdmitted } from "./request-admission.ts";
 
 const native = Buffer.alloc(32, 8).toString("base64url");
 const grant = Buffer.alloc(68, 7).toString("base64url");
@@ -39,12 +39,10 @@ test("every contracted WLT operation uses one native and role-bound browser admi
     check(admitRequest(host, native, method, path, undefined, body), host, native);
     assert.throws(() => admitRequest(host, native, otherMethod, path, undefined, "{}"), { status: 503 });
     if (method === "POST") {
-      assert.equal(admitAgreementCommandConnection(host, native, path).root.origin, host);
       assert.throws(() => admitRequest(host, native, method, path, undefined, ""), { status: 400 });
-    } else assert.throws(() => admitAgreementCommandConnection(host, native, path), { status: 503 });
+    }
     if (method === "POST" && ownerRole === "operator") {
       assert.throws(() => admitRequest(emulator, native, method, path, undefined, body), { status: 503 });
-      assert.throws(() => admitAgreementCommandConnection(emulator, native, path), { status: 503 });
     } else check(admitRequest(emulator, native, method, path, undefined, body), emulator, native);
     if (history) check(admitRequest(host, native, method, path, cursor), host, native, "?cursor=" + cursor);
     else assert.throws(() => admitRequest(host, native, method, path, cursor, body), { status: 400 });
@@ -77,7 +75,7 @@ test("financial history admission rejects semantic cursor aliases before transpo
   const previous=Object.getOwnPropertyDescriptor(globalThis,"location");
   t.after(()=>previous?Object.defineProperty(globalThis,"location",previous):Reflect.deleteProperty(globalThis,"location"));
   const malformed=["a".repeat(24),cursor+"\n",Buffer.from("2026-02-30T00:00:00Z|funding-001").toString("base64url"),Buffer.from("2026-11-20T00:00:00.100Z|funding-001").toString("base64url")];
-  for (const [name,role,method,path,history] of cases.filter(row=>row[4])) {
+  for (const [name,role,method,path] of cases.filter(row=>row[4])) {
     Object.defineProperty(globalThis,"location",{configurable:true,value:{origin:"http://"+role+".bthwani.localhost:8081"}});
     for(const invalid of malformed){
       assert.throws(()=>admitRequest(host,native,method,path,invalid),{status:400},name);

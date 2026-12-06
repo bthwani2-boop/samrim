@@ -510,3 +510,20 @@ test("agreement recovery retains the initiating fingerprint set through asynchro
   assert.ok(Object.isFrozen(await sdk.claimAgreementRecovery([fingerprint], () => assert.fail("allocated"),
     async () => original, async () => assert.fail("wrote"), () => true)));
 });
+
+test("native agreement commands consume only the canonical request admission", async t => {
+  const admission = await import("./request-admission.ts");
+  assert.equal(Object.hasOwn(admission, "admitAgreementCommandConnection"), false);
+  const request = t.mock.method(globalThis, "fetch", async () => assert.fail("invalid command dispatched"));
+  const signal = AbortSignal.timeout(2000);
+  for (const [host, bearer, body, status] of [
+    [origin, "invalid", input, 401],
+    ["http://10.0.2.3:3203", token, input, 503],
+    [origin, token, { ...input, version: 0 }, 400],
+    [origin, "invalid", { ...input, version: 0 }, 400],
+  ]) {
+    await assert.rejects(sdk.recordIsolatedMerchantAgreementDecision(host, bearer, store, body, signal),
+      { outcome: "NOT_SENT", status });
+  }
+  assert.equal(request.mock.callCount(), 0);
+});

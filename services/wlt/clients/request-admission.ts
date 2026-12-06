@@ -50,13 +50,6 @@ function nativeConnection(origin: unknown, bearer: unknown, financeCommand: bool
   return { root: new URL(origin), token: bearer };
 }
 
-// Native command preflight and exchange use the same contracted operation.
-export function admitAgreementCommandConnection(origin: unknown, bearer: unknown, path: unknown) {
-  const policy = typeof path === "string" ? operationPolicy("POST", path) : undefined;
-  if (!policy) throw new WltReadError(503);
-  return nativeConnection(origin, bearer, policy.role === "operator");
-}
-
 export function browserWalletOriginAdmitted(origin: unknown, role: FinancialRole): boolean {
   if (role !== "customer" && role !== "captain" && role !== "merchant" && role !== "operator") return false;
   const caller = role === "operator" ? globalThis.location?.origin === "http://localhost:13000"
