@@ -92,3 +92,15 @@ test("each workspace route has one native entry and the root owns one admitted S
     assert.doesNotMatch(source(file), /initialStoreId|setSelection\(|setTarget\(/);
   }
 });
+
+test("both admitted surfaces reach More and share the existing account preference presentation", () => {
+  const workspace = readFileSync(new URL("./merchant-workspace.tsx", import.meta.url), "utf8");
+  assert.ok(merchantMobileSections.includes("more"));
+  assert.equal(merchantSectionPaths.more, "/more");
+  assert.match(workspace, /item.id === "wallet" \|\| item.id === "account" \|\| item.id === "more"/);
+  assert.match(workspace, /merchantNavigation\.map\(item => navigationButton\(item\)\)/);
+  assert.match(workspace, /section === "account" \|\| section === "more" \? \(/);
+  assert.equal([...workspace.matchAll(/<AppearancePreferences \/>/g)].length, 1);
+  assert.equal([...workspace.matchAll(/<DeviceNotificationSettings /g)].length, 1);
+  assert.doesNotMatch(workspace, /section === "more" && !web/);
+});

@@ -36,7 +36,6 @@ export default function MerchantWorkspace({ section, access, actorId, stores, on
   const { theme } = useMobileAppearance();
   const { desktop } = usePrimaryNavigation();
   const web = Platform.OS === "web";
-  const webNavigation = merchantNavigation.filter(item => item.id !== "more");
   const router = useRouter();
   const params = useLocalSearchParams();
   const { storeId: scopedStoreId, invalidStore, invalidStatus, status, filters } = merchantRouteSelection(params, stores);
@@ -118,11 +117,11 @@ export default function MerchantWorkspace({ section, access, actorId, stores, on
             <View accessibilityRole="menu" style={{ gap: 16, marginTop: 18 }}>
               <View testID="merchant-navigation-group-operations" style={{ gap: 4 }}>
                 <Text style={{ color: theme.colorSecondary, fontSize: 12, paddingHorizontal: 14 }}>إدارة الأعمال</Text>
-                {webNavigation.filter(item => item.id !== "wallet" && item.id !== "account").map(item => navigationButton(item))}
+                {merchantNavigation.filter(item => item.id !== "wallet" && item.id !== "account" && item.id !== "more").map(item => navigationButton(item))}
               </View>
               <View testID="merchant-navigation-group-account" style={{ gap: 4 }}>
                 <Text style={{ color: theme.colorSecondary, fontSize: 12, paddingHorizontal: 14 }}>المالية والحساب</Text>
-                {webNavigation.filter(item => item.id === "wallet" || item.id === "account").map(item => navigationButton(item))}
+                {merchantNavigation.filter(item => item.id === "wallet" || item.id === "account" || item.id === "more").map(item => navigationButton(item))}
               </View>
             </View>
             <View style={{ marginTop: "auto", borderTopWidth: 1, borderColor: theme.borderColor, paddingTop: 14, gap: 4 }}>
@@ -312,17 +311,12 @@ export default function MerchantWorkspace({ section, access, actorId, stores, on
             <MerchantOrdersScreen key={actorId} access={access} actorId={actorId} stores={stores} storeId={scopedStoreId} onSelectStore={selectStore} />
           ) : section === "wallet" ? (
             <WalletScreen access={access} key={actorId} actorId={actorId} stores={stores} storeId={scopedStoreId} onSelectStore={selectStore} />
-          ) : section === "account" ? (
+          ) : section === "account" || section === "more" ? (
             <View style={{ gap: 10 }}>
               <AppearancePreferences />
               <DeviceNotificationSettings testIdPrefix="merchant" />
-            </View>
-          ) : section === "more" && !web ? (
-            <View style={{ gap: 10 }}>
-              <AppearancePreferences />
-              <DeviceNotificationSettings testIdPrefix="merchant" />
-              {merchantNavigation.filter(item => item.id !== "more" && item.id !== "home" && item.id !== "account")
-                .map(item => navigationButton(item))}
+              {section === "more" ? merchantNavigation.filter(item => item.id !== "more" && item.id !== "home" && item.id !== "account")
+                .map(item => navigationButton(item)) : null}
             </View>
           ) : (
             <View testID="merchant-section-unavailable" style={{
@@ -345,7 +339,7 @@ export default function MerchantWorkspace({ section, access, actorId, stores, on
         <ScrollView horizontal keyboardShouldPersistTaps="handled" style={{
           flexGrow: 0, backgroundColor: theme.surface, borderTopWidth: 1, borderColor: theme.borderColor,
         }} contentContainerStyle={{ gap: 4, padding: 4, alignItems: "center" }}>
-          {webNavigation.map(item => navigationButton(item))}
+          {merchantNavigation.map(item => navigationButton(item))}
         </ScrollView>
       ) : !desktop ? (
         <View accessibilityRole="tablist" style={{
