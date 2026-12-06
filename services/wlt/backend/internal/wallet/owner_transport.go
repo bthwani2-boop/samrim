@@ -8,8 +8,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/url"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -72,17 +70,6 @@ func newOwnerPeers(identityOrigin, dshOrigin string, containerMode bool) (ownerP
 		return ownerPeers{}, err
 	}
 	return ownerPeers{identity: identity, dshOrigin: dshOrigin, containerMode: containerMode}, nil
-}
-
-func validLoopbackOwnerOrigin(origin string) bool {
-	u, err := url.Parse(origin)
-	if err != nil || u.Scheme != "http" || u.Hostname() != "127.0.0.1" ||
-		u.User != nil || u.Path != "" || u.RawPath != "" || u.RawQuery != "" ||
-		u.Fragment != "" || u.Opaque != "" || u.ForceQuery || u.String() != origin {
-		return false
-	}
-	port, err := strconv.ParseUint(u.Port(), 10, 16)
-	return err == nil && port > 0
 }
 
 // A status is returned without an error only after the complete response

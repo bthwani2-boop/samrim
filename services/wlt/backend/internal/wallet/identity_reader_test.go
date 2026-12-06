@@ -298,3 +298,29 @@ func writeIdentityRejectionFixture(w http.ResponseWriter, status int) bool {
 	_, _ = fmt.Fprintf(w, "{\"error\":%q}", code)
 	return true
 }
+
+func TestLoopbackOwnerConfigurationRequiresCanonicalPort(t *testing.T) {
+	for _, tc := range []struct {
+		origin string
+		valid  bool
+	}{
+		{"http://127.0.0.1:1", true},
+		{"http://127.0.0.1:80", true},
+		{"http://127.0.0.1:65535", true},
+		{"http://127.0.0.1:03302", false},
+		{"http://127.0.0.1:00080", false},
+		{"http://127.0.0.1:00000001", false},
+		{"http://127.0.0.1:0", false},
+		{"http://127.0.0.1:65536", false},
+		{"http://127.0.0.1:3302#", false},
+	} {
+		t.Run(tc.origin, func(t *testing.T) {
+			_, identityErr := newIdentityReader(tc.origin, false)
+			dshErr := validateDSHOrigin(tc.origin, false)
+			if validLoopbackOwnerOrigin(tc.origin) != tc.valid ||
+				(identityErr == nil) != tc.valid || (dshErr == nil) != tc.valid {
+				t.Fatalf("direct owner configuration disagrees with canonical origin %q: Identity=%v DSH=%v", tc.origin, identityErr, dshErr)
+			}
+		})
+	}
+}

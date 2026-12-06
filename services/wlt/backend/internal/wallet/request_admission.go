@@ -37,6 +37,29 @@ func admitWalletRead(r *http.Request) bool {
 	return admitsWalletEnvelope(r)
 }
 
+// Both isolated peer and browser configurations use the same exact HTTP
+// origin syntax. Native ports include explicit 80; browser roles separately
+// reject 80 because the browser origin serialization omits default ports.
+func parseWalletHTTPOrigin(origin string) (*url.URL, bool) {
+	u, err := url.Parse(origin)
+	if err != nil || u.Scheme != "http" || u.User != nil || u.Path != "" ||
+		u.RawPath != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" ||
+		u.RawFragment != "" || u.Opaque != "" || u.Hostname() == "" {
+		return nil, false
+	}
+	port, err := strconv.ParseUint(u.Port(), 10, 16)
+	if err != nil || port == 0 ||
+		origin != "http://"+u.Hostname()+":"+strconv.FormatUint(port, 10) {
+		return nil, false
+	}
+	return u, true
+}
+
+func validLoopbackOwnerOrigin(origin string) bool {
+	u, valid := parseWalletHTTPOrigin(origin)
+	return valid && u.Hostname() == "127.0.0.1"
+}
+
 // Only explicitly configured isolated loopback browser origins are admitted.
 // This transport does not establish a browser session or issue credentials.
 type browserOriginRole string
@@ -78,15 +101,12 @@ func parseBrowserOrigins(raw string) (map[string]browserOriginRole, error) {
 	}
 	roles := make(map[browserOriginRole]bool)
 	for _, origin := range strings.Split(raw, ",") {
-		u, err := url.Parse(origin)
-		if err != nil || u.Scheme != "http" || u.User != nil || u.Path != "" ||
-			u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.RawFragment != "" || u.Opaque != "" {
+		u, valid := parseWalletHTTPOrigin(origin)
+		if !valid || u.Port() == "80" {
 			return nil, errors.New("WLT browser origin rejected")
 		}
 		role := classifyBrowserOrigin(u)
-		port, err := strconv.ParseUint(u.Port(), 10, 16)
-		if err != nil || port == 0 || port == 80 || role == "" ||
-			origin != "http://"+u.Hostname()+":"+strconv.FormatUint(port, 10) || roles[role] {
+		if role == "" || roles[role] {
 			return nil, errors.New("WLT browser origin rejected")
 		}
 		roles[role] = true
