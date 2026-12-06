@@ -1,10 +1,10 @@
-import type { StoreOperationalAvailability } from "@bthwani/dsh";
+import { formatStoreScheduleMinute, type StoreOperationalAvailability } from "@bthwani/dsh";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { useLayoutEffect, useMemo, useSyncExternalStore } from "react";
 import { ActivityIndicator, Pressable, Text, TextInput, View } from "react-native";
 import type { MerchantWorkspaceAccess } from "../access/entry-access";
 import { merchantCommandStorage as recoveryPort } from "../mutation-recovery/command-storage";
-import { clock, createStoreAvailabilityController, type ScheduleDraft } from "./store-availability-controller";
+import { createStoreAvailabilityController, type ScheduleDraft } from "./store-availability-controller";
 import { readMerchantAvailability, saveMerchantAvailability } from "./store-availability-transport";
 
 
@@ -66,7 +66,7 @@ function AvailabilityScope({ access, storeId, actorId }: { access: MerchantWorks
           : visible.snapshot.weekly.map(period => <View key={`${period.weekday}-${period.opens}-${period.closes}`}
             style={{ flexDirection: "row", flexWrap: "wrap", justifyContent: "space-between", gap: 8 }}>
             <Text style={text}>{weekdays[period.weekday]}</Text>
-            <Text style={text}>{clock(period.opens)} – {clock(period.closes)}{period.closes <= period.opens ? " (اليوم التالي)" : ""}</Text>
+            <Text style={text}>{formatStoreScheduleMinute(period.opens)} – {formatStoreScheduleMinute(period.closes)}{period.closes <= period.opens ? " (اليوم التالي)" : ""}</Text>
           </View>)}
         <Text style={secondary}>إصدار السجل: {visible.snapshot.version}</Text>
         {visible.snapshot.reason ? <Text style={secondary}>سبب آخر تعديل: {visible.snapshot.reason}</Text> : null}

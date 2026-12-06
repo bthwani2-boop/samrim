@@ -1,11 +1,9 @@
-import { DshPublicError, type StoreOperationalAvailability, type StoreOperationalChange, type StoreWeeklyWindow, validStoreOperationalChange } from "@bthwani/dsh";
+import { DshPublicError, formatStoreScheduleMinute, parseStoreScheduleMinute, type StoreOperationalAvailability, type StoreOperationalChange, type StoreWeeklyWindow, validStoreOperationalChange } from "@bthwani/dsh";
 import { type MerchantStoreVisit, type MerchantWorkspaceAccess, merchantStoreVisit, sameMerchantStoreVisit } from "../access/entry-access";
 import type { MerchantCommandRecoveryPort } from "../mutation-recovery/command-journal";
 import type { readMerchantAvailability, saveMerchantAvailability } from "./store-availability-transport";
 import { type AvailabilityRecovery, executeAvailabilityChange, openAvailabilityRecovery } from "./store-command-recovery";
 
-export const clock = (minutes: number) =>
-  `${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`;
 const latinDigits = (value: string) => value.replace(/[٠-٩۰-۹]/g, digit => String(digit.charCodeAt(0) & 15));
 export type ScheduleDraft = Readonly<{
   periods: readonly Readonly<{ id: string; weekday: number; opens: string; closes: string }>[];
@@ -22,20 +20,13 @@ const initial: View = Object.freeze({ visit: {}, foreground: false, snapshot: nu
   loading: false, saving: false, minutes: "", reason: "", schedule: null, error: null, notice: "" });
 const pendingOf = (view: View) => view.recovery?.record && !view.recovery.record.attempt.settled ? view.recovery.record : null;
 const isPaused = (snapshot: StoreOperationalAvailability) => Boolean(snapshot.pausedUntil && Date.parse(snapshot.pausedUntil) > Date.now());
-function parseClock(value: string, allowsMidnight: boolean): number | null {
-  const match = /^(\d{1,2}):(\d{2})$/.exec(latinDigits(value).trim());
-  if (!match) return null;
-  const hours = Number(match[1]), minutes = Number(match[2]);
-  if (hours === 24 && minutes === 0 && allowsMidnight) return 1440;
-  return hours < 24 && minutes < 60 ? hours * 60 + minutes : null;
-}
 function scheduleFields(draft: ScheduleDraft): Pick<StoreOperationalChange, "weekly" | "preparationMinutes"> | null {
   const preparation = latinDigits(draft.preparation).trim();
   if (!/^\d{1,4}$/.test(preparation) || Number(preparation) > 1440 ||
     (draft.periods.length === 0 && !draft.closedWeek)) return null;
   const weekly: StoreWeeklyWindow[] = [];
   for (const period of draft.periods) {
-    const opens = parseClock(period.opens, false), closes = parseClock(period.closes, true);
+    const opens = parseStoreScheduleMinute(latinDigits(period.opens).trim(), false), closes = parseStoreScheduleMinute(latinDigits(period.closes).trim(), true);
     if (opens === null || closes === null || opens === closes) return null;
     weekly.push({ weekday: period.weekday, opens, closes });
   }
@@ -72,7 +63,7 @@ export function createStoreAvailabilityController({ actorId, storeId, port, read
   }
   function fromSnapshot(snapshot: StoreOperationalAvailability): ScheduleDraft {
     return { periods: (snapshot.weekly ?? []).map(period => ({ id: port.randomUUID(),
-      weekday: period.weekday, opens: clock(period.opens), closes: clock(period.closes) })),
+      weekday: period.weekday, opens: formatStoreScheduleMinute(period.opens), closes: formatStoreScheduleMinute(period.closes) })),
       preparation: snapshot.weekly === null ? "" : String(snapshot.preparationMinutes),
       closedWeek: snapshot.weekly?.length === 0 };
   }

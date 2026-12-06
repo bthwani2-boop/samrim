@@ -42,6 +42,21 @@ function integer(value: unknown, min: number, max = Number.MAX_SAFE_INTEGER): va
 const dayMinutes = 24 * 60;
 const weekMinutes = 7 * dayMinutes;
 
+/** Local schedule notation is not an instant: 24:00 represents closing midnight. */
+export function formatStoreScheduleMinute(minutes: number): string {
+  if (!integer(minutes, 0, dayMinutes)) throw new RangeError("INVALID_STORE_SCHEDULE_MINUTE");
+  return `${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`;
+}
+
+export function parseStoreScheduleMinute(value: string, closing: boolean): number | null {
+  const match = /^(\d{1,2}):(\d{2})$/.exec(value);
+  if (!match || match[0] !== value) return null;
+  const hours = Number(match[1]), minutes = Number(match[2]);
+  if (minutes >= 60) return null;
+  const total = hours * 60 + minutes;
+  return integer(total, 0, closing ? dayMinutes : dayMinutes - 1) ? total : null;
+}
+
 /** Mirror DSH ValidateSchedule at the wire boundary, not as orderability
  * authority. The week is cyclic and intervals are half-open: adjacent
  * endpoints are valid, overnight wraps, and equal endpoints are ambiguous.

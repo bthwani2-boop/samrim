@@ -475,3 +475,25 @@ test("owner availability reads and command receipts are detached immutable recor
     assert.throws(() => { result.replay = true; }, TypeError);
   });
 });
+
+test("one DSH weekly clock representation preserves every valid minute including closing midnight", async () => {
+  const { formatStoreScheduleMinute, parseStoreScheduleMinute } = await import("./index.ts");
+  assert.equal(typeof formatStoreScheduleMinute, "function");
+  assert.equal(typeof parseStoreScheduleMinute, "function");
+  for (let minute = 0; minute <= 1440; minute++) {
+    const text = formatStoreScheduleMinute(minute);
+    assert.match(text, /^\d{2}:\d{2}$/);
+    assert.equal(parseStoreScheduleMinute(text, true), minute);
+    assert.equal(parseStoreScheduleMinute(text, false), minute === 1440 ? null : minute);
+  }
+  assert.equal(formatStoreScheduleMinute(0), "00:00");
+  assert.equal(formatStoreScheduleMinute(1439), "23:59");
+  assert.equal(formatStoreScheduleMinute(1440), "24:00");
+  assert.equal(parseStoreScheduleMinute("8:05", false), 485);
+  for (const value of ["", "25:00", "24:01", "08:60", "08:5", "-1:00", "08:00\n"]) {
+    assert.equal(parseStoreScheduleMinute(value, true), null);
+  }
+  for (const value of [-1, 1441, 1.5, NaN, Infinity]) {
+    assert.throws(() => formatStoreScheduleMinute(value), RangeError);
+  }
+});

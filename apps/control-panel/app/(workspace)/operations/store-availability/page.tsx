@@ -1,6 +1,6 @@
 "use client";
 
-import { createBrowserStoreAvailability, dshDevelopmentBrowserOrigin, publicIdInputPattern, type StoreOperationalAvailability } from "@bthwani/dsh";
+import { createBrowserStoreAvailability, dshDevelopmentBrowserOrigin, formatStoreScheduleMinute, publicIdInputPattern, type StoreOperationalAvailability } from "@bthwani/dsh";
 import type { BrowserOperatorWorkspaceAccess } from "@bthwani/identity";
 import { identityDevelopmentBrowserOrigin } from "@bthwani/identity";
 import { parseStoreAvailabilityQuery } from "../../../../src/features/operations/store-availability-query";
@@ -11,8 +11,6 @@ import { OperatorOwnerView } from "../../../../src/features/session/operator-own
 
 
 const weekdays = ["الأحد", "الإثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة", "السبت"];
-const localClock = (minutes: number) =>
-  `${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`;
 
 async function load({
   searchParams,
@@ -75,7 +73,7 @@ async function load({
                 {snapshot.weekly.map(period => (
                   <li key={`${period.weekday}-${period.opens}-${period.closes}`} className={styles.sectionCard}>
                     <strong>{weekdays[period.weekday] ?? "يوم غير معروف"}</strong>
-                    <span dir="ltr">{localClock(period.opens)} – {localClock(period.closes)}</span>
+                    <span dir="ltr">{formatStoreScheduleMinute(period.opens)} – {formatStoreScheduleMinute(period.closes)}</span>
                   </li>
                 ))}
               </ul>
