@@ -1,12 +1,26 @@
-import { mutationRecoveryStorage as recoveryPort } from "@bthwani/mutation-recovery/storage";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { createRadioGroup } from "@bthwani/tamagui-config/radio-group";
+import * as Crypto from "expo-crypto";
+import * as SecureStore from "expo-secure-store";
 import { useLayoutEffect, useMemo, useSyncExternalStore } from "react";
 import { Platform, Pressable, Text, TextInput, View } from "react-native";
 import MerchantCapabilityScreen from "../../components/merchant-capability-screen";
 import type { MerchantWorkspaceAccess } from "../access/entry-access";
+import { withNativeMerchantCommand } from "../mutation-recovery/native-command-exclusion";
 import { createEmployeeDirectoryController } from "./employee-directory-controller";
 import { correctEmployeeProfile, readEmployeeDetail, readEmployeeHistory, readEmployees, saveEmployee } from "./employee-transport";
+
+const recoveryPort = {
+  read: async (key: string) => Platform.OS === "web" ? window.localStorage.getItem(key) : SecureStore.getItemAsync(key, { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY }),
+  write: async (key: string, value: string) => { await (Platform.OS === "web" ? window.localStorage.setItem(key, value) : SecureStore.setItemAsync(key, value, { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY })); },
+  lock: async <T,>(key: string, action: () => Promise<T>): Promise<T> => {
+    if (Platform.OS !== "web") return withNativeMerchantCommand(Platform.OS, key, action);
+    if (!navigator.locks) throw Error("MUTATION_RECOVERY_LOCK_UNAVAILABLE");
+    return navigator.locks.request(key, action);
+  },
+  digest: (value: string) => Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, value),
+  randomUUID: Crypto.randomUUID,
+};
 
 const filters = [[undefined, "كل السجلات"], ["NO_END_DATE", "دون تاريخ انتهاء"], ["HAS_END_DATE", "بتاريخ انتهاء"]] as const;
 const profileLabels = [["displayName", "اسم الموظف"], ["department", "القسم"], ["jobTitle", "المسمى الوظيفي"]] as const;

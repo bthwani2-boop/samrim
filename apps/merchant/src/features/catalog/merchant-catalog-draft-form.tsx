@@ -1,27 +1,34 @@
 import { type MerchantCatalogDraftChange, type MerchantCatalogDraftEditChange, type MerchantCatalogOffer, type MerchantSharedCatalogVariant, type MerchantSharedOfferChange, normalizeMerchantCatalogDraftName, prepareMerchantSharedOffer, validMerchantCatalogDraft, validMerchantCatalogDraftEdit } from "@bthwani/dsh";
-import { mutationRecoveryStorage } from "@bthwani/mutation-recovery/storage";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
+import * as Crypto from "expo-crypto";
+import * as SecureStore from "expo-secure-store";
 import { useEffect, useRef, useState } from "react";
-import { Pressable, Text, TextInput, View } from "react-native";
+import { Platform, Pressable, Text, TextInput, View } from "react-native";
+import { withNativeMerchantCommand } from "../mutation-recovery/native-command-exclusion";
 import { canSettleDraftConflict, type DraftAttempt, type DraftMode, draftRecoveryPayload, draftRecoveryScope, parseDraftAttempt } from "./catalog-draft-recovery";
 import { submitMerchantCatalogDraft, submitMerchantCatalogDraftEdit, submitMerchantSharedOffer } from "./catalog-transport";
 import type { CatalogVisit } from "./catalog-visit";
 import MerchantSharedCatalogPicker from "./merchant-shared-catalog-picker";
 
+async function lockCommand<T>(key: string, action: () => Promise<T>): Promise<T> {
+  if (Platform.OS !== "web") return withNativeMerchantCommand(Platform.OS, key, action);
+  if (!navigator.locks) throw Error("MUTATION_RECOVERY_LOCK_UNAVAILABLE");
+  return navigator.locks.request(key, action);
+}
 // An uncertain write retains the ORIGINAL payload and operationId. Never
 // construct a fresh id until the previous outcome has been confirmed.
 const digits = (value: string) => value.replace(/[٠-٩۰-۹]/g, char => String(char.charCodeAt(0) & 15));
 async function readAttempt(key: string, mode: DraftMode): Promise<DraftAttempt | null> {
-  return parseDraftAttempt(await mutationRecoveryStorage.read(key), mode);
+  return parseDraftAttempt(await (Platform.OS === "web" ? window.localStorage.getItem(key) : SecureStore.getItemAsync(key, { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY })), mode);
 }
 
 async function writeAttempt(key: string, record: DraftAttempt | null) {
-  if (record) await mutationRecoveryStorage.write(key, JSON.stringify(record));
-  else await mutationRecoveryStorage.remove(key);
+  if (record) await (Platform.OS === "web" ? window.localStorage.setItem(key, JSON.stringify(record)) : SecureStore.setItemAsync(key, JSON.stringify(record), { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY }));
+  else await (Platform.OS === "web" ? window.localStorage.removeItem(key) : SecureStore.deleteItemAsync(key, { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY }));
 }
 
 function clearAttempt(key: string, mode: DraftMode, operationId: string) {
-  return mutationRecoveryStorage.lock(key, async () => {
+  return lockCommand(key, async () => {
     const stored = await readAttempt(key, mode);
     if (stored?.operationId === operationId) await writeAttempt(key, null);
   });
@@ -70,7 +77,7 @@ export default function MerchantCatalogDraftForm({ visit, actorId, storeId, onCr
     void (async () => {
       try {
         const key = "bthwani.merchant.catalog-attempt." +
-          await mutationRecoveryStorage.digest(draftRecoveryScope(actorId, storeId, mode, draft?.id));
+          await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, draftRecoveryScope(actorId, storeId, mode, draft?.id));
         const attempt = await readAttempt(key, mode);
         if (controller.signal.aborted || !visit.current()) return;
         setRecovery({ key, attempt });
@@ -113,11 +120,11 @@ export default function MerchantCatalogDraftForm({ visit, actorId, storeId, onCr
     setMessage("");
     let dispatchedId: string | undefined;
     try {
-      const claim = await mutationRecoveryStorage.lock(key, async () => {
+      const claim = await lockCommand(key, async () => {
         if (!visit.current() || controller.signal.aborted) return null;
         const stored = await readAttempt(key, mode);
         const expectedVersion = stored?.expectedVersion ?? proposedEdit?.expectedVersion ?? null;
-        const fingerprintFor = (candidate: string) => mutationRecoveryStorage.digest(draftRecoveryPayload(mode, candidate, values.priceYer, values.stockUnits, expectedVersion, selectedVariant));
+        const fingerprintFor = (candidate: string) => Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, draftRecoveryPayload(mode, candidate, values.priceYer, values.stockUnits, expectedVersion, selectedVariant));
         const fingerprint = await fingerprintFor(values.name);
         if (controller.signal.aborted || !visit.current()) return null;
         // If another tab already cleared our restored attempt, refresh the
@@ -133,7 +140,7 @@ export default function MerchantCatalogDraftForm({ visit, actorId, storeId, onCr
           const matchesPrevious = previousName !== values.name && await fingerprintFor(previousName) === stored.fingerprint;
           return { attempt: stored, matchedName: matchesPrevious ? previousName : null };
         }
-        const attempt: DraftAttempt = { operationId: mutationRecoveryStorage.randomUUID(), fingerprint, expectedVersion,
+        const attempt: DraftAttempt = { operationId: Crypto.randomUUID(), fingerprint, expectedVersion,
           ...(shared && selectedVariant ? { variantId: selectedVariant } : {}) };
         await writeAttempt(key, attempt);
         return { attempt, matchedName: values.name };

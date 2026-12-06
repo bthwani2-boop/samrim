@@ -19,7 +19,6 @@
     "@bthwani/dsh": "workspace:*",
     "@bthwani/http-json": "workspace:*",
     "@bthwani/identity": "workspace:*",
-    "@bthwani/mutation-recovery": "workspace:*",
     "@bthwani/wlt": "workspace:*",
     "antd": "6.6.7",
     "next": "16.4.5",

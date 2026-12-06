@@ -1,14 +1,21 @@
 import type { MerchantRegistrationChoice, MerchantRegistrationOptions, MerchantStoreRegistration } from "@bthwani/dsh";
 import { DshPublicError, type PendingRegistration, parseRegistrationAttempt, type RegistrationAttempt, sameRegistrationGeneration } from "@bthwani/dsh";
-import { mutationRecoveryStorage } from "@bthwani/mutation-recovery/storage";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { createRadioGroup } from "@bthwani/tamagui-config/radio-group";
+import * as Crypto from "expo-crypto";
+import * as SecureStore from "expo-secure-store";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Platform, Pressable, Text, TextInput, View } from "react-native";
 import { type MerchantSession, type MerchantWorkspaceAccess, merchantWorkspaceAdmitted } from "../access/entry-access";
+import { withNativeMerchantCommand } from "../mutation-recovery/native-command-exclusion";
 import { createMerchantStore, readMerchantStoreRegistrationOptions, readMerchantStoreRegistrationReceipt } from "./store-registration-transport";
 import StoreRelationChoice from "./store-relation-choice";
 
+async function lockCommand<T>(key: string, action: () => Promise<T>): Promise<T> {
+  if (Platform.OS !== "web") return withNativeMerchantCommand(Platform.OS, key, action);
+  if (!navigator.locks) throw Error("MUTATION_RECOVERY_LOCK_UNAVAILABLE");
+  return navigator.locks.request(key, action);
+}
 const optionKey = (choice: MerchantRegistrationChoice) => `${choice.cityId}:${choice.relation}`;
 
 // Normalize localized decimal input before computing the stable registration fingerprint.
@@ -25,21 +32,21 @@ function coordinateNumber(value: string, limit: number): number | null {
 
 const attemptStoragePrefix = "bthwani.merchant.store-registration.pending.v1.";
 async function attemptStorageKey(actorId: string) {
-  const digest = await mutationRecoveryStorage.digest(actorId);
+  const digest = await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, actorId);
   return attemptStoragePrefix + digest;
 }
 type RegistrationScope = Readonly<{ actorId: string; revision: number; key: string; record: RegistrationAttempt | null }>;
 
 async function readStoredAttempt(key: string): Promise<RegistrationAttempt | null> {
-  return parseRegistrationAttempt(await mutationRecoveryStorage.read(key));
+  return parseRegistrationAttempt(await (Platform.OS === "web" ? window.localStorage.getItem(key) : SecureStore.getItemAsync(key, { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY })));
 }
 
 async function writeStoredAttempt(key: string, record: RegistrationAttempt) {
-  await mutationRecoveryStorage.write(key, JSON.stringify(record));
+  await (Platform.OS === "web" ? window.localStorage.setItem(key, JSON.stringify(record)) : SecureStore.setItemAsync(key, JSON.stringify(record), { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY }));
 }
 
 async function settleStoredAttempt(key: string, pending: PendingRegistration): Promise<RegistrationAttempt> {
-  return mutationRecoveryStorage.lock(key, async () => {
+  return lockCommand(key, async () => {
     const current = await readStoredAttempt(key);
     const settled = { ...pending, settled: true as const };
     if (sameRegistrationGeneration(current, settled)) return settled;
@@ -200,16 +207,16 @@ function MerchantStoreRegistrationForm({ actorId, session, onCreated }: Readonly
       let claimed: PendingRegistration | null = null;
       const { key } = openedAttempt;
       try {
-        const fingerprint = await mutationRecoveryStorage.digest(signature);
+        const fingerprint = await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, signature);
         if (controller.signal.aborted) return;
-        const claim = await mutationRecoveryStorage.lock(key, async () => {
+        const claim = await lockCommand(key, async () => {
           controller.signal.throwIfAborted();
           const current = await readStoredAttempt(key);
           controller.signal.throwIfAborted();
           if (!sameRegistrationGeneration(current, openedAttempt.record)) return { status: "changed" as const };
           const previous = current && !current.settled ? current : null;
           if (previous && previous.fingerprint !== fingerprint) return { status: "mismatch" as const };
-          const pending = previous ?? { fingerprint, operationId: mutationRecoveryStorage.randomUUID() };
+          const pending = previous ?? { fingerprint, operationId: Crypto.randomUUID() };
           if (!previous) {
             // Persist the new opaque generation before any owner dispatch.
             parseRegistrationAttempt(JSON.stringify(pending));

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { test } from "node:test";
 import { DshCartError } from "@bthwani/dsh";
 import { directCustomerOwnerOrigins } from "../access/customer-session-transport.web.ts";
@@ -23,13 +24,13 @@ const readPending = (port, actor = actorId, store = storeId) => createCartRecove
 const unexpected = async () => assert.fail("unexpected owner exchange");
 const json = (value, status = 200) => Response.json(value, { status, headers: { "Cache-Control": "no-store" } });
 
-function browser(t) {
+function browser(t, nativeLocks) {
   const { port, storage } = cartRecoveryFixture();
   const configured = directCustomerOwnerOrigins();
   const oldWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
   const oldLocation = Object.getOwnPropertyDescriptor(globalThis, "location");
   const oldNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
-  const locks = { request: (key, options, run) => port.lock(key, options.signal, run) };
+  const locks = nativeLocks ?? { request: (key, options, run) => port.lock(key, options.signal, run) };
   Object.defineProperty(globalThis, "navigator", { configurable: true, value: { locks } });
   Object.defineProperty(globalThis, "window", { configurable: true, value: {
     localStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value), removeItem: key => storage.delete(key) },
@@ -86,7 +87,7 @@ function browser(t) {
     if (mode === "replaced") family = replacement;
     return json(value);
   });
-  return { calls, writes, proof, mode: value => { mode = value; }, replaceFamily: () => { family = replacement; } };
+  return { calls, writes, proof, storage, mode: value => { mode = value; }, replaceFamily: () => { family = replacement; } };
 }
 
 test("direct browser cart, exact estimate and replacement use owner grants without an application relay", async t => {
@@ -111,6 +112,8 @@ test("direct browser lost write retains exact operation, rejects another and rep
   assert.equal((await readVerifiedCart(storeId, signal())).familyId, familyId);
   state.mode("lost");
   await assert.rejects(replaceVerifiedCart(storeId, change, actorId, signal(), familyId), { code: "OPERATION_RESULT_UNKNOWN" });
+  const key = "bthwani.customer.cart-attempt.v1." + createHash("sha256").update(JSON.stringify([actorId, storeId]), "utf8").digest("hex");
+  assert.deepEqual([...state.storage], [[key, JSON.stringify(change)]]);
   state.mode("valid");
   assert.deepEqual((await readVerifiedCart(storeId, signal())).pending, change);
   await assert.rejects(replaceVerifiedCart(storeId, { ...change, operationId: "cart-test-0002" }, actorId, signal(), familyId), { code: "CART_PENDING_RECONCILIATION" });
@@ -118,6 +121,58 @@ test("direct browser lost write retains exact operation, rejects another and rep
   assert.deepEqual((await replaceVerifiedCart(storeId, change, actorId, signal(), familyId)).cart, receipt.cart);
   assert.equal((await readVerifiedCart(storeId, signal())).pending, undefined);
   assert.deepEqual(state.writes, [change, change]);
+});
+
+test("direct browser cart rejects missing locks and denied storage without dispatch or fallback", async t => {
+  const state = browser(t);
+  assert.equal((await readVerifiedCart(storeId, signal())).kind, "ready");
+  const locks = navigator.locks;
+  navigator.locks = undefined;
+  try {
+    await assert.rejects(replaceVerifiedCart(storeId, change, actorId, signal(), familyId), { code: "OWNER_UNAVAILABLE" });
+    assert.equal(state.writes.length, 0);
+    assert.equal(state.storage.size, 0);
+  } finally { navigator.locks = locks; }
+  const original = window.localStorage.setItem;
+  window.localStorage.setItem = () => { throw Error("storage denied"); };
+  try {
+    await assert.rejects(replaceVerifiedCart(storeId, change, actorId, signal(), familyId), { code: "OWNER_UNAVAILABLE" });
+    assert.equal(state.writes.length, 0);
+    assert.equal(state.storage.size, 0);
+  } finally { window.localStorage.setItem = original; }
+  assert.deepEqual((await replaceVerifiedCart(storeId, change, actorId, signal(), familyId)).cart, receipt.cart);
+  assert.deepEqual(state.writes, [change]);
+});
+
+test("direct browser cart uses native LockManager exclusion and cancels pending acquisition", async t => {
+  const locks = navigator.locks;
+  const state = browser(t, locks);
+  const key = "bthwani.customer.cart-attempt.v1." + createHash("sha256").update(JSON.stringify([actorId, storeId]), "utf8").digest("hex");
+  const entered = Promise.withResolvers(), release = Promise.withResolvers();
+  const held = locks.request(key, async () => { entered.resolve(); await release.promise; });
+  await entered.promise;
+  const controller = new AbortController();
+  const pending = replaceVerifiedCart(storeId, change, actorId, controller.signal, familyId);
+  const rejected = assert.rejects(pending, { code: "OWNER_UNAVAILABLE" });
+  try {
+    const deadline = Date.now() + 5000;
+    while (!(await locks.query()).pending.some(lock => lock.name === key)) {
+      if (Date.now() >= deadline) assert.fail("cart did not request the original key");
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    controller.abort();
+    await rejected;
+    assert.equal((await locks.query()).held.some(lock => lock.name === key), true);
+    assert.deepEqual(state.writes, []);
+    assert.equal(state.storage.size, 0);
+  } finally {
+    controller.abort();
+    release.resolve();
+    await held;
+    await rejected;
+  }
+  assert.deepEqual((await replaceVerifiedCart(storeId, change, actorId, signal(), familyId)).cart, receipt.cart);
+  assert.deepEqual(state.writes, [change]);
 });
 
 test("foreign owner read and owner denial never publish a private cart; replaced family cannot dispatch follow-ups", async t => {

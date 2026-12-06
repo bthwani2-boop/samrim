@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { runMutationRecovery, withRecoveryJournal } from "./recovery-core.ts";
+import { runMutationRecovery, withNativeCustomerJournal, withRecoveryJournal } from "./recovery-core.ts";
 
 function fixture() {
   let value = null, tail = Promise.resolve();
@@ -98,4 +98,31 @@ test("a retired journal cannot mutate its successor", async () => {
   await journal(f.port, live(), j => j.replace("successor"));
   await assert.rejects(old.replace(null), /STORAGE_UNVERIFIED/);
   assert.equal(f.read(), "successor");
+});
+
+
+test("native Customer cancellation never retires a held durable journal slot", async () => {
+  const key = "customer:journal:fixture";
+  const entered = Promise.withResolvers(), release = Promise.withResolvers();
+  const held = withNativeCustomerJournal("android", key, live(), async () => {
+    entered.resolve();
+    await release.promise;
+  });
+  await entered.promise;
+  const controller = new AbortController();
+  const cancelled = withNativeCustomerJournal("android", key, controller.signal, async () => assert.fail("cancelled journal executed"));
+  const rejected = assert.rejects(cancelled, { name: "AbortError" });
+  controller.abort();
+  let ran = false;
+  const successor = withNativeCustomerJournal("android", key, live(), async () => { ran = true; return 5; });
+  try {
+    assert.equal(await withNativeCustomerJournal("android", key + ":other", live(), async () => 4), 4);
+    assert.equal(ran, false);
+  } finally { release.resolve(); }
+  await held;
+  await rejected;
+  assert.equal(await successor, 5);
+  for (const platform of ["unknown", "web"]) {
+    await assert.rejects(withNativeCustomerJournal(platform, key, live(), async () => assert.fail("unexpected action")), /MUTATION_RECOVERY_LOCK_UNAVAILABLE/);
+  }
 });

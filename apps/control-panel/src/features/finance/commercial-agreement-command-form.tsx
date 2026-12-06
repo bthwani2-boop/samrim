@@ -1,12 +1,15 @@
 "use client";
 import type { BrowserIdentitySession } from "@bthwani/identity";
-import { mutationRecoveryStorage } from "@bthwani/mutation-recovery/storage";
 import { createBrowserFinanceAgreement, resolveAgreementRecovery, WltDecisionError, WltProposalError } from "@bthwani/wlt";
 import { Alert, Button } from "antd";
 import { type FormEvent, useEffect, useId, useRef, useState } from "react";
 import { operatorOwnerOrigins } from "../session/operator-topology";
 import { type AgreementCommandScope, agreementFingerprintInputs, prepareAgreementCommand } from "./commercial-agreement-command-input";
 
+async function agreementDigest(value: string): Promise<string> {
+  const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
+  return Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, "0")).join("");
+}
 const modes = [
   ["BTHWANI_CAPTAIN", "توصيل بثواني"], ["PARTNER_CAPTAIN", "توصيل المتجر"], ["CUSTOMER_PICKUP", "استلام من المتجر"],
 ] as const;
@@ -33,17 +36,18 @@ export default function CommercialAgreementCommandForm({ session, ...scope }: Ag
       try { preview = prepareAgreementCommand(scope, form, "proposal-input"); }
       catch { setStatus("invalid"); return; }
       const subject = scope.kind === "decisions" ? scope.proposalOperationId : "";
-      const key = "bthwani.operator.agreement.v1." + await mutationRecoveryStorage.digest(JSON.stringify([scope.actorId, scope.storeId, scope.kind, scope.version, subject]));
-      const fingerprints = await Promise.all(agreementFingerprintInputs(preview).map(mutationRecoveryStorage.digest));
+      const key = "bthwani.operator.agreement.v1." + await agreementDigest(JSON.stringify([scope.actorId, scope.storeId, scope.kind, scope.version, subject]));
+      const fingerprints = await Promise.all(agreementFingerprintInputs(preview).map(agreementDigest));
       const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(18000)]);
-      const outcome = await mutationRecoveryStorage.lock(key, signal, async () => {
+      if (!navigator.locks) throw Error("MUTATION_RECOVERY_LOCK_UNAVAILABLE");
+      const outcome = await navigator.locks.request(key, { signal }, async () => {
         signal.throwIfAborted();
-        const saved = await mutationRecoveryStorage.read(key);
-        const recovery = resolveAgreementRecovery(saved, fingerprints, mutationRecoveryStorage.randomUUID);
+        const saved = window.localStorage.getItem(key);
+        const recovery = resolveAgreementRecovery(saved, fingerprints, () => crypto.randomUUID());
         if (!recovery) return "uncertain";
         const { operationId, record } = recovery;
         signal.throwIfAborted();
-        if (record !== null) await mutationRecoveryStorage.write(key, record);
+        if (record !== null) window.localStorage.setItem(key, record);
         signal.throwIfAborted();
         const owner = createBrowserFinanceAgreement(operatorOwnerOrigins.identity, operatorOwnerOrigins.wlt, session);
         const command = { ...preview, operationId };

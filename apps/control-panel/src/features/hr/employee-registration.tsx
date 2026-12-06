@@ -8,11 +8,23 @@ import {
   openEmployeeRegistrationRecovery,
   settleEmployeeRegistration,
 } from "@bthwani/dsh";
-import { mutationRecoveryStorage } from "@bthwani/mutation-recovery/storage";
 import { type FormEvent, useLayoutEffect, useRef, useState } from "react";
 import styles from "./employees.module.css";
 import type { EmployeeRegistrationResult } from "./register-employee-action";
 
+const registrationRecoveryPort = {
+  read: async (key: string) => window.localStorage.getItem(key),
+  write: async (key: string, value: string) => { window.localStorage.setItem(key, value); },
+  lock: async <T,>(key: string, action: () => Promise<T>): Promise<T> => {
+    if (!navigator.locks) throw Error("MUTATION_RECOVERY_LOCK_UNAVAILABLE");
+    return navigator.locks.request(key, action);
+  },
+  digest: async (value: string) => {
+    const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
+    return Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, "0")).join("");
+  },
+  randomUUID: () => crypto.randomUUID(),
+};
 const fields = [
   { name: "displayName", label: "الاسم الكامل" },
   { name: "department", label: "القسم" },
@@ -66,7 +78,7 @@ export default function EmployeeRegistration({
       setView(next);
     }
 
-    void openEmployeeRegistrationRecovery(mutationRecoveryStorage, "company", actorId).then(recovery => {
+    void openEmployeeRegistrationRecovery(registrationRecoveryPort, "company", actorId).then(recovery => {
       restore({ ...initialView, recovery });
     }).catch(() => {
       restore({ ...initialView, result: recoveryUnavailable });
@@ -101,7 +113,7 @@ export default function EmployeeRegistration({
     publish(session, { ...view, pending: true });
 
     try {
-      const claimed = await claimEmployeeRegistration(mutationRecoveryStorage, view.recovery, view.draft, signal);
+      const claimed = await claimEmployeeRegistration(registrationRecoveryPort, view.recovery, view.draft, signal);
       if (signal.aborted) return;
       if (claimed.status !== "claimed") {
         publish(session, {
@@ -132,7 +144,7 @@ export default function EmployeeRegistration({
       // Never publish the result or navigate on behalf of a replacement session.
       let settled: EmployeeRegistrationRecovery;
       try {
-        settled = await settleEmployeeRegistration(mutationRecoveryStorage, claimed.recovery, outcome.status, claimed.replay);
+        settled = await settleEmployeeRegistration(registrationRecoveryPort, claimed.recovery, outcome.status, claimed.replay);
       } catch {
         if (outcome.status === "confirmed") {
           publish(session, { ...session.view, draft: emptyDraft, pending: false, recovery: null, result: outcome });

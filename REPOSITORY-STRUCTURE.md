@@ -26,8 +26,7 @@ samrim/
 │   ├── design-system/
 │   ├── tamagui-config/
 │   ├── device-readiness/
-│   ├── http-json/
-│   └── mutation-recovery/
+│   └── http-json/
 ├── governance/
 ├── specs/
 ├── docs/
@@ -87,7 +86,6 @@ The native workspace, owner manifests and actual tool configuration remain the e
 | packages/tamagui-config/ | Expo renderer configuration and minimal native appearance controller consuming brand semantics |
 | packages/device-readiness/ | Shared technical device and route-readiness behavior |
 | packages/http-json/ | Shared domain-neutral HTTP/JSON transport mechanics |
-| packages/mutation-recovery/ | Shared native/browser recovery storage, digest and lock mechanics; app and service owners retain command semantics |
 | packages/<purpose>/ | Domain-neutral public source with actual multi-owner consumers; no business-owner dependency |
 | tools/dev/ | Shared development lifecycle and source/contract/coverage/placement tools, operations documentation |
 | tools/mobile/ | Native configuration, registered identities, renderer, route and platform-source verification |

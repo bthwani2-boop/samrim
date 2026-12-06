@@ -375,9 +375,6 @@ importers:
       '@bthwani/identity':
         specifier: workspace:*
         version: link:../../services/identity
-      '@bthwani/mutation-recovery':
-        specifier: workspace:*
-        version: link:../../packages/mutation-recovery
       '@bthwani/wlt':
         specifier: workspace:*
         version: link:../../services/wlt
@@ -421,9 +418,6 @@ importers:
       '@bthwani/identity':
         specifier: workspace:*
         version: link:../../services/identity
-      '@bthwani/mutation-recovery':
-        specifier: workspace:*
-        version: link:../../packages/mutation-recovery
       '@bthwani/tamagui-config':
         specifier: workspace:*
         version: link:../../packages/tamagui-config
@@ -566,9 +560,6 @@ importers:
       '@bthwani/identity':
         specifier: workspace:*
         version: link:../../services/identity
-      '@bthwani/mutation-recovery':
-        specifier: workspace:*
-        version: link:../../packages/mutation-recovery
       '@bthwani/tamagui-config':
         specifier: workspace:*
         version: link:../../packages/tamagui-config
@@ -717,18 +708,6 @@ importers:
 
   packages/http-json:
     devDependencies:
-      typescript:
-        specifier: 7.0.2
-        version: 7.0.2
-
-  packages/mutation-recovery:
-    devDependencies:
-      expo-crypto:
-        specifier: 58.0.9
-        version: 58.0.9(expo@58.1.0)
-      expo-secure-store:
-        specifier: 58.0.3
-        version: 58.0.3(expo@58.1.0)
       typescript:
         specifier: 7.0.2
         version: 7.0.2

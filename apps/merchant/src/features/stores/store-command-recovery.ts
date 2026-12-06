@@ -1,8 +1,13 @@
 import { DshPublicError, isDateTime, isPublicId, type MerchantStoreProfileChange, parseRegistrationAttempt, prepareMerchantStoreProfileChange, prepareStoreOperationalChange, type RegistrationAttempt, type StoreOperationalChange, sameRegistrationGeneration } from "@bthwani/dsh";
 import { isIdentityActorId } from "@bthwani/identity";
-import type { RecoveryStorage } from "@bthwani/mutation-recovery";
 
-export type StoreRecoveryPort = Pick<RecoveryStorage, "read" | "write" | "lock" | "digest" | "randomUUID">;
+export type StoreRecoveryPort = Readonly<{
+  read: (key: string) => Promise<string | null>;
+  write: (key: string, value: string) => Promise<void>;
+  lock: <T>(key: string, action: () => Promise<T>) => Promise<T>;
+  digest: (value: string) => Promise<string>;
+  randomUUID: () => string;
+}>;
 
 type Kind = "profile" | "availability";
 type ProfileRecord = Readonly<{ expectedVersion: number; attempt: RegistrationAttempt }>;

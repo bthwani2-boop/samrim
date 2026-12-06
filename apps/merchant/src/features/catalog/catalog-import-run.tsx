@@ -1,19 +1,26 @@
 import { type MerchantCatalogImportResult, validMerchantCatalogImportChange } from "@bthwani/dsh";
-import { mutationRecoveryStorage } from "@bthwani/mutation-recovery/storage";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
+import * as Crypto from "expo-crypto";
+import * as SecureStore from "expo-secure-store";
 import { useLayoutEffect, useRef, useState } from "react";
-import { Pressable, Text, View } from "react-native";
+import { Platform, Pressable, Text, View } from "react-native";
+import { withNativeMerchantCommand } from "../mutation-recovery/native-command-exclusion";
 import { buildImportManifest, type previewCatalogCsv } from "./catalog-import-data";
 import { type ImportAttempt, parseImportAttempt } from "./catalog-import-recovery";
 import { requestCatalogImport } from "./catalog-import-transport";
 import type { CatalogVisit } from "./catalog-visit";
 
+async function lockCommand<T>(key: string, action: () => Promise<T>): Promise<T> {
+  if (Platform.OS !== "web") return withNativeMerchantCommand(Platform.OS, key, action);
+  if (!navigator.locks) throw Error("MUTATION_RECOVERY_LOCK_UNAVAILABLE");
+  return navigator.locks.request(key, action);
+}
 async function read(key: string): Promise<ImportAttempt | null> {
-  return parseImportAttempt(await mutationRecoveryStorage.read(key));
+  return parseImportAttempt(await (Platform.OS === "web" ? window.localStorage.getItem(key) : SecureStore.getItemAsync(key, { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY })));
 }
 async function write(key: string, attempt: ImportAttempt | null) {
-  if (attempt) await mutationRecoveryStorage.write(key, JSON.stringify(attempt));
-  else await mutationRecoveryStorage.remove(key);
+  if (attempt) await (Platform.OS === "web" ? window.localStorage.setItem(key, JSON.stringify(attempt)) : SecureStore.setItemAsync(key, JSON.stringify(attempt), { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY }));
+  else await (Platform.OS === "web" ? window.localStorage.removeItem(key) : SecureStore.deleteItemAsync(key, { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY }));
 }
 type Rows=ReturnType<typeof previewCatalogCsv>;
 const reasons:Record<string,string>={UPDATED:"تم التعديل",UNSELECTED:"لم يُعتمد للتعديل",DUPLICATE:"مكرر",INVALID_VALUES:"قيم غير صالحة",AMBIGUOUS_OR_CHANGED:"مطابقة ملتبسة أو متغيرة",INELIGIBLE:"غير مؤهل",STALE_VERSION_OR_NAME:"تغيرت المسودة",OPERATION_CONFLICT:"تعارض العملية"};
@@ -33,7 +40,7 @@ export default function CatalogImportRun({visit,actorId,storeId,rows,sourceSha25
     if(controller.signal.aborted||!visit.current())return;
     void (async()=>{
       try{
-        const key="bthwani.merchant.import."+await mutationRecoveryStorage.digest(JSON.stringify([actorId,storeId]));
+        const key="bthwani.merchant.import."+await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, JSON.stringify([actorId,storeId]));
         const attempt=await read(key);
         if(controller.signal.aborted||!visit.current())return;
         setRecovery({key,attempt});
@@ -70,16 +77,16 @@ export default function CatalogImportRun({visit,actorId,storeId,rows,sourceSha25
       const attempt=recovery.attempt;
       const key=recovery.key;
       if(action==="start"){
-        const fingerprint=await mutationRecoveryStorage.digest(JSON.stringify(manifest));
+        const fingerprint=await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, JSON.stringify(manifest));
         if(!currentStart())return;
-        const confirmed=await mutationRecoveryStorage.lock(key,async()=>{
+        const confirmed=await lockCommand(key,async()=>{
           check();
           const previous=await read(key);
           check();
           if(!currentStart())throw new Error("SELECTION_CHANGED");
           if(previous&&previous.fingerprint!==fingerprint)throw new Error("MANIFEST_CHANGED");
           if(!previous&&recovery.attempt)throw new Error("RECOVERY_CHANGED");
-          const registered=previous??{runId:mutationRecoveryStorage.randomUUID(),fingerprint};
+          const registered=previous??{runId:Crypto.randomUUID(),fingerprint};
           if(!previous){
             await write(key,registered);
             if(!signal.aborted)setRecovery({key,attempt:registered});
@@ -130,7 +137,7 @@ export default function CatalogImportRun({visit,actorId,storeId,rows,sourceSha25
           }
         };
         if(action==="read")await recover();
-        else await mutationRecoveryStorage.lock(key,recover);
+        else await lockCommand(key,recover);
       }
     }catch(error){
       if(signal.aborted||!visit.current())return;
