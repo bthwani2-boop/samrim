@@ -21,30 +21,38 @@ func sandboxAuthorityContext(ctx context.Context, actor principal) (context.Cont
 }
 
 func sandboxAuthorityOutcome(ctx context.Context, status int, before principal) error {
-	if errors.Is(context.Cause(ctx), errSandboxAuthority) {
-		return errSandboxAuthority
-	}
-	if ctx.Err() != nil {
+	// Cause is one cancellation observation: once non-nil, the first
+	// cancellation reason is immutable. Reading Err separately could
+	// observe a later cancellation and discard that reason.
+	cause := context.Cause(ctx)
+	if cause != nil {
+		if errors.Is(cause, errSandboxAuthority) {
+			return errSandboxAuthority
+		}
 		return errSandboxUnconfirmed
 	}
-	// A timer callback can lag the clock at the exact deadline. The
-	// admitted expiry, not callback scheduling, decides the outcome.
-	if deadline, ok := ctx.Deadline(); ok && !time.Now().Before(deadline) {
+	// Timer delivery can lag its deadline. Classify the earliest elapsed
+	// admitted bound from one clock observation, even before cancellation
+	// has been published. A newer owner receipt cannot widen that bound.
+	now := time.Now()
+	deadline, bounded := ctx.Deadline()
+	if bounded && !now.Before(deadline) {
 		if !before.Expires.IsZero() && !deadline.Before(before.Expires) {
 			return errSandboxAuthority
 		}
 		return errSandboxUnconfirmed
 	}
-	if !before.Expires.IsZero() && !time.Now().Before(before.Expires) {
+	if !before.Expires.IsZero() && !now.Before(before.Expires) {
 		return errSandboxAuthority
 	}
-	if status == http.StatusUnauthorized || status == http.StatusForbidden {
+	switch status {
+	case http.StatusUnauthorized, http.StatusForbidden:
 		return errSandboxAuthority
-	}
-	if status == http.StatusOK {
+	case http.StatusOK:
 		return nil
+	default:
+		return errSandboxUnconfirmed
 	}
-	return errSandboxUnconfirmed
 }
 
 // Repeated verification narrows the original authority lifetime. An

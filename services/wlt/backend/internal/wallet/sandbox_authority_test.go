@@ -70,6 +70,51 @@ func TestSandboxAuthorityLifetimeClassification(t *testing.T) {
 	}
 }
 
+// Delay returning the first actual cancellation observation until the native
+// timer has expired. This exposes a split Cause/Err classification without
+// inventing an owner result or relying on scheduler luck.
+type authorityObservationContext struct {
+	context.Context
+	observed bool
+}
+
+func (c *authorityObservationContext) Err() error {
+	err := c.Context.Err()
+	if !c.observed {
+		c.observed = true
+		<-c.Done()
+	}
+	return err
+}
+
+func TestSandboxAuthorityExpiryDuringObservation(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		expiry, caller time.Duration
+		want           error
+	}{
+		{"owner expiry", time.Second, time.Hour, errSandboxAuthority},
+		{"earlier caller deadline", time.Hour, time.Second, errSandboxUnconfirmed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				parent, stopParent := context.WithTimeout(t.Context(), tc.caller)
+				defer stopParent()
+				before := principal{ActorID: "actor-one", Role: "captain", Expires: time.Now().Add(tc.expiry)}
+				bounded, cancel := sandboxAuthorityContext(parent, before)
+				defer cancel()
+				ctx := &authorityObservationContext{Context: bounded}
+				if err := sandboxAuthorityOutcome(ctx, http.StatusServiceUnavailable, before); !errors.Is(err, tc.want) {
+					t.Fatalf("classification=%v; want %v", err, tc.want)
+				}
+				if !errors.Is(bounded.Err(), context.DeadlineExceeded) {
+					t.Fatal("native deadline did not expire")
+				}
+			})
+		})
+	}
+}
+
 // Each owner exchange must be bounded by the shortest observed lifetime,
 // not merely have its response discarded after that lifetime expires.
 type financialDeadlineTransport func(*http.Request) (*http.Response, error)
