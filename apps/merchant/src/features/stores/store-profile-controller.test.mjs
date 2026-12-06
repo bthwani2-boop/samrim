@@ -9,7 +9,7 @@ import { createStoreProfileController } from "./store-profile-controller.ts";
 
 test("Store profile uses the current parent admission rather than an independent effect lifetime", () => {
   const screen = readFileSync(new URL("./store-profile.tsx", import.meta.url), "utf8");
-  const directory = readFileSync(new URL("../navigation/merchant-store-directory.tsx", import.meta.url), "utf8");
+  const directory = readFileSync(new URL("./merchant-store-directory.tsx", import.meta.url), "utf8");
   assert.match(directory, /<StoreProfile\s+[^>]*access=\{access\}/);
   assert.match(screen, /controller\.bindWorkspace\(access\)/);
   assert.match(screen, /useSyncExternalStore\(controller\.subscribe, controller\.getSnapshot, controller\.getServerSnapshot\)/);

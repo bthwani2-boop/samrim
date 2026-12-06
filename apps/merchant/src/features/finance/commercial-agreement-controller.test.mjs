@@ -11,7 +11,7 @@ test("both agreement consumers pass verified workspace admission; the renderer h
   assert.match(source("./commercial-agreement.tsx"), /useSyncExternalStore\(controller.subscribe, controller.getSnapshot, controller.getServerSnapshot\)/);
   assert.doesNotMatch(source("./commercial-agreement.tsx"), /new AbortController|setTimeout\(/);
   assert.match(source("./wallet-screen.tsx"), /<CommercialAgreement[^>]*access=\{access\}/);
-  assert.match(source("../navigation/merchant-store-directory.tsx"), /<CommercialAgreement[^>]*access=\{access\}/);
+  assert.match(source("../stores/merchant-store-directory.tsx"), /<CommercialAgreement[^>]*access=\{access\}/);
   assert.match(source("../navigation/merchant-workspace.tsx"), /<WalletScreen[^>]*access=\{access\}/);
 });
 

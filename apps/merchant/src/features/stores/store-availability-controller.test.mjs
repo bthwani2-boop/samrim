@@ -51,7 +51,7 @@ test("availability renderer consumes the admitted parent and no independent list
   assert.match(source("./store-availability.tsx"), /controller\.bindWorkspace\(access\)/);
   assert.match(source("./store-availability.tsx"), /useSyncExternalStore\(controller.subscribe, controller.getSnapshot, controller.getServerSnapshot\)/);
   assert.doesNotMatch(source("./store-availability.tsx"), /AppState|addEventListener|new AbortController|useState\(/);
-  assert.match(source("../navigation/merchant-store-directory.tsx"), /<StoreAvailability[^>]*access=\{access\}/);
+  assert.match(source("./merchant-store-directory.tsx"), /<StoreAvailability[^>]*access=\{access\}/);
 });
 
 test("exact recovery metadata retains only fingerprint, version and original pause instant across unknown outcomes", async () => {

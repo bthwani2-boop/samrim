@@ -7,7 +7,7 @@ test("every Merchant link consumer binds verified workspace access before OS han
   assert.match(source("./merchant-public-link.tsx"), /controller\.bindWorkspace\(access\)/);
   assert.match(source("./merchant-public-link.tsx"), /useSyncExternalStore\(controller.subscribe, controller.getSnapshot, controller.getServerSnapshot\)/);
   assert.doesNotMatch(source("./merchant-public-link.tsx"), /useRef\(|new AbortController|useEffect\(/);
-  assert.match(source("../navigation/merchant-store-directory.tsx"), /<MerchantPublicLink[^>]*access=\{access\}/);
+  assert.match(source("./merchant-store-directory.tsx"), /<MerchantPublicLink[^>]*access=\{access\}/);
   assert.match(source("../catalog/merchant-private-catalog.tsx"), /<MerchantPublicLink[^>]*access=\{access\}/);
   assert.match(source("../navigation/merchant-workspace.tsx"), /<MerchantPrivateCatalog[^>]*access=\{access\}/);
 });

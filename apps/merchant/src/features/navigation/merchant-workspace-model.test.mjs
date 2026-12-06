@@ -1,13 +1,12 @@
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { test } from "node:test";
+import { filterMerchantStores } from "../stores/store-directory-model.ts";
 import {
-  filterMerchantStores,
   merchantMobileSections,
   merchantNavigation,
   merchantRouteSelection,
   merchantSectionPaths,
-  merchantStoreSummary,
 } from "./merchant-workspace-model.ts";
 
 const stores = Object.freeze([
@@ -23,29 +22,6 @@ test("desktop and mobile navigation use unique admitted section identifiers", ()
   assert.deepEqual(merchantMobileSections, ["home", "orders", "products", "wallet", "more"]);
   assert.equal(new Set(merchantMobileSections).size, merchantMobileSections.length);
   for (const id of merchantMobileSections) assert.ok(ids.includes(id));
-});
-
-test("directory search combines normalized Store name or ID with publication and relation", () => {
-  assert.deepEqual(filterMerchantStores(stores, " مخبز ", "all"), stores.slice(0, 2));
-  assert.deepEqual(filterMerchantStores(stores, "صنعاء", "all"), stores.slice(1));
-  assert.deepEqual(filterMerchantStores(stores, " ＳＡＮＡＡ ", "unpublished"), [stores[1]]);
-  assert.deepEqual(filterMerchantStores(stores, "صنعاء", "published", "MARKETPLACE"), [stores[2]]);
-  assert.deepEqual(filterMerchantStores(stores, "صنعاء", "all", "DIRECT"), [stores[1]]);
-  assert.deepEqual(filterMerchantStores(stores, "صنعاء", "unpublished", "MARKETPLACE"), []);
-});
-
-test("the directory cannot return a Store outside the supplied owner projection", () => {
-  assert.deepEqual(filterMerchantStores(stores, "", "all"), stores);
-  assert.deepEqual(filterMerchantStores(stores.slice(0, 1), "direct-sanaa", "all"), []);
-  assert.deepEqual(filterMerchantStores([], "", "all"), []);
-  assert.deepEqual(filterMerchantStores(stores, "not-owned", "all"), []);
-});
-
-test("summary reflects only supplied Store publication state without modifying the projection", () => {
-  assert.deepEqual(merchantStoreSummary([]), { total: 0, published: 0, unpublished: 0 });
-  assert.deepEqual(merchantStoreSummary(stores), { total: 3, published: 2, unpublished: 1 });
-  assert.deepEqual(merchantStoreSummary(stores.slice(1, 2)), { total: 1, published: 0, unpublished: 1 });
-  assert.deepEqual(merchantStoreSummary(stores.slice(2)), { total: 1, published: 1, unpublished: 0 });
 });
 
 test("each admitted section has one native route and no competing location engine", () => {
@@ -118,4 +94,14 @@ test("admitted Store features have no standalone pending capability route or opt
     assert.match(entry, new RegExp("\\b" + scope + "\\b"), file);
   }
   assert.equal(existsSync(new URL("../../components/merchant-capability-screen.tsx", import.meta.url)), false);
+});
+
+test("Store directory and its projection rules belong to stores, not navigation", () => {
+  assert.equal(existsSync(new URL("./merchant-store-directory.tsx", import.meta.url)), false);
+  assert.equal(existsSync(new URL("../stores/merchant-store-directory.tsx", import.meta.url)), true);
+  const nav = readFileSync(new URL("./merchant-workspace-model.ts", import.meta.url), "utf8");
+  assert.doesNotMatch(nav, /export function (?:filterMerchantStores|merchantStoreSummary)\(/);
+  const directory = readFileSync(new URL("../stores/merchant-store-directory.tsx", import.meta.url), "utf8");
+  assert.match(directory, /from "\.\/store-directory-model"/);
+  assert.doesNotMatch(directory, /merchant-workspace-model/);
 });

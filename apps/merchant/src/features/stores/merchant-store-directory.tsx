@@ -7,10 +7,10 @@ import CatalogVisitBoundary from "../catalog/catalog-visit-boundary";
 import InventorySummary from "../catalog/inventory-summary";
 import EmployeesScreen from "../employees/employees-screen";
 import CommercialAgreement from "../finance/commercial-agreement";
-import MerchantPublicLink from "../stores/merchant-public-link";
-import StoreAvailability from "../stores/store-availability";
-import StoreProfile from "../stores/store-profile";
-import { defaultMerchantDirectoryFilters, filterMerchantStores, type MerchantDirectoryFilters } from "./merchant-workspace-model";
+import MerchantPublicLink from "./merchant-public-link";
+import StoreAvailability from "./store-availability";
+import { defaultMerchantDirectoryFilters, filterMerchantStores, type MerchantDirectoryFilters } from "./store-directory-model";
+import StoreProfile from "./store-profile";
 
 const publicationOptions = [
   { id: "all", label: "الكل" },

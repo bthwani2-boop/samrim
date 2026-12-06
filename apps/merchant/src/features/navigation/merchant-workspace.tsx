@@ -13,16 +13,14 @@ import WalletScreen from "../finance/wallet-screen";
 import InsightsScreen from "../insights/insights-screen";
 import MerchantStoreRegistration from "../onboarding/merchant-store-registration";
 import MerchantOrdersScreen from "../orders/merchant-orders-screen";
-import MerchantStoreDirectory from "./merchant-store-directory";
+import MerchantStoreDirectory from "../stores/merchant-store-directory";
+import { type MerchantDirectoryFilters, type MerchantPublicationFilter, merchantStoreSummary } from "../stores/store-directory-model";
 import {
-  type MerchantDirectoryFilters,
-  type MerchantPublicationFilter,
   type MerchantSection,
   merchantMobileSections,
   merchantNavigation,
   merchantRouteSelection,
   merchantSectionPaths,
-  merchantStoreSummary,
 } from "./merchant-workspace-model";
 
 export default function MerchantWorkspace({ section, access, actorId, stores, onRefresh, onSignOut }: Readonly<{
