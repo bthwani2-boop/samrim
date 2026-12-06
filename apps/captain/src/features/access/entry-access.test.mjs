@@ -539,3 +539,23 @@ test("native DSH-denied session can only retire the verified actor, never reques
   await h.answer(guest);
   assert.equal(h.state().admission.recoveryRequired, false);
 });
+
+test("entry refuses malformed admission flags, family and contradictory guest evidence", async t => {
+  const h = harness(t);
+  for (const value of [
+    { ...approved(), enabled: "true" },
+    { ...approved(), recoveryRequired: 0 },
+    { ...approved(), familyId: "not-a-family" },
+    { ...guest, familyId: "12345678-1234-4234-8234-123456789abc" },
+    { ...guest, standing: approved().standing },
+    { ...guest, session: undefined },
+    { ...recovery, enabled: false },
+  ]) {
+    await h.answer(value);
+    assert.equal(h.state().admission, null);
+    assert.equal(h.state().error.cause.code, "OWNER_RESPONSE_INVALID");
+    h.owner.refresh(h.state());
+  }
+  await h.answer(approved());
+  assert.equal(h.state().admission.session.actorId, "captain-a");
+});

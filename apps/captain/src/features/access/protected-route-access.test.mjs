@@ -100,6 +100,9 @@ test("polling keeps a current grant only until expiry; a stalled read releases o
 test("denied or inconsistent owner results cannot mount a workspace", async t => {
   const cases = [
     { ...admitted(), enabled: false },
+    { ...admitted(), enabled: "true" },
+    { ...admitted(), recoveryRequired: 0 },
+    { ...admitted(), familyId: "not-a-family" },
     { ...admitted(), standingReady: false },
     { ...admitted(), recoveryRequired: true },
     { ...admitted(), session: null },

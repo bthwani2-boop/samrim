@@ -1,8 +1,8 @@
-import { CaptainStandingError, captainStandingFrom } from "@bthwani/dsh";
+import { CaptainStandingError } from "@bthwani/dsh";
 import { IdentityClientError, identitySessionExpiryMilliseconds, isIdentityPhoneCode, normalizeYemeniMobile } from "@bthwani/identity";
 import { createCaptainAccessLifetime } from "./access-lifetime.ts";
-import { type CaptainAdmissionPort, type CaptainAdmissionState, captainFamily } from "./admission-contract.ts";
-import { captureCaptainSession, hasActiveCaptainSession } from "./captain-session.ts";
+import { type CaptainAdmissionPort, type CaptainAdmissionState, captainFamily, captureCaptainAdmission } from "./admission-contract.ts";
+import { hasActiveCaptainSession } from "./captain-session.ts";
 
 type Admission = CaptainAdmissionState;
 type Port = CaptainAdmissionPort;
@@ -89,19 +89,6 @@ export function createCaptainEntryAccess(port: Port) {
     return value.admission?.enabled &&
       !value.admission.recoveryRequired && value.admission.session === null;
   }
-  function verified(value: Admission) {
-    if (!value.session) return { admission: Object.freeze({ ...value, session: null }), expiresAt: null };
-    const evidence = captureCaptainSession(value.session, lifetime.now);
-    if (!value.enabled || !evidence) throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
-    const { session, expiresAt } = evidence;
-    if (value.recoveryRequired) {
-      if (value.standing !== undefined) throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
-      return { admission: Object.freeze({ ...value, session }), expiresAt };
-    }
-    if (!value.standingReady) throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
-    const standing = Object.freeze(captainStandingFrom(value.standing, session.actorId));
-    return { admission: Object.freeze({ ...value, session, standing }), expiresAt };
-  }
   function consumed(error: unknown) {
     return error instanceof IdentityClientError &&
       ["PHONE_CHALLENGE_CONSUMED", "OPERATION_RESULT_UNKNOWN", "SIGN_OUT_REQUIRED", "CAPTAIN_NOT_APPROVED", "CAPTAIN_NOT_ACTIVE", "SESSION_CONTEXT_CHANGED", "CAPTAIN_CONTEXT_CHANGED"].includes(error.code) ||
@@ -157,7 +144,7 @@ export function createCaptainEntryAccess(port: Port) {
       const expected = expectedActor !== undefined && familyId !== undefined ? { actorId: expectedActor, familyId } : undefined;
       const observed = expected ? await port.read(signal, expected) : await port.read(signal);
       signal.throwIfAborted();
-      const { admission, expiresAt: at } = verified(observed);
+      const { admission, expiresAt: at } = captureCaptainAdmission(observed, lifetime.now);
       if ((expectedActor !== undefined && admission.session?.actorId !== expectedActor) || (familyId !== undefined && admission.familyId !== familyId)) {
         throw new IdentityClientError(409, "CAPTAIN_CONTEXT_CHANGED");
       }

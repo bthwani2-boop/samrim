@@ -1,8 +1,8 @@
-import { type CaptainStanding, captainStandingFrom } from "@bthwani/dsh";
+import type { CaptainStanding } from "@bthwani/dsh";
 import { IdentityClientError, isIdentitySessionContextChanged } from "@bthwani/identity";
 import { createCaptainAccessLifetime } from "./access-lifetime.ts";
-import type { CaptainAdmissionPort } from "./admission-contract.ts";
-import { type CaptainSessionView, captureCaptainSession, hasActiveCaptainSession } from "./captain-session.ts";
+import { type CaptainAdmissionPort, captureCaptainAdmission } from "./admission-contract.ts";
+import { type CaptainSessionView, hasActiveCaptainSession } from "./captain-session.ts";
 
 type Verified = Readonly<{ kind: "allowed"; session: CaptainSessionView; familyId?: string; standing: CaptainStanding; expiresAt: number }>;
 export type CaptainRouteAccess = Verified | Readonly<{
@@ -60,25 +60,22 @@ export function createCaptainProtectedAccess(port: Port) {
         const family = expected?.familyId === undefined ? undefined : { actorId: expected.actorId, familyId: expected.familyId };
         const result = family ? await port.read(signal, family) : await port.read(signal);
         signal.throwIfAborted();
-        const evidence = captureCaptainSession(result.session, lifetime.now);
-        if (evidence && result.enabled && result.standingReady && !result.recoveryRequired) {
-          const { session, expiresAt } = evidence;
-          if (expected && (session.actorId !== expected.actorId || result.familyId !== expected.familyId)) return null;
-          try {
-            const previous = getSnapshot();
-            const receipt = previous.kind === "allowed" &&
-              previous.session.actorId === session.actorId &&
-              previous.familyId === result.familyId &&
-              previous.session.sessionExpiresAt === session.sessionExpiresAt
-              ? previous.session : session;
-            return Object.freeze({ kind: "allowed" as const, session: receipt,
-              ...(result.familyId === undefined ? {} : { familyId: result.familyId }),
-              standing: Object.freeze(captainStandingFrom(result.standing, session.actorId)), expiresAt });
-          } catch {
-            // Invalid or absent DSH approval cannot admit an Identity role.
-          }
+        try {
+          const { admission, expiresAt } = captureCaptainAdmission(result, lifetime.now);
+          if (!admission.session || expiresAt === null || admission.recoveryRequired || admission.standing === undefined) return null;
+          const { session, familyId, standing } = admission;
+          if (expected && (session.actorId !== expected.actorId || familyId !== expected.familyId)) return null;
+          const previous = getSnapshot();
+          const receipt = previous.kind === "allowed" &&
+            previous.session.actorId === session.actorId &&
+            previous.familyId === familyId &&
+            previous.session.sessionExpiresAt === session.sessionExpiresAt
+            ? previous.session : session;
+          return Object.freeze({ kind: "allowed" as const, session: receipt,
+            ...(familyId === undefined ? {} : { familyId }), standing, expiresAt });
+        } catch {
+          return null;
         }
-        return null;
       },
       success(grant) {
         lifetime.clearExpiry();
