@@ -318,7 +318,7 @@ function verifyMobile(read, name, checkout) {
 	assert.notEqual(
 		pkg.type,
 		"module",
-		name + " Expo SSR renderer requires CommonJS package semantics",
+		name + " Expo config requires registered CommonJS package semantics",
 	);
 	verifyAppConfig(read.text(base + "/app.config.ts"), name, manifest.slug);
 	verifyArchiveExclusions(read.text(base + "/.easignore"), name);
@@ -459,7 +459,7 @@ export function resolvedConfigIssues(name, manifest, config, base = root) {
   const platforms = ["android", "ios", "web"];
   require(exactSet(config.platforms, platforms), "unapproved presentation platform");
   require(exactKeys(config.web, ["bundler", "output", "favicon"]) &&
-    config.web.bundler === "metro" && config.web.output === (name === "customer" ? "server" : "single"),
+    config.web.bundler === "metro" && config.web.output === "single",
     "Expo Web must retain its approved renderer");
   require(config.icon === "./assets/icon.png" && config.web?.favicon === config.icon,
     "Expo Web favicon must use the registered app icon");

@@ -24,7 +24,7 @@ for (const [key, slug, packageName, easId] of apps) {
     assert.equal(value.extra.eas.projectId, easId);
     assert.equal(value.extra.sourceRepo, "samrim");
     assert.deepEqual(value.platforms, ["ios", "android", "web"]);
-    assert.deepEqual(value.web, { bundler: "metro", output: key === "customer" ? "server" : "single", favicon: value.icon });
+    assert.deepEqual(value.web, { bundler: "metro", output: "single", favicon: value.icon });
     assert.equal(value.updates.url, `https://u.expo.dev/${easId}`);
     assert.equal(value.runtimeVersion.policy, "appVersion");
     assert.ok(!Object.hasOwn(value, "entryPoint"), "package main is the only Expo entry owner");

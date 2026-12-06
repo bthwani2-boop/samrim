@@ -1,6 +1,5 @@
 import { Link } from "expo-router";
 import Head from "expo-router/head";
-import { useEffect, useState } from "react";
 import { Platform, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import { useMobileAppearance } from "./appearance";
 import { usesDesktopNavigation } from "./navigation-mode";
@@ -8,10 +7,7 @@ import { usesDesktopNavigation } from "./navigation-mode";
 export function usePrimaryNavigation() {
   const { theme } = useMobileAppearance();
   const { width } = useWindowDimensions();
-  const [hydrated, setHydrated] = useState(false);
-  // SSR and the first web render must use the same navigator geometry.
-  useEffect(() => setHydrated(true), []);
-  const desktop = hydrated && usesDesktopNavigation(Platform.OS, width);
+  const desktop = usesDesktopNavigation(Platform.OS, width);
 
   return {
     desktop,
@@ -54,9 +50,9 @@ export function usePrimaryNavigation() {
 }
 
 // Expo Router owns focused client metadata; native screens retain their existing behavior.
-export function WebDocumentTitle({ title }: { title: string }) {
+export function WebDocumentTitle({ title, description }: { title: string; description?: string }) {
   if (Platform.OS !== "web") return null;
-  return <Head><title>{title}</title></Head>;
+  return <Head><title>{title}</title>{description ? <meta name="description" content={description} /> : null}</Head>;
 }
 
 // The native unmatched route is recovery, never an application menu.

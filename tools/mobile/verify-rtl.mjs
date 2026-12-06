@@ -11,20 +11,13 @@ import { readVerifiedFile, samePath } from "../security/verify-secrets.mjs";
 const traverse = babelTraverse.default;
 const checkoutRoot = resolve(fileURLToPath(new URL("../..", import.meta.url)));
 const apps = ["customer", "merchant", "captain"];
-const documentOwner = "packages/tamagui-config/src/web-document.tsx";
-const documentModule = "@bthwani/tamagui-config/web-document";
-// Expo's single-page output uses the native public/index.html template,
-// while server output uses the framework's +html document projection.
-const spaApps = ["merchant", "captain"];
-const spaDocuments = spaApps.map(app => "apps/" + app + "/public/index.html");
-const retiredServerDocuments = new Set(spaApps.map(app => "apps/" + app + "/app/+html.tsx"));
-const documentEntrypoints = new Set(["apps/customer/app/+html.tsx"]);
-const documents = new Set([...documentEntrypoints, documentOwner, ...spaDocuments]);
+const spaDocuments = apps.map(app => "apps/" + app + "/public/index.html");
+const retiredServerDocuments = new Set(apps.map(app => "apps/" + app + "/app/+html.tsx"));
+const retiredDocumentOwner = "packages/tamagui-config/src/web-document.tsx";
 const extensions = new Set([".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts"]);
 const generated = new Set(["node_modules", ".git", ".expo", ".next", ".nx"]);
 const mutationNames = new Set(["forceRTL", "allowRTL", "swapLeftAndRightInRTL"]);
 const readonlyNames = new Set(["isRTL", "doLeftAndRightSwapInRTL"]);
-const functions = new Set(["FunctionDeclaration", "FunctionExpression", "ArrowFunctionExpression", "ObjectMethod", "ClassMethod", "ClassPrivateMethod"]);
 const memberTypes = new Set(["MemberExpression", "OptionalMemberExpression"]);
 function ast(source, filename) {
   const extension = extname(filename).toLowerCase();
@@ -96,45 +89,6 @@ function propertyName(node) {
 function resolvedNames(path) {
   const key = path.get(memberTypes.has(path.node.type) ? "property" : "key");
   return path.node.computed ? strings(key) : [propertyName(key.node)];
-}
-
-function documentRoot(program) {
-  const exports = program.body.filter(node => node.type === "ExportDefaultDeclaration");
-  if (exports.length !== 1) return null;
-  const fn = exports[0].declaration;
-  if (!functions.has(fn.type)) return null;
-  let body = unwrap(fn.body);
-  if (body?.type === "BlockStatement") {
-    const returns = [];
-    traverse(body, {
-      noScope: true,
-      enter(path) {
-        if (functions.has(path.node.type)) path.skip();
-        else if (path.isReturnStatement()) returns.push(path.node);
-      },
-    });
-    if (returns.length !== 1 || body.body.at(-1) !== returns[0]) return null;
-    body = unwrap(returns[0].argument);
-  }
-  return body?.type === "JSXElement" && propertyName(body.openingElement.name) === "html"
-    ? body.openingElement : null;
-}
-
-function rootAttributesValid(opening) {
-  const required = new Map([["lang", "ar"], ["dir", "rtl"]]);
-  const admitted = new Set();
-  for (const attribute of opening.attributes) {
-    if (attribute.type === "JSXSpreadAttribute") {
-      if (admitted.size > 0) return false;
-      continue;
-    }
-    const name = propertyName(attribute.name);
-    if (!required.has(name)) continue;
-    const literal = unwrap(attribute.value);
-    if (admitted.has(name) || literal?.type !== "StringLiteral" || literal.value !== required.get(name)) return false;
-    admitted.add(name);
-  }
-  return admitted.size === required.size;
 }
 
 function authorityNames(path) {
@@ -301,43 +255,9 @@ function browserDirectionIssue(path, writes, memo) {
   });
 }
 
-function documentStyleIssue(attribute) {
-  const name = propertyName(attribute.node.name);
-  if (name === "direction" || name === "writingDirection") return true;
-  if (name !== "style") return false;
-  const value = unwrapPath(unwrapPath(attribute.get("value"))?.resolve());
-  return !value?.isObjectExpression() || value.get("properties").some(property =>
-    property.isSpreadElement() || resolvedNames(property).some(key =>
-      key === null || key === exhausted || rootStyles.has(key)));
-}
-
-function isExpoDocumentSpread(attribute, tag) {
-  const argument = attribute.get("argument");
-  if (!argument.isIdentifier()) return false;
-  const attributes = argument.scope.getBinding(argument.node.name);
-  if (!attributes?.constant || attributes.referencePaths.length !== 1 ||
-      !attributes.path.isVariableDeclarator()) return false;
-
-  const pattern = attributes.path.get("id");
-  if (!pattern.isObjectPattern()) return false;
-  const expected = tag === "html" ? "htmlAttributes" : "bodyAttributes";
-  const matchingProperty = pattern.get("properties").some(property =>
-    property.isObjectProperty() && !property.node.computed &&
-    property.node.value === attributes.identifier && propertyName(property.node.key) === expected);
-  if (!matchingProperty) return false;
-
-  const init = attributes.path.get("init");
-  if (!init.isCallExpression() || init.node.arguments.length) return false;
-  const callee = init.get("callee");
-  if (!callee.isIdentifier()) return false;
-  const hook = callee.scope.getBinding(callee.node.name)?.path;
-  return hook?.isImportSpecifier() && propertyName(hook.node.imported) === "useServerDocumentContext" &&
-    hook.parentPath.node.source.value === "expo-router/html";
-}
-
 export function sourceViolations(source, filename) {
   const file = filename.replaceAll("\\", "/");
-  if (retiredServerDocuments.has(file)) return [file + ": retired Expo server document must remain absent"];
+  if (retiredServerDocuments.has(file) || file === retiredDocumentOwner) return [file + ": retired Expo server document must remain absent"];
   const issues = [];
   const issue = (node, label) => issues.push(file + ":" + (node?.loc?.start?.line ?? 1) + " " + label);
   let tree;
@@ -345,17 +265,6 @@ export function sourceViolations(source, filename) {
   catch (error) {
     return [file + ":" + (error.loc?.line ?? 1) + " invalid authored source syntax"];
   }
-  const canonical = file === documentOwner;
-  if (documentEntrypoints.has(file)) {
-    const [entry] = tree.program.body;
-    const specifier = entry?.specifiers?.[0];
-    if (tree.program.directives.length || tree.program.body.length !== 1 || entry?.type !== "ExportNamedDeclaration" ||
-        entry.source?.value !== documentModule || entry.exportKind === "type" || entry.specifiers.length !== 1 ||
-        specifier.type !== "ExportSpecifier" || specifier.exportKind === "type" || propertyName(specifier.local) !== "default" ||
-        propertyName(specifier.exported) !== "default") issue(entry, "Expo document entry must directly export the single Arabic document owner");
-  }
-  const root = canonical ? documentRoot(tree.program) : null;
-  if (canonical && (!root || !rootAttributesValid(root))) issue(root, "canonical Arabic document must return one explicit html lang=ar dir=rtl root");
   const managers = new Set(["I18nManager"]);
   traverse(tree, {
     noScope: true,
@@ -376,21 +285,7 @@ export function sourceViolations(source, filename) {
         if (browserDirectionIssue(path, writes, browserMemo)) issue(node, "runtime Web document direction override");
         if (!path.isJSXOpeningElement()) return;
         const tag = propertyName(node.name);
-        if (tag === "html" && node !== root) issue(node, "noncanonical HTML document root");
-        if (tag !== "html" && tag !== "body") return;
-        for (const attribute of path.get("attributes")) {
-          if (attribute.isJSXSpreadAttribute()) {
-            if (!root || !isExpoDocumentSpread(attribute, tag)) {
-              issue(attribute.node, "document spread must originate from the matching Expo server attributes");
-            }
-            continue;
-          }
-          if (!attribute.isJSXAttribute()) continue;
-          const name = propertyName(attribute.node.name);
-          if ((tag === "body" && (name === "dir" || name === "lang")) || documentStyleIssue(attribute)) {
-            issue(attribute.node, "noncanonical document direction override");
-          }
-        }
+        if (tag === "html" || tag === "body") issue(node, "native SPA document must not be replaced by authored JSX");
       },
     });
   } catch (error) {
@@ -405,6 +300,7 @@ function spaDocumentViolations(source, file) {
   const document = parseHtml(source, { sourceCodeLocationInfo: true, onParseError: error => errors.push(error.code) });
   const html = document.childNodes.find(node => node.tagName === "html");
   const body = html?.childNodes.find(node => node.tagName === "body");
+  const head = html?.childNodes.find(node => node.tagName === "head");
   const attr = (node, name) => node?.attrs?.find(item => item.name === name)?.value;
   const root = body?.childNodes.filter(node => node.tagName === "div" && attr(node, "id") === "root");
   if (errors.length || !html?.sourceCodeLocation?.startTag || !body?.sourceCodeLocation?.startTag ||
@@ -413,6 +309,10 @@ function spaDocumentViolations(source, file) {
       attr(html, "style") !== undefined || attr(body, "style") !== undefined ||
       root?.length !== 1 || root[0].childNodes.length !== 0) {
     return [file + ": native SPA must provide one explicit Arabic RTL document and empty Expo root"];
+  }
+  if (file === "apps/customer/public/index.html") {
+    const robots = head?.childNodes.filter(node => node.tagName === "meta" && attr(node, "name")?.toLowerCase() === "robots") ?? [];
+    if (robots.length !== 1 || attr(robots[0], "content") !== "noindex, nofollow") return [file + ": unapproved Customer indexing"];
   }
   return [];
 }
@@ -470,7 +370,6 @@ export function verifyRtl(checkout = checkoutRoot) {
       } else if (info.isFile()) {
         if (!extensions.has(extname(entry.name).toLowerCase()) || /\.(?:test|spec)\.[mc]?[jt]sx?$/i.test(entry.name)) continue;
         const path = name(file);
-        if (documents.has(path)) seenDocuments.add(path);
         filesChecked++;
         read(file, source => sourceViolations(source, path));
       } else issues.push(name(file) + ": expected regular file or directory");
@@ -520,13 +419,13 @@ export function verifyRtl(checkout = checkoutRoot) {
   if (manifestEntry && !manifestEntry.isFile()) issues.push(name(manifest) + ": expected document owner manifest file");
   if (manifestEntry?.isFile()) read(manifest, source => {
     try {
-      if (JSON.parse(source).exports?.["./web-document"] === "./src/web-document.tsx") return [];
+      if (!Object.hasOwn(JSON.parse(source).exports ?? {}, "./web-document")) return [];
     } catch { /* invalid manifest */ }
-    return [name(manifest) + ": canonical Arabic document export must resolve to its owner"];
+    return [name(manifest) + ": retired Expo server document export must remain absent"];
   });
   scanOwners("packages", "src", ["design-system", "tamagui-config"]);
   scanOwners("services", "clients");
-  for (const doc of documents) if (!seenDocuments.has(doc)) issues.push(doc + ": canonical Arabic document missing or not admitted");
+  for (const doc of spaDocuments) if (!seenDocuments.has(doc)) issues.push(doc + ": canonical Arabic document missing or not admitted");
   return { filesChecked, issues: [...new Set(issues)] };
 }
 

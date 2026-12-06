@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 import React from "react";
 import { renderToPipeableStream } from "react-dom/server";
 import { assertHtmlDocument, assertIsolatedSsrEnvironment, assertNoSsrEnvironmentFiles, elements, htmlElement, isExecutableScriptEntry, isolatedSsrEnvironment, mimeEssence, parseDocument, requestSsr } from "../dev/ssr-document.mjs";
-import { assertAssetResponse, assertRenderedPage, assertSpaDocument, documentAssets, spaApplication, verifySpaExport, withLoopback } from "./verify-expo-web-http.mjs";
+import { assertAssetResponse, assertSpaDocument, documentAssets, spaApplication, verifySpaExport, withLoopback } from "./verify-expo-web-http.mjs";
 
 const page = { route: "merchant/", title: "بثواني — التاجر", body: "تسجيل الدخول أو الانضمام" };
 const document = (body, title = page.title, attrs = 'lang="ar" dir="rtl"') =>
@@ -86,44 +86,6 @@ test("SSR requires actual product body independently of metadata", () => {
   assert.throws(() => assertHtmlDocument(document(page.body, "wrong"), page), /wrong document title/);
   assert.throws(() => assertHtmlDocument(document(page.body, page.title, 'lang="ar" dir="ltr"'), page), /RTL/);
   assert.throws(() => assertHtmlDocument(document(page.body + " Requiring unknown module"), page), /Metro module error/);
-});
-
-test("Customer discovery SSR admits the actual search control in both search modes and rejects absent or misleading markup", () => {
-  for (const [mode, searchLabel] of [["stores", "البحث باسم المتجر"], ["offers", "البحث باسم المنتج"]]) {
-    const expected = { route: "/stores?mode=" + mode, title: "بثواني — المتاجر", body: "تصفّح السوق", searchLabel };
-    const input = '<input data-testid="stores-search" aria-label="' + searchLabel + '">';
-    const html = markup => document("<main>تصفّح السوق" + markup + "</main>", expected.title);
-    assert.doesNotThrow(() => assertRenderedPage(html(input), expected));
-    assert.doesNotThrow(() => assertRenderedPage(html(input.replace("<input ", '<input type="search" ')), expected));
-    for (const markup of [
-      '<fieldset disabled><legend>' + input + '</legend><p>Other</p></fieldset>',
-      '<details><summary>' + input + '</summary><p>Collapsed</p></details>',
-      '<details open><summary>Search</summary>' + input + '</details>',
-      '<dialog open>' + input + '</dialog>',
-      '<fieldset>' + input + '</fieldset>',
-    ]) assert.doesNotThrow(() => assertRenderedPage(html(markup), expected), markup);
-    for (const markup of [
-      "", input + input, '<template>' + input + '</template>',
-      input.replace("<input", "<div"), input.replace("<input ", '<input type="hidden" '),
-      input.replace("<input ", '<input disabled '), input.replace(searchLabel, "بحث"),
-      '<div hidden>' + input + '</div>', '<div inert>' + input + '</div>',
-      '<div aria-hidden="true">' + input + '</div>',
-      input.replace("<input ", '<input readonly '),
-      input.replace("<input ", '<input aria-readonly="true" '),
-      input.replace("<input ", '<input aria-disabled="true" '),
-      '<div aria-disabled="true">' + input + '</div>',
-      '<fieldset disabled>' + input + '</fieldset>',
-      '<fieldset disabled><legend>First</legend><legend>' + input + '</legend></fieldset>',
-      '<fieldset disabled><legend><fieldset disabled>' + input + '</fieldset></legend></fieldset>',
-      '<dialog>' + input + '</dialog>',
-      '<details><summary>Collapsed</summary>' + input + '</details>',
-      '<datalist>' + input + '</datalist>',
-    ]) assert.throws(() => assertRenderedPage(html(markup), expected), /rendered discovery search/);
-    assert.throws(() => assertRenderedPage(html(input + '<!--$!--><template></template>'), expected), /React boundary requires client rendering/);
-    for (const attribute of ['inert', 'aria-hidden="true"', 'aria-disabled="true"']) {
-      assert.throws(() => assertRenderedPage(html(input).replace('<html ', '<html ' + attribute + ' '), expected), /rendered discovery search/);
-    }
-  }
 });
 
 test("SSR document direction and language belong to the Arabic root, not the body", () => {
@@ -300,7 +262,13 @@ test("native SPA export serves only the empty public shell and exact assets; no 
   const captain = await verifySpaExport("captain", base);
   assert.deepEqual(merchant, { routes: 213, assets: 1 });
   assert.deepEqual(captain, { routes: 93, assets: 1 });
-  await assert.rejects(() => verifySpaExport("customer", base), /Unknown native SPA surface/);
+  await assert.rejects(() => verifySpaExport("customer", base), /pre-release indexing refusal/);
+  const customerIndex = index.replace("</head>", '<meta name="robots" content="noindex, nofollow" /></head>');
+  writeFileSync(join(base, "index.html"), customerIndex);
+  const customer = await verifySpaExport("customer", base);
+  assert.deepEqual(customer, { routes: 249, assets: 1 });
+  for (const bad of [customerIndex.replace("noindex, nofollow", "index, follow"), customerIndex.replace("</head>", '<meta name="robots" content="index" /></head>')]) assert.throws(() => assertSpaDocument(bad, "customer"), /pre-release indexing refusal/);
+  writeFileSync(join(base, "index.html"), index);
   mkdirSync(join(base, "server"));
   assert.throws(() => spaApplication(base, "merchant"), /no server artifacts/);
   rmdirSync(join(base, "server"));

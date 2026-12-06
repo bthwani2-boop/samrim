@@ -13,6 +13,7 @@ const entrypoint = 'export { default } from "@bthwani/tamagui-config/web-documen
 const spa = "apps/captain/public/index.html";
 const spaTemplate = '<!doctype html><html lang="ar" dir="rtl"><head><title>Captain</title></head><body><div id="root"></div></body></html>';
 const rootDocument = 'export default function Document(){return <html lang="ar" dir="rtl"><body /></html>;}';
+const customerTemplate = spaTemplate.replace("</head>", '<meta name="robots" content="noindex, nofollow" /></head>');
 
 function rejected(source, file = screen) {
   assert.ok(sourceViolations(source, file).length, "Unexpectedly admitted: " + source);
@@ -66,62 +67,13 @@ test("platform-local styles and unrelated business data are not document authori
   ]) assert.deepEqual(sourceViolations(source, screen), [], source);
 });
 
-test("only the actual exported Arabic document root owns explicit direction", () => {
-  assert.deepEqual(sourceViolations(rootDocument, document), []);
-  for (const source of [
-    '<html lang="ar" dir="rtl"></html>',
-    'export default function Document(){return <View><html lang="ar" dir="rtl"></html></View>;}',
-    rootDocument.replace(' dir="rtl"', ""),
-    rootDocument.replace('lang="ar"', 'lang="en"'),
-    rootDocument.replace('dir="rtl"', 'dir="ltr"'),
-    rootDocument.replace('dir="rtl"', 'dir="rtl" {...attrs}'),
-    rootDocument.replace('<body />', '<body dir="rtl" />'),
-    rootDocument.replace('<body />', '<body><html dir="rtl"/></body>'),
-    rootDocument + '\nI18nManager.forceRTL(true);',
-  ]) rejected(source, document);
-  rejected(rootDocument, "apps/customer/src/features/copied/app/+html.tsx");
-  rejected(rootDocument, "apps/captain/app/+html.tsx");
-  for (const app of ["merchant", "captain"]) rejected(entrypoint, "apps/" + app + "/app/+html.tsx");
-  for (const app of ["customer"]) {
-    const entry = "apps/" + app + "/app/+html.tsx";
-    assert.deepEqual(sourceViolations(entrypoint, entry), []);
-    rejected(rootDocument, entry);
-    rejected(entrypoint.replace("web-document", "appearance"), entry);
-    rejected(entrypoint + "\nconst sideEffect = true;", entry);
-    rejected(entrypoint.replace("export", "export type"), entry);
+test("retired Expo server documents and replacement JSX roots are rejected on every surface", () => {
+  for (const app of ["customer", "merchant", "captain"]) {
+    rejected(entrypoint, "apps/" + app + "/app/+html.tsx");
+    rejected(rootDocument, "apps/" + app + "/src/features/copied/app/+html.tsx");
   }
-  rejected(rootDocument, "apps/captain/src/features/copied/app/+html.tsx");
-});
-
-test("canonical document attributes admit either order, but reject duplicates and late spreads", () => {
-  const wrap = attributes => 'export default function Document(){return <html ' + attributes + '><body /></html>;}';
-  for (const attributes of ['dir="rtl" lang="ar"', 'id="root" dir="rtl" lang="ar"', 'lang={"ar"} dir={"rtl"}']) {
-    assert.deepEqual(sourceViolations(wrap(attributes), document), []);
-  }
-  for (const attributes of ['lang="ar" lang="ar" dir="rtl"', 'dir="rtl" lang="ar" dir="rtl"', 'lang="ar" {...attrs} dir="rtl"', 'dir="rtl" {...attrs} lang="ar"', 'lang="ar" dir="rtl" {...attrs}', 'lang="ar" dir={direction}', 'lang dir="rtl"']) {
-    rejected(wrap(attributes), document);
-  }
-});
-
-test("document spreads preserve only the matching Expo server attributes", () => {
-  const documentWithAttributes = (attributes, html, body, module = "expo-router/html") => `
-    import { useServerDocumentContext as useDocument } from "${module}";
-    export default function Document() {
-      ${attributes}
-      return <html ${html} lang="ar" dir="rtl"><body ${body} /></html>;
-    }`;
-  const context = 'const { htmlAttributes: html, bodyAttributes: body } = useDocument();';
-  assert.deepEqual(sourceViolations(documentWithAttributes(context, '{...html}', '{...body}'), document), []);
-  rejected(documentWithAttributes(context, '', '{...body}').replace('dir="rtl"', 'dir="rtl" {...html}'), document);
-  for (const [attributes, html, body, module] of [
-    [context, '{...html}', '{...{dir:"ltr"}}'],
-    [context, '{...{style:{direction:"ltr"}}}', '{...body}'],
-    [context, '{...html}', 'style={{...{direction:"ltr"}}}'],
-    [context, '{...body}', '{...html}'],
-    [context, '{...html}', '{...body}', 'local-document'],
-    [context + ' body.dir = "ltr";', '{...html}', '{...body}'],
-    ['const html = {}; const body = {dir:"ltr"};', '{...html}', '{...body}'],
-  ]) rejected(documentWithAttributes(attributes, html, body, module), document);
+  rejected(rootDocument, document);
+  rejected("export default function Screen(){return <body />;}");
 });
 
 test("invalid syntax fails closed, while valid JS, TS and JSX are admitted", () => {
@@ -142,12 +94,10 @@ function fixture(t) {
     return target;
   };
   for (const app of ["customer", "merchant", "captain"]) mkdirSync(join(root,"apps",app,"app"), { recursive: true });
-  put("apps/customer/app/+html.tsx", entrypoint);
-  for (const app of ["merchant", "captain"]) put("apps/" + app + "/public/index.html", spaTemplate);
+  for (const app of ["customer", "merchant", "captain"]) put("apps/" + app + "/public/index.html", app === "customer" ? customerTemplate : spaTemplate);
   for (const pkg of ["design-system","tamagui-config"]) mkdirSync(join(root,"packages",pkg,"src"), { recursive: true });
   for (const owner of ["identity","dsh","wlt"]) mkdirSync(join(root,"services",owner,"clients"), { recursive: true });
-  put(document, rootDocument);
-  put("packages/tamagui-config/package.json", JSON.stringify({exports:{"./web-document":"./src/web-document.tsx"}}));
+  put("packages/tamagui-config/package.json", JSON.stringify({exports:{".":"./src/index.ts"}}));
   return {root,put};
 }
 
@@ -160,7 +110,7 @@ test("source inventory covers all authored app and shared rendering formats but 
   put("packages/design-system/src/shared.ts", 'document.documentElement.dir="ltr";');
   put("apps/customer/src/features/layout.test.mjs", 'I18nManager.forceRTL(true);');
   const result=verifyRtl(root);
-  assert.equal(result.filesChecked,9);
+  assert.equal(result.filesChecked,8);
   for (const name of ["src/build/layout.mts","layout.MJS","tamagui-config/src/shared.tsx","design-system/src/shared.ts"]) {
     assert.ok(result.issues.some(issue=>issue.includes(name)),name);
   }
@@ -181,7 +131,7 @@ test("RTL inventory includes every shared source and service client owner, not j
   put("services/identity/clients/legitimate.ts", 'const style={direction:"incoming"};');
   put("packages/new-shared/src/owner.test.mjs", 'I18nManager.forceRTL(true);');
   const result=verifyRtl(root);
-  assert.equal(result.filesChecked,11);
+  assert.equal(result.filesChecked,10);
   assert.equal(result.issues.length,paths.length);
   for (const path of paths) assert.ok(result.issues.some(issue=>issue.includes(path)),path);
 });
@@ -200,45 +150,54 @@ test("RTL inventory rejects missing and redirected shared source and service cli
   assert.ok(!issues.some(issue=>issue.includes("hidden.ts")));
 });
 
-test("the document export cannot be redirected or lose its implementation", t => {
+test("the retired document export and implementation cannot return", t => {
   const {root,put}=fixture(t);
   put("packages/tamagui-config/package.json", JSON.stringify({exports:{"./web-document":"./src/alternate.tsx"}}));
-  rmSync(join(root,document));
+  put(document, rootDocument);
   const {issues}=verifyRtl(root);
-  assert.ok(issues.some(issue=>issue.includes("canonical Arabic document export")));
+  assert.ok(issues.some(issue=>issue.includes("retired Expo server document export")));
   assert.ok(issues.some(issue=>issue.includes(document)));
 });
 
 test("operational native SPAs retain Arabic RTL and reject retired server documents", t => {
   const {root,put}=fixture(t);
   assert.deepEqual(verifyRtl(root).issues, []);
-  for (const app of ["merchant", "captain"]) {
+  for (const app of ["customer", "merchant", "captain"]) {
+    const template = app === "customer" ? customerTemplate : spaTemplate;
     const file = "apps/" + app + "/public/index.html";
     const retired = "apps/" + app + "/app/+html.tsx";
     for (const value of [
-      spaTemplate.replace(' dir="rtl"', ''),
-      spaTemplate.replace('lang="ar"', 'lang="en"'),
-      spaTemplate.replace('<body>', '<body dir="ltr">'),
-      spaTemplate.replace('dir="rtl"', 'dir="rtl" dir="ltr"'),
-      spaTemplate.replace('<div id="root"></div>', '<div id="root">preloaded</div>'),
-      spaTemplate.replace('<div id="root"></div>', ''),
+      template.replace(' dir="rtl"', ''),
+      template.replace('lang="ar"', 'lang="en"'),
+      template.replace('<body>', '<body dir="ltr">'),
+      template.replace('dir="rtl"', 'dir="rtl" dir="ltr"'),
+      template.replace('<div id="root"></div>', '<div id="root">preloaded</div>'),
+      template.replace('<div id="root"></div>', ''),
     ]) {
       put(file,value);
       assert.ok(verifyRtl(root).issues.some(issue=>issue.includes(file)),value);
     }
-    put(file,spaTemplate);
+    put(file,template);
     put(retired,entrypoint);
     assert.ok(verifyRtl(root).issues.some(issue=>issue.includes("retired Expo server document") && issue.includes(retired)));
     rmSync(join(root,retired));
     rmSync(join(root,file));
     assert.ok(verifyRtl(root).issues.some(issue=>issue.includes(file)));
-    put(file,spaTemplate);
+    put(file,template);
+  }
+});
+
+test("Customer shell must retain pre-release indexing refusal", t => {
+  const { root, put } = fixture(t);
+  for (const bad of [customerTemplate.replace("noindex, nofollow", "index, follow"), customerTemplate.replace('<meta name="robots" content="noindex, nofollow" />', ""), customerTemplate.replace("</head>", '<meta name="robots" content="index" /></head>')]) {
+    put("apps/customer/public/index.html", bad);
+    assert.ok(verifyRtl(root).issues.some(issue=>issue.includes("unapproved Customer indexing")));
   }
 });
 
 test("missing canonical documents and linked source entries fail closed", t => {
   const {root,put}=fixture(t);
-  rmSync(join(root,"apps/customer/app/+html.tsx"));
+  rmSync(join(root,"apps/customer/public/index.html"));
   const target=put("apps/merchant/src/ordinary.ts",'const x=1;');
   linkSync(target,join(root,"apps/merchant/src/hardlink.ts"));
   const outside=join(root,"outside");
@@ -247,7 +206,7 @@ test("missing canonical documents and linked source entries fail closed", t => {
   try { symlinkSync(outside,join(root,"apps/captain/src"),"junction"); }
   catch(error) { throw new Error("Required linked source fixture failed", {cause:error}); }
   const result=verifyRtl(root);
-  assert.ok(result.issues.some(issue=>issue.includes("apps/customer/app/+html.tsx")));
+  assert.ok(result.issues.some(issue=>issue.includes("apps/customer/public/index.html")));
   assert.ok(result.issues.some(issue=>issue.includes("hardlink.ts")));
   assert.ok(result.issues.some(issue=>issue.includes("apps/captain/src")));
   assert.ok(!result.issues.some(issue=>issue.includes("external.tsx")));
@@ -255,7 +214,7 @@ test("missing canonical documents and linked source entries fail closed", t => {
 
 test("live three Expo hosts and shared presentation source pass the static guard", () => {
   const {filesChecked,issues}=verifyRtl();
-  assert.ok(filesChecked>=9);
+  assert.ok(filesChecked>=8);
   assert.deepEqual(issues,[]);
 });
 
@@ -272,17 +231,6 @@ test("quoted and computed native direction imports cannot escape ownership", () 
     'const value=Native["I18n"+"Manager"];',
     'const provider=Router["Locale"+"Provider"];',
   ]) rejected(source);
-});
-
-test("canonical document control flow must return the actual root", () => {
-  assert.deepEqual(sourceViolations('export default () => <html lang="ar" dir="rtl"/>;',document),[]);
-  assert.deepEqual(sourceViolations('export default function Doc(){const f=()=>{return null};return <html lang="ar" dir="rtl"/>;}',document),[]);
-  for(const source of [
-    'export default 1;',
-    'export default function Doc(){if (x) return null;return <html lang="ar" dir="rtl"/>;}',
-    'export default function Doc(){return <html lang="ar" dir="rtl"/>; x();}',
-    'export default function Doc(){return <html lang="ar" dir="rtl" lang="en"/>;}',
-  ]) rejected(source,document);
 });
 
 test("source inventory rejects wrong roots, generated trees and invalid bytes", t => {
@@ -368,7 +316,7 @@ test("global Web direction mutations are rejected without banning local directio
     rootDocument.replace('<body />','<body writingDirection="ltr" />'),
     rootDocument.replace('dir="rtl"','dir="rtl" style={{direction:"ltr"}}'),
   ]) rejected(source,document);
-  assert.deepEqual(sourceViolations(rootDocument.replace('<body />','<body><span dir="ltr">+967</span></body>'),document),[]);
+  assert.deepEqual(sourceViolations('export default function Screen(){return <span dir="ltr">+967</span>}',screen),[]);
 });
 
 test("finite native authority references remain checked independently of presentation", () => {

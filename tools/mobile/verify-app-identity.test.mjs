@@ -228,7 +228,7 @@ function resolvedFixture(name) {
     updates: { url: "https://u.expo.dev/" + manifest.projectId }, runtimeVersion: { policy: "appVersion" },
     platforms: ["ios", "android", "web"],
     icon: "./assets/icon.png",
-    web: { bundler: "metro", output: name === "customer" ? "server" : "single", favicon: "./assets/icon.png" },
+    web: { bundler: "metro", output: "single", favicon: "./assets/icon.png" },
     plugins: [["expo-localization", { supportedLocales: { ios: ["ar"], android: ["ar"] },
       forcesRTL: true, allowDynamicLocaleChangesAndroid: false }]],
   } };
@@ -274,12 +274,28 @@ test("resolved identity rejects contract drift and malformed configuration", () 
     change(value);
     assert.match(resolvedConfigIssues("customer", manifest, value).join("; "), expected);
   }
-  for (const name of ["merchant", "captain"]) {
+  for (const name of ["customer", "merchant", "captain"]) {
     const { manifest, config } = resolvedFixture(name);
     config.web.output = "server";
     assert.match(resolvedConfigIssues(name, manifest, config).join("; "), /approved renderer/);
   }
 });
+test("Customer CSR retains every existing route title without server metadata or renderer", () => {
+  const folder = join(root, "apps", "customer", "app");
+  const routes = readdirSync(folder, { recursive: true }).map(name => name.replaceAll("\\", "/"))
+    .filter(name => name.endsWith(".tsx") && !/(^|\/)[_+][^/]+\.tsx$/.test(name));
+  assert.equal(routes.length, 17);
+  for (const route of routes) {
+    const source = readFileSync(join(folder, route), "utf8");
+    assert.doesNotMatch(source, /generateMetadata|expo-router\/server/, route);
+    if (route === "home.tsx") assert.match(source, /<Redirect href="\/" \/>/, route);
+    else assert.match(source, /<WebDocumentTitle title=\{pageTitle\}/, route);
+  }
+  assert.ok(!existsSync(join(folder, "+html.tsx")));
+  assert.ok(!existsSync(join(folder, "+middleware.ts")));
+  assert.ok(!existsSync(join(root, "packages/tamagui-config/src/web-document.tsx")));
+});
+
 test("Merchant SPA routes retain their client titles without server metadata or middleware", () => {
   const folder = join(root, "apps", "merchant", "app");
   const titles = new Set();
