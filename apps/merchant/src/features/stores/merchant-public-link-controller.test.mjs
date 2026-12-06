@@ -14,8 +14,8 @@ test("every Merchant link consumer binds verified workspace access before OS han
 
 import { createMerchantPublicLinkController } from "./merchant-public-link-controller.ts";
 
-const actorId = "merchant-a", storeId = "store-a", customerOrigin = "https://customer.example", dshOrigin = "https://dsh.example";
-const scope = { actorId, storeId, customerOrigin, dshOrigin };
+const actorId = "merchant-a", storeId = "store-a", customerOrigin = "https://customer.example";
+const scope = { actorId, storeId, customerOrigin };
 const targetLink = `${customerOrigin}/storefront/store-a`;
 const turn = () => new Promise(resolve => setImmediate(resolve));
 function fixture(t, opts = {}) {

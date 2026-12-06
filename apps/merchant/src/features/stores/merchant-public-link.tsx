@@ -46,15 +46,14 @@ export default function MerchantPublicLink({ access, actorId, storeId, published
 }>) {
   const { theme } = useMobileAppearance();
   const origin = merchantOwnerConfiguration.customerWebOrigin;
-  const dshOrigin = merchantOwnerConfiguration.dshOrigin ?? "";
   const native = Platform.OS === "android" || Platform.OS === "ios";
   const offerPresent = Boolean(offer), offerId = offer?.id ?? "", variantId = offer?.variantId ?? "";
   const target = offerPresent ? "العرض" : "المتجر";
   const controller = useMemo(() => createMerchantPublicLinkController({
-    actorId, storeId, customerOrigin: origin, dshOrigin,
+    actorId, storeId, customerOrigin: origin,
     ...(offerPresent ? { offer: { id: offerId, variantId } } : {}),
   }, published, native, readMerchantPublicLink, deliverPublicLink),
-  [actorId, storeId, dshOrigin, offerPresent, offerId, variantId, published, native]);
+  [actorId, storeId, offerPresent, offerId, variantId, published, native]);
   const visible = useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getServerSnapshot);
   useLayoutEffect(() => controller.bindWorkspace(access), [controller, access]);
   if (!visible.foreground) return null;

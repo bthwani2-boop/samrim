@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { directMerchantAgreement, directMerchantEmployees, readBrowserAdmission, readBrowserStanding } from "./merchant-owner-web.ts";
+import { directMerchantAgreement, directMerchantEmployees, readBrowserAdmission, readBrowserMerchantPublicLink, readBrowserStanding } from "./merchant-owner-web.ts";
 
 test("Merchant direct employee SDK rejects foreign or absent session before dispatch", async t=>{
   t.mock.method(globalThis,"fetch",async()=>assert.fail("unadmitted dispatch"));
@@ -67,4 +67,53 @@ test("direct Merchant financial read and write use the admitted Identity family 
   assert.deepEqual(operations.slice(0,2),["listCurrentMerchantStores","getOwnedMerchantCommercialAgreementReview"]);
   assert.ok(operations.slice(2).every(op=>op==="recordIsolatedMerchantAgreementDecision"));
   assert.throws(()=>directMerchantAgreement(actorId,session),{status:401});
+});
+
+test("public sharing uses the exact configured browser DSH for anonymous and owner proof", async t => {
+  const prior = Object.getOwnPropertyDescriptor(globalThis, "location");
+  Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: "http://merchant.bthwani.localhost:8082" } });
+  t.after(() => prior ? Object.defineProperty(globalThis, "location", prior) : Reflect.deleteProperty(globalThis, "location"));
+  const browser = "http://dsh.bthwani.localhost:3212", identity = "http://identity.bthwani.localhost:3211";
+  const actorId = "merchant-a", storeId = "store-a", familyId = "11111111-1111-4111-a111-111111111111";
+  const session = { actorId, role: "merchant", familyId, sessionExpiresAt: new Date(Date.now()+60000).toISOString() };
+  const target = { actorId, storeId, customerOrigin: "http://customer.bthwani.localhost:8081" };
+  const grant = Buffer.alloc(68,7).toString("base64url");
+  const signal = () => new AbortController().signal;
+  const reply = value => Response.json(value,{headers:{"Cache-Control":"no-store"}});
+  const calls = [];
+  let withdrawn = false, foreign = false;
+  t.mock.method(globalThis, "fetch", async (raw, init) => {
+    const url = String(raw); calls.push(url);
+    if (url === browser + "/v1/public/stores/store-a") {
+      assert.equal(new Headers(init.headers).get("Authorization"), null);
+      if (withdrawn) return Response.json({error:"NOT_FOUND"},{status:404});
+      return reply({id:storeId,name:"Store",cityId:"sanaa",verticalId:"grocery",orderabilityStatus:"CLOSED_BY_SCHEDULE",orderingAvailable:false});
+    }
+    if (url === identity+"/v1/browser/sessions/current") return reply({ enabled:true, renewalRequired:false, session:{actorId,role:"merchant",sessionExpiresAt:session.sessionExpiresAt},familyId });
+    if (url === identity+"/v1/browser/sessions/owner-grant") return reply({grant,expiresAt:new Date(Date.now()+15000).toISOString()});
+    assert.equal(url, browser+"/v1/stores/store-a/profile");
+    assert.equal(new Headers(init.headers).get("Authorization"),"Bearer "+grant);
+    return reply({storeId,actorId:foreign?"other":actorId,name:"Store",description:"",version:1,published:true});
+  });
+  assert.equal(await readBrowserMerchantPublicLink(target,signal(),session),target.customerOrigin+"/storefront/store-a");
+  assert.equal(calls[0],browser+"/v1/public/stores/store-a");
+  assert.ok(calls.includes(browser+"/v1/stores/store-a/profile"));
+  const initial=calls.length;
+  const configKey = "EXPO_PUBLIC_BTHWANI_BROWSER_DSH_ORIGIN";
+  const previousOrigin = process.env[configKey];
+  try {
+    process.env[configKey] = "http://127.0.0.1:3212";
+    await assert.rejects(readBrowserMerchantPublicLink(target,signal(),session),{status:503});
+    assert.equal(calls.length,initial);
+  } finally {
+    if (previousOrigin === undefined) delete process.env[configKey];
+    else process.env[configKey] = previousOrigin;
+  }
+  await assert.rejects(readBrowserMerchantPublicLink(target,signal(),{...session,actorId:"other"}),{status:401});
+  assert.equal(calls.length,initial);
+  withdrawn=true;
+  await assert.rejects(readBrowserMerchantPublicLink(target,signal(),session));
+  assert.equal(calls.length,initial+1);
+  withdrawn=false; foreign=true;
+  await assert.rejects(readBrowserMerchantPublicLink(target,signal(),session));
 });

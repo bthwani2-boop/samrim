@@ -1,16 +1,17 @@
 import { getPublicOffer, getPublicStore, type MerchantStoreProfile, publicStorefrontOfferUrl, publicStorefrontUrl } from "@bthwani/dsh";
 
-type LinkScope = Readonly<{
+export type MerchantPublicLinkTarget = Readonly<{
   actorId: string;
   storeId: string;
   customerOrigin: string | undefined;
-  dshOrigin: string;
   offer?: Readonly<{ id: string; variantId: string }> | undefined;
 }>;
 
+type LinkScope = MerchantPublicLinkTarget & Readonly<{ dshOrigin: string }>;
+
 type ReadProfile = (storeId: string, actorId: string, signal: AbortSignal) => Promise<MerchantStoreProfile>;
 
-export function merchantPublicUrl(scope: Pick<LinkScope, "storeId" | "customerOrigin" | "offer">): string | null {
+export function merchantPublicUrl(scope: Pick<MerchantPublicLinkTarget, "storeId" | "customerOrigin" | "offer">): string | null {
   return scope.offer
     ? publicStorefrontOfferUrl(scope.storeId, scope.offer.id, scope.customerOrigin)
     : publicStorefrontUrl(scope.storeId, scope.customerOrigin);

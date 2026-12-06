@@ -1,8 +1,8 @@
 import { type MerchantSession, type MerchantWorkspaceAccess, merchantWorkspaceAdmitted } from "../access/entry-access";
-import { merchantPublicUrl, type verifyMerchantPublicLink } from "./merchant-public-link-proof";
+import { type MerchantPublicLinkTarget, merchantPublicUrl } from "./merchant-public-link-proof";
 
 export type SharingAction = "open" | "copy" | "share";
-type Scope = Parameters<typeof verifyMerchantPublicLink>[0];
+type Scope = MerchantPublicLinkTarget;
 type Read = (scope: Scope, signal: AbortSignal, session?: MerchantSession) => Promise<string>;
 type Deliver = (action: SharingAction, link: string, target: string) => Promise<string>;
 type View = Readonly<{ foreground: boolean; published: boolean; available: boolean; busy: boolean; notice: string }>;

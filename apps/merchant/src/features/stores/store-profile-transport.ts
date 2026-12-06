@@ -3,7 +3,7 @@ import { Platform } from "react-native";
 import { withNativeMerchantSession } from "../access/admission-transport";
 import type { MerchantSession } from "../access/entry-access.ts";
 import { directMerchantStoreProfile, readBrowserMerchantPublicLink, readBrowserStoreProfile } from "../access/merchant-owner-web.ts";
-import { verifyMerchantPublicLink } from "./merchant-public-link-proof.ts";
+import { type MerchantPublicLinkTarget, verifyMerchantPublicLink } from "./merchant-public-link-proof.ts";
 
 function requireScope(storeId: string, actorId: string) {
   if (!isPublicId(storeId) || !actorId) throw new DshPublicError(400, "INVALID_STORE_PROFILE");
@@ -22,9 +22,14 @@ export async function readStoreProfile(
 }
 
 export async function readMerchantPublicLink(
-  scope: Parameters<typeof verifyMerchantPublicLink>[0], signal: AbortSignal, session?: MerchantSession,
+  scope: MerchantPublicLinkTarget, signal: AbortSignal, session?: MerchantSession,
 ): Promise<string> {
-  return Platform.OS === "web" ? readBrowserMerchantPublicLink(scope, signal, session) : verifyMerchantPublicLink(scope, readStoreProfile, signal);
+  requireScope(scope.storeId, scope.actorId);
+  signal.throwIfAborted();
+  if (Platform.OS === "web") return readBrowserMerchantPublicLink(scope, signal, session);
+  return withNativeMerchantSession(signal, (bearer, origin) =>
+    verifyMerchantPublicLink({ ...scope, dshOrigin: origin },
+      (storeId, actorId, lifetime) => getMerchantStoreProfile(origin, storeId, actorId, bearer, lifetime), signal), scope.actorId);
 }
 
 export async function saveStoreProfile(
