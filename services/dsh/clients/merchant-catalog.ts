@@ -245,8 +245,7 @@ function draftFields(value: Record<string, unknown>): MerchantCatalogDraftChange
   const { operationId, name, priceYer, stockUnits } = value;
   if (typeof name !== "string" || typeof operationId !== "string") return;
   const normalized = normalizeMerchantCatalogDraftName(name);
-  if (!isDshOperationId(operationId) || normalized.length === 0 || [...normalized].length > 160 ||
-    /[\p{Cc}\p{Cs}]/u.test(normalized) ||
+  if (!isDshOperationId(operationId) || !catalogText(normalized, 160) ||
     !isDshInt64Yer(priceYer) ||
     typeof stockUnits !== "number" || !Number.isInteger(stockUnits) ||
     stockUnits < 0 || stockUnits > 2147483647) return;

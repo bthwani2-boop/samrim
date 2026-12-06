@@ -768,3 +768,25 @@ test("catalog admission rejects impossible positive draft edit evidence without 
   await assert.rejects(listMerchantCatalog("http://127.0.0.1:3202", "store-a", "merchant-a", fixtureBearer), { code: "OWNER_RESPONSE_INVALID" });
   assert.equal(fetch.mock.callCount(), 1);
 });
+
+test("merchant draft, edit and shared authoring use one canonical text domain", async () => {
+  const { catalogText } = await import("./catalog-admission.ts");
+  const { prepareMerchantSharedOffer } = await import("./merchant-catalog.ts");
+  for (const [name, canonical, valid] of [
+    ["name", "name", true],
+    ["\u0085name\u2003", "name", true],
+    ["name\uFEFF", "name\uFEFF", true],
+    ["\u{1f600}".repeat(160), "\u{1f600}".repeat(160), true],
+    ["\u{1f600}".repeat(161), "", false],
+    ["\u0085", "", false], ["a\u0000b", "", false], ["a\u0081b", "", false], ["a\ud800b", "", false],
+  ]) {
+    const draft = { ...draftCommand, name };
+    const edit = { ...edited, name };
+    const shared = { ...draft, variantId: "variant-a" };
+    assert.equal(validMerchantCatalogDraft(draft), valid);
+    assert.equal(validMerchantCatalogDraftEdit(edit), valid);
+    assert.equal(catalogText(canonical, 160), valid);
+    if (valid && name === canonical) assert.equal(prepareMerchantSharedOffer(shared).name, name);
+    else assert.throws(() => prepareMerchantSharedOffer(shared));
+  }
+});
