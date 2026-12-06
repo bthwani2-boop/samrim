@@ -1,4 +1,4 @@
-import { formatStoreScheduleMinute, type StoreOperationalAvailability } from "@bthwani/dsh";
+import { formatStoreScheduleMinute, type StoreOperationalAvailability, storePauseActive } from "@bthwani/dsh";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { useLayoutEffect, useMemo, useSyncExternalStore } from "react";
 import { ActivityIndicator, Pressable, Text, TextInput, View } from "react-native";
@@ -27,7 +27,7 @@ function AvailabilityScope({ access, storeId, actorId }: { access: MerchantWorks
   useLayoutEffect(() => controller.bindWorkspace(access), [controller, access]);
   const { snapshot, minutes, reason, schedule, saving, notice } = view;
   const pending = view.recovery?.record && !view.recovery.record.attempt.settled ? view.recovery.record : null;
-  const paused = Boolean(snapshot?.pausedUntil && Date.parse(snapshot.pausedUntil) > Date.now());
+  const paused = snapshot ? storePauseActive(snapshot.pausedUntil, Date.now()) : null;
   const canSave = controller.canSave(view, paused);
   const visible = view;
   const text = { color: theme.color };

@@ -278,6 +278,22 @@ test("recovery canonicalizes window ordering and fails closed on bad scope, fing
   }
 });
 
+test("sub-millisecond owner pause remains active until its exact expiry", async t => {
+  const now = Date.parse("2026-12-07T00:00:00Z");
+  t.mock.timers.enable({ apis: ["Date"], now });
+  const f = fixture(t);
+  await f.open({ ...snapshot, pausedUntil: "2026-12-07T00:00:00.000001Z" });
+  f.edit({ reason: "Resume" });
+  assert.equal(f.owner.canSave(f.view(), true), true);
+  t.mock.timers.setTime(now + 1);
+  assert.equal(f.owner.canSave(f.view(), true), false);
+  const shown = f.view();
+  await f.owner.commit(shown, true);
+  assert.equal(f.saves.length, 0);
+  assert.notEqual(f.view(), shown, "stale intent republishes the current view for explicit review");
+  assert.ok(f.view().notice);
+});
+
 test("valid resume and schedule preserve explicit pause intent; reject stale displayed pause, invalid time or overlapping windows", async t => {
   const f = fixture(t);
   const paused = { ...snapshot, pausedUntil: new Date(Date.now() + 120_000).toISOString() };

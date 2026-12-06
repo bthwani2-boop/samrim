@@ -79,6 +79,6 @@ export {
 export type {
   StoreOperationalAvailability, StoreOperationalChange, StoreOperationalResult, StoreWeeklyWindow,
 } from "./store-availability.ts";
-export { confirmStoreOperationalResult, createBrowserStoreAvailability, formatStoreScheduleMinute, getStoreOperationalAvailability, parseStoreOperationalAvailability, parseStoreScheduleMinute, prepareStoreOperationalChange, updateStoreOperationalAvailability, validStoreOperationalChange } from "./store-availability.ts";
+export { confirmStoreOperationalResult, createBrowserStoreAvailability, deriveStorePauseChange, formatStoreScheduleMinute, getStoreOperationalAvailability, parseStoreOperationalAvailability, parseStoreScheduleMinute, prepareStoreOperationalChange, storePauseActive, updateStoreOperationalAvailability, validStoreOperationalChange } from "./store-availability.ts";
 export { isStoreRelation, type StoreRelation } from "./store-relation.ts";
 export { isDshInt64VersionCursor, isDshOpaqueCursor, isDshOperationId, isDshSafeVersionCursor, isPublicId, publicIdInputPattern } from "./wire-values.ts";

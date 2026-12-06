@@ -1,6 +1,6 @@
 "use client";
 
-import { createBrowserStoreAvailability, dshDevelopmentBrowserOrigin, type StoreOperationalAvailability, type StoreOperationalChange, validStoreOperationalChange } from "@bthwani/dsh";
+import { createBrowserStoreAvailability, deriveStorePauseChange, dshDevelopmentBrowserOrigin, type StoreOperationalAvailability, type StoreOperationalChange, storePauseActive, validStoreOperationalChange } from "@bthwani/dsh";
 import { createHttpDeadline } from "@bthwani/http-json";
 import type { BrowserIdentitySession } from "@bthwani/identity";
 import { identityDevelopmentBrowserOrigin } from "@bthwani/identity";
@@ -35,30 +35,32 @@ export default function StorePauseForm({ snapshot, session }: Props) {
     return () => { request.current?.abort(); request.current = null; };
   }, [recovery]);
 
-  // The action displayed for this owner revision must not silently reverse
-  // when the clock advances during editing.
-  const [paused] = useState(() => Boolean(snapshot.pausedUntil && Date.parse(snapshot.pausedUntil) > Date.now()));
-  const duration = minutes.replace(/[٠-٩۰-۹]/g, digit => String(digit.charCodeAt(0) & 15));
-  const durationReady = /^\d{1,6}$/.test(duration) && Number(duration) > 0;
-  const draft = snapshot.weekly !== null && (paused || durationReady) ? {
-    operationId: "availability-draft", expectedVersion: snapshot.version,
-    weekly: snapshot.weekly, preparationMinutes: snapshot.preparationMinutes,
-    pausedUntil: paused ? null : new Date(Date.now() + Number(duration) * 60000).toISOString(),
-    reason,
-  } : null;
-  const canSave = recoveryReady && !busy && !reviewRequired && (pending !== null || validStoreOperationalChange(draft));
-  const locked = !recoveryReady || busy || pending !== null || reviewRequired;
+  // Bind the action to the displayed owner revision; a changed local pause
+  // state requires explicit review, never a reversed or expired command.
+  const [paused] = useState(() => storePauseActive(snapshot.pausedUntil, Date.now()));
+  const stalePause = pending === null && (paused === null || storePauseActive(snapshot.pausedUntil, Date.now()) !== paused);
+  function proposal(operationId: string, now: number): StoreOperationalChange | null {
+    const pause = deriveStorePauseChange(snapshot.pausedUntil, paused, minutes, now);
+    if (!pause || snapshot.weekly === null) return null;
+    const draft = { operationId, expectedVersion: snapshot.version, weekly: snapshot.weekly,
+      preparationMinutes: snapshot.preparationMinutes, ...pause, reason };
+    return validStoreOperationalChange(draft) ? draft : null;
+  }
+  const canSave = recoveryReady && !busy && !reviewRequired && (pending !== null || proposal("availability-draft", Date.now()) !== null);
+  const locked = !recoveryReady || busy || pending !== null || reviewRequired || stalePause;
 
   async function save() {
     if (!canSave || request.current || snapshot.weekly === null) return;
     const recovering = pending !== null;
     let command: StoreOperationalChange;
     try {
-      const proposed = pending ?? (draft ? {
-        ...draft, operationId: crypto.randomUUID(),
-        pausedUntil: paused ? null : new Date(Date.now() + Number(duration) * 60000).toISOString(),
-      } : null);
-      if (!validStoreOperationalChange(proposed)) return;
+      const now = Date.now();
+      if (!pending && (paused === null || storePauseActive(snapshot.pausedUntil, now) !== paused)) {
+        setReviewRequired(true);
+        return;
+      }
+      const proposed = pending ?? proposal(crypto.randomUUID(), now);
+      if (!proposed) return;
       command = recovery.retain(window.sessionStorage, proposed);
     } catch {
       setNotice("تعذر حفظ الأمر الأصلي في جلسة المتصفح. لم يُرسل التغيير.");
@@ -126,7 +128,7 @@ export default function StorePauseForm({ snapshot, session }: Props) {
           <Button type="primary" htmlType="submit" loading={busy} disabled={!canSave}>
             {pending ? "إعادة التحقق من الحفظ" : paused ? "إنهاء الإيقاف المؤقت" : "إيقاف المتجر مؤقتًا"}
           </Button>
-          {reviewRequired ? <Button onClick={() => window.location.reload()}>إعادة قراءة حالة المتجر</Button> : null}
+          {reviewRequired || stalePause ? <Button onClick={() => window.location.reload()}>إعادة قراءة حالة المتجر</Button> : null}
         </Space>
       </Form>
     </section>

@@ -3,8 +3,27 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import YAML from "yaml";
 import {
-  createBrowserStoreAvailability, DshPublicError, getStoreOperationalAvailability, updateStoreOperationalAvailability,
+  createBrowserStoreAvailability, DshPublicError, deriveStorePauseChange, getStoreOperationalAvailability, storePauseActive, updateStoreOperationalAvailability,
 } from "./index.ts";
+
+test("pause intent preserves exact owner expiry, refuses stale presentation and normalizes only admitted duration", () => {
+  const now = Date.parse("2026-12-07T00:00:00Z");
+  const precise = "2026-12-07T03:00:00.000001+03:00";
+  assert.equal(storePauseActive(precise, now), true);
+  assert.equal(storePauseActive(precise, now + 1), false);
+  assert.equal(storePauseActive("2026-12-07T00:00:00Z", now), false);
+  assert.equal(storePauseActive(undefined, now), false);
+  for (const invalid of [NaN, Infinity, now + 0.5]) assert.equal(storePauseActive(undefined, invalid), null);
+  assert.equal(storePauseActive("bad", now), null);
+  assert.equal(deriveStorePauseChange(precise, true, "", now + 1), null);
+  assert.equal(deriveStorePauseChange(precise, false, "1", now), null);
+  assert.deepEqual(deriveStorePauseChange(precise, true, "", now), { pausedUntil: null });
+  assert.deepEqual(deriveStorePauseChange(precise, true, "", now, "preserve"), { pausedUntil: precise });
+  assert.deepEqual(deriveStorePauseChange(precise, false, "", now + 1, "preserve"), { pausedUntil: null });
+  for (const minutes of ["1", "\u0661", "\u06f1"]) assert.deepEqual(deriveStorePauseChange(undefined, false, minutes, now), { pausedUntil: "2026-12-07T00:01:00.000Z" });
+  for (const minutes of ["", "0", "-1", "1.5", "1\n", " 1", "1000000"]) assert.equal(deriveStorePauseChange(undefined, false, minutes, now), null);
+  assert.equal(deriveStorePauseChange(undefined, false, "1", 8.64e15), null);
+});
 
 const base = "http://127.0.0.1:3202";
 const storeId = "store-a";

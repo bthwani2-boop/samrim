@@ -57,6 +57,39 @@ export function parseStoreScheduleMinute(value: string, closing: boolean): numbe
   return integer(total, 0, closing ? dayMinutes : dayMinutes - 1) ? total : null;
 }
 
+/** Presentation-only pause state. Preserve the owner instant's sub-millisecond
+ * precision; an integer millisecond clock reaches expiry at the ceiling.
+ * The owner still independently validates current orderability and changes.
+ */
+export function storePauseActive(pausedUntil: string | undefined, now: number): boolean | null {
+  if (!Number.isSafeInteger(now) || Math.abs(now) > 8.64e15) return null;
+  if (pausedUntil === undefined) return false;
+  if (!isDateTime(pausedUntil) || !ownerTimestampFitsStorage(pausedUntil)) return null;
+  const { wholeSecond, fraction } = ownerDateTimeParts(pausedUntil);
+  const millis = Date.parse(wholeSecond) + Number(fraction.padEnd(3, "0").slice(0, 3));
+  const expiry = millis + (/[1-9]/.test(fraction.slice(3)) ? 1 : 0);
+  return Number.isFinite(expiry) ? now < expiry : null;
+}
+
+/** Bind a new proposal to the action actually presented. An expired or
+ * invalid observation never silently reverses pause/resume. Replays retain
+ * their original command separately; this function only prepares new intent.
+ */
+export function deriveStorePauseChange(pausedUntil: string | undefined, shownPaused: boolean | null,
+  duration: string, now: number, mode: "toggle" | "preserve" = "toggle"): { pausedUntil: string | null } | null {
+  const active = storePauseActive(pausedUntil, now);
+  if (active === null || active !== shownPaused) return null;
+  if (mode === "preserve") return { pausedUntil: active ? pausedUntil ?? null : null };
+  if (active) return { pausedUntil: null };
+  const normalized = duration.replace(/[\u0660-\u0669\u06f0-\u06f9]/g, digit => String(digit.charCodeAt(0) & 15));
+  const match = /^\d{1,6}$/.exec(normalized);
+  if (!match || match[0] !== normalized || Number(normalized) <= 0) return null;
+  const instant = new Date(now + Number(normalized) * 60_000);
+  if (!Number.isFinite(instant.getTime())) return null;
+  const value = instant.toISOString();
+  return isDateTime(value) ? { pausedUntil: value } : null;
+}
+
 /** Mirror DSH ValidateSchedule at the wire boundary, not as orderability
  * authority. The week is cyclic and intervals are half-open: adjacent
  * endpoints are valid, overnight wraps, and equal endpoints are ambiguous.

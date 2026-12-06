@@ -1,4 +1,4 @@
-import { DshPublicError, formatStoreScheduleMinute, parseStoreScheduleMinute, type StoreOperationalAvailability, type StoreOperationalChange, type StoreWeeklyWindow, validStoreOperationalChange } from "@bthwani/dsh";
+import { DshPublicError, deriveStorePauseChange, formatStoreScheduleMinute, parseStoreScheduleMinute, type StoreOperationalAvailability, type StoreOperationalChange, type StoreWeeklyWindow, storePauseActive, validStoreOperationalChange } from "@bthwani/dsh";
 import { type MerchantStoreVisit, type MerchantWorkspaceAccess, merchantStoreVisit, sameMerchantStoreVisit } from "../access/entry-access";
 import type { MerchantCommandRecoveryPort } from "../mutation-recovery/command-journal";
 import type { readMerchantAvailability, saveMerchantAvailability } from "./store-availability-transport";
@@ -19,7 +19,6 @@ type View = Readonly<{
 const initial: View = Object.freeze({ visit: {}, foreground: false, snapshot: null, recovery: null,
   loading: false, saving: false, minutes: "", reason: "", schedule: null, error: null, notice: "" });
 const pendingOf = (view: View) => view.recovery?.record && !view.recovery.record.attempt.settled ? view.recovery.record : null;
-const isPaused = (snapshot: StoreOperationalAvailability) => Boolean(snapshot.pausedUntil && Date.parse(snapshot.pausedUntil) > Date.now());
 function scheduleFields(draft: ScheduleDraft): Pick<StoreOperationalChange, "weekly" | "preparationMinutes"> | null {
   const preparation = latinDigits(draft.preparation).trim();
   if (!/^\d{1,4}$/.test(preparation) || Number(preparation) > 1440 ||
@@ -131,31 +130,34 @@ export function createStoreAvailabilityController({ actorId, storeId, port, read
   function cancelSchedule(expected: View) {
     if (!pendingOf(view)) edit(expected, () => ({ schedule: null, reason: "", minutes: "" }));
   }
-  function proposal(expected: View, shownPaused: boolean) {
+  function proposal(expected: View, shownPaused: boolean | null) {
     const snapshot = expected.snapshot, recovery = expected.recovery;
     if (expected !== view || !editable(expected) || !snapshot || !recovery) return null;
-    const pending = pendingOf(expected), paused = isPaused(snapshot);
-    if (!pending && paused !== shownPaused) return null;
+    const pending = pendingOf(expected);
     const fields = expected.schedule ? scheduleFields(expected.schedule) : snapshot.weekly === null ? null : {
       weekly: snapshot.weekly, preparationMinutes: snapshot.preparationMinutes,
     };
     if (!fields) return null;
-    const minutes = latinDigits(expected.minutes);
-    if (!pending && !expected.schedule && !paused && (!/^\d{1,6}$/.test(minutes) || Number(minutes) <= 0)) return null;
-    const pausedUntil = pending ? pending.pausedUntil : expected.schedule
-      ? (paused ? snapshot.pausedUntil ?? null : null)
-      : paused ? null : new Date(Date.now() + Number(minutes) * 60_000).toISOString();
+    const pause = pending ? { pausedUntil: pending.pausedUntil } : deriveStorePauseChange(
+      snapshot.pausedUntil, shownPaused, expected.minutes, Date.now(), expected.schedule ? "preserve" : "toggle");
+    if (!pause) return null;
     const draft = { expectedVersion: pending?.expectedVersion ?? snapshot.version, ...fields,
-      pausedUntil, reason: expected.reason.trim() };
+      ...pause, reason: expected.reason.trim() };
     return validStoreOperationalChange({ ...draft, operationId: "availability-draft" }) ? { draft, recovery } : null;
   }
-  function canSave(expected: View, shownPaused: boolean) { return proposal(expected, shownPaused) !== null; }
+  function canSave(expected: View, shownPaused: boolean | null) { return proposal(expected, shownPaused) !== null; }
   async function refresh(expected: View) {
     if (expected === view && active && current(active) && !view.loading && !view.saving) await load();
   }
-  async function commit(expected: View, shownPaused: boolean) {
+  async function commit(expected: View, shownPaused: boolean | null) {
     const request = active, proposed = proposal(expected, shownPaused);
-    if (!request || !proposed) return;
+    if (!request || !proposed) {
+      if (expected === view && editable(expected) && expected.snapshot && !pendingOf(expected) &&
+          (shownPaused === null || storePauseActive(expected.snapshot.pausedUntil, Date.now()) !== shownPaused)) {
+        publish({ ...view, notice: "تغيّرت حالة الإيقاف. راجع الإجراء الحالي قبل الحفظ." });
+      }
+      return;
+    }
     publish({ ...view, saving: true, notice: "" });
     if (!current(request)) return;
     try {
