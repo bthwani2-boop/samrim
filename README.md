@@ -72,7 +72,7 @@ The application-local configuration is consumed from [Customer](apps/customer/sr
 
 | Configuration | Responsibility |
 | --- | --- |
-| `EXPO_PUBLIC_DSH_API_URL` | Customer public discovery, Store and city reads. Not a private operation or credential destination. |
+| `EXPO_PUBLIC_DSH_API_URL` | Customer native public discovery, Store and city reads. Not a private operation or credential destination. Web uses the DSH browser origin below. |
 | `EXPO_PUBLIC_DSH_CITY_ID` | Customer initial discovery city; defaults to `sanaa` when absent. Not an authoritative serviceability or availability decision. |
 | `EXPO_PUBLIC_BTHWANI_ISOLATED_IDENTITY_ORIGIN` | Explicit isolated Identity endpoint for native sessions in Customer, Merchant and Captain. |
 | `EXPO_PUBLIC_BTHWANI_ISOLATED_DSH_ORIGIN` | Explicit isolated DSH endpoint for admitted Customer, Merchant and Captain operations. |
