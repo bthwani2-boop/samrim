@@ -527,3 +527,45 @@ test("native agreement commands consume only the canonical request admission", a
   }
   assert.equal(request.mock.callCount(), 0);
 });
+
+
+test("agreement recovery never starts a new storage effect after its admission ends", async t => {
+  const fingerprint = "a".repeat(64);
+  const id = "6408a285-10ac-4657-be4f-000000000001";
+  const record = fingerprint + ":" + id;
+  for (const [phase, expectedReads, expectedWrites, expectedAllocations] of [
+    ["initial", 0, 0, 0],
+    ["nonboolean", 0, 0, 0],
+    ["first-read", 1, 0, 0],
+    ["allocation", 1, 0, 1],
+    ["invalid-allocation", 1, 0, 1],
+    ["second-read", 2, 0, 1],
+    ["write", 2, 1, 1],
+    ["readback", 3, 1, 1],
+    ["current", 3, 1, 1],
+    ["historical", 3, 0, 0],
+  ]) {
+    await t.test(phase, async () => {
+      let admitted = phase === "initial" ? false : phase === "nonboolean" ? "yes" : true;
+      let reads = 0, writes = 0, allocations = 0, stored = phase === "historical" ? record : null;
+      const result = await sdk.claimAgreementRecovery([fingerprint], () => {
+        allocations++;
+        if (phase === "allocation" || phase === "invalid-allocation") admitted = false;
+        return phase === "invalid-allocation" ? "bad" : id;
+      }, async () => {
+        reads++;
+        if (phase === ["first-read", "second-read", "readback"][reads - 1]) admitted = false;
+        return stored;
+      }, async value => {
+        writes++;
+        stored = value;
+        if (phase === "write") admitted = false;
+      }, () => admitted);
+      assert.deepEqual(result, phase === "current" || phase === "historical"
+        ? { outcome: "CONFIRMED", operationId: id }
+        : { outcome: "NOT_ADMITTED" });
+      assert.deepEqual([reads, writes, allocations], [expectedReads, expectedWrites, expectedAllocations]);
+      assert.equal(stored, expectedWrites || phase === "historical" ? record : null);
+    });
+  }
+});

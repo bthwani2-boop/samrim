@@ -40,8 +40,11 @@ type Claim = Readonly<{ outcome: "CONFIRMED"; operationId: string } | { outcome:
 const notAdmitted: Claim = Object.freeze({ outcome: "NOT_ADMITTED" });
 const unconfirmed: Claim = Object.freeze({ outcome: "UNCONFIRMED" });
 
-// Called under the surface's original lock. WLT owns the recovery format
-// and its admission; platform storage remains at the consuming surface.
+// Called under the surface's original lock. WLT owns the complete claim
+// lifecycle; platform storage remains at the consuming surface. Every
+// external operation has a current admission before it starts and after
+// it returns. Withdrawal ends this claim without clearing a possibly
+// persisted operation identity; a later admitted claim reconciles it.
 export async function claimAgreementRecovery(
   fingerprints: readonly string[], createOperationId: () => string,
   read: () => Promise<string | null>, write: (record: string) => Promise<void>,
@@ -49,17 +52,25 @@ export async function claimAgreementRecovery(
 ): Promise<Claim> {
   const candidates = admitFingerprints(fingerprints);
   if (!candidates) return unconfirmed;
-  if (!admitted()) return notAdmitted;
+  if (admitted() !== true) return notAdmitted;
+
   const saved = await read();
-  if (!admitted()) return notAdmitted;
+  if (admitted() !== true) return notAdmitted;
   const recovery = resolveAdmitted(saved, candidates, createOperationId);
+  // Allocation is external code, even though it is synchronous.
+  if (admitted() !== true) return notAdmitted;
   if (!recovery) return unconfirmed;
+
   const current = await read();
-  if (!admitted()) return notAdmitted;
+  if (admitted() !== true) return notAdmitted;
   if (current !== saved) return unconfirmed;
-  if (recovery.record !== null) await write(recovery.record);
+  if (recovery.record !== null) {
+    await write(recovery.record);
+    if (admitted() !== true) return notAdmitted;
+  }
+
   const persisted = await read();
-  if (!admitted()) return notAdmitted;
+  if (admitted() !== true) return notAdmitted;
   if (persisted !== (recovery.record ?? saved)) return unconfirmed;
   return Object.freeze({ outcome: "CONFIRMED", operationId: recovery.operationId });
 }
