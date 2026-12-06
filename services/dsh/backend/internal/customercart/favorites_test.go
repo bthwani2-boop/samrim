@@ -164,14 +164,45 @@ func verifyFavoritesOnRealPostgres(t *testing.T, ctx context.Context, db *sql.DB
 	favoriteCall(t, h, "PUT", "/unknown", customer, add, 404, "STORE_UNAVAILABLE")
 	count("unknown", 0)
 
-	exec("UPDATE " + schema + ".stores SET published=false WHERE id='store-a'")
-	assertFavoritePage(t, call("GET", "", customer, ""), customer, "")
-	assertFavoriteState(t, call("GET", "/"+store, customer, ""), customer, store, false)
-	favoriteCall(t, h, "PUT", "/"+store, customer, add, 404, "STORE_UNAVAILABLE")
-	count(store, 1)
+	// Every input of the public Store eligibility decision must affect both
+	// private projections and the write boundary, without destroying an
+	// existing preference. Restoration is an owner fact, not a new write.
+	for _, gate := range []struct {
+		name, disable, restore string
+	}{
+		{"publication", ".stores SET published=false WHERE id='store-a'", ".stores SET published=true WHERE id='store-a'"},
+		{"city", ".service_cities SET active=false WHERE id='sanaa'", ".service_cities SET active=true WHERE id='sanaa'"},
+		{"vertical", ".verticals SET active=false WHERE id='grocery'", ".verticals SET active=true WHERE id='grocery'"},
+	} {
+		t.Logf("checking favorite visibility gate: %s", gate.name)
+		exec("UPDATE " + schema + gate.disable)
+		assertFavoritePage(t, call("GET", "", customer, ""), customer, "")
+		assertFavoriteState(t, call("GET", "/"+store, customer, ""), customer, store, false)
+		assertFavoriteState(t, call("GET", "/"+store, foreign, ""), foreign, store, false)
+		favoriteCall(t, h, "PUT", "/"+store, customer, add, 404, "STORE_UNAVAILABLE")
+		favoriteCall(t, h, "PUT", "/"+store, foreign, add, 404, "STORE_UNAVAILABLE")
+		count(store, 1)
+		var otherCount int
+		if err := db.QueryRowContext(ctx, "SELECT count(*) FROM "+schema+".customer_favorite_stores WHERE actor_id=$1 AND store_id=$2", foreign, store).Scan(&otherCount); err != nil || otherCount != 0 {
+			t.Fatalf("%s denied foreign addition persisted: %d (%v)", gate.name, otherCount, err)
+		}
+		exec("UPDATE " + schema + gate.restore)
+		assertFavoritePage(t, call("GET", "", customer, ""), customer, "", store)
+		assertFavoriteState(t, call("GET", "/"+store, customer, ""), customer, store, true)
+		count(store, 1)
+		// Removal of a now-ineligible Store is always permitted for its
+		// owner; republishing must not resurrect that removed preference.
+		exec("UPDATE " + schema + gate.disable)
+		assertFavoriteState(t, call("PUT", "/"+store, customer, remove), customer, store, false)
+		count(store, 0)
+		exec("UPDATE " + schema + gate.restore)
+		assertFavoritePage(t, call("GET", "", customer, ""), customer, "")
+		assertFavoriteState(t, call("GET", "/"+store, customer, ""), customer, store, false)
+		assertFavoriteState(t, call("PUT", "/"+store, customer, add), customer, store, true)
+		count(store, 1)
+	}
 	assertFavoriteState(t, call("PUT", "/"+store, customer, remove), customer, store, false)
 	count(store, 0)
-	exec("UPDATE " + schema + ".stores SET published=true WHERE id='store-a'")
 
 	// Verify both sides of the durable transaction boundary. Losing Identity
 	// before commit denies the write; losing it after commit is unknown to
