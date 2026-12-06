@@ -2,8 +2,9 @@
  * Contract-bound DSH public discovery reads. No Store, price or financial writers.
  * Public wire format: paths/stores.yaml and paths/offers.yaml in the DSH OpenAPI owner.
  */
-import { anonymousOwnerEndpoint, configuredOrigin, consumeOwnerResponse, DshPublicError, fetchOwnerHeaders, isPublicId, onlyKeys, readBoundedOwnerJSON, trimOwnerWhitespace } from "./client-core.ts";
+import { anonymousOwnerEndpoint, configuredOrigin, consumeOwnerResponse, DshPublicError, fetchOwnerHeaders, isPublicId, readBoundedOwnerJSON, trimOwnerWhitespace } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
+import { ownerList, ownerRecord } from "./owner-data.ts";
 
 const orderabilityStates = ["OPEN_FOR_ORDERS", "CLOSED_BY_SCHEDULE", "PAUSED", "OPERATIONALLY_UNAVAILABLE"] as const;
 export interface PublicVertical {
@@ -60,11 +61,6 @@ function invalidReceipt(): DshPublicError {
 function assertCurrent(signal?: AbortSignal): void {
   if (signal?.aborted) throw new DshPublicError(0, "OWNER_RESPONSE_STALE");
 }
-function record(value: unknown): Record<string, unknown> | null {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
-    ? value as Record<string, unknown> : null;
-}
-
 /** Stable public Customer route, not publication or checkout authority. */
 export function publicStorefrontPath(storeId: unknown): string | null {
   return isPublicId(storeId) ? `/storefront/${storeId}` : null;
@@ -169,8 +165,8 @@ async function ownerRead(url: URL, kind: PublicReadKind, signal?: AbortSignal): 
       let code = "OWNER_READ_FAILED";
       if (codes.length !== 0) {
         try {
-          const body = record(await readBoundedOwnerJSON(response, 4096, undefined, signal, "private-json"));
-          if (body && onlyKeys(body, ["error"]) && typeof body.error === "string" && codes.includes(body.error)) {
+          const body = ownerRecord(await readBoundedOwnerJSON(response, 4096, undefined, signal, "private-json"), ["error"]);
+          if (body && typeof body.error === "string" && codes.includes(body.error)) {
             code = body.error;
           }
         } catch { /* No recovery instruction from an invalid error receipt. */ }
@@ -201,39 +197,35 @@ function isStore(value: unknown): value is PublicStore {
   return isStoreDetail(value, false);
 }
 function isStoreDetail(value: unknown, includeProfile: boolean): value is PublicStoreDetail {
-  const v = record(value);
-  const keys = ["id", "name", "cityId", "verticalId", "orderabilityStatus", "orderingAvailable"];
-  if (includeProfile) keys.push("description");
-  return v !== null &&
-    onlyKeys(v, keys) && (!Object.hasOwn(v, "description") || isPublicName(v.description, 1000)) &&
+  const v = ownerRecord(value, ["id", "name", "cityId", "verticalId", "orderabilityStatus", "orderingAvailable"], includeProfile ? ["description"] : []);
+  return v !== undefined && (!Object.hasOwn(v, "description") || isPublicName(v.description, 1000)) &&
     isPublicId(v.id) && isPublicName(v.name, 120) && isPublicId(v.cityId) &&
     isPublicId(v.verticalId) && isOrderability(v.orderabilityStatus) && v.orderingAvailable === false;
 }
 function isVertical(value: unknown): value is PublicVertical {
-  const v = record(value);
-  return v !== null && onlyKeys(v, ["id", "storeCount"]) && isPublicId(v.id) &&
+  const v = ownerRecord(value, ["id", "storeCount"]);
+  return v !== undefined && isPublicId(v.id) &&
     typeof v.storeCount === "number" && Number.isSafeInteger(v.storeCount) && v.storeCount >= 1;
 }
 function isOffer(value: unknown): value is PublicOffer {
-  const v = record(value);
-  return v !== null &&
-    onlyKeys(v, ["id", "storeId", "name", "variantId", "priceYer", "available"]) &&
+  const v = ownerRecord(value, ["id", "storeId", "name", "variantId", "priceYer", "available"]);
+  return v !== undefined &&
     isPublicId(v.id) && isPublicId(v.storeId) && isPublicName(v.name, 160) &&
     isPublicId(v.variantId) && isPublicOfferPriceYer(v.priceYer) && v.available === true;
 }
 function isMarketplaceOffer(value: unknown): value is MarketplaceOffer {
-  const v = record(value);
-  return v !== null && onlyKeys(v, ["offer", "storeName", "cityId", "verticalId"]) &&
+  const v = ownerRecord(value, ["offer", "storeName", "cityId", "verticalId"]);
+  return v !== undefined &&
     isOffer(v.offer) && isPublicName(v.storeName, 120) && isPublicId(v.cityId) && isPublicId(v.verticalId);
 }
 function readPage<T>(
   value: unknown, options: Paging, validate: (v: unknown) => v is T,
   identity: (item: T) => string, inScope: (item: T) => boolean = () => true,
 ): PublicPage<T> {
-  const page = record(value);
+  const page = ownerRecord(value, ["items", "revision"], ["nextCursor"]);
   const limit = options.limit ?? 20;
-  if (!page || !onlyKeys(page, ["items", "revision", "nextCursor"]) ||
-      !Array.isArray(page.items) || page.items.length > limit ||
+  const rows = ownerList(page?.items, limit);
+  if (!page || !rows ||
       typeof page.revision !== "number" || !Number.isSafeInteger(page.revision) || page.revision < 0) {
     throw invalidReceipt();
   }
@@ -241,14 +233,14 @@ function readPage<T>(
   // in this revision. An issued cursor cannot lead to an empty same-revision
   // page or refer to revision zero (the owner rejects such cursor tokens).
   const next = page.nextCursor;
-  if ((options.cursor !== undefined && (page.items.length === 0 || page.revision === 0)) ||
+  if ((options.cursor !== undefined && (rows.length === 0 || page.revision === 0)) ||
       (next !== undefined && (typeof next !== "string" || !cursorPattern.test(next) ||
-        next === options.cursor || page.items.length !== limit || page.revision === 0))) {
+        next === options.cursor || rows.length !== limit || page.revision === 0))) {
     throw invalidReceipt();
   }
   const items: T[] = [];
   const seen = new Set<string>();
-  for (const item of page.items) {
+  for (const item of rows) {
     if (!validate(item) || !inScope(item)) throw invalidReceipt();
     const id = identity(item);
     if (seen.has(id)) throw invalidReceipt();
@@ -407,8 +399,8 @@ export async function estimatePublicOffer(
   const path = dshOperations.estimatePublicOffer.path.replace("{id}", storeId).replace("{offerId}", offerId);
   const url = anonymousOwnerEndpoint(baseUrl, path);
   url.searchParams.set("quantity", String(quantity));
-  const v = record(await ownerRead(url, "estimate", signal));
-  if (!v || !onlyKeys(v, ["storeId", "offerId", "variantId", "quantity", "unitYer", "subtotalYer"]) ||
+  const v = ownerRecord(await ownerRead(url, "estimate", signal), ["storeId", "offerId", "variantId", "quantity", "unitYer", "subtotalYer"]);
+  if (!v ||
     v.storeId !== storeId || v.offerId !== offerId || !isPublicId(v.variantId) || v.quantity !== quantity ||
     typeof v.unitYer !== "string" || typeof v.subtotalYer !== "string" ||
     !/^[1-9][0-9]{0,28}$/.test(v.subtotalYer)) throw invalidReceipt();

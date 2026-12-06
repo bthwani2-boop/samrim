@@ -219,3 +219,16 @@ test("registration revision reserves the final exact successor for closure", () 
   assert.equal(isOperatorStoreRegistrationPolicy({ ...policy, version: max }, city, relation), false);
   assert.equal(isOperatorStoreRegistrationPolicy({ ...policy, version: max, enabled: false }, city, relation), true);
 });
+
+test("registration history cannot admit accessor or inherited owner evidence", async () => {
+  const { isStoreRegistrationPolicyHistoryPage } = await import("./operator-store-registration-policy-history.ts");
+  let evaluated=0;
+  const row={version:2,enabled:true,termsVersion:"v01",changedByActor:"operator-a",changeReason:"Reviewed",updatedAt:"2026-11-23T00:00:00Z"};
+  const document={cityId:"sanaa",relation:"DIRECT",entries:[row]};
+  assert.equal(isStoreRegistrationPolicyHistoryPage(document,"sanaa","DIRECT"),true);
+  const getter=Object.defineProperty({...row},"version",{enumerable:true,get(){evaluated++;return 2;}});
+  for(const entries of [[getter],new Array(1),Object.assign([row],{extra:1}),[Object.assign(Object.create({}),row)]]) {
+    assert.equal(isStoreRegistrationPolicyHistoryPage({...document,entries},"sanaa","DIRECT"),false);
+  }
+  assert.equal(evaluated,0);
+});

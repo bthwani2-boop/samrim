@@ -1,7 +1,8 @@
 import { isIdentityActorId, isIdentityCredential } from "@bthwani/identity";
-import { DshPublicError, isDateTime, isPublicId, onlyKeys } from "./client-core.ts";
+import { DshPublicError, isDateTime, isPublicId } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import type { StoreRegistrationRelation } from "./operator-store-registration-policy.ts";
+import { ownerList, ownerRecord } from "./owner-data.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
 
 export type OperatorStoreRegistrationPolicyHistoryEntry = {
@@ -24,10 +25,6 @@ const entryKeys = ["version", "enabled", "termsVersion", "changedByActor", "chan
 const maxOwnerVersion = 9223372036854775807n;
 const pageLimit = 50;
 
-function record(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 function validLimit(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 1 && value <= pageLimit;
 }
@@ -43,33 +40,35 @@ function validReason(value: unknown): value is string {
     && !/[\p{Cc}\p{Cs}]/u.test(value);
 }
 
-function validEntry(value: unknown): value is OperatorStoreRegistrationPolicyHistoryEntry {
-  return record(value) && onlyKeys(value, entryKeys) && Object.keys(value).length === entryKeys.length
-    && typeof value.version === "number" && Number.isSafeInteger(value.version) && value.version >= 1
-    && typeof value.enabled === "boolean" && (!value.enabled || value.version < Number.MAX_SAFE_INTEGER)
-    && typeof value.termsVersion === "string" && /^[a-z0-9._-]{3,80}$/u.test(value.termsVersion)
-    && isIdentityActorId(value.changedByActor) && validReason(value.changeReason)
-    && isDateTime(value.updatedAt);
+function historyEntry(input: unknown): OperatorStoreRegistrationPolicyHistoryEntry | undefined {
+  const value = ownerRecord(input, entryKeys);
+  if (!value || typeof value.version !== "number" || !Number.isSafeInteger(value.version) || value.version < 1 ||
+    typeof value.enabled !== "boolean" || (value.enabled && value.version === Number.MAX_SAFE_INTEGER) ||
+    typeof value.termsVersion !== "string" || !/^[a-z0-9._-]{3,80}$/u.test(value.termsVersion) ||
+    !isIdentityActorId(value.changedByActor) || !validReason(value.changeReason) || !isDateTime(value.updatedAt)) return undefined;
+  return {version:value.version,enabled:value.enabled,termsVersion:value.termsVersion,changedByActor:value.changedByActor,changeReason:value.changeReason,updatedAt:value.updatedAt};
 }
-
-export function isStoreRegistrationPolicyHistoryPage(
-  value: unknown, cityId: string, relation: StoreRegistrationRelation, limit = 20, beforeVersion?: string,
-): value is OperatorStoreRegistrationPolicyHistoryPage {
-  if (!isPublicId(cityId) || (relation !== "DIRECT" && relation !== "MARKETPLACE")
-    || !validLimit(limit) || (beforeVersion !== undefined && !validCursor(beforeVersion))
-    || !record(value) || !onlyKeys(value, ["cityId", "relation", "entries", "nextBeforeVersion"])
-    || value.cityId !== cityId || value.relation !== relation
-    || !Array.isArray(value.entries) || value.entries.length > limit) return false;
-
+function historyPage(input: unknown, cityId: string, relation: StoreRegistrationRelation, limit: number, beforeVersion?: string): OperatorStoreRegistrationPolicyHistoryPage | undefined {
+  if (!isPublicId(cityId) || (relation !== "DIRECT" && relation !== "MARKETPLACE") ||
+    !validLimit(limit) || (beforeVersion !== undefined && !validCursor(beforeVersion))) return undefined;
+  const value = ownerRecord(input, ["cityId", "relation", "entries"], ["nextBeforeVersion"]);
+  const rows = ownerList(value?.entries, limit);
+  if (!value || !rows || value.cityId !== cityId || value.relation !== relation) return undefined;
   let previous = beforeVersion === undefined ? maxOwnerVersion + 1n : BigInt(beforeVersion);
-  for (const entry of value.entries) {
-    if (!validEntry(entry) || BigInt(entry.version) >= previous) return false;
+  const entries: OperatorStoreRegistrationPolicyHistoryEntry[] = [];
+  for (const row of rows) {
+    const entry=historyEntry(row);
+    if (!entry || BigInt(entry.version) >= previous) return undefined;
     previous = BigInt(entry.version);
+    entries.push(entry);
   }
-  return value.nextBeforeVersion === undefined
-    || (value.entries.length === limit && previous > 1n && value.nextBeforeVersion === String(previous));
+  const next = value.nextBeforeVersion;
+  if (next !== undefined && (entries.length !== limit || previous <= 1n || next !== String(previous))) return undefined;
+  return {cityId,relation,entries,...(typeof next === "string" ? {nextBeforeVersion:next} : {})};
 }
-
+export function isStoreRegistrationPolicyHistoryPage(input: unknown, cityId: string, relation: StoreRegistrationRelation, limit = 20, beforeVersion?: string): input is OperatorStoreRegistrationPolicyHistoryPage {
+  return historyPage(input,cityId,relation,limit,beforeVersion) !== undefined;
+}
 export function prepareRegistrationPolicyHistory(cityId: string, relation: StoreRegistrationRelation,
   limit = 20, beforeVersion?: string) {
   if (!isPublicId(cityId) || (relation !== "DIRECT" && relation !== "MARKETPLACE") ||
@@ -83,10 +82,9 @@ export function prepareRegistrationPolicyHistory(cityId: string, relation: Store
   // Bound the full escaped row and the requested number of rows.
   return { operation, path: root + "?" + query.toString(), limit: 256 + 3072 * limit,
     admit(result: unknown, signal?: AbortSignal): OperatorStoreRegistrationPolicyHistoryPage {
-      if (signal?.aborted || !isStoreRegistrationPolicyHistoryPage(result, cityId, relation, limit, beforeVersion)) {
-        throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
-      }
-      return result;
+      const page = signal?.aborted ? undefined : historyPage(result, cityId, relation, limit, beforeVersion);
+      if (signal?.aborted || !page) throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
+      return page;
     } };
 }
 export async function listOperatorStoreRegistrationPolicyHistory(

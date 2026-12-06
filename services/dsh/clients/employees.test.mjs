@@ -612,3 +612,25 @@ for(const role of ["merchant","operator"]) test(role+" browser employee operatio
   await assert.rejects(row[5](),{code:"SESSION_CONTEXT_CHANGED"});
   assert.equal(sent,count);
 });
+
+test("employee admission captures exact own data before validating or dispatching", async t => {
+  const { parseEmployeePage, parseEmployeeDetail, validEmployeeRegistration } = await import("./employees.ts");
+  let evaluated = 0;
+  const row = employee(1);
+  const getter = Object.defineProperty({ ...row }, "displayName", { enumerable: true, get() { evaluated++; return row.displayName; } });
+  for (const bad of [getter, Object.assign(Object.create({ version: 1 }), row), Object.defineProperty({...row}, "secret", {value: "hidden"}), {...row, [Symbol("private")]: true}]) {
+    assert.throws(() => parseEmployeeDetail(bad, row.id), { code: "OWNER_RESPONSE_INVALID" });
+    assert.throws(() => parseEmployeePage({items:[bad], nextCursor:null}), { code: "OWNER_RESPONSE_INVALID" });
+  }
+  assert.throws(() => parseEmployeePage({items:new Array(1), nextCursor:null}), {code:"OWNER_RESPONSE_INVALID"});
+  const detached = parseEmployeeDetail(row,row.id);
+  assert.notEqual(detached,row);
+  const draft = {operationId:id(2),displayName:"Employee",department:"Operations",jobTitle:"Coordinator",startDate:"2026-11-20"};
+  const network = t.mock.method(globalThis,"fetch",async()=>assert.fail("invalid registration reached owner"));
+  for(const bad of [Object.defineProperty({...draft},"displayName",{enumerable:true,get(){evaluated++;return draft.displayName;}}),Object.assign(Object.create({}),draft),{...draft,[Symbol("private")]:true}]) {
+    assert.equal(validEmployeeRegistration(bad),false);
+    await rejects(()=>registerCompanyEmployee(owner,token,bad),400,"EMPLOYEE_REGISTRATION_INVALID");
+  }
+  assert.equal(evaluated,0);
+  assert.equal(network.mock.callCount(),0);
+});

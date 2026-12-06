@@ -243,3 +243,12 @@ test("all city command inputs admit only own enumerable data fields without invo
   assert.equal(invoked, 0);
   assert.equal(fetch.mock.callCount(), 0);
 });
+
+test("operational history rejects executable rows, sparse lists and hidden fields", () => {
+  let evaluated=0;
+  const bad=Object.defineProperty({...policy},"version",{enumerable:true,get(){evaluated++;return 3;}});
+  for(const entries of [[bad],new Array(1),Object.assign([policy],{extra:1}),[Object.assign(Object.create({}),policy)]]) {
+    assert.equal(isCityStoreOperationalPolicyHistoryPage({cityId:"sanaa",entries},"sanaa",10),false);
+  }
+  assert.equal(evaluated,0);
+});

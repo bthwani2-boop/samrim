@@ -1,5 +1,5 @@
 import { type BrowserIdentitySession, isIdentityActorId } from "@bthwani/identity";
-import { DshPublicError, isPublicId, onlyKeys, trimOwnerWhitespace } from "./client-core.ts";
+import { DshPublicError, isPublicId, trimOwnerWhitespace } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { exactOwnerKeys, ownerList, ownerRecord } from "./owner-data.ts";
 import { createBrowserDshAccess, privateOwnerRequest } from "./private-owner-request.ts";
@@ -45,11 +45,6 @@ function validPageSelector(cursor: unknown, endState: unknown): boolean {
     (endState === undefined || validEmployeeEndState(endState));
 }
 
-function object(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
-
 export type EmployeeRegistrationDraft = Omit<EmployeeRegistration, "operationId">;
 
 export function normalizeEmployeeRegistrationDraft(draft: EmployeeRegistrationDraft): EmployeeRegistrationDraft {
@@ -77,12 +72,12 @@ function validEmploymentFields(value: Record<string, unknown>): boolean {
     validText(value.jobTitle, 80) && validDate(value.startDate);
 }
 
-function isEmployee(value: unknown): value is EmployeeRecord {
-  return object(value) &&
-    onlyKeys(value, ["id", "displayName", "department", "jobTitle", "startDate", "endDate", "version"]) &&
-    isCompanyEmployeeId(value.id) && validVersion(value.version) && validEmploymentFields(value) &&
-    (value.endDate === null || (validDate(value.endDate) &&
-      typeof value.startDate === "string" && value.endDate >= value.startDate));
+function employeeSnapshot(input: unknown): EmployeeRecord | undefined {
+  const value = ownerRecord(input, ["id", "displayName", "department", "jobTitle", "startDate", "endDate", "version"]);
+  if (!value || !isCompanyEmployeeId(value.id) || !validVersion(value.version) ||
+    !validEmploymentFields(value) || !(value.endDate === null || (validDate(value.endDate) &&
+      typeof value.startDate === "string" && value.endDate >= value.startDate))) return undefined;
+  return { ...value } as unknown as EmployeeRecord;
 }
 
 function invalidQuery(): DshPublicError {
@@ -94,14 +89,15 @@ function invalidReceipt(): DshPublicError {
 }
 
 export function parseEmployeePage(result: unknown, cursor?: string, endState?: EmployeeEndState): EmployeePage {
-  if (!validPageSelector(cursor, endState) || !object(result) ||
-    !onlyKeys(result, ["items", "nextCursor"]) || !Array.isArray(result.items) ||
-    result.items.length > pageSize || !result.items.every(isEmployee)) {
-    throw invalidReceipt();
-  }
-
-  const items: EmployeeRecord[] = result.items;
-  const nextCursor = result.nextCursor;
+  const page = ownerRecord(result, ["items", "nextCursor"]);
+  const rows = ownerList(page?.items, pageSize);
+  if (!validPageSelector(cursor, endState) || !page || !rows) throw invalidReceipt();
+  const items = rows.map(row => {
+    const item = employeeSnapshot(row);
+    if (!item) throw invalidReceipt();
+    return item;
+  });
+  const nextCursor = page.nextCursor;
   if (nextCursor !== null && (!isCompanyEmployeeId(nextCursor) ||
     items.length !== pageSize || nextCursor !== items.at(-1)?.id)) {
     throw invalidReceipt();
@@ -117,13 +113,14 @@ export function parseEmployeePage(result: unknown, cursor?: string, endState?: E
 }
 
 export function parseEmployeeDetail(result: unknown, id: string): EmployeeRecord {
-  if (!isEmployee(result) || result.id !== id) throw invalidReceipt();
-  return result;
+  const employee = employeeSnapshot(result);
+  if (!employee || employee.id !== id) throw invalidReceipt();
+  return employee;
 }
 
-export function parseEmployeeRegistrationAudit(result: unknown, id: string): CompanyEmployeeRegistrationAudit {
-  if (!isCompanyEmployeeId(id) || !object(result) ||
-    !onlyKeys(result, ["employeeId", "registeredByActorId", "recordedAt"]) ||
+export function parseEmployeeRegistrationAudit(input: unknown, id: string): CompanyEmployeeRegistrationAudit {
+  const result = ownerRecord(input, ["employeeId", "registeredByActorId", "recordedAt"]);
+  if (!isCompanyEmployeeId(id) || !result ||
     result.employeeId !== id || !isIdentityActorId(result.registeredByActorId)) {
     throw invalidReceipt();
   }
@@ -137,13 +134,18 @@ export function parseEmployeeRegistrationAudit(result: unknown, id: string): Com
   return { employeeId: id, registeredByActorId: result.registeredByActorId, recordedAt };
 }
 
+function registrationSnapshot(input: unknown): EmployeeRegistration | undefined {
+  const value = ownerRecord(input, ["operationId", "displayName", "department", "jobTitle", "startDate"]);
+  if (!value || !isCompanyEmployeeId(value.operationId) || typeof value.displayName !== "string" ||
+    typeof value.department !== "string" || typeof value.jobTitle !== "string" || !validDate(value.startDate)) return undefined;
+  const fields = normalizeEmployeeRegistrationDraft({
+    displayName: value.displayName, department: value.department, jobTitle: value.jobTitle, startDate: value.startDate,
+  });
+  return validEmploymentFields(fields) ? { operationId: value.operationId, ...fields } : undefined;
+}
+
 export function validEmployeeRegistration(input: unknown): input is CompanyEmployeeRegistration {
-  if (!object(input) || !onlyKeys(input, ["operationId", "displayName", "department", "jobTitle", "startDate"]) ||
-    !isCompanyEmployeeId(input.operationId) || typeof input.displayName !== "string" ||
-    typeof input.department !== "string" || typeof input.jobTitle !== "string" || !validDate(input.startDate)) return false;
-  return validEmploymentFields(normalizeEmployeeRegistrationDraft({
-    displayName: input.displayName, department: input.department, jobTitle: input.jobTitle, startDate: input.startDate,
-  }));
+  return registrationSnapshot(input) !== undefined;
 }
 
 async function listEmployees(
@@ -177,12 +179,14 @@ async function getEmployeeRegistrationAudit(
   return parseEmployeeRegistrationAudit(result, id);
 }
 
-function prepareRegistration(input: CompanyEmployeeRegistration) {
-  if (!validEmployeeRegistration(input)) throw new DshPublicError(400,"EMPLOYEE_REGISTRATION_INVALID");
-  return {operationId:input.operationId,...normalizeEmployeeRegistrationDraft(input)};
+function prepareRegistration(input: CompanyEmployeeRegistration): EmployeeRegistration {
+  const command = registrationSnapshot(input);
+  if (!command) throw new DshPublicError(400, "EMPLOYEE_REGISTRATION_INVALID");
+  return command;
 }
-function registrationReceipt(result: unknown): string {
-  if (!object(result)||!onlyKeys(result,["id"])||!isCompanyEmployeeId(result.id)) throw new DshPublicError(502,"OPERATION_RESULT_UNKNOWN");
+function registrationReceipt(input: unknown): string {
+  const result = ownerRecord(input, ["id"]);
+  if (!result || !isCompanyEmployeeId(result.id)) throw new DshPublicError(502, "OPERATION_RESULT_UNKNOWN");
   return result.id;
 }
 async function registerEmployee(owner:string,bearer:string,path:string,input:CompanyEmployeeRegistration,signal?:AbortSignal):Promise<string>{

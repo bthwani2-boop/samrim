@@ -262,7 +262,16 @@ test("public intake admits the simultaneous maximum scalar domain", async t => {
 
 test("public intake serializes the same field snapshot it validates", async t => {
   let reads = 0;
-  const input = { ...candidate, get name() { return ++reads === 1 ? candidate.name : "x".repeat(9000); } };
+  const input = new Proxy({ ...candidate }, {
+    getOwnPropertyDescriptor(target, key) {
+      const descriptor = Reflect.getOwnPropertyDescriptor(target, key);
+      return key === "name" && ++reads > 1 ? { ...descriptor, value: "x".repeat(9000) } : descriptor;
+    },
+    get(target, key, receiver) {
+      if (key === "name") assert.fail("admission re-read original input instead of its data descriptor");
+      return Reflect.get(target, key, receiver);
+    },
+  });
   const network = t.mock.method(globalThis, "fetch", async (_url, init) => {
     assert.deepEqual(JSON.parse(init.body), candidate);
     return reply({ received: true }, 202);
@@ -326,4 +335,20 @@ test("browser interest review binds both private operations to the admitted oper
   mode="lost";await assert.rejects(sdk.contact(signal(),13),{code:"OPERATION_RESULT_UNKNOWN"});
   mode="replace";await assert.rejects(sdk.contact(signal(),13),{code:"OPERATION_RESULT_UNKNOWN"});
   await assert.rejects(sdk.contact(signal(),13),{code:"SESSION_CONTEXT_CHANGED"});assert.equal(calls,4);
+});
+
+test("captain intake and filter refuse executable and non-own data before dispatch", async t => {
+  const { isOperatorCaptainInterest } = await import("./captain-interest.ts");
+  let evaluated=0;
+  const network=t.mock.method(globalThis,"fetch",async()=>assert.fail("invalid request reached owner"));
+  for(const bad of [Object.defineProperty({...candidate},"name",{enumerable:true,get(){evaluated++;return candidate.name;}}), Object.assign(Object.create({}),candidate), Object.defineProperty({...candidate},"hidden",{value:1}), {...candidate,[Symbol("private")]:true}]) {
+    assert.equal(validCaptainInterest(bad),false);
+    await assert.rejects(submitCaptainInterest(origin,bad),{code:"INVALID_REQUEST"});
+  }
+  assert.equal(isOperatorCaptainInterest(Object.defineProperty({...record},"contacted",{enumerable:true,get(){evaluated++;return false;}})),false);
+  const filter=Object.defineProperty({},"city",{enumerable:true,get(){evaluated++;return "Sanaa";}});
+  assert.equal(captainInterestFilterQuery(filter),null);
+  await assert.rejects(listOperatorCaptainInterest(origin,bearer,filter),{code:"INVALID_REQUEST"});
+  assert.equal(evaluated,0);
+  assert.equal(network.mock.callCount(),0);
 });
