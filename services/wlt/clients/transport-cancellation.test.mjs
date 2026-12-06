@@ -3,7 +3,7 @@ import { getEventListeners } from "node:events";
 import { createServer } from "node:http";
 import { test } from "node:test";
 import { readOwnedMerchantCommercialAgreementReview } from "./commercial-agreement.ts";
-import { readCurrentCustomerOrderPaymentAllocation } from "./order-payment-readback.ts";
+import { readCurrentCustomerOrderPaymentAllocation } from "./wallet-read.ts";
 
 const token=Buffer.alloc(32,9).toString("base64url");
 const origin="http://127.0.0.1:3203";
@@ -354,7 +354,7 @@ test("WLT refuses contradictory framing and declared-length mismatch before publ
 });
 
 test("WLT verifies declared UTF-8 length rather than JavaScript string length", async t => {
-  const {readCurrentCustomerWallet} = await import("./wallet-balance.ts");
+  const {readCurrentCustomerWallet} = await import("./wallet-read.ts");
   const reply = {actorId:"عميل-أ",currency:"YER",balanceYer:"17",availableYer:"17"};
   const payload = JSON.stringify(reply);
   let response;
@@ -437,7 +437,7 @@ test("every WLT owner read rejects ambiguous JSON documents across whole and fra
 });
 
 test("actual loopback WLT read rejects contradictory financial evidence and recovers", async () => {
-  const { readCurrentCustomerWallet } = await import("./wallet-balance.ts");
+  const { readCurrentCustomerWallet } = await import("./wallet-read.ts");
   const valid = { actorId: "wallet-one", currency: "YER", balanceYer: "12", availableYer: "12" };
   const raw = '{"actorId":"wallet-other","actorId":"wallet-one","currency":"YER","balanceYer":"999","balanceYer":"12","availableYer":"12"}';
   let requests = 0;
@@ -653,7 +653,7 @@ test("financial owner admission requires original bytes and unambiguous UTF-8 me
 });
 
 test("financial owner byte admission rejects invalid UTF-8 without normalizing it", async t => {
-  const {readCurrentCustomerWallet} = await import("./wallet-balance.ts");
+  const {readCurrentCustomerWallet} = await import("./wallet-read.ts");
   const valid = { actorId: "wallet-one", currency: "YER", balanceYer: "12", availableYer: "12" };
   const prefix = Buffer.from('{"actorId":"wallet-');
   const suffix = Buffer.from('","currency":"YER","balanceYer":"12","availableYer":"12"}');

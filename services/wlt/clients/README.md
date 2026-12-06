@@ -10,7 +10,7 @@ agreements or settle payments.
 
 | Module | Responsibility |
 | --- | --- |
-| `browser-wallet.ts` | Customer/Captain direct browser reads through the same family-bound financial exchange |
+| `wallet-read.ts` | Customer/Captain direct Native and Web reads, one operation-bound path, actor and response admission |
 | `wallet-balance.ts` | Current Customer posted and available exact-YER balance; current Captain posted personal funding, not COD coverage, earnings or payout |
 | `funding-history.ts` | Current Customer and Captain funding history, reversals and bounded UTC keyset cursor (at most ten entries per page) |
 | `order-payment-readback.ts` | Actor- and checkout-bound allocation/release or explicit absence |

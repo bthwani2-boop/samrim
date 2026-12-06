@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { isIdentityActorId } from "@bthwani/identity";
-import { mergeFundingHistory, parseFundingHistory, readCurrentCaptainPersonalFundingTransactions, readCurrentCustomerWalletTransactions, reconcileFundingHistory } from "./funding-history.ts";
+import { mergeFundingHistory, parseFundingHistory, reconcileFundingHistory } from "./funding-history.ts";
 import { parseCustomerWalletBalance } from "./wallet-balance.ts";
+import { readCurrentCaptainPersonalFundingTransactions, readCurrentCustomerWalletTransactions } from "./wallet-read.ts";
 
 const id = "funding-boundary";
 const stamp = "2026-11-20T00:00:00.123456Z";
@@ -145,7 +146,8 @@ test("reversal links and page continuation must be internally consistent", () =>
 });
 
 test("all customer financial projections preserve the Identity UTF-8 actor domain", async () => {
-  const { parseCustomerOrderPaymentReadback, readCurrentCustomerOrderPaymentAllocation } = await import("./order-payment-readback.ts");
+  const { parseCustomerOrderPaymentReadback } = await import("./order-payment-readback.ts");
+  const { readCurrentCustomerOrderPaymentAllocation } = await import("./wallet-read.ts");
   const checkoutId = "checkout-0001";
   for (const [actorId, admitted] of [
     ["a".repeat(127), true], ["a".repeat(128), true], ["a".repeat(129), false],
@@ -230,7 +232,7 @@ test("funding accumulation rejects forged continuation boundaries and repeated k
 test("wallet balance and history require the verified actor before dispatch and reject foreign owner results", async () => {
   const { createServer } = await import("node:http");
   const { once } = await import("node:events");
-  const { readCurrentCustomerWallet } = await import("./wallet-balance.ts");
+  const { readCurrentCustomerWallet } = await import("./wallet-read.ts");
   const token = Buffer.alloc(32, 9).toString("base64url");
   const balance = actorId => ({ actorId, currency: "YER", balanceYer: "12", availableYer: "12" });
   const history = actorId => ({ ...page([]), actorId });

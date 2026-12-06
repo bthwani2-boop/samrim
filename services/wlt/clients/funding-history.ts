@@ -3,8 +3,6 @@ import { isIdentityActorId } from "@bthwani/identity";
 import { WltReadError } from "./errors.ts";
 import { fundingIdValid, int64YerValid, postgresFinancialInstant } from "./financial-domain.ts";
 import { decodeFundingHistoryCursor, encodeFundingHistoryCursor, type FundingKey, fundingKey } from "./funding-cursor.ts";
-import { wltOperations } from "./generated/wlt-operations.ts";
-import { readOwner } from "./transport.ts";
 export interface FundingTransaction {
   fundingId: string;
   amountYer: string;
@@ -162,28 +160,4 @@ export function reconcileFundingHistory(previous: FundingHistory, incoming: Fund
       return known !== undefined && sameFact(known, item);
     });
   return { history: retained ? prior : next, retained };
-}
-
-async function readFundingHistory(
-  operation: typeof wltOperations.listCurrentCustomerWalletTransactions | typeof wltOperations.listCurrentCaptainPersonalFundingTransactions,
-  origin: string, bearer: string, expectedActorId: string, signal: AbortSignal, cursor?: string,
-): Promise<FundingHistory> {
-  if (!isIdentityActorId(expectedActorId)) throw new WltReadError(400);
-  const boundary = cursor === undefined ? null : decodeFundingHistoryCursor(cursor, 400);
-  const value = await readOwner(origin, bearer, operation.method, operation.path, signal, cursor);
-  const history = parsePage(value, boundary);
-  if (history.actorId !== expectedActorId) throw new WltReadError(502);
-  return history;
-}
-
-export function readCurrentCustomerWalletTransactions(
-  origin: string, bearer: string, expectedActorId: string, signal: AbortSignal, cursor?: string,
-): Promise<FundingHistory> {
-  return readFundingHistory(wltOperations.listCurrentCustomerWalletTransactions, origin, bearer, expectedActorId, signal, cursor);
-}
-
-export function readCurrentCaptainPersonalFundingTransactions(
-  origin: string, bearer: string, expectedActorId: string, signal: AbortSignal, cursor?: string,
-): Promise<FundingHistory> {
-  return readFundingHistory(wltOperations.listCurrentCaptainPersonalFundingTransactions, origin, bearer, expectedActorId, signal, cursor);
 }

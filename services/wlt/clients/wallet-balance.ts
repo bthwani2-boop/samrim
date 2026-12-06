@@ -2,8 +2,6 @@ import { captureJsonRecord } from "@bthwani/http-json";
 import { isIdentityActorId } from "@bthwani/identity";
 import { WltReadError } from "./errors.ts";
 import { aggregateYerValid } from "./financial-domain.ts";
-import { wltOperations } from "./generated/wlt-operations.ts";
-import { readOwner } from "./transport.ts";
 export interface CustomerWalletBalance {
   actorId: string;
   currency: "YER";
@@ -33,24 +31,4 @@ export function parseCaptainPersonalFundingBalance(value: unknown): CaptainPerso
   if (!isIdentityActorId(actorId) || currency !== "YER" ||
       !aggregateYerValid(postedPersonalFundingYer)) throw new WltReadError(502);
   return { actorId, currency, postedPersonalFundingYer };
-}
-
-export async function readCurrentCaptainPersonalFunding(
-  origin: string, bearer: string, expectedActorId: string, signal: AbortSignal,
-): Promise<CaptainPersonalFundingBalance> {
-  if (!isIdentityActorId(expectedActorId)) throw new WltReadError(400);
-  const operation = wltOperations.getCurrentCaptainPersonalFundingBalance;
-  const balance = parseCaptainPersonalFundingBalance(await readOwner(origin, bearer, operation.method, operation.path, signal));
-  if (balance.actorId !== expectedActorId) throw new WltReadError(502);
-  return balance;
-}
-
-export async function readCurrentCustomerWallet(
-  origin: string, bearer: string, expectedActorId: string, signal: AbortSignal,
-): Promise<CustomerWalletBalance> {
-  if (!isIdentityActorId(expectedActorId)) throw new WltReadError(400);
-  const operation = wltOperations.getCurrentCustomerWalletBalance;
-  const balance = parseCustomerWalletBalance(await readOwner(origin, bearer, operation.method, operation.path, signal));
-  if (balance.actorId !== expectedActorId) throw new WltReadError(502);
-  return balance;
 }

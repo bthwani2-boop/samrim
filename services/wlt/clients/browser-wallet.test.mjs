@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createBrowserWallet } from "./browser-wallet.ts";
 import { createBrowserFinanceAgreement, createBrowserMerchantAgreement } from "./isolated-agreement-command.ts";
 import { readBrowserOwner } from "./transport.ts";
+import { createBrowserWallet } from "./wallet-read.ts";
 
 const identity = "http://identity.bthwani.localhost:3211";
 const wallet = "http://wlt.bthwani.localhost:3213";
@@ -155,4 +155,76 @@ test("browser financial access retires its original operation after grant admiss
   }), { name: "AbortError" });
   assert.equal(grants, 1);
   assert.equal(reached, 1);
+});
+
+test("Native and Web wallet reads share the five exact actor and resource-bound operation projections", async t => {
+  for (const role of ["customer", "captain"]) {
+    await t.test(role, async t => {
+      const sdk = await import("./wallet-read.ts");
+      const old = Object.getOwnPropertyDescriptor(globalThis, "location");
+      Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: "http://" + role + ".bthwani.localhost:" + (role === "customer" ? "8081" : "8083") } });
+      t.after(() => old ? Object.defineProperty(globalThis, "location", old) : Reflect.deleteProperty(globalThis, "location"));
+      const session = { actorId, role, familyId, sessionExpiresAt: new Date(Date.now() + 60000).toISOString() };
+      const browser = createBrowserWallet(identity, wallet, session);
+      const host = "http://127.0.0.1:3213";
+      const path = role === "customer" ? "/v1/wallets/me" : "/v1/captains/me/personal-funding";
+      const cursor = Buffer.from("2026-11-20T00:00:00.123456Z|funding-boundary").toString("base64url");
+      const history = { actorId, currency: "YER", items: [{ fundingId: "funding-older", amountYer: "9007199254740993", postedAt: "2026-11-20T00:00:00.123455Z" }], hasMore: false, nextCursor: null };
+      const balance = role === "customer"
+        ? { actorId, currency: "YER", balanceYer: "9007199254740993", availableYer: "9007199254740992" }
+        : { actorId, currency: "YER", postedPersonalFundingYer: "9007199254740993" };
+      const cases = [
+        { operation: role === "customer" ? "getCurrentCustomerWalletBalance" : "getCurrentCaptainPersonalFundingBalance", path, value: balance,
+          local: () => (role === "customer" ? sdk.readCurrentCustomerWallet : sdk.readCurrentCaptainPersonalFunding)(host,native,actorId,signal()),
+          web: () => role === "customer" ? browser.customerBalance(signal()) : browser.captainFunding(signal()) },
+        { operation: role === "customer" ? "listCurrentCustomerWalletTransactions" : "listCurrentCaptainPersonalFundingTransactions", path: path + "/transactions?cursor=" + cursor, value: history,
+          local: () => (role === "customer" ? sdk.readCurrentCustomerWalletTransactions : sdk.readCurrentCaptainPersonalFundingTransactions)(host,native,actorId,signal(),cursor),
+          web: () => browser.history(signal(),cursor) },
+      ];
+      if (role === "customer") cases.push({
+        operation: "getCurrentCustomerOrderPaymentAllocation", path: path + "/order-payment-allocations/" + checkoutId,
+        value: { actorId, checkoutId, allocation: { storeId:"store-a",method:"MIXED",totalYer:"9007199254740993",walletYer:"9007199254740992",cashYer:"1",currency:"YER",state:"ALLOCATED" } },
+        local: () => sdk.readCurrentCustomerOrderPaymentAllocation(host,native,actorId,checkoutId,signal()),
+        web: () => browser.customerAllocation(signal(),checkoutId),
+      });
+      let active, value, calls = 0, grants = 0;
+      t.mock.method(globalThis, "fetch", async (raw, init) => {
+        const address = String(raw);
+        if (address === identity + "/v1/browser/sessions/current") {
+          const {familyId:id,...proof}=session;
+          return json({enabled:true,renewalRequired:false,session:proof,familyId:id});
+        }
+        if (address === identity + "/v1/browser/sessions/owner-grant") {
+          grants++;
+          assert.equal(init.headers["X-Bthwani-Owner-Operation"],active.operation);
+          return json({grant,expiresAt:new Date(Date.now()+15000).toISOString()});
+        }
+        const local = address.startsWith(host);
+        assert.equal(address,(local?host:wallet)+active.path);
+        assert.equal(init.headers.Authorization,"Bearer "+(local?native:grant));
+        assert.equal(init.credentials,"omit");
+        calls++;
+        return json(value);
+      });
+      for (const item of cases) {
+        active=item;
+        value=item.value;
+        assert.deepEqual(await item.local(),item.value);
+        assert.deepEqual((await item.web()).value,item.value);
+        for (const invalid of [{...item.value,actorId:"foreign-actor"}, {...item.value,extra:true}]) {
+          value=invalid;
+          await assert.rejects(item.local(),{status:502});
+          await assert.rejects(item.web(),{status:502});
+        }
+      }
+      assert.equal(calls,cases.length*6);
+      assert.equal(grants,cases.length*3);
+      const localHistory = role === "customer" ? sdk.readCurrentCustomerWalletTransactions : sdk.readCurrentCaptainPersonalFundingTransactions;
+      await assert.rejects(localHistory(host,native," invalid actor",signal()),{status:400});
+      await assert.rejects(localHistory(host,native,actorId,signal(),"bad"),{status:400});
+      assert.throws(()=>browser.history(signal(),"bad"),{status:400});
+      assert.equal(calls,cases.length*6);
+      assert.equal(grants,cases.length*3);
+    });
+  }
 });
