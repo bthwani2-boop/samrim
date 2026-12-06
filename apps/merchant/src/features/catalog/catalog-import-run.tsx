@@ -6,7 +6,7 @@ import { withMerchantCommandJournal } from "../mutation-recovery/command-journal
 import { merchantCommandStorage } from "../mutation-recovery/command-storage";
 import { type ImportAttempt, parseImportAttempt } from "./catalog-command-recovery";
 import { buildImportManifest, type previewCatalogCsv } from "./catalog-import-data";
-import { requestCatalogImport } from "./catalog-import-transport";
+import { requestCatalogImport } from "./catalog-transport";
 import type { CatalogVisit } from "./catalog-visit";
 
 type Rows=ReturnType<typeof previewCatalogCsv>;

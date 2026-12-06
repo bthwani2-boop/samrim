@@ -128,7 +128,10 @@ test("public sharing uses the exact configured browser DSH for anonymous and own
 test("Merchant feature consumers call the original SDK, not a combined application owner facade", async () => {
   const { readFile, access } = await import("node:fs/promises");
   await assert.rejects(access(new URL("./merchant-owner-web.ts", import.meta.url)), { code: "ENOENT" });
-  const consumers = {"../catalog/catalog-transport.ts":"createBrowserMerchantCatalog","../catalog/catalog-import-transport.ts":"createBrowserMerchantCatalogImport","../employees/employee-transport.ts":"createBrowserEmployees","../stores/store-profile-transport.ts":"createBrowserMerchantStoreProfile","../stores/store-availability-transport.ts":"createBrowserStoreAvailability","../onboarding/store-registration-transport.ts":"createBrowserMerchantRegistration","../finance/commercial-agreement-transport.ts":"createBrowserMerchantAgreement"};
+  const consumers = {"../employees/employee-transport.ts":"createBrowserEmployees","../stores/store-profile-transport.ts":"createBrowserMerchantStoreProfile","../stores/store-availability-transport.ts":"createBrowserStoreAvailability","../onboarding/store-registration-transport.ts":"createBrowserMerchantRegistration","../finance/commercial-agreement-transport.ts":"createBrowserMerchantAgreement"};
+  const catalog = await readFile(new URL("../catalog/catalog-transport.ts",import.meta.url),"utf8");
+  for (const factory of ["createBrowserMerchantCatalog","createBrowserMerchantCatalogImport"]) assert.match(catalog,new RegExp("executeCatalogOperation\\([^;]+, "+factory+","));
+  assert.doesNotMatch(catalog,/merchant-owner-web|directMerchantCatalog/);
   for (const [file,sdk] of Object.entries(consumers)) {
     const source = await readFile(new URL(file,import.meta.url),"utf8");
     assert.ok(source.includes(sdk+"("),file);
@@ -190,4 +193,15 @@ test("Merchant defaults and explicit empty/alternate browser origins retain the 
   } finally {
     for (const [key, value] of original) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
   }
+});
+
+test("catalog and import select the same original transport boundary", async () => {
+  const {readFile,access}=await import("node:fs/promises");
+  const source=await readFile(new URL("../catalog/catalog-transport.ts",import.meta.url),"utf8");
+  assert.equal([...source.matchAll(/Platform\.OS\s*[!=]==?\s*"web"/g)].length,1);
+  assert.equal([...source.matchAll(/withNativeMerchantSession\(/g)].length,1);
+  assert.equal([...source.matchAll(/requireMerchantBrowserSession\(/g)].length,1);
+  assert.match(source,/export async function requestCatalogImport\(/);
+  assert.match(source,/createBrowserMerchantCatalogImport/);
+  await assert.rejects(access(new URL("../catalog/catalog-import-transport.ts",import.meta.url)),{code:"ENOENT"});
 });
