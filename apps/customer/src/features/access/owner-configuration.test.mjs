@@ -1,50 +1,74 @@
 import assert from "node:assert/strict";
-import { registerHooks } from "node:module";
 import { test } from "node:test";
+import { resolveCustomerOwnerConfiguration } from "./owner-configuration-values.ts";
 
-test("Customer public discovery uses the DSH browser setting only on Web", async () => {
-  const keys = ["EXPO_PUBLIC_DSH_API_URL", "EXPO_PUBLIC_BTHWANI_BROWSER_DSH_ORIGIN"];
-  const previous = keys.map(key => [key, process.env[key]]);
-  const oldDev = Object.getOwnPropertyDescriptor(globalThis, "__DEV__");
-  let platform = "web";
-  const hooks = registerHooks({
-    resolve(specifier, context, nextResolve) {
-      if (specifier === "react-native") {
-        return { url: "data:text/javascript,export const Platform=" + encodeURIComponent(JSON.stringify({ OS: platform })), shortCircuit: true };
-      }
-      if (specifier === "expo-device") {
-        return { url: "data:text/javascript,export const isDevice=true", shortCircuit: true };
-      }
-      return nextResolve(specifier, context);
-    },
-  });
-  Object.defineProperty(globalThis, "__DEV__", { value: true, configurable: true });
-  try {
-    for (const [index, [os, browser, native, expected]] of [
-      ["web", undefined, "http://127.0.0.1:3212", "http://dsh.bthwani.localhost:3212"],
-      ["web", "http://dsh.bthwani.localhost:4212", "http://127.0.0.1:3212", "http://dsh.bthwani.localhost:4212"],
-      ["web", "", "http://127.0.0.1:3212", ""],
-      ["android", "http://dsh.bthwani.localhost:3212", "http://127.0.0.1:3212", "http://127.0.0.1:3212"],
-      ["android", "http://dsh.bthwani.localhost:3212", "https://public.example", "https://public.example"],
-      ["android", "http://dsh.bthwani.localhost:3212", undefined, ""],
-    ].entries()) {
-      platform = os;
-      for (const [key, value] of [[keys[0], native], [keys[1], browser]]) {
-        if (value === undefined) delete process.env[key];
-        else process.env[key] = value;
-      }
-      const url = new URL("./owner-configuration.ts", import.meta.url);
-      url.searchParams.set("scenario", String(index));
-      const { customerOwnerConfiguration } = await import(url.href);
-      assert.equal(customerOwnerConfiguration.publicDshOrigin, expected, os + " " + index);
-    }
-  } finally {
-    hooks.deregister();
-    if (oldDev) Object.defineProperty(globalThis, "__DEV__", oldDev);
-    else Reflect.deleteProperty(globalThis, "__DEV__");
-    for (const [key, value] of previous) {
-      if (value === undefined) delete process.env[key];
-      else process.env[key] = value;
+const native = Object.freeze({
+  platform: "android",
+  isDevice: true,
+  development: true,
+  identity: "http://127.0.0.1:3211",
+  dsh: "http://127.0.0.1:3212",
+  wlt: "http://127.0.0.1:3213",
+});
+const browser = "http://dsh.bthwani.localhost:3212";
+
+test("Customer public discovery uses the DSH browser setting only on Web", () => {
+  for (const [platform, browserDsh, publicDsh, expected] of [
+    ["web", undefined, native.dsh, browser],
+    ["web", "http://dsh.bthwani.localhost:4212", native.dsh, "http://dsh.bthwani.localhost:4212"],
+    ["web", "", native.dsh, ""],
+    ["android", browser, native.dsh, native.dsh],
+    ["android", browser, "https://public.example", "https://public.example"],
+    ["android", browser, undefined, ""],
+  ]) {
+    const config = resolveCustomerOwnerConfiguration({ ...native, platform, browserDsh, publicDsh });
+    assert.equal(config.publicDshOrigin, expected);
+    if (platform === "web") {
+      assert.equal(config.nativeDshOrigin, null);
+      assert.equal(config.nativeWltOrigin, null);
     }
   }
+});
+
+test("native credential destinations retain the original SDK topology admission", () => {
+  for (const isDevice of [true, false, undefined, null]) {
+    const config = resolveCustomerOwnerConfiguration({ ...native, isDevice, browserDsh: browser });
+    assert.equal(config.nativeIdentityOrigin, native.identity);
+    assert.equal(config.nativeDshOrigin, native.dsh);
+    assert.equal(config.nativeWltOrigin, native.wlt);
+    assert.equal(config.publicDshOrigin, "");
+    assert.ok(Object.isFrozen(config));
+  }
+  for (const input of [
+    { ...native, development: false },
+    { ...native, platform: "ios" },
+    { ...native, platform: "web" },
+    { ...native, identity: undefined },
+    { ...native, identity: "https://foreign.example" },
+    { ...native, identity: "http://127.0.0.1:3214" },
+    { ...native, dsh: native.wlt, wlt: native.dsh },
+    { ...native, dsh: browser, wlt: "https://foreign.example" },
+  ]) {
+    const config = resolveCustomerOwnerConfiguration(input);
+    assert.equal(config.nativeDshOrigin, null);
+    assert.equal(config.nativeWltOrigin, null);
+  }
+  const emulator = { ...native, identity: "http://10.0.2.2:3211", dsh: "http://10.0.2.2:3212", wlt: "http://10.0.2.2:3213" };
+  for (const isDevice of [true, undefined, null, false]) {
+    const config = resolveCustomerOwnerConfiguration({ ...emulator, isDevice });
+    assert.equal(config.nativeDshOrigin, isDevice === false ? emulator.dsh : null);
+    assert.equal(config.nativeWltOrigin, isDevice === false ? emulator.wlt : null);
+  }
+});
+
+test("public configuration retains explicit empty settings and independent link destination", () => {
+  const defaultConfig = resolveCustomerOwnerConfiguration(native);
+  assert.equal(defaultConfig.initialCity, "sanaa");
+  assert.equal(defaultConfig.customerWebOrigin, undefined);
+  const configured = resolveCustomerOwnerConfiguration({ ...native, initialCity: "aden", customerWebOrigin: "https://customer.example", publicDsh: "" });
+  assert.equal(configured.initialCity, "aden");
+  assert.equal(configured.customerWebOrigin, "https://customer.example");
+  assert.equal(configured.publicDshOrigin, "");
+  assert.equal(configured.nativeDshOrigin, native.dsh);
+  assert.equal(resolveCustomerOwnerConfiguration({ ...native, initialCity: "" }).initialCity, "");
 });
