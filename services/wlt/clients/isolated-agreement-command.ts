@@ -182,10 +182,6 @@ function confirmReceipt<T extends Omit<AgreementReceipt, "state">>(value: unknow
   return Object.freeze({ ...expected, state: receipt.state });
 }
 
-export function confirmMerchantAgreementDecision(value: unknown, storeId: string, command: AgreementDecisionInput<MerchantDecision>): AgreementDecisionReceipt {
-  const { operationId, proposalOperationId, version } = command;
-  return confirmReceipt(value, { storeId, operationId, proposalOperationId, version });
-}
 
 async function recordDecision<D extends Decision>(
   operation: DecisionOperation, choices: readonly D[], origin: string,
