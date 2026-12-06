@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { DshPublicError } from "@bthwani/dsh";
+import { DshPublicError, isDshOperationId } from "@bthwani/dsh";
 import { listCheckoutIntents, readCheckoutIntent, recordCheckoutIntent } from "./checkout-intent-transport.web.ts";
 import { createCheckoutIntentTransport, intentFailure } from "./checkout-intent-transport-core.ts";
 
@@ -312,5 +312,17 @@ test("stale intent directory and exact operations do not renew a replacement fam
     calls.length = 0;
     assert.deepEqual(await read(), { kind: "signed-out" });
     assert.deepEqual(calls, [[identity + "current", "GET"]]);
+  }
+});
+
+test("intent record, read and pagination admit the exact owner operation identity domain", async () => {
+  const values = ["a".repeat(7), "a".repeat(8), "A._-1234", "a".repeat(128), "a".repeat(129), "valid-id\n", "a/bcdefg", "عمليات-1234", null, {}];
+  for (const value of values) {
+    let calls = 0;
+    const transport = createCheckoutIntentTransport(async () => { calls++; return { kind: "unavailable" }; });
+    await transport.recordCheckoutIntent(actor, store, value, input, signal());
+    await transport.readCheckoutIntent(actor, store, value, signal());
+    await transport.listCheckoutIntents(actor, store, value, signal());
+    assert.equal(calls, isDshOperationId(value) ? 3 : 0, String(value));
   }
 });

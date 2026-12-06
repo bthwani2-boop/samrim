@@ -1,4 +1,4 @@
-import { type CustomerCheckoutIntentPage, type CustomerCheckoutIntentReceipt, type CustomerCheckoutReviewInput, captureCustomerCheckoutReviewInput, DshPublicError, isPublicId, parseCustomerCheckoutIntentPage, parseCustomerCheckoutIntentReceipt } from "@bthwani/dsh";
+import { type CustomerCheckoutIntentPage, type CustomerCheckoutIntentReceipt, type CustomerCheckoutReviewInput, captureCustomerCheckoutReviewInput, DshPublicError, isDshOperationId, isPublicId, parseCustomerCheckoutIntentPage, parseCustomerCheckoutIntentReceipt } from "@bthwani/dsh";
 import { isIdentityActorId } from "@bthwani/identity";
 import { type CheckoutReviewConflict, checkoutReviewFailure } from "./checkout-review-read.ts";
 
@@ -34,10 +34,8 @@ export function intentFailure(error: unknown): IntentOutcome {
 export function createCheckoutIntentTransport(exchange: Exchange) {
   async function execute(actor: string, store: string, operation: string,
         input: CustomerCheckoutReviewInput | undefined, caller: AbortSignal, directory?: Directory, familyId?: string): Promise<CheckoutIntentState | CheckoutIntentDirectoryState> {
-    const valid = (value: unknown): value is string => typeof value === "string" &&
-      value.length >= 8 && value.length <= 128 && !/[^A-Za-z0-9._-]/.test(value);
     if (caller.aborted || !isIdentityActorId(actor) || !isPublicId(store) ||
-      (directory ? directory.after !== undefined && !valid(directory.after) : !valid(operation))) return { kind: "unavailable" };
+      (directory ? directory.after !== undefined && !isDshOperationId(directory.after) : !isDshOperationId(operation))) return { kind: "unavailable" };
     const submitted = captureCustomerCheckoutReviewInput(input);
     if (input !== undefined && submitted === undefined) return { kind: "unavailable" };
     const cutoff = performance.now() + 12000;

@@ -1,9 +1,5 @@
-import { type CheckoutCompositionChild, type CustomerCheckoutComposition, captureCheckoutCompositionChildren, DshPublicError, parseCustomerCheckoutComposition } from "@bthwani/dsh";
+import { type CheckoutCompositionChild, type CustomerCheckoutComposition, captureCheckoutCompositionChildren, DshPublicError, isDshOperationId, parseCustomerCheckoutComposition } from "@bthwani/dsh";
 import { isIdentityActorId } from "@bthwani/identity";
-
-function compositionOperation(value: unknown): value is string {
-  return typeof value === "string" && value.length >= 8 && value.length <= 128 && !/[^A-Za-z0-9._-]/.test(value);
-}
 
 type Outcome = { kind: "recorded"; receipt: CustomerCheckoutComposition } | { kind: "not-found" | "conflict" | "unavailable" };
 export type CompositionResult = { kind: "recorded"; receipt: CustomerCheckoutComposition; expiresAt: number } |
@@ -23,7 +19,7 @@ export function compositionOwnerFailure(error: unknown): Outcome {
 export function createCompositionExchange(exchange: Exchange) {
   return async function run(actor: string, operation: string, selected: readonly CheckoutCompositionChild[] | undefined,
     caller: AbortSignal, familyId?: string): Promise<CompositionResult> {
-    if (caller.aborted || !isIdentityActorId(actor) || !compositionOperation(operation)) return { kind: "unavailable" };
+    if (caller.aborted || !isIdentityActorId(actor) || !isDshOperationId(operation)) return { kind: "unavailable" };
     const children = captureCheckoutCompositionChildren(selected);
     if (selected !== undefined && children === undefined) return { kind: "unavailable" };
     const cutoff = performance.now() + 12_000;

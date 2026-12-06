@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { isDshOperationId } from "@bthwani/dsh";
 import { test } from "node:test";
 import { createCompositionExchange } from "./checkout-composition-core.ts";
 import { exchangeCheckoutComposition } from "./checkout-composition-exchange.web.ts";
@@ -320,4 +321,15 @@ test("composition recovery carries the same family through readback and original
   assert.deepEqual(await recover(actor, selected, signal, family), { kind: "unknown" });
   assert.deepEqual(calls, [[original, selected, family], [original, undefined, family], [original, selected, family]]);
   assert.equal(JSON.parse([...records.values()][0]).operationId, original);
+});
+
+test("composition record and read admit the exact owner operation identity domain", async () => {
+  const values = ["a".repeat(7), "a".repeat(8), "A._-1234", "a".repeat(128), "a".repeat(129), "valid-id\n", "a/bcdefg", "عمليات-1234", null, {}];
+  for (const value of values) {
+    let calls = 0;
+    const exchange = createCompositionExchange(async () => { calls++; return { kind: "unavailable" }; });
+    await exchange(actor, value, selected, new AbortController().signal);
+    await exchange(actor, value, undefined, new AbortController().signal);
+    assert.equal(calls, isDshOperationId(value) ? 2 : 0, String(value));
+  }
 });
