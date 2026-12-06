@@ -1,8 +1,8 @@
-import { isIdentityActorId } from "@bthwani/identity";
+import { type BrowserIdentitySession, isIdentityActorId } from "@bthwani/identity";
 import { DshPublicError, isPublicId, utf8Within } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { exactOwnerKeys, ownerList, ownerRecord } from "./owner-data.ts";
-import { privateOwnerRequest } from "./private-owner-request.ts";
+import { createBrowserDshAccess, privateOwnerRequest } from "./private-owner-request.ts";
 
 export type MerchantCatalogImportRow = Readonly<{ row: number; name: string; priceYer: string; stockUnits: string; offerId?: string; expectedVersion?: number; sourceIssue?: "INVALID_ROW" }>;
 export type MerchantCatalogImportChange = Readonly<{ sourceSha256: string; rows: readonly MerchantCatalogImportRow[] }>;
@@ -151,4 +151,14 @@ export async function merchantCatalogImport(origin: string, actorId: string, sto
   const operation = method === "GET" ? dshOperations.readMerchantCatalogImport : method === "PUT" ? dshOperations.startMerchantCatalogImport : dshOperations.advanceMerchantCatalogImport;
   const path = operation.path.replace("{storeID}", storeId).replace("{runID}", runId) + (method === "GET" && offset ? "?offset=" + offset : "");
   return prepared.acceptResult(await privateOwnerRequest(origin, path, bearer, method, prepared.change, signal));
+}
+
+export function createBrowserMerchantCatalogImport(identityOrigin: string,origin: string,session: BrowserIdentitySession) {
+  const execute=createBrowserDshAccess(identityOrigin,origin,session,"merchant");
+  return (storeId: string,runId: string,method: ImportMethod,signal: AbortSignal,change?: MerchantCatalogImportChange,offset=0)=>{
+    const prepared=prepareMerchantCatalogImport(session.actorId,storeId,runId,method,change,offset);
+    const id=method==="GET"?"readMerchantCatalogImport":method==="PUT"?"startMerchantCatalogImport":"advanceMerchantCatalogImport";
+    const path=dshOperations[id].path.replace("{storeID}",storeId).replace("{runID}",runId)+(method==="GET"&&offset?"?offset="+offset:"");
+    return execute(signal,id,path,prepared.change,prepared.acceptResult);
+  };
 }

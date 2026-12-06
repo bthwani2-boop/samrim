@@ -2,6 +2,7 @@ package storeavailability
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"encoding/json"
 	"net/http"
@@ -10,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/browseraccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/testfixture"
 )
 
@@ -152,9 +154,15 @@ func TestHTTPStoreOwnerOutageIsRecoverableWithoutDisclosure(t *testing.T) {
 	}
 	body := `{"operationId":"merchant-0001","expectedVersion":1,"weekly":[{"weekday":1,"opens":600,"closes":1200}],"preparationMinutes":25,"reason":"Schedule update"}`
 	for _, method := range []string{http.MethodGet, http.MethodPatch} {
-		req := httptest.NewRequest(method, "/v1/stores/store-one/availability", strings.NewReader(body))
+		payload := ""
+		if method == http.MethodPatch {
+			payload = body
+		}
+		req := httptest.NewRequest(method, "/v1/stores/store-one/availability", strings.NewReader(payload))
 		req.Header.Set("Authorization", "Bearer "+testfixture.Bearer("valid-token"))
-		req.Header.Set("Content-Type", "application/json")
+		if method == http.MethodPatch {
+			req.Header.Set("Content-Type", "application/json")
+		}
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, req)
 		if response.Code != http.StatusServiceUnavailable || !bytes.Contains(response.Body.Bytes(), []byte(`"code":"STORE_OWNER_UNAVAILABLE"`)) {
@@ -377,5 +385,65 @@ func TestHTTPNewPauseRejectsPrecisionLostBeforeGoParsing(t *testing.T) {
 	}
 	if count != 2 {
 		t.Fatalf("writes=%d want=2", count)
+	}
+}
+
+type availabilityBrowserIdentity struct {
+	fakeIdentity
+	operation string
+	calls     int
+	revokeAt  int
+}
+
+func (i *availabilityBrowserIdentity) ResolveBrowserOwnerGrant(_ context.Context, token, operation string) (VerifiedActor, error) {
+	i.calls++
+	if token != strings.Repeat("A", 91) || operation != i.operation || i.calls == i.revokeAt {
+		return VerifiedActor{}, ErrUnauthorized
+	}
+	return i.actor, nil
+}
+
+func TestAvailabilityBrowserGrantAdmissionAndSettlement(t *testing.T) {
+	const origin = "http://merchant.bthwani.localhost:8082"
+	const path = "/v1/stores/store-one/availability"
+	const body = `{"operationId":"merchant-0001","expectedVersion":1,"weekly":[{"weekday":1,"opens":600,"closes":1200}],"preparationMinutes":25,"reason":"Schedule update"}`
+	for _, tc := range []struct {
+		name, method, operation, requestOrigin, payload, token string
+		role                                                   ActorRole
+		revokeAt, want, calls, writes                          int
+		denied                                                 bool
+	}{
+		{"read", "GET", "getStoreOperationalAvailability", origin, "", strings.Repeat("A", 91), MerchantRole, 0, 200, 2, 0, false},
+		{"write", "PATCH", "updateStoreOperationalAvailability", origin, body, strings.Repeat("A", 91), MerchantRole, 0, 200, 3, 1, false},
+		{"wrong grant", "PATCH", "getStoreOperationalAvailability", origin, body, strings.Repeat("A", 91), MerchantRole, 0, 401, 1, 0, false},
+		{"revoked read", "GET", "getStoreOperationalAvailability", origin, "", strings.Repeat("A", 91), MerchantRole, 2, 401, 2, 0, false},
+		{"revoked before write", "PATCH", "updateStoreOperationalAvailability", origin, body, strings.Repeat("A", 91), MerchantRole, 2, 401, 2, 0, false},
+		{"revoked after write", "PATCH", "updateStoreOperationalAvailability", origin, body, strings.Repeat("A", 91), MerchantRole, 3, 503, 3, 1, false},
+		{"foreign store", "PATCH", "updateStoreOperationalAvailability", origin, body, strings.Repeat("A", 91), MerchantRole, 0, 403, 1, 0, true},
+		{"operator cannot use merchant grant", "GET", "getStoreOperationalAvailability", origin, "", strings.Repeat("A", 91), OperatorRole, 0, 403, 1, 0, false},
+		{"foreign origin", "GET", "getStoreOperationalAvailability", "http://foreign.invalid", "", strings.Repeat("A", 91), MerchantRole, 0, 403, 0, 0, false},
+		{"native bearer in browser", "GET", "getStoreOperationalAvailability", origin, "", testfixture.Bearer("native"), MerchantRole, 0, 403, 0, 0, false},
+		{"GET with body", "GET", "getStoreOperationalAvailability", origin, body, strings.Repeat("A", 91), MerchantRole, 0, 400, 0, 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			count := 0
+			identity := &availabilityBrowserIdentity{fakeIdentity: fakeIdentity{actor: VerifiedActor{Subject: "merchant-a", Role: tc.role}}, operation: tc.operation, revokeAt: tc.revokeAt}
+			service, _ := NewService(identity, fakeGrant{denied: tc.denied}, fakePolicy{}, fakeRepo{&count})
+			handler, _ := NewHandler(service)
+			req := httptest.NewRequest(tc.method, path, strings.NewReader(tc.payload))
+			req.Header.Set("Origin", tc.requestOrigin)
+			req.Header.Set("Authorization", "Bearer "+tc.token)
+			if tc.payload != "" {
+				req.Header.Set("Content-Type", "application/json")
+			}
+			rec := httptest.NewRecorder()
+			browseraccess.Private(handler, map[string]bool{origin: true}).ServeHTTP(rec, req)
+			if rec.Code != tc.want || identity.calls != tc.calls || count != tc.writes {
+				t.Fatalf("status=%d calls=%d writes=%d body=%s", rec.Code, identity.calls, count, rec.Body.String())
+			}
+			if tc.revokeAt == 3 && !strings.Contains(rec.Body.String(), "OPERATION_RESULT_UNKNOWN") {
+				t.Fatal("lost acknowledgement must stay unknown")
+			}
+		})
 	}
 }

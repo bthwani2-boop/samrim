@@ -1,10 +1,10 @@
-import { isIdentityActorId } from "@bthwani/identity";
+import { type BrowserIdentitySession, isIdentityActorId } from "@bthwani/identity";
 /** Private DSH catalog projection. A Merchant role is not a Store grant. */
 import { DshPublicError, isPublicId } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { catalogText } from "./operator-catalog-admission.ts";
 import { exactOwnerKeys, ownerList, ownerRecord } from "./owner-data.ts";
-import { privateOwnerRequest } from "./private-owner-request.ts";
+import { createBrowserDshAccess, privateOwnerRequest } from "./private-owner-request.ts";
 
 export type MerchantCatalogOffer = Readonly<{
   id: string;
@@ -511,4 +511,53 @@ export async function attachMerchantSharedVariant(origin: string, storeId: strin
   const path = dshOperations.attachCurrentMerchantSharedVariant.path.replace("{storeID}", storeId);
   const body = await privateOwnerRequest(origin, path, bearer, "POST", command, signal, [200, 201]);
   return parseMerchantSharedOfferResult(body, storeId, command);
+}
+
+export function createBrowserMerchantCatalog(identityOrigin: string, origin: string, session: BrowserIdentitySession) {
+  const actorId = session.actorId;
+  const execute = createBrowserDshAccess(identityOrigin, origin, session, "merchant");
+  function storePath(operation: keyof typeof dshOperations, storeId: string) {
+    if (!isPublicId(storeId)) throw new DshPublicError(400,"INVALID_REQUEST");
+    return dshOperations[operation].path.replace("{storeID}",storeId);
+  }
+  function offerPath(operation: keyof typeof dshOperations, storeId: string, offerId: string) {
+    if (!isPublicId(offerId)) throw new DshPublicError(400,"INVALID_REQUEST");
+    return storePath(operation,storeId).replace("{offerID}",offerId);
+  }
+  return {
+    list(storeId: string, signal: AbortSignal, options: CatalogRequestOptions = {}) {
+      const id = "listCurrentMerchantStoreCatalog", captured = prepareMerchantCatalogPage(actorId,storeId,options);
+      return execute(signal,id,catalogPagePath(dshOperations[id].path,storeId,captured),undefined,
+        value=>parseMerchantCatalogPage(value,actorId,storeId,captured),catalogPageByteLimit);
+    },
+    shared(storeId: string, signal: AbortSignal, options: SharedCatalogOptions = {}) {
+      const id = "listCurrentMerchantSharedVariants", captured = prepareMerchantSharedCatalogPage(actorId,storeId,options);
+      return execute(signal,id,catalogPagePath(dshOperations[id].path,storeId,captured),undefined,
+        value=>parseMerchantSharedCatalogPage(value,actorId,storeId,captured),catalogPageByteLimit);
+    },
+    create(storeId: string, change: MerchantCatalogDraftChange, signal: AbortSignal) {
+      const id = "createCurrentMerchantCatalogDraft", command=prepareMerchantCatalogDraft(change);
+      return execute(signal,id,storePath(id,storeId),command,value=>parseMerchantCatalogDraftResult(value,storeId,command));
+    },
+    attach(storeId: string, change: MerchantSharedOfferChange, signal: AbortSignal) {
+      const id = "attachCurrentMerchantSharedVariant", command=prepareMerchantSharedOffer(change);
+      return execute(signal,id,storePath(id,storeId),command,value=>parseMerchantSharedOfferResult(value,storeId,command));
+    },
+    edit(storeId: string, offerId: string, change: MerchantCatalogDraftEditChange, signal: AbortSignal) {
+      const id = "updateCurrentMerchantCatalogDraft", command=prepareMerchantCatalogDraftEdit(change);
+      return execute(signal,id,offerPath(id,storeId,offerId),command,value=>parseMerchantCatalogDraftEditResult(value,storeId,offerId,command));
+    },
+    inventory(storeId: string, signal: AbortSignal) {
+      const id = "readCurrentMerchantInventorySummary";
+      return execute(signal,id,storePath(id,storeId),undefined,value=>parseMerchantInventorySummary(value,actorId,storeId));
+    },
+    history(storeId: string, offerId: string, signal: AbortSignal, before?: string) {
+      const id="readCurrentMerchantCatalogDraftHistory",limit=20;
+      if (!validHistoryScope(actorId,storeId,offerId,limit,before)) throw new DshPublicError(400,"INVALID_REQUEST");
+      const query=new URLSearchParams({limit:String(limit)});
+      if(before!==undefined)query.set("beforeVersion",before);
+      return execute(signal,id,offerPath(id,storeId,offerId)+"?"+query.toString(),undefined,
+        value=>parseMerchantCatalogDraftHistory(value,actorId,storeId,offerId,limit,before));
+    },
+  };
 }

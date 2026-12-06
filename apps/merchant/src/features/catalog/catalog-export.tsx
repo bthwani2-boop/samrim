@@ -107,7 +107,7 @@ function CatalogExportAction({ visit, actorId, storeId, query, status }: ExportS
     setPhase("collecting");
     setMessage("");
     try {
-      const result = await runCatalogRead(controller, readMerchantCatalogPage, ({ read }) => collectCatalogExport(
+      const result = await runCatalogRead(controller, (...args) => readMerchantCatalogPage(...args, visit.session), ({ read }) => collectCatalogExport(
         actorId, storeId, controller.signal, read,
         mode === "filtered" ? { ...(query ? { query } : {}), ...(status ? { status } : {}) } : {},
         mode === "draft-edit" ? "draft-edit" : "report",

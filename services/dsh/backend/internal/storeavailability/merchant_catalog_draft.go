@@ -16,7 +16,6 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerschema"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 	"github.com/lib/pq"
@@ -78,8 +77,7 @@ func (s *MerchantStoreRegistrar) catalogDraftSnapshot(ctx context.Context, tx *s
 
 // Keep the original actor bound to every confirmation, including replays.
 func (s *MerchantStoreRegistrar) confirmCatalogActor(ctx context.Context, token, expectedActor string) error {
-	current, err := s.actor(ctx, token)
-	if err != nil || current != expectedActor {
+	if err := s.nativeActor(token).confirm(ctx, expectedActor); err != nil {
 		return ErrUnknownResult
 	}
 	return nil
@@ -104,20 +102,26 @@ func (s *MerchantStoreRegistrar) beginCatalogCommand(ctx context.Context, actor,
 
 // Never report success until the original actor is confirmed on both sides
 // of commit. A failed commit or lost confirmation has an unknown outcome.
-func (s *MerchantStoreRegistrar) commitCatalogCommand(ctx context.Context, tx *sql.Tx, token, actor string) error {
-	if err := s.confirmCatalogActor(ctx, token, actor); err != nil {
-		return err
+func (s *MerchantStoreRegistrar) commitCatalogCommand(ctx context.Context, tx *sql.Tx, resolve merchantActorResolver, actor string) error {
+	if err := resolve.confirm(ctx, actor); err != nil {
+		return ErrUnknownResult
 	}
 	if err := tx.Commit(); err != nil {
 		return ErrUnknownResult
 	}
-	return s.confirmCatalogActor(ctx, token, actor)
+	if err := resolve.confirm(ctx, actor); err != nil {
+		return ErrUnknownResult
+	}
+	return nil
 }
 
 func (s *MerchantStoreRegistrar) CreateCatalogDraft(
 	ctx context.Context, token, storeID string, input MerchantCatalogDraftChange,
 ) (MerchantCatalogDraftResult, error) {
-	actorID, err := s.actor(ctx, token)
+	return s.createCatalogDraft(ctx, s.nativeActor(token), storeID, input)
+}
+func (s *MerchantStoreRegistrar) createCatalogDraft(ctx context.Context, resolve merchantActorResolver, storeID string, input MerchantCatalogDraftChange) (MerchantCatalogDraftResult, error) {
+	actorID, err := resolve(ctx)
 	if err != nil {
 		return MerchantCatalogDraftResult{}, err
 	}
@@ -146,7 +150,7 @@ func (s *MerchantStoreRegistrar) CreateCatalogDraft(
 	if err != nil {
 		return MerchantCatalogDraftResult{}, err
 	}
-	if err = s.commitCatalogCommand(ctx, tx, token, actorID); err != nil {
+	if err = s.commitCatalogCommand(ctx, tx, resolve, actorID); err != nil {
 		return MerchantCatalogDraftResult{}, err
 	}
 	return result, nil
@@ -242,11 +246,11 @@ func (s *MerchantStoreRegistrar) createCatalogDraftTx(ctx context.Context, tx *s
 	}, Replay: false}, nil
 }
 
-type catalogCreationCommand func(context.Context, string, string) (MerchantCatalogDraftResult, error)
+type catalogCreationCommand func(context.Context, merchantActorResolver, string) (MerchantCatalogDraftResult, error)
 type catalogCreationDecoder func(http.ResponseWriter, *http.Request) (catalogCreationCommand, error)
 
 func NewMerchantCatalogDraftHandler(registrar *MerchantStoreRegistrar) (http.Handler, error) {
-	return newMerchantCatalogCreationHandler(registrar, func(w http.ResponseWriter, r *http.Request) (catalogCreationCommand, error) {
+	return newMerchantCatalogCreationHandler(registrar, "createCurrentMerchantCatalogDraft", func(w http.ResponseWriter, r *http.Request) (catalogCreationCommand, error) {
 		var wire struct {
 			OperationID string `json:"operationId"`
 			Name        string `json:"name"`
@@ -257,14 +261,14 @@ func NewMerchantCatalogDraftHandler(registrar *MerchantStoreRegistrar) (http.Han
 			return nil, ErrRegistrationInvalid
 		}
 		command := MerchantCatalogDraftChange{OperationID: wire.OperationID, Name: wire.Name, PriceYER: wire.PriceYER, StockUnits: *wire.StockUnits}
-		return func(ctx context.Context, token, store string) (MerchantCatalogDraftResult, error) {
-			return registrar.CreateCatalogDraft(ctx, token, store, command)
+		return func(ctx context.Context, resolve merchantActorResolver, store string) (MerchantCatalogDraftResult, error) {
+			return registrar.createCatalogDraft(ctx, resolve, store, command)
 		}, nil
 	})
 }
 
 func NewMerchantSharedOfferHandler(registrar *MerchantStoreRegistrar) (http.Handler, error) {
-	return newMerchantCatalogCreationHandler(registrar, func(w http.ResponseWriter, r *http.Request) (catalogCreationCommand, error) {
+	return newMerchantCatalogCreationHandler(registrar, "attachCurrentMerchantSharedVariant", func(w http.ResponseWriter, r *http.Request) (catalogCreationCommand, error) {
 		var wire struct {
 			OperationID string `json:"operationId"`
 			VariantID   string `json:"variantId"`
@@ -276,15 +280,15 @@ func NewMerchantSharedOfferHandler(registrar *MerchantStoreRegistrar) (http.Hand
 			return nil, ErrRegistrationInvalid
 		}
 		command := MerchantSharedOfferChange{OperationID: wire.OperationID, VariantID: wire.VariantID, Name: wire.Name, PriceYER: wire.PriceYER, StockUnits: *wire.StockUnits}
-		return func(ctx context.Context, token, store string) (MerchantCatalogDraftResult, error) {
-			return registrar.AttachSharedCatalogVariant(ctx, token, store, command)
+		return func(ctx context.Context, resolve merchantActorResolver, store string) (MerchantCatalogDraftResult, error) {
+			return registrar.attachSharedCatalogVariant(ctx, resolve, store, command)
 		}, nil
 	})
 }
 
 // One HTTP mutation boundary for both creation commands: identical current
 // bearer, origin, bounded decode, deadline, and creation/replay semantics.
-func newMerchantCatalogCreationHandler(registrar *MerchantStoreRegistrar, decode catalogCreationDecoder) (http.Handler, error) {
+func newMerchantCatalogCreationHandler(registrar *MerchantStoreRegistrar, operation string, decode catalogCreationDecoder) (http.Handler, error) {
 	if registrar == nil || registrar.identity == nil || registrar.grants == nil || registrar.grants.db == nil {
 		return nil, ErrStoreOwnerUnavailable
 	}
@@ -301,9 +305,9 @@ func newMerchantCatalogCreationHandler(registrar *MerchantStoreRegistrar, decode
 			writeRegistrationFailure(w, ErrRegistrationInvalid)
 			return
 		}
-		token, ok := identityaccess.Bearer(r.Header)
-		if !ok {
-			writeRegistrationFailure(w, ErrUnauthorized)
+		resolve, err := requestMerchantActor(registrar.identity, r, operation)
+		if err != nil {
+			writeRegistrationFailure(w, err)
 			return
 		}
 		command, err := decode(w, r)
@@ -313,7 +317,7 @@ func newMerchantCatalogCreationHandler(registrar *MerchantStoreRegistrar, decode
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
 		defer cancel()
-		result, err := command(ctx, token, r.PathValue("storeID"))
+		result, err := command(ctx, resolve, r.PathValue("storeID"))
 		switch {
 		case errors.Is(err, ErrSharedVariantUnavailable):
 			writeJSON(w, http.StatusConflict, map[string]string{"code": ErrSharedVariantUnavailable.Error()})

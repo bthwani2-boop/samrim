@@ -1,7 +1,8 @@
-import { changeMerchantStoreProfile, confirmMerchantStoreProfileResult, DshPublicError, getMerchantStoreProfile, isPublicId, type MerchantStoreProfile, type MerchantStoreProfileChange, type MerchantStoreProfileResult, prepareMerchantStoreProfileChange } from "@bthwani/dsh";
+import { changeMerchantStoreProfile, DshPublicError, getMerchantStoreProfile, isPublicId, type MerchantStoreProfile, type MerchantStoreProfileChange, type MerchantStoreProfileResult, prepareMerchantStoreProfileChange } from "@bthwani/dsh";
 import { Platform } from "react-native";
 import { withNativeMerchantSession } from "../access/admission-transport";
-import { readBrowserMerchantPublicLink, readBrowserStoreProfile, requestMerchantOwnerDocument } from "../access/merchant-owner-web.ts";
+import type { MerchantSession } from "../access/entry-access.ts";
+import { directMerchantStoreProfile, readBrowserMerchantPublicLink, readBrowserStoreProfile } from "../access/merchant-owner-web.ts";
 import { verifyMerchantPublicLink } from "./merchant-public-link-proof.ts";
 
 function requireScope(storeId: string, actorId: string) {
@@ -9,7 +10,7 @@ function requireScope(storeId: string, actorId: string) {
 }
 
 export async function readStoreProfile(
-  storeId: string, actorId: string, signal: AbortSignal,
+  storeId: string, actorId: string, signal: AbortSignal, session?: MerchantSession,
 ): Promise<MerchantStoreProfile> {
   requireScope(storeId, actorId);
   signal.throwIfAborted();
@@ -17,17 +18,17 @@ export async function readStoreProfile(
     return withNativeMerchantSession(signal, (bearer, origin) =>
       getMerchantStoreProfile(origin, storeId, actorId, bearer, signal), actorId);
   }
-  return readBrowserStoreProfile(storeId, actorId, signal);
+  return readBrowserStoreProfile(storeId, actorId, signal, session);
 }
 
 export async function readMerchantPublicLink(
-  scope: Parameters<typeof verifyMerchantPublicLink>[0], signal: AbortSignal,
+  scope: Parameters<typeof verifyMerchantPublicLink>[0], signal: AbortSignal, session?: MerchantSession,
 ): Promise<string> {
-  return Platform.OS === "web" ? readBrowserMerchantPublicLink(scope, signal) : verifyMerchantPublicLink(scope, readStoreProfile, signal);
+  return Platform.OS === "web" ? readBrowserMerchantPublicLink(scope, signal, session) : verifyMerchantPublicLink(scope, readStoreProfile, signal);
 }
 
 export async function saveStoreProfile(
-  storeId: string, actorId: string, change: MerchantStoreProfileChange, signal: AbortSignal,
+  storeId: string, actorId: string, change: MerchantStoreProfileChange, signal: AbortSignal, session?: MerchantSession,
 ): Promise<MerchantStoreProfileResult> {
   requireScope(storeId, actorId);
   const command = prepareMerchantStoreProfileChange(change);
@@ -36,9 +37,5 @@ export async function saveStoreProfile(
     return withNativeMerchantSession(signal, (bearer, origin) =>
       changeMerchantStoreProfile(origin, storeId, actorId, bearer, command, signal), actorId, true);
   }
-  const { document } = await requestMerchantOwnerDocument({
-    query: new URLSearchParams({ profile: storeId }), actorId, method: "PATCH", signal,
-    change: command, byteLimit: 16 * 1024,
-  });
-  return confirmMerchantStoreProfileResult(document, storeId, actorId, command);
+  return (await directMerchantStoreProfile(actorId, session).save(storeId, command, signal)).value;
 }

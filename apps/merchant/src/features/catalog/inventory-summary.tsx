@@ -23,7 +23,7 @@ export default function InventorySummary({ visit, actorId, storeId, onShowStatus
     const controller = visit.request();
     if (controller.signal.aborted) return;
     setState({ scope });
-    void readMerchantInventorySummary(storeId, actorId, controller.signal)
+    void readMerchantInventorySummary(storeId, actorId, controller.signal, visit.session)
       .then(summary => {
         if (visit.current() && !controller.signal.aborted) setState({ scope, summary });
       })

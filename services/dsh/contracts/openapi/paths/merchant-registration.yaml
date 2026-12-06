@@ -3,9 +3,10 @@ paths:
     get:
       operationId: getMerchantStoreRegistrationOptions
       summary: Read currently admitted Store city/channel choices and active verticals
-      description: Only a current Identity Merchant may read DSH registration choices. DSH owns city, vertical, admission and terms version. An empty choices list means registration is closed. If no active vertical exists, choices and verticals are both empty; clients must not offer an unusable registration form. No application fallback or auto-created Store.
+      description: Only a current Identity Merchant native session or exact Merchant browser grant may read DSH registration choices. DSH owns city, vertical, admission and terms version. An empty choices list means registration is closed. If no active vertical exists, choices and verticals are both empty; clients must not offer an unusable registration form. No application fallback or auto-created Store.
       security:
         - OpaqueSession: []
+        - BrowserOwnerGrant: []
       responses:
         '200':
           description: Bounded current DSH admission policy and vertical choices
@@ -25,9 +26,10 @@ paths:
     get:
       operationId: getMerchantStoreRegistrationReceipt
       summary: Read a committed Store registration receipt without replaying its private payload
-      description: Requires current Merchant Identity and current DSH Store ownership. Independent of current registration policy. Absence is not proof that an in-flight command cannot commit and never authorizes a replacement operation. Foreign, unknown and transferred receipts are indistinguishable.
+      description: Requires current Merchant Identity via native session or exact Merchant browser grant, and current DSH Store ownership. Independent of current registration policy. Absence is not proof that an in-flight command cannot commit and never authorizes a replacement operation. Foreign, unknown and transferred receipts are indistinguishable.
       security:
         - OpaqueSession: []
+        - BrowserOwnerGrant: []
       parameters:
         - in: path
           name: operationID
@@ -65,9 +67,10 @@ paths:
     post:
       operationId: registerMerchantStore
       summary: Create one unpublished DSH Store for the verified Merchant
-      description: Requires the current Merchant bearer. DSH binds ownership to Identity's current actor, checks the live versioned city/relation policy and active vertical inside the SQL transaction, records accepted terms and an idempotency command. The new Store is unpublished, without any orderability or payment grant. Retries using the same actor, operation and payload return the original Store (200) with replay=true; differing payloads fail 409.
+      description: Requires the current Merchant native session or exact operation-bound Merchant browser grant. DSH binds ownership to Identity's current actor, checks the live versioned city/relation policy and active vertical inside the SQL transaction, records accepted terms and an idempotency command. The new Store is unpublished, without any orderability or payment grant. Retries using the same actor, operation and payload return the original Store (200) with replay=true; differing payloads fail 409.
       security:
         - OpaqueSession: []
+        - BrowserOwnerGrant: []
       requestBody:
         required: true
         content:

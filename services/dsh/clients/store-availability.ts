@@ -1,8 +1,8 @@
-import { isIdentityActorId } from "@bthwani/identity";
+import { type BrowserIdentitySession, isIdentityActorId } from "@bthwani/identity";
 import { DshPublicError, isDateTime, isPublicId, ownerDateTimeParts, ownerTimestampFitsStorage, trimOwnerWhitespace } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { exactOwnerKeys, ownerList, ownerRecord } from "./owner-data.ts";
-import { privateOwnerRequest } from "./private-owner-request.ts";
+import { createBrowserDshAccess, privateOwnerRequest } from "./private-owner-request.ts";
 
 
 /** DSH owns Store availability; the same wire contract serves native and browser projections. */
@@ -182,4 +182,23 @@ export async function updateStoreOperationalAvailability(
   const result = confirmStoreOperationalResult(body, storeId, command, actorId);
   if (signal?.aborted) throw new DshPublicError(0, "OPERATION_RESULT_UNKNOWN");
   return result;
+}
+
+export function createBrowserMerchantAvailability(identityOrigin: string, origin: string, session: BrowserIdentitySession) {
+  const execute = createBrowserDshAccess(identityOrigin, origin, session, "merchant");
+  return {
+    read(storeId: string, signal: AbortSignal) {
+      assertStoreId(storeId);
+      const id = "getStoreOperationalAvailability";
+      return execute(signal, id, dshOperations[id].path.replace("{storeID}", encodeURIComponent(storeId)), undefined,
+        value => parseStoreOperationalAvailability(value, storeId));
+    },
+    save(storeId: string, change: StoreOperationalChange, signal: AbortSignal) {
+      assertStoreId(storeId);
+      const command = prepareStoreOperationalChange(change);
+      const id = "updateStoreOperationalAvailability";
+      return execute(signal, id, dshOperations[id].path.replace("{storeID}", encodeURIComponent(storeId)), command,
+        value => confirmStoreOperationalResult(value, storeId, command, session.actorId));
+    },
+  };
 }

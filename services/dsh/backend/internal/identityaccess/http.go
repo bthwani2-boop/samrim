@@ -289,7 +289,7 @@ func (identity *IdentitySessionHTTP) ResolveBrowserOwnerGrant(ctx context.Contex
 		customer = true
 	case "getOperatorStoreFinancialStanding":
 		finance = true
-	case "listCurrentMerchantStores":
+	case "listCurrentMerchantStores", "getMerchantStoreProfile", "changeMerchantStoreProfile", "getStoreOperationalAvailability", "updateStoreOperationalAvailability", "getMerchantStoreRegistrationOptions", "registerMerchantStore", "getMerchantStoreRegistrationReceipt", "listCurrentMerchantStoreCatalog", "createCurrentMerchantCatalogDraft", "listCurrentMerchantSharedVariants", "attachCurrentMerchantSharedVariant", "updateCurrentMerchantCatalogDraft", "readCurrentMerchantCatalogDraftHistory", "readCurrentMerchantInventorySummary", "readMerchantCatalogImport", "startMerchantCatalogImport", "advanceMerchantCatalogImport", "listMerchantEmployees", "registerMerchantEmployee", "getMerchantEmployee", "changeMerchantEmployeeProfile", "listMerchantEmployeeProfileChanges", "getMerchantEmployeeRegistrationAudit":
 		merchant = true
 	case "getCurrentCaptainStanding":
 		captain = true

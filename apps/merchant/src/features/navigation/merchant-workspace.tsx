@@ -190,7 +190,7 @@ export default function MerchantWorkspace({ access, actorId, stores, onRefresh, 
                   </View>
                   <View style={{ flexDirection: desktop ? "row" : "column", gap: 16, alignItems: "stretch" }}>
                     <View style={{ flex: 2, minWidth: 0 }}>
-                      <MerchantStoreRegistration actorId={actorId} onCreated={onRefresh} />
+                      <MerchantStoreRegistration access={access} actorId={actorId} onCreated={onRefresh} />
                     </View>
                     <View testID="merchant-onboarding-roadmap" style={{
                       flex: 1, minWidth: 0, backgroundColor: theme.surface, borderWidth: 1,
@@ -272,7 +272,7 @@ export default function MerchantWorkspace({ access, actorId, stores, onRefresh, 
                 onFilterChange={filters => navigate({ type: "directory-filter", filters })}
                 onOpenStore={openStore} onCloseStore={() => navigate({ type: "directory-list" })}
                 onOpenCatalog={openCatalog} onOpenReport={openReport} onRefresh={onRefresh} />
-              <MerchantStoreRegistration actorId={actorId} onCreated={onRefresh} />
+              <MerchantStoreRegistration access={access} actorId={actorId} onCreated={onRefresh} />
             </>
           ) : section === "products" || section === "inventory" ? (
             target && !scopedStoreId ? (

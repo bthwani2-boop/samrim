@@ -10,6 +10,7 @@ paths:
         A revoked session, foreign Store and invalid selector fail closed.
       security:
         - OpaqueSession: []
+        - BrowserOwnerGrant: []
       parameters:
         - name: storeID
           in: path
@@ -58,6 +59,7 @@ paths:
         price authorization for checkout, inventory reservation or WLT effect.
       security:
         - OpaqueSession: []
+        - BrowserOwnerGrant: []
       parameters:
         - name: storeID
           in: path
@@ -102,6 +104,7 @@ paths:
         Optional Offer existence filters apply before pagination and include unpublished Offers.
       security:
         - OpaqueSession: []
+        - BrowserOwnerGrant: []
       parameters:
         - { name: storeID, in: path, required: true, schema: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' } }
         - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 50, default: 20 } }
@@ -133,6 +136,7 @@ paths:
         A different operation cannot create another Offer for the same Store and Variant.
       security:
         - OpaqueSession: []
+        - BrowserOwnerGrant: []
       parameters:
         - { name: storeID, in: path, required: true, schema: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' } }
       requestBody:
@@ -177,6 +181,7 @@ paths:
         cannot publish the Product or Offer or create an Order/WLT effect.
       security:
         - OpaqueSession: []
+        - BrowserOwnerGrant: []
       parameters:
         - name: storeID
           in: path
@@ -220,6 +225,7 @@ paths:
         page uses nextBeforeVersion. Times are the DSH commit timestamps in UTC.
       security:
         - OpaqueSession: []
+        - BrowserOwnerGrant: []
       parameters:
         - name: storeID
           in: path
@@ -288,6 +294,7 @@ paths:
         orderability, checkout, or inventory reservation. No query selectors.
       security:
         - OpaqueSession: []
+        - BrowserOwnerGrant: []
       parameters:
         - name: storeID
           in: path
@@ -326,6 +333,7 @@ paths:
       summary: Read durable scoped import results up to 25 rows
       security:
         - OpaqueSession: []
+        - BrowserOwnerGrant: []
       parameters:
         - name: offset
           in: query
@@ -360,6 +368,7 @@ paths:
       summary: Record the confirmed immutable draft-edit manifest
       security:
         - OpaqueSession: []
+        - BrowserOwnerGrant: []
       requestBody:
         required: true
         content:
@@ -395,6 +404,7 @@ paths:
       summary: Process the next bounded group with the existing draft writer
       security:
         - OpaqueSession: []
+        - BrowserOwnerGrant: []
       responses:
         '200':
           description: Manifest identity and bounded durable outcomes

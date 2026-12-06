@@ -1,7 +1,7 @@
-import { isIdentityActorId } from "@bthwani/identity";
+import { type BrowserIdentitySession, isIdentityActorId } from "@bthwani/identity";
 import { DshPublicError, isPublicId } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
-import { privateOwnerRequest } from "./private-owner-request.ts";
+import { createBrowserDshAccess, privateOwnerRequest } from "./private-owner-request.ts";
 
 export interface MerchantStoreProfile {
   storeId: string;
@@ -142,4 +142,22 @@ export async function changeMerchantStoreProfile(
     origin, pathFor(dshOperations.changeMerchantStoreProfile.path, storeId, actorId), bearer, "PATCH", command, signal,
   );
   return confirmMerchantStoreProfileResult(body, storeId, actorId, command);
+}
+
+export function createBrowserMerchantStoreProfile(identityOrigin: string, origin: string, session: BrowserIdentitySession) {
+  const { actorId } = session;
+  const execute = createBrowserDshAccess(identityOrigin, origin, session, "merchant");
+  return {
+    read(storeId: string, signal: AbortSignal) {
+      const id = "getMerchantStoreProfile";
+      return execute(signal, id, pathFor(dshOperations[id].path, storeId, actorId), undefined,
+        value => parseMerchantStoreProfile(value, storeId, actorId));
+    },
+    save(storeId: string, change: Readonly<MerchantStoreProfileChange>, signal: AbortSignal) {
+      const id = "changeMerchantStoreProfile";
+      const command = prepareMerchantStoreProfileChange(change);
+      return execute(signal, id, pathFor(dshOperations[id].path, storeId, actorId), command,
+        value => confirmMerchantStoreProfileResult(value, storeId, actorId, command));
+    },
+  };
 }

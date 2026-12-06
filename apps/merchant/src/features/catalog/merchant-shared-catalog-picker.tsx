@@ -29,7 +29,7 @@ export default function MerchantSharedCatalogPicker({ visit, actorId, storeId, s
     void readMerchantSharedCatalog(storeId, actorId, controller.signal, {
       limit: 20, query: selection.query, ...(selection.cursor ? { cursor: selection.cursor } : {}),
       ...(selection.status ? { status: selection.status } : {}),
-    }).then(page => {
+    }, visit.session).then(page => {
       if (visit.current() && !controller.signal.aborted) setResult({ ...request, page });
     }).catch(() => {
       if (visit.current() && !controller.signal.aborted) setResult({ ...request, failed: true });

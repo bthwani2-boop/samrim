@@ -164,7 +164,7 @@ function CatalogImportPreview({ visit, actorId, storeId, onChanged }: Readonly<{
       if (!asset || picked.assets.length !== 1 || !/\.csv$/i.test(asset.name)) throw new Error("CSV_FORMAT");
       if (asset.size !== undefined && asset.size > csvPreviewByteLimit) throw new Error("CSV_LIMIT");
       setReviewController(attempt.controller);
-      const result = await runCatalogRead(attempt.controller, readMerchantCatalogPage, async ({ read, check }) => {
+      const result = await runCatalogRead(attempt.controller, (...args) => readMerchantCatalogPage(...args, visit.session), async ({ read, check }) => {
         // Verify the current Store grant before accessing selected file content.
         await read(storeId, actorId, signal, { limit: 1 });
         const fs = Platform.OS === "web" ? null : await import("expo-file-system");
@@ -200,7 +200,7 @@ function CatalogImportPreview({ visit, actorId, storeId, onChanged }: Readonly<{
     if (!attempt) return;
     setReviewController(attempt.controller);
     try {
-      const reviewed = await runCatalogRead(attempt.controller, readMerchantCatalogPage, ({ read }) =>
+      const reviewed = await runCatalogRead(attempt.controller, (...args) => readMerchantCatalogPage(...args, visit.session), ({ read }) =>
         reviewCatalogImportRows(input.rows, actorId, storeId, attempt.controller.signal, read));
       publishReview(attempt, input, reviewed);
     } catch (cause) {

@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerschema"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 	"github.com/lib/pq"
@@ -79,7 +80,9 @@ func (s *MerchantStoreRegistrar) actor(ctx context.Context, token string) (strin
 	if token == "" || strings.TrimSpace(token) != token {
 		return "", ErrUnauthorized
 	}
-	a, err := s.identity.ResolveCurrentSession(ctx, token)
+	return verifiedMerchantActor(s.identity.ResolveCurrentSession(ctx, token))
+}
+func verifiedMerchantActor(a VerifiedActor, err error) (string, error) {
 	if errors.Is(err, ErrIdentityUnavailable) {
 		return "", ErrIdentityUnavailable
 	}
@@ -95,17 +98,48 @@ func (s *MerchantStoreRegistrar) actor(ctx context.Context, token string) (strin
 	return a.Subject, nil
 }
 
-// Revalidate the exact authenticated actor before releasing owner data or a
-// command decision. A failed Identity lookup is not proof of revocation.
-func (s *MerchantStoreRegistrar) confirmMerchantActor(ctx context.Context, token, actor string) error {
-	current, err := s.actor(ctx, token)
+// One current Merchant principal resolver for the registrar.
+type merchantActorResolver func(context.Context) (string, error)
+
+func (resolve merchantActorResolver) confirm(ctx context.Context, expected string) error {
+	actor, err := resolve(ctx)
 	if errors.Is(err, ErrIdentityUnavailable) {
 		return ErrIdentityUnavailable
 	}
-	if err != nil || current != actor {
+	if err != nil || actor != expected {
 		return ErrUnauthorized
 	}
 	return nil
+}
+func (s *MerchantStoreRegistrar) nativeActor(token string) merchantActorResolver {
+	return func(ctx context.Context) (string, error) { return s.actor(ctx, token) }
+}
+func requestMerchantActor(identity IdentitySessions, r *http.Request, operation string) (merchantActorResolver, error) {
+	if !browseraccess.NativeOrAdmitted(r) || len(r.Header.Values("Cookie")) != 0 {
+		return nil, ErrForbidden
+	}
+	if len(r.Header.Values("Origin")) == 0 {
+		token, ok := identityaccess.Bearer(r.Header)
+		if !ok {
+			return nil, ErrUnauthorized
+		}
+		return func(ctx context.Context) (string, error) {
+			return verifiedMerchantActor(identity.ResolveCurrentSession(ctx, token))
+		}, nil
+	}
+	grant, ok := identityaccess.BrowserOwnerGrant(r.Header)
+	if !ok {
+		return nil, ErrUnauthorized
+	}
+	verifier, ok := identity.(interface {
+		ResolveBrowserOwnerGrant(context.Context, string, string) (VerifiedActor, error)
+	})
+	if !ok {
+		return nil, ErrIdentityUnavailable
+	}
+	return func(ctx context.Context) (string, error) {
+		return verifiedMerchantActor(verifier.ResolveBrowserOwnerGrant(ctx, grant, operation))
+	}, nil
 }
 
 func validateMerchantRegistration(v MerchantRegistrationRequest) error {
@@ -127,7 +161,10 @@ func validateMerchantRegistration(v MerchantRegistrationRequest) error {
 // Options are read from active DSH city/vertical registries and explicitly enabled
 // versioned Store-admission policies. No client invents a city, fee or relation.
 func (s *MerchantStoreRegistrar) Options(ctx context.Context, token string) (MerchantRegistrationOptions, error) {
-	actor, err := s.actor(ctx, token)
+	return s.options(ctx, s.nativeActor(token))
+}
+func (s *MerchantStoreRegistrar) options(ctx context.Context, resolve merchantActorResolver) (MerchantRegistrationOptions, error) {
+	actor, err := resolve(ctx)
 	if err != nil {
 		return MerchantRegistrationOptions{}, err
 	}
@@ -201,7 +238,7 @@ func (s *MerchantStoreRegistrar) Options(ctx context.Context, token string) (Mer
 	if err = tx.Commit(); err != nil {
 		return MerchantRegistrationOptions{}, ErrStoreOwnerUnavailable
 	}
-	if err := s.confirmMerchantActor(ctx, token, actor); err != nil {
+	if err := resolve.confirm(ctx, actor); err != nil {
 		return MerchantRegistrationOptions{}, err
 	}
 	return result, nil
@@ -228,7 +265,10 @@ func (s *MerchantStoreRegistrar) readRegisteredStore(ctx context.Context, tx *sq
 // advisory transaction lock serializes its own create attempts, including
 // retry after an unknown commit, without modifying Identity or WLT state.
 func (s *MerchantStoreRegistrar) Register(ctx context.Context, token string, input MerchantRegistrationRequest) (MerchantRegistrationResult, error) {
-	actorID, err := s.actor(ctx, token)
+	return s.register(ctx, s.nativeActor(token), input)
+}
+func (s *MerchantStoreRegistrar) register(ctx context.Context, resolve merchantActorResolver, input MerchantRegistrationRequest) (MerchantRegistrationResult, error) {
+	actorID, err := resolve(ctx)
 	if err != nil {
 		return MerchantRegistrationResult{}, err
 	}
@@ -253,7 +293,7 @@ func (s *MerchantStoreRegistrar) Register(ctx context.Context, token string, inp
 	result, decisionErr := s.registerInTransaction(ctx, tx, actorID, input, fingerprint)
 	// Even a private business refusal must be scoped to the same current actor.
 	// A failed confirmation before commit rolls back every provisional effect.
-	if err := s.confirmMerchantActor(ctx, token, actorID); err != nil {
+	if err := resolve.confirm(ctx, actorID); err != nil {
 		return MerchantRegistrationResult{}, err
 	}
 	if decisionErr != nil {
@@ -263,7 +303,7 @@ func (s *MerchantStoreRegistrar) Register(ctx context.Context, token string, inp
 		return MerchantRegistrationResult{}, ErrUnknownResult
 	}
 	// A committed result cannot be recast as a refusal or leaked after authority loss.
-	if err := s.confirmMerchantActor(ctx, token, actorID); err != nil {
+	if err := resolve.confirm(ctx, actorID); err != nil {
 		return MerchantRegistrationResult{}, ErrUnknownResult
 	}
 	return result, nil
@@ -362,7 +402,10 @@ func (s *MerchantStoreRegistrar) registerInTransaction(ctx context.Context, tx *
 // Merchant and current Store ownership. Absence never proves a future or
 // in-flight command cannot commit; it does not release an idempotency key.
 func (s *MerchantStoreRegistrar) Receipt(ctx context.Context, token, operationID string) (MerchantRegistrationReceipt, error) {
-	actorID, err := s.actor(ctx, token)
+	return s.receipt(ctx, s.nativeActor(token), operationID)
+}
+func (s *MerchantStoreRegistrar) receipt(ctx context.Context, resolve merchantActorResolver, operationID string) (MerchantRegistrationReceipt, error) {
+	actorID, err := resolve(ctx)
 	if err != nil {
 		return MerchantRegistrationReceipt{}, err
 	}
@@ -381,7 +424,7 @@ func (s *MerchantStoreRegistrar) Receipt(ctx context.Context, token, operationID
 		return MerchantRegistrationReceipt{}, ErrStoreOwnerUnavailable
 	}
 	absent := errors.Is(err, sql.ErrNoRows)
-	if err := s.confirmMerchantActor(ctx, token, actorID); err != nil {
+	if err := resolve.confirm(ctx, actorID); err != nil {
 		return MerchantRegistrationReceipt{}, err
 	}
 	if absent {
@@ -398,16 +441,16 @@ func NewMerchantRegistrationHandler(service *MerchantStoreRegistrar) http.Handle
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/stores/registration-options", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		if r.URL.RawQuery != "" {
+		if r.Method != http.MethodGet || r.URL.RawQuery != "" || r.URL.ForceQuery || r.URL.RawPath != "" || !jsonwire.ReadEmpty(r) {
 			writeRegistrationFailure(w, ErrRegistrationInvalid)
 			return
 		}
-		bearer, ok := identityaccess.Bearer(r.Header)
-		if !ok {
-			writeRegistrationFailure(w, ErrUnauthorized)
+		resolve, err := requestMerchantActor(service.identity, r, "getMerchantStoreRegistrationOptions")
+		if err != nil {
+			writeRegistrationFailure(w, err)
 			return
 		}
-		options, err := service.Options(r.Context(), bearer)
+		options, err := service.options(r.Context(), resolve)
 		if err != nil {
 			writeRegistrationFailure(w, err)
 			return
@@ -416,16 +459,16 @@ func NewMerchantRegistrationHandler(service *MerchantStoreRegistrar) http.Handle
 	})
 	mux.HandleFunc("GET /v1/store-registration-receipts/{operationID}", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		if r.URL.RawQuery != "" {
+		if r.Method != http.MethodGet || r.URL.RawQuery != "" || r.URL.ForceQuery || r.URL.RawPath != "" || !jsonwire.ReadEmpty(r) {
 			writeRegistrationFailure(w, ErrRegistrationInvalid)
 			return
 		}
-		bearer, ok := identityaccess.Bearer(r.Header)
-		if !ok {
-			writeRegistrationFailure(w, ErrUnauthorized)
+		resolve, err := requestMerchantActor(service.identity, r, "getMerchantStoreRegistrationReceipt")
+		if err != nil {
+			writeRegistrationFailure(w, err)
 			return
 		}
-		receipt, err := service.Receipt(r.Context(), bearer, r.PathValue("operationID"))
+		receipt, err := service.receipt(r.Context(), resolve, r.PathValue("operationID"))
 		if err != nil {
 			writeRegistrationFailure(w, err)
 			return
@@ -434,13 +477,13 @@ func NewMerchantRegistrationHandler(service *MerchantStoreRegistrar) http.Handle
 	})
 	mux.HandleFunc("POST /v1/stores", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		if r.URL.RawQuery != "" || !browseraccess.NativeOrAdmitted(r) {
+		if r.URL.RawQuery != "" || r.URL.ForceQuery || r.URL.RawPath != "" || !browseraccess.NativeOrAdmitted(r) {
 			writeRegistrationFailure(w, ErrForbidden)
 			return
 		}
-		bearer, ok := identityaccess.Bearer(r.Header)
-		if !ok {
-			writeRegistrationFailure(w, ErrUnauthorized)
+		resolve, err := requestMerchantActor(service.identity, r, "registerMerchantStore")
+		if err != nil {
+			writeRegistrationFailure(w, err)
 			return
 		}
 		var request MerchantRegistrationRequest
@@ -448,7 +491,7 @@ func NewMerchantRegistrationHandler(service *MerchantStoreRegistrar) http.Handle
 			writeRegistrationFailure(w, ErrRegistrationInvalid)
 			return
 		}
-		result, err := service.Register(r.Context(), bearer, request)
+		result, err := service.register(r.Context(), resolve, request)
 		if err != nil {
 			writeRegistrationFailure(w, err)
 			return

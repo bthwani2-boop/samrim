@@ -675,3 +675,67 @@ test("catalog owner text rejects impossible PostgreSQL text and over-limit field
     }
   }
 });
+
+test("All Merchant Catalog browser operations retain exact owner authority and receipt semantics", async t => {
+  const {createBrowserMerchantCatalog}=await import("./merchant-catalog.ts");
+  const {createBrowserMerchantCatalogImport}=await import("./catalog-import.ts");
+  const identity="http://identity.bthwani.localhost:3211",origin="http://dsh.bthwani.localhost:3212";
+  const prior=Object.getOwnPropertyDescriptor(globalThis,"location");
+  Object.defineProperty(globalThis,"location",{configurable:true,value:{origin:"http://merchant.bthwani.localhost:8082"}});
+  t.after(()=>prior?Object.defineProperty(globalThis,"location",prior):Reflect.deleteProperty(globalThis,"location"));
+  const actorId="merchant-a",storeId="store-a",familyId="12345678-1234-4234-8234-123456789abc",successor="12345678-1234-4234-8234-123456789abd";
+  const session={actorId,role:"merchant",familyId,sessionExpiresAt:new Date(Date.now()+60000).toISOString()};
+  const sdk=createBrowserMerchantCatalog(identity,origin,session),run=createBrowserMerchantCatalogImport(identity,origin,session);
+  const signal=()=>new AbortController().signal,grant=Buffer.alloc(68,7).toString("base64url");
+  const draft={operationId:"create-draft-001",name:offer.name,priceYer:offer.priceYer,stockUnits:offer.stockUnits};
+  const edit={...draft,operationId:"edit-draft-001",expectedVersion:1,stockUnits:1};
+  const shared={operationId:"attach-variant-0001",variantId:"variant-a",name:"Rice",priceYer:"100",stockUnits:7};
+  const attached={...offer,productId:"shared-a",variantId:shared.variantId,name:shared.name,priceYer:shared.priceYer,stockUnits:shared.stockUnits,productScope:"SHARED",productActive:true,variantSellable:true,requiredAttributesValid:true};
+  const sharedPage={actorId,storeId,items:[{productId:"shared-a",variantId:"variant-a",name:"Rice",offerId:null}]};
+  const summary={actorId,storeId,totalOffers:1,publishedOffers:0,availableOffers:0,unavailableOffers:0,stockoutOffers:0};
+  const history={actorId,storeId,offerId:offer.id,entries:[]};
+  const runId="run-0001",sourceSha256="a".repeat(64);
+  const manifest={sourceSha256,rows:[{row:2,name:offer.name,priceYer:offer.priceYer,stockUnits:"1",offerId:offer.id,expectedVersion:1}]};
+  const initial={actorId,storeId,runId,sourceSha256,total:1,processed:0,accepted:0,held:0,failed:0,offset:0,outcomes:[]};
+  const complete={...initial,processed:1,accepted:1,outcomes:[{row:2,status:"ACCEPTED",reason:"UPDATED",offerId:offer.id,resultVersion:2}]};
+  const path="/v1/stores/"+storeId;
+  const rows=[
+    ["listCurrentMerchantStoreCatalog","GET",path+"/catalog?limit=20&q="+encodeURIComponent("Rice"),undefined,page,200,()=>sdk.list(storeId,signal(),{limit:20,query:"Rice"})],
+    ["listCurrentMerchantSharedVariants","GET",path+"/catalog/shared-variants",undefined,sharedPage,200,()=>sdk.shared(storeId,signal())],
+    ["createCurrentMerchantCatalogDraft","POST",path+"/catalog",draft,{offer,replay:false},201,()=>sdk.create(storeId,draft,signal())],
+    ["attachCurrentMerchantSharedVariant","POST",path+"/catalog/shared-offers",shared,{offer:attached,replay:false},201,()=>sdk.attach(storeId,shared,signal())],
+    ["updateCurrentMerchantCatalogDraft","PATCH",path+"/catalog/"+offer.id,edit,{offer:{...offer,stockUnits:1,draftVersion:2},replay:false},200,()=>sdk.edit(storeId,offer.id,edit,signal())],
+    ["readCurrentMerchantInventorySummary","GET",path+"/inventory-summary",undefined,summary,200,()=>sdk.inventory(storeId,signal())],
+    ["readCurrentMerchantCatalogDraftHistory","GET",path+"/catalog/"+offer.id+"/draft-history?limit=20",undefined,history,200,()=>sdk.history(storeId,offer.id,signal())],
+    ["readMerchantCatalogImport","GET",path+"/catalog-imports/"+runId,undefined,initial,200,()=>run(storeId,runId,"GET",signal())],
+    ["startMerchantCatalogImport","PUT",path+"/catalog-imports/"+runId,manifest,initial,200,()=>run(storeId,runId,"PUT",signal(),manifest)],
+    ["advanceMerchantCatalogImport","PATCH",path+"/catalog-imports/"+runId,undefined,complete,200,()=>run(storeId,runId,"PATCH",signal())],
+  ];
+  const json=(value,status=200)=>Response.json(value,{status,headers:{"Cache-Control":"no-store"}});
+  let row,current=familyId,mode="valid",sent=0;
+  t.mock.method(globalThis,"fetch",async(url,init)=>{
+    if(url===identity+"/v1/browser/sessions/current")return json({enabled:true,renewalRequired:false,session:{actorId,role:"merchant",sessionExpiresAt:session.sessionExpiresAt},familyId:current});
+    if(url===identity+"/v1/browser/sessions/owner-grant"){
+      assert.equal(init.headers["X-Bthwani-Owner-Operation"],row[0]);
+      assert.equal(init.headers["X-Session-Context"],"merchant:"+actorId+":"+familyId);
+      return json({grant,expiresAt:new Date(Date.now()+15000).toISOString()});
+    }
+    assert.equal(url,origin+row[2]);assert.equal(init.method,row[1]);
+    assert.equal(init.credentials,"omit");assert.equal(init.headers.Authorization,"Bearer "+grant);
+    assert.deepEqual(init.body===undefined?undefined:JSON.parse(init.body),row[3]);
+    sent++;
+    if(mode==="lost")throw Error("owner reply lost");
+    if(mode==="replace")current=successor;
+    return json(row[4],mode==="wrong-status"?200:row[5]);
+  });
+  for(row of rows)assert.deepEqual((await row[6]()).value,row[4],row[0]);
+  row=rows[2];mode="wrong-status";
+  await assert.rejects(row[6](),{code:"OPERATION_RESULT_UNKNOWN"});
+  row=rows[9];mode="lost";
+  await assert.rejects(row[6](),{code:"OPERATION_RESULT_UNKNOWN"});
+  mode="replace";
+  await assert.rejects(row[6](),{code:"OPERATION_RESULT_UNKNOWN"});
+  const count=sent;
+  await assert.rejects(row[6](),{code:"SESSION_CONTEXT_CHANGED"});
+  assert.equal(sent,count);
+});

@@ -152,7 +152,10 @@ func validateSharedOffer(input MerchantSharedOfferChange) (int64, error) {
 // AttachSharedCatalogVariant creates an unpublished Offer only. It never
 // writes Product or Variant metadata, modifies other Stores, or reserves stock.
 func (s *MerchantStoreRegistrar) AttachSharedCatalogVariant(ctx context.Context, token, storeID string, input MerchantSharedOfferChange) (MerchantCatalogDraftResult, error) {
-	actor, err := s.actor(ctx, token)
+	return s.attachSharedCatalogVariant(ctx, s.nativeActor(token), storeID, input)
+}
+func (s *MerchantStoreRegistrar) attachSharedCatalogVariant(ctx context.Context, resolve merchantActorResolver, storeID string, input MerchantSharedOfferChange) (MerchantCatalogDraftResult, error) {
+	actor, err := resolve(ctx)
 	if err != nil {
 		return MerchantCatalogDraftResult{}, err
 	}
@@ -181,7 +184,7 @@ func (s *MerchantStoreRegistrar) AttachSharedCatalogVariant(ctx context.Context,
 	if err != nil {
 		return MerchantCatalogDraftResult{}, err
 	}
-	if err = s.commitCatalogCommand(ctx, tx, token, actor); err != nil {
+	if err = s.commitCatalogCommand(ctx, tx, resolve, actor); err != nil {
 		return MerchantCatalogDraftResult{}, err
 	}
 	return result, nil

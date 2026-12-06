@@ -44,7 +44,7 @@ func ownerOperationFrom(headers http.Header) (ownerGrantOperation, bool) {
 		destination, roles = "wlt", []string{"customer"}
 	case "getCurrentCaptainPersonalFundingBalance", "listCurrentCaptainPersonalFundingTransactions":
 		destination, roles = "wlt", []string{"captain"}
-	case "listCurrentMerchantStores":
+	case "listCurrentMerchantStores", "getMerchantStoreProfile", "changeMerchantStoreProfile", "getStoreOperationalAvailability", "updateStoreOperationalAvailability", "getMerchantStoreRegistrationOptions", "registerMerchantStore", "getMerchantStoreRegistrationReceipt", "listCurrentMerchantStoreCatalog", "createCurrentMerchantCatalogDraft", "listCurrentMerchantSharedVariants", "attachCurrentMerchantSharedVariant", "updateCurrentMerchantCatalogDraft", "readCurrentMerchantCatalogDraftHistory", "readCurrentMerchantInventorySummary", "readMerchantCatalogImport", "startMerchantCatalogImport", "advanceMerchantCatalogImport", "listMerchantEmployees", "registerMerchantEmployee", "getMerchantEmployee", "changeMerchantEmployeeProfile", "listMerchantEmployeeProfileChanges", "getMerchantEmployeeRegistrationAudit":
 		roles = []string{"merchant"}
 	case "getOwnedMerchantCommercialAgreementReview", "recordIsolatedMerchantAgreementDecision":
 		destination, roles = "wlt", []string{"merchant"}

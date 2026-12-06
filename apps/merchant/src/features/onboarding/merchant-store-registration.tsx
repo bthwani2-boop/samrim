@@ -4,8 +4,9 @@ import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { createRadioGroup } from "@bthwani/tamagui-config/radio-group";
 import * as Crypto from "expo-crypto";
 import * as SecureStore from "expo-secure-store";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Platform, Pressable, Text, TextInput, View } from "react-native";
+import { type MerchantSession, type MerchantWorkspaceAccess, merchantWorkspaceAdmitted } from "../access/entry-access";
 import { withMutationRecoveryLock } from "../mutation-recovery/recovery-lock";
 import { createMerchantStore, readMerchantStoreRegistrationOptions, readMerchantStoreRegistrationReceipt } from "./store-registration-transport";
 import StoreRelationChoice from "./store-relation-choice";
@@ -56,8 +57,18 @@ async function settleStoredAttempt(key: string, pending: PendingRegistration): P
   });
 }
 
-export default function MerchantStoreRegistrationForm({ actorId, onCreated }: Readonly<{
+export default function MerchantRegistrationEntry({ access, actorId, onCreated }: Readonly<{
+  access: MerchantWorkspaceAccess;
   actorId: string;
+  onCreated: () => void;
+}>) {
+  const view = useSyncExternalStore(access.subscribe, access.getSnapshot, access.getSnapshot);
+  if (!merchantWorkspaceAdmitted(view) || view.session?.actorId !== actorId) return null;
+  return <MerchantStoreRegistrationForm key={JSON.stringify([actorId, view.session.familyId])} actorId={actorId} session={view.session} onCreated={onCreated} />;
+}
+function MerchantStoreRegistrationForm({ actorId, session, onCreated }: Readonly<{
+  actorId: string;
+  session: MerchantSession;
   onCreated: () => void;
 }>) {
   const { theme } = useMobileAppearance();
@@ -110,7 +121,7 @@ export default function MerchantStoreRegistrationForm({ actorId, onCreated }: Re
     setChoiceKey("");
     setAccepted(false);
     setMessage("");
-    void readMerchantStoreRegistrationOptions(actorId, controller.signal).then(value => {
+    void readMerchantStoreRegistrationOptions(actorId, controller.signal, session).then(value => {
       if (!controller.signal.aborted) setOptions(value);
     }).catch(() => {
       if (!controller.signal.aborted) setMessage("تعذّر تحميل خيارات تسجيل المتجر. حاول مرة أخرى.");
@@ -235,7 +246,7 @@ export default function MerchantStoreRegistrationForm({ actorId, onCreated }: Re
           acceptedTerms: true,
         };
         dispatched = true;
-        const result = await createMerchantStore(actorId, input, controller.signal);
+        const result = await createMerchantStore(actorId, input, controller.signal, session);
         if (controller.signal.aborted) return;
         // A replay reads the current Store state. Publication may have occurred
         // after the original committed create; only a fresh create must be unpublished.
@@ -312,7 +323,7 @@ export default function MerchantStoreRegistrationForm({ actorId, onCreated }: Re
           setMessage("تغيّر سجل التسجيل في نموذج آخر. أعد قراءة سجل الاسترداد قبل المتابعة.");
           return;
         }
-        const receipt = await readMerchantStoreRegistrationReceipt(actorId, pending.operationId, controller.signal);
+        const receipt = await readMerchantStoreRegistrationReceipt(actorId, pending.operationId, controller.signal, session);
         controller.signal.throwIfAborted();
         if (receipt.operationId !== pending.operationId) throw new Error("REGISTRATION_GENERATION_CHANGED");
         await confirmRegistration(controller, key, pending, true);

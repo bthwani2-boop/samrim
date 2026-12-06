@@ -110,9 +110,18 @@ func newMerchantCatalogReadHandler(identity IdentitySessions, db *sql.DB, schema
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
 		}
-		token, ok := identityaccess.Bearer(r.Header)
-		if !ok {
-			writeFailure(w, ErrUnauthorized)
+		operation := "listCurrentMerchantStoreCatalog"
+		switch kind {
+		case merchantInventoryRead:
+			operation = "readCurrentMerchantInventorySummary"
+		case merchantDraftHistoryRead:
+			operation = "readCurrentMerchantCatalogDraftHistory"
+		case merchantSharedVariantRead:
+			operation = "listCurrentMerchantSharedVariants"
+		}
+		resolve, err := requestMerchantActor(identity, r, operation)
+		if err != nil {
+			writeFailure(w, err)
 			return
 		}
 		var limit int
@@ -134,40 +143,28 @@ func newMerchantCatalogReadHandler(identity IdentitySessions, db *sql.DB, schema
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 		defer cancel()
-		actor, err := identity.ResolveCurrentSession(ctx, token)
-		switch {
-		case errors.Is(err, ErrIdentityUnavailable):
-			writeFailure(w, ErrIdentityUnavailable)
-			return
-		case err != nil || !identityaccess.ValidActorID(actor.Subject):
-			writeFailure(w, ErrUnauthorized)
-			return
-		case actor.Role != MerchantRole:
-			writeFailure(w, ErrForbidden)
+		actor, err := resolve(ctx)
+		if err != nil {
+			writeFailure(w, err)
 			return
 		}
 		var result any
 		switch kind {
 		case merchantInventoryRead:
-			result, err = readMerchantInventorySummary(ctx, db, schema, actor.Subject, r.PathValue("storeID"))
+			result, err = readMerchantInventorySummary(ctx, db, schema, actor, r.PathValue("storeID"))
 		case merchantDraftHistoryRead:
-			result, err = readMerchantCatalogDraftHistory(ctx, db, schema, actor.Subject, r.PathValue("storeID"), r.PathValue("offerID"), limit, before)
+			result, err = readMerchantCatalogDraftHistory(ctx, db, schema, actor, r.PathValue("storeID"), r.PathValue("offerID"), limit, before)
 		case merchantSharedVariantRead:
-			result, err = readMerchantSharedCatalog(ctx, db, schema, actor.Subject, r.PathValue("storeID"), limit, cursor, query, status)
+			result, err = readMerchantSharedCatalog(ctx, db, schema, actor, r.PathValue("storeID"), limit, cursor, query, status)
 		default:
-			result, err = readMerchantCatalog(ctx, db, schema, actor.Subject, r.PathValue("storeID"), limit, cursor, query, status)
+			result, err = readMerchantCatalog(ctx, db, schema, actor, r.PathValue("storeID"), limit, cursor, query, status)
 		}
 		if err != nil {
 			writeFailure(w, err)
 			return
 		}
-		current, err := identity.ResolveCurrentSession(ctx, token)
-		if err != nil || current != actor {
-			if errors.Is(err, ErrIdentityUnavailable) {
-				writeFailure(w, ErrIdentityUnavailable)
-			} else {
-				writeFailure(w, ErrUnauthorized)
-			}
+		if err := resolve.confirm(ctx, actor); err != nil {
+			writeFailure(w, err)
 			return
 		}
 		writeJSON(w, http.StatusOK, result)

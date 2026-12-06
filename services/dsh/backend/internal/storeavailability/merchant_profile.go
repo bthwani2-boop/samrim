@@ -11,7 +11,6 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 	"github.com/lib/pq"
 )
@@ -69,8 +68,8 @@ func (s *MerchantStoreRegistrar) readProfile(ctx context.Context, queryRow func(
 	return p, nil
 }
 
-func (s *MerchantStoreRegistrar) ReadStoreProfile(ctx context.Context, token, storeID string) (MerchantStoreProfile, error) {
-	actor, err := s.actor(ctx, token)
+func (s *MerchantStoreRegistrar) readStoreProfile(ctx context.Context, resolve merchantActorResolver, storeID string) (MerchantStoreProfile, error) {
+	actor, err := resolve(ctx)
 	if err != nil {
 		return MerchantStoreProfile{}, err
 	}
@@ -81,14 +80,14 @@ func (s *MerchantStoreRegistrar) ReadStoreProfile(ctx context.Context, token, st
 		return MerchantStoreProfile{}, ErrStoreOwnerUnavailable
 	}
 	profile, decisionErr := s.readProfile(ctx, s.grants.db.QueryRowContext, actor, storeID, false)
-	if err := s.confirmMerchantActor(ctx, token, actor); err != nil {
+	if err := resolve.confirm(ctx, actor); err != nil {
 		return MerchantStoreProfile{}, err
 	}
 	return profile, decisionErr
 }
 
-func (s *MerchantStoreRegistrar) ChangeStoreProfile(ctx context.Context, token, storeID string, change MerchantStoreProfileChange) (MerchantStoreProfileResult, error) {
-	actor, err := s.actor(ctx, token)
+func (s *MerchantStoreRegistrar) changeStoreProfile(ctx context.Context, resolve merchantActorResolver, storeID string, change MerchantStoreProfileChange) (MerchantStoreProfileResult, error) {
+	actor, err := resolve(ctx)
 	if err != nil {
 		return MerchantStoreProfileResult{}, err
 	}
@@ -110,7 +109,7 @@ func (s *MerchantStoreRegistrar) ChangeStoreProfile(ctx context.Context, token, 
 		return MerchantStoreProfileResult{}, ErrStoreOwnerUnavailable
 	}
 	result, decisionErr := s.changeProfileInTransaction(ctx, tx, actor, storeID, change)
-	if err := s.confirmMerchantActor(ctx, token, actor); err != nil {
+	if err := resolve.confirm(ctx, actor); err != nil {
 		return MerchantStoreProfileResult{}, err
 	}
 	if decisionErr != nil {
@@ -119,7 +118,7 @@ func (s *MerchantStoreRegistrar) ChangeStoreProfile(ctx context.Context, token, 
 	if err := tx.Commit(); err != nil {
 		return MerchantStoreProfileResult{}, ErrUnknownResult
 	}
-	if err := s.confirmMerchantActor(ctx, token, actor); err != nil {
+	if err := resolve.confirm(ctx, actor); err != nil {
 		return MerchantStoreProfileResult{}, ErrUnknownResult
 	}
 	return result, nil
@@ -196,9 +195,13 @@ func NewMerchantStoreProfileHandler(service *MerchantStoreRegistrar) http.Handle
 			writeJSON(w, http.StatusBadRequest, map[string]string{"code": "INVALID_STORE_PROFILE"})
 			return
 		}
-		token, ok := identityaccess.Bearer(r.Header)
-		if !ok {
-			writeFailure(w, ErrUnauthorized)
+		operation := "getMerchantStoreProfile"
+		if r.Method == http.MethodPatch {
+			operation = "changeMerchantStoreProfile"
+		}
+		resolve, err := requestMerchantActor(service.identity, r, operation)
+		if err != nil {
+			writeFailure(w, err)
 			return
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
@@ -206,7 +209,7 @@ func NewMerchantStoreProfileHandler(service *MerchantStoreRegistrar) http.Handle
 
 		switch r.Method {
 		case http.MethodGet:
-			profile, err := service.ReadStoreProfile(ctx, token, storeID)
+			profile, err := service.readStoreProfile(ctx, resolve, storeID)
 			if err != nil {
 				writeFailure(w, err)
 				return
@@ -228,7 +231,7 @@ func NewMerchantStoreProfileHandler(service *MerchantStoreRegistrar) http.Handle
 				writeJSON(w, http.StatusBadRequest, map[string]string{"code": "INVALID_STORE_PROFILE"})
 				return
 			}
-			result, err := service.ChangeStoreProfile(ctx, token, storeID, change)
+			result, err := service.changeStoreProfile(ctx, resolve, storeID, change)
 			switch {
 			case errors.Is(err, ErrStoreProfilePublished):
 				writeJSON(w, http.StatusForbidden, map[string]string{"code": ErrStoreProfilePublished.Error()})

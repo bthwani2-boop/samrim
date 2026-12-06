@@ -22,7 +22,7 @@ export default function CatalogDraftHistory({ visit, actorId, storeId, offerId }
   useEffect(() => {
     const controller = visit.request();
     if (controller.signal.aborted) return;
-    void readMerchantCatalogDraftHistory(storeId, offerId, actorId, controller.signal, request.beforeVersion)
+    void readMerchantCatalogDraftHistory(storeId, offerId, actorId, controller.signal, request.beforeVersion, visit.session)
       .then(page => {
         if (visit.current() && !controller.signal.aborted) setResult({ scope, request, page });
       })

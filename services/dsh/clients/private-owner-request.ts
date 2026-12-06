@@ -7,7 +7,7 @@ import { ownerRecord } from "./owner-data.ts";
 const defaultTextLimit = 32 * 1024;
 type OwnerMethod = "GET" | "PATCH" | "POST" | "PUT";
 type Operation = keyof typeof dshOperations;
-type FailurePolicy = Readonly<{ field: "code" | "error"; statuses: Readonly<Record<number, readonly string[]>>; failureByteLimit?: number; creationReplay?: true; readOnlyPost?: true }>;
+type FailurePolicy = Readonly<{ field: "code" | "error"; statuses: Readonly<Record<number, readonly string[]>>; failureByteLimit?: number; creationReplay?: true; readOnlyPost?: true; readUnavailable?: true }>;
 
 const storeCommon = {
   401: ["UNAUTHENTICATED"],
@@ -68,6 +68,12 @@ const failurePolicies = {
   replaceCityDeliveryPolicy: cityWrite,
   getCityFulfillmentPolicy: storeRead,
   replaceCityFulfillmentPolicy: cityWrite,
+  getMerchantStoreRegistrationOptions: { ...registrationRead, failureByteLimit: 2048, readUnavailable: true },
+  getMerchantStoreRegistrationReceipt: { ...registrationRead, failureByteLimit: 2048, readUnavailable: true,
+    statuses: { ...registrationRead.statuses, 404: ["REGISTRATION_RECEIPT_NOT_FOUND"] } },
+  registerMerchantStore: { ...catalogWrite, failureByteLimit: 2048, creationReplay: true,
+    statuses: { ...catalogWrite.statuses, 403: ["STORE_OPERATION_FORBIDDEN", "STORE_REGISTRATION_CLOSED"],
+      409: ["IDEMPOTENCY_KEY_REUSED", "STORE_REGISTRATION_POLICY_CHANGED"] } },
   getOperatorStoreRegistrationPolicy: registrationRead,
   listOperatorStoreRegistrationPolicyHistory: registrationRead,
   changeOperatorStoreRegistrationPolicy: { field: "code", statuses: { ...registrationRead.statuses, 409: ["OPERATIONAL_POLICY_VERSION_CONFLICT", "STORE_REGISTRATION_POLICY_CHANGED", "IDEMPOTENCY_KEY_REUSED"] } },
@@ -198,7 +204,7 @@ export function createBrowserDshAccess(identityOrigin: string, origin: string, s
     parse: (value: unknown) => T, limit?: number, dispatch: () => void = () => {}): Promise<{ value: T; expiresAt: number }> {
     const method = dshOperations[operation].method;
     const policy: FailurePolicy = failurePolicies[operation];
-    if (method !== "GET" && method !== "PUT" && method !== "POST") throw new DshPublicError(400, "INVALID_REQUEST");
+    if (method !== "GET" && method !== "PUT" && method !== "POST" && method !== "PATCH") throw new DshPublicError(400, "INVALID_REQUEST");
     const mutation = method !== "GET" && !policy.readOnlyPost;
     if (initialExpiry === null || initialExpiry <= Date.now()) throw denied();
     if (!identity.configured() || !browserDshOriginAdmitted(origin)) throw new DshPublicError(503, "OWNER_UNAVAILABLE");
@@ -254,7 +260,7 @@ function browserDshOriginAdmitted(origin: unknown): origin is string {
   } catch { return false; }
 }
 
-export function browserOwnerRequest(origin: string, path: string, grant: string, method: "GET" | "PUT" | "POST",
+export function browserOwnerRequest(origin: string, path: string, grant: string, method: OwnerMethod,
   change: unknown, signal: AbortSignal | undefined, responseByteLimit: number | undefined, dispatch?: () => void): Promise<unknown> {
   const here = globalThis.location?.origin;
   if ((here !== "http://localhost:13000" &&
@@ -287,8 +293,48 @@ export function browserOwnerRequest(origin: string, path: string, grant: string,
   );
   const standing = /^http:\/\/captain\.bthwani\.localhost:/.test(here ?? "") &&
     method === "GET" && url.pathname === dshOperations.getCurrentCaptainStanding.path && url.search === "" && change === undefined;
-  const merchantStanding = /^http:\/\/merchant\.bthwani\.localhost:/.test(here ?? "") &&
-    method === "GET" && url.pathname === dshOperations.listCurrentMerchantStores.path && url.search === "" && change === undefined;
+  const merchant = /^http:\/\/merchant\.bthwani\.localhost:/.test(here ?? "") && url.search === "" && (
+    (method === "GET" && url.pathname === dshOperations.listCurrentMerchantStores.path && change === undefined) ||
+    (method === "GET" && change === undefined && (url.pathname === dshOperations.getMerchantStoreRegistrationOptions.path ||
+      /^\/v1\/store-registration-receipts\/[A-Za-z0-9._-]{8,128}$/.test(url.pathname))) ||
+    (method === "POST" && url.pathname === dshOperations.registerMerchantStore.path && change !== undefined) ||
+    (/^\/v1\/stores\/[a-z0-9-]+\/(?:profile|availability)$/.test(url.pathname) &&
+      ((method === "GET" && change === undefined) || (method === "PATCH" && change !== undefined)))
+  );
+  const catalogQuery = (keys: readonly string[]) => {
+    const seen = new Set<string>();
+    for (const [key, value] of url.searchParams) {
+      if (!keys.includes(key) || seen.has(key) || (key !== "q" && value === "")) return false;
+      seen.add(key);
+    }
+    return true;
+  };
+  const merchantCatalog = /^http:\/\/merchant\.bthwani\.localhost:/.test(here ?? "") && (
+    (/^\/v1\/stores\/[a-z0-9-]+\/catalog(?:\/shared-variants)?$/.test(url.pathname) &&
+      method === "GET" && change === undefined && catalogQuery(["limit","cursor","q","status"])) ||
+    (/^\/v1\/stores\/[a-z0-9-]+\/catalog(?:\/shared-offers)?$/.test(url.pathname) &&
+      method === "POST" && change !== undefined && url.search === "") ||
+    (/^\/v1\/stores\/[a-z0-9-]+\/catalog\/[a-z0-9-]+$/.test(url.pathname) &&
+      method === "PATCH" && change !== undefined && url.search === "") ||
+    (/^\/v1\/stores\/[a-z0-9-]+\/catalog\/[a-z0-9-]+\/draft-history$/.test(url.pathname) &&
+      method === "GET" && change === undefined && catalogQuery(["limit","beforeVersion"])) ||
+    (/^\/v1\/stores\/[a-z0-9-]+\/inventory-summary$/.test(url.pathname) &&
+      method === "GET" && change === undefined && url.search === "") ||
+    (/^\/v1\/stores\/[a-z0-9-]+\/catalog-imports\/[A-Za-z0-9._-]{8,128}$/.test(url.pathname) &&
+      ((method === "GET" && change === undefined && catalogQuery(["offset"])) ||
+       (url.search === "" && ((method === "PUT" && change !== undefined) || (method === "PATCH" && change === undefined)))))
+  );
+  const merchantEmployees = /^http:\/\/merchant\.bthwani\.localhost:/.test(here ?? "") && (
+    (/^\/v1\/stores\/[a-z0-9-]+\/employees$/.test(url.pathname) &&
+      ((method==="GET" && change===undefined && catalogQuery(["cursor","endState"])) ||
+       (method==="POST" && change!==undefined && url.search===""))) ||
+    (/^\/v1\/stores\/[a-z0-9-]+\/employees\/[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(url.pathname) &&
+      url.search==="" && ((method==="GET" && change===undefined)||(method==="PATCH" && change!==undefined))) ||
+    (/^\/v1\/stores\/[a-z0-9-]+\/employees\/[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\/registration-audit$/.test(url.pathname) &&
+      method==="GET" && change===undefined && url.search==="") ||
+    (/^\/v1\/stores\/[a-z0-9-]+\/employees\/[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\/profile-changes$/.test(url.pathname) &&
+      method==="GET" && change===undefined && catalogQuery(["beforeVersion"]))
+  );
   const actorInbox = /^http:\/\/(customer|captain)\.bthwani\.localhost:/.test(here ?? "");
   const inbox = actorInbox && method === "GET" && url.pathname === dshOperations.listCurrentActorNotifications.path && change === undefined;
   const acknowledgement = actorInbox && method === "POST" && /^\/v1\/actors\/me\/notifications\/[^/]+\/read$/.test(url.pathname) &&
@@ -302,11 +348,11 @@ export function browserOwnerRequest(origin: string, path: string, grant: string,
   const financeStanding = here === "http://localhost:13000" && method === "GET" &&
     isPublicId(store) && url.pathname === dshOperations.getOperatorStoreFinancialStanding.path.replace("{storeID}", store) &&
     url.search === "" && change === undefined;
-  if (url.origin !== origin || (!cart && !customerCommerce && !standing && !merchantStanding && !inbox && !acknowledgement && !orderRead && !financeStanding) ||
+  if (url.origin !== origin || (!cart && !customerCommerce && !standing && !merchant && !merchantCatalog && !merchantEmployees && !inbox && !acknowledgement && !orderRead && !financeStanding) ||
       !/^[A-Za-z0-9_-]{90}[AEIMQUYcgkosw048]$/.test(grant)) {
     throw new DshPublicError(0, "DSH_ENDPOINT_UNSAFE");
   }
-  return exchangePrivateOwner(url, grant, method, change, signal, [200], responseByteLimit, dispatch);
+  return exchangePrivateOwner(url, grant, method, change, signal, admitPrivateOperation(url, method).creationReplay ? [200, 201] : [200], responseByteLimit, dispatch);
 }
 
 async function exchangePrivateOwner(
@@ -340,7 +386,7 @@ async function exchangePrivateOwner(
     });
   } catch {
     stale();
-    throw new DshPublicError(0, mutating ? "OPERATION_RESULT_UNKNOWN" : "OWNER_NETWORK_UNAVAILABLE");
+    throw new DshPublicError(0, mutating ? "OPERATION_RESULT_UNKNOWN" : policy.readUnavailable ? "OWNER_UNAVAILABLE" : "OWNER_NETWORK_UNAVAILABLE");
   }
 
   return consumeOwnerResponse(response, async () => {
@@ -351,6 +397,7 @@ async function exchangePrivateOwner(
       if (mutating && response.status >= 500) throw new DshPublicError(response.status, "OPERATION_RESULT_UNKNOWN");
       if (code !== undefined) throw new DshPublicError(response.status, code);
       if (response.status >= 500) throw new DshPublicError(503, "OWNER_UNAVAILABLE");
+      if (!mutating && policy.readUnavailable) throw new DshPublicError(response.status, "OWNER_UNAVAILABLE");
       throw invalid();
     }
     if (!acceptedStatuses.includes(response.status)) throw invalid();

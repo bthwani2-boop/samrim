@@ -114,7 +114,7 @@ export default function MerchantCatalogDraftForm({ visit, actorId, storeId, onCr
     catch { valid = false; }
   }
   async function submit() {
-    if ((priceStockOnly && !draft) || (shared && (draft || Platform.OS === "web" || !selectedVariant))) return;
+    if ((priceStockOnly && !draft) || (shared && (draft || !selectedVariant))) return;
     if (!visit.current() || !actorId || !storeId || !recovery || needsRefresh || inFlight.current || session.current?.signal.aborted ||
       (!pending && !valid)) return;
     if (draft && (draft.productScope === "SHARED" || draft.storeId !== storeId || draft.published || draft.available ||
@@ -174,11 +174,11 @@ export default function MerchantCatalogDraftForm({ visit, actorId, storeId, onCr
       dispatchedId = attempt.operationId;
       if (shared) {
         if (!attempt.variantId) throw new Error("Invalid shared draft recovery");
-        await submitMerchantSharedOffer(storeId, actorId, { ...change, variantId: attempt.variantId }, controller.signal);
+        await submitMerchantSharedOffer(storeId, actorId, { ...change, variantId: attempt.variantId }, controller.signal, visit.session);
       } else if (draft && edit) {
-        await submitMerchantCatalogDraftEdit(storeId, draft.id, actorId, edit, controller.signal);
+        await submitMerchantCatalogDraftEdit(storeId, draft.id, actorId, edit, controller.signal, visit.session);
       } else {
-        await submitMerchantCatalogDraft(storeId, actorId, change, controller.signal);
+        await submitMerchantCatalogDraft(storeId, actorId, change, controller.signal, visit.session);
       }
       await clearAttempt(key, mode, attempt.operationId);
       if (controller.signal.aborted || !visit.current()) return;

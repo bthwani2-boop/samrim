@@ -26,12 +26,20 @@ func NewHandler(service *Service) (http.Handler, error) {
 	mux.Handle("GET /v1/stores/mine", NewMerchantStandingHandler(service.identity, reader))
 	mux.HandleFunc("GET /v1/stores/{storeID}/availability", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		token, ok := identityaccess.Bearer(r.Header)
+		if !browseraccess.NativeOrAdmitted(r) || len(r.Header.Values("Cookie")) != 0 {
+			writeFailure(w, ErrForbidden)
+			return
+		}
+		if r.Method != http.MethodGet || r.URL.RawQuery != "" || r.URL.ForceQuery || r.URL.RawPath != "" || !jsonwire.ReadEmpty(r) {
+			writeFailure(w, ErrInvalidChange)
+			return
+		}
+		credential, ok := availabilityRequestCredential(r, "getStoreOperationalAvailability")
 		if !ok {
 			writeFailure(w, ErrUnauthorized)
 			return
 		}
-		snapshot, err := service.ReadForActor(r.Context(), token, r.PathValue("storeID"))
+		snapshot, err := service.readForActor(r.Context(), credential, r.PathValue("storeID"))
 		if err != nil {
 			writeFailure(w, err)
 			return
@@ -40,7 +48,15 @@ func NewHandler(service *Service) (http.Handler, error) {
 	})
 	mux.HandleFunc("PATCH /v1/stores/{storeID}/availability", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		token, ok := identityaccess.Bearer(r.Header)
+		if !browseraccess.NativeOrAdmitted(r) || len(r.Header.Values("Cookie")) != 0 {
+			writeFailure(w, ErrForbidden)
+			return
+		}
+		if r.Method != http.MethodPatch || r.URL.RawQuery != "" || r.URL.ForceQuery || r.URL.RawPath != "" {
+			writeFailure(w, ErrInvalidChange)
+			return
+		}
+		credential, ok := availabilityRequestCredential(r, "updateStoreOperationalAvailability")
 		if !ok {
 			writeFailure(w, ErrUnauthorized)
 			return
@@ -86,7 +102,7 @@ func NewHandler(service *Service) (http.Handler, error) {
 			pausedUntil = &parsed
 			precisionLost = !pauseWireFitsStorage(raw)
 		}
-		snapshot, replay, err := service.Change(r.Context(), token, Change{
+		snapshot, replay, err := service.change(r.Context(), credential, Change{
 			StoreID: r.PathValue("storeID"), OperationID: input.OperationID,
 			ExpectedVersion: *input.ExpectedVersion,
 			Weekly:          weekly, PausedUntil: pausedUntil, pausePrecisionLost: precisionLost,
@@ -102,6 +118,17 @@ func NewHandler(service *Service) (http.Handler, error) {
 		}{Availability: snapshot, Replay: replay})
 	})
 	return mux, nil
+}
+
+// The origin-bound owner grant is not a native session. Both enter the same
+// Store authorization and persistence service through the existing route.
+func availabilityRequestCredential(r *http.Request, operation string) (availabilityCredential, bool) {
+	if len(r.Header.Values("Origin")) != 0 {
+		token, ok := identityaccess.BrowserOwnerGrant(r.Header)
+		return availabilityCredential{token: token, operation: operation}, ok
+	}
+	token, ok := identityaccess.Bearer(r.Header)
+	return availabilityCredential{token: token}, ok
 }
 
 // NewMerchantStandingHandler exposes only the current Merchant's owned Store read.

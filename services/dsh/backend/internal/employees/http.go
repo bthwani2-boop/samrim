@@ -29,11 +29,12 @@ const registrationBodyLimit = 4096
 // The verified actor and employer are bound to a single request, never
 // supplied by its query or registration body.
 type employeeAccess struct {
-	identity identitySessions
-	token    string
-	actor    string
-	merchant bool
-	owner    directory
+	identity  identitySessions
+	token     string
+	operation string // exact Merchant browser grant; empty for native bearer
+	actor     string
+	merchant  bool
+	owner     directory
 }
 
 func (a employeeAccess) verifyActor(ctx context.Context, current identityaccess.VerifiedActor) error {
@@ -52,13 +53,29 @@ func (a employeeAccess) verifyActor(ctx context.Context, current identityaccess.
 	return a.identity.RequireOperatorPermission(ctx, a.token, a.actor, "hr")
 }
 
+func (a employeeAccess) resolve(ctx context.Context) (identityaccess.VerifiedActor, error) {
+	if a.operation == "" {
+		return a.identity.ResolveCurrentSession(ctx, a.token)
+	}
+	if !a.merchant {
+		return identityaccess.VerifiedActor{}, identityaccess.ErrForbidden
+	}
+	verifier, ok := a.identity.(interface {
+		ResolveBrowserOwnerGrant(context.Context, string, string) (identityaccess.VerifiedActor, error)
+	})
+	if !ok {
+		return identityaccess.VerifiedActor{}, identityaccess.ErrIdentityUnavailable
+	}
+	return verifier.ResolveBrowserOwnerGrant(ctx, a.token, a.operation)
+}
+
 // Recheck the same actor and current grant before disclosure or transaction
 // completion. A completed database read is not authority.
 func (a employeeAccess) confirm(ctx context.Context) error {
 	if !identityaccess.ValidActorID(a.actor) {
 		return identityaccess.ErrIdentityUnavailable
 	}
-	current, err := a.identity.ResolveCurrentSession(ctx, a.token)
+	current, err := a.resolve(ctx)
 	if err != nil {
 		return err
 	}
@@ -95,19 +112,34 @@ func NewHandler(ctx context.Context, db *sql.DB, schema string, identity identit
 		return nil, err
 	}
 	mux := http.NewServeMux()
-	authorize := func(merchant bool, handle func(employeeAccess, http.ResponseWriter, *http.Request)) http.HandlerFunc {
+	authorize := func(merchant bool, operation string, handle func(employeeAccess, http.ResponseWriter, *http.Request)) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
-			token, ok := identityaccess.Bearer(r.Header)
+			if !browseraccess.NativeOrAdmitted(r) || len(r.Header.Values("Cookie")) != 0 {
+				failure(w, scopeForbidden)
+				return
+			}
+			access := employeeAccess{identity: identity, merchant: merchant}
+			var ok bool
+			if len(r.Header.Values("Origin")) != 0 {
+				if !merchant {
+					failure(w, scopeForbidden)
+					return
+				}
+				access.token, ok = identityaccess.BrowserOwnerGrant(r.Header)
+				access.operation = operation
+			} else {
+				access.token, ok = identityaccess.Bearer(r.Header)
+			}
 			if !ok {
 				failure(w, unauthenticated)
 				return
 			}
-			actor, err := identity.ResolveCurrentSession(r.Context(), token)
+			actor, err := access.resolve(r.Context())
 			if err != nil {
 				identityFailure(w, err)
 				return
 			}
-			access := employeeAccess{identity: identity, token: token, actor: actor.Subject, merchant: merchant}
+			access.actor = actor.Subject
 			if err := access.verifyActor(r.Context(), actor); err != nil {
 				identityFailure(w, err)
 				return
@@ -132,12 +164,12 @@ func NewHandler(ctx context.Context, db *sql.DB, schema string, identity identit
 		{"/v1/operators/employees", false},
 		{"/v1/stores/{storeID}/employees", true},
 	} {
-		mux.HandleFunc("GET "+route.root, authorize(route.merchant, employeeAccess.list))
-		mux.HandleFunc("GET "+route.root+"/{id}", authorize(route.merchant, employeeAccess.detail))
-		mux.HandleFunc("GET "+route.root+"/{id}/registration-audit", authorize(route.merchant, employeeAccess.audit))
-		mux.HandleFunc("GET "+route.root+"/{id}/profile-changes", authorize(route.merchant, employeeAccess.history))
-		mux.HandleFunc("PATCH "+route.root+"/{id}", authorize(route.merchant, employeeAccess.changeProfile))
-		mux.HandleFunc("POST "+route.root, authorize(route.merchant, employeeAccess.register))
+		mux.HandleFunc("GET "+route.root, authorize(route.merchant, "listMerchantEmployees", employeeAccess.list))
+		mux.HandleFunc("GET "+route.root+"/{id}", authorize(route.merchant, "getMerchantEmployee", employeeAccess.detail))
+		mux.HandleFunc("GET "+route.root+"/{id}/registration-audit", authorize(route.merchant, "getMerchantEmployeeRegistrationAudit", employeeAccess.audit))
+		mux.HandleFunc("GET "+route.root+"/{id}/profile-changes", authorize(route.merchant, "listMerchantEmployeeProfileChanges", employeeAccess.history))
+		mux.HandleFunc("PATCH "+route.root+"/{id}", authorize(route.merchant, "changeMerchantEmployeeProfile", employeeAccess.changeProfile))
+		mux.HandleFunc("POST "+route.root, authorize(route.merchant, "registerMerchantEmployee", employeeAccess.register))
 	}
 	return &employeeHTTPHandler{mux: mux}, nil
 }
@@ -266,6 +298,10 @@ func (a employeeAccess) register(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		failure(w, registrationUnconfirmed)
 	default:
+		if a.confirm(r.Context()) != nil || a.owner.verifyScope(r.Context()) != nil {
+			failure(w, registrationUnconfirmed)
+			return
+		}
 		reply(w, http.StatusOK, map[string]string{"id": id})
 	}
 }

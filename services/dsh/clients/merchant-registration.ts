@@ -1,9 +1,10 @@
-import { isIdentityCredential } from "@bthwani/identity";
+import type { BrowserIdentitySession } from "@bthwani/identity";
 /** DSH-owned Store registration; Identity grants an actor role, not a Store. */
-import { consumeOwnerResponse, DshPublicError, endpoint, fetchOwnerHeaders, isPublicId, readBoundedOwnerJSON, trimOwnerWhitespace } from "./client-core.ts";
+import { DshPublicError, isPublicId, trimOwnerWhitespace } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { type MerchantOwnedStore, merchantOwnedStoreFrom, normalizeMerchantStoreName } from "./merchant-standing.ts";
 import { exactOwnerKeys, ownerList, ownerRecord } from "./owner-data.ts";
+import { createBrowserDshAccess, privateOwnerRequest } from "./private-owner-request.ts";
 
 
 export type MerchantRegistrationChoice = {
@@ -36,7 +37,7 @@ export type MerchantRegistrationReceipt = {
 };
 
 // 100 choices * 4000 Unicode scalars * six JSON escape bytes, plus
-// bounded IDs, metadata, verticals and the browser's outer envelope.
+// bounded IDs, metadata and verticals.
 export const merchantRegistrationOptionsByteLimit = 2_500_000;
 const receiptLimit = 65536;
 const requestKeys = ["operationId", "name", "cityId", "verticalId", "relation", "latitude",
@@ -161,82 +162,42 @@ export function isMerchantRegistrationRejection(status: number, code: unknown): 
     || (status === 409 && (code === "STORE_REGISTRATION_POLICY_CHANGED" || code === "IDEMPOTENCY_KEY_REUSED"));
 }
 
-async function ownerCall(
-  origin: string, bearer: string, method: "GET" | "POST", path: string,
-  signal?: AbortSignal, input?: Readonly<MerchantStoreRegistration>, receipt = false,
-): Promise<{ body: unknown; status: number }> {
-  if (!isIdentityCredential(bearer)) {
-    throw new DshPublicError(401, "UNAUTHENTICATED");
-  }
-  const writing = method === "POST";
-  const current = () => {
-    if (signal?.aborted) throw new DshPublicError(0, writing ? "OPERATION_RESULT_UNKNOWN" : "OWNER_RESPONSE_STALE");
-  };
-  const invalid = () => new DshPublicError(502, writing ? "OPERATION_RESULT_UNKNOWN" : "OWNER_RESPONSE_INVALID");
-  const url = endpoint(origin, path);
-  current();
-  let response: Response;
-  try {
-    response = await fetchOwnerHeaders(url.toString(), {
-      method, redirect: "error", credentials: "omit", cache: "no-store", signal: signal ?? null,
-      headers: { Accept: "application/json", Authorization: "Bearer " + bearer,
-        ...(input ? { "Content-Type": "application/json" } : {}) },
-      ...(input ? { body: JSON.stringify(input) } : {}),
-    });
-  } catch {
-    current();
-    throw new DshPublicError(0, writing ? "OPERATION_RESULT_UNKNOWN" : "OWNER_UNAVAILABLE");
-  }
-  return consumeOwnerResponse(response, async () => {
-    current();
-    if (!response.ok) {
-      let code: string | undefined;
-      try {
-        const error = ownerRecord(await readBoundedOwnerJSON(response, 2048, 2048, signal, "private-json"));
-        if (error && exactOwnerKeys(error, ["code"]) && typeof error.code === "string") code = error.code;
-      } catch { /* A malformed failure is not a definitive owner rejection. */ }
-      current();
-      if (code && (isMerchantRegistrationRejection(response.status, code) || (receipt && response.status === 404 && code === "REGISTRATION_RECEIPT_NOT_FOUND"))) {
-        throw new DshPublicError(response.status, code);
-      }
-      throw new DshPublicError(response.status, writing ? "OPERATION_RESULT_UNKNOWN" :
-        (response.status === 503 && (code === "IDENTITY_OWNER_UNAVAILABLE" || code === "STORE_OWNER_UNAVAILABLE"))
-          ? code : "OWNER_UNAVAILABLE");
-    }
-    if ((writing ? ![200, 201].includes(response.status) : response.status !== 200)) {
-      throw invalid();
-    }
-    const limit = writing || receipt ? receiptLimit : merchantRegistrationOptionsByteLimit;
-    let body: unknown;
-    try {
-      body = await readBoundedOwnerJSON(response, limit, limit, signal, "private-json");
-    } catch {
-      current();
-      throw invalid();
-    }
-    current();
-    return { body, status: response.status };
-  });
+// Shared transport validates creation status against replay before returning the body.
+function confirmedRegistration(body: unknown, command: MerchantStoreRegistration) {
+  return confirmMerchantRegistrationResult(body, ownerRecord(body)?.replay === true ? 200 : 201, command);
 }
-
 export async function readMerchantRegistrationOptions(origin: string, bearer: string, signal?: AbortSignal) {
-  const reply = await ownerCall(origin, bearer, "GET", dshOperations.getMerchantStoreRegistrationOptions.path, signal);
-  return parseMerchantRegistrationOptions(reply.body);
+  return parseMerchantRegistrationOptions(await privateOwnerRequest(origin, dshOperations.getMerchantStoreRegistrationOptions.path,
+    bearer, "GET", undefined, signal, [200], merchantRegistrationOptionsByteLimit));
 }
-
-export async function registerMerchantStore(
-  origin: string, bearer: string, input: MerchantStoreRegistration, signal?: AbortSignal,
-): Promise<MerchantRegistrationResult> {
+export async function registerMerchantStore(origin: string, bearer: string, input: MerchantStoreRegistration, signal?: AbortSignal): Promise<MerchantRegistrationResult> {
   const command = prepareMerchantStoreRegistration(input);
-  const reply = await ownerCall(origin, bearer, "POST", dshOperations.registerMerchantStore.path, signal, command);
-  return confirmMerchantRegistrationResult(reply.body, reply.status, command);
+  return confirmedRegistration(await privateOwnerRequest(origin, dshOperations.registerMerchantStore.path,
+    bearer, "POST", command, signal, [200, 201], receiptLimit), command);
 }
-
-export async function readMerchantRegistrationReceipt(
-  origin: string, bearer: string, operationId: string, signal?: AbortSignal,
-): Promise<MerchantRegistrationReceipt> {
+function receiptPath(operationId: string) {
   if (!validMerchantRegistrationOperationID(operationId)) throw new DshPublicError(400, "INVALID_STORE_REGISTRATION");
-  const path = dshOperations.getMerchantStoreRegistrationReceipt.path.replace("{operationID}", encodeURIComponent(operationId));
-  const reply = await ownerCall(origin, bearer, "GET", path, signal, undefined, true);
-  return parseMerchantRegistrationReceipt(reply.body, operationId);
+  return dshOperations.getMerchantStoreRegistrationReceipt.path.replace("{operationID}", encodeURIComponent(operationId));
+}
+export async function readMerchantRegistrationReceipt(origin: string, bearer: string, operationId: string, signal?: AbortSignal): Promise<MerchantRegistrationReceipt> {
+  return parseMerchantRegistrationReceipt(await privateOwnerRequest(origin, receiptPath(operationId),
+    bearer, "GET", undefined, signal, [200], receiptLimit), operationId);
+}
+export function createBrowserMerchantRegistration(identityOrigin: string, origin: string, session: BrowserIdentitySession) {
+  const execute = createBrowserDshAccess(identityOrigin, origin, session, "merchant");
+  return {
+    options(signal: AbortSignal) {
+      const id = "getMerchantStoreRegistrationOptions";
+      return execute(signal, id, dshOperations[id].path, undefined, parseMerchantRegistrationOptions, merchantRegistrationOptionsByteLimit);
+    },
+    register(input: MerchantStoreRegistration, signal: AbortSignal) {
+      const command = prepareMerchantStoreRegistration(input);
+      const id = "registerMerchantStore";
+      return execute(signal, id, dshOperations[id].path, command, body => confirmedRegistration(body, command), receiptLimit);
+    },
+    receipt(operationId: string, signal: AbortSignal) {
+      const id = "getMerchantStoreRegistrationReceipt";
+      return execute(signal, id, receiptPath(operationId), undefined, body => parseMerchantRegistrationReceipt(body, operationId), receiptLimit);
+    },
+  };
 }

@@ -1,9 +1,9 @@
-import { type MerchantWorkspaceAccess, merchantWorkspaceAdmitted } from "../access/entry-access";
+import { type MerchantSession, type MerchantWorkspaceAccess, merchantWorkspaceAdmitted } from "../access/entry-access";
 import { merchantPublicUrl, type verifyMerchantPublicLink } from "./merchant-public-link-proof";
 
 export type SharingAction = "open" | "copy" | "share";
 type Scope = Parameters<typeof verifyMerchantPublicLink>[0];
-type Read = (scope: Scope, signal: AbortSignal) => Promise<string>;
+type Read = (scope: Scope, signal: AbortSignal, session?: MerchantSession) => Promise<string>;
 type Deliver = (action: SharingAction, link: string, target: string) => Promise<string>;
 type View = Readonly<{ foreground: boolean; published: boolean; available: boolean; busy: boolean; notice: string }>;
 const hidden: View = Object.freeze({ foreground: false, published: false, available: false, busy: false, notice: "" });
@@ -69,14 +69,16 @@ export function createMerchantPublicLinkController(input: Scope, published: bool
   async function act(expected: View, action: SharingAction) {
     if (expected !== view || !view.available || !link || active || delivery ||
         admission() !== "published" || (action === "share" && !native)) return;
+    const session = binding?.source.getSnapshot().session;
+    if (!session) return;
     const request = new AbortController();
     active = request;
     publish({ ...view, busy: true, notice: "" });
     let notice = "";
     try {
       if (!current(request)) return;
-      const verified = await read(scope, request.signal);
-      if (!current(request)) return;
+      const verified = await read(scope, request.signal, session);
+      if (!current(request) || binding?.source.getSnapshot().session?.familyId !== session.familyId) return;
       if (verified !== link) throw Error("Unexpected public link");
       delivery = request;
       notice = await deliver(action, verified, target);

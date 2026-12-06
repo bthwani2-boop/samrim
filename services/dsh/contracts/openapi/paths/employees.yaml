@@ -189,6 +189,7 @@ paths:
       description: Current Merchant role and direct ownership of the selected Store are required. The Store identifies the proprietor, not a separate employer. Returns only that proprietor's employment records, up to 30 by ID. Company, other Merchant, and delegated personnel are excluded. Request content is not accepted; only the declared unique query selectors are admitted.
       security:
         - OpaqueSession: []
+        - BrowserOwnerGrant: []
       parameters:
         - name: storeID
           in: path
@@ -231,6 +232,7 @@ paths:
       description: Current Merchant role and direct Store ownership are required. The same proprietor, actor and operation ID replay the same employee for an identical normalized request even through another directly owned Store. Changed input conflicts. No Identity account or Store grant is created. Requires one application/json Content-Type (optional UTF-8 charset), at most 4096 body bytes, exact case-sensitive unique JSON member names, and no query or content encoding.
       security:
         - OpaqueSession: []
+        - BrowserOwnerGrant: []
       parameters:
         - name: storeID
           in: path
@@ -266,6 +268,7 @@ paths:
       description: Absent employees and IDs from other employers return the same not-found response. Request content and query selectors are not accepted.
       security:
         - OpaqueSession: []
+        - BrowserOwnerGrant: []
       parameters:
         - name: storeID
           in: path
@@ -294,6 +297,7 @@ paths:
       description: Only the current employer authority can correct name, department and job title. Reason is required. Exact replay by the same actor returns the original event; incompatible replay, stale version or unchanged profile conflicts. No employment dates, Identity or grants are changed. JSON body at most 4096 bytes.
       security:
         - OpaqueSession: []
+        - BrowserOwnerGrant: []
       parameters:
         - name: storeID
           in: path
@@ -329,6 +333,7 @@ paths:
       description: Up to 30 events, newest version first. The optional cursor is exclusive. Current employer authority is required.
       security:
         - OpaqueSession: []
+        - BrowserOwnerGrant: []
       parameters:
         - name: storeID
           in: path
@@ -361,6 +366,7 @@ paths:
       description: Current Merchant role and direct Store ownership are rechecked before disclosure. Only the registration event is returned; no request hash, operation key, other employer or Identity grant is exposed. Absent or out-of-scope events have the same not-found response. Request content and query selectors are not accepted.
       security:
         - OpaqueSession: []
+        - BrowserOwnerGrant: []
       parameters:
         - name: storeID
           in: path

@@ -5,7 +5,7 @@ import {
   settleEmployeeRegistration, validEmployeeRegistration,
 } from "@bthwani/dsh";
 import { IdentityClientError } from "@bthwani/identity";
-import { type MerchantWorkspaceAccess, merchantWorkspaceAdmitted } from "../access/entry-access";
+import { type MerchantSession, type MerchantWorkspaceAccess, merchantWorkspaceAdmitted } from "../access/entry-access";
 import type * as EmployeeTransport from "./employee-transport";
 
 type ProfileOutcome = "confirmed" | "denied" | "conflict" | "invalid" | "unknown";
@@ -28,8 +28,8 @@ type DirectoryView = Readonly<{
   locked: boolean;
 }>;
 type Request = { controller: AbortController; kind: "read" | "write" };
-type Session = { controller: AbortController; request: Request | null; refresh: boolean };
-type Mount = { endState: EmployeeEndState | undefined; admitted: () => boolean };
+type Session = { ownerSession: MerchantSession | undefined; controller: AbortController; request: Request | null; refresh: boolean };
+type Mount = { ownerSession: () => MerchantSession | undefined; endState: EmployeeEndState | undefined; admitted: () => boolean };
 const emptyDraft: EmployeeRegistrationDraft = { displayName: "", department: "", jobTitle: "", startDate: "" };
 const initialView: DirectoryView = {
   items: [], cursor: null, endState: undefined, detail: null, foreground: false, ready: false, busy: false,
@@ -64,7 +64,7 @@ export function createEmployeeDirectoryController({
     for (const listener of listeners) listener();
   }
   function current(s: Session, r?: Request) {
-    return session === s && !!lifetime?.admitted() && !s.controller.signal.aborted && (!r || s.request === r && !r.controller.signal.aborted);
+    return session === s && !!lifetime?.admitted() && lifetime.ownerSession() === s.ownerSession && !s.controller.signal.aborted && (!r || s.request === r && !r.controller.signal.aborted);
   }
   function publish(s: Session, changes: Partial<DirectoryView>) {
     if (!current(s)) return false;
@@ -94,7 +94,7 @@ export function createEmployeeDirectoryController({
     publish(s, { ...(cursor ? {} : hiddenDirectory), endState, directoryError: "" });
     try {
       if (!current(s, r)) return;
-      const page = await readEmployees(actorId, storeId, r.controller.signal, cursor, endState);
+      const page = await readEmployees(actorId, storeId, r.controller.signal, cursor, endState, s.ownerSession);
       if (current(s, r)) publish(s, { items: cursor ? [...view.items, ...page.items] : page.items, cursor: page.nextCursor, ready: true });
     } catch {
       if (current(s, r)) hideOnReadFailure(s);
@@ -142,14 +142,14 @@ export function createEmployeeDirectoryController({
   }
   async function resume() {
     if (!lifetime || session || !lifetime.admitted()) return;
-    const s: Session = { controller: new AbortController(), request: null, refresh: false };
+    const s: Session = { ownerSession: lifetime.ownerSession(), controller: new AbortController(), request: null, refresh: false };
     session = s;
     notify({ ...initialView, foreground: true, endState: lifetime.endState });
     await Promise.all([load(s, view.endState), restore(s)]);
   }
-  function mount(foreground = true, admitted = () => true) {
+  function mount(foreground = true, admitted = () => true, ownerSession: () => MerchantSession | undefined = () => undefined) {
     if (lifetime) throw new Error("Employee directory already mounted");
-    const currentMount: Mount = { endState: undefined, admitted };
+    const currentMount: Mount = { endState: undefined, admitted, ownerSession };
     lifetime = currentMount;
     if (foreground) void resume();
     else notify(initialView);
@@ -168,13 +168,13 @@ export function createEmployeeDirectoryController({
       return merchantWorkspaceAdmitted(parent) && parent.session?.actorId === actorId &&
         !!parent.standing?.value.stores.some(store => store.id === storeId);
     };
-    const unmount = mount(false, admitted);
+    const unmount = mount(false, admitted, () => source.getSnapshot().session ?? undefined);
     let disposed = false;
     let unsubscribe: (() => void) | undefined;
     const reconcile = () => {
       if (disposed) return;
+      if (session && (!admitted() || session.ownerSession !== source.getSnapshot().session)) suspend();
       if (admitted()) void resume();
-      else suspend();
     };
     function stop() {
       if (disposed) return;
@@ -212,9 +212,9 @@ export function createEmployeeDirectoryController({
     const r = begin(s, "read");
     try {
       if (!current(s, r)) return;
-      const detail = await readEmployeeDetail(actorId, storeId, id, r.controller.signal);
+      const detail = await readEmployeeDetail(actorId, storeId, id, r.controller.signal, s.ownerSession);
       if (!current(s, r)) return;
-      const history = await readEmployeeHistory(actorId, storeId, id, r.controller.signal);
+      const history = await readEmployeeHistory(actorId, storeId, id, r.controller.signal, undefined, s.ownerSession);
       if (current(s, r)) {
         if (!historyMatchesEmployee(history, detail.employee)) {
           hideOnReadFailure(s);
@@ -265,7 +265,7 @@ export function createEmployeeDirectoryController({
     let result: ProfileOutcome = "confirmed";
     try {
       if (!current(s, r)) return;
-      await correctEmployeeProfile(actorId, storeId, id, change, r.controller.signal);
+      await correctEmployeeProfile(actorId, storeId, id, change, r.controller.signal, s.ownerSession);
     } catch (error) {
       result = "unknown";
       if (error instanceof DshPublicError || error instanceof IdentityClientError) {
@@ -297,7 +297,7 @@ export function createEmployeeDirectoryController({
     const r = begin(s, "read", true);
     try {
       if (!current(s, r)) return;
-      const history = await readEmployeeHistory(actorId, storeId, id, r.controller.signal, beforeVersion);
+      const history = await readEmployeeHistory(actorId, storeId, id, r.controller.signal, beforeVersion, s.ownerSession);
       if (!current(s, r)) return;
       const change = expected.profileOutcome === "unknown" ? expected.profileDraft : null;
       const matchingVersion = change && history.items.find(event => event.version === change.expectedVersion + 1);
@@ -352,7 +352,7 @@ export function createEmployeeDirectoryController({
       publish(s, { draft, recovery: claimed.recovery, locked: true });
       if (!current(s, r)) return;
       let outcome: EmployeeRegistrationOutcome = "confirmed";
-      try { await saveEmployee(actorId, storeId, claimed.input, r.controller.signal); }
+      try { await saveEmployee(actorId, storeId, claimed.input, r.controller.signal, s.ownerSession); }
       catch (error) {
         outcome = error instanceof IdentityClientError && error.status === 401 && error.code === "UNAUTHORIZED"
           ? "denied" : employeeRegistrationErrorOutcome(error);

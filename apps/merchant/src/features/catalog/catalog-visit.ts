@@ -1,7 +1,8 @@
-import { type MerchantWorkspaceAccess, merchantWorkspaceAdmitted } from "../access/entry-access.ts";
+import { type MerchantSession, type MerchantWorkspaceAccess, merchantWorkspaceAdmitted } from "../access/entry-access.ts";
 
 export type CatalogVisit = Readonly<{
   revision: number;
+  session: MerchantSession;
   current: () => boolean;
   request: () => AbortController;
 }>;
@@ -10,7 +11,7 @@ export type CatalogVisit = Readonly<{
 // Identity or Store authorization, credential, or platform event source.
 export function createCatalogVisit(actorId: string, storeId: string) {
   let binding: { source: MerchantWorkspaceAccess } | null = null;
-  let active: { visit: CatalogVisit; parentVisit: object; requests: Set<AbortController> } | null = null;
+  let active: { visit: CatalogVisit; parentVisit: object; session: MerchantSession; requests: Set<AbortController> } | null = null;
   let revision = 0;
   const listeners = new Set<() => void>();
 
@@ -18,7 +19,7 @@ export function createCatalogVisit(actorId: string, storeId: string) {
   function admitted(source: MerchantWorkspaceAccess) {
     const parent = source.getSnapshot();
     return merchantWorkspaceAdmitted(parent) && parent.session?.actorId === actorId &&
-      parent.standing?.value.stores.some(store => store.id === storeId) ? parent.visit : null;
+      parent.standing?.value.stores.some(store => store.id === storeId) ? parent : null;
   }
   function retire() {
     const retired = active;
@@ -35,15 +36,16 @@ export function createCatalogVisit(actorId: string, storeId: string) {
     let unsubscribe: (() => void) | undefined;
     function reconcile() {
       if (binding !== owned) return;
-      const parentVisit = admitted(source);
-      if (active && active.parentVisit !== parentVisit) retire();
+      const parent = admitted(source);
+      if (active && (!parent || active.parentVisit !== parent.visit || active.session !== parent.session)) retire();
       if (binding !== owned || active) return;
       const fresh = admitted(source);
-      if (!fresh) return;
+      if (!fresh?.session) return;
+      const session=fresh.session;
       const requests = new Set<AbortController>();
-      const current = () => binding === owned && active?.visit === visit && admitted(source) === fresh;
+      const current = () => {const now=admitted(source);return binding === owned && active?.visit === visit && now?.visit === fresh.visit && now?.session === session;};
       const visit: CatalogVisit = Object.freeze({
-        revision: ++revision,
+        revision: ++revision, session,
         current,
         request() {
           const controller = new AbortController();
@@ -55,7 +57,7 @@ export function createCatalogVisit(actorId: string, storeId: string) {
           return controller;
         },
       });
-      active = { visit, parentVisit: fresh, requests };
+      active = { visit, parentVisit: fresh.visit, session, requests };
       publish();
     }
     function stop() {

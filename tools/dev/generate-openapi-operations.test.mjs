@@ -181,6 +181,8 @@ const retainedOperations = {
     ["listCompanyEmployees", "GET", "/v1/operators/employees"],
     ["listCurrentMerchantStoreCatalog", "GET", "/v1/stores/{storeID}/catalog"],
     ["listCurrentMerchantStores", "GET", "/v1/stores/mine"],
+    ["getMerchantStoreProfile", "GET", "/v1/stores/{storeID}/profile"],
+    ["changeMerchantStoreProfile", "PATCH", "/v1/stores/{storeID}/profile"],
     ["listOperatorCaptainInterest", "GET", "/v1/operators/captain-interest"],
     ["listOperatorCaptainStandings", "GET", "/v1/operators/captains"],
     ["listOperatorCatalogVerticals", "GET", "/v1/operators/verticals"],
@@ -218,7 +220,101 @@ const retainedOperations = {
     ["recordIsolatedMerchantAgreementDecision", "POST", "/v1/merchants/stores/{storeID}/commercial-agreement/decisions"],
   ],
 };
-const samplePaths = { identity: "/v1/sessions/current:", dsh: "/v1/stores/{storeID}/profile:", wlt: "/v1/operators/stores/{storeID}/commercial-agreement:" };
+function contractRouteCases(contract, owner) {
+  const mainFile = path.join(contract, owner + ".openapi.yaml");
+  const files = [mainFile, ...readdirSync(path.join(contract, "paths"))
+    .filter(name => name.endsWith(".yaml")).map(name => path.join(contract, "paths", name))];
+  const documents = new Map(files.map(file => {
+    const text = readFileSync(file, "utf8");
+    return [file, { text, value: YAML.parse(text) }];
+  }));
+  return Object.entries(documents.get(mainFile).value.paths).map(([route, entry]) => {
+    const fragmentFile = path.resolve(contract, entry.$ref.split("#")[0]);
+    const operations = Object.entries(documents.get(fragmentFile).value.paths[route])
+      .filter(([, operation]) => typeof operation?.operationId === "string");
+    assert.ok(operations.length, route);
+    return { route, mainFile, fragmentFile, documents, operations };
+  });
+}
+
+const browserScoped = operation => operation.security.some(requirement =>
+  Object.keys(requirement).some(name => name.startsWith("Browser")));
+const nativeOnly = operation => JSON.stringify(operation.security) === '[{"OpaqueSession":[]}]';
+const pathPointer = route => "/paths/" + route.replaceAll("~", "~0").replaceAll("/", "~1");
+
+function withContractDrift(row, mutate, check) {
+  const documents = new Map([...row.documents].map(([file, document]) =>
+    [file, structuredClone(document.value)]));
+  const changed = new Set();
+  const edit = file => { changed.add(file); return documents.get(file); };
+  // Move references to the exact relocated Path Item or operation, including
+  // response references from other operations in the same owner contract.
+  function relocateReferences(from, to, targets) {
+    for (const [file, document] of documents) {
+      const visit = value => {
+        if (!value || typeof value !== "object") return;
+        if (typeof value.$ref === "string") {
+          const [relative, pointer] = value.$ref.split("#");
+          const target = relative ? path.resolve(path.dirname(file), relative) : file;
+          if (targets.includes(target) && (pointer === from || pointer?.startsWith(from + "/"))) {
+            value.$ref = relative + "#" + to + pointer.slice(from.length);
+            changed.add(file);
+          }
+        }
+        for (const child of Object.values(value)) visit(child);
+      };
+      visit(document);
+    }
+  }
+  function publish() {
+    for (const file of changed) writeFileSync(file, YAML.stringify(documents.get(file)));
+  }
+  try {
+    const result = mutate({ edit, relocateReferences, publish });
+    publish();
+    check(result);
+  } finally {
+    for (const file of changed) writeFileSync(file, row.documents.get(file).text);
+  }
+}
+
+function withRouteDrift(row, verifyReference, check) {
+  withContractDrift(row, ({ edit, relocateReferences, publish }) => {
+    const main = edit(row.mainFile);
+    const fragment = edit(row.fragmentFile);
+    const drift = row.route + "-drift";
+    assert.ok(!Object.hasOwn(main.paths, drift));
+    main.paths[drift] = main.paths[row.route];
+    delete main.paths[row.route];
+    if (verifyReference) {
+      publish();
+      verifyReference();
+    }
+    fragment.paths[drift] = fragment.paths[row.route];
+    delete fragment.paths[row.route];
+    relocateReferences(pathPointer(row.route), pathPointer(drift), [row.mainFile, row.fragmentFile]);
+    return drift;
+  }, check);
+}
+
+function withOperationDrift(row, method, change, check) {
+  withContractDrift(row, ({ edit, relocateReferences }) => {
+    const item = edit(row.fragmentFile).paths[row.route];
+    if (change === "method") {
+      const alternative = ["get", "post", "put", "patch", "delete", "head", "options", "trace"]
+        .find(candidate => !Object.hasOwn(item, candidate));
+      assert.ok(alternative);
+      item[alternative] = item[method];
+      delete item[method];
+      relocateReferences(pathPointer(row.route) + "/" + method, pathPointer(row.route) + "/" + alternative,
+        [row.mainFile, row.fragmentFile]);
+    } else {
+      assert.equal(change, "identity");
+      item[method].operationId += "Drift";
+    }
+  }, check);
+}
+
 for (const owner of Object.keys(retainedOperations)) {
   test(owner + " operations are exactly reproducible and match owner OpenAPI", () => {
     const first = generatedOperationSource(owner);
@@ -234,30 +330,42 @@ for (const owner of Object.keys(retainedOperations)) {
     }
   });
 
-  test(owner + " refuses stale method/path metadata after real OpenAPI mutation", t => {
+  test(owner + " distinguishes native route drift from scoped browser authority drift", async t => {
     const { base, contract } = fixture(t, owner);
-    const entryFile = path.join(contract, owner + ".openapi.yaml");
     const initial = generatedOperationSource(owner, base);
-    const entry = readFileSync(entryFile, "utf8");
-    const oldPath = samplePaths[owner];
-    assert.ok(entry.includes(oldPath), "mutation must target current contract");
-    writeFileSync(entryFile, entry.replace(oldPath, oldPath.replace(":", "-drift:")));
-    assert.throws(() => generatedOperationSource(owner, base), /PathItem reference does not match declared path/);
-    const pathName = oldPath.slice(0, -1);
-    const main = YAML.parse(entry);
-    const ref = main.paths[pathName].$ref;
-    const fragmentFile = path.join(contract, ref.split("#")[0]);
-    const fragment = readFileSync(fragmentFile, "utf8");
-    writeFileSync(fragmentFile, fragment.replace(oldPath, oldPath.replace(":", "-drift:")));
-    writeFileSync(entryFile, entry.replace(oldPath, oldPath.replace(":", "-drift:"))
-      .replace(ref, ref + "-drift"));
-    if (owner === "wlt") {
-      assert.throws(() => generatedOperationSource(owner, base), /Explicit owner security/,
-        "a Finance browser grant must not follow a changed route");
-    } else {
-      assert.notEqual(generatedOperationSource(owner, base), initial,
-        "a coherent native owner route change must invalidate the generated manifest");
+    const original = operationRows(owner, base);
+    const cases = contractRouteCases(contract, owner);
+    const native = cases.find(row => row.operations.every(([, op]) => nativeOnly(op)));
+    const scoped = cases.filter(row => row.operations.some(([, op]) => browserScoped(op)));
+    assert.ok(scoped.length, "owner must have browser-scoped operations");
+    if (owner !== "wlt") assert.ok(native, "native bearer-only route must be exercised");
+    const rejectReference = () => assert.throws(() => generatedOperationSource(owner, base),
+      /PathItem reference does not match declared path/);
+    if (native) {
+      await t.test("native route: inconsistent reference rejects, coherent relocation changes manifest", () => {
+        withRouteDrift(native, rejectReference, drift => {
+          assert.notEqual(generatedOperationSource(owner, base), initial);
+          const expected = original.map(row => row.path === native.route ? { ...row, path: drift } : row);
+          assert.deepEqual(operationRows(owner, base), expected);
+        });
+      });
     }
+    for (const [index, row] of scoped.entries()) {
+      await t.test("scoped route cannot move: " + row.route, () => {
+        withRouteDrift(row, !native && index === 0 ? rejectReference : undefined,
+          () => assert.throws(() => generatedOperationSource(owner, base), /Explicit owner security/));
+      });
+    }
+    for (const row of scoped) {
+      for (const [method, operation] of row.operations.filter(([, op]) => browserScoped(op))) {
+        await t.test("scoped method and identity cannot drift: " + operation.operationId, () => {
+          const reject = () => assert.throws(() => operationRows(owner, base), /Explicit owner security/);
+          withOperationDrift(row, method, "method", reject);
+          withOperationDrift(row, method, "identity", reject);
+        });
+      }
+    }
+    assert.equal(generatedOperationSource(owner, base), initial, "fixture must restore the original contract");
   });
 }
 
@@ -767,21 +875,4 @@ test("Identity browser transport cannot replace native authority or broaden cook
   main.components.securitySchemes.BrowserCustomerRefresh.name = "__Host-bthwani-merchant-refresh";
   writeFileSync(entry, YAML.stringify(main));
   assert.throws(() => operationRows("identity", base), /Invalid browser cookie scheme/);
-});
-
-test("WLT rejects moving an exact browser grant to another path", t => {
-  const { base, contract } = fixture(t, "wlt");
-  const route = "/v1/wallets/me";
-  const drift = "/v1/wallets/drift";
-  const mainFile = path.join(contract, "wlt.openapi.yaml");
-  const fragmentFile = path.join(contract, "paths", "wallets.yaml");
-  const main = YAML.parse(readFileSync(mainFile, "utf8"));
-  const fragment = YAML.parse(readFileSync(fragmentFile, "utf8"));
-  main.paths[drift] = { $ref: main.paths[route].$ref.replace("~1v1~1wallets~1me", "~1v1~1wallets~1drift") };
-  delete main.paths[route];
-  fragment.paths[drift] = fragment.paths[route];
-  delete fragment.paths[route];
-  writeFileSync(mainFile, YAML.stringify(main));
-  writeFileSync(fragmentFile, YAML.stringify(fragment));
-  assert.throws(() => operationRows("wlt", base), /Explicit owner security/);
 });

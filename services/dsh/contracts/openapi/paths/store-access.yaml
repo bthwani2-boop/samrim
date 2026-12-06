@@ -68,9 +68,10 @@ paths:
     get:
       operationId: getStoreOperationalAvailability
       summary: Read the canonical Store's private operational hours and pause state
-      description: Requires a current Identity session and DSH Store ownership or an active Identity operations permission. This is private; it is not a Customer checkout quote.
+      description: Requires a current Identity session and DSH Store ownership or an active Identity operations permission. Browser access requires an exact Merchant operation grant and current Store authorization. This is private; it is not a Customer checkout quote.
       security:
         - OpaqueSession: []
+        - BrowserOwnerGrant: []
       parameters:
         - name: storeID
           in: path
@@ -96,9 +97,10 @@ paths:
     patch:
       operationId: updateStoreOperationalAvailability
       summary: Update current Store operational hours and pause with versioned idempotency
-      description: Full replacement of the Store schedule, preparation and optional pause. weekly is required (send [] to close intentionally); omitted or null weekly/preparation is rejected to prevent accidental schedule/ETA resets. Requires live Identity/DSH authorization; DSH enforces city-owned timezone and versioned Operator policy in the transaction. New pauses must represent an exact PostgreSQL microsecond instant; insignificant trailing fractional zeros are allowed. Exact historical operation replay remains available before applying new-write temporal policy. New receipts and independent GET use the stored schedule ordered by weekday and opening minute; historical receipts retain their original stored result. Request order remains part of the immutable operation identity. No derived orderability write.
+      description: Full replacement of the Store schedule, preparation and optional pause. weekly is required (send [] to close intentionally); omitted or null weekly/preparation is rejected to prevent accidental schedule/ETA resets. Requires live Identity/DSH authorization; browser access requires an exact Merchant operation grant; DSH enforces city-owned timezone and versioned Operator policy in the transaction. New pauses must represent an exact PostgreSQL microsecond instant; insignificant trailing fractional zeros are allowed. Exact historical operation replay remains available before applying new-write temporal policy. New receipts and independent GET use the stored schedule ordered by weekday and opening minute; historical receipts retain their original stored result. Request order remains part of the immutable operation identity. No derived orderability write.
       security:
         - OpaqueSession: []
+        - BrowserOwnerGrant: []
       parameters:
         - name: storeID
           in: path
@@ -139,7 +141,9 @@ paths:
     get:
       operationId: getMerchantStoreProfile
       summary: Read the current owned Store profile
-      security: [{ OpaqueSession: [] }]
+      security:
+        - OpaqueSession: []
+        - BrowserOwnerGrant: []
       responses:
         '200':
           description: Exact owned Store metadata; no publication permission
@@ -157,7 +161,9 @@ paths:
       operationId: changeMerchantStoreProfile
       summary: Change an owned unpublished Store profile or recover its exact committed receipt
       description: Requires a current Merchant session and exact ownership. Fresh changes require an unpublished Store and the current expected version. Exact committed commands replay the original unpublished profile snapshot even after publication; no new write occurs. Read GET for current publication and version. An owned published Store with no prior command rejects the fresh write with STORE_PROFILE_PUBLISHED; this is a current-state rejection, not a terminal operation receipt. Foreign or revoked access is never a definitive receipt. No change to Store ownership, location, category, relation or publication.
-      security: [{ OpaqueSession: [] }]
+      security:
+        - OpaqueSession: []
+        - BrowserOwnerGrant: []
       requestBody:
         required: true
         content:

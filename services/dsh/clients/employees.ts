@@ -1,8 +1,8 @@
-import { isIdentityActorId } from "@bthwani/identity";
+import { type BrowserIdentitySession, isIdentityActorId } from "@bthwani/identity";
 import { DshPublicError, isPublicId, onlyKeys, trimOwnerWhitespace } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { exactOwnerKeys, ownerList, ownerRecord } from "./owner-data.ts";
-import { privateOwnerRequest } from "./private-owner-request.ts";
+import { createBrowserDshAccess, privateOwnerRequest } from "./private-owner-request.ts";
 
 const employeeId = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const dateOnly = /^\d{4}-\d{2}-\d{2}$/;
@@ -177,19 +177,16 @@ async function getEmployeeRegistrationAudit(
   return parseEmployeeRegistrationAudit(result, id);
 }
 
-async function registerEmployee(
-  owner: string, bearer: string, path: string, input: CompanyEmployeeRegistration, signal?: AbortSignal,
-): Promise<string> {
-  if (!validEmployeeRegistration(input)) {
-    throw new DshPublicError(400, "EMPLOYEE_REGISTRATION_INVALID");
-  }
-  const result = await privateOwnerRequest(owner, path, bearer, "POST", {
-    operationId: input.operationId, ...normalizeEmployeeRegistrationDraft(input),
-  }, signal);
-  if (!object(result) || !onlyKeys(result, ["id"]) || !isCompanyEmployeeId(result.id)) {
-    throw new DshPublicError(502, "OPERATION_RESULT_UNKNOWN");
-  }
+function prepareRegistration(input: CompanyEmployeeRegistration) {
+  if (!validEmployeeRegistration(input)) throw new DshPublicError(400,"EMPLOYEE_REGISTRATION_INVALID");
+  return {operationId:input.operationId,...normalizeEmployeeRegistrationDraft(input)};
+}
+function registrationReceipt(result: unknown): string {
+  if (!object(result)||!onlyKeys(result,["id"])||!isCompanyEmployeeId(result.id)) throw new DshPublicError(502,"OPERATION_RESULT_UNKNOWN");
   return result.id;
+}
+async function registerEmployee(owner:string,bearer:string,path:string,input:CompanyEmployeeRegistration,signal?:AbortSignal):Promise<string>{
+  return registrationReceipt(await privateOwnerRequest(owner,path,bearer,"POST",prepareRegistration(input),signal));
 }
 
 function merchantEmployeePath(path: string, store: string): string {
@@ -316,3 +313,40 @@ export const changeMerchantEmployeeProfile = (owner: string, bearer: string, sto
   changeProfile(owner, bearer, merchantEmployeePath(dshOperations.changeMerchantEmployeeProfile.path, store), id, actor, input, signal);
 export const listMerchantEmployeeProfileChanges = (owner: string, bearer: string, store: string, id: string, beforeVersion?: number, signal?: AbortSignal) =>
   listProfileChanges(owner, bearer, merchantEmployeePath(dshOperations.listMerchantEmployeeProfileChanges.path, store), id, beforeVersion, signal);
+
+export function createBrowserMerchantEmployees(identityOrigin:string,origin:string,session:BrowserIdentitySession) {
+  const execute=createBrowserDshAccess(identityOrigin,origin,session,"merchant");
+  const path=(op:keyof typeof dshOperations,store:string)=>merchantEmployeePath(dshOperations[op].path,store);
+  return {
+    list(store:string,signal:AbortSignal,cursor?:string,endState?:EmployeeEndState){
+      if(!validPageSelector(cursor,endState))throw invalidQuery();
+      const q=new URLSearchParams();
+      if(cursor!==undefined)q.set("cursor",cursor);
+      if(endState!==undefined)q.set("endState",endState);
+      const id="listMerchantEmployees";
+      return execute(signal,id,path(id,store)+(q.size?"?"+q:""),undefined,value=>parseEmployeePage(value,cursor,endState));
+    },
+    detail(store:string,employeeId:string,signal:AbortSignal){
+      const id="getMerchantEmployee";
+      return execute(signal,id,employeePath(path(id,store),employeeId),undefined,value=>parseEmployeeDetail(value,employeeId));
+    },
+    audit(store:string,employeeId:string,signal:AbortSignal){
+      const id="getMerchantEmployeeRegistrationAudit";
+      return execute(signal,id,employeePath(path(id,store),employeeId),undefined,value=>parseEmployeeRegistrationAudit(value,employeeId));
+    },
+    register(store:string,input:CompanyEmployeeRegistration,signal:AbortSignal){
+      const id="registerMerchantEmployee";
+      return execute(signal,id,path(id,store),prepareRegistration(input),registrationReceipt);
+    },
+    correct(store:string,employeeId:string,input:EmployeeProfileChange,signal:AbortSignal){
+      const id="changeMerchantEmployeeProfile",change=normalizeEmployeeProfileChange(input);
+      return execute(signal,id,employeePath(path(id,store),employeeId),change,value=>parseEmployeeProfileChangeReceipt(value,employeeId,session.actorId,change));
+    },
+    history(store:string,employeeId:string,signal:AbortSignal,beforeVersion?:number){
+      if(beforeVersion!==undefined&&(!validVersion(beforeVersion)||beforeVersion<2))throw invalidQuery();
+      const id="listMerchantEmployeeProfileChanges";
+      return execute(signal,id,employeePath(path(id,store),employeeId)+(beforeVersion===undefined?"":"?beforeVersion="+beforeVersion),undefined,
+        value=>parseEmployeeProfileHistory(value,employeeId,beforeVersion),256*1024);
+    },
+  };
+}

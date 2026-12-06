@@ -1,100 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { directMerchantAgreement, readBrowserAdmission, readBrowserStanding, requestMerchantOwnerDocument } from "./merchant-owner-web.ts";
+import { directMerchantAgreement, directMerchantEmployees, readBrowserAdmission, readBrowserStanding } from "./merchant-owner-web.ts";
 
-function browser(t, onLock = () => {}) {
-  const descriptor = Object.getOwnPropertyDescriptor(globalThis, "navigator");
-  Object.defineProperty(globalThis, "navigator", {
-    configurable: true,
-    value: { locks: { request: async (_name, options, run) => {
-      onLock();
-      assert.equal(options.mode, "shared");
-      options.signal.throwIfAborted();
-      return run();
-    } } },
-  });
-  t.after(() => {
-    if (descriptor) Object.defineProperty(globalThis, "navigator", descriptor);
-    else delete globalThis.navigator;
-  });
-  const controller = new AbortController();
-  return (method) => requestMerchantOwnerDocument({
-    query: new URLSearchParams({ catalog: "store-a" }), actorId: "merchant-fixture",
-    method, signal: controller.signal,
-  });
-}
-
-test("Merchant browser discards response headers arriving at the elapsed request cutoff", async (t) => {
-  const read = browser(t);
-  let now = 0;
-  let cancelled = 0;
-  t.mock.method(performance, "now", () => now);
-  t.mock.method(globalThis, "fetch", async () => {
-    now = 20000;
-    return new Response(new ReadableStream({ cancel() { cancelled++; } }), {
-      headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
-    });
-  });
-  await assert.rejects(read("GET"), { code: "OWNER_NETWORK_UNAVAILABLE" });
-  assert.equal(cancelled, 1);
-});
-
-test("Merchant browser mutation acknowledgements arriving after the elapsed cutoff stay unknown", async (t) => {
-  const read = browser(t);
-  let now = 0;
-  t.mock.method(performance, "now", () => now);
-  t.mock.method(globalThis, "fetch", async () => {
-    now = 19000;
-    const bytes = new TextEncoder().encode('{"done":true}');
-    return new Response(new ReadableStream({
-      pull(controller) {
-        now = 20001;
-        controller.enqueue(bytes);
-        controller.close();
-      },
-    }, { highWaterMark: 0 }), {
-      headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
-    });
-  });
-  await assert.rejects(read("PATCH"), { code: "OPERATION_RESULT_UNKNOWN" });
-});
-
-test("Merchant browser preserves an admissible private reply before the cutoff", async (t) => {
-  const read = browser(t);
-  let now = 0;
-  t.mock.method(performance, "now", () => now);
-  t.mock.method(globalThis, "fetch", async () => {
-    now = 19999;
-    return Response.json({ catalog: [] }, { headers: { "Cache-Control": "no-store" } });
-  });
-  assert.deepEqual(await read("GET"), { status: 200, document: { catalog: [] } });
-});
-
-test("Merchant browser actor admission matches the Identity byte and scalar contract before locking or dispatch", async t => {
-  let locks = 0;
-  browser(t, () => { locks++; });
-  let calls = 0;
-  let encoded;
-  t.mock.method(globalThis, "fetch", async (_url, init) => {
-    calls++;
-    encoded = new Headers(init.headers).get("X-Merchant-Context");
-    return Response.json({ catalog: [] }, { headers: { "Cache-Control": "no-store" } });
-  });
-  const send = actorId => requestMerchantOwnerDocument({
-    query: new URLSearchParams({ catalog: "store-a" }), actorId, method: "GET",
-    signal: new AbortController().signal,
-  });
-  for (const invalid of ["", " actor", "actor ", "a\u0000b", "a\u0085b", "\ud800", "a".repeat(129), "界".repeat(43), "🙂".repeat(33)]) {
-    await assert.rejects(send(invalid), { status: 403, code: "MERCHANT_CONTEXT_CHANGED" });
-    assert.equal(calls, 0);
-    assert.equal(locks, 0);
+test("Merchant direct employee SDK rejects foreign or absent session before dispatch", async t=>{
+  t.mock.method(globalThis,"fetch",async()=>assert.fail("unadmitted dispatch"));
+  const session={actorId:"merchant-a",role:"merchant",familyId:"11111111-1111-4111-a111-111111111111",sessionExpiresAt:new Date(Date.now()+60000).toISOString()};
+  for(const invalid of [undefined,{...session,familyId:undefined},{...session,role:"customer"},{...session,actorId:"merchant-b"}]){
+    assert.throws(()=>directMerchantEmployees("merchant-a",invalid),{status:401});
   }
-  for (const valid of ["actor", "界".repeat(42) + "ab", "🙂".repeat(32), "\ufeffactor", "a b", "مستخدم"]) {
-    assert.deepEqual(await send(valid), { status: 200, document: { catalog: [] } });
-    assert.equal(encoded, encodeURIComponent(valid));
-  }
-  assert.equal(calls, 6);
-  assert.equal(locks, 6);
 });
 
 test("direct Merchant financial read and write use the admitted Identity family without a relay", async t => {
@@ -154,5 +67,4 @@ test("direct Merchant financial read and write use the admitted Identity family 
   assert.deepEqual(operations.slice(0,2),["listCurrentMerchantStores","getOwnedMerchantCommercialAgreementReview"]);
   assert.ok(operations.slice(2).every(op=>op==="recordIsolatedMerchantAgreementDecision"));
   assert.throws(()=>directMerchantAgreement(actorId,session),{status:401});
-  await assert.rejects(requestMerchantOwnerDocument({query:new URLSearchParams({agreement:storeId}),actorId,method:"GET",signal:signal()}),{code:"OWNER_UNAVAILABLE"});
 });

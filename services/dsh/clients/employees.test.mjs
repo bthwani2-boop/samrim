@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  DshPublicError, getCompanyEmployee, getCompanyEmployeeRegistrationAudit, isCompanyEmployeeId,
+  createBrowserMerchantEmployees, DshPublicError, getCompanyEmployee, getCompanyEmployeeRegistrationAudit, isCompanyEmployeeId,
   listCompanyEmployees, registerCompanyEmployee,
 } from "./index.ts";
 
@@ -556,4 +556,58 @@ test("employee correction receipt is identical at direct and browser projection 
   body = { items: [event], nextBeforeVersion: null };
   await rejects(() => listMerchantEmployeeProfileChanges(owner, token, "store-a", id(1), 2), 502, "OWNER_RESPONSE_INVALID");
   assert.equal(calls.at(-1).url.search, "?beforeVersion=2");
+});
+
+test("Merchant browser employee operations admit exact grants and retire replaced session families",async t=>{
+  const identity="http://identity.bthwani.localhost:3211",dsh="http://dsh.bthwani.localhost:3212";
+  const previous=Object.getOwnPropertyDescriptor(globalThis,"location");
+  Object.defineProperty(globalThis,"location",{configurable:true,value:{origin:"http://merchant.bthwani.localhost:8082"}});
+  t.after(()=>previous?Object.defineProperty(globalThis,"location",previous):Reflect.deleteProperty(globalThis,"location"));
+  const actorId="merchant-a",store="store-a",familyId=id(101),successor=id(102);
+  const session={actorId,role:"merchant",familyId,sessionExpiresAt:new Date(Date.now()+60000).toISOString()};
+  const sdk=createBrowserMerchantEmployees(identity,dsh,session);
+  const signal=()=>new AbortController().signal;
+  const grant=Buffer.alloc(68,7).toString("base64url");
+  const record=employee(1);
+  const registration={operationId:id(50),displayName:record.displayName,department:record.department,jobTitle:record.jobTitle,startDate:record.startDate};
+  const audit={employeeId:record.id,registeredByActorId:actorId,recordedAt:"2026-12-06T00:00:00Z"};
+  const before={displayName:record.displayName,department:record.department,jobTitle:record.jobTitle};
+  const change={expectedVersion:1,profile:{...before,jobTitle:"Supervisor"},reason:"Correct title"};
+  const event={employeeId:record.id,version:2,changedByActorId:actorId,recordedAt:audit.recordedAt,reason:change.reason,before,after:change.profile};
+  const path="/v1/stores/"+store+"/employees";
+  const rows=[
+    ["listMerchantEmployees","GET",path+"?endState=NO_END_DATE",undefined,{items:[record],nextCursor:null},()=>sdk.list(store,signal(),undefined,"NO_END_DATE")],
+    ["getMerchantEmployee","GET",path+"/"+record.id,undefined,record,()=>sdk.detail(store,record.id,signal())],
+    ["getMerchantEmployeeRegistrationAudit","GET",path+"/"+record.id+"/registration-audit",undefined,audit,()=>sdk.audit(store,record.id,signal())],
+    ["registerMerchantEmployee","POST",path,registration,{id:record.id},()=>sdk.register(store,registration,signal())],
+    ["changeMerchantEmployeeProfile","PATCH",path+"/"+record.id,change,event,()=>sdk.correct(store,record.id,change,signal())],
+    ["listMerchantEmployeeProfileChanges","GET",path+"/"+record.id+"/profile-changes",undefined,{items:[event],nextBeforeVersion:null},()=>sdk.history(store,record.id,signal())],
+  ];
+  let row,current=familyId,mode="valid",sent=0;
+  t.mock.method(globalThis,"fetch",async(url,init)=>{
+    if(url===identity+"/v1/browser/sessions/current")return json({enabled:true,renewalRequired:false,session:{actorId,role:"merchant",sessionExpiresAt:session.sessionExpiresAt},familyId:current});
+    if(url===identity+"/v1/browser/sessions/owner-grant"){
+      assert.equal(init.headers["X-Bthwani-Owner-Operation"],row[0]);
+      assert.equal(init.headers["X-Session-Context"],"merchant:"+actorId+":"+familyId);
+      return json({grant,expiresAt:new Date(Date.now()+15000).toISOString()});
+    }
+    assert.equal(url,dsh+row[2]);assert.equal(init.method,row[1]);
+    assert.equal(init.credentials,"omit");assert.equal(init.headers.Authorization,"Bearer "+grant);
+    assert.deepEqual(init.body===undefined?undefined:JSON.parse(init.body),row[3]);
+    sent++;
+    if(mode==="lost")throw Error("lost owner acknowledgement");
+    if(mode==="replace")current=successor;
+    return json(row[4]);
+  });
+  for(row of rows){
+    const result=await row[5]();
+    assert.deepEqual(result.value,row[0]==="registerMerchantEmployee"?record.id:row[4]);
+  }
+  row=rows[3];mode="lost";
+  await assert.rejects(row[5](),{code:"OPERATION_RESULT_UNKNOWN"});
+  mode="replace";
+  await assert.rejects(row[5](),{code:"OPERATION_RESULT_UNKNOWN"});
+  const count=sent;
+  await assert.rejects(row[5](),{code:"SESSION_CONTEXT_CHANGED"});
+  assert.equal(sent,count);
 });

@@ -1,7 +1,7 @@
 import { type MerchantCatalogOffer, type MerchantCatalogPage, type MerchantCatalogStatus, type MerchantDSHStanding, validMerchantCatalogSearch } from "@bthwani/dsh";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { useEffect, useRef, useState } from "react";
-import { ActivityIndicator, Platform, Pressable, Text, TextInput, View } from "react-native";
+import { ActivityIndicator, Pressable, Text, TextInput, View } from "react-native";
 import type { MerchantWorkspaceAccess } from "../access/entry-access";
 import MerchantPublicLink from "../stores/merchant-public-link";
 import CatalogDraftHistory from "./catalog-draft-history";
@@ -121,7 +121,7 @@ function StoreCatalog({ access, visit, actorId, selected, initialPriceStockOnly,
     if (controller.signal.aborted) return;
     active.current = controller;
     setState({ scope, loading: true, more: false, items: [] });
-    void readMerchantCatalogPage(storeId, actorId, controller.signal, { limit: 20, ...(searchQuery ? { query: searchQuery } : {}), ...(status ? { status } : {}) })
+    void readMerchantCatalogPage(storeId, actorId, controller.signal, { limit: 20, ...(searchQuery ? { query: searchQuery } : {}), ...(status ? { status } : {}) }, visit.session)
       .then(page => {
         if (!visit.current() || controller.signal.aborted || epoch !== generation.current) return;
         setVerifiedStoreScope(storeScope);
@@ -157,7 +157,7 @@ function StoreCatalog({ access, visit, actorId, selected, initialPriceStockOnly,
     setState(previous => previous.scope === scope ? { ...previous, more: true } : previous);
     try {
       const page: MerchantCatalogPage = await readMerchantCatalogPage(storeId, actorId, controller.signal,
-        { cursor, limit: 20, ...(searchQuery ? { query: searchQuery } : {}), ...(status ? { status } : {}) });
+        { cursor, limit: 20, ...(searchQuery ? { query: searchQuery } : {}), ...(status ? { status } : {}) }, visit.session);
       if (!visit.current() || controller.signal.aborted || epoch !== generation.current) return;
       if (page.items.some(item => item.id <= cursor) || (page.nextCursor && page.nextCursor <= cursor)) {
         throw new Error("CATALOG_CURSOR_INVALID");
@@ -224,9 +224,8 @@ function StoreCatalog({ access, visit, actorId, selected, initialPriceStockOnly,
     {catalogVerified ? <CatalogExport visit={visit} actorId={actorId} storeId={storeId} query={searchQuery} status={status} /> : null}
     {catalogVerified ? <CatalogImport visit={visit} actorId={actorId} storeId={storeId} onChanged={() => setRetry(value => value + 1)} /> : null}
     {catalogVerified && !priceStockOnly ? <>
-      {Platform.OS !== "web" ? <MerchantCatalogDraftForm shared visit={visit} key={storeScope+":shared"} actorId={actorId} storeId={storeId}
-        onCreated={() => setRetry(value => value + 1)} /> :
-        <Text style={{ color: theme.colorSecondary }}>إضافة عرض من المنتج المشترك على الويب لم تُفعّل بعد.</Text>}
+      <MerchantCatalogDraftForm shared visit={visit} key={storeScope+":shared"} actorId={actorId} storeId={storeId}
+        onCreated={() => setRetry(value => value + 1)} />
       <MerchantCatalogDraftForm visit={visit} key={storeScope} actorId={actorId} storeId={storeId}
         onCreated={() => setRetry(value => value + 1)} />
     </> : null}

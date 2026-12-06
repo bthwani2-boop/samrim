@@ -13,7 +13,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 	"github.com/lib/pq"
 )
@@ -45,7 +44,10 @@ func validateMerchantCatalogEdit(input MerchantCatalogDraftEditChange) (Merchant
 func (s *MerchantStoreRegistrar) EditCatalogDraft(
 	ctx context.Context, token, storeID, offerID string, change MerchantCatalogDraftEditChange,
 ) (MerchantCatalogDraftEditResult, error) {
-	actor, err := s.actor(ctx, token)
+	return s.editCatalogDraft(ctx, s.nativeActor(token), storeID, offerID, change)
+}
+func (s *MerchantStoreRegistrar) editCatalogDraft(ctx context.Context, resolve merchantActorResolver, storeID, offerID string, change MerchantCatalogDraftEditChange) (MerchantCatalogDraftEditResult, error) {
+	actor, err := resolve(ctx)
 	if err != nil {
 		return MerchantCatalogDraftEditResult{}, err
 	}
@@ -64,7 +66,7 @@ func (s *MerchantStoreRegistrar) EditCatalogDraft(
 	if err != nil {
 		return MerchantCatalogDraftEditResult{}, err
 	}
-	if err = s.commitCatalogCommand(ctx, tx, token, actor); err != nil {
+	if err = s.commitCatalogCommand(ctx, tx, resolve, actor); err != nil {
 		return MerchantCatalogDraftEditResult{}, err
 	}
 	return result, nil
@@ -209,9 +211,9 @@ func NewMerchantCatalogEditHandler(service *MerchantStoreRegistrar) (http.Handle
 			writeRegistrationFailure(w, ErrRegistrationInvalid)
 			return
 		}
-		token, ok := identityaccess.Bearer(r.Header)
-		if !ok {
-			writeRegistrationFailure(w, ErrUnauthorized)
+		resolve, err := requestMerchantActor(service.identity, r, "updateCurrentMerchantCatalogDraft")
+		if err != nil {
+			writeRegistrationFailure(w, err)
 			return
 		}
 		var wire struct {
@@ -228,7 +230,7 @@ func NewMerchantCatalogEditHandler(service *MerchantStoreRegistrar) (http.Handle
 		change := MerchantCatalogDraftEditChange{OperationID: wire.OperationID, ExpectedVersion: *wire.ExpectedVersion, Name: wire.Name, PriceYER: wire.PriceYER, StockUnits: *wire.StockUnits}
 		ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
 		defer cancel()
-		result, err := service.EditCatalogDraft(ctx, token, r.PathValue("storeID"), r.PathValue("offerID"), change)
+		result, err := service.editCatalogDraft(ctx, resolve, r.PathValue("storeID"), r.PathValue("offerID"), change)
 		if err != nil {
 			if errors.Is(err, ErrCatalogDraftVersionConflict) {
 				writeJSON(w, 409, struct {

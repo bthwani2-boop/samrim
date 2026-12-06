@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  parseMerchantRegistrationOptions, parseMerchantRegistrationResult,
+  createBrowserMerchantRegistration, parseMerchantRegistrationOptions, parseMerchantRegistrationResult,
   readMerchantRegistrationOptions, readMerchantRegistrationReceipt, registerMerchantStore, validMerchantStoreRegistration,
 } from "./merchant-registration.ts";
 
@@ -274,4 +274,56 @@ test("registration snapshots reject accessor and inherited evidence without invo
   const result=parseMerchantRegistrationResult(input);
   input.store.name="Changed";
   assert.equal(result.store.name,store.name);
+});
+
+test("Merchant browser registration uses exact grants and shared owner transport including creation and recovery", async t => {
+  const identity = "http://identity.bthwani.localhost:3211";
+  const origin = "http://dsh.bthwani.localhost:3212";
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, "location");
+  Object.defineProperty(globalThis,"location",{configurable:true,value:{origin:"http://merchant.bthwani.localhost:8082"}});
+  t.after(()=>descriptor?Object.defineProperty(globalThis,"location",descriptor):Reflect.deleteProperty(globalThis,"location"));
+  const familyId="12345678-1234-4234-8234-123456789abc";
+  const replacement="12345678-1234-4234-8234-123456789abd";
+  const session={actorId:"merchant-a",role:"merchant",familyId,sessionExpiresAt:new Date(Date.now()+60000).toISOString()};
+  const grant=Buffer.alloc(68,7).toString("base64url");
+  const sdk=createBrowserMerchantRegistration(identity,origin,session);
+  const signal=()=>new AbortController().signal;
+  const receipt={operationId:request.operationId,store};
+  let current=familyId, sent=0, mode="valid", row;
+  const rows=[
+    ["getMerchantStoreRegistrationOptions","GET","/v1/stores/registration-options",undefined,opts,200,()=>sdk.options(signal())],
+    ["registerMerchantStore","POST","/v1/stores",request,{store,replay:false},201,()=>sdk.register(request,signal())],
+    ["getMerchantStoreRegistrationReceipt","GET","/v1/store-registration-receipts/"+request.operationId,undefined,receipt,200,()=>sdk.receipt(request.operationId,signal())],
+  ];
+  t.mock.method(globalThis,"fetch",async(url,init)=>{
+    if(url===identity+"/v1/browser/sessions/current")return response({enabled:true,renewalRequired:false,session:{actorId:session.actorId,role:session.role,sessionExpiresAt:session.sessionExpiresAt},familyId:current});
+    if(url===identity+"/v1/browser/sessions/owner-grant"){
+      assert.equal(init.headers["X-Bthwani-Owner-Operation"],row[0]);
+      assert.equal(init.headers["X-Session-Context"],"merchant:"+session.actorId+":"+familyId);
+      return response({grant,expiresAt:new Date(Date.now()+15000).toISOString()});
+    }
+    assert.equal(url,origin+row[2]);
+    assert.equal(init.method,row[1]);
+    assert.equal(init.credentials,"omit");
+    assert.equal(init.headers.Authorization,"Bearer "+grant);
+    assert.deepEqual(init.body===undefined?undefined:JSON.parse(init.body),row[3]);
+    sent++;
+    if(mode==="lost")throw Error("network interrupted");
+    if(mode==="replaced")current=replacement;
+    if(mode==="wrong-status")return response(row[4],200);
+    if(mode==="absent")return response({code:"REGISTRATION_RECEIPT_NOT_FOUND"},404);
+    return response(row[4],row[5]);
+  });
+  for(row of rows)assert.deepEqual((await row[6]()).value,row[4]);
+  row=rows[2];mode="absent";
+  await assert.rejects(row[6](),{status:404,code:"REGISTRATION_RECEIPT_NOT_FOUND"});
+  row=rows[1];mode="wrong-status";
+  await assert.rejects(row[6](),{code:"OPERATION_RESULT_UNKNOWN"});
+  mode="lost";
+  await assert.rejects(row[6](),{code:"OPERATION_RESULT_UNKNOWN"});
+  mode="replaced";
+  await assert.rejects(row[6](),{code:"OPERATION_RESULT_UNKNOWN"});
+  const count=sent;
+  await assert.rejects(row[6](),{code:"SESSION_CONTEXT_CHANGED"});
+  assert.equal(sent,count);
 });

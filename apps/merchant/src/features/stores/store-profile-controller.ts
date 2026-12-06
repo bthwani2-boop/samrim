@@ -1,5 +1,5 @@
 import { type MerchantStoreProfile, validMerchantStoreProfileChange } from "@bthwani/dsh";
-import { type MerchantWorkspaceAccess, merchantWorkspaceAdmitted } from "../access/entry-access";
+import { type MerchantSession, type MerchantWorkspaceAccess, merchantWorkspaceAdmitted } from "../access/entry-access";
 import { claimProfileChange, openProfileRecovery, type ProfileRecovery, type ProfileRecoveryPort, profileRejection, settleProfileChange } from "./store-profile-recovery";
 import type { readStoreProfile, saveStoreProfile } from "./store-profile-transport";
 
@@ -33,39 +33,44 @@ export function createStoreProfileController({ actorId, storeId, recoveryPort, r
   let view = initial;
   let binding: { source: MerchantWorkspaceAccess } | null = null;
   let active: AbortController | null = null;
+  let session: MerchantSession | null = null;
   const listeners = new Set<() => void>();
 
   function publish(next: ProfileView) {
     view = Object.freeze(next);
     for (const listener of listeners) listener();
   }
-  function admitted() {
-    if (!binding) return false;
+  function admittedSession() {
+    if (!binding) return null;
     const parent = binding.source.getSnapshot();
     return merchantWorkspaceAdmitted(parent) && parent.session?.actorId === actorId &&
-      !!parent.standing?.value.stores.some(store => store.id === storeId);
+      parent.standing?.value.stores.some(store => store.id === storeId) ? parent.session : null;
   }
   function current(controller: AbortController) {
-    return active === controller && !controller.signal.aborted && admitted();
+    const admitted = admittedSession();
+    return active === controller && !controller.signal.aborted && admitted !== null && admitted.familyId === session?.familyId;
   }
   function retire() {
     const previous = active;
     active = null;
+    session = null;
     previous?.abort();
     if (!active && view !== initial) publish(initial);
   }
   async function load() {
-    if (!admitted()) return;
+    const admitted = admittedSession();
+    if (!admitted) return;
     const previous = active;
     const controller = new AbortController();
     active = controller;
+    session = admitted;
     previous?.abort();
     if (!current(controller)) return;
     publish({ ...initial, visit: {}, foreground: true, loading: true });
     if (!current(controller)) return;
     try {
       const [profile, recovery] = await Promise.all([
-        read(storeId, actorId, controller.signal),
+        read(storeId, actorId, controller.signal, admitted),
         openProfileRecovery(recoveryPort, { actorId, storeId }),
       ]);
       if (!current(controller)) return;
@@ -81,8 +86,9 @@ export function createStoreProfileController({ actorId, storeId, recoveryPort, r
     let unsubscribe: (() => void) | undefined;
     function reconcile() {
       if (binding !== owned) return;
-      if (!admitted()) retire();
-      else if (!active) void load();
+      const admitted = admittedSession();
+      if (!admitted || (active && admitted.familyId !== session?.familyId)) retire();
+      if (admitted && !active) void load();
     }
     function stop() {
       if (binding !== owned) return;
@@ -127,7 +133,8 @@ export function createStoreProfileController({ actorId, storeId, recoveryPort, r
   async function commit(expected: ProfileView, onUpdated?: () => void) {
     const controller = active;
     const proposed = proposal(expected);
-    if (!controller || !proposed) return;
+    const admitted = session;
+    if (!controller || !proposed || !admitted) return;
     publish({ ...view, saving: true, message: "" });
     let outcome: "saved" | "published" | "version" | null = null;
     let claimed = false;
@@ -137,7 +144,7 @@ export function createStoreProfileController({ actorId, storeId, recoveryPort, r
       claimed = true;
       if (!current(controller)) return;
       try {
-        await save(storeId, actorId, result.command, controller.signal);
+        await save(storeId, actorId, result.command, controller.signal, admitted);
         outcome = "saved";
       } catch (error) {
         outcome = profileRejection(error);
@@ -153,7 +160,7 @@ export function createStoreProfileController({ actorId, storeId, recoveryPort, r
           ? "رفض DSH التعديل أثناء النشر. العملية الأصلية ما زالت معلقة؛ لا يُسمح بإنشاء عملية بديلة."
           : "رفض DSH الإصدار القديم. راجع أحدث البيانات قبل الحفظ مجددًا.";
       const [profile, recovery] = await Promise.all([
-        read(storeId, actorId, controller.signal),
+        read(storeId, actorId, controller.signal, admitted),
         openProfileRecovery(recoveryPort, { actorId, storeId }),
       ]);
       if (!current(controller)) return;

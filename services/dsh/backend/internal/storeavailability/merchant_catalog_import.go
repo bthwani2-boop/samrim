@@ -19,7 +19,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 	"github.com/lib/pq"
 )
@@ -169,7 +168,10 @@ func catalogImportRowOperation(actor, store, run string, row int) string {
 }
 
 func (s *MerchantStoreRegistrar) CatalogImport(ctx context.Context, token, storeID, runID string, start *MerchantCatalogImportChange, process bool, offset int) (MerchantCatalogImportResult, error) {
-	actor, err := s.actor(ctx, token)
+	return s.catalogImport(ctx, s.nativeActor(token), storeID, runID, start, process, offset)
+}
+func (s *MerchantStoreRegistrar) catalogImport(ctx context.Context, resolve merchantActorResolver, storeID, runID string, start *MerchantCatalogImportChange, process bool, offset int) (MerchantCatalogImportResult, error) {
+	actor, err := resolve(ctx)
 	if err != nil {
 		return MerchantCatalogImportResult{}, err
 	}
@@ -279,7 +281,7 @@ func (s *MerchantStoreRegistrar) CatalogImport(ctx context.Context, token, store
 	if err = result.projectPage(offset, change.Rows); err != nil {
 		return MerchantCatalogImportResult{}, err
 	}
-	if err = s.commitCatalogCommand(ctx, tx, token, actor); err != nil {
+	if err = s.commitCatalogCommand(ctx, tx, resolve, actor); err != nil {
 		return MerchantCatalogImportResult{}, err
 	}
 	return result, nil
@@ -421,9 +423,16 @@ func NewMerchantCatalogImportHandler(service *MerchantStoreRegistrar) (http.Hand
 			writeRegistrationFailure(w, ErrRegistrationInvalid)
 			return
 		}
-		token, ok := identityaccess.Bearer(r.Header)
-		if !ok {
-			writeRegistrationFailure(w, ErrUnauthorized)
+		operation := "readMerchantCatalogImport"
+		if r.Method == http.MethodPut {
+			operation = "startMerchantCatalogImport"
+		}
+		if r.Method == http.MethodPatch {
+			operation = "advanceMerchantCatalogImport"
+		}
+		resolve, err := requestMerchantActor(service.identity, r, operation)
+		if err != nil {
+			writeRegistrationFailure(w, err)
 			return
 		}
 		var start *MerchantCatalogImportChange
@@ -448,7 +457,7 @@ func NewMerchantCatalogImportHandler(service *MerchantStoreRegistrar) (http.Hand
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
 		defer cancel()
-		result, err := service.CatalogImport(ctx, token, r.PathValue("storeID"), r.PathValue("runID"), start, r.Method == http.MethodPatch, offset)
+		result, err := service.catalogImport(ctx, resolve, r.PathValue("storeID"), r.PathValue("runID"), start, r.Method == http.MethodPatch, offset)
 		if err != nil {
 			writeRegistrationFailure(w, err)
 			return

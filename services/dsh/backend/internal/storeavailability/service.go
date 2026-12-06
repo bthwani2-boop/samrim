@@ -141,16 +141,40 @@ func NewService(identity IdentitySessions, grants StoreGrants, policies PolicySo
 	}
 	return &Service{identity: identity, grants: grants, policies: policies, repo: repo, now: time.Now}, nil
 }
-func (s *Service) authorize(ctx context.Context, token, storeID string) (VerifiedActor, string, error) {
+
+// The same service and Store grant authorize native sessions and exact browser grants.
+type availabilityCredential struct {
+	token     string
+	operation string // empty for the native session contract
+}
+
+func (s *Service) authorize(ctx context.Context, credential availabilityCredential, storeID string) (VerifiedActor, string, error) {
+	token := credential.token
 	if strings.TrimSpace(token) == "" || strings.TrimSpace(storeID) == "" {
 		return VerifiedActor{}, "", ErrUnauthorized
 	}
-	actor, err := s.identity.ResolveCurrentSession(ctx, token)
+	var actor VerifiedActor
+	var err error
+	if credential.operation == "" {
+		actor, err = s.identity.ResolveCurrentSession(ctx, token)
+	} else {
+		resolver, ok := s.identity.(interface {
+			ResolveBrowserOwnerGrant(context.Context, string, string) (VerifiedActor, error)
+		})
+		if !ok {
+			return VerifiedActor{}, "", ErrIdentityUnavailable
+		}
+		actor, err = resolver.ResolveBrowserOwnerGrant(ctx, token, credential.operation)
+	}
+
 	if errors.Is(err, ErrIdentityUnavailable) {
 		return VerifiedActor{}, "", ErrIdentityUnavailable
 	}
 	if err != nil || !identityaccess.ValidActorID(actor.Subject) {
 		return VerifiedActor{}, "", ErrUnauthorized
+	}
+	if credential.operation != "" && actor.Role != MerchantRole {
+		return VerifiedActor{}, "", ErrForbidden
 	}
 	switch actor.Role {
 	case MerchantRole:
@@ -177,14 +201,36 @@ func (s *Service) authorize(ctx context.Context, token, storeID string) (Verifie
 	}
 }
 func (s *Service) ReadForActor(ctx context.Context, token, storeID string) (Snapshot, error) {
-	actor, authority, err := s.authorize(ctx, token, storeID)
+	return s.readForActor(ctx, availabilityCredential{token: token}, storeID)
+}
+func (s *Service) readForActor(ctx context.Context, credential availabilityCredential, storeID string) (Snapshot, error) {
+	actor, authority, err := s.authorize(ctx, credential, storeID)
 	if err != nil {
 		return Snapshot{}, err
 	}
-	return s.repo.ReadAuthorized(ctx, storeID, actor.Subject, authority)
+	snapshot, err := s.repo.ReadAuthorized(ctx, storeID, actor.Subject, authority)
+	if credential.operation != "" {
+		if check := s.confirmAvailabilityActor(ctx, credential, storeID, actor, authority); check != nil {
+			return Snapshot{}, check
+		}
+	}
+	return snapshot, err
 }
 func (s *Service) Change(ctx context.Context, token string, change Change) (Snapshot, bool, error) {
-	actor, authority, err := s.authorize(ctx, token, change.StoreID)
+	return s.change(ctx, availabilityCredential{token: token}, change)
+}
+func (s *Service) confirmAvailabilityActor(ctx context.Context, credential availabilityCredential, storeID string, actor VerifiedActor, authority string) error {
+	current, source, err := s.authorize(ctx, credential, storeID)
+	if err != nil {
+		return err
+	}
+	if current != actor || source != authority {
+		return ErrUnauthorized
+	}
+	return nil
+}
+func (s *Service) change(ctx context.Context, credential availabilityCredential, change Change) (Snapshot, bool, error) {
+	actor, authority, err := s.authorize(ctx, credential, change.StoreID)
 	if err != nil {
 		return Snapshot{}, false, err
 	}
@@ -199,6 +245,11 @@ func (s *Service) Change(ctx context.Context, token string, change Change) (Snap
 	if previous, found, replayErr := s.repo.ReplayAuthorized(ctx, AuthorizedChange{
 		Change: change, ActorID: actor.Subject, AuthoritySource: authority,
 	}); replayErr != nil || found {
+		if credential.operation != "" && found {
+			if check := s.confirmAvailabilityActor(ctx, credential, change.StoreID, actor, authority); check != nil {
+				return Snapshot{}, false, ErrUnknownResult
+			}
+		}
 		return previous, found, replayErr
 	}
 	if !change.pauseFitsStorage() {
@@ -237,7 +288,18 @@ func (s *Service) Change(ctx context.Context, token string, change Change) (Snap
 			return Snapshot{}, false, ErrInvalidChange
 		}
 	}
-	return s.repo.Apply(ctx, AuthorizedChange{
+	if credential.operation != "" {
+		if check := s.confirmAvailabilityActor(ctx, credential, change.StoreID, actor, authority); check != nil {
+			return Snapshot{}, false, check
+		}
+	}
+	snapshot, replay, err := s.repo.Apply(ctx, AuthorizedChange{
 		Change: change, ActorID: actor.Subject, AuthoritySource: authority, PolicyVersion: limits.Version,
 	})
+	if credential.operation != "" && err == nil {
+		if check := s.confirmAvailabilityActor(ctx, credential, change.StoreID, actor, authority); check != nil {
+			return Snapshot{}, false, ErrUnknownResult
+		}
+	}
+	return snapshot, replay, err
 }

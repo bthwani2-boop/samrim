@@ -6,7 +6,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { Platform, Pressable, Text, View } from "react-native";
 import { withMutationRecoveryLock } from "../mutation-recovery/recovery-lock";
 import { buildImportManifest, type previewCatalogCsv } from "./catalog-import-data";
-import { parseImportAttempt, type ImportAttempt } from "./catalog-import-recovery";
+import { type ImportAttempt, parseImportAttempt } from "./catalog-import-recovery";
 import { requestCatalogImport } from "./catalog-import-transport";
 import type { CatalogVisit } from "./catalog-visit";
 
@@ -101,7 +101,7 @@ export default function CatalogImportRun({visit,actorId,storeId,rows,sourceSha25
           check();
           if(!currentStart())throw new Error("SELECTION_CHANGED");
           setRecovery({key,attempt:registered});
-          return requestCatalogImport(actorId,storeId,registered.runId,"PUT",signal,manifest);
+          return requestCatalogImport(actorId,storeId,registered.runId,"PUT",signal,manifest,0,visit.session);
         });
         check();setResult(confirmed);
         setMessage("أكد DSH تسجيل الدفعة. اختر تنفيذ الصفوف المعتمدة.");
@@ -112,22 +112,22 @@ export default function CatalogImportRun({visit,actorId,storeId,rows,sourceSha25
           check();
           if(stored?.runId!==attempt.runId||stored.fingerprint!==attempt.fingerprint)throw new Error("RECOVERY_CHANGED");
           if(action==="finish"){
-            const current=await requestCatalogImport(actorId,storeId,attempt.runId,"GET",signal);
+            const current=await requestCatalogImport(actorId,storeId,attempt.runId,"GET",signal,undefined,0,visit.session);
             check();
             if(current.processed!==current.total)throw new Error("INCOMPLETE");
             await write(key,null);
             check();setRecovery({key,attempt:null});setResult(null);setSelected(new Set());
             setMessage("تم إغلاق متابعة الدفعة المكتملة. أعد التحقق من الملف أو اختر ملفًا قبل أي تعديل آخر.");onChanged?.();
           }else if(action==="read"){
-            const current=await requestCatalogImport(actorId,storeId,attempt.runId,"GET",signal,undefined,offset);
+            const current=await requestCatalogImport(actorId,storeId,attempt.runId,"GET",signal,undefined,offset,visit.session);
             check();setResult(current);
           }else{
             // Hold the same recovery claim during resume and completion.
             // A competing tab cannot retire the attempt between read and write.
-            let current=await requestCatalogImport(actorId,storeId,attempt.runId,"GET",signal);
+            let current=await requestCatalogImport(actorId,storeId,attempt.runId,"GET",signal,undefined,0,visit.session);
             check();setResult(current);
             while(current.processed<current.total){
-              const next=await requestCatalogImport(actorId,storeId,attempt.runId,"PATCH",signal);
+              const next=await requestCatalogImport(actorId,storeId,attempt.runId,"PATCH",signal,undefined,0,visit.session);
               check();
               if(next.total!==current.total||next.sourceSha256!==current.sourceSha256||next.processed<=current.processed||next.accepted<current.accepted||next.held<current.held||next.failed<current.failed)throw new Error("PROGRESS_INVALID");
               current=next;setResult(current);
