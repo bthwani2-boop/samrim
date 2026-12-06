@@ -4,11 +4,11 @@ import { Link } from "expo-router";
 import { useEffect, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import type { PrivatePresentationScope } from "../access/private-presentation-scope";
-import { listCheckoutIntents } from "../checkout/checkout-intent-transport";
-import CheckoutPaymentReadback from "../checkout/checkout-payment-readback";
 import { customerRecoveryStorage } from "../mutation-recovery/recovery-storage";
 import { type CompositionRecovery, createCheckoutCompositionRecovery } from "./checkout-composition-recovery";
 import { exchangeCheckoutComposition } from "./checkout-composition-transport";
+import { listCheckoutIntents } from "./checkout-intent-transport";
+import CheckoutPaymentReadback from "./checkout-payment-readback";
 
 const recover = createCheckoutCompositionRecovery(customerRecoveryStorage, exchangeCheckoutComposition);
 const messages: Record<CompositionRecovery["kind"], string> = {

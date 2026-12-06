@@ -1,5 +1,5 @@
 import { WebDocumentTitle } from "@bthwani/tamagui-config/navigation";
-import Screen from "../src/features/multi-store-checkout/multi-store-checkout-screen";
+import Screen from "../src/features/checkout/multi-store-checkout-screen";
 
 const pageTitle = "بثواني — إتمام الطلب متعدد المتاجر";
 
