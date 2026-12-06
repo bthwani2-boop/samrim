@@ -1,7 +1,7 @@
 import { type CaptainStanding, readBrowserCaptainStanding } from "@bthwani/dsh";
 import { type BrowserIdentitySession, IdentityClientError } from "@bthwani/identity";
-import { captainOwnerConfiguration } from "./owner-configuration.ts";
 import type { CaptainSessionView } from "./captain-session.ts";
+import { captainOwnerConfiguration } from "./owner-configuration.ts";
 
 const { identityOrigin, dshOrigin } = captainOwnerConfiguration("web");
 

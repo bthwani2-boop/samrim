@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ownerRecord, ownerList } from "./owner-data.ts";
+import { ownerList, ownerRecord } from "./owner-data.ts";
 
 test("canonical JSON capture rejects non-data and admits required and optional own fields", () => {
   let invoked = 0;
@@ -29,7 +29,10 @@ test("canonical array capture rejects inconsistent descriptors and never evaluat
       return key === "length" && ++reads === 1 ? { ...descriptor, value: 2 } : descriptor;
     },
   });
-  for (const value of [unstable, [1, , 3], Object.setPrototypeOf([1, 2], Object.create(Array.prototype)),
+  const sparse = [1];
+  sparse[2] = 3;
+  assert.equal(Object.hasOwn(sparse, 1), false);
+  for (const value of [unstable, sparse, Object.setPrototypeOf([1, 2], Object.create(Array.prototype)),
     Object.defineProperty([1, 2], "0", { get() { invoked++; return 1; }, enumerable: true }),
     Object.assign([1, 2], { extra: 3 }), [1, 2, 3],
   ]) assert.equal(ownerList(value, 2), undefined);

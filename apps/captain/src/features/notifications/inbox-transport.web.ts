@@ -1,7 +1,7 @@
 import { type CaptainStanding, createBrowserActorNotifications } from "@bthwani/dsh";
-import { captainOwnerConfiguration } from "../access/owner-configuration.ts";
 import { withCurrentBrowserCaptain } from "../access/browser-standing-access.ts";
 import type { CaptainSessionView } from "../access/captain-session.ts";
+import { captainOwnerConfiguration } from "../access/owner-configuration.ts";
 
 const { identityOrigin, dshOrigin } = captainOwnerConfiguration("web");
 

@@ -1,7 +1,7 @@
 import { IdentityClientError } from "@bthwani/identity";
 import type { withVerifiedCaptainOwner as nativeOwner } from "./admission-transport.ts";
-import { captainOwnerConfiguration } from "./owner-configuration.ts";
 import { createCaptainBrowserAdmission } from "./captain-browser-admission.ts";
+import { captainOwnerConfiguration } from "./owner-configuration.ts";
 
 const config = captainOwnerConfiguration("web");
 const owner = createCaptainBrowserAdmission(

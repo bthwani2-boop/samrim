@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
 import { readFileSync } from "node:fs";
+import { test } from "node:test";
 import { bindRouteFocus } from "@bthwani/device-readiness/route-foreground";
 import { createCaptainInterestForm } from "./captain-interest-form.ts";
 
