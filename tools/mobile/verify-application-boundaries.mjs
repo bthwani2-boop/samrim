@@ -6,6 +6,7 @@ import { dirname, extname, isAbsolute, join, relative, resolve } from "node:path
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parse } from "@babel/parser";
 import babelTraverse from "@babel/traverse";
+import tsCompiler from "typescript";
 import { isTestCandidate } from "../dev/source-test-discovery.mjs";
 import { openRepositoryReader, readVerifiedFile, samePath } from "../security/verify-secrets.mjs";
 
@@ -137,6 +138,16 @@ export function moduleReferences(source, filename, testOnly = false) {
     tree = parse(source, { sourceType: "unambiguous", plugins, createImportExpressions: true });
   } catch (error) {
     return { references, issues: ["invalid syntax: " + error.message] };
+  }
+  // The compiler also admits dependencies before AST import analysis. Keep
+  // authored dependency admission on explicit imports and owner configuration;
+  // built-in compiler lib directives are not a cross-owner source reference.
+  const directives = tsCompiler.preProcessFile(source, false);
+  for (const [kind, entries] of [["path", directives.referencedFiles], ["types", directives.typeReferenceDirectives]]) {
+    for (const entry of entries) {
+      const line = source.slice(0, entry.pos).split(/\r\n|[\r\n\u2028\u2029]/).length;
+      issues.push("line " + line + ": compiler reference " + kind + " is not admitted; use explicit imports or owner compiler configuration [" + JSON.stringify(entry.fileName) + "]");
+    }
   }
   function reject(node) {
     issues.push("line " + node.loc.start.line + ": indirect module loader");

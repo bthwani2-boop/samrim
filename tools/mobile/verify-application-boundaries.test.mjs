@@ -4,6 +4,7 @@ import { linkSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import ts from "typescript";
 import { canonicalGitEnvironment } from "../security/verify-secrets.mjs";
 import { moduleReferences, verifyApplicationBoundaries } from "./verify-application-boundaries.mjs";
 
@@ -24,6 +25,36 @@ test("Babel extracts actual module references, not comments, strings or JSX text
   const { references, issues } = moduleReferences(source, "x.ts");
   assert.deepEqual(references.map(x => x.specifier).sort(), ["@bthwani/identity","./x","./y","expo-sharing","./q","./r","./s","./t","./u"].sort());
   assert.deepEqual(issues, []);
+});
+
+test("compiler dependency directives cannot create a parallel source admission path", t => {
+  const { root, put, check } = fixture(t);
+  const entry = "apps/customer/src/features/cart/reader.ts";
+  const foreign = "apps/merchant/src/features/cart/private.d.ts";
+  const typePackage = "node_modules/@types/synthetic/index.d.ts";
+  put(foreign, "type ForeignMarker = number;");
+  put(typePackage, "type PackageMarker = number;");
+  const source = [
+    '/// <reference path="../../../../merchant/src/features/cart/private.d.ts" />',
+    '/// <reference types="synthetic" />',
+    'const value: ForeignMarker & PackageMarker = 1;',
+  ].join("\n");
+  put(entry, source);
+  const program = ts.createProgram([join(root, entry)], { noLib: true, noEmit: true, types: [], typeRoots: [join(root, "node_modules/@types")] });
+  assert.ok(program.getSourceFile(join(root, foreign)), "native compiler loaded private foreign source");
+  assert.ok(program.getSourceFile(join(root, typePackage)), "native compiler loaded ambient package source");
+  assert.deepEqual(program.getSemanticDiagnostics(program.getSourceFile(join(root, entry))), []);
+  const issues = check().issues;
+  assert.ok(issues.some(issue => issue.includes("reader.ts:") && issue.includes("reference path")));
+  assert.ok(issues.some(issue => issue.includes("reader.ts:") && issue.includes("reference types")));
+  put(entry, [
+    '/// <reference lib="dom" />',
+    'import type { PublicType } from "@bthwani/identity";',
+    'export type Local = PublicType;',
+    '/// <reference path="ignored-after-declaration.d.ts" />',
+  ].join("\n"));
+  assert.deepEqual(check().issues, []);
+  assert.deepEqual(moduleReferences('const text = \'/// <reference types="synthetic" />\';', "x.ts").issues, []);
 });
 
 test("rejects computed and indirect module access without evaluating code", () => {
