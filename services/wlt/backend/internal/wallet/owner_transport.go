@@ -120,12 +120,6 @@ func requestOwnerDocument(ctx context.Context, client *http.Client, endpoint, au
 		return 0, err
 	}
 	defer response.Body.Close()
-	// Every admitted owner document, including synthetic provider evidence,
-	// uses the same uncached response profile. A cacheable funding receipt
-	// cannot establish the current provider state required for posting.
-	if !admitsOwnerToken(response.Header.Values("Cache-Control"), "no-store") {
-		return 0, errors.New("invalid owner cache policy")
-	}
 	if contract == identityGrantReadinessDocument && response.StatusCode != http.StatusUnauthorized {
 		return 0, errors.New("unexpected grant readiness result")
 	}
@@ -213,10 +207,6 @@ func asciiOwnerField(value string) bool {
 	})
 }
 
-func admitsOwnerToken(values []string, token string) bool {
-	return len(values) == 1 && asciiOwnerField(values[0]) && strings.EqualFold(values[0], token)
-}
-
 // admitsJSONMedia admits only the HTTP JSON profile shared by the owner contracts:
 // one media value, ASCII whitespace and at most one explicit UTF-8 charset.
 func admitsJSONMedia(values []string) bool {
@@ -236,33 +226,37 @@ func admitsJSONMedia(values []string) bool {
 		(value == "utf-8" || value == `"utf-8"`)
 }
 
-// net/http owns HTTP framing. Admit one complete bounded JSON object and
-// its initial metadata, never a late redefinition of response controls.
+// All direct owner evidence uses one uncached, unencoded JSON profile,
+// whether a success or a denial. Accept-Encoding identity asks for an
+// unencoded representation; it is not an admitted Content-Encoding value.
+// Native net/http owns framing; only complete bounded objects are evidence.
 func decodeBoundedOwnerReply(response *http.Response, destination any, limit int64) error {
 	if response == nil || response.Body == nil || limit <= 0 || limit > maxOwnerReplyLimit {
 		return errors.New("invalid owner response bound")
 	}
-	length := response.ContentLength
-	encodings := response.Header.Values("Content-Encoding")
-	contentTypes := response.Header.Values("Content-Type")
-	if response.Uncompressed ||
-		(len(encodings) != 0 && !admitsOwnerToken(encodings, "identity")) ||
-		length < -1 || length == 0 || length > limit ||
-		(len(response.TransferEncoding) != 0 &&
-			(len(response.TransferEncoding) != 1 || response.TransferEncoding[0] != "chunked" || length != -1)) {
-		return errors.New("invalid owner response representation")
+	cache := response.Header.Values("Cache-Control")
+	if len(cache) != 1 || !asciiOwnerField(cache[0]) || !strings.EqualFold(cache[0], "no-store") {
+		return errors.New("invalid owner cache policy")
 	}
-	if !admitsJSONMedia(contentTypes) {
+	if !admitsJSONMedia(response.Header.Values("Content-Type")) {
 		return errors.New("invalid owner response media type")
+	}
+	length := response.ContentLength
+	transfer := response.TransferEncoding
+	if response.Uncompressed || len(response.Header.Values("Content-Encoding")) != 0 ||
+		length < -1 || length == 0 || length > limit ||
+		(len(transfer) != 0 && (len(transfer) != 1 || transfer[0] != "chunked" || length != -1)) {
+		return errors.New("invalid owner response representation")
 	}
 	ceiling := limit
 	if length >= 0 {
 		ceiling = length
 	}
 	body, err := io.ReadAll(io.LimitReader(response.Body, ceiling+1))
-	if err != nil || int64(len(body)) > ceiling || (length >= 0 && int64(len(body)) != length) {
+	if err != nil || len(body) == 0 || int64(len(body)) > ceiling || (length >= 0 && int64(len(body)) != length) {
 		return errors.New("invalid owner response size")
 	}
+	// EOF publishes trailers. Never let them redefine initial controls.
 	for _, field := range []string{"Cache-Control", "Content-Type", "Content-Encoding", "WWW-Authenticate"} {
 		if _, present := response.Trailer[http.CanonicalHeaderKey(field)]; present {
 			return errors.New("invalid owner response trailer")

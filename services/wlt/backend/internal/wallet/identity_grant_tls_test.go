@@ -211,7 +211,7 @@ func TestAllContainerGrantOperationsUsePrivateTLSWithoutFallback(t *testing.T) {
 // trust and rejection contract. It never obtains a credential or proves a
 // user's authority or financial readiness.
 func TestGrantReadinessRequiresExactUnauthenticatedDenial(t *testing.T) {
-	for _, mode := range []string{"valid", "wrong-dns", "untrusted", "redirect", "success", "missing", "wrong-realm", "extra-field", "cacheable", "absent"} {
+	for _, mode := range []string{"valid", "wrong-dns", "untrusted", "redirect", "success", "missing", "wrong-realm", "extra-field", "cacheable", "encoded-identity", "absent"} {
 		t.Run(mode, func(t *testing.T) {
 			var nativeCalls atomic.Int32
 			native := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -260,6 +260,8 @@ func TestGrantReadinessRequiresExactUnauthenticatedDenial(t *testing.T) {
 						body = "{\"error\":\"UNAUTHORIZED\",\"actorId\":\"foreign\"}"
 					case "cacheable":
 						w.Header().Set("Cache-Control", "public")
+					case "encoded-identity":
+						w.Header().Set("Content-Encoding", "identity")
 					}
 					w.WriteHeader(status)
 					fmt.Fprint(w, body)

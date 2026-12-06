@@ -147,7 +147,7 @@ func TestOwnerReadRejectsInvalidTransportInputs(t *testing.T) {
 func TestOwnerJSONWireAdmission(t *testing.T) {
 	const body = `{"actorId":"wallet-one","role":"customer","sessionExpiresAt":"2099-01-01T00:00:00Z"}`
 	token := "Bearer " + base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{4}, 32))
-	for _, encoding := range []string{"", "identity", "unknown", "gzip", "identity, unknown"} {
+	for _, encoding := range []string{"", "identity", "IDENTITY", "unknown", "gzip", "identity, unknown"} {
 		t.Run("encoding="+encoding, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
@@ -164,7 +164,7 @@ func TestOwnerJSONWireAdmission(t *testing.T) {
 			}
 			_, status := reader.readOperation(t.Context(), token, "customer", "")
 			want := http.StatusServiceUnavailable
-			if encoding == "" || encoding == "identity" {
+			if encoding == "" {
 				want = http.StatusOK
 			}
 			if status != want {
@@ -233,7 +233,7 @@ func TestOwnerJSONNormalizedFrame(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			response := &http.Response{
-				Header:        http.Header{"Content-Type": []string{"application/json"}},
+				Header:        http.Header{"Content-Type": []string{"application/json"}, "Cache-Control": []string{"no-store"}},
 				Body:          io.NopCloser(strings.NewReader(tc.payload)),
 				ContentLength: tc.length, TransferEncoding: tc.transfer, Uncompressed: tc.uncompressed,
 			}
@@ -444,6 +444,7 @@ func TestOwnerDenialRepresentation(t *testing.T) {
 				{"trailing separator", body, "no-store", "application/json;", "", validChallenge, 503},
 				{"unknown media parameter", body, "no-store", "application/json; profile=unknown", "", validChallenge, 503},
 				{"wrong encoding", body, "no-store", "application/json", "gzip", validChallenge, 503},
+				{"reserved identity encoding", body, "no-store", "application/json", "identity", validChallenge, 503},
 				{"oversize", strings.Repeat(" ", int(maxOwnerReplyLimit)) + body, "no-store", "application/json", "", validChallenge, 503},
 			} {
 				t.Run(fmt.Sprintf("%s/%d/%s", boundary.name, status, tc.name), func(t *testing.T) {
@@ -512,7 +513,7 @@ func TestOwnerDenialRepresentation(t *testing.T) {
 func TestOwnerControlTokensUseASCII(t *testing.T) {
 	for _, contract := range []ownerDocumentContract{
 		identitySessionDocument, identityFinanceDocument, dshStandingDocument,
-		identityHealthDocument, dshHealthDocument, sandboxProviderDocument,
+		identityHealthDocument, dshHealthDocument, dshCaptainStandingDocument, sandboxProviderDocument,
 	} {
 		t.Run(fmt.Sprint(contract), func(t *testing.T) {
 			for _, tc := range []struct {
@@ -520,7 +521,8 @@ func TestOwnerControlTokensUseASCII(t *testing.T) {
 				accept                       bool
 			}{
 				{"canonical", "no-store", "application/json", "", true},
-				{"ASCII case", "NO-STORE", "APPLICATION/JSON; CHARSET=UTF-8", "IDENTITY", true},
+				{"ASCII case", "NO-STORE", "APPLICATION/JSON; CHARSET=UTF-8", "", true},
+				{"reserved identity coding", "no-store", "application/json", "IDENTITY", false},
 				{"Unicode long s", "no-\u017ftore", "application/json", "", false},
 				{"Unicode media", "no-store", "application/j\u017fon", "", false},
 				{"Unicode coding", "no-store", "application/json", "\u0131dentity", false},
