@@ -14,7 +14,7 @@ export async function readMerchantAvailability(storeId: string, signal: AbortSig
   requireScope(storeId, actorId);
   signal.throwIfAborted();
   if (Platform.OS !== "web") {
-    return withNativeMerchantSession(signal, (bearer, origin) =>
+    return withNativeMerchantSession("dsh", signal, (bearer, origin) =>
       getStoreOperationalAvailability(origin, storeId, bearer, signal), actorId);
   }
   const { identity, dsh } = merchantBrowserOrigins();
@@ -28,7 +28,7 @@ export async function saveMerchantAvailability(
   const command = prepareStoreOperationalChange(change);
   signal.throwIfAborted();
   if (Platform.OS !== "web") {
-    await withNativeMerchantSession(signal, (bearer, origin) =>
+    await withNativeMerchantSession("dsh", signal, (bearer, origin) =>
       updateStoreOperationalAvailability(origin, storeId, bearer, command, signal, actorId), actorId, true);
     return;
   }

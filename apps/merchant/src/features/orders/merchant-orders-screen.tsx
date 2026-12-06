@@ -39,7 +39,7 @@ function OrderLookup({ onLookup }: Readonly<{ onLookup: (orderId: string) => voi
 function StoreOrders({ access, actorId, storeId }: Readonly<{ access: MerchantWorkspaceAccess; actorId: string; storeId: string }>) {
   const { theme } = useMobileAppearance();
   const controller = useMemo(() => createMerchantOrders(actorId, storeId, (target, signal) =>
-    withNativeMerchantSession<OrderContent>(signal, async (bearer, origin) => target.kind === "list"
+    withNativeMerchantSession<OrderContent>("dsh", signal, async (bearer, origin) => target.kind === "list"
       ? { kind: "list", page: await listCurrentMerchantStoreOrders(origin, bearer, actorId, storeId, target.after, signal) }
       : { kind: "detail", preparation: await readOrderPreparation(origin, bearer, storeId, target.orderId, signal) }, actorId)), [actorId, storeId]);
   const view = useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getServerSnapshot);

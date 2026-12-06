@@ -3,7 +3,7 @@ import { Platform } from "react-native";
 import { withNativeMerchantSession } from "../access/admission-transport";
 import { merchantBrowserOrigins } from "../access/browser-owner-configuration.ts";
 import { type MerchantSession, requireMerchantBrowserSession } from "../access/entry-access";
-import { merchantNativeWltOrigin } from "../access/owner-configuration";
+import { merchantOwnerConfiguration } from "../access/owner-configuration";
 import { mutationRecoveryStorage as port } from "../mutation-recovery/recovery-storage";
 import { type DecisionDraft, type MerchantDecision, submitAgreementDecision } from "./commercial-agreement-recovery";
 
@@ -23,9 +23,8 @@ async function send(actorId: string, storeId: string, command: MerchantDecision,
     await owner.decide(storeId, command, signal, admitted);
     return;
   }
-  const origin = merchantNativeWltOrigin;
-  if (!origin) throw new WltDecisionError("NOT_SENT", 503);
-  await withNativeMerchantSession(signal, bearer => {
+  if (!merchantOwnerConfiguration.wltOrigin) throw new WltDecisionError("NOT_SENT", 503);
+  await withNativeMerchantSession("wlt", signal, (bearer, origin) => {
     if (!admitted()) throw new WltDecisionError("NOT_SENT", 403);
     return recordIsolatedMerchantAgreementDecision(origin, bearer, storeId, command, signal);
   }, actorId, true);

@@ -10,15 +10,14 @@ import {
 import { createMerchantNativeSession } from "./merchant-native-session";
 import { merchantOwnerConfiguration } from "./owner-configuration";
 
-const { identityOrigin, dshOrigin } = merchantOwnerConfiguration;
+const { identityOrigin } = merchantOwnerConfiguration;
 const options = { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY };
 const storage = bindIsolatedIdentityStorage(identityOrigin, {
   get: key => SecureStore.getItemAsync(key, options),
   put: (key, value) => SecureStore.setItemAsync(key, value, options),
   remove: key => SecureStore.deleteItemAsync(key, options),
 });
-const native = createMerchantNativeSession(storage, identityOrigin ?? undefined,
-  dshOrigin);
+const native = createMerchantNativeSession(storage, identityOrigin);
 
 export const readAdmission = (signal: AbortSignal) => Platform.OS === "web" ? readBrowserAdmission(signal) : native.read(signal);
 export const requestAdmissionCode = (phone: string, signal: AbortSignal) =>
@@ -28,14 +27,15 @@ export const submitAdmissionCode = (ticket: string, code: string, signal: AbortS
 export const signOutOfAdmission = (signal: AbortSignal, expectedActorId: string | null, familyId?: string) =>
   Platform.OS === "web" ? signOutBrowserAdmission(signal, expectedActorId, familyId) : native.signOut(signal, expectedActorId);
 export async function withNativeMerchantSession<T>(
-  signal: AbortSignal, run: (bearer: string, origin: string) => Promise<T>, actorId: string, isWrite = false,
+  owner: "dsh" | "wlt", signal: AbortSignal, run: (bearer: string, origin: string) => Promise<T>, actorId: string, isWrite = false,
 ): Promise<T> {
   if (Platform.OS === "web") throw new MerchantStandingError(503, "OWNER_UNAVAILABLE");
-  return native.withSession(signal, run, actorId, isWrite);
+  const origin = owner === "dsh" ? merchantOwnerConfiguration.dshOrigin : merchantOwnerConfiguration.wltOrigin;
+  return native.withSession(signal, origin, run, actorId, isWrite);
 }
 export async function readMerchantStanding(signal: AbortSignal, actorId: string, session?: MerchantSession) {
   if (Platform.OS === "web") return readBrowserStanding(actorId, signal, session);
-  return withNativeMerchantSession(signal, async (bearer, origin) => {
+  return withNativeMerchantSession("dsh", signal, async (bearer, origin) => {
     const standing = await readMerchantDSHStanding(origin, bearer, signal);
     if (standing.actorId !== actorId) throw new MerchantStandingError(502, "OWNER_RESPONSE_INVALID");
     return standing;

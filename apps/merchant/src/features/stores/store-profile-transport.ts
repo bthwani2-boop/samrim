@@ -16,7 +16,7 @@ export async function readStoreProfile(
   requireScope(storeId, actorId);
   signal.throwIfAborted();
   if (Platform.OS !== "web") {
-    return withNativeMerchantSession(signal, (bearer, origin) =>
+    return withNativeMerchantSession("dsh", signal, (bearer, origin) =>
       getMerchantStoreProfile(origin, storeId, actorId, bearer, signal), actorId);
   }
   if (!isIdentityActorId(actorId)) throw new DshPublicError(400, "INVALID_STORE_PROFILE");
@@ -30,7 +30,7 @@ export async function readMerchantPublicLink(
   requireScope(scope.storeId, scope.actorId);
   signal.throwIfAborted();
   if (Platform.OS === "web") return readBrowserMerchantPublicLink(scope, signal, session);
-  return withNativeMerchantSession(signal, (bearer, origin) =>
+  return withNativeMerchantSession("dsh", signal, (bearer, origin) =>
     verifyMerchantPublicLink({ ...scope, dshOrigin: origin },
       (storeId, actorId, lifetime) => getMerchantStoreProfile(origin, storeId, actorId, bearer, lifetime), signal), scope.actorId);
 }
@@ -42,7 +42,7 @@ export async function saveStoreProfile(
   const command = prepareMerchantStoreProfileChange(change);
   signal.throwIfAborted();
   if (Platform.OS !== "web") {
-    return withNativeMerchantSession(signal, (bearer, origin) =>
+    return withNativeMerchantSession("dsh", signal, (bearer, origin) =>
       changeMerchantStoreProfile(origin, storeId, actorId, bearer, command, signal), actorId, true);
   }
   const { identity, dsh } = merchantBrowserOrigins();

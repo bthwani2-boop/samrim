@@ -8,7 +8,7 @@ import MerchantCapabilityScreen from "../../components/merchant-capability-scree
 import { withNativeMerchantSession } from "../access/admission-transport";
 import { merchantBrowserOrigins } from "../access/browser-owner-configuration.ts";
 import { type MerchantSession, type MerchantWorkspaceAccess, requireMerchantBrowserSession } from "../access/entry-access";
-import { merchantNativeWltOrigin } from "../access/owner-configuration";
+import { merchantOwnerConfiguration } from "../access/owner-configuration";
 import { createCommercialAgreementController } from "./commercial-agreement-controller";
 import { submitMerchantAgreementDecision } from "./commercial-agreement-decision";
 
@@ -24,9 +24,8 @@ async function readMerchantCommercialAgreement(actorId: string, storeId: string,
     if (!surfaceAdmitted) throw new WltReadError(401);
     return createBrowserMerchantAgreement(identity, wlt, requireMerchantBrowserSession(actorId, session, () => new WltReadError(401))).review(storeId, signal);
   }
-  const origin = merchantNativeWltOrigin;
-  if (!origin) throw new WltReadError(503);
-  const value = await withNativeMerchantSession(signal, bearer =>
+  if (!merchantOwnerConfiguration.wltOrigin) throw new WltReadError(503);
+  const value = await withNativeMerchantSession("wlt", signal, (bearer, origin) =>
     readOwnedMerchantCommercialAgreementReview(origin, bearer, storeId, signal), actorId);
   return { value, expiresAt };
 }

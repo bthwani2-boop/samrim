@@ -24,7 +24,7 @@ export async function requestCatalogImport(
   const prepared = prepareMerchantCatalogImport(actorId, storeId, runId, method, change, offset);
   signal.throwIfAborted();
   if (Platform.OS !== "web") {
-    return withNativeMerchantSession(signal, (bearer, origin) =>
+    return withNativeMerchantSession("dsh", signal, (bearer, origin) =>
       merchantCatalogImport(origin, actorId, storeId, runId, bearer, method, signal, prepared.change, offset),
     actorId, method !== "GET");
   }

@@ -12,7 +12,7 @@ export async function readMerchantCatalogPage(
   if (signal.aborted) throw new DshPublicError(400, "INVALID_REQUEST");
   const captured = prepareMerchantCatalogPage(actorId, storeId, options);
   if (Platform.OS !== "web") {
-    return withNativeMerchantSession(signal, (bearer, origin) =>
+    return withNativeMerchantSession("dsh", signal, (bearer, origin) =>
       listMerchantCatalog(origin, storeId, actorId, bearer, { ...captured, signal }), actorId);
   }
   const { identity, dsh } = merchantBrowserOrigins();
@@ -28,7 +28,7 @@ export async function submitMerchantCatalogDraft(
   }
   const command = prepareMerchantCatalogDraft(change);
   if (Platform.OS !== "web") {
-    return withNativeMerchantSession(signal, (bearer, origin) =>
+    return withNativeMerchantSession("dsh", signal, (bearer, origin) =>
       createMerchantCatalogDraft(origin, storeId, bearer, command, signal), actorId, true);
   }
   const { identity, dsh } = merchantBrowserOrigins();
@@ -45,7 +45,7 @@ export async function submitMerchantCatalogDraftEdit(
   }
   const command = prepareMerchantCatalogDraftEdit(change);
   if (Platform.OS !== "web") {
-    return withNativeMerchantSession(signal, (bearer, origin) =>
+    return withNativeMerchantSession("dsh", signal, (bearer, origin) =>
       updateMerchantCatalogDraft(origin, storeId, offerId, bearer, command, signal), actorId, true);
   }
   const { identity, dsh } = merchantBrowserOrigins();
@@ -60,7 +60,7 @@ export async function readMerchantInventorySummary(
     throw new DshPublicError(400, "INVALID_REQUEST");
   }
   if (Platform.OS !== "web") {
-    return withNativeMerchantSession(signal, (bearer, origin) =>
+    return withNativeMerchantSession("dsh", signal, (bearer, origin) =>
       readOwnerInventorySummary(origin, storeId, actorId, bearer, signal), actorId);
   }
   const { identity, dsh } = merchantBrowserOrigins();
@@ -75,7 +75,7 @@ export async function readMerchantCatalogDraftHistory(
   }
   const limit = 20;
   if (Platform.OS !== "web") {
-    return withNativeMerchantSession(signal, (bearer, origin) =>
+    return withNativeMerchantSession("dsh", signal, (bearer, origin) =>
       readOwnerDraftHistory(origin, storeId, offerId, actorId, bearer, {
         limit, ...(beforeVersion !== undefined ? { beforeVersion } : {}), signal,
       }), actorId);
@@ -93,7 +93,7 @@ export async function readMerchantSharedCatalog(storeId: string, actorId: string
     const { identity, dsh } = merchantBrowserOrigins();
     return (await createBrowserMerchantCatalog(identity, dsh, requireMerchantBrowserSession(actorId, session)).shared(storeId,signal,captured)).value;
   }
-  return withNativeMerchantSession(signal, (bearer, origin) =>
+  return withNativeMerchantSession("dsh", signal, (bearer, origin) =>
     listMerchantSharedVariants(origin, storeId, actorId, bearer, { ...captured, signal }), actorId);
 }
 
@@ -105,6 +105,6 @@ export async function submitMerchantSharedOffer(storeId: string, actorId: string
     const { identity, dsh } = merchantBrowserOrigins();
     return (await createBrowserMerchantCatalog(identity, dsh, requireMerchantBrowserSession(actorId, session)).attach(storeId,command,signal)).value;
   }
-  return withNativeMerchantSession(signal, (bearer, origin) =>
+  return withNativeMerchantSession("dsh", signal, (bearer, origin) =>
     attachMerchantSharedVariant(origin, storeId, bearer, command, signal), actorId, true);
 }

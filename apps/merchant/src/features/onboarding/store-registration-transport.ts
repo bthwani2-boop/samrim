@@ -7,7 +7,7 @@ import { type MerchantSession, requireMerchantBrowserSession } from "../access/e
 export async function readMerchantStoreRegistrationOptions(actorId: string, signal: AbortSignal, session?: MerchantSession): Promise<MerchantRegistrationOptions> {
   if (!actorId) throw new DshPublicError(400, "INVALID_STORE_REGISTRATION");
   if (signal.aborted) throw new DshPublicError(0, "OWNER_RESPONSE_STALE");
-  if (Platform.OS !== "web") return withNativeMerchantSession(signal, (bearer, origin) =>
+  if (Platform.OS !== "web") return withNativeMerchantSession("dsh", signal, (bearer, origin) =>
     readMerchantRegistrationOptions(origin, bearer, signal), actorId);
   const { identity, dsh } = merchantBrowserOrigins();
   return (await createBrowserMerchantRegistration(identity, dsh, requireMerchantBrowserSession(actorId, session)).options(signal)).value;
@@ -16,7 +16,7 @@ export async function createMerchantStore(actorId: string, input: MerchantStoreR
   if (!actorId) throw new DshPublicError(400, "INVALID_STORE_REGISTRATION");
   const command = prepareMerchantStoreRegistration(input);
   if (signal.aborted) throw new DshPublicError(0, "OPERATION_RESULT_UNKNOWN");
-  if (Platform.OS !== "web") return withNativeMerchantSession(signal, (bearer, origin) =>
+  if (Platform.OS !== "web") return withNativeMerchantSession("dsh", signal, (bearer, origin) =>
     registerMerchantStore(origin, bearer, command, signal), actorId, true);
   try {
     const { identity, dsh } = merchantBrowserOrigins();
@@ -29,7 +29,7 @@ export async function createMerchantStore(actorId: string, input: MerchantStoreR
 export async function readMerchantStoreRegistrationReceipt(actorId: string, operationId: string, signal: AbortSignal, session?: MerchantSession): Promise<MerchantRegistrationReceipt> {
   if (!actorId || !isDshOperationId(operationId)) throw new DshPublicError(400, "INVALID_STORE_REGISTRATION");
   if (signal.aborted) throw new DshPublicError(0, "OWNER_RESPONSE_STALE");
-  if (Platform.OS !== "web") return withNativeMerchantSession(signal, (bearer, origin) =>
+  if (Platform.OS !== "web") return withNativeMerchantSession("dsh", signal, (bearer, origin) =>
     readMerchantRegistrationReceipt(origin, bearer, operationId, signal), actorId);
   const { identity, dsh } = merchantBrowserOrigins();
   return (await createBrowserMerchantRegistration(identity, dsh, requireMerchantBrowserSession(actorId, session)).receipt(operationId, signal)).value;
