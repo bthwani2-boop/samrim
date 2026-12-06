@@ -35,7 +35,10 @@ func (c sandboxRelationshipDecision) valid() bool {
 		return false
 	}
 }
-func (c sandboxRelationshipDecision) read(ctx context.Context, identity identityReader, auth string) (principal, error) {
+func (c sandboxRelationshipDecision) read(ctx context.Context, identity identityReader, auth string, before principal) (principal, error) {
+	if err := sandboxAuthorityOutcome(ctx, http.StatusOK, before); err != nil {
+		return principal{}, err
+	}
 	var p principal
 	var status int
 	if c.action == "ACCEPT" || c.action == "END_CAPTAIN" {
@@ -43,8 +46,8 @@ func (c sandboxRelationshipDecision) read(ctx context.Context, identity identity
 	} else {
 		p, status = identity.finance(ctx, auth)
 	}
-	if status != http.StatusOK {
-		return principal{}, sandboxAuthorityFailure(status)
+	if err := sandboxAuthorityOutcome(ctx, status, before); err != nil {
+		return principal{}, err
 	}
 	if (p.ActorID == c.actor) != (c.action == "ACCEPT" || c.action == "END_CAPTAIN") {
 		return principal{}, errSandboxAuthority
@@ -52,15 +55,15 @@ func (c sandboxRelationshipDecision) read(ctx context.Context, identity identity
 	return p, nil
 }
 func (c sandboxRelationshipDecision) confirm(ctx context.Context, identity identityReader, auth string, before principal) (principal, error) {
-	ctx, cancel := context.WithDeadline(ctx, before.Expires)
+	ctx, cancel := sandboxAuthorityContext(ctx, before)
 	defer cancel()
-	p, err := c.read(ctx, identity, auth)
+	p, err := c.read(ctx, identity, auth, before)
 	if err != nil {
 		return principal{}, err
 	}
 	p, status := reconcilePrincipal(ctx, before, p)
-	if status != http.StatusOK {
-		return principal{}, sandboxAuthorityFailure(status)
+	if err := sandboxAuthorityOutcome(ctx, status, before); err != nil {
+		return principal{}, err
 	}
 	if c.action == "ACCEPT" {
 		verified, version, err := observeSandboxCaptainStanding(ctx, identity, auth, p, c.dshOrigin)
@@ -102,7 +105,7 @@ func RecordSandboxCaptainRelationship(ctx context.Context, db *sql.DB, origin, d
 	if err != nil {
 		return "", err
 	}
-	p, err := command.read(ctx, identity, auth)
+	p, err := command.read(ctx, identity, auth, principal{})
 	if err != nil {
 		return "", err
 	}

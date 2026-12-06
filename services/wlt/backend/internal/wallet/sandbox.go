@@ -76,32 +76,6 @@ func (c sandboxFundingCommand) valid() bool {
 	}
 }
 
-func sandboxAuthorityFailure(status int) error {
-	if status == http.StatusUnauthorized || status == http.StatusForbidden {
-		return errSandboxAuthority
-	}
-	return errSandboxUnconfirmed
-}
-
-// Repeated verification narrows the original authority lifetime. An
-// apparently newer session observation may never extend this command.
-func confirmSandboxPrincipal(ctx context.Context, identity identityReader, auth string, before principal) (principal, error) {
-	ctx, cancel := context.WithDeadline(ctx, before.Expires)
-	defer cancel()
-	after, status := identity.readOperation(ctx, auth, before.Role, "")
-	if status != http.StatusOK {
-		return principal{}, sandboxAuthorityFailure(status)
-	}
-	if before.ActorID != after.ActorID {
-		return principal{}, errSandboxActorChanged
-	}
-	current, status := reconcilePrincipal(ctx, before, after)
-	if status != http.StatusOK {
-		return principal{}, sandboxAuthorityFailure(status)
-	}
-	return current, nil
-}
-
 // Synthetic writes use the same exact owner catalog as serving operations,
 // but must connect as the separate sandbox principal with its exact commands.
 func checkSandboxDatabase(ctx context.Context, tx *sql.Tx) error {
@@ -181,8 +155,8 @@ func executeSandboxFunding(ctx context.Context, db *sql.DB, origin, token string
 		return "", err
 	}
 	actor, status := identity.readOperation(ctx, auth, command.role, "")
-	if status != http.StatusOK {
-		return "", sandboxAuthorityFailure(status)
+	if err := sandboxAuthorityOutcome(ctx, status, actor); err != nil {
+		return "", err
 	}
 	if db == nil {
 		return "", errSandboxUnconfirmed
@@ -204,7 +178,7 @@ func executeSandboxFunding(ctx context.Context, db *sql.DB, origin, token string
 		if err != nil {
 			return "", err
 		}
-		inquiryCtx, cancel := context.WithDeadline(ctx, preparedActor.Expires)
+		inquiryCtx, cancel := sandboxAuthorityContext(ctx, preparedActor)
 		fee, evidenceErr := verifySandboxProviderEvidence(inquiryCtx, command.providerOrigin, command.reference, preparedActor.ActorID, command.amount, command.role)
 		cancel()
 		current, err := command.confirm(ctx, identity, auth, preparedActor)
@@ -252,22 +226,34 @@ func (c sandboxFundingCommand) confirm(ctx context.Context, identity identityRea
 // share the authority/catalog/transaction boundary. Every phase narrows the original expiry. After commit any lost
 // observation is uncertain; reconciliation retains the original intent.
 func runSandboxTransaction(ctx context.Context, db *sql.DB, identity identityReader, auth string, actor principal, command sandboxCommand, readOnly bool) (string, principal, error) {
-	ctx, cancelExpiry := context.WithDeadline(ctx, actor.Expires)
+	ctx, cancelExpiry := sandboxAuthorityContext(ctx, actor)
 	defer cancelExpiry()
+	if err := sandboxAuthorityOutcome(ctx, http.StatusOK, actor); err != nil {
+		return "", principal{}, err
+	}
 	tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted, ReadOnly: readOnly})
 	if err != nil {
-		return "", principal{}, errSandboxUnconfirmed
+		return "", principal{}, sandboxAuthorityOutcome(ctx, http.StatusServiceUnavailable, actor)
 	}
 	defer tx.Rollback()
 	if err := checkSandboxDatabase(ctx, tx); err != nil {
+		if authorityErr := sandboxAuthorityOutcome(ctx, http.StatusOK, actor); authorityErr != nil {
+			return "", principal{}, authorityErr
+		}
 		return "", principal{}, err
 	}
 	state, err := command.apply(ctx, tx, actor.ActorID)
 	if err != nil {
+		if authorityErr := sandboxAuthorityOutcome(ctx, http.StatusOK, actor); authorityErr != nil {
+			return "", principal{}, authorityErr
+		}
 		return "", principal{}, err
 	}
 	current, err := command.confirm(ctx, identity, auth, actor)
 	if err != nil {
+		return "", principal{}, err
+	}
+	if err := sandboxAuthorityOutcome(ctx, http.StatusOK, current); err != nil {
 		return "", principal{}, err
 	}
 	if err := command.admitOutcome(state); err != nil {

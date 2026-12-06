@@ -133,12 +133,12 @@ func observeSandboxCaptainStanding(ctx context.Context, identity identityReader,
 	if before.Role != "captain" || !validActorID(before.ActorID) {
 		return principal{}, 0, errSandboxAuthority
 	}
-	bounded, cancel := context.WithDeadline(ctx, before.Expires)
+	bounded, cancel := sandboxAuthorityContext(ctx, before)
 	defer cancel()
-	if bounded.Err() != nil {
-		return principal{}, 0, errSandboxAuthority
+	if err := sandboxAuthorityOutcome(bounded, http.StatusOK, before); err != nil {
+		return principal{}, 0, err
 	}
-	version, err := readSandboxCaptainStanding(bounded, auth, before.ActorID, origin)
+	version, err := readSandboxCaptainStanding(bounded, auth, before, origin)
 	if err != nil {
 		return principal{}, 0, err
 	}
@@ -150,7 +150,7 @@ func observeSandboxCaptainStanding(ctx context.Context, identity identityReader,
 }
 
 // Read actual DSH standing, not a WLT copy of operational eligibility.
-func readSandboxCaptainStanding(ctx context.Context, auth, actor, origin string) (int64, error) {
+func readSandboxCaptainStanding(ctx context.Context, auth string, actor principal, origin string) (int64, error) {
 	if !validLoopbackOwnerOrigin(origin) {
 		return 0, errSandboxUnconfirmed
 	}
@@ -160,10 +160,10 @@ func readSandboxCaptainStanding(ctx context.Context, auth, actor, origin string)
 		Version int64  `json:"version"`
 	}
 	status := readDSHStanding(ctx, isolatedOwnerClient, origin+"/v1/captains/me/standing", auth, &result, smallOwnerReplyLimit, dshCaptainStandingDocument)
-	if status != http.StatusOK {
-		return 0, sandboxAuthorityFailure(status)
+	if err := sandboxAuthorityOutcome(ctx, status, actor); err != nil {
+		return 0, err
 	}
-	if result.ActorID != actor || result.Status != "APPROVED" || result.Version < 1 || result.Version > 9007199254740989 {
+	if result.ActorID != actor.ActorID || result.Status != "APPROVED" || result.Version < 1 || result.Version > 9007199254740989 {
 		return 0, errSandboxAuthority
 	}
 	return result.Version, nil

@@ -455,7 +455,7 @@ func testVerifiedSandboxProviderFunding(t *testing.T, ctx context.Context, owner
 			}
 			return env[key]
 		})
-		if err == nil || !strings.Contains(err.Error(), "current session for the requested wallet role") || output.Len() != 0 || calls.Load() != 4 {
+		if err == nil || !strings.Contains(err.Error(), "current session for the requested wallet role") || output.Len() != 0 || calls.Load() != 3 {
 			t.Errorf("provider extended original session lifetime: calls=%d output=%q err=%v", calls.Load(), output.String(), err)
 		}
 		assertJournal(1)

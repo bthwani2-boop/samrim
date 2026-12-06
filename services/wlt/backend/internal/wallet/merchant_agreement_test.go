@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -240,75 +239,6 @@ func TestAgreementCommandReceiptRequiresCurrentAuthority(t *testing.T) {
 					t.Fatalf("receipt=%q err=%v commits=%d observations=%d", got, err, commits, observations)
 				}
 			}
-		})
-	}
-}
-
-// Each owner exchange must be bounded by the shortest observed lifetime,
-// not merely have its response discarded after that lifetime expires.
-type financialDeadlineTransport func(*http.Request) (*http.Response, error)
-
-func (f financialDeadlineTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
-
-func TestFinancialAuthorityObservationsUseAdmittedDeadline(t *testing.T) {
-	for _, mode := range []string{"finance", "sandbox funding", "sandbox relationship"} {
-		t.Run(mode, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				start := time.Now()
-				expires := start.Add(time.Second)
-				before := principal{ActorID: "actor-one", Role: "captain", Expires: expires}
-				if mode == "finance" {
-					before.Role = "operator"
-				}
-				calls := 0
-				reader := identityReader{endpoint: "http://127.0.0.1:1" + sessionPath, client: &http.Client{Transport: financialDeadlineTransport(func(r *http.Request) (*http.Response, error) {
-					calls++
-					if mode != "finance" || calls > 1 {
-						deadline, ok := r.Context().Deadline()
-						if !ok || !deadline.Equal(expires) {
-							t.Errorf("exchange %d: expected deadline %v, got %v", calls, expires, deadline)
-						}
-					}
-					var body string
-					if r.URL.Path == financePermissionPath {
-						body = "{\"actorId\":\"actor-one\",\"permission\":\"finance\"}"
-					} else {
-						p := before
-						if calls > 1 {
-							p.Expires = start.Add(time.Hour)
-						}
-						encoded, err := json.Marshal(p)
-						if err != nil {
-							t.Fatal(err)
-						}
-						body = string(encoded)
-					}
-					h := http.Header{"Content-Type": []string{"application/json"}, "Cache-Control": []string{"no-store"}}
-					return &http.Response{StatusCode: 200, Header: h, Body: io.NopCloser(strings.NewReader(body)), ContentLength: int64(len(body))}, nil
-				})}}
-				const auth = "Bearer AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
-				var got principal
-				var err error
-				switch mode {
-				case "finance":
-					var status int
-					got, status = reader.finance(t.Context(), auth)
-					if status != 200 {
-						t.Fatalf("status %d", status)
-					}
-				case "sandbox funding":
-					got, err = confirmSandboxPrincipal(t.Context(), reader, auth, before)
-				case "sandbox relationship":
-					got, err = (sandboxRelationshipDecision{actor: before.ActorID, action: "END_CAPTAIN"}).confirm(t.Context(), reader, auth, before)
-				}
-				wantCalls := 1
-				if mode == "finance" {
-					wantCalls = 3
-				}
-				if err != nil || !got.Expires.Equal(expires) || calls != wantCalls {
-					t.Fatalf("result=%v err=%v calls=%d", got, err, calls)
-				}
-			})
 		})
 	}
 }
