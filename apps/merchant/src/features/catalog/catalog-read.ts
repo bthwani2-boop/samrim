@@ -1,4 +1,5 @@
 import { type MerchantCatalogOffer, type MerchantCatalogPage, type MerchantCatalogStatus, parseMerchantCatalogPage } from "@bthwani/dsh";
+import { createHttpDeadline } from "@bthwani/http-json";
 
 export type CatalogSelectors = { query?: string; status?: MerchantCatalogStatus };
 export type CatalogReader = (
@@ -19,7 +20,7 @@ export async function runCatalogRead<T>(
 ): Promise<T> {
   const { signal } = controller;
   signal.throwIfAborted();
-  const cutoff = performance.now() + catalogReadTimeoutMs;
+  const deadline = createHttpDeadline(catalogReadTimeoutMs);
   let active = true;
   let inFlight = false;
   let failure: { cause: unknown } | null = null;
@@ -29,7 +30,7 @@ export async function runCatalogRead<T>(
   const expire = () => controller.abort(new Error("CATALOG_READ_TIMEOUT"));
   function check() {
     if (!active) throw new Error("CATALOG_READ_RETIRED");
-    if (!signal.aborted && performance.now() >= cutoff) expire();
+    if (!signal.aborted && deadline.remaining() <= 0) expire();
     signal.throwIfAborted();
     if (failure) throw failure.cause;
   }
@@ -68,7 +69,7 @@ export async function runCatalogRead<T>(
     interrupt = () => reject(signal.reason);
     signal.addEventListener("abort", interrupt, { once: true });
   });
-  const timer = setTimeout(expire, catalogReadTimeoutMs);
+  const timer = setTimeout(expire, Math.ceil(deadline.remaining()));
   try {
     const result = await Promise.race([interrupted, Promise.resolve().then(() => {
       check();

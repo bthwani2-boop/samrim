@@ -75,3 +75,35 @@ test("a concurrent or re-entrant read cannot admit a second owner request or a p
   await assert.rejects(review, /CATALOG_READ_INCOMPLETE/);
   assert.equal(calls, 1);
 });
+
+test("catalog traversal consumes the original monotonic deadline and retires on invalid time", async t => {
+  let now = 100;
+  t.mock.method(performance, "now", () => now);
+  for (const initial of [NaN, Infinity, -1]) {
+    now = initial;
+    const controller = new AbortController();
+    await assert.rejects(runCatalogRead(controller, async () => assert.fail("unexpected owner dispatch"),
+      () => assert.fail("invalid clock admitted task")), /CATALOG_READ_TIMEOUT/);
+    assert.equal(controller.signal.aborted, true);
+  }
+  for (const end of [99, NaN, Infinity, 120100]) {
+    now = 100;
+    const controller = new AbortController();
+    let calls = 0;
+    await assert.rejects(runCatalogRead(controller, async () => {
+      calls++;
+      now = end;
+      return page;
+    }, scope => readPage(scope, controller.signal)), /CATALOG_READ_TIMEOUT/);
+    assert.equal(calls, 1);
+    assert.equal(controller.signal.aborted, true);
+  }
+  now = 100;
+  const controller = new AbortController();
+  const result = await runCatalogRead(controller, async () => {
+    now = 120099;
+    return page;
+  }, scope => readPage(scope, controller.signal));
+  assert.equal(result, page);
+  assert.equal(controller.signal.aborted, false);
+});
