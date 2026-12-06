@@ -105,6 +105,27 @@ test("owner manifests cannot introduce a second module entrypoint", t => {
   assert.ok(!check().issues.some(issue => issue.includes("main must match")));
 });
 
+test("manifest resolution has no second routing authority", t => {
+  const { put, check } = fixture(t);
+  put("apps/customer/src/features/cart/cart-fixture.ts", "export const value = 1;");
+  put("packages/design-system/src/owner-fixture.ts", "export const value = 2;");
+  const app = { name: "@bthwani/customer", private: true };
+  const owner = { name: "@bthwani/design-system", private: true, main: "./src/index.ts", types: "./src/index.ts", exports: { ".": "./src/index.ts" } };
+  put("apps/customer/package.json", JSON.stringify({ ...app, browser: { "@bthwani/dsh": "./src/features/cart/cart-fixture.ts" } }));
+  put("packages/design-system/package.json", JSON.stringify({ ...owner, "react-native": "./src/owner-fixture.ts", browser: { "./src/index.ts": "./src/owner-fixture.ts" }, module: "./src/owner-fixture.ts", "jsnext:main": "./src/owner-fixture.ts", source: "./src/owner-fixture.ts", imports: { "#private": "./src/owner-fixture.ts" }, typings: "./src/owner-fixture.ts", types: "./src/owner-fixture.ts", typesVersions: { "*": { "*": ["src/owner-fixture.ts"] } } }));
+  const issues = check().issues;
+  for (const field of ["react-native", "browser", "module", "jsnext:main", "source", "imports", "typings", "types", "typesVersions"]) {
+    assert.ok(issues.some(issue => issue.includes("design-system/package.json:") && issue.includes(field)), field);
+  }
+  assert.ok(issues.some(issue => issue.includes("customer/package.json:") && issue.includes("browser")));
+  put("apps/customer/package.json", JSON.stringify(app));
+  put("packages/design-system/package.json", JSON.stringify(owner));
+  assert.deepEqual(check().issues, []);
+  put("packages/design-system/src/index.web.ts", "export const value = 3;");
+  put("packages/design-system/package.json", JSON.stringify({ ...owner, exports: { ".": { browser: "./src/index.web.ts", types: "./src/index.ts", default: "./src/index.ts" } } }));
+  assert.deepEqual(check().issues, []);
+});
+
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), "bthwani-boundaries-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));

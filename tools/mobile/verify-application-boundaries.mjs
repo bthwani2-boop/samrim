@@ -261,7 +261,15 @@ export function verifyApplicationBoundaries(checkout) {
     const raw = text(path);
     if (raw === null) return null;
     try {
-      return JSON.parse(raw);
+      const pkg = JSON.parse(raw);
+      if (!pkg || typeof pkg !== "object" || Array.isArray(pkg)) throw new Error("expected manifest object");
+      // Native resolver main fields and private maps can redirect even a valid
+      // public import. Authored owners use explicit exports and native platform
+      // variants instead; Expo application main is owned by app identity.
+      for (const field of ["browser", "react-native", "module", "jsnext:main", "source", "imports", "typesVersions", "typings"]) {
+        if (Object.hasOwn(pkg, field)) report(path, "alternate module routing field is not admitted: " + field);
+      }
+      return pkg;
     } catch (error) {
       report(path, "invalid manifest: " + error.message);
       return null;
@@ -296,15 +304,20 @@ export function verifyApplicationBoundaries(checkout) {
       }
     }
     if (!keys.has(".")) report(file, "missing root public export");
-    // Directory-based CommonJS loading can use main instead of exports.
-    // Retain an existing native fallback only when it names the same default
-    // public entrypoint; a separate entrypoint is not an independent owner.
-    let fallback = value?.["."];
-    while (fallback && typeof fallback === "object" && !Array.isArray(fallback)) {
-      fallback = Object.hasOwn(fallback, "default") ? fallback.default : undefined;
+    // Native legacy entry fields may only project an already validated root
+    // export. TypeScript's fallback follows the explicit types condition (if
+    // present), while native directory loading follows the default condition.
+    function rootTarget(condition) {
+      let entry = value?.["."];
+      while (entry && typeof entry === "object" && !Array.isArray(entry)) {
+        entry = Object.hasOwn(entry, condition) ? entry[condition] : entry.default;
+      }
+      return typeof entry === "string" ? entry : undefined;
     }
-    if (Object.hasOwn(pkg, "main") && (!keys.has(".") || typeof fallback !== "string" || pkg.main !== fallback)) {
-      report(file, "main must match the default root public export");
+    for (const [field, condition] of [["main", "default"], ["types", "types"]]) {
+      if (Object.hasOwn(pkg, field) && (!keys.has(".") || typeof pkg[field] !== "string" || pkg[field] !== rootTarget(condition))) {
+        report(file, field + " must match the " + condition + " root public export");
+      }
     }
     return keys;
   }
