@@ -559,3 +559,43 @@ test("entry refuses malformed admission flags, family and contradictory guest ev
   await h.answer(approved());
   assert.equal(h.state().admission.session.actorId, "captain-a");
 });
+
+test("entry rejects accessor and inherited admission flags without executing them", async t => {
+  const h = harness(t);
+  let accessed = 0;
+  for (const result of [
+    { ...approved(), get enabled() { accessed++; return true; } },
+    Object.assign(Object.create({ enabled: true }), { standingReady: true, recoveryRequired: false, session: approved().session, standing: approved().standing }),
+    { ...approved(), obsolete: true },
+  ]) {
+    await h.answer(result);
+    assert.equal(h.state().admission, null);
+    assert.equal(h.state().error.cause.code, "OWNER_RESPONSE_INVALID");
+    h.owner.refresh(h.state());
+  }
+  assert.equal(accessed, 0);
+});
+
+test("entry consumes an invalid verification outcome without starting a replacement session read", async t => {
+  const h = harness(t);
+  let accessed = 0;
+  for (const result of [
+    { state: "unexpected", session: approved().session },
+    { state: "approved", session: approved().session, familyId: "invalid" },
+    { state: "pending", session: approved().session },
+    { get state() { accessed++; return "approved"; }, session: approved().session },
+  ]) {
+    await h.answer(guest);
+    await h.enterCode();
+    const before = h.reads.length;
+    h.owner.verify(h.state());
+    h.verifies.at(-1).resolve(result);
+    await settle();
+    assert.equal(h.state().admission, null);
+    assert.equal(h.state().ticket, "");
+    assert.equal(h.state().error.cause.code, "PHONE_CHALLENGE_CONSUMED");
+    assert.equal(h.reads.length, before);
+    h.owner.refresh(h.state());
+  }
+  assert.equal(accessed, 0);
+});

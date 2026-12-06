@@ -1,7 +1,7 @@
 import { CaptainStandingError } from "@bthwani/dsh";
 import { IdentityClientError, identitySessionExpiryMilliseconds, isIdentityPhoneCode, normalizeYemeniMobile } from "@bthwani/identity";
 import { createCaptainAccessLifetime } from "./access-lifetime.ts";
-import { type CaptainAdmissionPort, type CaptainAdmissionState, captainFamily, captureCaptainAdmission } from "./admission-contract.ts";
+import { type CaptainAdmissionPort, type CaptainAdmissionState, captainFamily, captureCaptainAdmission, captureCaptainVerification } from "./admission-contract.ts";
 import { hasActiveCaptainSession } from "./captain-session.ts";
 
 type Admission = CaptainAdmissionState;
@@ -194,11 +194,9 @@ export function createCaptainEntryAccess(port: Port) {
       if (!visit || !isGuest(expected) || !expected.admission?.standingReady || !expected.ticket) return;
       if (!isIdentityPhoneCode(expected.code)) { update({ error: { kind: "input", field: "code" } }); return; }
       void run(visit, "verify", async signal => {
-        const result = await port.verify(expected.ticket, expected.code, signal);
+        const result = captureCaptainVerification(await port.verify(expected.ticket, expected.code, signal), lifetime.now);
         if (result.state === "pending") return { change: { ticket: "", code: "", pending: true } };
-        if (!hasActiveCaptainSession(result.session)) {
-          throw new IdentityClientError(502, "PHONE_CHALLENGE_CONSUMED");
-        }
+
         // Only a fresh, matching-actor owner read may publish admission.
         return { change: initial, reconcile: { actor: result.session.actorId, ...(result.familyId === undefined ? {} : { familyId: result.familyId }) } };
       });

@@ -1,4 +1,5 @@
 import { type CaptainStanding, CaptainStandingError, captainStandingFrom } from "@bthwani/dsh";
+import { captureJsonRecord } from "@bthwani/http-json";
 import { IdentityClientError, parseBrowserIdentitySession, type VerifiedIdentitySession } from "@bthwani/identity";
 import { type CaptainSessionView, captureCaptainSession } from "./captain-session.ts";
 
@@ -37,9 +38,11 @@ export function captainStandingDenied(error: unknown): boolean {
 
 // Presentation accepts one canonical admission envelope, not independent
 // truthiness decisions. Identity and DSH still validate their own evidence.
-export function captureCaptainAdmission(value: CaptainAdmissionState, now: () => number): Readonly<{ admission: Readonly<Omit<CaptainAdmissionState, "session"> & { session: CaptainSessionView | null }>; expiresAt: number | null }> {
+export function captureCaptainAdmission(value: unknown, now: () => number): Readonly<{ admission: Readonly<Omit<CaptainAdmissionState, "session"> & { session: CaptainSessionView | null }>; expiresAt: number | null }> {
   const invalid = () => new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
-  const { enabled, standingReady, recoveryRequired, session: original, familyId, standing } = value;
+  const fields = captureJsonRecord(value, ["enabled", "standingReady", "recoveryRequired", "session"], ["familyId", "standing"]);
+  if (!fields) throw invalid();
+  const { enabled, standingReady, recoveryRequired, session: original, familyId, standing } = fields;
   if (typeof enabled !== "boolean" || typeof standingReady !== "boolean" || typeof recoveryRequired !== "boolean" ||
       (!enabled && (standingReady || recoveryRequired || original !== null))) throw invalid();
   const flags = { enabled, standingReady, recoveryRequired };
@@ -47,10 +50,9 @@ export function captureCaptainAdmission(value: CaptainAdmissionState, now: () =>
     if (familyId !== undefined || standing !== undefined) throw invalid();
     return { admission: Object.freeze({ ...flags, session: null }), expiresAt: null } as const;
   }
-  const evidence = captureCaptainSession(original, now);
+  const evidence = captureSessionContext(original, familyId, now);
   if (!enabled || !evidence) throw invalid();
-  const { session, expiresAt } = evidence;
-  const context = familyId === undefined ? {} : { familyId: parseBrowserIdentitySession({ ...session, familyId }).familyId };
+  const { session, expiresAt, context } = evidence;
   if (recoveryRequired) {
     if (standing !== undefined) throw invalid();
     return { admission: Object.freeze({ ...flags, ...context, session }), expiresAt } as const;
@@ -59,4 +61,25 @@ export function captureCaptainAdmission(value: CaptainAdmissionState, now: () =>
   try {
     return { admission: Object.freeze({ ...flags, ...context, session, standing: Object.freeze(captainStandingFrom(standing, session.actorId)) }), expiresAt } as const;
   } catch { throw invalid(); }
+}
+
+// The same detached Identity receipt and family contract is required for
+// both an admission read and the outcome of a consumed phone challenge.
+function captureSessionContext(original: unknown, familyId: unknown, now: () => number) {
+  const evidence = captureCaptainSession(original, now);
+  if (!evidence) return null;
+  const context = familyId === undefined ? {} : { familyId: parseBrowserIdentitySession({ ...evidence.session, familyId }).familyId };
+  return { ...evidence, context };
+}
+
+export function captureCaptainVerification(value: unknown, now: () => number): CaptainVerifiedResult {
+  try {
+    const fields = captureJsonRecord(value, ["state"], ["session", "familyId"]);
+    if (fields?.state === "pending" && Object.keys(fields).length === 1) return Object.freeze({ state: "pending" });
+    if (fields?.state === "approved") {
+      const evidence = captureSessionContext(fields.session, fields.familyId, now);
+      if (evidence) return Object.freeze({ state: "approved", session: evidence.session, ...evidence.context });
+    }
+  } catch { /* No malformed verification can authorize a reconciliation. */ }
+  throw new IdentityClientError(502, "PHONE_CHALLENGE_CONSUMED");
 }
