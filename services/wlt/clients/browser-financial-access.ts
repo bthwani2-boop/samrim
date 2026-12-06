@@ -66,10 +66,15 @@ export function createBrowserFinancialAccess(identityOrigin: string, origin: str
       return observedExpiry === undefined ? expiry : Math.min(expiry, observedExpiry);
     }
 
+    // One closed admission contract covers grant acquisition, dispatch and
+    // settlement. Only literal true establishes the caller's current visit;
+    // truthiness, promises and malformed callback results convey no admission.
+    // The presentation check can itself invalidate the admitted lifetime.
     function admit(grantExpiry?: number, observedExpiry?: number): number {
       current(grantExpiry, observedExpiry);
-      if (!financialRoleAdmitted(operation, role)) throw new WltReadError(403);
-      if (command && !command.admitted()) throw new WltReadError(403);
+      if (!financialRoleAdmitted(operation, role) || (command !== undefined && command.admitted() !== true)) {
+        throw new WltReadError(403);
+      }
       return current(grantExpiry, observedExpiry);
     }
 

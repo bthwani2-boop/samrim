@@ -495,3 +495,40 @@ test("an observed expired financial receipt cannot be re-admitted by resetting w
   assert.throws(() => createBrowserMerchantAgreement(identity, wlt, old), { status: 401 });
   assert.equal(fetch.mock.callCount(), 0);
 });
+
+
+test("every browser agreement command requires explicit boolean admission throughout its lifetime", async t => {
+  for (const operation of ["merchant-decision", "finance-decision", "finance-proposal"]) {
+    for (const phase of [1, 2, 3, 4]) {
+      await t.test(operation + "/" + phase, async t => {
+        const merchant = operation === "merchant-decision";
+        const session = setup(t, merchant ? "merchant" : "operator");
+        const {familyId: family, ...projection} = session;
+        const owner = merchant ? createBrowserMerchantAgreement(identity, wlt, session) : createBrowserFinanceAgreement(identity, wlt, session);
+        const proposal = { expectedVersion: 0, operationId: "proposal-0001", feeModel: "COMMISSION", collector: "STORE_MANAGED", commissionBasisPoints: 150, fulfillmentModes: ["CUSTOMER_PICKUP"], proposedEffectiveAt: "2027-01-01T00:00:00Z", reason: "propose" };
+        const decision = merchant ? command : {...command, decision:"FINANCE_APPROVED"};
+        const result = operation === "finance-proposal" ? {storeId,version:1,operationId:proposal.operationId,state:"RECORDED"} : receipt;
+        let checks = 0, grants = 0, writes = 0;
+        t.mock.method(globalThis, "fetch", async (raw, init) => {
+          const url = String(raw);
+          if (url === identity + "/v1/browser/sessions/current") return json({enabled:true,renewalRequired:false,session:projection,familyId:family});
+          if (url === identity + "/v1/browser/sessions/owner-grant") {
+            grants++;
+            return json({grant,expiresAt:new Date(Date.now()+15000).toISOString()});
+          }
+          assert.equal(init.method,"POST");
+          writes++;
+          return json(result);
+        });
+        const admitted = () => ++checks === phase ? "truthy but not admitted" : true;
+        const invoke = operation === "finance-proposal"
+          ? owner.propose(storeId,proposal,signal(),admitted)
+          : owner.decide(storeId,decision,signal(),admitted);
+        await assert.rejects(invoke,{outcome:phase === 4 ? "UNCONFIRMED" : "NOT_SENT"});
+        assert.equal(checks,phase);
+        assert.equal(grants,phase === 1 ? 0 : 1);
+        assert.equal(writes,phase === 4 ? 1 : 0);
+      });
+    }
+  }
+});
