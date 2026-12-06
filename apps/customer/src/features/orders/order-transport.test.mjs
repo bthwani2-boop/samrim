@@ -51,6 +51,7 @@ test("Customer Web order adapter binds reads and continuation to the original br
   await assert.rejects(readOrder({ kind: "list" }, signal, actorId, orderId, familyId), { code: "SESSION_CONTEXT_CHANGED" });
   assert.equal(calls.filter(url => url.startsWith(dsh)).length, before);
   const total = calls.length;
+  await assert.rejects(verifyOrderSession(signal, undefined, undefined), { status: 401, code: "UNAUTHORIZED" });
   await assert.rejects(readOrder({ kind: "list" }, signal, actorId), { status: 401 });
   location.origin = "http://localhost:8081";
   await assert.rejects(readOrder({ kind: "list" }, signal), { status: 503 });

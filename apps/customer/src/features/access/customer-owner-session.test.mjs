@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { IdentityClientError } from "@bthwani/identity";
-import { createDirectCustomerOwner, createNativeCustomerOwner, readCustomerBrowserState } from "./customer-owner-session.ts";
+import { createDirectCustomerOwner, createNativeCustomerOwner, readCustomerBrowserState, requireCustomerBrowserState } from "./customer-owner-session.ts";
 
 const actorId = "fixture-customer";
 const familyId = "12345678-1234-4234-8234-123456789abc";
@@ -288,4 +288,23 @@ test("Customer owner receipts cannot smuggle fields or accessor-backed session a
     assert.equal(state.session, null);
   }
   assert.equal(reads, 0);
+});
+
+test("strict operational admission shares one refusal contract across every browser consumer", async t => {
+  clock(t);
+  const good = { enabled: true, renewalRequired: false, session: { ...proof(), familyId } };
+  let state = good, calls = 0;
+  const read = async () => { calls++; return state; };
+  const identity = { configured: () => true, observe: read, renew: read };
+  const admit = () => requireCustomerBrowserState(identity, signal(), actorId, familyId, false, () => now);
+  assert.deepEqual(await admit(), { session: good.session, expiresAt });
+  for (const [value, code] of [
+    [{ ...good, renewalRequired: true }, "UNAUTHORIZED"],
+    [{ ...good, session: null }, "UNAUTHORIZED"],
+    [{ ...good, enabled: false }, "OWNER_UNAVAILABLE"],
+  ]) {
+    state = value;
+    await assert.rejects(admit(), { code });
+  }
+  assert.equal(calls, 4);
 });

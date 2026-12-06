@@ -13,8 +13,6 @@ function identityFailure(error: unknown): never {
 async function currentSession(signal: AbortSignal, actor: string | undefined, familyId: string | undefined, renew: boolean, now: OwnerOperationClock) {
   try {
     const state = await readCustomerBrowserAdmission(signal, actor, familyId, renew, now);
-    if (!state.enabled) throw addressUnavailable();
-    if (!state.session || state.renewalRequired) throw addressDenied();
     return state.session;
   } catch (error) { return identityFailure(error); }
 }

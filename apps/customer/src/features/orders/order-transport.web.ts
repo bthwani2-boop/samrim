@@ -1,29 +1,22 @@
 import { createBrowserCustomerOrders, DshPublicError } from "@bthwani/dsh";
 import { customerBrowserOrigins } from "../access/browser-owner-configuration.ts";
 import { readCustomerBrowserAdmission } from "../access/customer-session-transport.web.ts";
-import { type OwnerOperationClock, runCustomerOwnerOperation } from "../access/owner-operation-lifetime.ts";
+import { runCustomerOwnerOperation } from "../access/owner-operation-lifetime.ts";
 import type { OrderReceipt, OrderTarget } from "./order-view";
 
 const unavailable = () => new DshPublicError(503, "OWNER_UNAVAILABLE");
-const denied = () => new DshPublicError(401, "UNAUTHORIZED");
-
-async function currentSession(signal: AbortSignal, now: OwnerOperationClock, actor?: string, familyId?: string) {
-  if ((actor === undefined) !== (familyId === undefined)) throw denied();
-  const state = await readCustomerBrowserAdmission(signal, actor, familyId, actor === undefined, now);
-  if (!state.enabled) throw unavailable();
-  const session = state.session;
-  if (!session || state.renewalRequired) throw denied();
-  return session;
-}
 
 export async function verifyOrderSession(signal: AbortSignal, actor: string, familyId?: string) {
-  if (!familyId) throw denied();
-  return runCustomerOwnerOperation(signal, 15000, (lifetime, _check, now) => currentSession(lifetime, now, actor, familyId), (error, interrupted) => { if (interrupted) throw unavailable(); throw error; });
+  if (!familyId) throw new DshPublicError(401, "UNAUTHORIZED");
+  const receipt = await runCustomerOwnerOperation(signal, 15000,
+    (lifetime, _check, now) => readCustomerBrowserAdmission(lifetime, actor, familyId, false, now),
+    (error, interrupted, expired) => { if (expired) throw new DshPublicError(401, "UNAUTHORIZED"); if (interrupted) throw unavailable(); throw error; }, value => value.expiresAt);
+  return receipt.session;
 }
 
 export async function readOrder(target: OrderTarget, signal: AbortSignal, actor?: string, after?: string, familyId?: string): Promise<OrderReceipt> {
   return runCustomerOwnerOperation(signal, 15000, async (lifetime, check, now) => {
-    const session = await currentSession(lifetime, now, actor, familyId);
+    const { session } = await readCustomerBrowserAdmission(lifetime, actor, familyId, actor === undefined, now);
     check();
     const origins = customerBrowserOrigins();
     const orders = createBrowserCustomerOrders(origins.identity, origins.dsh, session);

@@ -16,7 +16,7 @@ export const { readVerifiedCart, readVerifiedCartMerchandiseEstimate, replaceVer
     if (!expected) return readCustomerAdmission(signal);
     if (expected.familyId === undefined) throw new IdentityClientError(409, "SESSION_CONTEXT_CHANGED");
     const state = await readCustomerBrowserAdmission(signal, expected.actorId, expected.familyId, renew);
-    return { enabled: state.enabled, session: state.renewalRequired ? null : state.session };
+    return { enabled: true, session: state.session };
   },
   cart: (store, _actor, signal, session) => owner(session).readCart(signal, store),
   estimate: (store, _actor, version, signal, session) => owner(session).estimateCart(signal, store, version),

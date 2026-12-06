@@ -1,6 +1,6 @@
 import { type BrowserIdentitySession, createBrowserIdentitySession, IdentityClientError, isIdentityActorId } from "@bthwani/identity";
 import { customerBrowserOrigins } from "./browser-owner-configuration.ts";
-import { readCustomerBrowserState } from "./customer-owner-session.ts";
+import { readCustomerBrowserState, requireCustomerBrowserState } from "./customer-owner-session.ts";
 import type { OwnerOperationClock } from "./owner-operation-lifetime.ts";
 
 function directCustomerSession() {
@@ -10,11 +10,11 @@ function directCustomerSession() {
 }
 
 export function readCustomerBrowserAdmission(signal: AbortSignal, actor?: string, familyId?: string, renew = false, now?: OwnerOperationClock) {
-  return readCustomerBrowserState(directCustomerSession(), signal, actor, familyId, renew, now);
+  return requireCustomerBrowserState(directCustomerSession(), signal, actor, familyId, renew, now);
 }
 
 export async function readCustomerAdmission(signal: AbortSignal): Promise<{ enabled: boolean; session: BrowserIdentitySession | null }> {
-  const { enabled, session, renewalRequired } = await readCustomerBrowserAdmission(signal, undefined, undefined, true);
+  const { enabled, session, renewalRequired } = await readCustomerBrowserState(directCustomerSession(), signal, undefined, undefined, true);
   return { enabled, session: renewalRequired ? null : session };
 }
 

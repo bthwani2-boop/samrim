@@ -14,9 +14,7 @@ function verifiedRead<T extends { actorId: string }>(caller: AbortSignal, actor:
     try {
       const before = await readCustomerBrowserAdmission(signal, actor, familyId, true);
       check();
-      if (!before.enabled) return { kind: "unavailable" };
       const session = before.session;
-      if (!session || before.renewalRequired) return { kind: "signed-out" };
       const origins = customerBrowserOrigins();
       const receipt = await read(createBrowserWallet(origins.identity, origins.wlt, session), signal);
       check();

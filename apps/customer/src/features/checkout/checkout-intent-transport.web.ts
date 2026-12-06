@@ -10,8 +10,6 @@ export const { recordCheckoutIntent, readCheckoutIntent, listCheckoutIntents } =
   try {
     const before = await readCustomerBrowserAdmission(signal, actor, expected, true);
     signal.throwIfAborted();
-    if (!before.enabled) return { kind: "unavailable" };
-    if (!before.session || before.renewalRequired) return { kind: "signed-out" };
     const origins = customerBrowserOrigins();
     const owner = createBrowserCustomerCommerce(origins.identity, origins.dsh, before.session);
     try {

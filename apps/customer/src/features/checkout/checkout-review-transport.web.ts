@@ -10,8 +10,6 @@ async function review(actor: string, familyId: string | undefined, store: string
   try {
     const before = await readCustomerBrowserAdmission(signal, actor, familyId, true);
     signal.throwIfAborted();
-    if (!before.enabled) return { kind: "unavailable" } as const;
-    if (!before.session || before.renewalRequired) return { kind: "signed-out" } as const;
     const { identity: identityOrigin, dsh } = customerBrowserOrigins();
     try {
       const receipt = await createBrowserCustomerCommerce(identityOrigin, dsh, before.session).review(signal, store, submitted);

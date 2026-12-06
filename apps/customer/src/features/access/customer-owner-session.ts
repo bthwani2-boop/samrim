@@ -128,24 +128,33 @@ export async function readCustomerBrowserState(
   return { enabled: true, renewalRequired: state.renewalRequired, session, expiresAt };
 }
 
+/** One strict operational admission. Guest presentation may observe a pending
+ * session, but no owner operation can consume it before renewal. */
+export async function requireCustomerBrowserState(
+  identity: BrowserIdentity, signal: AbortSignal, actor?: string, familyId?: string, renew = false, now = createIdentityExpiryClock(),
+): Promise<{ session: BrowserIdentitySession; expiresAt: number }> {
+  const state = await readCustomerBrowserState(identity, signal, actor, familyId, renew, now);
+  signal.throwIfAborted();
+  if (!state.enabled) throw new IdentityClientError(503, "OWNER_UNAVAILABLE");
+  if (!state.session || state.renewalRequired || state.expiresAt <= now()) throw new IdentityClientError(401, "UNAUTHORIZED");
+  return { session: state.session, expiresAt: state.expiresAt };
+}
+
 // One foreground visit owns one browser family, even if a replacement family belongs to the same actor.
 export function createDirectCustomerOwner(identity: ReturnType<typeof createBrowserIdentitySession>) {
   let family: Pick<BrowserIdentitySession, "actorId" | "familyId"> | undefined;
   async function admit(signal: AbortSignal, actor: string | undefined, renew: boolean, now: OwnerOperationClock) {
     signal.throwIfAborted();
     if (actor !== undefined && (!family || actor !== family.actorId)) throw denied();
-    let state: CustomerBrowserState;
+    let session: BrowserIdentitySession;
     try {
-      state = await readCustomerBrowserState(identity, signal, family?.actorId, family?.familyId, renew, now);
+      ({ session } = await requireCustomerBrowserState(identity, signal, family?.actorId, family?.familyId, renew, now));
     } catch (cause) {
       if (isIdentitySessionContextLost(cause)) throw denied();
       throw cause;
     }
     signal.throwIfAborted();
-    if (!state.enabled) throw unavailable();
-    const session = state.session;
-    if (!session || state.renewalRequired ||
-        (family && (session.actorId !== family.actorId || session.familyId !== family.familyId))) throw denied();
+    if (family && (session.actorId !== family.actorId || session.familyId !== family.familyId)) throw denied();
     requireLive(sessionExpiry(session), now);
     family ??= Object.freeze({ actorId: session.actorId, familyId: session.familyId });
     return session;
