@@ -32,7 +32,8 @@ func validDeliveryPolicyChange(city, operation string, expected, radius int64, b
 func cityDeliveryPolicyWriteHandler(identity IdentitySessions, writer CityDeliveryPolicyWriter) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		actor, ok := authorizeCityPolicyOperator(w, r, identity)
+		authority := policyAuthority{identity: identity, operation: "replaceCityDeliveryPolicy", queryAllowed: r.URL.RawQuery == ""}
+		actor, ok := authority.admit(w, r)
 		if !ok {
 			return
 		}
@@ -53,13 +54,13 @@ func cityDeliveryPolicyWriteHandler(identity IdentitySessions, writer CityDelive
 			writeFailure(w, ErrInvalidChange)
 			return
 		}
-		if !recheckCityPolicyOperator(w, r, identity, actor) {
+		if !authority.recheck(w, r, actor) {
 			return
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
 		defer cancel()
 		p, replay, err := writer.ApplyCityDeliveryPolicy(ctx, actor, city, input.OperationID, *input.ExpectedVersion, *input.RadiusMetres, bands, strings.TrimSpace(input.Reason))
-		if !confirmPolicyCommand(w, r.WithContext(ctx), identity, actor) {
+		if !authority.settle(w, r.WithContext(ctx), actor) {
 			return
 		}
 		if err != nil {

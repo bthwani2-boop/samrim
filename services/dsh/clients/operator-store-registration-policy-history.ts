@@ -70,32 +70,30 @@ export function isStoreRegistrationPolicyHistoryPage(
     || (value.entries.length === limit && previous > 1n && value.nextBeforeVersion === String(previous));
 }
 
+export function prepareRegistrationPolicyHistory(cityId: string, relation: StoreRegistrationRelation,
+  limit = 20, beforeVersion?: string) {
+  if (!isPublicId(cityId) || (relation !== "DIRECT" && relation !== "MARKETPLACE") ||
+      !validLimit(limit) || (beforeVersion !== undefined && !validCursor(beforeVersion))) {
+    throw new DshPublicError(400, "INVALID_STORE_REGISTRATION");
+  }
+  const operation = "listOperatorStoreRegistrationPolicyHistory" as const;
+  const root = dshOperations[operation].path.replace("{cityID}", cityId).replace("{relation}", relation);
+  const query = new URLSearchParams({ limit: String(limit) });
+  if (beforeVersion !== undefined) query.set("beforeVersion", beforeVersion);
+  // Bound the full escaped row and the requested number of rows.
+  return { operation, path: root + "?" + query.toString(), limit: 256 + 3072 * limit,
+    admit(result: unknown, signal?: AbortSignal): OperatorStoreRegistrationPolicyHistoryPage {
+      if (signal?.aborted || !isStoreRegistrationPolicyHistoryPage(result, cityId, relation, limit, beforeVersion)) {
+        throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
+      }
+      return result;
+    } };
+}
 export async function listOperatorStoreRegistrationPolicyHistory(
   origin: string, cityId: string, relation: StoreRegistrationRelation, bearer: string,
   limit = 20, beforeVersion?: string, signal?: AbortSignal,
 ): Promise<OperatorStoreRegistrationPolicyHistoryPage> {
-  if (!isPublicId(cityId)
-    || (relation !== "DIRECT" && relation !== "MARKETPLACE")
-    || !validLimit(limit) || (beforeVersion !== undefined && !validCursor(beforeVersion))) {
-    throw new DshPublicError(400, "INVALID_STORE_REGISTRATION");
-  }
-  if (!isIdentityCredential(bearer)) {
-    throw new DshPublicError(401, "UNAUTHENTICATED");
-  }
-
-  const path = dshOperations.listOperatorStoreRegistrationPolicyHistory.path
-    .replace("{cityID}", cityId).replace("{relation}", relation);
-  const query = new URLSearchParams({ limit: String(limit) });
-  if (beforeVersion !== undefined) query.set("beforeVersion", beforeVersion);
-
-  // Per row: 300 reason scalars and 128 actor bytes may each require six
-  // JSON escape bytes; 80 terms-version bytes and metadata fit in 3 KiB.
-  // Scale with the actual requested page, with room for its envelope.
-  const replyBytes = 256 + 3072 * limit;
-  const result = await privateOwnerRequest(origin, path + "?" + query.toString(),
-    bearer, "GET", undefined, signal, [200], replyBytes);
-  if (signal?.aborted || !isStoreRegistrationPolicyHistoryPage(result, cityId, relation, limit, beforeVersion)) {
-    throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
-  }
-  return result;
+  const request = prepareRegistrationPolicyHistory(cityId, relation, limit, beforeVersion);
+  if (!isIdentityCredential(bearer)) throw new DshPublicError(401, "UNAUTHENTICATED");
+  return request.admit(await privateOwnerRequest(origin, request.path, bearer, "GET", undefined, signal, [200], request.limit), signal);
 }

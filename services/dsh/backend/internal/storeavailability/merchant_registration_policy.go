@@ -259,12 +259,13 @@ func NewStoreRegistrationPolicyHandler(s *MerchantStoreRegistrar) (http.Handler,
 			writeRegistrationFailure(w, ErrRegistrationInvalid)
 			return
 		}
-		actor, ok := authorizeCityPolicyOperator(w, r, s.identity)
+		authority := policyAuthority{identity: s.identity, operation: "getOperatorStoreRegistrationPolicy", queryAllowed: r.URL.RawQuery == ""}
+		actor, ok := authority.admit(w, r)
 		if !ok {
 			return
 		}
 		policy, err := s.ReadRegistrationPolicy(r.Context(), r.PathValue("cityID"), r.PathValue("relation"))
-		if !recheckCityPolicyOperator(w, r, s.identity, actor) {
+		if !authority.recheck(w, r, actor) {
 			return
 		}
 		if err != nil {
@@ -279,7 +280,8 @@ func NewStoreRegistrationPolicyHandler(s *MerchantStoreRegistrar) (http.Handler,
 			writeRegistrationFailure(w, ErrRegistrationInvalid)
 			return
 		}
-		actor, ok := authorizeCityPolicyOperator(w, r, s.identity)
+		authority := policyAuthority{identity: s.identity, operation: "changeOperatorStoreRegistrationPolicy", queryAllowed: r.URL.RawQuery == ""}
+		actor, ok := authority.admit(w, r)
 		if !ok {
 			return
 		}
@@ -307,11 +309,11 @@ func NewStoreRegistrationPolicyHandler(s *MerchantStoreRegistrar) (http.Handler,
 		}
 		// No new command enters the owner under an expired or changed grant.
 		// Once dispatched, preserve the immutable receipt and replay semantics.
-		if !recheckCityPolicyOperator(w, r, s.identity, actor) {
+		if !authority.recheck(w, r, actor) {
 			return
 		}
 		result, err := s.ApplyRegistrationPolicy(r.Context(), actor, input)
-		if !confirmPolicyCommand(w, r, s.identity, actor) {
+		if !authority.settle(w, r, actor) {
 			return
 		}
 		if err != nil {

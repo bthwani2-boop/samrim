@@ -362,6 +362,14 @@ export function browserOwnerRequest(origin: string, path: string, grant: string,
     (/^\/[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\/profile-changes$/.test(employeeSuffix) &&
       method === "GET" && change === undefined && catalogQuery(["beforeVersion"]))
   );
+  const cityPolicies = here === "http://localhost:13000" && (
+    (/^\/v1\/operators\/cities\/[a-z0-9-]+\/(?:store-availability-policy|delivery-policy|fulfillment-policy\/(?:DIRECT|MARKETPLACE)|store-registration-policy\/(?:DIRECT|MARKETPLACE))$/.test(url.pathname) && url.search === "" &&
+      ((method === "GET" && change === undefined) || (method === "PATCH" && change !== undefined))) ||
+    (/^\/v1\/operators\/cities\/[a-z0-9-]+\/(?:store-availability-policy|store-registration-policy\/(?:DIRECT|MARKETPLACE))\/history$/.test(url.pathname) &&
+      method === "GET" && change === undefined && catalogQuery(["limit", "beforeVersion"])) ||
+    (/^\/v1\/operators\/cities\/[a-z0-9-]+\/delivery-policy\/preview$/.test(url.pathname) &&
+      method === "POST" && change !== undefined && url.search === "")
+  );
   const actorInbox = /^http:\/\/(customer|captain)\.bthwani\.localhost:/.test(here ?? "");
   const inbox = actorInbox && method === "GET" && url.pathname === dshOperations.listCurrentActorNotifications.path && change === undefined;
   const acknowledgement = actorInbox && method === "POST" && /^\/v1\/actors\/me\/notifications\/[^/]+\/read$/.test(url.pathname) &&
@@ -390,7 +398,7 @@ export function browserOwnerRequest(origin: string, path: string, grant: string,
   const financeStanding = here === "http://localhost:13000" && method === "GET" &&
     isPublicId(store) && url.pathname === dshOperations.getOperatorStoreFinancialStanding.path.replace("{storeID}", store) &&
     url.search === "" && change === undefined;
-  if (url.origin !== origin || (!cart && !customerCommerce && !standing && !merchant && !availability && !merchantCatalog && !operatorCatalog && !employees && !inbox && !acknowledgement && !orderRead && !financeStanding && !captainReview) ||
+  if (url.origin !== origin || (!cityPolicies && !cart && !customerCommerce && !standing && !merchant && !availability && !merchantCatalog && !operatorCatalog && !employees && !inbox && !acknowledgement && !orderRead && !financeStanding && !captainReview) ||
       !/^[A-Za-z0-9_-]{90}[AEIMQUYcgkosw048]$/.test(grant)) {
     throw new DshPublicError(0, "DSH_ENDPOINT_UNSAFE");
   }

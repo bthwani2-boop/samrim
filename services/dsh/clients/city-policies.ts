@@ -1,7 +1,9 @@
-import { isIdentityActorId } from "@bthwani/identity";
+import { type BrowserIdentitySession, isIdentityActorId } from "@bthwani/identity";
 import { DshPublicError, isAdvisoryDistanceFee, isDateTime, isPublicId, onlyKeys, trimOwnerWhitespace } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
-import { privateOwnerRequest } from "./private-owner-request.ts";
+import { type OperatorStoreRegistrationChange, prepareRegistrationPolicyRead, prepareRegistrationPolicyWrite, type StoreRegistrationRelation } from "./operator-store-registration-policy.ts";
+import { prepareRegistrationPolicyHistory } from "./operator-store-registration-policy-history.ts";
+import { createBrowserDshAccess, privateOwnerRequest } from "./private-owner-request.ts";
 
 // All city policies share one command admission and response handoff.
 // The submitted snapshot is detached from caller-owned arrays and objects.
@@ -57,7 +59,14 @@ function reasonValid(value: unknown, controlsForbidden = false): value is string
 function invalid(): never { throw new DshPublicError(400, "INVALID_OPERATIONAL_CHANGE"); }
 function invalidOwner(): never { throw new DshPublicError(502, "OWNER_RESPONSE_INVALID"); }
 function unknownResult(): never { throw new DshPublicError(502, "OPERATION_RESULT_UNKNOWN"); }
-type CityOperation = keyof typeof dshOperations;
+type CityOperation = "getCityStoreOperationalPolicy" | "replaceCityStoreOperationalPolicy" | "listCityStoreOperationalPolicyHistory" |
+  "getCityDeliveryPolicy" | "previewCityDeliveryPolicy" | "replaceCityDeliveryPolicy" | "getCityFulfillmentPolicy" | "replaceCityFulfillmentPolicy";
+type PolicyOperation = CityOperation | "getOperatorStoreRegistrationPolicy" | "changeOperatorStoreRegistrationPolicy" | "listOperatorStoreRegistrationPolicyHistory";
+type PolicyRequest<T> = { operation: PolicyOperation; path: string; change?: unknown; limit?: number; admit: (value: unknown, signal?: AbortSignal) => T };
+async function nativePolicy<T>(origin:string,bearer:string,signal:AbortSignal|undefined,request:PolicyRequest<T>):Promise<T>{
+  const value=await privateOwnerRequest(origin,request.path,bearer,dshOperations[request.operation].method,request.change,signal,[200],request.limit);
+  return request.admit(value,signal);
+}
 function cityPath(operation: CityOperation, city: string, relation?: CityFulfillmentRelation): string {
   const path = dshOperations[operation].path.replace("{cityID}", encodeURIComponent(city));
   return relation === undefined ? path : path.replace("{relation}", relation);
@@ -138,23 +147,24 @@ export function matchesCityStoreOperationalPolicyChange(
     policy.changeReason === trimOwnerWhitespace(change.reason) &&
     (actorId === undefined || policy.changedByActor === actorId);
 }
-export async function getCityStoreOperationalPolicy(
-  baseUrl: string, cityID: string, bearer: string, signal?: AbortSignal,
-): Promise<CityStoreOperationalPolicyState> {
-  if (!isPublicId(cityID)) throw new DshPublicError(0, "CITY_ID_INVALID");
-  const value = await privateOwnerRequest(baseUrl, cityPath("getCityStoreOperationalPolicy", cityID), bearer, "GET", undefined, signal);
-  return admitRead(value, (body): body is CityStoreOperationalPolicyState => isCityStoreOperationalPolicyState(body, cityID), signal);
+function prepareOperationalRead(cityId:string):PolicyRequest<CityStoreOperationalPolicyState>{
+  if (!isPublicId(cityId)) throw new DshPublicError(0,"CITY_ID_INVALID");
+  const operation="getCityStoreOperationalPolicy";
+  return {operation,path:cityPath(operation,cityId),admit:(value,signal)=>admitRead(value,(body):body is CityStoreOperationalPolicyState=>isCityStoreOperationalPolicyState(body,cityId),signal)};
 }
-/** The same operationId must be retained for reconciliation after an unknown result. */
-export async function replaceCityStoreOperationalPolicy(
-  baseUrl: string, cityID: string, bearer: string, change: CityStoreOperationalPolicyChange, signal?: AbortSignal,
-): Promise<CityStoreOperationalPolicyResult> {
-  if (!isPublicId(cityID)) throw new DshPublicError(0, "CITY_ID_INVALID");
-  const submitted = prepareCityStoreOperationalPolicyChange(change);
-  const value = await privateOwnerRequest(baseUrl, cityPath("replaceCityStoreOperationalPolicy", cityID), bearer, "PATCH", submitted, signal);
-  return admitWrite(value, (body): body is CityStoreOperationalPolicyResult =>
-    envelope(body) && isCityStoreOperationalPolicy(body.policy, cityID) &&
-    matchesCityStoreOperationalPolicyChange(body.policy, submitted), signal);
+function prepareOperationalWrite(cityId:string,change:CityStoreOperationalPolicyChange,actorId?:string):PolicyRequest<CityStoreOperationalPolicyResult>{
+  if (!isPublicId(cityId)) throw new DshPublicError(0,"CITY_ID_INVALID");
+  const operation="replaceCityStoreOperationalPolicy",submitted=prepareCityStoreOperationalPolicyChange(change);
+  return {operation,path:cityPath(operation,cityId),change:submitted,
+    admit:(value,signal)=>admitWrite(value,(body):body is CityStoreOperationalPolicyResult=>
+      envelope(body)&&isCityStoreOperationalPolicy(body.policy,cityId)&&matchesCityStoreOperationalPolicyChange(body.policy,submitted,actorId),signal)};
+}
+export async function getCityStoreOperationalPolicy(baseUrl:string,cityID:string,bearer:string,signal?:AbortSignal):Promise<CityStoreOperationalPolicyState>{
+  return nativePolicy(baseUrl,bearer,signal,prepareOperationalRead(cityID));
+}
+/** Retain the same operation identity after an unknown result. */
+export async function replaceCityStoreOperationalPolicy(baseUrl:string,cityID:string,bearer:string,change:CityStoreOperationalPolicyChange,signal?:AbortSignal):Promise<CityStoreOperationalPolicyResult>{
+  return nativePolicy(baseUrl,bearer,signal,prepareOperationalWrite(cityID,change));
 }
 function validHistoryVersion(value: unknown): value is string {
   return typeof value === "string" && /^[1-9][0-9]{0,15}$/.test(value) && Number.isSafeInteger(Number(value));
@@ -175,15 +185,16 @@ export function isCityStoreOperationalPolicyHistoryPage(
     validHistoryVersion(value.nextBeforeVersion) &&
     value.nextBeforeVersion === String(previous));
 }
-export async function listCityStoreOperationalPolicyHistory(
-  baseUrl: string, cityId: string, bearer: string, limit = 20, beforeVersion?: string, signal?: AbortSignal,
-): Promise<CityStoreOperationalPolicyHistoryPage> {
-  if (!isPublicId(cityId) || !integer(limit, 1, 50) || (beforeVersion !== undefined && !validHistoryVersion(beforeVersion))) invalid();
-  const params = new URLSearchParams({ limit: String(limit) });
-  if (beforeVersion) params.set("beforeVersion", beforeVersion);
-  const value = await privateOwnerRequest(baseUrl, cityPath("listCityStoreOperationalPolicyHistory", cityId) + "?" + params.toString(), bearer, "GET", undefined, signal);
-  return admitRead(value, (body): body is CityStoreOperationalPolicyHistoryPage =>
-    isCityStoreOperationalPolicyHistoryPage(body, cityId, limit, beforeVersion), signal);
+function prepareOperationalHistory(cityId:string,limit=20,beforeVersion?:string):PolicyRequest<CityStoreOperationalPolicyHistoryPage>{
+  if(!isPublicId(cityId)||!integer(limit,1,50)||(beforeVersion!==undefined&&!validHistoryVersion(beforeVersion)))invalid();
+  const operation="listCityStoreOperationalPolicyHistory";
+  const params=new URLSearchParams({limit:String(limit)});
+  if(beforeVersion)params.set("beforeVersion",beforeVersion);
+  return {operation,path:cityPath(operation,cityId)+"?"+params.toString(),
+    admit:(value,signal)=>admitRead(value,(body):body is CityStoreOperationalPolicyHistoryPage=>isCityStoreOperationalPolicyHistoryPage(body,cityId,limit,beforeVersion),signal)};
+}
+export async function listCityStoreOperationalPolicyHistory(baseUrl:string,cityId:string,bearer:string,limit=20,beforeVersion?:string,signal?:AbortSignal):Promise<CityStoreOperationalPolicyHistoryPage>{
+  return nativePolicy(baseUrl,bearer,signal,prepareOperationalHistory(cityId,limit,beforeVersion));
 }
 
 export interface CityDeliveryDistanceBand {
@@ -303,28 +314,30 @@ export function matchesCityDeliveryPolicy(policy: CityDeliveryPolicy, change: Ci
 export function isCityDeliveryPolicyResult(value: unknown, cityId: string, change: CityDeliveryPolicyChange): value is CityDeliveryPolicyResult {
   return envelope(value) && isCityDeliveryPolicy(value.policy, cityId) && matchesCityDeliveryPolicy(value.policy, change);
 }
-export async function getCityDeliveryPolicy(
-  baseUrl: string, cityId: string, bearer: string, signal?: AbortSignal,
-): Promise<CityDeliveryPolicyState> {
-  if (!isPublicId(cityId)) throw new DshPublicError(400, "CITY_ID_INVALID");
-  const value = await privateOwnerRequest(baseUrl, cityPath("getCityDeliveryPolicy", cityId), bearer, "GET", undefined, signal);
-  return admitRead(value, (body): body is CityDeliveryPolicyState => isCityDeliveryPolicyState(body, cityId), signal);
+function prepareDeliveryRead(cityId:string):PolicyRequest<CityDeliveryPolicyState>{
+  if(!isPublicId(cityId))throw new DshPublicError(400,"CITY_ID_INVALID");
+  const operation="getCityDeliveryPolicy";
+  return {operation,path:cityPath(operation,cityId),admit:(value,signal)=>admitRead(value,(body):body is CityDeliveryPolicyState=>isCityDeliveryPolicyState(body,cityId),signal)};
 }
-export async function previewCityDeliveryPolicy(
-  baseUrl: string, cityId: string, bearer: string, input: CityDeliveryPolicyPreviewInput, signal?: AbortSignal,
-): Promise<CityDeliveryPolicyPreview> {
-  const submitted = previewSubmission(input);
-  if (!isPublicId(cityId) || !submitted) invalid();
-  const value = await privateOwnerRequest(baseUrl, cityPath("previewCityDeliveryPolicy", cityId), bearer, "POST", submitted, signal);
-  return admitRead(value, (body): body is CityDeliveryPolicyPreview => isCityDeliveryPolicyPreview(body, cityId, submitted), signal);
+function prepareDeliveryPreview(cityId:string,input:CityDeliveryPolicyPreviewInput):PolicyRequest<CityDeliveryPolicyPreview>{
+  const submitted=previewSubmission(input);
+  if(!isPublicId(cityId)||!submitted)invalid();
+  const operation="previewCityDeliveryPolicy";
+  return {operation,path:cityPath(operation,cityId),change:submitted,admit:(value,signal)=>admitRead(value,(body):body is CityDeliveryPolicyPreview=>isCityDeliveryPolicyPreview(body,cityId,submitted),signal)};
 }
-export async function replaceCityDeliveryPolicy(
-  baseUrl: string, cityId: string, bearer: string, change: CityDeliveryPolicyChange, signal?: AbortSignal,
-): Promise<CityDeliveryPolicyResult> {
-  if (!isPublicId(cityId)) invalid();
-  const submitted = prepareCityDeliveryPolicyChange(change);
-  const value = await privateOwnerRequest(baseUrl, cityPath("replaceCityDeliveryPolicy", cityId), bearer, "PATCH", submitted, signal);
-  return admitWrite(value, (body): body is CityDeliveryPolicyResult => isCityDeliveryPolicyResult(body, cityId, submitted), signal);
+function prepareDeliveryWrite(cityId:string,change:CityDeliveryPolicyChange):PolicyRequest<CityDeliveryPolicyResult>{
+  if(!isPublicId(cityId))invalid();
+  const operation="replaceCityDeliveryPolicy",submitted=prepareCityDeliveryPolicyChange(change);
+  return {operation,path:cityPath(operation,cityId),change:submitted,admit:(value,signal)=>admitWrite(value,(body):body is CityDeliveryPolicyResult=>isCityDeliveryPolicyResult(body,cityId,submitted),signal)};
+}
+export async function getCityDeliveryPolicy(baseUrl:string,cityId:string,bearer:string,signal?:AbortSignal):Promise<CityDeliveryPolicyState>{
+  return nativePolicy(baseUrl,bearer,signal,prepareDeliveryRead(cityId));
+}
+export async function previewCityDeliveryPolicy(baseUrl:string,cityId:string,bearer:string,input:CityDeliveryPolicyPreviewInput,signal?:AbortSignal):Promise<CityDeliveryPolicyPreview>{
+  return nativePolicy(baseUrl,bearer,signal,prepareDeliveryPreview(cityId,input));
+}
+export async function replaceCityDeliveryPolicy(baseUrl:string,cityId:string,bearer:string,change:CityDeliveryPolicyChange,signal?:AbortSignal):Promise<CityDeliveryPolicyResult>{
+  return nativePolicy(baseUrl,bearer,signal,prepareDeliveryWrite(cityId,change));
 }
 
 export type CityFulfillmentMode = "BTHWANI_CAPTAIN" | "PARTNER_CAPTAIN" | "CUSTOMER_PICKUP";
@@ -381,21 +394,44 @@ export function prepareCityFulfillmentPolicyChange(value: unknown): CityFulfillm
 export function isCityFulfillmentPolicyChange(value: unknown): value is CityFulfillmentPolicyChange {
   return fulfillmentSubmission(value) !== null;
 }
-export async function getCityFulfillmentPolicy(baseUrl: string, city: string, relation: CityFulfillmentRelation,
-  bearer: string, signal?: AbortSignal): Promise<CityFulfillmentPolicy> {
-  if (!validFulfillmentScope(city, relation)) invalid();
-  const value = await privateOwnerRequest(baseUrl, cityPath("getCityFulfillmentPolicy", city, relation), bearer, "GET", undefined, signal);
-  return admitRead(value, (body): body is CityFulfillmentPolicy => isCityFulfillmentPolicy(body, city, relation), signal);
+function prepareFulfillmentRead(city:string,relation:CityFulfillmentRelation):PolicyRequest<CityFulfillmentPolicy>{
+  if(!validFulfillmentScope(city,relation))invalid();
+  const operation="getCityFulfillmentPolicy";
+  return {operation,path:cityPath(operation,city,relation),admit:(value,signal)=>admitRead(value,(body):body is CityFulfillmentPolicy=>isCityFulfillmentPolicy(body,city,relation),signal)};
 }
-export async function replaceCityFulfillmentPolicy(baseUrl: string, city: string, relation: CityFulfillmentRelation,
-  bearer: string, change: CityFulfillmentPolicyChange, signal?: AbortSignal): Promise<CityFulfillmentPolicyResult> {
-  if (!validFulfillmentScope(city, relation)) invalid();
-  const submitted = prepareCityFulfillmentPolicyChange(change);
-  const expected = canonicalModes(submitted.allowedModes);
-  const value = await privateOwnerRequest(baseUrl, cityPath("replaceCityFulfillmentPolicy", city, relation), bearer, "PATCH", submitted, signal);
-  return admitWrite(value, (body): body is CityFulfillmentPolicyResult =>
-    envelope(body) && isCityFulfillmentPolicy(body.policy, city, relation) &&
-    body.policy.version === submitted.expectedVersion + 1 && body.policy.reason === trimOwnerWhitespace(submitted.reason) &&
-    body.policy.allowedModes.length === expected.length &&
-    expected.every((mode, index) => mode === (body.policy as CityFulfillmentPolicy).allowedModes[index]), signal);
+function prepareFulfillmentWrite(city:string,relation:CityFulfillmentRelation,change:CityFulfillmentPolicyChange,actorId?:string):PolicyRequest<CityFulfillmentPolicyResult>{
+  if(!validFulfillmentScope(city,relation))invalid();
+  const operation="replaceCityFulfillmentPolicy",submitted=prepareCityFulfillmentPolicyChange(change),expected=canonicalModes(submitted.allowedModes);
+  return {operation,path:cityPath(operation,city,relation),change:submitted,admit:(value,signal)=>admitWrite(value,(body):body is CityFulfillmentPolicyResult=>
+    envelope(body)&&isCityFulfillmentPolicy(body.policy,city,relation)&&body.policy.version===submitted.expectedVersion+1&&
+    body.policy.reason===trimOwnerWhitespace(submitted.reason)&&(actorId===undefined||body.policy.changedByActor===actorId)&&
+    body.policy.allowedModes.length===expected.length&&expected.every((mode,index)=>mode===(body.policy as CityFulfillmentPolicy).allowedModes[index]),signal)};
+}
+export async function getCityFulfillmentPolicy(baseUrl:string,city:string,relation:CityFulfillmentRelation,bearer:string,signal?:AbortSignal):Promise<CityFulfillmentPolicy>{
+  return nativePolicy(baseUrl,bearer,signal,prepareFulfillmentRead(city,relation));
+}
+export async function replaceCityFulfillmentPolicy(baseUrl:string,city:string,relation:CityFulfillmentRelation,bearer:string,change:CityFulfillmentPolicyChange,signal?:AbortSignal):Promise<CityFulfillmentPolicyResult>{
+  return nativePolicy(baseUrl,bearer,signal,prepareFulfillmentWrite(city,relation,change));
+}
+
+/** All four policy families share the original owner grant transport and
+ * the exact native request preparation, response admission and receipt rules. */
+export function createBrowserOperatorPolicies(identityOrigin:string,origin:string,session:BrowserIdentitySession){
+  const execute=createBrowserDshAccess(identityOrigin,origin,session,"operator");
+  function run<T>(signal:AbortSignal,request:PolicyRequest<T>){
+    return execute(signal,request.operation,request.path,request.change,value=>request.admit(value,signal),request.limit);
+  }
+  return {
+    operational(city:string,signal:AbortSignal){return run(signal,prepareOperationalRead(city));},
+    replaceOperational(city:string,change:CityStoreOperationalPolicyChange,signal:AbortSignal){return run(signal,prepareOperationalWrite(city,change,session.actorId));},
+    operationalHistory(city:string,signal:AbortSignal,limit=20,beforeVersion?:string){return run(signal,prepareOperationalHistory(city,limit,beforeVersion));},
+    delivery(city:string,signal:AbortSignal){return run(signal,prepareDeliveryRead(city));},
+    previewDelivery(city:string,input:CityDeliveryPolicyPreviewInput,signal:AbortSignal){return run(signal,prepareDeliveryPreview(city,input));},
+    replaceDelivery(city:string,change:CityDeliveryPolicyChange,signal:AbortSignal){return run(signal,prepareDeliveryWrite(city,change));},
+    fulfillment(city:string,relation:CityFulfillmentRelation,signal:AbortSignal){return run(signal,prepareFulfillmentRead(city,relation));},
+    replaceFulfillment(city:string,relation:CityFulfillmentRelation,change:CityFulfillmentPolicyChange,signal:AbortSignal){return run(signal,prepareFulfillmentWrite(city,relation,change,session.actorId));},
+    registration(city:string,relation:StoreRegistrationRelation,signal:AbortSignal){return run(signal,prepareRegistrationPolicyRead(city,relation));},
+    replaceRegistration(city:string,relation:StoreRegistrationRelation,change:OperatorStoreRegistrationChange,signal:AbortSignal){return run(signal,prepareRegistrationPolicyWrite(city,relation,change,session.actorId));},
+    registrationHistory(city:string,relation:StoreRegistrationRelation,signal:AbortSignal,limit=20,beforeVersion?:string){return run(signal,prepareRegistrationPolicyHistory(city,relation,limit,beforeVersion));},
+  };
 }

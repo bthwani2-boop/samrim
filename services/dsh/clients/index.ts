@@ -1,7 +1,6 @@
 /** DSH SDK entrypoint: preserve the package's public exports and owner boundaries. */
 
 
-export { createBrowserOperatorCatalog } from "./operator-catalog-browser.ts";
 export { createBrowserCustomerCommerce } from "./browser-customer-commerce.ts";
 export type { CaptainInterestInput, CaptainPhoneType, CaptainVehicleType, OperatorCaptainInterest, OperatorCaptainInterestFilter, OperatorCaptainInterestPage } from "./captain-interest.ts";
 export { captainInterestFilterQuery, captainPhoneTypes, captainVehicleTypes, isOperatorCaptainInterest, listOperatorCaptainInterest, markOperatorCaptainInterestContacted, submitCaptainInterest, validCaptainInterest } from "./captain-interest.ts";
@@ -16,7 +15,7 @@ export { createBrowserMerchantCatalogImport, merchantCatalogImport, parseMerchan
 export type {
   CityDeliveryDistanceBand, CityDeliveryPolicy, CityDeliveryPolicyChange, CityDeliveryPolicyPreview, CityDeliveryPolicyPreviewInput, CityDeliveryPolicyResult, CityDeliveryPolicyState, CityFulfillmentMode, CityFulfillmentPolicy, CityFulfillmentPolicyChange, CityFulfillmentPolicyResult, CityFulfillmentRelation, CityStoreOperationalPolicy, CityStoreOperationalPolicyChange, CityStoreOperationalPolicyHistoryPage, CityStoreOperationalPolicyResult, CityStoreOperationalPolicyState
 } from "./city-policies.ts";
-export { getCityDeliveryPolicy, getCityFulfillmentPolicy, getCityStoreOperationalPolicy, isCityDeliveryDistanceBands, isCityDeliveryPolicy, isCityDeliveryPolicyChange, isCityDeliveryPolicyPreview, isCityDeliveryPolicyPreviewInput, isCityDeliveryPolicyResult, isCityDeliveryPolicyState, isCityFulfillmentPolicy, isCityFulfillmentPolicyChange, isCityStoreOperationalPolicy, isCityStoreOperationalPolicyHistoryPage, isCityStoreOperationalPolicyState, listCityStoreOperationalPolicyHistory, matchesCityDeliveryPolicy, matchesCityStoreOperationalPolicyChange, prepareCityDeliveryPolicyChange, prepareCityFulfillmentPolicyChange, prepareCityStoreOperationalPolicyChange, previewCityDeliveryPolicy, replaceCityDeliveryPolicy, replaceCityFulfillmentPolicy, replaceCityStoreOperationalPolicy } from "./city-policies.ts";
+export { createBrowserOperatorPolicies, getCityDeliveryPolicy, getCityFulfillmentPolicy, getCityStoreOperationalPolicy, isCityDeliveryDistanceBands, isCityDeliveryPolicy, isCityDeliveryPolicyChange, isCityDeliveryPolicyPreview, isCityDeliveryPolicyPreviewInput, isCityDeliveryPolicyResult, isCityDeliveryPolicyState, isCityFulfillmentPolicy, isCityFulfillmentPolicyChange, isCityStoreOperationalPolicy, isCityStoreOperationalPolicyHistoryPage, isCityStoreOperationalPolicyState, listCityStoreOperationalPolicyHistory, matchesCityDeliveryPolicy, matchesCityStoreOperationalPolicyChange, prepareCityDeliveryPolicyChange, prepareCityFulfillmentPolicyChange, prepareCityStoreOperationalPolicyChange, previewCityDeliveryPolicy, replaceCityDeliveryPolicy, replaceCityFulfillmentPolicy, replaceCityStoreOperationalPolicy } from "./city-policies.ts";
 export { consumeOwnerResponse, DshPublicError, fetchOwnerHeaders, isDateTime, isIsolatedDshOrigin, isolatedNativeDshOrigin, isPublicId, publicIdInputPattern, readBoundedOwnerJSON } from "./client-core.ts";
 export type { CustomerAddress, CustomerAddressChange, CustomerAddressPage, CustomerAddressRead, CustomerAddressResult, DeliveryServiceability } from "./customer-addresses.ts";
 export { customerAddressPageMaxBytes, evaluateDeliveryServiceability, getCustomerAddress, isCustomerAddressId, listCustomerAddresses, matchesCustomerAddressChange, normalizeCustomerAddressChange, parseCustomerAddress, parseCustomerAddressPage, parseCustomerAddressResult, parseDeliveryServiceability, saveCustomerAddress, validCustomerAddressChange } from "./customer-addresses.ts";
@@ -53,6 +52,7 @@ export {
   isCaptainStandingActorId, isOperatorCaptainCursor,
   listOperatorCaptainStandings, operatorCaptainStandingChangeFrom, operatorCaptainStandingFrom, operatorCaptainStandingPageFrom,
 } from "./operator-captains.ts";
+export { createBrowserOperatorCatalog } from "./operator-catalog-browser.ts";
 export type { CatalogCategory, CatalogCategoryChange, CatalogCategoryPage, CatalogCategoryReceipt } from "./operator-catalog-categories.ts";
 export { changeOperatorCatalogCategory, listOperatorCatalogCategories, parseCatalogCategoryPage, parseCatalogCategoryReceipt, prepareCatalogCategoryChange } from "./operator-catalog-categories.ts";
 export type { CatalogVertical, CatalogVerticalChange, CatalogVerticalPage, CatalogVerticalReceipt } from "./operator-catalog-verticals.ts";

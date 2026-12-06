@@ -117,14 +117,15 @@ func cityDeliveryPolicyHandler(identity IdentitySessions, reader CityDeliveryPol
 			writeFailure(w, ErrInvalidChange)
 			return
 		}
-		actor, ok := authorizeCityPolicyOperator(w, r, identity)
+		authority := policyAuthority{identity: identity, operation: "getCityDeliveryPolicy", queryAllowed: r.URL.RawQuery == ""}
+		actor, ok := authority.admit(w, r)
 		if !ok {
 			return
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
 		defer cancel()
 		p, err := reader.ReadCityDeliveryPolicy(ctx, r.PathValue("cityID"))
-		if !recheckCityPolicyOperator(w, r.WithContext(ctx), identity, actor) {
+		if !authority.recheck(w, r.WithContext(ctx), actor) {
 			return
 		}
 		if err != nil {
@@ -149,7 +150,8 @@ func cityDeliveryPolicyHandler(identity IdentitySessions, reader CityDeliveryPol
 func cityDeliveryPolicyPreviewHandler(identity IdentitySessions, reader CityDeliveryPolicyReader) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		actor, ok := authorizeCityPolicyOperator(w, r, identity)
+		authority := policyAuthority{identity: identity, operation: "previewCityDeliveryPolicy", queryAllowed: r.URL.RawQuery == ""}
+		actor, ok := authority.admit(w, r)
 		if !ok {
 			return
 		}
@@ -174,7 +176,7 @@ func cityDeliveryPolicyPreviewHandler(identity IdentitySessions, reader CityDeli
 		defer cancel()
 		city := r.PathValue("cityID")
 		current, err := reader.ReadCityDeliveryPolicy(ctx, city)
-		if !recheckCityPolicyOperator(w, r.WithContext(ctx), identity, actor) {
+		if !authority.recheck(w, r.WithContext(ctx), actor) {
 			return
 		}
 		if err != nil {

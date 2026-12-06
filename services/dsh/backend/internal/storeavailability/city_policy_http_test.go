@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/browseraccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/testfixture"
 )
 
@@ -302,4 +303,79 @@ func TestOperationalPolicyCurrentOperatorLifecycle(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestPolicyBrowserAuthorizationAndSettlement(t *testing.T) {
+	const origin = "http://localhost:13000"
+	const path = "/v1/operators/cities/city-a/store-availability-policy"
+	const body = `{"operationId":"city-policy-001","expectedVersion":1,"maxPauseSeconds":100,"maxPreparationMinutes":20,"reason":"Reviewed"}`
+	valid := CityPolicy{CityID: "city-a", Version: 2, MaxPauseSeconds: 100, MaxPreparationMinutes: 20, ChangedByActor: "operator-a", ChangeReason: "Reviewed", UpdatedAt: time.Now().UTC()}
+	for _, tc := range []struct {
+		name, method, operation, source, token string
+		revoke                                 int
+		role                                   ActorRole
+		status, calls                          int
+	}{
+		{"read", "GET", "getCityStoreOperationalPolicy", origin, strings.Repeat("A", 91), 0, OperatorRole, 200, 2},
+		{"write", "PATCH", "replaceCityStoreOperationalPolicy", origin, strings.Repeat("A", 91), 0, OperatorRole, 200, 3},
+		{"wrong purpose", "PATCH", "getCityStoreOperationalPolicy", origin, strings.Repeat("A", 91), 0, OperatorRole, 401, 1},
+		{"revoked read", "GET", "getCityStoreOperationalPolicy", origin, strings.Repeat("A", 91), 2, OperatorRole, 403, 2},
+		{"revoked before write", "PATCH", "replaceCityStoreOperationalPolicy", origin, strings.Repeat("A", 91), 2, OperatorRole, 403, 2},
+		{"revoked after write", "PATCH", "replaceCityStoreOperationalPolicy", origin, strings.Repeat("A", 91), 3, OperatorRole, 503, 3},
+		{"merchant", "GET", "getCityStoreOperationalPolicy", origin, strings.Repeat("A", 91), 0, MerchantRole, 403, 1},
+		{"native in browser", "GET", "getCityStoreOperationalPolicy", origin, testfixture.Bearer("verified"), 0, OperatorRole, 403, 0},
+		{"foreign origin", "GET", "getCityStoreOperationalPolicy", "http://foreign.localhost:13000", strings.Repeat("A", 91), 0, OperatorRole, 403, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			identity := &policyBrowserTestIdentity{operation: tc.operation, revoke: tc.revoke, role: tc.role}
+			owner := exactCityPolicyOwner{value: valid}
+			h, err := NewCityPolicyHandler(identity, owner, owner)
+			if err != nil {
+				t.Fatal(err)
+			}
+			payload := ""
+			if tc.method == "PATCH" {
+				payload = body
+			}
+			req := httptest.NewRequest(tc.method, path, strings.NewReader(payload))
+			req.Header.Set("Origin", tc.source)
+			req.Header.Set("Authorization", "Bearer "+tc.token)
+			if payload != "" {
+				req.Header.Set("Content-Type", "application/json")
+			}
+			w := httptest.NewRecorder()
+			browseraccess.Private(h, map[string]bool{origin: true}).ServeHTTP(w, req)
+			if w.Code != tc.status || identity.calls != tc.calls || identity.native != 0 {
+				t.Fatalf("status=%d calls=%d native=%d body=%s", w.Code, identity.calls, identity.native, w.Body.String())
+			}
+			if tc.status != 200 && strings.Contains(w.Body.String(), "changedByActor") {
+				t.Fatal("disclosed owner receipt")
+			}
+		})
+	}
+}
+
+type policyBrowserTestIdentity struct {
+	operation             string
+	revoke, calls, native int
+	role                  ActorRole
+}
+
+func (i *policyBrowserTestIdentity) ResolveCurrentSession(context.Context, string) (VerifiedActor, error) {
+	i.native++
+	return VerifiedActor{}, ErrUnauthorized
+}
+func (i *policyBrowserTestIdentity) RequireOperatorPermission(context.Context, string, string, string) error {
+	i.native++
+	return ErrForbidden
+}
+func (i *policyBrowserTestIdentity) ResolveBrowserOwnerGrant(_ context.Context, token, operation string) (VerifiedActor, error) {
+	i.calls++
+	if token != strings.Repeat("A", 91) || operation != i.operation {
+		return VerifiedActor{}, ErrUnauthorized
+	}
+	if i.calls == i.revoke {
+		return VerifiedActor{}, ErrForbidden
+	}
+	return VerifiedActor{Subject: "operator-a", Role: i.role}, nil
 }

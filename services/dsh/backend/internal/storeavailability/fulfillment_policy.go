@@ -246,7 +246,12 @@ func cityFulfillmentPolicyHandler(identity IdentitySessions, owner cityFulfillme
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
 		}
-		actor, ok := authorizePolicyOperator(w, r, identity, r.URL.RawQuery == "" && !r.URL.ForceQuery)
+		operation := "getCityFulfillmentPolicy"
+		if r.Method == http.MethodPatch {
+			operation = "replaceCityFulfillmentPolicy"
+		}
+		authority := policyAuthority{identity: identity, operation: operation, queryAllowed: r.URL.RawQuery == ""}
+		actor, ok := authority.admit(w, r)
 		if !ok {
 			return
 		}
@@ -264,7 +269,7 @@ func cityFulfillmentPolicyHandler(identity IdentitySessions, owner cityFulfillme
 				return
 			}
 			policy, err := owner.ReadCityFulfillmentPolicy(ctx, city, relation)
-			if !recheckCityPolicyOperator(w, r.WithContext(ctx), identity, actor) {
+			if !authority.recheck(w, r.WithContext(ctx), actor) {
 				return
 			}
 			if err != nil {
@@ -294,11 +299,11 @@ func cityFulfillmentPolicyHandler(identity IdentitySessions, owner cityFulfillme
 			writeFailure(w, ErrInvalidChange)
 			return
 		}
-		if !recheckCityPolicyOperator(w, r.WithContext(ctx), identity, actor) {
+		if !authority.recheck(w, r.WithContext(ctx), actor) {
 			return
 		}
 		policy, replay, err := owner.ApplyCityFulfillmentPolicy(ctx, actor, city, relation, input.OperationID, *input.ExpectedVersion, normalized, reason)
-		if !confirmPolicyCommand(w, r.WithContext(ctx), identity, actor) {
+		if !authority.settle(w, r.WithContext(ctx), actor) {
 			return
 		}
 		if err != nil {

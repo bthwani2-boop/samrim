@@ -62,6 +62,17 @@ func TestOwnerGrantSealing(t *testing.T) {
 		{"getCurrentCustomerOrderPaymentAllocation", []string{"customer"}},
 		{"getCurrentCaptainPersonalFundingBalance", []string{"captain"}},
 		{"listCurrentCaptainPersonalFundingTransactions", []string{"captain"}},
+		{"getCityStoreOperationalPolicy", []string{"operator"}},
+		{"replaceCityStoreOperationalPolicy", []string{"operator"}},
+		{"listCityStoreOperationalPolicyHistory", []string{"operator"}},
+		{"getCityDeliveryPolicy", []string{"operator"}},
+		{"replaceCityDeliveryPolicy", []string{"operator"}},
+		{"previewCityDeliveryPolicy", []string{"operator"}},
+		{"getCityFulfillmentPolicy", []string{"operator"}},
+		{"replaceCityFulfillmentPolicy", []string{"operator"}},
+		{"getOperatorStoreRegistrationPolicy", []string{"operator"}},
+		{"changeOperatorStoreRegistrationPolicy", []string{"operator"}},
+		{"listOperatorStoreRegistrationPolicyHistory", []string{"operator"}},
 		{"getCurrentCaptainStanding", []string{"captain"}},
 		{"listOperatorCatalogVerticals", []string{"operator"}},
 		{"changeOperatorCatalogVertical", []string{"operator"}},
@@ -253,6 +264,15 @@ func TestOperatorCatalogGrantPurpose(t *testing.T) {
 		grant := grantOperation(t, op)
 		if grant.permission != "catalog" || grant.destination != "dsh" || len(grant.roles) != 1 || grant.roles[0] != "operator" {
 			t.Fatal("invalid catalog authority", op)
+		}
+	}
+}
+
+func TestOperatorPolicyGrantPurpose(t *testing.T) {
+	for _, op := range []string{"getCityStoreOperationalPolicy", "replaceCityStoreOperationalPolicy", "listCityStoreOperationalPolicyHistory", "getCityDeliveryPolicy", "replaceCityDeliveryPolicy", "previewCityDeliveryPolicy", "getCityFulfillmentPolicy", "replaceCityFulfillmentPolicy", "getOperatorStoreRegistrationPolicy", "changeOperatorStoreRegistrationPolicy", "listOperatorStoreRegistrationPolicyHistory"} {
+		grant := grantOperation(t, op)
+		if grant.permission != "platform_policies" || grant.destination != "dsh" || len(grant.roles) != 1 || grant.roles[0] != "operator" {
+			t.Fatalf("invalid policy grant %s: %+v", op, grant)
 		}
 	}
 }

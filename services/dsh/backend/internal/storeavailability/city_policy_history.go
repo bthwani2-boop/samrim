@@ -92,12 +92,13 @@ func cityPolicyHistoryHandler(identity IdentitySessions, reader CityPolicyHistor
 			writeFailure(w, ErrInvalidChange)
 			return
 		}
-		actor, ok := authorizePolicyOperator(w, r, identity, ok)
+		authority := policyAuthority{identity: identity, operation: "listCityStoreOperationalPolicyHistory", queryAllowed: ok}
+		actor, ok := authority.admit(w, r)
 		if !ok {
 			return
 		}
 		page, err := reader.ReadCityPolicyHistory(r.Context(), r.PathValue("cityID"), limit, before)
-		if !recheckPolicyOperator(w, r, identity, actor, ok) {
+		if !authority.recheck(w, r, actor) {
 			return
 		}
 		if err != nil {

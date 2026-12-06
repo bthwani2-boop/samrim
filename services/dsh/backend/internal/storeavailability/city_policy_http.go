@@ -1,9 +1,11 @@
 package storeavailability
 
 import (
+	"context"
 	"errors"
 	"net/http"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/browseraccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 )
@@ -31,12 +33,13 @@ func NewCityPolicyHandler(identity IdentitySessions, policies CityPolicyReader, 
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
 		}
-		actor, ok := authorizeCityPolicyOperator(w, r, identity)
+		authority := policyAuthority{identity: identity, operation: "getCityStoreOperationalPolicy", queryAllowed: r.URL.RawQuery == ""}
+		actor, ok := authority.admit(w, r)
 		if !ok {
 			return
 		}
 		current, err := policies.ReadCityPolicy(r.Context(), r.PathValue("cityID"))
-		if !recheckCityPolicyOperator(w, r, identity, actor) {
+		if !authority.recheck(w, r, actor) {
 			return
 		}
 		if err != nil {
@@ -76,7 +79,8 @@ func NewCityPolicyHandler(identity IdentitySessions, policies CityPolicyReader, 
 	if writer != nil {
 		mux.HandleFunc("PATCH "+path, func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Cache-Control", "no-store")
-			actor, ok := authorizeCityPolicyOperator(w, r, identity)
+			authority := policyAuthority{identity: identity, operation: "replaceCityStoreOperationalPolicy", queryAllowed: r.URL.RawQuery == ""}
+			actor, ok := authority.admit(w, r)
 			if !ok {
 				return
 			}
@@ -103,11 +107,11 @@ func NewCityPolicyHandler(identity IdentitySessions, policies CityPolicyReader, 
 			}
 			// Recheck after parsing, immediately before invoking the sole owner.
 			// An already dispatched command retains its immutable receipt semantics.
-			if !recheckCityPolicyOperator(w, r, identity, actor) {
+			if !authority.recheck(w, r, actor) {
 				return
 			}
 			result, replay, err := writer.ApplyCityPolicy(r.Context(), actor, change)
-			if !confirmPolicyCommand(w, r, identity, actor) {
+			if !authority.settle(w, r, actor) {
 				return
 			}
 			if err != nil {
@@ -127,34 +131,24 @@ func NewCityPolicyHandler(identity IdentitySessions, policies CityPolicyReader, 
 	return mux, nil
 }
 
-func authorizeCityPolicyOperator(w http.ResponseWriter, r *http.Request, identity IdentitySessions) (string, bool) {
-	return authorizePolicyOperator(w, r, identity, r.URL.RawQuery == "")
+// One policy authorization boundary for all city policy families. A matched
+// handler supplies the exact owner purpose; browser callers cannot choose it.
+type policyAuthority struct {
+	identity     IdentitySessions
+	operation    string
+	queryAllowed bool
 }
 
-func recheckCityPolicyOperator(w http.ResponseWriter, r *http.Request, identity IdentitySessions, actor string) bool {
-	return recheckPolicyOperator(w, r, identity, actor, r.URL.RawQuery == "")
-}
-
-func recheckPolicyOperator(w http.ResponseWriter, r *http.Request, identity IdentitySessions, actor string, queryAllowed bool) bool {
-	if err := confirmPolicyOperator(r, identity, actor, queryAllowed); err != nil {
+func (a policyAuthority) admit(w http.ResponseWriter, r *http.Request) (string, bool) {
+	actor, err := a.resolve(r)
+	if err != nil {
 		writeFailure(w, err)
-		return false
+		return "", false
 	}
-	return true
+	return actor, true
 }
-
-// After dispatch, loss of authority must not disclose the owner's decision or
-// imply that an operation did not commit. Recovery uses the original key.
-func confirmPolicyCommand(w http.ResponseWriter, r *http.Request, identity IdentitySessions, actor string) bool {
-	if err := confirmPolicyOperator(r, identity, actor, r.URL.RawQuery == ""); err != nil {
-		writeFailure(w, ErrUnknownResult)
-		return false
-	}
-	return true
-}
-
-func confirmPolicyOperator(r *http.Request, identity IdentitySessions, actor string, queryAllowed bool) error {
-	current, err := resolvePolicyOperator(r, identity, queryAllowed)
+func (a policyAuthority) confirm(r *http.Request, actor string) error {
+	current, err := a.resolve(r)
 	if err != nil {
 		return err
 	}
@@ -163,46 +157,79 @@ func confirmPolicyOperator(r *http.Request, identity IdentitySessions, actor str
 	}
 	return nil
 }
-
-func authorizePolicyOperator(w http.ResponseWriter, r *http.Request, identity IdentitySessions, queryAllowed bool) (string, bool) {
-	actor, err := resolvePolicyOperator(r, identity, queryAllowed)
-	if err != nil {
+func (a policyAuthority) recheck(w http.ResponseWriter, r *http.Request, actor string) bool {
+	if err := a.confirm(r, actor); err != nil {
 		writeFailure(w, err)
-		return "", false
+		return false
 	}
-	return actor, true
+	return true
 }
 
-// History accepts validated pagination only. Other policy operations reject
-// selectors, bare queries and GET content before reaching the owner.
-func resolvePolicyOperator(r *http.Request, identity IdentitySessions, queryAllowed bool) (string, error) {
-	token, ok := identityaccess.Bearer(r.Header)
+// After dispatch a failed authority check cannot establish whether the
+// original immutable command committed. Suppress the receipt, not the key.
+func (a policyAuthority) settle(w http.ResponseWriter, r *http.Request, actor string) bool {
+	if err := a.confirm(r, actor); err != nil {
+		writeFailure(w, ErrUnknownResult)
+		return false
+	}
+	return true
+}
+func (a policyAuthority) resolve(r *http.Request) (string, error) {
+	if !browseraccess.NativeOrAdmitted(r) || len(r.Header.Values("Cookie")) != 0 {
+		return "", ErrForbidden
+	}
+	browser := len(r.Header.Values("Origin")) != 0
+	var token string
+	var ok bool
+	if browser {
+		token, ok = identityaccess.BrowserOwnerGrant(r.Header)
+	} else {
+		token, ok = identityaccess.Bearer(r.Header)
+	}
 	if !ok {
 		return "", ErrUnauthorized
 	}
-	if !queryAllowed || r.URL.ForceQuery || !publicid.Valid(r.PathValue("cityID")) {
+	if !a.queryAllowed || r.URL.ForceQuery || r.URL.RawPath != "" || !publicid.Valid(r.PathValue("cityID")) {
 		return "", ErrInvalidChange
 	}
-	if r.Context().Err() != nil {
+	if a.identity == nil || r.Context().Err() != nil {
 		return "", ErrIdentityUnavailable
 	}
-	actor, err := identity.ResolveCurrentSession(r.Context(), token)
+	var actor VerifiedActor
+	var err error
+	if browser {
+		resolver, ok := a.identity.(interface {
+			ResolveBrowserOwnerGrant(context.Context, string, string) (VerifiedActor, error)
+		})
+		if !ok {
+			return "", ErrIdentityUnavailable
+		}
+		actor, err = resolver.ResolveBrowserOwnerGrant(r.Context(), token, a.operation)
+	} else {
+		actor, err = a.identity.ResolveCurrentSession(r.Context(), token)
+	}
 	switch {
 	case errors.Is(err, ErrIdentityUnavailable):
 		return "", ErrIdentityUnavailable
+	case errors.Is(err, ErrForbidden):
+		return "", ErrForbidden
 	case err != nil || !identityaccess.ValidActorID(actor.Subject):
 		return "", ErrUnauthorized
 	case actor.Role != OperatorRole:
 		return "", ErrForbidden
 	}
-	if err = identity.RequireOperatorPermission(r.Context(), token, actor.Subject, "platform_policies"); err != nil {
-		switch {
-		case errors.Is(err, ErrIdentityUnavailable):
-			return "", ErrIdentityUnavailable
-		case errors.Is(err, ErrUnauthorized):
-			return "", ErrUnauthorized
-		default:
-			return "", ErrForbidden
+	// Browser grants already require the current exact platform_policies
+	// permission at Identity. Native credentials still need that decision.
+	if !browser {
+		if err = a.identity.RequireOperatorPermission(r.Context(), token, actor.Subject, "platform_policies"); err != nil {
+			switch {
+			case errors.Is(err, ErrIdentityUnavailable):
+				return "", ErrIdentityUnavailable
+			case errors.Is(err, ErrUnauthorized):
+				return "", ErrUnauthorized
+			default:
+				return "", ErrForbidden
+			}
 		}
 	}
 	if r.Method == http.MethodGet && (r.ContentLength != 0 || len(r.TransferEncoding) != 0) {

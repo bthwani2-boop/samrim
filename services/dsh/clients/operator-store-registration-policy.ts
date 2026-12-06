@@ -136,23 +136,42 @@ export function matchesOperatorStoreRegistrationChange(
   return !!policy && !!command && matchesCommand(policy, command, actorId);
 }
 
-function scopedPath(cityId: string, relation: StoreRegistrationRelation, path: string, bearer: string): string {
+function scopedPath(cityId: string, relation: StoreRegistrationRelation, path: string): string {
   if (!isPublicId(cityId) || !validRelation(relation)) throw new DshPublicError(400, "INVALID_STORE_REGISTRATION");
-  if (!isIdentityCredential(bearer)) {
-    throw new DshPublicError(401, "UNAUTHENTICATED");
-  }
   return path.replace("{cityID}", cityId).replace("{relation}", relation);
+}
+
+export function prepareRegistrationPolicyRead(cityId: string, relation: StoreRegistrationRelation) {
+  const operation = "getOperatorStoreRegistrationPolicy" as const;
+  return { operation, path: scopedPath(cityId, relation, dshOperations[operation].path), change: undefined,
+    admit(body: unknown): OperatorStoreRegistrationPolicy {
+      const policy = scopedPolicy(body, cityId, relation);
+      if (!policy) throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
+      return policy;
+    } };
+}
+export function prepareRegistrationPolicyWrite(cityId: string, relation: StoreRegistrationRelation,
+  change: OperatorStoreRegistrationChange, actorId?: string) {
+  const operation = "changeOperatorStoreRegistrationPolicy" as const;
+  const path = scopedPath(cityId, relation, dshOperations[operation].path);
+  const command = prepareOperatorStoreRegistrationChange(change);
+  return { operation, path, change: command, admit(body: unknown): OperatorStoreRegistrationResult {
+    const receipt = dataRecord(body, ["policy", "replay"]);
+    const policy = receipt && scopedPolicy(receipt.policy, cityId, relation);
+    if (!receipt || typeof receipt.replay !== "boolean" || !policy || !matchesCommand(policy, command, actorId)) {
+      throw new DshPublicError(502, "OPERATION_RESULT_UNKNOWN");
+    }
+    return { policy, replay: receipt.replay };
+  } };
 }
 
 export async function getOperatorStoreRegistrationPolicy(
   origin: string, cityId: string, relation: StoreRegistrationRelation, bearer: string,
   signal?: AbortSignal,
 ): Promise<OperatorStoreRegistrationPolicy> {
-  const path = scopedPath(cityId, relation, dshOperations.getOperatorStoreRegistrationPolicy.path, bearer);
-  const body = await privateOwnerRequest(origin, path, bearer, "GET", undefined, signal);
-  const policy = scopedPolicy(body, cityId, relation);
-  if (!policy) throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
-  return policy;
+  const request = prepareRegistrationPolicyRead(cityId, relation);
+  if (!isIdentityCredential(bearer)) throw new DshPublicError(401, "UNAUTHENTICATED");
+  return request.admit(await privateOwnerRequest(origin, request.path, bearer, "GET", undefined, signal));
 }
 
 /** An ambiguous PATCH outcome must retain its operationId and payload. */
@@ -160,13 +179,9 @@ export async function changeOperatorStoreRegistrationPolicy(
   origin: string, cityId: string, relation: StoreRegistrationRelation, bearer: string,
   change: OperatorStoreRegistrationChange, signal?: AbortSignal,
 ): Promise<OperatorStoreRegistrationResult> {
-  const path = scopedPath(cityId, relation, dshOperations.changeOperatorStoreRegistrationPolicy.path, bearer);
-  const command = prepareOperatorStoreRegistrationChange(change);
-  const body = await privateOwnerRequest(origin, path, bearer, "PATCH", command, signal);
-  const receipt = dataRecord(body, ["policy", "replay"]);
-  const policy = receipt && scopedPolicy(receipt.policy, cityId, relation);
-  if (!receipt || typeof receipt.replay !== "boolean" || !policy || !matchesCommand(policy, command)) {
-    throw new DshPublicError(502, "OPERATION_RESULT_UNKNOWN");
-  }
-  return { policy, replay: receipt.replay };
+  // Preserve the native admission order: scope, credential, then command.
+  scopedPath(cityId, relation, dshOperations.changeOperatorStoreRegistrationPolicy.path);
+  if (!isIdentityCredential(bearer)) throw new DshPublicError(401, "UNAUTHENTICATED");
+  const request = prepareRegistrationPolicyWrite(cityId, relation, change);
+  return request.admit(await privateOwnerRequest(origin, request.path, bearer, "PATCH", request.change, signal));
 }

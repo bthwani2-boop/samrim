@@ -192,3 +192,69 @@ test("late abort of a committed fulfillment receipt retains unknown outcome", as
   await assert.rejects(writeFulfillment(change, abort.signal), { status: 0, code: "OPERATION_RESULT_UNKNOWN" });
   assert.equal(fetch.mock.callCount(), 1);
 });
+
+
+test("all eleven policy operations use exact family-bound grants and owner admission", async t => {
+  const identity = "http://identity.bthwani.localhost:3211";
+  const dsh = "http://dsh.bthwani.localhost:3212";
+  const actorId = "operator-a";
+  const familyId = "12345678-1234-4234-8234-123456789abc";
+  const session = { actorId, role: "operator", sessionExpiresAt: new Date(Date.now() + 600000).toISOString() };
+  const grant = Buffer.alloc(68, 7).toString("base64url");
+  const old = Object.getOwnPropertyDescriptor(globalThis, "location");
+  Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: "http://localhost:13000" } });
+  t.after(() => old ? Object.defineProperty(globalThis, "location", old) : Reflect.deleteProperty(globalThis, "location"));
+  const { createBrowserOperatorPolicies } = await import("./city-policies.ts");
+  const sdk = createBrowserOperatorPolicies(identity, dsh, { ...session, familyId });
+  const signal = () => AbortSignal.timeout(5000);
+  const registration = { cityId: city, relation: "DIRECT", version: 0, enabled: false };
+  const registrationInput = { operationId: "registration-test-001", expectedVersion: 0, enabled: true,
+    termsVersion: "terms-v1", termsText: "Registration terms", reason: "Reviewed policy" };
+  const registrationResult = { ...registration, version: 1, enabled: true, termsVersion: registrationInput.termsVersion,
+    termsText: registrationInput.termsText, changedByActor: actorId, changeReason: registrationInput.reason, updatedAt: stamp };
+  const root = "/v1/operators/cities/" + city + "/";
+  const rows = [
+    ["getCityStoreOperationalPolicy", "GET", "store-availability-policy", undefined, store, () => sdk.operational(city, signal())],
+    ["replaceCityStoreOperationalPolicy", "PATCH", "store-availability-policy", storeInput, receipt({ ...store, version: 2, changeReason: storeInput.reason }), () => sdk.replaceOperational(city, storeInput, signal())],
+    ["listCityStoreOperationalPolicyHistory", "GET", "store-availability-policy/history?limit=20", undefined, { cityId: city, entries: [store] }, () => sdk.operationalHistory(city, signal())],
+    ["getCityDeliveryPolicy", "GET", "delivery-policy", undefined, delivery, () => sdk.delivery(city, signal())],
+    ["previewCityDeliveryPolicy", "POST", "delivery-policy/preview", previewInput, commandCases[3].valid, () => sdk.previewDelivery(city, previewInput, signal())],
+    ["replaceCityDeliveryPolicy", "PATCH", "delivery-policy", deliveryInput, commandCases[2].valid, () => sdk.replaceDelivery(city, deliveryInput, signal())],
+    ["getCityFulfillmentPolicy", "GET", "fulfillment-policy/DIRECT", undefined, base, () => sdk.fulfillment(city, "DIRECT", signal())],
+    ["replaceCityFulfillmentPolicy", "PATCH", "fulfillment-policy/DIRECT", change, receipt(committed), () => sdk.replaceFulfillment(city, "DIRECT", change, signal())],
+    ["getOperatorStoreRegistrationPolicy", "GET", "store-registration-policy/DIRECT", undefined, registration, () => sdk.registration(city, "DIRECT", signal())],
+    ["changeOperatorStoreRegistrationPolicy", "PATCH", "store-registration-policy/DIRECT", registrationInput, receipt(registrationResult), () => sdk.replaceRegistration(city, "DIRECT", registrationInput, signal())],
+    ["listOperatorStoreRegistrationPolicyHistory", "GET", "store-registration-policy/DIRECT/history?limit=20", undefined, { cityId: city, relation: "DIRECT", entries: [] }, () => sdk.registrationHistory(city, "DIRECT", signal())],
+  ];
+  let row, currentFamily = familyId, mode = "ok", calls = 0;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (url === identity + "/v1/browser/sessions/current") return reply({ enabled: true, renewalRequired: false, session, familyId: currentFamily });
+    if (url === identity + "/v1/browser/sessions/owner-grant") {
+      assert.equal(init.headers["X-Session-Context"], "operator:" + actorId + ":" + familyId);
+      assert.equal(init.headers["X-Bthwani-Owner-Operation"], row[0]);
+      if (mode === "deny") return Response.json({ error: "FORBIDDEN" }, { status: 403, headers: { "Cache-Control": "no-store" } });
+      return reply({ grant, expiresAt: new Date(Date.now() + 15000).toISOString() });
+    }
+    assert.equal(url, dsh + root + row[2]);
+    assert.equal(init.method, row[1]);
+    assert.equal(init.credentials, "omit");
+    assert.equal(init.headers.Authorization, "Bearer " + grant);
+    assert.deepEqual(init.body === undefined ? undefined : JSON.parse(init.body), row[3]);
+    calls++;
+    if (mode === "lost") throw Error("lost response");
+    if (mode === "replace") currentFamily = "12345678-1234-4234-8234-123456789abd";
+    return reply(row[4]);
+  });
+  for (row of rows) assert.deepEqual((await row[5]()).value, row[4], row[0]);
+  assert.equal(calls, 11);
+  mode = "deny";
+  for (row of rows) await assert.rejects(row[5](), { status: 403 });
+  assert.equal(calls, 11);
+  row = rows[1];
+  mode = "lost";
+  await assert.rejects(row[5](), { code: "OPERATION_RESULT_UNKNOWN" });
+  mode = "replace";
+  await assert.rejects(row[5](), { code: "OPERATION_RESULT_UNKNOWN" });
+  await assert.rejects(row[5](), { code: "SESSION_CONTEXT_CHANGED" });
+  assert.equal(calls, 13);
+});

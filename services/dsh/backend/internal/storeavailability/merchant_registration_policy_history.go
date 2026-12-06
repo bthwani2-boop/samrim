@@ -139,13 +139,14 @@ func storeRegistrationPolicyHistoryHandler(s *MerchantStoreRegistrar) http.Handl
 		}
 		// Pagination selectors were validated above; authorize the original
 		// request without rewriting its URL or relaxing the write boundary.
-		actor, allowed := authorizePolicyOperator(w, r, s.identity, ok)
+		authority := policyAuthority{identity: s.identity, operation: "listOperatorStoreRegistrationPolicyHistory", queryAllowed: ok}
+		actor, allowed := authority.admit(w, r)
 		if !allowed {
 			return
 		}
 		result, err := s.ReadRegistrationPolicyHistory(r.Context(),
 			r.PathValue("cityID"), r.PathValue("relation"), limit, before)
-		if !recheckPolicyOperator(w, r, s.identity, actor, ok) {
+		if !authority.recheck(w, r, actor) {
 			return
 		}
 		if err != nil {
