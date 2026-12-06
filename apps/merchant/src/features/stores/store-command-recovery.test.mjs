@@ -3,7 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { test } from "node:test";
 import { DshPublicError } from "@bthwani/dsh";
 import { withMutationRecoveryLock } from "../mutation-recovery/recovery-lock.ts";
-import { claimProfileChange, openProfileRecovery, profileRejection, settleProfileChange } from "./store-profile-recovery.ts";
+import { claimProfileChange, executeAvailabilityChange, openAvailabilityRecovery, openProfileRecovery, profileRejection, settleProfileChange } from "./store-command-recovery.ts";
 
 test("classify terminal stale-version and nonterminal publication decisions without trusting generic denial", () => {
   assert.equal(profileRejection(new DshPublicError(409, "STORE_PROFILE_VERSION_CONFLICT")), "version");
@@ -101,4 +101,51 @@ test("profile recovery never coerces a non-string Store identifier into a recove
   assert.equal(coercions, 0);
   assert.equal(digests, 0);
   assert.equal((await openProfileRecovery(port, scope)).record, null);
+});
+
+test("both historical v1 records keep exact keys, generation and command bytes across cutover", async () => {
+  const { port, storage } = fixture();
+  const scopeHash = await port.digest(JSON.stringify([scope.actorId, scope.storeId]));
+  const profileKey = "bthwani.merchant.store-profile-attempt.v1." + scopeHash;
+  const availabilityKey = "bthwani.merchant.store-availability-attempt.v1." + scopeHash;
+  const operationId = "11111111-1111-4111-8111-111111111111";
+  const profileAttempt = { operationId, fingerprint: await port.digest(JSON.stringify([3, draft.name, draft.description])) };
+  const profileRaw = JSON.stringify({ expectedVersion: 3, attempt: profileAttempt });
+  storage.set(profileKey, profileRaw);
+  const availabilityDraft = { expectedVersion: 5, weekly: [{ weekday: 0, opens: 480, closes: 1020 }],
+    preparationMinutes: 15, pausedUntil: "2026-12-07T00:00:00.000Z", reason: "Original pause" };
+  const availabilityAttempt = { operationId: "22222222-2222-4222-8222-222222222222",
+    fingerprint: await port.digest(JSON.stringify([5, availabilityDraft.weekly, 15, availabilityDraft.pausedUntil, availabilityDraft.reason])) };
+  const availabilityRaw = JSON.stringify({ expectedVersion: 5, pausedUntil: availabilityDraft.pausedUntil, attempt: availabilityAttempt });
+  storage.set(availabilityKey, availabilityRaw);
+  const profile = await openProfileRecovery(port, scope);
+  const availability = await openAvailabilityRecovery(port, scope.actorId, scope.storeId);
+  assert.equal(profile.key, profileKey);
+  assert.equal(availability.key, availabilityKey);
+  const result = await claimProfileChange(port, profile, { ...draft, expectedVersion: 9 }, signal());
+  assert.deepEqual(result.command, { ...draft, operationId });
+  assert.equal(storage.get(profileKey), profileRaw);
+  await assert.rejects(executeAvailabilityChange(port, availability, { ...availabilityDraft, expectedVersion: 9, pausedUntil: null },
+    signal(), async command => {
+      assert.deepEqual(command, { ...availabilityDraft, operationId: availabilityAttempt.operationId });
+      throw Error("Unknown outcome");
+    }), /Unknown outcome/);
+  assert.equal(storage.get(availabilityKey), availabilityRaw);
+  await settleProfileChange(port, result.recovery);
+  assert.equal(storage.get(availabilityKey), availabilityRaw);
+  assert.equal((await openProfileRecovery(port, scope)).record.attempt.settled, true);
+  assert.equal(await executeAvailabilityChange(port, availability, availabilityDraft, signal(), async () => {}), "saved");
+  assert.equal((await openAvailabilityRecovery(port, scope.actorId, scope.storeId)).record.attempt.settled, true);
+  assert.equal(storage.size, 2);
+});
+
+test("shared recovery rejects non-string digests for both operations without coercion, reading or writing storage", async () => {
+  const { port } = fixture();
+  let coercions = 0, reads = 0, writes = 0;
+  port.read = async () => { reads++; return null; };
+  port.write = async () => { writes++; };
+  port.digest = async () => ({ toString() { coercions++; return "a".repeat(64); } });
+  await assert.rejects(openProfileRecovery(port, scope), /PROFILE_RECOVERY_INVALID/);
+  await assert.rejects(openAvailabilityRecovery(port, scope.actorId, scope.storeId), /AVAILABILITY_RECOVERY_INVALID/);
+  assert.deepEqual({ coercions, reads, writes }, { coercions: 0, reads: 0, writes: 0 });
 });

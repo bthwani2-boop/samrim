@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { DshPublicError } from "@bthwani/dsh";
 import { withMutationRecoveryLock } from "../mutation-recovery/recovery-lock.ts";
 import { createStoreAvailabilityController } from "./store-availability-controller.ts";
-import { executeAvailabilityChange, openAvailabilityRecovery } from "./store-availability-recovery.ts";
+import { executeAvailabilityChange, openAvailabilityRecovery } from "./store-command-recovery.ts";
 
 const actorId = "merchant-a", storeId = "store-a";
 const snapshot = { storeId, timezone: "Asia/Aden", version: 3, actingActorId: actorId,

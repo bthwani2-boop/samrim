@@ -4,8 +4,8 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { DshPublicError } from "@bthwani/dsh";
 import { withMutationRecoveryLock } from "../mutation-recovery/recovery-lock.ts";
+import { openProfileRecovery } from "./store-command-recovery.ts";
 import { createStoreProfileController } from "./store-profile-controller.ts";
-import { openProfileRecovery } from "./store-profile-recovery.ts";
 
 test("Store profile uses the current parent admission rather than an independent effect lifetime", () => {
   const screen = readFileSync(new URL("./store-profile.tsx", import.meta.url), "utf8");
