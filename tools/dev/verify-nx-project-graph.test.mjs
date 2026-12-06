@@ -179,8 +179,12 @@ test("shared mobile configuration inputs reach all native Expo config checks", (
 });
 
 test("shared HTTP JSON source selects the complete owner and application consumer chain", () => {
+  // The shared deadline now has two additional direct package consumers.
+  // Keep the expectation independent of Nx's affected output, including the
+  // owner Go checks and excluding the unrelated design-system test target.
+  const sharedConsumers = ["@bthwani/device-readiness", "@bthwani/tamagui-config"];
   expectAffected([["packages/http-json/src/index.ts", [
-    ...surfaces, "@bthwani/dsh", "@bthwani/http-json", "@bthwani/identity", "@bthwani/wlt", ...goProjects,
+    ...surfaces, ...sharedConsumers, "@bthwani/dsh", "@bthwani/http-json", "@bthwani/identity", "@bthwani/wlt", ...goProjects,
   ]]]);
 });
 
