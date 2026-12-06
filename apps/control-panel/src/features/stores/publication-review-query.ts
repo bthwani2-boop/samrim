@@ -1,7 +1,7 @@
-import { isPublicId, publicationReviewCursorStoreId, type StoreRegistrationRelation } from "@bthwani/dsh";
+import { isPublicId, isStoreRelation, publicationReviewCursorStoreId, type StoreRelation } from "@bthwani/dsh";
 import { captureJsonRecord } from "@bthwani/http-json";
 
-export type PublicationReviewScope = Readonly<{ city: string; relation: StoreRegistrationRelation; after?: string }>;
+export type PublicationReviewScope = Readonly<{ city: string; relation: StoreRelation; after?: string }>;
 
 export function parsePublicationReviewScope(input: unknown): PublicationReviewScope | null {
   const query = captureJsonRecord(input, [], ["city", "relation", "after"]);
@@ -9,7 +9,7 @@ export function parsePublicationReviewScope(input: unknown): PublicationReviewSc
   const { city, relation, after } = query;
   if (city === undefined && relation === undefined && after === undefined) return { city: "", relation: "MARKETPLACE" };
   if (!isPublicId(city) ||
-    (relation !== "MARKETPLACE" && relation !== "DIRECT") ||
+    !isStoreRelation(relation) ||
     (after !== undefined && (typeof after !== "string" || !publicationReviewCursorStoreId(after, city, relation)))) return null;
   return { city, relation, ...(after ? { after } : {}) };
 }

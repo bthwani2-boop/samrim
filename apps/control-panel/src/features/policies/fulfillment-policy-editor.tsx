@@ -2,8 +2,8 @@
 
 
 import {
-  type CityFulfillmentMode, type CityFulfillmentPolicy, type CityFulfillmentPolicyChange,
-  type CityFulfillmentRelation, isCityFulfillmentPolicyChange,
+  type CityFulfillmentMode, type CityFulfillmentPolicy, type CityFulfillmentPolicyChange, isCityFulfillmentPolicyChange,
+  type StoreRelation,
 } from "@bthwani/dsh";
 import type { BrowserIdentitySession } from "@bthwani/identity";
 import { Alert, Button, Card, Checkbox, Input, Space, Typography } from "antd";
@@ -22,7 +22,7 @@ function modeLabel(mode: CityFulfillmentMode) {
 
 /** The parent keys each visit by the verified Operator, city and relation. */
 export default function FulfillmentPolicyEditor({ session, city, relation, disabled }: Readonly<{
-  session: BrowserIdentitySession; city: string; relation: CityFulfillmentRelation; disabled: boolean;
+  session: BrowserIdentitySession; city: string; relation: StoreRelation; disabled: boolean;
 }>) {
   const actorId = session.actorId;
   const [policy, setPolicy] = useState<CityFulfillmentPolicy | null>(null);

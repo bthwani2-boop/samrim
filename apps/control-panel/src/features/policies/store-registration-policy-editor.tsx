@@ -1,7 +1,7 @@
 "use client";
 
 
-import { isPublicId, type OperatorStoreRegistrationChange, type OperatorStoreRegistrationPolicy, type OperatorStoreRegistrationPolicyHistoryPage, type StoreRegistrationRelation, validOperatorStoreRegistrationChange } from "@bthwani/dsh";
+import { isPublicId, isStoreRelation, type OperatorStoreRegistrationChange, type OperatorStoreRegistrationPolicy, type OperatorStoreRegistrationPolicyHistoryPage, type StoreRelation, validOperatorStoreRegistrationChange } from "@bthwani/dsh";
 import type { BrowserIdentitySession } from "@bthwani/identity";
 import { Alert, Button, Card, Checkbox, Form, Input, Radio, Select, Space, Typography } from "antd";
 import { useLayoutEffect, useRef, useState } from "react";
@@ -15,7 +15,7 @@ export default function StoreRegistrationPolicyEditor({ session, directory = { c
 }>) {
   const actorId = session.actorId;
   const [city, setCity] = useState("");
-  const [relation, setRelation] = useState<StoreRegistrationRelation>("MARKETPLACE");
+  const [relation, setRelation] = useState<StoreRelation>("MARKETPLACE");
   const [policy, setPolicy] = useState<OperatorStoreRegistrationPolicy | null>(null);
   const [overview, setOverview] = useState<RegistrationOverview | null>(null);
   const [history, setHistory] = useState<OperatorStoreRegistrationPolicyHistoryPage | null>(null);
@@ -289,7 +289,8 @@ export default function StoreRegistrationPolicyEditor({ session, directory = { c
           <Form.Item label="طريقة العمل">
             <Radio.Group value={relation} disabled={locked} onChange={event => {
               if (locked || active.current) return;
-              const selectedRelation = event.target.value as StoreRegistrationRelation;
+              const selectedRelation: unknown = event.target.value;
+              if (!isStoreRelation(selectedRelation)) return;
               setRelation(selectedRelation);
               resetScope();
               if (isPublicId(city)) void refresh(city, selectedRelation);

@@ -1,4 +1,4 @@
-import { createBrowserOperatorPolicies, dshDevelopmentBrowserOrigin, isDshInt64VersionCursor, isPublicId, type OperatorStoreRegistrationChange, type OperatorStoreRegistrationPolicy, type OperatorStoreRegistrationPolicyHistoryPage, prepareOperatorStoreRegistrationChange, type StoreRegistrationRelation } from "@bthwani/dsh";
+import { createBrowserOperatorPolicies, dshDevelopmentBrowserOrigin, isDshInt64VersionCursor, isPublicId, isStoreRelation, type OperatorStoreRegistrationChange, type OperatorStoreRegistrationPolicy, type OperatorStoreRegistrationPolicyHistoryPage, prepareOperatorStoreRegistrationChange, type StoreRelation } from "@bthwani/dsh";
 import { captureJsonRecord } from "@bthwani/http-json";
 import type { BrowserIdentitySession } from "@bthwani/identity";
 import { identityDevelopmentBrowserOrigin, isIdentityActorId } from "@bthwani/identity";
@@ -12,11 +12,11 @@ export type RegistrationPolicyResult =
 type RegistrationOverviewEntry =
   | { status: "current"; policy: OperatorStoreRegistrationPolicy }
   | { status: "unavailable" };
-export type RegistrationOverview = Record<StoreRegistrationRelation, RegistrationOverviewEntry>;
+export type RegistrationOverview = Record<StoreRelation, RegistrationOverviewEntry>;
 
 type PendingRegistrationPolicy = {
   cityId: string;
-  relation: StoreRegistrationRelation;
+  relation: StoreRelation;
   change: OperatorStoreRegistrationChange;
 };
 
@@ -24,18 +24,18 @@ const historyLimit = 10;
 
 function validLocation(city: unknown, relation: unknown): boolean {
   return isPublicId(city)
-    && (relation === "MARKETPLACE" || relation === "DIRECT");
+    && isStoreRelation(relation);
 }
 function actorBinding(actor: string): string {
   if (!isIdentityActorId(actor)) throw new Error("Invalid registration policy scope");
   return encodeURIComponent(actor);
 }
-function assertScope(cityId: string, relation: StoreRegistrationRelation, actorId: string): void {
+function assertScope(cityId: string, relation: StoreRelation, actorId: string): void {
   if (!validLocation(cityId, relation)) throw new Error("Invalid registration policy scope");
   actorBinding(actorId);
 }
 export async function readStoreRegistrationPolicy(
-  cityId: string, relation: StoreRegistrationRelation, session: BrowserIdentitySession, signal?: AbortSignal,
+  cityId: string, relation: StoreRelation, session: BrowserIdentitySession, signal?: AbortSignal,
 ): Promise<OperatorStoreRegistrationPolicy> {
   assertScope(cityId, relation, session.actorId);
   const lifetime = policyLifetime(signal);
@@ -46,7 +46,7 @@ export async function readStoreRegistrationPolicy(
 export async function readRegistrationOverview(cityId: string, session: BrowserIdentitySession, signal?: AbortSignal): Promise<RegistrationOverview> {
   if (!isPublicId(cityId)) throw new Error("Invalid DSH city");
   actorBinding(session.actorId);
-  const read = async (relation: StoreRegistrationRelation): Promise<RegistrationOverviewEntry> => {
+  const read = async (relation: StoreRelation): Promise<RegistrationOverviewEntry> => {
     try {
       return { status: "current", policy: await readStoreRegistrationPolicy(cityId, relation, session, signal) };
     } catch { return { status: "unavailable" }; }
@@ -55,7 +55,7 @@ export async function readRegistrationOverview(cityId: string, session: BrowserI
   return { MARKETPLACE, DIRECT };
 }
 export async function readRegistrationHistory(
-  cityId: string, relation: StoreRegistrationRelation, session: BrowserIdentitySession, beforeVersion?: string, signal?: AbortSignal,
+  cityId: string, relation: StoreRelation, session: BrowserIdentitySession, beforeVersion?: string, signal?: AbortSignal,
 ): Promise<OperatorStoreRegistrationPolicyHistoryPage> {
   if (beforeVersion !== undefined && !isDshInt64VersionCursor(beforeVersion)) throw new Error("Invalid DSH history scope");
   assertScope(cityId, relation, session.actorId);
@@ -67,7 +67,7 @@ export async function readRegistrationHistory(
 
 /** A detached command is reconciled only against admitted receipts and current owner evidence. */
 export async function reconcileRegistrationPolicy(
-  cityId: string, relation: StoreRegistrationRelation,
+  cityId: string, relation: StoreRelation,
   session: BrowserIdentitySession, change: OperatorStoreRegistrationChange, signal?: AbortSignal,
 ): Promise<RegistrationPolicyResult> {
   const lifetime = policyLifetime(signal);
@@ -92,7 +92,7 @@ function pendingSnapshot(value: unknown): PendingRegistrationPolicy {
   if (!fields) throw new Error("Invalid pending registration policy");
   const { cityId, relation } = fields;
   if (!isPublicId(cityId) ||
-    (relation !== "MARKETPLACE" && relation !== "DIRECT")) throw new Error("Invalid pending registration policy");
+    !isStoreRelation(relation)) throw new Error("Invalid pending registration policy");
   try {
     return Object.freeze({ cityId, relation, change: prepareOperatorStoreRegistrationChange(fields.change) });
   } catch { throw new Error("Invalid pending registration policy"); }

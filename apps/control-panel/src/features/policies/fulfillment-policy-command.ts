@@ -1,4 +1,4 @@
-import { type CityFulfillmentPolicy, type CityFulfillmentPolicyChange, type CityFulfillmentRelation, createBrowserOperatorPolicies, dshDevelopmentBrowserOrigin, isPublicId, prepareCityFulfillmentPolicyChange } from "@bthwani/dsh";
+import { type CityFulfillmentPolicy, type CityFulfillmentPolicyChange, createBrowserOperatorPolicies, dshDevelopmentBrowserOrigin, isPublicId, isStoreRelation, prepareCityFulfillmentPolicyChange, type StoreRelation } from "@bthwani/dsh";
 import type { BrowserIdentitySession } from "@bthwani/identity";
 import { identityDevelopmentBrowserOrigin, isIdentityActorId } from "@bthwani/identity";
 import { createPendingCommandRecovery } from "../command-recovery/pending-command.ts";
@@ -8,23 +8,23 @@ type Outcome =
   | { status: "confirmed"; policy: CityFulfillmentPolicy; superseded: boolean }
   | { status: "conflict" | "denied" | "rejected" | "unknown" };
 
-function assertScope(city: string, relation: CityFulfillmentRelation, actor: string): void {
+function assertScope(city: string, relation: StoreRelation, actor: string): void {
   if (!isPublicId(city) ||
-      (relation !== "DIRECT" && relation !== "MARKETPLACE") || !isIdentityActorId(actor)) {
+      !isStoreRelation(relation) || !isIdentityActorId(actor)) {
     throw new Error("INVALID_FULFILLMENT_POLICY_SCOPE");
   }
 }
 
-function key(city: string, relation: CityFulfillmentRelation, actor: string) {
+function key(city: string, relation: StoreRelation, actor: string) {
   assertScope(city, relation, actor);
   return "bthwani:city-fulfillment-policy:pending:" + JSON.stringify([actor, city, relation]);
 }
 
-export function fulfillmentPolicyRecovery(city: string, relation: CityFulfillmentRelation, actor: string) {
+export function fulfillmentPolicyRecovery(city: string, relation: StoreRelation, actor: string) {
   return createPendingCommandRecovery(key(city, relation, actor), prepareCityFulfillmentPolicyChange);
 }
 
-export async function readFulfillmentPolicy(city: string, relation: CityFulfillmentRelation, session: BrowserIdentitySession,
+export async function readFulfillmentPolicy(city: string, relation: StoreRelation, session: BrowserIdentitySession,
   signal?: AbortSignal): Promise<CityFulfillmentPolicy> {
   assertScope(city, relation, session.actorId);
   const lifetime = policyLifetime(signal);
@@ -33,7 +33,7 @@ export async function readFulfillmentPolicy(city: string, relation: CityFulfillm
   return value;
 }
 
-export async function reconcileFulfillmentPolicy(city: string, relation: CityFulfillmentRelation, session: BrowserIdentitySession,
+export async function reconcileFulfillmentPolicy(city: string, relation: StoreRelation, session: BrowserIdentitySession,
   change: CityFulfillmentPolicyChange, signal?: AbortSignal): Promise<Outcome> {
   const actor = session.actorId;
   const lifetime = policyLifetime(signal);

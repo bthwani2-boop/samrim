@@ -13,7 +13,7 @@ export {
 export type { MerchantCatalogImportChange, MerchantCatalogImportOutcome, MerchantCatalogImportResult, MerchantCatalogImportRow } from "./catalog-import.ts";
 export { createBrowserMerchantCatalogImport, merchantCatalogImport, parseMerchantCatalogImportResult, prepareMerchantCatalogImport, validMerchantCatalogImportChange } from "./catalog-import.ts";
 export type {
-  CityDeliveryDistanceBand, CityDeliveryPolicy, CityDeliveryPolicyChange, CityDeliveryPolicyPreview, CityDeliveryPolicyPreviewInput, CityDeliveryPolicyResult, CityDeliveryPolicyState, CityFulfillmentMode, CityFulfillmentPolicy, CityFulfillmentPolicyChange, CityFulfillmentPolicyResult, CityFulfillmentRelation, CityStoreOperationalPolicy, CityStoreOperationalPolicyChange, CityStoreOperationalPolicyHistoryPage, CityStoreOperationalPolicyResult, CityStoreOperationalPolicyState
+  CityDeliveryDistanceBand, CityDeliveryPolicy, CityDeliveryPolicyChange, CityDeliveryPolicyPreview, CityDeliveryPolicyPreviewInput, CityDeliveryPolicyResult, CityDeliveryPolicyState, CityFulfillmentMode, CityFulfillmentPolicy, CityFulfillmentPolicyChange, CityFulfillmentPolicyResult, CityStoreOperationalPolicy, CityStoreOperationalPolicyChange, CityStoreOperationalPolicyHistoryPage, CityStoreOperationalPolicyResult, CityStoreOperationalPolicyState
 } from "./city-policies.ts";
 export { createBrowserOperatorPolicies, getCityDeliveryPolicy, getCityFulfillmentPolicy, getCityStoreOperationalPolicy, isCityDeliveryDistanceBands, isCityDeliveryPolicy, isCityDeliveryPolicyChange, isCityDeliveryPolicyPreview, isCityDeliveryPolicyPreviewInput, isCityDeliveryPolicyResult, isCityDeliveryPolicyState, isCityFulfillmentPolicy, isCityFulfillmentPolicyChange, isCityStoreOperationalPolicy, isCityStoreOperationalPolicyHistoryPage, isCityStoreOperationalPolicyState, listCityStoreOperationalPolicyHistory, matchesCityDeliveryPolicy, matchesCityStoreOperationalPolicyChange, prepareCityDeliveryPolicyChange, prepareCityFulfillmentPolicyChange, prepareCityStoreOperationalPolicyChange, previewCityDeliveryPolicy, replaceCityDeliveryPolicy, replaceCityFulfillmentPolicy, replaceCityStoreOperationalPolicy } from "./city-policies.ts";
 export type { CustomerAddress, CustomerAddressChange, CustomerAddressPage, CustomerAddressRead, CustomerAddressResult, DeliveryServiceability } from "./customer-addresses.ts";
@@ -80,5 +80,5 @@ export type {
   StoreOperationalAvailability, StoreOperationalChange, StoreOperationalResult, StoreWeeklyWindow,
 } from "./store-availability.ts";
 export { confirmStoreOperationalResult, createBrowserStoreAvailability, getStoreOperationalAvailability, parseStoreOperationalAvailability, prepareStoreOperationalChange, updateStoreOperationalAvailability, validStoreOperationalChange } from "./store-availability.ts";
-export type { StoreRelation as StoreRegistrationRelation } from "./store-relation.ts";
+export { isStoreRelation, type StoreRelation } from "./store-relation.ts";
 export { isDshInt64VersionCursor, isDshOpaqueCursor, isDshOperationId, isDshSafeVersionCursor, isPublicId, publicIdInputPattern } from "./wire-values.ts";

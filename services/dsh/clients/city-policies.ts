@@ -32,7 +32,7 @@ async function nativePolicy<T>(origin:string,bearer:string,signal:AbortSignal|un
   const value=await privateOwnerRequest(origin,request.path,bearer,dshOperations[request.operation].method,request.change,signal,[200],request.limit);
   return request.admit(value,signal);
 }
-function cityPath(operation: CityOperation, city: string, relation?: CityFulfillmentRelation): string {
+function cityPath(operation: CityOperation, city: string, relation?: StoreRelation): string {
   const path = dshOperations[operation].path.replace("{cityID}", encodeURIComponent(city));
   return relation === undefined ? path : path.replace("{relation}", relation);
 }
@@ -346,9 +346,8 @@ export async function replaceCityDeliveryPolicy(baseUrl:string,cityId:string,bea
 }
 
 export type CityFulfillmentMode = "BTHWANI_CAPTAIN" | "PARTNER_CAPTAIN" | "CUSTOMER_PICKUP";
-export type CityFulfillmentRelation = StoreRelation;
 export type CityFulfillmentPolicy = Readonly<{
-  cityId: string; relation: CityFulfillmentRelation; version: number; allowedModes: CityFulfillmentMode[];
+  cityId: string; relation: StoreRelation; version: number; allowedModes: CityFulfillmentMode[];
   changedByActor?: string; reason?: string; updatedAt?: string;
 }>;
 export type CityFulfillmentPolicyChange = Readonly<{
@@ -373,7 +372,7 @@ function canonicalModes(modes: readonly CityFulfillmentMode[]): CityFulfillmentM
 function validFulfillmentScope(city: unknown, relation: unknown): boolean {
   return isPublicId(city) && isStoreRelation(relation);
 }
-function fulfillmentPolicy(input: unknown, city: string, relation: CityFulfillmentRelation): CityFulfillmentPolicy | undefined {
+function fulfillmentPolicy(input: unknown, city: string, relation: StoreRelation): CityFulfillmentPolicy | undefined {
   const value = captureJsonRecord(input);
   if (!validFulfillmentScope(city, relation) || !value || value.cityId !== city ||
     value.relation !== relation || !integer(value.version, 0)) return undefined;
@@ -385,7 +384,7 @@ function fulfillmentPolicy(input: unknown, city: string, relation: CityFulfillme
     !isIdentityActorId(value.changedByActor) || !reasonValid(value.reason, true) || trimOwnerWhitespace(value.reason) !== value.reason || !isDateTime(value.updatedAt)) return undefined;
   return {cityId:city,relation,version:value.version,allowedModes:modes,changedByActor:value.changedByActor,reason:value.reason as string,updatedAt:value.updatedAt};
 }
-export function isCityFulfillmentPolicy(input: unknown, city: string, relation: CityFulfillmentRelation): input is CityFulfillmentPolicy {
+export function isCityFulfillmentPolicy(input: unknown, city: string, relation: StoreRelation): input is CityFulfillmentPolicy {
   return fulfillmentPolicy(input,city,relation) !== undefined;
 }
 function fulfillmentSubmission(value: unknown): CityFulfillmentPolicyChange | null {
@@ -405,12 +404,12 @@ export function prepareCityFulfillmentPolicyChange(value: unknown): CityFulfillm
 export function isCityFulfillmentPolicyChange(value: unknown): value is CityFulfillmentPolicyChange {
   return fulfillmentSubmission(value) !== null;
 }
-function prepareFulfillmentRead(city:string,relation:CityFulfillmentRelation):PolicyRequest<CityFulfillmentPolicy>{
+function prepareFulfillmentRead(city:string,relation:StoreRelation):PolicyRequest<CityFulfillmentPolicy>{
   if(!validFulfillmentScope(city,relation))invalid();
   const operation="getCityFulfillmentPolicy";
   return {operation,path:cityPath(operation,city,relation),admit:(value,signal)=>admitRead(value,body=>fulfillmentPolicy(body,city,relation),signal)};
 }
-function prepareFulfillmentWrite(city:string,relation:CityFulfillmentRelation,change:CityFulfillmentPolicyChange,actorId?:string):PolicyRequest<CityFulfillmentPolicyResult>{
+function prepareFulfillmentWrite(city:string,relation:StoreRelation,change:CityFulfillmentPolicyChange,actorId?:string):PolicyRequest<CityFulfillmentPolicyResult>{
   if(!validFulfillmentScope(city,relation))invalid();
   const operation="replaceCityFulfillmentPolicy",submitted=prepareCityFulfillmentPolicyChange(change),expected=canonicalModes(submitted.allowedModes);
   return {operation,path:cityPath(operation,city,relation),change:submitted,admit:(value,signal)=>admitWrite(value,body=>{
@@ -420,10 +419,10 @@ function prepareFulfillmentWrite(city:string,relation:CityFulfillmentRelation,ch
         expected.every((mode,index)=>mode===policy.allowedModes[index]) ? {policy,replay:receipt.replay} : undefined;
     },signal)};
 }
-export async function getCityFulfillmentPolicy(baseUrl:string,city:string,relation:CityFulfillmentRelation,bearer:string,signal?:AbortSignal):Promise<CityFulfillmentPolicy>{
+export async function getCityFulfillmentPolicy(baseUrl:string,city:string,relation:StoreRelation,bearer:string,signal?:AbortSignal):Promise<CityFulfillmentPolicy>{
   return nativePolicy(baseUrl,bearer,signal,prepareFulfillmentRead(city,relation));
 }
-export async function replaceCityFulfillmentPolicy(baseUrl:string,city:string,relation:CityFulfillmentRelation,bearer:string,change:CityFulfillmentPolicyChange,signal?:AbortSignal):Promise<CityFulfillmentPolicyResult>{
+export async function replaceCityFulfillmentPolicy(baseUrl:string,city:string,relation:StoreRelation,bearer:string,change:CityFulfillmentPolicyChange,signal?:AbortSignal):Promise<CityFulfillmentPolicyResult>{
   return nativePolicy(baseUrl,bearer,signal,prepareFulfillmentWrite(city,relation,change));
 }
 
@@ -441,8 +440,8 @@ export function createBrowserOperatorPolicies(identityOrigin:string,origin:strin
     delivery(city:string,signal:AbortSignal){return run(signal,prepareDeliveryRead(city));},
     previewDelivery(city:string,input:CityDeliveryPolicyPreviewInput,signal:AbortSignal){return run(signal,prepareDeliveryPreview(city,input));},
     replaceDelivery(city:string,change:CityDeliveryPolicyChange,signal:AbortSignal){return run(signal,prepareDeliveryWrite(city,change));},
-    fulfillment(city:string,relation:CityFulfillmentRelation,signal:AbortSignal){return run(signal,prepareFulfillmentRead(city,relation));},
-    replaceFulfillment(city:string,relation:CityFulfillmentRelation,change:CityFulfillmentPolicyChange,signal:AbortSignal){return run(signal,prepareFulfillmentWrite(city,relation,change,admitted.actorId));},
+    fulfillment(city:string,relation:StoreRelation,signal:AbortSignal){return run(signal,prepareFulfillmentRead(city,relation));},
+    replaceFulfillment(city:string,relation:StoreRelation,change:CityFulfillmentPolicyChange,signal:AbortSignal){return run(signal,prepareFulfillmentWrite(city,relation,change,admitted.actorId));},
     registration(city:string,relation:StoreRelation,signal:AbortSignal){return run(signal,prepareRegistrationPolicyRead(city,relation));},
     replaceRegistration(city:string,relation:StoreRelation,change:OperatorStoreRegistrationChange,signal:AbortSignal){return run(signal,prepareRegistrationPolicyWrite(city,relation,change,admitted.actorId));},
     registrationHistory(city:string,relation:StoreRelation,signal:AbortSignal,limit=20,beforeVersion?:string){return run(signal,prepareRegistrationPolicyHistory(city,relation,limit,beforeVersion));},

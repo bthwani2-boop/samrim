@@ -1,4 +1,4 @@
-import { isPublicId, type MerchantCatalogStatus, type MerchantOwnedStore } from "@bthwani/dsh";
+import { isPublicId, isStoreRelation, type MerchantCatalogStatus, type MerchantOwnedStore } from "@bthwani/dsh";
 import type { MerchantDirectoryFilters } from "../stores/store-directory-model";
 
 export const merchantNavigation = [
@@ -46,7 +46,7 @@ export function merchantRouteSelection(params: RouteParameters, stores: readonly
   const filters: MerchantDirectoryFilters = {
     query: one(params.query) ?? "",
     publication: publication === "published" || publication === "unpublished" ? publication : "all",
-    relation: relation === "MARKETPLACE" || relation === "DIRECT" ? relation : "all",
+    relation: isStoreRelation(relation) ? relation : "all",
   };
   return { storeId, invalidStore: params.storeId !== undefined && !storeId,
     invalidStatus: params.status !== undefined && !catalogStatus, status: catalogStatus, filters };
