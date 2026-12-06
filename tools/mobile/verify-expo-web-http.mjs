@@ -7,7 +7,7 @@ import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { assertHtmlDocument, assertIsolatedSsrEnvironment, assertNoSsrEnvironmentFiles, attr, elements, htmlElement, isExecutableScriptEntry, isolatedSsrEnvironment, javascriptMimes, mimeEssence, parseDocument, requestSsr, scriptKind } from "../dev/ssr-document.mjs";
+import { assertHtmlDocument, assertIsolatedSsrEnvironment, assertNoSsrEnvironmentFiles, attr, child, elements, htmlElement, isDocumentContent, isExecutableScriptEntry, isolatedSsrEnvironment, javascriptMimes, mimeEssence, parseDocument, requestSsr, scriptKind } from "../dev/ssr-document.mjs";
 
 const root = path.resolve(import.meta.dirname, "../..");
 const timeout = 15000;
@@ -162,10 +162,15 @@ export async function withLoopback({ client, middleware }, verify) {
   }
 }
 
+// Admit one structurally present and mutable search input. The native
+// fieldset rule exempts only descendants of its first legend element.
+// https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#enabling-and-disabling-form-controls:-the-disabled-attribute
+// Actual computed accessibility, CSS visibility and interaction still require
+// the independent browser journey; this assertion must not claim those.
 export function assertRenderedPage(html, page) {
   const root = assertHtmlDocument(html, page);
   if (page.searchLabel === undefined) return;
-  const body = [...elements(root)].find(node => htmlElement(node, "body"));
+  const body = child(root, "body");
   const fields = [...elements(body)].filter(node => attr(node, "data-testid") === "stores-search");
   const label = page.route + ": rendered discovery search";
   assert.equal(fields.length, 1, label + " must be unique");
@@ -173,10 +178,17 @@ export function assertRenderedPage(html, page) {
   assert.ok(htmlElement(field, "input"), label + " must be an input");
   assert.ok(["text", "search"].includes((attr(field, "type") ?? "text").toLowerCase()), label + " must accept search text");
   assert.equal(attr(field, "aria-label"), page.searchLabel, label + " accessible name");
-  assert.equal(attr(field, "disabled"), undefined, label + " must be enabled");
-  for (let node = field; node && node !== body.parentNode; node = node.parentNode) {
+  assert.ok(isDocumentContent(field), label + " must belong to active document content");
+  assert.ok(attr(field, "disabled") === undefined && attr(field, "readonly") === undefined &&
+    attr(field, "aria-readonly")?.toLowerCase() !== "true", label + " must be editable");
+  let descendant;
+  for (let node = field; node; descendant = node, node = node.parentNode) {
     assert.ok(attr(node, "hidden") === undefined && attr(node, "inert") === undefined &&
-      attr(node, "aria-hidden")?.toLowerCase() !== "true", label + " must not be hidden or inert");
+      attr(node, "aria-hidden")?.toLowerCase() !== "true" &&
+      attr(node, "aria-disabled")?.toLowerCase() !== "true", label + " must not be hidden, inert or disabled");
+    if (htmlElement(node, "fieldset") && attr(node, "disabled") !== undefined) {
+      assert.ok(descendant === child(node, "legend"), label + " must not inherit a disabled fieldset");
+    }
   }
 }
 

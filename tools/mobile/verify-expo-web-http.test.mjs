@@ -96,13 +96,33 @@ test("Customer discovery SSR admits the actual search control in both search mod
     assert.doesNotThrow(() => assertRenderedPage(html(input), expected));
     assert.doesNotThrow(() => assertRenderedPage(html(input.replace("<input ", '<input type="search" ')), expected));
     for (const markup of [
+      '<fieldset disabled><legend>' + input + '</legend><p>Other</p></fieldset>',
+      '<details><summary>' + input + '</summary><p>Collapsed</p></details>',
+      '<details open><summary>Search</summary>' + input + '</details>',
+      '<dialog open>' + input + '</dialog>',
+      '<fieldset>' + input + '</fieldset>',
+    ]) assert.doesNotThrow(() => assertRenderedPage(html(markup), expected), markup);
+    for (const markup of [
       "", input + input, '<template>' + input + '</template>',
       input.replace("<input", "<div"), input.replace("<input ", '<input type="hidden" '),
       input.replace("<input ", '<input disabled '), input.replace(searchLabel, "بحث"),
       '<div hidden>' + input + '</div>', '<div inert>' + input + '</div>',
       '<div aria-hidden="true">' + input + '</div>',
+      input.replace("<input ", '<input readonly '),
+      input.replace("<input ", '<input aria-readonly="true" '),
+      input.replace("<input ", '<input aria-disabled="true" '),
+      '<div aria-disabled="true">' + input + '</div>',
+      '<fieldset disabled>' + input + '</fieldset>',
+      '<fieldset disabled><legend>First</legend><legend>' + input + '</legend></fieldset>',
+      '<fieldset disabled><legend><fieldset disabled>' + input + '</fieldset></legend></fieldset>',
+      '<dialog>' + input + '</dialog>',
+      '<details><summary>Collapsed</summary>' + input + '</details>',
+      '<datalist>' + input + '</datalist>',
     ]) assert.throws(() => assertRenderedPage(html(markup), expected), /rendered discovery search/);
     assert.throws(() => assertRenderedPage(html(input + '<!--$!--><template></template>'), expected), /React boundary requires client rendering/);
+    for (const attribute of ['inert', 'aria-hidden="true"', 'aria-disabled="true"']) {
+      assert.throws(() => assertRenderedPage(html(input).replace('<html ', '<html ' + attribute + ' '), expected), /rendered discovery search/);
+    }
   }
 });
 

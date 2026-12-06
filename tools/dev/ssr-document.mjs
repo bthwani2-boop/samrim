@@ -44,12 +44,18 @@ function documentTextChildren(node) {
   return node.childNodes ?? [];
 }
 
+// Structural admission is shared by text and form-control evidence. This
+// intentionally excludes CSS layout, computed accessibility and hydration.
+export function isDocumentContent(node) {
+  for (let current = node; current.parentNode; current = current.parentNode) {
+    if (!documentTextChildren(current.parentNode).includes(current)) return false;
+  }
+  return true;
+}
+
 export function bodyText(node) {
   // A caller may select a nested element (for example a recovery link).
-  // Its entire ancestry must admit text, not just its local subtree.
-  for (let current = node; current.parentNode; current = current.parentNode) {
-    if (!documentTextChildren(current.parentNode).includes(current)) return "";
-  }
+  if (!isDocumentContent(node)) return "";
   function collect(current) {
     if (current.nodeName === "#text") return current.value;
     return documentTextChildren(current).map(collect).join(" ");
