@@ -162,6 +162,22 @@ export function isDshOperationId(value: unknown): value is string {
   return typeof value === "string" && value.length >= 8 && value.length <= 128 && !/[^A-Za-z0-9._-]/.test(value);
 }
 
+/** Bounded wire alphabet only; the issuing operation still owns cursor scope. */
+export function isDshOpaqueCursor(value: unknown): value is string {
+  return typeof value === "string" && value.length >= 1 && value.length <= 512 && !/[^A-Za-z0-9_-]/.test(value);
+}
+
+/** Exclusive positive version cursor in the owner's signed bigint domain. */
+export function isDshInt64VersionCursor(value: unknown): value is string {
+  return typeof value === "string" && value.length >= 1 && value.length <= 19 &&
+    value[0] !== "0" && !/[^0-9]/.test(value) && BigInt(value) <= 9223372036854775807n;
+}
+
+/** Version cursors for projections whose wire versions are safe JS integers. */
+export function isDshSafeVersionCursor(value: unknown): value is string {
+  return isDshInt64VersionCursor(value) && BigInt(value) <= BigInt(Number.MAX_SAFE_INTEGER);
+}
+
 /** Validate the DSH advisory tariff envelope without recalculating the owner tariff.
  * Each metre contributes 1..100000000 YER per kilometre; the owner rounds
  * the cumulative fee up once. The zero-distance fee is exactly zero.

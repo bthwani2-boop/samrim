@@ -2,7 +2,7 @@
  * Contract-bound DSH public discovery reads. No Store, price or financial writers.
  * Public wire format: paths/stores.yaml and paths/offers.yaml in the DSH OpenAPI owner.
  */
-import { anonymousOwnerEndpoint, configuredOrigin, consumeOwnerResponse, DshPublicError, fetchOwnerHeaders, isPublicId, readBoundedOwnerJSON, trimOwnerWhitespace } from "./client-core.ts";
+import { anonymousOwnerEndpoint, configuredOrigin, consumeOwnerResponse, DshPublicError, fetchOwnerHeaders, isPublicId, readBoundedOwnerJSON, trimOwnerWhitespace, isDshOpaqueCursor } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { ownerList, ownerRecord } from "./owner-data.ts";
 
@@ -51,7 +51,6 @@ export interface PublicPage<T> {
 type Paging = { cursor?: string; limit?: number; signal?: AbortSignal };
 type SearchPaging = Paging & { query?: string };
 
-const cursorPattern = /^[A-Za-z0-9_-]{1,512}$/;
 const maxSafePriceYer = BigInt(Number.MAX_SAFE_INTEGER);
 const maxPriceYer = 9223372036854775807n;
 
@@ -234,7 +233,7 @@ function readPage<T>(
   // page or refer to revision zero (the owner rejects such cursor tokens).
   const next = page.nextCursor;
   if ((options.cursor !== undefined && (rows.length === 0 || page.revision === 0)) ||
-      (next !== undefined && (typeof next !== "string" || !cursorPattern.test(next) ||
+      (next !== undefined && (!isDshOpaqueCursor(next) ||
         next === options.cursor || rows.length !== limit || page.revision === 0))) {
     throw invalidReceipt();
   }
@@ -254,7 +253,7 @@ function validatePublicPaging(options: Paging): void {
   if (options.limit !== undefined && (!Number.isSafeInteger(options.limit) || options.limit < 1 || options.limit > 50)) {
     throw new DshPublicError(400, "INVALID_LIMIT");
   }
-  if (options.cursor !== undefined && (typeof options.cursor !== "string" || !cursorPattern.test(options.cursor))) {
+  if (options.cursor !== undefined && (!isDshOpaqueCursor(options.cursor))) {
     throw new DshPublicError(400, "INVALID_CURSOR");
   }
 }

@@ -1,5 +1,5 @@
 import { type BrowserIdentitySession, isIdentityActorId } from "@bthwani/identity";
-import { DshPublicError, isAdvisoryDistanceFee, isDateTime, isDshOperationId, isPublicId, trimOwnerWhitespace } from "./client-core.ts";
+import { DshPublicError, isAdvisoryDistanceFee, isDateTime, isDshOperationId, isPublicId, trimOwnerWhitespace, isDshSafeVersionCursor } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { type OperatorStoreRegistrationChange, prepareRegistrationPolicyRead, prepareRegistrationPolicyWrite, type StoreRegistrationRelation } from "./operator-store-registration-policy.ts";
 import { prepareRegistrationPolicyHistory } from "./operator-store-registration-policy-history.ts";
@@ -143,11 +143,8 @@ export async function getCityStoreOperationalPolicy(baseUrl:string,cityID:string
 export async function replaceCityStoreOperationalPolicy(baseUrl:string,cityID:string,bearer:string,change:CityStoreOperationalPolicyChange,signal?:AbortSignal):Promise<CityStoreOperationalPolicyResult>{
   return nativePolicy(baseUrl,bearer,signal,prepareOperationalWrite(cityID,change));
 }
-function validHistoryVersion(value: unknown): value is string {
-  return typeof value === "string" && /^[1-9][0-9]{0,15}$/.test(value) && Number.isSafeInteger(Number(value));
-}
 function operationalHistory(input: unknown, cityId: string, limit: number, beforeVersion?: string): CityStoreOperationalPolicyHistoryPage | undefined {
-  if (!isPublicId(cityId) || !integer(limit, 1, 50) || (beforeVersion !== undefined && !validHistoryVersion(beforeVersion))) return undefined;
+  if (!isPublicId(cityId) || !integer(limit, 1, 50) || (beforeVersion !== undefined && !isDshSafeVersionCursor(beforeVersion))) return undefined;
   const value = ownerRecord(input, ["cityId", "entries"], ["nextBeforeVersion"]);
   const rows = ownerList(value?.entries, limit);
   if (!value || !rows || value.cityId !== cityId) return undefined;
@@ -161,14 +158,14 @@ function operationalHistory(input: unknown, cityId: string, limit: number, befor
     entries.push(entry);
   }
   const next = value.nextBeforeVersion;
-  if (next !== undefined && (entries.length !== limit || !validHistoryVersion(next) || next !== String(previous))) return undefined;
+  if (next !== undefined && (entries.length !== limit || !isDshSafeVersionCursor(next) || next !== String(previous))) return undefined;
   return { cityId, entries, ...(typeof next === "string" ? { nextBeforeVersion: next } : {}) };
 }
 export function isCityStoreOperationalPolicyHistoryPage(input: unknown, cityId: string, limit: number, beforeVersion?: string): input is CityStoreOperationalPolicyHistoryPage {
   return operationalHistory(input,cityId,limit,beforeVersion) !== undefined;
 }
 function prepareOperationalHistory(cityId:string,limit=20,beforeVersion?:string):PolicyRequest<CityStoreOperationalPolicyHistoryPage>{
-  if(!isPublicId(cityId)||!integer(limit,1,50)||(beforeVersion!==undefined&&!validHistoryVersion(beforeVersion)))invalid();
+  if(!isPublicId(cityId)||!integer(limit,1,50)||(beforeVersion!==undefined&&!isDshSafeVersionCursor(beforeVersion)))invalid();
   const operation="listCityStoreOperationalPolicyHistory";
   const params=new URLSearchParams({limit:String(limit)});
   if(beforeVersion)params.set("beforeVersion",beforeVersion);

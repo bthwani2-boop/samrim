@@ -1,5 +1,5 @@
 import { isIdentityActorId, isIdentityCredential } from "@bthwani/identity";
-import { DshPublicError, isDateTime, isPublicId } from "./client-core.ts";
+import { DshPublicError, isDateTime, isPublicId, isDshInt64VersionCursor } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import type { StoreRegistrationRelation } from "./operator-store-registration-policy.ts";
 import { ownerList, ownerRecord } from "./owner-data.ts";
@@ -29,9 +29,6 @@ function validLimit(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 1 && value <= pageLimit;
 }
 
-function validCursor(value: unknown): value is string {
-  return typeof value === "string" && /^[1-9][0-9]{0,18}$/u.test(value) && BigInt(value) <= maxOwnerVersion;
-}
 
 // The immutable command stores the Go-trimmed reason, not the submitted text.
 function validReason(value: unknown): value is string {
@@ -50,7 +47,7 @@ function historyEntry(input: unknown): OperatorStoreRegistrationPolicyHistoryEnt
 }
 function historyPage(input: unknown, cityId: string, relation: StoreRegistrationRelation, limit: number, beforeVersion?: string): OperatorStoreRegistrationPolicyHistoryPage | undefined {
   if (!isPublicId(cityId) || (relation !== "DIRECT" && relation !== "MARKETPLACE") ||
-    !validLimit(limit) || (beforeVersion !== undefined && !validCursor(beforeVersion))) return undefined;
+    !validLimit(limit) || (beforeVersion !== undefined && !isDshInt64VersionCursor(beforeVersion))) return undefined;
   const value = ownerRecord(input, ["cityId", "relation", "entries"], ["nextBeforeVersion"]);
   const rows = ownerList(value?.entries, limit);
   if (!value || !rows || value.cityId !== cityId || value.relation !== relation) return undefined;
@@ -72,7 +69,7 @@ export function isStoreRegistrationPolicyHistoryPage(input: unknown, cityId: str
 export function prepareRegistrationPolicyHistory(cityId: string, relation: StoreRegistrationRelation,
   limit = 20, beforeVersion?: string) {
   if (!isPublicId(cityId) || (relation !== "DIRECT" && relation !== "MARKETPLACE") ||
-      !validLimit(limit) || (beforeVersion !== undefined && !validCursor(beforeVersion))) {
+      !validLimit(limit) || (beforeVersion !== undefined && !isDshInt64VersionCursor(beforeVersion))) {
     throw new DshPublicError(400, "INVALID_STORE_REGISTRATION");
   }
   const operation = "listOperatorStoreRegistrationPolicyHistory" as const;

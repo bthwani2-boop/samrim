@@ -161,7 +161,7 @@ test("Operator audit browser rejects cross-city, denied and abandoned responses"
 test("operational history rejects coercible cursors and non-advancing or nonprivate replies",async t=>{
   let response=privateReply(page);
   const calls=mockDsh(t, auditBound, async()=>response);
-  for(const cursor of [1,["5"],"9007199254740992","5\n"]){
+  for(const cursor of [1,["5"],"9007199254740992","5\n","0","01","1e2","9223372036854775807"]){
     await assert.rejects(readCityPolicyHistory("sanaa",auditBound,cursor),/INVALID_HISTORY_SCOPE/);
   }
   assert.equal(calls.mock.callCount(),0);

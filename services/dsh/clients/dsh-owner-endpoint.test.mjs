@@ -382,3 +382,19 @@ test("named DSH browser destination admits anonymous owner operations without ad
   }
   assert.equal(fetch.mock.callCount(),rows.length);
 });
+
+test("DSH cursor domains are exact, bounded and non-coercing", async () => {
+  const { isDshOpaqueCursor, isDshInt64VersionCursor, isDshSafeVersionCursor } = await import("./index.ts");
+  for (const value of ["a", "A_b-1", "a".repeat(512)]) assert.equal(isDshOpaqueCursor(value), true);
+  for (const value of ["", "a".repeat(513), "a/b", "a=", "a\n", "ع", null, ["a"]]) assert.equal(isDshOpaqueCursor(value), false);
+  for (const [value, safe, int64] of [
+    ["1", true, true], ["9007199254740991", true, true], ["9007199254740992", false, true],
+    ["9223372036854775807", false, true], ["9223372036854775808", false, false],
+    ["0", false, false], ["01", false, false], ["1e2", false, false], ["1\n", false, false],
+    ["+1", false, false], [" 1", false, false], [1, false, false], [null, false, false],
+    [["1"], false, false], ["9".repeat(20), false, false],
+  ]) {
+    assert.equal(isDshSafeVersionCursor(value), safe, String(value));
+    assert.equal(isDshInt64VersionCursor(value), int64, String(value));
+  }
+});

@@ -1,6 +1,6 @@
 import { type BrowserIdentitySession, isIdentityActorId } from "@bthwani/identity";
 /** Private DSH catalog projection. A Merchant role is not a Store grant. */
-import { DshPublicError, isDshOperationId, isPublicId } from "./client-core.ts";
+import { DshPublicError, isDshOperationId, isPublicId, isDshSafeVersionCursor } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { catalogText } from "./operator-catalog-admission.ts";
 import { exactOwnerKeys, ownerList, ownerRecord } from "./owner-data.ts";
@@ -397,10 +397,6 @@ export type MerchantCatalogDraftHistoryPage = Readonly<{
   nextBeforeVersion?: string;
 }>;
 
-function validHistoryVersion(value: unknown): value is string {
-  return typeof value === "string" && /^[1-9][0-9]{0,15}$/.test(value) &&
-    BigInt(value) <= BigInt(Number.MAX_SAFE_INTEGER);
-}
 function validHistoryMoney(value: unknown, positive: boolean): boolean {
   return typeof value === "string" && money.test(value) && BigInt(value) <= 9223372036854775807n &&
     (!positive || value !== "0");
@@ -424,7 +420,7 @@ function parseHistoryEntry(value: unknown): MerchantCatalogDraftHistoryEntry | u
 function validHistoryScope(actorId: string, storeId: string, offerId: string, limit: number, beforeVersion?: string): boolean {
   return isIdentityActorId(actorId) && isPublicId(storeId) &&
     isPublicId(offerId) && Number.isInteger(limit) && limit >= 1 && limit <= 50 &&
-    (beforeVersion === undefined || validHistoryVersion(beforeVersion));
+    (beforeVersion === undefined || isDshSafeVersionCursor(beforeVersion));
 }
 export function parseMerchantCatalogDraftHistory(
   payload: unknown, actorId: string, storeId: string, offerId: string, limit = 20, beforeVersion?: string,
@@ -447,7 +443,7 @@ export function parseMerchantCatalogDraftHistory(
     previous = entry.version;
   }
   if (!Object.hasOwn(v, "nextBeforeVersion")) return { actorId, storeId, offerId, entries };
-  if (!validHistoryVersion(v.nextBeforeVersion) || entries.length !== limit || v.nextBeforeVersion !== String(previous)) {
+  if (!isDshSafeVersionCursor(v.nextBeforeVersion) || entries.length !== limit || v.nextBeforeVersion !== String(previous)) {
     throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
   }
   return { actorId, storeId, offerId, entries, nextBeforeVersion: v.nextBeforeVersion };

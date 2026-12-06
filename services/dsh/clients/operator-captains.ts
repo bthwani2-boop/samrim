@@ -1,6 +1,6 @@
 import { type BrowserIdentitySession, isIdentityActorId } from "@bthwani/identity";
 import { captainStandingVersionValid } from "./captain-standing.ts";
-import { DshPublicError, isDshOperationId } from "./client-core.ts";
+import { DshPublicError, isDshOperationId, isDshOpaqueCursor } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { exactOwnerKeys, ownerList, ownerRecord } from "./owner-data.ts";
 import { createBrowserDshAccess, privateOwnerRequest } from "./private-owner-request.ts";
@@ -30,7 +30,7 @@ export function isCaptainStandingActorId(value: unknown): value is string {
 // The cursor is opaque to application callers. Its owner SDK verifies the
 // canonical DSH encoding and scope, matching Go RawURLEncoding.Strict.
 function captainCursorActor(value: unknown, status: CaptainStandingStatus): string | undefined {
-  if (typeof value !== "string" || !/^[A-Za-z0-9_-]{1,512}$/.test(value)) return undefined;
+  if (!isDshOpaqueCursor(value)) return undefined;
   try {
     const raw = atob(value.replaceAll("-", "+").replaceAll("_", "/"));
     const canonical = btoa(raw).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");

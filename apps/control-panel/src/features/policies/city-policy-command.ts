@@ -1,4 +1,4 @@
-import { type CityStoreOperationalPolicy as CityPolicy, type CityStoreOperationalPolicyChange as CityPolicyChange, type CityStoreOperationalPolicyHistoryPage, isCityStoreOperationalPolicy, isCityStoreOperationalPolicyHistoryPage, isPublicId, matchesCityStoreOperationalPolicyChange, prepareCityStoreOperationalPolicyChange } from "@bthwani/dsh";
+import { type CityStoreOperationalPolicy as CityPolicy, type CityStoreOperationalPolicyChange as CityPolicyChange, type CityStoreOperationalPolicyHistoryPage, isCityStoreOperationalPolicy, isCityStoreOperationalPolicyHistoryPage, isPublicId, matchesCityStoreOperationalPolicyChange, prepareCityStoreOperationalPolicyChange, isDshSafeVersionCursor } from "@bthwani/dsh";
 import type { BrowserIdentitySession } from "@bthwani/identity";
 import { isIdentityActorId } from "@bthwani/identity";
 import { createPendingCommandRecovery } from "../command-recovery/pending-command.ts";
@@ -15,9 +15,6 @@ type CommandResult =
 
 function validScope(city: string, actorId: string): boolean {
   return isPublicId(city) && isIdentityActorId(actorId);
-}
-function validCursor(value: unknown): value is string {
-  return typeof value === "string" && /^[1-9][0-9]{0,15}$/u.test(value) && Number.isSafeInteger(Number(value));
 }
 
 export type PendingCityPolicy = Readonly<{ cityId: string; change: Readonly<CityPolicyChange> }>;
@@ -74,7 +71,7 @@ export async function reconcileCityPolicy(
 export async function readCityPolicyHistory(
   city: string, session: BrowserIdentitySession, beforeVersion?: string, signal?: AbortSignal,
 ): Promise<CityStoreOperationalPolicyHistoryPage> {
-  if (!validScope(city, session.actorId) || (beforeVersion !== undefined && !validCursor(beforeVersion))) {
+  if (!validScope(city, session.actorId) || (beforeVersion !== undefined && !isDshSafeVersionCursor(beforeVersion))) {
     throw new Error("INVALID_HISTORY_SCOPE");
   }
   const lifetime = policyLifetime(signal);

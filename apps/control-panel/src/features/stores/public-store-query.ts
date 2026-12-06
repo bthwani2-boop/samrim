@@ -1,5 +1,5 @@
 /** Operator URL state for DSH public reads. No HTTP relay or owner authority. */
-import { isPublicId, normalizePublicSearch } from "@bthwani/dsh";
+import { isPublicId, normalizePublicSearch, isDshOpaqueCursor } from "@bthwani/dsh";
 import { admitsRouteQuery } from "../route-admission/query.ts";
 
 type QueryParams = Record<string, string | string[] | undefined>;
@@ -21,7 +21,7 @@ export const publicSearchInputTitle = "استخدم ٨٠ حرفًا أو أقل 
 function page(query: unknown, cursor: unknown): SearchPage | null {
   const text = normalizePublicSearch(query === undefined ? "" : query);
   if (text === null || (cursor !== undefined &&
-      (typeof cursor !== "string" || !/^[A-Za-z0-9_-]{1,512}$/.test(cursor)))) return null;
+      !isDshOpaqueCursor(cursor))) return null;
   return { query: text, ...(typeof cursor === "string" ? { cursor } : {}) };
 }
 

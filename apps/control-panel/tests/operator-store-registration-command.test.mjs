@@ -385,8 +385,9 @@ test("Operator policy audit reader refuses bad cursors, mismatched pages and den
       updatedAt: "2026-11-23T00:00:00Z",
     }] });
   });
-  await assert.rejects(readRegistrationHistory("sanaa", "DIRECT", bound, "../2"),
-    /Invalid DSH history scope/);
+  for (const cursor of ["../2", "0", "01", "2\n", "9223372036854775808", "1e2", 2]) {
+    await assert.rejects(readRegistrationHistory("sanaa", "DIRECT", bound, cursor), /Invalid DSH history scope/);
+  }
   assert.equal(fetch.mock.callCount(), 0);
   await assert.rejects(readRegistrationHistory("sanaa", "DIRECT", bound, "2"),
     /OWNER_RESPONSE_INVALID|cursor mismatch/);

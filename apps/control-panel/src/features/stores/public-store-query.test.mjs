@@ -65,7 +65,7 @@ test("bounded cursor is preserved and malformed continuation is refused", () => 
     assert.equal(parsePublicStoreBrowse({ city: "sanaa", cursor }).cursor, cursor);
     assert.equal(parsePublishedOfferQuery({ store: "store-a", cursor }).cursor, cursor);
   }
-  for (const cursor of ["", ".", "a/b", "a=".repeat(2), "x".repeat(513), ["a", "b"]]) {
+  for (const cursor of ["", ".", "a/b", "a=".repeat(2), "x".repeat(513), "a\n", "ع", ["a", "b"]]) {
     assert.equal(parsePublicStoreBrowse({ city: "sanaa", cursor }), null);
     assert.equal(parsePublishedOfferQuery({ store: "store-a", cursor }), null);
     assert.equal(parsePublicStoreDetail("store-a", { city: "sanaa", cursor }), null);

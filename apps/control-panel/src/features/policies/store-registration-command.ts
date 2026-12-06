@@ -1,4 +1,4 @@
-import { isOperatorStoreRegistrationPolicy, isPublicId, isStoreRegistrationPolicyHistoryPage, matchesOperatorStoreRegistrationChange, type OperatorStoreRegistrationChange, type OperatorStoreRegistrationPolicy, type OperatorStoreRegistrationPolicyHistoryPage, prepareOperatorStoreRegistrationChange, type StoreRegistrationRelation } from "@bthwani/dsh";
+import { isOperatorStoreRegistrationPolicy, isPublicId, isStoreRegistrationPolicyHistoryPage, matchesOperatorStoreRegistrationChange, type OperatorStoreRegistrationChange, type OperatorStoreRegistrationPolicy, type OperatorStoreRegistrationPolicyHistoryPage, prepareOperatorStoreRegistrationChange, type StoreRegistrationRelation, isDshInt64VersionCursor } from "@bthwani/dsh";
 import type { BrowserIdentitySession } from "@bthwani/identity";
 import { isIdentityActorId } from "@bthwani/identity";
 import { createPendingCommandRecovery } from "../command-recovery/pending-command.ts";
@@ -33,10 +33,6 @@ function assertScope(cityId: string, relation: StoreRegistrationRelation, actorI
   if (!validLocation(cityId, relation)) throw new Error("Invalid registration policy scope");
   actorBinding(actorId);
 }
-function validCursor(value: unknown): value is string {
-  return typeof value === "string" && /^[1-9][0-9]{0,18}$/u.test(value)
-    && BigInt(value) <= 9223372036854775807n;
-}
 export function parseRegistrationPolicy(
   value: unknown, cityId: string, relation: StoreRegistrationRelation,
 ): OperatorStoreRegistrationPolicy | null {
@@ -64,7 +60,7 @@ export async function readRegistrationOverview(cityId: string, session: BrowserI
 export async function readRegistrationHistory(
   cityId: string, relation: StoreRegistrationRelation, session: BrowserIdentitySession, beforeVersion?: string, signal?: AbortSignal,
 ): Promise<OperatorStoreRegistrationPolicyHistoryPage> {
-  if (beforeVersion !== undefined && !validCursor(beforeVersion)) throw new Error("Invalid DSH history scope");
+  if (beforeVersion !== undefined && !isDshInt64VersionCursor(beforeVersion)) throw new Error("Invalid DSH history scope");
   assertScope(cityId, relation, session.actorId);
   const result = (await policyOwner(session).registrationHistory(cityId, relation, policyLifetime(signal), historyLimit, beforeVersion)).value;
   if (!isStoreRegistrationPolicyHistoryPage(result, cityId, relation, historyLimit, beforeVersion)) {
