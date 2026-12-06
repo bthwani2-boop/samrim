@@ -316,3 +316,50 @@ test("financial authority cannot be extended by a backwards wall clock", async t
     });
   }
 });
+
+test("browser financial expiry actively cancels pending owner requests without retry", async t => {
+  for (const kind of ["read", "command", "grant-issue"]) {
+    await t.test(kind, async t => {
+      const original = setup(t);
+      const start = Date.now();
+      let elapsed = 0;
+      t.mock.method(Date, "now", () => start + elapsed);
+      t.mock.method(performance, "now", () => elapsed);
+      t.mock.timers.enable({ apis: ["setTimeout"] });
+      const session = { ...original, sessionExpiresAt: new Date(start + (kind === "grant-issue" ? 1000 : 60000)).toISOString() };
+      const expiry = new Date(start + 1000).toISOString();
+      let aborted = false, requests = 0, grants = 0;
+      t.mock.method(globalThis, "fetch", async (raw, init) => {
+        const url = String(raw);
+        if (url === identity + "/v1/browser/sessions/current") {
+          const { familyId: id, ...projection } = session;
+          return json({ enabled: true, renewalRequired: false, session: projection, familyId: id });
+        }
+        if (url === identity + "/v1/browser/sessions/owner-grant") {
+          grants++;
+          if (kind === "grant-issue") {
+            elapsed = 1000;
+            t.mock.timers.tick(1000);
+            aborted = init.signal.aborted;
+          }
+          return json({ grant, expiresAt: expiry });
+        }
+        requests++;
+        assert.equal(url, wlt + path + (kind === "command" ? "/decisions" : ""));
+        elapsed = 1000;
+        t.mock.timers.tick(1000);
+        aborted = init.signal.aborted;
+        return json(kind === "command" ? receipt : { storeId, proposal: null });
+      });
+      const owner = createBrowserMerchantAgreement(identity, wlt, session);
+      if (kind === "command") {
+        await assert.rejects(owner.decide(storeId, command, signal(), () => true), { outcome: "UNCONFIRMED" });
+      } else {
+        await assert.rejects(owner.review(storeId, signal()));
+      }
+      assert.equal(aborted, true, "expired authority must actively abort the pending native request");
+      assert.equal(grants, 1);
+      assert.equal(requests, kind === "grant-issue" ? 0 : 1);
+    });
+  }
+});

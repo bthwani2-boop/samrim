@@ -44,7 +44,28 @@ export function createBrowserFinancialAccess(identityOrigin: string, origin: str
     const deadline = new AbortController();
     const cutoff = performance.now() + readBudgetMs;
     const signal = AbortSignal.any([caller, deadline.signal]);
-    const timer = setTimeout(() => deadline.abort(), readBudgetMs);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    // One outer deadline bounds grant issuance, the owner exchange and
+    // settlement. An observed grant can only shorten that original lifetime.
+    // Use Identity's nondecreasing clock, never renew authority via a timer.
+    function narrowDeadline(grantExpiry?: number): void {
+      const now = expiryNow();
+      const sessionRemaining = (expiry ?? -Infinity) - now;
+      const grantRemaining = grantExpiry === undefined ? Infinity : grantExpiry - now;
+      const budgetRemaining = cutoff - performance.now();
+      const remaining = Math.min(sessionRemaining, grantRemaining, budgetRemaining);
+      const reason = remaining === sessionRemaining
+        ? new IdentityClientError(401, "UNAUTHORIZED")
+        : remaining === grantRemaining ? new WltReadError(503) : undefined;
+      clearTimeout(timer);
+      if (remaining <= 0 || !Number.isFinite(remaining)) {
+        deadline.abort(reason);
+        signal.throwIfAborted();
+      } else {
+        timer = setTimeout(() => deadline.abort(reason), Math.ceil(remaining));
+      }
+    }
 
     function current(grantExpiry?: number, observedExpiry?: number): number {
       if (performance.now() >= cutoff) deadline.abort();
@@ -69,8 +90,10 @@ export function createBrowserFinancialAccess(identityOrigin: string, origin: str
       let authorization: Awaited<ReturnType<typeof identity.authorizeOwner>>;
       try {
         admit();
+        narrowDeadline();
         authorization = await identity.authorizeOwner(signal, family, operation);
         admit(authorization.expiresAt);
+        narrowDeadline(authorization.expiresAt);
       } catch (error) {
         if (command) throw command.notSent();
         throw error;
