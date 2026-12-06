@@ -123,8 +123,16 @@ test("native index, native outcomes, safe source admission and isolated current 
       ["tools/security/verify-secrets.mjs", new URL("../security/verify-secrets.mjs", import.meta.url)],
     ]) writeFileSync(join(dir, target), readFileSync(url));
     writeFileSync(join(dir, ".gitignore"), "graphify-out/\n");
-    writeFileSync(join(dir, ".graphifyignore"), "/docs/\n*.test.*\n");
+    writeFileSync(join(dir, ".graphifyignore"), readFileSync(new URL("../../.graphifyignore", import.meta.url)));
     writeFileSync(join(dir, "docs/note.md"), "# Excluded evidence\n");
+    const excludedFixtures = ["cart-recovery-fixture.mjs", "receipt.fixture.ts", "fixture.ts", "cart-test-support.ts", "test-cart.ts", "cart-test.ts", "cart_test.ts", "test.ts", "test/sample.ts", "fixtures/sample.ts", "__fixtures__/sample.ts", "test-support/sample.ts"];
+    for (const file of excludedFixtures) {
+      const path = join(dir, "apps", file);
+      mkdirSync(join(path, ".."), { recursive: true });
+      writeFileSync(path, "export function TestOnlyFixture() { return 1; }\n");
+    }
+    mkdirSync(join(dir, "services/dsh/clients/generated"), { recursive: true });
+    writeFileSync(join(dir, "services/dsh/clients/generated/operations.ts"), "export function RuntimeOperationMetadata() { return 1; }\n");
     const oldSource = "package fixture\nfunc OldFixture() int { return 1 }\n";
     const newSource = "package fixture\nfunc NewFixture() int { return 1 }\n";
     const fixed = new Date("2026-01-01T00:00:00Z");
@@ -146,7 +154,11 @@ test("native index, native outcomes, safe source admission and isolated current 
     assert.throws(() => diagnosticOutputFor(dir, dir), /outside the checkout/);
     unchangedSkill();
     const initial = readFileSync(graph);
-    assert.ok(JSON.parse(initial).nodes.some(node => node.label === "OldFixture()"));
+    const initialNodes = JSON.parse(initial).nodes;
+    assert.ok(initialNodes.some(node => node.label === "OldFixture()"));
+    const corpus = new Set(initialNodes.map(node => node.source_file?.replaceAll("\\", "/")));
+    for (const file of excludedFixtures) assert.ok(!corpus.has("apps/" + file), "test-only source leaked into architecture corpus: " + file);
+    assert.ok(corpus.has("services/dsh/clients/generated/operations.ts"), "runtime-consumed generated contract metadata must remain in the corpus");
     for (const [args, code] of [
       [["explain", "OldFixture"], 0],
       [["explain", "nativeAmbiguous"], 3],
