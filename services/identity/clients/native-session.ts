@@ -4,7 +4,7 @@ import { createNativeCredentialStorage, type NativeCredentialSnapshot, type Nati
 import { establishPersistentIdentitySession, readPersistentIdentityRole, revokePersistentIdentitySession } from "./persistent-sessions.ts";
 import { issueCustomerPhoneChallenge, verifyCustomerPhoneChallenge } from "./phone-challenge.ts";
 import { verifyMerchantAdmission } from "./role-admission.ts";
-import { confirmIdentityRevocation, isIdentitySessionContextChanged, isIdentitySessionDenied, readVerifiedIdentitySession, revokeVerifiedIdentitySession } from "./sessions.ts";
+import { confirmIdentityRevocation, isIdentitySessionDenied, readVerifiedIdentitySession, revokeVerifiedIdentitySession } from "./sessions.ts";
 import { createIdentityExpiryClock, exactKeys, IdentityClientError, sessionExpiryMilliseconds as identitySessionExpiryMilliseconds, isIdentityActorId, isIdentityCredential } from "./transport.ts";
 import type { VerifiedIdentitySession } from "./types.ts";
 
@@ -121,39 +121,7 @@ export function createNativeIdentitySession(store: NativeIdentityStore, rawOrigi
   async function recover(signal: AbortSignal, expected?: Snapshot) {
     const saved = expected ? await requireSnapshot(expected, signal) : await snapshot();
     if (!saved.pending) return;
-    signal.throwIfAborted();
-    const { access, refresh, binding } = saved;
-    let active = false;
-    if (access) {
-      try {
-        const verified = await readVerifiedIdentitySession(owner(), access, signal);
-        if (verified.role !== role || verified.actorId !== binding?.actorId) throw stale();
-        active = true;
-      } catch (error) {
-        if (!isIdentitySessionDenied(error)) throw error;
-      }
-    }
-    // Every installed recovery marker uses the same scoped retirement.
-    // Only newly received, uninstalled receipts use unbound compensation.
-    await requireSnapshot(saved, signal);
-    let familyEnded = false;
-    if (refresh && binding) {
-      try {
-        await revokePersistentIdentitySession(owner(), refresh, signal, { actorId: binding.actorId, role });
-        familyEnded = true;
-      } catch (cause) {
-        if (isIdentitySessionContextChanged(cause)) {
-          throw changed();
-        }
-        if (!isIdentitySessionDenied(cause)) throw cause;
-      }
-    }
-    if (!familyEnded && active && access) {
-      await requireSnapshot(saved, signal);
-      await confirmIdentityRevocation(() => revokeVerifiedIdentitySession(owner(), access, signal));
-    }
-    await requireSnapshot(saved, signal);
-    await credentials.clear(saved.stored);
+    await credentials.retire(owner(), saved.stored, saved.binding?.actorId ?? null, { kind: "installed" }, signal);
   }
   async function readCurrent(signal: AbortSignal): Promise<Current | null> {
     signal.throwIfAborted();

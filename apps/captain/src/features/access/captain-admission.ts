@@ -1,7 +1,7 @@
 import type * as DshSdk from "@bthwani/dsh";
 import { type CaptainStanding, CaptainStandingError } from "@bthwani/dsh";
 import type * as IdentitySdk from "@bthwani/identity";
-import { confirmIdentityRevocation, createIdentityExpiryClock, createNativeCredentialStorage, createNativeIdentitySettlement, IdentityClientError, isIdentityActorId, isIdentitySessionContextLost, isIdentitySessionDenied, type NativeCredentialSnapshot, parseNativeIdentityBinding, sameNativeCredentialSnapshot } from "@bthwani/identity";
+import { createIdentityExpiryClock, createNativeCredentialStorage, createNativeIdentitySettlement, IdentityClientError, isIdentityActorId, isIdentitySessionDenied, type NativeCredentialSnapshot, parseNativeIdentityBinding, sameNativeCredentialSnapshot } from "@bthwani/identity";
 import type { CaptainAdmissionState, CaptainVerifiedResult } from "./admission-contract.ts";
 
 type Binding = Readonly<{
@@ -94,48 +94,10 @@ export function createCaptainAdmission(binding: Binding) {
     return storage.run(async () => guest(true, standingReady, await hasLocalCredentials()));
   }
 
-  // One retirement foundation owns all installed credential removal.
-  // A bound request has no authority over an unverified refresh family;
-  // explicit installed recovery and issued-receipt cleanup are distinct.
-  async function retireInstalled(saved: InstalledCredentials, scope: Retirement, signal: AbortSignal): Promise<void> {
-    if (!saved.marker || !sameInstalled(saved, await installed())) throw unknown();
-    checkActive(signal);
-    const actor = actorOf(saved);
-    if (scope.kind === "bound" && actor && actor !== scope.actorId) throw contextChanged();
-    if (scope.kind === "installed" && actor && saved.bearer) {
-      const current = await readVerifiedIdentitySession(identityOrigin, saved.bearer, signal)
-        .catch(error => { if (isIdentitySessionDenied(error)) return null; throw error; });
-      if (current && (current.actorId !== actor || current.role !== "captain")) throw contextChanged();
-    }
-    if (!sameInstalled(saved, await installed())) throw unknown();
-    checkActive(signal);
-    const received = scope.kind === "installed" ? scope.receivedRefresh : null;
-    if (received && saved.refresh && received !== saved.refresh) throw stale();
-    const refresh = saved.refresh ?? received;
-    if (refresh) {
-      if (scope.kind === "bound") {
-        try {
-          await revokePersistentIdentitySession(identityOrigin, refresh, signal, { actorId: scope.actorId, role: "captain" });
-        } catch (error) {
-          // A missing/revoked refresh does not prove its actor. A mismatch
-          // or unverified family cannot admit further deletion or fallback.
-          if (isIdentitySessionContextLost(error)) throw contextChanged();
-          throw error;
-        }
-      } else {
-        await confirmIdentityRevocation(() => revokePersistentIdentitySession(identityOrigin, refresh, signal,
-          actor ? { actorId: actor, role: "captain" } : undefined));
-      }
-    }
-    if (!sameInstalled(saved, await installed())) throw unknown();
-    checkActive(signal);
-    const bearer = saved.bearer;
-    if (bearer && (scope.kind === "bound" || saved.marker !== "owner-denied")) {
-      await confirmIdentityRevocation(() => revokeVerifiedIdentitySession(identityOrigin, bearer, signal));
-    }
-    if (!sameInstalled(saved, await installed())) throw unknown();
-    checkActive(signal);
-    await credentials.clear(saved);
+  // Entry chooses the admitted retirement scope; Identity owns the
+  // actual owner revocation and durable deletion sequence.
+  function retireInstalled(saved: InstalledCredentials, scope: Retirement, signal: AbortSignal): Promise<void> {
+    return credentials.retire(identityOrigin, saved, actorOf(saved), scope, signal, identity);
   }
 
   // Cleanup must remain bounded even when the original UI request is cancelled.

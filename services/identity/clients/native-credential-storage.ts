@@ -1,5 +1,5 @@
-import { readPersistentIdentityRole } from "./persistent-sessions.ts";
-import { isIdentitySessionDenied } from "./sessions.ts";
+import { readPersistentIdentityRole, revokePersistentIdentitySession } from "./persistent-sessions.ts";
+import { confirmIdentityRevocation, isIdentitySessionContextChanged, isIdentitySessionContextLost, isIdentitySessionDenied, readVerifiedIdentitySession, revokeVerifiedIdentitySession } from "./sessions.ts";
 import { IdentityClientError, isIdentityActorId, sessionExpiryMilliseconds } from "./transport.ts";
 
 export type NativeIdentityStore = Readonly<{
@@ -133,5 +133,67 @@ export function createNativeCredentialStorage(store: NativeIdentityStore, role: 
       });
     }
   }
-  return { read, change, clear, release, renew };
+  // Installed retirement owns the sequence of owner verification, family
+  // revocation, any independently necessary bearer revocation and deletion.
+  // Captain's legacy unbound pair and explicit recovery retain their
+  // contracted semantics; Customer/Merchant use the bound persistent pair.
+  async function retire(origin: string, saved: NativeCredentialSnapshot, actor: string | null,
+    scope: Readonly<{ kind: "bound"; actorId: string } | { kind: "installed"; receivedRefresh?: string | null }>,
+    signal: AbortSignal,
+    owner = { readVerifiedIdentitySession, revokePersistentIdentitySession, revokeVerifiedIdentitySession },
+  ): Promise<void> {
+    const stale = () => new IdentityClientError(0, "OWNER_RESPONSE_STALE");
+    const changed = () => new IdentityClientError(409, role === "captain" ? "CAPTAIN_CONTEXT_CHANGED" :
+      role === "customer" ? "CUSTOMER_CONTEXT_CHANGED" : "MERCHANT_CONTEXT_CHANGED");
+    async function guard() {
+      if (!saved.marker || !sameNativeCredentialSnapshot(saved, await read())) throw role === "captain" ? unknown() : stale();
+      if (signal.aborted && role === "captain") throw unknown();
+      signal.throwIfAborted();
+    }
+    await guard();
+    if ((actor !== null && !isIdentityActorId(actor)) ||
+        (scope.kind === "bound" && (!isIdentityActorId(scope.actorId) || (actor !== null && actor !== scope.actorId)))) throw changed();
+    if (role !== "captain" && (scope.kind !== "installed" || ((saved.bearer || saved.refresh) && actor === null))) throw stale();
+
+    let active = false;
+    // The bound Captain entry has just checked its bearer before admitting
+    // the exact quarantine marker. All installed bound pairs revalidate here.
+    if (saved.bearer && (role !== "captain" || (scope.kind === "installed" && actor !== null))) {
+      try {
+        const current = await owner.readVerifiedIdentitySession(origin, saved.bearer, signal);
+        if (current.role !== role || current.actorId !== actor) throw role === "captain" ? changed() : stale();
+        active = true;
+      } catch (error) {
+        if (!isIdentitySessionDenied(error)) throw error;
+      }
+    }
+    await guard();
+    const received = scope.kind === "installed" ? scope.receivedRefresh : null;
+    if (received && saved.refresh && received !== saved.refresh) throw stale();
+    const refresh = saved.refresh ?? received;
+    let familyEnded = false;
+    if (refresh) {
+      const expectedActor = scope.kind === "bound" ? scope.actorId : actor;
+      try {
+        await owner.revokePersistentIdentitySession(origin, refresh, signal,
+          expectedActor === null ? undefined : { actorId: expectedActor, role });
+        familyEnded = true;
+      } catch (error) {
+        if ((role === "captain" && scope.kind === "bound" && isIdentitySessionContextLost(error)) ||
+            (role !== "captain" && isIdentitySessionContextChanged(error))) throw changed();
+        if (!isIdentitySessionDenied(error)) throw error;
+      }
+    }
+    const revokeAccess = role === "captain"
+      ? scope.kind === "bound" || saved.marker !== "owner-denied"
+      : !familyEnded && active;
+    const bearer = saved.bearer;
+    if (bearer && revokeAccess) {
+      await guard();
+      await confirmIdentityRevocation(() => owner.revokeVerifiedIdentitySession(origin, bearer, signal));
+    }
+    await guard();
+    await clear(saved);
+  }
+  return { read, change, clear, release, renew, retire };
 }
