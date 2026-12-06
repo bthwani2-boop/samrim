@@ -351,69 +351,112 @@ func TestCustomerCommandFullWireDomains(t *testing.T) {
 	}
 }
 
+// Count both authority paths: a rejection is not proven merely by a 400
+// if the request has already consulted Identity or attempted owner work.
+type targetAdmissionIdentity struct {
+	nativeCalls, grantCalls int
+	operation               string
+}
+
+func (owner *targetAdmissionIdentity) ResolveCurrentSession(context.Context, string) (identityaccess.VerifiedActor, error) {
+	owner.nativeCalls++
+	return identityaccess.VerifiedActor{}, identityaccess.ErrIdentityUnavailable
+}
+func (owner *targetAdmissionIdentity) ResolveBrowserOwnerGrant(_ context.Context, _, operation string) (identityaccess.VerifiedActor, error) {
+	owner.grantCalls++
+	owner.operation = operation
+	return identityaccess.VerifiedActor{}, identityaccess.ErrIdentityUnavailable
+}
+
 func TestCustomerRoutesRejectNoncanonicalTargetsBeforeIdentity(t *testing.T) {
 	const address = "/v1/addresses/addr-00000000000000000000000000000001"
 	const cart = "/v1/carts/store-a"
 	const favorite = "/v1/customers/me/favorite-stores/store-a"
 	const intent = cart + "/checkout-intents/intent-test-01"
 	const composition = "/v1/customers/me/multi-store-checkouts/compose-op-0001"
-	routes := []struct{ method, target, body string }{
-		{"GET", "/v1/carts", ""},
-		{"GET", cart, ""},
-		{"PUT", cart, `{"operationId":"cart-op-0001","expectedVersion":0,"lines":[]}`},
-		{"GET", cart + "/merchandise-estimate?expectedVersion=1", ""},
-		{"GET", cart + "/serviceability?addressId=addr-00000000000000000000000000000001", ""},
-		{"POST", cart + "/checkout-review", intentSelection},
-		{"GET", cart + "/checkout-intents", ""},
-		{"GET", intent, ""},
-		{"POST", intent, intentSelection},
-		{"GET", composition, ""},
-		{"POST", composition, `{"children":[{"storeId":"store-a","operationId":"checkout-op-0001"},{"storeId":"store-b","operationId":"checkout-op-0002"}]}`},
-		{"GET", "/v1/customers/me/favorite-stores", ""},
-		{"GET", favorite, ""},
-		{"PUT", favorite, `{"favorite":false}`},
-		{"GET", "/v1/addresses", ""},
-		{"GET", address, ""},
-		{"PUT", address, `{"cityId":"sanaa","label":"Home","details":"Street","latitude":15.3,"longitude":44.2,"expectedVersion":0}`},
+	routes := []struct{ method, target, body, operation string }{
+		{"GET", "/v1/carts", "", "listCurrentCustomerCarts"},
+		{"GET", cart, "", "getCurrentCustomerCart"},
+		{"PUT", cart, `{"operationId":"cart-op-0001","expectedVersion":0,"lines":[]}`, "replaceCurrentCustomerCart"},
+		{"GET", cart + "/merchandise-estimate?expectedVersion=1", "", "estimateCurrentCustomerCartMerchandise"},
+		{"GET", cart + "/serviceability?addressId=addr-00000000000000000000000000000001", "", "evaluateCurrentCustomerDeliveryAddress"},
+		{"POST", cart + "/checkout-review", intentSelection, "reviewCurrentCustomerCheckout"},
+		{"GET", cart + "/checkout-intents", "", "listCurrentCustomerCheckoutIntents"},
+		{"GET", intent, "", "readCurrentCustomerCheckoutIntent"},
+		{"POST", intent, intentSelection, "recordCurrentCustomerCheckoutIntent"},
+		{"GET", composition, "", "readCurrentCustomerCheckoutComposition"},
+		{"POST", composition, `{"children":[{"storeId":"store-a","operationId":"checkout-op-0001"},{"storeId":"store-b","operationId":"checkout-op-0002"}]}`, "recordCurrentCustomerCheckoutComposition"},
+		{"GET", "/v1/customers/me/favorite-stores", "", "listCurrentCustomerFavoriteStores"},
+		{"GET", favorite, "", "getCurrentCustomerFavoriteStore"},
+		{"PUT", favorite, `{"favorite":false}`, "setCurrentCustomerFavoriteStore"},
+		{"GET", "/v1/addresses", "", "listCurrentCustomerAddresses"},
+		{"GET", address, "", "getCurrentCustomerAddress"},
+		{"PUT", address, `{"cityId":"sanaa","label":"Home","details":"Street","latitude":15.3,"longitude":44.2,"expectedVersion":0}`, "saveCurrentCustomerAddress"},
 	}
+
 	for _, route := range routes {
 		t.Run(route.method+" "+route.target, func(t *testing.T) {
-			for _, credential := range []string{strings.Repeat("A", 43), strings.Repeat("A", 91)} {
-				for _, alias := range []string{strings.Replace(route.target, "/v1/", "/%761/", 1)} {
-					owner := &browserIntentResolver{}
+			targetPath := strings.SplitN(route.target, "?", 2)[0]
+			aliases := []string{strings.Replace(route.target, "/v1/", "/%761/", 1), targetPath + "?", targetPath + "?actorId=foreign"}
+			for _, credential := range []struct {
+				name, token   string
+				native, grant int
+			}{
+				{"native", strings.Repeat("A", 43), 1, 0},
+				{"grant", strings.Repeat("A", 91), 0, 1},
+			} {
+				t.Run(credential.name, func(t *testing.T) {
+					owner := &targetAdmissionIdentity{}
 					h, err := mountCustomerRoutes(http.NewServeMux(), &sql.DB{}, "dsh_test_commands", owner)
 					if err != nil {
 						t.Fatal(err)
 					}
-					r := httptest.NewRequest(route.method, alias, strings.NewReader(route.body))
-					r.Header.Set("Authorization", "Bearer "+credential)
-					if route.body != "" {
-						r.Header.Set("Content-Type", "application/json")
+					run := func(target string) *httptest.ResponseRecorder {
+						r := httptest.NewRequest(route.method, target, strings.NewReader(route.body))
+						r.Header.Set("Authorization", "Bearer "+credential.token)
+						if route.body != "" {
+							r.Header.Set("Content-Type", "application/json")
+						}
+						w := httptest.NewRecorder()
+						h.ServeHTTP(w, r)
+						return w
 					}
-					w := httptest.NewRecorder()
-					h.ServeHTTP(w, r)
-					if w.Code != http.StatusBadRequest || owner.operation != "" || w.Body.String() != "{\"error\":\"INVALID_REQUEST\"}\n" {
-						t.Errorf("noncanonical target %s: status=%d operation=%q body=%s", alias, w.Code, owner.operation, w.Body.String())
+					for _, alias := range aliases {
+						w := run(alias)
+						if w.Code != http.StatusBadRequest || owner.nativeCalls != 0 || owner.grantCalls != 0 || w.Body.String() != "{\"error\":\"INVALID_REQUEST\"}\n" {
+							t.Errorf("noncanonical target %s: status=%d native=%d grant=%d body=%s", alias, w.Code, owner.nativeCalls, owner.grantCalls, w.Body.String())
+						}
 					}
-				}
+					// Positive control: a canonical request reaches exactly the
+					// appropriate authority, without contacting a real database.
+					w := run(route.target)
+					wantOperation := ""
+					if credential.grant == 1 {
+						wantOperation = route.operation
+					}
+					if w.Code != http.StatusServiceUnavailable || owner.nativeCalls != credential.native || owner.grantCalls != credential.grant || owner.operation != wantOperation {
+						t.Errorf("canonical route: status=%d native=%d grant=%d operation=%q want=%q", w.Code, owner.nativeCalls, owner.grantCalls, owner.operation, wantOperation)
+					}
+				})
 			}
 			if route.method == http.MethodGet {
 				allowed := "GET"
 				for _, other := range routes {
-					if strings.SplitN(other.target, "?", 2)[0] == strings.SplitN(route.target, "?", 2)[0] && other.method != "GET" {
+					if strings.SplitN(other.target, "?", 2)[0] == targetPath && other.method != "GET" {
 						allowed += ", " + other.method
 					}
 				}
-				owner := &browserIntentResolver{}
+				owner := &targetAdmissionIdentity{}
 				h, err := mountCustomerRoutes(http.NewServeMux(), &sql.DB{}, "dsh_test_commands", owner)
 				if err != nil {
 					t.Fatal(err)
 				}
 				r := httptest.NewRequest(http.MethodHead, route.target, nil)
+				r.Header.Set("Authorization", "Bearer "+strings.Repeat("A", 91))
 				w := httptest.NewRecorder()
 				h.ServeHTTP(w, r)
-				if w.Code != http.StatusMethodNotAllowed || w.Header().Get("Allow") != allowed {
-					t.Errorf("implicit HEAD: status=%d Allow=%q", w.Code, w.Header().Get("Allow"))
+				if w.Code != http.StatusMethodNotAllowed || w.Header().Get("Allow") != allowed || owner.nativeCalls != 0 || owner.grantCalls != 0 {
+					t.Errorf("implicit HEAD: status=%d Allow=%q native=%d grant=%d", w.Code, w.Header().Get("Allow"), owner.nativeCalls, owner.grantCalls)
 				}
 			}
 		})
