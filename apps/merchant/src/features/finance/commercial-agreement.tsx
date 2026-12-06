@@ -1,13 +1,13 @@
 import { isPublicId } from "@bthwani/dsh";
 import { identitySessionExpiryMilliseconds } from "@bthwani/identity";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
-import { type CommercialAgreementReview, readOwnedMerchantCommercialAgreementReview, WltReadError } from "@bthwani/wlt";
+import { type CommercialAgreementReview, createBrowserMerchantAgreement, readOwnedMerchantCommercialAgreementReview, WltReadError } from "@bthwani/wlt";
 import { useLayoutEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { Platform, Pressable, Text, TextInput, View } from "react-native";
 import MerchantCapabilityScreen from "../../components/merchant-capability-screen";
 import { withNativeMerchantSession } from "../access/admission-transport";
-import type { MerchantSession, MerchantWorkspaceAccess } from "../access/entry-access";
-import { directMerchantAgreement } from "../access/merchant-owner-web.ts";
+import { merchantBrowserOrigins } from "../access/browser-owner-configuration.ts";
+import { type MerchantSession, type MerchantWorkspaceAccess, requireMerchantBrowserSession } from "../access/entry-access";
 import { merchantNativeWltOrigin } from "../access/owner-configuration";
 import { createCommercialAgreementController } from "./commercial-agreement-controller";
 import { submitMerchantAgreementDecision } from "./commercial-agreement-decision";
@@ -19,7 +19,11 @@ async function readMerchantCommercialAgreement(actorId: string, storeId: string,
     ? identitySessionExpiryMilliseconds(session.sessionExpiresAt) : null;
   if (expiresAt === null || expiresAt <= Date.now()) throw new WltReadError(401);
   signal.throwIfAborted();
-  if (Platform.OS === "web") return directMerchantAgreement(actorId, session).review(storeId, signal);
+  if (Platform.OS === "web") {
+    const { identity, wlt, surfaceAdmitted } = merchantBrowserOrigins();
+    if (!surfaceAdmitted) throw new WltReadError(401);
+    return createBrowserMerchantAgreement(identity, wlt, requireMerchantBrowserSession(actorId, session, () => new WltReadError(401))).review(storeId, signal);
+  }
   const origin = merchantNativeWltOrigin;
   if (!origin) throw new WltReadError(503);
   const value = await withNativeMerchantSession(signal, bearer =>

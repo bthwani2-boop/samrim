@@ -1,4 +1,5 @@
 import {
+  createBrowserMerchantCatalogImport,
   type MerchantCatalogImportChange,
   type MerchantCatalogImportResult,
   merchantCatalogImport,
@@ -6,8 +7,8 @@ import {
 } from "@bthwani/dsh";
 import { Platform } from "react-native";
 import { withNativeMerchantSession } from "../access/admission-transport";
-import type { MerchantSession } from "../access/entry-access";
-import { directMerchantCatalog } from "../access/merchant-owner-web.ts";
+import { merchantBrowserOrigins } from "../access/browser-owner-configuration.ts";
+import { type MerchantSession, requireMerchantBrowserSession } from "../access/entry-access";
 
 type ImportMethod = "GET" | "PUT" | "PATCH";
 
@@ -27,5 +28,6 @@ export async function requestCatalogImport(
       merchantCatalogImport(origin, actorId, storeId, runId, bearer, method, signal, prepared.change, offset),
     actorId, method !== "GET");
   }
-  return (await directMerchantCatalog(actorId,session).importRun(storeId,runId,method,signal,prepared.change,offset)).value;
+  const { identity, dsh } = merchantBrowserOrigins();
+  return (await createBrowserMerchantCatalogImport(identity, dsh, requireMerchantBrowserSession(actorId, session))(storeId,runId,method,signal,prepared.change,offset)).value;
 }

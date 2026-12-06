@@ -1,12 +1,16 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { directMerchantAgreement, directMerchantEmployees, readBrowserAdmission, readBrowserMerchantPublicLink, readBrowserStanding } from "./merchant-owner-web.ts";
+import { createBrowserEmployees } from "@bthwani/dsh";
+import { createBrowserMerchantAgreement, WltReadError } from "@bthwani/wlt";
+import { readBrowserMerchantPublicLink } from "../stores/merchant-public-link-proof.ts";
+import { requireMerchantBrowserSession } from "./entry-access.ts";
+import { readBrowserAdmission, readBrowserStanding } from "./merchant-browser-admission.ts";
 
 test("Merchant direct employee SDK rejects foreign or absent session before dispatch", async t=>{
   t.mock.method(globalThis,"fetch",async()=>assert.fail("unadmitted dispatch"));
   const session={actorId:"merchant-a",role:"merchant",familyId:"11111111-1111-4111-a111-111111111111",sessionExpiresAt:new Date(Date.now()+60000).toISOString()};
   for(const invalid of [undefined,{...session,familyId:undefined},{...session,role:"customer"},{...session,actorId:"merchant-b"}]){
-    assert.throws(()=>directMerchantEmployees("merchant-a","store-a",invalid),{status:401});
+    assert.throws(()=>createBrowserEmployees("http://identity.bthwani.localhost:3211","http://dsh.bthwani.localhost:3212",requireMerchantBrowserSession("merchant-a",invalid),{kind:"merchant",storeId:"store-a"}),{status:401});
   }
 });
 
@@ -50,7 +54,7 @@ test("direct Merchant financial read and write use the admitted Identity family 
   const admission = await readBrowserAdmission(signal());
   assert.deepEqual(admission.session,{...session,familyId:family});
   assert.deepEqual(await readBrowserStanding(actorId,signal(),admission.session),stores);
-  const owner = directMerchantAgreement(actorId,admission.session);
+  const owner = createBrowserMerchantAgreement(identity,wlt,requireMerchantBrowserSession(actorId,admission.session,()=>new WltReadError(401)));
   const readback = await owner.review(storeId,signal());
   assert.deepEqual(readback.value,{storeId,proposal:null});
   assert.equal(readback.expiresAt,Date.parse(admission.session.sessionExpiresAt));
@@ -66,7 +70,7 @@ test("direct Merchant financial read and write use the admitted Identity family 
   assert.deepEqual(writes, Array.from({ length: 4 }, () => command));
   assert.deepEqual(operations.slice(0,2),["listCurrentMerchantStores","getOwnedMerchantCommercialAgreementReview"]);
   assert.ok(operations.slice(2).every(op=>op==="recordIsolatedMerchantAgreementDecision"));
-  assert.throws(()=>directMerchantAgreement(actorId,session),{status:401});
+  assert.throws(()=>createBrowserMerchantAgreement(identity,wlt,requireMerchantBrowserSession(actorId,session,()=>new WltReadError(401))),{status:401});
 });
 
 test("public sharing uses the exact configured browser DSH for anonymous and owner proof", async t => {
@@ -116,4 +120,16 @@ test("public sharing uses the exact configured browser DSH for anonymous and own
   assert.equal(calls.length,initial+1);
   withdrawn=false; foreign=true;
   await assert.rejects(readBrowserMerchantPublicLink(target,signal(),session));
+});
+
+test("Merchant feature consumers call the original SDK, not a combined application owner facade", async () => {
+  const { readFile, access } = await import("node:fs/promises");
+  await assert.rejects(access(new URL("./merchant-owner-web.ts", import.meta.url)), { code: "ENOENT" });
+  const consumers = {"../catalog/catalog-transport.ts":"createBrowserMerchantCatalog","../catalog/catalog-import-transport.ts":"createBrowserMerchantCatalogImport","../employees/employee-transport.ts":"createBrowserEmployees","../stores/store-profile-transport.ts":"createBrowserMerchantStoreProfile","../stores/store-availability-transport.ts":"createBrowserStoreAvailability","../onboarding/store-registration-transport.ts":"createBrowserMerchantRegistration","../finance/commercial-agreement.tsx":"createBrowserMerchantAgreement","../finance/commercial-agreement-decision.ts":"createBrowserMerchantAgreement"};
+  for (const [file,sdk] of Object.entries(consumers)) {
+    const source = await readFile(new URL(file,import.meta.url),"utf8");
+    assert.ok(source.includes(sdk+"("),file);
+    assert.doesNotMatch(source,/merchant-owner-web|directMerchant(?:Agreement|Catalog|StoreProfile|Availability|Registration|Employees)/,file);
+    assert.match(source,/requireMerchantBrowserSession\(/,file);
+  }
 });

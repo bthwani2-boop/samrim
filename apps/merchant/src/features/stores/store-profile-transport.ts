@@ -1,9 +1,10 @@
-import { changeMerchantStoreProfile, DshPublicError, getMerchantStoreProfile, isPublicId, type MerchantStoreProfile, type MerchantStoreProfileChange, type MerchantStoreProfileResult, prepareMerchantStoreProfileChange } from "@bthwani/dsh";
+import { changeMerchantStoreProfile, createBrowserMerchantStoreProfile, DshPublicError, getMerchantStoreProfile, isPublicId, type MerchantStoreProfile, type MerchantStoreProfileChange, type MerchantStoreProfileResult, prepareMerchantStoreProfileChange } from "@bthwani/dsh";
+import { isIdentityActorId } from "@bthwani/identity";
 import { Platform } from "react-native";
 import { withNativeMerchantSession } from "../access/admission-transport";
-import type { MerchantSession } from "../access/entry-access.ts";
-import { directMerchantStoreProfile, readBrowserMerchantPublicLink, readBrowserStoreProfile } from "../access/merchant-owner-web.ts";
-import { type MerchantPublicLinkTarget, verifyMerchantPublicLink } from "./merchant-public-link-proof.ts";
+import { merchantBrowserOrigins } from "../access/browser-owner-configuration.ts";
+import { type MerchantSession, requireMerchantBrowserSession } from "../access/entry-access.ts";
+import { type MerchantPublicLinkTarget, readBrowserMerchantPublicLink, verifyMerchantPublicLink } from "./merchant-public-link-proof.ts";
 
 function requireScope(storeId: string, actorId: string) {
   if (!isPublicId(storeId) || !actorId) throw new DshPublicError(400, "INVALID_STORE_PROFILE");
@@ -18,7 +19,9 @@ export async function readStoreProfile(
     return withNativeMerchantSession(signal, (bearer, origin) =>
       getMerchantStoreProfile(origin, storeId, actorId, bearer, signal), actorId);
   }
-  return readBrowserStoreProfile(storeId, actorId, signal, session);
+  if (!isIdentityActorId(actorId)) throw new DshPublicError(400, "INVALID_STORE_PROFILE");
+  const { identity, dsh } = merchantBrowserOrigins();
+  return (await createBrowserMerchantStoreProfile(identity, dsh, requireMerchantBrowserSession(actorId, session)).read(storeId, signal)).value;
 }
 
 export async function readMerchantPublicLink(
@@ -42,5 +45,6 @@ export async function saveStoreProfile(
     return withNativeMerchantSession(signal, (bearer, origin) =>
       changeMerchantStoreProfile(origin, storeId, actorId, bearer, command, signal), actorId, true);
   }
-  return (await directMerchantStoreProfile(actorId, session).save(storeId, command, signal)).value;
+  const { identity, dsh } = merchantBrowserOrigins();
+  return (await createBrowserMerchantStoreProfile(identity, dsh, requireMerchantBrowserSession(actorId, session)).save(storeId, command, signal)).value;
 }

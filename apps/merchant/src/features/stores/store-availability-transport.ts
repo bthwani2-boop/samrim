@@ -1,9 +1,9 @@
-import { DshPublicError, getStoreOperationalAvailability, isPublicId, prepareStoreOperationalChange, type StoreOperationalAvailability, type StoreOperationalChange, updateStoreOperationalAvailability } from "@bthwani/dsh";
+import { createBrowserStoreAvailability, DshPublicError, getStoreOperationalAvailability, isPublicId, prepareStoreOperationalChange, type StoreOperationalAvailability, type StoreOperationalChange, updateStoreOperationalAvailability } from "@bthwani/dsh";
 import { isIdentityActorId } from "@bthwani/identity";
 import { Platform } from "react-native";
 import { withNativeMerchantSession } from "../access/admission-transport";
-import type { MerchantSession } from "../access/entry-access";
-import { directMerchantAvailability } from "../access/merchant-owner-web.ts";
+import { merchantBrowserOrigins } from "../access/browser-owner-configuration.ts";
+import { type MerchantSession, requireMerchantBrowserSession } from "../access/entry-access";
 
 function requireScope(storeId: string, actorId: string) {
   if (!isPublicId(storeId)) throw new DshPublicError(400, "STORE_ID_INVALID");
@@ -17,7 +17,8 @@ export async function readMerchantAvailability(storeId: string, signal: AbortSig
     return withNativeMerchantSession(signal, (bearer, origin) =>
       getStoreOperationalAvailability(origin, storeId, bearer, signal), actorId);
   }
-  return (await directMerchantAvailability(actorId, session).read(storeId, signal)).value;
+  const { identity, dsh } = merchantBrowserOrigins();
+  return (await createBrowserStoreAvailability(identity, dsh, requireMerchantBrowserSession(actorId, session)).read(storeId, signal)).value;
 }
 
 export async function saveMerchantAvailability(
@@ -31,5 +32,6 @@ export async function saveMerchantAvailability(
       updateStoreOperationalAvailability(origin, storeId, bearer, command, signal, actorId), actorId, true);
     return;
   }
-  await directMerchantAvailability(actorId, session).save(storeId, command, signal);
+  const { identity, dsh } = merchantBrowserOrigins();
+  await createBrowserStoreAvailability(identity, dsh, requireMerchantBrowserSession(actorId, session)).save(storeId, command, signal);
 }

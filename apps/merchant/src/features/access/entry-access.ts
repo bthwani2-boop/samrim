@@ -1,5 +1,5 @@
 import { DshPublicError, type MerchantDSHStanding, MerchantStandingError, standingFrom } from "@bthwani/dsh";
-import { IdentityClientError, identitySessionExpiryMilliseconds, normalizeYemeniMobile, parseVerifiedIdentitySession, type VerifiedIdentitySession } from "@bthwani/identity";
+import { type BrowserIdentitySession, IdentityClientError, identitySessionExpiryMilliseconds, normalizeYemeniMobile, parseVerifiedIdentitySession, type VerifiedIdentitySession } from "@bthwani/identity";
 import type { readAdmission, readMerchantStanding, requestAdmissionCode, signOutOfAdmission, submitAdmissionCode } from "./admission-transport";
 
 type Port = Readonly<{
@@ -10,6 +10,11 @@ type Port = Readonly<{
   leave: typeof signOutOfAdmission;
 }>;
 export type MerchantSession = Readonly<VerifiedIdentitySession & { familyId?: string }>;
+// Bind the caller to its currently admitted Merchant session before constructing an owner client.
+export function requireMerchantBrowserSession(actorId: string, session?: MerchantSession, failure: () => Error = () => new DshPublicError(401, "UNAUTHENTICATED")): BrowserIdentitySession {
+  if (!session?.familyId || session.actorId !== actorId || session.role !== "merchant") throw failure();
+  return { ...session, familyId: session.familyId };
+}
 type Standing = Readonly<{ session: MerchantSession; value: MerchantDSHStanding }>;
 type EntryOperation = "read" | "request" | "verify" | "leave";
 type EntryFailure = Readonly<{ kind: "input"; field: "phone" | "code" }> |

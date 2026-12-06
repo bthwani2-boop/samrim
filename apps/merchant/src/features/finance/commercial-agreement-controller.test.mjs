@@ -503,7 +503,7 @@ test("Merchant financial read and decision use owner SDKs without an application
     assert.doesNotMatch(source, /requestMerchantOwnerDocument|usesDirectMerchantSession|\/api\/admission/);
     assert.doesNotMatch(source, /\bfetch\s*\(/);
   }
-  assert.match(read, /directMerchantAgreement\(actorId, session\)\.review\(storeId, signal\)/);
+  assert.match(read, /createBrowserMerchantAgreement\(identity, wlt, requireMerchantBrowserSession\(actorId, session, \(\) => new WltReadError\(401\)\)\)\.review\(storeId, signal\)/);
   assert.match(read, /readOwnedMerchantCommercialAgreementReview\(origin, bearer, storeId, signal\)/);
   assert.match(write, /owner\.decide\(storeId, command, signal, admitted\)/);
   assert.match(write, /recordIsolatedMerchantAgreementDecision\(origin, bearer, storeId, command, signal\)/);
