@@ -23,13 +23,13 @@ const checking = Object.freeze({ kind: "checking" } as const);
 
 /** One verified presentation lifetime. Never retain money data across visits,
  * expiry or denial; owner history and cursor rules belong to WLT. */
-export function createCaptainWalletAccess(standing: CaptainStanding, read: Reader, readPage: PageReader) {
+export function createCaptainWalletAccess(standing: CaptainStanding, read: Reader, readPage: PageReader, now?: () => number) {
   const expected = Object.freeze(captainStandingFrom(standing, standing.actorId));
   let snapshot: CaptainWalletView = checking;
   const listeners = new Set<() => void>();
   const lifetime = createCaptainAccessLifetime(() => {
     publish(checking);
-  }, visit => { void check(visit); }, visit => { void check(visit); });
+  }, visit => { void check(visit); }, visit => { void check(visit); }, now);
 
   function publish(next: CaptainWalletView) {
     if (snapshot === next) return;

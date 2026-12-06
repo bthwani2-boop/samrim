@@ -5,7 +5,7 @@ import { useFocusEffect } from "expo-router";
 import { useCallback, useState, useSyncExternalStore } from "react";
 import { AppState, Platform, Pressable, ScrollView, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import type { CaptainSessionView } from "../access/captain-session";
+import { type CaptainSessionView, captainSessionClock } from "../access/captain-session";
 import { useCaptainWorkspace } from "../access/protected-route";
 import { createCaptainWalletAccess } from "./wallet-access";
 import { createCaptainWalletReaders } from "./wallet-transport";
@@ -14,7 +14,7 @@ function CaptainFunding({ standing, session, familyId }: Readonly<{ standing: Ca
   const { theme } = useMobileAppearance();
   const [owner] = useState(() => {
     const readers = createCaptainWalletReaders(session, familyId);
-    return createCaptainWalletAccess(standing, readers.read, readers.page);
+    return createCaptainWalletAccess(standing, readers.read, readers.page, captainSessionClock(session));
   });
   const view = useSyncExternalStore(owner.subscribe, owner.getSnapshot, owner.getServerSnapshot);
   useFocusEffect(useCallback(() => bindRouteFocus(Platform.OS, AppState, owner), [owner]));

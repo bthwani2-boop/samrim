@@ -1,6 +1,5 @@
 import { bindRouteForeground } from "@bthwani/device-readiness/route-foreground";
 import type { CaptainStanding, NotificationKind } from "@bthwani/dsh";
-import { createIdentityExpiryClock } from "@bthwani/identity";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { NotificationInboxPanel } from "@bthwani/tamagui-config/notification-inbox";
 import { createNotificationInbox, emptyNotificationInbox, type InboxState } from "@bthwani/tamagui-config/notification-inbox-state";
@@ -9,7 +8,7 @@ import { Link, useFocusEffect } from "expo-router";
 import { useCallback, useRef, useState } from "react";
 import { AppState, Platform, ScrollView, Text } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import type { CaptainSessionView } from "../access/captain-session";
+import { type CaptainSessionView, captainSessionClock } from "../access/captain-session";
 import { useCaptainWorkspace } from "../access/protected-route";
 import { acknowledgeCaptainNotification, readCaptainNotifications } from "./inbox-transport";
 
@@ -24,15 +23,14 @@ function CaptainInbox({ standing, session, familyId }: Readonly<{ standing: Capt
   const [state, setState] = useState<InboxState<NotificationKind>>(emptyNotificationInbox);
   const owner = useRef<ReturnType<typeof createNotificationInbox<NotificationKind>> | null>(null);
   const { actorId, version } = standing;
-  const { actorId: sessionActor, role, sessionExpiresAt } = session;
+
   useFocusEffect(useCallback(() => {
     const expected: CaptainStanding = { actorId, version, status: "APPROVED" };
-    const initiating: CaptainSessionView = { actorId: sessionActor, role, sessionExpiresAt };
     return bindRouteForeground(Platform.OS, AppState, active => {
       const inbox = createNotificationInbox({
-        actorId, active, expiryNow: createIdentityExpiryClock(),
-        read: (signal, _actor, after) => readCaptainNotifications(signal, expected, initiating, familyId, after),
-        acknowledge: (signal, _actor, id) => acknowledgeCaptainNotification(signal, expected, initiating, familyId, id),
+        actorId, active, expiryNow: captainSessionClock(session),
+        read: (signal, _actor, after) => readCaptainNotifications(signal, expected, session, familyId, after),
+        acknowledge: (signal, _actor, id) => acknowledgeCaptainNotification(signal, expected, session, familyId, id),
       }, setState);
       owner.current = inbox;
       return {
@@ -44,7 +42,7 @@ function CaptainInbox({ standing, session, familyId }: Readonly<{ standing: Capt
         },
       };
     });
-  }, [actorId, version, sessionActor, role, sessionExpiresAt, familyId]));
+  }, [actorId, version, session, familyId]));
   return <NotificationInboxPanel state={state} owner={owner.current} titles={titles} testIdPrefix="captain"
     description="يتضمن الصندوق قرارات اعتماد الكابتن. إشعارات المهام والطلبات والإرسال إلى الجهاز غير مفعّلة." />;
 }

@@ -15,8 +15,7 @@ type Operation<T> = {
 // One feature-local owner for Captain presentation lifetimes.
 // The platform foreground binder owns interaction admission; this owner never decides credentials or business authority.
 export function createCaptainAccessLifetime(reset: () => void,
-  activated: (visit: Visit) => void, poll: (visit: Visit) => void) {
-  const now = createIdentityExpiryClock();
+  activated: (visit: Visit) => void, poll: (visit: Visit) => void, now = createIdentityExpiryClock()) {
   const isLive = (at: number) => Number.isFinite(at) && at > now();
   let binding: object | undefined;
   let visit: Visit | undefined;
@@ -108,7 +107,7 @@ export function createCaptainAccessLifetime(reset: () => void,
   return {
     capture: () => visit,
     busy: () => current !== undefined,
-    isLive, clearExpiry, scheduleExpiry, cancel, run,
+    now, isLive, clearExpiry, scheduleExpiry, cancel, run,
     focus(interactive: boolean) {
       const token = {};
       binding = token;

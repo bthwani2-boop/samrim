@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { bindRouteFocus } from "@bthwani/device-readiness/route-foreground";
 import { IdentityClientError } from "@bthwani/identity";
+import { acknowledgeCaptainNotification, readCaptainNotifications } from "../notifications/inbox-transport.web.ts";
+import { createCaptainWalletReaders } from "../wallet/wallet-transport.web.ts";
 import { createCaptainProtectedAccess } from "./protected-route-access.ts";
 
 const now = Date.parse("2026-12-01T00:00:00Z");
@@ -335,4 +337,49 @@ test("protected access cannot regain an expired grant after a wall clock rollbac
   assert.equal(h.owner.getSnapshot().kind, "checking");
   h.owner.signOut(original);
   assert.equal(h.leaves.length, 0);
+});
+
+test("admitted browser receipt cannot regain private dispatch after monotonic expiry and wall rollback", async t => {
+  let mono = 100;
+  t.mock.method(performance, "now", () => mono);
+  t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"], now });
+  const familyId = "12345678-1234-4234-8234-123456789abc";
+  const owner = createCaptainProtectedAccess({
+    read: async () => ({ ...admitted("captain-a", 1, 500), familyId }),
+    leave: async () => assert.fail("unexpected logout"),
+  });
+  const scope = owner.focus(true);
+  t.after(scope.dispose);
+  await settle();
+  const original = owner.getSnapshot();
+  assert.equal(original.kind, "allowed");
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "location");
+  Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: "http://captain.bthwani.localhost:8083" } });
+  t.after(() => previous ? Object.defineProperty(globalThis, "location", previous) : Reflect.deleteProperty(globalThis, "location"));
+  const fetch = t.mock.method(globalThis, "fetch", () => { assert.fail("expired evidence reached an owner"); });
+  mono += 1000;
+  t.mock.timers.setTime(now - 10000);
+  assert.equal(owner.getSnapshot().kind, "checking");
+  const readers = createCaptainWalletReaders(original.session, original.familyId);
+  const signal = new AbortController().signal;
+  const cursor = Buffer.from("2026-12-01T00:00:00Z|funding-0001").toString("base64url");
+  await assert.rejects(readCaptainNotifications(signal, original.standing, original.session, original.familyId), { code: "CAPTAIN_CONTEXT_CHANGED" });
+  await assert.rejects(acknowledgeCaptainNotification(signal, original.standing, original.session, original.familyId, "captain-standing-1"), { code: "CAPTAIN_CONTEXT_CHANGED" });
+  await assert.rejects(readers.read(original.standing, signal), { code: "CAPTAIN_CONTEXT_CHANGED" });
+  await assert.rejects(readers.page(original.standing, cursor, signal), { code: "CAPTAIN_CONTEXT_CHANGED" });
+  assert.equal(fetch.mock.callCount(), 0);
+});
+
+test("ordinary matching receipt retains consumer identity without extending its lifetime", async t => {
+  const h = harness(t);
+  h.reads[0].resolve(admitted());
+  await settle();
+  const first = h.owner.getSnapshot();
+  t.mock.timers.tick(30_000);
+  h.reads[1].resolve(admitted());
+  await settle();
+  const next = h.owner.getSnapshot();
+  assert.equal(next.kind, "allowed");
+  assert.equal(next.session, first.session);
+  assert.equal(next.expiresAt, first.expiresAt);
 });

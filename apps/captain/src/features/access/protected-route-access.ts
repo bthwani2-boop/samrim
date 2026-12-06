@@ -2,7 +2,7 @@ import { type CaptainStanding, captainStandingFrom } from "@bthwani/dsh";
 import { IdentityClientError, identitySessionExpiryMilliseconds, isIdentitySessionContextChanged } from "@bthwani/identity";
 import { createCaptainAccessLifetime } from "./access-lifetime.ts";
 import type { CaptainAdmissionPort } from "./admission-contract.ts";
-import { type CaptainSessionView, hasActiveCaptainSession } from "./captain-session.ts";
+import { type CaptainSessionView, captainSessionClock, hasActiveCaptainSession } from "./captain-session.ts";
 
 type Verified = Readonly<{ kind: "allowed"; session: CaptainSessionView; familyId?: string; standing: CaptainStanding; expiresAt: number }>;
 export type CaptainRouteAccess = Verified | Readonly<{
@@ -66,7 +66,16 @@ export function createCaptainProtectedAccess(port: Port) {
         if (result.enabled && result.standingReady && !result.recoveryRequired &&
             hasActiveCaptainSession(session) && expiresAt !== null && lifetime.isLive(expiresAt)) {
           try {
-            return Object.freeze({ kind: "allowed" as const, session: Object.freeze({ ...session }),
+            const previous = getSnapshot();
+            // Retain identical admitted evidence across ordinary owner polling,
+            // without rebinding consumers or restarting an in-flight interaction.
+            const receipt = previous.kind === "allowed" &&
+              previous.session.actorId === session.actorId &&
+              previous.familyId === result.familyId &&
+              previous.session.sessionExpiresAt === session.sessionExpiresAt
+              ? previous.session : Object.freeze({ ...session });
+            captainSessionClock(receipt, lifetime.now);
+            return Object.freeze({ kind: "allowed" as const, session: receipt,
               ...(result.familyId === undefined ? {} : { familyId: result.familyId }),
               standing: Object.freeze(captainStandingFrom(result.standing, session.actorId)), expiresAt });
           } catch {
