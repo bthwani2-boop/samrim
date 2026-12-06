@@ -5,6 +5,7 @@ package jsonwire
 import (
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 )
 
@@ -35,6 +36,25 @@ func MediaType(values []string) bool {
 // Percent-encoded delimiters and explicitly empty values retain their meaning.
 func validQuerySegments(raw string) bool {
 	return raw == "" || (!strings.HasPrefix(raw, "&") && !strings.HasSuffix(raw, "&") && !strings.Contains(raw, "&&"))
+}
+
+// SingleSelector admits exactly one named, nonempty query value. An absent
+// optional selector is distinct from an explicitly empty value. The owner
+// of the operation validates the returned value against its own contract.
+// Use net/url's error-reporting decoder and do not normalize away empty,
+// repeated or unrecognized fields.
+func SingleSelector(raw, name string, optional bool) (string, bool) {
+	if raw == "" {
+		return "", optional
+	}
+	if !validQuerySegments(raw) || strings.Contains(raw, "&") {
+		return "", false
+	}
+	values, err := url.ParseQuery(raw)
+	if err != nil || len(values) != 1 || len(values[name]) != 1 || values[name][0] == "" {
+		return "", false
+	}
+	return values[name][0], true
 }
 
 // The native HTTP server decodes framing. Admit only the complete declared

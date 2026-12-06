@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"net/http"
-	"net/url"
 	"time"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/customeraccess"
@@ -35,9 +34,8 @@ type DeliveryServiceability struct {
 // Read geographic eligibility and its advisory fee in one owner snapshot.
 func (h *Handler) deliveryServiceability(w http.ResponseWriter, r *http.Request) {
 	store := r.PathValue("storeID")
-	params, err := url.ParseQuery(r.URL.RawQuery)
-	address := params.Get("addressId")
-	if err != nil || len(params) != 1 || len(params["addressId"]) != 1 || !publicid.Valid(store) || !customeraddress.ValidID(address) {
+	address, valid := jsonwire.SingleSelector(r.URL.RawQuery, "addressId", false)
+	if !valid || !publicid.Valid(store) || !customeraddress.ValidID(address) {
 		jsonwire.WriteJSON(w, 400, map[string]string{"error": "INVALID_REQUEST"}, jsonwire.PlainErrorResponse)
 		return
 	}

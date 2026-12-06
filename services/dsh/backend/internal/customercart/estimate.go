@@ -4,7 +4,6 @@ import (
 	"context"
 	"math"
 	"net/http"
-	"net/url"
 	"strconv"
 	"time"
 
@@ -76,12 +75,11 @@ func validExpectedVersion(r *http.Request) (int64, bool) {
 	if !publicid.Valid(r.PathValue("storeID")) {
 		return 0, false
 	}
-	// Reject malformed encoded selectors; URL.Query silently drops errors.
-	params, err := url.ParseQuery(r.URL.RawQuery)
-	if err != nil || len(params) != 1 || len(params["expectedVersion"]) != 1 {
+	raw, valid := jsonwire.SingleSelector(r.URL.RawQuery, "expectedVersion", false)
+	if !valid {
 		return 0, false
 	}
-	value, valid := jsonwire.ParseCanonicalNonnegativeInt64(params.Get("expectedVersion"))
+	value, valid := jsonwire.ParseCanonicalNonnegativeInt64(raw)
 	return value, valid && jsonwire.ValidCounter(value)
 }
 

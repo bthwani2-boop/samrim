@@ -309,3 +309,32 @@ func TestCancelledCommandRepresentation(t *testing.T) {
 		t.Fatal("cancelled command admitted")
 	}
 }
+
+func TestSingleSelectorAdmission(t *testing.T) {
+	for _, tc := range []struct {
+		raw, name, want string
+		optional, ok    bool
+	}{
+		{"", "after", "", true, true},
+		{"", "after", "", false, false},
+		{"after=store-a", "after", "store-a", true, true},
+		{"%61fter=store%2Da", "after", "store-a", true, true},
+		{"expectedVersion=0", "expectedVersion", "0", false, true},
+		{"after=x%26y", "after", "x&y", true, true},
+		{"after", "after", "", true, false},
+		{"after=", "after", "", true, false},
+		{"after=%ZZ", "after", "", true, false},
+		{"&after=x", "after", "", true, false},
+		{"after=x&", "after", "", true, false},
+		{"after=x&&after=y", "after", "", true, false},
+		{"after=x&after=y", "after", "", true, false},
+		{"after=x&%61fter=y", "after", "", true, false},
+		{"after=x&actorId=y", "after", "", true, false},
+		{"actorId=x", "after", "", true, false},
+		{"after=x;y=z", "after", "", true, false},
+	} {
+		if got, ok := SingleSelector(tc.raw, tc.name, tc.optional); got != tc.want || ok != tc.ok {
+			t.Errorf("%q: got %q/%v, want %q/%v", tc.raw, got, ok, tc.want, tc.ok)
+		}
+	}
+}

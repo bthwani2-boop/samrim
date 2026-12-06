@@ -457,3 +457,62 @@ func TestCustomerRoutesRejectNoncanonicalTargetsBeforeIdentity(t *testing.T) {
 		})
 	}
 }
+
+// Exercise every single-selector Customer operation through the real router.
+// Positive cases reach exactly their own Identity operation; malformed
+// selectors cannot reach either Identity path or the database.
+func TestCustomerSingleSelectorsBeforeIdentity(t *testing.T) {
+	for _, route := range []struct {
+		path, key, value, invalid, operation string
+		optional                             bool
+	}{
+		{"/v1/carts", "after", "store-a", "BAD", "listCurrentCustomerCarts", true},
+		{"/v1/addresses", "after", "addr-00000000000000000000000000000001", "store-a", "listCurrentCustomerAddresses", true},
+		{"/v1/customers/me/favorite-stores", "after", "store-a", "BAD", "listCurrentCustomerFavoriteStores", true},
+		{"/v1/carts/store-a/checkout-intents", "after", "intent-test-01", "bad", "listCurrentCustomerCheckoutIntents", true},
+		{"/v1/carts/store-a/merchandise-estimate", "expectedVersion", "0", "01", "estimateCurrentCustomerCartMerchandise", false},
+		{"/v1/carts/store-a/serviceability", "addressId", "addr-00000000000000000000000000000001", "store-a", "evaluateCurrentCustomerDeliveryAddress", false},
+	} {
+		t.Run(route.path, func(t *testing.T) {
+			for _, grant := range []bool{false, true} {
+				owner := &targetAdmissionIdentity{}
+				h, err := mountCustomerRoutes(http.NewServeMux(), &sql.DB{}, "dsh_test_commands", owner)
+				if err != nil {
+					t.Fatal(err)
+				}
+				run := func(suffix string) int {
+					r := httptest.NewRequest(http.MethodGet, route.path+suffix, nil)
+					length := 43
+					if grant {
+						length = 91
+					}
+					r.Header.Set("Authorization", "Bearer "+strings.Repeat("A", length))
+					w := httptest.NewRecorder()
+					h.ServeHTTP(w, r)
+					return w.Code
+				}
+				pair := route.key + "=" + route.value
+				invalid := []string{"?", "?" + route.key, "?" + route.key + "=", "?" + route.key + "=%ZZ", "?" + route.key + "=" + route.invalid, "?" + pair + "&", "?&" + pair, "?" + pair + "&" + pair, "?" + pair + "&actorId=foreign", "?actorId=foreign"}
+				if !route.optional {
+					invalid = append(invalid, "")
+				}
+				for _, suffix := range invalid {
+					if got := run(suffix); got != 400 || owner.nativeCalls != 0 || owner.grantCalls != 0 {
+						t.Errorf("%s: status=%d native=%d grant=%d", suffix, got, owner.nativeCalls, owner.grantCalls)
+					}
+				}
+				valid := []string{"?" + pair}
+				if route.optional {
+					valid = append(valid, "")
+				}
+				for _, suffix := range valid {
+					owner.nativeCalls, owner.grantCalls, owner.operation = 0, 0, ""
+					got := run(suffix)
+					if got != 503 || (!grant && (owner.nativeCalls != 1 || owner.grantCalls != 0)) || (grant && (owner.nativeCalls != 0 || owner.grantCalls != 1 || owner.operation != route.operation)) {
+						t.Errorf("valid %q: status=%d native=%d grant=%d operation=%q", suffix, got, owner.nativeCalls, owner.grantCalls, owner.operation)
+					}
+				}
+			}
+		})
+	}
+}

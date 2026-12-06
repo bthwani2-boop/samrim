@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"net/http"
-	"net/url"
 	"time"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/browseraccess"
@@ -57,12 +56,12 @@ func (h *Handler) favorites(w http.ResponseWriter, r *http.Request) {
 	list := store == ""
 	var after string
 	if list && !write {
-		query, err := url.ParseQuery(r.URL.RawQuery)
-		if err != nil || len(query) > 1 || (len(query) > 0 && (len(query["after"]) != 1 || !publicid.Valid(query.Get("after")))) {
+		var valid bool
+		after, valid = jsonwire.SingleSelector(r.URL.RawQuery, "after", true)
+		if !valid || (after != "" && !publicid.Valid(after)) {
 			jsonwire.WriteJSON(w, 400, map[string]string{"error": "INVALID_REQUEST"}, jsonwire.PlainErrorResponse)
 			return
 		}
-		after = query.Get("after")
 	} else if !publicid.Valid(store) || r.URL.RawQuery != "" {
 		jsonwire.WriteJSON(w, 400, map[string]string{"error": "INVALID_REQUEST"}, jsonwire.PlainErrorResponse)
 		return

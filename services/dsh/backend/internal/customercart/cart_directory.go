@@ -3,7 +3,6 @@ package customercart
 import (
 	"context"
 	"net/http"
-	"net/url"
 	"time"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/customeraccess"
@@ -28,8 +27,8 @@ type cartDirectoryPage struct {
 
 // A directory of owned drafts, not an Order, quote, fulfillment or payment claim.
 func (h *Handler) listCarts(w http.ResponseWriter, r *http.Request) {
-	query, err := url.ParseQuery(r.URL.RawQuery)
-	if err != nil || len(query) > 1 || (len(query) > 0 && (len(query["after"]) != 1 || !publicid.Valid(query.Get("after")))) {
+	after, valid := jsonwire.SingleSelector(r.URL.RawQuery, "after", true)
+	if !valid || (after != "" && !publicid.Valid(after)) {
 		jsonwire.WriteJSON(w, 400, map[string]string{"error": "INVALID_REQUEST"}, jsonwire.PlainErrorResponse)
 		return
 	}
@@ -58,7 +57,7 @@ func (h *Handler) listCarts(w http.ResponseWriter, r *http.Request) {
  JOIN LATERAL (SELECT count(*) AS count FROM `+pq.QuoteIdentifier(h.Schema())+`.customer_cart_lines l
    WHERE l.actor_id=c.actor_id AND l.store_id=c.store_id) lines ON lines.count>0
  WHERE c.actor_id=$1 AND c.store_id COLLATE "C">$2
- ORDER BY c.store_id COLLATE "C" LIMIT $3`, actor, query.Get("after"), cartDirectoryLimit+1)
+ ORDER BY c.store_id COLLATE "C" LIMIT $3`, actor, after, cartDirectoryLimit+1)
 	if err != nil {
 		jsonwire.WriteJSON(w, 503, map[string]string{"error": "OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return

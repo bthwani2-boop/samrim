@@ -6,7 +6,6 @@ import (
 	"errors"
 	"math"
 	"net/http"
-	"net/url"
 	"regexp"
 	"strings"
 	"time"
@@ -107,10 +106,8 @@ func scanAddress(row interface{ Scan(...any) error }) (Address, error) {
 }
 
 func (h *Handler) listAddresses(w http.ResponseWriter, r *http.Request) {
-	params, err := url.ParseQuery(r.URL.RawQuery)
-	after := params.Get("after")
-	if err != nil ||
-		(len(params) != 0 && (len(params) != 1 || len(params["after"]) != 1 || !ValidID(after))) {
+	after, valid := jsonwire.SingleSelector(r.URL.RawQuery, "after", true)
+	if !valid || (after != "" && !ValidID(after)) {
 		jsonwire.WriteJSON(w, 400, map[string]string{"error": "INVALID_REQUEST"}, jsonwire.PlainErrorResponse)
 		return
 	}

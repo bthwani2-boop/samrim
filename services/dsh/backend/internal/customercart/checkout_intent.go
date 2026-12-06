@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"net/url"
 	"regexp"
 	"time"
 
@@ -108,9 +107,8 @@ type checkoutIntentPage struct {
 // about an in-flight command. No receipt grants financial authority.
 func (h *Handler) listCheckoutIntents(w http.ResponseWriter, r *http.Request) {
 	store := r.PathValue("storeID")
-	query, err := url.ParseQuery(r.URL.RawQuery)
-	if !publicid.Valid(store) || err != nil ||
-		len(query) > 1 || (len(query) != 0 && (len(query["after"]) != 1 || !publicid.ValidOperation(query.Get("after")))) {
+	after, valid := jsonwire.SingleSelector(r.URL.RawQuery, "after", true)
+	if !publicid.Valid(store) || !valid || (after != "" && !publicid.ValidOperation(after)) {
 		jsonwire.WriteJSON(w, 400, map[string]string{"error": "INVALID_REQUEST"}, jsonwire.PlainErrorResponse)
 		return
 	}
@@ -128,7 +126,6 @@ func (h *Handler) listCheckoutIntents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback()
-	after := query.Get("after")
 	rows, err := tx.QueryContext(ctx, "SELECT "+intentColumns+" FROM checkout_intents"+
 		" WHERE actor_id=$1 AND store_id=$2 AND operation_id COLLATE \"C\">$3 ORDER BY operation_id COLLATE \"C\" LIMIT $4", actor, store, after, checkoutIntentPageLimit+1)
 	if err != nil {
