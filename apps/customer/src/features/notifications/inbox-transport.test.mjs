@@ -74,8 +74,10 @@ test("Customer browser inbox shares one bounded operation from Identity admissio
   t.after(() => previous ? Object.defineProperty(globalThis, "location", previous) : Reflect.deleteProperty(globalThis, "location"));
   const verified = session();
   const reply = body => Response.json(body, { headers: { "Cache-Control": "no-store" } });
+  const start = Date.now();
   let elapsed = 0, step = 0, reads = 0, writes = 0;
   t.mock.method(performance, "now", () => elapsed);
+  t.mock.method(Date, "now", () => start + elapsed);
   t.mock.method(globalThis, "fetch", async (url, init) => {
     elapsed += step;
     if (url === identity + "/v1/browser/sessions/current") return reply({ enabled: true, session: verified, renewalRequired: false, familyId });
@@ -93,18 +95,14 @@ test("Customer browser inbox shares one bounded operation from Identity admissio
   const inbox = createCustomerNotificationTransport();
   await inbox.read(signal());
   step = 4000;
-  elapsed = 0;
   await assert.rejects(inbox.read(signal(), actorId), { code: "OWNER_UNAVAILABLE" });
   assert.equal(reads, 2);
-  elapsed = 0;
   await assert.rejects(inbox.acknowledge(signal(), actorId, id), { code: "OPERATION_RESULT_UNKNOWN" });
   assert.equal(writes, 1);
   step = 5500;
-  elapsed = 0;
   await assert.rejects(inbox.acknowledge(signal(), actorId, id), { code: "OWNER_UNAVAILABLE" });
   assert.equal(writes, 1);
   step = 0;
-  elapsed = 0;
   assert.equal((await inbox.acknowledge(signal(), actorId, id)).value.read, true);
   assert.equal(writes, 2);
 });

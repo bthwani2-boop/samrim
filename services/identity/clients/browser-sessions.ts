@@ -4,7 +4,7 @@ import { encodeFamilyContext } from "./persistent-sessions.ts";
 import { issueCustomerPhoneChallenge, normalizeYemeniMobile, validatePhoneProof } from "./phone-challenge.ts";
 import {
   type BrowserIdentityRole,
-  type BrowserOwnerOperation, browserOwnerOperationAdmits, browserRoleOrigin, browserSessionOwnerRequest, exactKeys,
+  type BrowserOwnerOperation, browserOwnerOperationAdmits, browserRoleOrigin, browserSessionOwnerRequest, createIdentityExpiryClock, exactKeys,
   IdentityClientError, isIdentityActorId, isIdentityCredential, sessionExpiryMilliseconds, sessionFrom,
 } from "./transport.ts";
 import { type IdentityOperatorPermission, identityOperatorPermissions, type OperatorPermissionChange, type OperatorPermissionRevision, type VerifiedIdentitySession } from "./types.ts";
@@ -41,7 +41,7 @@ function captureFamily(expected: BrowserFamily): BrowserFamily {
   return Object.freeze({ actorId, familyId });
 }
 
-function stateFrom(value: unknown, role: BrowserIdentityRole, mutation = false): BrowserSessionState {
+function stateFrom(value: unknown, role: BrowserIdentityRole, now: number, mutation = false): BrowserSessionState {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw invalidReply(mutation);
   const state = value as Record<string, unknown>;
   if (!exactKeys(state, ["enabled", "session", "renewalRequired", "familyId"]) ||
@@ -52,7 +52,8 @@ function stateFrom(value: unknown, role: BrowserIdentityRole, mutation = false):
     if (typeof state.familyId !== "string" || !familyID.test(state.familyId)) throw invalidReply(mutation);
     try { session = Object.freeze({ ...sessionFrom(state.session), familyId: state.familyId }); }
     catch { throw invalidReply(mutation); }
-    if (session.role !== role) throw invalidReply(mutation);
+    const expiry = sessionExpiryMilliseconds(session.sessionExpiresAt);
+    if (session.role !== role || expiry === null || expiry <= now) throw invalidReply(mutation);
   } else if (state.familyId !== null) throw invalidReply(mutation);
   return Object.freeze({ enabled: state.enabled, session, renewalRequired: state.renewalRequired });
 }
@@ -73,16 +74,15 @@ function issuedSession(state: BrowserSessionState, expected?: BrowserFamily): Br
 
 /** The grant receipt cannot extend either the owner contract's lifetime or
  * the observed access deadline. Identity still resolves the grant on use. */
-function grantFrom(value: unknown, session: BrowserIdentitySession): { grant: string; expiresAt: number } {
+function grantFrom(value: unknown, session: BrowserIdentitySession, now: number): { grant: string; expiresAt: number } {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw invalidReply();
   const receipt = value as Record<string, unknown>;
   if (!exactKeys(receipt, ["grant", "expiresAt"])) throw invalidReply();
   const { grant } = receipt;
   const expiresAt = sessionExpiryMilliseconds(receipt.expiresAt);
   const accessExpiry = sessionExpiryMilliseconds(session.sessionExpiresAt);
-  const now = Date.now();
   if (typeof grant !== "string" || !grantEncoding.test(grant) || expiresAt === null || accessExpiry === null ||
-      expiresAt <= now || expiresAt > Math.min(accessExpiry, now + grantLifetimeMs)) throw invalidReply();
+      expiresAt <= now || expiresAt > Math.min(accessExpiry, Date.now() + grantLifetimeMs)) throw invalidReply();
   return Object.freeze({ grant, expiresAt });
 }
 
@@ -91,6 +91,10 @@ function grantFrom(value: unknown, session: BrowserIdentitySession): { grant: st
  * bounded settlement, even if the initiating view departs. */
 export function createBrowserIdentitySession(baseUrl: string, role: BrowserIdentityRole) {
   const configured = () => browserRoleOrigin(baseUrl, role) !== null;
+  const expiryNow = createIdentityExpiryClock();
+  // One time basis for all browser session receipts, including Operator access
+  // and grant issuance. This projection is never an authorization authority.
+  const parseState = (value: unknown, mutation = false) => stateFrom(value, role, expiryNow(), mutation);
   const context = (family?: BrowserFamily) => family === undefined ? undefined :
     encodeFamilyContext({ actorId: family.actorId, role }) + ":" + family.familyId;
 
@@ -103,7 +107,7 @@ export function createBrowserIdentitySession(baseUrl: string, role: BrowserIdent
     });
   }
   async function observe(signal: AbortSignal, family?: BrowserFamily): Promise<BrowserSessionState> {
-    return constrain(stateFrom(await browserSessionOwnerRequest(baseUrl, role, "getBrowserSession", signal), role), family);
+    return constrain(parseState(await browserSessionOwnerRequest(baseUrl, role, "getBrowserSession", signal)), family);
   }
   async function requireGuest(signal: AbortSignal) {
     const state = await observe(signal);
@@ -135,7 +139,7 @@ export function createBrowserIdentitySession(baseUrl: string, role: BrowserIdent
             typeof value.originalOperator !== "boolean" || !Array.isArray(value.grants) ||
             new Set(value.grants).size !== value.grants.length ||
             !value.grants.every(grant => identityOperatorPermissions.some(permission => permission === grant))) throw invalidReply();
-        const state = constrain(stateFrom({ enabled: true, session: value.session, familyId: value.familyId, renewalRequired: false }, role), family);
+        const state = constrain(parseState({ enabled: true, session: value.session, familyId: value.familyId, renewalRequired: false }), family);
         if (!state.session) throw invalidReply();
         return Object.freeze({ session: state.session, grants: Object.freeze([...value.grants] as IdentityOperatorPermission[]), originalOperator: value.originalOperator });
       });
@@ -173,7 +177,7 @@ export function createBrowserIdentitySession(baseUrl: string, role: BrowserIdent
         if (!state.enabled) throw unavailable();
         if (!state.session || state.renewalRequired) throw changed();
         const receipt = await browserSessionOwnerRequest(baseUrl, role, "issueBrowserOwnerGrant", signal, undefined, context(family), operation);
-        return grantFrom(receipt, state.session);
+        return grantFrom(receipt, state.session, expiryNow());
       });
     },
     async observe(signal: AbortSignal, expected?: BrowserFamily) {
@@ -187,8 +191,8 @@ export function createBrowserIdentitySession(baseUrl: string, role: BrowserIdent
         const observed = await observe(signal, family);
         if (!observed.renewalRequired) return observed;
         const bound = family ?? observed.session ?? undefined;
-        const renewed = await mutate(signal, async () => stateFrom(
-          await browserSessionOwnerRequest(baseUrl, role, "renewBrowserSession", undefined, undefined, context(bound)), role, true));
+        const renewed = await mutate(signal, async () => parseState(
+          await browserSessionOwnerRequest(baseUrl, role, "renewBrowserSession", undefined, undefined, context(bound)), true));
         issuedSession(renewed, bound);
         return renewed;
       });
@@ -205,8 +209,8 @@ export function createBrowserIdentitySession(baseUrl: string, role: BrowserIdent
       validatePhoneProof(ticket, code);
       return serial(signal, async () => {
         await requireGuest(signal);
-        const state = await mutate(signal, async () => stateFrom(
-          await browserSessionOwnerRequest(baseUrl, role, "verifyBrowserPhoneSession", undefined, { ticket, code }), role, true));
+        const state = await mutate(signal, async () => parseState(
+          await browserSessionOwnerRequest(baseUrl, role, "verifyBrowserPhoneSession", undefined, { ticket, code }), true));
         return issuedSession(state);
       });
     },
@@ -266,7 +270,7 @@ export function createBrowserIdentitySession(baseUrl: string, role: BrowserIdent
       return serial(signal, async () => {
         await requireGuest(signal);
         return mutate(signal, async () => {
-          const state = stateFrom(await browserSessionOwnerRequest(baseUrl, role, "finishBrowserOperatorPasskey", undefined, captured), role, true);
+          const state = parseState(await browserSessionOwnerRequest(baseUrl, role, "finishBrowserOperatorPasskey", undefined, captured), true);
           const issued = issuedSession(state);
           // A JSON receipt alone does not prove installation of the cookies.
           try {

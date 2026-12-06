@@ -2799,3 +2799,29 @@ test("owner grant expiry clock cannot regain authority across wall correction or
   mono = 2300;
   assert.equal(current(), Infinity);
 });
+
+test("Operator browser projections and grants cannot regain expired authority after a wall clock rollback", async t => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "location");
+  Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: "http://localhost:13000" } });
+  t.after(() => previous ? Object.defineProperty(globalThis, "location", previous) : Reflect.deleteProperty(globalThis, "location"));
+  const start = Date.now();
+  let wall = start, mono = 0;
+  t.mock.method(Date, "now", () => wall);
+  t.mock.method(performance, "now", () => mono);
+  const familyId = "01234567-89ab-4def-8123-456789abcdef";
+  const session = { ...principal(), role: "operator", sessionExpiresAt: new Date(start + 1000).toISOString() };
+  const expected = { actorId: session.actorId, familyId };
+  const state = { enabled: true, session, familyId, renewalRequired: false };
+  const access = { session, familyId, grants: ["catalog"], originalOperator: true };
+  const signal = new AbortController().signal;
+  const client = createBrowserIdentitySession("http://identity.bthwani.localhost:3211", "operator");
+  await withFetch(async () => response(access), () => client.readOperatorAccess(signal, expected));
+  mono = 1000;
+  wall = start - 1000;
+  await withFetch(async () => response(access), () => rejectsAs(() => client.readOperatorAccess(signal, expected), 502, "OWNER_RESPONSE_INVALID"));
+  await withFetch(async () => response(state), () => rejectsAs(() => client.observe(signal, expected), 502, "OWNER_RESPONSE_INVALID"));
+  await withFetch(async (_url, init) => {
+    assert.equal(init.method, "GET", "expired session must not issue a grant");
+    return response(state);
+  }, () => rejectsAs(() => client.authorizeOwner(signal, expected, "listOperatorCatalogVerticals"), 502, "OWNER_RESPONSE_INVALID"));
+});
