@@ -6,7 +6,6 @@ test("Customer admission, checkout and address renderers delegate platform foreg
   const paths = [
     "./identity-gate.tsx",
     "../checkout/checkout-review-form.tsx",
-    "../checkout/multi-store-checkout-screen.tsx",
     "../stores/favorite-stores.tsx",
     "./use-private-presentation.ts",
     "../wallet/wallet-screen.tsx",
@@ -23,6 +22,9 @@ test("Customer admission, checkout and address renderers delegate platform foreg
   const addresses = readFileSync(new URL("../addresses/addresses-screen.tsx", import.meta.url), "utf8");
   assert.match(addresses, /usePrivatePresentation\(useCallback\(/);
   assert.doesNotMatch(addresses, /useFocusEffect|bindRouteForeground|scheduleCustomerEvidenceExpiry|createIdentityExpiryClock|setInterval/);
+  const multiStore = readFileSync(new URL("../checkout/multi-store-checkout-screen.tsx", import.meta.url), "utf8");
+  assert.match(multiStore, /usePrivatePresentation\(useCallback\(/);
+  assert.doesNotMatch(multiStore, /useFocusEffect|bindRouteForeground|scheduleCustomerEvidenceExpiry|createIdentityExpiryClock|newReadLease|setInterval|setTimeout/);
   const sharing = readFileSync(new URL("../stores/store-share-button.tsx", import.meta.url), "utf8");
   assert.match(sharing, /useFocusEffect\(/);
   assert.match(sharing, /bindRouteForeground\(/);

@@ -1,211 +1,39 @@
-import { bindRouteForeground } from "@bthwani/device-readiness/route-foreground";
-import { type CustomerCartDirectory, type CustomerCheckoutIntentReceipt, DshPublicError } from "@bthwani/dsh";
-import { createIdentityExpiryClock, identitySessionExpiryMilliseconds } from "@bthwani/identity";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
-import { Link, useFocusEffect } from "expo-router";
+import { Link } from "expo-router";
 import { useCallback, useRef, useState } from "react";
-import { AppState, Platform, Pressable, ScrollView, Text } from "react-native";
+import { Pressable, ScrollView, Text } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { type CancelEvidenceExpiry, scheduleCustomerEvidenceExpiry } from "../access/presentation-expiry";
+import type { PrivatePresentationScope } from "../access/private-presentation-scope";
+import { usePrivatePresentation } from "../access/use-private-presentation";
 import { isCartDirectoryConfigured, readVerifiedCartDirectory, verifyCartDirectorySession } from "../cart/cart-directory-transport";
+import { hiddenMultiStoreView, type MultiStoreView, openMultiStoreCheckout } from "./multi-store-checkout-controller";
 import MultiStoreComposition from "./multi-store-composition";
 
-type Context = { after: string | undefined; actor: string | undefined; familyId: string | undefined };
-type State =
-  | { kind: "loading" | "hidden" | "signed-out" }
-  | { kind: "unavailable"; context: Context }
-  | { kind: "ready"; page: CustomerCartDirectory; after: string | undefined; familyId: string | undefined };
+const transport = { list: readVerifiedCartDirectory, verify: verifyCartDirectorySession };
 
-const SESSION_POLL_INTERVAL = 15_000;
-const emptySelection: ReadonlyMap<string, CustomerCheckoutIntentReceipt> = new Map();
-
-type ReadLease = {
-  controller: AbortController;
-  expiresAt: number;
-  admitExpiry: (expiresAt: number) => boolean;
-  schedule: (action: () => void, delay: number) => ReturnType<typeof setTimeout>;
-};
-
-function newReadLease(): ReadLease {
-  const controller = new AbortController();
-  const timers = new Set<ReturnType<typeof setTimeout>>();
-  controller.signal.addEventListener("abort", () => {
-    for (const timer of timers) clearTimeout(timer);
-    timers.clear();
-  }, { once: true });
-  return {
-    controller,
-    expiresAt: 0,
-    admitExpiry: () => false,
-    schedule(action, delay) {
-      const timer = setTimeout(() => {
-        timers.delete(timer);
-        if (!controller.signal.aborted) action();
-      }, delay);
-      timers.add(timer);
-      return timer;
-    },
-  };
-}
-
-/** Cart directory and saved checkout attempts under the current verified DSH lease. */
+/** Cart directory and saved checkout attempts under one canonical foreground entry. */
 export default function MultiStoreCheckoutScreen() {
   const { theme } = useMobileAppearance();
-  const [now] = useState(createIdentityExpiryClock);
-  const [state, setState] = useState<State>({ kind: "hidden" });
-  const [selection, setSelection] = useState<{ actorId: string; familyId: string | undefined; expiresAt: number; receipts: ReadonlyMap<string, CustomerCheckoutIntentReceipt> } | null>(null);
-  const current = useRef<State>({ kind: "hidden" });
-  const active = useRef<ReadLease | null>(null);
-  const focused = useRef(false);
-  const foreground = useRef<() => boolean>(() => false);
-
-  const publish = useCallback((next: State) => {
-    current.current = next;
-    setState(next);
-  }, []);
-  const stop = useCallback(() => {
-    const previous = active.current;
-    active.current = null;
-    previous?.controller.abort();
-  }, []);
-  const conceal = useCallback(() => {
-    stop();
-    setSelection(null);
-    publish({ kind: "hidden" });
-  }, [publish, stop]);
-
-  const load = useCallback((after?: string, actor?: string, selectionExpiry?: number, familyId?: string) => {
-    if (!focused.current || !foreground.current()) {
-      conceal();
-      return;
-    }
-    stop();
-    if (actor === undefined) setSelection(null);
-    const lease = newReadLease();
-    const signal = lease.controller.signal;
-    active.current = lease;
-    publish({ kind: "loading" });
-    let context: Context = { after, actor, familyId };
-
-    function ownsLease() {
-      return active.current === lease && !signal.aborted;
-    }
-    function canPublish() {
-      if (!ownsLease()) return false;
-      if (!focused.current || !foreground.current()) {
-        conceal();
-        return false;
-      }
-      return true;
-    }
-    function end(next: State) {
-      if (ownsLease()) {
-        stop();
-        publish(next);
-      }
-    }
-    const unavailable = () => end({ kind: "unavailable", context });
-    const expired = () => {
-      if (!ownsLease()) return;
-      setSelection(null);
-      end({ kind: "signed-out" });
+  const [snapshot, setSnapshot] = useState<{ scope: PrivatePresentationScope; entryId: number; view: MultiStoreView } | null>(null);
+  const [revision, setRevision] = useState(0);
+  const entry = useRef<ReturnType<typeof openMultiStoreCheckout> | null>(null);
+  const entryId = useRef(0);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: manual retry requests a new canonical foreground entry after failed verification.
+  usePrivatePresentation(useCallback(scope => {
+    if (!isCartDirectoryConfigured()) return () => {};
+    const id = ++entryId.current;
+    const visit = openMultiStoreCheckout(scope, transport, view => setSnapshot({ scope, entryId: id, view }));
+    entry.current = visit;
+    return () => {
+      entry.current = null;
+      visit.dispose();
+      setSnapshot(null);
     };
-    function reject(error: unknown) {
-      if (!canPublish()) return;
-      if (error instanceof DshPublicError && error.status === 401) expired();
-      else unavailable();
-    }
-
-    void readVerifiedCartDirectory(signal, after, actor, familyId).then(result => {
-      if (!canPublish()) return;
-      if (actor !== undefined && (result.value.actorId !== actor || result.familyId !== familyId)) {
-        expired();
-        return;
-      }
-      context = { after, actor: result.value.actorId, familyId: result.familyId };
-      if (!Number.isFinite(result.expiresAt) || result.expiresAt <= now()) {
-        expired();
-        return;
-      }
-      if (selectionExpiry !== undefined && selectionExpiry <= now()) setSelection(null);
-      lease.expiresAt = selectionExpiry !== undefined && selectionExpiry > now()
-        ? Math.min(result.expiresAt, selectionExpiry) : result.expiresAt;
-      lease.admitExpiry = expiresAt => {
-        if (!canPublish()) return false;
-        if (!Number.isFinite(expiresAt) || expiresAt <= now()) { expired(); return false; }
-        lease.expiresAt = Math.min(lease.expiresAt, expiresAt);
-        armExpiry();
-        return ownsLease();
-      };
-      publish({ kind: "ready", page: result.value, after, familyId: result.familyId });
-
-      // Keep every timer and pending operation under the same cancellable
-      // lease. A shorter verified grant can reduce, never extend, visibility.
-      let cancelExpiry: CancelEvidenceExpiry | undefined;
-      function armExpiry() {
-        cancelExpiry?.();
-        if (!canPublish()) return;
-        if (!(lease.expiresAt > now())) { expired(); return; }
-        cancelExpiry = scheduleCustomerEvidenceExpiry(now, lease.expiresAt, expired, signal);
-      }
-      function poll() {
-        if (!canPublish()) return;
-        if (lease.expiresAt <= now()) {
-          expired();
-          return;
-        }
-        void verifyCartDirectorySession(signal, result.value.actorId, result.familyId).then(session => {
-          if (!canPublish()) return;
-          const until = identitySessionExpiryMilliseconds(session.sessionExpiresAt);
-          if (session.actorId !== result.value.actorId || session.role !== "customer" ||
-              until === null || until <= now()) {
-            expired();
-            return;
-          }
-          if (lease.admitExpiry(until)) lease.schedule(poll, SESSION_POLL_INTERVAL);
-        }).catch(reject);
-      }
-      armExpiry();
-      if (ownsLease()) lease.schedule(poll, SESSION_POLL_INTERVAL);
-    }).catch(reject);
-  }, [conceal, publish, stop, now]);
-
-  const resume = useCallback(() => {
-    if (isCartDirectoryConfigured() && focused.current && foreground.current() && !active.current) load();
-  }, [load]);
-
-  useFocusEffect(useCallback(() => bindRouteForeground(Platform.OS, AppState, isForeground => {
-    focused.current = true;
-    foreground.current = isForeground;
-    return {
-      sync: resume,
-      hide: conceal,
-      stop: () => {
-        focused.current = false;
-        foreground.current = () => false;
-        conceal();
-      },
-    };
-  }), [conceal, resume]));
-
-  function currentReady() {
-    const lease = active.current;
-    return state.kind === "ready" && current.current === state && focused.current && foreground.current() &&
-      lease !== null && !lease.controller.signal.aborted && lease.expiresAt > now();
-  }
-  function next() {
-    if (state.kind === "ready" && currentReady() && state.page.nextCursor) {
-      load(state.page.nextCursor, state.page.actorId, selection?.expiresAt, state.familyId);
-    }
-  }
-  function restart() {
-    if (state.kind === "ready" && currentReady()) load(undefined, state.page.actorId, selection?.expiresAt, state.familyId);
-  }
-  function retry() {
-    if (state.kind === "unavailable" && current.current === state) {
-      load(state.context.after, state.context.actor, selection?.expiresAt, state.context.familyId);
-    }
-  }
+  }, [revision]));
+  const { state, selected } = snapshot?.scope.isCurrent() ? snapshot.view : hiddenMultiStoreView;
+  const visit = entry.current;
+  const pageScope = state.kind === "ready" ? visit?.pageScope(state) : undefined;
+  const currentReady = () => pageScope?.isCurrent() === true;
 
   const button = { minHeight: 44, padding: 12, borderRadius: 10,
     backgroundColor: theme.actionSoft, justifyContent: "center" as const };
@@ -220,23 +48,17 @@ export default function MultiStoreCheckoutScreen() {
           </Text>
         ) : state.kind === "ready" && currentReady() ? <>
           {state.page.carts.length === 0 ? <Text accessibilityLiveRegion="polite" style={{ color: theme.color }}>لا توجد سلال محفوظة في هذه الصفحة.</Text> : null}
-          <MultiStoreComposition page={state.page} familyId={state.familyId} current={currentReady}
-            selected={selection?.actorId === state.page.actorId && selection.familyId === state.familyId && selection.expiresAt > now()
-              ? selection.receipts : emptySelection}
-            onSelect={receipts => {
-              const lease = active.current;
-              if (lease && currentReady()) {
-                setSelection({ actorId: state.page.actorId, familyId: state.familyId, receipts, expiresAt: lease.expiresAt });
-              }
-            }}
-            admitExpiry={expiresAt => currentReady() && active.current?.admitExpiry(expiresAt) === true}
-            onSignedOut={() => { if (currentReady()) { stop(); setSelection(null); publish({ kind: "signed-out" }); } }} />
-          {state.page.nextCursor ? <Pressable accessibilityRole="button" onPress={next} style={button}><Text style={{ color: theme.interactiveText }}>المزيد من السلال</Text></Pressable> : null}
-          {state.after ? <Pressable accessibilityRole="button" onPress={restart} style={button}><Text style={{ color: theme.interactiveText }}>العودة إلى البداية</Text></Pressable> : null}
+          <MultiStoreComposition key={JSON.stringify([snapshot?.entryId, state.generation])} page={state.page} familyId={state.familyId} current={currentReady}
+            selected={selected}
+            onSelect={receipts => visit?.select(state, receipts)}
+            admitExpiry={expiresAt => pageScope?.admitExpiry(expiresAt) === true}
+            onSignedOut={() => visit?.signedOut(state)} />
+          {state.page.nextCursor ? <Pressable accessibilityRole="button" onPress={() => visit?.next(state)} style={button}><Text style={{ color: theme.interactiveText }}>المزيد من السلال</Text></Pressable> : null}
+          {state.after ? <Pressable accessibilityRole="button" onPress={() => visit?.restart(state)} style={button}><Text style={{ color: theme.interactiveText }}>العودة إلى البداية</Text></Pressable> : null}
         </> : state.kind === "signed-out" ? <Link href={{ pathname: "/login", params: { returnTo: "/multi-store-checkout" } }} style={{ color: theme.interactiveText }}>سجّل الدخول لعرض سلالك</Link>
           : state.kind === "unavailable" ? <>
             <Text accessibilityRole="alert" style={{ color: theme.color }}>تعذر التحقق من السلال.</Text>
-            <Pressable accessibilityRole="button" onPress={retry} style={button}><Text style={{ color: theme.interactiveText }}>إعادة المحاولة</Text></Pressable>
+            <Pressable accessibilityRole="button" onPress={() => visit?.retry(state, () => setRevision(value => value + 1))} style={button}><Text style={{ color: theme.interactiveText }}>إعادة المحاولة</Text></Pressable>
           </> : <Text accessibilityLiveRegion="polite" style={{ color: theme.colorSecondary }}>جارٍ التحقق من السلال.</Text>}
         <Text testID="checkout-confirmation-unavailable" style={{ color: theme.colorSecondary }}>تأكيد الطلب من عدة متاجر والدفع الموحّد غير متاحين حاليًا.</Text>
         <Link href="/stores" style={{ color: theme.interactiveText }}>متابعة تصفح المتاجر</Link>
