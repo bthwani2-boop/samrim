@@ -324,7 +324,7 @@ func TestPersistentIdentityPostgres(t *testing.T) {
 			exec("UPDATE "+schema+".actors SET verified_at=clock_timestamp()-interval '1 minute' WHERE id=$1", actor)
 			standing := &captainStandingFixture{actor: actor, token: customer, approved: true}
 			captain := NewCaptainAdmission(owner, standing)
-			var admitted MerchantAdmission
+			var admitted IssuedRoleSession
 			var err error
 			if role == "merchant" {
 				admitted, err = owner.AdmitMerchant(ctx, customerDigest)
@@ -350,7 +350,7 @@ func TestPersistentIdentityPostgres(t *testing.T) {
 			if _, err = owner.Lookup(ctx, access); !errors.Is(err, ErrUnauthorized) {
 				t.Fatalf("future access admitted: %v", err)
 			}
-			var replacement MerchantAdmission
+			var replacement IssuedRoleSession
 			if role == "merchant" {
 				replacement, err = owner.ResumeMerchant(ctx, customerDigest)
 			} else {
@@ -472,7 +472,7 @@ func TestPersistentIdentityPostgres(t *testing.T) {
 			err   error
 		}
 		type resumeResult struct {
-			value MerchantAdmission
+			value IssuedRoleSession
 			err   error
 		}
 		rotations := make(chan rotationResult, 1)

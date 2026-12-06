@@ -143,8 +143,8 @@ func (u *operatorPasskeyUser) WebAuthnCredentials() []webauthn.Credential {
 	return []webauthn.Credential{u.credential}
 }
 
-func (s *OperatorPasskeyAuth) Finish(ctx context.Context, ceremonyID string, assertionJSON []byte) (MerchantAdmission, error) {
-	return finishOperatorPasskey(s, ctx, ceremonyID, assertionJSON, nil, func(ctx context.Context, tx *sql.Tx, actor string, av, rv int64) (MerchantAdmission, error) {
+func (s *OperatorPasskeyAuth) Finish(ctx context.Context, ceremonyID string, assertionJSON []byte) (IssuedRoleSession, error) {
+	return finishOperatorPasskey(s, ctx, ceremonyID, assertionJSON, nil, func(ctx context.Context, tx *sql.Tx, actor string, av, rv int64) (IssuedRoleSession, error) {
 		return issueRoleSessionTx(ctx, tx, actor, "operator", av, rv)
 	})
 }

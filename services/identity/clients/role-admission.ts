@@ -2,19 +2,19 @@ import { identityOperations } from "./generated/identity-operations.ts";
 import { verifyCustomerPhoneChallenge } from "./phone-challenge.ts";
 import { confirmIdentityRevocation, readVerifiedIdentitySession, revokeVerifiedIdentitySession } from "./sessions.ts";
 import { IdentityClientError, issuedSessionFrom, ownerRequest, sessionExpiryMilliseconds } from "./transport.ts";
-import type { IssuedRoleSession, MerchantAdmission } from "./types.ts";
+import type { IssuedRoleSession } from "./types.ts";
 
 /** Requires a verified Customer session. Never implies a DSH Store grant. */
 export async function admitCurrentCustomerAsMerchant(
   baseUrl: string, customerBearer: string, signal?: AbortSignal,
-): Promise<MerchantAdmission> {
+): Promise<IssuedRoleSession> {
   return issuedSessionFrom(await ownerRequest(baseUrl, identityOperations.admitVerifiedCurrentCustomerAsMerchant.path,
     customerBearer, "POST", 201, signal));
 }
 /** Opens an independent session for the same active Merchant role. */
 export async function resumeCurrentCustomerMerchantSession(
   baseUrl: string, customerBearer: string, signal?: AbortSignal,
-): Promise<MerchantAdmission> {
+): Promise<IssuedRoleSession> {
   return issuedSessionFrom(await ownerRequest(baseUrl, identityOperations.resumeVerifiedCurrentCustomerMerchantSession.path,
     customerBearer, "POST", 200, signal));
 }

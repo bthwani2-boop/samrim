@@ -39,7 +39,7 @@ func verifyMerchantAdmissionIntegration(
 	defer server.Close()
 	type result struct {
 		status int
-		body   MerchantAdmission
+		body   IssuedRoleSession
 		err    error
 	}
 	post := func(token string) result {
@@ -59,7 +59,7 @@ func verifyMerchantAdmissionIntegration(
 			response.Header.Get("Access-Control-Allow-Origin") != "" {
 			return result{err: errors.New("admission exposed cache or cross-origin credentials")}
 		}
-		var admission MerchantAdmission
+		var admission IssuedRoleSession
 		if response.StatusCode == http.StatusCreated {
 			if err = json.NewDecoder(response.Body).Decode(&admission); err != nil {
 				return result{err: err}
@@ -83,7 +83,7 @@ func verifyMerchantAdmissionIntegration(
 			response.Header.Get("Access-Control-Allow-Origin") != "" {
 			return result{err: errors.New("reentry exposed cache or cross-origin credentials")}
 		}
-		var admission MerchantAdmission
+		var admission IssuedRoleSession
 		if response.StatusCode == http.StatusOK {
 			if err = json.NewDecoder(response.Body).Decode(&admission); err != nil {
 				return result{err: err}

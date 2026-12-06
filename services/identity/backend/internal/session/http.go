@@ -185,7 +185,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var principal Principal
-	var admission MerchantAdmission
+	var admission IssuedRoleSession
 	var err error
 	if isMerchantAdmission {
 		admission, err = h.verifier.AdmitMerchant(ctx, authorization)

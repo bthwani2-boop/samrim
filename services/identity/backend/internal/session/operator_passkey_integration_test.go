@@ -167,7 +167,7 @@ func TestOperatorPasskeyRealWebAuthnSignatureSQL(t *testing.T) {
 		}
 		return raw
 	}
-	finish := func(options OperatorPasskeyAssertionOptions, assertion []byte, want int) MerchantAdmission {
+	finish := func(options OperatorPasskeyAssertionOptions, assertion []byte, want int) IssuedRoleSession {
 		t.Helper()
 		raw, e := json.Marshal(map[string]any{
 			"ceremonyId": options.CeremonyID, "credential": json.RawMessage(assertion),
@@ -194,9 +194,9 @@ func TestOperatorPasskeyRealWebAuthnSignatureSQL(t *testing.T) {
 			t.Fatal("auth result cacheable")
 		}
 		if want != 200 {
-			return MerchantAdmission{}
+			return IssuedRoleSession{}
 		}
-		var issued MerchantAdmission
+		var issued IssuedRoleSession
 		if e = json.NewDecoder(io.LimitReader(response.Body, 2048)).Decode(&issued); e != nil {
 			t.Fatal(e)
 		}

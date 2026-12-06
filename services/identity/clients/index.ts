@@ -16,7 +16,6 @@ export type {
   IdentityOperatorPermission,
   IdentityRole,
   IssuedRoleSession,
-  MerchantAdmission,
   OperatorPermissionChange,
   OperatorPermissionRevision,
   PersistedIdentityCredentials,

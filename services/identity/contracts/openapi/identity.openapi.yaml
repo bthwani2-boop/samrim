@@ -203,8 +203,6 @@ components:
         sessionExpiresAt: {type: string, format: date-time}
         permission: {type: string, const: finance}
         standingGrant: {type: string, pattern: '^[A-Za-z0-9_-]{90}[AEIMQUYcgkosw048]$'}
-    MerchantAdmission:
-      $ref: '#/components/schemas/IssuedRoleSession'
     IssuedRoleSession:
       type: object
       additionalProperties: false

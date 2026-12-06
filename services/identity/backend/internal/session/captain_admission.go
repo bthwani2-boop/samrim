@@ -23,28 +23,28 @@ func NewCaptainAdmission(owner *PostgresReader, standing CaptainStandingVerifier
 	return &CaptainAdmission{owner: owner, standing: standing}
 }
 
-func (a *CaptainAdmission) enter(ctx context.Context, bearer string, resume bool) (MerchantAdmission, error) {
+func (a *CaptainAdmission) enter(ctx context.Context, bearer string, resume bool) (IssuedRoleSession, error) {
 	digest, checkedActorID, err := a.checkStanding(ctx, bearer)
 	if err != nil {
-		return MerchantAdmission{}, err
+		return IssuedRoleSession{}, err
 	}
 	// Re-lock and revalidate the credential after the external owner call.
 	// A revoked, expired, cross-actor or suspended source cannot mint a role.
 	tx, err := a.owner.begin(ctx, false)
 	if err != nil {
-		return MerchantAdmission{}, err
+		return IssuedRoleSession{}, err
 	}
 	defer tx.Rollback()
 	actorID, actorVersion, err := lockVerifiedCustomer(ctx, tx, digest)
 	if err != nil {
-		return MerchantAdmission{}, err
+		return IssuedRoleSession{}, err
 	}
 	if actorID != checkedActorID {
-		return MerchantAdmission{}, ErrUnauthorized
+		return IssuedRoleSession{}, ErrUnauthorized
 	}
 	roleVersion, err := lockCaptainRole(ctx, tx, actorID, resume)
 	if err != nil {
-		return MerchantAdmission{}, err
+		return IssuedRoleSession{}, err
 	}
 	return issueRoleSessionTx(ctx, tx, actorID, "captain", actorVersion, roleVersion)
 }
@@ -103,10 +103,10 @@ func lockCaptainRole(ctx context.Context, tx *sql.Tx, actorID string, resume boo
 	return roleVersion, err
 }
 
-func (a *CaptainAdmission) Admit(ctx context.Context, bearer string) (MerchantAdmission, error) {
+func (a *CaptainAdmission) Admit(ctx context.Context, bearer string) (IssuedRoleSession, error) {
 	return a.enter(ctx, bearer, false)
 }
 
-func (a *CaptainAdmission) Resume(ctx context.Context, bearer string) (MerchantAdmission, error) {
+func (a *CaptainAdmission) Resume(ctx context.Context, bearer string) (IssuedRoleSession, error) {
 	return a.enter(ctx, bearer, true)
 }

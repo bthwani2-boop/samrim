@@ -47,7 +47,7 @@ func (h *captainHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 	defer cancel()
-	var issued MerchantAdmission
+	var issued IssuedRoleSession
 	var err error
 	if admit {
 		issued, err = h.admission.Admit(ctx, auth)

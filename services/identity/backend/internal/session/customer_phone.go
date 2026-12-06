@@ -106,15 +106,15 @@ func (r *PostgresReader) cancelUndeliveredPhoneChallenge(ctx context.Context, ti
 	return tx.Commit()
 }
 
-func (r *PostgresReader) verifyPhoneChallenge(ctx context.Context, key []byte, ticket, code string) (MerchantAdmission, error) {
+func (r *PostgresReader) verifyPhoneChallenge(ctx context.Context, key []byte, ticket, code string) (IssuedRoleSession, error) {
 	tx, err := r.begin(ctx, false)
 	if err != nil {
-		return MerchantAdmission{}, err
+		return IssuedRoleSession{}, err
 	}
 	defer tx.Rollback()
 	actor, err := lockPhoneChallenge(ctx, tx, key, ticket, code)
 	if err != nil {
-		return MerchantAdmission{}, err
+		return IssuedRoleSession{}, err
 	}
 	return issueRoleSessionTx(ctx, tx, actor.id, "customer", actor.version, actor.customerRoleVersion)
 }

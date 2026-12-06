@@ -23,7 +23,6 @@ export interface IssuedRoleSession {
   accessToken: string;
   sessionExpiresAt: string;
 }
-export type MerchantAdmission = IssuedRoleSession;
 export type PersistentIdentityGrant = {
   refreshToken: string;
   refreshExpiresAt: string;
