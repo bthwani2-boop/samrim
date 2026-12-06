@@ -81,8 +81,8 @@ test("only the actual exported Arabic document root owns explicit direction", ()
   ]) rejected(source, document);
   rejected(rootDocument, "apps/customer/src/features/copied/app/+html.tsx");
   rejected(rootDocument, "apps/captain/app/+html.tsx");
-  rejected(entrypoint, "apps/captain/app/+html.tsx");
-  for (const app of ["customer", "merchant"]) {
+  for (const app of ["merchant", "captain"]) rejected(entrypoint, "apps/" + app + "/app/+html.tsx");
+  for (const app of ["customer"]) {
     const entry = "apps/" + app + "/app/+html.tsx";
     assert.deepEqual(sourceViolations(entrypoint, entry), []);
     rejected(rootDocument, entry);
@@ -142,8 +142,8 @@ function fixture(t) {
     return target;
   };
   for (const app of ["customer", "merchant", "captain"]) mkdirSync(join(root,"apps",app,"app"), { recursive: true });
-  for (const app of ["customer", "merchant"]) put("apps/"+app+"/app/+html.tsx", entrypoint);
-  put(spa, spaTemplate);
+  put("apps/customer/app/+html.tsx", entrypoint);
+  for (const app of ["merchant", "captain"]) put("apps/" + app + "/public/index.html", spaTemplate);
   for (const pkg of ["design-system","tamagui-config"]) mkdirSync(join(root,"packages",pkg,"src"), { recursive: true });
   for (const owner of ["identity","dsh","wlt"]) mkdirSync(join(root,"services",owner,"clients"), { recursive: true });
   put(document, rootDocument);
@@ -209,26 +209,31 @@ test("the document export cannot be redirected or lose its implementation", t =>
   assert.ok(issues.some(issue=>issue.includes(document)));
 });
 
-test("Captain native SPA retains Arabic RTL and rejects retired server documents", t => {
+test("operational native SPAs retain Arabic RTL and reject retired server documents", t => {
   const {root,put}=fixture(t);
   assert.deepEqual(verifyRtl(root).issues, []);
-  for (const value of [
-    spaTemplate.replace(' dir="rtl"', ''),
-    spaTemplate.replace('lang="ar"', 'lang="en"'),
-    spaTemplate.replace('<body>', '<body dir="ltr">'),
-    spaTemplate.replace('dir="rtl"', 'dir="rtl" dir="ltr"'),
-    spaTemplate.replace('<div id="root"></div>', '<div id="root">preloaded</div>'),
-    spaTemplate.replace('<div id="root"></div>', ''),
-  ]) {
-    put(spa,value);
-    assert.ok(verifyRtl(root).issues.some(issue=>issue.includes(spa)),value);
+  for (const app of ["merchant", "captain"]) {
+    const file = "apps/" + app + "/public/index.html";
+    const retired = "apps/" + app + "/app/+html.tsx";
+    for (const value of [
+      spaTemplate.replace(' dir="rtl"', ''),
+      spaTemplate.replace('lang="ar"', 'lang="en"'),
+      spaTemplate.replace('<body>', '<body dir="ltr">'),
+      spaTemplate.replace('dir="rtl"', 'dir="rtl" dir="ltr"'),
+      spaTemplate.replace('<div id="root"></div>', '<div id="root">preloaded</div>'),
+      spaTemplate.replace('<div id="root"></div>', ''),
+    ]) {
+      put(file,value);
+      assert.ok(verifyRtl(root).issues.some(issue=>issue.includes(file)),value);
+    }
+    put(file,spaTemplate);
+    put(retired,entrypoint);
+    assert.ok(verifyRtl(root).issues.some(issue=>issue.includes("retired Expo server document") && issue.includes(retired)));
+    rmSync(join(root,retired));
+    rmSync(join(root,file));
+    assert.ok(verifyRtl(root).issues.some(issue=>issue.includes(file)));
+    put(file,spaTemplate);
   }
-  put(spa,spaTemplate);
-  put("apps/captain/app/+html.tsx",entrypoint);
-  assert.ok(verifyRtl(root).issues.some(issue=>issue.includes("retired Expo server document")));
-  rmSync(join(root,"apps/captain/app/+html.tsx"));
-  rmSync(join(root,spa));
-  assert.ok(verifyRtl(root).issues.some(issue=>issue.includes(spa)));
 });
 
 test("missing canonical documents and linked source entries fail closed", t => {

@@ -13,7 +13,7 @@ export default function MerchantIdentityGate({ mode = "login", section }: Readon
   const { foreground, enabled, session, standing, busy, entryState, error, standingError, phone, ticket, code } = view;
   const message = merchantEntryErrorMessage(error);
   const workspaceVisible = Boolean(section && merchantWorkspaceAdmitted(view));
-  // Initial SSR and uncertain admission render only the public shell. Router
+  // Initial rendering and uncertain admission render only the public shell. Router
   // redirects only after an owner-confirmed result, never on transient blur.
   const recoveryAvailable = merchantInstalledRecoveryAvailable(view);
   const refresh = () => owner.refresh(view);

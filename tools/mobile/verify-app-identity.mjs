@@ -459,7 +459,7 @@ export function resolvedConfigIssues(name, manifest, config, base = root) {
   const platforms = ["android", "ios", "web"];
   require(exactSet(config.platforms, platforms), "unapproved presentation platform");
   require(exactKeys(config.web, ["bundler", "output", "favicon"]) &&
-    config.web.bundler === "metro" && config.web.output === (name === "captain" ? "single" : "server"),
+    config.web.bundler === "metro" && config.web.output === (name === "customer" ? "server" : "single"),
     "Expo Web must retain its approved renderer");
   require(config.icon === "./assets/icon.png" && config.web?.favicon === config.icon,
     "Expo Web favicon must use the registered app icon");

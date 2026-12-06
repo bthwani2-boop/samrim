@@ -45,7 +45,7 @@ Pre-commit checks the actual commit index, including Git's alternate index for p
 
 ## Applications and design
 
-The [repository structure](REPOSITORY-STRUCTURE.md) owns renderer and application placement. The design system owns brand/semantic colors; Expo uses Tamagui and Operator uses Ant Design. Customer/Merchant/Captain share their native Android/iOS application source with Expo Web. Customer retains Expo server output for public discovery; Merchant retains it pending its client-only transition. Captain uses native Expo single-page output (CSR), with the Arabic document in its native public/index.html template and route-owned client titles. Captain Web remains development-only and protected Captain admission remains native until browser-session integration is verified. Operator retains Next.js Web. Expo packages preserve their registered CommonJS semantics. Expo localization and Web document boundaries own Arabic RTL.
+The [repository structure](REPOSITORY-STRUCTURE.md) owns renderer and application placement. The design system owns brand/semantic colors; Expo uses Tamagui and Operator uses Ant Design. Customer/Merchant/Captain share their native Android/iOS application source with Expo Web. Customer retains Expo server output for public discovery; Merchant and Captain use native Expo single-page output (CSR), with Arabic documents in their native public/index.html templates and route-owned client titles. Captain Web remains development-only and protected Captain admission remains native until browser-session integration is verified. Operator retains Next.js Web. Expo packages preserve their registered CommonJS semantics. Expo localization and Web document boundaries own Arabic RTL.
 
     pnpm check:design
     pnpm check:apps:source
@@ -55,6 +55,8 @@ The [repository structure](REPOSITORY-STRUCTURE.md) owns renderer and applicatio
     node tools/mobile/verify-expo-web-http.mjs
     pnpm --dir apps/control-panel build
     node tools/dev/verify-operator-http.mjs
+
+For Merchant and Captain the SPA artifact contains one public shell, not server or API code. An eventual admitted static host must serve the shell for document GET/HEAD deep links, serve emitted assets directly, and reject application API paths and unsafe methods without forwarding them. Native Expo Router applies the existing navigation redirects in the client. Owner services, never the presentation host, enforce authorization and mutations. This describes the required hosting contract; it does not authorize deployment.
 
 These commands prove only their actual build/loopback scope, not browser hydration, native binaries or owner journeys. Test affected Chrome and Android surfaces directly. Use the actual registered manifests and app identity verifier. Registered identities, EAS configuration and signing are governed by [platform](governance/platform.md) and [engineering](governance/engineering.md). The [donor manifest inventory](https://github.com/bthwani2-boop/samrim/blob/1a50fce55cc0eacca61152ac86b5621f344c92db/docs/reference/MOBILE-FOUNDATION-SOURCE-MANIFESTS.json) is historical provenance.
 

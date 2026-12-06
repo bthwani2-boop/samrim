@@ -1,13 +1,13 @@
 #!/usr/bin/env node
-// Production-export acceptance using the HTML5 document tree and the pinned Expo server.
+// Production-export acceptance for native Expo server and single-page output.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { assertHtmlDocument, assertIsolatedSsrEnvironment, assertNoSsrEnvironmentFiles, attr, child, elements, htmlElement, isDocumentContent, isExecutableScriptEntry, isolatedSsrEnvironment, javascriptMimes, mimeEssence, parseDocument, requestSsr, scriptKind } from "../dev/ssr-document.mjs";
+import { assertHtmlDocument, assertIsolatedSsrEnvironment, assertNoSsrEnvironmentFiles, attr, bodyText, child, elements, htmlElement, isDocumentContent, isExecutableScriptEntry, isolatedSsrEnvironment, javascriptMimes, mimeEssence, parseDocument, requestSsr, scriptKind } from "../dev/ssr-document.mjs";
 
 const root = path.resolve(import.meta.dirname, "../..");
 const timeout = 15000;
@@ -25,7 +25,7 @@ const hosts = [
   },
   {
     name: "merchant",
-    pages: [{ route: "/", body: "تسجيل الدخول أو الانضمام", title: "بثواني — التاجر" }],
+    rendering: "single",
     protectedRoutes: ["/home", "/orders", "/products", "/products/quick-prices", "/wallet", "/more", "/store", "/account", "/employees", "/insights"],
     retiredMerchantRoutes: ["/orders/example", "/products/example", "/products/import", "/products/export", "/onboarding", "/promotions", "/store/profile", "/store/availability", "/store/captains", "/store/agreements", "/store/public-link", "/store/team", "/activity", "/notifications"],
   },
@@ -36,13 +36,6 @@ function sameOriginUrl(reference, base, origin, label) {
   assert.equal(url.origin, origin, label + ": external origin");
   assert.ok(!url.username && !url.password, label + ": credentials in URL");
   return url;
-}
-
-export function assertPublicRedirect(location, origin, route) {
-  assert.ok(location, route + ": redirect location missing");
-  const requestUrl = sameOriginUrl(route, origin, origin, route);
-  assert.equal(sameOriginUrl(location, requestUrl, origin, route).href, new URL("/", origin).href,
-    route + ": only same-origin public gate allowed");
 }
 
 function assetReference(element) {
@@ -91,7 +84,7 @@ export function documentAssets(html, origin, route = "/") {
     assets.set(url.pathname, { url: url.pathname, file: pathname.slice(1), type });
     hasExecutableEntry ||= entry;
   }
-  assert.ok(hasExecutableEntry, "No executable JavaScript entry referenced by SSR");
+  assert.ok(hasExecutableEntry, "No executable JavaScript entry referenced by the Expo document");
   return [...assets.values()];
 }
 
@@ -103,6 +96,12 @@ export async function assertAssetResponse(response, expected, asset) {
   assert.ok(Buffer.from(await response.arrayBuffer()).equals(expected), asset.url + ": served bytes differ from export");
 }
 
+function expoCliRequire(app) {
+  const appRequire = createRequire(path.join(app, "package.json"));
+  const expoRequire = createRequire(appRequire.resolve("expo/package.json"));
+  return createRequire(expoRequire.resolve("@expo/cli/package.json"));
+}
+
 function exportedApplication(app) {
   assertNoSsrEnvironmentFiles(app);
   const build = path.join(app, "dist", "server");
@@ -112,9 +111,7 @@ function exportedApplication(app) {
   const manifest = JSON.parse(readFileSync(path.join(build, "_expo/routes.json"), "utf8"));
   assert.notEqual(manifest.mode, "development", "Production export required");
   assert.ok(manifest.htmlRoutes?.length, "Missing SSR route inventory");
-  const appRequire = createRequire(path.join(app, "package.json"));
-  const expoRequire = createRequire(appRequire.resolve("expo/package.json"));
-  const cliRequire = createRequire(expoRequire.resolve("@expo/cli/package.json"));
+  const cliRequire = expoCliRequire(app);
   const send = cliRequire("send");
   const { createRequestHandler } = cliRequire("expo-server/adapter/http");
   const middleware = cliRequire("connect")();
@@ -129,6 +126,53 @@ function exportedApplication(app) {
       .pipe(res);
   });
   middleware.use(createRequestHandler({ build, isDevelopment: false }));
+  return { client, middleware };
+}
+
+// The single-page export contains an empty root and native executable assets.
+export function assertSpaDocument(html) {
+  const doc = parseDocument(html);
+  const root = child(doc, "html");
+  const body = root && child(root, "body");
+  assert.ok(root?.sourceCodeLocation?.startTag && body?.sourceCodeLocation?.startTag &&
+    attr(root, "lang") === "ar" && attr(root, "dir") === "rtl", "SPA Arabic RTL document required");
+  assert.ok(attr(body, "lang") === undefined && attr(body, "dir") === undefined,
+    "SPA body must inherit document direction and language");
+  const roots = [...elements(root)].filter(node => attr(node, "id") === "root");
+  assert.ok(roots.length === 1 && htmlElement(roots[0], "div") && roots[0].parentNode === body &&
+    roots[0].childNodes.length === 0 && bodyText(body).trim() === "", "SPA must contain only the empty public Expo root");
+}
+
+// Isolated presentation fixture for the emitted static bundle, not a deployed
+// host and not an authorization decision. Expo's pinned send handles files.
+export function spaApplication(client) {
+  assert.ok(statSync(client).isDirectory(), "Missing native SPA export");
+  assert.ok(!existsSync(path.join(client, "server")) && !existsSync(path.join(client, "client")) &&
+    readdirSync(path.join(client, "_expo")).every(name => name === "static") &&
+    statSync(path.join(client, "_expo", "static")).isDirectory(), "SPA export must have no server artifacts");
+  assert.deepEqual(readdirSync(client, { recursive: true }).map(name => name.replaceAll("\\", "/"))
+    .filter(name => /\.html$/i.test(name)).sort(), ["index.html"], "SPA must emit exactly one HTML document");
+  const index = readFileSync(path.join(client, "index.html"), "utf8");
+  assertSpaDocument(index);
+  const send = expoCliRequire(path.join(root, "apps", "merchant"))("send");
+  const middleware = (req, res) => {
+    let pathname, decoded;
+    try {
+      pathname = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
+      decoded = decodeURIComponent(pathname);
+      if (/[\u0000-\u001f\u007f\\]/.test(decoded)) throw new Error("Malformed path");
+    } catch { res.writeHead(400); res.end(); return; }
+    if (/^\/api(?:\/|$)/.test(decoded) || /^\/_expo\/server(?:\/|$)/.test(decoded)) {
+      res.writeHead(404); res.end(); return;
+    }
+    if (req.method !== "GET" && req.method !== "HEAD") {
+      res.writeHead(405, { Allow: "GET, HEAD" }); res.end(); return;
+    }
+    const asset = /^\/(?:_expo|assets)(?:\/|$)/.test(decoded) ||
+      ["/favicon.ico", "/metadata.json"].includes(decoded);
+    send(req, asset ? pathname : "/index.html", { root: client, index: false, dotfiles: "deny" })
+      .on("error", error => { res.writeHead(error.statusCode ?? 500); res.end(); }).pipe(res);
+  };
   return { client, middleware };
 }
 
@@ -188,7 +232,7 @@ export function assertRenderedPage(html, page) {
   }
 }
 
-async function verifyHost({ name, pages, protectedRoutes = [], retiredMerchantRoutes = [] }) {
+async function verifyHost({ name, pages }) {
   const receipt = await withLoopback(exportedApplication(path.join(root, "apps", name)), async (origin, client) => {
     const assets = new Map();
     const request = (route, method = "GET") =>
@@ -238,62 +282,60 @@ async function verifyHost({ name, pages, protectedRoutes = [], retiredMerchantRo
         }
       }
     }
-    for (const route of protectedRoutes) {
-      const response = await request(route);
-      assert.equal(response.status, 200, name + route + ": private route must render only the unverified entry shell");
-      assert.equal(mimeEssence(response), "text/html");
-      const html = await response.text();
-      assertRenderedPage(html, { route: name + route, body: "تسجيل الدخول أو الانضمام" });
-      assert.ok(!html.includes("merchant-verified-workspace"), route + ": private workspace rendered before admission");
-      for (const asset of documentAssets(html, origin, route)) {
-        if (!assets.has(asset.url)) {
-          const expected = readFileSync(path.join(client, ...asset.file.split("/")));
-          await assertAssetResponse(await request(asset.url), expected, asset);
-          assets.set(asset.url, asset);
-        }
-      }
-      routes++;
-      for (const method of ["POST", "PUT", "PATCH", "DELETE"]) {
-        const denied = await request(route, method);
-        assert.equal(denied.status, 403, method + " " + route + ": application must not accept owner mutations");
-        assert.equal(denied.headers.get("location"), null, route + ": unsafe method must not redirect");
-        await denied.arrayBuffer();
-        routes++;
-      }
-    }
-    for (const route of retiredMerchantRoutes) {
-      const response = await request(route);
-      assert.equal(response.status, 404, name + route + ": retired route is reachable");
-      await response.arrayBuffer();
-      routes++;
-    }
-    if (name === "merchant") {
-      for (const method of ["GET","HEAD","POST","PUT","PATCH","DELETE"]) {
-        const retired=await request("/api/admission",method);
-        assert.equal(retired.status,404,method+" retired Merchant relay is reachable");
-        assert.equal(retired.headers.get("location"),null);
-        await retired.arrayBuffer();
-        routes++;
-      }
-      for (const route of ["/activate", "/setup"]) {
-        for (const method of ["GET", "HEAD"]) {
-          const response = await request(route, method);
-          assert.equal(response.status, 302, name + route + ": legacy navigation must redirect");
-          assertPublicRedirect(response.headers.get("location"), origin, route);
-          await response.arrayBuffer();
-          routes++;
-        }
-        const denied = await request(route, "POST");
-        assert.equal(denied.status, 404, name + route + ": retired entry must not accept or forward mutations");
-        assert.equal(denied.headers.get("location"), null);
-        await denied.arrayBuffer();
-        routes++;
-      }
-    }
     return { routes, assets: assets.size };
   });
   console.log("EXPO_WEB_PRODUCTION_HTTP_PASS app=" + name + " routes=" + receipt.routes +
     " exactClientAssets=" + receipt.assets + " rtl=true loopback=true browser_hydration=NOT_RUN");
+}
+
+async function verifySpaHost({ name, protectedRoutes, retiredMerchantRoutes }) {
+  const app = path.join(root, "apps", name);
+  assertNoSsrEnvironmentFiles(app);
+  const receipt = await withLoopback(spaApplication(path.join(app, "dist")), async (origin, client) => {
+    const request = (route, method = "GET") =>
+      requestSsr(origin + route, { method, signal: AbortSignal.timeout(timeout) });
+    const index = readFileSync(path.join(client, "index.html"));
+    const assets = documentAssets(index.toString("utf8"), origin);
+    let routes = 0;
+    // HTTP proves only the static shell, never that a protected or retired
+    // page is admitted by Expo Router. Browser journeys prove navigation.
+    for (const route of ["/", "/apply", ...protectedRoutes, ...retiredMerchantRoutes, ...retiredRoutes, "/activate", "/setup"]) {
+      const response = await request(route);
+      assert.equal(response.status, 200, route + ": SPA document fallback");
+      assert.equal(mimeEssence(response), "text/html");
+      assert.ok(Buffer.from(await response.arrayBuffer()).equals(index), route + ": must serve the exact empty public shell");
+      routes++;
+    }
+    for (const asset of assets) await assertAssetResponse(await request(asset.url),
+      readFileSync(path.join(client, ...asset.file.split("/"))), asset);
+    for (const route of ["/api/admission", "/_expo/server/render.js", "/_expo/static/missing-client-chunk.js"]) {
+      const response = await request(route);
+      assert.equal(response.status, 404, route + ": retired API or absent asset");
+      await response.arrayBuffer();
+      routes++;
+    }
+    for (const method of ["HEAD", "POST", "PUT", "PATCH", "DELETE"]) {
+      const retired = await request("/api/admission", method);
+      assert.equal(retired.status, 404);
+      assert.equal(retired.headers.get("location"), null);
+      await retired.arrayBuffer();
+      routes++;
+    }
+    for (const route of [...protectedRoutes, "/activate", "/setup"]) for (const method of ["POST", "PUT", "PATCH", "DELETE"]) {
+      const response = await request(route, method);
+      assert.equal(response.status, 405, method + " " + route + ": static fixture must reject mutations");
+      assert.equal(response.headers.get("allow"), "GET, HEAD");
+      assert.equal(response.headers.get("location"), null);
+      await response.arrayBuffer();
+      routes++;
+    }
+    const malformed = await request("/_expo/static/%00.js");
+    assert.equal(malformed.status, 400);
+    await malformed.arrayBuffer();
+    return { routes: routes + 1, assets: assets.length };
+  });
+  console.log("EXPO_WEB_PRODUCTION_SPA_HTTP_PASS app=" + name + " requests=" + receipt.routes +
+    " exactClientAssets=" + receipt.assets + " server=absent rtl=true loopback=true browser_navigation=NOT_RUN");
 }
 
 async function main(args) {
@@ -301,7 +343,8 @@ async function main(args) {
   if (args[0] === "--host") {
     assert.ok(args.length === 2 && host, "Unknown isolated Expo host");
     assertIsolatedSsrEnvironment(process.env);
-    await verifyHost(host);
+    if (host.rendering === "single") await verifySpaHost(host);
+    else await verifyHost(host);
     return;
   }
 
@@ -315,10 +358,10 @@ async function main(args) {
     });
     if (result.error || result.status !== 0) {
       failed.push(app.name);
-      if (result.error) console.error("Expo SSR child execution failed: " + app.name, result.error.message);
+      if (result.error) console.error("Expo export child verification failed: " + app.name, result.error.message);
     }
   }
-  assert.equal(failed.length, 0, "Expo SSR host failed: " + failed.join(", "));
+  assert.equal(failed.length, 0, "Expo export host failed: " + failed.join(", "));
   console.log("EXPO_WEB_SMOKE_PASS hosts=" + selected.length +
     " apps=" + selected.map(app => app.name).join(",") +
     " native_captain_web=NOT_ADMITTED browser_hydration=NOT_RUN");

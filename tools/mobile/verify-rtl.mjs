@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Static Arabic direction ownership; native and Web runtime acceptance remain separate.
 import { lstatSync, readdirSync, realpathSync } from "node:fs";
-import { extname, join, relative, resolve } from "node:path";
+import { dirname, extname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse } from "@babel/parser";
 import babelTraverse from "@babel/traverse";
@@ -15,10 +15,11 @@ const documentOwner = "packages/tamagui-config/src/web-document.tsx";
 const documentModule = "@bthwani/tamagui-config/web-document";
 // Expo's single-page output uses the native public/index.html template,
 // while server output uses the framework's +html document projection.
-const spaDocument = "apps/captain/public/index.html";
-const retiredCaptainDocument = "apps/captain/app/+html.tsx";
-const documentEntrypoints = new Set(["customer", "merchant"].map(app => "apps/" + app + "/app/+html.tsx"));
-const documents = new Set([...documentEntrypoints, documentOwner, spaDocument]);
+const spaApps = ["merchant", "captain"];
+const spaDocuments = spaApps.map(app => "apps/" + app + "/public/index.html");
+const retiredServerDocuments = new Set(spaApps.map(app => "apps/" + app + "/app/+html.tsx"));
+const documentEntrypoints = new Set(["apps/customer/app/+html.tsx"]);
+const documents = new Set([...documentEntrypoints, documentOwner, ...spaDocuments]);
 const extensions = new Set([".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts"]);
 const generated = new Set(["node_modules", ".git", ".expo", ".next", ".nx"]);
 const mutationNames = new Set(["forceRTL", "allowRTL", "swapLeftAndRightInRTL"]);
@@ -336,7 +337,7 @@ function isExpoDocumentSpread(attribute, tag) {
 
 export function sourceViolations(source, filename) {
   const file = filename.replaceAll("\\", "/");
-  if (file === retiredCaptainDocument) return [file + ": retired Expo server document must remain absent"];
+  if (retiredServerDocuments.has(file)) return [file + ": retired Expo server document must remain absent"];
   const issues = [];
   const issue = (node, label) => issues.push(file + ":" + (node?.loc?.start?.line ?? 1) + " " + label);
   let tree;
@@ -399,7 +400,7 @@ export function sourceViolations(source, filename) {
 }
 
 // This is source-only admission of the native SPA document, not a renderer.
-function spaDocumentViolations(source) {
+function spaDocumentViolations(source, file) {
   const errors = [];
   const document = parseHtml(source, { sourceCodeLocationInfo: true, onParseError: error => errors.push(error.code) });
   const html = document.childNodes.find(node => node.tagName === "html");
@@ -411,7 +412,7 @@ function spaDocumentViolations(source) {
       attr(body, "lang") !== undefined || attr(body, "dir") !== undefined ||
       attr(html, "style") !== undefined || attr(body, "style") !== undefined ||
       root?.length !== 1 || root[0].childNodes.length !== 0) {
-    return [spaDocument + ": native SPA must provide one explicit Arabic RTL document and empty Expo root"];
+    return [file + ": native SPA must provide one explicit Arabic RTL document and empty Expo root"];
   }
   return [];
 }
@@ -504,14 +505,15 @@ export function verifyRtl(checkout = checkoutRoot) {
       }
     }
   }
-  const spa = join(root, spaDocument);
-  if (directory(join(root, "apps", "captain", "public"))) {
+  for (const document of spaDocuments) {
+    const spa = join(root, document);
+    if (!directory(dirname(spa))) continue;
     const entry = inspect(spa);
     if (entry?.isFile()) {
-      seenDocuments.add(spaDocument);
+      seenDocuments.add(document);
       filesChecked++;
-      read(spa, spaDocumentViolations);
-    } else if (entry) issues.push(spaDocument + ": expected native SPA document file");
+      read(spa, source => spaDocumentViolations(source, document));
+    } else if (entry) issues.push(document + ": expected native SPA document file");
   }
   const manifest = join(root, "packages", "tamagui-config", "package.json");
   const manifestEntry = inspect(manifest);

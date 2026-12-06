@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { createServer as createTcpServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 import React from "react";
 import { renderToPipeableStream } from "react-dom/server";
 import { assertHtmlDocument, assertIsolatedSsrEnvironment, assertNoSsrEnvironmentFiles, elements, htmlElement, isExecutableScriptEntry, isolatedSsrEnvironment, mimeEssence, parseDocument, requestSsr } from "../dev/ssr-document.mjs";
-import { assertAssetResponse, assertPublicRedirect, assertRenderedPage, documentAssets, withLoopback } from "./verify-expo-web-http.mjs";
+import { assertAssetResponse, assertRenderedPage, assertSpaDocument, documentAssets, spaApplication, withLoopback } from "./verify-expo-web-http.mjs";
 
 const page = { route: "merchant/", title: "بثواني — التاجر", body: "تسجيل الدخول أو الانضمام" };
 const document = (body, title = page.title, attrs = 'lang="ar" dir="rtl"') =>
@@ -228,13 +228,49 @@ test("SSR rejects active React client-render instructions, not inert lookalikes"
   ]) assert.doesNotThrow(() => assertHtmlDocument(document(markup), page));
 });
 
-test("protected routes redirect only to the exact same-origin public root", () => {
-  for (const target of ["/", origin + "/"]) {
-    assert.doesNotThrow(() => assertPublicRedirect(target, origin, "/orders"));
-  }
-  for (const target of [null, "//example.invalid/", "http://127.0.0.1:32124/", "/?next=/orders", "/orders", "/#private"]) {
-    assert.throws(() => assertPublicRedirect(target, origin, "/orders"));
-  }
+test("native SPA export serves only the empty public shell and exact assets; no application mutation routes", async t => {
+  const base = mkdtempSync(join(tmpdir(), "bthwani-spa-export-"));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const index = document('<div id="root"></div><script src="' + script + '" defer></script>');
+  const asset = join(base, ...script.slice(1).split("/"));
+  mkdirSync(join(base, "_expo", "static", "js", "web"), { recursive: true });
+  writeFileSync(join(base, "index.html"), index);
+  writeFileSync(asset, "console.log('native export fixture');");
+  assert.doesNotThrow(() => assertSpaDocument(index));
+  for (const bad of [
+    index.replace('dir="rtl"', 'dir="ltr"'),
+    index.replace('<div id="root"></div>', '<div id="root">private</div>'),
+    index.replace('<div id="root"></div>', '<div id="root"></div><main>private</main>'),
+    index.replace('<div id="root"></div>', '<div id="root"></div><div id="root"></div>'),
+  ]) assert.throws(() => assertSpaDocument(bad), /SPA/);
+  await withLoopback(spaApplication(base), async address => {
+    for (const route of ["/", "/orders", "/activate", "/retired"]) {
+      const r = await requestSsr(address + route);
+      assert.equal(r.status, 200);
+      assert.equal(await r.text(), index);
+    }
+    const [entry] = documentAssets(index, address);
+    await assertAssetResponse(await requestSsr(address + script), Buffer.from("console.log('native export fixture');"), entry);
+    for (const route of ["/api/admission", "/api%2fadmission", "/_expo/server/render.js"]) {
+      for (const method of ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]) {
+        const r = await requestSsr(address + route, { method });
+        assert.equal(r.status, 404);
+        assert.equal(r.headers.get("location"), null);
+      }
+    }
+    for (const route of ["/orders", "/activate"]) {
+      const r = await requestSsr(address + route, { method: "POST" });
+      assert.equal(r.status, 405);
+      assert.equal(r.headers.get("allow"), "GET, HEAD");
+    }
+    assert.equal((await requestSsr(address + "/_expo/static/missing.js")).status, 404);
+    assert.equal((await requestSsr(address + "/_expo/static/%00.js")).status, 400);
+  });
+  mkdirSync(join(base, "server"));
+  assert.throws(() => spaApplication(base), /no server artifacts/);
+  rmdirSync(join(base, "server"));
+  writeFileSync(join(base, "private.html"), "not a single-page artifact");
+  assert.throws(() => spaApplication(base), /exactly one HTML/);
 });
 
 test("SSR assets include actual Expo JS preloads and styles, deduplicated", () => {
@@ -334,7 +370,7 @@ test("shared modern script entry admission distinguishes type, source and legacy
     [{ url: script, file: script.slice(1), type: "script" }]);
 });
 
-test("asset and redirect admission resolve the actual document URL, not an unrelated root", () => {
+test("asset admission resolves the actual document URL, not an unrelated root", () => {
   const entry = '<script src="' + script + '"></script>';
   for (const html of [
     '<base href="https://example.invalid/">' + entry,
@@ -345,8 +381,6 @@ test("asset and redirect admission resolve the actual document URL, not an unrel
   ]) assert.throws(() => documentAssets(html, origin, "/nested/route"), undefined, html);
   assert.deepEqual(documentAssets(entry, origin, "/nested/route"),
     [{ url: script, file: script.slice(1), type: "script" }]);
-  assert.throws(() => assertPublicRedirect("./", origin, "/orders/example"));
-  assert.doesNotThrow(() => assertPublicRedirect("../", origin, "/orders/example"));
 });
 
 test("a response MIME prefix is not an executable MIME essence", async () => {
@@ -558,7 +592,7 @@ test("native SSR transport rejects singleton duplicates before field normalizati
     await assert.rejects(() => requestSsr(base + "/combined"), /Content-Type/);
     const redirect = await requestSsr(base + "/redirect");
     assert.equal(redirect.status, 302);
-    assertPublicRedirect(redirect.headers.get("location"), base, "/redirect");
+    assert.equal(redirect.headers.get("location"), "/");
     const empty = await requestSsr(base + "/empty");
     assert.equal(empty.status, 204);
     assert.equal((await empty.arrayBuffer()).byteLength, 0);

@@ -228,7 +228,7 @@ function resolvedFixture(name) {
     updates: { url: "https://u.expo.dev/" + manifest.projectId }, runtimeVersion: { policy: "appVersion" },
     platforms: ["ios", "android", "web"],
     icon: "./assets/icon.png",
-    web: { bundler: "metro", output: name === "captain" ? "single" : "server", favicon: "./assets/icon.png" },
+    web: { bundler: "metro", output: name === "customer" ? "server" : "single", favicon: "./assets/icon.png" },
     plugins: [["expo-localization", { supportedLocales: { ios: ["ar"], android: ["ar"] },
       forcesRTL: true, allowDynamicLocaleChangesAndroid: false }]],
   } };
@@ -274,10 +274,30 @@ test("resolved identity rejects contract drift and malformed configuration", () 
     change(value);
     assert.match(resolvedConfigIssues("customer", manifest, value).join("; "), expected);
   }
-  const captain = resolvedFixture("captain");
-  captain.config.web = { ...captain.config.web, output: "server" };
-  assert.match(resolvedConfigIssues("captain", captain.manifest, captain.config).join("; "), /approved renderer/);
+  for (const name of ["merchant", "captain"]) {
+    const { manifest, config } = resolvedFixture(name);
+    config.web.output = "server";
+    assert.match(resolvedConfigIssues(name, manifest, config).join("; "), /approved renderer/);
+  }
 });
+test("Merchant SPA routes retain their client titles without server metadata or middleware", () => {
+  const folder = join(root, "apps", "merchant", "app");
+  const titles = new Set();
+  const routes = readdirSync(folder, { recursive: true }).map(name => name.replaceAll("\\", "/"))
+    .filter(name => name.endsWith(".tsx") && !/(^|\/)[_+][^/]+\.tsx$/.test(name));
+  assert.ok(routes.includes("index.tsx") && routes.includes("apply.tsx") && routes.includes("home.tsx"));
+  for (const route of routes) {
+    const source = readFileSync(join(folder, route), "utf8");
+    const title = source.match(/const pageTitle = "([^"]+)";/)?.[1];
+    assert.ok(title && !titles.has(title), route + ": unique descriptive title");
+    titles.add(title);
+    assert.match(source, /<WebDocumentTitle title=\{pageTitle\} \/>/, route);
+    assert.doesNotMatch(source, /generateMetadata|expo-router\/server/, route);
+  }
+  assert.ok(!existsSync(join(folder, "+middleware.ts")));
+  assert.ok(!existsSync(join(folder, "+html.tsx")));
+});
+
 test("EAS profile validation rejects malformed and unapproved build overrides", () => {
   const config = JSON.parse(readFileSync(join(root, "apps/customer/eas.json"), "utf8"));
   assert.deepEqual(easBuildIssues("customer", config), []);

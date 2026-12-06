@@ -278,7 +278,7 @@ function defineBthwaniExpoApp(appKey, options = {}) {
     scheme: app.scheme,
     version: app.version,
     icon,
-    ...(options.web ? { web: { bundler: "metro", output: appKey === "app-captain" ? "single" : "server", favicon: icon } } : {}),
+    ...(options.web ? { web: { bundler: "metro", output: appKey === "customer" ? "server" : "single", favicon: icon } } : {}),
     runtimeVersion: { policy: "appVersion" },
     updates: {
       url: "https://u.expo.dev/" + app.projectId,
