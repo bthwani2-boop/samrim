@@ -1,6 +1,6 @@
 "use client";
 import type { BrowserIdentitySession } from "@bthwani/identity";
-import { browserRecoveryStorage } from "@bthwani/mutation-recovery";
+import { mutationRecoveryStorage } from "@bthwani/mutation-recovery/storage";
 import { createBrowserFinanceAgreement, resolveAgreementRecovery, WltDecisionError, WltProposalError } from "@bthwani/wlt";
 import { Alert, Button } from "antd";
 import { type FormEvent, useEffect, useId, useRef, useState } from "react";
@@ -33,17 +33,17 @@ export default function CommercialAgreementCommandForm({ session, ...scope }: Ag
       try { preview = prepareAgreementCommand(scope, form, "proposal-input"); }
       catch { setStatus("invalid"); return; }
       const subject = scope.kind === "decisions" ? scope.proposalOperationId : "";
-      const key = "bthwani.operator.agreement.v1." + await browserRecoveryStorage.digest(JSON.stringify([scope.actorId, scope.storeId, scope.kind, scope.version, subject]));
-      const fingerprints = await Promise.all(agreementFingerprintInputs(preview).map(browserRecoveryStorage.digest));
+      const key = "bthwani.operator.agreement.v1." + await mutationRecoveryStorage.digest(JSON.stringify([scope.actorId, scope.storeId, scope.kind, scope.version, subject]));
+      const fingerprints = await Promise.all(agreementFingerprintInputs(preview).map(mutationRecoveryStorage.digest));
       const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(18000)]);
-      const outcome = await browserRecoveryStorage.lock(key, signal, async () => {
+      const outcome = await mutationRecoveryStorage.lock(key, signal, async () => {
         signal.throwIfAborted();
-        const saved = await browserRecoveryStorage.read(key);
-        const recovery = resolveAgreementRecovery(saved, fingerprints, browserRecoveryStorage.randomUUID);
+        const saved = await mutationRecoveryStorage.read(key);
+        const recovery = resolveAgreementRecovery(saved, fingerprints, mutationRecoveryStorage.randomUUID);
         if (!recovery) return "uncertain";
         const { operationId, record } = recovery;
         signal.throwIfAborted();
-        if (record !== null) await browserRecoveryStorage.write(key, record);
+        if (record !== null) await mutationRecoveryStorage.write(key, record);
         signal.throwIfAborted();
         const owner = createBrowserFinanceAgreement(operatorOwnerOrigins.identity, operatorOwnerOrigins.wlt, session);
         const command = { ...preview, operationId };

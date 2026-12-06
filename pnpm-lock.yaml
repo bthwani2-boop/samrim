@@ -723,6 +723,12 @@ importers:
 
   packages/mutation-recovery:
     devDependencies:
+      expo-crypto:
+        specifier: 58.0.9
+        version: 58.0.9(expo@58.1.0)
+      expo-secure-store:
+        specifier: 58.0.3
+        version: 58.0.3(expo@58.1.0)
       typescript:
         specifier: 7.0.2
         version: 7.0.2

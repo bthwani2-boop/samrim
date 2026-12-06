@@ -1,9 +1,9 @@
 import type { CustomerCheckoutIntentReceipt, CustomerCheckoutReviewInput } from "@bthwani/dsh";
+import { mutationRecoveryStorage } from "@bthwani/mutation-recovery/storage";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { useEffect, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import type { CartDisplayScope } from "../cart/cart-session";
-import { mutationRecoveryStorage } from "../mutation-recovery/recovery-storage";
 import { type CheckoutRecoveryState, createCheckoutIntentRecovery } from "./checkout-intent-recovery";
 import { listCheckoutIntents, readCheckoutIntent, recordCheckoutIntent } from "./checkout-intent-transport";
 import type { CheckoutIntentDirectoryState } from "./checkout-intent-transport-core";

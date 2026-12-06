@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { browserRecoveryStorage, createNativeRecoveryStorage, withMutationRecoveryLock } from "./index.ts";
+import { mutationRecoveryStorage } from "./browser-storage.ts";
+import { createNativeRecoveryStorage, withMutationRecoveryLock } from "./index.ts";
 
 const deferred = () => Promise.withResolvers();
 
@@ -94,7 +95,7 @@ test("Web dispatch delegates to the supplied real LockManager, not the native lo
 });
 
 test("browser recovery retains exact stored bytes and SHA-256/UUID compatibility; denied storage never falls back", async t => {
-  const { browserRecoveryStorage: storage } = await import("./index.ts");
+  const storage = mutationRecoveryStorage;
   const { createHash } = await import("node:crypto");
   const previous = Object.getOwnPropertyDescriptor(globalThis, "window");
   const rows = new Map();
@@ -176,17 +177,17 @@ test("browser cancellation drops a queued native Web Lock without retiring its h
   Object.defineProperty(globalThis, "window", { configurable: true, value: { navigator: { locks } } });
   t.after(() => { if (previous) Object.defineProperty(globalThis, "window", previous); else Reflect.deleteProperty(globalThis, "window"); });
   const entered = deferred(), release = deferred(), key = "web:cancelled-recovery";
-  const held = browserRecoveryStorage.lock(key, async () => { entered.resolve(); await release.promise; });
+  const held = mutationRecoveryStorage.lock(key, async () => { entered.resolve(); await release.promise; });
   await entered.promise;
   const abort = new AbortController();
-  const pending = browserRecoveryStorage.lock(key, abort.signal, async () => assert.fail("cancelled action executed"));
+  const pending = mutationRecoveryStorage.lock(key, abort.signal, async () => assert.fail("cancelled action executed"));
   const rejected = assert.rejects(pending, { name: "AbortError" });
   abort.abort();
   await rejected;
   assert.equal((await locks.query()).held.some(lock => lock.name === key), true);
   release.resolve();
   await held;
-  assert.equal(await browserRecoveryStorage.lock(key, async () => 5), 5);
+  assert.equal(await mutationRecoveryStorage.lock(key, async () => 5), 5);
 });
 
 test("unknown platforms never fall back to a process-local lock", async () => {

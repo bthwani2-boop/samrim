@@ -8,7 +8,7 @@ import {
   openEmployeeRegistrationRecovery,
   settleEmployeeRegistration,
 } from "@bthwani/dsh";
-import { browserRecoveryStorage } from "@bthwani/mutation-recovery";
+import { mutationRecoveryStorage } from "@bthwani/mutation-recovery/storage";
 import { type FormEvent, useLayoutEffect, useRef, useState } from "react";
 import styles from "./employees.module.css";
 import type { EmployeeRegistrationResult } from "./register-employee-action";
@@ -66,7 +66,7 @@ export default function EmployeeRegistration({
       setView(next);
     }
 
-    void openEmployeeRegistrationRecovery(browserRecoveryStorage, "company", actorId).then(recovery => {
+    void openEmployeeRegistrationRecovery(mutationRecoveryStorage, "company", actorId).then(recovery => {
       restore({ ...initialView, recovery });
     }).catch(() => {
       restore({ ...initialView, result: recoveryUnavailable });
@@ -101,7 +101,7 @@ export default function EmployeeRegistration({
     publish(session, { ...view, pending: true });
 
     try {
-      const claimed = await claimEmployeeRegistration(browserRecoveryStorage, view.recovery, view.draft, signal);
+      const claimed = await claimEmployeeRegistration(mutationRecoveryStorage, view.recovery, view.draft, signal);
       if (signal.aborted) return;
       if (claimed.status !== "claimed") {
         publish(session, {
@@ -132,7 +132,7 @@ export default function EmployeeRegistration({
       // Never publish the result or navigate on behalf of a replacement session.
       let settled: EmployeeRegistrationRecovery;
       try {
-        settled = await settleEmployeeRegistration(browserRecoveryStorage, claimed.recovery, outcome.status, claimed.replay);
+        settled = await settleEmployeeRegistration(mutationRecoveryStorage, claimed.recovery, outcome.status, claimed.replay);
       } catch {
         if (outcome.status === "confirmed") {
           publish(session, { ...session.view, draft: emptyDraft, pending: false, recovery: null, result: outcome });

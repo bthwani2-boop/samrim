@@ -1,6 +1,7 @@
 import { bindRouteForeground } from "@bthwani/device-readiness/route-foreground";
 import { type CustomerAddress, type CustomerAddressChange, DshPublicError, isCustomerAddressId, normalizeCustomerAddressChange } from "@bthwani/dsh";
 import { identitySessionExpiryMilliseconds } from "@bthwani/identity";
+import { mutationRecoveryStorage } from "@bthwani/mutation-recovery/storage";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { randomUUID } from "expo-crypto";
 import { Link, useFocusEffect, useLocalSearchParams } from "expo-router";
@@ -10,7 +11,6 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { customerOwnerConfiguration } from "../access/owner-configuration";
 import ServiceCityScope from "../location/service-city-scope";
 import { serviceCityLabel } from "../location/serviceability";
-import { mutationRecoveryStorage } from "../mutation-recovery/recovery-storage";
 import AddressEditor from "./address-editor";
 import { parseDraftCoordinates } from "./address-location-selection";
 import { createAddressRecovery } from "./address-recovery";

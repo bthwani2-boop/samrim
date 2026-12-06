@@ -1,8 +1,8 @@
 import { type MerchantCatalogDraftChange, type MerchantCatalogDraftEditChange, type MerchantCatalogOffer, type MerchantSharedCatalogVariant, type MerchantSharedOfferChange, normalizeMerchantCatalogDraftName, prepareMerchantSharedOffer, validMerchantCatalogDraft, validMerchantCatalogDraftEdit } from "@bthwani/dsh";
+import { mutationRecoveryStorage } from "@bthwani/mutation-recovery/storage";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { useEffect, useRef, useState } from "react";
 import { Pressable, Text, TextInput, View } from "react-native";
-import { mutationRecoveryStorage } from "../mutation-recovery/recovery-storage";
 import { canSettleDraftConflict, type DraftAttempt, type DraftMode, draftRecoveryPayload, draftRecoveryScope, parseDraftAttempt } from "./catalog-draft-recovery";
 import { submitMerchantCatalogDraft, submitMerchantCatalogDraftEdit, submitMerchantSharedOffer } from "./catalog-transport";
 import type { CatalogVisit } from "./catalog-visit";

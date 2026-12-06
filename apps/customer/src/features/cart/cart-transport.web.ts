@@ -1,7 +1,7 @@
 import { createBrowserCustomerCommerce, DshCartError } from "@bthwani/dsh";
 import { IdentityClientError, type VerifiedIdentitySession } from "@bthwani/identity";
+import { mutationRecoveryStorage } from "@bthwani/mutation-recovery/storage";
 import { directCustomerOwnerOrigins, readCustomerAdmission, readCustomerBrowserAdmission } from "../access/customer-session-transport.web.ts";
-import { mutationRecoveryStorage } from "../mutation-recovery/recovery-storage.web.ts";
 import { createCartTransport } from "./cart-transport-core.ts";
 
 function owner(session: VerifiedIdentitySession & { familyId?: string }) {

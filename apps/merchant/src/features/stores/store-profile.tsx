@@ -1,8 +1,8 @@
+import { mutationRecoveryStorage as recoveryPort } from "@bthwani/mutation-recovery/storage";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { useLayoutEffect, useMemo, useSyncExternalStore } from "react";
 import { ActivityIndicator, Pressable, Text, TextInput, View } from "react-native";
 import type { MerchantWorkspaceAccess } from "../access/entry-access";
-import { mutationRecoveryStorage as recoveryPort } from "../mutation-recovery/recovery-storage";
 import { createStoreProfileController } from "./store-profile-controller";
 import { readStoreProfile, saveStoreProfile } from "./store-profile-transport";
 

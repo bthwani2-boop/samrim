@@ -1,4 +1,5 @@
 import { type CustomerCartDirectory, type CustomerCheckoutIntentPage, type CustomerCheckoutIntentReceipt, checkoutCompositionMaxChildren } from "@bthwani/dsh";
+import { mutationRecoveryStorage } from "@bthwani/mutation-recovery/storage";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { Link } from "expo-router";
 import { useEffect, useRef, useState } from "react";
@@ -6,7 +7,6 @@ import { Pressable, Text, View } from "react-native";
 import type { CartDisplayScope } from "../cart/cart-session";
 import { listCheckoutIntents } from "../checkout/checkout-intent-transport";
 import CheckoutPaymentReadback from "../checkout/checkout-payment-readback";
-import { mutationRecoveryStorage } from "../mutation-recovery/recovery-storage";
 import { exchangeCheckoutComposition } from "./checkout-composition-exchange";
 import { type CompositionRecovery, createCheckoutCompositionRecovery } from "./checkout-composition-recovery";
 

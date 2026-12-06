@@ -2,9 +2,9 @@ import {
   type CustomerCartChange, DshCartError, readCurrentCustomerCart,
   readCurrentCustomerCartMerchandiseEstimate, replaceCurrentCustomerCart,
 } from "@bthwani/dsh";
+import { mutationRecoveryStorage } from "@bthwani/mutation-recovery/storage";
 import { readCustomerAdmission, withVerifiedNativeCustomerRead } from "../access/customer-session-transport";
 import { customerNativeDshOrigin } from "../access/owner-configuration";
-import { mutationRecoveryStorage } from "../mutation-recovery/recovery-storage";
 import { createCartTransport } from "./cart-transport-core";
 
 async function execute<T>(actor: string, signal: AbortSignal,

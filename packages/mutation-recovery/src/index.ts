@@ -38,7 +38,7 @@ export async function withMutationRecoveryLock<T>(
   return result;
 }
 
-function platformLock(platform: "native" | "web"): RecoveryLock {
+export function platformLock(platform: "native" | "web"): RecoveryLock {
   return <T>(key: string, input: AbortSignal | (() => Promise<T>), action?: () => Promise<T>) => {
     if (typeof input === "function") return withMutationRecoveryLock(platform, key, input);
     if (!action) return Promise.reject(Error("MUTATION_RECOVERY_LOCK_UNAVAILABLE"));
@@ -70,17 +70,3 @@ export function createNativeRecoveryStorage<K, A>(store: NativeStore<K>, crypto:
     randomUUID: () => crypto.randomUUID(),
   });
 }
-
-// Resolve browser APIs at use time, never at server rendering/import time.
-// Native browser origin isolation is retained; no fallback on denial.
-export const browserRecoveryStorage: RecoveryStorage = Object.freeze({
-  read: async (key: string) => window.localStorage.getItem(key),
-  write: async (key: string, value: string) => { window.localStorage.setItem(key, value); },
-  remove: async (key: string) => { window.localStorage.removeItem(key); },
-  lock: platformLock("web"),
-  digest: async (value: string) => {
-    const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
-    return Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, "0")).join("");
-  },
-  randomUUID: () => crypto.randomUUID(),
-});

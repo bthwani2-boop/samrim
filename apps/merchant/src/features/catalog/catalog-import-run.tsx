@@ -1,8 +1,8 @@
 import { type MerchantCatalogImportResult, validMerchantCatalogImportChange } from "@bthwani/dsh";
+import { mutationRecoveryStorage } from "@bthwani/mutation-recovery/storage";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { useLayoutEffect, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
-import { mutationRecoveryStorage } from "../mutation-recovery/recovery-storage";
 import { buildImportManifest, type previewCatalogCsv } from "./catalog-import-data";
 import { type ImportAttempt, parseImportAttempt } from "./catalog-import-recovery";
 import { requestCatalogImport } from "./catalog-import-transport";
