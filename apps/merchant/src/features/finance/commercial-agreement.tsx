@@ -1,7 +1,6 @@
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { useLayoutEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { Pressable, Text, TextInput, View } from "react-native";
-import MerchantCapabilityScreen from "../../components/merchant-capability-screen";
 import type { MerchantWorkspaceAccess } from "../access/entry-access";
 import { createCommercialAgreementController } from "./commercial-agreement-controller";
 import { readMerchantCommercialAgreement, submitMerchantAgreementDecision } from "./commercial-agreement-transport";
@@ -83,7 +82,6 @@ function AgreementDetails({ access, actorId, storeId }: { access: MerchantWorksp
   );
 }
 
-export default function CommercialAgreement({ access, actorId = "", storeId = "" }: { access?: MerchantWorkspaceAccess; actorId?: string; storeId?: string } = {}) {
-  if (!access || !actorId || !storeId) return <MerchantCapabilityScreen title="الاتفاقية المالية" message="اختر متجرًا من مساحة التاجر للتحقق من صلاحيتك." />;
+export default function CommercialAgreement({ access, actorId, storeId }: Readonly<{ access: MerchantWorkspaceAccess; actorId: string; storeId: string }>) {
   return <AgreementDetails key={JSON.stringify([actorId, access.getSnapshot().session?.familyId, storeId])} access={access} actorId={actorId} storeId={storeId} />;
 }

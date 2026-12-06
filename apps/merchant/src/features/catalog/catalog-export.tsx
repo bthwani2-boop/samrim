@@ -3,7 +3,6 @@ import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { randomUUID } from "expo-crypto";
 import { useLayoutEffect, useRef, useState } from "react";
 import { Platform, Pressable, Text, View } from "react-native";
-import MerchantCapabilityScreen from "../../components/merchant-capability-screen";
 import { collectCatalogExport } from "./catalog-export-data";
 import { runCatalogRead } from "./catalog-pages";
 import { readMerchantCatalogPage } from "./catalog-transport";
@@ -166,10 +165,7 @@ function CatalogExportAction({ visit, actorId, storeId, query, status }: ExportS
   </View>;
 }
 
-// The protected route without an admitted Store cannot invoke export.
-export default function CatalogExport({ visit, actorId, storeId, query, status }: Partial<ExportScope> = {}) {
-  if (!visit || !actorId || !storeId) return <MerchantCapabilityScreen title="تصدير الكتالوج"
-    message="افتح الكتالوج من مساحة التاجر الموثقة وحدد متجرك للتصدير." />;
+export default function CatalogExport({ visit, actorId, storeId, query, status }: ExportScope) {
   return <CatalogExportAction key={JSON.stringify([actorId, storeId, query, status])}
     visit={visit} actorId={actorId} storeId={storeId} query={query} status={status} />;
 }

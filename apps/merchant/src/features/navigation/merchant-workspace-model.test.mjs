@@ -104,3 +104,18 @@ test("both admitted surfaces reach More and share the existing account preferenc
   assert.equal([...workspace.matchAll(/<DeviceNotificationSettings /g)].length, 1);
   assert.doesNotMatch(workspace, /section === "more" && !web/);
 });
+
+test("admitted Store features have no standalone pending capability route or optional Store authority", () => {
+  for (const [file, name, scope] of [
+    ["../catalog/catalog-export.tsx", "CatalogExport", "visit"],
+    ["../catalog/catalog-import.tsx", "CatalogImport", "visit"],
+    ["../employees/employees-screen.tsx", "EmployeesScreen", "access"],
+    ["../finance/commercial-agreement.tsx", "CommercialAgreement", "access"],
+  ]) {
+    const source = readFileSync(new URL(file, import.meta.url), "utf8");
+    const entry = source.slice(source.indexOf("export default function " + name));
+    assert.doesNotMatch(entry, /MerchantCapabilityScreen|Partial<ExportScope>|\b(?:visit|access|actorId|storeId)\?:|= \{\}\)/, file);
+    assert.match(entry, new RegExp("\\b" + scope + "\\b"), file);
+  }
+  assert.equal(existsSync(new URL("../../components/merchant-capability-screen.tsx", import.meta.url)), false);
+});

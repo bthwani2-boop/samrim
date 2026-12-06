@@ -2,7 +2,6 @@ import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { createRadioGroup } from "@bthwani/tamagui-config/radio-group";
 import { useLayoutEffect, useMemo, useSyncExternalStore } from "react";
 import { Platform, Pressable, Text, TextInput, View } from "react-native";
-import MerchantCapabilityScreen from "../../components/merchant-capability-screen";
 import type { MerchantWorkspaceAccess } from "../access/entry-access";
 import { merchantCommandStorage as recoveryPort } from "../mutation-recovery/command-storage";
 import { createEmployeeDirectoryController } from "./employee-directory-controller";
@@ -124,7 +123,6 @@ function MerchantEmployees({ access, actorId, storeId }: Readonly<{ access: Merc
   </View>;
 }
 
-export default function EmployeesScreen({ access, actorId, storeId }: Readonly<{ access?: MerchantWorkspaceAccess; actorId?: string; storeId?: string }> = {}) {
-  if (!access || !actorId || !storeId) return <MerchantCapabilityScreen title="الموظفون" message="افتح سجل الموظفين من تفاصيل متجر تملكه في مساحة التاجر الموثقة." />;
+export default function EmployeesScreen({ access, actorId, storeId }: Readonly<{ access: MerchantWorkspaceAccess; actorId: string; storeId: string }>) {
   return <MerchantEmployees access={access} key={JSON.stringify([actorId, storeId])} actorId={actorId} storeId={storeId} />;
 }

@@ -3,7 +3,6 @@ import { CryptoDigestAlgorithm, digest } from "expo-crypto";
 import { getDocumentAsync } from "expo-document-picker";
 import { useLayoutEffect, useRef, useState } from "react";
 import { Platform, Pressable, Text, View } from "react-native";
-import MerchantCapabilityScreen from "../../components/merchant-capability-screen";
 import { createCatalogImportSource, csvPreviewByteLimit, type previewCatalogCsv, readCatalogCsv, reviewCatalogImportRows } from "./catalog-import-data";
 import CatalogImportRun from "./catalog-import-run";
 import { runCatalogRead } from "./catalog-pages";
@@ -311,8 +310,6 @@ function CatalogImportPreview({ visit, actorId, storeId, onChanged }: Readonly<{
   </View>;
 }
 
-export default function CatalogImport({ visit, actorId, storeId, onChanged }: Readonly<{ visit?: CatalogVisit; actorId?: string; storeId?: string; onChanged?: (() => void) | undefined }> = {}) {
-  if (!visit || !actorId || !storeId) return <MerchantCapabilityScreen title="استيراد الكتالوج"
-    message="افتح الكتالوج من مساحة التاجر الموثقة وحدد متجرك لفحص الملف." />;
+export default function CatalogImport({ visit, actorId, storeId, onChanged }: Readonly<{ visit: CatalogVisit; actorId: string; storeId: string; onChanged?: (() => void) | undefined }>) {
   return <CatalogImportPreview visit={visit} key={JSON.stringify([actorId, storeId])} actorId={actorId} storeId={storeId} onChanged={onChanged} />;
 }
