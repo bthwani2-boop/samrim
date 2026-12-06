@@ -53,7 +53,17 @@ func admitsOwnerMethod(next http.Handler, r *http.Request, method string) bool {
 	}
 	switch owner := next.(type) {
 	case *http.ServeMux:
-		return MuxAllowsMethod(owner, r, method)
+		probe := r.Clone(r.Context())
+		probe.Method = method
+		handler, pattern := owner.Handler(probe)
+		if strings.HasPrefix(pattern, method+" ") {
+			return true
+		}
+		if pattern == "" || pattern == "/" || strings.Contains(pattern, " ") {
+			return false
+		}
+		domain, ok := handler.(ownerRouteAdmission)
+		return ok && domain.AllowsMethod(r, method)
 	case ownerRouteAdmission:
 		return owner.AllowsMethod(r, method)
 	default:
@@ -88,15 +98,6 @@ func PrivateMux(mux *http.ServeMux, origins map[string]bool, fallback http.Handl
 	})
 }
 
-// PrivateReadRoute retains the domain's native method rejection and PathValue
-// behavior. Its explicit GET registration supplies the preflight route.
-func PrivateReadRoute(route string, handler http.Handler, origins map[string]bool) http.Handler {
-	mux := http.NewServeMux()
-	mux.Handle("GET "+route, handler)
-	mux.Handle(route, handler)
-	return Private(mux, origins)
-}
-
 // Private is the owner-local browser boundary. A browser may present only
 // a canonical scoped owner grant, never a native session bearer. Anonymous
 // requests remain subject to the actual owner's policy (including public
@@ -107,6 +108,7 @@ func Private(next http.Handler, origins map[string]bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		headers := w.Header()
 		headers.Set("Cache-Control", "no-store")
+		headers.Set("X-Content-Type-Options", "nosniff")
 		headers.Set("Vary", PreflightVary)
 		supplied := r.Header.Values("Origin")
 		requested := r.Header.Values("Access-Control-Request-Method")

@@ -13,16 +13,17 @@ type IdentityAdapter struct {
 	client *identityaccess.IdentitySessionHTTP
 }
 
-func NewIdentityAdapter(baseURL string) (*IdentityAdapter, error) {
-	client, err := identityaccess.NewIdentitySessionHTTP(baseURL)
-	if err != nil {
-		return nil, ErrInvalidChange
+func NewIdentityAdapter(client *identityaccess.IdentitySessionHTTP) (*IdentityAdapter, error) {
+	if client == nil {
+		return nil, ErrOwnerUnavailable
 	}
 	return &IdentityAdapter{client: client}, nil
 }
 
 func ownerIdentityError(err error) error {
 	switch {
+	case err == nil:
+		return nil
 	case errors.Is(err, identityaccess.ErrUnauthorized):
 		return ErrUnauthorized
 	case errors.Is(err, identityaccess.ErrForbidden):
@@ -62,14 +63,7 @@ func (a *IdentityAdapter) RequireOperations(ctx context.Context, bearer, verifie
 	if a == nil || a.client == nil {
 		return ErrOwnerUnavailable
 	}
-	return mapPermissionError(a.client.RequireOperatorPermission(ctx, bearer, verifiedActorID, "operations"))
-}
-
-func mapPermissionError(err error) error {
-	if err == nil {
-		return nil
-	}
-	return ownerIdentityError(err)
+	return ownerIdentityError(a.client.RequireOperatorPermission(ctx, bearer, verifiedActorID, "operations"))
 }
 
 func (a *IdentityAdapter) ResolveStandingGrant(ctx context.Context, grant, operation string) (Actor, error) {

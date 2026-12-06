@@ -11,10 +11,11 @@ import (
 )
 
 func TestMerchantStandingMountAdmission(t *testing.T) {
+	disableOwnerCapabilities(t)
 	fallback := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTeapot) })
 	t.Setenv("DSH_ENABLE_ISOLATED_STORE_AVAILABILITY", "false")
 	t.Setenv("DSH_ENABLE_ISOLATED_MERCHANT_STANDING", "false")
-	handler, err := isolatedStoreHandler(nil, "dsh", ":8080", fallback, nil)
+	handler, err := isolatedOwnerHandler(t.Context(), nil, "dsh", ":8080", fallback, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,7 +48,7 @@ func TestMerchantStandingMountAdmission(t *testing.T) {
 			t.Setenv("BTHWANI_ISOLATED_CONTAINER_MODE", tc.container)
 			t.Setenv("DSH_IDENTITY_VERIFIER_URL", tc.origin)
 			const browser = "http://localhost:8082"
-			h, err := isolatedStoreHandler(db, tc.schema, tc.listen, fallback, map[string]bool{browser: true})
+			h, err := isolatedOwnerHandler(t.Context(), db, tc.schema, tc.listen, fallback, map[string]bool{browser: true})
 			if !tc.allow {
 				if h != nil || err == nil {
 					t.Fatal("unsafe Merchant configuration admitted")
@@ -139,7 +140,7 @@ func TestUnifiedStoreRouteMatrix(t *testing.T) {
 		{"disabled", false, false}, {"availability only", true, false}, {"merchant only", false, true}, {"both", true, true},
 	} {
 		t.Run(mode.name, func(t *testing.T) {
-			h, err := composeStoreRoutes(db, "dsh_test_routes", identity, public, map[string]bool{origin: true}, mode.availability, mode.merchant)
+			h, err := composeOwnerRoutes(t.Context(), db, "dsh_test_routes", identity, public, map[string]bool{origin: true}, ownerCapabilities{availability: mode.availability, merchant: mode.merchant})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -237,6 +238,7 @@ func TestUnifiedStoreRouteMatrix(t *testing.T) {
 }
 
 func TestCombinedStoreStartupNeverBypassesEitherIsolationGate(t *testing.T) {
+	disableOwnerCapabilities(t)
 	t.Setenv("DSH_ENABLE_ISOLATED_STORE_AVAILABILITY", "true")
 	t.Setenv("DSH_ENABLE_ISOLATED_MERCHANT_STANDING", "true")
 	t.Setenv("BTHWANI_ISOLATED_TEST_MODE", "true")
@@ -247,7 +249,7 @@ func TestCombinedStoreStartupNeverBypassesEitherIsolationGate(t *testing.T) {
 	for _, tc := range []struct{ schema, listen string }{
 		{"dsh", "0.0.0.0:8080"}, {"dsh_test_routes", "127.0.0.1:8080"}, {"dsh_test_routes", "0.0.0.0:8080"},
 	} {
-		h, err := isolatedStoreHandler(nil, tc.schema, tc.listen, http.NotFoundHandler(), nil)
+		h, err := isolatedOwnerHandler(t.Context(), nil, tc.schema, tc.listen, http.NotFoundHandler(), nil)
 		if h != nil || err == nil {
 			t.Fatalf("combined startup bypassed isolation: %s %s", tc.schema, tc.listen)
 		}

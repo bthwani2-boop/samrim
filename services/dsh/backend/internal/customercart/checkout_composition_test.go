@@ -33,7 +33,7 @@ func TestCheckoutCompositionAdmission(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	h, err := NewHandler(db, "dsh_test_checkout", &testSession{})
+	h, err := MountRoutes(http.NewServeMux(), db, "dsh_test_checkout", &testSession{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,7 +68,7 @@ func TestCheckoutCompositionAdmission(t *testing.T) {
 func verifyCheckoutComposition(t *testing.T, ctx context.Context, db *sql.DB, schema string) {
 	t.Helper()
 	// Separate synthetic actor, no mutation of other fixture carts.
-	h, err := NewHandler(db, schema, actorAdmissionIdentity{subject: "multi-proof-customer"})
+	h, err := MountRoutes(http.NewServeMux(), db, schema, actorAdmissionIdentity{subject: "multi-proof-customer"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +94,7 @@ func verifyCheckoutComposition(t *testing.T, ctx context.Context, db *sql.DB, sc
 			t.Fatalf("child intent %s: %d %s", store, r.Code, r.Body.String())
 		}
 	}
-	foreign, err := NewHandler(db, schema, actorAdmissionIdentity{subject: "multi-proof-foreign"})
+	foreign, err := MountRoutes(http.NewServeMux(), db, schema, actorAdmissionIdentity{subject: "multi-proof-foreign"})
 	if err != nil {
 		t.Fatal(err)
 	}

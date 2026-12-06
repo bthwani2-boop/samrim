@@ -3,6 +3,7 @@ package captainstanding
 import (
 	"encoding/base64"
 	"fmt"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -52,7 +53,11 @@ func TestIdentityAdapterDomainBoundary(t *testing.T) {
 				fmt.Fprint(w, tc.body)
 			}))
 			defer owner.Close()
-			adapter, err := NewIdentityAdapter(owner.URL)
+			client, err := identityaccess.NewIdentitySessionHTTP(owner.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			adapter, err := NewIdentityAdapter(client)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -75,8 +80,8 @@ func TestIdentityAdapterDomainBoundary(t *testing.T) {
 }
 
 func TestIdentityAdapterUnavailableDependency(t *testing.T) {
-	if adapter, err := NewIdentityAdapter("not-an-origin"); adapter != nil || err != ErrInvalidChange {
-		t.Fatalf("invalid origin admitted: %v %v", adapter, err)
+	if adapter, err := NewIdentityAdapter(nil); adapter != nil || err != ErrOwnerUnavailable {
+		t.Fatalf("missing shared client admitted: %v %v", adapter, err)
 	}
 	for _, adapter := range []*IdentityAdapter{nil, {}} {
 		if actor, err := adapter.Resolve(t.Context(), ""); actor != (Actor{}) || err != ErrOwnerUnavailable {

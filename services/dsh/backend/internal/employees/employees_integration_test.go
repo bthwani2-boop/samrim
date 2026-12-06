@@ -103,7 +103,7 @@ func TestCompanyEmployeeDirectoryPostgres(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	handler, err := NewHandler(t.Context(), db, schema, identity)
+	handler, err := MountRoutes(http.NewServeMux(), t.Context(), db, schema, identity)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -250,7 +250,7 @@ func TestCompanyEmployeeDirectoryPostgres(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			transition := &employeeReadTransition{grantRevoked: tc.grantRevoked}
-			protected, err := NewHandler(t.Context(), db, schema, transition)
+			protected, err := MountRoutes(http.NewServeMux(), t.Context(), db, schema, transition)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -337,7 +337,7 @@ func TestCompanyEmployeeDirectoryPostgres(t *testing.T) {
 	// employment record and immutable registration audit.
 	revokedData := strings.Replace(merchantPost, "00000000-0000-0000-0000-000000000001", "00000000-0000-0000-0000-000000000099", 1)
 	revokedWrite := &merchantEmployeeWriteTransition{}
-	revokedHandler, e := NewHandler(t.Context(), db, schema, revokedWrite)
+	revokedHandler, e := MountRoutes(http.NewServeMux(), t.Context(), db, schema, revokedWrite)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -363,7 +363,7 @@ func TestCompanyEmployeeDirectoryPostgres(t *testing.T) {
 			return e
 		},
 	}
-	transitionHandler, e := NewHandler(t.Context(), db, schema, transition)
+	transitionHandler, e := MountRoutes(http.NewServeMux(), t.Context(), db, schema, transition)
 	if e != nil {
 		t.Fatal(e)
 	}

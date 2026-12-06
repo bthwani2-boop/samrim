@@ -16,50 +16,11 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/browseraccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/customercart"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/discovery"
-	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
-	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/orders"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerschema"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/policies"
 )
-
-// The draft Cart is an isolated, owner-backed DSH capability. It can be
-// exposed only on verified development loopback (including host-only Docker
-// publishing) with the same current Identity session verifier.
-// No Cart request is an Order, checkout or financial mutation.
-func isolatedCustomerCartHandler(db *sql.DB, schema, address string, public http.Handler, origins map[string]bool) (http.Handler, error) {
-	if os.Getenv("DSH_ENABLE_ISOLATED_CUSTOMER_CART") != "true" {
-		return public, nil
-	}
-	if os.Getenv("BTHWANI_ISOLATED_TEST_MODE") != "true" ||
-		!ownerschema.Isolated(schema) || !isolatedAvailabilityTransport(address, os.Getenv) {
-		return nil, fmt.Errorf("Customer Cart requires isolated DSH schema and loopback-only transport")
-	}
-	identity, err := identityaccess.NewIdentitySessionHTTP(os.Getenv("DSH_IDENTITY_VERIFIER_URL"))
-	if err != nil {
-		return nil, fmt.Errorf("current Identity verifier is required for Customer Cart: %w", err)
-	}
-	cart, err := customercart.NewHandler(db, schema, identity)
-	if err != nil {
-		return nil, err
-	}
-	mux := http.NewServeMux()
-	privateCart := browseraccess.Private(cart, origins)
-	mux.Handle("/v1/customers/me/multi-store-checkouts/", privateCart)
-	mux.Handle(orders.PreparationPath, browseraccess.PrivateReadRoute(orders.PreparationPath, orders.NewPreparationHandler(db, schema, identity), origins))
-	mux.Handle(orders.CustomerDirectoryPath, browseraccess.PrivateReadRoute(orders.CustomerDirectoryPath, orders.NewCustomerDirectoryHandler(db, schema, identity), origins))
-	mux.Handle(orders.MerchantDirectoryPath, browseraccess.PrivateReadRoute(orders.MerchantDirectoryPath, orders.NewMerchantDirectoryHandler(db, schema, identity), origins))
-	mux.Handle("/v1/carts", privateCart)
-	mux.Handle("/v1/carts/", privateCart)
-	mux.Handle("/v1/customers/me/favorite-stores", privateCart)
-	mux.Handle("/v1/customers/me/favorite-stores/", privateCart)
-	mux.Handle("/v1/addresses", privateCart)
-	mux.Handle("/v1/addresses/", privateCart)
-	mux.Handle("/", public)
-	return mux, nil
-}
 
 // Compose's default stop grace is ten seconds; use a single shorter
 // deadline for both HTTP servers, leaving time for the owner DB to close.
@@ -284,21 +245,9 @@ func runDSH(ctx context.Context, mode, seedProfile string) error {
 			}
 			return nil
 		}
-		handler, err := isolatedStoreHandler(db, schema, addr, public, origins)
+		handler, err := isolatedOwnerHandler(startup, db, schema, addr, public, origins)
 		if err != nil {
-			return fmt.Errorf("DSH protected Store capabilities cannot start: %w", err)
-		}
-		handler, err = isolatedCaptainStandingHandler(db, schema, handler, origins)
-		if err != nil {
-			return fmt.Errorf("DSH protected Captain standing cannot start: %w", err)
-		}
-		handler, err = isolatedCustomerCartHandler(db, schema, addr, handler, origins)
-		if err != nil {
-			return fmt.Errorf("DSH Customer Cart cannot start: %w", err)
-		}
-		handler, err = isolatedEmployeeHandler(startup, db, schema, addr, handler, origins)
-		if err != nil {
-			return fmt.Errorf("DSH employee directory cannot start: %w", err)
+			return fmt.Errorf("DSH protected capabilities cannot start: %w", err)
 		}
 		secureCaptain, err := isolatedCaptainTLS(schema, os.Getenv, handler)
 		if err != nil {

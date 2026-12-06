@@ -19,17 +19,12 @@ import (
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 )
 
-type identitySessions interface {
-	ResolveCurrentSession(context.Context, string) (identityaccess.VerifiedActor, error)
-	RequireOperatorPermission(context.Context, string, string, string) error
-}
-
 const registrationBodyLimit = 4096
 
 // The verified actor and employer are bound to a single request, never
 // supplied by its query or registration body.
 type employeeAccess struct {
-	identity  identitySessions
+	identity  identityaccess.Sessions
 	token     string
 	operation string // exact browser grant; empty for native bearer
 	actor     string
@@ -92,30 +87,17 @@ func (a employeeAccess) confirmHTTP(w http.ResponseWriter, r *http.Request) bool
 	return true
 }
 
-type employeeHTTPHandler struct {
-	mux *http.ServeMux
-}
-
-func (h *employeeHTTPHandler) AllowsMethod(r *http.Request, method string) bool {
-	return browseraccess.MuxAllowsMethod(h.mux, r, method)
-}
-
-func (h *employeeHTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	h.mux.ServeHTTP(w, r)
-}
-
-func NewHandler(ctx context.Context, db *sql.DB, schema string, identity identitySessions) (http.Handler, error) {
-	if db == nil || !ownerschema.Isolated(schema) || identity == nil {
+func MountRoutes(mux *http.ServeMux, ctx context.Context, db *sql.DB, schema string, identity identityaccess.Sessions) (http.Handler, error) {
+	if mux == nil || db == nil || !ownerschema.Isolated(schema) || identity == nil {
 		return nil, errors.New("employee directory requires an isolated DSH schema and Identity")
 	}
 	if err := VerifyRuntime(ctx, db, schema); err != nil {
 		return nil, err
 	}
-	mux := http.NewServeMux()
 	authorize := func(merchant bool, operation string, handle func(employeeAccess, http.ResponseWriter, *http.Request)) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Cache-Control", "no-store")
+			w.Header().Set("X-Content-Type-Options", "nosniff")
 			if !browseraccess.NativeOrAdmitted(r) || len(r.Header.Values("Cookie")) != 0 {
 				failure(w, scopeForbidden)
 				return
@@ -171,7 +153,7 @@ func NewHandler(ctx context.Context, db *sql.DB, schema string, identity identit
 		mux.HandleFunc("PATCH "+route.root+"/{id}", authorize(route.merchant, route.correct, employeeAccess.changeProfile))
 		mux.HandleFunc("POST "+route.root, authorize(route.merchant, route.register, employeeAccess.register))
 	}
-	return &employeeHTTPHandler{mux: mux}, nil
+	return mux, nil
 }
 
 // All directory reads reject content. Only list admits query selectors.

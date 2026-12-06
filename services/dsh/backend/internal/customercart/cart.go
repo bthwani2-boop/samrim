@@ -59,12 +59,11 @@ type Handler struct {
 // six JSON bytes per ASCII character, plus escaped keys and numeric fields.
 const cartCommandMaxBytes = 16 * 1024
 
-func NewHandler(db *sql.DB, schema string, identity Identity) (http.Handler, error) {
-	if db == nil || identity == nil || !ownerschema.Isolated(schema) {
+func MountRoutes(mux *http.ServeMux, db *sql.DB, schema string, identity Identity) (http.Handler, error) {
+	if mux == nil || db == nil || identity == nil || !ownerschema.Isolated(schema) {
 		return nil, errors.New("Customer Cart requires isolated DSH owner and Identity")
 	}
 	h := &Handler{db: db, schema: schema, identity: identity}
-	mux := http.NewServeMux()
 	read := func(pattern string, handler http.HandlerFunc) {
 		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
 			if !jsonwire.ReadEmpty(r) {

@@ -3,6 +3,7 @@ package captainstanding
 import (
 	"encoding/base64"
 	"fmt"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -233,7 +234,11 @@ func TestBrowserCaptainStandingUsesOnlyMatchedGrantAndRechecksAuthority(t *testi
 				fmt.Fprintf(w, "{\"actorId\":\"captain-a\",\"role\":%q,\"sessionExpiresAt\":%q}", tc.role, time.Now().Add(time.Minute).UTC().Format(time.RFC3339Nano))
 			}))
 			defer owner.Close()
-			adapter, err := NewIdentityAdapter(owner.URL)
+			client, err := identityaccess.NewIdentitySessionHTTP(owner.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			adapter, err := NewIdentityAdapter(client)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -284,7 +289,11 @@ func TestOperatorReviewBrowserGrantBoundToMatchedOperation(t *testing.T) {
 				fmt.Fprintf(w, `{"actorId":"operator-a","role":"operator","sessionExpiresAt":%q}`, time.Now().Add(time.Minute).UTC().Format(time.RFC3339Nano))
 			}))
 			defer owner.Close()
-			adapter, err := NewIdentityAdapter(owner.URL)
+			client, err := identityaccess.NewIdentitySessionHTTP(owner.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			adapter, err := NewIdentityAdapter(client)
 			if err != nil {
 				t.Fatal(err)
 			}

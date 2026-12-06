@@ -176,7 +176,7 @@ func verifyPrivateDecisions(t *testing.T, ctx context.Context, db *sql.DB, schem
 		} {
 			t.Run(route.name+"/"+auth.name, func(t *testing.T) {
 				identity := &decisionSession{current: auth.actor, failure: auth.failure}
-				handler, err := NewHandler(db, schema, identity)
+				handler, err := MountRoutes(http.NewServeMux(), db, schema, identity)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -284,7 +284,7 @@ func TestRealCustomerCartPostgres(t *testing.T) {
 	t.Run("FulfillmentPolicyOwnerReadback", func(t *testing.T) { verifyFulfillmentPolicyOnPostgres(t, ctx, db, schema) })
 	t.Run("OrderPreparationPersistence", func(t *testing.T) { verifyOrderPreparationPersistence(t, ctx, db, schema) })
 	sessions := &testSession{}
-	handler, err := NewHandler(db, schema, sessions)
+	handler, err := MountRoutes(http.NewServeMux(), db, schema, sessions)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -328,13 +328,13 @@ func TestRealCustomerCartPostgres(t *testing.T) {
 		AND pg_catalog.to_regclass('dsh_test_seed_boundary.customer_carts') IS NOT NULL`).Scan(&boundaryReady); err != nil || !boundaryReady {
 		t.Fatal("Customer Cart requires a real alternate database fixture")
 	}
-	boundaryHandler, boundaryErr := NewHandler(boundaryDB, "dsh_test_seed_boundary", sessions)
+	boundaryHandler, boundaryErr := MountRoutes(http.NewServeMux(), boundaryDB, "dsh_test_seed_boundary", sessions)
 	if boundaryErr != nil {
 		t.Fatal(boundaryErr)
 	}
 	boundaryStatus, boundaryBody := runCart(t, boundaryHandler, "GET", "store-a", "customer-a", nil)
 	assertCartStatus(t, boundaryStatus, 503, boundaryBody)
-	if _, err = NewHandler(db, "public", sessions); err == nil {
+	if _, err = MountRoutes(http.NewServeMux(), db, "public", sessions); err == nil {
 		t.Fatal("cart admitted unisolated schema")
 	}
 	for _, c := range []struct {
@@ -836,7 +836,7 @@ func TestRealCustomerCartPostgres(t *testing.T) {
 				// First admission and precommit admission succeed. The
 				// next admission, after the native commit, is withdrawn.
 				identity := &cartReceiptTestIdentity{remaining: 2}
-				withdrawn, err := NewHandler(db, schema, identity)
+				withdrawn, err := MountRoutes(http.NewServeMux(), db, schema, identity)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -911,10 +911,10 @@ func TestCustomerCartRequiresExplicitExpectedVersion(t *testing.T) {
 }
 
 func TestCustomerCartRequiresCurrentVerifiedCustomer(t *testing.T) {
-	if _, err := NewHandler(nil, "dsh_test_cart_ci", &testSession{}); err == nil {
+	if _, err := MountRoutes(http.NewServeMux(), nil, "dsh_test_cart_ci", &testSession{}); err == nil {
 		t.Fatal("nil Cart owner database accepted")
 	}
-	if _, err := NewHandler(&sql.DB{}, "dsh_test_cart_ci", nil); err == nil {
+	if _, err := MountRoutes(http.NewServeMux(), &sql.DB{}, "dsh_test_cart_ci", nil); err == nil {
 		t.Fatal("nil Identity verifier accepted")
 	}
 	negativeVersion := int64(-1)
@@ -960,7 +960,7 @@ func verifyMissingOwnerRelations(t *testing.T, dsn, sourceSchema string) {
 	if _, err = db.Exec("INSERT INTO pg_temp.service_cities(id,active) VALUES ('sanaa',true)"); err != nil {
 		t.Fatal(err)
 	}
-	h, err := NewHandler(db, schema, &testSession{})
+	h, err := MountRoutes(http.NewServeMux(), db, schema, &testSession{})
 	if err != nil {
 		t.Fatal(err)
 	}

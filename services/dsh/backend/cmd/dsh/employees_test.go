@@ -17,9 +17,10 @@ import (
 )
 
 func TestEmployeeDirectoryExplicitIsolatedTransport(t *testing.T) {
+	disableOwnerCapabilities(t)
 	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTeapot) })
 	t.Setenv("DSH_ENABLE_ISOLATED_EMPLOYEES", "false")
-	h, err := isolatedEmployeeHandler(t.Context(), nil, "dsh", "0.0.0.0:8080", next, nil)
+	h, err := isolatedOwnerHandler(t.Context(), nil, "dsh", "0.0.0.0:8080", next, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,7 +60,7 @@ func TestEmployeeDirectoryExplicitIsolatedTransport(t *testing.T) {
 			t.Setenv("REF_POSTGRES_DB", tc.database)
 			// No live database is supplied. An admitted transport must still fail
 			// independently at the owner's mandatory database/Identity readiness guard.
-			_, err := isolatedEmployeeHandler(t.Context(), nil, tc.schema, tc.listen, next, nil)
+			_, err := isolatedOwnerHandler(t.Context(), nil, tc.schema, tc.listen, next, nil)
 			const ownerGuard = "employee directory requires an isolated DSH schema and Identity"
 			if err == nil {
 				t.Fatal("nil database was admitted")
@@ -72,6 +73,7 @@ func TestEmployeeDirectoryExplicitIsolatedTransport(t *testing.T) {
 }
 
 func TestEmployeeDirectoryMountPostgres(t *testing.T) {
+	disableOwnerCapabilities(t)
 	if os.Getenv("BTHWANI_ISOLATED_TEST_MODE") != "true" || os.Getenv("DSH_EMPLOYEES_TEST") != "true" {
 		t.Skip("requires explicitly isolated DSH PostgreSQL")
 	}
@@ -107,7 +109,7 @@ func TestEmployeeDirectoryMountPostgres(t *testing.T) {
 	fallback := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTeapot) })
 	t.Setenv("DSH_ENABLE_ISOLATED_EMPLOYEES", "true")
 	t.Setenv("DSH_IDENTITY_VERIFIER_URL", "http://127.0.0.1:3302")
-	if _, err := isolatedEmployeeHandler(t.Context(), db, schema, "127.0.0.1:8080", fallback, nil); err == nil || err.Error() != "isolated employee directory migration unavailable" {
+	if _, err := isolatedOwnerHandler(t.Context(), db, schema, "127.0.0.1:8080", fallback, nil); err == nil || err.Error() != "isolated employee directory migration unavailable" {
 		t.Fatalf("missing owner baseline accepted: %v", err)
 	}
 	if err := owner.BootstrapFresh(t.Context(), filepath.Join("..", "..", "..", "database", "schema")); err != nil {
@@ -118,7 +120,7 @@ func TestEmployeeDirectoryMountPostgres(t *testing.T) {
 	if _, err := db.ExecContext(t.Context(), "ALTER TABLE "+schema+".employees RENAME COLUMN job_title TO unavailable_job_title"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := isolatedEmployeeHandler(t.Context(), db, schema, "127.0.0.1:8080", fallback, nil); err == nil {
+	if _, err := isolatedOwnerHandler(t.Context(), db, schema, "127.0.0.1:8080", fallback, nil); err == nil {
 		t.Error("employee directory admitted a baseline missing the job title column")
 	}
 	if err := verifyConfiguredEmployeeStorage(t.Context(), db, schema); err == nil {
@@ -132,12 +134,12 @@ func TestEmployeeDirectoryMountPostgres(t *testing.T) {
 	}
 	// A valid loopback listener does not permit an invalid Identity origin.
 	t.Setenv("DSH_IDENTITY_VERIFIER_URL", "http://outside.invalid")
-	if _, err := isolatedEmployeeHandler(t.Context(), db, schema, "127.0.0.1:8080", fallback, nil); !errors.Is(err, identityaccess.ErrInvalidOrigin) {
+	if _, err := isolatedOwnerHandler(t.Context(), db, schema, "127.0.0.1:8080", fallback, nil); !errors.Is(err, identityaccess.ErrInvalidOrigin) {
 		t.Fatalf("invalid Identity origin accepted: %v", err)
 	}
 	t.Setenv("DSH_IDENTITY_VERIFIER_URL", "http://127.0.0.1:3302")
 	const browser = "http://localhost:8082"
-	h, err := isolatedEmployeeHandler(t.Context(), db, schema, "127.0.0.1:8080", fallback, map[string]bool{browser: true})
+	h, err := isolatedOwnerHandler(t.Context(), db, schema, "127.0.0.1:8080", fallback, map[string]bool{browser: true})
 	if err != nil {
 		t.Fatal(err)
 	}

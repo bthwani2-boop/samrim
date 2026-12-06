@@ -155,7 +155,7 @@ func TestIsolatedRealIdentityAndCheckoutIntent(t *testing.T) {
 
 	openDSH := func() *httptest.Server {
 		t.Helper()
-		h, e := NewHandler(db, dshSchema, identity)
+		h, e := MountRoutes(http.NewServeMux(), db, dshSchema, identity)
 		if e != nil {
 			t.Fatal(e)
 		}

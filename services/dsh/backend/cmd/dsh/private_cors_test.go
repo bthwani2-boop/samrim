@@ -13,6 +13,7 @@ import (
 )
 
 func TestPrivateOwnerCORSContract(t *testing.T) {
+	disableOwnerCapabilities(t)
 	t.Setenv("DSH_LISTEN_ADDR", "127.0.0.1:18080")
 	t.Setenv("DSH_ENABLE_ISOLATED_MERCHANT_STANDING", "false")
 	t.Setenv("DSH_ENABLE_ISOLATED_STORE_AVAILABILITY", "true")
@@ -32,11 +33,7 @@ func TestPrivateOwnerCORSContract(t *testing.T) {
 	const captain = "/v1/captains/me/standing"
 	origins := map[string]bool{origin: true}
 	public := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTeapot) })
-	handler, err := isolatedStoreHandler(db, "dsh_test_cors", os.Getenv("DSH_LISTEN_ADDR"), public, origins)
-	if err != nil {
-		t.Fatal(err)
-	}
-	handler, err = isolatedCaptainStandingHandler(db, "dsh_test_cors", handler, origins)
+	handler, err := isolatedOwnerHandler(t.Context(), db, "dsh_test_cors", os.Getenv("DSH_LISTEN_ADDR"), public, origins)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -196,6 +193,7 @@ func TestPrivateOwnerCORSRejectsInvalidBrowserEnvelope(t *testing.T) {
 }
 
 func TestDirectCustomerOwnerBrowserRoutes(t *testing.T) {
+	disableOwnerCapabilities(t)
 	t.Setenv("DSH_ENABLE_ISOLATED_CUSTOMER_CART", "true")
 	t.Setenv("BTHWANI_ISOLATED_TEST_MODE", "true")
 	t.Setenv("DSH_IDENTITY_VERIFIER_URL", "http://127.0.0.1:3302")
@@ -206,7 +204,7 @@ func TestDirectCustomerOwnerBrowserRoutes(t *testing.T) {
 	defer db.Close()
 	const origin = "http://customer.bthwani.localhost:8081"
 	fallback := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTeapot) })
-	handler, err := isolatedCustomerCartHandler(db, "dsh_test_cors", "127.0.0.1:8080", fallback, map[string]bool{origin: true})
+	handler, err := isolatedOwnerHandler(t.Context(), db, "dsh_test_cors", "127.0.0.1:8080", fallback, map[string]bool{origin: true})
 	if err != nil {
 		t.Fatal(err)
 	}

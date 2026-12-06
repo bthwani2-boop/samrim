@@ -20,7 +20,7 @@ func TestCheckoutReviewRejectsInvalidAndUnverifiedRequests(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	h, err := NewHandler(db, "dsh_test_checkout", &testSession{})
+	h, err := MountRoutes(http.NewServeMux(), db, "dsh_test_checkout", &testSession{})
 	if err != nil {
 		t.Fatal(err)
 	}

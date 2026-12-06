@@ -283,7 +283,9 @@ func verifyOperationsPreparationHTTP(t *testing.T, db *sql.DB, schema, orderID s
 						identity = preparationOperationsIdentity{orderProofIdentity: func() (identityaccess.VerifiedActor, error) { return actor, nil }, permission: permission}
 						token = base64.RawURLEncoding.EncodeToString(make([]byte, 32))
 					}
-					handler := browseraccess.PrivateReadRoute(orders.PreparationPath, orders.NewPreparationHandler(db, schema, identity), map[string]bool{origin: true})
+					routes := http.NewServeMux()
+					routes.Handle("GET "+orders.PreparationPath, orders.NewPreparationHandler(db, schema, identity))
+					handler := browseraccess.Private(routes, map[string]bool{origin: true})
 					request := httptest.NewRequest(http.MethodGet, "/v1/stores/"+tc.store+"/orders/"+orderID+"/preparation", nil)
 					request.Header.Set("Authorization", "Bearer "+token)
 					if browser {
