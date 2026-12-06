@@ -324,3 +324,71 @@ func TestLoopbackOwnerConfigurationRequiresCanonicalPort(t *testing.T) {
 		})
 	}
 }
+
+func TestIdentitySessionPrecisionMatchesOwnerReceipt(t *testing.T) {
+	for _, tc := range []struct {
+		stamp string
+		valid bool
+	}{
+		{"2099-01-01T00:00:00.123456789Z", true},
+		{"2099-01-01T03:00:00.123456789+03:00", true},
+		{"2099-01-01T00:00:00.1234567891Z", false},
+		{"2099-01-01T00:00:00.1234567890Z", false},
+	} {
+		t.Run(tc.stamp, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Cache-Control", "no-store")
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprintf(w, `{"actorId":"actor-a","role":"customer","sessionExpiresAt":%q}`, tc.stamp)
+			}))
+			defer server.Close()
+			reader, err := newIdentityReader(server.URL, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, token := range []string{strings.Repeat("A", 43), strings.Repeat("A", 91)} {
+				actor, status := reader.readOperation(t.Context(), "Bearer "+token, "customer", "getCurrentCustomerWalletBalance")
+				if tc.valid {
+					if status != 200 || actor.ActorID != "actor-a" {
+						t.Fatalf("valid expiry rejected: %+v %d", actor, status)
+					}
+				} else if status != 503 || actor != (principal{}) {
+					t.Errorf("unrepresentable owner expiry admitted: %+v %d", actor, status)
+				}
+			}
+		})
+	}
+	for _, op := range []agreementOperation{merchantReview, merchantDecision, financeReview, financeProposal, financeDecision} {
+		stage, _ := op.stage()
+		role := "merchant"
+		if stage == financeStage {
+			role = "operator"
+		}
+		for _, stamp := range []string{"2099-01-01T00:00:00.123456789Z", "2099-01-01T00:00:00.1234567891Z"} {
+			t.Run(string(op)+"/"+stamp, func(t *testing.T) {
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Cache-Control", "no-store")
+					w.Header().Set("Content-Type", "application/json")
+					extra := ""
+					if stage == financeStage {
+						extra = `,"permission":"finance"`
+					}
+					fmt.Fprintf(w, `{"actorId":"actor-a","role":%q,"sessionExpiresAt":%q,"standingGrant":%q%s}`, role, stamp, base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{8}, 68)), extra)
+				}))
+				defer server.Close()
+				reader, err := newIdentityReader(server.URL, false)
+				if err != nil {
+					t.Fatal(err)
+				}
+				actor, standing, status := reader.agreementPrincipal(t.Context(), "Bearer "+strings.Repeat("A", 91), op)
+				if strings.Contains(stamp, "7891") {
+					if status != 503 || actor != (principal{}) || standing != "" {
+						t.Fatalf("invalid agreement evidence: %+v %d", actor, status)
+					}
+				} else if status != 200 || actor.ActorID != "actor-a" || standing == "" {
+					t.Fatalf("valid agreement evidence rejected: %+v %d", actor, status)
+				}
+			})
+		}
+	}
+}

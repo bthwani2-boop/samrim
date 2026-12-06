@@ -473,3 +473,43 @@ func TestOperatorBrowserGrantsUseExactOwnerDecision(t *testing.T) {
 		})
 	}
 }
+
+func TestIdentitySessionPrecisionMatchesOwnerReceipt(t *testing.T) {
+	for _, tc := range []struct {
+		stamp string
+		valid bool
+	}{
+		{"2099-01-01T00:00:00.123456789Z", true},
+		{"2099-01-01T03:00:00.123456789+03:00", true},
+		{"2099-01-01T00:00:00.1234567891Z", false},
+		{"2099-01-01T00:00:00.1234567890Z", false},
+	} {
+		t.Run(tc.stamp, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Cache-Control", "no-store")
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprintf(w, `{"actorId":"actor-a","role":"customer","sessionExpiresAt":%q}`, tc.stamp)
+			}))
+			defer server.Close()
+			client, err := NewIdentitySessionHTTP(server.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, browser := range []bool{false, true} {
+				var actor VerifiedActor
+				if browser {
+					actor, err = client.ResolveBrowserOwnerGrant(t.Context(), base64.RawURLEncoding.EncodeToString(make([]byte, 68)), "listCurrentCustomerCarts")
+				} else {
+					actor, err = client.ResolveCurrentSession(t.Context(), fixtureBearer())
+				}
+				if tc.valid {
+					if err != nil || actor.Subject != "actor-a" {
+						t.Fatalf("valid expiry rejected browser=%t: %+v %v", browser, actor, err)
+					}
+				} else if err != ErrIdentityUnavailable || actor != (VerifiedActor{}) {
+					t.Errorf("unrepresentable owner expiry admitted browser=%t: %+v %v", browser, actor, err)
+				}
+			}
+		})
+	}
+}

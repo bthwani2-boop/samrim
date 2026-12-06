@@ -6,6 +6,8 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"encoding/pem"
 	"errors"
 	"net/http"
@@ -24,6 +26,45 @@ type principal struct {
 	ActorID string    `json:"actorId"`
 	Role    string    `json:"role"`
 	Expires time.Time `json:"sessionExpiresAt"`
+}
+
+// Wire evidence is separate from the admitted, nanosecond-exact principal.
+// Both ordinary and agreement owner responses consume this one admission.
+type identityPrincipalReceipt struct {
+	ActorID string         `json:"actorId"`
+	Role    string         `json:"role"`
+	Expires jsontext.Value `json:"sessionExpiresAt"`
+}
+
+func identityExpiry(raw jsontext.Value) (time.Time, bool) {
+	// Identity's Go producer cannot emit more than nine fractional digits.
+	// Keep the original wire value until the native strict decoder has
+	// admitted it; do not accept time.Parse's silent loss of precision.
+	var stamp string
+	var expires time.Time
+	if json.Unmarshal(raw, &stamp) != nil || json.Unmarshal(raw, &expires) != nil {
+		return time.Time{}, false
+	}
+	if _, fraction, found := strings.Cut(stamp, "."); found {
+		end := strings.IndexAny(fraction, "Z+-")
+		if end < 1 || end > 9 {
+			return time.Time{}, false
+		}
+	}
+	return expires, !expires.IsZero()
+}
+
+func (receipt identityPrincipalReceipt) admit(ctx context.Context) (principal, bool) {
+	expires, valid := identityExpiry(receipt.Expires)
+	if !valid || !validActorID(receipt.ActorID) || ctx.Err() != nil || !expires.After(time.Now()) {
+		return principal{}, false
+	}
+	switch receipt.Role {
+	case "customer", "merchant", "captain", "operator":
+		return principal{ActorID: receipt.ActorID, Role: receipt.Role, Expires: expires}, true
+	default:
+		return principal{}, false
+	}
 }
 
 type identityReader struct {
@@ -142,30 +183,25 @@ func validActorID(id string) bool {
 }
 
 func (identity identityReader) readOperation(ctx context.Context, auth, role, operation string) (principal, int) {
-	var actor principal
+	var receipt identityPrincipalReceipt
 	var status int
 	if validOwnerGrant(auth) {
 		if operation == "" {
 			return principal{}, http.StatusUnauthorized
 		}
-		code, err := identity.readGrant(ctx, auth, operation, &actor, identitySessionDocument)
+		code, err := identity.readGrant(ctx, auth, operation, &receipt, identitySessionDocument)
 		if err != nil {
 			return principal{}, http.StatusServiceUnavailable
 		}
 		status = code
 	} else {
-		status = identity.readNative(ctx, auth, &actor, identitySessionDocument)
+		status = identity.readNative(ctx, auth, &receipt, identitySessionDocument)
 	}
 	if status != http.StatusOK {
 		return principal{}, status
 	}
-	if !validActorID(actor.ActorID) || !actor.Expires.After(time.Now()) {
-		return principal{}, http.StatusServiceUnavailable
-	}
-	// An unknown role is invalid owner evidence, not a verified denial.
-	switch actor.Role {
-	case "customer", "merchant", "captain", "operator":
-	default:
+	actor, valid := receipt.admit(ctx)
+	if !valid {
 		return principal{}, http.StatusServiceUnavailable
 	}
 	if actor.Role != role {
@@ -288,7 +324,7 @@ func (identity identityReader) agreementPrincipal(ctx context.Context, auth stri
 		return actor, auth, http.StatusOK
 	}
 	type standingPrincipal struct {
-		principal
+		identityPrincipalReceipt
 		StandingGrant string `json:"standingGrant"`
 	}
 	var receipt standingPrincipal
@@ -314,9 +350,9 @@ func (identity identityReader) agreementPrincipal(ctx context.Context, auth stri
 		return principal{}, "", status
 	}
 	standingAuth := "Bearer " + receipt.StandingGrant
-	if !validActorID(receipt.ActorID) || receipt.Role != role || !receipt.Expires.After(time.Now()) ||
-		!validOwnerGrant(standingAuth) || standingAuth == auth {
+	actor, valid := receipt.admit(ctx)
+	if !valid || actor.Role != role || !validOwnerGrant(standingAuth) || standingAuth == auth {
 		return principal{}, "", http.StatusServiceUnavailable
 	}
-	return receipt.principal, standingAuth, http.StatusOK
+	return actor, standingAuth, http.StatusOK
 }

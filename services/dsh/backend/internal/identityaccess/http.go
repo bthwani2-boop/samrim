@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/base64"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"io"
 	"net"
@@ -131,9 +132,50 @@ func BrowserOwnerGrant(headers http.Header) (string, bool) {
 // be produced from a missing or null member. JSON v2 rejects duplicate names,
 // malformed Unicode and unexpected fields.
 type sessionReply struct {
-	ActorID          string    `json:"actorId"`
-	Role             string    `json:"role"`
-	SessionExpiresAt time.Time `json:"sessionExpiresAt"`
+	ActorID          string         `json:"actorId"`
+	Role             string         `json:"role"`
+	SessionExpiresAt jsontext.Value `json:"sessionExpiresAt"`
+}
+
+func identityExpiry(raw jsontext.Value) (time.Time, bool) {
+	// Identity's Go producer cannot emit more than nine fractional digits.
+	// Keep the original wire value until the native strict decoder has
+	// admitted it; do not accept time.Parse's silent loss of precision.
+	var stamp string
+	var expires time.Time
+	if json.Unmarshal(raw, &stamp) != nil || json.Unmarshal(raw, &expires) != nil {
+		return time.Time{}, false
+	}
+	if _, fraction, found := strings.Cut(stamp, "."); found {
+		end := strings.IndexAny(fraction, "Z+-")
+		if end < 1 || end > 9 {
+			return time.Time{}, false
+		}
+	}
+	return expires, !expires.IsZero()
+}
+
+// Admit one principal representation for native and browser owner evidence.
+// The browser operation's role restriction is independently enforced below.
+func (reply sessionReply) actor(ctx context.Context) (VerifiedActor, error) {
+	expires, valid := identityExpiry(reply.SessionExpiresAt)
+	if !valid || !ValidActorID(reply.ActorID) || ctx.Err() != nil || !expires.After(time.Now()) {
+		return VerifiedActor{}, ErrIdentityUnavailable
+	}
+	var role ActorRole
+	switch reply.Role {
+	case "merchant":
+		role = MerchantRole
+	case "operator":
+		role = OperatorRole
+	case "customer":
+		role = CustomerRole
+	case "captain":
+		role = CaptainRole
+	default:
+		return VerifiedActor{}, ErrIdentityUnavailable
+	}
+	return VerifiedActor{Subject: reply.ActorID, Role: role}, nil
 }
 
 type permissionReply struct {
@@ -258,23 +300,7 @@ func (identity *IdentitySessionHTTP) ResolveCurrentSession(ctx context.Context, 
 	if err := identity.read(ctx, identity.endpoint, token, &reply, false); err != nil {
 		return VerifiedActor{}, err
 	}
-	if !ValidActorID(reply.ActorID) || !reply.SessionExpiresAt.After(time.Now()) {
-		return VerifiedActor{}, ErrIdentityUnavailable
-	}
-	var role ActorRole
-	switch reply.Role {
-	case "merchant":
-		role = MerchantRole
-	case "operator":
-		role = OperatorRole
-	case "customer":
-		role = CustomerRole
-	case "captain":
-		role = CaptainRole
-	default:
-		return VerifiedActor{}, ErrIdentityUnavailable
-	}
-	return VerifiedActor{Subject: reply.ActorID, Role: role}, nil
+	return reply.actor(ctx)
 }
 
 func (identity *IdentitySessionHTTP) ResolveBrowserOwnerGrant(ctx context.Context, token, operation string) (VerifiedActor, error) {
@@ -292,21 +318,15 @@ func (identity *IdentitySessionHTTP) ResolveBrowserOwnerGrant(ctx context.Contex
 	if err := identity.readDecision(ctx, identity.ownerGrantEndpoint, token, operation, &reply, operator); err != nil {
 		return VerifiedActor{}, err
 	}
-	if !ValidActorID(reply.ActorID) || !reply.SessionExpiresAt.After(time.Now()) {
-		return VerifiedActor{}, ErrIdentityUnavailable
+	actor, err := reply.actor(ctx)
+	if err != nil {
+		return VerifiedActor{}, err
 	}
-	switch {
-	case operator && reply.Role == "operator":
-		return VerifiedActor{Subject: reply.ActorID, Role: OperatorRole}, nil
-	case customer && reply.Role == "customer":
-		return VerifiedActor{Subject: reply.ActorID, Role: CustomerRole}, nil
-	case merchant && reply.Role == "merchant":
-		return VerifiedActor{Subject: reply.ActorID, Role: MerchantRole}, nil
-	case captain && reply.Role == "captain":
-		return VerifiedActor{Subject: reply.ActorID, Role: CaptainRole}, nil
-	default:
-		return VerifiedActor{}, ErrIdentityUnavailable
+	if (operator && actor.Role == OperatorRole) || (customer && actor.Role == CustomerRole) ||
+		(merchant && actor.Role == MerchantRole) || (captain && actor.Role == CaptainRole) {
+		return actor, nil
 	}
+	return VerifiedActor{}, ErrIdentityUnavailable
 }
 
 // RequireOperatorPermission asks the owner for an explicit current DSH grant
