@@ -1,39 +1,17 @@
 import { type MerchantCatalogDraftChange, type MerchantCatalogDraftEditChange, type MerchantCatalogOffer, type MerchantSharedCatalogVariant, type MerchantSharedOfferChange, normalizeMerchantCatalogDraftName, prepareMerchantSharedOffer, validMerchantCatalogDraft, validMerchantCatalogDraftEdit } from "@bthwani/dsh";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import * as Crypto from "expo-crypto";
-import * as SecureStore from "expo-secure-store";
 import { useEffect, useRef, useState } from "react";
-import { Platform, Pressable, Text, TextInput, View } from "react-native";
-import { withNativeMerchantCommand } from "../mutation-recovery/native-command-exclusion";
-import { canSettleDraftConflict, type DraftAttempt, type DraftMode, draftRecoveryPayload, draftRecoveryScope, parseDraftAttempt } from "./catalog-draft-recovery";
+import { Pressable, Text, TextInput, View } from "react-native";
+import { canSettleDraftConflict, type DraftAttempt, type DraftMode, draftRecoveryPayload, draftRecoveryScope, parseDraftAttempt, sameDraftAttempt, withCatalogRecovery } from "./catalog-command-recovery";
+import { catalogRecoveryStorage } from "./catalog-command-storage";
 import { submitMerchantCatalogDraft, submitMerchantCatalogDraftEdit, submitMerchantSharedOffer } from "./catalog-transport";
 import type { CatalogVisit } from "./catalog-visit";
 import MerchantSharedCatalogPicker from "./merchant-shared-catalog-picker";
 
-async function lockCommand<T>(key: string, action: () => Promise<T>): Promise<T> {
-  if (Platform.OS !== "web") return withNativeMerchantCommand(Platform.OS, key, action);
-  if (!navigator.locks) throw Error("MUTATION_RECOVERY_LOCK_UNAVAILABLE");
-  return navigator.locks.request(key, action);
-}
 // An uncertain write retains the ORIGINAL payload and operationId. Never
 // construct a fresh id until the previous outcome has been confirmed.
 const digits = (value: string) => value.replace(/[٠-٩۰-۹]/g, char => String(char.charCodeAt(0) & 15));
-async function readAttempt(key: string, mode: DraftMode): Promise<DraftAttempt | null> {
-  return parseDraftAttempt(await (Platform.OS === "web" ? window.localStorage.getItem(key) : SecureStore.getItemAsync(key, { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY })), mode);
-}
-
-async function writeAttempt(key: string, record: DraftAttempt | null) {
-  if (record) await (Platform.OS === "web" ? window.localStorage.setItem(key, JSON.stringify(record)) : SecureStore.setItemAsync(key, JSON.stringify(record), { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY }));
-  else await (Platform.OS === "web" ? window.localStorage.removeItem(key) : SecureStore.deleteItemAsync(key, { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY }));
-}
-
-function clearAttempt(key: string, mode: DraftMode, operationId: string) {
-  return lockCommand(key, async () => {
-    const stored = await readAttempt(key, mode);
-    if (stored?.operationId === operationId) await writeAttempt(key, null);
-  });
-}
-
 export default function MerchantCatalogDraftForm({ visit, actorId, storeId, onCreated, draft, shared = false, priceStockOnly = false, initialPriceStock, onSaved }: Readonly<{
   visit: CatalogVisit; actorId: string; storeId: string; onCreated: () => void;
   draft?: MerchantCatalogOffer;
@@ -78,7 +56,7 @@ export default function MerchantCatalogDraftForm({ visit, actorId, storeId, onCr
       try {
         const key = "bthwani.merchant.catalog-attempt." +
           await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, draftRecoveryScope(actorId, storeId, mode, draft?.id));
-        const attempt = await readAttempt(key, mode);
+        const attempt = await withCatalogRecovery(catalogRecoveryStorage, key, raw => parseDraftAttempt(raw, mode), async journal => journal.attempt);
         if (controller.signal.aborted || !visit.current()) return;
         setRecovery({ key, attempt });
         if (attempt) setMessage(focused
@@ -109,8 +87,7 @@ export default function MerchantCatalogDraftForm({ visit, actorId, storeId, onCr
     if ((priceStockOnly && !draft) || (shared && (draft || !selectedVariant))) return;
     if (!visit.current() || !actorId || !storeId || !recovery || needsRefresh || inFlight.current || session.current?.signal.aborted ||
       (!pending && !valid)) return;
-    if (draft && (draft.productScope === "SHARED" || draft.storeId !== storeId || draft.published || draft.available ||
-      draft.productActive || draft.variantSellable || draft.requiredAttributesValid)) return;
+    if (draft && (draft.storeId !== storeId || !draft.draftEditable)) return;
     const controller = session.current;
     if (!controller) return;
     const values = pending ?? proposed;
@@ -120,107 +97,115 @@ export default function MerchantCatalogDraftForm({ visit, actorId, storeId, onCr
     setMessage("");
     let dispatchedId: string | undefined;
     try {
-      const claim = await lockCommand(key, async () => {
-        if (!visit.current() || controller.signal.aborted) return null;
-        const stored = await readAttempt(key, mode);
-        const expectedVersion = stored?.expectedVersion ?? proposedEdit?.expectedVersion ?? null;
-        const fingerprintFor = (candidate: string) => Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, draftRecoveryPayload(mode, candidate, values.priceYer, values.stockUnits, expectedVersion, selectedVariant));
-        const fingerprint = await fingerprintFor(values.name);
-        if (controller.signal.aborted || !visit.current()) return null;
-        // If another tab already cleared our restored attempt, refresh the
-        // catalogue instead of issuing a new ID for the same uncertain write.
-        if (recovery.attempt && stored?.operationId !== recovery.attempt.operationId) {
-          return { attempt: stored, matchedName: null };
-        }
-        if (stored) {
-          if (shared && stored.variantId !== selectedVariant) return { attempt: stored, matchedName: null };
-          if (stored.fingerprint === fingerprint) return { attempt: stored, matchedName: values.name };
-          // Existing recovery records may have been fingerprinted with JavaScript trim.
-          const previousName = !shared && !pending && !focused ? name.trim() : values.name;
-          const matchesPrevious = previousName !== values.name && await fingerprintFor(previousName) === stored.fingerprint;
-          return { attempt: stored, matchedName: matchesPrevious ? previousName : null };
-        }
-        const attempt: DraftAttempt = { operationId: Crypto.randomUUID(), fingerprint, expectedVersion,
-          ...(shared && selectedVariant ? { variantId: selectedVariant } : {}) };
-        await writeAttempt(key, attempt);
-        return { attempt, matchedName: values.name };
-      });
-      if (controller.signal.aborted || !visit.current() || !claim) return;
-      const { attempt, matchedName } = claim;
-      setRecovery({ key, attempt });
-      if (!attempt || matchedName === null) {
-        setPending(null);
-        setMessage(attempt
-          ? focused ? "تختلف القيم عن المحاولة السابقة. أدخل القيم نفسها أو عد إلى تعديل المسودة الكامل." : "تختلف القيم عن المحاولة السابقة. أدخل القيم نفسها لإعادة التأكيد لدى DSH."
-          : "تغيّرت محاولة الاسترداد. حدّث الكتالوج قبل المتابعة.");
-        if (!attempt) onCreated();
-        return;
-      }
-      const change: MerchantCatalogDraftChange = {
-        operationId: attempt.operationId, name: matchedName,
-        priceYer: values.priceYer, stockUnits: values.stockUnits,
-      };
-      const edit = attempt.expectedVersion === null ? null : { ...change, expectedVersion: attempt.expectedVersion };
-      setPending(edit ?? change);
-      if (!visit.current() || controller.signal.aborted) return;
-      dispatchedId = attempt.operationId;
-      if (shared) {
-        if (!attempt.variantId) throw new Error("Invalid shared draft recovery");
-        await submitMerchantSharedOffer(storeId, actorId, { ...change, variantId: attempt.variantId }, controller.signal, visit.session);
-      } else if (draft && edit) {
-        await submitMerchantCatalogDraftEdit(storeId, draft.id, actorId, edit, controller.signal, visit.session);
-      } else {
-        await submitMerchantCatalogDraft(storeId, actorId, change, controller.signal, visit.session);
-      }
-      await clearAttempt(key, mode, attempt.operationId);
-      if (controller.signal.aborted || !visit.current()) return;
-      setRecovery({ key, attempt: null });
-      setPending(null);
-      setName("");
-      setSharedSelection(null);
-      setPrice("");
-      setQuantity("0");
-      setMessage(shared ? "حُفظ عرض المتجر المرتبط بالمتغير المشترك لدى DSH، وبقي غير منشور." :
-        draft ? "حُفظ تعديل المسودة لدى DSH، وبقيت غير منشورة." : "حُفظت مسودة غير منشورة لدى DSH. يلزم استكمال الأهلية قبل البيع.");
-      onSaved?.();
-      onCreated();
-    } catch (error) {
-      if (controller.signal.aborted || !visit.current()) return;
-      const status = error && typeof error === "object" && "status" in error ? error.status : undefined;
-      if (!dispatchedId) {
-        setMessage(error instanceof Error && error.message === "MUTATION_RECOVERY_LOCK_UNAVAILABLE"
-          ? "تعذر تأمين الاسترداد بين تبويبات المتصفح. استخدم متصفحًا يدعم Web Locks قبل حفظ المسودة."
-          : "تعذّر حفظ محاولة الاسترداد. أعد المحاولة.");
-      } else if (error && typeof error === "object" && "code" in error &&
-        canSettleDraftConflict(mode, status, error.code)) {
-        // DSH looks up the operation before testing the version. This code
-        // confirms there is no committed edit for the submitted operation.
+      await withCatalogRecovery(catalogRecoveryStorage, key, raw => parseDraftAttempt(raw, mode), async journal => {
         try {
-          await clearAttempt(key, mode, dispatchedId);
+          const claim = await (async () => {
+            if (!visit.current() || controller.signal.aborted) return null;
+            const stored = journal.attempt;
+            const expectedVersion = stored?.expectedVersion ?? proposedEdit?.expectedVersion ?? null;
+            const fingerprintFor = (candidate: string) => Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, draftRecoveryPayload(mode, candidate, values.priceYer, values.stockUnits, expectedVersion, selectedVariant));
+            const fingerprint = await fingerprintFor(values.name);
+            if (controller.signal.aborted || !visit.current()) return null;
+            // If another tab already cleared our restored attempt, refresh the
+            // catalogue instead of issuing a new ID for the same uncertain write.
+            if (recovery.attempt && !sameDraftAttempt(stored, recovery.attempt)) {
+              return { attempt: stored, matchedName: null };
+            }
+            if (stored) {
+              if (shared && stored.variantId !== selectedVariant) return { attempt: stored, matchedName: null };
+              if (stored.fingerprint === fingerprint) return { attempt: stored, matchedName: values.name };
+              // Existing recovery records may have been fingerprinted with JavaScript trim.
+              const previousName = !shared && !pending && !focused ? name.trim() : values.name;
+              const matchesPrevious = previousName !== values.name && await fingerprintFor(previousName) === stored.fingerprint;
+              return { attempt: stored, matchedName: matchesPrevious ? previousName : null };
+            }
+            const attempt: DraftAttempt = { operationId: Crypto.randomUUID(), fingerprint, expectedVersion,
+              ...(shared && selectedVariant ? { variantId: selectedVariant } : {}) };
+            await journal.replace(attempt);
+            return { attempt, matchedName: values.name };
+          })();
+          if (controller.signal.aborted || !visit.current() || !claim) return;
+          const { attempt, matchedName } = claim;
+          setRecovery({ key, attempt });
+          if (!attempt || matchedName === null) {
+            setPending(null);
+            setMessage(attempt
+              ? focused ? "تختلف القيم عن المحاولة السابقة. أدخل القيم نفسها أو عد إلى تعديل المسودة الكامل." : "تختلف القيم عن المحاولة السابقة. أدخل القيم نفسها لإعادة التأكيد لدى DSH."
+              : "تغيّرت محاولة الاسترداد. حدّث الكتالوج قبل المتابعة.");
+            if (!attempt) onCreated();
+            return;
+          }
+          const change: MerchantCatalogDraftChange = {
+            operationId: attempt.operationId, name: matchedName,
+            priceYer: values.priceYer, stockUnits: values.stockUnits,
+          };
+          const edit = attempt.expectedVersion === null ? null : { ...change, expectedVersion: attempt.expectedVersion };
+          setPending(edit ?? change);
+          if (!visit.current() || controller.signal.aborted) return;
+          await journal.confirm();
+          if (!visit.current() || controller.signal.aborted) return;
+          dispatchedId = attempt.operationId;
+          if (shared) {
+            if (!attempt.variantId) throw new Error("Invalid shared draft recovery");
+            await submitMerchantSharedOffer(storeId, actorId, { ...change, variantId: attempt.variantId }, controller.signal, visit.session);
+          } else if (draft && edit) {
+            await submitMerchantCatalogDraftEdit(storeId, draft.id, actorId, edit, controller.signal, visit.session);
+          } else {
+            await submitMerchantCatalogDraft(storeId, actorId, change, controller.signal, visit.session);
+          }
+          await journal.replace(null);
           if (controller.signal.aborted || !visit.current()) return;
           setRecovery({ key, attempt: null });
           setPending(null);
-          if (shared) {
-            setSharedSelection(null);
-            setName("");
-            setMessage("تغيّر المتغير المشترك أو أصبح له عرض في المتجر. اختر متغيرًا مؤهلًا من جديد.");
-            onCreated();
+          setName("");
+          setSharedSelection(null);
+          setPrice("");
+          setQuantity("0");
+          setMessage(shared ? "حُفظ عرض المتجر المرتبط بالمتغير المشترك لدى DSH، وبقي غير منشور." :
+            draft ? "حُفظ تعديل المسودة لدى DSH، وبقيت غير منشورة." : "حُفظت مسودة غير منشورة لدى DSH. يلزم استكمال الأهلية قبل البيع.");
+          onSaved?.();
+          onCreated();
+        } catch (error) {
+          if (controller.signal.aborted || !visit.current()) return;
+          const status = error && typeof error === "object" && "status" in error ? error.status : undefined;
+          if (!dispatchedId) {
+            setMessage(error instanceof Error && error.message === "MUTATION_RECOVERY_LOCK_UNAVAILABLE"
+              ? "تعذر تأمين الاسترداد بين تبويبات المتصفح. استخدم متصفحًا يدعم Web Locks قبل حفظ المسودة."
+              : "تعذّر حفظ محاولة الاسترداد. أعد المحاولة.");
+          } else if (error && typeof error === "object" && "code" in error &&
+            canSettleDraftConflict(mode, status, error.code)) {
+            // DSH looks up the operation before testing the version. This code
+            // confirms there is no committed edit for the submitted operation.
+            try {
+              await journal.replace(null);
+              if (controller.signal.aborted || !visit.current()) return;
+              setRecovery({ key, attempt: null });
+              setPending(null);
+              if (shared) {
+                setSharedSelection(null);
+                setName("");
+                setMessage("تغيّر المتغير المشترك أو أصبح له عرض في المتجر. اختر متغيرًا مؤهلًا من جديد.");
+                onCreated();
+              } else {
+                setNeedsRefresh(true);
+                setMessage("تغيّرت المسودة لدى DSH. حدّث بياناتها قبل إجراء تعديل آخر.");
+              }
+            } catch {
+              if (visit.current() && !controller.signal.aborted) setMessage("تعذّر تحديث سجل الاسترداد. أعد التأكيد بالمفتاح نفسه.");
+            }
+          } else if (status === 400 || status === 409) {
+            // A conflict is not a successful create; new requests must first
+            // reconcile the original operation with its owner.
+            setMessage("رفضت DSH هذه العملية أو تعارض معرّفها. تحقّق من سجل المنتجات قبل أي محاولة جديدة.");
+          } else if (status === 401 || status === 403) {
+            setMessage("انتهت الجلسة أو صلاحية المتجر. لا يمكن تأكيد هذه العملية بهذا الحساب.");
           } else {
-            setNeedsRefresh(true);
-            setMessage("تغيّرت المسودة لدى DSH. حدّث بياناتها قبل إجراء تعديل آخر.");
+            setMessage("نتيجة الكتابة غير مؤكدة. أعد المحاولة بمفتاح العملية نفسه؛ لن يُنشأ معرّف جديد.");
           }
-        } catch {
-          if (visit.current() && !controller.signal.aborted) setMessage("تعذّر تحديث سجل الاسترداد. أعد التأكيد بالمفتاح نفسه.");
         }
-      } else if (status === 400 || status === 409) {
-        // A conflict is not a successful create; new requests must first
-        // reconcile the original operation with its owner.
-        setMessage("رفضت DSH هذه العملية أو تعارض معرّفها. تحقّق من سجل المنتجات قبل أي محاولة جديدة.");
-      } else if (status === 401 || status === 403) {
-        setMessage("انتهت الجلسة أو صلاحية المتجر. لا يمكن تأكيد هذه العملية بهذا الحساب.");
-      } else {
-        setMessage("نتيجة الكتابة غير مؤكدة. أعد المحاولة بمفتاح العملية نفسه؛ لن يُنشأ معرّف جديد.");
-      }
+      });
+    } catch (error) {
+      if (visit.current() && !controller.signal.aborted) setMessage(error instanceof Error && error.message === "MUTATION_RECOVERY_LOCK_UNAVAILABLE" ? "Web Locks غير متاح." : "تعذر التحقق من سجل الاسترداد. لم يتم تأكيد العملية.");
     } finally {
       if (visit.current() && !controller.signal.aborted) {
         inFlight.current = false;

@@ -50,3 +50,55 @@ export function canSettleDraftConflict(mode: DraftMode, status: unknown, code: u
   return status === 409 && (mode === "edit" ? code === "CATALOG_DRAFT_VERSION_CONFLICT" :
     mode === "shared" && (code === "SHARED_VARIANT_UNAVAILABLE" || code === "SHARED_OFFER_EXISTS"));
 }
+
+export type ImportAttempt = Readonly<{ runId: string; fingerprint: string }>;
+
+export function parseImportAttempt(raw: string | null): ImportAttempt | null {
+  if (raw === null) return null;
+  const document = parseJSONDocument(raw, "integer");
+  if (!document || typeof document !== "object" || Array.isArray(document)) throw new Error("INVALID_RECOVERY");
+  const a = document as Record<string, unknown>;
+  if (Object.keys(a).length !== 2 || !Object.hasOwn(a, "runId") || !Object.hasOwn(a, "fingerprint") ||
+      !isDshOperationId(a.runId) ||
+      typeof a.fingerprint !== "string" || !/^[a-f0-9]{64}$/.test(a.fingerprint)) throw new Error("INVALID_RECOVERY");
+  return Object.freeze({ runId: a.runId, fingerprint: a.fingerprint });
+}
+
+export type CatalogRecoveryPort = Readonly<{
+  read: (key: string) => Promise<string | null>;
+  write: (key: string, raw: string | null) => Promise<void>;
+  lock: <T>(key: string, action: () => Promise<T>) => Promise<T>;
+}>;
+
+// One lock owns the observed generation through dispatch and settlement.
+export async function withCatalogRecovery<T, R>(
+  port: CatalogRecoveryPort, key: string, parse: (raw: string | null) => T | null,
+  action: (journal: Readonly<{
+    attempt: T | null;
+    confirm: () => Promise<void>;
+    replace: (next: T | null) => Promise<void>;
+  }>) => Promise<R>,
+): Promise<R> {
+  return port.lock(key, async () => {
+    let raw = await port.read(key);
+    const attempt = parse(raw);
+    const confirm = async () => {
+      if (await port.read(key) !== raw) throw Error("RECOVERY_CHANGED");
+    };
+    const replace = async (next: T | null) => {
+      const successor = next === null ? null : JSON.stringify(next);
+      parse(successor);
+      await confirm();
+      await port.write(key, successor);
+      if (await port.read(key) !== successor) throw Error("RECOVERY_UNCONFIRMED");
+      raw = successor;
+    };
+    return action({ attempt, confirm, replace });
+  });
+}
+
+export function sameDraftAttempt(a: DraftAttempt | null, b: DraftAttempt | null): boolean {
+  return a === null || b === null ? a === b :
+    a.operationId === b.operationId && a.fingerprint === b.fingerprint &&
+    a.expectedVersion === b.expectedVersion && a.variantId === b.variantId;
+}

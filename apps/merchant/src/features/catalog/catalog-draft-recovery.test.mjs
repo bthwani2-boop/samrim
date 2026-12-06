@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { canSettleDraftConflict, draftRecoveryPayload, draftRecoveryScope, parseDraftAttempt } from "./catalog-draft-recovery.ts";
-import { parseImportAttempt } from "./catalog-import-recovery.ts";
+import { canSettleDraftConflict, draftRecoveryPayload, draftRecoveryScope, parseDraftAttempt, parseImportAttempt, sameDraftAttempt, withCatalogRecovery } from "./catalog-command-recovery.ts";
 
 const base = { operationId:"catalog-op-0001",fingerprint:"a".repeat(64),expectedVersion:null };
 const parse = (record,mode) => parseDraftAttempt(JSON.stringify(record),mode);
@@ -88,4 +87,40 @@ test("import recovery admits one exact run and fingerprint, never an ambiguous r
     assert.throws(() => parseImportAttempt(invalid));
   }
   assert.deepEqual(parseImportAttempt(raw.replace('"runId":', '"\\u0072unId":')), attempt);
+});
+
+test("catalog journal requires durable readback and never removes a successor", async () => {
+  const attempt = { runId: "fixture-run-001", fingerprint: "a".repeat(64) };
+  let raw = null, suppress = true, dispatched = 0;
+  const port = {
+    read: async () => raw,
+    write: async (_key, next) => { if (!suppress) raw = next; },
+    lock: async (_key, action) => action(),
+  };
+  const run = action => withCatalogRecovery(port, "original-key", parseImportAttempt, action);
+  await assert.rejects(run(async journal => {
+    await journal.replace(attempt);
+    dispatched++;
+  }), /RECOVERY_UNCONFIRMED/);
+  assert.equal(dispatched, 0);
+  suppress = false;
+  await run(async journal => { await journal.replace(attempt); await journal.confirm(); dispatched++; });
+  assert.equal(dispatched, 1);
+  suppress = true;
+  await assert.rejects(run(async journal => journal.replace(null)), /RECOVERY_UNCONFIRMED/);
+  assert.deepEqual(parseImportAttempt(raw), attempt);
+  const successor = { ...attempt, runId: "fixture-run-002" };
+  await assert.rejects(run(async journal => { raw = JSON.stringify(successor); await journal.replace(null); }), /RECOVERY_CHANGED/);
+  assert.deepEqual(parseImportAttempt(raw), successor);
+  suppress = false;
+  await run(async journal => journal.replace(null));
+  assert.equal(raw, null);
+});
+
+test("draft recovery compares all generation fields", () => {
+  assert.equal(sameDraftAttempt(base, { ...base }), true);
+  for (const changed of [{ ...base, fingerprint: "b".repeat(64) }, { ...base, expectedVersion: 1 },
+    { ...base, variantId: "variant-a" }, { ...base, operationId: "catalog-op-0002" }, null]) {
+    assert.equal(sameDraftAttempt(base, changed), false);
+  }
 });
