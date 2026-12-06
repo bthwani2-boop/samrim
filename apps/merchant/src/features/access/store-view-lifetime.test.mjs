@@ -110,3 +110,21 @@ test("unnotified Store withdrawal conceals the old Store view lease at snapshot 
     assert.equal(old.current(),false);
   } finally { stop(); }
 });
+
+test("same-lease Store changes notify consumers and silent withdrawal is visible at read time", () => {
+  const f = fixture(), owner = createMerchantStoreViewLifetime("actor-a", "store-a");
+  f.publish(f.admitted);
+  const stop = owner.bindWorkspace(f.source);
+  const lease = owner.getSnapshot();
+  let notices = 0;
+  const off = owner.subscribe(() => notices++);
+  const changed = { ...f.admitted, standing: { ...f.admitted.standing,
+    value: { actorId: "actor-a", stores: [{ id: "store-a", published: false }] } } };
+  f.publish(changed);
+  assert.equal(owner.getSnapshot(), lease);
+  assert.equal(lease.store().published, false);
+  assert.equal(notices, 1);
+  f.silent({ ...changed, foreground: false });
+  assert.equal(lease.store(), null);
+  off(); stop();
+});

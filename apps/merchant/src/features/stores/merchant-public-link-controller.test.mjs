@@ -113,7 +113,7 @@ test("publication withdrawal cancels owner proof; renewed publication requires f
 });
 test("binding has one writer and teardown or failed subscription cannot retain old admission",async t=>{
   const f=fixture(t);f.publish(f.admitted);
-  assert.throws(()=>f.owner.bindWorkspace(f.source),/already mounted/);
+  assert.throws(()=>f.owner.bindWorkspace(f.source),/STORE_VIEW_ALREADY_BOUND/);
   f.stop();assert.equal(f.listeners.size,0);assert.equal(f.view().foreground,false);
   assert.throws(()=>f.owner.bindWorkspace({getSnapshot:f.source.getSnapshot,subscribe(){throw Error("subscription");}}),/subscription/);
   const stop=f.owner.bindWorkspace(f.source);t.after(stop);
@@ -171,4 +171,24 @@ test("public link handoff rejects elapsed owner proof even while workspace remai
   assert.equal(f.handoffs.length, 0);
   assert.equal(f.view().available, true);
   assert.match(f.view().notice, /تعذّر/);
+});
+
+test("replacement Identity receipt retires a pending public link proof even within the same workspace visit", async t => {
+  const f = fixture(t);
+  const first = { ...f.admitted, visit: {} };
+  f.publish(first);
+  const retained = f.view();
+  const pending = f.owner.act(retained, "copy");
+  const session = { ...first.session };
+  f.publish({ ...first, session, standing: { ...first.standing, session } });
+  const aborted = f.reads[0].signal.aborted;
+  f.reads[0].resolve(targetLink);
+  await turn();
+  for (const handoff of f.handoffs) handoff.resolve("unexpected");
+  await pending;
+  assert.equal(aborted, true);
+  assert.equal(f.handoffs.length, 0);
+  assert.equal(f.view().available, true);
+  await f.owner.act(retained, "copy");
+  assert.equal(f.reads.length, 1);
 });

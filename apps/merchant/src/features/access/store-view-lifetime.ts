@@ -1,9 +1,10 @@
-import { type MerchantSession, type MerchantWorkspaceAccess, merchantStoreVisit } from "./entry-access.ts";
+import { type MerchantSession, type MerchantStoreVisit, type MerchantWorkspaceAccess, merchantStoreVisit } from "./entry-access.ts";
 
 export type MerchantStoreViewLifetime = Readonly<{
   revision: number;
   session: MerchantSession;
   current: () => boolean;
+  store: () => MerchantStoreVisit["store"] | null;
   request: () => AbortController;
 }>;
 
@@ -11,7 +12,7 @@ export type MerchantStoreViewLifetime = Readonly<{
 // Identity or Store authorization, credential, or platform event source.
 export function createMerchantStoreViewLifetime(actorId: string, storeId: string) {
   let binding: { source: MerchantWorkspaceAccess } | null = null;
-  let active: { visit: MerchantStoreViewLifetime; parentVisit: object; session: MerchantSession; requests: Set<AbortController> } | null = null;
+  let active: { visit: MerchantStoreViewLifetime; parentVisit: object; session: MerchantSession; store: MerchantStoreVisit["store"]; requests: Set<AbortController> } | null = null;
   let revision = 0;
   const listeners = new Set<() => void>();
 
@@ -36,7 +37,15 @@ export function createMerchantStoreViewLifetime(actorId: string, storeId: string
       if (binding !== owned) return;
       const parent = admitted(source);
       if (active && (!parent || active.parentVisit !== parent.visit || active.session !== parent.session)) retire();
-      if (binding !== owned || active) return;
+      if (binding !== owned) return;
+      if (active) {
+        const now = admitted(source);
+        if (now && active.visit.current() && active.store !== now.store) {
+          active.store = now.store;
+          publish();
+        }
+        return;
+      }
       const fresh = admitted(source);
       if (!fresh?.session) return;
       const session=fresh.session;
@@ -45,6 +54,7 @@ export function createMerchantStoreViewLifetime(actorId: string, storeId: string
       const visit: MerchantStoreViewLifetime = Object.freeze({
         revision: ++revision, session,
         current,
+        store: () => current() ? admitted(source)?.store ?? null : null,
         request() {
           const controller = new AbortController();
           if (!current()) controller.abort();
@@ -55,7 +65,7 @@ export function createMerchantStoreViewLifetime(actorId: string, storeId: string
           return controller;
         },
       });
-      active = { visit, parentVisit: fresh.visit, session, requests };
+      active = { visit, parentVisit: fresh.visit, session, store: fresh.store, requests };
       publish();
     }
     function stop() {
