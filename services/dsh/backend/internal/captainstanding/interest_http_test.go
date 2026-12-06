@@ -384,3 +384,64 @@ func TestPublicCaptainInterestPlateAdmission(t *testing.T) {
 		}
 	}
 }
+
+func TestPublicCaptainInterestExperienceAndTextAdmission(t *testing.T) {
+	for _, experienced := range []bool{false, true} {
+		for _, detail := range []struct {
+			name    string
+			present bool
+			value   any
+			valid   bool
+		}{{"absent", false, nil, true}, {"empty", true, "", true}, {"text", true, "Previous work", experienced},
+			{"max", true, strings.Repeat("😀", 200), experienced}, {"oversized", true, strings.Repeat("😀", 201), false},
+			{"edge", true, " Previous work", false}, {"invisible", true, "Previous\u200bwork", false}, {"null", true, nil, false}} {
+			t.Run(detail.name+"/"+map[bool]string{false: "new", true: "experienced"}[experienced], func(t *testing.T) {
+				var input map[string]any
+				if err := json.Unmarshal([]byte(validInterestJSON), &input); err != nil {
+					t.Fatal(err)
+				}
+				input["experienced"] = experienced
+				if detail.present {
+					input["experienceDetails"] = detail.value
+				}
+				body, err := json.Marshal(input)
+				if err != nil {
+					t.Fatal(err)
+				}
+				repo := &memoryInterestRepo{}
+				handler := NewInterestHTTPHandler(NewInterestService(nil, repo))
+				result := interestCall(handler, http.MethodPost, CaptainInterestPath, string(body), "")
+				if detail.valid {
+					if result.Code != http.StatusAccepted || len(repo.inserts) != 1 {
+						t.Fatalf("valid experience refused: status=%d inserts=%d", result.Code, len(repo.inserts))
+					}
+					expected, _ := detail.value.(string)
+					if repo.inserts[0].ExperienceDetails != expected {
+						t.Fatal("experience changed")
+					}
+				} else if result.Code != http.StatusBadRequest || len(repo.inserts) != 0 {
+					t.Fatalf("invalid experience admitted: status=%d inserts=%d", result.Code, len(repo.inserts))
+				}
+			})
+		}
+	}
+	for _, field := range []string{"name", "city", "district"} {
+		for _, value := range []string{" Test Captain", "Test Captain\u00a0", "Test\u0000Captain", "Test\u0085Captain", "Test\u200bCaptain", "Test\ufeffCaptain"} {
+			var input map[string]any
+			if err := json.Unmarshal([]byte(validInterestJSON), &input); err != nil {
+				t.Fatal(err)
+			}
+			input[field] = value
+			body, err := json.Marshal(input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			repo := &memoryInterestRepo{}
+			handler := NewInterestHTTPHandler(NewInterestService(nil, repo))
+			result := interestCall(handler, http.MethodPost, CaptainInterestPath, string(body), "")
+			if result.Code != http.StatusBadRequest || len(repo.inserts) != 0 {
+				t.Fatalf("invalid %s admitted: status=%d inserts=%d", field, result.Code, len(repo.inserts))
+			}
+		}
+	}
+}

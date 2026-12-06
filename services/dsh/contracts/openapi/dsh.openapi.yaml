@@ -1414,30 +1414,52 @@ components:
           then:
             properties:
               expectedVersion: { maximum: 9007199254740989 }
-    CaptainInterestPlateRule:
-      description: A plate registration answer is required for MOTORCYCLE and ELECTRIC and forbidden for other vehicle types.
-      if:
-        properties:
-          vehicleType: { enum: [MOTORCYCLE, ELECTRIC] }
-        required: [vehicleType]
-      then: { required: [plateRegistered] }
-      else: { not: { required: [plateRegistered] } }
+    CaptainInterestContactText:
+      type: string
+      minLength: 1
+      pattern: '^[^\u0000-\u0020\u007f-\u00a0\u1680\u2000-\u200b\u2028\u2029\u202f\u205f\u3000\ufeff](?:[^\u0000-\u001f\u007f-\u009f\u200b\ufeff]*[^\u0000-\u0020\u007f-\u00a0\u1680\u2000-\u200b\u2028\u2029\u202f\u205f\u3000\ufeff])?$'
+      description: Exact Unicode scalar text without edge Unicode White_Space, C0/C1 controls, U+200B or U+FEFF. Owner wire admission also rejects malformed Unicode.
+    CaptainInterestVehicleType:
+      type: string
+      enum: [MOTORCYCLE, ELECTRIC, BICYCLE, NONE]
+    CaptainInterestPhoneType:
+      type: string
+      enum: [SMART, BASIC, NONE]
+    CaptainInterestFieldRules:
+      description: Conditional fields of one Captain interest registration, not role or standing admission.
+      allOf:
+        - if:
+            properties:
+              vehicleType: { enum: [MOTORCYCLE, ELECTRIC] }
+            required: [vehicleType]
+          then: { required: [plateRegistered] }
+          else: { not: { required: [plateRegistered] } }
+        - if:
+            properties:
+              experienced: { const: false }
+            required: [experienced]
+          then:
+            properties:
+              experienceDetails: { const: '' }
     CaptainInterestInput:
       type: object
       additionalProperties: false
       allOf:
-        - $ref: '#/components/schemas/CaptainInterestPlateRule'
+        - $ref: '#/components/schemas/CaptainInterestFieldRules'
       required: [name, phone, city, district, vehicleType, phoneType, experienced]
       properties:
-        name: { type: string, minLength: 4, maxLength: 100 }
+        name: { $ref: '#/components/schemas/CaptainInterestContactText', minLength: 4, maxLength: 100 }
         phone: { type: string, pattern: '^([+]967|967)?7[0-9]{8}$' }
-        city: { type: string, minLength: 2, maxLength: 80 }
-        district: { type: string, minLength: 2, maxLength: 100 }
-        vehicleType: { type: string, enum: [MOTORCYCLE, ELECTRIC, BICYCLE, NONE] }
+        city: { $ref: '#/components/schemas/CaptainInterestContactText', minLength: 2, maxLength: 80 }
+        district: { $ref: '#/components/schemas/CaptainInterestContactText', minLength: 2, maxLength: 100 }
+        vehicleType: { $ref: '#/components/schemas/CaptainInterestVehicleType' }
         plateRegistered: { type: boolean }
-        phoneType: { type: string, enum: [SMART, BASIC, NONE] }
+        phoneType: { $ref: '#/components/schemas/CaptainInterestPhoneType' }
         experienced: { type: boolean }
-        experienceDetails: { type: string, maxLength: 200 }
+        experienceDetails:
+          anyOf:
+            - { const: '' }
+            - { $ref: '#/components/schemas/CaptainInterestContactText', maxLength: 200 }
     CaptainInterestReceived:
       type: object
       additionalProperties: false
@@ -1453,19 +1475,19 @@ components:
       type: object
       additionalProperties: false
       allOf:
-        - $ref: '#/components/schemas/CaptainInterestPlateRule'
+        - $ref: '#/components/schemas/CaptainInterestFieldRules'
       required: [id, name, phone, city, district, vehicleType, phoneType, experienced, contacted, createdAt]
       properties:
         id: { $ref: '#/components/schemas/CaptainInterestId' }
-        name: { type: string, minLength: 4, maxLength: 100 }
+        name: { $ref: '#/components/schemas/CaptainInterestContactText', minLength: 4, maxLength: 100 }
         phone: { type: string, pattern: '^7[0-9]{8}$' }
-        city: { type: string, minLength: 2, maxLength: 80 }
-        district: { type: string, minLength: 2, maxLength: 100 }
-        vehicleType: { type: string, enum: [MOTORCYCLE, ELECTRIC, BICYCLE, NONE] }
+        city: { $ref: '#/components/schemas/CaptainInterestContactText', minLength: 2, maxLength: 80 }
+        district: { $ref: '#/components/schemas/CaptainInterestContactText', minLength: 2, maxLength: 100 }
+        vehicleType: { $ref: '#/components/schemas/CaptainInterestVehicleType' }
         plateRegistered: { type: boolean }
-        phoneType: { type: string, enum: [SMART, BASIC, NONE] }
+        phoneType: { $ref: '#/components/schemas/CaptainInterestPhoneType' }
         experienced: { type: boolean }
-        experienceDetails: { type: string, maxLength: 200 }
+        experienceDetails: { $ref: '#/components/schemas/CaptainInterestContactText', maxLength: 200 }
         contacted: { type: boolean }
         createdAt: { type: string, format: date-time }
     CaptainInterestPage:

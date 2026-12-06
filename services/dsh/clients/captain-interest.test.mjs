@@ -381,11 +381,12 @@ test("owner enum authority and exact filter limits cannot be widened by callers"
 
 test("plate requirement matches the owner contract for every vehicle and answer", async t => {
   const { components: { schemas } } = YAML.parse(readFileSync(new URL("../contracts/openapi/dsh.openapi.yaml", import.meta.url), "utf8"));
-  const rule = schemas.CaptainInterestPlateRule;
+  const rule = schemas.CaptainInterestFieldRules.allOf[0];
   for (const name of ["CaptainInterestInput", "CaptainInterestRecord"]) {
     const schema = schemas[name];
-    assert.deepEqual(schema.allOf, [{ $ref: "#/components/schemas/CaptainInterestPlateRule" }]);
-    assert.deepEqual(schema.properties.vehicleType.enum, [...captainVehicleTypes]);
+    assert.deepEqual(schema.allOf, [{ $ref: "#/components/schemas/CaptainInterestFieldRules" }]);
+    assert.deepEqual(schema.properties.vehicleType, { $ref: "#/components/schemas/CaptainInterestVehicleType" });
+    assert.deepEqual(schemas.CaptainInterestVehicleType.enum, [...captainVehicleTypes]);
     assert.equal(schema.properties.plateRegistered.type, "boolean");
     assert.ok(schema.required.includes("vehicleType"));
   }
@@ -413,4 +414,59 @@ test("plate requirement matches the owner contract for every vehicle and answer"
   }
   assert.equal(accepted, 6);
   assert.equal(network.mock.callCount(), accepted);
+});
+
+test("interest contact text, experience and filter contracts match owner admission", () => {
+  const { components: { schemas } } = YAML.parse(readFileSync(new URL("../contracts/openapi/dsh.openapi.yaml", import.meta.url), "utf8"));
+  const input = schemas.CaptainInterestInput.properties;
+  const output = schemas.CaptainInterestRecord.properties;
+  const text = schemas.CaptainInterestContactText;
+  const ref = { $ref: "#/components/schemas/CaptainInterestContactText" };
+  assert.equal(text.minLength, 1);
+  assert.equal(text.type, "string");
+  const experience = schemas.CaptainInterestFieldRules.allOf[1];
+  assert.deepEqual(Object.keys(experience).sort(), ["if", "then"]);
+  assert.deepEqual(experience.if, { properties: { experienced: { const: false } }, required: ["experienced"] });
+  assert.deepEqual(experience.then, { properties: { experienceDetails: { const: "" } } });
+  assert.deepEqual(input.experienceDetails.anyOf, [{ const: "" }, { ...ref, maxLength: 200 }]);
+  assert.deepEqual(output.experienceDetails, { ...ref, maxLength: 200 });
+  assert.deepEqual(input.phoneType, output.phoneType);
+  assert.deepEqual(input.phoneType, { $ref: "#/components/schemas/CaptainInterestPhoneType" });
+  assert.deepEqual(schemas.CaptainInterestPhoneType.enum, [...captainPhoneTypes]);
+  const paths = YAML.parse(readFileSync(new URL("../contracts/openapi/paths/captain-interest.yaml", import.meta.url), "utf8")).paths;
+  const filters = paths["/v1/operators/captain-interest"].get.parameters;
+  assert.deepEqual(filters.find(p => p.name === "city").schema, { $ref: "../dsh.openapi.yaml#/components/schemas/CaptainInterestContactText", minLength: 2, maxLength: 80 });
+  assert.deepEqual(filters.find(p => p.name === "vehicle").schema, { $ref: "../dsh.openapi.yaml#/components/schemas/CaptainInterestVehicleType" });
+  const pattern = new RegExp(text.pattern, "u");
+  for (const [field, min, max] of [["name", 4, 100], ["city", 2, 80], ["district", 2, 100]]) {
+    assert.deepEqual(input[field], { ...ref, minLength: min, maxLength: max });
+    assert.deepEqual(output[field], input[field]);
+    for (const [value, valid] of [
+      ["", false], ["a".repeat(min - 1), false], ["😀".repeat(min), true], ["😀".repeat(max), true], ["😀".repeat(max + 1), false],
+      ["Test Captain", true], ["Test\u2028Captain", true], [" Test Captain", false], ["Test Captain\u00a0", false],
+      ["Test\u0000Captain", false], ["Test\u0085Captain", false], ["Test\u200bCaptain", false], ["Test\ufeffCaptain", false],
+    ]) {
+      const count = Array.from(value).length;
+      assert.equal(pattern.exec(value)?.[0] === value && count >= min && count <= max, valid, field + ": schema");
+      assert.equal(validCaptainInterest({ ...candidate, [field]: value }), valid, field + ": input");
+      assert.equal(isOperatorCaptainInterest({ ...record, [field]: value }), valid, field + ": record");
+      if (field === "city") assert.equal(captainInterestFilterQuery({ city: value }) !== null, valid, "filter city");
+    }
+  }
+  for (const experienced of [true, false]) {
+    for (const [details, inputValid, recordValid] of [
+      [undefined, true, true], ["", true, false], ["Detail", experienced, experienced],
+      ["😀".repeat(200), experienced, experienced], ["😀".repeat(201), false, false],
+      [" Detail", false, false], ["Detail\u200b", false, false], [null, false, false],
+    ]) {
+      const submission = { ...candidate, experienced };
+      const row = { ...record, experienced };
+      if (details !== undefined) {
+        submission.experienceDetails = details;
+        row.experienceDetails = details;
+      }
+      assert.equal(validCaptainInterest(submission), inputValid);
+      assert.equal(isOperatorCaptainInterest(row), recordValid);
+    }
+  }
 });
