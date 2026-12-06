@@ -97,3 +97,40 @@ test("private presentation cannot regain expired evidence on clock rollback befo
     assert.equal(first.admitExpiry(3000), false);
   } finally { lifetime.dispose(); }
 });
+
+test("invalid Identity time never opens or renews a private presentation entry", t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000 });
+  let mono = NaN;
+  t.mock.method(performance, "now", () => mono);
+  let starts = 0;
+  const scope = createPrivatePresentationScope(() => true, () => { starts++; return () => {}; });
+  scope.sync();
+  assert.equal(starts, 0);
+  mono = 100;
+  scope.sync();
+  assert.equal(starts, 0);
+  scope.dispose();
+});
+
+test("an invalidated Identity clock retires evidence without starting another owner read", t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000 });
+  let mono = 100;
+  t.mock.method(performance, "now", () => mono);
+  const entries = [];
+  let stopped = 0;
+  const scope = createPrivatePresentationScope(() => true, entry => {
+    entries.push(entry);
+    return () => { stopped++; };
+  });
+  try {
+    scope.sync();
+    assert.equal(entries[0].admitExpiry(1500), true);
+    mono = 99;
+    t.mock.timers.tick(500);
+    assert.equal(stopped, 1);
+    assert.equal(entries.length, 1);
+    mono = 200;
+    scope.sync();
+    assert.equal(entries.length, 1);
+  } finally { scope.dispose(); }
+});

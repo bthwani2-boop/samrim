@@ -6,9 +6,9 @@ export type PrivatePresentationScope = Readonly<{
   isCurrent: () => boolean;
 }>;
 
-// Each foreground entry owns its reads and their earliest verified deadline.
-// Conceal and cancel before re-entering; a detached receipt cannot renew a
-// successor. The UI supplies native visibility and its existing cleanup.
+// Foreground entries own their reads and earliest admitted evidence deadline.
+// Identity supplies the time authority for entry, settlement and renewal.
+// An invalid clock retires the presentation rather than restarting reads.
 export function createPrivatePresentationScope(visible: () => boolean, start: (scope: PrivatePresentationScope) => () => void) {
   const now = createIdentityExpiryClock();
   let current: { stop: () => void } | null = null;
@@ -19,31 +19,56 @@ export function createPrivatePresentationScope(visible: () => boolean, start: (s
     current = null;
     previous?.stop();
   }
+
   function sync() {
-    if (disposed || !visible()) { hide(); return; }
+    if (disposed || !visible() || !Number.isFinite(now())) {
+      hide();
+      return;
+    }
     if (current) return;
     let limit = Infinity;
     let cancelExpiry: CancelEvidenceExpiry | undefined;
     let cleanup: (() => void) | undefined;
-    const entry = { stop: () => { cancelExpiry?.(); cleanup?.(); } };
+    const entry = {
+      stop() {
+        cancelExpiry?.();
+        cleanup?.();
+      },
+    };
     current = entry;
+
     function isCurrent() {
-      return current === entry && !disposed && visible() && now() < limit;
+      if (current !== entry || disposed || !visible()) return false;
+      const instant = now();
+      return Number.isFinite(instant) && instant < limit;
     }
+
     function admitExpiry(expiresAt: number) {
       if (current !== entry || disposed) return false;
-      if (!visible()) { hide(); return false; }
-      if (!Number.isFinite(expiresAt)) { hide(); return false; }
+      if (!visible() || !Number.isFinite(now()) || !Number.isFinite(expiresAt)) {
+        hide();
+        return false;
+      }
       limit = Math.min(limit, expiresAt);
       cancelExpiry?.();
       cancelExpiry = scheduleCustomerEvidenceExpiry(now, limit, () => {
-        if (current === entry) { hide(); sync(); }
+        if (current === entry) {
+          hide();
+          sync();
+        }
       });
       return isCurrent();
     }
-    cleanup = start({ admitExpiry, isCurrent });
+
+    try {
+      cleanup = start({ admitExpiry, isCurrent });
+    } catch (error) {
+      if (current === entry) hide();
+      throw error;
+    }
     if (current !== entry) cleanup();
   }
+
   return {
     sync,
     hide,
