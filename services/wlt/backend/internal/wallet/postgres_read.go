@@ -164,7 +164,7 @@ func newWalletHandler(db *sql.DB, peers agreementPeers) (*walletRoutes, error) {
 	if db == nil {
 		return nil, errors.New("WLT financial reader unavailable")
 	}
-	return newHandlerWithPeers(peers, func(ctx context.Context, actorID string) (walletAmounts, error) {
+	return newWalletReadRoutes(peers, func(ctx context.Context, actorID string) (walletAmounts, error) {
 		return readAdmittedRuntime(ctx, db, func(tx *sql.Tx) (walletAmounts, error) {
 			var balance walletAmounts
 			err := scanUniqueOwnerRow(ctx, tx, balanceSQL, []any{actorID}, &balance.Posted, &balance.Available)
@@ -188,5 +188,5 @@ func newWalletHandler(db *sql.DB, peers agreementPeers) (*walletRoutes, error) {
 			err := scanUniqueOwnerRow(ctx, tx, captainPersonalFundingSQL, []any{actorID}, &posted)
 			return posted, err
 		})
-	})
+	}), nil
 }

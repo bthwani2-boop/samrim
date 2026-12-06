@@ -168,7 +168,7 @@ func TestIsolatedBrowserWalletGrantsUseExactRouteRoleAndRecheck(t *testing.T) {
 				defer peer.Close()
 				// The balance/history callbacks are synthetic owner read
 				// fixtures: this test proves wire admission, not SQL persistence.
-				mux, err := newHandlerWithHistoryMode(peer.URL,
+				mux := newWalletReadRoutes(fixtureAgreementPeers(t, peer.URL),
 					func(_ context.Context, a string) (walletAmounts, error) {
 						reads++
 						if a != "actor-a" {
@@ -194,10 +194,7 @@ func TestIsolatedBrowserWalletGrantsUseExactRouteRoleAndRecheck(t *testing.T) {
 							t.Fatal("foreign funding")
 						}
 						return "7", nil
-					}, false)
-				if err != nil {
-					t.Fatal(err)
-				}
+					})
 				origins, err := parseBrowserOrigins(customer + "," + captain)
 				if err != nil {
 					t.Fatal(err)
@@ -382,16 +379,13 @@ func TestDirectOperatorBrowserAgreementGrants(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				mux, err := newHandlerWithPeers(peers, nil, nil, func(_ context.Context, store string) (agreementResult, error) {
+				mux := newWalletReadRoutes(peers, nil, nil, func(_ context.Context, store string) (agreementResult, error) {
 					effects++
 					if store != "store-a" {
 						t.Fatal("foreign Store")
 					}
 					return agreementResult{StoreID: store}, nil
 				}, nil, nil)
-				if err != nil {
-					t.Fatal(err)
-				}
 				verify := func(ctx context.Context, token, store string, operation agreementOperation) error {
 					authority, err := agreementCommandAuthority(peers, token, store, operation)
 					if err != nil {

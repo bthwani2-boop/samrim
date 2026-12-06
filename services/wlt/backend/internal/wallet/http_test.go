@@ -95,16 +95,14 @@ func TestWalletReadRequiresCurrentUncachedCustomer(t *testing.T) {
 			}))
 			defer identity.Close()
 			reads := 0
-			handler, err := newHandler(identity.URL, func(_ context.Context, actor string) (walletAmounts, error) {
+			readMux := newWalletReadRoutes(fixtureAgreementPeers(t, identity.URL), func(_ context.Context, actor string) (walletAmounts, error) {
 				reads++
 				if actor != "verified-customer" {
 					t.Errorf("request-supplied actor used for ledger read: %q", actor)
 				}
 				return walletAmounts{"9007199254740993", "9007199254740992"}, nil
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
+			}, nil, nil, nil, nil)
+			handler := walletTransport(readMux, nil)
 			req := httptest.NewRequest("GET", "/v1/wallets/me", nil)
 			req.Header.Set("Authorization", token)
 			req.Header.Set("X-Actor-ID", "caller-claims-another-actor")
@@ -158,12 +156,10 @@ func TestWalletDiscardsBalanceOnOwnerChangeDuringRead(t *testing.T) {
 				_, _ = w.Write([]byte(scenario.nextSession))
 			}))
 			defer identity.Close()
-			handler, err := newHandler(identity.URL, func(context.Context, string) (walletAmounts, error) {
+			readMux := newWalletReadRoutes(fixtureAgreementPeers(t, identity.URL), func(context.Context, string) (walletAmounts, error) {
 				return walletAmounts{"100", "100"}, nil
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
+			}, nil, nil, nil, nil)
+			handler := walletTransport(readMux, nil)
 			req := httptest.NewRequest("GET", "/v1/wallets/me", nil)
 			req.Header.Set("Authorization", token)
 			response := httptest.NewRecorder()
@@ -210,7 +206,7 @@ func TestFundingHistoryRequiresCurrentRoleAndNeverLeaksOnChange(t *testing.T) {
 			}))
 			defer owner.Close()
 			reads := 0
-			handler, err := newHandlerWithHistory(owner.URL,
+			readMux := newWalletReadRoutes(fixtureAgreementPeers(t, owner.URL),
 				func(context.Context, string) (walletAmounts, error) { return walletAmounts{"0", "0"}, nil },
 				func(_ context.Context, actor, role string, _ *historyCursor) (fundingHistory, error) {
 					reads++
@@ -220,10 +216,8 @@ func TestFundingHistoryRequiresCurrentRoleAndNeverLeaksOnChange(t *testing.T) {
 					return fundingHistory{ActorID: actor, Currency: "YER", Items: []fundingTransaction{
 						{FundingID: "funding-0001", AmountYER: "9", PostedAt: time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC)},
 					}}, nil
-				})
-			if err != nil {
-				t.Fatal(err)
-			}
+				}, nil, nil, nil)
+			handler := walletTransport(readMux, nil)
 			request := httptest.NewRequest(http.MethodGet, tc.path, nil)
 			request.Header.Set("Authorization", token)
 			request.Header.Set("X-Actor-ID", "wallet-two")
@@ -250,15 +244,13 @@ func TestFundingHistoryRejectsActorSelectionAndWrites(t *testing.T) {
 		_, _ = w.Write([]byte(`{"actorId":"wallet-one","role":"customer","sessionExpiresAt":"2099-01-01T00:00:00Z"}`))
 	}))
 	defer identity.Close()
-	handler, err := newHandlerWithHistory(identity.URL,
+	readMux := newWalletReadRoutes(fixtureAgreementPeers(t, identity.URL),
 		func(context.Context, string) (walletAmounts, error) { return walletAmounts{"0", "0"}, nil },
 		func(context.Context, string, string, *historyCursor) (fundingHistory, error) {
 			t.Fatal("untrusted history input reached the owner")
 			return fundingHistory{}, nil
-		})
-	if err != nil {
-		t.Fatal(err)
-	}
+		}, nil, nil, nil)
+	handler := walletTransport(readMux, nil)
 	for _, tc := range []struct {
 		method, path string
 		want         int
@@ -920,16 +912,14 @@ func TestOwnerTransportRejectsRedirectAndCancellation(t *testing.T) {
 func TestFundingHistoryRejectsNoncanonicalQueryAtAdmission(t *testing.T) {
 	item := fundingTransaction{FundingID: "funding-0001", PostedAt: time.Date(2026, 11, 20, 1, 2, 3, 123456000, time.UTC)}
 	cursor := makeHistoryCursor(item)
-	h, err := newHandlerWithHistory("http://127.0.0.1:1", func(context.Context, string) (walletAmounts, error) {
+	readMux := newWalletReadRoutes(fixtureAgreementPeers(t, "http://127.0.0.1:1"), func(context.Context, string) (walletAmounts, error) {
 		t.Fatal("unexpected balance read")
 		return walletAmounts{}, nil
 	}, func(context.Context, string, string, *historyCursor) (fundingHistory, error) {
 		t.Fatal("unexpected history read")
 		return fundingHistory{}, nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	}, nil, nil, nil)
+	h := walletTransport(readMux, nil)
 	cases := []struct {
 		name, query string
 		want        int
@@ -1287,15 +1277,13 @@ func TestFundingHistoryAdmitsExactOwnerPage(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			page := fundingHistory{ActorID: actor, Currency: "YER", Items: []fundingTransaction{first}}
 			tc.change(&page)
-			h, err := newHandlerWithHistory(identity.URL, nil, func(_ context.Context, a, role string, c *historyCursor) (fundingHistory, error) {
+			readMux := newWalletReadRoutes(fixtureAgreementPeers(t, identity.URL), nil, func(_ context.Context, a, role string, c *historyCursor) (fundingHistory, error) {
 				if a != actor || role != "customer" || (tc.query == "") != (c == nil) {
 					t.Error("incorrect requested owner scope")
 				}
 				return page, nil
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
+			}, nil, nil, nil)
+			h := walletTransport(readMux, nil)
 			url := path
 			if tc.query != "" {
 				url += "?cursor=" + tc.query
@@ -1324,13 +1312,10 @@ func TestAllProtectedWalletRoutesEmitCanonicalAuthenticationChallenge(t *testing
 		writeIdentityRejectionFixture(w, http.StatusUnauthorized)
 	}))
 	defer owner.Close()
-	mux, err := newHandlerWithHistoryMode(owner.URL, func(context.Context, string) (walletAmounts, error) {
+	mux := newWalletReadRoutes(fixtureAgreementPeers(t, owner.URL), func(context.Context, string) (walletAmounts, error) {
 		t.Fatal("unauthenticated request reached financial balance")
 		return walletAmounts{}, nil
-	}, nil, nil, nil, nil, false)
-	if err != nil {
-		t.Fatal(err)
-	}
+	}, nil, nil, nil, nil)
 	var commandCalls atomic.Int32
 	deniedDecision := func(context.Context, string, AgreementDecision) (string, error) {
 		commandCalls.Add(1)
@@ -1430,10 +1415,7 @@ func TestWalletCompleteRequestAdmission(t *testing.T) {
 		writeIdentityRejectionFixture(w, http.StatusUnauthorized)
 	}))
 	defer owner.Close()
-	mux, err := newHandlerWithHistoryMode(owner.URL, nil, nil, nil, nil, nil, false)
-	if err != nil {
-		t.Fatal(err)
-	}
+	mux := newWalletReadRoutes(fixtureAgreementPeers(t, owner.URL), nil, nil, nil, nil, nil)
 	for _, route := range []string{"/v1/wallets/me", "/v1/captains/me/personal-funding", "/v1/captains/me/personal-funding/transactions", "/v1/wallets/me/transactions", "/v1/wallets/me/order-payment-allocations/checkout-0001", "/v1/merchants/stores/store-a/commercial-agreement", "/v1/operators/stores/store-a/commercial-agreement"} {
 		t.Run(route, func(t *testing.T) {
 			for _, tc := range []struct {
@@ -1650,4 +1632,15 @@ func TestAllAuthorizedReadsUseEarliestSessionDeadline(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Synthetic readers share the real admitted owner configuration and native
+// read routes; only the data callbacks are replaced for wire-level tests.
+func fixtureAgreementPeers(t *testing.T, origin string) agreementPeers {
+	t.Helper()
+	peers, err := newAgreementPeers(origin, origin, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return peers
 }

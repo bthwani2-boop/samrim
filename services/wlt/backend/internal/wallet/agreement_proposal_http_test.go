@@ -81,10 +81,8 @@ func TestAgreementProposalHTTPAdmission(t *testing.T) {
 			}
 		})
 	}
-	readonly, err := newHandler("http://127.0.0.1:1", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	readMux := newWalletReadRoutes(fixtureAgreementPeers(t, "http://127.0.0.1:1"), nil, nil, nil, nil, nil)
+	readonly := walletTransport(readMux, nil)
 	rec := httptest.NewRecorder()
 	readonly.ServeHTTP(rec, decisionRequest(proposalPath, proposalBody))
 	if rec.Code != http.StatusNotFound {

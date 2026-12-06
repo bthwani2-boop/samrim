@@ -15,33 +15,8 @@ type balanceReader func(context.Context, string) (walletAmounts, error)
 type captainFundingReader func(context.Context, string) (string, error)
 type historyReader func(context.Context, string, string, *historyCursor) (fundingHistory, error)
 
-func newHandler(origin string, balance balanceReader) (http.Handler, error) {
-	return newHandlerWithHistory(origin, balance, nil)
-}
-
-func newHandlerWithHistory(origin string, balance balanceReader, history historyReader) (http.Handler, error) {
-	mux, err := newHandlerWithHistoryMode(origin, balance, history, nil, nil, nil, false)
-	if err != nil {
-		return nil, err
-	}
-	return walletTransport(mux, nil), nil
-}
-
-func newHandlerWithHistoryMode(origin string, balance balanceReader, history historyReader, agreement agreementReader, allocation allocationReader, captainFunding captainFundingReader, containerMode bool, dshOrigin ...string) (*walletRoutes, error) {
-	identity, err := newIdentityReader(origin, containerMode)
-	if err != nil {
-		return nil, err
-	}
-	dsh, err := admitDSHOrigin(containerMode, dshOrigin)
-	if err != nil {
-		return nil, err
-	}
-	peers := agreementPeers{identity: identity, dshOrigin: dsh, containerMode: containerMode}
-	return newHandlerWithPeers(peers, balance, history, agreement, allocation, captainFunding)
-}
-
 // Both reads and commands use the same configured owner verifier.
-func newHandlerWithPeers(peers agreementPeers, balance balanceReader, history historyReader, agreement agreementReader, allocation allocationReader, captainFunding captainFundingReader) (*walletRoutes, error) {
+func newWalletReadRoutes(peers agreementPeers, balance balanceReader, history historyReader, agreement agreementReader, allocation allocationReader, captainFunding captainFundingReader) *walletRoutes {
 	identity := peers.identity
 	mux := newWalletRoutes()
 	mux.mountBrowser("GET /v1/merchants/stores/{storeID}/commercial-agreement", browserMerchant, agreementReadHandler(peers, merchantReview, agreement))
@@ -143,7 +118,7 @@ func newHandlerWithPeers(peers agreementPeers, balance balanceReader, history hi
 			return result, nil
 		}, false, true)
 	})
-	return mux, nil
+	return mux
 }
 
 func admitsWalletEnvelope(r *http.Request, allowCursor bool) bool {

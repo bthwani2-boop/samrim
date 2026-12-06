@@ -138,10 +138,8 @@ func TestAgreementDecisionCancellationAndReadOnlyBoundary(t *testing.T) {
 	if rec.Code != 503 || calls != 0 {
 		t.Fatalf("cancelled command reached owner %d %d", rec.Code, calls)
 	}
-	readonly, err := newHandler("http://127.0.0.1:1", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	readMux := newWalletReadRoutes(fixtureAgreementPeers(t, "http://127.0.0.1:1"), nil, nil, nil, nil, nil)
+	readonly := walletTransport(readMux, nil)
 	rec = httptest.NewRecorder()
 	readonly.ServeHTTP(rec, decisionRequest(merchantDecisionPath, validDecisionBody))
 	if rec.Code != 404 {

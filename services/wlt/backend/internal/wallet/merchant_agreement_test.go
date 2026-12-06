@@ -75,15 +75,12 @@ func TestMerchantAgreementStoreAuthority(t *testing.T) {
 			}))
 			defer owner.Close()
 			reads := 0
-			handler, err := newHandlerWithHistoryMode(owner.URL, nil, nil, func(_ context.Context, store string) (agreementResult, error) {
+			handler := newWalletReadRoutes(fixtureAgreementPeers(t, owner.URL), nil, nil, func(_ context.Context, store string) (agreementResult, error) {
 				reads++
 				proposal := validAgreementReadFixture()
 				proposal.Relation = tc.relation
 				return agreementResult{StoreID: store, Proposal: proposal}, nil
-			}, nil, nil, false, owner.URL)
-			if err != nil {
-				t.Fatal(err)
-			}
+			}, nil, nil)
 			req := httptest.NewRequest(http.MethodGet, "/v1/merchants/stores/store-a/commercial-agreement", nil)
 			req.Header.Set("Authorization", "Bearer "+"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
 			rec := httptest.NewRecorder()
@@ -367,15 +364,12 @@ func TestAgreementReadAdmitsExactProjection(t *testing.T) {
 				t.Run(tc.name, func(t *testing.T) {
 					result := agreementResult{StoreID: "store-a", Proposal: validAgreementReadFixture()}
 					tc.edit(&result)
-					h, err := newHandlerWithHistoryMode(owner.URL, nil, nil, func(_ context.Context, store string) (agreementResult, error) {
+					h := newWalletReadRoutes(fixtureAgreementPeers(t, owner.URL), nil, nil, func(_ context.Context, store string) (agreementResult, error) {
 						if store != "store-a" {
 							t.Errorf("unexpected store %q", store)
 						}
 						return result, nil
-					}, nil, nil, false, owner.URL)
-					if err != nil {
-						t.Fatal(err)
-					}
+					}, nil, nil)
 					req := httptest.NewRequest(http.MethodGet, "/v1/"+role+"s/stores/store-a/commercial-agreement", nil)
 					req.Header.Set("Authorization", "Bearer AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
 					rec := httptest.NewRecorder()
@@ -460,19 +454,18 @@ func TestFinanceAgreementReadRequiresCurrentStoreStanding(t *testing.T) {
 			}))
 			defer owner.Close()
 			reads := 0
-			dsh := owner.URL
+			peers := fixtureAgreementPeers(t, owner.URL)
 			if tc.noOrigin {
-				dsh = ""
+				// Deliberately inject a missing peer after construction to
+				// verify the read boundary independently of startup refusal.
+				peers.dshOrigin = ""
 			}
-			h, err := newHandlerWithHistoryMode(owner.URL, nil, nil, func(_ context.Context, store string) (agreementResult, error) {
+			h := newWalletReadRoutes(peers, nil, nil, func(_ context.Context, store string) (agreementResult, error) {
 				reads++
 				p := validAgreementReadFixture()
 				p.Relation = tc.relation
 				return agreementResult{StoreID: store, Proposal: p}, nil
-			}, nil, nil, false, dsh)
-			if err != nil {
-				t.Fatal(err)
-			}
+			}, nil, nil)
 			req := httptest.NewRequest(http.MethodGet, "/v1/operators/stores/store-a/commercial-agreement", nil)
 			req.Header.Set("Authorization", "Bearer AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
 			rec := httptest.NewRecorder()
@@ -549,13 +542,10 @@ func TestBrowserMerchantAgreementUsesSeparateScopedDirectoryGrant(t *testing.T) 
 			}))
 			defer peer.Close()
 			reads, writes := 0, 0
-			mux, err := newHandlerWithHistoryMode(peer.URL, nil, nil, func(_ context.Context, store string) (agreementResult, error) {
+			mux := newWalletReadRoutes(fixtureAgreementPeers(t, peer.URL), nil, nil, func(_ context.Context, store string) (agreementResult, error) {
 				reads++
 				return agreementResult{StoreID: store}, nil
-			}, nil, nil, false, peer.URL)
-			if err != nil {
-				t.Fatal(err)
-			}
+			}, nil, nil)
 			peers, err := newAgreementPeers(peer.URL, peer.URL, false)
 			if err != nil {
 				t.Fatal(err)

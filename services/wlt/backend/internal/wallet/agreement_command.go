@@ -75,11 +75,10 @@ func newAgreementPeers(identityOrigin, dshOrigin string, containerMode bool) (ag
 	if err != nil {
 		return agreementPeers{}, ErrAgreementUnconfirmed
 	}
-	origin, err := admitDSHOrigin(containerMode, []string{dshOrigin})
-	if err != nil || origin == "" {
+	if err := validateDSHOrigin(dshOrigin, containerMode); err != nil {
 		return agreementPeers{}, ErrAgreementUnconfirmed
 	}
-	return agreementPeers{identity: identity, dshOrigin: origin, containerMode: containerMode}, nil
+	return agreementPeers{identity: identity, dshOrigin: dshOrigin, containerMode: containerMode}, nil
 }
 
 type agreementOperation string

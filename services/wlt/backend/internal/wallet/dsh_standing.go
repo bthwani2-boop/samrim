@@ -33,26 +33,18 @@ func readDSHStanding(ctx context.Context, client *http.Client, endpoint, auth st
 	return status
 }
 
-// Admit DSH's canonical origin for the selected isolated execution mode.
-// Read-only consumers may omit it; agreement commands require it.
 const merchantStandingPath = "/v1/stores/mine"
 
-func admitDSHOrigin(containerMode bool, origins []string) (string, error) {
-	if len(origins) == 0 || (len(origins) == 1 && origins[0] == "") {
-		return "", nil
-	}
-	if len(origins) != 1 {
-		return "", errors.New("ambiguous DSH origin")
-	}
-	origin := origins[0]
+// Every admitted WLT owner connection requires the original DSH origin.
+func validateDSHOrigin(origin string, containerMode bool) error {
 	if containerMode {
 		if origin != "http://dsh:8080" {
-			return "", errors.New("WLT requires the isolated DSH service origin")
+			return errors.New("WLT requires the isolated DSH service origin")
 		}
 	} else if !validLoopbackOwnerOrigin(origin) {
-		return "", errors.New("WLT requires the isolated DSH loopback origin")
+		return errors.New("WLT requires the isolated DSH loopback origin")
 	}
-	return origin, nil
+	return nil
 }
 
 type merchantStoreStanding struct {
@@ -97,7 +89,7 @@ func (standing merchantStanding) relationFor(actorID, storeID string) (string, i
 }
 
 func ownedStoreRelation(ctx context.Context, client *http.Client, origin, auth, actorID, storeID string, containerMode bool) (string, int) {
-	if admitted, err := admitDSHOrigin(containerMode, []string{origin}); err != nil || admitted == "" || !storeIDRule.MatchString(storeID) || !validActorID(actorID) {
+	if err := validateDSHOrigin(origin, containerMode); err != nil || !storeIDRule.MatchString(storeID) || !validActorID(actorID) {
 		return "", http.StatusServiceUnavailable
 	}
 	var standing merchantStanding
@@ -119,7 +111,7 @@ type financialStanding struct {
 // An unpublished Store is eligible for review but conveys no checkout rights.
 func financeStoreStanding(ctx context.Context, client *http.Client, origin, auth, actorID, storeID string, containerMode bool) (financialStanding, int) {
 	var standing financialStanding
-	if admitted, err := admitDSHOrigin(containerMode, []string{origin}); err != nil || admitted == "" || !storeIDRule.MatchString(storeID) {
+	if err := validateDSHOrigin(origin, containerMode); err != nil || !storeIDRule.MatchString(storeID) {
 		return standing, http.StatusServiceUnavailable
 	}
 	endpoint := origin + "/v1/operators/stores/" + storeID + "/financial-standing"
