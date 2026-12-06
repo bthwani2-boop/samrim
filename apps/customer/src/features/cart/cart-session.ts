@@ -1,6 +1,7 @@
 import { type CustomerCartChange, DshCartError, isDefinitiveCustomerCartRejection, isPublicId, prepareCustomerCartChange } from "@bthwani/dsh";
 import { parseJSONDocument } from "@bthwani/http-json";
-import { isIdentityActorId } from "@bthwani/identity";
+import { createIdentityExpiryClock, isIdentityActorId } from "@bthwani/identity";
+import { type CancelEvidenceExpiry, scheduleCustomerEvidenceExpiry } from "../access/presentation-expiry.ts";
 import { type MutationRecoveryPort, recoveryHash, withRecoveryJournal } from "../mutation-recovery/recovery-core.ts";
 
 const unavailable = () => new DshCartError(503, "OWNER_UNAVAILABLE");
@@ -97,6 +98,7 @@ export type CartDisplayScope = Readonly<{
 // Conceal and cancel before re-entering; a detached receipt cannot renew a
 // successor. The UI supplies native visibility and its existing cleanup.
 export function createCartDisplayLifetime(visible: () => boolean, start: (scope: CartDisplayScope) => () => void) {
+  const now = createIdentityExpiryClock();
   let current: { stop: () => void } | null = null;
   let disposed = false;
 
@@ -109,32 +111,22 @@ export function createCartDisplayLifetime(visible: () => boolean, start: (scope:
     if (disposed || !visible()) { hide(); return; }
     if (current) return;
     let limit = Infinity;
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    let cancelExpiry: CancelEvidenceExpiry | undefined;
     let cleanup: (() => void) | undefined;
-    const entry = { stop: () => { clearTimeout(timer); cleanup?.(); } };
+    const entry = { stop: () => { cancelExpiry?.(); cleanup?.(); } };
     current = entry;
     function isCurrent() {
-      return current === entry && !disposed && visible() && Date.now() < limit;
-    }
-    function schedule() {
-      if (current !== entry) return;
-      const remaining = limit - Date.now();
-      if (remaining <= 0) { hide(); sync(); }
-      else timer = setTimeout(schedule, Math.min(2_147_483_647, remaining));
+      return current === entry && !disposed && visible() && now() < limit;
     }
     function admitExpiry(expiresAt: number) {
       if (current !== entry || disposed) return false;
       if (!visible()) { hide(); return false; }
       if (!Number.isFinite(expiresAt)) { hide(); return false; }
       limit = Math.min(limit, expiresAt);
-      clearTimeout(timer);
-      // Even a receipt expiring between transport and presentation must not
-      // appear. Let the expiry callback perform the next foreground read.
-      if (limit <= Date.now()) {
-        timer = setTimeout(schedule, 0);
-        return false;
-      }
-      schedule();
+      cancelExpiry?.();
+      cancelExpiry = scheduleCustomerEvidenceExpiry(now, limit, () => {
+        if (current === entry) { hide(); sync(); }
+      });
       return isCurrent();
     }
     cleanup = start({ admitExpiry, isCurrent });

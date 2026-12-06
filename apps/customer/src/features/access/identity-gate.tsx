@@ -1,5 +1,5 @@
 import { bindRouteForeground } from "@bthwani/device-readiness/route-foreground";
-import { IdentityClientError, identitySessionExpiryMilliseconds, isIdentityPhoneCode, normalizeYemeniMobile, type VerifiedIdentitySession } from "@bthwani/identity";
+import { createIdentityExpiryClock, IdentityClientError, identitySessionExpiryMilliseconds, isIdentityPhoneCode, normalizeYemeniMobile, type VerifiedIdentitySession } from "@bthwani/identity";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { Link, useFocusEffect, useLocalSearchParams } from "expo-router";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -12,6 +12,7 @@ import {
   signOutCustomer,
   verifyCustomerCode,
 } from "./customer-session-transport";
+import { scheduleCustomerEvidenceExpiry } from "./presentation-expiry";
 
 const identityUnavailableMessage = "تعذّر تأكيد الهوية لدى الخدمة. حاول مجددًا.";
 
@@ -36,6 +37,7 @@ export default function CustomerIdentityGate() {
     returnTo?: string | string[]; storeId?: string | string[]; offer?: string | string[];
   }>();
   const destination = customerAuthDestination(returnTo, storeId, offer, browse);
+  const [now] = useState(createIdentityExpiryClock);
   const [enabled, setEnabled] = useState<boolean | null>(null);
   const [session, setSession] = useState<VerifiedIdentitySession | null>(null);
   const [phone, setPhone] = useState("");
@@ -103,7 +105,7 @@ export default function CustomerIdentityGate() {
         const state = await readCustomerAdmission(signal);
         if (signal.aborted || !foreground.current()) return;
         const expiry = identitySessionExpiryMilliseconds(state.session?.sessionExpiresAt);
-        if (state.session && (expiry === null || expiry <= Date.now())) {
+        if (state.session && (expiry === null || expiry <= now())) {
           conceal();
           throw new IdentityClientError(0, "OWNER_RESPONSE_STALE");
         }
@@ -119,7 +121,7 @@ export default function CustomerIdentityGate() {
         throw error;
       }
     }, true);
-  }, [run, conceal]);
+  }, [run, conceal, now]);
 
   useFocusEffect(useCallback(() => bindRouteForeground(Platform.OS, AppState, isActive => {
     foreground.current = isActive;
@@ -141,19 +143,19 @@ export default function CustomerIdentityGate() {
 
   useEffect(() => {
     if (!session && enabled !== null) return;
-    const expiry = session ? setTimeout(() => {
+    const cancelExpiry = session ? scheduleCustomerEvidenceExpiry(now, identitySessionExpiryMilliseconds(session.sessionExpiresAt) ?? 0, () => {
       // A pending owner response must not extend an expired grant.
       invalidate();
       refresh();
-    }, Math.max(0, Math.min(2147483647, (identitySessionExpiryMilliseconds(session.sessionExpiresAt) ?? 0) - Date.now()))) : undefined;
+    }) : undefined;
     const revalidate = setInterval(() => {
       if (foreground.current()) refresh(true);
     }, 30_000);
     return () => {
-      clearTimeout(expiry);
+      cancelExpiry?.();
       clearInterval(revalidate);
     };
-  }, [refresh, invalidate, session, enabled]);
+  }, [refresh, invalidate, session, enabled, now]);
 
   const requestCode = () => void run(async signal => {
     if (!phoneNumber) return;
@@ -168,7 +170,7 @@ export default function CustomerIdentityGate() {
     const next = await verifyCustomerCode(ticket, code, signal);
     if (signal.aborted || !foreground.current()) return;
     const expiry = identitySessionExpiryMilliseconds(next.sessionExpiresAt);
-    if (next.role !== "customer" || expiry === null || expiry <= Date.now()) {
+    if (next.role !== "customer" || expiry === null || expiry <= now()) {
       throw new IdentityClientError(502, "OPERATION_RESULT_UNKNOWN");
     }
     setSession(next);
@@ -177,7 +179,7 @@ export default function CustomerIdentityGate() {
     setPhone("");
   });
   const signOut = () => {
-    if (!session) return;
+    if (!session || !foreground.current() || (identitySessionExpiryMilliseconds(session.sessionExpiresAt) ?? 0) <= now()) return;
     const expectedActorId = session.actorId;
     const expectedFamilyId = "familyId" in session && typeof session.familyId === "string" ? session.familyId : undefined;
     void run(async signal => {
@@ -193,7 +195,8 @@ export default function CustomerIdentityGate() {
   };
 
   const waitingForIdentity = !session && (busy || (enabled === null && !message));
-  const identityConfirmed = Boolean(enabled && session);
+  const identityConfirmed = Boolean(enabled && session && foreground.current() &&
+    (identitySessionExpiryMilliseconds(session.sessionExpiresAt) ?? 0) > now());
   const field = { color: theme.color, borderColor: theme.borderColor,
     borderWidth: 1, borderRadius: 10, padding: 12, minHeight: 48, fontSize: 17 } as const;
   const button = (title: string, onPress: () => void, disabled = busy) => (

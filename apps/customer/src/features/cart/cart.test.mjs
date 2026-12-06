@@ -255,3 +255,25 @@ test("cart recovery snapshots the complete submitted command before waiting for 
   await rejected;
   assert.deepEqual(await readPending(recovery, "customer-a", "store-a"), original);
 });
+
+test("cart display cannot regain expired evidence on clock rollback before its timer fires", t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000 });
+  let mono = 100;
+  t.mock.method(performance, "now", () => mono);
+  const scopes = [];
+  const lifetime = createCartDisplayLifetime(() => true, scope => {
+    scopes.push(scope);
+    return () => {};
+  });
+  try {
+    lifetime.sync();
+    const first = scopes[0];
+    assert.equal(first.admitExpiry(1500), true);
+    mono += 600;
+    t.mock.timers.setTime(1600);
+    assert.equal(first.isCurrent(), false);
+    t.mock.timers.setTime(500);
+    assert.equal(first.isCurrent(), false);
+    assert.equal(first.admitExpiry(3000), false);
+  } finally { lifetime.dispose(); }
+});

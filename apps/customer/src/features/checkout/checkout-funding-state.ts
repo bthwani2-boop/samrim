@@ -8,11 +8,11 @@ export type CheckoutFundingState =
 // same verified Customer who owns the DSH cart, and only while current.
 // This never authorizes a hold, debit, quote or Order.
 export function alignCheckoutFunding(
-  cartActorId: string, familyId: string | undefined, evidence: CheckoutFundingState, now = Date.now(),
+  cartActorId: string, familyId: string | undefined, evidence: CheckoutFundingState, now: number,
 ): CheckoutFundingState {
   if (evidence.kind !== "ready") return evidence;
   if (evidence.balance.actorId !== cartActorId || evidence.familyId !== familyId ||
-    !Number.isFinite(evidence.expiresAt) || evidence.expiresAt <= now) {
+    !Number.isFinite(now) || !Number.isFinite(evidence.expiresAt) || evidence.expiresAt <= now) {
     return { kind: "signed-out" };
   }
   return evidence;

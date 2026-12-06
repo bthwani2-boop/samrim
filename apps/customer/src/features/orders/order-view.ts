@@ -1,5 +1,6 @@
 import { type CustomerOrderDirectory, isOrderId, isPublicId, type OrderPreparation, orderDirectoryEntryPrecedes } from "@bthwani/dsh";
 import { createIdentityExpiryClock, identitySessionExpiryMilliseconds } from "@bthwani/identity";
+import { type CancelEvidenceExpiry, scheduleCustomerEvidenceExpiry } from "../access/presentation-expiry.ts";
 
 export type OrderTarget = { kind: "list" } | { kind: "detail"; storeId: string; orderId: string };
 /** Route selectors are untrusted; DSH owns both identifier domains. */
@@ -31,18 +32,16 @@ export function createOrderView(readers: Readers, publish: (state: OrderView) =>
   let state = hiddenOrderView;
   let stopped = false;
   let work: Work | undefined;
-  let expiry: ReturnType<typeof setTimeout> | undefined;
-  let generation = 0;
+  let expiry: CancelEvidenceExpiry | undefined;
 
   function update(next: OrderView) {
     state = next;
     publish(next);
   }
   function hide(next: OrderView = hiddenOrderView) {
-    generation++;
     const previous = work;
     work = undefined;
-    clearTimeout(expiry);
+    expiry?.();
     expiry = undefined;
     try { update(next); } finally { previous?.controller.abort(); }
   }
@@ -53,14 +52,10 @@ export function createOrderView(readers: Readers, publish: (state: OrderView) =>
     return !stopped && readers.active() && expected === state && expected.kind === "ready" && live(expected.expiresAt);
   }
   function show(next: Ready) {
-    clearTimeout(expiry);
-    const mine = ++generation;
-    function expire() {
-      if (generation !== mine || stopped) return;
-      if (!live(next.expiresAt)) hide({ kind: "unavailable" });
-      else expiry = setTimeout(expire, Math.min(2147483647, next.expiresAt - expiryNow()));
-    }
-    expiry = setTimeout(expire, Math.min(2147483647, Math.max(0, next.expiresAt - expiryNow())));
+    expiry?.();
+    expiry = scheduleCustomerEvidenceExpiry(expiryNow, next.expiresAt, () => {
+      if (!stopped) hide({ kind: "unavailable" });
+    });
     update(next);
   }
   function start(kind: Work["kind"]): Work {

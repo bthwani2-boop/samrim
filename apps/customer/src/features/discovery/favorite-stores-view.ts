@@ -1,5 +1,6 @@
 import type { FavoriteStorePage, FavoriteStoreState, PublicStore } from "@bthwani/dsh";
 import { createIdentityExpiryClock, identitySessionExpiryMilliseconds } from "@bthwani/identity";
+import { type CancelEvidenceExpiry, scheduleCustomerEvidenceExpiry } from "../access/presentation-expiry.ts";
 
 type Detail = Readonly<{ kind: "detail"; actor: string; storeId: string; favorite: boolean; expiresAt: number }>;
 type Page = Readonly<{ kind: "list"; actor: string; items: readonly PublicStore[]; next?: string | undefined; expiresAt: number }>;
@@ -15,11 +16,10 @@ type Readers = {
   verify: (signal: AbortSignal, actor: string) => Promise<{ actorId: string; sessionExpiresAt: string }>;
   write: (signal: AbortSignal, actor: string, id: string, favorite: boolean) => Promise<Receipt<FavoriteStoreState>>;
 };
-type Timer = ReturnType<typeof setTimeout>;
 type Scope = {
   controller: AbortController;
   action?: AbortController | undefined;
-  expiry?: Timer | undefined;
+  expiry?: CancelEvidenceExpiry | undefined;
   poll?: ReturnType<typeof setInterval> | undefined;
   checking: boolean;
 };
@@ -49,7 +49,7 @@ export function createFavoriteStoresView(readers: Readers, publish: (state: Favo
     const previous = scope;
     scope = undefined;
     if (previous) {
-      clearTimeout(previous.expiry);
+      previous.expiry?.();
       clearInterval(previous.poll);
       previous.controller.abort();
       previous.action?.abort();
@@ -68,14 +68,12 @@ export function createFavoriteStoresView(readers: Readers, publish: (state: Favo
       (state.view !== null && !live(state.view.expiresAt))) throw new Error("FAVORITE_SCOPE_INVALID");
   }
   function scheduleExpiry(entry: Scope) {
-    clearTimeout(entry.expiry);
+    entry.expiry?.();
     const expiresAt = state.view?.expiresAt;
     if (!current(entry) || expiresAt === undefined) return;
-    entry.expiry = setTimeout(() => {
-      if (!current(entry)) return;
-      if (live(expiresAt)) scheduleExpiry(entry);
-      else refresh();
-    }, Math.min(2147483647, Math.max(0, expiresAt - now())));
+    entry.expiry = scheduleCustomerEvidenceExpiry(now, expiresAt, () => {
+      if (current(entry)) refresh();
+    }, entry.controller.signal);
   }
   function show(entry: Scope, view: FavoriteStoreView) {
     admit(entry, entry.controller.signal, view.expiresAt);

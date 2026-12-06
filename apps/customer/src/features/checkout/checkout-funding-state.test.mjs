@@ -44,3 +44,9 @@ test("checkout funding must retain the exact browser family, including native ab
   assert.deepEqual(alignCheckoutFunding("customer-a",family,evidence,10000),{kind:"signed-out"});
   assert.deepEqual(alignCheckoutFunding("customer-a","12345678-1234-4234-8234-123456789abd",bound,10000),{kind:"signed-out"});
 });
+
+test("funding evidence cannot be admitted by a nonfinite time projection", () => {
+  for (const instant of [NaN, Infinity, -Infinity]) {
+    assert.deepEqual(alignCheckoutFunding("customer-a", undefined, evidence, instant), { kind: "signed-out" });
+  }
+});

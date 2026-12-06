@@ -1,11 +1,12 @@
 import { bindRouteForeground } from "@bthwani/device-readiness/route-foreground";
 import { type CustomerCartDirectory, type CustomerCheckoutIntentReceipt, DshPublicError } from "@bthwani/dsh";
-import { identitySessionExpiryMilliseconds } from "@bthwani/identity";
+import { createIdentityExpiryClock, identitySessionExpiryMilliseconds } from "@bthwani/identity";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { Link, useFocusEffect } from "expo-router";
 import { useCallback, useRef, useState } from "react";
 import { AppState, Platform, Pressable, ScrollView, Text } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
+import { type CancelEvidenceExpiry, scheduleCustomerEvidenceExpiry } from "../access/presentation-expiry";
 import { cartDirectoryConfigured, readVerifiedCartDirectory, verifyCartDirectorySession } from "../cart/cart-directory-transport";
 import MultiStoreComposition from "./multi-store-composition";
 
@@ -16,7 +17,6 @@ type State =
   | { kind: "ready"; page: CustomerCartDirectory; after: string | undefined; familyId: string | undefined };
 
 const SESSION_POLL_INTERVAL = 15_000;
-const MAX_TIMER = 2_147_483_647;
 const emptySelection: ReadonlyMap<string, CustomerCheckoutIntentReceipt> = new Map();
 
 type ReadLease = {
@@ -24,7 +24,6 @@ type ReadLease = {
   expiresAt: number;
   admitExpiry: (expiresAt: number) => boolean;
   schedule: (action: () => void, delay: number) => ReturnType<typeof setTimeout>;
-  cancelTimer: (timer: ReturnType<typeof setTimeout>) => void;
 };
 
 function newReadLease(): ReadLease {
@@ -46,16 +45,13 @@ function newReadLease(): ReadLease {
       timers.add(timer);
       return timer;
     },
-    cancelTimer(timer) {
-      clearTimeout(timer);
-      timers.delete(timer);
-    },
   };
 }
 
 /** Cart directory and saved checkout attempts under the current verified DSH lease. */
 export default function MultiStoreCheckoutScreen() {
   const { theme } = useMobileAppearance();
+  const [now] = useState(createIdentityExpiryClock);
   const [state, setState] = useState<State>({ kind: "hidden" });
   const [selection, setSelection] = useState<{ actorId: string; familyId: string | undefined; expiresAt: number; receipts: ReadonlyMap<string, CustomerCheckoutIntentReceipt> } | null>(null);
   const current = useRef<State>({ kind: "hidden" });
@@ -127,16 +123,16 @@ export default function MultiStoreCheckoutScreen() {
         return;
       }
       context = { after, actor: result.value.actorId, familyId: result.familyId };
-      if (!Number.isFinite(result.expiresAt) || result.expiresAt <= Date.now()) {
+      if (!Number.isFinite(result.expiresAt) || result.expiresAt <= now()) {
         expired();
         return;
       }
-      if (selectionExpiry !== undefined && selectionExpiry <= Date.now()) setSelection(null);
-      lease.expiresAt = selectionExpiry !== undefined && selectionExpiry > Date.now()
+      if (selectionExpiry !== undefined && selectionExpiry <= now()) setSelection(null);
+      lease.expiresAt = selectionExpiry !== undefined && selectionExpiry > now()
         ? Math.min(result.expiresAt, selectionExpiry) : result.expiresAt;
       lease.admitExpiry = expiresAt => {
         if (!canPublish()) return false;
-        if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) { expired(); return false; }
+        if (!Number.isFinite(expiresAt) || expiresAt <= now()) { expired(); return false; }
         lease.expiresAt = Math.min(lease.expiresAt, expiresAt);
         armExpiry();
         return ownsLease();
@@ -145,20 +141,16 @@ export default function MultiStoreCheckoutScreen() {
 
       // Keep every timer and pending operation under the same cancellable
       // lease. A shorter verified grant can reduce, never extend, visibility.
-      let expiryTimer: ReturnType<typeof setTimeout> | undefined;
+      let cancelExpiry: CancelEvidenceExpiry | undefined;
       function armExpiry() {
-        if (expiryTimer !== undefined) lease.cancelTimer(expiryTimer);
+        cancelExpiry?.();
         if (!canPublish()) return;
-        const remaining = lease.expiresAt - Date.now();
-        if (remaining <= 0) {
-          expired();
-          return;
-        }
-        expiryTimer = lease.schedule(armExpiry, Math.min(MAX_TIMER, remaining));
+        if (!(lease.expiresAt > now())) { expired(); return; }
+        cancelExpiry = scheduleCustomerEvidenceExpiry(now, lease.expiresAt, expired, signal);
       }
       function poll() {
         if (!canPublish()) return;
-        if (lease.expiresAt <= Date.now()) {
+        if (lease.expiresAt <= now()) {
           expired();
           return;
         }
@@ -166,7 +158,7 @@ export default function MultiStoreCheckoutScreen() {
           if (!canPublish()) return;
           const until = identitySessionExpiryMilliseconds(session.sessionExpiresAt);
           if (session.actorId !== result.value.actorId || session.role !== "customer" ||
-              until === null || until <= Date.now()) {
+              until === null || until <= now()) {
             expired();
             return;
           }
@@ -176,7 +168,7 @@ export default function MultiStoreCheckoutScreen() {
       armExpiry();
       if (ownsLease()) lease.schedule(poll, SESSION_POLL_INTERVAL);
     }).catch(reject);
-  }, [conceal, publish, stop]);
+  }, [conceal, publish, stop, now]);
 
   const resume = useCallback(() => {
     if (cartDirectoryConfigured && focused.current && foreground.current() && !active.current) load();
@@ -199,7 +191,7 @@ export default function MultiStoreCheckoutScreen() {
   function currentReady() {
     const lease = active.current;
     return state.kind === "ready" && current.current === state && focused.current && foreground.current() &&
-      lease !== null && !lease.controller.signal.aborted && lease.expiresAt > Date.now();
+      lease !== null && !lease.controller.signal.aborted && lease.expiresAt > now();
   }
   function next() {
     if (state.kind === "ready" && currentReady() && state.page.nextCursor) {
@@ -226,10 +218,10 @@ export default function MultiStoreCheckoutScreen() {
           <Text testID="cart-directory-device-unavailable" accessibilityRole="alert" style={{ color: theme.color }}>
             عرض السلال المحفوظة غير متاح في إعداد هذا التطبيق على الجهاز الحالي.
           </Text>
-        ) : state.kind === "ready" ? <>
+        ) : state.kind === "ready" && currentReady() ? <>
           {state.page.carts.length === 0 ? <Text accessibilityLiveRegion="polite" style={{ color: theme.color }}>لا توجد سلال محفوظة في هذه الصفحة.</Text> : null}
           <MultiStoreComposition page={state.page} familyId={state.familyId} current={currentReady}
-            selected={selection?.actorId === state.page.actorId && selection.familyId === state.familyId && selection.expiresAt > Date.now()
+            selected={selection?.actorId === state.page.actorId && selection.familyId === state.familyId && selection.expiresAt > now()
               ? selection.receipts : emptySelection}
             onSelect={receipts => {
               const lease = active.current;

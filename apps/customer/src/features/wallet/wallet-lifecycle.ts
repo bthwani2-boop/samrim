@@ -1,5 +1,6 @@
 import { createIdentityExpiryClock } from "@bthwani/identity";
 import { type CustomerWalletBalance, type FundingHistory, mergeFundingHistory, reconcileFundingHistory } from "@bthwani/wlt";
+import { type CancelEvidenceExpiry, scheduleCustomerEvidenceExpiry } from "../access/presentation-expiry.ts";
 
 type Denied = { kind: "signed-out" | "unavailable" };
 type Balance = { kind: "ready"; balance: CustomerWalletBalance; expiresAt: number; familyId?: string } | Denied;
@@ -34,16 +35,14 @@ export function createWalletLifecycle(readers: Readers, publish: (view: WalletVi
   let view = emptyWalletView;
   let stopped = false;
   let current: Work | undefined;
-  let expiry: Timer | undefined;
-  let expiryGeneration = 0;
+  let expiry: CancelEvidenceExpiry | undefined;
 
   function update(next: WalletView) {
     view = Object.freeze(next);
     publish(view);
   }
   function clearExpiry() {
-    expiryGeneration++;
-    clearTimeout(expiry);
+    expiry?.();
     expiry = undefined;
   }
   function retire(work: Work) {
@@ -66,12 +65,9 @@ export function createWalletLifecycle(readers: Readers, publish: (view: WalletVi
   }
   function scheduleExpiry(at: number) {
     clearExpiry();
-    const generation = expiryGeneration;
-    expiry = setTimeout(() => {
-      if (stopped || generation !== expiryGeneration) return;
-      if (validExpiry(at)) scheduleExpiry(at);
-      else withdraw("signed-out");
-    }, Math.min(2_147_483_647, Math.max(0, at - expiryNow())));
+    expiry = scheduleCustomerEvidenceExpiry(expiryNow, at, () => {
+      if (!stopped) withdraw("signed-out");
+    });
   }
   function verifiedUntil() {
     if (view.balance?.kind !== "ready") return 0;

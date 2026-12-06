@@ -1,3 +1,4 @@
+import { createIdentityExpiryClock } from "@bthwani/identity";
 import { readVerifiedWallet } from "../wallet/wallet-read";
 import { alignCheckoutFunding, type CheckoutFundingState } from "./checkout-funding-state";
 
@@ -5,7 +6,8 @@ import { alignCheckoutFunding, type CheckoutFundingState } from "./checkout-fund
 export async function readCheckoutFunding(
   cartActorId: string, signal: AbortSignal, familyId?: string,
 ): Promise<CheckoutFundingState> {
+  const now = createIdentityExpiryClock();
   const result = await readVerifiedWallet(signal, cartActorId, familyId);
   signal.throwIfAborted();
-  return alignCheckoutFunding(cartActorId, familyId, result);
+  return alignCheckoutFunding(cartActorId, familyId, result, now());
 }

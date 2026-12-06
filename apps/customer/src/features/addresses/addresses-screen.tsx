@@ -1,6 +1,6 @@
 import { bindRouteForeground } from "@bthwani/device-readiness/route-foreground";
 import { type CustomerAddress, type CustomerAddressChange, DshPublicError, isCustomerAddressId, normalizeCustomerAddressChange } from "@bthwani/dsh";
-import { identitySessionExpiryMilliseconds } from "@bthwani/identity";
+import { createIdentityExpiryClock, identitySessionExpiryMilliseconds } from "@bthwani/identity";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { randomUUID } from "expo-crypto";
 import { Link, useFocusEffect, useLocalSearchParams } from "expo-router";
@@ -8,6 +8,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { AppState, Platform, Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { customerOwnerConfiguration } from "../access/owner-configuration";
+import { type CancelEvidenceExpiry, scheduleCustomerEvidenceExpiry } from "../access/presentation-expiry";
 import ServiceCityScope from "../location/service-city-scope";
 import { serviceCityLabel } from "../location/serviceability";
 import { customerRecoveryStorage } from "../mutation-recovery/recovery-storage";
@@ -50,6 +51,7 @@ function toChange(d:Draft):CustomerAddressChange|undefined {
 export default function AddressesScreen() {
   const { theme }=useMobileAppearance();
   const {id}=useLocalSearchParams<{id?:string}>();
+  const [now] = useState(createIdentityExpiryClock);
   const [view,setView]=useState<ReadState|null>(null);
   const [draft,setDraft]=useState<Draft|null>(null);
   const [pending,setPending]=useState<Pending|null>(null);
@@ -61,7 +63,7 @@ export default function AddressesScreen() {
   const [map,setMap]=useState(false);
   const active=useRef<AbortController|null>(null);
   const scope=useRef<AbortController|null>(null);
-  const expires=useRef<ReturnType<typeof setTimeout>|undefined>(undefined);
+  const expires=useRef<CancelEvidenceExpiry|undefined>(undefined);
   const deadline=useRef(0);
   const retained=useRef<Retained|null>(null);
   const discardOnDenial=useCallback((error:unknown)=>{
@@ -69,22 +71,22 @@ export default function AddressesScreen() {
   },[]);
   const clear=useCallback(()=>{
     scope.current?.abort();scope.current=null;active.current?.abort();active.current=null;
-    clearTimeout(expires.current);deadline.current=0;setView(null);setDraft(null);setPending(null);setRecoveryBlocked(false);setMap(false);setBusy(false);
+    expires.current?.();expires.current=undefined;deadline.current=0;setView(null);setDraft(null);setPending(null);setRecoveryBlocked(false);setMap(false);setBusy(false);
   },[]);
   const reload=useCallback(()=>{clear();setRetry(v=>v+1);},[clear]);
   const admitExpiry=useCallback((controller:AbortController,expiresAt:number|null)=>{
     controller.signal.throwIfAborted();
     if(expiresAt===null)throw new DshPublicError(503,"OWNER_UNAVAILABLE");
     const limit=deadline.current===0?expiresAt:Math.min(deadline.current,expiresAt);
-    if(scope.current!==controller||!Number.isFinite(limit)||limit<=Date.now()){
+    if(scope.current!==controller||!Number.isFinite(limit)||limit<=now()){
       throw new DshPublicError(503,"OWNER_UNAVAILABLE");
     }
     deadline.current=limit;
-    clearTimeout(expires.current);
-    expires.current=setTimeout(()=>{
+    expires.current?.();
+    expires.current=scheduleCustomerEvidenceExpiry(now,limit,()=>{
       if(scope.current===controller)reload();
-    },Math.min(2147483647,Math.max(0,limit-Date.now())));
-  },[reload]);
+    },controller.signal);
+  },[reload,now]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: retry deliberately refreshes private owner state.
   useFocusEffect(useCallback(()=>{
     clear();setMessage("");
@@ -186,7 +188,7 @@ export default function AddressesScreen() {
   function currentScope(){
     const controller=scope.current;
     if(!view||!controller||controller.signal.aborted)return null;
-    if(deadline.current<=Date.now()){reload();return null;}
+    if(deadline.current<=now()){reload();return null;}
     return controller;
   }
   function updateDraft(update:(old:Draft|null)=>Draft|null){
@@ -253,7 +255,7 @@ export default function AddressesScreen() {
       <Text style={{color:theme.colorSecondary}}>عناوينك الخاصة محفوظة لدى DSH. حفظ الموقع لا يعني أنه مؤهل للتوصيل.</Text>
       <Pressable accessibilityRole="button" onPress={reload} style={button}><Text style={{color:theme.interactiveText}}>تحديث العناوين</Text></Pressable>
       {message?<Text accessibilityRole="alert" style={{color:theme.warningText}}>{message}</Text>:null}
-      {!view?<Link href={{ pathname: "/login", params: { returnTo: "/addresses" } }} style={{color:theme.interactiveText}}>التحقق من الحساب</Link>:<>
+      {!view||!scope.current||scope.current.signal.aborted||!(deadline.current>now())?<Link href={{ pathname: "/login", params: { returnTo: "/addresses" } }} style={{color:theme.interactiveText}}>التحقق من الحساب</Link>:<>
         {view.items.length===0?<Text style={{color:theme.color}}>لا توجد عناوين مسجلة.</Text>:view.items.map(a=><Pressable key={a.id} accessibilityRole="button"
           disabled={busy||!!pending||recoveryBlocked} style={button} onPress={()=>{updateDraft(()=>toDraft(a));setMap(false);}}>
           <Text style={{color:theme.color,fontWeight:"700"}}>{a.label}</Text><Text style={{color:theme.colorSecondary}}>{serviceCityLabel(a.cityId)} · {a.details}</Text>

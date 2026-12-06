@@ -1,11 +1,12 @@
 import { bindRouteForeground } from "@bthwani/device-readiness/route-foreground";
 import type { CustomerAddress, DeliveryServiceability } from "@bthwani/dsh";
-import { identitySessionExpiryMilliseconds } from "@bthwani/identity";
+import { createIdentityExpiryClock, identitySessionExpiryMilliseconds } from "@bthwani/identity";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { Link, useFocusEffect } from "expo-router";
 import { useCallback, useRef, useState } from "react";
 import { AppState, Platform, Pressable, Text, View } from "react-native";
 import { formatExactYer } from "../../components/format-exact-yer";
+import { type CancelEvidenceExpiry, scheduleCustomerEvidenceExpiry } from "../access/presentation-expiry";
 import { readVerifiedAddresses, readVerifiedDeliveryServiceability, verifyAddressSession } from "../addresses/address-transport";
 import { serviceCityLabel } from "../location/serviceability";
 
@@ -17,6 +18,7 @@ export default function DeliveryAddressReview({ actorId, storeId, familyId, onSe
   onSelectionChange?: (address: Pick<CustomerAddress, "id" | "version"> | null) => void;
   showFeePreview?: boolean;
 }>) {
+  const [now] = useState(createIdentityExpiryClock);
   const [page,setPage]=useState<Page|null>(null);
   const [selection,setSelection]=useState<CustomerAddress|null>(null);
   const [result,setResult]=useState<DeliveryServiceability|null>(null);
@@ -25,23 +27,23 @@ export default function DeliveryAddressReview({ actorId, storeId, familyId, onSe
   const [retry,setRetry]=useState(0);
   const scope=useRef<AbortController|null>(null);
   const request=useRef<AbortController|null>(null);
-  const expiry=useRef<ReturnType<typeof setTimeout>|undefined>(undefined);
+  const expiry=useRef<CancelEvidenceExpiry|undefined>(undefined);
   const expiresAt=useRef<number|undefined>(undefined);
   const clear=useCallback(()=>{
     scope.current?.abort();scope.current=null;request.current?.abort();request.current=null;
-    clearTimeout(expiry.current);expiry.current=undefined;expiresAt.current=undefined;
+    expiry.current?.();expiry.current=undefined;expiresAt.current=undefined;
     setPage(null);setSelection(null);setResult(null);setBusy(false);setError(false);
     onSelectionChange?.(null);
   },[onSelectionChange]);
   const acceptExpiry=useCallback((deadline:number|null)=>{
     if(deadline===null){clear();setError(true);return false;}
     const limit=Math.min(expiresAt.current??deadline,deadline);
-    if(!Number.isFinite(limit)||limit<=Date.now()){clear();setError(true);return false;}
+    if(!Number.isFinite(limit)||limit<=now()){clear();setError(true);return false;}
     expiresAt.current=limit;
-    clearTimeout(expiry.current);
-    expiry.current=setTimeout(()=>{clear();setError(true);},Math.min(2147483647,limit-Date.now()));
+    expiry.current?.();
+    expiry.current=scheduleCustomerEvidenceExpiry(now,limit,()=>{clear();setError(true);},scope.current?.signal);
     return true;
-  },[clear]);
+  },[clear,now]);
   const reload=useCallback(()=>{clear();setRetry(v=>v+1);},[clear]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: retry requests a new owner snapshot.
   useFocusEffect(useCallback(()=>{
@@ -72,14 +74,14 @@ export default function DeliveryAddressReview({ actorId, storeId, familyId, onSe
   }),[clear,reload]));
   async function select(address:CustomerAddress){
     if(!scope.current||scope.current.signal.aborted||expiresAt.current===undefined)return;
-    if(expiresAt.current<=Date.now()){clear();setError(true);return;}
+    if(expiresAt.current<=now()){clear();setError(true);return;}
     request.current?.abort();
     const controller=new AbortController();request.current=controller;
     setSelection(address);setResult(null);setError(false);setBusy(true);onSelectionChange?.(null);
     try {
       const {value,expiresAt:verifiedUntil}=await readVerifiedDeliveryServiceability(actorId,storeId,address.id,controller.signal,familyId);
       if(controller.signal.aborted||request.current!==controller)return;
-      if(expiresAt.current===undefined||expiresAt.current<=Date.now()||
+      if(expiresAt.current===undefined||expiresAt.current<=now()||
         value.actorId!==actorId||value.storeId!==storeId||value.addressId!==address.id||
         (value.evidence&&(value.evidence.addressVersion!==address.version||value.evidence.addressCityId!==address.cityId))){clear();setError(true);return;}
       if(!acceptExpiry(verifiedUntil))return;
@@ -90,7 +92,7 @@ export default function DeliveryAddressReview({ actorId, storeId, familyId, onSe
   }
   async function more(){
     if(!page?.next||!scope.current||request.current||expiresAt.current===undefined)return;
-    if(expiresAt.current<=Date.now()){clear();setError(true);return;}
+    if(expiresAt.current<=now()){clear();setError(true);return;}
     const controller=new AbortController();request.current=controller;setBusy(true);
     try {
       const value=await readVerifiedAddresses(controller.signal,actorId,page.next,familyId);
@@ -103,7 +105,8 @@ export default function DeliveryAddressReview({ actorId, storeId, familyId, onSe
     finally{if(request.current===controller){request.current=null;setBusy(false);}}
   }
   const current = result?.addressId === selection?.id && result?.actorId === actorId && result?.storeId === storeId ? result : null;
-  return <DeliveryAddressReviewView page={page} selection={selection} current={current}
+  const visible = scope.current !== null && !scope.current.signal.aborted && (expiresAt.current ?? 0) > now();
+  return <DeliveryAddressReviewView page={visible?page:null} selection={visible?selection:null} current={visible?current:null}
     error={error} busy={busy} showFeePreview={showFeePreview} select={select} more={more} reload={reload} />;
 }
 
