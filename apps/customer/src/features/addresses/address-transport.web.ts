@@ -1,6 +1,5 @@
-import { type CustomerAddressChange, createBrowserCustomerCommerce, isCustomerAddressId, isPublicId, normalizeCustomerAddressChange } from "@bthwani/dsh";
-import { IdentityClientError, isIdentitySessionContextLost } from "@bthwani/identity";
-import { customerBrowserOrigins } from "../access/browser-owner-configuration.ts";
+import { type CustomerAddressChange, createBrowserCustomerCommerce, isCustomerAddressId, isPublicId, normalizeCustomerAddressChange, resolveDshBrowserOrigin } from "@bthwani/dsh";
+import { IdentityClientError, isIdentitySessionContextLost, resolveIdentityBrowserOrigin } from "@bthwani/identity";
 import { readCustomerBrowserAdmission } from "../access/customer-session-transport.web.ts";
 import type { OwnerOperationClock } from "../access/owner-operation-lifetime.ts";
 import { type AddressOperation, addressDenied, addressInvalid, addressUnavailable, definitiveAddressRejection, runAddressOperation } from "./address-operations.ts";
@@ -27,9 +26,10 @@ async function execute<T extends { actorId: string }>(
 ) {
   return runAddressOperation<{ value: T; expiresAt: number; familyId: string }>(signal, kind, async (lifetime, dispatch, now, constrain) => {
     const session = await currentSession(lifetime, actor, familyId, true, now);
-    const origins = customerBrowserOrigins();
+    const identityOrigin = resolveIdentityBrowserOrigin(process.env.EXPO_PUBLIC_BTHWANI_BROWSER_IDENTITY_ORIGIN);
+    const dshOrigin = resolveDshBrowserOrigin(process.env.EXPO_PUBLIC_BTHWANI_BROWSER_DSH_ORIGIN);
     try {
-      const receipt = await operation(createBrowserCustomerCommerce(origins.identity, origins.dsh, session), lifetime, dispatch);
+      const receipt = await operation(createBrowserCustomerCommerce(identityOrigin, dshOrigin, session), lifetime, dispatch);
       lifetime.throwIfAborted();
       if (receipt.expiresAt <= now()) throw addressUnavailable();
       constrain(receipt.expiresAt);

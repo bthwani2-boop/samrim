@@ -1,13 +1,13 @@
-import { createBrowserCustomerCommerce, isPublicId } from "@bthwani/dsh";
-import { createBrowserIdentitySession } from "@bthwani/identity";
-import { customerBrowserOrigins } from "../access/browser-owner-configuration.ts";
+import { createBrowserCustomerCommerce, isPublicId, resolveDshBrowserOrigin } from "@bthwani/dsh";
+import { createBrowserIdentitySession, resolveIdentityBrowserOrigin } from "@bthwani/identity";
 import { createDirectCustomerOwner, ownerInvalid } from "../access/customer-owner-session.ts";
 
 export function createFavoriteStoresTransport() {
-  const origins = customerBrowserOrigins();
-  const owner = createDirectCustomerOwner(createBrowserIdentitySession(origins.identity, "customer"));
+  const identityOrigin = resolveIdentityBrowserOrigin(process.env.EXPO_PUBLIC_BTHWANI_BROWSER_IDENTITY_ORIGIN);
+  const dshOrigin = resolveDshBrowserOrigin(process.env.EXPO_PUBLIC_BTHWANI_BROWSER_DSH_ORIGIN);
+  const owner = createDirectCustomerOwner(createBrowserIdentitySession(identityOrigin, "customer"));
   const sdk = (session: Parameters<typeof createBrowserCustomerCommerce>[2]) =>
-    createBrowserCustomerCommerce(origins.identity, origins.dsh, session);
+    createBrowserCustomerCommerce(identityOrigin, dshOrigin, session);
   return {
     verifyFavoriteSession: owner.verifySession,
     readFavoriteStores(signal: AbortSignal, actor?: string, after?: string) {

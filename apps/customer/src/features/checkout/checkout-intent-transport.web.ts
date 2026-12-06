@@ -1,6 +1,5 @@
-import { createBrowserCustomerCommerce, DshPublicError } from "@bthwani/dsh";
-import { isIdentitySessionContextLost } from "@bthwani/identity";
-import { customerBrowserOrigins } from "../access/browser-owner-configuration.ts";
+import { createBrowserCustomerCommerce, DshPublicError, resolveDshBrowserOrigin } from "@bthwani/dsh";
+import { isIdentitySessionContextLost, resolveIdentityBrowserOrigin } from "@bthwani/identity";
 import { readCustomerBrowserAdmission } from "../access/customer-session-transport.web.ts";
 import { createCheckoutIntentTransport, intentFailure } from "./checkout-intent-operations.ts";
 
@@ -10,8 +9,9 @@ export const { recordCheckoutIntent, readCheckoutIntent, listCheckoutIntents } =
   try {
     const before = await readCustomerBrowserAdmission(signal, actor, expected, true);
     signal.throwIfAborted();
-    const origins = customerBrowserOrigins();
-    const owner = createBrowserCustomerCommerce(origins.identity, origins.dsh, before.session);
+    const identityOrigin = resolveIdentityBrowserOrigin(process.env.EXPO_PUBLIC_BTHWANI_BROWSER_IDENTITY_ORIGIN);
+    const dshOrigin = resolveDshBrowserOrigin(process.env.EXPO_PUBLIC_BTHWANI_BROWSER_DSH_ORIGIN);
+    const owner = createBrowserCustomerCommerce(identityOrigin, dshOrigin, before.session);
     try {
       if (directory) {
         const result = await owner.listIntents(signal, store, directory.after);

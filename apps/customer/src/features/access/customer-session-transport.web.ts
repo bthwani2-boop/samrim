@@ -1,10 +1,9 @@
-import { type BrowserIdentitySession, createBrowserIdentitySession, IdentityClientError, isIdentityActorId } from "@bthwani/identity";
-import { customerBrowserOrigins } from "./browser-owner-configuration.ts";
+import { type BrowserIdentitySession, createBrowserIdentitySession, IdentityClientError, isIdentityActorId, resolveIdentityBrowserOrigin } from "@bthwani/identity";
 import { readCustomerBrowserState, requireCustomerBrowserState } from "./customer-owner-session.ts";
 import type { OwnerOperationClock } from "./owner-operation-lifetime.ts";
 
 function directCustomerSession() {
-  const identity = createBrowserIdentitySession(customerBrowserOrigins().identity, "customer");
+  const identity = createBrowserIdentitySession(resolveIdentityBrowserOrigin(process.env.EXPO_PUBLIC_BTHWANI_BROWSER_IDENTITY_ORIGIN), "customer");
   if (!identity.configured()) throw new IdentityClientError(503, "OWNER_UNAVAILABLE");
   return identity;
 }

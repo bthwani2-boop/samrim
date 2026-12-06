@@ -1,9 +1,8 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
-import { DshCartError } from "@bthwani/dsh";
-import { IdentityClientError } from "@bthwani/identity";
-import { customerBrowserOrigins } from "../access/browser-owner-configuration.ts";
+import { DshCartError, resolveDshBrowserOrigin } from "@bthwani/dsh";
+import { IdentityClientError, resolveIdentityBrowserOrigin } from "@bthwani/identity";
 import { readNativeCustomerAdmission, requireCustomerBrowserState } from "../access/customer-owner-session.ts";
 import { createCartTransport } from "./cart-operations.ts";
 import { createCartRecovery } from "./cart-recovery.ts";
@@ -34,7 +33,8 @@ const json = (value, status = 200) => Response.json(value, { status, headers: { 
 
 function browser(t, nativeLocks) {
   const { port, storage } = cartRecoveryFixture();
-  const configured = customerBrowserOrigins();
+  const identityOrigin = resolveIdentityBrowserOrigin(process.env.EXPO_PUBLIC_BTHWANI_BROWSER_IDENTITY_ORIGIN);
+  const dshOrigin = resolveDshBrowserOrigin(process.env.EXPO_PUBLIC_BTHWANI_BROWSER_DSH_ORIGIN);
   const oldWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
   const oldLocation = Object.getOwnPropertyDescriptor(globalThis, "location");
   const oldNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
@@ -59,13 +59,13 @@ function browser(t, nativeLocks) {
   const calls = [];
   const writes = [];
   t.mock.method(globalThis, "fetch", async (url, init) => {
-    if (url === `${configured.identity}/v1/browser/sessions/current`) {
+    if (url === `${identityOrigin}/v1/browser/sessions/current`) {
       assert.equal(init.credentials, "include");
       assert.equal(init.headers.Authorization, undefined);
       observations++;
       return json({ enabled: true, renewalRequired: false, session: mode === "conflict" && observations === 3 ? { ...proof, sessionExpiresAt: new Date(shortened).toISOString() } : proof, familyId: family });
     }
-    if (url === `${configured.identity}/v1/browser/sessions/owner-grant`) {
+    if (url === `${identityOrigin}/v1/browser/sessions/owner-grant`) {
       assert.equal(init.credentials, "include");
       assert.equal(init.headers["X-Session-Context"], `customer:${actorId}:${family}`);
       activeOperation = init.headers["X-Bthwani-Owner-Operation"];
@@ -74,12 +74,12 @@ function browser(t, nativeLocks) {
     assert.equal(init.credentials, "omit");
     assert.equal(init.headers.Authorization, `Bearer ${grant}`);
     assert.equal(init.redirect, "error");
-    assert.ok(url.startsWith(`${configured.dsh}/v1/carts/${storeId}`), `unexpected URL ${url}`);
+    assert.ok(url.startsWith(`${dshOrigin}/v1/carts/${storeId}`), `unexpected URL ${url}`);
     calls.push([url, init.method, activeOperation]);
     let value;
     if (init.method === "PUT") {
       assert.equal(activeOperation, "replaceCurrentCustomerCart");
-      assert.equal(url, `${configured.dsh}/v1/carts/${storeId}`);
+      assert.equal(url, `${dshOrigin}/v1/carts/${storeId}`);
       writes.push(JSON.parse(init.body));
       value = receipt;
     } else if (url.endsWith("/merchandise-estimate?expectedVersion=1")) {
@@ -88,7 +88,7 @@ function browser(t, nativeLocks) {
       value = estimate;
     } else {
       assert.equal(activeOperation, "getCurrentCustomerCart");
-      assert.equal(url, `${configured.dsh}/v1/carts/${storeId}`);
+      assert.equal(url, `${dshOrigin}/v1/carts/${storeId}`);
       assert.equal(init.method, "GET");
       value = cart;
     }

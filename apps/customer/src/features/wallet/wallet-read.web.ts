@@ -1,7 +1,6 @@
 import { isCustomerCheckoutId, isPublicId } from "@bthwani/dsh";
-import { isIdentitySessionContextLost } from "@bthwani/identity";
+import { isIdentitySessionContextLost, resolveIdentityBrowserOrigin } from "@bthwani/identity";
 import { createBrowserWallet, decodeFundingHistoryCursor, resolveWltBrowserOrigin } from "@bthwani/wlt";
-import { customerBrowserOrigins } from "../access/browser-owner-configuration.ts";
 import { readCustomerBrowserAdmission } from "../access/customer-session-transport.web.ts";
 import { runWalletRead, type WalletReadResult } from "./wallet-read-operations.ts";
 
@@ -15,9 +14,9 @@ function verifiedRead<T extends { actorId: string }>(caller: AbortSignal, actor:
       const before = await readCustomerBrowserAdmission(signal, actor, familyId, true);
       check();
       const session = before.session;
-      const origins = customerBrowserOrigins();
+      const identityOrigin = resolveIdentityBrowserOrigin(process.env.EXPO_PUBLIC_BTHWANI_BROWSER_IDENTITY_ORIGIN);
       const wlt = resolveWltBrowserOrigin(process.env.EXPO_PUBLIC_BTHWANI_BROWSER_WLT_ORIGIN);
-      const receipt = await read(createBrowserWallet(origins.identity, wlt, session), signal);
+      const receipt = await read(createBrowserWallet(identityOrigin, wlt, session), signal);
       check();
       return { kind: "ready", value: receipt.value, expiresAt: receipt.expiresAt, familyId: session.familyId };
     } catch (error) {

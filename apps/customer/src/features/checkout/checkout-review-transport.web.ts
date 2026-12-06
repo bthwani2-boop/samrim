@@ -1,6 +1,5 @@
-import { type CustomerCheckoutReviewInput, createBrowserCustomerCommerce, DshPublicError } from "@bthwani/dsh";
-import { isIdentitySessionContextLost } from "@bthwani/identity";
-import { customerBrowserOrigins } from "../access/browser-owner-configuration.ts";
+import { type CustomerCheckoutReviewInput, createBrowserCustomerCommerce, DshPublicError, resolveDshBrowserOrigin } from "@bthwani/dsh";
+import { isIdentitySessionContextLost, resolveIdentityBrowserOrigin } from "@bthwani/identity";
 import { readCustomerBrowserAdmission } from "../access/customer-session-transport.web.ts";
 import { checkoutReviewFailure, runCheckoutReview } from "./checkout-review-read.ts";
 
@@ -10,7 +9,8 @@ async function review(actor: string, familyId: string | undefined, store: string
   try {
     const before = await readCustomerBrowserAdmission(signal, actor, familyId, true);
     signal.throwIfAborted();
-    const { identity: identityOrigin, dsh } = customerBrowserOrigins();
+    const identityOrigin = resolveIdentityBrowserOrigin(process.env.EXPO_PUBLIC_BTHWANI_BROWSER_IDENTITY_ORIGIN);
+    const dsh = resolveDshBrowserOrigin(process.env.EXPO_PUBLIC_BTHWANI_BROWSER_DSH_ORIGIN);
     try {
       const receipt = await createBrowserCustomerCommerce(identityOrigin, dsh, before.session).review(signal, store, submitted);
       signal.throwIfAborted();

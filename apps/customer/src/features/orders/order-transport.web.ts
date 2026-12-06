@@ -1,5 +1,5 @@
-import { createBrowserCustomerOrders, DshPublicError } from "@bthwani/dsh";
-import { customerBrowserOrigins } from "../access/browser-owner-configuration.ts";
+import { createBrowserCustomerOrders, DshPublicError, resolveDshBrowserOrigin } from "@bthwani/dsh";
+import { resolveIdentityBrowserOrigin } from "@bthwani/identity";
 import { readCustomerBrowserAdmission } from "../access/customer-session-transport.web.ts";
 import { runCustomerOwnerOperation } from "../access/owner-operation-lifetime.ts";
 import type { OrderReceipt, OrderTarget } from "./order-view";
@@ -18,8 +18,9 @@ export async function readOrder(target: OrderTarget, signal: AbortSignal, actor?
   return runCustomerOwnerOperation(signal, 15000, async (lifetime, check, now) => {
     const { session } = await readCustomerBrowserAdmission(lifetime, actor, familyId, actor === undefined, now);
     check();
-    const origins = customerBrowserOrigins();
-    const orders = createBrowserCustomerOrders(origins.identity, origins.dsh, session);
+    const identityOrigin = resolveIdentityBrowserOrigin(process.env.EXPO_PUBLIC_BTHWANI_BROWSER_IDENTITY_ORIGIN);
+    const dshOrigin = resolveDshBrowserOrigin(process.env.EXPO_PUBLIC_BTHWANI_BROWSER_DSH_ORIGIN);
+    const orders = createBrowserCustomerOrders(identityOrigin, dshOrigin, session);
     let receipt: OrderReceipt;
     if (target.kind === "list") {
       const { value: page, expiresAt } = await orders.list(lifetime, after);

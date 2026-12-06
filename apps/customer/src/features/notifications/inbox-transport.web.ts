@@ -1,15 +1,15 @@
-import { createBrowserActorNotifications, isNotificationId } from "@bthwani/dsh";
-import { type BrowserIdentitySession, createBrowserIdentitySession } from "@bthwani/identity";
-import { customerBrowserOrigins } from "../access/browser-owner-configuration.ts";
+import { createBrowserActorNotifications, isNotificationId, resolveDshBrowserOrigin } from "@bthwani/dsh";
+import { type BrowserIdentitySession, createBrowserIdentitySession, resolveIdentityBrowserOrigin } from "@bthwani/identity";
 import { createDirectCustomerOwner, ownerInvalid } from "../access/customer-owner-session.ts";
 
 /** One foreground family and one bounded owner exchange per operation.
  * DSH owns the recipient, acknowledgement and its durable outcome. */
 export function createCustomerNotificationTransport() {
-  const origins = customerBrowserOrigins();
-  const visit = createDirectCustomerOwner(createBrowserIdentitySession(origins.identity, "customer"));
+  const identityOrigin = resolveIdentityBrowserOrigin(process.env.EXPO_PUBLIC_BTHWANI_BROWSER_IDENTITY_ORIGIN);
+  const dshOrigin = resolveDshBrowserOrigin(process.env.EXPO_PUBLIC_BTHWANI_BROWSER_DSH_ORIGIN);
+  const visit = createDirectCustomerOwner(createBrowserIdentitySession(identityOrigin, "customer"));
   const owner = (observed: BrowserIdentitySession) =>
-    createBrowserActorNotifications(origins.identity, origins.dsh, observed);
+    createBrowserActorNotifications(identityOrigin, dshOrigin, observed);
 
   return {
     read(signal: AbortSignal, actor?: string, after?: string) {

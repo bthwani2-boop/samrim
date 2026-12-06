@@ -1,7 +1,7 @@
-
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { customerBrowserOrigins } from "../access/browser-owner-configuration.ts";
+import { resolveDshBrowserOrigin } from "@bthwani/dsh";
+import { resolveIdentityBrowserOrigin } from "@bthwani/identity";
 import { readNativeCustomerAdmission } from "../access/customer-owner-session.ts";
 import { createCartDirectoryTransport, createNativeCartDirectoryTransport } from "./cart-directory-operations.ts";
 import { isCartDirectoryConfigured, readVerifiedCartDirectory, verifyCartDirectorySession } from "./cart-directory-transport.web.ts";
@@ -17,22 +17,23 @@ function fixture(t) {
   const old = Object.getOwnPropertyDescriptor(globalThis,"location");
   Object.defineProperty(globalThis,"location",{configurable:true,value:{origin:"http://customer.bthwani.localhost:8081"}});
   t.after(()=>old?Object.defineProperty(globalThis,"location",old):Reflect.deleteProperty(globalThis,"location"));
-  const origins=customerBrowserOrigins();
+  const identityOrigin = resolveIdentityBrowserOrigin(process.env.EXPO_PUBLIC_BTHWANI_BROWSER_IDENTITY_ORIGIN);
+  const dshOrigin = resolveDshBrowserOrigin(process.env.EXPO_PUBLIC_BTHWANI_BROWSER_DSH_ORIGIN);
   const session=principal();
   const grant=Buffer.alloc(68,7).toString("base64url");
   let family=familyId, mode="valid", enabled=true;
   const ownerCalls=[], operations=[];
   t.mock.method(globalThis,"fetch",async(url,init)=>{
-    if(url===origins.identity+"/v1/browser/sessions/current") {
+    if(url===identityOrigin+"/v1/browser/sessions/current") {
       assert.equal(init.credentials,"include");
       return json(enabled?{enabled:true,renewalRequired:false,session,familyId:family}:{enabled:false,renewalRequired:false,session:null,familyId:null});
     }
-    if(url===origins.identity+"/v1/browser/sessions/owner-grant") {
+    if(url===identityOrigin+"/v1/browser/sessions/owner-grant") {
       assert.equal(init.headers["X-Session-Context"],"customer:"+actorId+":"+familyId);
       operations.push(init.headers["X-Bthwani-Owner-Operation"]);
       return json({grant,expiresAt:new Date(Date.now()+15000).toISOString()});
     }
-    assert.ok(url===origins.dsh+"/v1/carts"||url===origins.dsh+"/v1/carts?after=store-a");
+    assert.ok(url===dshOrigin+"/v1/carts"||url===dshOrigin+"/v1/carts?after=store-a");
     assert.equal(init.method,"GET"); assert.equal(init.credentials,"omit");
     assert.equal(init.redirect,"error"); assert.equal(init.headers.Authorization,"Bearer "+grant);
     ownerCalls.push(url);
@@ -152,4 +153,16 @@ test("browser directory refuses an unconfigured DSH destination before acquiring
     await assert.rejects(readVerifiedCartDirectory(signal()), { code: "OWNER_UNAVAILABLE" });
   }
   assert.equal(fetch.mock.callCount(), 0);
+});
+
+test("browser directory consumes explicitly selected owner endpoints without a configuration relay", async t => {
+  const keys = ["EXPO_PUBLIC_BTHWANI_BROWSER_IDENTITY_ORIGIN", "EXPO_PUBLIC_BTHWANI_BROWSER_DSH_ORIGIN"];
+  const previous = keys.map(key => [key, process.env[key]]);
+  t.after(() => { for (const [key, value] of previous) { if (value === undefined) delete process.env[key]; else process.env[key] = value; } });
+  process.env[keys[0]] = "http://identity.bthwani.localhost:4211";
+  process.env[keys[1]] = "http://dsh.bthwani.localhost:4212";
+  const f = fixture(t);
+  assert.equal(isCartDirectoryConfigured(), true);
+  assert.deepEqual((await readVerifiedCartDirectory(signal())).value, page);
+  assert.deepEqual(f.ownerCalls, ["http://dsh.bthwani.localhost:4212/v1/carts"]);
 });

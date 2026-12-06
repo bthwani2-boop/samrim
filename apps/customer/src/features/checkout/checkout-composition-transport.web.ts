@@ -1,6 +1,5 @@
-import { createBrowserCustomerCommerce, DshPublicError } from "@bthwani/dsh";
-import { isIdentitySessionContextLost } from "@bthwani/identity";
-import { customerBrowserOrigins } from "../access/browser-owner-configuration.ts";
+import { createBrowserCustomerCommerce, DshPublicError, resolveDshBrowserOrigin } from "@bthwani/dsh";
+import { isIdentitySessionContextLost, resolveIdentityBrowserOrigin } from "@bthwani/identity";
 import { readCustomerBrowserAdmission } from "../access/customer-session-transport.web.ts";
 import { compositionOwnerFailure, createCompositionExchange } from "./checkout-composition-operation.ts";
 
@@ -9,8 +8,9 @@ export const exchangeCheckoutComposition = createCompositionExchange(async (acto
   try {
     const before = await readCustomerBrowserAdmission(signal, actor, familyId, true);
     signal.throwIfAborted();
-    const origins = customerBrowserOrigins();
-    const owner = createBrowserCustomerCommerce(origins.identity, origins.dsh, before.session);
+    const identityOrigin = resolveIdentityBrowserOrigin(process.env.EXPO_PUBLIC_BTHWANI_BROWSER_IDENTITY_ORIGIN);
+    const dshOrigin = resolveDshBrowserOrigin(process.env.EXPO_PUBLIC_BTHWANI_BROWSER_DSH_ORIGIN);
+    const owner = createBrowserCustomerCommerce(identityOrigin, dshOrigin, before.session);
     try {
       const result = children ? await owner.recordComposition(signal, operation, children, dispatch)
         : await owner.readComposition(signal, operation);

@@ -1,18 +1,18 @@
-import { browserDshOriginAdmitted, createBrowserCustomerCommerce, DshPublicError } from "@bthwani/dsh";
-import { isIdentitySessionContextLost } from "@bthwani/identity";
-import { customerBrowserOrigins } from "../access/browser-owner-configuration.ts";
+import { browserDshOriginAdmitted, createBrowserCustomerCommerce, DshPublicError, resolveDshBrowserOrigin } from "@bthwani/dsh";
+import { isIdentitySessionContextLost, resolveIdentityBrowserOrigin } from "@bthwani/identity";
 import { readCustomerBrowserAdmission } from "../access/customer-session-transport.web.ts";
 import { createCartDirectoryTransport } from "./cart-directory-operations.ts";
 
 export const { isCartDirectoryConfigured, verifyCartDirectorySession, readVerifiedCartDirectory } = createCartDirectoryTransport(
-  () => browserDshOriginAdmitted(customerBrowserOrigins().dsh),
+  () => browserDshOriginAdmitted(resolveDshBrowserOrigin(process.env.EXPO_PUBLIC_BTHWANI_BROWSER_DSH_ORIGIN)),
   readCustomerBrowserAdmission,
   async (before, after, signal, ensureCurrent) => {
     ensureCurrent();
     if (!before.familyId) throw new DshPublicError(401, "UNAUTHORIZED");
-    const owners = customerBrowserOrigins();
+    const identityOrigin = resolveIdentityBrowserOrigin(process.env.EXPO_PUBLIC_BTHWANI_BROWSER_IDENTITY_ORIGIN);
+    const dshOrigin = resolveDshBrowserOrigin(process.env.EXPO_PUBLIC_BTHWANI_BROWSER_DSH_ORIGIN);
     try {
-      const result = await createBrowserCustomerCommerce(owners.identity, owners.dsh, { ...before, familyId: before.familyId }).listCarts(signal, after);
+      const result = await createBrowserCustomerCommerce(identityOrigin, dshOrigin, { ...before, familyId: before.familyId }).listCarts(signal, after);
       ensureCurrent();
       return result;
     } catch (cause) {

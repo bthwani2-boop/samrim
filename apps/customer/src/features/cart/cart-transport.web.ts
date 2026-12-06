@@ -1,13 +1,14 @@
-import { createBrowserCustomerCommerce } from "@bthwani/dsh";
+import { createBrowserCustomerCommerce, resolveDshBrowserOrigin } from "@bthwani/dsh";
 import type { BrowserIdentitySession } from "@bthwani/identity";
-import { customerBrowserOrigins } from "../access/browser-owner-configuration.ts";
+import { resolveIdentityBrowserOrigin } from "@bthwani/identity";
 import { readCustomerBrowserAdmission } from "../access/customer-session-transport.web.ts";
 import { customerRecoveryStorage } from "../mutation-recovery/recovery-storage.web.ts";
 import { createCartTransport } from "./cart-operations.ts";
 
 function owner(session: BrowserIdentitySession) {
-  const origins = customerBrowserOrigins();
-  return createBrowserCustomerCommerce(origins.identity, origins.dsh, session);
+  const identityOrigin = resolveIdentityBrowserOrigin(process.env.EXPO_PUBLIC_BTHWANI_BROWSER_IDENTITY_ORIGIN);
+  const dshOrigin = resolveDshBrowserOrigin(process.env.EXPO_PUBLIC_BTHWANI_BROWSER_DSH_ORIGIN);
+  return createBrowserCustomerCommerce(identityOrigin, dshOrigin, session);
 }
 
 export const { readVerifiedCart, readVerifiedCartMerchandiseEstimate, replaceVerifiedCart } = createCartTransport({
