@@ -1,7 +1,7 @@
 import type { CaptainStanding } from "@bthwani/dsh";
-import { createBrowserWallet } from "@bthwani/wlt";
-import { captainOwnerConfiguration } from "../access/owner-configuration.ts";
+import { createBrowserWallet, decodeFundingHistoryCursor } from "@bthwani/wlt";
 import { withCurrentBrowserCaptain } from "../access/browser-standing-access.ts";
+import { captainOwnerConfiguration } from "../access/owner-configuration.ts";
 import type { createCaptainWalletReaders as nativeReaders } from "./wallet-transport.ts";
 
 const { identityOrigin, wltOrigin } = captainOwnerConfiguration("web");
@@ -17,7 +17,9 @@ export const createCaptainWalletReaders: typeof nativeReaders = (session, family
       };
     });
   },
-  page(expected: CaptainStanding, cursor: string, signal: AbortSignal) {
+  async page(expected: CaptainStanding, cursor: string, signal: AbortSignal) {
+    signal.throwIfAborted();
+    decodeFundingHistoryCursor(cursor, 400);
     return withCurrentBrowserCaptain(signal, expected, session, familyId, false,
       initiating => createBrowserWallet(identityOrigin, wltOrigin, initiating).history(signal, cursor));
   },

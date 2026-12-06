@@ -2,7 +2,7 @@ import { isPublicId } from "@bthwani/dsh";
 import { type BrowserIdentitySession, isIdentityCredential } from "@bthwani/identity";
 import { WltReadError } from "./errors.ts";
 import { wltOperations } from "./generated/wlt-operations.ts";
-import { fundingIdValid, isolatedWltAddress } from "./validation.ts";
+import { decodeFundingHistoryCursor, fundingIdValid, isolatedWltAddress } from "./validation.ts";
 
 export type FinancialOperation = Exclude<keyof typeof wltOperations, "getWltDevelopmentHealth">;
 type FinancialRole = BrowserIdentitySession["role"];
@@ -108,7 +108,8 @@ export function admitRequest(origin: unknown, bearer: unknown, method: Financial
   const url = new URL(path, root);
   if (url.origin !== root.origin) throw new WltReadError(503);
   if (cursor !== undefined) {
-    if (!policy.cursor || typeof cursor !== "string" || !/^[A-Za-z0-9_-]{20,240}$/.test(cursor)) throw new WltReadError(400);
+    if (!policy.cursor) throw new WltReadError(400);
+    decodeFundingHistoryCursor(cursor, 400);
     url.searchParams.set("cursor", cursor);
   }
   return { url, token, maxBytes: policy.cursor ? 8192 : 4096 };

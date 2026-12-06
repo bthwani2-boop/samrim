@@ -161,3 +161,15 @@ test("DSH checkout identity and Store selector are verified before financial adm
   }
   assert.equal(fetch.mock.callCount(),0);
 });
+
+test("malformed WLT continuation is rejected before Customer Identity admission",async t=>{
+  const previous=Object.getOwnPropertyDescriptor(globalThis,"location");
+  Object.defineProperty(globalThis,"location",{configurable:true,value:{origin:"http://customer.bthwani.localhost:8081"}});
+  t.after(()=>previous?Object.defineProperty(globalThis,"location",previous):Reflect.deleteProperty(globalThis,"location"));
+  const fetch=t.mock.method(globalThis,"fetch",()=>Response.json({enabled:true,session:null,familyId:null,renewalRequired:false},{headers:{"Cache-Control":"no-store"}}));
+  const family="12345678-1234-4234-8234-123456789abc";
+  for(const invalid of ["a".repeat(24),cursor+"\n",Buffer.from("2026-02-30T00:00:00Z|funding-001").toString("base64url"),Buffer.from("2026-11-20T00:00:00.100Z|funding-001").toString("base64url")]){
+    assert.deepEqual(await readVerifiedWalletTransactions(signal(),invalid,actorId,family),{kind:"unavailable"});
+  }
+  assert.equal(fetch.mock.callCount(),0);
+});

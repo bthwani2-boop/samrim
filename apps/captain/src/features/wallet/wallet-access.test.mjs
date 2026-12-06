@@ -269,3 +269,11 @@ test("Captain rejects a contradictory immutable funding fact on refresh", async 
   await settle();
   assert.deepEqual(owner.getSnapshot(), { kind: "unavailable" });
 });
+
+test("Captain native continuation must be a canonical WLT cursor before credential admission",async()=>{
+  const config={platform:"android",development:true,identityOrigin:"http://127.0.0.1:3211",wltOrigin:"http://127.0.0.1:3213"};
+  let calls=0;
+  const withOwner=async()=>{calls++;throw Error("invalid cursor reached credential owner")};
+  for(const invalid of ["a".repeat(24),Buffer.from("2026-02-30T00:00:00Z|funding-001").toString("base64url")])await assert.rejects(readCaptainFundingPage(standing,invalid,AbortSignal.timeout(1000),config,withOwner),{status:400});
+  assert.equal(calls,0);
+});

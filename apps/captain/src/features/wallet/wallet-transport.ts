@@ -1,5 +1,5 @@
 import type { CaptainStanding } from "@bthwani/dsh";
-import { type FundingHistory, isolatedNativeWltOrigin, readCurrentCaptainPersonalFunding, readCurrentCaptainPersonalFundingTransactions, WltReadError } from "@bthwani/wlt";
+import { decodeFundingHistoryCursor, type FundingHistory, isolatedNativeWltOrigin, readCurrentCaptainPersonalFunding, readCurrentCaptainPersonalFundingTransactions, WltReadError } from "@bthwani/wlt";
 import type { withVerifiedCaptainOwner } from "../access/admission-transport";
 import type { CaptainSessionView } from "../access/captain-session.ts";
 import type { Receipt, WalletReadback } from "./wallet-access.ts";
@@ -38,6 +38,7 @@ export async function readCaptainFundingPage(
   withOwner: typeof withVerifiedCaptainOwner,
 ): Promise<Receipt<FundingHistory>> {
   const origin = requireOrigin(config, signal);
+  decodeFundingHistoryCursor(cursor, 400);
   return withOwner(signal, expected, false, (_dsh, bearer, actorId, lifetime) =>
     readCurrentCaptainPersonalFundingTransactions(origin, bearer, actorId, lifetime, cursor));
 }

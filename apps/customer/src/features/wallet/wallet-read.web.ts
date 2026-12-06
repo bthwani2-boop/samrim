@@ -1,6 +1,6 @@
 import { isCustomerCheckoutId, isPublicId } from "@bthwani/dsh";
 import { IdentityClientError, identitySessionExpiryMilliseconds } from "@bthwani/identity";
-import { createBrowserWallet } from "@bthwani/wlt";
+import { createBrowserWallet, decodeFundingHistoryCursor } from "@bthwani/wlt";
 import { directCustomerOwnerOrigins, directCustomerSession } from "../access/customer-session-transport.web.ts";
 import { runWalletRead, type WalletReadResult } from "./wallet-read-lifetime.ts";
 
@@ -46,7 +46,8 @@ export async function readVerifiedWallet(signal: AbortSignal, actor?: string, fa
 
 export async function readVerifiedWalletTransactions(signal: AbortSignal, cursor?: string, actor?: string, familyId?: string) {
   signal.throwIfAborted();
-  if (cursor !== undefined && (typeof cursor !== "string" || !/^[A-Za-z0-9_-]{20,240}$/.test(cursor))) return { kind: "unavailable" } as const;
+  try { if (cursor !== undefined) decodeFundingHistoryCursor(cursor, 400); }
+  catch { return { kind: "unavailable" } as const; }
   const result = await verifiedRead(signal, actor, familyId, (wallet, lifetime) => wallet.history(lifetime, cursor));
   return result.kind === "ready"
     ? { kind: "ready" as const, history: result.value, expiresAt: result.expiresAt, ...(result.familyId === undefined ? {} : { familyId: result.familyId }) } : result;

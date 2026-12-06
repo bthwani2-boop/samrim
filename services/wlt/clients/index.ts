@@ -14,5 +14,5 @@ export {
 } from "./isolated-agreement-command.ts";
 export { type CustomerOrderPaymentReadback, type OrderPaymentAllocation, parseCustomerOrderPaymentReadback, readCurrentCustomerOrderPaymentAllocation } from "./order-payment-readback.ts";
 export type { CaptainPersonalFundingBalance, CustomerWalletBalance, FundingHistory, FundingTransaction } from "./types.ts";
-export { isolatedNativeWltOrigin } from "./validation.ts";
+export { decodeFundingHistoryCursor, isolatedNativeWltOrigin } from "./validation.ts";
 export { parseCaptainPersonalFundingBalance, parseCustomerWalletBalance, readCurrentCaptainPersonalFunding, readCurrentCustomerWallet } from "./wallet-balance.ts";

@@ -1,6 +1,6 @@
 import { isCustomerCheckoutId, isPublicId } from "@bthwani/dsh";
 import {
-  readCurrentCustomerOrderPaymentAllocation, readCurrentCustomerWallet, readCurrentCustomerWalletTransactions,
+  decodeFundingHistoryCursor, readCurrentCustomerOrderPaymentAllocation, readCurrentCustomerWallet, readCurrentCustomerWalletTransactions,
 } from "@bthwani/wlt";
 import { withVerifiedNativeCustomerRead } from "../access/customer-session-transport";
 import { customerNativeWalletOrigin } from "../access/owner-configuration";
@@ -23,6 +23,9 @@ export async function readNativeWallet(signal: AbortSignal, expectedActorId?: st
 }
 
 export async function readNativeWalletTransactions(signal: AbortSignal, cursor?: string, expectedActorId?: string) {
+  signal.throwIfAborted();
+  try { if (cursor !== undefined) decodeFundingHistoryCursor(cursor, 400); }
+  catch { return { kind: "unavailable" } as const; }
   const result = await readNativeFinance(signal, (origin, bearer, lifetime, actorId) =>
     readCurrentCustomerWalletTransactions(origin, bearer, actorId, lifetime, cursor), expectedActorId);
   return result.kind === "ready"

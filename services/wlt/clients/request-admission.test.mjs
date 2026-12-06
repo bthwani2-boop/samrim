@@ -72,3 +72,16 @@ test("every contracted WLT operation uses one native and role-bound browser admi
   assert.equal(financialRoleAdmitted("constructor", "operator"), false);
   assert.throws(() => admitRequest(host, native, "GET", "/health"), { status: 503 });
 });
+
+test("financial history admission rejects semantic cursor aliases before transport", t => {
+  const previous=Object.getOwnPropertyDescriptor(globalThis,"location");
+  t.after(()=>previous?Object.defineProperty(globalThis,"location",previous):Reflect.deleteProperty(globalThis,"location"));
+  const malformed=["a".repeat(24),cursor+"\n",Buffer.from("2026-02-30T00:00:00Z|funding-001").toString("base64url"),Buffer.from("2026-11-20T00:00:00.100Z|funding-001").toString("base64url")];
+  for (const [name,role,method,path,history] of cases.filter(row=>row[4])) {
+    Object.defineProperty(globalThis,"location",{configurable:true,value:{origin:"http://"+role+".bthwani.localhost:8081"}});
+    for(const invalid of malformed){
+      assert.throws(()=>admitRequest(host,native,method,path,invalid),{status:400},name);
+      assert.throws(()=>admitRequest(browser,grant,method,path,invalid,undefined,role),{status:400},name);
+    }
+  }
+});

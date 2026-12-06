@@ -1,10 +1,10 @@
 import type { BrowserIdentitySession } from "@bthwani/identity";
 import { WltReadError } from "./errors.ts";
-import { decodeCursor, parseFundingHistory } from "./funding-history.ts";
+import { parseFundingHistory } from "./funding-history.ts";
 import { wltOperations } from "./generated/wlt-operations.ts";
 import { parseCustomerOrderPaymentReadback } from "./order-payment-readback.ts";
 import { createBrowserFinancialAccess, readBrowserOwner } from "./transport.ts";
-import { fundingIdValid } from "./validation.ts";
+import { decodeFundingHistoryCursor, fundingIdValid } from "./validation.ts";
 import { parseCaptainPersonalFundingBalance, parseCustomerWalletBalance } from "./wallet-balance.ts";
 
 type FinanceRead = "getCurrentCustomerWalletBalance" | "listCurrentCustomerWalletTransactions" |
@@ -41,7 +41,7 @@ export function createBrowserWallet(identityOrigin: string, wltOrigin: string, s
       return read(signal, id, wltOperations[id].path, parseCaptainPersonalFundingBalance);
     },
     history(signal: AbortSignal, cursor?: string) {
-      if (cursor !== undefined) decodeCursor(cursor, 400);
+      if (cursor !== undefined) decodeFundingHistoryCursor(cursor, 400);
       const id = role === "customer" ? "listCurrentCustomerWalletTransactions" : "listCurrentCaptainPersonalFundingTransactions";
       return read(signal, id, wltOperations[id].path, value => parseFundingHistory(value, cursor), cursor);
     },
