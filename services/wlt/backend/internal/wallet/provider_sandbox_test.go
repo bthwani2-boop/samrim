@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -243,7 +244,7 @@ func TestSandboxCommandAdmissionAndOutcomeDomain(t *testing.T) {
 			default:
 				allowed = state == "POSTED" || state == "REPLAYED"
 			}
-			if (c.admitOutcome(state) == nil) != allowed {
+			if (admitSandboxOutcome(c.kind, state) == nil) != allowed {
 				t.Errorf("kind=%d state=%q allowed=%t", c.kind, state, allowed)
 			}
 		}
@@ -253,7 +254,7 @@ func TestSandboxCommandAdmissionAndOutcomeDomain(t *testing.T) {
 func TestSandboxPreparedOutcomeCannotBecomePostingReceipt(t *testing.T) {
 	prepare := sandboxFundingCommand{kind: sandboxProviderPrepare}
 	for _, state := range []string{"PREPARED", "POSTED", "REPLAYED", "REVERSED", "CONFLICT", "UNAVAILABLE", ""} {
-		if (prepare.admitOutcome(state) == nil) != (state == "PREPARED") {
+		if (admitSandboxOutcome(prepare.kind, state) == nil) != (state == "PREPARED") {
 			t.Fatalf("prepare admitted %q", state)
 		}
 	}
@@ -376,6 +377,28 @@ func TestSandboxCaptainStandingRevalidatesIdentityAfterOwnerObservation(t *testi
 					}
 				} else if current != (principal{}) {
 					t.Fatal("denial exposed authority")
+				}
+			}
+		})
+	}
+}
+
+func TestSandboxRelationshipOutcomeRequiresExactOwnerEvidence(t *testing.T) {
+	for _, state := range []string{"", "UNKNOWN", "UNCONFIRMED", "UNAVAILABLE", "POSTED", "PREPARED", "REVERSED", "recorded", "CONFLICT ", "RECORDED", "REPLAYED", "CONFLICT"} {
+		t.Run(state, func(t *testing.T) {
+			err := admitSandboxOutcome(sandboxRelationship, state)
+			switch state {
+			case "RECORDED", "REPLAYED":
+				if err != nil {
+					t.Fatalf("valid relationship receipt denied: %v", err)
+				}
+			case "CONFLICT":
+				if err == nil || errors.Is(err, errSandboxUnconfirmed) {
+					t.Fatalf("exact conflict lost: %v", err)
+				}
+			default:
+				if !errors.Is(err, errSandboxUnconfirmed) {
+					t.Fatalf("unrecognized result classified as definitive conflict: %v", err)
 				}
 			}
 		})

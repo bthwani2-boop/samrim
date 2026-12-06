@@ -79,12 +79,6 @@ func (c sandboxRelationshipDecision) apply(ctx context.Context, tx *sql.Tx, perf
 	}
 	return state, nil
 }
-func (c sandboxRelationshipDecision) admitOutcome(state string) error {
-	if state == "RECORDED" || state == "REPLAYED" {
-		return nil
-	}
-	return errors.New("sandbox relationship operation conflicts with existing decisions")
-}
 
 // RecordSandboxCaptainRelationship is deliberately not a serving route.
 // Terms are disposable evidence; it establishes no actual legal agreement.
@@ -108,6 +102,6 @@ func RecordSandboxCaptainRelationship(ctx context.Context, db *sql.DB, origin, d
 			return "", err
 		}
 	}
-	state, _, err := runSandboxTransaction(ctx, db, identity, auth, p, command, false)
+	state, _, err := runSandboxTransaction(ctx, db, identity, auth, p, command)
 	return state, err
 }

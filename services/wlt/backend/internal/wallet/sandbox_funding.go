@@ -10,20 +10,10 @@ import (
 
 var sandboxReference = regexp.MustCompile("^[a-z0-9-]{8,64}$")
 
-type sandboxFundingKind uint8
-
-const (
-	sandboxSyntheticPost sandboxFundingKind = iota + 1
-	sandboxProviderPost
-	sandboxReverse
-	sandboxProviderPrepare // Internal transaction stage, never an external command.
-	sandboxStatus
-)
-
 // A command has exactly one existing isolated owner operation, not an
 // arbitrary SQL statement or an independently supplied actor identity.
 type sandboxFundingCommand struct {
-	kind            sandboxFundingKind
+	kind            sandboxOperationKind
 	role            string
 	reference       string
 	amount          int64
@@ -96,36 +86,6 @@ func (c sandboxFundingCommand) apply(ctx context.Context, tx *sql.Tx, actor stri
 	return state, nil
 }
 
-// A prepared intent is not money or a posting receipt. Every operation
-// admits only its own exact result, including denials under current authority.
-func (c sandboxFundingCommand) admitOutcome(state string) error {
-	switch c.kind {
-	case sandboxStatus:
-		if state == "UNAVAILABLE" || state == "UNCONFIRMED" || state == "POSTED" || state == "REVERSED" {
-			return nil
-		}
-	case sandboxProviderPrepare:
-		if state == "PREPARED" {
-			return nil
-		}
-	case sandboxSyntheticPost, sandboxProviderPost:
-		if state == "POSTED" || state == "REPLAYED" {
-			return nil
-		}
-	case sandboxReverse:
-		if state == "REVERSED" || state == "REPLAYED" {
-			return nil
-		}
-		if state == "UNAVAILABLE" {
-			return errors.New("original sandbox funding unavailable for this wallet role")
-		}
-	}
-	if state == "CONFLICT" && (c.kind == sandboxProviderPrepare || c.kind == sandboxSyntheticPost || c.kind == sandboxProviderPost || c.kind == sandboxStatus) {
-		return errors.New("sandbox reference conflicts with an existing funding intent or posting")
-	}
-	return errSandboxUnconfirmed
-}
-
 // Commit an immutable intent under the current actor before provider inquiry.
 // Timeout or refusal retains that identity, never a credit or alternate rail.
 func executeSandboxFunding(ctx context.Context, db *sql.DB, origin, token string, command sandboxFundingCommand) (string, error) {
@@ -154,7 +114,7 @@ func executeSandboxFunding(ctx context.Context, db *sql.DB, origin, token string
 		}
 		prepare := command
 		prepare.kind = sandboxProviderPrepare
-		_, preparedActor, err := runSandboxTransaction(ctx, db, identity, auth, actor, prepare, false)
+		_, preparedActor, err := runSandboxTransaction(ctx, db, identity, auth, actor, prepare)
 		if errors.Is(err, errSandboxActorChanged) {
 			return "", fmt.Errorf("sandbox funding provider actor changed: %w", err)
 		}
@@ -177,7 +137,7 @@ func executeSandboxFunding(ctx context.Context, db *sql.DB, origin, token string
 		command.providerFee = fee
 		actor = current
 	}
-	state, _, err := runSandboxTransaction(ctx, db, identity, auth, actor, command, command.kind == sandboxStatus)
+	state, _, err := runSandboxTransaction(ctx, db, identity, auth, actor, command)
 	return state, err
 }
 
