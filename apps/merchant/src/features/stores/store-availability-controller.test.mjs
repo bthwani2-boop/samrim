@@ -3,7 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { DshPublicError, parseStoreOperationalAvailability } from "@bthwani/dsh";
-import { withNativeMerchantCommand } from "../mutation-recovery/native-command-exclusion.ts";
+import { withNativeRecoveryLock } from "@bthwani/recovery-lock";
 import { createStoreAvailabilityController } from "./store-availability-controller.ts";
 import { executeAvailabilityChange, openAvailabilityRecovery } from "./store-command-recovery.ts";
 
@@ -19,7 +19,7 @@ function storage() {
   return { values, port: {
     read: async key => values.get(key) ?? null,
     write: async (key, raw) => { values.set(key, raw); },
-    lock: (key, action) => withNativeMerchantCommand("android", key, action),
+    lock: (key, action) => withNativeRecoveryLock("android", key, undefined, action),
     digest: async value => createHash("sha256").update(value).digest("hex"), randomUUID,
   } };
 }

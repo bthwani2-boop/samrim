@@ -1,7 +1,7 @@
+import { withBrowserRecoveryLock, withNativeRecoveryLock } from "@bthwani/recovery-lock";
 import * as Crypto from "expo-crypto";
 import * as SecureStore from "expo-secure-store";
 import { Platform } from "react-native";
-import { withNativeMerchantCommand } from "./native-command-exclusion";
 
 const secureOptions = { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY };
 
@@ -23,8 +23,7 @@ export const merchantCommandStorage = Object.freeze({
     }
   },
   async lock<T>(key: string, action: () => Promise<T>): Promise<T> {
-    if (Platform.OS !== "web") return withNativeMerchantCommand(Platform.OS, key, action);
-    if (!navigator.locks) throw Error("MUTATION_RECOVERY_LOCK_UNAVAILABLE");
-    return navigator.locks.request(key, action);
+    if (Platform.OS !== "web") return withNativeRecoveryLock(Platform.OS, key, undefined, action);
+    return withBrowserRecoveryLock(key, undefined, action);
   },
 });

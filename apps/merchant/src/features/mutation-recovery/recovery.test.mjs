@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { withNativeRecoveryLock } from "@bthwani/recovery-lock";
 import { withMerchantCommandJournal } from "./command-journal.ts";
-import { withNativeMerchantCommand } from "./native-command-exclusion.ts";
 
 const deferred = () => Promise.withResolvers();
 
@@ -10,7 +10,7 @@ test("same native recovery key excludes concurrent actions, including a queued a
   const release = deferred();
   const failure = new Error("synthetic recovery rejection");
   const events = [];
-  const first = withNativeMerchantCommand("android", "registration:synthetic", async () => {
+  const first = withNativeRecoveryLock("android", "registration:synthetic", undefined, async () => {
     events.push("first");
     entered.resolve();
     await release.promise;
@@ -18,7 +18,7 @@ test("same native recovery key excludes concurrent actions, including a queued a
   });
   const rejected = assert.rejects(first, error => error === failure);
   await entered.promise;
-  const second = withNativeMerchantCommand("android", "registration:synthetic", async () => {
+  const second = withNativeRecoveryLock("android", "registration:synthetic", undefined, async () => {
     events.push("second");
     return 2;
   });
@@ -31,19 +31,19 @@ test("same native recovery key excludes concurrent actions, including a queued a
   await rejected;
   assert.equal(await second, 2);
   assert.deepEqual(events, ["first", "second"]);
-  assert.equal(await withNativeMerchantCommand("android", "registration:synthetic", async () => 3), 3);
+  assert.equal(await withNativeRecoveryLock("android", "registration:synthetic", undefined, async () => 3), 3);
 });
 
 test("unrelated native recovery keys do not block one another", async () => {
   const entered = deferred();
   const release = deferred();
-  const first = withNativeMerchantCommand("android", "catalog:synthetic-a", async () => {
+  const first = withNativeRecoveryLock("android", "catalog:synthetic-a", undefined, async () => {
     entered.resolve();
     await release.promise;
   });
   await entered.promise;
   try {
-    assert.equal(await withNativeMerchantCommand("android", "catalog:synthetic-b", async () => "independent"), "independent");
+    assert.equal(await withNativeRecoveryLock("android", "catalog:synthetic-b", undefined, async () => "independent"), "independent");
   } finally {
     release.resolve();
     await first;
@@ -52,7 +52,7 @@ test("unrelated native recovery keys do not block one another", async () => {
 
 test("native Merchant exclusion rejects unsupported and browser platforms", async () => {
   for (const platform of ["unknown", "web"]) {
-    await assert.rejects(withNativeMerchantCommand(platform, "fixture", async () => assert.fail("unexpected action")), /MUTATION_RECOVERY_LOCK_UNAVAILABLE/);
+    await assert.rejects(withNativeRecoveryLock(platform, "fixture", undefined, async () => assert.fail("unexpected action")), /MUTATION_RECOVERY_LOCK_UNAVAILABLE/);
   }
 });
 

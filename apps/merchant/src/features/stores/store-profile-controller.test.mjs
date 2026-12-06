@@ -3,7 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { DshPublicError } from "@bthwani/dsh";
-import { withNativeMerchantCommand } from "../mutation-recovery/native-command-exclusion.ts";
+import { withNativeRecoveryLock } from "@bthwani/recovery-lock";
 import { openProfileRecovery } from "./store-command-recovery.ts";
 import { createStoreProfileController } from "./store-profile-controller.ts";
 
@@ -25,7 +25,7 @@ function fixture(t, overrides = {}) {
   const port = {
     read: async key => storage.get(key) ?? null,
     write: async (key, value) => { storage.set(key, value); },
-    lock: (key, action) => withNativeMerchantCommand("android", key, action),
+    lock: (key, action) => withNativeRecoveryLock("android", key, undefined, action),
     digest: async value => createHash("sha256").update(value).digest("hex"),
     randomUUID,
   };

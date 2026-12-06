@@ -1,7 +1,8 @@
+import { withNativeRecoveryLock } from "@bthwani/recovery-lock";
 import * as Crypto from "expo-crypto";
 import * as SecureStore from "expo-secure-store";
 import { Platform } from "react-native";
-import { type MutationRecoveryPort, withNativeCustomerJournal } from "./mutation-recovery";
+import type { MutationRecoveryPort } from "./mutation-recovery";
 
 const secureOptions = { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY };
 
@@ -12,7 +13,7 @@ export const customerRecoveryStorage: MutationRecoveryPort = Object.freeze({
   write: (key: string, value: string) => SecureStore.setItemAsync(key, value, secureOptions),
   remove: (key: string) => SecureStore.deleteItemAsync(key, secureOptions),
   lock: <T>(key: string, signal: AbortSignal, action: () => Promise<T>) =>
-    withNativeCustomerJournal(Platform.OS, key, signal, action),
+    withNativeRecoveryLock(Platform.OS, key, signal, action),
   digest: (value: string) => Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, value),
   randomUUID: Crypto.randomUUID,
 });

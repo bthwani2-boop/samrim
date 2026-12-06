@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { test } from "node:test";
 import { DshPublicError } from "@bthwani/dsh";
-import { withNativeMerchantCommand } from "../mutation-recovery/native-command-exclusion.ts";
+import { withNativeRecoveryLock } from "@bthwani/recovery-lock";
 import { claimProfileChange, executeAvailabilityChange, openAvailabilityRecovery, openProfileRecovery, profileRejection, settleProfileChange } from "./store-command-recovery.ts";
 
 test("classify terminal stale-version and nonterminal publication decisions without trusting generic denial", () => {
@@ -23,7 +23,7 @@ function fixture() {
   const port = {
     read: async key => storage.get(key) ?? null,
     write: async (key, value) => { storage.set(key, value); },
-    lock: (key, action) => withNativeMerchantCommand("android", key, action),
+    lock: (key, action) => withNativeRecoveryLock("android", key, undefined, action),
     digest: async value => createHash("sha256").update(value).digest("hex"),
     randomUUID,
   };

@@ -9,22 +9,6 @@ export type MutationRecoveryPort = Readonly<{
   randomUUID: () => string;
 }>;
 
-// SecureStore does not provide transactional exclusion. Keep the Customer
-// journal's native slot until the durable transition actually returns.
-const nativeJournalTails = new Map<string, Promise<void>>();
-export async function withNativeCustomerJournal<T>(platform: string, key: string, signal: AbortSignal, action: () => Promise<T>): Promise<T> {
-  signal.throwIfAborted();
-  if (platform !== "android" && platform !== "ios") throw Error("MUTATION_RECOVERY_LOCK_UNAVAILABLE");
-  const result = (nativeJournalTails.get(key) ?? Promise.resolve()).then(() => {
-    signal.throwIfAborted();
-    return action();
-  });
-  const tail = result.then(() => undefined, () => undefined);
-  nativeJournalTails.set(key, tail);
-  void tail.then(() => { if (nativeJournalTails.get(key) === tail) nativeJournalTails.delete(key); });
-  return result;
-}
-
 export async function recoveryHash(port: MutationRecoveryPort, value: string) {
   const digest = await port.digest(value);
   if (digest.length !== 64 || /[^a-f0-9]/.test(digest)) throw new Error("MUTATION_RECOVERY_INVALID");

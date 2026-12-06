@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { test } from "node:test";
-import { withNativeMerchantCommand } from "../mutation-recovery/native-command-exclusion.ts";
+import { withNativeRecoveryLock } from "@bthwani/recovery-lock";
 import { claimStoreRegistration, currentStoreRegistration, openStoreRegistrationRecovery, settleStoreRegistration } from "./store-registration-recovery.ts";
 
 const signature = JSON.stringify(["merchant-a", "sanaa:DIRECT", "food", "Store", 15, 44, 2, "terms-v1"]);
@@ -11,7 +11,7 @@ function fixture() {
   const port = {
     read: async key => storage.get(key) ?? null,
     write: async (key, raw) => { storage.set(key, raw); },
-    lock: (key, action) => withNativeMerchantCommand("android", key, action),
+    lock: (key, action) => withNativeRecoveryLock("android", key, undefined, action),
     digest: async value => createHash("sha256").update(value).digest("hex"), randomUUID,
   };
   return { storage, port, open: () => openStoreRegistrationRecovery(port, "merchant-a") };

@@ -3,7 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { test } from "node:test";
 import { DshPublicError } from "@bthwani/dsh";
 import { IdentityClientError } from "@bthwani/identity";
-import { withNativeMerchantCommand } from "../mutation-recovery/native-command-exclusion.ts";
+import { withNativeRecoveryLock } from "@bthwani/recovery-lock";
 import { createEmployeeDirectoryController } from "./employee-directory-controller.ts";
 
 const actor = "fixture-merchant-a";
@@ -21,7 +21,7 @@ async function fixture(t, changes = {}) {
     recoveryPort: {
       read: async key => stored.get(key) ?? null,
       write: async (key, value) => { stored.set(key, value); },
-      lock: (key, action) => withNativeMerchantCommand("android", key, action),
+      lock: (key, action) => withNativeRecoveryLock("android", key, undefined, action),
       digest: async value => createHash("sha256").update(value).digest("hex"),
       randomUUID,
     },
@@ -82,7 +82,7 @@ test("storage failure after persisting a claim blocks replacement and preserves 
   const f = await fixture(t, { recoveryPort: {
     read: async key => stored.get(key) ?? null,
     write: async (key, value) => { stored.set(key, value); throw Error("synthetic storage failure"); },
-    lock: (key, action) => withNativeMerchantCommand("android", key, action),
+    lock: (key, action) => withNativeRecoveryLock("android", key, undefined, action),
     digest: async value => createHash("sha256").update(value).digest("hex"), randomUUID,
   } });
   f.edit();
@@ -102,7 +102,7 @@ test("confirmed owner result survives a local settlement failure and blocks a ne
   const f = await fixture(t, { recoveryPort: {
     read: async key => stored.get(key) ?? null,
     write: async (key, value) => { if (JSON.parse(value).settled) throw Error("settlement failure"); stored.set(key, value); },
-    lock: (key, action) => withNativeMerchantCommand("android", key, action),
+    lock: (key, action) => withNativeRecoveryLock("android", key, undefined, action),
     digest: async value => createHash("sha256").update(value).digest("hex"), randomUUID,
   } });
   f.edit();
@@ -158,7 +158,7 @@ test("unmount while waiting for a real recovery lock prevents claim and dispatch
   const key = f.view().recovery.key;
   const entered = Promise.withResolvers();
   const release = Promise.withResolvers();
-  const held = withNativeMerchantCommand("android", key, async () => { entered.resolve(); await release.promise; });
+  const held = withNativeRecoveryLock("android", key, undefined, async () => { entered.resolve(); await release.promise; });
   await entered.promise;
   const save = f.c.save(f.view());
   await turn();
@@ -279,7 +279,7 @@ test("restore failure cannot admit a fresh registration", async t => {
   const f = await fixture(t, { recoveryPort: {
     read: async () => { throw Error("storage unavailable"); },
     write: async () => assert.fail("must not write"),
-    lock: (key, action) => withNativeMerchantCommand("android", key, action),
+    lock: (key, action) => withNativeRecoveryLock("android", key, undefined, action),
     digest: async value => createHash("sha256").update(value).digest("hex"), randomUUID,
   } });
   assert.equal(f.view().ready, true);
@@ -337,7 +337,7 @@ test("definite rejection with unavailable settlement cannot admit another operat
     recoveryPort: {
       read: async key => stored.get(key) ?? null,
       write: async (key, value) => { if (JSON.parse(value).settled) throw Error("settlement failure"); stored.set(key, value); },
-      lock: (key, action) => withNativeMerchantCommand("android", key, action),
+      lock: (key, action) => withNativeRecoveryLock("android", key, undefined, action),
       digest: async value => createHash("sha256").update(value).digest("hex"), randomUUID,
     },
     saveEmployee: async () => { throw new DshPublicError(400, "EMPLOYEE_REGISTRATION_INVALID"); },
