@@ -163,9 +163,14 @@ export async function withLockedRecoveryGeneration<T, R>(
     if (claimed || pending !== null) throw port.changed();
     if (completed.kind === "failed") throw completed.error;
     if (completed.kind !== "open") throw port.changed();
-    // Retire before the final callback, so it cannot reopen the generation.
+    // Close the consumer lifetime before admitting its result. The lock is
+    // still held: neither a read-only visit nor a settled transition may
+    // return an observation of a different retained generation.
     state = { kind: "retired" };
     port.check();
+    const final = await port.read();
+    port.check();
+    if (final !== raw) throw port.changed();
     return result;
   } finally {
     state = { kind: "retired" };

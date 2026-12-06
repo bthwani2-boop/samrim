@@ -133,3 +133,70 @@ test("browser recovery uses exact original UTF-8 SHA-256, UUID and storage opera
   await assert.rejects(browserRecoveryStorage.write("denied", "x"), error => error === unavailable);
   await assert.rejects(browserRecoveryStorage.remove("denied"), error => error === unavailable);
 });
+
+test("a successful recovery visit proves its final storage generation, including read-only and cleared visits", async () => {
+  for (const mode of ["read", "confirmed", "replaced", "cleared"]) {
+    const f = generationFixture("original");
+    let current = "original";
+    f.port.read = async () => current;
+    f.port.write = async next => { f.writes.push(next); current = next; };
+    await assert.rejects(f.run(async journal => {
+      const observed = journal.attempt;
+      if (mode === "confirmed") await journal.confirm();
+      if (mode === "replaced") await journal.replace("next");
+      if (mode === "cleared") await journal.replace(null);
+      current = "successor";
+      return observed;
+    }), /CHANGED/);
+    assert.equal(current, "successor");
+    assert.deepEqual(f.writes, mode === "replaced" ? ["next"] : mode === "cleared" ? [null] : []);
+  }
+});
+
+test("final recovery readback propagates failure and keeps the native slot until it settles", async () => {
+  const failure = Error("final storage unavailable");
+  const entered = Promise.withResolvers(), release = Promise.withResolvers();
+  const f = generationFixture("original");
+  let reads = 0;
+  f.port.read = async () => {
+    if (++reads === 1) return "original";
+    entered.resolve();
+    await release.promise;
+    throw failure;
+  };
+  const first = withNativeRecoveryLock("android", "final-readback-fixture", undefined, () =>
+    f.run(async journal => journal.attempt));
+  const outcome = first.then(() => ({ kind: "returned" }), error => ({ kind: "refused", error }));
+  // Do not hang a regression run when the old implementation returns early.
+  const observation = await Promise.race([entered.promise.then(() => "readback"), outcome.then(result => result.kind)]);
+  assert.equal(observation, "readback");
+  let successorRan = false;
+  const successor = withNativeRecoveryLock("android", "final-readback-fixture", undefined, async () => { successorRan = true; });
+  try { assert.equal(successorRan, false); }
+  finally { release.resolve(); }
+  assert.deepEqual(await outcome, { kind: "refused", error: failure });
+  await successor;
+  assert.equal(successorRan, true);
+  assert.deepEqual(f.writes, []);
+});
+test("final readback rejects lifetime retirement and invalid storage without reopening a visit", async () => {
+  for (const observed of [undefined, 7, new String("original"), null, "original"]) {
+    const f = generationFixture("original");
+    const controller = new AbortController();
+    f.port.check = () => controller.signal.throwIfAborted();
+    let reads = 0, journal, nested;
+    f.port.read = async () => {
+      if (++reads === 1) return "original";
+      nested = journal.replace("competing");
+      void nested.catch(() => undefined);
+      if (observed === "original") controller.abort();
+      return observed;
+    };
+    await assert.rejects(f.run(async admitted => {
+      journal = admitted;
+      return admitted.attempt;
+    }), observed === "original" ? { name: "AbortError" } : /CHANGED/);
+    await assert.rejects(nested, /CHANGED/);
+    assert.deepEqual(f.writes, []);
+  }
+});
