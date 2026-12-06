@@ -2,15 +2,22 @@
 
 import {
   claimEmployeeRegistration,
+  createBrowserEmployees,
   type EmployeeRegistrationDraft,
+  type EmployeeRegistrationOutcome,
   type EmployeeRegistrationRecovery,
-  normalizeEmployeeRegistrationDraft,
+  employeeRegistrationErrorOutcome,
   openEmployeeRegistrationRecovery,
   settleEmployeeRegistration,
 } from "@bthwani/dsh";
+import type { BrowserIdentitySession } from "@bthwani/identity";
 import { type FormEvent, useLayoutEffect, useRef, useState } from "react";
+import { operatorOwnerOrigins } from "../session/operator-topology";
 import styles from "./employees.module.css";
-import type { EmployeeRegistrationResult } from "./register-employee-action";
+
+type EmployeeRegistrationResult =
+  | { status: "confirmed"; id: string; message: string }
+  | { status: Exclude<EmployeeRegistrationOutcome, "confirmed">; message: string };
 
 const registrationRecoveryPort = {
   read: async (key: string) => window.localStorage.getItem(key),
@@ -49,6 +56,7 @@ type RegistrationView = Readonly<{
 }>;
 type RegistrationSession = {
   actorId: string;
+  familyId: string;
   controller: AbortController;
   view: RegistrationView;
 };
@@ -62,13 +70,14 @@ function isTerminal(result: EmployeeRegistrationResult | null) {
 }
 
 export default function EmployeeRegistration({
-  actorId, submit,
-}: Readonly<{ actorId: string; submit: (operationId: string, form: FormData) => Promise<EmployeeRegistrationResult> }>) {
+  session: identitySession,
+}: Readonly<{ session: BrowserIdentitySession }>) {
+  const actorId = identitySession.actorId;
   const [view, setView] = useState(initialView);
   const activeSession = useRef<RegistrationSession | null>(null);
 
   useLayoutEffect(() => {
-    const session: RegistrationSession = { actorId, controller: new AbortController(), view: initialView };
+    const session: RegistrationSession = { actorId, familyId: identitySession.familyId, controller: new AbortController(), view: initialView };
     activeSession.current = session;
     setView(initialView);
 
@@ -89,7 +98,7 @@ export default function EmployeeRegistration({
       session.controller.abort();
       if (activeSession.current === session) activeSession.current = null;
     };
-  }, [actorId]);
+  }, [actorId, identitySession.familyId]);
 
   function publish(session: RegistrationSession, next: RegistrationView) {
     if (activeSession.current !== session || session.controller.signal.aborted) return false;
@@ -100,7 +109,7 @@ export default function EmployeeRegistration({
 
   function currentSession() {
     const session = activeSession.current;
-    if (!session || session.actorId !== actorId || session.view !== view || session.controller.signal.aborted ||
+    if (!session || session.actorId !== actorId || session.familyId !== identitySession.familyId || session.view !== view || session.controller.signal.aborted ||
       session.view.pending || isTerminal(session.view.result) || !session.view.recovery) return null;
     return session;
   }
@@ -130,14 +139,23 @@ export default function EmployeeRegistration({
         return;
       }
 
-      const draft = normalizeEmployeeRegistrationDraft(claimed.input);
+      const { operationId: _operationId, ...draft } = claimed.input;
       if (!publish(session, { ...session.view, draft, recovery: claimed.recovery, locked: true })) return;
-      const form = new FormData();
-      for (const field of fields) form.set(field.name, claimed.input[field.name]);
-
       let outcome: EmployeeRegistrationResult;
-      try { outcome = await submit(claimed.input.operationId, form); }
-      catch { outcome = unknownResult; }
+      const lifetime = AbortSignal.any([signal, AbortSignal.timeout(10000)]);
+      try {
+        lifetime.throwIfAborted();
+        const owner = createBrowserEmployees(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, identitySession, { kind: "company" });
+        const id = (await owner.register(claimed.input, lifetime)).value;
+        lifetime.throwIfAborted();
+        outcome = { status: "confirmed", id, message: "تم تأكيد حفظ سجل الموظف لدى DSH." };
+      } catch (error) {
+        const status = lifetime.aborted ? "unknown" : employeeRegistrationErrorOutcome(error);
+        if (status === "invalid") outcome = { status, message: "راجع الاسم والقسم والمسمى الوظيفي وتاريخ بداية العمل." };
+        else if (status === "denied") outcome = { status, message: "لم تعد الجلسة أو صلاحية الموظفين سارية." };
+        else if (status === "conflict") outcome = { status, message: "استُخدم هذا الطلب ببيانات مختلفة. راجع قائمة الموظفين قبل إنشاء طلب جديد." };
+        else outcome = { status: "unknown", message: "لم يصل تأكيد الحفظ من DSH. أعد إرسال الطلب الأصلي دون تعديل البيانات أو مغادرة الصفحة." };
+      }
       if (outcome.status === "invalid" && claimed.replay) outcome = unknownResult;
 
       // Once dispatched, reconcile the original generation even if its screen has departed.

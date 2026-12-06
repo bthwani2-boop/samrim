@@ -9,14 +9,13 @@ import { OperatorOwnerView } from "../session/operator-owner-view";
 import { operatorOwnerOrigins } from "../session/operator-topology";
 import EmployeeRegistration from "./employee-registration";
 import styles from "./employees.module.css";
-import { registerEmployee } from "./register-employee-action";
 
 async function load({
   searchParams,
 }: Readonly<{ searchParams: Promise<Record<string, string | string[] | undefined>> }>, browserAccess: BrowserOperatorWorkspaceAccess, signal: AbortSignal) {
   if (!browserAccess.grants.includes("hr")) return <WorkspaceUnavailable title="الموارد البشرية" description="لا توجد صلاحية حالية." reason="access-unverified" />;
   const owner = createBrowserEmployees(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, browserAccess.session, { kind: "company" });
-  const actorId = browserAccess.session.actorId;
+  const { actorId, familyId } = browserAccess.session;
   const query = await searchParams;
   const admitted = admitsRouteQuery(query, ["cursor", "endState"]);
   const cursor = admitted ? query.cursor : undefined;
@@ -50,11 +49,10 @@ async function load({
     return <WorkspaceUnavailable title="الموظفون" reason={denied ? "access-unverified" : "read-unavailable"}
       description={description} />;
   }
-  const submit = registerEmployee.bind(null, browserAccess.session);
   return (
     <main className={shellStyles.workspace} aria-labelledby="employees-heading">
       <h1 id="employees-heading">موظفو بثواني</h1>
-      {!cursor ? <EmployeeRegistration key={actorId} actorId={actorId} submit={submit} /> : null}
+      {!cursor ? <EmployeeRegistration key={JSON.stringify([actorId, familyId])} session={browserAccess.session} /> : null}
       <h2>سجلات الموظفين</h2>
       <nav className={styles.pagination} aria-label="تصفية سجلات الموظفين">
         <a href="/hr/employees" aria-current={endState===undefined?"page":undefined}>كل السجلات</a>
