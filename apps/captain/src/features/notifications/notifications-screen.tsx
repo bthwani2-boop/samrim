@@ -50,7 +50,7 @@ function CaptainInbox({ standing, session, familyId }: Readonly<{ standing: Capt
 export default function CaptainNotificationsScreen() {
   const { theme } = useMobileAppearance();
   const workspace = useCaptainWorkspace();
-  if (!workspace?.standing) return null;
+  if (!workspace) return null;
   return <SafeAreaView style={{ flex: 1, backgroundColor: theme.background }}>
     <ScrollView contentContainerStyle={{ padding: 24, gap: 16, maxWidth: 760, width: "100%", alignSelf: "center" }}>
       <Text accessibilityRole="header" style={{ color: theme.color, fontSize: 26, fontWeight: "700" }}>الإشعارات</Text>

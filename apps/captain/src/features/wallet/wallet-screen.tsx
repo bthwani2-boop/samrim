@@ -95,7 +95,7 @@ function CaptainFunding({ standing, session, familyId }: Readonly<{ standing: Ca
 export default function CaptainWalletScreen() {
   const { theme } = useMobileAppearance();
   const workspace = useCaptainWorkspace();
-  if (!workspace || workspace.standing.actorId !== workspace.session.actorId) return null;
+  if (!workspace) return null;
   const standing = workspace.standing;
   return (
     <SafeAreaView edges={["top", "left", "right"]} style={{ flex: 1, backgroundColor: theme.background }}>

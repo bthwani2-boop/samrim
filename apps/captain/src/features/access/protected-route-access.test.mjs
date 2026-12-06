@@ -109,6 +109,8 @@ test("denied or inconsistent owner results cannot mount a workspace", async t =>
     { ...admitted(), standing: { ...admitted().standing, status: "SUSPENDED" } },
     { ...admitted(), standing: { ...admitted().standing, version: 0 } },
     { ...admitted(), standing: { ...admitted().standing, version: 1.5 } },
+    { ...admitted(), standing: { ...admitted().standing, version: Number.MAX_SAFE_INTEGER - 1 } },
+    { ...admitted(), standing: { ...admitted().standing, version: Number.MAX_SAFE_INTEGER } },
     admitted("captain-a", 1, 0),
   ];
   const h = harness(t);
@@ -382,4 +384,25 @@ test("ordinary matching receipt retains consumer identity without extending its 
   assert.equal(next.kind, "allowed");
   assert.equal(next.session, first.session);
   assert.equal(next.expiresAt, first.expiresAt);
+});
+
+test("workspace admits detached immutable canonical standing, never mutable owner objects", async t => {
+  const h = harness(t);
+  const input = admitted();
+  h.reads[0].resolve(input);
+  await settle();
+  const workspace = h.owner.getSnapshot();
+  assert.equal(workspace.kind, "allowed");
+  assert.ok(Object.isFrozen(workspace));
+  assert.ok(Object.isFrozen(workspace.session));
+  assert.ok(Object.isFrozen(workspace.standing));
+  assert.notEqual(workspace.session, input.session);
+  assert.notEqual(workspace.standing, input.standing);
+  input.session.actorId = "foreign";
+  input.standing.actorId = "foreign";
+  input.standing.version = Number.MAX_SAFE_INTEGER;
+  assert.deepEqual(workspace.standing, admitted().standing);
+  assert.deepEqual(workspace.session, admitted().session);
+  h.emit("blur");
+  assert.equal(h.owner.getSnapshot().kind, "checking");
 });

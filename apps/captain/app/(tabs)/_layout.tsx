@@ -2,7 +2,7 @@ import { usePrimaryNavigation } from "@bthwani/tamagui-config/navigation";
 import { Tabs } from "expo-router";
 import CaptainProtectedRoute from "../../src/features/access/protected-route";
 
-// Navigation is not Captain authorization: each protected screen denies unavailable owner data.
+// The protected-route owner admits the workspace once; navigation consumes only its verified context.
 export default function CaptainTabsLayout() {
   const { screenOptions } = usePrimaryNavigation();
   return (

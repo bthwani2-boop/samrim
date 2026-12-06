@@ -12,9 +12,7 @@ export default function CaptainAccountRoute() {
   const workspace = useCaptainWorkspace();
   if (!workspace) return null;
 
-  const approved = workspace.standing?.actorId === workspace.session.actorId &&
-    workspace.standing.status === "APPROVED" &&
-    Number.isSafeInteger(workspace.standing.version) && workspace.standing.version > 0;
+
   const expires = new Intl.DateTimeFormat("ar", { dateStyle: "medium", timeStyle: "short" })
     .format(new Date(workspace.session.sessionExpiresAt));
 
@@ -26,11 +24,7 @@ export default function CaptainAccountRoute() {
           <Text accessibilityRole="header" style={{ color: theme.color, fontSize: 28, fontWeight: "700" }}>حسابي</Text>
           <View style={{ gap: 10, padding: 16, borderRadius: 14, borderWidth: 1,
             backgroundColor: theme.surface, borderColor: theme.borderColor }}>
-            {approved ? (
-              <Text style={{ color: theme.successText, fontWeight: "700" }}>حساب الكابتن معتمد</Text>
-            ) : (
-              <Text accessibilityRole="alert" style={{ color: theme.warningText }}>تعذّر التحقق من اعتماد الكابتن.</Text>
-            )}
+            <Text style={{ color: theme.successText, fontWeight: "700" }}>حساب الكابتن معتمد</Text>
             <Text style={{ color: theme.colorSecondary }}>تنتهي الجلسة الحالية في {expires}</Text>
           </View>
           <AppearancePreferences />
