@@ -186,3 +186,45 @@ test("the earliest admitted expiry retires a stalled dependency without releasin
   assert.equal(await successor,null);
   assert.deepEqual(f.writes,[]);
 });
+
+test("a callback returning early never releases a durable journal transition", async () => {
+  const f = fixture(), entered = Promise.withResolvers(), release = Promise.withResolvers();
+  const write = f.port.write;
+  f.port.write = async (...args) => { entered.resolve(); await release.promise; await write(...args); };
+  let transition;
+  const first = journal(f.port, live(), async j => {
+    transition = j.replace("pending");
+    void transition.catch(() => undefined);
+    await entered.promise;
+  });
+  const result = first.then(() => "accepted", () => "rejected");
+  await entered.promise;
+  const successor = journal(f.port, live(), async j => j.original);
+  try {
+    assert.equal(await Promise.race([successor, new Promise(resolve => setImmediate(() => resolve("locked")))]), "locked");
+    assert.equal(await Promise.race([result, new Promise(resolve => setImmediate(() => resolve("held")))]), "held");
+  } finally {
+    release.resolve();
+    await result;
+    await transition.catch(() => undefined);
+    await successor;
+  }
+  assert.equal(await result, "rejected");
+  assert.equal(await successor, "pending");
+});
+
+test("overlapping transitions poison a visit without releasing its durable writer", async () => {
+  const f = fixture(), entered = Promise.withResolvers(), release = Promise.withResolvers();
+  const write = f.port.write;
+  f.port.write = async (...args) => { entered.resolve(); await release.promise; await write(...args); };
+  await journal(f.port, live(), async j => {
+    const pending = j.replace("first");
+    const rejected = assert.rejects(pending, /STORAGE_UNVERIFIED/);
+    await entered.promise;
+    try { await assert.rejects(j.replace("second"), /STORAGE_UNVERIFIED/); }
+    finally { release.resolve(); }
+    await rejected;
+    await assert.rejects(j.replace("third"), /STORAGE_UNVERIFIED/);
+  });
+  assert.deepEqual(f.writes, ["first"]);
+});

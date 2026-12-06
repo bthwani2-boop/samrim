@@ -36,9 +36,10 @@ type RecoveryJournal = Readonly<{
   replace: (next: string | null) => Promise<void>;
 }>;
 
-/** One storage protocol for all recovery namespaces. Only the native lock
- * owns exclusion; a local record never proves a business outcome. A failed
- * transition poisons this visit, even if the storage effect is unknown.
+/** The single Customer journal generation protocol. A lock owns the actual
+ * storage transition, not merely the caller's lifetime. A rejected, overlapping
+ * or retired transition cannot authorize another write in the same visit.
+ * The application journal is recovery evidence, never a business writer.
  */
 export async function withRecoveryJournal<T>(
   port: MutationRecoveryPort, key: string, signal: AbortSignal, check: () => void,
@@ -51,33 +52,54 @@ export async function withRecoveryJournal<T>(
     let current = await port.read(key);
     check();
     let active = true;
-    let transitioning = false;
+    let poisoned = false;
+    let pending: Promise<void> | null = null;
+
+    function admit() {
+      if (!active || poisoned) throw invalid();
+      check();
+    }
+
     const journal: RecoveryJournal = Object.freeze({
       original: current,
-      async replace(next: string | null) {
-        check();
-        if (!active || transitioning) throw invalid();
-        transitioning = true;
-        try {
-          if (await port.read(key) !== current) throw invalid();
-          check();
-          if (next === null) await port.remove(key);
-          else await port.write(key, next);
-          check();
-          if (await port.read(key) !== next) throw invalid();
-          check();
-          current = next;
-        } catch (error) {
-          active = false;
-          throw error;
-        } finally { transitioning = false; }
+      replace(next: string | null): Promise<void> {
+        if (!active || poisoned || pending !== null) {
+          poisoned = true;
+          return Promise.reject(invalid());
+        }
+        const work = (async () => {
+          try {
+            admit();
+            if (await port.read(key) !== current) throw invalid();
+            admit();
+            if (next === null) await port.remove(key);
+            else await port.write(key, next);
+            admit();
+            if (await port.read(key) !== next) throw invalid();
+            admit();
+            current = next;
+          } catch (error) {
+            poisoned = true;
+            throw error;
+          }
+        })();
+        const tracked = work.finally(() => { pending = null; });
+        pending = tracked;
+        void tracked.catch(() => undefined);
+        return tracked;
       },
     });
     try {
       const result = await action(journal);
+      if (pending !== null) throw invalid();
       check();
       return result;
-    } finally { active = false; }
+    } finally {
+      active = false;
+      // Retiring a visit must not release exclusion ahead of an actual
+      // storage effect, even when its caller neglected to await it.
+      if (pending !== null) await (pending as Promise<void>).catch(() => undefined);
+    }
   });
 }
 
