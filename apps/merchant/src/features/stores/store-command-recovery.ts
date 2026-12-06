@@ -19,7 +19,7 @@ export type AvailabilityRecovery = Opened<"availability">;
 type ProfileDraft = Omit<MerchantStoreProfileChange, "operationId">;
 type AvailabilityDraft = Omit<StoreOperationalChange, "operationId"> & { pausedUntil: string | null };
 
-function failure(kind: Kind, reason: "INVALID" | "CHANGED" | "MISMATCH"): never {
+function failure(kind: Kind, reason: "INVALID" | "CHANGED" | "MISMATCH" | "UNCONFIRMED"): never {
   throw Error(kind.toUpperCase() + "_RECOVERY_" + reason);
 }
 
@@ -65,21 +65,39 @@ async function open<K extends Kind>(port: StoreRecoveryPort, kind: K, actorId: s
   return port.lock(key, async () => Object.freeze({ key, record: parse(kind, await port.read(key)) }));
 }
 
+
 type Prepared<K extends Kind, Command> = Readonly<{
   command: Command;
   fingerprintInput: string;
   record: (attempt: RegistrationAttempt) => Records[K];
 }>;
 
-// One locked claim protocol. The caller retains the lock through its
-// domain-specific completion when required; profile claims and settles
-// separately so a publication rejection can preserve its generation.
+// A storage acknowledgement alone is not a durable generation. Compare
+// the exact bytes under the existing native lock before replacing them,
+// then read back the exact successor before allowing dispatch or settlement.
+// A lost acknowledgement or contradictory readback is never retried here.
+async function confirmCurrent(port: StoreRecoveryPort, kind: Kind, key: string, expected: string | null) {
+  if (await port.read(key) !== expected) return failure(kind, "CHANGED");
+}
+
+async function replaceGeneration(port: StoreRecoveryPort, kind: Kind, key: string,
+  expected: string | null, next: string, signal?: AbortSignal) {
+  await confirmCurrent(port, kind, key, expected);
+  signal?.throwIfAborted();
+  await port.write(key, next);
+  if (await port.read(key) !== next) return failure(kind, "UNCONFIRMED");
+}
+
+// Both profile and availability use one claim and transition protocol.
+// Retain the original durable version and operationId on retries; a claim
+// that cannot be confirmed is never handed to the owner transport.
 async function claim<K extends Kind, Command extends { operationId: string }>(
   port: StoreRecoveryPort, kind: K, opened: Opened<K>, signal: AbortSignal,
   prepare: (pending: Records[K] | null, operationId: string) => Prepared<K, Command>,
 ) {
   signal.throwIfAborted();
-  const current = parse(kind, await port.read(opened.key));
+  const raw = await port.read(opened.key);
+  const current = parse(kind, raw);
   signal.throwIfAborted();
   if (!same(kind, current, opened.record)) return failure(kind, "CHANGED");
   const pending = current && !current.attempt.settled ? current : null;
@@ -87,26 +105,32 @@ async function claim<K extends Kind, Command extends { operationId: string }>(
   const fingerprint = await digest(port, kind, prepared.fingerprintInput);
   signal.throwIfAborted();
   if (pending && pending.attempt.fingerprint !== fingerprint) return failure(kind, "MISMATCH");
-  let record = pending;
-  if (!record) {
-    const raw = JSON.stringify(prepared.record({ operationId: prepared.command.operationId, fingerprint }));
-    record = parse(kind, raw);
-    if (!record) return failure(kind, "INVALID");
-    await port.write(opened.key, raw);
+  let record: Records[K];
+  if (pending) {
+    await confirmCurrent(port, kind, opened.key, raw);
+    record = pending;
+  } else {
+    const next = JSON.stringify(prepared.record({ operationId: prepared.command.operationId, fingerprint }));
+    const admitted = parse(kind, next);
+    if (!admitted) return failure(kind, "INVALID");
+    await replaceGeneration(port, kind, opened.key, raw, next, signal);
+    record = admitted;
   }
   signal.throwIfAborted();
   return { command: prepared.command, recovery: Object.freeze({ key: opened.key, record }), retry: pending !== null };
 }
 
-// Only a terminal outcome may settle the generation that was claimed.
-// Retain the settled marker to reject stale forms; never erase a successor.
+// Only a terminal owner outcome may settle the exact claimed generation.
+// Keep the existing marker format and reject stale forms without erasing
+// or replacing any successor. Completion requires storage readback.
 async function settle<K extends Kind>(port: StoreRecoveryPort, kind: K, claimed: Opened<K>) {
-  const current = parse(kind, await port.read(claimed.key));
+  const raw = await port.read(claimed.key);
+  const current = parse(kind, raw);
   if (!current || !claimed.record) return failure(kind, "CHANGED");
   const settled: Records[K] = { ...claimed.record, attempt: { ...claimed.record.attempt, settled: true } };
   if (same(kind, current, settled)) return;
   if (!same(kind, current, claimed.record)) return failure(kind, "CHANGED");
-  await port.write(claimed.key, JSON.stringify(settled));
+  await replaceGeneration(port, kind, claimed.key, raw, JSON.stringify(settled));
 }
 
 export function openProfileRecovery(port: StoreRecoveryPort, scope: { actorId: string; storeId: string }): Promise<ProfileRecovery> {

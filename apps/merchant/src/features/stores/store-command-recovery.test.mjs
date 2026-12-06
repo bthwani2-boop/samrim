@@ -149,3 +149,96 @@ test("shared recovery rejects non-string digests for both operations without coe
   await assert.rejects(openAvailabilityRecovery(port, scope.actorId, scope.storeId), /AVAILABILITY_RECOVERY_INVALID/);
   assert.deepEqual({ coercions, reads, writes }, { coercions: 0, reads: 0, writes: 0 });
 });
+
+const availabilityDraft = { expectedVersion: 3, weekly: [{ weekday: 0, opens: 480, closes: 1020 }],
+  preparationMinutes: 15, pausedUntil: null, reason: "Original schedule" };
+
+const operations = [
+  {
+    name: "profile",
+    open: port => openProfileRecovery(port, scope),
+    claim: (port, opened) => claimProfileChange(port, opened, draft, signal()),
+  },
+  {
+    name: "availability",
+    open: port => openAvailabilityRecovery(port, scope.actorId, scope.storeId),
+    claim: (port, opened, send) => executeAvailabilityChange(port, opened, availabilityDraft, signal(), send),
+  },
+];
+
+for (const operation of operations) {
+  test(operation.name + ": a silently lost or altered durable claim cannot authorize dispatch", async () => {
+    for (const mode of ["lost", "altered"]) {
+      const { port, storage } = fixture();
+      const opened = await operation.open(port);
+      let sends = 0;
+      port.write = async (key, raw) => {
+        if (mode === "altered") storage.set(key, raw.replace(/"expectedVersion":3/, '"expectedVersion":4'));
+      };
+      await assert.rejects(operation.claim(port, opened, async () => { sends++; }), /RECOVERY_UNCONFIRMED/);
+      assert.equal(sends, 0);
+    }
+  });
+
+  test(operation.name + ": changed bytes while preparing a claim cannot be overwritten", async () => {
+    const { port, storage } = fixture();
+    const opened = await operation.open(port);
+    const digest = port.digest;
+    const changed = '{"foreign":"generation"}';
+    port.digest = async value => { storage.set(opened.key, changed); return digest(value); };
+    let sends = 0;
+    await assert.rejects(operation.claim(port, opened, async () => { sends++; }), /RECOVERY_CHANGED/);
+    assert.equal(storage.get(opened.key), changed);
+    assert.equal(sends, 0);
+  });
+
+  test(operation.name + ": lost write acknowledgement retains the original identity for a later retry", async () => {
+    const { port, storage } = fixture();
+    const opened = await operation.open(port);
+    const write = port.write;
+    let sends = 0;
+    port.write = async (key, raw) => { await write(key, raw); throw Error("Lost storage acknowledgement"); };
+    await assert.rejects(operation.claim(port, opened, async () => { sends++; }), /Lost storage acknowledgement/);
+    assert.equal(sends, 0);
+    const original = JSON.parse(storage.get(opened.key)).attempt.operationId;
+    port.write = write;
+    const retry = await operation.claim(port, await operation.open(port), async command => {
+      sends++;
+      assert.equal(command.operationId, original);
+    });
+    if (operation.name === "profile") assert.equal(retry.command.operationId, original);
+    else assert.equal(sends, 1);
+  });
+}
+
+test("profile settlement must read back its terminal marker before acknowledging completion", async () => {
+  const { port, storage } = fixture();
+  const opened = await openProfileRecovery(port, scope);
+  const claimed = await claimProfileChange(port, opened, draft, signal());
+  const original = storage.get(opened.key);
+  const write = port.write;
+  port.write = async () => {};
+  await assert.rejects(settleProfileChange(port, claimed.recovery), /PROFILE_RECOVERY_UNCONFIRMED/);
+  assert.equal(storage.get(opened.key), original);
+  port.write = write;
+  await settleProfileChange(port, claimed.recovery);
+  assert.equal((await openProfileRecovery(port, scope)).record.attempt.settled, true);
+});
+
+test("availability settlement failure retains the original command and never reports saved", async () => {
+  const { port, storage } = fixture();
+  const opened = await openAvailabilityRecovery(port, scope.actorId, scope.storeId);
+  const write = port.write;
+  const sent = [];
+  port.write = async (key, raw) => {
+    if (!JSON.parse(raw).attempt.settled) await write(key, raw);
+  };
+  await assert.rejects(executeAvailabilityChange(port, opened, availabilityDraft, signal(), async command => {
+    sent.push(command);
+  }), /AVAILABILITY_RECOVERY_UNCONFIRMED/);
+  assert.equal(JSON.parse(storage.get(opened.key)).attempt.settled, undefined);
+  port.write = write;
+  assert.equal(await executeAvailabilityChange(port, await openAvailabilityRecovery(port, scope.actorId, scope.storeId),
+    availabilityDraft, signal(), async command => { sent.push(command); }), "saved");
+  assert.deepEqual(sent[1], sent[0]);
+});
