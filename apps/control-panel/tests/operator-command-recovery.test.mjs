@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { categoryCommands, verticalCommands } from "../src/features/catalog/catalog-command.ts";
+import { storePauseRecovery } from "../src/features/operations/store-pause-recovery.ts";
 import { cityPolicyRecovery } from "../src/features/policies/city-policy-command.ts";
 import { deliveryPolicyRecovery } from "../src/features/policies/delivery-policy-command.ts";
 import { fulfillmentPolicyRecovery } from "../src/features/policies/fulfillment-policy-command.ts";
@@ -18,6 +19,7 @@ const cases = [
   ["operational policy", cityPolicyRecovery(actor), { cityId: city, change: { ...base, maxPauseSeconds: 600, maxPreparationMinutes: 20 } }],
   ["fulfillment policy", fulfillmentPolicyRecovery(city, relation, actor), { ...base, allowedModes: ["CUSTOMER_PICKUP"] }],
   ["registration policy", registrationPolicyRecovery(actor), { cityId: city, relation, change: { ...base, enabled: true, termsVersion: "terms-v1", termsText: "Merchant consent" } }],
+  ["store pause", storePauseRecovery(actor, "store-a"), { ...base, weekly: [{weekday: 1, opens: 540, closes: 720}], pausedUntil: null, preparationMinutes: 15 }],
 ];
 
 for (const [name, commands, input] of cases) {
@@ -90,6 +92,7 @@ const originalKeys = [
   "bthwani:city-operational-policy:pending:operator-a",
   'bthwani:city-fulfillment-policy:pending:["operator-a","sanaa","DIRECT"]',
   "bthwani:store-registration-policy:pending:operator-a",
+  'bthwani:store-pause:pending:["operator-a","store-a"]',
 ];
 
 for (const [index, [name, commands, original]] of cases.entries()) {

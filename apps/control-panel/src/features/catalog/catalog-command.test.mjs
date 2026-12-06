@@ -146,3 +146,16 @@ test("catalog recovery keeps pending command on unknown, ambiguous and interrupt
   assert.equal(cancelled, 1);
   assert.deepEqual(commands.read(s), attempt);
 });
+
+test("a refusal beyond the catalog operation cutoff never settles the original command", async t => {
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  const commands = categoryCommands(bound, vertical), saved = storage();
+  commands.retain(saved, attempt);
+  mockDsh(t, bound, async () => {
+    now = 10000;
+    return Response.json({code:"CATALOG_CATEGORY_CONFLICT"},{status:409,headers:{"Cache-Control":"no-store"}});
+  });
+  assert.deepEqual(await commands.reconcile(attempt, new AbortController().signal), {status:"unknown"});
+  assert.deepEqual(commands.read(saved), attempt);
+});

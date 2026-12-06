@@ -28,16 +28,16 @@ function catalogCommands<C, R>(actor: string, key: string, prepare: (id: string,
   const recovery = createPendingCommandRecovery(key, attemptFrom);
 
   async function reconcile(input: Attempt<C>, signal: AbortSignal): Promise<Outcome<R>> {
+    const expiresAt = performance.now() + 10_000;
+    const lifetime = AbortSignal.any([signal, AbortSignal.timeout(10_000)]);
+    const current = () => !lifetime.aborted && performance.now() < expiresAt;
     try {
       const attempt = attemptFrom(input);
-      const expiresAt = performance.now() + 10_000;
-      const lifetime = AbortSignal.any([signal, AbortSignal.timeout(10_000)]);
-      const current = () => !lifetime.aborted && performance.now() < expiresAt;
       if (!current()) return { status: "unknown" };
       const result = await execute(attempt.id, attempt.change, lifetime);
       if (current()) return { status: "confirmed", receipt: result.value };
     } catch (error) {
-      if (!signal.aborted && (error instanceof DshPublicError || error instanceof IdentityClientError)) {
+      if (current() && (error instanceof DshPublicError || error instanceof IdentityClientError)) {
         if ((error.status === 400 && ["INVALID_REQUEST","INVALID_OPERATIONAL_CHANGE"].includes(error.code)) || (missingCode !== undefined && error.status === 404 && error.code === missingCode)) return { status: "rejected" };
         if ((error.status === 401 && ["UNAUTHENTICATED","UNAUTHORIZED"].includes(error.code)) || (error.status === 403 && ["FORBIDDEN","STORE_OPERATION_FORBIDDEN"].includes(error.code))) return { status: "denied" };
         if (error.status === 409 && [conflictCode, "IDEMPOTENCY_KEY_REUSED"].includes(error.code)) return { status: "conflict" };

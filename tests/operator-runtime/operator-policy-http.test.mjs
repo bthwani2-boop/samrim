@@ -222,7 +222,7 @@ test("Operator Store pause and resume are owner-versioned and reconcile the orig
   await withOperatorBrowser(async ui=>{
     const path="/v1/stores/store-a/availability", route="/operations/store-availability?storeId=store-a";
     let availability={storeId:"store-a",timezone:"Asia/Aden",weekly:[{weekday:1,opens:540,closes:720}],preparationMinutes:15,version:1,actingActorId:actor.actorId,reason:"Synthetic initial availability"};
-    let lose=false,wrongActor=false,deny=false;
+    let lose=false,wrongActor=false,deny=false,rejectReplay=false;
     const effects=new Map();
     const writes=()=>ui.events.filter(e=>e.owner==="dsh"&&e.method==="PATCH");
     ui.onDsh(async(req,send)=>{
@@ -240,6 +240,7 @@ test("Operator Store pause and resume are owner-versioned and reconcile the orig
       let previous=effects.get(command.operationId);
       if(previous){
         assert.deepEqual(command,previous.command);
+        if (rejectReplay) { await send({code:"STORE_AVAILABILITY_VERSION_CONFLICT"},409); return true; }
         await send({availability:previous.value,replay:true});return true;
       }
       assert.equal(command.expectedVersion,availability.version);
@@ -267,10 +268,17 @@ test("Operator Store pause and resume are owner-versioned and reconcile the orig
     lose=true;await save.click();
     await eventually(()=>availability.version===2,"pause did not dispatch");
     await eventually(async()=>await minutes.isDisabled()&&!(await save.isDisabled()),"lost receipt did not lock the draft");
-    await save.click();
-    await eventually(async()=>await minutes.count()===0&&await reason.isVisible(),"pause readback not reflected");
-    assert.equal(writes().length,2);
+    await page.reload({waitUntil:"domcontentloaded"});
+    await form.waitFor();
+    await eventually(async()=>await reason.isDisabled()&&!(await save.isDisabled()),"reload did not restore the original pause");
+    rejectReplay=true; await save.click();
+    await eventually(()=>writes().length===2,"reconciliation refusal not dispatched");
+    await eventually(async()=>await reason.isDisabled()&&!(await save.isDisabled()),"refusal discarded the uncertain pause");
+    rejectReplay=false; await save.click();
+    await eventually(async()=>await minutes.count()===0&&await reason.isVisible()&&!(await reason.isDisabled()),"pause readback not reflected");
+    assert.equal(writes().length,3);
     assert.deepEqual(writes()[0].body,writes()[1].body);
+    assert.deepEqual(writes()[0].body,writes()[2].body);
     assert.equal(effects.size,1);
     await reason.fill("Synthetic resume");wrongActor=true;await save.click();
     await eventually(()=>availability.version===3,"resume not recorded");
@@ -278,13 +286,13 @@ test("Operator Store pause and resume are owner-versioned and reconcile the orig
     wrongActor=false;await save.click();
     await eventually(async()=>await minutes.isVisible(),"resume readback missing");
     assert.equal(availability.pausedUntil,undefined);
-    assert.deepEqual(writes()[2].body,writes()[3].body);
+    assert.deepEqual(writes()[3].body,writes()[4].body);
     assert.equal(effects.size,2);
     await page.close();page=await ui.page();
     deny=true;await navigate(page,route);
     await page.locator("main [role=alert]").waitFor();
     assert.equal(await page.locator('section[aria-labelledby="store-pause-heading"] form').count(),0);
-    assert.equal(writes().length,4);
+    assert.equal(writes().length,5);
     await page.close();
   });
 });
