@@ -4,7 +4,7 @@ import { establishPersistentIdentitySession, readPersistentIdentityRole, revokeP
 import { issueCustomerPhoneChallenge, verifyCustomerPhoneChallenge } from "./phone-challenge.ts";
 import { verifyMerchantAdmission } from "./role-admission.ts";
 import { confirmIdentityRevocation, isIdentitySessionDenied, readVerifiedIdentitySession, revokeVerifiedIdentitySession } from "./sessions.ts";
-import { exactKeys, IdentityClientError, sessionExpiryMilliseconds as identitySessionExpiryMilliseconds, isIdentityActorId, isIdentityCredential } from "./transport.ts";
+import { createIdentityExpiryClock, exactKeys, IdentityClientError, sessionExpiryMilliseconds as identitySessionExpiryMilliseconds, isIdentityActorId, isIdentityCredential } from "./transport.ts";
 import type { VerifiedIdentitySession } from "./types.ts";
 
 export type NativeIdentityStore = Readonly<{
@@ -44,6 +44,7 @@ export function createNativeIdentitySession(store: NativeIdentityStore, rawOrigi
   const bindingKey = accessKey + ".binding.v1";
   const changed = () => new IdentityClientError(409, role === "customer" ? "CUSTOMER_CONTEXT_CHANGED" : "MERCHANT_CONTEXT_CHANGED");
   const unverified = () => role === "customer" ? unavailable() : new IdentityClientError(409, "SESSION_BINDING_UNVERIFIED");
+  const expiryNow = createIdentityExpiryClock();
   let tail: Promise<void> = Promise.resolve();
   function serial<T>(operation: () => Promise<T>): Promise<T> {
     const result = tail.then(operation);
@@ -92,6 +93,8 @@ export function createNativeIdentitySession(store: NativeIdentityStore, rawOrigi
     await removeConfirmed(pendingKey);
   }
   type Snapshot = Awaited<ReturnType<typeof snapshot>>;
+  // A receipt is a local capability for precisely the installed credential pair, not a reusable actor assertion.
+  const admitted = new WeakMap<Current, Snapshot>();
   function sameSnapshot(before: Snapshot, after: Snapshot) {
     return before.pending === after.pending && before.access === after.access &&
       before.refresh === after.refresh && before.binding?.actorId === after.binding?.actorId &&
@@ -180,10 +183,12 @@ export function createNativeIdentitySession(store: NativeIdentityStore, rawOrigi
       signal.throwIfAborted();
       const final = await requireSnapshot(expected, signal);
       const expiresAt = identitySessionExpiryMilliseconds(result.session.sessionExpiresAt);
-      if (expiresAt === null || expiresAt <= Date.now() ||
+      if (expiresAt === null || expiresAt <= expiryNow() ||
         result.session.role !== role || result.session.actorId !== actor ||
         final.pending || final.access !== result.bearer || final.binding?.actorId !== actor) throw stale();
-      return result;
+      const receipt = Object.freeze({ session: Object.freeze({ ...result.session }), bearer: result.bearer });
+      admitted.set(receipt, final);
+      return receipt;
     } catch (cause) {
       if (!isIdentitySessionDenied(cause) || signal.aborted) throw cause;
       await requireSnapshot(expected, signal);
@@ -238,7 +243,8 @@ export function createNativeIdentitySession(store: NativeIdentityStore, rawOrigi
         await store.put(accessKey, bearer);
         await store.put(refreshKey, refresh);
         signal.throwIfAborted();
-        if (Date.parse(verified.sessionExpiresAt) <= Date.now()) throw role === "merchant" ? unknown() : stale();
+        const expiry = identitySessionExpiryMilliseconds(verified.sessionExpiresAt);
+        if (expiry === null || expiry <= expiryNow()) throw role === "merchant" ? unknown() : stale();
         await release(bearer, refresh, verified.actorId, "issuing");
         signal.throwIfAborted();
         return verified;
@@ -290,22 +296,31 @@ export function createNativeIdentitySession(store: NativeIdentityStore, rawOrigi
     });
   }
 
-  async function confirmCurrent(before: Current, signal: AbortSignal): Promise<number> {
+  // Settlement is observation only: a completed peer request cannot rotate,
+  // recover or retire a family, including a successor for the same actor.
+  async function confirmCurrent(before: Current, signal: AbortSignal): Promise<number | null> {
     return serial(async () => {
       signal.throwIfAborted();
       const saved = await snapshot();
+      const original = admitted.get(before);
+      if (!original) throw stale();
       const actor = before.session.actorId;
+      if (saved.binding?.actorId !== actor || (!saved.access && !saved.refresh)) return null;
       const initialExpiry = identitySessionExpiryMilliseconds(before.session.sessionExpiresAt);
-      if (initialExpiry === null || initialExpiry <= Date.now() || saved.pending ||
-        saved.access !== before.bearer || saved.binding?.actorId !== actor) throw stale();
-      const verified = await readVerifiedIdentitySession(owner(), before.bearer, signal);
+      if (initialExpiry === null || initialExpiry <= expiryNow() || !sameSnapshot(original, saved)) throw stale();
+      let verified: VerifiedIdentitySession;
+      try {
+        verified = await readVerifiedIdentitySession(owner(), before.bearer, signal);
+      } catch (error) {
+        if (!isIdentitySessionDenied(error)) throw error;
+        await requireSnapshot(original, signal);
+        return null;
+      }
       const latestExpiry = identitySessionExpiryMilliseconds(verified.sessionExpiresAt);
       if (verified.role !== role || verified.actorId !== actor || latestExpiry === null) throw stale();
-      const installed = await snapshot();
-      if (!sameSnapshot(saved, installed)) throw stale();
-      signal.throwIfAborted();
+      await requireSnapshot(original, signal);
       const expiresAt = Math.min(initialExpiry, latestExpiry);
-      if (expiresAt <= Date.now()) throw stale();
+      if (expiresAt <= expiryNow()) throw stale();
       return expiresAt;
     });
   }

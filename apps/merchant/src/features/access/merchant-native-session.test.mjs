@@ -480,6 +480,23 @@ test("Merchant native rechecks authority on rejected reads and writes", async t 
     readMerchantDSHStanding(origin, bearer, signal()), actor), { code: "OWNER_RESPONSE_STALE" });
 });
 
+test("Merchant settlement refuses a replacement credential pair under the same actor", async t => {
+  const f = await fixture(t);
+  const saved = storage();
+  const native = createMerchantNativeSession(saved, f.origin, f.dsh);
+  await native.verify(ticket, "123456", signal());
+  const writes = f.calls.filter(c => c.method !== "GET").length;
+  const replacement = Buffer.alloc(32, 77).toString("base64url");
+  await assert.rejects(native.withSession(signal(), async () => {
+    saved.values.set(key + ".refresh.v1", replacement);
+    return { actorId: actor };
+  }, actor, true), { code: "OPERATION_RESULT_UNKNOWN" });
+  assert.equal(f.calls.filter(c => c.method !== "GET").length, writes);
+  assert.equal(saved.values.get(key + ".refresh.v1"), replacement);
+  assert.equal(saved.values.get(key), access);
+  assert.equal(f.family(), refresh);
+});
+
 test("Merchant native cannot begin credential issuance, rotation or logout without durable quarantine", async t => {
   const f = await fixture(t);
   const saved = storage();

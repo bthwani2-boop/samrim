@@ -324,7 +324,7 @@ test("native disabled, incomplete and foreign storage snapshots never dispatch",
   assert.equal(f.calls.length,0);
 });
 
-test("native verified read returns an exact current result and withholds it after rotation", async t => {
+test("native verified read returns an exact current result; renewal remains independent of settlement", async t => {
   const f = await fixture(t);
   const local = storage();
   const native = createCustomerNativeSession(local.store,f.origin);
@@ -337,12 +337,60 @@ test("native verified read returns an exact current result and withholds it afte
   assert.deepEqual(result.value,{actorId:actor});
   assert.ok(result.expiresAt > Date.now());
   const rotated = await native.withRead(signal(), async () => {f.short();return {actorId:actor};},actor);
-  assert.deepEqual(rotated,{kind:"unavailable"});
+  assert.equal(rotated.kind,"ready");
+  assert.equal(local.values.get(accessKey),access);
+  await native.read(signal());
   assert.equal(local.values.get(accessKey),nextAccess);
   f.retire();
   assert.equal((await native.read(signal())).session,null);
   assert.equal(local.values.size,0);
   await native.signOut(signal(), actor);
+});
+
+test("late native peer settlement never renews or retires a credential family", async t => {
+  const f = await fixture(t);
+  const local = storage();
+  const native = createCustomerNativeSession(local.store, f.origin);
+  await native.verify(ticket, "123456", signal());
+  const writes = () => f.calls.filter(c => c.method !== "GET").length;
+  const before = writes();
+  const original = [...local.values];
+  const observed = await native.withRead(signal(), async () => {
+    f.short();
+    return { actorId: actor };
+  }, actor);
+  assert.equal(observed.kind, "ready");
+  assert.equal(writes(), before);
+  assert.deepEqual([...local.values], original);
+  assert.equal(f.family(), refresh);
+  await native.read(signal());
+  assert.equal(f.family(), nextRefresh);
+});
+
+test("Customer late settlement rejects replacement credential pairs and elapsed expiry without side effects", async t => {
+  for (const scenario of ["replacement", "elapsed"]) {
+    await t.test(scenario, async st => {
+      const f = await fixture(st);
+      const local = storage();
+      const wallStart = Date.now();
+      let wall = wallStart, mono = 0;
+      st.mock.method(Date, "now", () => wall);
+      st.mock.method(performance, "now", () => mono);
+      const native = createCustomerNativeSession(local.store, f.origin);
+      await native.verify(ticket, "123456", signal());
+      const writes = f.calls.filter(c => c.method !== "GET").length;
+      const result = await native.withRead(signal(), async () => {
+        if (scenario === "replacement") local.values.set(refreshKey, nextRefresh);
+        else { mono = 601_000; wall = wallStart - 1000; }
+        return { actorId: actor };
+      }, actor);
+      assert.deepEqual(result, { kind: "unavailable" });
+      assert.equal(f.calls.filter(c => c.method !== "GET").length, writes);
+      assert.equal(local.values.get(refreshKey), scenario === "replacement" ? nextRefresh : refresh);
+      assert.equal(local.values.get(accessKey), access);
+      assert.equal(f.family(), refresh);
+    });
+  }
 });
 
 test("native refresh must acknowledge its marker before any rotation and preserve the exact family", async t => {
@@ -443,6 +491,8 @@ test("native owner failure is retained only after current Identity readback", as
     f.retire();
     throw failure;
   }, actor), { kind: "signed-out" });
+  assert.ok(local.values.has(accessKey));
+  assert.equal((await native.read(signal())).session, null);
   assert.equal(local.values.size, 0);
 });
 

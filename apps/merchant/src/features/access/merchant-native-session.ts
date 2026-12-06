@@ -1,5 +1,5 @@
 import { DshPublicError, isIsolatedDshOrigin } from "@bthwani/dsh";
-import { createNativeIdentitySession, IdentityClientError, identitySessionExpiryMilliseconds, isIdentityActorId, isolatedIdentityStorageOrigin, type NativeIdentityStore } from "@bthwani/identity";
+import { createNativeIdentitySession, IdentityClientError, isIdentityActorId, isolatedIdentityStorageOrigin, type NativeIdentityStore } from "@bthwani/identity";
 
 export function createMerchantNativeSession(store: NativeIdentityStore, rawOrigin: string | undefined, rawDsh: string | undefined) {
   const identity = isolatedIdentityStorageOrigin(rawOrigin, "http");
@@ -15,9 +15,7 @@ export function createMerchantNativeSession(store: NativeIdentityStore, rawOrigi
     const before = await native.current(signal);
     if (!before) throw new IdentityClientError(401, "UNAUTHORIZED");
     if (before.session.actorId !== actorId) throw new DshPublicError(403, "MERCHANT_CONTEXT_CHANGED");
-    const initialExpiry = identitySessionExpiryMilliseconds(before.session.sessionExpiresAt);
     signal.throwIfAborted();
-    if (initialExpiry === null || initialExpiry <= Date.now()) throw stale();
 
     // Both success and refusal belong to the authority that started this
     // operation. Only the owner may verify it; a later receipt cannot extend it.
@@ -30,7 +28,7 @@ export function createMerchantNativeSession(store: NativeIdentityStore, rawOrigi
     try {
       const expiresAt = await native.confirmCurrent(before, signal);
       signal.throwIfAborted();
-      if (expiresAt <= Date.now()) throw stale();
+      if (expiresAt === null) throw stale();
     } catch {
       throw new DshPublicError(0, writing ? "OPERATION_RESULT_UNKNOWN" : "OWNER_RESPONSE_STALE");
     }
