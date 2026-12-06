@@ -21,9 +21,6 @@ export interface EmployeeRecord {
 }
 
 export type EmployeeRegistration = Omit<EmployeeRecord, "id" | "endDate" | "version"> & { operationId: string };
-// These public type names remain supported by the existing Operator consumers.
-export type CompanyEmployee = EmployeeRecord;
-export type CompanyEmployeeRegistration = EmployeeRegistration;
 export interface CompanyEmployeeRegistrationAudit {
   employeeId: string;
   registeredByActorId: string;
@@ -84,6 +81,28 @@ function invalidQuery(): DshPublicError {
   return new DshPublicError(400, "EMPLOYEE_QUERY_INVALID");
 }
 
+function employeePageQuery(cursor?: string, endState?: EmployeeEndState): string {
+  if (!validPageSelector(cursor, endState)) throw invalidQuery();
+  const params = new URLSearchParams();
+  if (cursor !== undefined) params.set("cursor", cursor);
+  if (endState !== undefined) params.set("endState", endState);
+  return params.size ? "?"+params.toString() : "";
+}
+
+function validHistorySelector(beforeVersion: unknown): boolean {
+  return beforeVersion === undefined || (validVersion(beforeVersion) && beforeVersion >= 2);
+}
+
+function employeeHistoryQuery(beforeVersion?: number): string {
+  if (!validHistorySelector(beforeVersion)) throw invalidQuery();
+  return beforeVersion === undefined ? "" : "?beforeVersion="+beforeVersion;
+}
+
+function validRecordedAt(value: unknown): value is string {
+  return typeof value === "string" && utcTimestamp.test(value) && validDate(value.slice(0, 10)) &&
+    Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0, 19) === value.slice(0, 19);
+}
+
 function invalidReceipt(): DshPublicError {
   return new DshPublicError(502, "OWNER_RESPONSE_INVALID");
 }
@@ -126,9 +145,7 @@ export function parseEmployeeRegistrationAudit(input: unknown, id: string): Comp
   }
 
   const recordedAt = result.recordedAt;
-  if (typeof recordedAt !== "string" || !utcTimestamp.test(recordedAt) ||
-    !validDate(recordedAt.slice(0, 10)) || !Number.isFinite(Date.parse(recordedAt)) ||
-    new Date(recordedAt).toISOString().slice(0, 19) !== recordedAt.slice(0, 19)) {
+  if (!validRecordedAt(recordedAt)) {
     throw invalidReceipt();
   }
   return { employeeId: id, registeredByActorId: result.registeredByActorId, recordedAt };
@@ -144,18 +161,14 @@ function registrationSnapshot(input: unknown): EmployeeRegistration | undefined 
   return validEmploymentFields(fields) ? { operationId: value.operationId, ...fields } : undefined;
 }
 
-export function validEmployeeRegistration(input: unknown): input is CompanyEmployeeRegistration {
+export function validEmployeeRegistration(input: unknown): input is EmployeeRegistration {
   return registrationSnapshot(input) !== undefined;
 }
 
 async function listEmployees(
   owner: string, bearer: string, path: string, cursor?: string, signal?: AbortSignal, endState?: EmployeeEndState,
 ): Promise<EmployeePage> {
-  if (!validPageSelector(cursor, endState)) throw invalidQuery();
-  const params = new URLSearchParams();
-  if (cursor !== undefined) params.set("cursor", cursor);
-  if (endState !== undefined) params.set("endState", endState);
-  const query = params.size ? "?" + params.toString() : "";
+  const query = employeePageQuery(cursor, endState);
   const result = await privateOwnerRequest(owner, path + query, bearer, "GET", undefined, signal);
   return parseEmployeePage(result, cursor, endState);
 }
@@ -179,7 +192,7 @@ async function getEmployeeRegistrationAudit(
   return parseEmployeeRegistrationAudit(result, id);
 }
 
-function prepareRegistration(input: CompanyEmployeeRegistration): EmployeeRegistration {
+function prepareRegistration(input: EmployeeRegistration): EmployeeRegistration {
   const command = registrationSnapshot(input);
   if (!command) throw new DshPublicError(400, "EMPLOYEE_REGISTRATION_INVALID");
   return command;
@@ -189,7 +202,7 @@ function registrationReceipt(input: unknown): string {
   if (!result || !isCompanyEmployeeId(result.id)) throw new DshPublicError(502, "OPERATION_RESULT_UNKNOWN");
   return result.id;
 }
-async function registerEmployee(owner:string,bearer:string,path:string,input:CompanyEmployeeRegistration,signal?:AbortSignal):Promise<string>{
+async function registerEmployee(owner:string,bearer:string,path:string,input:EmployeeRegistration,signal?:AbortSignal):Promise<string>{
   return registrationReceipt(await privateOwnerRequest(owner,path,bearer,"POST",prepareRegistration(input),signal));
 }
 
@@ -204,7 +217,7 @@ export const getCompanyEmployee = (owner: string, bearer: string, id: string, si
   getEmployee(owner, bearer, dshOperations.getCompanyEmployee.path, id, signal);
 export const getCompanyEmployeeRegistrationAudit = (owner: string, bearer: string, id: string, signal?: AbortSignal) =>
   getEmployeeRegistrationAudit(owner, bearer, dshOperations.getCompanyEmployeeRegistrationAudit.path, id, signal);
-export const registerCompanyEmployee = (owner: string, bearer: string, input: CompanyEmployeeRegistration, signal?: AbortSignal) =>
+export const registerCompanyEmployee = (owner: string, bearer: string, input: EmployeeRegistration, signal?: AbortSignal) =>
   registerEmployee(owner, bearer, dshOperations.registerCompanyEmployee.path, input, signal);
 
 export async function listMerchantEmployees(owner: string, bearer: string, store: string, cursor?: string, signal?: AbortSignal, endState?: EmployeeEndState) {
@@ -216,7 +229,7 @@ export async function getMerchantEmployee(owner: string, bearer: string, store: 
 export async function getMerchantEmployeeRegistrationAudit(owner: string, bearer: string, store: string, id: string, signal?: AbortSignal) {
   return getEmployeeRegistrationAudit(owner, bearer, merchantEmployeePath(dshOperations.getMerchantEmployeeRegistrationAudit.path, store), id, signal);
 }
-export async function registerMerchantEmployee(owner: string, bearer: string, store: string, input: CompanyEmployeeRegistration, signal?: AbortSignal) {
+export async function registerMerchantEmployee(owner: string, bearer: string, store: string, input: EmployeeRegistration, signal?: AbortSignal) {
   return registerEmployee(owner, bearer, merchantEmployeePath(dshOperations.registerMerchantEmployee.path, store), input, signal);
 }
 
@@ -258,9 +271,7 @@ export function parseEmployeeProfileEvent(input: unknown, id: string): EmployeeP
   if (!event || !exactOwnerKeys(event, ["employeeId", "version", "changedByActorId", "recordedAt", "reason", "before", "after"]) ||
     !isCompanyEmployeeId(id) || event.employeeId !== id || !validVersion(event.version) || event.version < 2 ||
     !isIdentityActorId(event.changedByActorId) || !validText(event.reason, 240) ||
-    typeof event.recordedAt !== "string" || !utcTimestamp.test(event.recordedAt) ||
-    !validDate(event.recordedAt.slice(0, 10)) || !Number.isFinite(Date.parse(event.recordedAt)) ||
-    new Date(event.recordedAt).toISOString().slice(0, 19) !== event.recordedAt.slice(0, 19) ||
+    !validRecordedAt(event.recordedAt) ||
     !before || !after || sameProfile(before, after)) throw invalidReceipt();
   return { employeeId: id, version: event.version, changedByActorId: event.changedByActorId, recordedAt: event.recordedAt, reason: event.reason, before, after };
 }
@@ -269,7 +280,7 @@ export function parseEmployeeProfileHistory(input: unknown, id: string, beforeVe
   const page = ownerRecord(input);
   const rows = ownerList(page?.items, pageSize);
   if (!page || !exactOwnerKeys(page, ["items", "nextBeforeVersion"]) || !rows || !isCompanyEmployeeId(id) ||
-    (beforeVersion !== undefined && (!validVersion(beforeVersion) || beforeVersion < 2))) throw invalidReceipt();
+    !validHistorySelector(beforeVersion)) throw invalidReceipt();
   const items = rows.map(row => parseEmployeeProfileEvent(row, id));
   const last = items.at(-1);
   if (items.some((row, index) => {
@@ -283,8 +294,8 @@ export function parseEmployeeProfileHistory(input: unknown, id: string, beforeVe
   return { items, nextBeforeVersion: page.nextBeforeVersion as number | null };
 }
 
-// The same exact receipt admission serves the direct SDK and same-origin
-// Merchant browser projection. A historical event is not a new current row.
+// Native and browser owner contracts admit the same historical receipt.
+// A historical event is not a new current row.
 export function parseEmployeeProfileChangeReceipt(input: unknown, id: string, actor: string, change: EmployeeProfileChange): EmployeeProfileEvent {
   try {
     const expected = normalizeEmployeeProfileChange(change);
@@ -303,8 +314,7 @@ async function changeProfile(owner: string, bearer: string, path: string, id: st
 }
 
 async function listProfileChanges(owner: string, bearer: string, path: string, id: string, beforeVersion?: number, signal?: AbortSignal): Promise<EmployeeProfileHistory> {
-  if (beforeVersion !== undefined && (!validVersion(beforeVersion) || beforeVersion < 2)) throw invalidQuery();
-  const query = beforeVersion === undefined ? "" : "?beforeVersion=" + beforeVersion;
+  const query = employeeHistoryQuery(beforeVersion);
   const result = await privateOwnerRequest(owner, employeePath(path, id) + query, bearer, "GET", undefined, signal, [200], 256 * 1024);
   return parseEmployeeProfileHistory(result, id, beforeVersion);
 }
@@ -336,12 +346,9 @@ export function createBrowserEmployees(identityOrigin: string, origin: string, s
     store === undefined ? dshOperations[op].path : merchantEmployeePath(dshOperations[op].path, store);
   return {
     list(signal: AbortSignal, cursor?: string, endState?: EmployeeEndState) {
-      if (!validPageSelector(cursor,endState)) throw invalidQuery();
-      const q = new URLSearchParams();
-      if (cursor !== undefined) q.set("cursor",cursor);
-      if (endState !== undefined) q.set("endState",endState);
+      const query = employeePageQuery(cursor, endState);
       const id = operations.list;
-      return execute(signal,id,path(id)+(q.size?"?"+q:""),undefined,value=>parseEmployeePage(value,cursor,endState));
+      return execute(signal,id,path(id)+query,undefined,value=>parseEmployeePage(value,cursor,endState));
     },
     detail(employeeId:string,signal:AbortSignal) {
       const id=operations.detail;
@@ -351,7 +358,7 @@ export function createBrowserEmployees(identityOrigin: string, origin: string, s
       const id=operations.audit;
       return execute(signal,id,employeePath(path(id),employeeId),undefined,value=>parseEmployeeRegistrationAudit(value,employeeId));
     },
-    register(input:CompanyEmployeeRegistration,signal:AbortSignal) {
+    register(input:EmployeeRegistration,signal:AbortSignal) {
       const id=operations.register;
       return execute(signal,id,path(id),prepareRegistration(input),registrationReceipt);
     },
@@ -360,9 +367,9 @@ export function createBrowserEmployees(identityOrigin: string, origin: string, s
       return execute(signal,id,employeePath(path(id),employeeId),change,value=>parseEmployeeProfileChangeReceipt(value,employeeId,session.actorId,change));
     },
     history(employeeId:string,signal:AbortSignal,beforeVersion?:number) {
-      if(beforeVersion!==undefined&&(!validVersion(beforeVersion)||beforeVersion<2))throw invalidQuery();
+      const query = employeeHistoryQuery(beforeVersion);
       const id=operations.history;
-      return execute(signal,id,employeePath(path(id),employeeId)+(beforeVersion===undefined?"":"?beforeVersion="+beforeVersion),undefined,
+      return execute(signal,id,employeePath(path(id),employeeId)+query,undefined,
         value=>parseEmployeeProfileHistory(value,employeeId,beforeVersion),256*1024);
     },
   };

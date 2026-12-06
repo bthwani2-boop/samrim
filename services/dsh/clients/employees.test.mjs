@@ -578,11 +578,13 @@ for(const role of ["merchant","operator"]) test(role+" browser employee operatio
   const op=name=>role==="merchant"?name:name.replace("Merchant","Company");
   const rows=[
     [op("listMerchantEmployees"),"GET",path+"?endState=NO_END_DATE",undefined,{items:[record],nextCursor:null},()=>sdk.list(signal(),undefined,"NO_END_DATE")],
+    [op("listMerchantEmployees"),"GET",path+"?cursor="+id(0)+"&endState=NO_END_DATE",undefined,{items:[record],nextCursor:null},()=>sdk.list(signal(),id(0),"NO_END_DATE")],
     [op("getMerchantEmployee"),"GET",path+"/"+record.id,undefined,record,()=>sdk.detail(record.id,signal())],
     [op("getMerchantEmployeeRegistrationAudit"),"GET",path+"/"+record.id+"/registration-audit",undefined,audit,()=>sdk.audit(record.id,signal())],
     [op("registerMerchantEmployee"),"POST",path,registration,{id:record.id},()=>sdk.register(registration,signal())],
     [op("changeMerchantEmployeeProfile"),"PATCH",path+"/"+record.id,change,event,()=>sdk.correct(record.id,change,signal())],
     [op("listMerchantEmployeeProfileChanges"),"GET",path+"/"+record.id+"/profile-changes",undefined,{items:[event],nextBeforeVersion:null},()=>sdk.history(record.id,signal())],
+    [op("listMerchantEmployeeProfileChanges"),"GET",path+"/"+record.id+"/profile-changes?beforeVersion=3",undefined,{items:[event],nextBeforeVersion:null},()=>sdk.history(record.id,signal(),3)],
   ];
   let row,current=familyId,mode="valid",sent=0;
   t.mock.method(globalThis,"fetch",async(url,init)=>{
@@ -600,11 +602,15 @@ for(const role of ["merchant","operator"]) test(role+" browser employee operatio
     if(mode==="replace")current=successor;
     return json(row[4]);
   });
+  for (const invalid of ["../other", null, {}, 1]) assert.throws(()=>sdk.list(signal(),invalid),{code:"EMPLOYEE_QUERY_INVALID"});
+  for (const invalid of ["OTHER", null, {}]) assert.throws(()=>sdk.list(signal(),undefined,invalid),{code:"EMPLOYEE_QUERY_INVALID"});
+  for (const invalid of [1, 0, 2.5, "3", null, NaN, Infinity]) assert.throws(()=>sdk.history(record.id,signal(),invalid),{code:"EMPLOYEE_QUERY_INVALID"});
+  assert.equal(sent,0);
   for(row of rows){
     const result=await row[5]();
     assert.deepEqual(result.value,row[0]===op("registerMerchantEmployee")?record.id:row[4]);
   }
-  row=rows[3];mode="lost";
+  row=rows.find(entry=>entry[0]===op("registerMerchantEmployee"));mode="lost";
   await assert.rejects(row[5](),{code:"OPERATION_RESULT_UNKNOWN"});
   mode="replace";
   await assert.rejects(row[5](),{code:"OPERATION_RESULT_UNKNOWN"});
