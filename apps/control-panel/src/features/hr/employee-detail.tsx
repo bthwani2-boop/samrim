@@ -6,7 +6,6 @@ import shellStyles from "../operator-shell/operator-shell.module.css";
 import WorkspaceUnavailable from "../operator-shell/workspace-unavailable";
 import { OperatorOwnerView } from "../session/operator-owner-view";
 import { operatorOwnerOrigins } from "../session/operator-topology";
-import { correctEmployeeProfile } from "./correct-employee-profile-action";
 import EmployeeProfileForm from "./employee-profile-form";
 import styles from "./employees.module.css";
 
@@ -62,7 +61,7 @@ async function load({ id, beforeVersion }: Readonly<{ id: string; beforeVersion?
         <dt>معرّف سجل الموظف</dt><dd><code dir="ltr">{record.id}</code></dd>
       </dl>
       <EmployeeProfileForm key={actorId + ":" + record.id + ":" + record.version} employee={record}
-        submit={correctEmployeeProfile.bind(null, browserAccess.session, record.id, record.version)} />
+        session={browserAccess.session} />
       <section aria-labelledby="employee-profile-history">
         <h2 id="employee-profile-history">سجل تصحيحات الملف الوظيفي</h2>
         {history ? history.items.length ? history.items.map(event => <article key={event.version}>

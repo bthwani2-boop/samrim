@@ -171,3 +171,48 @@ test("Operator employee registration dispatches an owner grant, retains operatio
     await page.close();
   });
 });
+
+test("Operator employee correction preserves the exact versioned command after unknown and refused recovery", {timeout:120000}, async () => {
+  await withOperatorBrowser(async ui => {
+    const actor=principal("operator-synthetic-hr"), id=employeeId(91), target=directory+"/"+id;
+    const before={displayName:"Synthetic original name",department:"Synthetic original department",jobTitle:"Synthetic original role"};
+    const after={...before,department:"Synthetic corrected department"};
+    let record={id,...before,startDate:"2026-01-01",endDate:null,version:1};
+    const change={expectedVersion:1,profile:after,reason:"Synthetic profile correction"};
+    const event={employeeId:id,version:2,changedByActorId:actor.actorId,recordedAt:"2026-01-01T12:00:00Z",reason:change.reason,before,after};
+    let attempts=0, effects=0;
+    ui.setSession(actor,["hr"]);
+    ui.onDsh(async(request,send)=>{
+      if(request.path===target+"/registration-audit"){await send({employeeId:id,registeredByActorId:actor.actorId,recordedAt:"2026-01-01T11:00:00Z"});return true}
+      if(request.path===target+"/profile-changes"){await send({items:effects?[event]:[],nextBeforeVersion:null});return true}
+      if(request.path!==target)return false;
+      if(request.method==="GET"){await send(record);return true}
+      assert.equal(request.method,"PATCH");assert.equal(request.operation,"changeCompanyEmployeeProfile");
+      assert.deepEqual(request.body,change); attempts++;
+      if(attempts===1){effects++;record={...record,...after,version:2};await send({code:"EMPLOYEE_PROFILE_UNCONFIRMED"},503);return true}
+      if(attempts===2){await send({code:"EMPLOYEE_PROFILE_INVALID"},400);return true}
+      await send(event);return true;
+    });
+    const page=await ui.page();await navigate(page,path+"/"+id);
+    const form=page.locator('form[aria-labelledby="employee-profile-heading"]');
+    await form.waitFor();
+    await form.getByLabel("القسم",{exact:true}).fill(after.department);
+    await form.getByLabel("سبب التصحيح").fill(change.reason);
+    await form.getByRole("button").click();
+    const retry=form.getByRole("button",{name:"إعادة تأكيد التصحيح نفسه"});
+    await retry.waitFor(); assert.equal(attempts,1);
+    assert.equal(await form.getByLabel("القسم",{exact:true}).getAttribute("readonly"),"");
+    await retry.click();
+    await eventually(()=>attempts===2,"refusal replay not dispatched");
+    await eventually(async()=>await retry.isEnabled(),"original command not retained after refusal");
+    assert.equal(await form.getByLabel("سبب التصحيح").getAttribute("readonly"),"");
+    await retry.click();
+    await form.getByRole("status").filter({hasText:"أكد DSH التصحيح"}).waitFor();
+    assert.equal(attempts,3);assert.equal(effects,1);
+    await form.getByRole("link",{name:"قراءة السجل من جديد"}).click();
+    await page.getByRole("heading",{name:"تصحيح الملف الوظيفي — الإصدار 2"}).waitFor();
+    assert.match(await page.locator('section[aria-labelledby="employee-profile-history"]').innerText(),/Synthetic corrected department/);
+    assert.match(await page.locator("main").innerText(),/Synthetic corrected department/);
+    await page.close();
+  });
+});
