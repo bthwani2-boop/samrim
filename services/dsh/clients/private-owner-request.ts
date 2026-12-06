@@ -271,7 +271,11 @@ export function createBrowserDshAccess(identityOrigin: string, origin: string, i
     }
     if (!result.ok) {
       const failure = result.error;
-      if (mutation && !(failure instanceof DshPublicError && [400, 401, 403, 404, 409].includes(failure.status))) throw unknown();
+      const definitive = failure instanceof DshPublicError && [400, 401, 403, 404, 409].includes(failure.status);
+      if (mutation && !definitive) throw unknown();
+      // Preserve the exact settled refusal with the same expiry as a success.
+      // No caller can extend this evidence by observing a later session.
+      if (definitive) throw new DshPublicError(failure.status, failure.code, expiresAt);
       throw failure;
     }
     return { value: result.value, expiresAt };

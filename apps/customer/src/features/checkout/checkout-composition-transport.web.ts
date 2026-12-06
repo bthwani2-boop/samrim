@@ -1,4 +1,4 @@
-import { createBrowserCustomerCommerce } from "@bthwani/dsh";
+import { createBrowserCustomerCommerce, DshPublicError } from "@bthwani/dsh";
 import { isIdentitySessionContextLost } from "@bthwani/identity";
 import { customerBrowserOrigins } from "../access/browser-owner-configuration.ts";
 import { readCustomerBrowserAdmission } from "../access/customer-session-transport.web.ts";
@@ -11,7 +11,6 @@ export const exchangeCheckoutComposition = createCompositionExchange(async (acto
     signal.throwIfAborted();
     if (!before.enabled) return { kind: "unavailable" };
     if (!before.session || before.renewalRequired) return { kind: "signed-out" };
-    const initial = before.expiresAt;
     const origins = customerBrowserOrigins();
     const owner = createBrowserCustomerCommerce(origins.identity, origins.dsh, before.session);
     try {
@@ -21,12 +20,9 @@ export const exchangeCheckoutComposition = createCompositionExchange(async (acto
       return { outcome: { kind: "recorded", receipt: result.value }, expiresAt: result.expiresAt };
     } catch (error) {
       signal.throwIfAborted();
-      const after = await readCustomerBrowserAdmission(signal, actor, familyId);
-      signal.throwIfAborted();
-      if (!after.enabled || after.renewalRequired) return { kind: "unavailable" };
-      if (!after.session) return { kind: "signed-out" };
-      const expiry = after.expiresAt;
-      return { outcome: compositionOwnerFailure(error), expiresAt: Math.min(initial, expiry) };
+      if (isIdentitySessionContextLost(error)) return { kind: "signed-out" };
+      if (!(error instanceof DshPublicError) || error.settledExpiresAt === undefined) return { kind: "unavailable" };
+      return { outcome: compositionOwnerFailure(error), expiresAt: error.settledExpiresAt };
     }
   } catch (error) {
     signal.throwIfAborted();

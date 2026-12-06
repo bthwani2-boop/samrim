@@ -94,13 +94,14 @@ function directIntentFixture(t, expiresAt, ownerReply) {
   const grant = Buffer.alloc(68, 7).toString("base64url");
   const identity = "http://identity.bthwani.localhost:3211/v1/browser/sessions/";
   const dsh = "http://dsh.bthwani.localhost:3212/v1/carts/" + store + "/checkout-intents";
-  const state = { enabled: true, actorId: actor, calls: 0, swapAfter: false, lastOperation: undefined };
+  const state = { enabled: true, actorId: actor, calls: 0, observations: 0, narrowedExpiry: undefined, swapAfter: false, lastOperation: undefined };
   t.mock.method(globalThis, "fetch", async (raw, init) => {
     const url = String(raw);
     if (url === identity + "current") {
+      state.observations++;
       return json({ enabled: state.enabled, renewalRequired: false, familyId: state.enabled ? familyId : null,
         session: state.enabled ? { actorId: state.swapAfter && state.calls > 0 ? "customer-b" : state.actorId,
-          role: "customer", sessionExpiresAt: new Date(expiresAt).toISOString() } : null });
+          role: "customer", sessionExpiresAt: new Date(state.observations % 3 === 0 ? state.narrowedExpiry ?? expiresAt : expiresAt).toISOString() } : null });
     }
     if (url === identity + "owner-grant") {
       assert.equal(new Headers(init.headers).get("X-Session-Context"), "customer:" + actor + ":" + familyId);
@@ -130,12 +131,15 @@ test("direct browser uses the initiating family before and after original POST a
   const read = () => readCheckoutIntent(actor, store, operation, signal(), familyId);
   assert.deepEqual(await write(), { kind: "recorded", receipt, expiresAt });
   assert.deepEqual(await read(), { kind: "recorded", receipt, expiresAt });
+  state.narrowedExpiry = expiresAt - 10000;
   response = () => json({ error: "CHECKOUT_INTENT_NOT_FOUND" }, 404);
-  assert.deepEqual(await read(), { kind: "not-found", expiresAt });
+  assert.deepEqual(await read(), { kind: "not-found", expiresAt: state.narrowedExpiry });
   response = () => json({ error: "CHECKOUT_INTENT_CONFLICT" }, 409);
-  assert.deepEqual(await write(), { kind: "conflict", expiresAt });
+  assert.deepEqual(await write(), { kind: "conflict", expiresAt: state.narrowedExpiry });
   response = () => json({ error: "CART_VERSION_CONFLICT" }, 409);
-  assert.deepEqual(await write(), { kind: "selection-conflict", code: "CART_VERSION_CONFLICT", expiresAt });
+  assert.deepEqual(await write(), { kind: "selection-conflict", code: "CART_VERSION_CONFLICT", expiresAt: state.narrowedExpiry });
+  assert.equal(state.observations, 15, "each settled refusal preserves the original expiry without another Identity read");
+  state.narrowedExpiry = undefined;
   for (const next of [() => json({ error: "OPERATION_RESULT_UNKNOWN" }, 503),
     () => json({ ...receipt, cartVersion: 5 }), () => json({ ...receipt, operationId: "other-operation" }),
     () => Response.json(receipt), () => json({ error: "CHECKOUT_INTENT_CONFLICT", extra: true }, 409),

@@ -148,3 +148,43 @@ test("browser commerce rejects contradictory getter identity before any owner ca
   assert.equal(reads, 0);
   assert.equal(fetch.mock.callCount(), 0);
 });
+
+test("DSH browser refusal carries only the immutable settlement expiry and unknown results carry none", async t => {
+  const session = setup(t);
+  const sdk = createBrowserCustomerCommerce(identity, dsh, session);
+  const shortened = Date.parse(session.sessionExpiresAt) - 30000;
+  let observations = 0, mode = "conflict", current = familyId;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (url === identity + "/v1/browser/sessions/current") {
+      observations++;
+      return json({ enabled: true, renewalRequired: false, familyId: current,
+        session: { actorId: actor, role: "customer", sessionExpiresAt: observations % 2 === 0 ? new Date(shortened).toISOString() : session.sessionExpiresAt } });
+    }
+    if (url === identity + "/v1/browser/sessions/owner-grant") {
+      assert.equal(init.credentials, "include");
+      return json({ grant, expiresAt: new Date(Date.now() + 15000).toISOString() });
+    }
+    assert.equal(init.credentials, "omit");
+    if (mode === "unknown") return json({ error: "OPERATION_RESULT_UNKNOWN" }, 503);
+    if (mode === "replacement") current = replacement;
+    return json({ error: "CART_VERSION_CONFLICT" }, 409);
+  });
+  const write = () => sdk.recordIntent(signal(), store, child.operationId, input);
+  await assert.rejects(write(), error => {
+    assert.equal(error.code, "CART_VERSION_CONFLICT");
+    assert.equal(error.settledExpiresAt, shortened);
+    assert.equal(Object.getOwnPropertyDescriptor(error, "settledExpiresAt").writable, false);
+    assert.throws(() => { error.settledExpiresAt = Date.parse(session.sessionExpiresAt); }, TypeError);
+    return true;
+  });
+  assert.equal(observations, 2);
+  for (const value of ["unknown", "replacement"]) {
+    mode = value;
+    await assert.rejects(write(), error => {
+      assert.equal(error.code, "OPERATION_RESULT_UNKNOWN");
+      assert.equal(error.settledExpiresAt, undefined);
+      return true;
+    });
+  }
+  assert.equal(observations, 6);
+});

@@ -1,4 +1,4 @@
-import { type CustomerCheckoutReviewInput, createBrowserCustomerCommerce } from "@bthwani/dsh";
+import { type CustomerCheckoutReviewInput, createBrowserCustomerCommerce, DshPublicError } from "@bthwani/dsh";
 import { isIdentitySessionContextLost } from "@bthwani/identity";
 import { customerBrowserOrigins } from "../access/browser-owner-configuration.ts";
 import { readCustomerBrowserAdmission } from "../access/customer-session-transport.web.ts";
@@ -12,22 +12,18 @@ async function review(actor: string, familyId: string | undefined, store: string
     signal.throwIfAborted();
     if (!before.enabled) return { kind: "unavailable" } as const;
     if (!before.session || before.renewalRequired) return { kind: "signed-out" } as const;
-    const initial = before.expiresAt;
     const { identity: identityOrigin, dsh } = customerBrowserOrigins();
     try {
       const receipt = await createBrowserCustomerCommerce(identityOrigin, dsh, before.session).review(signal, store, submitted);
       signal.throwIfAborted();
       return { kind: "ready", review: receipt.value, expiresAt: receipt.expiresAt } as const;
     } catch (error) {
+      signal.throwIfAborted();
+      if (isIdentitySessionContextLost(error)) return { kind: "signed-out" } as const;
       const outcome = checkoutReviewFailure(error);
-      signal.throwIfAborted();
-      const after = await readCustomerBrowserAdmission(signal, actor, familyId);
-      signal.throwIfAborted();
-      if (!after.enabled) return { kind: "unavailable" } as const;
-      if (!after.session) return { kind: "signed-out" } as const;
-      const expiry = after.expiresAt;
-      if (after.renewalRequired || outcome.kind === "unavailable") return { kind: "unavailable" } as const;
-      return { ...outcome, expiresAt: Math.min(initial, expiry) };
+      if (outcome.kind === "unavailable" || !(error instanceof DshPublicError) ||
+          error.settledExpiresAt === undefined) return { kind: "unavailable" } as const;
+      return { ...outcome, expiresAt: error.settledExpiresAt };
     }
   } catch (error) {
     signal.throwIfAborted();

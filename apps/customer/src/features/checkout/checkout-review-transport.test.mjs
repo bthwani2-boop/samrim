@@ -29,11 +29,12 @@ test("direct checkout review preserves the initiating family, exact conflicts an
   const expiresAt = Date.parse(verified.sessionExpiresAt);
   let current = family, changed = false, status = 200, body = review;
   let dispatches = 0, refreshes = 0, observations = 0;
+  const shortened = expiresAt - 60000;
   t.mock.method(globalThis, "fetch", async (url, init) => {
     assert.ok(!url.startsWith("/api/"), "direct review used application relay");
     if (url === identity + "/v1/browser/sessions/current") {
       observations++;
-      return json({ enabled: true, session: verified, familyId: current, renewalRequired: current === replacement });
+      return json({ enabled: true, session: observations === 6 ? { ...verified, sessionExpiresAt: new Date(shortened).toISOString() } : verified, familyId: current, renewalRequired: current === replacement });
     }
     if (url === identity + "/v1/browser/sessions/refresh") {
       refreshes++;
@@ -56,7 +57,8 @@ test("direct checkout review preserves the initiating family, exact conflicts an
   assert.deepEqual(await read(), { kind: "ready", review, expiresAt });
   assert.equal(observations, 3, "the SDK performs the only observation after the DSH receipt");
   status = 409; body = { error: "CART_VERSION_CONFLICT" };
-  assert.deepEqual(await read(), { kind: "conflict", code: "CART_VERSION_CONFLICT", expiresAt });
+  assert.deepEqual(await read(), { kind: "conflict", code: "CART_VERSION_CONFLICT", expiresAt: shortened });
+  assert.equal(observations, 6, "a settled refusal must not re-observe or widen the SDK expiry");
   assert.deepEqual(await readCheckoutReview(actorId, storeId, input, signal()), { kind: "signed-out" });
   current = replacement;
   assert.deepEqual(await read(), { kind: "signed-out" });
