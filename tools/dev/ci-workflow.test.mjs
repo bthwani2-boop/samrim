@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -48,14 +48,17 @@ test("all candidate checkout consumers use one fail-closed admission before proc
         if (item.name === "Verify exact candidate checkout") assert.equal(item.run, command);
       }
     }
-    const fixture = (head = candidate, output = "", statusExit = 0, headExit = 0, expected = candidate, index = "H source.txt", indexExit = 0, blobExit = 0) => run(
-      'git() { while [[ "$1" == --no-replace-objects || "$1" == -c ]]; do if [[ "$1" == -c ]]; then shift 2; else shift; fi; done; case "$1" in cat-file) cat "$FIXTURE_SCRIPT"; return "$BLOB_EXIT";; rev-parse) printf "%s" "$FIXTURE_HEAD"; return "$HEAD_EXIT";; ls-files) printf "%s" "$FIXTURE_INDEX"; return "$INDEX_EXIT";; status) printf "%s" "$FIXTURE_STATUS"; return "$STATUS_EXIT";; *) return 99;; esac; }; export -f git',
-      command, { env: { ...process.env, [shaKey]: expected, FIXTURE_SCRIPT: fileURLToPath(new URL("./verify-ci-candidate.sh", import.meta.url)), FIXTURE_HEAD: head, FIXTURE_INDEX: index, FIXTURE_STATUS: output, STATUS_EXIT: String(statusExit), HEAD_EXIT: String(headExit), INDEX_EXIT: String(indexExit), BLOB_EXIT: String(blobExit) } });
+    const fixture = (head = candidate, output = "", statusExit = 0, headExit = 0, expected = candidate, index = "H source.txt", indexExit = 0, blobExit = 0, diffExit = 0, treeExit = 0, refreshExit = 0) => run(
+      'git() { while [[ "$1" == --no-replace-objects || "$1" == -c ]]; do if [[ "$1" == -c ]]; then shift 2; else shift; fi; done; case "$1" in cat-file) cat "$FIXTURE_SCRIPT"; return "$BLOB_EXIT";; rev-parse) printf "%s" "$FIXTURE_HEAD"; return "$HEAD_EXIT";; ls-files) printf "%s" "$FIXTURE_INDEX"; return "$INDEX_EXIT";; diff-index) return "$DIFF_EXIT";; read-tree) [[ -n "$GIT_INDEX_FILE" ]] || return 98; return "$TREE_EXIT";; update-index) [[ -n "$GIT_INDEX_FILE" ]] || return 98; return "$REFRESH_EXIT";; status) [[ -n "$GIT_INDEX_FILE" ]] || return 98; printf "%s" "$FIXTURE_STATUS"; return "$STATUS_EXIT";; *) return 99;; esac; }; export -f git',
+      command, { env: { ...process.env, [shaKey]: expected, FIXTURE_SCRIPT: fileURLToPath(new URL("./verify-ci-candidate.sh", import.meta.url)), FIXTURE_HEAD: head, FIXTURE_INDEX: index, FIXTURE_STATUS: output, STATUS_EXIT: String(statusExit), HEAD_EXIT: String(headExit), INDEX_EXIT: String(indexExit), BLOB_EXIT: String(blobExit), DIFF_EXIT: String(diffExit), TREE_EXIT: String(treeExit), REFRESH_EXIT: String(refreshExit) } });
     assert.equal(fixture().status, 0);
     assert.equal(fixture(candidate, "", 42).status, 42);
     assert.equal(fixture(candidate, "", 0, 43).status, 43);
     assert.equal(fixture(candidate, "", 0, 0, candidate, "", 44).status, 44);
     assert.equal(fixture(candidate, "", 0, 0, candidate, "H source.txt", 0, 45).status, 45);
+    assert.equal(fixture(candidate, "", 0, 0, candidate, "H source.txt", 0, 0, 46).status, 46);
+    assert.equal(fixture(candidate, "", 0, 0, candidate, "H source.txt", 0, 0, 0, 47).status, 47);
+    assert.equal(fixture(candidate, "", 0, 0, candidate, "H source.txt", 0, 0, 0, 0, 48).status, 48);
     assert.notEqual(fixture(candidate, " M file").status, 0);
     assert.notEqual(fixture(candidate, "?? file").status, 0);
     assert.notEqual(fixture("b".repeat(40)).status, 0);
@@ -116,6 +119,50 @@ test("candidate admission verifies real Git identity and rejects actual worktree
     assert.notEqual(verify(candidate, directory).status, 0);
   } finally {
     rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("candidate admission rejects same-size content changes with a restored mtime", () => {
+  const repository = mkdtempSync(join(tmpdir(), "ci-stat-cache-"));
+  try {
+    const git = (...args) => {
+      const result = spawnSync("git", args, { cwd: repository, encoding: "utf8", windowsHide: true, timeout: 10000 });
+      assert.equal(result.status, 0, result.stderr);
+      return result.stdout.trim();
+    };
+    git("init", "--quiet");
+    git("config", "core.trustctime", "false");
+    git("config", "core.checkStat", "minimal");
+    git("config", "core.autocrlf", "false");
+    const verifier = "tools/dev/verify-ci-candidate.sh";
+    mkdirSync(join(repository, "tools", "dev"), { recursive: true });
+    writeFileSync(join(repository, verifier), readFileSync(new URL("./verify-ci-candidate.sh", import.meta.url)));
+    const source = join(repository, "source.txt");
+    const oldTime = new Date("2020-01-01T00:00:00Z");
+    writeFileSync(source, "original\n");
+    utimesSync(source, oldTime, oldTime);
+    git("add", "source.txt", verifier);
+    git("-c", "user.name=CI fixture", "-c", "user.email=ci-fixture@example.invalid", "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "fixture");
+    const candidate = git("rev-parse", "HEAD");
+    const command = step("workspace", "Verify exact candidate checkout");
+    const verify = () => run("", command, { cwd: repository, env: { ...process.env, CI_SOURCE_SHA: candidate } });
+    const indexPath = join(repository, ".git", "index");
+    const savedIndex = readFileSync(indexPath);
+    assert.equal(verify().status, 0);
+    assert.deepEqual(readFileSync(indexPath), savedIndex);
+    writeFileSync(source, "modified\n");
+    utimesSync(source, oldTime, oldTime);
+    assert.equal(git("status", "--porcelain=v1"), "");
+    assert.notEqual(git("hash-object", "source.txt"), git("rev-parse", "HEAD:source.txt"));
+    const dirtyIndex = readFileSync(indexPath);
+    assert.notEqual(verify().status, 0, "a stale stat cache must never admit modified content");
+    assert.deepEqual(readFileSync(indexPath), dirtyIndex);
+    writeFileSync(source, "original\n");
+    utimesSync(source, oldTime, oldTime);
+    assert.equal(verify().status, 0);
+    assert.deepEqual(readFileSync(indexPath), dirtyIndex);
+  } finally {
+    rmSync(repository, { recursive: true, force: true });
   }
 });
 
