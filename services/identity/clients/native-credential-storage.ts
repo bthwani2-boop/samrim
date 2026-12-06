@@ -1,4 +1,6 @@
-import { IdentityClientError } from "./transport.ts";
+import { readPersistentIdentityRole } from "./persistent-sessions.ts";
+import { isIdentitySessionDenied } from "./sessions.ts";
+import { IdentityClientError, isIdentityActorId, sessionExpiryMilliseconds } from "./transport.ts";
 
 export type NativeIdentityStore = Readonly<{
   get(key: string): Promise<string | null>;
@@ -60,5 +62,76 @@ export function createNativeCredentialStorage(store: NativeIdentityStore, role: 
     if (!before.marker || !before.bearer || !before.refresh) throw unknown();
     return change(before, "marker", null);
   }
-  return { read, change, clear, release };
+  // The native storage handoff is the same for every role. The only legacy
+  // distinction is Captain's explicit recovery and verified unbound adoption.
+  // Owner receipt verification is already part of readPersistentIdentityRole.
+  async function renew(origin: string, initial: NativeCredentialSnapshot, actor: string | null,
+    signal: AbortSignal, expiryNow: () => number,
+    run: <T>(operation: () => Promise<T>) => Promise<T> = operation => operation(),
+    busy: () => boolean = () => false,
+    readRole: typeof readPersistentIdentityRole = readPersistentIdentityRole,
+  ) {
+    const stale = () => new IdentityClientError(0, "OWNER_RESPONSE_STALE");
+    const active = () => {
+      if (signal.aborted && role !== "captain") signal.throwIfAborted();
+      if (signal.aborted || busy()) throw stale();
+    };
+    if (!initial.bearer || initial.marker || (actor !== null && !isIdentityActorId(actor)) ||
+        (role !== "captain" && actor === null)) throw stale();
+    let expected = initial;
+    async function requireExpected() {
+      active();
+      if (!sameNativeCredentialSnapshot(expected, await read())) throw stale();
+      active();
+    }
+    await run(requireExpected);
+    try {
+      const result = await readRole(origin, initial.bearer, initial.refresh, role, signal,
+        () => run(async () => {
+          await requireExpected();
+          if (expected.marker) throw stale();
+          expected = await change(expected, "marker", "refreshing");
+          // Cancellation while the durable quarantine is being acknowledged
+          // precedes dispatch. Preserve quarantine without sending rotation.
+          await requireExpected();
+        }),
+        (issued, previous, rotated) => run(async () => {
+          if (!sameNativeCredentialSnapshot(expected, await read()) || expected.bearer !== previous ||
+              (rotated ? expected.marker !== "refreshing" : Boolean(expected.marker) || signal.aborted || busy())) return false;
+          // An already-dispatched rotation must settle the exact received
+          // pair even if its initiating view has disappeared.
+          expected = await change(expected, "refresh", issued.refreshToken);
+          if (rotated) {
+            expected = await change(expected, "bearer", issued.accessToken);
+            expected = await release(expected);
+          }
+          if (!sameNativeCredentialSnapshot(expected, await read())) throw unknown();
+          return true;
+        }), actor ?? undefined);
+      return await run(async () => {
+        await requireExpected();
+        const expiresAt = sessionExpiryMilliseconds(result.session.sessionExpiresAt);
+        const actorId = result.session.actorId;
+        if (result.session.role !== role || !isIdentityActorId(actorId) || (actor !== null && actorId !== actor)) {
+          throw role === "captain" ? new IdentityClientError(409, "CAPTAIN_CONTEXT_CHANGED") : stale();
+        }
+        if (expected.marker || expected.bearer !== result.bearer || expiresAt === null || expiresAt <= expiryNow()) throw stale();
+        if (expected.binding === null) {
+          if (role !== "captain") throw stale();
+          expected = await change(expected, "binding", JSON.stringify({ origin, actorId }));
+        }
+        await requireExpected();
+        if (expiresAt <= expiryNow()) throw stale();
+        return { kind: "ready" as const, session: Object.freeze({ ...result.session }), bearer: result.bearer, snapshot: expected };
+      });
+    } catch (error) {
+      if (!isIdentitySessionDenied(error) || signal.aborted) throw error;
+      return run(async () => {
+        await requireExpected();
+        if (role !== "captain" || !expected.marker) expected = await change(expected, "marker", "owner-denied");
+        return { kind: "denied" as const, snapshot: expected };
+      });
+    }
+  }
+  return { read, change, clear, release, renew };
 }

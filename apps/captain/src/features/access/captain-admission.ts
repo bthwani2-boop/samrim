@@ -159,51 +159,9 @@ export function createCaptainAdmission(binding: Binding) {
         return admissionBusy || snapshot.marker || !snapshot.bearer ? null : { ...snapshot, bearer: snapshot.bearer };
       });
       if (!saved) return null;
-      let expected: InstalledCredentials = saved;
-      const actor = actorOf(saved);
-      try {
-        const result = await readPersistentIdentityRole(
-          identityOrigin, saved.bearer, saved.refresh, "captain", signal,
-          () => storage.run(async () => {
-            if (signal.aborted || expected.marker || !sameInstalled(expected, await installed())) throw stale();
-            expected = await credentials.change(expected, "marker", "refreshing");
-            if (!sameInstalled(expected, await installed())) throw unknown();
-          }),
-          (issued, previous, rotated) => storage.run(async () => {
-            if (!sameInstalled(expected, await installed()) || expected.bearer !== previous ||
-                (rotated ? expected.marker !== "refreshing" : Boolean(expected.marker) || signal.aborted)) return false;
-            expected = await credentials.change(expected, "refresh", issued.refreshToken);
-            if (rotated) {
-              expected = await credentials.change(expected, "bearer", issued.accessToken);
-              expected = await credentials.release(expected);
-            }
-            if (!sameInstalled(expected, await installed())) throw unknown();
-            return true;
-          }),
-          actor ?? undefined,
-        );
-        if (result.session.role !== "captain" || (actor && result.session.actorId !== actor)) throw contextChanged();
-        return storage.run(async () => {
-          if (signal.aborted || admissionBusy || expected.marker || expected.bearer !== result.bearer ||
-              !sameInstalled(expected, await installed())) throw stale();
-          // Adopt legacy storage only after a verified Identity receipt. An
-          // expired unbound credential never supplies an actor expectation.
-          if (expected.binding === null) {
-            const binding = bindingFor(result.session.actorId);
-            expected = await credentials.change(expected, "binding", binding);
-            if (!sameInstalled(expected, await installed())) throw unknown();
-          }
-          if (signal.aborted) throw stale();
-          return { ...result, snapshot: expected };
-        });
-      } catch (error) {
-        if (!isIdentitySessionDenied(error) || signal.aborted) throw error;
-        await storage.run(async () => {
-          if (!sameInstalled(expected, await installed())) return;
-          if (!expected.marker) await credentials.change(expected, "marker", "owner-denied");
-        });
-        return null;
-      }
+      const result = await credentials.renew(identityOrigin, saved, actorOf(saved), signal,
+        expiryNow, storage.run, () => admissionBusy, readPersistentIdentityRole);
+      return result.kind === "ready" ? result : null;
     });
   }
 

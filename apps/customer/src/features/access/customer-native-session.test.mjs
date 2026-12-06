@@ -656,3 +656,21 @@ test("Customer retirement cannot remove a successor installed between credential
   for (const [key, value] of successor) assert.equal(local.values.get(key), value);
   assert.equal(local.values.get(pendingKey), "sign-out");
 });
+
+test("native renewal cancellation during durable quarantine prevents owner rotation", async t => {
+  const f = await fixture(t);
+  f.short();
+  const local = storage({ [accessKey]: access, [refreshKey]: refresh,
+    [bindingKey]: JSON.stringify({ origin: f.origin, actorId: actor }) });
+  const controller = new AbortController();
+  const put = local.store.put;
+  local.store.put = async (key, value) => {
+    await put(key, value);
+    if (key === pendingKey && value === "refreshing") controller.abort();
+  };
+  await assert.rejects(createCustomerNativeSession(local.store, f.origin).read(controller.signal));
+  assert.equal(f.calls.filter(c => c.method === "POST" && c.path === ops.rotatePersistentIdentitySession.path).length, 0);
+  assert.equal(local.values.get(accessKey), access);
+  assert.equal(local.values.get(refreshKey), refresh);
+  assert.equal(local.values.get(pendingKey), "refreshing");
+});

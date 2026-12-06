@@ -49,6 +49,7 @@ function fixture(options = {}) {
         assert.equal(options.rotate, true);
         assert.equal(role, "captain");
         await prepare();
+        calls.push("rotation-dispatched");
         assert.equal(await commit({ accessToken: bearer, refreshToken: refresh }, previous, true), true);
         return { session, bearer };
       },
@@ -61,7 +62,7 @@ function fixture(options = {}) {
     },
     secureStorage: {
       async get(key) { options.beforeStorageRead?.(key); return stored.get(key) ?? null; },
-      async put(key, value) { stored.set(key, value); },
+      async put(key, value) { stored.set(key, value); options.afterStoragePut?.(key, value); },
       async remove(key) {
         if (key === options.retainRemovalKey) return;
         if (key === pendingKey && options.markerDelete === "before") throw new Error("marker retained");
@@ -771,4 +772,16 @@ test("Captain retirement cannot remove a successor installed between credential 
   await assert.rejects(h.leave(session.actorId), { code: "OPERATION_RESULT_UNKNOWN" });
   for (const [key, value] of successor) assert.equal(h.stored.get(key), value);
   assert.equal(h.stored.get(pendingKey), "sign-out");
+});
+
+test("Captain cancellation during durable quarantine prevents owner rotation", async () => {
+  const controller = new AbortController();
+  const h = fixture({ rotate: true, afterStoragePut(key, value) {
+    if (key === pendingKey && value === "refreshing") controller.abort();
+  } });
+  await assert.rejects(h.api.readCaptainAdmission(controller.signal), { code: "OWNER_RESPONSE_STALE" });
+  assert.equal(h.count("rotation-dispatched"), 0);
+  assert.equal(h.stored.get(accessKey), "previous-bearer");
+  assert.equal(h.stored.get(refreshKey), "previous-refresh");
+  assert.equal(h.stored.get(pendingKey), "refreshing");
 });

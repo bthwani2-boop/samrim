@@ -161,50 +161,15 @@ export function createNativeIdentitySession(store: NativeIdentityStore, rawOrigi
     const saved = await snapshot();
     if (!saved.access && !saved.refresh) return null;
     if (!saved.access || !saved.binding || !saved.refresh) throw signOutRequired();
-    const actor = saved.binding.actorId;
-    // Follow the exact installed snapshot throughout the owner operation.
-    // An old denial or handoff never acquires authority over a successor.
-    let expected = saved;
-    try {
-      const result = await readPersistentIdentityRole(owner(), saved.access, saved.refresh, role, signal,
-        async () => {
-          signal.throwIfAborted();
-          await requireSnapshot(expected, signal);
-          expected = project(await credentials.change(expected.stored, "marker", "refreshing"));
-          await requireSnapshot(expected);
-        },
-        async (issued, previous, rotated) => {
-          const now = await snapshot();
-          if (!sameSnapshot(expected, now) || now.access !== previous ||
-            (rotated ? now.pending !== "refreshing" : Boolean(now.pending) || signal.aborted)) return false;
-          // Rotation after access expiry must not change the device's bound actor.
-          const verified = await readVerifiedIdentitySession(owner(), issued.accessToken);
-          if (verified.role !== role || verified.actorId !== actor) return false;
-          await requireSnapshot(expected);
-          expected = project(await credentials.change(expected.stored, "refresh", issued.refreshToken));
-          if (rotated) {
-            expected = project(await credentials.change(expected.stored, "bearer", issued.accessToken));
-            expected = project(await credentials.release(expected.stored));
-          }
-          await requireSnapshot(expected);
-          return true;
-        }, actor);
-      signal.throwIfAborted();
-      const final = await requireSnapshot(expected, signal);
-      const expiresAt = identitySessionExpiryMilliseconds(result.session.sessionExpiresAt);
-      if (expiresAt === null || expiresAt <= expiryNow() ||
-        result.session.role !== role || result.session.actorId !== actor ||
-        final.pending || final.access !== result.bearer || final.binding?.actorId !== actor) throw stale();
-      const receipt = Object.freeze({ session: Object.freeze({ ...result.session }), bearer: result.bearer });
-      admitted.set(receipt, final);
-      return receipt;
-    } catch (cause) {
-      if (!isIdentitySessionDenied(cause) || signal.aborted) throw cause;
-      await requireSnapshot(expected, signal);
-      expected = project(await credentials.change(expected.stored, "marker", "owner-denied"));
-      await recover(signal, expected);
+    const result = await credentials.renew(owner(), saved.stored, saved.binding.actorId, signal, expiryNow);
+    if (result.kind === "denied") {
+      await recover(signal, project(result.snapshot));
       return null;
     }
+    const final = project(result.snapshot);
+    const receipt = Object.freeze({ session: result.session, bearer: result.bearer });
+    admitted.set(receipt, final);
+    return receipt;
   }
 
   async function read(signal: AbortSignal) {

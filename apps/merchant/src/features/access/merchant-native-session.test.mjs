@@ -788,3 +788,21 @@ test("Merchant retirement cannot remove a successor installed between credential
   for (const [name, value] of successor) assert.equal(saved.values.get(name), value);
   assert.equal(saved.values.get(pendingKey), "sign-out");
 });
+
+test("Merchant cancellation during durable quarantine prevents owner rotation", async t => {
+  const f = await fixture(t);
+  f.short();
+  const refreshKey = key + ".refresh.v1", bindingKey = key + ".binding.v1", pendingKey = key + ".pending.v1";
+  const saved = storage([[key, access], [refreshKey, refresh], [bindingKey, JSON.stringify({ origin: f.origin, actorId: actor })]]);
+  const controller = new AbortController();
+  const put = saved.put;
+  saved.put = async (name, value) => {
+    await put(name, value);
+    if (name === pendingKey && value === "refreshing") controller.abort();
+  };
+  await assert.rejects(createMerchantNativeSession(saved, f.origin).read(controller.signal));
+  assert.equal(f.calls.filter(c => c.method === "POST" && c.path === ids.rotatePersistentIdentitySession.path).length, 0);
+  assert.equal(saved.values.get(key), access);
+  assert.equal(saved.values.get(refreshKey), refresh);
+  assert.equal(saved.values.get(pendingKey), "refreshing");
+});
