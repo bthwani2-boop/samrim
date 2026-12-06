@@ -23,14 +23,17 @@ const tiers = new Set(["screens", "components", "hooks", "queries", "mappers", "
 const kebab = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
 const decoder = new TextDecoder("utf-8", { fatal: true });
 
-// Reuse the native source-test owner for executable test names. Explicit
-// test directories and colocated test-support files are also test-only,
-// even when they are not independently executable test entrypoints.
+// Executable test discovery owns native test names. Explicit fixture and
+// test-support roles also belong to the test boundary, whether or not a
+// particular file is itself runnable. Classify the same role for source,
+// relative (including extensionless/platform) imports and public exports.
+const testDirectories = new Set(["test", "tests", "__tests__", "fixtures", "__fixtures__", "test-fixtures", "test-support"]);
 function testOnlyPath(path) {
-  const parts = path.split("/");
+  const parts = path.toLowerCase().split("/");
   const candidate = sourceExtensions.has(extname(path).toLowerCase()) ? path : path + ".ts";
-  return parts.some(part => ["test", "tests", "__tests__"].includes(part)) ||
-    isTestCandidate(candidate) || /(?:^|[.-])test-(?:support|fixture)(?:[.-]|$)/.test(parts.at(-1));
+  if (isTestCandidate(candidate) || parts.some(part => testDirectories.has(part))) return true;
+  const name = parts.at(-1);
+  return /(?:^|[.-])(?:fixture|test-support)(?:[.-]|$)/.test(name);
 }
 
 function literal(node) {

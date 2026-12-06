@@ -344,3 +344,25 @@ test("contains opaque global authority and admits explicit native fixture proper
     "function fixture(t) { t.mock.method(globalThis, 'fetch', () => {}); }",
   ]) assert.deepEqual(moduleReferences(source, "x.test.mjs", true).issues, [], source);
 });
+
+test("explicit fixture roles never become runtime modules, exports or native routes", t => {
+  const { put, pkg, check } = fixture(t);
+  const refs = ["cart-recovery-fixture.mjs", "cart-recovery-fixture", "fixture.ts", "receipt.fixture.web.ts", "fixtures/sample.ts"];
+  for (const name of refs.filter(name => name !== "cart-recovery-fixture")) {
+    put("apps/customer/src/features/cart/" + name, "export const sample = 1;");
+  }
+  put("apps/customer/app/index.tsx", refs.map(name => 'import "../src/features/cart/' + name + '";').join("\n"));
+  put("apps/customer/app/cart-fixture.tsx", "export default function Fixture(){return null}");
+  put("apps/customer/src/features/cart/cart.test.mjs", 'import "./cart-recovery-fixture.mjs";');
+  put("services/dsh/clients/owner-fixture.ts", "export const sample = 1;");
+  put("services/dsh/clients/index.ts", 'export {sample} from "./owner-fixture";');
+  pkg("packages/design-system", "design-system", { ".": "./src/index.ts", "./sample": "./src/theme-fixture.ts" });
+  put("packages/design-system/src/theme-fixture.ts", "export const sample = 1;");
+  const { issues } = check();
+  for (const name of refs) assert.ok(issues.some(issue => issue.includes("[" + "../src/features/cart/" + name + "]") &&
+    issue.includes("runtime dependency on test source")), name);
+  assert.ok(issues.some(issue => issue.includes("cart-fixture.tsx") && issue.includes("test source in route root")));
+  assert.ok(issues.some(issue => issue.includes("./owner-fixture") && issue.includes("runtime dependency on test source")));
+  assert.ok(issues.some(issue => issue.includes("./sample") && issue.includes("invalid public export")));
+  assert.ok(!issues.some(issue => issue.startsWith("apps/customer/src/features/cart/cart.test.mjs:")));
+});
