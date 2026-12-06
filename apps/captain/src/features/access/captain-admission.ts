@@ -1,7 +1,7 @@
 import type * as DshSdk from "@bthwani/dsh";
 import { type CaptainStanding, CaptainStandingError } from "@bthwani/dsh";
 import type * as IdentitySdk from "@bthwani/identity";
-import { confirmIdentityRevocation, IdentityClientError, identitySessionExpiryMilliseconds, isIdentityActorId, isIdentitySessionContextLost, isIdentitySessionDenied, parseNativeIdentityBinding } from "@bthwani/identity";
+import { confirmIdentityRevocation, createIdentityExpiryClock, createNativeIdentitySettlement, IdentityClientError, isIdentityActorId, isIdentitySessionContextLost, isIdentitySessionDenied, parseNativeIdentityBinding } from "@bthwani/identity";
 import type { CaptainAdmissionState, CaptainVerifiedResult } from "./admission-contract.ts";
 
 type Binding = Readonly<{
@@ -30,7 +30,7 @@ const bindingKey = accessKey + ".binding.v1";
 type Marker = "in-flight" | "refreshing" | "sign-out" | "owner-denied";
 type InstalledCredentials = Readonly<{ marker: string | null; bearer: string | null; refresh: string | null; binding: string | null }>;
 type Retirement = Readonly<{ kind: "bound"; actorId: string } | { kind: "installed"; receivedRefresh?: string | null }>;
-type Current = Awaited<ReturnType<typeof IdentitySdk.readPersistentIdentityRole>>;
+type Current = Awaited<ReturnType<typeof IdentitySdk.readPersistentIdentityRole>> & Readonly<{ snapshot: InstalledCredentials }>;
 // Each bound admission owner owns its queues and credential handoff. The native
 // entry supplies the original SDKs and platform storage; no ambient test state.
 export function createCaptainAdmission(binding: Binding) {
@@ -82,6 +82,7 @@ export function createCaptainAdmission(binding: Binding) {
   }
   const storage = serialQueue();
   const identityReads = serialQueue();
+  const expiryNow = createIdentityExpiryClock();
   let admissionBusy = false;
 
   // The storage queue owns the exact installed snapshot. An incomplete
@@ -220,7 +221,7 @@ export function createCaptainAdmission(binding: Binding) {
             if (!sameInstalled(expected, await installed())) throw unknown();
           }
           if (signal.aborted) throw stale();
-          return result;
+          return { ...result, snapshot: expected };
         });
       } catch (error) {
         if (!isIdentitySessionDenied(error) || signal.aborted) throw error;
@@ -233,34 +234,27 @@ export function createCaptainAdmission(binding: Binding) {
     });
   }
 
+  // Keep the original credential pair, not merely the actor or access token.
+  // Identity owns expiry and owner settlement; Captain supplies its exact
+  // installed context and retains the independent DSH standing requirement.
+  function settlementFor(current: Current, signal: AbortSignal) {
+    return createNativeIdentitySettlement(current.session, signal, expiryNow,
+      () => storage.run(async () => {
+        if (admissionBusy || !sameInstalled(current.snapshot, await installed()) || admissionBusy) throw stale();
+      }),
+      () => readVerifiedIdentitySession(identityOrigin, current.bearer, signal));
+  }
+
   async function readCaptainAdmission(signal: AbortSignal): Promise<CaptainAdmissionState> {
     if (!configured()) return guest(false, false, false);
     if (!dshOrigin) return entryGuest(false);
     const current = await currentCredential(signal);
     if (!current || signal.aborted) return entryGuest(true);
-
-    const { bearer, session } = current;
-    const initialExpiry = identitySessionExpiryMilliseconds(session.sessionExpiresAt);
-    if (initialExpiry === null || initialExpiry <= Date.now()) throw stale();
-    const standing = await readApprovedCaptainStanding(dshOrigin, bearer, "captain", session.actorId, signal);
-
-    // DSH's standing is not a fresh Identity receipt. Revalidate the same
-    // bearer after the peer request without rotating or enrolling credentials.
-    const latest = await readVerifiedIdentitySession(identityOrigin, bearer, signal);
-    if (latest.role !== "captain" || latest.actorId !== session.actorId) throw stale();
-    const latestExpiry = identitySessionExpiryMilliseconds(latest.sessionExpiresAt);
-    if (latestExpiry === null) throw stale();
-    const verified = latestExpiry < initialExpiry ? latest : session;
-    const expiry = Math.min(initialExpiry, latestExpiry);
-
-    return storage.run(async () => {
-      const saved = await installed();
-      const stillCurrent = !signal.aborted && !admissionBusy &&
-        !saved.marker && saved.bearer === bearer && actorOf(saved) === session.actorId && expiry > Date.now();
-      return stillCurrent
-        ? { enabled: true, standingReady: true, recoveryRequired: false, session: verified, standing }
-        : guest(true, true, await hasLocalCredentials());
-    });
+    const settlement = settlementFor(current, signal);
+    await settlement.requireCurrent();
+    const standing = await readApprovedCaptainStanding(dshOrigin, current.bearer, "captain", current.session.actorId, signal);
+    const verified = await settlement.confirm();
+    return { enabled: true, standingReady: true, recoveryRequired: false, session: verified.session, standing };
   }
 
   async function requestCaptainPhoneCode(phone: string, signal: AbortSignal): Promise<string> {
@@ -445,36 +439,18 @@ export function createCaptainAdmission(binding: Binding) {
         expected.status !== "APPROVED" || !Number.isSafeInteger(expected.version) || expected.version < 1) throw stale();
     const bearer = current.bearer;
     const version = expected.version;
-    const firstExpiry = identitySessionExpiryMilliseconds(current.session.sessionExpiresAt);
-    if (firstExpiry === null) throw stale();
+    const settlement = settlementFor(current, signal);
     const matches = (standing: CaptainStanding) => standing.actorId === actor &&
       standing.status === "APPROVED" && standing.version === version;
-    function requireLifetime(expiry: number) {
-      if (signal.aborted || admissionBusy || expiry <= Date.now()) throw stale();
-    }
-    async function requireCurrent(expiry: number) {
-      requireLifetime(expiry);
-      await storage.run(async () => {
-        const saved = await installed();
-        if (saved.marker || saved.bearer !== bearer || actorOf(saved) !== actor) throw stale();
-        requireLifetime(expiry);
-      });
-    }
-
+    await settlement.requireCurrent();
     if (!matches(await readApprovedCaptainStanding(dshOrigin, bearer, "captain", actor, signal))) throw stale();
-    await requireCurrent(firstExpiry);
-    requireLifetime(firstExpiry);
+    await settlement.requireCurrent();
     try {
       const value = await action(dshOrigin, bearer, actor, signal);
       if (value.actorId !== actor) throw stale();
       if (!matches(await readApprovedCaptainStanding(dshOrigin, bearer, "captain", actor, signal))) throw stale();
-      const latest = await readVerifiedIdentitySession(identityOrigin, bearer, signal);
-      const latestExpiry = identitySessionExpiryMilliseconds(latest.sessionExpiresAt);
-      if (latest.role !== "captain" || latest.actorId !== actor || latestExpiry === null) throw stale();
-      const expiresAt = Math.min(firstExpiry, latestExpiry);
-      await requireCurrent(expiresAt);
-      requireLifetime(expiresAt);
-      return { value, expiresAt };
+      const confirmed = await settlement.confirm();
+      return { value, expiresAt: confirmed.expiresAt };
     } catch (error) {
       // Once dispatched, an interruption or lost/rejected receipt does not
       // authorize a new operation. Notification acknowledgements recover by

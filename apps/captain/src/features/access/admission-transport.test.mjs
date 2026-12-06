@@ -731,3 +731,32 @@ test("verified Captain admission persists actor expectation across restart and a
   assert.equal(stored.get(accessKey), token);
   assert.equal(stored.get(refreshKey), grant);
 });
+
+test("Captain settlement rejects a replaced refresh credential even with the same actor and access bearer", async () => {
+  const standing = { actorId: session.actorId, status: "APPROVED", version: 2 };
+  for (const phase of ["entry", "before-dispatch", "after-read", "after-write"]) {
+    let h;
+    let dispatched = false;
+    h = fixture({
+      installed: true,
+      standing: () => {
+        if (phase === "entry" || phase === "before-dispatch") h.stored.set(refreshKey, "replacement-refresh");
+        return standing;
+      },
+    });
+    h.stored.set(bindingKey, JSON.stringify({ origin: "http://127.0.0.1:3201", actorId: session.actorId }));
+    const action = async () => {
+      dispatched = true;
+      h.stored.set(refreshKey, "replacement-refresh");
+      return { actorId: session.actorId };
+    };
+    const run = phase === "entry" ? h.read : () => h.api.withVerifiedCaptainOwner(
+      new AbortController().signal, standing, phase === "after-write", action);
+    await assert.rejects(run, { code: phase === "after-write" ? "OPERATION_RESULT_UNKNOWN" : "OWNER_RESPONSE_STALE" }, phase);
+    assert.equal(dispatched, phase === "after-read" || phase === "after-write", phase);
+    assert.equal(h.stored.get(accessKey), bearer);
+    assert.equal(h.stored.get(refreshKey), "replacement-refresh");
+    assert.equal(h.stored.has(pendingKey), false);
+    assert.equal(h.count("revoke-refresh"), 0);
+  }
+});

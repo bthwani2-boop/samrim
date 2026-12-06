@@ -29,6 +29,49 @@ export function parseNativeIdentityBinding(raw: string, origin: string | null | 
   }
 }
 
+// One observation-only settlement foundation for every installed native role.
+// The app supplies its exact installed-snapshot check and the original owner
+// observation. Neither the peer result nor a local clock can renew authority.
+export function createNativeIdentitySettlement(
+  receipt: VerifiedIdentitySession,
+  signal: AbortSignal,
+  now: () => number,
+  requireInstalled: () => Promise<unknown>,
+  verify: () => Promise<VerifiedIdentitySession>,
+) {
+  const initial = Object.freeze({ ...receipt });
+  const firstExpiry = identitySessionExpiryMilliseconds(initial.sessionExpiresAt);
+  function requireLifetime(expiresAt: number | null): number {
+    if (signal.aborted || expiresAt === null || expiresAt <= now()) throw stale();
+    return expiresAt;
+  }
+  async function requireCurrent() {
+    requireLifetime(firstExpiry);
+    await requireInstalled();
+    requireLifetime(firstExpiry);
+  }
+  async function confirm() {
+    await requireCurrent();
+    let latest: VerifiedIdentitySession;
+    try {
+      latest = Object.freeze({ ...await verify() });
+    } catch (error) {
+      // An exact owner refusal must still belong to the initiating snapshot.
+      if (isIdentitySessionDenied(error)) await requireCurrent();
+      throw error;
+    }
+    const latestExpiry = identitySessionExpiryMilliseconds(latest.sessionExpiresAt);
+    if (latest.role !== initial.role || latest.actorId !== initial.actorId ||
+        latestExpiry === null || firstExpiry === null) throw stale();
+    const expiresAt = Math.min(firstExpiry, latestExpiry);
+    requireLifetime(expiresAt);
+    await requireInstalled();
+    requireLifetime(expiresAt);
+    return { session: latestExpiry < firstExpiry ? latest : initial, expiresAt };
+  }
+  return { requireCurrent, confirm };
+}
+
 type Current = Awaited<ReturnType<typeof readPersistentIdentityRole>>;
 const unavailable = () => new IdentityClientError(503, "OWNER_UNAVAILABLE");
 const stale = () => new IdentityClientError(0, "OWNER_RESPONSE_STALE");
@@ -296,34 +339,6 @@ export function createNativeIdentitySession(store: NativeIdentityStore, rawOrigi
     });
   }
 
-  // Settlement is observation only: a completed peer request cannot rotate,
-  // recover or retire a family, including a successor for the same actor.
-  async function confirmCurrent(before: Current, signal: AbortSignal): Promise<number | null> {
-    return serial(async () => {
-      signal.throwIfAborted();
-      const saved = await snapshot();
-      const original = admitted.get(before);
-      if (!original) throw stale();
-      const actor = before.session.actorId;
-      if (saved.binding?.actorId !== actor || (!saved.access && !saved.refresh)) return null;
-      const initialExpiry = identitySessionExpiryMilliseconds(before.session.sessionExpiresAt);
-      if (initialExpiry === null || initialExpiry <= expiryNow() || !sameSnapshot(original, saved)) throw stale();
-      let verified: VerifiedIdentitySession;
-      try {
-        verified = await readVerifiedIdentitySession(owner(), before.bearer, signal);
-      } catch (error) {
-        if (!isIdentitySessionDenied(error)) throw error;
-        await requireSnapshot(original, signal);
-        return null;
-      }
-      const latestExpiry = identitySessionExpiryMilliseconds(verified.sessionExpiresAt);
-      if (verified.role !== role || verified.actorId !== actor || latestExpiry === null) throw stale();
-      await requireSnapshot(original, signal);
-      const expiresAt = Math.min(initialExpiry, latestExpiry);
-      if (expiresAt <= expiryNow()) throw stale();
-      return expiresAt;
-    });
-  }
   // Identity owns the complete lifetime of an installed credential's use.
   // Domain owners retain their operation and error semantics; no application
   // independently admits or settles the initiating credential pair.
@@ -341,9 +356,12 @@ export function createNativeIdentitySession(store: NativeIdentityStore, rawOrigi
     if (!before) return { kind: "signed-out" };
     const actorId = before.session.actorId;
     if (expectedActorId !== undefined && actorId !== expectedActorId) return { kind: "context-changed" };
-    signal.throwIfAborted();
-    const initialExpiry = identitySessionExpiryMilliseconds(before.session.sessionExpiresAt);
-    if (initialExpiry === null || initialExpiry <= expiryNow()) throw stale();
+    const original = admitted.get(before);
+    if (!original) throw stale();
+    const settlement = createNativeIdentitySettlement(before.session, signal, expiryNow,
+      () => requireSnapshot(original, signal),
+      () => readVerifiedIdentitySession(owner(), before.bearer, signal));
+    await serial(settlement.requireCurrent);
     let outcome: { ok: true; value: T } | { ok: false; error: unknown };
     try {
       outcome = { ok: true, value: await operation(before.bearer, actorId) };
@@ -351,11 +369,20 @@ export function createNativeIdentitySession(store: NativeIdentityStore, rawOrigi
       outcome = { ok: false, error };
     }
     try {
-      const expiresAt = await confirmCurrent(before, signal);
+      const confirmed = await serial(async () => {
+        const saved = await snapshot();
+        if (saved.binding?.actorId !== actorId || (!saved.access && !saved.refresh)) return null;
+        try {
+          return await settlement.confirm();
+        } catch (error) {
+          if (isIdentitySessionDenied(error)) return null;
+          throw error;
+        }
+      });
       signal.throwIfAborted();
-      if (expiresAt === null) return { kind: "settlement-denied" };
-      if (expiresAt <= expiryNow()) throw stale();
-      return { kind: "settled", actorId, expiresAt, outcome };
+      if (confirmed === null) return { kind: "settlement-denied" };
+      if (confirmed.expiresAt <= expiryNow()) throw stale();
+      return { kind: "settled", actorId, expiresAt: confirmed.expiresAt, outcome };
     } catch (error) {
       return { kind: "settlement-failed", error };
     }
