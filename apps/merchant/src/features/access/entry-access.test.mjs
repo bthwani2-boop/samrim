@@ -633,3 +633,31 @@ test("an elapsed Merchant session cannot regain workspace or logout authority af
   assert.equal(h.leaves.length, 0);
   assert.equal(h.state().session, null);
 });
+
+test("registration form identity and command admission belong to the original workspace visit", () => {
+  const source = readFileSync(new URL("../onboarding/merchant-store-registration.tsx", import.meta.url), "utf8");
+  assert.doesNotMatch(source, /key=\{JSON\.stringify\(\[actorId, view\.session\.familyId\]\)\}/);
+  assert.match(source, /sameMerchantActorVisit\(/);
+  assert.match(source, /if \(!current\(\) \|\| !openedAttempt/);
+  assert.match(source, /assertCurrent\(controller\);\s*dispatched = true;/);
+  assert.match(source, /assertCurrent\(controller\);\s*const receipt = await readMerchantStoreRegistrationReceipt/);
+});
+
+test("canonical actor visit rejects same-family replacement and elapsed original receipt", async t => {
+  const { merchantActorVisit, sameMerchantActorVisit } = await import("./entry-access.ts");
+  let mono = 0;
+  t.mock.method(performance, "now", () => mono);
+  const h = harness(t);
+  await h.admit("merchant-a", 1000);
+  const first = h.state();
+  const original = merchantActorVisit(first, "merchant-a");
+  assert.ok(original);
+  assert.equal(sameMerchantActorVisit(original, merchantActorVisit(first, "merchant-a")), true);
+  assert.equal(sameMerchantActorVisit(original, merchantActorVisit({...first,visit:{}}, "merchant-a")), false);
+  assert.equal(merchantActorVisit(first, "foreign"), null);
+  const renewed = {...first.session,sessionExpiresAt:new Date(start+120000).toISOString()};
+  const later = {...first,session:renewed,standing:{...first.standing,session:renewed}};
+  assert.equal(sameMerchantActorVisit(original, merchantActorVisit(later,"merchant-a")), true);
+  mono=1001;
+  assert.equal(sameMerchantActorVisit(original, merchantActorVisit(later,"merchant-a")), false);
+});

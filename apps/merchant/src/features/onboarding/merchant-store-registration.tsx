@@ -2,9 +2,9 @@ import type { MerchantRegistrationChoice, MerchantRegistrationOptions, MerchantS
 import { DshPublicError, type PendingRegistration, prepareMerchantStoreRegistration, type RegistrationAttempt } from "@bthwani/dsh";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { createRadioGroup } from "@bthwani/tamagui-config/radio-group";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Platform, Pressable, Text, TextInput, View } from "react-native";
-import { type MerchantSession, type MerchantWorkspaceAccess, merchantWorkspaceAdmitted } from "../access/entry-access";
+import { type MerchantActorVisit, type MerchantWorkspaceAccess, merchantActorVisit, merchantSessionRemaining, sameMerchantActorVisit } from "../access/entry-access";
 import { merchantCommandStorage as registrationPort } from "../mutation-recovery/command-storage";
 import { claimStoreRegistration, currentStoreRegistration, openStoreRegistrationRecovery, settleStoreRegistration } from "./store-registration-recovery";
 import { createMerchantStore, readMerchantStoreRegistrationOptions, readMerchantStoreRegistrationReceipt } from "./store-registration-transport";
@@ -32,14 +32,28 @@ export default function MerchantRegistrationEntry({ access, actorId, onCreated }
   onCreated: () => void;
 }>) {
   const view = useSyncExternalStore(access.subscribe, access.getSnapshot, access.getSnapshot);
-  if (!merchantWorkspaceAdmitted(view) || view.session?.actorId !== actorId) return null;
-  return <MerchantStoreRegistrationForm key={JSON.stringify([actorId, view.session.familyId])} actorId={actorId} session={view.session} onCreated={onCreated} />;
+  const next = merchantActorVisit(view, actorId);
+  const [mounted, setMounted] = useState(() => ({ access, scope: next, revision: 0 }));
+  const retire = useCallback(() => {
+    setMounted(previous => previous === mounted
+      ? { ...previous, scope: null, revision: previous.revision + 1 } : previous);
+  }, [mounted]);
+  // A changed visit must reset the complete form, not merely its effects.
+  if (mounted.access !== access || (next || mounted.scope) && !sameMerchantActorVisit(mounted.scope, next)) {
+    setMounted({ access, scope: next, revision: mounted.revision + 1 });
+    return null;
+  }
+  if (!mounted.scope) return null;
+  return <MerchantStoreRegistrationForm key={mounted.revision} access={access} scope={mounted.scope}
+    onRetired={retire} onCreated={onCreated} />;
 }
-function MerchantStoreRegistrationForm({ actorId, session, onCreated }: Readonly<{
-  actorId: string;
-  session: MerchantSession;
+function MerchantStoreRegistrationForm({ access, scope, onRetired, onCreated }: Readonly<{
+  access: MerchantWorkspaceAccess;
+  scope: MerchantActorVisit;
+  onRetired: () => void;
   onCreated: () => void;
 }>) {
+  const session = scope.session, actorId = session.actorId;
   const { theme } = useMobileAppearance();
   const [options, setOptions] = useState<MerchantRegistrationOptions | null>(null);
   const [loading, setLoading] = useState(true);
@@ -58,16 +72,73 @@ function MerchantStoreRegistrationForm({ actorId, session, onCreated }: Readonly
   const [done, setDone] = useState(false);
   const active = useRef<AbortController | null>(null);
   const attempt = useRef<RegistrationScope | null>(null);
+  const lifetime = useRef<AbortController | null>(null);
+  const current = useCallback(() => lifetime.current !== null && !lifetime.current.signal.aborted &&
+    sameMerchantActorVisit(scope, merchantActorVisit(access.getSnapshot(), actorId)), [access, actorId, scope]);
+  function operationCurrent(controller: AbortController) {
+    return active.current === controller && !controller.signal.aborted && current();
+  }
+  function assertCurrent(controller: AbortController) {
+    if (!operationCurrent(controller)) controller.abort();
+    controller.signal.throwIfAborted();
+  }
+  // Observe the actual parent synchronously, even before React commits its
+  // replacement. The initial receipt's monotonic expiry also retires this form.
+  useLayoutEffect(() => {
+    const lease = new AbortController();
+    lifetime.current = lease;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    function retire() {
+      if (lifetime.current !== lease || lease.signal.aborted) return;
+      lease.abort();
+      active.current?.abort();
+      onRetired();
+    }
+    function reconcile() {
+      if (!current()) { retire(); return; }
+      clearTimeout(timer);
+      timer = setTimeout(reconcile, Math.min(2_147_483_647, Math.max(0, Math.ceil(merchantSessionRemaining(session)))));
+    }
+    const stop = access.subscribe(reconcile);
+    reconcile();
+    return () => {
+      stop();
+      clearTimeout(timer);
+      lease.abort();
+      if (lifetime.current === lease) {
+        lifetime.current = null;
+        active.current?.abort();
+        active.current = null;
+        attempt.current = null;
+      }
+    };
+  }, [access, current, onRetired, session]);
+
+  function reloadEvidence() {
+    if (!current() || active.current) return;
+    attempt.current = null;
+    setAttemptReady(false);
+    setReload(value => value + 1);
+  }
 
   useEffect(() => {
-    let current = true;
+    if (!current()) return;
+    const controller = new AbortController();
+    const lease = lifetime.current;
+    const cancel = () => controller.abort();
+    lease?.signal.addEventListener("abort", cancel, { once: true });
+    const reading = () => !controller.signal.aborted && current();
     attempt.current = null;
     setAttemptReady(false);
     setRestored(false);
     setUnknown(false);
-    void (async () => {
-      const { key, record: previous } = await openStoreRegistrationRecovery(registrationPort, actorId);
-      if (!current) return;
+    setLoading(true);
+    setOptions(null);
+    setChoiceKey("");
+    setAccepted(false);
+    setMessage("");
+    void openStoreRegistrationRecovery(registrationPort, actorId).then(({ key, record: previous }) => {
+      if (!reading()) return;
       attempt.current = { actorId, revision: reload, key, record: previous };
       if (previous && !previous.settled) {
         setUnknown(true);
@@ -75,33 +146,24 @@ function MerchantStoreRegistrationForm({ actorId, session, onCreated }: Readonly
         setMessage("عُثر على عملية تسجيل غير مؤكدة. تحقق من إيصال التسجيل لدى DSH أو أعد البيانات نفسها إذا كانت السياسة الأصلية لا تزال متاحة.");
       }
       setAttemptReady(true);
-    })().catch(() => {
-      if (current) setMessage("تعذّر قراءة سجل محاولة التسجيل السابقة بأمان. لن يُرسل طلب جديد.");
-    });
-    return () => { current = false; };
-  }, [actorId, reload]);
-
-  // biome-ignore lint/correctness/useExhaustiveDependencies: The explicit reload revision requests a fresh DSH policy read.
-  useEffect(() => {
-    const controller = new AbortController();
-    setLoading(true);
-    setOptions(null);
-    setChoiceKey("");
-    setAccepted(false);
-    setMessage("");
-    void readMerchantStoreRegistrationOptions(actorId, controller.signal, session).then(value => {
-      if (!controller.signal.aborted) setOptions(value);
     }).catch(() => {
-      if (!controller.signal.aborted) setMessage("تعذّر تحميل خيارات تسجيل المتجر. حاول مرة أخرى.");
+      if (reading()) setMessage("تعذّر قراءة سجل محاولة التسجيل السابقة بأمان. لن يُرسل طلب جديد.");
+    });
+    void readMerchantStoreRegistrationOptions(actorId, controller.signal, session).then(value => {
+      if (reading()) setOptions(value);
+    }).catch(() => {
+      if (reading()) setMessage("تعذّر تحميل خيارات تسجيل المتجر. حاول مرة أخرى.");
     }).finally(() => {
-      if (!controller.signal.aborted) setLoading(false);
+      if (reading()) setLoading(false);
     });
     return () => {
+      lease?.signal.removeEventListener("abort", cancel);
       controller.abort();
       active.current?.abort();
       active.current = null;
+      attempt.current = null;
     };
-  }, [actorId, reload]);
+  }, [actorId, current, reload, session]);
 
   const openedAttempt = attempt.current;
   const choice = options?.choices.find(item => optionKey(item) === choiceKey);
@@ -136,12 +198,12 @@ function MerchantStoreRegistrationForm({ actorId, session, onCreated }: Readonly
     let settlementFailed = false;
     try {
       const settled = await settleStoreRegistration(registrationPort, key, pending);
-      if (!controller.signal.aborted) attempt.current = { actorId, revision: reload, key, record: settled };
+      if (operationCurrent(controller)) attempt.current = { actorId, revision: reload, key, record: settled };
     } catch {
       // A confirmed owner result must never erase another form's newer record.
       settlementFailed = true;
     }
-    if (controller.signal.aborted) return;
+    if (!operationCurrent(controller)) return;
     setDone(true);
     setUnknown(false);
     setMessage(settlementFailed
@@ -153,7 +215,7 @@ function MerchantStoreRegistrationForm({ actorId, session, onCreated }: Readonly
   }
 
   function submit() {
-    if (!openedAttempt || openedAttempt.actorId !== actorId || openedAttempt.revision !== reload || attempt.current !== openedAttempt || active.current || !attemptReady || busy || done || !choice || !verticalId ||
+    if (!current() || !openedAttempt || openedAttempt.actorId !== actorId || openedAttempt.revision !== reload || attempt.current !== openedAttempt || active.current || !attemptReady || busy || done || !choice || !verticalId ||
       !options?.verticals.includes(verticalId) || !name.trim() || !latitude.trim() || !longitude.trim() || !accepted) return;
     if ([...name.trim()].length > 120 || /\p{Cc}/u.test(name)) {
       setMessage("أدخل اسمًا تجاريًا صالحًا لا يتجاوز 120 حرفًا.");
@@ -188,8 +250,9 @@ function MerchantStoreRegistrationForm({ actorId, session, onCreated }: Readonly
       let claimed: PendingRegistration | null = null;
       const { key } = openedAttempt;
       try {
+        assertCurrent(controller);
         const claim = await claimStoreRegistration(registrationPort, openedAttempt, signature, controller.signal);
-        controller.signal.throwIfAborted();
+        assertCurrent(controller);
         if (claim.status === "changed") {
           setAttemptReady(false);
           setMessage("تغيّر سجل التسجيل في نموذج آخر. أعد قراءة سجل الاسترداد قبل المتابعة.");
@@ -203,12 +266,13 @@ function MerchantStoreRegistrationForm({ actorId, session, onCreated }: Readonly
         claimed = pending;
         attempt.current = { actorId, revision: reload, key, record: pending };
         const input = { ...draft, operationId: pending.operationId };
+        assertCurrent(controller);
         dispatched = true;
         const result = await createMerchantStore(actorId, input, controller.signal, session);
-        if (controller.signal.aborted) return;
         // A replay reads the current Store state. Publication may have occurred
         // after the original committed create; only a fresh create must be unpublished.
         if (!result.replay && result.store.published) {
+          if (!operationCurrent(controller)) return;
           setUnknown(true);
           setRestored(false);
           setMessage("الاستجابة تخالف شرط إنشاء متجر غير منشور. تحقق من DSH قبل المتابعة.");
@@ -216,7 +280,7 @@ function MerchantStoreRegistrationForm({ actorId, session, onCreated }: Readonly
         }
         await confirmRegistration(controller, key, pending, result.replay);
       } catch (error) {
-        if (controller.signal.aborted) return;
+        if (!operationCurrent(controller)) return;
         if (!dispatched || !claimed) {
           setAttemptReady(false);
           setMessage(error instanceof Error && error.message === "MUTATION_RECOVERY_LOCK_UNAVAILABLE"
@@ -230,16 +294,16 @@ function MerchantStoreRegistrationForm({ actorId, session, onCreated }: Readonly
           // A definitive owner policy rejection has no committed Store to replay.
           try {
             const settled = await settleStoreRegistration(registrationPort, key, claimed);
-            if (!controller.signal.aborted) attempt.current = { actorId, revision: reload, key, record: settled };
+            if (operationCurrent(controller)) attempt.current = { actorId, revision: reload, key, record: settled };
           } catch {
-            if (controller.signal.aborted) return;
+            if (!operationCurrent(controller)) return;
             // Never mint a replacement ID while the durable previous record remains.
             setUnknown(true);
             setRestored(false);
             setMessage("رفض DSH السياسة السابقة، لكن تعذّر تحديث سجل المحاولة. تحقق من متاجرك قبل المتابعة.");
             return;
           }
-          if (controller.signal.aborted) return;
+          if (!operationCurrent(controller)) return;
           setUnknown(false);
           setRestored(false);
           setOptions(null);
@@ -257,14 +321,14 @@ function MerchantStoreRegistrationForm({ actorId, session, onCreated }: Readonly
       } finally {
         if (active.current === controller) {
           active.current = null;
-          setBusy(false);
+          if (current()) setBusy(false);
         }
       }
     })();
   }
 
   function recoverReceipt() {
-    if (!openedAttempt || openedAttempt.actorId !== actorId || openedAttempt.revision !== reload ||
+    if (!current() || !openedAttempt || openedAttempt.actorId !== actorId || openedAttempt.revision !== reload ||
       attempt.current !== openedAttempt || active.current || !attemptReady || busy || done ||
       !openedAttempt.record || openedAttempt.record.settled) return;
     const pending = openedAttempt.record;
@@ -275,17 +339,19 @@ function MerchantStoreRegistrationForm({ actorId, session, onCreated }: Readonly
     setMessage("");
     void (async () => {
       try {
+        assertCurrent(controller);
         if (!await currentStoreRegistration(registrationPort, openedAttempt, controller.signal)) {
+          if (!operationCurrent(controller)) return;
           setAttemptReady(false);
           setMessage("تغيّر سجل التسجيل في نموذج آخر. أعد قراءة سجل الاسترداد قبل المتابعة.");
           return;
         }
+        assertCurrent(controller);
         const receipt = await readMerchantStoreRegistrationReceipt(actorId, pending.operationId, controller.signal, session);
-        controller.signal.throwIfAborted();
         if (receipt.operationId !== pending.operationId) throw new Error("REGISTRATION_GENERATION_CHANGED");
         await confirmRegistration(controller, key, pending, true);
       } catch (error) {
-        if (controller.signal.aborted) return;
+        if (!operationCurrent(controller)) return;
         setUnknown(true);
         setMessage(error instanceof DshPublicError && error.status === 404 && error.code === "REGISTRATION_RECEIPT_NOT_FOUND"
           ? "لا يوجد إيصال تسجيل مؤكد متاح حاليًا. لا تزال النتيجة غير محسومة؛ احتُفظ بمعرّف العملية."
@@ -293,7 +359,7 @@ function MerchantStoreRegistrationForm({ actorId, session, onCreated }: Readonly
       } finally {
         if (active.current === controller) {
           active.current = null;
-          setBusy(false);
+          if (current()) setBusy(false);
         }
       }
     })();
@@ -311,7 +377,7 @@ function MerchantStoreRegistrationForm({ actorId, session, onCreated }: Readonly
         تم التحقق من حسابك. يمكنك إنشاء متجر مستقل، واستكمال بياناته قبل اعتماده ونشره واستقبال الطلبات.
       </Text>
       {loading ? <Text style={{ color: theme.colorSecondary }}>جارٍ قراءة سياسة التسجيل…</Text> : null}
-      {!loading && (!options || options.choices.length === 0 || options.verticals.length === 0) ? button("إعادة التحقق من إتاحة التسجيل", () => setReload(n => n + 1), busy || unknown) : null}
+      {!loading && (!options || options.choices.length === 0 || options.verticals.length === 0) ? button("إعادة التحقق من إتاحة التسجيل", reloadEvidence, busy || unknown) : null}
       {!loading && options?.verticals.length === 0 ? (
         <Text testID="merchant-registration-no-activities" accessibilityRole="alert" style={{ color: theme.warningText }}>
           لا توجد أنشطة تجارية متاحة للتسجيل حاليًا. أعد التحقق عند تحديث خيارات التسجيل.
@@ -367,7 +433,7 @@ function MerchantStoreRegistrationForm({ actorId, session, onCreated }: Readonly
             !latitude.trim() || !longitude.trim() || !accepted)}
         </>
       ) : null}
-      {!attemptReady && !loading ? button("إعادة قراءة سجل الاسترداد", () => setReload(n => n + 1), busy) : null}
+      {!attemptReady && !loading ? button("إعادة قراءة سجل الاسترداد", reloadEvidence, busy) : null}
       {unknown ? button("التحقق من نتيجة التسجيل لدى DSH", recoverReceipt, busy || !attemptReady) : null}
       {message ? <Text accessibilityRole="alert" style={{ color: theme.warningText }}>{message}</Text> : null}
     </View>

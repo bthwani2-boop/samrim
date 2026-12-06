@@ -70,20 +70,25 @@ function sameMerchantFamily(left: MerchantSession, right: MerchantSession) {
 // A Store presentation belongs to the original admitted workspace visit.
 // Same-actor renewal can retain the visit, but cannot extend its evidence.
 // This is a presentation scope, not DSH authorization or another session owner.
-export type MerchantStoreVisit = Readonly<{
-  visit: object;
-  session: MerchantSession;
-  store: MerchantDSHStanding["stores"][number];
-}>;
+export type MerchantActorVisit = Readonly<{ visit: object; session: MerchantSession }>;
+export function merchantActorVisit(view: Entry, actorId: string): MerchantActorVisit | null {
+  return merchantWorkspaceAdmitted(view) && view.session?.actorId === actorId
+    ? { visit: view.visit, session: view.session } : null;
+}
+export function sameMerchantActorVisit(original: MerchantActorVisit | null, current: MerchantActorVisit | null): boolean {
+  return original !== null && current !== null && original.visit === current.visit &&
+    sameMerchantFamily(original.session, current.session) && merchantSessionRemaining(original.session) > 0;
+}
+export type MerchantStoreVisit = MerchantActorVisit & Readonly<{ store: MerchantDSHStanding["stores"][number] }>;
 export function merchantStoreVisit(view: Entry, actorId: string, storeId: string): MerchantStoreVisit | null {
-  if (!merchantWorkspaceAdmitted(view) || !view.session || view.session.actorId !== actorId) return null;
+  const admitted = merchantActorVisit(view, actorId);
+  if (!admitted) return null;
   const store = view.standing?.value.stores.find(item => item.id === storeId);
-  return store ? { visit: view.visit, session: view.session, store } : null;
+  return store ? { ...admitted, store } : null;
 }
 export function sameMerchantStoreVisit(original: MerchantStoreVisit | null, current: MerchantStoreVisit | null): boolean {
-  return original !== null && current !== null && original.visit === current.visit &&
-    original.store.id === current.store.id && sameMerchantFamily(original.session, current.session) &&
-    merchantSessionRemaining(original.session) > 0;
+  return original !== null && current !== null && original.store.id === current.store.id &&
+    sameMerchantActorVisit(original, current);
 }
 
 function verified(value: unknown, now = createIdentityExpiryClock()): MerchantSession {
