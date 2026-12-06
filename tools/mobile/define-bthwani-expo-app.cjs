@@ -83,18 +83,9 @@ function readDesignSystemSurfaceColors() {
 
 const designSystemSurfaceColors = readDesignSystemSurfaceColors();
 
-function buildPlugins(appKey, { cameraMode, locationMode, web }) {
+function buildPlugins(appKey, { cameraMode, locationMode, router }) {
   const plugins = [
-    // Native Router owns recovery; never expose the generated developer sitemap.
-    ["expo-router", {
-      sitemap: false,
-      ...(web ? { asyncRoutes: { web: "production" } } : {}),
-      ...(web && appKey === "merchant" ? {
-        redirects: ["/activate", "/setup"].map(source => ({
-          source, destination: "/", methods: ["GET", "HEAD"],
-        })),
-      } : {}),
-    }],
+    ["expo-router", router],
     "expo-updates", "expo-system-ui",
     "expo-asset", "expo-font", "expo-image", "expo-status-bar", "expo-video",
   ];
@@ -195,6 +186,17 @@ function defineBthwaniExpoApp(appKey, options = {}) {
   const app = readMobileConfig(appKey);
   const locationMode = options.locationMode;
   const cameraMode = options.cameraMode;
+  // One Router configuration feeds the native config plugin and the Expo
+  // Constants manifest consumed by Metro's client runtime.
+  const router = {
+    sitemap: false,
+    ...(options.web ? { asyncRoutes: { web: "production" } } : {}),
+    ...(options.web && appKey === "merchant" ? {
+      redirects: ["/activate", "/setup"].map(source => ({
+        source, destination: "/", methods: ["GET", "HEAD"],
+      })),
+    } : {}),
+  };
   if (locationMode !== undefined && locationMode !== "foreground" && locationMode !== "background") {
     throw new Error("Invalid locationMode for " + appKey + ": " + locationMode);
   }
@@ -289,7 +291,7 @@ function defineBthwaniExpoApp(appKey, options = {}) {
     android,
     ios: { bundleIdentifier: app.iosBundleIdentifier, supportsTablet: false },
     plugins: [
-      ...buildPlugins(appKey, { cameraMode, locationMode, web: options.web }),
+      ...buildPlugins(appKey, { cameraMode, locationMode, router }),
       ...(options.maps && (androidMapsApiKey || iosMapsApiKey) ? [["react-native-maps", {
         ...(androidMapsApiKey ? { androidGoogleMapsApiKey: androidMapsApiKey } : {}),
         ...(iosMapsApiKey ? { iosGoogleMapsApiKey: iosMapsApiKey } : {}),
@@ -297,6 +299,7 @@ function defineBthwaniExpoApp(appKey, options = {}) {
     ],
     experiments: { typedRoutes: true },
     extra: {
+      router,
       appKey,
       sourceRepo: "samrim",
       eas: { projectId: app.projectId },

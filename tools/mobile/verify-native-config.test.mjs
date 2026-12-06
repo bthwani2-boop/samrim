@@ -463,7 +463,13 @@ test("all Expo applications use their Arabic unmatched recovery instead of gener
     const appRequire = createRequire(new URL("package.json", app));
     const { getRoutes } = appRequire("expo-router/build/getRoutes");
     const config = defineBthwaniExpoApp(key, { web: true });
-    const router = config.plugins.find(plugin => Array.isArray(plugin) && plugin[0] === "expo-router")[1];
+    const router = config.extra.router;
+    const plugin = config.plugins.find(plugin => Array.isArray(plugin) && plugin[0] === "expo-router");
+    assert.strictEqual(router, plugin[1], "Native plugin and runtime manifest must share the same configuration owner");
+    assert.equal(router.sitemap, false);
+    const native = defineBthwaniExpoApp(key);
+    assert.strictEqual(native.extra.router, native.plugins.find(plugin => Array.isArray(plugin) && plugin[0] === "expo-router")[1]);
+    assert.equal(native.extra.router.sitemap, false);
     const routeRoot = new URL("app/", app);
     const keys = fs.readdirSync(routeRoot, { recursive: true }).filter(name => /[.]tsx?$/.test(name))
       .map(name => "./" + name.replaceAll("\\", "/"));
