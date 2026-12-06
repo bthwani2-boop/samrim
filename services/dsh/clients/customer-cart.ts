@@ -46,13 +46,9 @@ export interface CustomerCartMerchandiseEstimate {
   merchandiseSubtotalYer: string;
   checkoutReady: false;
 }
-export class DshCartError extends Error {
-  readonly status: number;
-  readonly code: string;
-  constructor(status: number, code: string) {
-    super(code);
-    this.status = status;
-    this.code = code;
+export class DshCartError extends DshPublicError {
+  constructor(status: number, code: string, settledExpiresAt?: number) {
+    super(status, code, settledExpiresAt);
     this.name = "DshCartError";
   }
 }

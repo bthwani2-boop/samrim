@@ -45,10 +45,10 @@ export function createCartRecovery(port: MutationRecoveryPort) {
     catch (error) { submission = { error }; }
 
     return async function send<T>(actor: string, store: string, signal: AbortSignal,
-      exchange: (change: CustomerCartChange, dispatch: () => void) => Promise<T>): Promise<T> {
+      exchange: (change: CustomerCartChange, dispatch: () => void) => Promise<T>, check = () => signal.throwIfAborted()): Promise<T> {
       const key = await keyFor(actor, store);
       signal.throwIfAborted();
-      return withRecoveryJournal(port, key, signal, () => signal.throwIfAborted(), async journal => {
+      return withRecoveryJournal(port, key, signal, check, async journal => {
         const original = journal.original;
         const retained = readAttempt(original);
         if ("error" in submission) {

@@ -23,9 +23,9 @@ export function createBrowserCustomerCommerce(identityOrigin: string, origin: st
     try { return await operation; }
     catch (error) {
       if (!(error instanceof DshPublicError)) throw error;
-      if (estimate && error.status === 409) throw new DshCartError(409, "ESTIMATE_NOT_AVAILABLE");
+      if (estimate && error.status === 409) throw new DshCartError(409, "ESTIMATE_NOT_AVAILABLE", error.settledExpiresAt);
       if (error.code.startsWith("DSH_ENDPOINT_")) throw new DshCartError(503, "OWNER_UNAVAILABLE");
-      throw new DshCartError(error.status, error.code);
+      throw new DshCartError(error.status, error.code, error.settledExpiresAt);
     }
   }
 

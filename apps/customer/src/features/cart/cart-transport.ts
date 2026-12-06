@@ -2,6 +2,7 @@ import {
   type CustomerCartChange, DshCartError, readCurrentCustomerCart,
   readCurrentCustomerCartMerchandiseEstimate, replaceCurrentCustomerCart,
 } from "@bthwani/dsh";
+import { IdentityClientError } from "@bthwani/identity";
 import { readCustomerAdmission, withVerifiedNativeCustomerRead } from "../access/customer-session-transport";
 import { customerOwnerConfiguration } from "../access/owner-configuration";
 import { customerRecoveryStorage } from "../mutation-recovery/recovery-storage";
@@ -17,10 +18,14 @@ async function execute<T>(actor: string, signal: AbortSignal,
       return { actorId: actorOf(value), value, error: null } as const;
     } catch (error) { return { actorId: actor, value: null, error } as const; }
   }, actor);
-  if (result.kind !== "ready") throw new DshCartError(result.kind === "signed-out" ? 401 : 503,
-    result.kind === "signed-out" ? "UNAUTHORIZED" : "OWNER_UNAVAILABLE");
+  if (result.kind === "signed-out") throw new IdentityClientError(401, "UNAUTHORIZED");
+  if (result.kind !== "ready") throw new DshCartError(503, "OWNER_UNAVAILABLE");
   signal.throwIfAborted();
-  if (result.value.value === null) throw result.value.error;
+  if (result.value.value === null) {
+    const error = result.value.error;
+    if (error instanceof DshCartError) throw new DshCartError(error.status, error.code, result.expiresAt);
+    throw error;
+  }
   return { value: result.value.value, expiresAt: result.expiresAt };
 }
 

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
 import { DshCartError } from "@bthwani/dsh";
+import { IdentityClientError } from "@bthwani/identity";
 import { customerBrowserOrigins } from "../access/browser-owner-configuration.ts";
 import { createCartTransport } from "./cart-operations.ts";
 import { createCartRecovery } from "./cart-recovery.ts";
@@ -46,13 +47,16 @@ function browser(t, nativeLocks) {
   let family = familyId;
   let mode = "valid";
   let activeOperation;
+  let observations = 0;
+  const shortened = Date.now() + 1000;
   const calls = [];
   const writes = [];
   t.mock.method(globalThis, "fetch", async (url, init) => {
     if (url === `${configured.identity}/v1/browser/sessions/current`) {
       assert.equal(init.credentials, "include");
       assert.equal(init.headers.Authorization, undefined);
-      return json({ enabled: true, renewalRequired: false, session: proof, familyId: family });
+      observations++;
+      return json({ enabled: true, renewalRequired: false, session: mode === "conflict" && observations === 3 ? { ...proof, sessionExpiresAt: new Date(shortened).toISOString() } : proof, familyId: family });
     }
     if (url === `${configured.identity}/v1/browser/sessions/owner-grant`) {
       assert.equal(init.credentials, "include");
@@ -81,13 +85,14 @@ function browser(t, nativeLocks) {
       assert.equal(init.method, "GET");
       value = cart;
     }
+    if (mode === "conflict") return json({ error: "CART_VERSION_OR_OPERATION_CONFLICT" }, 409);
     if (mode === "lost") throw new Error("connection interrupted");
     if (mode === "foreign") return json({ ...value, actorId: "foreign" });
     if (mode === "denied") return json({ error: "UNAUTHORIZED" }, 401);
     if (mode === "replaced") family = replacement;
     return json(value);
   });
-  return { calls, writes, proof, storage, mode: value => { mode = value; }, replaceFamily: () => { family = replacement; } };
+  return { calls, writes, proof, storage, observations: () => observations, mode: value => { mode = value; }, replaceFamily: () => { family = replacement; } };
 }
 
 test("direct browser cart, exact estimate and replacement use owner grants without an application relay", async t => {
@@ -105,6 +110,7 @@ test("direct browser cart, exact estimate and replacement use owner grants witho
   assert.equal(result.replay, false);
   assert.deepEqual(state.writes, [change]);
   assert.equal(state.calls.length, 3);
+  assert.equal(state.observations(), 9, "each operation consumes one original SDK settlement");
 });
 
 test("direct browser lost write retains exact operation, rejects another and replays only the original", async t => {
@@ -230,42 +236,42 @@ test("transport pre-dispatch failure releases a fresh operation and cancellation
   assert.ok(late);
 });
 
-test("cart and estimate classify commerce failure using independent Identity readback", async () => {
+test("cart and estimate distinguish settled owner failure from Identity context loss", async () => {
   for (const kind of ["cart", "estimate"]) {
     for (const status of [401, 403, 503]) {
-      for (const [after, expected] of [
-        [{ enabled: true, session: session() }, "unavailable"],
-        [{ enabled: true, session: null }, "signed-out"],
-        [{ enabled: true, session: { ...session(), actorId: "other" } }, "signed-out"],
-        [{ enabled: false, session: null }, "unavailable"],
+      for (const [error, expected] of [
+        [new DshCartError(status, status === 401 ? "UNAUTHORIZED" : "FORBIDDEN"), "unavailable"],
+        [new IdentityClientError(401, "UNAUTHORIZED"), "signed-out"],
+        [new IdentityClientError(409, "SESSION_CONTEXT_CHANGED"), "signed-out"],
+        [new IdentityClientError(503, "OWNER_UNAVAILABLE"), "unavailable"],
       ]) {
         const { port } = cartRecoveryFixture();
         let admissions = 0;
-        const fail = async () => { throw new DshCartError(status, status === 401 ? "UNAUTHORIZED" : "FORBIDDEN"); };
-        const transport = createCartTransport({ admit: async () => ++admissions === 1 ? { enabled: true, session: session() } : after,
+        const fail = async () => { throw error; };
+        const transport = createCartTransport({ admit: async () => { admissions++; return { enabled: true, session: session() }; },
           cart: fail, estimate: fail, replace: unexpected }, port);
         const result = kind === "cart" ? await transport.readVerifiedCart(storeId, signal()) : await transport.readVerifiedCartMerchandiseEstimate(storeId, 1, actorId, signal());
         assert.deepEqual(result, { kind: expected });
-        assert.equal(admissions, 2);
+        assert.equal(admissions, 1);
       }
     }
   }
 });
-
 test("cart, estimate and write preserve the earlier verified Identity expiry", async () => {
   const before = new Date(Date.now() + 60000).toISOString();
   const after = new Date(Date.now() + 30000).toISOString();
   for (const pair of [[before, after], [after, before]]) {
     const { port } = cartRecoveryFixture();
     let calls = 0;
-    const transport = createCartTransport({ admit: async () => ({ enabled: true, session: { ...session(), sessionExpiresAt: pair[calls++ % 2] } }),
-      cart: async () => ownerReceipt(cart), estimate: async () => ownerReceipt(estimate),
-      replace: async (_store, _actor, _change, _signal, dispatch) => { dispatch(); return ownerReceipt(receipt); },
+    const transport = createCartTransport({ admit: async () => { calls++; return { enabled: true, session: { ...session(), sessionExpiresAt: pair[0] } }; },
+      cart: async () => ({ value: cart, expiresAt: Date.parse(pair[1]) }), estimate: async () => ({ value: estimate, expiresAt: Date.parse(pair[1]) }),
+      replace: async (_store, _actor, _change, _signal, dispatch) => { dispatch(); return { value: receipt, expiresAt: Date.parse(pair[1]) }; },
     }, port);
     const expiresAt = Date.parse(after);
     assert.deepEqual(await transport.readVerifiedCart(storeId, signal()), { kind: "ready", cart, expiresAt });
     assert.deepEqual(await transport.readVerifiedCartMerchandiseEstimate(storeId, 1, actorId, signal()), { kind: "ready", estimate, expiresAt });
     assert.deepEqual(await transport.replaceVerifiedCart(storeId, change, actorId, signal()), { ...receipt, expiresAt });
+    assert.equal(calls, 3);
   }
 });
 
@@ -281,8 +287,7 @@ test("expired, malformed and foreign Identity evidence cannot dispatch an owner 
     assert.equal(await readPending(port, actor), undefined);
   }
   const first = { ...good, sessionExpiresAt: "2026-12-01T00:00:01Z" };
-  let calls = 0;
-  const transport = createCartTransport({ admit: async () => ({ enabled: true, session: ++calls % 2 === 1 ? first : good }),
+  const transport = createCartTransport({ admit: async () => ({ enabled: true, session: first }),
     cart: async () => { t.mock.timers.setTime(Date.parse("2026-12-01T00:00:02Z")); return ownerReceipt({ ...cart, actorId: actor }); },
     estimate: unexpected,
     replace: async (_store, _actor, _change, _signal, dispatch) => { dispatch(); t.mock.timers.setTime(Date.parse("2026-12-01T00:00:02Z")); return ownerReceipt({ ...receipt, cart: { ...receipt.cart, actorId: actor } }); },
@@ -343,4 +348,21 @@ test("cart transport freezes the caller command before asynchronous Identity adm
   input.lines[0].quantity++;
   release.resolve();
   assert.deepEqual((await result).cart, receipt.cart);
+});
+
+test("settled Cart refusal expires while journal retirement waits and must retain the command", async t => {
+  let wall = Date.now();
+  const start = wall;
+  t.mock.method(Date, "now", () => wall);
+  const state = browser(t);
+  const original = window.localStorage.getItem;
+  window.localStorage.getItem = key => {
+    if (state.observations() >= 3) wall = start + 2000;
+    return original(key);
+  };
+  state.mode("conflict");
+  await assert.rejects(replaceVerifiedCart(storeId, change, actorId, signal(), familyId), { code: "OPERATION_RESULT_UNKNOWN" });
+  assert.equal(state.observations(), 3, "the owner settles exactly once");
+  assert.equal(state.storage.size, 1);
+  assert.deepEqual(JSON.parse([...state.storage.values()][0]), change);
 });
