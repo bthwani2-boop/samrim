@@ -2,6 +2,7 @@
 // Source ownership and placement; native package resolution and runtime proof remain separate.
 import { lstatSync, readdirSync, realpathSync } from "node:fs";
 import { dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
+import { isBuiltin } from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parse } from "@babel/parser";
 import babelTraverse from "@babel/traverse";
@@ -136,6 +137,15 @@ export function moduleReferences(source, filename, testOnly = false) {
     const line = at.loc.start.line;
     if (typeof specifier !== "string" || !specifier.length) {
       issues.push("line " + line + ": computed or empty module reference");
+      return;
+    }
+    // Classify one literal module identity before interpreting owner paths.
+    // Node's native URL loader decodes escapes, ignores URL control characters
+    // and distinguishes query/fragment instances. None is an authored path or
+    // package export here. Only native node: builtins have an admitted scheme.
+    if (/[\\%?#\s\p{Cc}\p{Cf}]/u.test(specifier) ||
+        (specifier.includes(":") && !(specifier.startsWith("node:") && isBuiltin(specifier)))) {
+      issues.push("line " + line + ": noncanonical module reference [" + JSON.stringify(specifier) + "]");
       return;
     }
     references.push({ specifier, line });
@@ -310,11 +320,11 @@ export function verifyApplicationBoundaries(checkout) {
       const config = owner.kind === "apps" && owner.name !== "control-panel" &&
         samePath(path, join(owner.path, "app.config.ts")) &&
         samePath(dest, join(root, "tools/mobile/define-bthwani-expo-app.cjs"));
-      if ((!inside(owner.sourceRoot, dest) && !config) || specifier.includes("\\") || relative(owner.path, dest).split(/[\\/]/).some(part => generated.has(part))) fail("relative owner escape");
+      if ((!inside(owner.sourceRoot, dest) && !config) || relative(owner.path, dest).split(/[\\/]/).some(part => generated.has(part))) fail("relative owner escape");
       else if (!testOnly && testOnlyPath(relative(owner.path, dest).replaceAll("\\", "/"))) fail("runtime dependency on test source");
       return;
     }
-    if (/^(?:[/\\]|[a-zA-Z]:|file:|#|(?:apps|services|packages)\/|@apps\/)/.test(specifier) || specifier.includes("\\")) {
+    if (/^(?:\/|(?:apps|services|packages)\/|@apps\/)/.test(specifier)) {
       fail("private or absolute module path");
       return;
     }

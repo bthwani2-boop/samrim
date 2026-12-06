@@ -39,6 +39,32 @@ test("rejects computed and indirect module access without evaluating code", () =
   }
 });
 
+test("module identity is canonical before owner and test-role classification", t => {
+  const { put, check } = fixture(t);
+  const illegal = [
+    "data:text/javascript,export%20const%20synthetic%3D1",
+    "https://example.invalid/module.mjs",
+    "file:///synthetic/fixture.mjs",
+    "./cart.test.mjs?view=1",
+    "./cart.test.mjs#view",
+    "./cart%2etest.mjs",
+    "./cart.\ttest.mjs",
+    "./cart.\ntest.mjs",
+    "@bthwani/identity?variant=1",
+    "node:fs?variant=1",
+    "node:nonexistent-owner-module",
+  ];
+  put("apps/customer/src/features/cart/cart.test.mjs", "export const synthetic = 1;");
+  put("apps/customer/src/features/cart/cart.ts", "export const synthetic = 1;");
+  const source = illegal.map(name => "import(" + JSON.stringify(name) + ");").join("\n");
+  put("apps/customer/src/features/cart/read.ts", source);
+  const result = check();
+  assert.equal(moduleReferences(source, "read.ts").issues.length, illegal.length);
+  assert.ok(result.issues.filter(issue => issue.includes("read.ts:")).length >= illegal.length);
+  put("apps/customer/src/features/cart/read.ts", 'import "./cart.ts"; import "@bthwani/identity"; import "node:path";');
+  assert.deepEqual(check().issues, []);
+});
+
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), "bthwani-boundaries-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
