@@ -671,3 +671,38 @@ func TestDevelopmentIngressRejectsAlternateTargets(t *testing.T) {
 		})
 	}
 }
+
+func TestSandboxInvocationSelectsExactlyOneOperation(t *testing.T) {
+	for _, tc := range []struct {
+		command string
+		args    []string
+		want    sandboxInvocation
+	}{
+		{"post-sandbox-funding", []string{"reference", "17"}, sandboxInvocation{sandboxOperation: sandboxOperation{sandboxPost, "customer"}, amount: 17}},
+		{"post-sandbox-captain-funding", []string{"reference", "17"}, sandboxInvocation{sandboxOperation: sandboxOperation{sandboxPost, "captain"}, amount: 17}},
+		{"reverse-sandbox-funding", []string{"reference"}, sandboxInvocation{sandboxOperation: sandboxOperation{sandboxReverse, "customer"}}},
+		{"reverse-sandbox-captain-funding", []string{"reference"}, sandboxInvocation{sandboxOperation: sandboxOperation{sandboxReverse, "captain"}}},
+		{"verify-sandbox-provider-funding", []string{"reference", "17"}, sandboxInvocation{sandboxOperation: sandboxOperation{sandboxProvider, "customer"}, amount: 17}},
+		{"verify-sandbox-captain-provider-funding", []string{"reference", "17"}, sandboxInvocation{sandboxOperation: sandboxOperation{sandboxProvider, "captain"}, amount: 17}},
+		{"read-sandbox-funding-status", []string{"reference", "17", "PROVIDER"}, sandboxInvocation{sandboxOperation: sandboxOperation{sandboxStatus, "customer"}, amount: 17, evidenceKind: "PROVIDER"}},
+		{"read-sandbox-captain-funding-status", []string{"reference", "17", "SYNTHETIC"}, sandboxInvocation{sandboxOperation: sandboxOperation{sandboxStatus, "captain"}, amount: 17, evidenceKind: "SYNTHETIC"}},
+		{"record-sandbox-captain-financial-relationship", []string{"actor", "0", "terms", "operation", "PROPOSE"}, sandboxInvocation{sandboxOperation: sandboxOperation{sandboxRelationship, "captain"}}},
+	} {
+		t.Run(tc.command, func(t *testing.T) {
+			got, err := admitSandboxInvocation(tc.command, tc.args)
+			if err != nil || got != tc.want {
+				t.Fatalf("invocation=%+v err=%v", got, err)
+			}
+			for _, args := range [][]string{tc.args[:len(tc.args)-1], append(append([]string(nil), tc.args...), "extra")} {
+				if got, err := admitSandboxInvocation(tc.command, args); err == nil || got != (sandboxInvocation{}) {
+					t.Fatalf("admitted malformed args: %+v", got)
+				}
+			}
+		})
+	}
+	for _, name := range []string{"", "post-sandbox-funding ", "POST-SANDBOX-FUNDING", "prepare-sandbox-provider-funding", "post-sandbox-merchant-funding"} {
+		if got, err := admitSandboxInvocation(name, []string{"reference", "17"}); err == nil || got != (sandboxInvocation{}) {
+			t.Fatalf("admitted unknown command: %q", name)
+		}
+	}
+}
