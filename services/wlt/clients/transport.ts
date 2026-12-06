@@ -1,13 +1,10 @@
-import { isPublicId } from "@bthwani/dsh";
 import { decodeHTTPText, discardResponse, HttpBodyError, parseJSONDocument, readBoundedBody } from "@bthwani/http-json";
-import { type BrowserIdentitySession, createBrowserIdentitySession, createIdentityExpiryClock, IdentityClientError, identitySessionExpiryMilliseconds, isIdentityActorId, isIdentityCredential } from "@bthwani/identity";
+import { type BrowserIdentitySession, createBrowserIdentitySession, createIdentityExpiryClock, IdentityClientError, identitySessionExpiryMilliseconds, isIdentityActorId } from "@bthwani/identity";
 import { WltReadError } from "./errors.ts";
-import { wltOperations } from "./generated/wlt-operations.ts";
-import { exactRecord, fundingIdValid, isolatedWltAddress } from "./validation.ts";
+import { admitRequest, browserWalletOriginAdmitted, type FinancialOperation, financialRoleAdmitted } from "./request-admission.ts";
+import { exactRecord } from "./validation.ts";
 
 const readBudgetMs = 12_000;
-
-type OwnerMode = "read" | "merchant-command" | "finance-command";
 
 // These are the common WLT owner rejection codes, as emitted by the Go
 // failure boundary and declared in the owner Error schemas. A status alone
@@ -23,52 +20,6 @@ export function commonOwnerRejectionCode(status: number): string | undefined {
 const readStatuses = [200, 400, 401, 403] as const;
 const commandStatuses = [...readStatuses, 409] as const;
 
-// The shared connection admission is evaluated on primitive values only.
-// Construct the URL once from the admitted origin; no caller-supplied object
-// can be coerced again after validation or while serializing Authorization.
-function admitOwnerConnection(origin: unknown, bearer: unknown, mode: OwnerMode) {
-  const address = isolatedWltAddress(origin);
-  if (typeof origin !== "string" || !address ||
-      (mode === "finance-command" && address.host !== "127.0.0.1")) {
-    throw new WltReadError(503);
-  }
-  if (!isIdentityCredential(bearer)) throw new WltReadError(401);
-  return { root: new URL(origin), token: bearer };
-}
-
-/** One operation-specific admission boundary shared by pre-dispatch validation
- * and wire exchange. Only Merchant consent can use the configured Android
- * emulator host loopback. Finance remains a host-side command. */
-export function admitAgreementCommandConnection(origin: unknown, bearer: unknown, path: unknown) {
-  if (typeof path !== "string") throw new WltReadError(503);
-  const store = path.split("/")[4];
-  if (!isPublicId(store)) throw new WltReadError(503);
-  if (path === wltOperations.recordIsolatedMerchantAgreementDecision.path.replace("{storeID}", store)) {
-    return admitOwnerConnection(origin, bearer, "merchant-command");
-  }
-  if (path === wltOperations.recordIsolatedFinanceAgreementDecision.path.replace("{storeID}", store) ||
-      path === wltOperations.recordIsolatedFinanceAgreementProposal.path.replace("{storeID}", store)) {
-    return admitOwnerConnection(origin, bearer, "finance-command");
-  }
-  throw new WltReadError(503);
-}
-
-function browserWalletOriginAdmitted(origin: unknown, role: "customer" | "captain" | "merchant" | "operator"): boolean {
-  if (role !== "customer" && role !== "captain" && role !== "merchant" && role !== "operator") return false;
-  function isolated(value: unknown, host: string): boolean {
-    if (typeof value !== "string") return false;
-    try {
-      const url = new URL(value);
-      return value === url.origin && url.protocol === "http:" && url.hostname === host &&
-        /^[1-9][0-9]{0,4}$/.test(url.port) && Number(url.port) <= 65535;
-    } catch { return false; }
-  }
-  const caller = role === "operator" ? globalThis.location?.origin === "http://localhost:13000"
-    : isolated(globalThis.location?.origin, role + ".bthwani.localhost");
-  return caller && isolated(origin, "wlt.bthwani.localhost");
-}
-
-type FinancialOperation = Exclude<keyof typeof wltOperations, "getWltDevelopmentHealth">;
 type FinancialCommandBoundary = Readonly<{
   admitted: () => boolean;
   notSent: () => Error;
@@ -109,6 +60,7 @@ export function createBrowserFinancialAccess(identityOrigin: string, origin: str
 
     function admit(grantExpiry?: number, observedExpiry?: number): number {
       current(grantExpiry, observedExpiry);
+      if (!financialRoleAdmitted(operation, role)) throw new WltReadError(403);
       if (command && !command.admitted()) throw new WltReadError(403);
       return current(grantExpiry, observedExpiry);
     }
@@ -162,67 +114,6 @@ export function createBrowserFinancialAccess(identityOrigin: string, origin: str
     }
   };
 }
-function admitBrowserConnection(origin: unknown, grant: unknown, method: "GET" | "POST", path: string, role: "customer" | "captain" | "merchant" | "operator") {
-  if (typeof origin !== "string" || !browserWalletOriginAdmitted(origin, role)) throw new WltReadError(503);
-  const checkout = path.split("/").at(-1);
-  const customer = path === wltOperations.getCurrentCustomerWalletBalance.path ||
-    path === wltOperations.listCurrentCustomerWalletTransactions.path ||
-    (fundingIdValid(checkout) && path === wltOperations.getCurrentCustomerOrderPaymentAllocation.path.replace("{checkoutID}", checkout));
-  const captain = path === wltOperations.getCurrentCaptainPersonalFundingBalance.path ||
-    path === wltOperations.listCurrentCaptainPersonalFundingTransactions.path;
-  const store = path.split("/")[4];
-  const merchant = isPublicId(store) && (method === "GET"
-    ? path === wltOperations.getOwnedMerchantCommercialAgreementReview.path.replace("{storeID}", store)
-    : path === wltOperations.recordIsolatedMerchantAgreementDecision.path.replace("{storeID}", store));
-  const finance = isPublicId(store) && (method === "GET"
-    ? path === wltOperations.getOperatorCommercialAgreementReview.path.replace("{storeID}", store)
-    : path === wltOperations.recordIsolatedFinanceAgreementProposal.path.replace("{storeID}", store) ||
-      path === wltOperations.recordIsolatedFinanceAgreementDecision.path.replace("{storeID}", store));
-  const admitted = role === "operator" ? finance : role === "merchant" ? merchant
-    : method === "GET" && (role === "customer" ? customer : captain);
-  if (!admitted) throw new WltReadError(403);
-  if (typeof grant !== "string" || grant.length !== 91 || !/^[A-Za-z0-9_-]{90}[AEIMQUYcgkosw048]$/.test(grant)) throw new WltReadError(401);
-  return { root: new URL(origin), token: grant };
-}
-
-function admitRequest(origin: unknown, bearer: unknown, method: "GET" | "POST", path: unknown,
-  cursor?: string, body?: string, browserRole?: "customer" | "captain" | "merchant" | "operator") {
-  if (typeof path !== "string" || (method !== "GET" && method !== "POST")) throw new WltReadError(503);
-  const { root, token } = browserRole !== undefined
-    ? admitBrowserConnection(origin, bearer, method, path, browserRole)
-    : method === "POST" ? admitAgreementCommandConnection(origin, bearer, path)
-    : admitOwnerConnection(origin, bearer, "read");
-  const parts = path.split("/");
-  const history = path === wltOperations.listCurrentCustomerWalletTransactions.path ||
-    path === wltOperations.listCurrentCaptainPersonalFundingTransactions.path;
-  const checkout = parts.at(-1);
-  const readStore = parts.at(-2);
-
-  if (method === "GET") {
-    const allocation = fundingIdValid(checkout) &&
-      path === wltOperations.getCurrentCustomerOrderPaymentAllocation.path.replace("{checkoutID}", checkout);
-    const agreement = isPublicId(readStore) &&
-      (path === wltOperations.getOperatorCommercialAgreementReview.path.replace("{storeID}", readStore) ||
-       path === wltOperations.getOwnedMerchantCommercialAgreementReview.path.replace("{storeID}", readStore));
-    if (!history && path !== wltOperations.getCurrentCustomerWalletBalance.path &&
-        path !== wltOperations.getCurrentCaptainPersonalFundingBalance.path && !allocation && !agreement) {
-      throw new WltReadError(503);
-    }
-  } else {
-
-    if (typeof body !== "string" || body.length === 0) throw new WltReadError(400);
-  }
-  const url = new URL(path, root);
-  if (url.origin !== root.origin) throw new WltReadError(503);
-  if (cursor !== undefined) {
-    if (method !== "GET" || !history || typeof cursor !== "string" || !/^[A-Za-z0-9_-]{20,240}$/.test(cursor)) {
-      throw new WltReadError(400);
-    }
-    url.searchParams.set("cursor", cursor);
-  }
-  return { url, token, maxBytes: method === "GET" && history ? 8192 : 4096 };
-}
-
 // The shared parser owns wire syntax, Unicode and exact integer admission.
 // WLT additionally requires an object; whole-YER amounts remain strings.
 function admitDocument(text: string): unknown {

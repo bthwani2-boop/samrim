@@ -17,6 +17,7 @@ agreements or settle payments.
 | `commercial-agreement.ts` | Operator and owned Merchant Store agreement proposal/review readback |
 | `types.ts`, `errors.ts`, `validation.ts` | Shared DTOs, bounded errors and field/native-origin validation |
 | `isolated-agreement-command.ts` | Isolated development Finance proposals and Merchant and Finance decisions with verified receipts and explicit uncertain outcomes |
+| `request-admission.ts` | One generated-operation-based route, role, native/browser connection and cursor admission boundary |
 | `transport.ts` | Contract-bound reads and isolated agreement commands; one browser grant, dispatch and same-family settlement lifetime across all four roles; verified response framing and cancellation |
 | `generated/wlt-operations.ts` | Contract-derived method/path metadata; never edit manually |
 
