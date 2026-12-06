@@ -2,7 +2,9 @@ package storeavailability
 
 import (
 	"context"
+	"database/sql"
 	"encoding/base64"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -20,6 +22,7 @@ type catalogBrowserIdentity struct {
 	allowed     bool
 	calls       int
 	nativeCalls int
+	revokeAfter int
 }
 
 func (i *catalogBrowserIdentity) ResolveCurrentSession(context.Context, string) (VerifiedActor, error) {
@@ -35,7 +38,7 @@ func (i *catalogBrowserIdentity) ResolveBrowserOwnerGrant(_ context.Context, tok
 	if operation != i.expected || token != base64.RawURLEncoding.EncodeToString(make([]byte, 68)) {
 		return VerifiedActor{}, ErrUnauthorized
 	}
-	if !i.allowed {
+	if !i.allowed || (i.revokeAfter > 0 && i.calls >= i.revokeAfter) {
 		return VerifiedActor{}, ErrForbidden
 	}
 	return VerifiedActor{Subject: "operator-catalog", Role: i.role}, nil
@@ -134,4 +137,117 @@ func TestOperatorCatalogDirectGrantRoutes(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The existing disposable taxonomy fixture runs the real DSH transaction for
+// each direct grant. The verifier below controls authority transitions only;
+// all mutations, immutable receipts and readbacks use PostgreSQL.
+func verifyCatalogBrowserPostgres(t *testing.T, ctx context.Context, db *sql.DB, schema string, grants *PostgresStoreGrants) {
+	t.Helper()
+	identity := &catalogBrowserIdentity{role: OperatorRole, allowed: true}
+	handler := catalogBrowserMux(identity, grants)
+	const origin = "http://localhost:13000"
+	const vertical = "browser-grant-vertical"
+	const category = "browser-grant-category"
+	root := "/v1/operators/verticals"
+	item := root + "/" + vertical
+	grant := base64.RawURLEncoding.EncodeToString(make([]byte, 68))
+	send := func(method, path, operation, body string, revokeAfter, want int) []byte {
+		t.Helper()
+		identity.expected = operation
+		identity.calls = 0
+		identity.revokeAfter = revokeAfter
+		r := httptest.NewRequest(method, path, strings.NewReader(body))
+		r.Header.Set("Origin", origin)
+		r.Header.Set("Authorization", "Bearer "+grant)
+		if body != "" {
+			r.Header.Set("Content-Type", "application/json")
+		}
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		if w.Code != want || w.Header().Get("Cache-Control") != "no-store" || identity.nativeCalls != 0 {
+			t.Fatalf("%s %s grant=%s code=%d want=%d calls=%d native=%d body=%s", method, path, operation, w.Code, want, identity.calls, identity.nativeCalls, w.Body.String())
+		}
+		return w.Body.Bytes()
+	}
+	count := func(table, operation string, want int) {
+		t.Helper()
+		var actual int
+		if err := db.QueryRowContext(ctx, "SELECT count(*) FROM "+schema+"."+table+" WHERE actor_id=$1 AND operation_id=$2", "operator-catalog", operation).Scan(&actual); err != nil || actual != want {
+			t.Fatalf("durable %s count=%d want=%d err=%v", table, actual, want, err)
+		}
+	}
+	command := func(method, path, operation, body, table, id string) []byte {
+		t.Helper()
+		send(method, path, operation, body, 2, 403)
+		count(table, id, 0)
+		uncertain := send(method, path, operation, body, 3, 503)
+		if !strings.Contains(string(uncertain), "OPERATION_RESULT_UNKNOWN") {
+			t.Fatal("postcommit effect misreported")
+		}
+		count(table, id, 1)
+		replay := send(method, path, operation, body, 0, 200)
+		count(table, id, 1)
+		var result struct {
+			ActorID     string
+			OperationID string
+			Replay      bool
+		}
+		if json.Unmarshal(replay, &result) != nil || result.ActorID != "operator-catalog" || result.OperationID != id || !result.Replay {
+			t.Fatalf("wrong recovered receipt %s", replay)
+		}
+		send(method, path, operation, body, 1, 403)
+		count(table, id, 1)
+		return replay
+	}
+	var vr catalogVerticalReceipt
+	if json.Unmarshal(command("PUT", item, "changeOperatorCatalogVertical", verticalCommand("browser-vertical-create", 0, true), "catalog_vertical_commands", "browser-vertical-create"), &vr) != nil ||
+		vr.Vertical != (catalogVertical{ID: vertical, Active: true, Version: 1}) {
+		t.Fatal("vertical receipt mismatch", vr)
+	}
+	var vp catalogVerticalPage
+	if json.Unmarshal(send("GET", root+"?after=browser-grant", "listOperatorCatalogVerticals", "", 0, 200), &vp) != nil || vp.ActorID != "operator-catalog" {
+		t.Fatal("vertical readback mismatch", vp)
+	}
+	found := false
+	for _, v := range vp.Items {
+		found = found || v == vr.Vertical
+	}
+	if !found {
+		t.Fatal("committed vertical missing")
+	}
+	send("GET", root, "listOperatorCatalogVerticals", "", 2, 403)
+
+	categoryPath := item + "/categories"
+	var cr catalogCategoryReceipt
+	if json.Unmarshal(command("PUT", categoryPath+"/"+category, "changeOperatorCatalogCategory", categoryBody("browser-category-create", 0, "null", true), "catalog_category_commands", "browser-category-create"), &cr) != nil ||
+		cr.Category.ID != category || cr.Category.VerticalID != vertical || cr.Category.Version != 1 || !cr.Category.Active {
+		t.Fatal("category receipt mismatch", cr)
+	}
+	var cp catalogCategoryPage
+	if json.Unmarshal(send("GET", categoryPath, "listOperatorCatalogCategories", "", 0, 200), &cp) != nil || cp.ActorID != "operator-catalog" || cp.VerticalID != vertical || len(cp.Items) != 1 || cp.Items[0] != cr.Category {
+		t.Fatal("category readback mismatch", cp)
+	}
+	send("GET", categoryPath, "listOperatorCatalogCategories", "", 2, 403)
+
+	sharedPath := item + "/shared-products"
+	const draft = `{"operationId":"browser-shared-create","name":"Synthetic Shared Product","reason":"Isolated catalog proof"}`
+	var sr sharedCatalogDraftReceipt
+	if json.Unmarshal(command("POST", sharedPath, "createOperatorSharedCatalogDraft", draft, "catalog_shared_product_commands", "browser-shared-create"), &sr) != nil ||
+		sr.VerticalID != vertical || sr.ProductID == "" || sr.VariantID == "" || sr.Name != "Synthetic Shared Product" {
+		t.Fatal("shared Product receipt mismatch", sr)
+	}
+	var sp sharedCatalogProductPage
+	if json.Unmarshal(send("GET", sharedPath, "listOperatorSharedCatalogProducts", "", 0, 200), &sp) != nil || sp.ActorID != "operator-catalog" || sp.VerticalID != vertical || len(sp.Items) != 1 ||
+		sp.Items[0] != (sharedCatalogProduct{ID: sr.ProductID, Name: sr.Name, Active: false}) {
+		t.Fatal("shared Product readback mismatch", sp)
+	}
+	send("GET", sharedPath, "listOperatorSharedCatalogProducts", "", 2, 403)
+	var products, variants, offers int
+	if err := db.QueryRowContext(ctx, "SELECT (SELECT count(*) FROM "+schema+".products WHERE id=$1 AND shared_vertical_id=$2 AND scope='SHARED' AND NOT active),"+
+		"(SELECT count(*) FROM "+schema+".variants WHERE id=$3 AND product_id=$1 AND NOT sellable AND NOT required_attributes_valid),"+
+		"(SELECT count(*) FROM "+schema+".offers WHERE product_id=$1)", sr.ProductID, vertical, sr.VariantID).Scan(&products, &variants, &offers); err != nil || products != 1 || variants != 1 || offers != 0 {
+		t.Fatalf("shared draft effect products=%d variants=%d offers=%d err=%v", products, variants, offers, err)
+	}
+	t.Log("OPERATOR_CATALOG_DIRECT_POSTGRES_PASS: exact grants on six routes, precommit revocation rollback, postcommit unknown, immutable replay, durable readback and revoked disclosure denial")
 }

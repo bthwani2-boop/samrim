@@ -448,7 +448,7 @@ func TestOperatorPasskeyRealWebAuthnSignatureSQL(t *testing.T) {
 	}
 	t.Log("ROLE_EPOCH_RECOVERY: actual WebAuthn attestation, exhausted epoch retired, stale and current access/families denied, competing proof and old key rejected, separate same-actor login and grant continuity")
 
-	t.Run("original passkey browser family and current Finance grant", func(t *testing.T) {
+	t.Run("original passkey browser family and current Operator grants", func(t *testing.T) {
 		handler, err := NewBrowserSessionHandler(nil, nil, service, browserTestOwner, true, BrowserOperatorEnrollment{})
 		if err != nil {
 			t.Fatal(err)
@@ -587,44 +587,69 @@ func TestOperatorPasskeyRealWebAuthnSignatureSQL(t *testing.T) {
 				}
 			}
 		}
-		// Finance does not imply HR. All six employee grants require their own
-		// current permission at issue and at every use of a sealed grant.
-		hrOps := []string{"listCompanyEmployees", "registerCompanyEmployee", "getCompanyEmployee", "changeCompanyEmployeeProfile", "listCompanyEmployeeProfileChanges", "getCompanyEmployeeRegistrationAudit"}
-		for _, op := range hrOps {
-			request("POST", BrowserOwnerGrantPath, nil, cookies, expected, op, 403)
+		// All current non-Finance Operator grant families use one permission
+		// lifecycle. A different permission, role session, or operation is not
+		// a substitute for the exact current grant. The original Finance family
+		// remains active throughout these independent withdrawals.
+		families := []struct {
+			permission string
+			operations []string
+		}{
+			{"hr", []string{"listCompanyEmployees", "registerCompanyEmployee", "getCompanyEmployee", "changeCompanyEmployeeProfile", "listCompanyEmployeeProfileChanges", "getCompanyEmployeeRegistrationAudit"}},
+			{"catalog", []string{"listOperatorCatalogVerticals", "changeOperatorCatalogVertical", "listOperatorCatalogCategories", "changeOperatorCatalogCategory", "listOperatorSharedCatalogProducts", "createOperatorSharedCatalogDraft"}},
+			{"operations", []string{"listOperatorCaptainStandings", "getOperatorCaptainStanding", "changeCaptainStandingByAuthorizedOperator", "getStoreOperationalAvailability", "updateStoreOperationalAvailability"}},
+			{"platform_policies", []string{"getCityStoreOperationalPolicy", "replaceCityStoreOperationalPolicy", "listCityStoreOperationalPolicyHistory", "getCityDeliveryPolicy", "replaceCityDeliveryPolicy", "previewCityDeliveryPolicy", "getCityFulfillmentPolicy", "replaceCityFulfillmentPolicy", "getOperatorStoreRegistrationPolicy", "changeOperatorStoreRegistrationPolicy", "listOperatorStoreRegistrationPolicyHistory"}},
 		}
-		if _, err = db.ExecContext(ctx, "INSERT INTO "+q("operator_permissions")+"(actor_id,role,permission,state,version) VALUES($1,'operator','hr','ACTIVE',1)", actor); err != nil {
-			t.Fatal(err)
+		allOperations := append([]string{}, ops...)
+		for _, f := range families {
+			allOperations = append(allOperations, f.operations...)
 		}
-		hrGrants := map[string]string{}
-		for _, op := range hrOps {
-			grant := issue(op)
-			hrGrants[op] = grant
-			var proof Principal
-			w := resolve(grant, op, 200)
-			if json.Unmarshal(w.Body.Bytes(), &proof) != nil || proof.ActorID != actor || proof.Role != "operator" || !proof.ExpiresAt.After(time.Now()) {
-				t.Fatal("wrong HR principal", op)
+		for _, f := range families {
+			for _, op := range f.operations {
+				request("POST", BrowserOwnerGrantPath, nil, cookies, expected, op, 403)
 			}
-			for _, other := range append(append([]string{}, hrOps...), ops...) {
-				if other != op {
-					resolve(grant, other, 401)
+			if _, err := db.ExecContext(ctx, "INSERT INTO "+q("operator_permissions")+"(actor_id,role,permission,state,version) VALUES($1,'operator',$2,'ACTIVE',1)", actor, f.permission); err != nil {
+				t.Fatal(err)
+			}
+			access := readAccess()
+			present := false
+			for _, permission := range access.Grants {
+				present = present || permission == f.permission
+			}
+			if len(access.Grants) != 2 || !present || !hasFinance(access) {
+				t.Fatal("permission did not project independently", f.permission)
+			}
+			grants := map[string]string{}
+			for _, op := range f.operations {
+				grant := issue(op)
+				grants[op] = grant
+				var proof Principal
+				w := resolve(grant, op, 200)
+				if json.Unmarshal(w.Body.Bytes(), &proof) != nil || proof.ActorID != actor || proof.Role != "operator" || !proof.ExpiresAt.After(time.Now()) {
+					t.Fatal("wrong current principal", op)
 				}
-			}
-			for financeOp, financeGrant := range issued {
-				if financeOp != op {
+				for _, other := range allOperations {
+					if other != op {
+						resolve(grant, other, 401)
+					}
+				}
+				for _, financeGrant := range issued {
 					resolve(financeGrant, op, 401)
 				}
 			}
-		}
-		if _, err = db.ExecContext(ctx, "UPDATE "+q("operator_permissions")+" SET state='REVOKED' WHERE actor_id=$1 AND permission='hr'", actor); err != nil {
-			t.Fatal(err)
-		}
-		for op, grant := range hrGrants {
-			resolve(grant, op, 403)
-			request("POST", BrowserOwnerGrantPath, nil, cookies, expected, op, 403)
-		}
-		for op, grant := range issued {
-			resolve(grant, op, 200)
+			if _, err := db.ExecContext(ctx, "UPDATE "+q("operator_permissions")+" SET state='REVOKED' WHERE actor_id=$1 AND permission=$2", actor, f.permission); err != nil {
+				t.Fatal(err)
+			}
+			for op, grant := range grants {
+				resolve(grant, op, 403)
+				request("POST", BrowserOwnerGrantPath, nil, cookies, expected, op, 403)
+			}
+			if access := readAccess(); len(access.Grants) != 1 || !hasFinance(access) {
+				t.Fatal("withdrawn permission remained visible", f.permission)
+			}
+			for op, grant := range issued {
+				resolve(grant, op, 200)
+			}
 		}
 		// A real permission withdrawal invalidates grants without changing the actor's session.
 		if _, err = db.ExecContext(ctx, "UPDATE "+q("operator_permissions")+" SET state='REVOKED' WHERE actor_id=$1 AND permission='finance'", actor); err != nil {
@@ -660,6 +685,6 @@ func TestOperatorPasskeyRealWebAuthnSignatureSQL(t *testing.T) {
 		if err = readback.QueryRowContext(ctx, "SELECT count(*) FROM "+q("auth_session_families")+" WHERE id=$1::uuid AND revoked_at IS NULL", family).Scan(&active); err != nil || active != 0 {
 			t.Fatal("family survived retirement", err)
 		}
-		t.Log("OPERATOR_BROWSER_FINANCE_PASS: original WebAuthn RP, exact scoped ceremony, persistent cookie family, real Finance permission withdrawal, independent DSH delegation, refresh and logout SQL readback")
+		t.Log("OPERATOR_BROWSER_FINANCE_PASS: original WebAuthn RP, exact scoped ceremony, persistent cookie family, real Finance HR Catalog Operations Platform Policies permission withdrawal, independent DSH delegation, refresh and logout SQL readback")
 	})
 }

@@ -288,4 +288,7 @@ func TestOperatorCatalogCategoriesRealPostgres(t *testing.T) {
 	if _, err := db.ExecContext(ctx, "UPDATE "+schema+".catalog_categories SET parent_id='leaf',version=version+1 WHERE id='root'"); err == nil {
 		t.Fatal("mutable tree edge")
 	}
+	t.Run("DirectBrowserGrantDurability", func(t *testing.T) {
+		verifyCatalogBrowserPostgres(t, ctx, db, schema, grants)
+	})
 }
