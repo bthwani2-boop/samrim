@@ -7,8 +7,8 @@ import { ActivityIndicator, Text as NativeText, Platform, Pressable, ScrollView,
 import { SafeAreaView } from "react-native-safe-area-context";
 import { formatExactYer } from "../../components/format-exact-yer";
 import { customerOwnerConfiguration } from "../access/owner-configuration";
-import { createPublicPageAccess } from "../discovery/public-page";
-import { usePublicPage } from "../discovery/use-public-page";
+import { createPublicPageAccess } from "../access/public-page-access";
+import { usePublicPage } from "../access/use-public-page-access";
 import { serviceCityLabel } from "../location/service-city-label";
 import ServiceCityScope from "../location/service-city-scope";
 import { describeStoreOrderability } from "./orderability";

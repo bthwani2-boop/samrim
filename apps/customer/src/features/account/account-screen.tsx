@@ -3,7 +3,7 @@ import AppearancePreferences from "@bthwani/tamagui-config/appearance-preference
 import { type Href, Link } from "expo-router";
 import { Pressable, ScrollView, Text } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import FavoriteStores from "../discovery/favorite-stores";
+import FavoriteStores from "../stores/favorite-stores";
 
 const accountDestinations = [
   { label: "إدارة جلسة الحساب", href: { pathname: "/login", params: { returnTo: "/account" } }, primary: true },

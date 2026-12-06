@@ -1,5 +1,5 @@
 import { isPublicId, type PublicOffer, type PublicPage, type PublicStoreDetail } from "@bthwani/dsh";
-import { publicFailureCode } from "../discovery/public-page";
+import { publicFailureCode } from "../access/public-page-access";
 
 export interface PublicStoreDetailResult {
   store: PublicStoreDetail;

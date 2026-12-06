@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { DshPublicError } from "@bthwani/dsh";
-import { createPublicPageAccess, mergePublicPage, publicFailureCode, retainsPublicContinuation } from "./public-page.ts";
+import { createPublicPageAccess, mergePublicPage, publicFailureCode, retainsPublicContinuation } from "./public-page-access.ts";
 
 const key = item => item.id;
 const item = id => Object.freeze({ id });

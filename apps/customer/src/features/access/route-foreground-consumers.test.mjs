@@ -9,7 +9,7 @@ test("Customer admission, checkout and address renderers delegate platform foreg
     "../checkout/delivery-address-review.tsx",
     "../checkout/checkout-review-form.tsx",
     "../checkout/multi-store-checkout-screen.tsx",
-    "../discovery/favorite-stores.tsx",
+    "../stores/favorite-stores.tsx",
     "./use-private-presentation.ts",
     "../wallet/wallet-screen.tsx",
     "../notifications/notifications-screen.tsx",

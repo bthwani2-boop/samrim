@@ -3,8 +3,8 @@ import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { createRadioGroup } from "@bthwani/tamagui-config/radio-group";
 import { useLayoutEffect, useMemo, useRef } from "react";
 import { ActivityIndicator, Platform, Pressable, Text, View } from "react-native";
-import { createPublicPageAccess, retainsPublicContinuation } from "../discovery/public-page";
-import { usePublicPage } from "../discovery/use-public-page";
+import { createPublicPageAccess, retainsPublicContinuation } from "../access/public-page-access";
+import { usePublicPage } from "../access/use-public-page-access";
 import { serviceCityLabel } from "./service-city-label";
 
 type Props = Readonly<{

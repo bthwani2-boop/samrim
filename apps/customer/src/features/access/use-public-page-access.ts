@@ -1,5 +1,5 @@
 import { useLayoutEffect, useSyncExternalStore } from "react";
-import type { createPublicPageAccess } from "./public-page";
+import type { createPublicPageAccess } from "./public-page-access";
 
 export function usePublicPage<T, Context>(owner: ReturnType<typeof createPublicPageAccess<T, Context>>) {
   const snapshot = useSyncExternalStore(owner.subscribe, owner.getSnapshot, owner.getServerSnapshot);
