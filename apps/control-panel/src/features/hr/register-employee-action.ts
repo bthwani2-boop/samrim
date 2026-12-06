@@ -1,6 +1,6 @@
-import { type EmployeeRegistrationOutcome, employeeRegistrationErrorOutcome, normalizeEmployeeRegistrationDraft } from "@bthwani/dsh";
+import { createBrowserEmployees, type EmployeeRegistrationOutcome, employeeRegistrationErrorOutcome, normalizeEmployeeRegistrationDraft } from "@bthwani/dsh";
 import type { BrowserIdentitySession } from "@bthwani/identity";
-import { employeeOwner } from "./employee-owner";
+import { operatorOwnerOrigins } from "../session/operator-topology";
 
 export type EmployeeRegistrationResult =
   | { status: "confirmed"; id: string; message: string }
@@ -9,7 +9,7 @@ export type EmployeeRegistrationResult =
 export async function registerEmployee(
   session: BrowserIdentitySession, operationId: string, form: FormData,
 ): Promise<EmployeeRegistrationResult> {
-  const connection = employeeOwner(session);
+  const connection = createBrowserEmployees(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, session, { kind: "company" });
   const text = (name: string) => {
     const value = form.get(name);
     return typeof value === "string" ? value : "";

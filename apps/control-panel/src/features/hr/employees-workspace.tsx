@@ -1,13 +1,12 @@
 "use client";
 
-import { DshPublicError, isCompanyEmployeeId, listCompanyEmployees, validEmployeeEndState } from "@bthwani/dsh";
+import { createBrowserEmployees, DshPublicError, isCompanyEmployeeId, validEmployeeEndState } from "@bthwani/dsh";
 import type { BrowserOperatorWorkspaceAccess } from "@bthwani/identity";
 import shellStyles from "../operator-shell/operator-shell.module.css";
 import WorkspaceUnavailable from "../operator-shell/workspace-unavailable";
 import { admitsRouteQuery } from "../route-admission/query.ts";
-import { operatorIdentity } from "../session/operator-browser-session";
 import { OperatorOwnerView } from "../session/operator-owner-view";
-import { employeeOwner } from "./employee-owner";
+import { operatorOwnerOrigins } from "../session/operator-topology";
 import EmployeeRegistration from "./employee-registration";
 import styles from "./employees.module.css";
 import { registerEmployee } from "./register-employee-action";
@@ -16,7 +15,7 @@ async function load({
   searchParams,
 }: Readonly<{ searchParams: Promise<Record<string, string | string[] | undefined>> }>, browserAccess: BrowserOperatorWorkspaceAccess, signal: AbortSignal) {
   if (!browserAccess.grants.includes("hr")) return <WorkspaceUnavailable title="الموارد البشرية" description="لا توجد صلاحية حالية." reason="access-unverified" />;
-  const owner = employeeOwner(browserAccess.session);
+  const owner = createBrowserEmployees(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, browserAccess.session, { kind: "company" });
   const actorId = browserAccess.session.actorId;
   const query = await searchParams;
   const admitted = admitsRouteQuery(query, ["cursor", "endState"]);
@@ -32,7 +31,7 @@ async function load({
     if(validEmployeeEndState(endState))params.set("endState",endState);
     return "/hr/employees"+(params.toString()?"?"+params.toString():"");
   }
-  let page: Awaited<ReturnType<typeof listCompanyEmployees>>;
+  let page: Awaited<ReturnType<typeof owner.list>>["value"];
   try {
     page = (await owner.list(signal, cursor, endState)).value;
   } catch (error) {

@@ -1,11 +1,11 @@
-import { DshPublicError, type EmployeeProfileChange } from "@bthwani/dsh";
+import { createBrowserEmployees, DshPublicError, type EmployeeProfileChange } from "@bthwani/dsh";
 import type { BrowserIdentitySession } from "@bthwani/identity";
-import { employeeOwner } from "./employee-owner";
+import { operatorOwnerOrigins } from "../session/operator-topology";
 
 export type ProfileCorrectionOutcome = "confirmed" | "denied" | "conflict" | "invalid" | "unknown";
 
 export async function correctEmployeeProfile(session: BrowserIdentitySession, id: string, version: number, draft: EmployeeProfileChange): Promise<ProfileCorrectionOutcome> {
-  const owner = employeeOwner(session);
+  const owner = createBrowserEmployees(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, session, { kind: "company" });
   if (draft.expectedVersion !== version) return "invalid";
   try {
     await owner.correct(id, draft, AbortSignal.timeout(10000));

@@ -1,19 +1,18 @@
 "use client";
 
-import { type CompanyEmployeeRegistrationAudit, DshPublicError, type EmployeeProfileHistory, getCompanyEmployee, getCompanyEmployeeRegistrationAudit, isCompanyEmployeeId, listCompanyEmployeeProfileChanges } from "@bthwani/dsh";
+import { type CompanyEmployeeRegistrationAudit, createBrowserEmployees, DshPublicError, type EmployeeProfileHistory, isCompanyEmployeeId } from "@bthwani/dsh";
 import type { BrowserOperatorWorkspaceAccess } from "@bthwani/identity";
 import shellStyles from "../operator-shell/operator-shell.module.css";
 import WorkspaceUnavailable from "../operator-shell/workspace-unavailable";
-import { operatorIdentity } from "../session/operator-browser-session";
 import { OperatorOwnerView } from "../session/operator-owner-view";
+import { operatorOwnerOrigins } from "../session/operator-topology";
 import { correctEmployeeProfile } from "./correct-employee-profile-action";
-import { employeeOwner } from "./employee-owner";
 import EmployeeProfileForm from "./employee-profile-form";
 import styles from "./employees.module.css";
 
 async function load({ id, beforeVersion }: Readonly<{ id: string; beforeVersion?: string }>, browserAccess: BrowserOperatorWorkspaceAccess, signal: AbortSignal) {
   if (!browserAccess.grants.includes("hr")) return <WorkspaceUnavailable title="ملف الموظف" description="لا توجد صلاحية حالية." reason="access-unverified" />;
-  const owner = employeeOwner(browserAccess.session);
+  const owner = createBrowserEmployees(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, browserAccess.session, { kind: "company" });
   const actorId = browserAccess.session.actorId;
   if (!isCompanyEmployeeId(id)) return <UnavailableRecord message="معرّف سجل الموظف غير صالح." />;
   // Read the optional event first. The final employee read must re-establish
@@ -41,7 +40,7 @@ async function load({ id, beforeVersion }: Readonly<{ id: string; beforeVersion?
   } catch (error) {
     if (error instanceof DshPublicError && [401, 403].includes(error.status)) return <UnavailableRecord message="انتهت صلاحية الموارد البشرية." />;
   }
-  let record: Awaited<ReturnType<typeof getCompanyEmployee>>;
+  let record: Awaited<ReturnType<typeof owner.detail>>["value"];
   try {
     record = (await owner.detail(id, signal)).value;
   } catch (error) {
