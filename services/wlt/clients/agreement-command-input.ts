@@ -86,7 +86,7 @@ export function prepareFinanceAgreementProposal(input: unknown): AgreementPropos
     const terms = agreementTermsFrom(fields, "proposal");
     const common = {
       expectedVersion, operationId, collector: terms.collector,
-      fulfillmentModes: Object.freeze(terms.fulfillmentModes),
+      fulfillmentModes: terms.fulfillmentModes,
       proposedEffectiveAt: terms.proposedEffectiveAt, reason,
     };
     if (terms.feeModel === "COMMISSION") {

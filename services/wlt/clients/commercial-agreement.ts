@@ -10,14 +10,14 @@ import { readBrowserOwner, readOwner } from "./transport.ts";
 const relations = ["MARKETPLACE", "DIRECT"] as const;
 const states = ["AWAITING_MERCHANT_CONSENT", "AWAITING_FINANCE_REVIEW", "DECLINED",
   "FINANCE_REJECTED", "REVIEW_APPROVED_PENDING_ACTIVATION"] as const;
-type Proposal = AgreementTerms & {
+type Proposal = AgreementTerms & Readonly<{
   version: number;
   operationId: string;
   storeRelation: (typeof relations)[number];
   currency: "YER";
   reviewState: (typeof states)[number];
-};
-export type CommercialAgreementReview = { storeId: string; proposal: Proposal | null };
+}>;
+export type CommercialAgreementReview = Readonly<{ storeId: string; proposal: Proposal | null }>;
 
 const proposalFields = [
   "version", "operationId", "storeRelation", "feeModel", "collector", "currency",
@@ -32,13 +32,13 @@ function proposalFrom(value: unknown): Proposal {
   if (!agreementInteger(version, 1, Number.MAX_SAFE_INTEGER) || !fundingIdValid(operationId) ||
     !agreementMember(storeRelation, relations) || currency !== "YER" ||
     !agreementMember(reviewState, states)) throw new WltReadError(502);
-  return { version, operationId, storeRelation, currency, reviewState, ...agreementTermsFrom(fields, "read") };
+  return Object.freeze({ version, operationId, storeRelation, currency, reviewState, ...agreementTermsFrom(fields, "read") });
 }
 
 export function parseCommercialAgreementReview(value: unknown, storeId: string): CommercialAgreementReview {
   const data = captureJsonRecord(value, ["storeId", "proposal"]);
   if (!data || !isPublicId(storeId) || data.storeId !== storeId) throw new WltReadError(502);
-  return { storeId, proposal: data.proposal === null ? null : proposalFrom(data.proposal) };
+  return Object.freeze({ storeId, proposal: data.proposal === null ? null : proposalFrom(data.proposal) });
 }
 
 type AgreementOperation = "getOperatorCommercialAgreementReview" | "getOwnedMerchantCommercialAgreementReview";

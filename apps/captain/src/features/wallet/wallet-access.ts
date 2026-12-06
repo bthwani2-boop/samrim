@@ -12,7 +12,7 @@ type Reader = (expected: CaptainStanding, signal: AbortSignal) => Promise<Receip
 type PageReader = (expected: CaptainStanding, cursor: string, signal: AbortSignal) => Promise<Receipt<FundingHistory>>;
 type Ready = Readonly<{
   kind: "ready";
-  balance: Readonly<CaptainPersonalFundingBalance>;
+  balance: CaptainPersonalFundingBalance;
   history: FundingHistory;
   expiresAt: number;
   refreshing: boolean;
@@ -70,7 +70,7 @@ export function createCaptainWalletAccess(standing: CaptainStanding, read: Reade
       async task(signal) {
         const result = await read(expected, signal);
         signal.throwIfAborted();
-        const balance = Object.freeze(parseCaptainPersonalFundingBalance(result.value.balance));
+        const balance = parseCaptainPersonalFundingBalance(result.value.balance);
         const history = parseFundingHistory(result.value.history);
         if (result.value.actorId !== expected.actorId || balance.actorId !== expected.actorId ||
             history.actorId !== expected.actorId || !currentExpiry(result.expiresAt)) throw new WltReadError(502);

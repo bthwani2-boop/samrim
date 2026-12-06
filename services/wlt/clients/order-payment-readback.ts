@@ -4,7 +4,7 @@ import { isIdentityActorId } from "@bthwani/identity";
 import { WltReadError } from "./errors.ts";
 import { fundingIdValid, int64YerValid } from "./financial-domain.ts";
 
-export type OrderPaymentAllocation = {
+export type OrderPaymentAllocation = Readonly<{
   storeId: string;
   method: "COD" | "WALLET" | "MIXED";
   totalYer: string;
@@ -12,12 +12,12 @@ export type OrderPaymentAllocation = {
   cashYer: string;
   currency: "YER";
   state: "ALLOCATED" | "RELEASED";
-};
-export type CustomerOrderPaymentReadback = {
+}>;
+export type CustomerOrderPaymentReadback = Readonly<{
   actorId: string;
   checkoutId: string;
   allocation: OrderPaymentAllocation | null;
-};
+}>;
 
 function allocationFrom(value: unknown): OrderPaymentAllocation {
   const fields = captureJsonRecord(value, ["storeId", "method", "totalYer", "walletYer", "cashYer", "currency", "state"]);
@@ -32,12 +32,12 @@ function allocationFrom(value: unknown): OrderPaymentAllocation {
   if (wallet + cash !== total ||
       !((method === "COD" && wallet === 0n) || (method === "WALLET" && cash === 0n) ||
         (method === "MIXED" && wallet > 0n && cash > 0n))) throw new WltReadError(502);
-  return { storeId, method, totalYer, walletYer, cashYer, currency, state };
+  return Object.freeze({ storeId, method, totalYer, walletYer, cashYer, currency, state });
 }
 
 export function parseCustomerOrderPaymentReadback(value: unknown, actorId: string, checkoutId: string): CustomerOrderPaymentReadback {
   const fields = captureJsonRecord(value, ["actorId", "checkoutId", "allocation"]);
   if (!fields || !isIdentityActorId(actorId) || !fundingIdValid(checkoutId) ||
       fields.actorId !== actorId || fields.checkoutId !== checkoutId) throw new WltReadError(502);
-  return { actorId, checkoutId, allocation: fields.allocation === null ? null : allocationFrom(fields.allocation) };
+  return Object.freeze({ actorId, checkoutId, allocation: fields.allocation === null ? null : allocationFrom(fields.allocation) });
 }

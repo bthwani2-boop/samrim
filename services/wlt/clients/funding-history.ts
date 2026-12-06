@@ -3,19 +3,19 @@ import { isIdentityActorId } from "@bthwani/identity";
 import { WltReadError } from "./errors.ts";
 import { fundingIdValid, int64YerValid, postgresFinancialInstant } from "./financial-domain.ts";
 import { decodeFundingHistoryCursor, encodeFundingHistoryCursor, type FundingKey, fundingKey } from "./funding-cursor.ts";
-export interface FundingTransaction {
+export type FundingTransaction = Readonly<{
   fundingId: string;
   amountYer: string;
   postedAt: string;
   reversesFundingId?: string;
-}
-export interface FundingHistory {
+}>;
+export type FundingHistory = Readonly<{
   actorId: string;
   currency: "YER";
-  items: FundingTransaction[];
+  items: readonly FundingTransaction[];
   hasMore: boolean;
   nextCursor: string | null;
-}
+}>;
 
 function strictlyOlder(key: FundingKey, previous: FundingKey): boolean {
   return key.timestamp < previous.timestamp ||
@@ -31,10 +31,10 @@ function admitTransaction(value: unknown): { transaction: FundingTransaction; ke
     throw new WltReadError(502);
   }
   const transaction = { fundingId, amountYer, postedAt };
-  if (!Object.hasOwn(entry, "reversesFundingId")) return { transaction, key };
+  if (!Object.hasOwn(entry, "reversesFundingId")) return { transaction: Object.freeze(transaction), key };
   const original = entry.reversesFundingId;
   if (!fundingIdValid(original) || original === fundingId) throw new WltReadError(502);
-  return { transaction: { ...transaction, reversesFundingId: original }, key };
+  return { transaction: Object.freeze({ ...transaction, reversesFundingId: original }), key };
 }
 
 // One relationship rule for wire pages and accumulated funding history.
@@ -90,9 +90,9 @@ function admitHistory(value: unknown, boundary: FundingKey | null, accumulated: 
   }
   if (hasMore) {
     if (!previous || typeof nextCursor !== "string" || nextCursor !== encodeFundingHistoryCursor(previous)) throw new WltReadError(502);
-    return { actorId, currency, items, hasMore, nextCursor };
+    return Object.freeze({ actorId, currency, items: Object.freeze(items), hasMore, nextCursor });
   }
-  return { actorId, currency, items, hasMore, nextCursor: null };
+  return Object.freeze({ actorId, currency, items: Object.freeze(items), hasMore, nextCursor: null });
 }
 
 // Independently valid pages may not form a valid continuation. The owner's
@@ -107,7 +107,7 @@ export function mergeFundingHistory(current: FundingHistory, next: FundingHistor
       continuation.items.length === 0) throw new WltReadError(502);
   const items = [...prefix.items, ...continuation.items];
   assertFundingRelationships(items, !continuation.hasMore);
-  return { ...continuation, items };
+  return Object.freeze({ ...continuation, items: Object.freeze(items) });
 }
 
 function parsePage(value: unknown, boundary: FundingKey | null): FundingHistory {

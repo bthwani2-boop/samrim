@@ -7,14 +7,14 @@ const modes = ["BTHWANI_CAPTAIN", "PARTNER_CAPTAIN", "CUSTOMER_PICKUP"] as const
 export type FulfillmentMode = (typeof modes)[number];
 export type AgreementCollector = (typeof collectors)[number];
 
-export type AgreementTerms = {
+export type AgreementTerms = Readonly<{
   collector: AgreementCollector;
-  fulfillmentModes: FulfillmentMode[];
+  fulfillmentModes: readonly FulfillmentMode[];
   proposedEffectiveAt: string;
 } & (
   { feeModel: "COMMISSION"; commissionBasisPoints: number; subscriptionAmountYer: null; subscriptionPeriodDays: null } |
   { feeModel: "SUBSCRIPTION"; commissionBasisPoints: null; subscriptionAmountYer: string; subscriptionPeriodDays: number }
-);
+)>;
 
 export function agreementMember<T extends string>(value: unknown, list: readonly T[]): value is T {
   return typeof value === "string" && list.some(item => item === value);
@@ -39,15 +39,15 @@ export function agreementTermsFrom(fields: Record<string, unknown>, profile: "re
     if (!agreementMember(mode, modes) || admittedModes.includes(mode)) throw new WltReadError(502);
     admittedModes.push(mode);
   }
-  const common = { collector, fulfillmentModes: admittedModes, proposedEffectiveAt };
+  const common = { collector, fulfillmentModes: Object.freeze(admittedModes), proposedEffectiveAt };
   const inactive = (value: unknown) => value === null || (profile === "proposal" && value === undefined);
   if (feeModel === "COMMISSION" && agreementInteger(commissionBasisPoints, 0, 10000) &&
     inactive(subscriptionAmountYer) && inactive(subscriptionPeriodDays)) {
-    return { ...common, feeModel, commissionBasisPoints, subscriptionAmountYer: null, subscriptionPeriodDays: null };
+    return Object.freeze({ ...common, feeModel, commissionBasisPoints, subscriptionAmountYer: null, subscriptionPeriodDays: null });
   }
   if (feeModel === "SUBSCRIPTION" && inactive(commissionBasisPoints) &&
     int64YerValid(subscriptionAmountYer, true) && agreementInteger(subscriptionPeriodDays, 1, 2147483647)) {
-    return { ...common, feeModel, commissionBasisPoints: null, subscriptionAmountYer, subscriptionPeriodDays };
+    return Object.freeze({ ...common, feeModel, commissionBasisPoints: null, subscriptionAmountYer, subscriptionPeriodDays });
   }
   throw new WltReadError(502);
 }
