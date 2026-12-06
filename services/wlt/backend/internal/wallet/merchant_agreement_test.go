@@ -75,7 +75,7 @@ func TestMerchantAgreementStoreAuthority(t *testing.T) {
 			}))
 			defer owner.Close()
 			reads := 0
-			handler := newWalletReadRoutes(fixtureAgreementPeers(t, owner.URL), nil, nil, func(_ context.Context, store string) (agreementResult, error) {
+			handler := newWalletReadRoutes(fixtureOwnerPeers(t, owner.URL), nil, nil, func(_ context.Context, store string) (agreementResult, error) {
 				reads++
 				proposal := validAgreementReadFixture()
 				proposal.Relation = tc.relation
@@ -138,7 +138,7 @@ func TestAgreementAuthorityRetainsEarliestSessionExpiry(t *testing.T) {
 				}
 			}))
 			defer owner.Close()
-			peers, err := newAgreementPeers(owner.URL, owner.URL, false)
+			peers, err := newOwnerPeers(owner.URL, owner.URL, false)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -151,14 +151,14 @@ func TestAgreementAuthorityRetainsEarliestSessionExpiry(t *testing.T) {
 				if role == "operator" {
 					operation = financeReview
 				}
-				a := agreementReadAuthority{scope: agreementAuthority{agreementPeers: peers, operation: operation, store: "store-a"}}
+				a := agreementReadAuthority{scope: agreementAuthority{ownerPeers: peers, operation: operation, store: "store-a"}}
 				got, status = a.verify(t.Context(), auth)
 			default:
 				operation := merchantDecision
 				if role == "operator" {
 					operation = financeDecision
 				}
-				a := agreementAuthority{agreementPeers: peers, operation: operation, auth: auth, store: "store-a"}
+				a := agreementAuthority{ownerPeers: peers, operation: operation, auth: auth, store: "store-a"}
 				got, _, err = a.current(t.Context())
 				if err != nil {
 					t.Fatal(err)
@@ -267,8 +267,8 @@ func TestAgreementStandingStopsAtSessionDeadline(t *testing.T) {
 		}
 	}))
 	defer owner.Close()
-	peers := fixtureAgreementPeers(t, owner.URL)
-	a := agreementAuthority{agreementPeers: peers, auth: "Bearer AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", store: "store-a", operation: merchantReview}
+	peers := fixtureOwnerPeers(t, owner.URL)
+	a := agreementAuthority{ownerPeers: peers, auth: "Bearer AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", store: "store-a", operation: merchantReview}
 	if _, _, err := a.current(t.Context()); err == nil {
 		t.Fatal("expired standing admitted")
 	}
@@ -432,7 +432,7 @@ func TestAgreementReadAdmitsExactProjection(t *testing.T) {
 				t.Run(tc.name, func(t *testing.T) {
 					result := agreementResult{StoreID: "store-a", Proposal: validAgreementReadFixture()}
 					tc.edit(&result)
-					h := newWalletReadRoutes(fixtureAgreementPeers(t, owner.URL), nil, nil, func(_ context.Context, store string) (agreementResult, error) {
+					h := newWalletReadRoutes(fixtureOwnerPeers(t, owner.URL), nil, nil, func(_ context.Context, store string) (agreementResult, error) {
 						if store != "store-a" {
 							t.Errorf("unexpected store %q", store)
 						}
@@ -522,7 +522,7 @@ func TestFinanceAgreementReadRequiresCurrentStoreStanding(t *testing.T) {
 			}))
 			defer owner.Close()
 			reads := 0
-			peers := fixtureAgreementPeers(t, owner.URL)
+			peers := fixtureOwnerPeers(t, owner.URL)
 			if tc.noOrigin {
 				// Deliberately inject a missing peer after construction to
 				// verify the read boundary independently of startup refusal.
@@ -610,11 +610,11 @@ func TestBrowserMerchantAgreementUsesSeparateScopedDirectoryGrant(t *testing.T) 
 			}))
 			defer peer.Close()
 			reads, writes := 0, 0
-			mux := newWalletReadRoutes(fixtureAgreementPeers(t, peer.URL), nil, nil, func(_ context.Context, store string) (agreementResult, error) {
+			mux := newWalletReadRoutes(fixtureOwnerPeers(t, peer.URL), nil, nil, func(_ context.Context, store string) (agreementResult, error) {
 				reads++
 				return agreementResult{StoreID: store}, nil
 			}, nil, nil)
-			peers, err := newAgreementPeers(peer.URL, peer.URL, false)
+			peers, err := newOwnerPeers(peer.URL, peer.URL, false)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -742,11 +742,11 @@ func TestFinanceOwnerGrantAuthority(t *testing.T) {
 					}
 				}))
 				defer peer.Close()
-				peers, err := newAgreementPeers(peer.URL, peer.URL, false)
+				peers, err := newOwnerPeers(peer.URL, peer.URL, false)
 				if err != nil {
 					t.Fatal(err)
 				}
-				authority := agreementAuthority{agreementPeers: peers, auth: "Bearer " + grant, store: "store-a", operation: op}
+				authority := agreementAuthority{ownerPeers: peers, auth: "Bearer " + grant, store: "store-a", operation: op}
 				actor, standing, err := authority.current(context.Background())
 				switch mode {
 				case "admitted":

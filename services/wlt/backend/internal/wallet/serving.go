@@ -26,7 +26,7 @@ func NewHandler(db *sql.DB, identityOrigin, dshOrigin string, containerMode bool
 	if err != nil {
 		return nil, err
 	}
-	peers, err := newAgreementPeers(identityOrigin, dshOrigin, containerMode)
+	peers, err := newOwnerPeers(identityOrigin, dshOrigin, containerMode)
 	if err != nil {
 		return nil, err
 	}

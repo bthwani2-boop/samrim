@@ -159,10 +159,10 @@ func (a *agreementReadAuthority) read(ctx context.Context, reader agreementReade
 	return result, nil
 }
 
-func agreementReadHandler(peers agreementPeers, operation agreementOperation, reader agreementReader) walletOperationHandler {
+func agreementReadHandler(peers ownerPeers, operation agreementOperation, reader agreementReader) walletOperationHandler {
 	return func(w http.ResponseWriter, r *http.Request, _ *historyCursor) {
 		store := r.PathValue("storeID")
-		authority := agreementReadAuthority{scope: agreementAuthority{agreementPeers: peers, store: store, operation: operation}}
+		authority := agreementReadAuthority{scope: agreementAuthority{ownerPeers: peers, store: store, operation: operation}}
 		serveAuthorizedRead(w, r, authority.verify, func(ctx context.Context, _ string) (any, error) {
 			return authority.read(ctx, reader)
 		})

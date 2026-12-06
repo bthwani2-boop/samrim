@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"database/sql"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -547,4 +549,51 @@ func TestOwnerControlTokensUseASCII(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestOwnerPeerConfigurationAdmission(t *testing.T) {
+	for _, tc := range []struct {
+		name, identity, dsh, wantError string
+		container                      bool
+	}{
+		{"local", "http://127.0.0.1:3302", "http://127.0.0.1:8080", "", false},
+		{"container", "http://identity:3302", "http://dsh:8080", "", true},
+		{"container pair in local mode", "http://identity:3302", "http://dsh:8080", "WLT requires the isolated Identity loopback origin", false},
+		{"local pair in container mode", "http://127.0.0.1:3302", "http://127.0.0.1:8080", "WLT requires the isolated container Identity origin", true},
+		{"local identity container DSH", "http://127.0.0.1:3302", "http://dsh:8080", "WLT requires the isolated DSH loopback origin", false},
+		{"container identity local DSH", "http://identity:3302", "http://127.0.0.1:8080", "WLT requires the isolated DSH service origin", true},
+		{"missing DSH", "http://identity:3302", "", "WLT requires the isolated DSH service origin", true},
+		{"missing local DSH", "http://127.0.0.1:3302", "", "WLT requires the isolated DSH loopback origin", false},
+		{"foreign identity", "http://example.invalid:3302", "http://dsh:8080", "WLT requires the isolated container Identity origin", true},
+		{"foreign DSH", "http://identity:3302", "http://example.invalid:8080", "WLT requires the isolated DSH service origin", true},
+		{"alternate port", "http://identity:3302", "http://dsh:8081", "WLT requires the isolated DSH service origin", true},
+		{"origin suffix", "http://identity:3302", "http://dsh:8080/", "WLT requires the isolated DSH service origin", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			handler, err := NewHandler(new(sql.DB), tc.identity, tc.dsh, tc.container, "", "")
+			peers, peerErr := newOwnerPeers(tc.identity, tc.dsh, tc.container)
+			if tc.wantError != "" {
+				if handler != nil || err == nil || err.Error() != tc.wantError || errors.Is(err, ErrAgreementUnconfirmed) ||
+					peerErr == nil || peerErr.Error() != tc.wantError || errors.Is(peerErr, ErrAgreementUnconfirmed) {
+					t.Fatalf("configuration must identify the rejected dependency before serving, not claim uncertain financial effect: handler=%t err=%v peer=%v want=%s", handler != nil, err, peerErr, tc.wantError)
+				}
+				return
+			}
+			if err != nil || handler == nil || peerErr != nil || peers.identity.endpoint != tc.identity+sessionPath ||
+				peers.dshOrigin != tc.dsh || peers.containerMode != tc.container {
+				t.Fatalf("wrong admitted owner configuration: serving=%v peers=%v", err, peerErr)
+			}
+		})
+	}
+}
+
+// Synthetic readers share the real admitted owner configuration and native
+// read routes; only the data callbacks are replaced for wire-level tests.
+func fixtureOwnerPeers(t *testing.T, origin string) ownerPeers {
+	t.Helper()
+	peers, err := newOwnerPeers(origin, origin, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return peers
 }

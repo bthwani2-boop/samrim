@@ -82,7 +82,7 @@ func TestAgreementProposalHTTPAdmission(t *testing.T) {
 			}
 		})
 	}
-	readMux := newWalletReadRoutes(fixtureAgreementPeers(t, "http://127.0.0.1:1"), nil, nil, nil, nil, nil)
+	readMux := newWalletReadRoutes(fixtureOwnerPeers(t, "http://127.0.0.1:1"), nil, nil, nil, nil, nil)
 	readonly := walletTransport(readMux, nil)
 	rec := httptest.NewRecorder()
 	readonly.ServeHTTP(rec, decisionRequest(proposalPath, proposalBody))

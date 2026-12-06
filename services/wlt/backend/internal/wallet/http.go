@@ -13,7 +13,7 @@ type captainFundingReader func(context.Context, string) (string, error)
 type historyReader func(context.Context, string, string, *historyCursor) (fundingHistory, error)
 
 // Both reads and commands use the same configured owner verifier.
-func newWalletReadRoutes(peers agreementPeers, balance balanceReader, history historyReader, agreement agreementReader, allocation allocationReader, captainFunding captainFundingReader) *walletRoutes {
+func newWalletReadRoutes(peers ownerPeers, balance balanceReader, history historyReader, agreement agreementReader, allocation allocationReader, captainFunding captainFundingReader) *walletRoutes {
 	identity := peers.identity
 	mux := newWalletRoutes()
 	mux.mountBrowser("GET /v1/merchants/stores/{storeID}/commercial-agreement", browserMerchant, walletTargetStore, agreementReadHandler(peers, merchantReview, agreement))

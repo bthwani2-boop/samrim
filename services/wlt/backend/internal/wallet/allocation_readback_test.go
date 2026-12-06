@@ -12,7 +12,7 @@ import (
 )
 
 func TestAllocationReadbackRejectsUnauthorizedAndInvalidRequests(t *testing.T) {
-	readMux := newWalletReadRoutes(fixtureAgreementPeers(t, "http://127.0.0.1:1"), func(context.Context, string) (walletAmounts, error) {
+	readMux := newWalletReadRoutes(fixtureOwnerPeers(t, "http://127.0.0.1:1"), func(context.Context, string) (walletAmounts, error) {
 		t.Fatal("invalid request reached owner")
 		return walletAmounts{}, nil
 	}, nil, nil, nil, nil)
@@ -100,7 +100,7 @@ func TestAllocationReadbackAdmitsOnlyExactOwnerEvidence(t *testing.T) {
 				Allocation: &paymentAllocation{StoreID: "store-a", Method: "MIXED", TotalYER: "3", WalletYER: "1", CashYER: "2", Currency: "YER", State: "ALLOCATED"}}
 			tc.change(&expected)
 			calls := 0
-			handler := newWalletReadRoutes(fixtureAgreementPeers(t, identity.URL), nil, nil, nil, func(_ context.Context, a, c string) (allocationReadback, error) {
+			handler := newWalletReadRoutes(fixtureOwnerPeers(t, identity.URL), nil, nil, nil, func(_ context.Context, a, c string) (allocationReadback, error) {
 				calls++
 				if a != actor || c != checkout {
 					t.Error("read scope changed")

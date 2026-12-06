@@ -48,7 +48,7 @@ func TestFundingHistoryRequiresCurrentRoleAndNeverLeaksOnChange(t *testing.T) {
 			}))
 			defer owner.Close()
 			reads := 0
-			readMux := newWalletReadRoutes(fixtureAgreementPeers(t, owner.URL),
+			readMux := newWalletReadRoutes(fixtureOwnerPeers(t, owner.URL),
 				func(context.Context, string) (walletAmounts, error) { return walletAmounts{"0", "0"}, nil },
 				func(_ context.Context, actor, role string, _ *historyCursor) (fundingHistory, error) {
 					reads++
@@ -86,7 +86,7 @@ func TestFundingHistoryRejectsActorSelectionAndWrites(t *testing.T) {
 		_, _ = w.Write([]byte(`{"actorId":"wallet-one","role":"customer","sessionExpiresAt":"2099-01-01T00:00:00Z"}`))
 	}))
 	defer identity.Close()
-	readMux := newWalletReadRoutes(fixtureAgreementPeers(t, identity.URL),
+	readMux := newWalletReadRoutes(fixtureOwnerPeers(t, identity.URL),
 		func(context.Context, string) (walletAmounts, error) { return walletAmounts{"0", "0"}, nil },
 		func(context.Context, string, string, *historyCursor) (fundingHistory, error) {
 			t.Fatal("untrusted history input reached the owner")
@@ -145,7 +145,7 @@ func TestFundingHistoryCursorIsCanonicalAndCannotSelectAnActor(t *testing.T) {
 func TestFundingHistoryRejectsNoncanonicalQueryAtAdmission(t *testing.T) {
 	item := fundingTransaction{FundingID: "funding-0001", PostedAt: time.Date(2026, 11, 20, 1, 2, 3, 123456000, time.UTC)}
 	cursor := makeHistoryCursor(item)
-	readMux := newWalletReadRoutes(fixtureAgreementPeers(t, "http://127.0.0.1:1"), func(context.Context, string) (walletAmounts, error) {
+	readMux := newWalletReadRoutes(fixtureOwnerPeers(t, "http://127.0.0.1:1"), func(context.Context, string) (walletAmounts, error) {
 		t.Fatal("unexpected balance read")
 		return walletAmounts{}, nil
 	}, func(context.Context, string, string, *historyCursor) (fundingHistory, error) {
@@ -284,7 +284,7 @@ func TestFundingHistoryAdmitsExactOwnerPage(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			page := fundingHistory{ActorID: actor, Currency: "YER", Items: []fundingTransaction{first}}
 			tc.change(&page)
-			readMux := newWalletReadRoutes(fixtureAgreementPeers(t, identity.URL), nil, func(_ context.Context, a, role string, c *historyCursor) (fundingHistory, error) {
+			readMux := newWalletReadRoutes(fixtureOwnerPeers(t, identity.URL), nil, func(_ context.Context, a, role string, c *historyCursor) (fundingHistory, error) {
 				if a != actor || role != "customer" || (tc.query == "") != (c == nil) {
 					t.Error("incorrect requested owner scope")
 				}

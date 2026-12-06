@@ -55,6 +55,25 @@ func ownerHTTPClient(dialTimeout, totalTimeout time.Duration, keepAlive bool) *h
 
 var isolatedOwnerClient = ownerHTTPClient(2*time.Second, 2*time.Second, true)
 
+type ownerPeers struct {
+	identity      identityReader
+	dshOrigin     string
+	containerMode bool
+}
+
+// Admit both original owner connections for every serving operation.
+// A rejected startup configuration is not an uncertain financial command.
+func newOwnerPeers(identityOrigin, dshOrigin string, containerMode bool) (ownerPeers, error) {
+	identity, err := newIdentityReader(identityOrigin, containerMode)
+	if err != nil {
+		return ownerPeers{}, err
+	}
+	if err := validateDSHOrigin(dshOrigin, containerMode); err != nil {
+		return ownerPeers{}, err
+	}
+	return ownerPeers{identity: identity, dshOrigin: dshOrigin, containerMode: containerMode}, nil
+}
+
 func validLoopbackOwnerOrigin(origin string) bool {
 	u, err := url.Parse(origin)
 	if err != nil || u.Scheme != "http" || u.Hostname() != "127.0.0.1" ||

@@ -171,7 +171,7 @@ func readSandboxCaptainStanding(ctx context.Context, auth string, actor principa
 
 // DSH readiness is an observation of the already admitted original peer.
 // It does not establish a Merchant or Captain's current standing.
-func (peers agreementPeers) checkDSHHealth(ctx context.Context) error {
+func (peers ownerPeers) checkDSHHealth(ctx context.Context) error {
 	var health struct {
 		Service string `json:"service"`
 		Status  string `json:"status"`

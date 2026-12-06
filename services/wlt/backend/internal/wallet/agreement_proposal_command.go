@@ -57,7 +57,7 @@ func freezeAgreementProposal(input AgreementProposal) (AgreementProposal, bool) 
 	return input, true
 }
 
-func recordAgreementProposal(ctx context.Context, db *sql.DB, peers agreementPeers, token string, input AgreementProposal) (AgreementProposalReceipt, time.Time, error) {
+func recordAgreementProposal(ctx context.Context, db *sql.DB, peers ownerPeers, token string, input AgreementProposal) (AgreementProposalReceipt, time.Time, error) {
 	proposal, valid := freezeAgreementProposal(input)
 	if db == nil || !valid {
 		return AgreementProposalReceipt{}, time.Time{}, ErrAgreementInvalid

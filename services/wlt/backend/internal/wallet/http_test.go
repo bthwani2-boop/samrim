@@ -50,7 +50,7 @@ func TestWalletReadRequiresCurrentUncachedCustomer(t *testing.T) {
 			}))
 			defer identity.Close()
 			reads := 0
-			readMux := newWalletReadRoutes(fixtureAgreementPeers(t, identity.URL), func(_ context.Context, actor string) (walletAmounts, error) {
+			readMux := newWalletReadRoutes(fixtureOwnerPeers(t, identity.URL), func(_ context.Context, actor string) (walletAmounts, error) {
 				reads++
 				if actor != "verified-customer" {
 					t.Errorf("request-supplied actor used for ledger read: %q", actor)
@@ -111,7 +111,7 @@ func TestWalletDiscardsBalanceOnOwnerChangeDuringRead(t *testing.T) {
 				_, _ = w.Write([]byte(scenario.nextSession))
 			}))
 			defer identity.Close()
-			readMux := newWalletReadRoutes(fixtureAgreementPeers(t, identity.URL), func(context.Context, string) (walletAmounts, error) {
+			readMux := newWalletReadRoutes(fixtureOwnerPeers(t, identity.URL), func(context.Context, string) (walletAmounts, error) {
 				return walletAmounts{"100", "100"}, nil
 			}, nil, nil, nil, nil)
 			handler := walletTransport(readMux, nil)
@@ -152,7 +152,7 @@ func TestWalletCompleteRequestAdmission(t *testing.T) {
 		writeIdentityRejectionFixture(w, http.StatusUnauthorized)
 	}))
 	defer owner.Close()
-	mux := newWalletReadRoutes(fixtureAgreementPeers(t, owner.URL), nil, nil, nil, nil, nil)
+	mux := newWalletReadRoutes(fixtureOwnerPeers(t, owner.URL), nil, nil, nil, nil, nil)
 	for _, route := range []string{"/v1/wallets/me", "/v1/captains/me/personal-funding", "/v1/captains/me/personal-funding/transactions", "/v1/wallets/me/transactions", "/v1/wallets/me/order-payment-allocations/checkout-0001", "/v1/merchants/stores/store-a/commercial-agreement", "/v1/operators/stores/store-a/commercial-agreement"} {
 		t.Run(route, func(t *testing.T) {
 			for _, tc := range []struct {
@@ -265,14 +265,3 @@ func TestWalletCompleteRequestAdmission(t *testing.T) {
 type walletReadFailure struct{}
 
 func (*walletReadFailure) Read([]byte) (int, error) { return 0, io.ErrUnexpectedEOF }
-
-// Synthetic readers share the real admitted owner configuration and native
-// read routes; only the data callbacks are replaced for wire-level tests.
-func fixtureAgreementPeers(t *testing.T, origin string) agreementPeers {
-	t.Helper()
-	peers, err := newAgreementPeers(origin, origin, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return peers
-}

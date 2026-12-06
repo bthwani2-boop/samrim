@@ -63,24 +63,6 @@ func agreementAuthorityError(status int) error {
 	}
 }
 
-type agreementPeers struct {
-	identity      identityReader
-	dshOrigin     string
-	containerMode bool
-}
-
-// Admit both peers under the explicitly selected execution mode.
-func newAgreementPeers(identityOrigin, dshOrigin string, containerMode bool) (agreementPeers, error) {
-	identity, err := newIdentityReader(identityOrigin, containerMode)
-	if err != nil {
-		return agreementPeers{}, ErrAgreementUnconfirmed
-	}
-	if err := validateDSHOrigin(dshOrigin, containerMode); err != nil {
-		return agreementPeers{}, ErrAgreementUnconfirmed
-	}
-	return agreementPeers{identity: identity, dshOrigin: dshOrigin, containerMode: containerMode}, nil
-}
-
 type agreementOperation string
 
 const (
@@ -103,7 +85,7 @@ func (o agreementOperation) stage() (decisionStage, bool) {
 }
 
 type agreementAuthority struct {
-	agreementPeers
+	ownerPeers
 	auth      string
 	store     string
 	operation agreementOperation
@@ -147,7 +129,7 @@ func (a agreementAuthority) current(ctx context.Context) (principal, financialSt
 // Both stages share the same isolated command principal, owner lock, durable
 // operation identity and authority recheck. Unknown commit results are retried
 // only using the original operation ID and identical payload.
-func agreementCommandAuthority(peers agreementPeers, token, store string, operation agreementOperation) (agreementAuthority, error) {
+func agreementCommandAuthority(peers ownerPeers, token, store string, operation agreementOperation) (agreementAuthority, error) {
 	if operation != merchantDecision && operation != financeDecision && operation != financeProposal {
 		return agreementAuthority{}, ErrAgreementInvalid
 	}
@@ -155,7 +137,7 @@ func agreementCommandAuthority(peers agreementPeers, token, store string, operat
 	if !validBearer(auth) && !validOwnerGrant(auth) {
 		return agreementAuthority{}, ErrAgreementUnauthorized
 	}
-	return agreementAuthority{agreementPeers: peers, auth: auth, store: store, operation: operation}, nil
+	return agreementAuthority{ownerPeers: peers, auth: auth, store: store, operation: operation}, nil
 }
 
 func confirmAgreementRuntime(ctx context.Context, tx *sql.Tx) error {
@@ -250,7 +232,7 @@ func agreementWriteError(err error) error {
 	return ErrAgreementUnconfirmed
 }
 
-func recordAgreementDecision(ctx context.Context, db *sql.DB, peers agreementPeers, token string, d AgreementDecision, stage decisionStage) (string, time.Time, error) {
+func recordAgreementDecision(ctx context.Context, db *sql.DB, peers ownerPeers, token string, d AgreementDecision, stage decisionStage) (string, time.Time, error) {
 	if db == nil || !validAgreementDecision(d, stage) {
 		return "", time.Time{}, ErrAgreementInvalid
 	}

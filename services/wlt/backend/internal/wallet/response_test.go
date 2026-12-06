@@ -23,7 +23,7 @@ func TestAllProtectedWalletRoutesEmitCanonicalAuthenticationChallenge(t *testing
 		writeIdentityRejectionFixture(w, http.StatusUnauthorized)
 	}))
 	defer owner.Close()
-	mux := newWalletReadRoutes(fixtureAgreementPeers(t, owner.URL), func(context.Context, string) (walletAmounts, error) {
+	mux := newWalletReadRoutes(fixtureOwnerPeers(t, owner.URL), func(context.Context, string) (walletAmounts, error) {
 		t.Fatal("unauthenticated request reached financial balance")
 		return walletAmounts{}, nil
 	}, nil, nil, nil, nil)

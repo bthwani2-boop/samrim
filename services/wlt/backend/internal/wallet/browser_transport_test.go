@@ -169,7 +169,7 @@ func TestIsolatedBrowserWalletGrantsUseExactRouteRoleAndRecheck(t *testing.T) {
 				defer peer.Close()
 				// The balance/history callbacks are synthetic owner read
 				// fixtures: this test proves wire admission, not SQL persistence.
-				mux := newWalletReadRoutes(fixtureAgreementPeers(t, peer.URL),
+				mux := newWalletReadRoutes(fixtureOwnerPeers(t, peer.URL),
 					func(_ context.Context, a string) (walletAmounts, error) {
 						reads++
 						if a != "actor-a" {
@@ -376,7 +376,7 @@ func TestDirectOperatorBrowserAgreementGrants(t *testing.T) {
 					}
 				}))
 				defer peer.Close()
-				peers, err := newAgreementPeers(peer.URL, peer.URL, false)
+				peers, err := newOwnerPeers(peer.URL, peer.URL, false)
 				if err != nil {
 					t.Fatal(err)
 				}
