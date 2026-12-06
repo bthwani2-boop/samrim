@@ -1,5 +1,5 @@
 import { DshPublicError, type MerchantDSHStanding, MerchantStandingError, standingFrom } from "@bthwani/dsh";
-import { type BrowserIdentitySession, IdentityClientError, identitySessionExpiryMilliseconds, isIdentityPhoneCode, normalizeYemeniMobile, parseVerifiedIdentitySession, type VerifiedIdentitySession } from "@bthwani/identity";
+import { type BrowserIdentitySession, IdentityClientError, identitySessionExpiryMilliseconds, isIdentityPhoneCode, normalizeYemeniMobile, parseBrowserIdentitySession, parseVerifiedIdentitySession, type VerifiedIdentitySession } from "@bthwani/identity";
 import type { readAdmission, readMerchantStanding, requestAdmissionCode, signOutOfAdmission, submitAdmissionCode } from "./admission-transport";
 
 type Port = Readonly<{
@@ -12,8 +12,11 @@ type Port = Readonly<{
 export type MerchantSession = Readonly<VerifiedIdentitySession & { familyId?: string }>;
 // Bind the caller to its currently admitted Merchant session before constructing an owner client.
 export function requireMerchantBrowserSession(actorId: string, session?: MerchantSession, failure: () => Error = () => new DshPublicError(401, "UNAUTHENTICATED")): BrowserIdentitySession {
-  if (!session?.familyId || session.actorId !== actorId || session.role !== "merchant") throw failure();
-  return { ...session, familyId: session.familyId };
+  let admitted: BrowserIdentitySession;
+  try { admitted = parseBrowserIdentitySession(session); }
+  catch { throw failure(); }
+  if (admitted.actorId !== actorId || admitted.role !== "merchant") throw failure();
+  return admitted;
 }
 type Standing = Readonly<{ session: MerchantSession; value: MerchantDSHStanding }>;
 type EntryOperation = "read" | "request" | "verify" | "leave";
@@ -50,14 +53,9 @@ function sameMerchantFamily(left: MerchantSession, right: MerchantSession) {
   return left.actorId === right.actorId && left.familyId === right.familyId;
 }
 function verified(value: unknown): MerchantSession {
-  if (value && typeof value === "object" && "familyId" in value) {
-    const { familyId, ...projection } = value;
-    if (typeof familyId !== "string" || !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(familyId)) throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
-    const session = parseVerifiedIdentitySession(projection);
-    requireCurrent(session);
-    return Object.freeze({ ...session, familyId });
-  }
-  const session = parseVerifiedIdentitySession(value);
+  const session = value && typeof value === "object" && "familyId" in value
+    ? parseBrowserIdentitySession(value)
+    : parseVerifiedIdentitySession(value);
   requireCurrent(session);
   return Object.freeze(session);
 }

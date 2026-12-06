@@ -603,3 +603,17 @@ test("ambiguous readback uses the earlier Identity expiry and refuses detached o
     assert.equal(h.state().session.actorId, "merchant-b");
   });
 });
+
+test("entry rejects an invalid browser family before reading Store standing", async t => {
+  const h = harness(t);
+  const valid = "11111111-1111-4111-a111-111111111111";
+  await h.answer({ enabled: true, session: { ...session(), familyId: valid + "\n" } });
+  assert.equal(h.standings.length, 0);
+  assert.equal(h.state().session, null);
+  assert.equal(h.state().error?.cause?.code, "OWNER_RESPONSE_INVALID");
+  h.owner.refresh(h.state());
+  await h.answer({ enabled: true, session: { ...session(), familyId: valid } });
+  assert.equal(h.standings.length, 1);
+  await h.stand(standing("merchant-a"));
+  assert.equal(h.state().session.familyId, valid);
+});

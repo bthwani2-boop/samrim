@@ -39,7 +39,7 @@ export async function establishPersistentIdentitySession(
 }
 
 export const isIdentityFamilyId = (value: unknown): value is string =>
-  typeof value === "string" && /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(value);
+  typeof value === "string" && value.length === 36 && /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(value);
 
 /** Capture one detached family constraint from own data fields. Browser
  * callers supply their fixed role and must identify the exact family; native

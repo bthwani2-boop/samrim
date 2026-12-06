@@ -1,3 +1,4 @@
+import { captureJsonRecord } from "@bthwani/http-json";
 import { parseInitialOperatorOptions, parsePasskeyOptions, validAssertion, validInitialOperatorPayload } from "./operator-passkeys.ts";
 import { canonicalOperatorPermissionCommand, parseOperatorPermissionChange, parseOperatorPermissionReview } from "./operator-permissions.ts";
 import { captureIdentityFamilyContext, encodeFamilyContext, isIdentityFamilyId } from "./persistent-sessions.ts";
@@ -29,16 +30,25 @@ const stale = () => new IdentityClientError(0, "OWNER_RESPONSE_STALE");
 const changed = () => new IdentityClientError(409, "SESSION_CONTEXT_CHANGED");
 const invalidReply = (mutation = false) => new IdentityClientError(502, mutation ? "OPERATION_RESULT_UNKNOWN" : "OWNER_RESPONSE_INVALID");
 
+/** Admit a detached browser receipt through the same Identity session and
+ * family contracts used by the wire decoder. Owner grants still require
+ * the live, exact family on every exchange. */
+export function parseBrowserIdentitySession(value: unknown): BrowserIdentitySession {
+  const receipt = captureJsonRecord(value, ["actorId", "role", "sessionExpiresAt", "familyId"]);
+  if (!receipt || !isIdentityFamilyId(receipt.familyId)) throw invalidReply();
+  const { actorId, role, sessionExpiresAt, familyId } = receipt;
+  return Object.freeze({ ...sessionFrom({ actorId, role, sessionExpiresAt }), familyId });
+}
+
 function stateFrom(value: unknown, role: IdentityRole, now: number, mutation = false): BrowserSessionState {
-  if (!value || typeof value !== "object" || Array.isArray(value)) throw invalidReply(mutation);
-  const state = value as Record<string, unknown>;
-  if (!exactKeys(state, ["enabled", "session", "renewalRequired", "familyId"]) ||
-      typeof state.enabled !== "boolean" || typeof state.renewalRequired !== "boolean" ||
+  const state = captureJsonRecord(value, ["enabled", "session", "renewalRequired", "familyId"]);
+  if (!state || typeof state.enabled !== "boolean" || typeof state.renewalRequired !== "boolean" ||
       (!state.enabled && (state.session !== null || state.renewalRequired))) throw invalidReply(mutation);
   let session: BrowserIdentitySession | null = null;
   if (state.session !== null) {
-    if (!isIdentityFamilyId(state.familyId)) throw invalidReply(mutation);
-    try { session = Object.freeze({ ...sessionFrom(state.session), familyId: state.familyId }); }
+    const fields = captureJsonRecord(state.session, ["actorId", "role", "sessionExpiresAt"]);
+    if (!fields) throw invalidReply(mutation);
+    try { session = parseBrowserIdentitySession({ ...fields, familyId: state.familyId }); }
     catch { throw invalidReply(mutation); }
     const expiry = sessionExpiryMilliseconds(session.sessionExpiresAt);
     if (session.role !== role || expiry === null || expiry <= now) throw invalidReply(mutation);

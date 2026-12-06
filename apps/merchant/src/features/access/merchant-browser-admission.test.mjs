@@ -10,9 +10,11 @@ import { readBrowserAdmission, readBrowserStanding } from "./merchant-browser-ad
 test("Merchant direct employee SDK rejects foreign or absent session before dispatch", async t=>{
   t.mock.method(globalThis,"fetch",async()=>assert.fail("unadmitted dispatch"));
   const session={actorId:"merchant-a",role:"merchant",familyId:"11111111-1111-4111-a111-111111111111",sessionExpiresAt:new Date(Date.now()+60000).toISOString()};
-  for(const invalid of [undefined,{...session,familyId:undefined},{...session,role:"customer"},{...session,actorId:"merchant-b"}]){
+  let accessorReads=0;
+  for(const invalid of [undefined,{...session,familyId:undefined},{...session,familyId:session.familyId+"\n"},{...session,role:"customer"},{...session,actorId:"merchant-b"},Object.create(session),{...session,get familyId(){accessorReads++;return session.familyId;}},{...session,sessionExpiresAt:"2026-02-30T00:00:00Z"}]){
     assert.throws(()=>createBrowserEmployees("http://identity.bthwani.localhost:3211","http://dsh.bthwani.localhost:3212",requireMerchantBrowserSession("merchant-a",invalid),{kind:"merchant",storeId:"store-a"}),{status:401});
   }
+  assert.equal(accessorReads,0);
 });
 
 test("direct Merchant financial read and write use the admitted Identity family without a relay", async t => {
@@ -165,4 +167,12 @@ test("merchant financial topology denial belongs to the canonical SDK before any
     assert.doesNotMatch(source,/surfaceAdmitted|globalThis\.location|merchant\.bthwani\.localhost/);
     assert.match(source,/createBrowserMerchantAgreement\(identity, wlt,/);
   }
+});
+
+test("Merchant consumes the owner receipt parser without a local family syntax", async () => {
+  const {readFile}=await import("node:fs/promises");
+  const source=await readFile(new URL("./entry-access.ts",import.meta.url),"utf8");
+  assert.match(source,/admitted = parseBrowserIdentitySession\(session\)/);
+  assert.match(source,/\? parseBrowserIdentitySession\(value\)/);
+  assert.doesNotMatch(source,/\[a-f0-9\]/);
 });
