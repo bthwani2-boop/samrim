@@ -612,3 +612,22 @@ test("wallet pagination and polling cannot reuse evidence of a replacement brows
   assert.equal(h.balanceCalls.at(-1).expectedFamily, first);
   assert.deepEqual(h.view(), { ...emptyWalletView, balance: denied("signed-out") });
 });
+
+
+test("expired wallet presentation cannot reappear or request another page after clock rollback", async t => {
+  let monotonic=100;
+  t.mock.method(performance,"now",()=>monotonic);
+  const h=harness(t,[balance(actor,now+500)],[history(["funding-0001"],true,actor,now+500)]);
+  await h.refresh();
+  const original=h.view();
+  monotonic+=1000;
+  t.mock.timers.setTime(now+1000);
+  assert.equal(h.controller.visible(original).balance.kind,"signed-out");
+  t.mock.timers.setTime(now-10000);
+  assert.equal(h.controller.visible(original).balance.kind,"signed-out");
+  assert.equal(h.controller.visible(original).history,null);
+  h.controller.loadMore(original);
+  await settle();
+  assert.equal(h.historyCalls.length,1);
+  assert.equal(h.view().balance.kind,"signed-out");
+});

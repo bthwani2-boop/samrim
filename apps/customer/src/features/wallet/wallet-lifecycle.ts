@@ -1,3 +1,4 @@
+import { createIdentityExpiryClock } from "@bthwani/identity";
 import { type CustomerWalletBalance, type FundingHistory, mergeFundingHistory, reconcileFundingHistory } from "@bthwani/wlt";
 
 type Denied = { kind: "signed-out" | "unavailable" };
@@ -28,6 +29,7 @@ const pollInterval = 30_000;
 // A foreground scope binds the verified actor independently of its disposable view.
 // Only withdrawal of the foreground scope releases that binding.
 export function createWalletLifecycle(readers: Readers, publish: (view: WalletView) => void) {
+  const expiryNow = createIdentityExpiryClock();
   let foreground: Readonly<{ actorId: string; familyId?: string }> | undefined;
   let view = emptyWalletView;
   let stopped = false;
@@ -67,9 +69,9 @@ export function createWalletLifecycle(readers: Readers, publish: (view: WalletVi
     const generation = expiryGeneration;
     expiry = setTimeout(() => {
       if (stopped || generation !== expiryGeneration) return;
-      if (at > Date.now()) scheduleExpiry(at);
+      if (validExpiry(at)) scheduleExpiry(at);
       else withdraw("signed-out");
-    }, Math.min(2_147_483_647, Math.max(0, at - Date.now())));
+    }, Math.min(2_147_483_647, Math.max(0, at - expiryNow())));
   }
   function verifiedUntil() {
     if (view.balance?.kind !== "ready") return 0;
@@ -77,7 +79,7 @@ export function createWalletLifecycle(readers: Readers, publish: (view: WalletVi
       view.history?.kind === "ready" ? view.history.expiresAt : view.balance.expiresAt);
   }
   function validExpiry(at: number) {
-    return Number.isFinite(at) && at > Date.now();
+    return Number.isFinite(at) && at > expiryNow();
   }
   function visible(expected: WalletView) {
     if (stopped || !readers.active() || expected !== view) return emptyWalletView;
@@ -97,7 +99,7 @@ export function createWalletLifecycle(readers: Readers, publish: (view: WalletVi
   }
   function admit(work: Work, timeout: (work: Work) => void) {
     if (!isCurrent(work)) return false;
-    if (performance.now() < work.deadline) return true;
+    if (Number.isFinite(expiryNow()) && performance.now() < work.deadline) return true;
     timeout(work);
     return false;
   }

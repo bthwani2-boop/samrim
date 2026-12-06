@@ -1,4 +1,5 @@
 import { isCustomerCheckoutId, isPublicId } from "@bthwani/dsh";
+import { createIdentityExpiryClock } from "@bthwani/identity";
 import {
   decodeFundingHistoryCursor, readCurrentCustomerOrderPaymentAllocation, readCurrentCustomerWallet, readCurrentCustomerWalletTransactions,
 } from "@bthwani/wlt";
@@ -16,11 +17,12 @@ export async function runWalletRead<T>(
   read: (signal: AbortSignal, check: () => void) => Promise<WalletReadResult<T>>,
 ): Promise<WalletReadResult<T>> {
   caller.throwIfAborted();
+  const expiryNow = createIdentityExpiryClock();
   const cutoff = performance.now() + readBudgetMs;
   const deadline = new AbortController();
   const signal = AbortSignal.any([caller, deadline.signal]);
   const check = () => {
-    if (!(performance.now() < cutoff)) deadline.abort();
+    if (!Number.isFinite(expiryNow()) || !(performance.now() < cutoff)) deadline.abort();
     signal.throwIfAborted();
   };
   let interrupt!: () => void;
@@ -33,7 +35,7 @@ export async function runWalletRead<T>(
     check();
     const result = await Promise.race([read(signal, check), stopped]);
     check();
-    if (result.kind === "ready" && (!Number.isFinite(result.expiresAt) || result.expiresAt <= Date.now())) {
+    if (result.kind === "ready" && (!Number.isFinite(result.expiresAt) || result.expiresAt <= expiryNow())) {
       return { kind: "unavailable" };
     }
     return result;

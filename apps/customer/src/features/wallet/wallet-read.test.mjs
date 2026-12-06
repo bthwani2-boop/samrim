@@ -206,3 +206,17 @@ test("native finance uses one reader contract and never admits a browser family"
   assert.equal(admissions,3);
   assert.equal(calls.length,3);
 });
+
+
+test("financial read cannot publish expired evidence after wall-clock rollback", async t => {
+  const { runWalletRead }=await import("./wallet-read-lifetime.ts");
+  const start=Date.now();
+  let wall=start, monotonic=100;
+  t.mock.method(Date,"now",()=>wall);
+  t.mock.method(performance,"now",()=>monotonic);
+  const result=await runWalletRead(signal(),async()=>{
+    wall=start-10000; monotonic+=1000;
+    return {kind:"ready",value:balance,expiresAt:start+500};
+  });
+  assert.deepEqual(result,{kind:"unavailable"});
+});
