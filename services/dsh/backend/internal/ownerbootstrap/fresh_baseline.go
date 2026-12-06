@@ -20,12 +20,13 @@ import (
 // Reviewed bytes, not a filename or schema marker, authorize SQL execution.
 // Update only with the corresponding owner-domain SQL review and integration proof.
 var reviewedFreshBaseline = map[string]string{
-	"00_marketplace.sql":        "e1533e5a9ab5b5506c041ce655572382b82533ff191637bcc5ba814630cfa93b",
+	"00_marketplace.sql":        "715b2c30468e2ff18d2c9ea49ff9dd8793b8f2c74dd597b9667c372059d3af5b",
 	"10_catalog.sql":            "a5d85e271e51b9d05a58b5b99fd8728ddf947646d0cdb97a03e83d6fb4f98308",
 	"20_store_operations.sql":   "a2c80fce94bfa5408761205ddc2f367d6d7bdac66cc44fb86fd747657f9d7056",
 	"30_store_registration.sql": "1e5e7ce53a43febff6c0756095108262a6007233dc9dd86baeeca9089a943442",
 	"40_customer_cart.sql":      "0637cb9e41c755c437e75e19d7e9c0fe4df6fd6eb5c09c218dae711cd99737ef",
 	"45_customer_addresses.sql": "362d3664b50a1e4d9487d0095b5bc151d14a8bc3117309885c0a4bf1cee05f40",
+	"46_customer_favorites.sql": "20efda08fda9158cf9907216ef2011d7fc7af28e146831ed6f2f795a12aea860",
 	"50_captains.sql":           "9f30e39044a49841fcbdfbb27d9f76602c6b02f6a7023c91335abde5538ef2b7",
 	"60_employees.sql":          "d98c969d4444dabe4e81036c28f931da7cc6dec21038ef2c245934ff3448a26b",
 	"70_notifications.sql":      "99e0030a5dbbc58231a79d17c88af7011015ba36987af35872864d087d9ce8d1",
