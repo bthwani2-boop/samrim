@@ -39,7 +39,7 @@ func ownerOperationFrom(headers http.Header) (ownerGrantOperation, bool) {
 	permission := ""
 	switch values[0] {
 	case "listCurrentCustomerCarts", "getCurrentCustomerCart", "estimateCurrentCustomerCartMerchandise", "replaceCurrentCustomerCart",
-		"listCurrentCustomerCheckoutIntents", "readCurrentCustomerCheckoutIntent", "recordCurrentCustomerCheckoutIntent", "listCurrentCustomerOrders", "readOrderPreparation",
+		"listCurrentCustomerCheckoutIntents", "readCurrentCustomerCheckoutIntent", "recordCurrentCustomerCheckoutIntent", "listCurrentCustomerOrders",
 		"listCurrentCustomerAddresses", "getCurrentCustomerAddress", "saveCurrentCustomerAddress", "evaluateCurrentCustomerDeliveryAddress", "reviewCurrentCustomerCheckout", "readCurrentCustomerCheckoutComposition", "recordCurrentCustomerCheckoutComposition", "listCurrentCustomerFavoriteStores", "getCurrentCustomerFavoriteStore", "setCurrentCustomerFavoriteStore":
 		roles = []string{"customer"}
 	case "getCurrentCustomerWalletBalance", "listCurrentCustomerWalletTransactions", "getCurrentCustomerOrderPaymentAllocation":
@@ -62,6 +62,8 @@ func ownerOperationFrom(headers http.Header) (ownerGrantOperation, bool) {
 		roles, permission = []string{"operator"}, "catalog"
 	case "listOperatorCaptainStandings", "getOperatorCaptainStanding", "changeCaptainStandingByAuthorizedOperator", "listOperatorCaptainInterest", "markOperatorCaptainInterestContacted":
 		roles, permission = []string{"operator"}, "operations"
+	case "readOrderPreparation":
+		roles, permission = []string{"customer", "operator"}, "operations"
 	case "getStoreOperationalAvailability", "updateStoreOperationalAvailability":
 		roles, permission = []string{"merchant", "operator"}, "operations"
 	case "getCityStoreOperationalPolicy", "replaceCityStoreOperationalPolicy", "listCityStoreOperationalPolicyHistory", "getCityDeliveryPolicy", "replaceCityDeliveryPolicy", "previewCityDeliveryPolicy", "getCityFulfillmentPolicy", "replaceCityFulfillmentPolicy", "getOperatorStoreRegistrationPolicy", "changeOperatorStoreRegistrationPolicy", "listOperatorStoreRegistrationPolicyHistory":

@@ -58,7 +58,7 @@ paths:
     get:
       operationId: readOrderPreparation
       summary: Read the committed preparation stage of one Order
-      description: Isolated-development read for the purchasing Customer, the current owning Merchant, or an Operator with current Identity operations permission. The path binds both Store and Order. A browser grant admits only the purchasing Customer; Merchant and Operator use their original native authority. Unknown and out-of-scope Orders return 404. The milestone conveys no authority to change the Order, custody or payment.
+      description: Isolated-development read for the purchasing Customer, the current owning Merchant, or an Operator with current Identity operations permission. The path binds both Store and Order. A browser grant admits the purchasing Customer or an Operator with current Operations permission; Merchant uses its original native authority. Unknown and out-of-scope Orders return 404. The milestone conveys no authority to change the Order, custody or payment.
       security:
         - OpaqueSession: []
         - BrowserOwnerGrant: []

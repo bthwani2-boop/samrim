@@ -56,7 +56,7 @@ func TestOwnerGrantSealing(t *testing.T) {
 		{"readCurrentCustomerCheckoutIntent", []string{"customer"}},
 		{"recordCurrentCustomerCheckoutIntent", []string{"customer"}},
 		{"listCurrentCustomerOrders", []string{"customer"}},
-		{"readOrderPreparation", []string{"customer"}},
+		{"readOrderPreparation", []string{"customer", "operator"}},
 		{"getCurrentCustomerWalletBalance", []string{"customer"}},
 		{"listCurrentCustomerWalletTransactions", []string{"customer"}},
 		{"getCurrentCustomerOrderPaymentAllocation", []string{"customer"}},
@@ -213,6 +213,20 @@ func TestCustomerOrderOwnerGrantPurposes(t *testing.T) {
 			t.Fatal("Customer denied")
 		}
 		for _, role := range []string{"captain", "merchant", "operator"} {
+			if operation == "readOrderPreparation" && role == "operator" {
+				if admitted.permission != "operations" {
+					t.Fatal("preparation must require Operations")
+				}
+				operator, allowed := admitted.purpose(role)
+				if !allowed || string(operator) == string(purpose) {
+					t.Fatal("operator scope not distinct")
+				}
+				token := codec.issue([32]byte{5}, time.Now().Add(time.Minute), operator)
+				if _, _, err := codec.read(token, purpose); err == nil {
+					t.Fatal("operator grant crossed role")
+				}
+				continue
+			}
 			if _, allowed := admitted.purpose(role); allowed {
 				t.Fatal("foreign role granted", role)
 			}

@@ -400,11 +400,12 @@ export function browserOwnerRequest(origin: string, path: string, grant: string,
   const inbox = actorInbox && method === "GET" && url.pathname === dshOperations.listCurrentActorNotifications.path && change === undefined;
   const acknowledgement = actorInbox && method === "POST" && /^\/v1\/actors\/me\/notifications\/[^/]+\/read$/.test(url.pathname) &&
     url.search === "" && change === undefined;
-  const orderRead = /^http:\/\/customer\.bthwani\.localhost:/.test(here ?? "") &&
-    method === "GET" && change === undefined &&
-    ((url.pathname === dshOperations.listCurrentCustomerOrders.path &&
+  const customerOrders = /^http:\/\/customer\.bthwani\.localhost:/.test(here ?? "");
+  const orderRead = method === "GET" && change === undefined &&
+    ((customerOrders && url.pathname === dshOperations.listCurrentCustomerOrders.path &&
       (url.search === "" || /^\?after=order-[a-f0-9]{32}$/.test(url.search))) ||
-      (/^\/v1\/stores\/[a-z0-9-]+\/orders\/order-[a-f0-9]{32}\/preparation$/.test(url.pathname) && url.search === ""));
+      ((customerOrders || here === "http://localhost:13000") &&
+        /^\/v1\/stores\/[a-z0-9-]+\/orders\/order-[a-f0-9]{32}\/preparation$/.test(url.pathname) && url.search === ""));
   const reviewSegment = /^\/v1\/operators\/captains\/([^/]+)\/standing$/.exec(url.pathname)?.[1];
   let validReviewActor = false;
   try {

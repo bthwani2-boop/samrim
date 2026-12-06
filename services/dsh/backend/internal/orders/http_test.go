@@ -211,3 +211,48 @@ func TestBrowserOrderReadsUseOnlyExactCustomerGrant(t *testing.T) {
 		})
 	}
 }
+
+func TestOperatorBrowserPreparationUsesCurrentExactGrantOnly(t *testing.T) {
+	token := base64.RawURLEncoding.EncodeToString(make([]byte, 68))
+	for _, tc := range []struct {
+		name   string
+		kind   orderReadKind
+		op     string
+		role   identityaccess.ActorRole
+		err    error
+		want   bool
+		status int
+	}{
+		{"preparation", preparationRead, "readOrderPreparation", identityaccess.OperatorRole, nil, true, 200},
+		{"customer directory", customerDirectoryRead, "listCurrentCustomerOrders", identityaccess.OperatorRole, nil, false, 403},
+		{"merchant directory", merchantDirectoryRead, "readOrderPreparation", identityaccess.OperatorRole, nil, false, 403},
+		{"withdrawn", preparationRead, "readOrderPreparation", identityaccess.OperatorRole, identityaccess.ErrForbidden, false, 403},
+		{"expired", preparationRead, "readOrderPreparation", identityaccess.OperatorRole, identityaccess.ErrUnauthorized, false, 401},
+		{"unavailable", preparationRead, "readOrderPreparation", identityaccess.OperatorRole, identityaccess.ErrIdentityUnavailable, false, 503},
+		{"foreign role", preparationRead, "readOrderPreparation", identityaccess.MerchantRole, nil, false, 403},
+		{"customer", preparationRead, "readOrderPreparation", identityaccess.CustomerRole, nil, true, 200},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			identity := orderBrowserIdentity{orderIdentity: func(context.Context, string) (identityaccess.VerifiedActor, error) {
+				t.Fatal("native credential resolution")
+				return identityaccess.VerifiedActor{}, identityaccess.ErrUnauthorized
+			},
+				resolve: func(_ context.Context, got, operation string) (identityaccess.VerifiedActor, error) {
+					calls++
+					if got != token || operation != tc.op {
+						t.Fatal("wrong owner purpose", operation)
+					}
+					return identityaccess.VerifiedActor{Subject: "actor-a", Role: tc.role}, tc.err
+				}}
+			w := httptest.NewRecorder()
+			actor, ok := verifyOrderViewer(t.Context(), w, identity, orderReadCredential{token: token, operation: tc.op}, tc.kind)
+			if ok != tc.want || w.Code != tc.status || calls != 1 {
+				t.Fatalf("admission=%t status=%d calls=%d", ok, w.Code, calls)
+			}
+			if ok && actor.Role != tc.role {
+				t.Fatal("wrong owner actor")
+			}
+		})
+	}
+}

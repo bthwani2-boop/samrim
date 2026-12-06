@@ -33,7 +33,7 @@ const browserOwnerOperations = {
   readCurrentCustomerCheckoutIntent: ["customer"],
   recordCurrentCustomerCheckoutIntent: ["customer"],
   listCurrentCustomerOrders: ["customer"],
-  readOrderPreparation: ["customer"],
+  readOrderPreparation: ["customer", "operator"],
   listCurrentCustomerAddresses: ["customer"],
   getCurrentCustomerAddress: ["customer"],
   saveCurrentCustomerAddress: ["customer"],

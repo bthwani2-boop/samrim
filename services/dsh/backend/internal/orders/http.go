@@ -117,7 +117,8 @@ func verifyOrderViewer(ctx context.Context, w http.ResponseWriter, identity sess
 		actor, err = identity.ResolveCurrentSession(ctx, credential.token)
 	} else if resolver, ok := identity.(browserOrderResolver); ok {
 		actor, err = resolver.ResolveBrowserOwnerGrant(ctx, credential.token, credential.operation)
-		if err == nil && actor.Role != identityaccess.CustomerRole {
+		if err == nil && actor.Role != identityaccess.CustomerRole &&
+			!(kind == preparationRead && actor.Role == identityaccess.OperatorRole) {
 			err = identityaccess.ErrForbidden
 		}
 	} else {
@@ -134,6 +135,11 @@ func verifyOrderViewer(ctx context.Context, w http.ResponseWriter, identity sess
 		return actor, true
 	case identityaccess.OperatorRole:
 		if kind == preparationRead {
+			// The matched preparation grant already proves the current Operations
+			// permission at Identity. Native bearers still require the explicit read.
+			if credential.operation == "readOrderPreparation" {
+				return actor, true
+			}
 			permissions, ok := identity.(operationsPermissionReader)
 			if !ok {
 				orderReadFailure(w, http.StatusServiceUnavailable, "OWNER_UNAVAILABLE")

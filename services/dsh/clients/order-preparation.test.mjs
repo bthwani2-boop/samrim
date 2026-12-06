@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createBrowserCustomerOrders, listCurrentCustomerOrders, listCurrentMerchantStoreOrders, orderDirectoryEntryPrecedes, readOrderPreparation } from "./index.ts";
+import { createBrowserCustomerOrders, createBrowserOperatorOrderPreparation, listCurrentCustomerOrders, listCurrentMerchantStoreOrders, orderDirectoryEntryPrecedes, readOrderPreparation } from "./index.ts";
 
 const origin = "http://127.0.0.1:3212";
 const bearer = Buffer.alloc(32).toString("base64url");
@@ -253,4 +253,37 @@ test("Customer browser orders use distinct exact grants and never deliver anothe
   assert.equal(calls.length, 4);
   await assert.rejects(orders.list(signal), { code: "SESSION_CONTEXT_CHANGED" });
   assert.equal(calls.length, 4);
+});
+
+test("Operator preparation uses the same scoped projection and exact Operations grant", async t => {
+  const identity="http://identity.bthwani.localhost:3211",dsh="http://dsh.bthwani.localhost:3212";
+  const actorId="operator-a",familyId="12345678-1234-4234-8234-123456789abc";
+  const session={actorId,role:"operator",sessionExpiresAt:new Date(Date.now()+60000).toISOString()};
+  const previousLocation=Object.getOwnPropertyDescriptor(globalThis,"location");
+  Object.defineProperty(globalThis,"location",{configurable:true,value:{origin:"http://localhost:13000"}});
+  t.after(()=>previousLocation?Object.defineProperty(globalThis,"location",previousLocation):Reflect.deleteProperty(globalThis,"location"));
+  const grant=Buffer.alloc(68,7).toString("base64url"), signal=AbortSignal.timeout(5000);
+  const read=createBrowserOperatorOrderPreparation(identity,dsh,{...session,familyId});
+  let family=familyId,mode="ok",calls=0;
+  const reply=(value,status=200)=>Response.json(value,{status,headers:{"Cache-Control":"no-store"}});
+  t.mock.method(globalThis,"fetch",async(url,init)=>{
+    if(url===identity+"/v1/browser/sessions/current")return reply({enabled:true,renewalRequired:false,session,familyId:family});
+    if(url===identity+"/v1/browser/sessions/owner-grant"){
+      assert.equal(init.headers["X-Bthwani-Owner-Operation"],"readOrderPreparation");
+      assert.equal(init.headers["X-Session-Context"],"operator:"+actorId+":"+familyId);
+      if(mode==="deny")return reply({error:"FORBIDDEN"},403);
+      return reply({grant,expiresAt:new Date(Date.now()+15000).toISOString()});
+    }
+    assert.equal(url,dsh+"/v1/stores/"+store+"/orders/"+order+"/preparation");
+    assert.equal(init.method,"GET");assert.equal(init.credentials,"omit");assert.equal(init.body,undefined);
+    assert.equal(init.headers.Authorization,"Bearer "+grant);calls++;
+    if(mode==="replace")family="12345678-1234-4234-8234-123456789abd";
+    if(mode==="absent")return reply({error:"NOT_FOUND"},404);
+    return reply(pickup);
+  });
+  assert.deepEqual((await read(signal,store,order)).value,pickup);
+  mode="deny";await assert.rejects(read(signal,store,order),{status:403});assert.equal(calls,1);
+  mode="absent";await assert.rejects(read(signal,store,order),{status:404,code:"NOT_FOUND"});
+  mode="replace";await assert.rejects(read(signal,store,order),{code:"SESSION_CONTEXT_CHANGED"});
+  await assert.rejects(read(signal,store,order),{code:"SESSION_CONTEXT_CHANGED"});assert.equal(calls,3);
 });
