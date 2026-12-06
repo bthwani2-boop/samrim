@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { alignCheckoutFunding } from "./checkout-funding-state.ts";
+import { alignCheckoutFunding } from "./checkout-funding.ts";
 
 const evidence = Object.freeze({
   kind: "ready",

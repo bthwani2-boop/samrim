@@ -1,13 +1,19 @@
-import { createIdentityExpiryClock } from "@bthwani/identity";
-import { readVerifiedWallet } from "../wallet/wallet-read";
-import { alignCheckoutFunding, type CheckoutFundingState } from "./checkout-funding-state";
+import type { CustomerWalletBalance } from "@bthwani/wlt";
 
-// Admit WLT evidence for the exact initiating DSH cart context on either platform.
-export async function readCheckoutFunding(
-  cartActorId: string, signal: AbortSignal, familyId?: string,
-): Promise<CheckoutFundingState> {
-  const now = createIdentityExpiryClock();
-  const result = await readVerifiedWallet(signal, cartActorId, familyId);
-  signal.throwIfAborted();
-  return alignCheckoutFunding(cartActorId, familyId, result, now());
+export type CheckoutFundingState =
+  | { kind: "ready"; balance: CustomerWalletBalance; expiresAt: number; familyId?: string }
+  | { kind: "signed-out" | "unavailable" };
+
+// Read-only WLT evidence is usable in the checkout review only for the
+// same verified Customer who owns the DSH cart, and only while current.
+// This never authorizes a hold, debit, quote or Order.
+export function alignCheckoutFunding(
+  cartActorId: string, familyId: string | undefined, evidence: CheckoutFundingState, now: number,
+): CheckoutFundingState {
+  if (evidence.kind !== "ready") return evidence;
+  if (evidence.balance.actorId !== cartActorId || evidence.familyId !== familyId ||
+    !Number.isFinite(now) || !Number.isFinite(evidence.expiresAt) || evidence.expiresAt <= now) {
+    return { kind: "signed-out" };
+  }
+  return evidence;
 }

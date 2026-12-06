@@ -1,4 +1,5 @@
 import { isPublicId } from "@bthwani/dsh";
+import { createIdentityExpiryClock } from "@bthwani/identity";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { Link, useLocalSearchParams } from "expo-router";
 import { useCallback, useRef, useState } from "react";
@@ -10,8 +11,8 @@ import { usePrivatePresentation } from "../access/use-private-presentation";
 import type { CartReadState, MerchandiseEstimateReadState } from "../cart/cart-operations";
 import { matchCartMerchandiseLines, previewLineSubtotalYer, summarizeCartPreview } from "../cart/cart-preview";
 import { readVerifiedCart, readVerifiedCartMerchandiseEstimate } from "../cart/cart-transport";
-import { readCheckoutFunding } from "./checkout-funding";
-import type { CheckoutFundingState } from "./checkout-funding-state";
+import { readVerifiedWallet } from "../wallet/wallet-read";
+import { alignCheckoutFunding, type CheckoutFundingState } from "./checkout-funding";
 import CheckoutIntentControl from "./checkout-intent-control";
 import CheckoutReviewForm, { type CheckoutInputDraft } from "./checkout-review-form";
 import DeliveryAddressReview from "./delivery-address-review";
@@ -99,8 +100,10 @@ export default function CheckoutScreen() {
           });
         // WLT must independently verify this exact Customer before any
         // wallet balance appears alongside the DSH Cart. No financial write.
-        void readCheckoutFunding(actorId, controller.signal, view.familyId).then(proof => {
+        const fundingNow = createIdentityExpiryClock();
+        void readVerifiedWallet(controller.signal, actorId, view.familyId).then(evidence => {
           if (controller.signal.aborted || generation.current !== epoch) return;
+          const proof = alignCheckoutFunding(actorId, view.familyId, evidence, fundingNow());
           if (proof.kind === "signed-out") {
             controller.abort();
             draftCache.current = null;
