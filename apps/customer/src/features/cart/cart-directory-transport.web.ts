@@ -6,10 +6,12 @@ import { createCartDirectoryTransport } from "./cart-directory-operations.ts";
 
 export const cartDirectoryConfigured = true;
 
-export const { verifyCartDirectorySession, readVerifiedCartDirectory } = createCartDirectoryTransport("browser",
-  async (signal, actor, familyId, renew) => {
-    const state = await readCustomerBrowserAdmission(signal, actor, familyId, renew);
-    return { enabled: state.enabled, session: state.renewalRequired ? null : state.session };
+export const { verifyCartDirectorySession, readVerifiedCartDirectory } = createCartDirectoryTransport(
+  async (signal, actor, familyId, renew, now) => {
+    const state = await readCustomerBrowserAdmission(signal, actor, familyId, renew, now);
+    if (!state.enabled) throw new DshPublicError(503, "OWNER_UNAVAILABLE");
+    if (!state.session || state.renewalRequired) throw new DshPublicError(401, "UNAUTHORIZED");
+    return { session: state.session, expiresAt: state.expiresAt };
   },
   async (before, after, signal, ensureCurrent) => {
     ensureCurrent();

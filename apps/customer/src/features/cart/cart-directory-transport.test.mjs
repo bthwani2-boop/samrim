@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { customerBrowserOrigins } from "../access/browser-owner-configuration.ts";
+import { readNativeCustomerAdmission } from "../access/customer-owner-session.ts";
 import { createCartDirectoryTransport, createNativeCartDirectoryTransport } from "./cart-directory-operations.ts";
 import { readVerifiedCartDirectory, verifyCartDirectorySession } from "./cart-directory-transport.web.ts";
 
@@ -69,12 +70,12 @@ test("directory owner denial and foreign receipts cannot manufacture a successfu
 test("directory shared lifetime refuses expired initial evidence and late owner completion",async t=>{
   const session=principal(); let now=0, calls=0;
   t.mock.method(performance,"now",()=>now);
-  const transport=createCartDirectoryTransport("native", async()=>({enabled:true,session}),async()=>{
+  const transport=createCartDirectoryTransport((signal, actor, _family, _renew, now)=>readNativeCustomerAdmission(async()=>({enabled:true,session}),signal,actor,now),async()=>{
     calls++; now=12001; return {value:page,expiresAt:Date.parse(session.sessionExpiresAt)};
   });
   await assert.rejects(transport.readVerifiedCartDirectory(signal()));
   assert.equal(calls,1);
-  const expired=createCartDirectoryTransport("native", async()=>({enabled:true,session:{...session,sessionExpiresAt:new Date(Date.now()-1000).toISOString()}}),async()=>assert.fail("expired admission dispatched"));
+  const expired=createCartDirectoryTransport((signal,actor,_family,_renew,now)=>readNativeCustomerAdmission(async()=>({enabled:true,session:{...session,sessionExpiresAt:new Date(Date.now()-1000).toISOString()}}),signal,actor,now),async()=>assert.fail("expired admission dispatched"));
   await assert.rejects(expired.readVerifiedCartDirectory(signal()),{code:"UNAUTHORIZED"});
 });
 
@@ -120,4 +121,19 @@ test("native directory must not dispatch after its initiating Identity expiry", 
   });
   await assert.rejects(transport.readVerifiedCartDirectory(signal()), { code: "UNAUTHORIZED" });
   assert.equal(fetch.mock.callCount(), 0);
+});
+
+test("native directory shares the access owner's refusal and does not acquire an unavailable destination", async () => {
+  let acquired = 0;
+  const malformed = { ...principal(), extra: true };
+  const binding = {
+    readAdmission: async () => { acquired++; return { enabled: true, session: malformed }; },
+    withRead: async () => assert.fail("invalid directory reached credentials"),
+  };
+  const unavailable = createNativeCartDirectoryTransport({ ...binding, origin: null });
+  await assert.rejects(unavailable.readVerifiedCartDirectory(signal()), { code: "OWNER_UNAVAILABLE" });
+  assert.equal(acquired, 0);
+  const configured = createNativeCartDirectoryTransport({ ...binding, origin: "http://127.0.0.1:3212" });
+  await assert.rejects(configured.verifyCartDirectorySession(signal()), { code: "OWNER_UNAVAILABLE" });
+  assert.equal(acquired, 1);
 });
