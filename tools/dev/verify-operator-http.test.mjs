@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -195,7 +196,7 @@ test("native invocation admits only isolated development and production inputs",
 });
 
 test("real child startup failure is rejected and closed", async () => {
-  const base = "http://127.0.0.1:1";
+  const base = "http://127.0.0.1:" + await freePort();
   const options = { cwd: process.cwd(), env: isolatedSsrEnvironment() };
   const verify = () => assert.fail("failed child must never enter verification");
   await assert.rejects(() => withOperatorHost(process.execPath, ["-e", "console.error('fixture startup rejected');process.exit(7)"],
@@ -273,3 +274,29 @@ test("native shutdown retains verification failure and confirms owned child clos
         /forced cleanup confirmed/.test(error.errors[1].message));
     await assert.rejects(() => requestSsr(base, { signal: AbortSignal.timeout(1000) }));
   });
+
+test("occupied loopback endpoint cannot admit a disposable Operator host", { timeout: 15000 }, async () => {
+  const foreign = createServer((_request,response) => response.end("foreign"));
+  await new Promise((resolve,reject) => { foreign.once("error",reject); foreign.listen(0,"127.0.0.1",resolve); });
+  const base = "http://127.0.0.1:" + foreign.address().port;
+  const fixture = "console.log(\"Ready in 1ms\");setInterval(()=>{},1000)";
+  let verified = false;
+  try {
+    await assert.rejects(() => withOperatorHost(process.execPath, ["-e",fixture],
+      {cwd:process.cwd(),env:isolatedSsrEnvironment()},base,async()=>{verified=true;return "foreign receipt";}), /loopback endpoint already in use/);
+    assert.equal(verified,false);
+    assert.equal(await (await requestSsr(base)).text(),"foreign");
+  } finally { await new Promise(resolve=>foreign.close(resolve)); }
+});
+
+test("host admission rejects ambiguous or nonlocal endpoint before spawn", async () => {
+  const verify = () => assert.fail("invalid endpoint must never enter verification");
+  const options = {cwd:process.cwd(),env:isolatedSsrEnvironment()};
+  for (const base of ["http://localhost:13000","http://127.0.0.1","http://127.0.0.1:13000/","http://127.0.0.1:13000?other","https://127.0.0.1:13000","http://user@127.0.0.1:13000"]) {
+    await assert.rejects(() => withOperatorHost(process.execPath,["-e","process.exit(7)"],options,base,verify), /canonical explicit loopback/);
+  }
+  const base = "http://127.0.0.1:" + await freePort();
+  for (const readinessPath of ["//foreign","/\\foreign","/path#fragment","outside"]) {
+    await assert.rejects(() => withOperatorHost(process.execPath,["-e","process.exit(7)"],{...options,readinessPath},base,verify), /local request path/);
+  }
+});

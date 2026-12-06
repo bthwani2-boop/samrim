@@ -11,16 +11,37 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { assertHtmlDocument, assertNoSsrEnvironmentFiles, attr, bodyText, child, elements, htmlElement, isExecutableScriptEntry, isolatedSsrEnvironment, mimeEssence, requestSsr, scriptKind } from "./ssr-document.mjs";
 
 
-export async function freePort() {
-  const socket = createServer();
+// The OS owns endpoint admission. The probe never accepts or sends an HTTP request
+// to an existing listener, and closes only its own disposable socket.
+async function availableLoopbackPort(port) {
+  const socket = createServer(connection => connection.destroy());
   await new Promise((resolve, reject) => {
     socket.once("error", reject);
-    socket.listen(0, "127.0.0.1", resolve);
+    socket.listen({ port, host: "127.0.0.1", exclusive: true }, resolve);
   });
-  const address = socket.address();
-  assert.ok(address && typeof address !== "string");
-  await new Promise((resolve) => socket.close(resolve));
-  return address.port;
+  try {
+    const address = socket.address();
+    assert.ok(address && typeof address !== "string");
+    return address.port;
+  } finally {
+    await new Promise((resolve, reject) => socket.close(error => error ? reject(error) : resolve()));
+  }
+}
+
+export async function freePort() { return availableLoopbackPort(0); }
+
+function operatorHostPort(base, readinessPath) {
+  const url = new URL(base);
+  assert.ok(url.origin === base && url.protocol === "http:" && url.hostname === "127.0.0.1" && url.port,
+    "Operator host requires a canonical explicit loopback HTTP endpoint");
+  assert.ok(typeof readinessPath === "string" && /^\/(?!\/)[^\\#]*$/u.test(readinessPath),
+    "Operator readiness requires a local request path");
+  return Number(url.port);
+}
+
+async function requireUnoccupiedLoopback(port, phase) {
+  try { await availableLoopbackPort(port); }
+  catch (error) { throw new Error("Operator " + phase + ": loopback endpoint already in use or unavailable", { cause: error }); }
 }
 
 // Independent exact contract for the currently admitted Operator proxy policy.
@@ -142,13 +163,15 @@ export function operatorInvocation(args, app = fileURLToPath(new URL("../../apps
 // Own exactly the disposable child started here. A successful verification
 // requires a live host throughout the callback and confirmed graceful closure.
 export async function withOperatorHost(executable, args, { cwd, env, readinessPath = "/" }, base, verify) {
+  const port = operatorHostPort(base, readinessPath);
+  // An existing live or foreign host must not receive disposable test traffic.
+  // A later bind race still belongs to the native child: its successful bind
+  // and Next readiness output are required before the callback.
+  await requireUnoccupiedLoopback(port, "startup");
   const server = spawn(executable, args, {
     cwd, env, windowsHide: true, stdio: ["ignore", "pipe", "pipe"],
   });
-  let childError;
-  let output = "";
-  let closed = false;
-  let exited = false;
+  let childError, output = "", closed = false, exited = false;
   const completion = new Promise(resolve => server.once("close", () => {
     closed = true;
     resolve();
@@ -168,44 +191,35 @@ export async function withOperatorHost(executable, args, { cwd, env, readinessPa
         completion.then(() => true),
         new Promise(resolve => { timer = setTimeout(() => resolve(false), 3000); }),
       ]);
-    } finally {
-      clearTimeout(timer);
-    }
+    } finally { clearTimeout(timer); }
   };
-
   const failures = [];
   let verified;
   try {
-    const expires = Date.now() + 30000;
+    const expires = performance.now() + 30000;
     let ready = false;
-    while (Date.now() < expires) {
-      if (childError || stopped()) {
-        throw new Error("Operator host exited before readiness: " + diagnostic());
+    while (performance.now() < expires) {
+      if (childError || stopped()) throw new Error("Operator host exited before readiness: " + diagnostic());
+      // Never probe HTTP before the native host reports that it has bound.
+      if (/Ready in\b/i.test(output)) {
+        try {
+          const remaining = Math.max(1, Math.ceil(expires - performance.now()));
+          const response = await requestSsr(base + readinessPath, { signal: AbortSignal.timeout(Math.min(2500, remaining)) });
+          await response.arrayBuffer();
+          ready = response.status === 200 && performance.now() < expires;
+          if (ready) break;
+        } catch { /* The owned listener may not yet serve its document. */ }
       }
-      try {
-        const response = await requestSsr(base + readinessPath, { signal: AbortSignal.timeout(2500) });
-        ready = response.status === 200 && /Ready in\b/i.test(output);
-        await response.arrayBuffer();
-        if (ready) break;
-      } catch {
-        // The loopback listener may not have started yet.
-      }
-      await delay(250);
+      await delay(Math.min(250, Math.max(0, expires - performance.now())));
     }
     assert.ok(ready && !stopped() && !childError, "Operator host readiness timed out: " + diagnostic());
     verified = await verify();
-    if (stopped() || childError) {
-      throw new Error("Operator host exited during verification: " + diagnostic());
-    }
-  } catch (error) {
-    failures.push(error);
-  }
-
+    if (stopped() || childError) throw new Error("Operator host exited during verification: " + diagnostic());
+  } catch (error) { failures.push(error); }
   try {
     const signalSent = !stopped() && server.kill("SIGTERM");
     if (!await waitForClose()) {
-      // Forced cleanup belongs only to this owned child and is never a PASS.
-      // A failed graceful shutdown must remain visible even if cleanup works.
+      // Forced cleanup belongs only to this child and can never certify it.
       if (!stopped()) server.kill("SIGKILL");
       const confirmed = await waitForClose();
       throw new Error("Operator host did not confirm graceful shutdown; forced cleanup " +
@@ -215,9 +229,11 @@ export async function withOperatorHost(executable, args, { cwd, env, readinessPa
       !(server.exitCode === 0 || server.exitCode === 143 || server.signalCode === "SIGTERM"))) {
       throw new Error("Operator host did not complete normal shutdown: " + diagnostic());
     }
-  } catch (error) {
-    failures.push(error);
-  }
+  } catch (error) { failures.push(error); }
+  // Child-process closure does not by itself prove listener closure,
+  // especially when a native launcher has descendants on Windows.
+  try { await requireUnoccupiedLoopback(port, "shutdown"); }
+  catch (error) { failures.push(error); }
   if (failures.length === 1) throw failures[0];
   if (failures.length > 1) throw new AggregateError(failures, "Operator verification and cleanup failed");
   return verified;
