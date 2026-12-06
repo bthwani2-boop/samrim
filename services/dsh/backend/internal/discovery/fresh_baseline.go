@@ -13,7 +13,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/storeavailability"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/policies"
 )
 
 // Reviewed bytes, not a filename or schema marker, authorize SQL execution.
@@ -148,7 +148,7 @@ func (o *Owner) applyFreshBaseline(ctx context.Context, files []freshBaselineSou
 		}
 	}
 	if os.Getenv("DSH_BOOTSTRAP_SYNTHETIC_REGISTRATION") == "true" {
-		if err := storeavailability.SeedFreshSyntheticRegistration(ctx, tx, o.Schema); err != nil {
+		if err := policies.SeedFreshSyntheticRegistration(ctx, tx, o.Schema); err != nil {
 			return fmt.Errorf("fresh synthetic Store registration: %w", err)
 		}
 	}

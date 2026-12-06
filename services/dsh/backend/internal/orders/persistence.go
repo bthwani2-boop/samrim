@@ -9,7 +9,6 @@ import (
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerschema"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
-	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/storeavailability"
 	"github.com/lib/pq"
 )
 
@@ -44,7 +43,7 @@ func admitOrderTransaction(ctx context.Context, tx *sql.Tx, schema string, write
 	if err != nil {
 		return err
 	}
-	if !sameRole || !storeavailability.IsolatedCheckoutPrincipal(database, role) ||
+	if !sameRole || !ownerschema.IsolatedCheckoutPrincipal(database, role) ||
 		(write && (readOnly || isolation != "read committed")) ||
 		(!write && (!readOnly || isolation != "repeatable read")) {
 		return ErrInvalidCommand

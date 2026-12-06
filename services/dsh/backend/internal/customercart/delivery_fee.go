@@ -5,7 +5,7 @@ import (
 	"database/sql"
 	"math"
 
-	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/storeavailability"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/policies"
 	"github.com/lib/pq"
 )
 
@@ -29,7 +29,7 @@ func estimateDistanceFee(delivery DeliveryServiceability, raw []byte) *DistanceF
 		return nil
 	}
 	distance := int64(math.Round(e.DistanceMetres))
-	fee, ok := storeavailability.DistanceBandFee(distance, raw)
+	fee, ok := policies.DistanceBandFee(distance, raw)
 	if !ok {
 		return nil
 	}

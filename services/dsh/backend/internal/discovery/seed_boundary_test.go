@@ -12,7 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/storeavailability"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerschema"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/policies"
 	"github.com/lib/pq"
 )
 
@@ -45,7 +46,7 @@ func TestOwnerBackedSyntheticImportDeniesAlternateDatabase(t *testing.T) {
 	for _, database := range []string{"bthwani_dsh_boundary_fixture", "bthwani_dsh_dev"} {
 		t.Run(database, func(t *testing.T) {
 			role := "bthwani_dsh_regression_owner"
-			if database == storeavailability.DevelopmentDatabase {
+			if database == ownerschema.DevelopmentDatabase {
 				role = "bthwani_dsh_owner"
 			}
 			t.Setenv("REF_POSTGRES_DB", database)
@@ -82,7 +83,7 @@ func TestOwnerBackedSyntheticImportDeniesAlternateDatabase(t *testing.T) {
 
 func TestOwnerBackedPersistentSyntheticRegistrationSeed(t *testing.T) {
 	requireDiscoveryBoundaryFixture(t)
-	t.Setenv("REF_POSTGRES_DB", storeavailability.DevelopmentDatabase)
+	t.Setenv("REF_POSTGRES_DB", ownerschema.DevelopmentDatabase)
 	t.Setenv("REF_POSTGRES_USER", "bthwani_dsh_owner")
 	t.Setenv("DSH_BOOTSTRAP_SYNTHETIC_REGISTRATION", "false")
 	db, err := OpenFromEnvironment()
@@ -90,7 +91,7 @@ func TestOwnerBackedPersistentSyntheticRegistrationSeed(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	proveBoundaryFixturePrincipal(t, db, storeavailability.DevelopmentDatabase, "bthwani_dsh_owner")
+	proveBoundaryFixturePrincipal(t, db, ownerschema.DevelopmentDatabase, "bthwani_dsh_owner")
 	ctx, cancel := context.WithTimeout(t.Context(), 40*time.Second)
 	defer cancel()
 	// Apply the same complete, least-privilege ACL as the serving owner.
@@ -106,7 +107,7 @@ func TestOwnerBackedPersistentSyntheticRegistrationSeed(t *testing.T) {
 		checkExecute := func(want bool) {
 			t.Helper()
 			if err := db.QueryRowContext(ctx, "SELECT pg_catalog.has_function_privilege($1,$2,'EXECUTE')",
-				storeavailability.DevelopmentRuntimeRole, pq.QuoteIdentifier(owner.Schema)+".valid_actor_id(text)").Scan(&executable); err != nil || executable != want {
+				ownerschema.DevelopmentRuntimeRole, pq.QuoteIdentifier(owner.Schema)+".valid_actor_id(text)").Scan(&executable); err != nil || executable != want {
 				t.Fatalf("actor validator runtime EXECUTE = %v, want %v: %v", executable, want, err)
 			}
 		}
@@ -120,7 +121,7 @@ func TestOwnerBackedPersistentSyntheticRegistrationSeed(t *testing.T) {
 		for _, relation := range []string{"orders", "order_transitions", "order_stage_target_versions"} {
 			for _, privilege := range []string{"SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER"} {
 				var allowed bool
-				err := db.QueryRowContext(ctx, "SELECT pg_catalog.has_table_privilege($1,$2,$3)", storeavailability.DevelopmentRuntimeRole, pq.QuoteIdentifier(owner.Schema)+"."+relation, privilege).Scan(&allowed)
+				err := db.QueryRowContext(ctx, "SELECT pg_catalog.has_table_privilege($1,$2,$3)", ownerschema.DevelopmentRuntimeRole, pq.QuoteIdentifier(owner.Schema)+"."+relation, privilege).Scan(&allowed)
 				if err != nil || allowed != (privilege == "SELECT") {
 					t.Fatalf("unexpected Order runtime %s %s = %t, error %v", relation, privilege, allowed, err)
 				}
@@ -128,7 +129,7 @@ func TestOwnerBackedPersistentSyntheticRegistrationSeed(t *testing.T) {
 		}
 		var canDelete bool
 		if err := db.QueryRowContext(ctx, "SELECT pg_catalog.has_table_privilege($1,$2,'DELETE')",
-			storeavailability.DevelopmentRuntimeRole, pq.QuoteIdentifier(owner.Schema)+".store_registration_policy_commands").Scan(&canDelete); err != nil || canDelete {
+			ownerschema.DevelopmentRuntimeRole, pq.QuoteIdentifier(owner.Schema)+".store_registration_policy_commands").Scan(&canDelete); err != nil || canDelete {
 			t.Fatalf("runtime can delete immutable registration commands: %v, err=%v", canDelete, err)
 		}
 	}
@@ -149,15 +150,11 @@ func TestOwnerBackedPersistentSyntheticRegistrationSeed(t *testing.T) {
 		}
 	}
 	admitRuntime(t, owner)
-	grants, err := storeavailability.NewPostgresStoreGrants(db, owner.Schema)
+	policySource, err := policies.NewPostgresPolicySource(db, owner.Schema)
 	if err != nil {
 		t.Fatal(err)
 	}
-	registrar, err := storeavailability.NewMerchantStoreRegistrar(seedTestIdentity{}, grants)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = registrar.ApplyRegistrationPolicy(ctx, "operator-retained-proof", storeavailability.StoreRegistrationPolicyChange{
+	_, err = policySource.ApplyRegistrationPolicy(ctx, "operator-retained-proof", policies.StoreRegistrationPolicyChange{
 		CityID: "sanaa", Relation: "DIRECT", OperationID: "retained-disabled-direct",
 		ExpectedVersion: 0, Enabled: false, TermsVersion: "retained-terms-v1",
 		TermsText: "Retained operator terms", Reason: "Retained disabled decision",
@@ -202,11 +199,11 @@ func TestOwnerBackedPersistentSyntheticRegistrationSeed(t *testing.T) {
 			t.Fatalf("unsafe seed accepted: %+v", tc)
 		}
 	}
-	direct, err := registrar.ReadRegistrationPolicy(ctx, "sanaa", "DIRECT")
+	direct, err := policySource.ReadRegistrationPolicy(ctx, "sanaa", "DIRECT")
 	if err != nil || direct.Version != 1 || direct.Enabled || direct.TermsVersion != "retained-terms-v1" || direct.TermsText != "Retained operator terms" || direct.ChangedByActor != "operator-retained-proof" {
 		t.Fatalf("operator policy changed: %+v %v", direct, err)
 	}
-	market, err := registrar.ReadRegistrationPolicy(ctx, "sanaa", "MARKETPLACE")
+	market, err := policySource.ReadRegistrationPolicy(ctx, "sanaa", "MARKETPLACE")
 	if err != nil || market.Version != 1 || !market.Enabled || market.TermsVersion != "dev-merchant-terms-v1" {
 		t.Fatalf("missing policy not seeded: %+v %v", market, err)
 	}

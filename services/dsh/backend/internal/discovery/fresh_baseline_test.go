@@ -13,7 +13,8 @@ import (
 	"time"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
-	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/storeavailability"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/policies"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/stores"
 	"github.com/lib/pq"
 )
 
@@ -304,23 +305,27 @@ func verifyFreshSyntheticRegistration(t *testing.T) {
 	if err := owner.BootstrapFresh(ctx, dir); err != nil {
 		t.Fatal(err)
 	}
-	var policies, terms, audit, stores int
+	var policyCount, terms, audit, storeCount int
 	check := func() {
 		t.Helper()
 		q := "SELECT (SELECT count(*) FROM " + owner.Schema + ".store_registration_policies WHERE city_id='sanaa' AND enabled AND version=1 AND terms_version='dev-merchant-terms-v1'),(SELECT count(*) FROM " + owner.Schema + ".store_registration_terms),(SELECT count(*) FROM " + owner.Schema + ".store_registration_policy_commands WHERE actor_id='system:dev-registration-bootstrap'),(SELECT count(*) FROM " + owner.Schema + ".stores)"
-		if err := db.QueryRowContext(ctx, q).Scan(&policies, &terms, &audit, &stores); err != nil {
+		if err := db.QueryRowContext(ctx, q).Scan(&policyCount, &terms, &audit, &storeCount); err != nil {
 			t.Fatal(err)
 		}
-		if policies != 2 || terms != 1 || audit != 2 || stores != 0 {
-			t.Fatalf("wrong fresh registration data: %d %d %d %d", policies, terms, audit, stores)
+		if policyCount != 2 || terms != 1 || audit != 2 || storeCount != 0 {
+			t.Fatalf("wrong fresh registration data: %d %d %d %d", policyCount, terms, audit, storeCount)
 		}
 	}
 	check()
-	grants, err := storeavailability.NewPostgresStoreGrants(db, owner.Schema)
+	grants, err := stores.NewPostgresRepository(db, owner.Schema)
 	if err != nil {
 		t.Fatal(err)
 	}
-	registrar, err := storeavailability.NewMerchantStoreRegistrar(seedTestIdentity{}, grants)
+	registrar, err := stores.NewLifecycle(seedTestIdentity{}, grants)
+	if err != nil {
+		t.Fatal(err)
+	}
+	policySource, err := policies.NewPostgresPolicySource(db, owner.Schema)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -330,7 +335,7 @@ func verifyFreshSyntheticRegistration(t *testing.T) {
 	}
 	lat, lon := 15.35, 44.2
 	for _, choice := range options.Choices {
-		input := storeavailability.MerchantRegistrationRequest{OperationID: "registration-proof-" + choice.Relation, Name: "Synthetic " + choice.Relation, CityID: choice.CityID, VerticalID: "grocery", Relation: choice.Relation, Latitude: &lat, Longitude: &lon, PolicyVersion: choice.PolicyVersion, TermsVersion: choice.TermsVersion, AcceptedTerms: true}
+		input := stores.MerchantRegistrationRequest{OperationID: "registration-proof-" + choice.Relation, Name: "Synthetic " + choice.Relation, CityID: choice.CityID, VerticalID: "grocery", Relation: choice.Relation, Latitude: &lat, Longitude: &lon, PolicyVersion: choice.PolicyVersion, TermsVersion: choice.TermsVersion, AcceptedTerms: true}
 		result, err := registrar.Register(ctx, "synthetic-test", input)
 		if err != nil || result.Store.Published || result.Store.Relation != choice.Relation {
 			t.Fatalf("register %s: %+v %v", choice.Relation, result, err)
@@ -348,18 +353,18 @@ func verifyFreshSyntheticRegistration(t *testing.T) {
 	if err != nil || len(other) != 0 {
 		t.Fatalf("cross-actor rows: %+v %v", other, err)
 	}
-	policy, err := registrar.ReadRegistrationPolicy(ctx, "sanaa", "DIRECT")
+	policy, err := policySource.ReadRegistrationPolicy(ctx, "sanaa", "DIRECT")
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = registrar.ApplyRegistrationPolicy(ctx, "operator-seed-proof", storeavailability.StoreRegistrationPolicyChange{CityID: "sanaa", Relation: "DIRECT", OperationID: "disable-direct-proof", ExpectedVersion: 1, Enabled: false, TermsVersion: policy.TermsVersion, TermsText: policy.TermsText, Reason: "test disables registration"})
+	_, err = policySource.ApplyRegistrationPolicy(ctx, "operator-seed-proof", policies.StoreRegistrationPolicyChange{CityID: "sanaa", Relation: "DIRECT", OperationID: "disable-direct-proof", ExpectedVersion: 1, Enabled: false, TermsVersion: policy.TermsVersion, TermsText: policy.TermsText, Reason: "test disables registration"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := owner.BootstrapFresh(ctx, dir); err == nil || !strings.Contains(err.Error(), "refuses an existing schema") {
 		t.Fatalf("unsafe reapply: %v", err)
 	}
-	policy, err = registrar.ReadRegistrationPolicy(ctx, "sanaa", "DIRECT")
+	policy, err = policySource.ReadRegistrationPolicy(ctx, "sanaa", "DIRECT")
 	if err != nil || policy.Enabled || policy.Version != 2 {
 		t.Fatalf("operator decision overwritten: %+v %v", policy, err)
 	}
@@ -371,12 +376,12 @@ func verifyFreshSyntheticRegistration(t *testing.T) {
 
 type seedTestIdentity struct{}
 
-func (seedTestIdentity) ResolveCurrentSession(_ context.Context, token string) (storeavailability.VerifiedActor, error) {
+func (seedTestIdentity) ResolveCurrentSession(_ context.Context, token string) (identityaccess.VerifiedActor, error) {
 	if token != "synthetic-test" {
-		return storeavailability.VerifiedActor{}, errors.New("unauthorized test token")
+		return identityaccess.VerifiedActor{}, errors.New("unauthorized test token")
 	}
-	return storeavailability.VerifiedActor{Subject: "merchant-seed-proof", Role: storeavailability.MerchantRole}, nil
+	return identityaccess.VerifiedActor{Subject: "merchant-seed-proof", Role: identityaccess.MerchantRole}, nil
 }
 func (seedTestIdentity) RequireOperatorPermission(context.Context, string, string, string) error {
-	return storeavailability.ErrForbidden
+	return identityaccess.ErrForbidden
 }

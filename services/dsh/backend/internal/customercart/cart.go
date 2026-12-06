@@ -16,7 +16,6 @@ import (
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerschema"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
-	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/storeavailability"
 	"github.com/lib/pq"
 )
 
@@ -194,7 +193,7 @@ func (h *Handler) beginAt(ctx context.Context, write bool, level sql.IsolationLe
 	// Never run Customer draft reads/writes against a protected or donor DB.
 	var databaseName, currentRole string
 	if err = tx.QueryRowContext(ctx, "SELECT pg_catalog.current_database(), current_user").Scan(&databaseName, &currentRole); err != nil ||
-		!storeavailability.IsolatedCheckoutPrincipal(databaseName, currentRole) {
+		!ownerschema.IsolatedCheckoutPrincipal(databaseName, currentRole) {
 		_ = tx.Rollback()
 		return nil, errors.New("Customer Cart requires an isolated DSH database and role")
 	}

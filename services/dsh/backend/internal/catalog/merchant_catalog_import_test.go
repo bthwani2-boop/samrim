@@ -1,0 +1,385 @@
+package catalog
+
+import (
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/storeaccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/testfixture"
+)
+
+func TestCatalogImportManifestValidation(t *testing.T) {
+	valid := MerchantCatalogImportChange{SourceSHA256: strings.Repeat("a", 64), Rows: []MerchantCatalogImportRow{{Row: 2, Name: "a", PriceYER: "12", StockUnits: "2"}}}
+	if err := validateCatalogImport("import-0001", valid); err != nil {
+		t.Fatal(err)
+	}
+	for _, change := range []MerchantCatalogImportChange{
+		{},
+		{SourceSHA256: valid.SourceSHA256, Rows: []MerchantCatalogImportRow{{Row: 3}}},
+		{SourceSHA256: valid.SourceSHA256, Rows: []MerchantCatalogImportRow{{Row: 2, OfferID: "of-a"}}},
+		{SourceSHA256: valid.SourceSHA256, Rows: []MerchantCatalogImportRow{{Row: 2, ExpectedVersion: 1}}},
+		{SourceSHA256: valid.SourceSHA256, Rows: []MerchantCatalogImportRow{{Row: 2, SourceIssue: "UNKNOWN"}}},
+		{SourceSHA256: valid.SourceSHA256, Rows: []MerchantCatalogImportRow{{Row: 2, SourceIssue: "INVALID_ROW", OfferID: "of-a", ExpectedVersion: 1}}},
+	} {
+		if validateCatalogImport("import-0001", change) == nil {
+			t.Fatalf("invalid accepted: %+v", change)
+		}
+	}
+	if catalogImportRowOperation("a", "b", "c", 2) == catalogImportRowOperation("a", "b", "c", 3) {
+		t.Fatal("row operation collision")
+	}
+	if catalogImportRowOperation("a", "b", "c", 2) == catalogImportRowOperation("a", "b", "d", 2) {
+		t.Fatal("run operation collision")
+	}
+}
+
+func TestCatalogImportStoredManifestRejectsChangedContent(t *testing.T) {
+	change := MerchantCatalogImportChange{SourceSHA256: strings.Repeat("a", 64), Rows: []MerchantCatalogImportRow{{Row: 2, Name: "Milk", PriceYER: "100", StockUnits: "2"}}}
+	manifest, digest, err := encodeCatalogImportManifest("import-0001", change)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := decodeCatalogImportManifest("import-0001", digest, manifest); err != nil {
+		t.Fatalf("unchanged manifest rejected: %v", err)
+	}
+	// PostgreSQL jsonb can reorder object keys and add whitespace.
+	reordered := []byte(`{"rows":[{"stockUnits":"2","priceYer":"100","name":"Milk","row":2}],"sourceSha256":"` + change.SourceSHA256 + `"}`)
+	if _, err := decodeCatalogImportManifest("import-0001", digest, reordered); err != nil {
+		t.Fatalf("equivalent jsonb rejected: %v", err)
+	}
+	change.Rows[0].PriceYER = "101"
+	changed, _, err := encodeCatalogImportManifest("import-0001", change)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := decodeCatalogImportManifest("import-0001", digest, changed); !errors.Is(err, storeaccess.ErrStoreOwnerUnavailable) {
+		t.Fatalf("changed manifest not rejected: %v", err)
+	}
+	if _, err := decodeCatalogImportManifest("import-0001", strings.Repeat("0", 64), manifest); !errors.Is(err, storeaccess.ErrStoreOwnerUnavailable) {
+		t.Fatalf("wrong digest not rejected: %v", err)
+	}
+}
+
+func TestCatalogImportMalformedSourceRowIsHeldWithoutWriter(t *testing.T) {
+	row := MerchantCatalogImportRow{Row: 2, Name: "Extra columns", PriceYER: "100", StockUnits: "2", SourceIssue: "INVALID_ROW"}
+	change := MerchantCatalogImportChange{SourceSHA256: strings.Repeat("a", 64), Rows: []MerchantCatalogImportRow{row}}
+	if err := validateCatalogImport("import-0001", change); err != nil {
+		t.Fatal(err)
+	}
+	service := &Catalog{}
+	out, err := service.processCatalogImportRow(t.Context(), nil, "merchant-a", "store-a", "import-0001", row, false)
+	if err != nil || out.Status != "HELD" || out.Reason != "INVALID_VALUES" || out.OfferID != "" || out.ResultVersion != 0 {
+		t.Fatalf("malformed source row must be held: %+v %v", out, err)
+	}
+}
+
+func TestCatalogImportHandlerDeniesAnonymousAndMalformed(t *testing.T) {
+	db, err := sql.Open("postgres", "postgres://synthetic@127.0.0.1:1/unused?sslmode=disable")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	service := &Catalog{identity: catalogTestIdentity{actor: identityaccess.VerifiedActor{Subject: "merchant-a", Role: identityaccess.MerchantRole}}, db: db, schema: "dsh_test_import"}
+	h, err := NewMerchantCatalogImportHandler(service)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	mux.Handle("/v1/stores/{storeID}/catalog-imports/{runID}", h)
+	for _, tc := range []struct {
+		method, path, token, body string
+		status                    int
+	}{
+		{"GET", "/v1/stores/catalog-a/catalog-imports/import-0001", "", "", 401},
+		{"PUT", "/v1/stores/catalog-a/catalog-imports/import-0001", "synthetic", `{"sourceSha256":"a","rows":[]}`, 400},
+		{"PATCH", "/v1/stores/catalog-a/catalog-imports/import-0001", "synthetic", "{}", 400},
+		{"GET", "/v1/stores/catalog-a/catalog-imports/import-0001?actor=merchant-b", "synthetic", "", 400},
+		{"GET", "/v1/stores/catalog-a/catalog-imports/import-0001?offset=0&extra=%ZZ", "synthetic", "", 400},
+		{"GET", "/v1/stores/catalog-a/catalog-imports/import-0001?offset=0&extra=1;bad=2", "synthetic", "", 400},
+		{"DELETE", "/v1/stores/catalog-a/catalog-imports/import-0001", "synthetic", "", 405},
+	} {
+		req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
+		req.Header.Set("Content-Type", "application/json")
+		if tc.token != "" {
+			req.Header.Set("Authorization", "Bearer "+testfixture.Bearer(tc.token))
+		}
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, req)
+		if w.Code != tc.status || w.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("unexpected %d %s", w.Code, w.Body.String())
+		}
+	}
+}
+
+func TestMerchantCatalogImportRealPostgresOwnerReadback(t *testing.T) {
+	db, ctx, schema, dsn := testfixture.OrderabilityFixture(t, "import", 45*time.Second)
+	for _, q := range []string{
+		"INSERT INTO " + schema + ".service_cities(id,active) VALUES ('sanaa',true)",
+		"INSERT INTO " + schema + ".verticals(id,active) VALUES ('grocery',true)",
+		"INSERT INTO " + schema + ".stores(id,owner_actor_id,city_id,vertical_id,relation,name,published) VALUES ('import-a','merchant-a','sanaa','grocery','MARKETPLACE','Owned',false),('import-b','merchant-b','sanaa','grocery','DIRECT','Foreign',false)",
+	} {
+		if _, err := db.ExecContext(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	service := &Catalog{identity: catalogTestIdentity{actor: identityaccess.VerifiedActor{Subject: "merchant-a", Role: identityaccess.MerchantRole}}, db: db, schema: schema}
+	other := &Catalog{identity: catalogTestIdentity{actor: identityaccess.VerifiedActor{Subject: "merchant-b", Role: identityaccess.MerchantRole}}, db: db, schema: schema}
+	offer := func(name, id string) MerchantCatalogOffer {
+		r, e := service.CreateCatalogDraft(ctx, "synthetic", "import-a", MerchantCatalogDraftChange{OperationID: id, Name: name, PriceYER: "100", StockUnits: 1})
+		if e != nil {
+			t.Fatal(e)
+		}
+		return r.Offer
+	}
+	a := offer("Milk", "draft-import-a")
+	b := offer("Bread", "draft-import-b")
+	c := offer("Stale", "draft-import-c")
+	d := offer("Duplicate", "draft-import-d")
+	f := offer("Published", "draft-import-f")
+	if _, err := db.ExecContext(ctx, "UPDATE "+schema+".offers SET published=true WHERE id=$1", f.ID); err != nil {
+		t.Fatal(err)
+	}
+	manifest := MerchantCatalogImportChange{SourceSHA256: strings.Repeat("a", 64), Rows: []MerchantCatalogImportRow{
+		{Row: 2, Name: a.Name, OfferID: a.ID, ExpectedVersion: 1, PriceYER: "123", StockUnits: "4"},
+		{Row: 3, Name: c.Name, OfferID: c.ID, ExpectedVersion: 2, PriceYER: "456", StockUnits: "5"},
+		{Row: 4, Name: d.Name, OfferID: d.ID, ExpectedVersion: 1, PriceYER: "321", StockUnits: "2"},
+		{Row: 5, Name: "duplicate", PriceYER: "1", StockUnits: "1"},
+		{Row: 6, Name: f.Name, OfferID: f.ID, ExpectedVersion: 1, PriceYER: "999", StockUnits: "1"},
+		{Row: 7, Name: "Unknown", PriceYER: "50", StockUnits: "0"},
+	}}
+	for i := 8; i < 28; i++ {
+		manifest.Rows = append(manifest.Rows, MerchantCatalogImportRow{Row: i, Name: fmt.Sprintf("held-%d", i), SourceIssue: "INVALID_ROW"})
+	}
+	manifest.Rows = append(manifest.Rows, MerchantCatalogImportRow{Row: 28, Name: b.Name, OfferID: b.ID, ExpectedVersion: 1, PriceYER: "888", StockUnits: "6"})
+	h, err := NewMerchantCatalogImportHandler(service)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	mux.Handle("/v1/stores/{storeID}/catalog-imports/{runID}", h)
+	call := func(method string, body any) (int, MerchantCatalogImportResult) {
+		t.Helper()
+		var data string
+		if body != nil {
+			encoded, e := json.Marshal(body)
+			if e != nil {
+				t.Fatal(e)
+			}
+			data = string(encoded)
+		}
+		r := httptest.NewRequest(method, "/v1/stores/import-a/catalog-imports/import-0001", strings.NewReader(data))
+		r.Header.Set("Authorization", "Bearer "+testfixture.Bearer("synthetic"))
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, r)
+		var result MerchantCatalogImportResult
+		if w.Code == 200 && json.Unmarshal(w.Body.Bytes(), &result) != nil {
+			t.Fatalf("invalid response %s", w.Body.String())
+		}
+		return w.Code, result
+	}
+	if code, r := call("PUT", manifest); code != 200 || r.Total != 27 || r.Processed != 0 || r.Accepted != 0 || r.Held != 0 || r.Failed != 0 || len(r.Outcomes) != 0 {
+		t.Fatalf("start %d %+v", code, r)
+	}
+	changed := manifest
+	changed.Rows = append([]MerchantCatalogImportRow(nil), manifest.Rows...)
+	changed.Rows[0].PriceYER = "124"
+	if code, _ := call("PUT", changed); code != 409 {
+		t.Fatalf("mutated run %d", code)
+	}
+	if _, e := other.CatalogImport(ctx, "synthetic", "import-a", "import-0001", nil, true, 0); !errors.Is(e, identityaccess.ErrForbidden) {
+		t.Fatalf("foreign grant %v", e)
+	}
+	// Revocation after the actor was resolved must roll back both row
+	// receipts and edits, not only suppress the HTTP acknowledgement.
+	revoked := &Catalog{identity: &testfixture.ChangingMerchantIdentity{}, db: service.db, schema: service.schema}
+	if _, e := revoked.CatalogImport(ctx, "synthetic", "import-a", "import-0001", nil, true, 0); !errors.Is(e, storeaccess.ErrUnknownResult) {
+		t.Fatalf("revoked transaction returned %v", e)
+	}
+	if code, r := call("GET", nil); code != 200 || r.Processed != 0 || len(r.Outcomes) != 0 {
+		t.Fatalf("revoked transaction leaked durable effects %d %+v", code, r)
+	}
+	var versionAfterRevocation int64
+	if e := db.QueryRowContext(ctx, "SELECT draft_version FROM "+schema+".offers WHERE id=$1", a.ID).Scan(&versionAfterRevocation); e != nil || versionAfterRevocation != 1 {
+		t.Fatalf("revoked edit version=%d err=%v", versionAfterRevocation, e)
+	}
+	if code, r := call("PATCH", nil); code != 200 || r.Processed != 25 || r.Accepted != 1 || r.Held != 24 || r.Failed != 0 || len(r.Outcomes) != 25 {
+		t.Fatalf("first chunk %d %+v", code, r)
+	}
+	if code, r := call("GET", nil); code != 200 || len(r.Outcomes) != 25 {
+		t.Fatalf("durable read %d %+v", code, r)
+	}
+	code, result := call("PATCH", nil)
+	if code != 200 || result.Processed != 27 || result.Accepted != 2 || result.Held != 25 || result.Failed != 0 || result.Offset != 25 || len(result.Outcomes) != 2 {
+		t.Fatalf("second chunk %d %+v", code, result)
+	}
+	_, firstPage := call("GET", nil)
+	if firstPage.Outcomes[0].Status != "ACCEPTED" || firstPage.Outcomes[0].ResultVersion != 2 || firstPage.Outcomes[1].Reason != "STALE_VERSION_OR_NAME" ||
+		firstPage.Outcomes[2].Reason != "DUPLICATE" || firstPage.Outcomes[3].Reason != "DUPLICATE" || firstPage.Outcomes[4].Reason != "INELIGIBLE" ||
+		firstPage.Outcomes[5].Status != "HELD" || firstPage.Outcomes[6].Reason != "INVALID_VALUES" || result.Outcomes[1].Status != "ACCEPTED" {
+		t.Fatalf("unexpected outcomes %+v", result.Outcomes)
+	}
+	if code, r := call("PATCH", nil); code != 200 || r.Processed != 27 || r.Accepted != 2 || r.Held != 25 || r.Failed != 0 || len(r.Outcomes) != 0 {
+		t.Fatalf("completed retry %d %+v", code, r)
+	}
+	independent, err := sql.Open("postgres", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer independent.Close()
+	var accepted, edits, products int
+	if err = independent.QueryRowContext(ctx, "SELECT count(*) FROM "+schema+".catalog_import_outcomes WHERE status='ACCEPTED'").Scan(&accepted); err != nil || accepted != 2 {
+		t.Fatalf("accepted=%d %v", accepted, err)
+	}
+	if err = independent.QueryRowContext(ctx, "SELECT count(*) FROM "+schema+".catalog_draft_edit_commands").Scan(&edits); err != nil || edits != 2 {
+		t.Fatalf("edits=%d %v", edits, err)
+	}
+	if err = independent.QueryRowContext(ctx, "SELECT count(*) FROM "+schema+".products").Scan(&products); err != nil || products != 5 {
+		t.Fatalf("products=%d %v", products, err)
+	}
+	var price, version, stock int64
+	if err = independent.QueryRowContext(ctx, "SELECT price_yer,draft_version,stock_units FROM "+schema+".offers WHERE id=$1", a.ID).Scan(&price, &version, &stock); err != nil || price != 123 || version != 2 || stock != 4 {
+		t.Fatalf("durable offer: %d %d %d %v", price, version, stock, err)
+	}
+	// The database itself refuses receipts pointing at another Store or an
+	// accepted edit without a version, independently of the HTTP checks.
+	for _, tc := range []struct {
+		store, status, reason, offer, state string
+		version                             any
+	}{
+		{"import-b", "HELD", "UNSELECTED", "", "23503", nil},
+		{"import-a", "ACCEPTED", "UPDATED", a.ID, "23514", nil},
+	} {
+		_, err = independent.ExecContext(ctx, "INSERT INTO "+schema+`.catalog_import_outcomes
+			(actor_id,run_id,store_id,row_number,status,reason,offer_id,result_version)
+			VALUES ('merchant-a','import-0001',$1,29,$2,$3,NULLIF($4,''),$5)`, tc.store, tc.status, tc.reason, tc.offer, tc.version)
+		var pgErr interface{ SQLState() string }
+		if !errors.As(err, &pgErr) || pgErr.SQLState() != tc.state {
+			t.Fatalf("receipt integrity: expected %s, got %v", tc.state, err)
+		}
+	}
+	_, err = independent.ExecContext(ctx, "INSERT INTO "+schema+`.catalog_import_runs
+		(actor_id,run_id,store_id,request_hash,manifest) VALUES ('merchant-a','invalid-run-0001','import-a',repeat('a',64),'{}')`)
+	var pgErr interface{ SQLState() string }
+	if !errors.As(err, &pgErr) || pgErr.SQLState() != "23514" {
+		t.Fatalf("invalid manifest accepted: %v", err)
+	}
+	if _, err = independent.ExecContext(ctx, "DELETE FROM "+schema+".catalog_import_outcomes"); err == nil {
+		t.Fatal("mutable receipt")
+	}
+	if _, err = independent.ExecContext(ctx, "UPDATE "+schema+".catalog_import_runs SET request_hash=repeat('b',64)"); err == nil {
+		t.Fatal("mutable run")
+	}
+}
+
+func TestCatalogImportStoredManifestRequiresExactRepresentation(t *testing.T) {
+	change := MerchantCatalogImportChange{SourceSHA256: strings.Repeat("a", 64), Rows: []MerchantCatalogImportRow{{Row: 2, Name: "", PriceYER: "", StockUnits: ""}}}
+	manifest, digest, err := encodeCatalogImportManifest("import-0001", change)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{
+		strings.Replace(string(manifest), `"name":"",`, "", 1),
+		strings.Replace(string(manifest), `"name":""`, `"name":null`, 1),
+		strings.Replace(string(manifest), `"name":""`, `"Name":""`, 1),
+		strings.Replace(string(manifest), `"name":""`, `"name":"other","name":""`, 1),
+		strings.Replace(string(manifest), `"name":""`, `"name":"","unknown":true`, 1),
+		strings.Replace(string(manifest), `"name":""`, `"name":"","offerId":null`, 1),
+		strings.Replace(string(manifest), `"name":""`, `"name":"","expectedVersion":0`, 1),
+		strings.Replace(string(manifest), `"name":""`, `"name":"","sourceIssue":""`, 1),
+	} {
+		if _, err := decodeCatalogImportManifest("import-0001", digest, []byte(bad)); !errors.Is(err, storeaccess.ErrStoreOwnerUnavailable) {
+			t.Errorf("ambiguous manifest admitted: %s", bad)
+		}
+	}
+	if _, err := decodeCatalogImportManifest("import-0001", digest, manifest); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCatalogImportWholeRunProjection(t *testing.T) {
+	outcomes := make([]MerchantCatalogImportOutcome, 27)
+	rows := make([]MerchantCatalogImportRow, 28)
+	for i := range rows {
+		rows[i].Row = i + 2
+	}
+	for i := range outcomes {
+		outcomes[i] = MerchantCatalogImportOutcome{Row: i + 2, Status: "HELD", Reason: "UNSELECTED"}
+	}
+	rows[0].OfferID = "of-a"
+	rows[0].ExpectedVersion = 1
+	outcomes[0] = MerchantCatalogImportOutcome{Row: 2, Status: "ACCEPTED", Reason: "UPDATED", OfferID: "of-a", ResultVersion: 2}
+	outcomes[26] = MerchantCatalogImportOutcome{Row: 28, Status: "FAILED", Reason: "OPERATION_CONFLICT"}
+	for _, offset := range []int{0, 25, 27, 5000} {
+		result := MerchantCatalogImportResult{Total: 28, Outcomes: outcomes}
+		if err := result.projectPage(offset, rows); err != nil {
+			t.Fatal(err)
+		}
+		if result.Processed != 27 || result.Accepted != 1 || result.Held != 25 || result.Failed != 1 ||
+			result.Offset != min(offset, 27) || len(result.Outcomes) != min(25, 27-result.Offset) {
+			t.Fatalf("incorrect projection: %+v", result)
+		}
+	}
+	terminal := MerchantCatalogImportResult{Total: 1, Outcomes: []MerchantCatalogImportOutcome{{
+		Row: 2, Status: "ACCEPTED", Reason: "UPDATED", OfferID: "of-a", ResultVersion: maxCatalogVersion,
+	}}}
+	terminalRows := []MerchantCatalogImportRow{{Row: 2, OfferID: "of-a", ExpectedVersion: maxCatalogVersion - 1}}
+	if err := terminal.projectPage(0, terminalRows); err != nil || terminal.Accepted != 1 || terminal.Outcomes[0].ResultVersion != maxCatalogVersion {
+		t.Fatalf("maximum safe import result version rejected: %+v, %v", terminal, err)
+	}
+	for _, bad := range []MerchantCatalogImportResult{
+		{Total: 26, Outcomes: outcomes},
+		{Total: 1, Outcomes: []MerchantCatalogImportOutcome{{Row: 2, Status: "UNKNOWN"}}},
+		{Total: 1, Outcomes: []MerchantCatalogImportOutcome{{Row: 3, Status: "HELD"}}},
+		{Total: 1, Outcomes: []MerchantCatalogImportOutcome{{Row: 2, Status: "ACCEPTED", Reason: "UPDATED", OfferID: "of-a", ResultVersion: 3}}},
+		{Total: 1, Outcomes: []MerchantCatalogImportOutcome{{Row: 2, Status: "ACCEPTED", Reason: "UPDATED", OfferID: "of-a", ResultVersion: maxCatalogVersion + 1}}},
+	} {
+		badRows := make([]MerchantCatalogImportRow, bad.Total)
+		for i := range badRows {
+			badRows[i].Row = i + 2
+		}
+		if bad.Total == 1 && len(bad.Outcomes) == 1 && bad.Outcomes[0].Status == "ACCEPTED" {
+			badRows[0] = MerchantCatalogImportRow{Row: 2, OfferID: "of-a", ExpectedVersion: 1}
+		}
+		if err := bad.projectPage(0, badRows); !errors.Is(err, storeaccess.ErrStoreOwnerUnavailable) {
+			t.Fatalf("invalid durable receipt admitted: %+v, %v", bad, err)
+		}
+	}
+}
+
+func TestCatalogImportOwnerJSONEscapeBudget(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		below, above int
+	}{
+		{strings.Repeat("<", 4096), 340, 341},
+		{strings.Repeat("<>&\u2028\u2029", 455), 610, 615},
+	} {
+		for _, count := range []int{tc.below, tc.above} {
+			change := MerchantCatalogImportChange{SourceSHA256: strings.Repeat("a", 64)}
+			for i := 0; i < count; i++ {
+				change.Rows = append(change.Rows, MerchantCatalogImportRow{Row: i + 2, Name: tc.name, PriceYER: "1", StockUnits: "0"})
+			}
+			raw, err := json.Marshal(change)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, _, err = encodeCatalogImportManifest("import-0001", change)
+			if count == tc.below {
+				if len(raw) > 8*1024*1024 || err != nil {
+					t.Fatalf("valid owner representation: bytes=%d err=%v", len(raw), err)
+				}
+			} else if len(raw) <= 8*1024*1024 || !errors.Is(err, ErrInvalidCatalogChange) {
+				t.Fatalf("oversized owner representation: bytes=%d err=%v", len(raw), err)
+			}
+		}
+	}
+}

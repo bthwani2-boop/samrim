@@ -10,7 +10,7 @@ import (
 	"testing"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
-	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/storeavailability"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/policies"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/testfixture"
 )
 
@@ -36,11 +36,11 @@ func (fulfillmentPolicySession) RequireOperatorPermission(_ context.Context, tok
 }
 func verifyFulfillmentPolicyOnPostgres(t *testing.T, ctx context.Context, db *sql.DB, schema string) {
 	t.Helper()
-	source, err := storeavailability.NewPostgresPolicySource(db, schema)
+	source, err := policies.NewPostgresPolicySource(db, schema)
 	if err != nil {
 		t.Fatal(err)
 	}
-	handler, err := storeavailability.NewCityPolicyHandler(fulfillmentPolicySession{}, source, source)
+	handler, err := policies.NewCityPolicyHandler(fulfillmentPolicySession{}, source, source)
 	if err != nil {
 		t.Fatal(err)
 	}

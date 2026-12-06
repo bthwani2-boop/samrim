@@ -1,0 +1,122 @@
+package policies
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"strconv"
+	"time"
+
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/storeaccess"
+	"github.com/lib/pq"
+)
+
+// Registration policy audit is sourced exclusively from immutable DSH commands.
+// Versions predating the audit migration are not manufactured as historical events.
+type StoreRegistrationPolicyHistoryEntry struct {
+	Version        int64     `json:"version"`
+	Enabled        bool      `json:"enabled"`
+	TermsVersion   string    `json:"termsVersion"`
+	ChangedByActor string    `json:"changedByActor"`
+	ChangeReason   string    `json:"changeReason"`
+	UpdatedAt      time.Time `json:"updatedAt"`
+}
+
+type StoreRegistrationPolicyHistoryPage struct {
+	CityID            string                                `json:"cityId"`
+	Relation          string                                `json:"relation"`
+	Entries           []StoreRegistrationPolicyHistoryEntry `json:"entries"`
+	NextBeforeVersion string                                `json:"nextBeforeVersion,omitempty"`
+}
+
+func (s *PostgresPolicySource) ReadRegistrationPolicyHistory(
+	ctx context.Context, cityID, relation string, limit int, before int64,
+) (StoreRegistrationPolicyHistoryPage, error) {
+	if !publicid.Valid(cityID) || !storeaccess.ValidRelation(relation) ||
+		limit < 1 || limit > 50 || before < 0 {
+		return StoreRegistrationPolicyHistoryPage{}, storeaccess.ErrRegistrationInvalid
+	}
+	if s == nil || s.db == nil {
+		return StoreRegistrationPolicyHistoryPage{}, storeaccess.ErrStoreOwnerUnavailable
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT c.city_id,c.relation,c.result_version,c.enabled,c.terms_version,
+			c.actor_id,c.change_reason,c.applied_at
+		FROM `+pq.QuoteIdentifier(s.schema)+`.store_registration_policy_commands c
+		WHERE c.city_id=$1 AND c.relation=$2
+		  AND ($3::bigint=0 OR c.result_version<$3)
+		ORDER BY c.result_version DESC LIMIT $4`, cityID, relation, before, limit+1)
+	if err != nil {
+		return StoreRegistrationPolicyHistoryPage{}, storeaccess.ErrStoreOwnerUnavailable
+	}
+	result := StoreRegistrationPolicyHistoryPage{
+		CityID: cityID, Relation: relation,
+		Entries: make([]StoreRegistrationPolicyHistoryEntry, 0, limit),
+	}
+	for rows.Next() {
+		var entry StoreRegistrationPolicyHistoryEntry
+		var rowCity, rowRelation string
+		if err = rows.Scan(&rowCity, &rowRelation, &entry.Version, &entry.Enabled, &entry.TermsVersion,
+			&entry.ChangedByActor, &entry.ChangeReason, &entry.UpdatedAt); err != nil {
+			break
+		}
+		if rowCity != cityID || rowRelation != relation || !ValidRegistrationRevision(entry.Version, entry.Enabled) {
+			err = storeaccess.ErrStoreOwnerUnavailable
+			break
+		}
+		if len(result.Entries) < limit {
+			entry.UpdatedAt = entry.UpdatedAt.UTC()
+			result.Entries = append(result.Entries, entry)
+		} else {
+			result.NextBeforeVersion = strconv.FormatInt(result.Entries[len(result.Entries)-1].Version, 10)
+			break
+		}
+	}
+	scanErr := rows.Err()
+	closeErr := rows.Close()
+	if err != nil || scanErr != nil || closeErr != nil {
+		return StoreRegistrationPolicyHistoryPage{}, storeaccess.ErrStoreOwnerUnavailable
+	}
+	return result, nil
+}
+
+func storeRegistrationPolicyHistoryHandler(identity identityaccess.Sessions, s *PostgresPolicySource) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		if r.Method != http.MethodGet {
+			w.Header().Set("Allow", "GET")
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		limit, before, ok := jsonwire.VersionHistoryParams(r.URL.RawQuery)
+		if !ok || r.URL.ForceQuery || r.ContentLength != 0 || len(r.TransferEncoding) != 0 ||
+			!publicid.Valid(r.PathValue("cityID")) ||
+			!storeaccess.ValidRelation(r.PathValue("relation")) {
+			storeaccess.WriteFailure(w, storeaccess.ErrRegistrationInvalid)
+			return
+		}
+		// Pagination selectors were validated above; authorize the original
+		// request without rewriting its URL or relaxing the write boundary.
+		authority := policyAuthority{identity: identity, operation: "listOperatorStoreRegistrationPolicyHistory", queryAllowed: ok}
+		actor, allowed := authority.admit(w, r)
+		if !allowed {
+			return
+		}
+		result, err := s.ReadRegistrationPolicyHistory(r.Context(),
+			r.PathValue("cityID"), r.PathValue("relation"), limit, before)
+		if !authority.recheck(w, r, actor) {
+			return
+		}
+		if err != nil {
+			if errors.Is(err, storeaccess.ErrRegistrationInvalid) {
+				storeaccess.WriteFailure(w, err)
+			} else {
+				storeaccess.WriteFailure(w, err)
+			}
+			return
+		}
+		jsonwire.WriteJSON(w, http.StatusOK, result)
+	}
+}

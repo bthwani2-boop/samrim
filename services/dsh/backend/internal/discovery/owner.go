@@ -10,7 +10,6 @@ import (
 	"strings"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerschema"
-	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/storeavailability"
 	"github.com/lib/pq"
 )
 
@@ -23,7 +22,7 @@ type Owner struct {
 // Fresh bootstrap and synthetic import are isolated developer-only operations. Do not accept a similarly
 // named production/donor database even when it contains a dsh_test_* schema.
 func regressionFixturePrincipal(database, role string) bool {
-	return database == storeavailability.RegressionDatabase && role == storeavailability.RegressionOwnerRole
+	return database == ownerschema.RegressionDatabase && role == ownerschema.RegressionOwnerRole
 }
 
 func (o *Owner) isIsolatedTestOwner() bool {
@@ -46,7 +45,7 @@ func requireFreshOwnerDatabase(ctx context.Context, tx *sql.Tx, regressionOnly b
 		return fmt.Errorf("DSH database identity unavailable: %w", err)
 	}
 	if !owned || !(regressionFixturePrincipal(database, role) ||
-		(!regressionOnly && database == storeavailability.DevelopmentDatabase && role == storeavailability.DevelopmentOwnerRole)) {
+		(!regressionOnly && database == ownerschema.DevelopmentDatabase && role == ownerschema.DevelopmentOwnerRole)) {
 		return errors.New("outside the isolated DSH owner database")
 	}
 	return nil

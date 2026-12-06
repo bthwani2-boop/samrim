@@ -70,9 +70,9 @@ stage_workspace() {
         services/dsh/backend/cmd/dsh)
       ;;
     orderability)
-      paths=(bin/identity bin/dsh-storeavailability.test bin/dsh-customercart.test
+      paths=(bin/identity bin/dsh-stores.test bin/dsh-policies.test bin/dsh-catalog.test bin/dsh-customercart.test
         services/identity/database/schema services/dsh/database/schema
-        services/dsh/backend/internal/storeavailability services/dsh/backend/internal/customercart)
+        services/dsh/backend/internal/stores services/dsh/backend/internal/policies services/dsh/backend/internal/catalog services/dsh/backend/internal/customercart)
       ;;
     captain)
       paths=(bin/identity bin/dsh bin/identity-session.test bin/dsh-captainstanding.test
@@ -80,8 +80,8 @@ stage_workspace() {
         services/identity/backend/internal/session services/dsh/backend/internal/captainstanding)
       ;;
     merchant)
-      paths=(bin/dsh-storeavailability.test services/dsh/database/schema
-        services/dsh/backend/internal/storeavailability)
+      paths=(bin/dsh-stores.test bin/dsh-catalog.test services/dsh/database/schema
+        services/dsh/backend/internal/stores services/dsh/backend/internal/catalog)
       ;;
     wallet)
       paths=(bin/identity bin/dsh bin/wlt-wallet.test
@@ -810,7 +810,9 @@ ci_password=""
 # no host DB connection or external test-network grant is necessary.
 compile_owner_test identity ./internal/session identity-session.test
 compile_owner_test dsh ./internal/discovery dsh-discovery.test
-compile_owner_test dsh ./internal/storeavailability dsh-storeavailability.test
+compile_owner_test dsh ./internal/stores dsh-stores.test
+compile_owner_test dsh ./internal/policies dsh-policies.test
+compile_owner_test dsh ./internal/catalog dsh-catalog.test
 compile_owner_test dsh ./internal/captainstanding dsh-captainstanding.test
 compile_owner_test dsh ./internal/customercart dsh-customercart.test
 compile_owner_test dsh ./internal/employees dsh-employees.test
@@ -819,7 +821,7 @@ compile_owner_test wlt ./cmd/wlt wlt-wallet.test
 (cd services/identity/backend && CGO_ENABLED=0 GOTOOLCHAIN=local go build -o "$scratch/identity" ./cmd/identity)
 (cd services/dsh/backend && CGO_ENABLED=0 GOTOOLCHAIN=local go build -o "$scratch/dsh" ./cmd/dsh)
 [[ -s "$scratch/wlt-wallet.test" ]] || { echo "Missing compiled WLT owner test" >&2; exit 1; }
-for executable in identity-session.test identity dsh-discovery.test dsh-storeavailability.test dsh-captainstanding.test dsh-customercart.test dsh-employees.test dsh-employee-mount.test dsh; do
+for executable in identity-session.test identity dsh-discovery.test dsh-stores.test dsh-policies.test dsh-catalog.test dsh-captainstanding.test dsh-customercart.test dsh-employees.test dsh-employee-mount.test dsh; do
   [[ -s "$scratch/$executable" ]] || { echo "Missing compiled owner: $executable" >&2; exit 1; }
 done
 
@@ -888,9 +890,27 @@ finish_stage
 
 start_stage bthwani-ci-dsh-orderability-pg bthwani_dsh_orderability_owner bthwani_dsh_orderability_test orderability
 provision_joined_identity bthwani_dsh_orderability_test bthwani_dsh_orderability_owner
-run_test "$current" /agent02/services/dsh/backend/internal/storeavailability \
-  /agent02/bin/dsh-storeavailability.test \
-  '^(TestRealPostgresVersionIdempotencyAuditAndReadback|TestRealPostgresVersionedCityPolicyWriterAndConcurrency|TestIsolatedRealIdentityAndDshAvailability|TestMerchantCatalogRealPostgresOwnerReadback|TestMerchantCatalogImportRealPostgresOwnerReadback|TestCityPolicyHistoryRealPostgres)$' 'TestRealPostgresVersionIdempotencyAuditAndReadback,TestRealPostgresVersionedCityPolicyWriterAndConcurrency,TestIsolatedRealIdentityAndDshAvailability,TestMerchantCatalogRealPostgresOwnerReadback,TestMerchantCatalogImportRealPostgresOwnerReadback,TestCityPolicyHistoryRealPostgres' \
+run_test "$current" /agent02/services/dsh/backend/internal/stores \
+  /agent02/bin/dsh-stores.test \
+  '^(TestRealPostgresVersionIdempotencyAuditAndReadback|TestIsolatedRealIdentityAndDshAvailability)$' 'TestRealPostgresVersionIdempotencyAuditAndReadback,TestIsolatedRealIdentityAndDshAvailability' \
+  -e BTHWANI_ISOLATED_TEST_MODE=true \
+  -e BTHWANI_DSH_TEST_CONTAINER=bthwani-ci-dsh-orderability-pg \
+  -e BTHWANI_DSH_TEST_DATABASE_URL="postgres://bthwani_dsh_orderability_owner:${ci_password}@127.0.0.1:5432/bthwani_dsh_orderability_test?sslmode=disable" \
+  -e BTHWANI_JOINED_IDENTITY_DATABASE_URL="postgres://bthwani_identity_joined_owner:${ci_password}@127.0.0.1:5432/bthwani_identity_joined_test?sslmode=disable" \
+  -e BTHWANI_IDENTITY_TEST_BINARY=/agent02/bin/identity \
+  -e BTHWANI_IDENTITY_TEST_SQL_DIR=/agent02/services/identity/database/schema
+run_test "$current" /agent02/services/dsh/backend/internal/policies \
+  /agent02/bin/dsh-policies.test \
+  '^(TestRealPostgresVersionedCityPolicyWriterAndConcurrency|TestCityPolicyHistoryRealPostgres)$' 'TestRealPostgresVersionedCityPolicyWriterAndConcurrency,TestCityPolicyHistoryRealPostgres' \
+  -e BTHWANI_ISOLATED_TEST_MODE=true \
+  -e BTHWANI_DSH_TEST_CONTAINER=bthwani-ci-dsh-orderability-pg \
+  -e BTHWANI_DSH_TEST_DATABASE_URL="postgres://bthwani_dsh_orderability_owner:${ci_password}@127.0.0.1:5432/bthwani_dsh_orderability_test?sslmode=disable" \
+  -e BTHWANI_JOINED_IDENTITY_DATABASE_URL="postgres://bthwani_identity_joined_owner:${ci_password}@127.0.0.1:5432/bthwani_identity_joined_test?sslmode=disable" \
+  -e BTHWANI_IDENTITY_TEST_BINARY=/agent02/bin/identity \
+  -e BTHWANI_IDENTITY_TEST_SQL_DIR=/agent02/services/identity/database/schema
+run_test "$current" /agent02/services/dsh/backend/internal/catalog \
+  /agent02/bin/dsh-catalog.test \
+  '^(TestMerchantCatalogRealPostgresOwnerReadback|TestMerchantCatalogImportRealPostgresOwnerReadback)$' 'TestMerchantCatalogRealPostgresOwnerReadback,TestMerchantCatalogImportRealPostgresOwnerReadback' \
   -e BTHWANI_ISOLATED_TEST_MODE=true \
   -e BTHWANI_DSH_TEST_CONTAINER=bthwani-ci-dsh-orderability-pg \
   -e BTHWANI_DSH_TEST_DATABASE_URL="postgres://bthwani_dsh_orderability_owner:${ci_password}@127.0.0.1:5432/bthwani_dsh_orderability_test?sslmode=disable" \
@@ -942,8 +962,13 @@ run_test "$current" /agent02/services/identity/backend/internal/session \
 finish_stage
 
 start_stage bthwani-ci-dsh-merchant-pg bthwani_dsh_merchant_owner bthwani_dsh_merchant_test merchant
-run_test "$current" /agent02/services/dsh/backend/internal/storeavailability \
-  /agent02/bin/dsh-storeavailability.test '^(TestMerchantOwnedStoresRealPostgresAndHTTPReadback|TestMerchantStoreRegistrationIsolatedPostgresDurability|TestStoreRegistrationPolicyRealPostgresAuthorizationAndReconciliation|TestMerchantStoreProfileRealPostgres|TestOperatorCatalogCategoriesRealPostgres|TestOperatorVerticalLifecycleRealPostgres|TestOperatorPublicationReviewRealPostgres)$' 'TestMerchantOwnedStoresRealPostgresAndHTTPReadback,TestMerchantStoreRegistrationIsolatedPostgresDurability,TestStoreRegistrationPolicyRealPostgresAuthorizationAndReconciliation,TestMerchantStoreProfileRealPostgres,TestOperatorCatalogCategoriesRealPostgres,TestOperatorVerticalLifecycleRealPostgres,TestOperatorPublicationReviewRealPostgres' \
+run_test "$current" /agent02/services/dsh/backend/internal/stores \
+  /agent02/bin/dsh-stores.test '^(TestMerchantOwnedStoresRealPostgresAndHTTPReadback|TestMerchantStoreRegistrationIsolatedPostgresDurability|TestStoreRegistrationPolicyRealPostgresAuthorizationAndReconciliation|TestMerchantStoreProfileRealPostgres|TestOperatorPublicationReviewRealPostgres)$' 'TestMerchantOwnedStoresRealPostgresAndHTTPReadback,TestMerchantStoreRegistrationIsolatedPostgresDurability,TestStoreRegistrationPolicyRealPostgresAuthorizationAndReconciliation,TestMerchantStoreProfileRealPostgres,TestOperatorPublicationReviewRealPostgres' \
+  -e BTHWANI_ISOLATED_TEST_MODE=true \
+  -e BTHWANI_MERCHANT_TEST_CONTAINER=bthwani-ci-dsh-merchant-pg \
+  -e BTHWANI_MERCHANT_TEST_DATABASE_URL="postgres://bthwani_dsh_merchant_owner:${ci_password}@127.0.0.1:5432/bthwani_dsh_merchant_test?sslmode=disable"
+run_test "$current" /agent02/services/dsh/backend/internal/catalog \
+  /agent02/bin/dsh-catalog.test '^(TestOperatorCatalogCategoriesRealPostgres|TestOperatorVerticalLifecycleRealPostgres)$' 'TestOperatorCatalogCategoriesRealPostgres,TestOperatorVerticalLifecycleRealPostgres' \
   -e BTHWANI_ISOLATED_TEST_MODE=true \
   -e BTHWANI_MERCHANT_TEST_CONTAINER=bthwani-ci-dsh-merchant-pg \
   -e BTHWANI_MERCHANT_TEST_DATABASE_URL="postgres://bthwani_dsh_merchant_owner:${ci_password}@127.0.0.1:5432/bthwani_dsh_merchant_test?sslmode=disable"

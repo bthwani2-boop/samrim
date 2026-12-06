@@ -41,7 +41,7 @@ paths:
             application/json:
               schema: { $ref: '../dsh.openapi.yaml#/components/schemas/MerchantCatalogPage' }
         '400':
-          $ref: '../dsh.openapi.yaml#/components/responses/StoreInvalidChange'
+          $ref: '../dsh.openapi.yaml#/components/responses/CatalogInvalidChange'
         '401':
           $ref: '../dsh.openapi.yaml#/components/responses/StoreUnauthorized'
         '403':
@@ -82,7 +82,7 @@ paths:
             application/json:
               schema: { $ref: '../dsh.openapi.yaml#/components/schemas/MerchantCatalogDraftResult' }
         '400':
-          $ref: '../dsh.openapi.yaml#/components/responses/StoreInvalidChange'
+          $ref: '../dsh.openapi.yaml#/components/responses/CatalogInvalidChange'
         '401':
           $ref: '../dsh.openapi.yaml#/components/responses/StoreUnauthorized'
         '403':
@@ -119,7 +119,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '../dsh.openapi.yaml#/components/schemas/MerchantSharedCatalogPage' }
-        '400': { $ref: '../dsh.openapi.yaml#/components/responses/StoreInvalidChange' }
+        '400': { $ref: '../dsh.openapi.yaml#/components/responses/CatalogInvalidChange' }
         '401': { $ref: '../dsh.openapi.yaml#/components/responses/StoreUnauthorized' }
         '403': { $ref: '../dsh.openapi.yaml#/components/responses/StoreForbidden' }
         '503': { $ref: '../dsh.openapi.yaml#/components/responses/StoreOperationalUnavailable' }
@@ -155,7 +155,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '../dsh.openapi.yaml#/components/schemas/MerchantCatalogDraftResult' }
-        '400': { $ref: '../dsh.openapi.yaml#/components/responses/StoreInvalidChange' }
+        '400': { $ref: '../dsh.openapi.yaml#/components/responses/CatalogInvalidChange' }
         '401': { $ref: '../dsh.openapi.yaml#/components/responses/StoreUnauthorized' }
         '403': { $ref: '../dsh.openapi.yaml#/components/responses/StoreForbidden' }
         '409':
@@ -203,7 +203,7 @@ paths:
             application/json:
               schema: { $ref: '../dsh.openapi.yaml#/components/schemas/MerchantCatalogDraftEditResult' }
         '400':
-          $ref: '../dsh.openapi.yaml#/components/responses/StoreInvalidChange'
+          $ref: '../dsh.openapi.yaml#/components/responses/CatalogInvalidChange'
         '401':
           $ref: '../dsh.openapi.yaml#/components/responses/StoreUnauthorized'
         '403':
@@ -274,7 +274,7 @@ paths:
                         stockUnits: { type: integer, minimum: 0, maximum: 2147483647 }
                         committedAt: { type: string, format: date-time, description: Actual recorded UTC commit timestamp. }
         '400':
-          $ref: '../dsh.openapi.yaml#/components/responses/StoreInvalidChange'
+          $ref: '../dsh.openapi.yaml#/components/responses/CatalogInvalidChange'
         '401':
           $ref: '../dsh.openapi.yaml#/components/responses/StoreUnauthorized'
         '403':
@@ -310,7 +310,7 @@ paths:
             application/json:
               schema: { $ref: '../dsh.openapi.yaml#/components/schemas/MerchantInventorySummary' }
         '400':
-          $ref: '../dsh.openapi.yaml#/components/responses/StoreInvalidChange'
+          $ref: '../dsh.openapi.yaml#/components/responses/CatalogInvalidChange'
         '401':
           $ref: '../dsh.openapi.yaml#/components/responses/StoreUnauthorized'
         '403':
@@ -345,7 +345,7 @@ paths:
             application/json:
               schema: { $ref: '../dsh.openapi.yaml#/components/schemas/MerchantCatalogImportResult' }
         '400':
-          $ref: '../dsh.openapi.yaml#/components/responses/StoreInvalidChange'
+          $ref: '../dsh.openapi.yaml#/components/responses/CatalogInvalidChange'
         '401':
           $ref: '../dsh.openapi.yaml#/components/responses/StoreUnauthorized'
         '403':
@@ -381,7 +381,7 @@ paths:
             application/json:
               schema: { $ref: '../dsh.openapi.yaml#/components/schemas/MerchantCatalogImportResult' }
         '400':
-          $ref: '../dsh.openapi.yaml#/components/responses/StoreInvalidChange'
+          $ref: '../dsh.openapi.yaml#/components/responses/CatalogInvalidChange'
         '401':
           $ref: '../dsh.openapi.yaml#/components/responses/StoreUnauthorized'
         '403':
@@ -412,7 +412,7 @@ paths:
             application/json:
               schema: { $ref: '../dsh.openapi.yaml#/components/schemas/MerchantCatalogImportResult' }
         '400':
-          $ref: '../dsh.openapi.yaml#/components/responses/StoreInvalidChange'
+          $ref: '../dsh.openapi.yaml#/components/responses/CatalogInvalidChange'
         '401':
           $ref: '../dsh.openapi.yaml#/components/responses/StoreUnauthorized'
         '403':
@@ -449,7 +449,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '../dsh.openapi.yaml#/components/schemas/CatalogVerticalPage' }
-        '400': { $ref: '../dsh.openapi.yaml#/components/responses/StoreInvalidChange' }
+        '400': { $ref: '../dsh.openapi.yaml#/components/responses/CatalogInvalidChange' }
         '401': { $ref: '../dsh.openapi.yaml#/components/responses/StoreUnauthorized' }
         '403': { $ref: '../dsh.openapi.yaml#/components/responses/StoreForbidden' }
         '503': { $ref: '../dsh.openapi.yaml#/components/responses/StoreOperationalUnavailable' }
@@ -476,7 +476,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '../dsh.openapi.yaml#/components/schemas/CatalogVerticalReceipt' }
-        '400': { $ref: '../dsh.openapi.yaml#/components/responses/StoreInvalidChange' }
+        '400': { $ref: '../dsh.openapi.yaml#/components/responses/CatalogInvalidChange' }
         '401': { $ref: '../dsh.openapi.yaml#/components/responses/StoreUnauthorized' }
         '403': { $ref: '../dsh.openapi.yaml#/components/responses/StoreForbidden' }
         '409': { $ref: '../dsh.openapi.yaml#/components/responses/StoreConflict' }
@@ -500,7 +500,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '../dsh.openapi.yaml#/components/schemas/SharedCatalogProductPage' }
-        '400': { $ref: '../dsh.openapi.yaml#/components/responses/StoreInvalidChange' }
+        '400': { $ref: '../dsh.openapi.yaml#/components/responses/CatalogInvalidChange' }
         '401': { $ref: '../dsh.openapi.yaml#/components/responses/StoreUnauthorized' }
         '403': { $ref: '../dsh.openapi.yaml#/components/responses/StoreForbidden' }
         '404':
@@ -536,7 +536,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '../dsh.openapi.yaml#/components/schemas/SharedCatalogDraftReceipt' }
-        '400': { $ref: '../dsh.openapi.yaml#/components/responses/StoreInvalidChange' }
+        '400': { $ref: '../dsh.openapi.yaml#/components/responses/CatalogInvalidChange' }
         '401': { $ref: '../dsh.openapi.yaml#/components/responses/StoreUnauthorized' }
         '403': { $ref: '../dsh.openapi.yaml#/components/responses/StoreForbidden' }
         '409':
@@ -569,7 +569,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '../dsh.openapi.yaml#/components/schemas/CatalogCategoryPage' }
-        '400': { $ref: '../dsh.openapi.yaml#/components/responses/StoreInvalidChange' }
+        '400': { $ref: '../dsh.openapi.yaml#/components/responses/CatalogInvalidChange' }
         '401': { $ref: '../dsh.openapi.yaml#/components/responses/StoreUnauthorized' }
         '403': { $ref: '../dsh.openapi.yaml#/components/responses/StoreForbidden' }
         '404':
@@ -600,7 +600,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '../dsh.openapi.yaml#/components/schemas/CatalogCategoryReceipt' }
-        '400': { $ref: '../dsh.openapi.yaml#/components/responses/StoreInvalidChange' }
+        '400': { $ref: '../dsh.openapi.yaml#/components/responses/CatalogInvalidChange' }
         '401': { $ref: '../dsh.openapi.yaml#/components/responses/StoreUnauthorized' }
         '403': { $ref: '../dsh.openapi.yaml#/components/responses/StoreForbidden' }
         '404':

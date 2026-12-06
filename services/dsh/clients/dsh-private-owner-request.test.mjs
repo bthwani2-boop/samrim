@@ -353,3 +353,23 @@ test("browser DSH dispatch rechecks exact admission after presentation callback"
     });
   }
 });
+
+test("catalog operations never inherit Store-registration failure semantics", async t => {
+  let reply;
+  t.mock.method(globalThis, "fetch", async () => reply);
+  const catalog = "/v1/stores/store-a/catalog";
+  const imports = "/v1/stores/store-a/catalog-imports/import-0001";
+  for (const [method, route] of [
+    ["GET",catalog], ["POST",catalog], ["PATCH",catalog+"/offer-a"],
+    ["POST",catalog+"/shared-offers"], ["GET",imports], ["PUT",imports], ["PATCH",imports],
+  ]) {
+    const read = method === "GET";
+    const invoke = () => privateOwnerRequest(origin,route,bearer,method,read ? undefined : change);
+    reply = json({code:"INVALID_OPERATIONAL_CHANGE"},400);
+    await errorCode(invoke,400,"INVALID_OPERATIONAL_CHANGE");
+    reply = json({code:"INVALID_STORE_REGISTRATION"},400);
+    await errorCode(invoke,502,read ? "OWNER_RESPONSE_INVALID" : "OPERATION_RESULT_UNKNOWN");
+  }
+  reply = json({code:"INVALID_STORE_REGISTRATION"},400);
+  await errorCode(() => privateOwnerRequest(origin,"/v1/stores",bearer,"POST",change),400,"INVALID_STORE_REGISTRATION");
+});

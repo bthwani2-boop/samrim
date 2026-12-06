@@ -341,9 +341,9 @@ try {
         try {
             & $goExecutable build -mod=readonly -o $dshServingBinary ./cmd/dsh
             if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $dshServingBinary -PathType Leaf)) { throw 'DSH serving proof compilation failed' }
-            $dshPackage = & $goExecutable list -mod=readonly -f '{{.ImportPath}}' ./internal/storeavailability
+            $dshPackage = & $goExecutable list -mod=readonly -f '{{.ImportPath}}' ./internal/ownerschema
             if ($LASTEXITCODE -ne 0 -or @($dshPackage).Count -ne 1 -or !$dshPackage -or $dshPackage -match '\s') { throw 'Missing DSH package identity' }
-            & $goExecutable test -mod=readonly -c -o $binary ./internal/storeavailability
+            & $goExecutable test -mod=readonly -c -o $binary ./internal/ownerschema
             if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $binary -PathType Leaf)) { throw 'DSH proof compilation failed' }
             # Hosted CI executes the same Cart test once in its measured owner
             # integration stage. Local development retains this native proof.

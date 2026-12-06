@@ -7,7 +7,6 @@ import (
 	"fmt"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerschema"
-	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/storeavailability"
 	"github.com/lib/pq"
 )
 
@@ -67,7 +66,7 @@ func VerifyRuntime(ctx context.Context, db *sql.DB, schema string) error {
 		}
 		return errors.New(unavailable)
 	}
-	if !sameRole || !storeavailability.IsolatedCheckoutPrincipal(database, role) {
+	if !sameRole || !ownerschema.IsolatedCheckoutPrincipal(database, role) {
 		return errors.New(unavailable)
 	}
 	if missingRequirements != "" {

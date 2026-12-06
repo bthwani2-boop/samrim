@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/storeavailability"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerschema"
 )
 
 func TestDiscoveryHealthFailsClosedWithoutOwner(t *testing.T) {
@@ -74,14 +74,14 @@ func TestDiscoveryHealthFailsClosedWithoutOwner(t *testing.T) {
 func TestOwnerBackedDedicatedRuntimeHealth(t *testing.T) {
 	requireDiscoveryBoundaryFixture(t)
 	const schema = "dsh_test_seed_boundary"
-	t.Setenv("REF_POSTGRES_DB", storeavailability.DevelopmentDatabase)
+	t.Setenv("REF_POSTGRES_DB", ownerschema.DevelopmentDatabase)
 	t.Setenv("REF_POSTGRES_USER", "bthwani_dsh_owner")
 	ownerDB, err := OpenFromEnvironment()
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer ownerDB.Close()
-	proveBoundaryFixturePrincipal(t, ownerDB, storeavailability.DevelopmentDatabase, "bthwani_dsh_owner")
+	proveBoundaryFixturePrincipal(t, ownerDB, ownerschema.DevelopmentDatabase, "bthwani_dsh_owner")
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 	acl, err := os.ReadFile(filepath.Join(filepath.Dir(discoveryBaselineDirectory()), "access", "00_runtime.sql"))
@@ -96,7 +96,7 @@ func TestOwnerBackedDedicatedRuntimeHealth(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	t.Setenv("REF_POSTGRES_USER", storeavailability.DevelopmentRuntimeRole)
+	t.Setenv("REF_POSTGRES_USER", ownerschema.DevelopmentRuntimeRole)
 	runtimeDB, err := OpenFromEnvironment()
 	if err != nil {
 		t.Fatal(err)

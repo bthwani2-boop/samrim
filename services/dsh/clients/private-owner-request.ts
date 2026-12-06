@@ -18,7 +18,7 @@ const storeCommon = {
 const storeRead: FailurePolicy = { field: "code", statuses: { ...storeCommon, 400: ["INVALID_OPERATIONAL_CHANGE"] } };
 const cityWrite: FailurePolicy = { field: "code", statuses: { ...storeRead.statuses, 409: ["OPERATIONAL_POLICY_VERSION_CONFLICT", "IDEMPOTENCY_KEY_REUSED"] } };
 const registrationRead: FailurePolicy = { field: "code", statuses: { ...storeRead.statuses, 400: ["INVALID_STORE_REGISTRATION"] } };
-const catalogWrite: FailurePolicy = { field: "code", statuses: { ...registrationRead.statuses, 409: ["IDEMPOTENCY_KEY_REUSED"] } };
+const catalogWrite: FailurePolicy = { field: "code", statuses: { ...storeRead.statuses, 409: ["IDEMPOTENCY_KEY_REUSED"] } };
 const employeeRead: FailurePolicy = { field: "code", statuses: {
   400: ["EMPLOYEE_QUERY_INVALID"], 401: ["UNAUTHENTICATED"], 403: ["EMPLOYEE_SCOPE_FORBIDDEN"],
   503: ["EMPLOYEE_OWNER_UNAVAILABLE", "IDENTITY_OWNER_UNAVAILABLE"],
@@ -71,8 +71,8 @@ const failurePolicies = {
   getMerchantStoreRegistrationOptions: { ...registrationRead, failureByteLimit: 2048, readUnavailable: true },
   getMerchantStoreRegistrationReceipt: { ...registrationRead, failureByteLimit: 2048, readUnavailable: true,
     statuses: { ...registrationRead.statuses, 404: ["REGISTRATION_RECEIPT_NOT_FOUND"] } },
-  registerMerchantStore: { ...catalogWrite, failureByteLimit: 2048, creationReplay: true,
-    statuses: { ...catalogWrite.statuses, 403: ["STORE_OPERATION_FORBIDDEN", "STORE_REGISTRATION_CLOSED"],
+  registerMerchantStore: { ...registrationRead, failureByteLimit: 2048, creationReplay: true,
+    statuses: { ...registrationRead.statuses, 403: ["STORE_OPERATION_FORBIDDEN", "STORE_REGISTRATION_CLOSED"],
       409: ["IDEMPOTENCY_KEY_REUSED", "STORE_REGISTRATION_POLICY_CHANGED"] } },
   getOperatorStoreRegistrationPolicy: registrationRead,
   listOperatorStoreRegistrationPolicyHistory: registrationRead,
@@ -96,7 +96,7 @@ const failurePolicies = {
   updateCurrentMerchantCatalogDraft: { field: "code", statuses: { ...catalogWrite.statuses, 409: ["CATALOG_DRAFT_VERSION_CONFLICT", "IDEMPOTENCY_KEY_REUSED"] } },
   readCurrentMerchantCatalogDraftHistory: storeRead,
   readCurrentMerchantInventorySummary: storeRead,
-  readMerchantCatalogImport: { field: "code", statuses: { ...registrationRead.statuses, 404: ["STORE_NOT_FOUND"], 409: ["IDEMPOTENCY_KEY_REUSED"] } },
+  readMerchantCatalogImport: { field: "code", statuses: { ...storeRead.statuses, 404: ["STORE_NOT_FOUND"], 409: ["IDEMPOTENCY_KEY_REUSED"] } },
   startMerchantCatalogImport: { field: "code", statuses: { ...catalogWrite.statuses, 404: ["STORE_NOT_FOUND"] } },
   advanceMerchantCatalogImport: { field: "code", statuses: { ...catalogWrite.statuses, 404: ["STORE_NOT_FOUND"] } },
   getMerchantStoreProfile: { field: "code", statuses: { ...storeRead.statuses, 400: ["INVALID_STORE_PROFILE"] } },

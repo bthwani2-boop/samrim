@@ -1782,6 +1782,16 @@ components:
       content:
         application/json:
           schema: { $ref: '#/components/schemas/StoreOperationalError' }
+    CatalogInvalidChange:
+      description: Invalid or unsupported catalog request or command
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [code]
+            properties:
+              code: { type: string, const: INVALID_OPERATIONAL_CHANGE }
     StoreInvalidChange:
       description: Invalid or unsupported Store operational command
       content:

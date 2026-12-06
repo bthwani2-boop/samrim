@@ -3,13 +3,15 @@ package main
 import (
 	"database/sql"
 	"fmt"
-	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/browseraccess"
 	"net/http"
 	"os"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/browseraccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/catalog"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerschema"
-	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/storeavailability"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/policies"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/stores"
 )
 
 const isolatedDSHVerifierURL = "https://identity:3343"
@@ -28,15 +30,15 @@ func isolatedMerchantStandingHandler(db *sql.DB, schema, listen string, existing
 	if err != nil {
 		return nil, err
 	}
-	reader, err := storeavailability.NewPostgresStoreGrants(db, schema)
+	reader, err := stores.NewPostgresRepository(db, schema)
 	if err != nil {
 		return nil, err
 	}
-	registrar, err := storeavailability.NewMerchantStoreRegistrar(identity, reader)
+	registrar, err := stores.NewLifecycle(identity, reader)
 	if err != nil {
 		return nil, err
 	}
-	catalogCommands, err := storeavailability.NewCatalogCommands(identity, db, schema)
+	catalogOwner, err := catalog.New(identity, db, schema)
 	if err != nil {
 		return nil, err
 	}
@@ -44,46 +46,46 @@ func isolatedMerchantStandingHandler(db *sql.DB, schema, listen string, existing
 	// Identity verifies the Merchant, and DSH is the only Store writer.
 	// Every registration still checks an explicitly enabled city/relation policy
 	// within the same owner SQL transaction as the new unpublished Store.
-	routes.Handle("GET /v1/stores/mine", storeavailability.NewMerchantStandingHandler(identity, reader))
-	profile := storeavailability.NewMerchantStoreProfileHandler(registrar)
+	routes.Handle("GET /v1/stores/mine", stores.NewMerchantStandingHandler(identity, reader))
+	profile := stores.NewMerchantStoreProfileHandler(registrar)
 	routes.Handle("GET /v1/stores/{storeID}/profile", profile)
 	routes.Handle("PATCH /v1/stores/{storeID}/profile", profile)
-	catalog, err := storeavailability.NewMerchantCatalogHandler(identity, db, schema)
+	catalogHandler, err := catalog.NewMerchantCatalogHandler(catalogOwner)
 	if err != nil {
 		return nil, err
 	}
-	routes.Handle("GET /v1/stores/{storeID}/catalog", catalog)
-	sharedVariants, err := storeavailability.NewMerchantSharedCatalogHandler(identity, db, schema)
+	routes.Handle("GET /v1/stores/{storeID}/catalog", catalogHandler)
+	sharedVariants, err := catalog.NewMerchantSharedCatalogHandler(catalogOwner)
 	if err != nil {
 		return nil, err
 	}
 	routes.Handle("GET /v1/stores/{storeID}/catalog/shared-variants", sharedVariants)
-	sharedOffer, err := storeavailability.NewMerchantSharedOfferHandler(catalogCommands)
+	sharedOffer, err := catalog.NewMerchantSharedOfferHandler(catalogOwner)
 	if err != nil {
 		return nil, err
 	}
 	routes.Handle("POST /v1/stores/{storeID}/catalog/shared-offers", sharedOffer)
-	inventory, err := storeavailability.NewMerchantInventorySummaryHandler(identity, db, schema)
+	inventory, err := catalog.NewMerchantInventorySummaryHandler(catalogOwner)
 	if err != nil {
 		return nil, err
 	}
 	routes.Handle("GET /v1/stores/{storeID}/inventory-summary", inventory)
-	history, err := storeavailability.NewMerchantCatalogDraftHistoryHandler(identity, db, schema)
+	history, err := catalog.NewMerchantCatalogDraftHistoryHandler(catalogOwner)
 	if err != nil {
 		return nil, err
 	}
 	routes.Handle("GET /v1/stores/{storeID}/catalog/{offerID}/draft-history", history)
-	draft, err := storeavailability.NewMerchantCatalogDraftHandler(catalogCommands)
+	draft, err := catalog.NewMerchantCatalogDraftHandler(catalogOwner)
 	if err != nil {
 		return nil, err
 	}
 	routes.Handle("POST /v1/stores/{storeID}/catalog", draft)
-	edit, err := storeavailability.NewMerchantCatalogEditHandler(catalogCommands)
+	edit, err := catalog.NewMerchantCatalogEditHandler(catalogOwner)
 	if err != nil {
 		return nil, err
 	}
 	routes.Handle("PATCH /v1/stores/{storeID}/catalog/{offerID}", edit)
-	importer, err := storeavailability.NewMerchantCatalogImportHandler(catalogCommands)
+	importer, err := catalog.NewMerchantCatalogImportHandler(catalogOwner)
 	if err != nil {
 		return nil, err
 	}
@@ -92,21 +94,25 @@ func isolatedMerchantStandingHandler(db *sql.DB, schema, listen string, existing
 		routes.Handle(method+" "+importPath, importer)
 	}
 	routes.Handle(importPath, importer)
-	registration := storeavailability.NewMerchantRegistrationHandler(registrar)
+	registration := stores.NewMerchantRegistrationHandler(registrar)
 	routes.Handle("GET /v1/stores/registration-options", registration)
 	routes.Handle("GET /v1/store-registration-receipts/{operationID}", registration)
 	routes.Handle("POST /v1/stores", registration)
-	verticals := storeavailability.NewOperatorCatalogVerticalsHandler(identity, reader)
+	verticals := catalog.NewOperatorCatalogVerticalsHandler(catalogOwner)
 	routes.Handle("GET /v1/operators/verticals", verticals)
 	routes.Handle("PUT /v1/operators/verticals/{verticalID}", verticals)
-	categories := storeavailability.NewOperatorCatalogCategoriesHandler(identity, reader)
+	categories := catalog.NewOperatorCatalogCategoriesHandler(catalogOwner)
 	routes.Handle("GET /v1/operators/verticals/{verticalID}/categories", categories)
 	routes.Handle("PUT /v1/operators/verticals/{verticalID}/categories/{categoryID}", categories)
-	sharedCatalog := storeavailability.NewOperatorSharedCatalogHandler(identity, reader)
+	sharedCatalog := catalog.NewOperatorSharedCatalogHandler(catalogOwner)
 	routes.Handle("GET /v1/operators/verticals/{verticalID}/shared-products", sharedCatalog)
 	routes.Handle("POST /v1/operators/verticals/{verticalID}/shared-products", sharedCatalog)
-	routes.Handle("GET /v1/operators/cities/{cityID}/store-publication-review/{relation}", storeavailability.NewOperatorPublicationReviewHandler(identity, reader))
-	operatorRegistrationPolicy, err := storeavailability.NewStoreRegistrationPolicyHandler(registrar)
+	routes.Handle("GET /v1/operators/cities/{cityID}/store-publication-review/{relation}", stores.NewOperatorPublicationReviewHandler(identity, reader))
+	policySource, err := policies.NewPostgresPolicySource(db, schema)
+	if err != nil {
+		return nil, err
+	}
+	operatorRegistrationPolicy, err := policies.NewStoreRegistrationPolicyHandler(identity, policySource)
 	if err != nil {
 		return nil, err
 	}

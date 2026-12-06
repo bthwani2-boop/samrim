@@ -11,8 +11,9 @@ import (
 	"time"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/browseraccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerschema"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
-	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/storeavailability"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/stores"
 	"github.com/lib/pq"
 )
 
@@ -44,7 +45,7 @@ func (s *Server) queryPublicStores(ctx context.Context, query func(context.Conte
 	args := []any{selection.id, selection.city, selection.after, selection.search, selection.vertical, selection.limit,
 		searchArabicVariants, searchArabicReplacements}
 	if s.StoreAvailabilityEnabled {
-		return query(ctx, storeavailability.PublicStoresWithScheduleSQL(s.Owner.Schema), args...)
+		return query(ctx, stores.PublicStoresWithScheduleSQL(s.Owner.Schema), args...)
 	}
 	return query(ctx, `SELECT s.id,s.name,s.city_id,s.vertical_id,
 		NULL::jsonb, transaction_timestamp()
@@ -69,12 +70,12 @@ func scanPublicStore(scan func(...any) error) (publicStore, error) {
 	}
 	// An active pause and a closed schedule are public browse information. A checkout decision
 	// still requires the currently unavailable fulfillment and WLT flow.
-	st.OrderabilityStatus = string(storeavailability.OperationallyUnavail)
-	switch storeavailability.EvaluateCustomerSchedule(now, hoursJSON).Status {
+	st.OrderabilityStatus = string(stores.OperationallyUnavail)
+	switch stores.EvaluateCustomerSchedule(now, hoursJSON).Status {
 	case "PAUSED":
-		st.OrderabilityStatus = string(storeavailability.Paused)
+		st.OrderabilityStatus = string(stores.Paused)
 	case "CLOSED_BY_SCHEDULE":
-		st.OrderabilityStatus = string(storeavailability.ClosedBySchedule)
+		st.OrderabilityStatus = string(stores.ClosedBySchedule)
 	}
 	return st, nil
 }
@@ -285,10 +286,10 @@ func (s *Server) VerifyPublicReadiness(ctx context.Context, requireDedicatedRunt
 		if err := owner.DB.QueryRowContext(ctx, "SELECT pg_catalog.current_database()").Scan(&database); err != nil {
 			return err
 		}
-		requireDedicatedRuntime = database == storeavailability.DevelopmentDatabase
+		requireDedicatedRuntime = database == ownerschema.DevelopmentDatabase
 	}
 	if requireDedicatedRuntime {
-		if err := storeavailability.VerifyDevelopmentRuntime(ctx, owner.DB, owner.Schema); err != nil {
+		if err := ownerschema.VerifyDevelopmentRuntime(ctx, owner.DB, owner.Schema); err != nil {
 			return err
 		}
 	}

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/browseraccess"
 	"log"
 	"net"
 	"net/http"
@@ -17,13 +16,14 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/browseraccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/customercart"
-	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerschema"
-
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/discovery"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/orders"
-	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/storeavailability"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerschema"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/policies"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/stores"
 )
 
 // isolatedStoreAvailabilityHandler keeps public discovery unchanged unless
@@ -55,35 +55,35 @@ func isolatedStoreAvailabilityHandler(db *sql.DB, schema string, public http.Han
 	if err != nil {
 		return nil, fmt.Errorf("current Identity verifier is required: %w", err)
 	}
-	grants, err := storeavailability.NewPostgresStoreGrants(db, schema)
+	policySource, err := policies.NewPostgresPolicySource(db, schema)
 	if err != nil {
 		return nil, err
 	}
-	policies, err := storeavailability.NewPostgresPolicySource(db, schema)
+	repository, err := stores.NewPostgresRepository(db, schema)
 	if err != nil {
 		return nil, err
 	}
-	repository, err := storeavailability.NewPostgresRepository(db, schema)
+	service, err := stores.NewAvailabilityService(identity, repository, policySource, repository)
 	if err != nil {
 		return nil, err
 	}
-	service, err := storeavailability.NewService(identity, grants, policies, repository)
+	private, err := stores.NewAvailabilityHandler(service)
 	if err != nil {
 		return nil, err
 	}
-	private, err := storeavailability.NewHandler(service)
-	if err != nil {
-		return nil, err
-	}
-	policyRead, err := storeavailability.NewCityPolicyHandler(identity, policies, policies)
+	policyRead, err := policies.NewCityPolicyHandler(identity, policySource, policySource)
 	if err != nil {
 		return nil, err
 	}
 	mux := http.NewServeMux()
 	mux.Handle("/v1/stores/", browseraccess.Private(private, allowedOrigins))
+	if os.Getenv("DSH_ENABLE_ISOLATED_MERCHANT_STANDING") != "true" {
+		const directory = "/v1/stores/mine"
+		mux.Handle(directory, browseraccess.PrivateReadRoute(directory, stores.NewMerchantStandingHandler(identity, repository), allowedOrigins))
+	}
 	mux.Handle("/v1/operators/cities/", browseraccess.Private(policyRead, allowedOrigins))
 	const financialStandingPath = "/v1/operators/stores/{storeID}/financial-standing"
-	mux.Handle(financialStandingPath, browseraccess.PrivateReadRoute(financialStandingPath, storeavailability.NewOperatorFinancialStandingHandler(identity, grants), allowedOrigins))
+	mux.Handle(financialStandingPath, browseraccess.PrivateReadRoute(financialStandingPath, stores.NewOperatorFinancialStandingHandler(identity, repository), allowedOrigins))
 	mux.Handle("/", public)
 	return mux, nil
 }
@@ -233,7 +233,7 @@ func admitDSHServingAddress(schema string, getenv func(string) string) (string, 
 		if address != "0.0.0.0:8080" ||
 			getenv("BTHWANI_ISOLATED_TEST_MODE") != "true" ||
 			!ownerschema.Isolated(schema) ||
-			getenv("REF_POSTGRES_DB") != storeavailability.DevelopmentDatabase ||
+			getenv("REF_POSTGRES_DB") != ownerschema.DevelopmentDatabase ||
 			!isolatedAvailabilityTransport(address, getenv) {
 			return "", denied
 		}
@@ -301,7 +301,7 @@ func runDSH(ctx context.Context, mode, seedProfile string) error {
 		case "discovery-demo":
 			err = owner.ImportSyntheticDemo(startup)
 		case "development-registration":
-			err = storeavailability.SeedDevelopmentRegistration(startup, db, schema)
+			err = policies.SeedDevelopmentRegistration(startup, db, schema)
 		default:
 			err = owner.ImportSynthetic(startup)
 		}
@@ -312,7 +312,7 @@ func runDSH(ctx context.Context, mode, seedProfile string) error {
 	case "verify-development-db", "serve":
 		verifyOnly := mode == "verify-development-db"
 		requireDedicatedRuntime := verifyOnly || os.Getenv("BTHWANI_ISOLATED_CONTAINER_MODE") == "true" ||
-			os.Getenv("REF_POSTGRES_DB") == storeavailability.DevelopmentDatabase
+			os.Getenv("REF_POSTGRES_DB") == ownerschema.DevelopmentDatabase
 		if requireDedicatedRuntime && os.Getenv("BTHWANI_ISOLATED_TEST_MODE") != "true" {
 			return errors.New("DSH development runtime requires isolated mode")
 		}

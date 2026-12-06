@@ -13,8 +13,9 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/policies"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
-	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/storeavailability"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/stores"
 	"github.com/lib/pq"
 )
 
@@ -47,19 +48,19 @@ type checkoutReviewWire struct {
 }
 
 type checkoutReviewResult struct {
-	ActorID          string                                     `json:"actorId"`
-	StoreID          string                                     `json:"storeId"`
-	CartVersion      int64                                      `json:"cartVersion"`
-	SalesChannel     string                                     `json:"salesChannel"`
-	RecipientPurpose string                                     `json:"recipientPurpose"`
-	FulfillmentMode  string                                     `json:"fulfillmentMode"`
-	Merchandise      MerchandiseEstimate                        `json:"merchandise"`
-	Delivery         *DeliveryServiceability                    `json:"delivery,omitempty"`
-	DistanceFee      *DistanceFeeEstimate                       `json:"distanceFeeEstimate,omitempty"`
-	CheckoutReady    bool                                       `json:"checkoutReady"`
-	Blockers         []string                                   `json:"blockers"`
-	StoreSchedule    storeavailability.CustomerScheduleEvidence `json:"storeSchedule"`
-	CityFulfillment  storeavailability.CityFulfillmentEvidence  `json:"cityFulfillmentPolicy"`
+	ActorID          string                           `json:"actorId"`
+	StoreID          string                           `json:"storeId"`
+	CartVersion      int64                            `json:"cartVersion"`
+	SalesChannel     string                           `json:"salesChannel"`
+	RecipientPurpose string                           `json:"recipientPurpose"`
+	FulfillmentMode  string                           `json:"fulfillmentMode"`
+	Merchandise      MerchandiseEstimate              `json:"merchandise"`
+	Delivery         *DeliveryServiceability          `json:"delivery,omitempty"`
+	DistanceFee      *DistanceFeeEstimate             `json:"distanceFeeEstimate,omitempty"`
+	CheckoutReady    bool                             `json:"checkoutReady"`
+	Blockers         []string                         `json:"blockers"`
+	StoreSchedule    stores.CustomerScheduleEvidence  `json:"storeSchedule"`
+	CityFulfillment  policies.CityFulfillmentEvidence `json:"cityFulfillmentPolicy"`
 }
 
 // The contracted recipient name and instructions admit 400 Unicode
@@ -198,11 +199,11 @@ func (h *Handler) readCheckoutReview(ctx context.Context, tx *sql.Tx, actor, sto
 	result := checkoutReviewResult{ActorID: actor, StoreID: store, CartVersion: cart.Version, SalesChannel: input.SalesChannel,
 		RecipientPurpose: input.RecipientPurpose, FulfillmentMode: input.FulfillmentMode, Merchandise: amount,
 		CheckoutReady: false, Blockers: []string{"FULFILLMENT_MODE_NOT_ADMITTED", "PAYABLE_QUOTE_NOT_AVAILABLE", "PAYMENT_ALLOCATION_NOT_AVAILABLE"}}
-	result.StoreSchedule, err = storeavailability.ReadCustomerSchedule(ctx, tx, h.schema, store)
+	result.StoreSchedule, err = stores.ReadCustomerSchedule(ctx, tx, h.schema, store)
 	if err != nil {
 		return checkoutReviewResult{}, "", err
 	}
-	result.CityFulfillment, err = storeavailability.ReadCityFulfillmentEvidence(ctx, tx, h.schema, city, relation, input.FulfillmentMode)
+	result.CityFulfillment, err = policies.ReadCityFulfillmentEvidence(ctx, tx, h.schema, city, relation, input.FulfillmentMode)
 	if err != nil {
 		return checkoutReviewResult{}, "", err
 	}

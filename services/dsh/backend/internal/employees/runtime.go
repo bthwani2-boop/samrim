@@ -6,7 +6,6 @@ import (
 	"errors"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerschema"
-	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/storeavailability"
 )
 
 // VerifyRuntime admits the actual storage used by employee routes. Both the
@@ -36,8 +35,8 @@ func VerifyRuntime(ctx context.Context, db *sql.DB, schema string) error {
 			LEFT JOIN pg_catalog.pg_class c ON c.oid=pg_catalog.to_regclass(pg_catalog.format('%I.%I',$1::text,r.relation)) AND c.relkind='r'
 			LEFT JOIN pg_catalog.pg_attribute a ON a.attrelid=c.oid AND a.attname=col.name AND a.attnum>0 AND NOT a.attisdropped
 			WHERE pg_catalog.has_column_privilege(c.oid,a.attnum,r.privilege) IS DISTINCT FROM true
-		)`, schema, storeavailability.DevelopmentDatabase, storeavailability.DevelopmentRuntimeRole,
-		storeavailability.RegressionDatabase, storeavailability.RegressionOwnerRole).Scan(&ready)
+		)`, schema, ownerschema.DevelopmentDatabase, ownerschema.DevelopmentRuntimeRole,
+		ownerschema.RegressionDatabase, ownerschema.RegressionOwnerRole).Scan(&ready)
 	if err != nil || !ready {
 		return errors.New("isolated employee directory migration unavailable")
 	}
