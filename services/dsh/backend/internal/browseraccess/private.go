@@ -24,17 +24,23 @@ type admission struct {
 // No request header can manufacture this request-scoped admission.
 func NativeOrAdmitted(r *http.Request) bool {
 	origins := r.Header.Values("Origin")
-	site := r.Header.Values("Sec-Fetch-Site")
-	if len(site) > 1 {
-		return false
+	value, admitted := r.Context().Value(admissionKey{}).(admission)
+	// Ambient credentials and preflight metadata are never part of a
+	// dispatched owner request. A browser context cannot become native
+	// by removing Origin. Server-side fetch may send Sec-Fetch-Mode alone.
+	for _, field := range []string{"Cookie", "Access-Control-Request-Method",
+		"Access-Control-Request-Headers", "Access-Control-Request-Private-Network"} {
+		if len(r.Header.Values(field)) != 0 {
+			return false
+		}
 	}
 	if len(origins) == 0 {
-		return len(site) == 0 || !strings.EqualFold(site[0], "cross-site")
+		return !admitted && len(r.Header.Values("Sec-Fetch-Site")) == 0 &&
+			len(r.Header.Values("Sec-Fetch-Dest")) == 0 && len(r.Header.Values("Sec-Fetch-User")) == 0
 	}
-	value, ok := r.Context().Value(admissionKey{}).(admission)
-	return ok && len(origins) == 1 && origins[0] == value.origin &&
-		r.Method == value.method && r.URL.RequestURI() == value.target &&
-		len(r.Header.Values("Cookie")) == 0
+	return admitted && len(origins) == 1 && origins[0] == value.origin &&
+		len(r.Header.Values("Sec-Fetch-Site")) <= 1 &&
+		r.URL != nil && r.Method == value.method && r.URL.RequestURI() == value.target
 }
 
 type ownerRouteAdmission interface {
@@ -117,7 +123,7 @@ func Private(next http.Handler, origins map[string]bool) http.Handler {
 		deny := func() { w.WriteHeader(http.StatusForbidden) }
 
 		if len(supplied) == 0 {
-			if len(requested)+len(fields)+len(privateNetwork) != 0 {
+			if !NativeOrAdmitted(r) {
 				deny()
 				return
 			}

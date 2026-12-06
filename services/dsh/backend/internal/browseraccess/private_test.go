@@ -135,3 +135,71 @@ func TestPrivateAdmissionIsBoundToActualOwnerRequest(t *testing.T) {
 		t.Fatal("unadmitted cross-site transport accepted")
 	}
 }
+
+func TestPrivateNativeMetadataBeforeOwner(t *testing.T) {
+	const target = "/v1/actors/me/notifications"
+	for _, tc := range []struct {
+		name    string
+		headers http.Header
+		want    bool
+	}{
+		{"native", nil, true},
+		{"server fetch mode", http.Header{"Sec-Fetch-Mode": {"cors"}}, true},
+		{"cookie", http.Header{"Cookie": {"synthetic=value"}}, false},
+		{"cross site", http.Header{"Sec-Fetch-Site": {"cross-site"}}, false},
+		{"same site", http.Header{"Sec-Fetch-Site": {"same-site"}}, false},
+		{"same origin", http.Header{"Sec-Fetch-Site": {"same-origin"}}, false},
+		{"duplicate site", http.Header{"Sec-Fetch-Site": {"same-site", "cross-site"}}, false},
+		{"destination", http.Header{"Sec-Fetch-Dest": {"empty"}}, false},
+		{"user navigation", http.Header{"Sec-Fetch-User": {"?1"}}, false},
+		{"preflight method", http.Header{"Access-Control-Request-Method": {"GET"}}, false},
+		{"preflight headers", http.Header{"Access-Control-Request-Headers": {"authorization"}}, false},
+		{"private network", http.Header{"Access-Control-Request-Private-Network": {"true"}}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			h := Private(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				w.WriteHeader(http.StatusNoContent)
+			}), nil)
+			r := httptest.NewRequest(http.MethodGet, target, nil)
+			for key, values := range tc.headers {
+				for _, value := range values {
+					r.Header.Add(key, value)
+				}
+			}
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+			wantCode, wantCalls := http.StatusForbidden, 0
+			if tc.want {
+				wantCode, wantCalls = http.StatusNoContent, 1
+			}
+			if NativeOrAdmitted(r) != tc.want || w.Code != wantCode || calls != wantCalls {
+				t.Errorf("native admission=%v status=%d calls=%d", NativeOrAdmitted(r), w.Code, calls)
+			}
+		})
+	}
+}
+
+func TestPrivateAdmissionCannotBecomeNativeByRemovingOrigin(t *testing.T) {
+	const origin = "http://localhost:8081"
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/carts", func(w http.ResponseWriter, r *http.Request) {
+		if !NativeOrAdmitted(r) {
+			t.Fatal("valid browser refused")
+		}
+		other := r.Clone(r.Context())
+		other.Header.Del("Origin")
+		if NativeOrAdmitted(other) {
+			t.Error("browser context converted into native admission")
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	r := httptest.NewRequest(http.MethodGet, "/v1/carts", nil)
+	r.Header.Set("Origin", origin)
+	w := httptest.NewRecorder()
+	Private(mux, map[string]bool{origin: true}).ServeHTTP(w, r)
+	if w.Code != http.StatusNoContent {
+		t.Fatalf("status=%d", w.Code)
+	}
+}
