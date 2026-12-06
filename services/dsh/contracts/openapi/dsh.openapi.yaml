@@ -1414,9 +1414,19 @@ components:
           then:
             properties:
               expectedVersion: { maximum: 9007199254740989 }
+    CaptainInterestPlateRule:
+      description: A plate registration answer is required for MOTORCYCLE and ELECTRIC and forbidden for other vehicle types.
+      if:
+        properties:
+          vehicleType: { enum: [MOTORCYCLE, ELECTRIC] }
+        required: [vehicleType]
+      then: { required: [plateRegistered] }
+      else: { not: { required: [plateRegistered] } }
     CaptainInterestInput:
       type: object
       additionalProperties: false
+      allOf:
+        - $ref: '#/components/schemas/CaptainInterestPlateRule'
       required: [name, phone, city, district, vehicleType, phoneType, experienced]
       properties:
         name: { type: string, minLength: 4, maxLength: 100 }
@@ -1442,6 +1452,8 @@ components:
     CaptainInterestRecord:
       type: object
       additionalProperties: false
+      allOf:
+        - $ref: '#/components/schemas/CaptainInterestPlateRule'
       required: [id, name, phone, city, district, vehicleType, phoneType, experienced, contacted, createdAt]
       properties:
         id: { $ref: '#/components/schemas/CaptainInterestId' }

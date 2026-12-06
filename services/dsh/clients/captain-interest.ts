@@ -13,6 +13,11 @@ export const captainPhoneTypes = Object.freeze(["SMART", "BASIC", "NONE"] as con
 export type CaptainVehicleType = typeof captainVehicleTypes[number];
 export type CaptainPhoneType = typeof captainPhoneTypes[number];
 
+/** DSH intake rule, shared by command admission and form presentation. */
+export function captainInterestRequiresPlate(vehicle: CaptainVehicleType): boolean {
+  return vehicle === "MOTORCYCLE" || vehicle === "ELECTRIC";
+}
+
 export interface CaptainInterestInput {
   name: string;
   phone: string;
@@ -76,7 +81,7 @@ function validInterestFields(value: Record<string, unknown>, owner: boolean): bo
       !validText(value.city, 2, 80) || !validText(value.district, 2, 100) ||
       !validVehicle(value.vehicleType) || !validPhoneType(value.phoneType) ||
       typeof value.experienced !== "boolean") return false;
-  const needsPlate = value.vehicleType === "MOTORCYCLE" || value.vehicleType === "ELECTRIC";
+  const needsPlate = captainInterestRequiresPlate(value.vehicleType);
   if (needsPlate ? typeof value.plateRegistered !== "boolean" : value.plateRegistered !== undefined) return false;
   const details = value.experienceDetails;
   return details === undefined ||

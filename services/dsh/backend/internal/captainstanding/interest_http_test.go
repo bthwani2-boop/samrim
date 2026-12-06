@@ -336,3 +336,51 @@ func TestCaptainInterestRejectsEmptyRepresentationViolations(t *testing.T) {
 		})
 	}
 }
+
+func TestPublicCaptainInterestPlateAdmission(t *testing.T) {
+	for _, vehicle := range []struct {
+		name          string
+		requiresPlate bool
+	}{{"MOTORCYCLE", true}, {"ELECTRIC", true}, {"BICYCLE", false}, {"NONE", false}} {
+		for _, answer := range []struct {
+			name    string
+			present bool
+			value   any
+		}{{"absent", false, nil}, {"false", true, false}, {"true", true, true}, {"null", true, nil}, {"string", true, "true"}} {
+			t.Run(vehicle.name+"/"+answer.name, func(t *testing.T) {
+				var input map[string]any
+				if err := json.Unmarshal([]byte(validInterestJSON), &input); err != nil {
+					t.Fatal(err)
+				}
+				input["vehicleType"] = vehicle.name
+				delete(input, "plateRegistered")
+				if answer.present {
+					input["plateRegistered"] = answer.value
+				}
+				body, err := json.Marshal(input)
+				if err != nil {
+					t.Fatal(err)
+				}
+				repo := &memoryInterestRepo{}
+				handler := NewInterestHTTPHandler(NewInterestService(nil, repo))
+				result := interestCall(handler, http.MethodPost, CaptainInterestPath, string(body), "")
+				plate, boolean := answer.value.(bool)
+				accepted := (vehicle.requiresPlate && answer.present && boolean) || (!vehicle.requiresPlate && !answer.present)
+				if !accepted {
+					if result.Code != http.StatusBadRequest || len(repo.inserts) != 0 {
+						t.Fatalf("invalid plate answer admitted: status=%d inserts=%d", result.Code, len(repo.inserts))
+					}
+					return
+				}
+				if result.Code != http.StatusAccepted || len(repo.inserts) != 1 {
+					t.Fatalf("valid plate answer rejected: status=%d inserts=%d", result.Code, len(repo.inserts))
+				}
+				stored := repo.inserts[0]
+				if stored.VehicleType != vehicle.name || (stored.PlateRegistered != nil) != vehicle.requiresPlate ||
+					(vehicle.requiresPlate && *stored.PlateRegistered != plate) {
+					t.Fatalf("unexpected stored plate answer: %#v", stored)
+				}
+			})
+		}
+	}
+}

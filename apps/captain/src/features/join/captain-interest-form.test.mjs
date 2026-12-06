@@ -340,3 +340,29 @@ test("browser visit withdraws stale edits and cannot replay an interrupted submi
     delete globalThis.document;
   }
 });
+
+test("vehicle transitions derive plate visibility and submission from the DSH rule", async t => {
+  const { captainVehicleTypes, captainInterestRequiresPlate } = await import("@bthwani/dsh");
+  for (const vehicle of captainVehicleTypes) {
+    const form = filled();
+    form.setField("vehicle", "NONE");
+    form.setField("vehicle", vehicle);
+    const required = captainInterestRequiresPlate(vehicle);
+    assert.equal(form.getSnapshot().needsPlate, required);
+    assert.equal(form.getSnapshot().canSubmit, !required);
+    form.setField("plate", false);
+    assert.equal(form.getSnapshot().canSubmit, true);
+    const network = t.mock.method(globalThis, "fetch", async (_url, init) => {
+      const body = JSON.parse(init.body);
+      assert.equal(body.vehicleType, vehicle);
+      assert.equal(Object.hasOwn(body, "plateRegistered"), required);
+      if (required) assert.equal(body.plateRegistered, false);
+      return receipt({ received: true }, 202);
+    });
+    await form.submit();
+    assert.equal(form.getSnapshot().kind, "received");
+    assert.equal(network.mock.callCount(), 1);
+    network.mock.restore();
+    form.visit.dispose();
+  }
+});

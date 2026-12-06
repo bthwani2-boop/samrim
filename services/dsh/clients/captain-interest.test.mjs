@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import YAML from "yaml";
 import {
   captainInterestFilterQuery,
+  captainInterestRequiresPlate,
   captainPhoneTypes,
   captainVehicleTypes,
   isOperatorCaptainInterest,
@@ -374,4 +377,40 @@ test("owner enum authority and exact filter limits cannot be widened by callers"
   }
   assert.equal(network.mock.callCount(), 0);
   assert.equal(captainInterestFilterQuery({limit:undefined}).toString(),"limit=20");
+});
+
+test("plate requirement matches the owner contract for every vehicle and answer", async t => {
+  const { components: { schemas } } = YAML.parse(readFileSync(new URL("../contracts/openapi/dsh.openapi.yaml", import.meta.url), "utf8"));
+  const rule = schemas.CaptainInterestPlateRule;
+  for (const name of ["CaptainInterestInput", "CaptainInterestRecord"]) {
+    const schema = schemas[name];
+    assert.deepEqual(schema.allOf, [{ $ref: "#/components/schemas/CaptainInterestPlateRule" }]);
+    assert.deepEqual(schema.properties.vehicleType.enum, [...captainVehicleTypes]);
+    assert.equal(schema.properties.plateRegistered.type, "boolean");
+    assert.ok(schema.required.includes("vehicleType"));
+  }
+  assert.deepEqual(rule.if.required, ["vehicleType"]);
+  assert.deepEqual(rule.then, { required: ["plateRegistered"] });
+  assert.deepEqual(rule.else, { not: { required: ["plateRegistered"] } });
+  const network = t.mock.method(globalThis, "fetch", async (_url, init) => {
+    assert.equal(validCaptainInterest(JSON.parse(init.body)), true);
+    return reply({ received: true }, 202);
+  });
+  let accepted = 0;
+  for (const vehicleType of captainVehicleTypes) {
+    const required = rule.if.properties.vehicleType.enum.includes(vehicleType);
+    assert.equal(captainInterestRequiresPlate(vehicleType), required);
+    for (const answer of [undefined, false, true, null, "true"]) {
+      const input = { ...candidate, vehicleType };
+      delete input.plateRegistered;
+      if (answer !== undefined) input.plateRegistered = answer;
+      const valid = required ? typeof answer === "boolean" : answer === undefined;
+      assert.equal(validCaptainInterest(input), valid);
+      assert.equal(isOperatorCaptainInterest({ ...input, id: record.id, contacted: record.contacted, createdAt: record.createdAt }), valid);
+      if (valid) { await submitCaptainInterest(origin, input); accepted++; }
+      else await assert.rejects(submitCaptainInterest(origin, input), { code: "INVALID_REQUEST" });
+    }
+  }
+  assert.equal(accepted, 6);
+  assert.equal(network.mock.callCount(), accepted);
 });

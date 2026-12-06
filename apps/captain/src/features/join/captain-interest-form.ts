@@ -2,6 +2,7 @@ import {
   type CaptainInterestInput,
   type CaptainPhoneType,
   type CaptainVehicleType,
+  captainInterestRequiresPlate,
   DshPublicError,
   submitCaptainInterest,
   validCaptainInterest,
@@ -25,10 +26,6 @@ const emptyDraft: Draft = Object.freeze({
   plate: null, phoneType: "SMART", experienced: false, details: "",
 });
 
-function needsPlate(vehicle: CaptainVehicleType) {
-  return vehicle === "MOTORCYCLE" || vehicle === "ELECTRIC";
-}
-
 // Normalize only Unicode Space_Separator characters at the two edges.
 // A single-character predicate and two monotonic scans cannot backtrack
 // across interior runs. Preserve controls, BOM and malformed Unicode for
@@ -50,7 +47,7 @@ function command(draft: Draft): CaptainInterestInput {
     city: trimSpaces(draft.city),
     district: trimSpaces(draft.district),
     vehicleType: draft.vehicle,
-    ...(needsPlate(draft.vehicle) && draft.plate !== null ? { plateRegistered: draft.plate } : {}),
+    ...(captainInterestRequiresPlate(draft.vehicle) && draft.plate !== null ? { plateRegistered: draft.plate } : {}),
     phoneType: draft.phoneType,
     experienced: draft.experienced,
     ...(draft.experienced && details ? { experienceDetails: details } : {}),
@@ -73,7 +70,7 @@ export function createCaptainInterestForm(origin: string) {
 
   function snapshot(draft: Draft, kind: Kind, message: Message = null): FormView {
     return Object.freeze({
-      draft, kind, message, needsPlate: needsPlate(draft.vehicle), interaction,
+      draft, kind, message, needsPlate: captainInterestRequiresPlate(draft.vehicle), interaction,
       canSubmit: interaction !== null && kind === "editing" && Boolean(origin) && validCaptainInterest(command(draft)),
     });
   }
