@@ -9,7 +9,6 @@ const actor = "captain-1";
 import { mockDsh, session } from "../../../tests/operator-browser-fixture.mjs";
 
 const operator = "operator-1";
-const bound = session(operator);
 const cursor = Buffer.from("PENDING\ncaptain-0").toString("base64url");
 const row = { actorId: actor, status: "PENDING", version: 1 };
 const change = { status: "APPROVED", expectedVersion: 1, operationId: "operation-1234", reason: "Review verified" };
@@ -25,8 +24,8 @@ const listFixture = async (status, cursor, session, signal) =>
     .list(signal, { status, limit: 20, ...(cursor === undefined ? {} : { cursor }) })).value;
 const detailFixture = async (actor, session, signal) =>
   (await createBrowserCaptainReview(identityDevelopmentBrowserOrigin, dshDevelopmentBrowserOrigin, session).detail(signal, actor)).value;
-const read = () => listFixture("PENDING", undefined, bound, signal());
-const submit = () => submitCaptainStanding(actor, bound, change, signal());
+const read = bound => listFixture("PENDING", undefined, bound, signal());
+const submit = bound => submitCaptainStanding(actor, bound, change, signal());
 
 test("captain command recovery preserves original generation and refuses unverified persistence", () => {
   const values = new Map();
@@ -46,6 +45,7 @@ test("captain command recovery preserves original generation and refuses unverif
 });
 
 test("canonical list and detail are bound to the server actor", async t => {
+  const bound = session(operator);
   const fetch = mockDsh(t, bound, async (path, init) => {
     assert.equal(init.method, "GET");
     assert.equal(init.credentials, "omit");
@@ -60,6 +60,7 @@ test("canonical list and detail are bound to the server actor", async t => {
   assert.equal(fetch.mock.callCount(), 2);
 });
 test("rejects private representation and projection violations", async t => {
+  const bound = session(operator);
   const responses = [
     () => reply(page(), 200, { "Cache-Control": "private, max-age=60" }),
     () => reply(page(), 201),
@@ -74,10 +75,11 @@ test("rejects private representation and projection violations", async t => {
     () => reply(page(Array.from({ length: 21 }, (_, n) => ({ ...row, actorId: "captain-" + n })))),
   ];
   const fetch = mockDsh(t, bound, async () => responses.shift()());
-  for (let n = responses.length; n > 0; n--) await assert.rejects(read());
+  for (let n = responses.length; n > 0; n--) await assert.rejects(read(bound));
   assert.equal(fetch.mock.callCount(), 11);
 });
 test("rejects wrong detail, repeated cursor and invalid request selectors", async t => {
+  const bound = session(operator);
   const fetch = mockDsh(t, bound, async path =>
     path.includes("standing") ? reply({ ...row, actorId: "other" }) : reply(page(Array.from({ length: 20 }, (_, n) => ({ ...row, actorId: "captain-" + String(n).padStart(2, "0") })), cursor)));
   await assert.rejects(detailFixture(actor, bound, signal()));
@@ -96,6 +98,7 @@ test("canonical projection rejects malformed and foreign fields", () => {
   }
 });
 test("mutation dispatches the exact immutable command and confirms its receipt", async t => {
+  const bound = session(operator);
   const draft = { ...change };
   const fetch = mockDsh(t, bound, async (path, init) => {
     assert.equal(path, dshDevelopmentBrowserOrigin + "/v1/operators/captains/captain-1/standing");
@@ -111,6 +114,7 @@ test("mutation dispatches the exact immutable command and confirms its receipt",
   assert.equal(fetch.mock.callCount(), 1);
 });
 test("only exact refusal envelopes settle a mutation", async t => {
+  const bound = session(operator);
   const cases = [
     [400, { error: "INVALID_REQUEST" }, { status: "rejected" }],
     [401, { error: "UNAUTHORIZED" }, { status: "denied", httpStatus: 401 }],
@@ -128,22 +132,24 @@ test("only exact refusal envelopes settle a mutation", async t => {
   ];
   let current;
   const fetch = mockDsh(t, bound, async () => reply(current[1], current[0]));
-  for (const value of cases) { current = value; assert.deepEqual(await submit(), value[2]); }
+  for (const value of cases) { current = value; assert.deepEqual(await submit(bound), value[2]); }
   assert.equal(fetch.mock.callCount(), cases.length);
 });
 test("read refusals do not return data", async t => {
+  const bound = session(operator);
   let status = 401;
   const codes = { 401: "UNAUTHORIZED", 403: "FORBIDDEN", 404: "NOT_FOUND", 409: "CAPTAIN_STANDING_VERSION_CONFLICT" };
   mockDsh(t, bound, async () => reply({ error: codes[status] }, status));
   for (status of [401, 403, 404, 409]) await assert.rejects(detailFixture(actor, bound, signal()));
 });
 test("pre-abort prevents dispatch; loss of response remains unknown without retry", async t => {
+  const bound = session(operator);
   const fetch = mockDsh(t, bound, async () => { throw new Error("network lost"); });
   const controller = new AbortController();
   controller.abort();
   await assert.rejects(detailFixture(actor, bound, controller.signal));
   assert.equal(fetch.mock.callCount(), 0);
-  assert.deepEqual(await submit(), { status: "unknown" });
+  assert.deepEqual(await submit(bound), { status: "unknown" });
   assert.equal(fetch.mock.callCount(), 1);
 });
 
@@ -161,6 +167,7 @@ test("shared contract independently rejects invalid pagination and command value
 });
 
 test("browser rejects a short continuation even with a different cursor", async t => {
+  const bound = session(operator);
   mockDsh(t, bound, async () => reply(page([row], "later")));
   await assert.rejects(listFixture("PENDING", cursor, bound, signal()));
 });
@@ -174,6 +181,7 @@ test("direct profile navigation accepts only the canonical actor route", () => {
   }
 });
 test("browser refuses invalid or foreign cursor without making a request", async t => {
+  const bound = session(operator);
   const fetch = mockDsh(t, bound, async () => reply(page()));
   const foreign = Buffer.from("APPROVED\ncaptain-a").toString("base64url");
   for (const invalid of [foreign, "next", cursor + "="]) {
@@ -183,6 +191,7 @@ test("browser refuses invalid or foreign cursor without making a request", async
 });
 
 test("browser command snapshot rejects accessors before dispatch", async t => {
+  const bound = session(operator);
   let reads = 0;
   const fetch = mockDsh(t, bound, async () => reply(receipt));
   const draft = { ...change, get status() { return ++reads === 1 ? "APPROVED" : "REVOKED"; } };
@@ -212,6 +221,7 @@ test("standing snapshots reject foreign properties and return independent data",
 });
 
 test("operator binding uses canonical Identity actor IDs before dispatch", async t => {
+  const bound = session(operator);
   const invalid = ["", " a", "a ", "a\n", "a\u0000", "a\u0085b", "\ud800", "ت".repeat(65), "x".repeat(129)];
   const fetch = mockDsh(t, bound, async () =>
     reply(page()));
@@ -223,6 +233,7 @@ test("operator binding uses canonical Identity actor IDs before dispatch", async
 test("the total receipt budget rejects late bodies even before its timer fires", async t => {
   for (const scenario of ["page", "detail", "confirmed", "denial"]) {
     await t.test(scenario, async st => {
+      const bound = session(operator);
       let now = performance.now();
       const start = now;
       st.mock.method(performance, "now", () => now);
@@ -242,9 +253,9 @@ test("the total receipt budget rejects late bodies even before its timer fires",
           headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
         });
       });
-      if (scenario === "page") await assert.rejects(read());
+      if (scenario === "page") await assert.rejects(read(bound));
       else if (scenario === "detail") await assert.rejects(detailFixture(actor, bound, signal()));
-      else assert.deepEqual(await submit(), { status: "unknown" });
+      else assert.deepEqual(await submit(bound), { status: "unknown" });
       assert.equal(fetch.mock.callCount(), 1);
     });
   }

@@ -5,7 +5,6 @@ import { mockDsh, session } from "../../../tests/operator-browser-fixture.mjs";
 import { categoryCommands, verticalCommands } from "./catalog-command.ts";
 
 const actor = "operator-a";
-const bound = session(actor);
 const vertical = "food";
 const attempt = { id: "root", change: { operationId: "category-op-1", expectedVersion: 0, parentId: null, name: "تصنيف", active: true, reason: "Reviewed" } };
 function storage() {
@@ -13,6 +12,7 @@ function storage() {
   return { getItem: key => map.get(key) ?? null, setItem: (key, value) => map.set(key, value), removeItem: key => map.delete(key) };
 }
 test("recovery retains exactly one original operation per actor and vertical", () => {
+  const bound = session(actor);
   const s = storage();
   assert.deepEqual(categoryCommands(bound, vertical).retain(s, attempt), attempt);
   assert.deepEqual(categoryCommands(bound, vertical).read(s), attempt);
@@ -27,6 +27,7 @@ test("recovery retains exactly one original operation per actor and vertical", (
 });
 
 test("only a matching owner receipt confirms a category attempt", async t => {
+  const bound = session(actor);
   const receipt = { actorId: actor, operationId: attempt.change.operationId, category: { id: "root", verticalId: vertical, parentId: null, name: attempt.change.name, active: true, version: 1 }, replay: true };
   let response = () => new Response(JSON.stringify(receipt), { headers: { "content-type": "application/json", "cache-control": "no-store" } });
   let calls = 0;
@@ -53,6 +54,7 @@ test("only a matching owner receipt confirms a category attempt", async t => {
 
 
 test("vertical recovery retains the exact command independently of category scope", async t => {
+  const bound = session(actor);
   const s = storage();
   const commands = verticalCommands(bound);
   const input = {id:"food",change:{operationId:"vertical-op-1",expectedVersion:1,active:false,reason:"Reviewed"}};
@@ -78,6 +80,7 @@ test("vertical recovery retains the exact command independently of category scop
 });
 
 test("catalog recovery rejects accessor-based pending envelopes without evaluating them", async t => {
+  const bound = session(actor);
   const commands = categoryCommands(bound, vertical);
   const s = storage();
   let reads = 0;
@@ -91,6 +94,7 @@ test("catalog recovery rejects accessor-based pending envelopes without evaluati
 });
 
 test("catalog recovery never confirms an acknowledgement delivered past the monotonic request cutoff", async t => {
+  const bound = session(actor);
   const receipt = { actorId: actor, operationId: attempt.change.operationId,
     category: { id: attempt.id, verticalId: vertical, parentId: null, name: attempt.change.name, active: true, version: 1 }, replay: true };
   let now = 0;
@@ -113,6 +117,7 @@ test("catalog recovery never confirms an acknowledgement delivered past the mono
 });
 
 test("catalog recovery keeps pending command on unknown, ambiguous and interrupted owner responses", async t => {
+  const bound = session(actor);
   const commands = categoryCommands(bound, vertical);
   const s = storage();
   const captured = commands.retain(s, attempt);
@@ -148,6 +153,7 @@ test("catalog recovery keeps pending command on unknown, ambiguous and interrupt
 });
 
 test("a refusal beyond the catalog operation cutoff never settles the original command", async t => {
+  const bound = session(actor);
   let now = 0;
   t.mock.method(performance, "now", () => now);
   const commands = categoryCommands(bound, vertical), saved = storage();
@@ -161,6 +167,7 @@ test("a refusal beyond the catalog operation cutoff never settles the original c
 });
 
 test("catalog recovery admits only the shared detached JSON envelope",()=>{
+  const bound = session(actor);
   const commands=categoryCommands(bound,vertical),s=storage();
   const hidden={...attempt};Object.defineProperty(hidden,"extra",{value:true});
   for(const invalid of [hidden,Object.create(attempt),{...attempt,[Symbol("extra")]:true},new Proxy({}, {ownKeys(){throw Error("foreign descriptor failure")}})]){
@@ -171,6 +178,7 @@ test("catalog recovery admits only the shared detached JSON envelope",()=>{
 });
 
 test("both catalog resources retain a reused operation identity as unresolved, never as a version conflict", async t => {
+  const bound = session(actor);
   const category = categoryCommands(bound, vertical);
   const verticalOwner = verticalCommands(bound);
   const verticalAttempt = { id: vertical, change: { operationId: "vertical-op-1", expectedVersion: 1, active: false, reason: "Reviewed" } };
@@ -186,6 +194,7 @@ test("both catalog resources retain a reused operation identity as unresolved, n
 });
 
 test("catalog command admission refuses a corrupt initial deadline without contacting Identity or DSH", async t => {
+  const bound = session(actor);
   let invalidNext = false;
   t.mock.method(performance, "now", () => {
     if (invalidNext) { invalidNext = false; return -100; }

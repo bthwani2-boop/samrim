@@ -10,7 +10,6 @@ const privateReply = (body, init = {}) => Response.json(body, {
 });
 
 const actorId = "operator-1";
-const bound = session(actorId);
 const change = {
   operationId: "city-policy-001",
   expectedVersion: 1,
@@ -24,6 +23,7 @@ const committed = {
 };
 
 test("a lost PATCH reply keeps the command uncertain and reconciles the exact payload after a newer write", async (t) => {
+  const bound = session(actorId);
   const superseding = { ...committed, version: 3, maxPauseSeconds: 1200, changedByActor: "operator-2" };
   const fetch = mockDsh(t, bound, async (url, init) => {
     assert.equal(url, endpoint);
@@ -43,6 +43,7 @@ test("a lost PATCH reply keeps the command uncertain and reconciles the exact pa
 });
 
 test("a successful PATCH still requires a matching or newer independent owner readback", async (t) => {
+  const bound = session(actorId);
   const stale = { ...committed, version: 1 };
   const result = { replay: false, policy: committed };
   const fetch = mockDsh(t, bound, async (_url, init) =>
@@ -52,6 +53,7 @@ test("a successful PATCH still requires a matching or newer independent owner re
 });
 
 test("a PATCH result for another version, city or command cannot be reported as confirmed", async (t) => {
+  const bound = session(actorId);
   for (const conflictingPolicy of [
     { ...committed, version: 3 },
     { ...committed, cityId: "aden" },
@@ -79,6 +81,7 @@ test("operational policy refuses malformed owner evidence", () => {
 });
 
 test("operational policy never confirms a different audit identity or reason at the same version", async t => {
+  const bound = session(actorId);
   for (const [write, read] of [
     [{ ...committed, changeReason: "Different command" }, committed],
     [committed, { ...committed, changedByActor: "operator-2" }],
@@ -93,12 +96,14 @@ test("operational policy never confirms a different audit identity or reason at 
 });
 
 test("operational policy refuses invalid city and actor before network access", async t => {
+  const bound = session(actorId);
   const fetch = mockDsh(t, bound, async () => { throw new Error("unexpected traffic"); });
   for (const [city, actor] of [["../sanaa", actorId], ["https://example.invalid", actorId], ["sanaa", ""]]) assert.deepEqual(await reconcileCityPolicy(city, session(actor), change), {status:"rejected"});
   assert.equal(fetch.mock.callCount(), 0);
 });
 
 test("operational policy never confirms cacheable receipts or malformed rejection",async t=>{
+  const bound = session(actorId);
   let response=Response.json({policy:committed,replay:false});
   mockDsh(t, bound, async(_url,init)=>init.method==="PATCH"?response:Response.json(committed));
   assert.deepEqual(await reconcileCityPolicy("sanaa",bound,change),{status:"unknown"});
@@ -107,6 +112,7 @@ test("operational policy never confirms cacheable receipts or malformed rejectio
 });
 
 test("operational policy distinguishes only exact private DSH failures", async t=>{
+  const bound = session(actorId);
   let response=privateReply({code:"INVALID_OPERATIONAL_CHANGE"},{status:400});
   mockDsh(t, bound, async()=>response);
   for(const [status,code,outcome] of [[400,"INVALID_OPERATIONAL_CHANGE","rejected"],[401,"UNAUTHENTICATED","denied"],
@@ -129,12 +135,12 @@ test("operational policy distinguishes only exact private DSH failures", async t
     {status:"confirmed",current:receipt,replay:true,superseded:false});
 });
 
-const auditBound = session("operator-a");
 const page = { cityId: "sanaa", entries: [{ cityId: "sanaa", version: 4, maxPauseSeconds: 120,
   maxPreparationMinutes: 30, changedByActor: "operator-a", changeReason: "Reviewed limits",
   updatedAt: "2026-11-23T12:00:00Z" }] };
 
 test("Operator audit browser request binds city, actor and cursor to the direct DSH contract", async t => {
+  const auditBound = session("operator-a");
   const spy = mockDsh(t, auditBound, async (url, init) => {
     assert.equal(url, endpoint + "/history?limit=10&beforeVersion=5");
     assert.equal(init.method, "GET");
@@ -148,6 +154,7 @@ test("Operator audit browser request binds city, actor and cursor to the direct 
   assert.equal(spy.mock.callCount(), 1);
 });
 test("Operator audit browser rejects cross-city, denied and abandoned responses", async t => {
+  const auditBound = session("operator-a");
   const spy = mockDsh(t, auditBound, async () => privateReply({ ...page, cityId: "aden" }));
   await assert.rejects(readCityPolicyHistory("sanaa", auditBound));
   spy.mock.mockImplementation(async () => privateReply({ code: "STORE_OPERATION_FORBIDDEN" }, { status: 403 }));
@@ -159,6 +166,7 @@ test("Operator audit browser rejects cross-city, denied and abandoned responses"
 });
 
 test("operational history rejects coercible cursors and non-advancing or nonprivate replies",async t=>{
+  const auditBound = session("operator-a");
   let response=privateReply(page);
   const calls=mockDsh(t, auditBound, async()=>response);
   for(const cursor of [1,["5"],"9007199254740992","5\n","0","01","1e2","9223372036854775807"]){
@@ -172,6 +180,7 @@ test("operational history rejects coercible cursors and non-advancing or nonpriv
 });
 
 test("operational command rejects custom serialization, accessors, unsafe values and extra fields before dispatch", async t => {
+  const bound = session(actorId);
   let reads = 0;
   const fetch = mockDsh(t, bound, async (_url, init) =>
     privateReply(init.method === "PATCH" ? { policy: committed, replay: false } : committed));
@@ -187,6 +196,7 @@ test("operational command rejects custom serialization, accessors, unsafe values
 });
 
 test("an unknown operation is restored for exactly the same actor and city, and cannot be replaced or cleared by another command", async t => {
+  const bound = session(actorId);
   const { cityPolicyRecovery } = await import("./city-policy-command.ts");
   const data = new Map();
   const storage = { getItem: key => data.get(key) ?? null, setItem: (key, value) => data.set(key, value), removeItem: key => data.delete(key) };
@@ -254,6 +264,7 @@ test("pending policy recovery fails closed for malformed storage and invalid sco
 });
 
 test("operational reconciliation never confirms an abandoned or denied readback", async t => {
+  const bound = session(actorId);
   const controller = new AbortController();
   let mode = "denied";
   const fetch = mockDsh(t, bound, async (_url, init) => {

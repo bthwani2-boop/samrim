@@ -5,13 +5,13 @@ import { mockDsh, session } from "../../../tests/operator-browser-fixture.mjs";
 import { fulfillmentPolicyRecovery, readFulfillmentPolicy, reconcileFulfillmentPolicy } from "./fulfillment-policy-command.ts";
 
 const city = "sanaa", relation = "DIRECT", actor = "operator-a";
-const bound = session(actor);
 const endpoint = dshDevelopmentBrowserOrigin + "/v1/operators/cities/sanaa/fulfillment-policy/DIRECT";
 const change = { operationId: "fulfillment-test-001", expectedVersion: 0, allowedModes: ["CUSTOMER_PICKUP"], reason: "Reviewed ceiling" };
 const current = { cityId: city, relation, version: 1, allowedModes: ["CUSTOMER_PICKUP"], changedByActor: actor, reason: change.reason, updatedAt: "2026-12-01T00:00:00Z" };
 const reply = (body, status = 200) => Response.json(body, { status, headers: { "Cache-Control": "no-store" } });
 
 test("reads exact city/relation/actor and does not infer policy on denial", async t => {
+  const bound = session(actor);
   let body = { cityId: city, relation, version: 0, allowedModes: [] };
   const fetch = mockDsh(t, bound, async (url, init) => {
     assert.equal(url, endpoint);
@@ -27,6 +27,7 @@ test("reads exact city/relation/actor and does not infer policy on denial", asyn
 });
 
 test("lost acknowledgement retries same payload and verifies independent current owner state", async t => {
+  const bound = session(actor);
   let calls = 0;
   const bodies = [];
   mockDsh(t, bound, async (url, init) => {
@@ -43,6 +44,7 @@ test("lost acknowledgement retries same payload and verifies independent current
 });
 
 test("forged receipts, stale reads and malformed rejection never confirm", async t => {
+  const bound = session(actor);
   let write = reply({ policy: { ...current, changedByActor: "operator-b" }, replay: false });
   let read = current;
   mockDsh(t, bound, async (_url, init) => init.method === "PATCH" ? write : reply(read));
@@ -73,6 +75,7 @@ test("pending recovery is bound to exact scope and cannot be replaced by another
 });
 
 test("rejects accessor commands and custom iterators without sending or invoking them", async t => {
+  const bound = session(actor);
   const fetch = mockDsh(t, bound, async () => { throw new Error("unexpected transport"); });
   let invoked = 0;
   const accessor = { ...change, get reason() { invoked++; return change.reason; } };
@@ -86,6 +89,7 @@ test("rejects accessor commands and custom iterators without sending or invoking
 });
 
 test("newer independent readback confirms original command but displays newer policy", async t => {
+  const bound = session(actor);
   const newer = { ...current, version: 2, allowedModes: [], reason: "Closed", updatedAt: "2026-12-01T01:00:00Z" };
   mockDsh(t, bound, async (_url, init) =>
     init.method === "PATCH" ? reply({ policy: current, replay: true }) : reply(newer));
@@ -94,6 +98,7 @@ test("newer independent readback confirms original command but displays newer po
 });
 
 test("cancellation before reconciliation cannot confirm", async t => {
+  const bound = session(actor);
   const controller = new AbortController();
   const fetch = mockDsh(t, bound, async () => { throw new Error("unexpected transport"); });
   controller.abort();

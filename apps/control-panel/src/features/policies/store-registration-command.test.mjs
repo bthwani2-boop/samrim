@@ -8,7 +8,6 @@ import { readRegistrationHistory, readRegistrationOverview, readStoreRegistratio
 
 const endpoint = dshDevelopmentBrowserOrigin + "/v1/operators/cities/sanaa/store-registration-policy/MARKETPLACE";
 const city = "sanaa", relation = "MARKETPLACE", actor = "operator-a";
-const bound = session(actor);
 const change = { operationId: "policy-test-001", expectedVersion: 0, enabled: true,
   termsVersion: "terms-v1", termsText: "Merchant consent", reason: "Reviewed admission policy" };
 const policy = { cityId: city, relation, version: 1, enabled: true,
@@ -24,6 +23,7 @@ test("Operator policy parser refuses optimistic or cross-city data", () => {
   assert.equal(matchesOperatorStoreRegistrationChange({ ...policy, changedByActor: "other" }, change, actor), false);
 });
 test("Operator policy PATCH is confirmed only after DSH owner GET readback", async t => {
+  const bound = session(actor);
   const methods = [];
   mockDsh(t, bound, async (url, init) => {
     assert.equal(url, endpoint);
@@ -40,6 +40,7 @@ test("Operator policy PATCH is confirmed only after DSH owner GET readback", asy
   assert.deepEqual(methods, ["PATCH", "GET"]);
 });
 test("Operator policy refuses a success body for another actor without readback", async t => {
+  const bound = session(actor);
   const calls = mockDsh(t, bound, async () =>
     reply({ policy: { ...policy, changedByActor: "another-operator" }, replay: false }));
   assert.deepEqual(await reconcileRegistrationPolicy(city, relation, bound, change),
@@ -47,12 +48,14 @@ test("Operator policy refuses a success body for another actor without readback"
   assert.equal(calls.mock.callCount(), 1);
 });
 test("Operator policy preserves original operation on unknown network outcome", async t => {
+  const bound = session(actor);
   const calls = mockDsh(t, bound, async () => { throw new Error("lost owner reply"); });
   assert.deepEqual(await reconcileRegistrationPolicy(city, relation, bound, change),
     { status: "unknown" });
   assert.equal(calls.mock.callCount(), 1);
 });
 test("Operator policy distinguishes conflict, revoked permission, and bad inputs", async t => {
+  const bound = session(actor);
   let status = 409;
   mockDsh(t, bound, async () => reply({ code: ({409:"OPERATIONAL_POLICY_VERSION_CONFLICT",401:"UNAUTHENTICATED",403:"STORE_OPERATION_FORBIDDEN",400:"INVALID_STORE_REGISTRATION"})[status] ?? "DSH_OWNER_UNAVAILABLE" }, status));
   for (const [next, expected] of [[409, "conflict"], [401, "denied"], [403, "denied"], [400, "rejected"], [503, "unknown"]]) {
@@ -62,11 +65,13 @@ test("Operator policy distinguishes conflict, revoked permission, and bad inputs
   }
 });
 test("Operator policy GET requires current owner payload rather than local saved UI state", async t => {
+  const bound = session(actor);
   mockDsh(t, bound, async () => reply({ ...policy, relation: "DIRECT" }));
   await assert.rejects(readStoreRegistrationPolicy(city, relation, bound),
     /OWNER_RESPONSE_INVALID|owner response invalid/);
 });
 test("A stale DSH readback after confirmed PATCH remains uncertain", async t => {
+  const bound = session(actor);
   let writes = 0;
   mockDsh(t, bound, async (_url, init) => {
     if (init.method === "PATCH") {
@@ -105,6 +110,7 @@ test("initial registration policy command survives reload, scoped to its operato
 
 
 test("registration rejects invalid city relation and actor before dispatch", async t=>{
+  const bound = session(actor);
   const fetch=mockDsh(t,bound,()=>assert.fail("invalid scope dispatched"));
   for(const [city,relation,who] of [["../sanaa","MARKETPLACE",bound],["sanaa","OTHER",bound],["sanaa","DIRECT",session("")]]){
     await assert.rejects(readStoreRegistrationPolicy(city,relation,who),/scope/);
@@ -114,6 +120,7 @@ test("registration rejects invalid city relation and actor before dispatch", asy
 });
 
 test("registration history rejects integer overflow without contacting DSH", async t => {
+  const bound = session(actor);
   const { readRegistrationHistory } = await import("./store-registration-command.ts");
   const fetch = mockDsh(t, bound, async () => reply({ entries: [] }));
   await assert.rejects(readRegistrationHistory(city, relation, bound, "9223372036854775808"), /scope/);
@@ -121,6 +128,7 @@ test("registration history rejects integer overflow without contacting DSH", asy
 });
 
 test("registration mutation cannot confirm a noncanonical write envelope", async t => {
+  const bound = session(actor);
   const fetch = mockDsh(t, bound, async (_url, init) =>
     reply(init.method === "PATCH" ? { policy, replay: false, extra: "unexpected" } : policy));
   assert.deepEqual(await reconcileRegistrationPolicy(city, relation, bound, change), { status: "unknown" });
@@ -128,6 +136,7 @@ test("registration mutation cannot confirm a noncanonical write envelope", async
 });
 
 test("registration command refuses oversized or non-JSON successful response", async t => {
+  const bound = session(actor);
   const fetch = mockDsh(t, bound, async () =>
     new Response(JSON.stringify(policy) + " ".repeat(65536), { headers: { "Cache-Control": "no-store", "Content-Type": "application/json" } }));
   await assert.rejects(readStoreRegistrationPolicy(city, relation, bound), /OPERATION_RESULT_UNKNOWN|OWNER_RESPONSE_INVALID|OWNER_NETWORK_UNAVAILABLE|AbortError|aborted|response invalid/);
@@ -137,6 +146,7 @@ test("registration command refuses oversized or non-JSON successful response", a
 
 
 test("scope admission validates real actor and city values without coercion", async t => {
+  const bound = session(actor);
   const fetch = mockDsh(t, bound, async () => reply(policy));
   for (const invalid of [123, "", " actor", "x".repeat(129), "actor\nname", "\ud800"]) {
     await assert.rejects(readStoreRegistrationPolicy(city, relation, session(invalid)), /scope/);
@@ -149,6 +159,7 @@ test("scope admission validates real actor and city values without coercion", as
 });
 
 test("response admission cancels rejected body and handles an unavailable reader", async t => {
+  const bound = session(actor);
   let canceled = 0;
   const stream = new ReadableStream({ cancel() { canceled++; throw new Error("cancel failed"); } });
   let response = new Response(stream, { headers: { "Cache-Control": "no-store", "Content-Type": "application/json", "Content-Length": "65537" } });
@@ -169,6 +180,7 @@ test("response admission cancels rejected body and handles an unavailable reader
 });
 
 test("audit accepts exclusive int64 cursor and rejects malformed page", async t => {
+  const bound = session(actor);
   const { readRegistrationHistory } = await import("./store-registration-command.ts");
   const entries = [{ version: 1, enabled: true, termsVersion: "terms-v1", changedByActor: actor, changeReason: "Reviewed", updatedAt: policy.updatedAt }];
   let body = { cityId: city, relation, entries };
@@ -200,6 +212,7 @@ test("recovery refuses invalid or mismatched pending data and retains the origin
 });
 
 test("mutation cannot confirm unexpected response status or malformed envelope", async t => {
+  const bound = session(actor);
   let response = reply({ policy, replay: true }, 201);
   mockDsh(t, bound, async () => response);
   assert.deepEqual(await reconcileRegistrationPolicy(city, relation, bound, change), { status: "unknown" });
@@ -210,6 +223,7 @@ test("mutation cannot confirm unexpected response status or malformed envelope",
 });
 
 test("browser confirms the same Go-normalized policy receipt as the owner SDK", async t => {
+  const bound = session(actor);
   const requested = { ...change, termsText: "\u0085\uFEFFterms\u0085", reason: "\u0085Reviewed\u0085" };
   const committed = { ...policy, termsText: "\uFEFFterms", changeReason: "Reviewed" };
   assert.equal(matchesOperatorStoreRegistrationChange(committed, requested, actor), true);
@@ -226,6 +240,7 @@ test("browser confirms the same Go-normalized policy receipt as the owner SDK", 
 });
 
 test("registration refuses cached success or unproven definitive refusal",async t=>{
+  const bound = session(actor);
   let response=Response.json(policy);
   mockDsh(t, bound, async()=>response);
   await assert.rejects(readStoreRegistrationPolicy(city,relation,bound),/OPERATION_RESULT_UNKNOWN|OWNER_RESPONSE_INVALID|OWNER_NETWORK_UNAVAILABLE|AbortError|aborted|response invalid/);
@@ -235,11 +250,13 @@ test("registration refuses cached success or unproven definitive refusal",async 
   assert.deepEqual(await reconcileRegistrationPolicy(city,relation,bound,change),{status:"unknown"});
 });
 test("registration receipt cannot confirm a command with a different immutable audit timestamp",async t=>{
+  const bound = session(actor);
   mockDsh(t, bound, async(_url,init)=>Response.json(init.method==="PATCH"?{policy,replay:true}:{...policy,updatedAt:"2026-11-19T00:00:00Z"},{headers:{"Cache-Control":"no-store"}}));
   assert.deepEqual(await reconcileRegistrationPolicy(city,relation,bound,change),{status:"unknown"});
 });
 
 test("one policy transport rejects malformed scope, nonprivate and oversized failures",async t=>{
+  const bound = session(actor);
   const {policyLifetime}=await import("./policy-reconciliation.ts");
   let response=reply(policy);
   const calls=mockDsh(t, bound, async()=>response);
@@ -259,6 +276,7 @@ test("one policy transport rejects malformed scope, nonprivate and oversized fai
   }
 });
 test("policy transport cancels a stalled body and refuses late or pre-abandoned responses",async t=>{
+  const bound = session(actor);
   const {policyLifetime}=await import("./policy-reconciliation.ts");
   const pre=new AbortController();pre.abort();
   let cancelled=0;
@@ -287,6 +305,7 @@ test("policy transport cancels a stalled body and refuses late or pre-abandoned 
   assert.equal(cancelled,2);assert.equal(body.locked,false);
 });
 test("registration reconciles immutable submitted snapshot even when caller mutates during fetch",async t=>{
+  const bound = session(actor);
   const input={...change};
   mockDsh(t, bound, async(_url,init)=>{
     if(init.method==="PATCH"){
@@ -301,6 +320,7 @@ test("registration reconciles immutable submitted snapshot even when caller muta
 });
 
 test("the shared policy deadline bounds even a fetch that ignores abort",async t=>{
+  const bound = session(actor);
   const {policyLifetime}=await import("./policy-reconciliation.ts");
   t.mock.timers.enable({apis:["setTimeout"]});
   let signal;
@@ -314,6 +334,7 @@ test("the shared policy deadline bounds even a fetch that ignores abort",async t
 });
 
 test("policy overview reports independent DSH relation reads and no implicit admission", async t => {
+  const bound = session(actor);
   const seen = [];
   mockDsh(t, bound, async (url, init) => {
     seen.push(url);
@@ -342,6 +363,7 @@ test("policy overview reports independent DSH relation reads and no implicit adm
 });
 
 test("policy overview never labels an owner-read failure as closed registration", async t => {
+  const bound = session(actor);
   const fetch = mockDsh(t, bound, async url => url.endsWith("/DIRECT")
     ? reply({ cityId: "sanaa", relation: "DIRECT", version: 0, enabled: false })
     : reply({ code: "IDENTITY_OWNER_UNAVAILABLE" }, 503));
@@ -354,6 +376,7 @@ test("policy overview never labels an owner-read failure as closed registration"
 });
 
 test("Operator policy audit pages bind the request to current city and relation", async t => {
+  const bound = session(actor);
   const entries = [
     { version: 2, enabled: false, termsVersion: "merchant-terms-v1",
       changedByActor: "operator-1", changeReason: "Closed new onboarding",
@@ -375,6 +398,7 @@ test("Operator policy audit pages bind the request to current city and relation"
 });
 
 test("Operator policy audit reader refuses bad cursors, mismatched pages and denied access", async t => {
+  const bound = session(actor);
   const endpoint = dshDevelopmentBrowserOrigin + "/v1/operators/cities/sanaa/store-registration-policy/DIRECT";
   const fetch = mockDsh(t, bound, async url => {
     assert.equal(url, `${endpoint}/history?limit=10&beforeVersion=2`);
@@ -397,6 +421,7 @@ test("Operator policy audit reader refuses bad cursors, mismatched pages and den
 });
 
 test("browser and storage reject accessor and hidden commands before execution", async t => {
+  const bound = session(actor);
   const { registrationPolicyRecovery }=await import("./store-registration-command.ts");
   let evaluated=0;
   const getter={...change};
@@ -437,6 +462,7 @@ test("recovery persists and clears only the captured command despite synchronous
 });
 
 test("policy owner admits only unambiguous private response documents", async t => {
+  const bound = session(actor);
   const {policyLifetime} = await import("./policy-reconciliation.ts");
   const cases = [
     ['{"code":"OPERATIONAL_POLICY_VERSION_CONFLICT"}', 409, {}, true],
@@ -476,6 +502,7 @@ test("registration recovery normalizes invalid record admission through the shar
 });
 
 test("registration routes refuse a corrupt initial elapsed clock without any owner request", async t => {
+  const bound = session(actor);
   t.mock.method(performance, "now", () => NaN);
   const owner = mockDsh(t, bound, async () => assert.fail("owner request after expired deadline"));
   await assert.rejects(readStoreRegistrationPolicy(city, relation, bound), /POLICY_OPERATION_EXPIRED/);
@@ -485,6 +512,7 @@ test("registration routes refuse a corrupt initial elapsed clock without any own
 });
 
 test("registration does not confirm a write plus readback exceeding the original elapsed budget", async t => {
+  const bound = session(actor);
   let now = 100;
   t.mock.method(performance, "now", () => now);
   const owner = mockDsh(t, bound, async (_url, init) => {
