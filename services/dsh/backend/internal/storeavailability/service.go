@@ -170,11 +170,11 @@ func (s *Service) authorize(ctx context.Context, credential availabilityCredenti
 	if errors.Is(err, ErrIdentityUnavailable) {
 		return VerifiedActor{}, "", ErrIdentityUnavailable
 	}
+	if errors.Is(err, ErrForbidden) {
+		return VerifiedActor{}, "", ErrForbidden
+	}
 	if err != nil || !identityaccess.ValidActorID(actor.Subject) {
 		return VerifiedActor{}, "", ErrUnauthorized
-	}
-	if credential.operation != "" && actor.Role != MerchantRole {
-		return VerifiedActor{}, "", ErrForbidden
 	}
 	switch actor.Role {
 	case MerchantRole:
@@ -186,14 +186,18 @@ func (s *Service) authorize(ctx context.Context, credential availabilityCredenti
 		}
 		return actor, "MERCHANT_STORE_GRANT", nil
 	case OperatorRole:
-		if err = s.identity.RequireOperatorPermission(ctx, token, actor.Subject, "operations"); err != nil {
-			if errors.Is(err, ErrIdentityUnavailable) {
-				return VerifiedActor{}, "", ErrIdentityUnavailable
+		// Identity resolves a sealed availability purpose against current Operations
+		// permission. A native bearer instead needs the explicit permission read.
+		if credential.operation == "" {
+			if err = s.identity.RequireOperatorPermission(ctx, token, actor.Subject, "operations"); err != nil {
+				if errors.Is(err, ErrIdentityUnavailable) {
+					return VerifiedActor{}, "", ErrIdentityUnavailable
+				}
+				if errors.Is(err, ErrUnauthorized) {
+					return VerifiedActor{}, "", ErrUnauthorized
+				}
+				return VerifiedActor{}, "", ErrForbidden
 			}
-			if errors.Is(err, ErrUnauthorized) {
-				return VerifiedActor{}, "", ErrUnauthorized
-			}
-			return VerifiedActor{}, "", ErrForbidden
 		}
 		return actor, "OPERATOR_OPERATIONS", nil
 	default:

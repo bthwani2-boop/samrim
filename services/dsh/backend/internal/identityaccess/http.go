@@ -289,8 +289,10 @@ func (identity *IdentitySessionHTTP) ResolveBrowserOwnerGrant(ctx context.Contex
 		customer = true
 	case "getOperatorStoreFinancialStanding", "listCompanyEmployees", "registerCompanyEmployee", "getCompanyEmployee", "changeCompanyEmployeeProfile", "listCompanyEmployeeProfileChanges", "getCompanyEmployeeRegistrationAudit", "listOperatorCaptainStandings", "getOperatorCaptainStanding", "changeCaptainStandingByAuthorizedOperator":
 		operator = true
-	case "listCurrentMerchantStores", "getMerchantStoreProfile", "changeMerchantStoreProfile", "getStoreOperationalAvailability", "updateStoreOperationalAvailability", "getMerchantStoreRegistrationOptions", "registerMerchantStore", "getMerchantStoreRegistrationReceipt", "listCurrentMerchantStoreCatalog", "createCurrentMerchantCatalogDraft", "listCurrentMerchantSharedVariants", "attachCurrentMerchantSharedVariant", "updateCurrentMerchantCatalogDraft", "readCurrentMerchantCatalogDraftHistory", "readCurrentMerchantInventorySummary", "readMerchantCatalogImport", "startMerchantCatalogImport", "advanceMerchantCatalogImport", "listMerchantEmployees", "registerMerchantEmployee", "getMerchantEmployee", "changeMerchantEmployeeProfile", "listMerchantEmployeeProfileChanges", "getMerchantEmployeeRegistrationAudit":
+	case "listCurrentMerchantStores", "getMerchantStoreProfile", "changeMerchantStoreProfile", "getMerchantStoreRegistrationOptions", "registerMerchantStore", "getMerchantStoreRegistrationReceipt", "listCurrentMerchantStoreCatalog", "createCurrentMerchantCatalogDraft", "listCurrentMerchantSharedVariants", "attachCurrentMerchantSharedVariant", "updateCurrentMerchantCatalogDraft", "readCurrentMerchantCatalogDraftHistory", "readCurrentMerchantInventorySummary", "readMerchantCatalogImport", "startMerchantCatalogImport", "advanceMerchantCatalogImport", "listMerchantEmployees", "registerMerchantEmployee", "getMerchantEmployee", "changeMerchantEmployeeProfile", "listMerchantEmployeeProfileChanges", "getMerchantEmployeeRegistrationAudit":
 		merchant = true
+	case "getStoreOperationalAvailability", "updateStoreOperationalAvailability":
+		merchant, operator = true, true
 	case "getCurrentCaptainStanding":
 		captain = true
 	case "listCurrentActorNotifications", "markCurrentActorNotificationRead":

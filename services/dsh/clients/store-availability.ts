@@ -184,8 +184,9 @@ export async function updateStoreOperationalAvailability(
   return result;
 }
 
-export function createBrowserMerchantAvailability(identityOrigin: string, origin: string, session: BrowserIdentitySession) {
-  const execute = createBrowserDshAccess(identityOrigin, origin, session, "merchant");
+export function createBrowserStoreAvailability(identityOrigin: string, origin: string, session: BrowserIdentitySession) {
+  if (session.role !== "merchant" && session.role !== "operator") throw new DshPublicError(401, "UNAUTHENTICATED");
+  const execute = createBrowserDshAccess(identityOrigin, origin, session, session.role);
   return {
     read(storeId: string, signal: AbortSignal) {
       assertStoreId(storeId);

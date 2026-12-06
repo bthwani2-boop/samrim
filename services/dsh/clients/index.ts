@@ -75,4 +75,4 @@ export { parseRegistrationAttempt, sameRegistrationGeneration } from "./registra
 export type {
   StoreOperationalAvailability, StoreOperationalChange, StoreOperationalResult, StoreWeeklyWindow,
 } from "./store-availability.ts";
-export { confirmStoreOperationalResult, createBrowserMerchantAvailability, getStoreOperationalAvailability, parseStoreOperationalAvailability, prepareStoreOperationalChange, updateStoreOperationalAvailability, validStoreOperationalChange } from "./store-availability.ts";
+export { confirmStoreOperationalResult, createBrowserStoreAvailability, getStoreOperationalAvailability, parseStoreOperationalAvailability, prepareStoreOperationalChange, updateStoreOperationalAvailability, validStoreOperationalChange } from "./store-availability.ts";

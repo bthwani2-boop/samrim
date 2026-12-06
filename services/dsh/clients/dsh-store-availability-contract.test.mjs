@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import YAML from "yaml";
 import {
-  DshPublicError, getStoreOperationalAvailability, updateStoreOperationalAvailability,
+  createBrowserStoreAvailability, DshPublicError, getStoreOperationalAvailability, updateStoreOperationalAvailability,
 } from "./index.ts";
 
 const base = "http://127.0.0.1:3202";
@@ -412,4 +412,42 @@ test("operational version and preparation domains agree with owner contracts", a
   for(const invalid of [{...committed,version:max+1},{...committed,preparationMinutes:1441}]){
     await withFetch(async()=>ownerJson(invalid),()=>rejectsAs(()=>getStoreOperationalAvailability(base,storeId,bearer),"OWNER_RESPONSE_INVALID"));
   }
+});
+
+for (const role of ["merchant", "operator"]) test(role+" availability uses exact owner grants and rejects replaced-family receipts", async t => {
+  const old=Object.getOwnPropertyDescriptor(globalThis,"location");
+  Object.defineProperty(globalThis,"location",{configurable:true,value:{origin:role==="operator"?"http://localhost:13000":"http://merchant.bthwani.localhost:8082"}});
+  t.after(()=>old?Object.defineProperty(globalThis,"location",old):Reflect.deleteProperty(globalThis,"location"));
+  const identity="http://identity.bthwani.localhost:3211",dsh="http://dsh.bthwani.localhost:3212";
+  const familyId="12345678-1234-4234-8234-123456789abc";
+  const session={actorId:role+"-a",role,familyId,sessionExpiresAt:new Date(Date.now()+60000).toISOString()};
+  const sdk=createBrowserStoreAvailability(identity,dsh,session);
+  const grant=Buffer.alloc(68,7).toString("base64url"),signal=()=>new AbortController().signal;
+  const projection={...availability,actingActorId:session.actorId};
+  const result={availability:{...projection,version:2},replay:false};
+  let current=familyId,operation="getStoreOperationalAvailability",mode="ok",calls=0;
+  t.mock.method(globalThis,"fetch",async(url,init)=>{
+    if(url===identity+"/v1/browser/sessions/current")return ownerJson({enabled:true,renewalRequired:false,session:{actorId:session.actorId,role,sessionExpiresAt:session.sessionExpiresAt},familyId:current});
+    if(url===identity+"/v1/browser/sessions/owner-grant"){
+      assert.equal(init.headers["X-Bthwani-Owner-Operation"],operation);
+      assert.equal(init.headers["X-Session-Context"],role+":"+session.actorId+":"+familyId);
+      if(mode==="deny")return Response.json({error:"FORBIDDEN"},{status:403,headers:{"Cache-Control":"no-store"}});
+      return ownerJson({grant,expiresAt:new Date(Date.now()+15000).toISOString()});
+    }
+    assert.equal(url,dsh+"/v1/stores/"+storeId+"/availability");
+    assert.equal(init.credentials,"omit");assert.equal(init.headers.Authorization,"Bearer "+grant);calls++;
+    if(operation==="getStoreOperationalAvailability"){assert.equal(init.method,"GET");return ownerJson(projection);}
+    assert.equal(init.method,"PATCH");assert.deepEqual(JSON.parse(init.body),change);
+    if(mode==="lost")throw Error("lost acknowledgement");
+    if(mode==="replace")current="12345678-1234-4234-8234-123456789abd";
+    return ownerJson(result);
+  });
+  assert.deepEqual((await sdk.read(storeId,signal())).value,projection);
+  operation="updateStoreOperationalAvailability";
+  assert.deepEqual((await sdk.save(storeId,change,signal())).value,result);
+  mode="deny";await assert.rejects(sdk.save(storeId,change,signal()));assert.equal(calls,2);
+  mode="lost";await rejectsAs(()=>sdk.save(storeId,change,signal()),"OPERATION_RESULT_UNKNOWN");
+  mode="replace";await rejectsAs(()=>sdk.save(storeId,change,signal()),"OPERATION_RESULT_UNKNOWN");
+  assert.equal(calls,4);
+  await assert.rejects(sdk.save(storeId,change,signal()));assert.equal(calls,4);
 });

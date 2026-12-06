@@ -298,9 +298,12 @@ export function browserOwnerRequest(origin: string, path: string, grant: string,
     (method === "GET" && change === undefined && (url.pathname === dshOperations.getMerchantStoreRegistrationOptions.path ||
       /^\/v1\/store-registration-receipts\/[A-Za-z0-9._-]{8,128}$/.test(url.pathname))) ||
     (method === "POST" && url.pathname === dshOperations.registerMerchantStore.path && change !== undefined) ||
-    (/^\/v1\/stores\/[a-z0-9-]+\/(?:profile|availability)$/.test(url.pathname) &&
+    (/^\/v1\/stores\/[a-z0-9-]+\/profile$/.test(url.pathname) &&
       ((method === "GET" && change === undefined) || (method === "PATCH" && change !== undefined)))
   );
+  const availability = (here === "http://localhost:13000" || /^http:\/\/merchant\.bthwani\.localhost:/.test(here ?? "")) &&
+    /^\/v1\/stores\/[a-z0-9-]+\/availability$/.test(url.pathname) && url.search === "" &&
+    ((method === "GET" && change === undefined) || (method === "PATCH" && change !== undefined));
   const catalogQuery = (keys: readonly string[]) => {
     const seen = new Set<string>();
     for (const [key, value] of url.searchParams) {
@@ -369,7 +372,7 @@ export function browserOwnerRequest(origin: string, path: string, grant: string,
   const financeStanding = here === "http://localhost:13000" && method === "GET" &&
     isPublicId(store) && url.pathname === dshOperations.getOperatorStoreFinancialStanding.path.replace("{storeID}", store) &&
     url.search === "" && change === undefined;
-  if (url.origin !== origin || (!cart && !customerCommerce && !standing && !merchant && !merchantCatalog && !employees && !inbox && !acknowledgement && !orderRead && !financeStanding && !captainReview) ||
+  if (url.origin !== origin || (!cart && !customerCommerce && !standing && !merchant && !availability && !merchantCatalog && !employees && !inbox && !acknowledgement && !orderRead && !financeStanding && !captainReview) ||
       !/^[A-Za-z0-9_-]{90}[AEIMQUYcgkosw048]$/.test(grant)) {
     throw new DshPublicError(0, "DSH_ENDPOINT_UNSAFE");
   }

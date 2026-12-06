@@ -1,4 +1,4 @@
-import { createBrowserEmployees, createBrowserMerchantAvailability, createBrowserMerchantCatalog, createBrowserMerchantCatalogImport, createBrowserMerchantRegistration, createBrowserMerchantStoreProfile, DshPublicError, isIsolatedDshOrigin, isPublicId, readBrowserMerchantDSHStanding } from "@bthwani/dsh";
+import { createBrowserEmployees, createBrowserMerchantCatalog, createBrowserMerchantCatalogImport, createBrowserMerchantRegistration, createBrowserMerchantStoreProfile, createBrowserStoreAvailability, DshPublicError, isIsolatedDshOrigin, isPublicId, readBrowserMerchantDSHStanding } from "@bthwani/dsh";
 import { createBrowserIdentitySession, IdentityClientError, isIdentityActorId } from "@bthwani/identity";
 import { createBrowserMerchantAgreement, WltReadError } from "@bthwani/wlt";
 import { verifyMerchantPublicLink } from "../stores/merchant-public-link-proof.ts";
@@ -51,7 +51,7 @@ export function directMerchantAvailability(actorId: string, session?: MerchantSe
     throw new DshPublicError(401, "UNAUTHENTICATED");
   }
   const { identity, dsh } = directMerchantOrigins();
-  return createBrowserMerchantAvailability(identity, dsh, { ...session, familyId: session.familyId });
+  return createBrowserStoreAvailability(identity, dsh, { ...session, familyId: session.familyId });
 }
 
 export function directMerchantRegistration(actorId: string, session?: MerchantSession) {

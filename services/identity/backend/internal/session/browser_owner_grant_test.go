@@ -69,8 +69,8 @@ func TestOwnerGrantSealing(t *testing.T) {
 		{"listCurrentMerchantStores", []string{"merchant"}},
 		{"getMerchantStoreProfile", []string{"merchant"}},
 		{"changeMerchantStoreProfile", []string{"merchant"}},
-		{"getStoreOperationalAvailability", []string{"merchant"}},
-		{"updateStoreOperationalAvailability", []string{"merchant"}},
+		{"getStoreOperationalAvailability", []string{"merchant", "operator"}},
+		{"updateStoreOperationalAvailability", []string{"merchant", "operator"}},
 		{"getMerchantStoreRegistrationOptions", []string{"merchant"}},
 		{"registerMerchantStore", []string{"merchant"}},
 		{"listCurrentMerchantStoreCatalog", []string{"merchant"}},
@@ -232,7 +232,7 @@ func TestOperatorOwnerGrantPermissionBinding(t *testing.T) {
 			t.Fatal("wrong finance permission", op)
 		}
 	}
-	for _, op := range []string{"listOperatorCaptainStandings", "getOperatorCaptainStanding", "changeCaptainStandingByAuthorizedOperator"} {
+	for _, op := range []string{"listOperatorCaptainStandings", "getOperatorCaptainStanding", "changeCaptainStandingByAuthorizedOperator", "getStoreOperationalAvailability", "updateStoreOperationalAvailability"} {
 		if grantOperation(t, op).permission != "operations" {
 			t.Fatal("wrong Captain review permission", op)
 		}

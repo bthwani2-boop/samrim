@@ -46,7 +46,7 @@ func ownerOperationFrom(headers http.Header) (ownerGrantOperation, bool) {
 		destination, roles = "wlt", []string{"customer"}
 	case "getCurrentCaptainPersonalFundingBalance", "listCurrentCaptainPersonalFundingTransactions":
 		destination, roles = "wlt", []string{"captain"}
-	case "listCurrentMerchantStores", "getMerchantStoreProfile", "changeMerchantStoreProfile", "getStoreOperationalAvailability", "updateStoreOperationalAvailability", "getMerchantStoreRegistrationOptions", "registerMerchantStore", "getMerchantStoreRegistrationReceipt", "listCurrentMerchantStoreCatalog", "createCurrentMerchantCatalogDraft", "listCurrentMerchantSharedVariants", "attachCurrentMerchantSharedVariant", "updateCurrentMerchantCatalogDraft", "readCurrentMerchantCatalogDraftHistory", "readCurrentMerchantInventorySummary", "readMerchantCatalogImport", "startMerchantCatalogImport", "advanceMerchantCatalogImport", "listMerchantEmployees", "registerMerchantEmployee", "getMerchantEmployee", "changeMerchantEmployeeProfile", "listMerchantEmployeeProfileChanges", "getMerchantEmployeeRegistrationAudit":
+	case "listCurrentMerchantStores", "getMerchantStoreProfile", "changeMerchantStoreProfile", "getMerchantStoreRegistrationOptions", "registerMerchantStore", "getMerchantStoreRegistrationReceipt", "listCurrentMerchantStoreCatalog", "createCurrentMerchantCatalogDraft", "listCurrentMerchantSharedVariants", "attachCurrentMerchantSharedVariant", "updateCurrentMerchantCatalogDraft", "readCurrentMerchantCatalogDraftHistory", "readCurrentMerchantInventorySummary", "readMerchantCatalogImport", "startMerchantCatalogImport", "advanceMerchantCatalogImport", "listMerchantEmployees", "registerMerchantEmployee", "getMerchantEmployee", "changeMerchantEmployeeProfile", "listMerchantEmployeeProfileChanges", "getMerchantEmployeeRegistrationAudit":
 		roles = []string{"merchant"}
 	case "getOwnedMerchantCommercialAgreementReview", "recordIsolatedMerchantAgreementDecision":
 		destination, roles = "wlt", []string{"merchant"}
@@ -58,6 +58,8 @@ func ownerOperationFrom(headers http.Header) (ownerGrantOperation, bool) {
 		roles, permission = []string{"operator"}, "hr"
 	case "listOperatorCaptainStandings", "getOperatorCaptainStanding", "changeCaptainStandingByAuthorizedOperator":
 		roles, permission = []string{"operator"}, "operations"
+	case "getStoreOperationalAvailability", "updateStoreOperationalAvailability":
+		roles, permission = []string{"merchant", "operator"}, "operations"
 	case "getCurrentCaptainStanding":
 		roles = []string{"captain"}
 	case "listCurrentActorNotifications", "markCurrentActorNotificationRead":

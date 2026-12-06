@@ -68,7 +68,7 @@ paths:
     get:
       operationId: getStoreOperationalAvailability
       summary: Read the canonical Store's private operational hours and pause state
-      description: Requires a current Identity session and DSH Store ownership or an active Identity operations permission. Browser access requires an exact Merchant operation grant and current Store authorization. This is private; it is not a Customer checkout quote.
+      description: Requires a current Identity session and DSH Store ownership or an active Identity operations permission. Browser access requires an exact Merchant operation grant and current Store authorization or an exact Operator grant with current Operations permission. This is private; it is not a Customer checkout quote.
       security:
         - OpaqueSession: []
         - BrowserOwnerGrant: []
@@ -86,6 +86,8 @@ paths:
           content:
             application/json:
               schema: { $ref: '../dsh.openapi.yaml#/components/schemas/OperationalAvailability' }
+        '400':
+          $ref: '../dsh.openapi.yaml#/components/responses/StoreInvalidChange'
         '401':
           $ref: '../dsh.openapi.yaml#/components/responses/StoreUnauthorized'
         '403':
@@ -97,7 +99,7 @@ paths:
     patch:
       operationId: updateStoreOperationalAvailability
       summary: Update current Store operational hours and pause with versioned idempotency
-      description: Full replacement of the Store schedule, preparation and optional pause. weekly is required (send [] to close intentionally); omitted or null weekly/preparation is rejected to prevent accidental schedule/ETA resets. Requires live Identity/DSH authorization; browser access requires an exact Merchant operation grant; DSH enforces city-owned timezone and versioned Operator policy in the transaction. New pauses must represent an exact PostgreSQL microsecond instant; insignificant trailing fractional zeros are allowed. Exact historical operation replay remains available before applying new-write temporal policy. New receipts and independent GET use the stored schedule ordered by weekday and opening minute; historical receipts retain their original stored result. Request order remains part of the immutable operation identity. No derived orderability write.
+      description: Full replacement of the Store schedule, preparation and optional pause. weekly is required (send [] to close intentionally); omitted or null weekly/preparation is rejected to prevent accidental schedule/ETA resets. Requires live Identity/DSH authorization; browser access requires an exact Merchant operation grant with Store authority or an exact Operator operation grant with current Operations permission; DSH enforces city-owned timezone and versioned Operator policy in the transaction. New pauses must represent an exact PostgreSQL microsecond instant; insignificant trailing fractional zeros are allowed. Exact historical operation replay remains available before applying new-write temporal policy. New receipts and independent GET use the stored schedule ordered by weekday and opening minute; historical receipts retain their original stored result. Request order remains part of the immutable operation identity. No derived orderability write.
       security:
         - OpaqueSession: []
         - BrowserOwnerGrant: []

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/browseraccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/testfixture"
 )
 
@@ -397,7 +398,13 @@ type availabilityBrowserIdentity struct {
 
 func (i *availabilityBrowserIdentity) ResolveBrowserOwnerGrant(_ context.Context, token, operation string) (VerifiedActor, error) {
 	i.calls++
-	if token != strings.Repeat("A", 91) || operation != i.operation || i.calls == i.revokeAt {
+	if token != strings.Repeat("A", 91) || operation != i.operation {
+		return VerifiedActor{}, ErrUnauthorized
+	}
+	if i.calls == i.revokeAt {
+		if i.actor.Role == OperatorRole {
+			return VerifiedActor{}, ErrForbidden
+		}
 		return VerifiedActor{}, ErrUnauthorized
 	}
 	return i.actor, nil
@@ -420,7 +427,13 @@ func TestAvailabilityBrowserGrantAdmissionAndSettlement(t *testing.T) {
 		{"revoked before write", "PATCH", "updateStoreOperationalAvailability", origin, body, strings.Repeat("A", 91), MerchantRole, 2, 401, 2, 0, false},
 		{"revoked after write", "PATCH", "updateStoreOperationalAvailability", origin, body, strings.Repeat("A", 91), MerchantRole, 3, 503, 3, 1, false},
 		{"foreign store", "PATCH", "updateStoreOperationalAvailability", origin, body, strings.Repeat("A", 91), MerchantRole, 0, 403, 1, 0, true},
-		{"operator cannot use merchant grant", "GET", "getStoreOperationalAvailability", origin, "", strings.Repeat("A", 91), OperatorRole, 0, 403, 1, 0, false},
+		{"operator read", "GET", "getStoreOperationalAvailability", "http://localhost:13000", "", strings.Repeat("A", 91), OperatorRole, 0, 200, 2, 0, false},
+		{"operator write", "PATCH", "updateStoreOperationalAvailability", "http://localhost:13000", body, strings.Repeat("A", 91), OperatorRole, 0, 200, 3, 1, false},
+		{"operator permission withdrawn", "GET", "getStoreOperationalAvailability", "http://localhost:13000", "", strings.Repeat("A", 91), OperatorRole, 1, 403, 1, 0, false},
+		{"operator permission withdrawn during read", "GET", "getStoreOperationalAvailability", "http://localhost:13000", "", strings.Repeat("A", 91), OperatorRole, 2, 403, 2, 0, false},
+		{"operator permission withdrawn before write", "PATCH", "updateStoreOperationalAvailability", "http://localhost:13000", body, strings.Repeat("A", 91), OperatorRole, 2, 403, 2, 0, false},
+		{"operator permission withdrawn after write", "PATCH", "updateStoreOperationalAvailability", "http://localhost:13000", body, strings.Repeat("A", 91), OperatorRole, 3, 503, 3, 1, false},
+		{"foreign role", "GET", "getStoreOperationalAvailability", origin, "", strings.Repeat("A", 91), identityaccess.CustomerRole, 0, 403, 1, 0, false},
 		{"foreign origin", "GET", "getStoreOperationalAvailability", "http://foreign.invalid", "", strings.Repeat("A", 91), MerchantRole, 0, 403, 0, 0, false},
 		{"native bearer in browser", "GET", "getStoreOperationalAvailability", origin, "", testfixture.Bearer("native"), MerchantRole, 0, 403, 0, 0, false},
 		{"GET with body", "GET", "getStoreOperationalAvailability", origin, body, strings.Repeat("A", 91), MerchantRole, 0, 400, 0, 0, false},
@@ -437,7 +450,7 @@ func TestAvailabilityBrowserGrantAdmissionAndSettlement(t *testing.T) {
 				req.Header.Set("Content-Type", "application/json")
 			}
 			rec := httptest.NewRecorder()
-			browseraccess.Private(handler, map[string]bool{origin: true}).ServeHTTP(rec, req)
+			browseraccess.Private(handler, map[string]bool{origin: true, "http://localhost:13000": true}).ServeHTTP(rec, req)
 			if rec.Code != tc.want || identity.calls != tc.calls || count != tc.writes {
 				t.Fatalf("status=%d calls=%d writes=%d body=%s", rec.Code, identity.calls, count, rec.Body.String())
 			}
