@@ -4,7 +4,7 @@ import { dshOperations } from "./generated/dsh-operations.ts";
  * Contract-bound DSH public discovery reads. No Store, price or financial writers.
  * Public wire format: paths/stores.yaml and paths/offers.yaml in the DSH OpenAPI owner.
  */
-import { anonymousOwnerEndpoint, configuredOrigin } from "./owner-endpoint.ts";
+import { configuredOrigin, endpoint } from "./owner-endpoint.ts";
 import { DshPublicError } from "./owner-error.ts";
 import { consumeOwnerResponse, fetchOwnerHeaders, readBoundedOwnerJSON } from "./owner-response.ts";
 import { isDshOpaqueCursor, isPublicId, trimOwnerWhitespace } from "./wire-values.ts";
@@ -283,7 +283,7 @@ function searchParameter(url: URL, options: SearchPaging): void {
 export async function listPublicCities(baseUrl: string, options: Paging = {}): Promise<PublicPage<string>> {
   const request = { ...options };
   validatePublicPaging(request);
-  const url = anonymousOwnerEndpoint(baseUrl, dshOperations.listPublicCities.path);
+  const url = endpoint(baseUrl, dshOperations.listPublicCities.path, "anonymous-owner");
   pageParameters(url, request);
   return readPage(await ownerRead(url, "page", request.signal), request, isPublicId, id => id);
 }
@@ -294,7 +294,7 @@ export async function listPublicVerticals(
   const request = { ...options };
   validateCityId(cityId);
   validatePublicPaging(request);
-  const url = anonymousOwnerEndpoint(baseUrl, dshOperations.listPublicVerticals.path);
+  const url = endpoint(baseUrl, dshOperations.listPublicVerticals.path, "anonymous-owner");
   url.searchParams.set("city_id", cityId);
   pageParameters(url, request);
   return readPage(await ownerRead(url, "page", request.signal), request, isVertical, item => item.id);
@@ -310,7 +310,7 @@ export async function listPublicStores(
   if (request.verticalId !== undefined && !isPublicId(request.verticalId)) {
     throw new DshPublicError(400, "INVALID_VERTICAL");
   }
-  const url = anonymousOwnerEndpoint(baseUrl, dshOperations.listPublicStores.path);
+  const url = endpoint(baseUrl, dshOperations.listPublicStores.path, "anonymous-owner");
   url.searchParams.set("city_id", cityId);
   searchParameter(url, request);
   if (request.verticalId !== undefined) url.searchParams.set("vertical_id", request.verticalId);
@@ -329,7 +329,7 @@ export async function listMarketplaceOffers(
   if (request.verticalId !== undefined && !isPublicId(request.verticalId)) {
     throw new DshPublicError(400, "INVALID_VERTICAL");
   }
-  const url = anonymousOwnerEndpoint(baseUrl, dshOperations.listMarketplaceOffers.path);
+  const url = endpoint(baseUrl, dshOperations.listMarketplaceOffers.path, "anonymous-owner");
   url.searchParams.set("city_id", cityId);
   searchParameter(url, request);
   if (request.verticalId !== undefined) url.searchParams.set("vertical_id", request.verticalId);
@@ -343,7 +343,7 @@ export async function getPublicStore(
 ): Promise<PublicStoreDetail> {
   validateStoreId(storeId);
   const includeProfile = options.includeProfile === true;
-  const url = anonymousOwnerEndpoint(baseUrl, dshOperations.getPublicStore.path.replace("{id}", encodeURIComponent(storeId)));
+  const url = endpoint(baseUrl, dshOperations.getPublicStore.path.replace("{id}", encodeURIComponent(storeId)), "anonymous-owner");
   if (includeProfile) url.searchParams.set("profile", "1");
   const value = await ownerRead(url, "detail", signal);
   if (!isStoreDetail(value, includeProfile) || value.id !== storeId) throw invalidReceipt();
@@ -356,7 +356,7 @@ export async function getPublicOffer(
   validateStoreId(storeId);
   if (!isPublicId(offerId)) throw new DshPublicError(400, "INVALID_REQUEST");
   const path = dshOperations.getPublicOffer.path.replace("{id}", storeId).replace("{offerId}", offerId);
-  const value = await ownerRead(anonymousOwnerEndpoint(baseUrl, path), "offer", signal);
+  const value = await ownerRead(endpoint(baseUrl, path, "anonymous-owner"), "offer", signal);
   if (!isOffer(value) || value.storeId !== storeId || value.id !== offerId) throw invalidReceipt();
   return value;
 }
@@ -368,7 +368,7 @@ export async function listPublicOffers(
   validateStoreId(storeId);
   validatePublicPaging(request);
   validatePublicSearch(request.query);
-  const url = anonymousOwnerEndpoint(baseUrl, dshOperations.listPublicOffers.path.replace("{id}", encodeURIComponent(storeId)));
+  const url = endpoint(baseUrl, dshOperations.listPublicOffers.path.replace("{id}", encodeURIComponent(storeId)), "anonymous-owner");
   searchParameter(url, request);
   pageParameters(url, request);
   return readPage(await ownerRead(url, "page", request.signal), request, isOffer, item => item.id,
@@ -389,7 +389,7 @@ export async function estimatePublicOffer(
     throw new DshPublicError(400, "INVALID_REQUEST");
   }
   const path = dshOperations.estimatePublicOffer.path.replace("{id}", storeId).replace("{offerId}", offerId);
-  const url = anonymousOwnerEndpoint(baseUrl, path);
+  const url = endpoint(baseUrl, path, "anonymous-owner");
   url.searchParams.set("quantity", String(quantity));
   const v = captureJsonRecord(await ownerRead(url, "estimate", signal), ["storeId", "offerId", "variantId", "quantity", "unitYer", "subtotalYer"]);
   if (!v ||

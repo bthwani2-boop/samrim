@@ -85,8 +85,3 @@ export function endpoint(baseUrl: string, path: string, audience: "owner" | "ano
   root.search = search;
   return root;
 }
-
-/** Anonymous operations may address the named browser owner without permitting native bearer transport to that host. */
-export function anonymousOwnerEndpoint(baseUrl: string, path: string): URL {
-  return endpoint(baseUrl, path, "anonymous-owner");
-}

@@ -368,6 +368,11 @@ test("named DSH browser destination admits anonymous owner operations without ad
   for(selected of rows) assert.deepEqual(await selected[2](),selected[0]==="/v1/captain-interest"?undefined:selected[1]);
   assert.equal(fetch.mock.callCount(),rows.length);
   denied(() => endpoint(origin,"/v1/stores/store-a/availability"));
+  for (const root of [origin, "https://dsh.example", "http://127.0.0.1:3212"]) {
+    for (const path of ["/v1/stores/store-a/availability", "/v1/operators/captains", "/v1/captain-interest/private", "/v1/public/../private"]) {
+      denied(() => endpoint(root, path, "anonymous-owner"));
+    }
+  }
   assert.equal(isIsolatedDshOrigin(origin,"local"),false);
   assert.equal(publicStorefrontUrl("store-a",origin),null);
   await assert.rejects(privateOwnerRequest(origin,"/v1/stores/store-a/availability",Buffer.alloc(32,7).toString("base64url"),"GET"),{code:"DSH_ENDPOINT_UNSAFE"});

@@ -2,7 +2,7 @@ import { captureJsonArray, captureJsonRecord, exactJsonKeys } from "@bthwani/htt
 import type { BrowserIdentitySession } from "@bthwani/identity";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { isDateTime } from "./owner-datetime.ts";
-import { anonymousOwnerEndpoint } from "./owner-endpoint.ts";
+import { endpoint } from "./owner-endpoint.ts";
 import { DshPublicError } from "./owner-error.ts";
 import { consumeOwnerResponse, fetchOwnerHeaders, readBoundedOwnerJSON } from "./owner-response.ts";
 import { createBrowserDshAccess, privateOwnerRequest } from "./private-owner-request.ts";
@@ -107,7 +107,7 @@ export async function submitCaptainInterest(
   const body = commandBody(input);
   if (body === null) throw new DshPublicError(400, "INVALID_REQUEST");
   if (signal?.aborted) throw new DshPublicError(0, "OPERATION_RESULT_UNKNOWN");
-  const url = anonymousOwnerEndpoint(baseUrl, dshOperations.submitPublicCaptainInterest.path);
+  const url = endpoint(baseUrl, dshOperations.submitPublicCaptainInterest.path, "anonymous-owner");
   let response: Response;
   try {
     response = await fetchOwnerHeaders(url.toString(), {
