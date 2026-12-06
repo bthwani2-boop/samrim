@@ -1,7 +1,7 @@
 import { type CustomerAddress, type CustomerAddressChange, type CustomerAddressResult, DshPublicError, isCustomerAddressId, matchesCustomerAddressChange, normalizeCustomerAddressChange } from "@bthwani/dsh";
 import { parseJSONDocument } from "@bthwani/http-json";
 import { isIdentityActorId } from "@bthwani/identity";
-import { type MutationRecoveryPort, recoveryHash, runMutationRecovery } from "../mutation-recovery/recovery-core.ts";
+import { type MutationRecoveryPort, recoveryHash, runMutationRecovery, withRecoveryJournal } from "../mutation-recovery/recovery-core.ts";
 import { definitiveAddressRejection } from "./address-session.ts";
 
 type Attempt = Readonly<{ id: string; expectedVersion: number; nonce: string; fingerprint: string }>;
@@ -54,23 +54,11 @@ export function createAddressRecovery(port: MutationRecoveryPort, owner: Owner) 
     return runMutationRecovery<AddressRecovery>(caller, async ({ signal, check, admit, dispatch }) => {
       const key = await keyFor(actor);
       check();
-      return port.lock(key, signal, async () => {
-        check();
-        const raw = await port.read(key);
+      return withRecoveryJournal(port, key, signal, check, async journal => {
+        const raw = journal.original;
         const previous = parseAttempt(raw);
-        check();
 
-        async function clear(original: string) {
-          check();
-          if (await port.read(key) !== original) throw Error("ADDRESS_RECOVERY_CHANGED");
-          check();
-          await port.remove(key);
-          check();
-          if (await port.read(key) !== null) throw Error("ADDRESS_RECOVERY_NOT_CLEARED");
-          check();
-        }
-
-        async function reconcile(attempt: Attempt, original: string): Promise<AddressRecovery> {
+        async function reconcile(attempt: Attempt): Promise<AddressRecovery> {
           const result = await owner.read(actor, attempt.id, signal, familyId);
           admit(result);
           if (result.kind === "found" && (result.address.id !== attempt.id || result.address.version < attempt.expectedVersion)) {
@@ -88,13 +76,13 @@ export function createAddressRecovery(port: MutationRecoveryPort, owner: Owner) 
           const confirmed = address.version === attempt.expectedVersion + 1 && actual !== undefined &&
             await fingerprint(actor, attempt.id, attempt.nonce, actual) === attempt.fingerprint;
           admit(result);
-          await clear(original);
+          await journal.replace(null);
           admit(result);
           return { kind: confirmed ? "confirmed" : "conflict", address, expiresAt: result.expiresAt };
         }
 
         if (previous && raw !== null) {
-          const outcome = await reconcile(previous, raw);
+          const outcome = await reconcile(previous);
           if (outcome.kind !== "retry" || !submitted || !change) return outcome;
           if (id !== previous.id || change.expectedVersion !== previous.expectedVersion ||
             await fingerprint(actor, previous.id, previous.nonce, change) !== previous.fingerprint) return { kind: "mismatch" };
@@ -109,7 +97,7 @@ export function createAddressRecovery(port: MutationRecoveryPort, owner: Owner) 
             // rejected. Preserve the marker until owner readback resolves it.
             return { kind: "unknown" };
           }
-          const readback = await reconcile(previous, raw);
+          const readback = await reconcile(previous);
           return readback.kind === "retry" ? { kind: "unknown" } : readback;
         }
         if (!submitted || !change || id === undefined) return { kind: "no-attempt" };
@@ -118,10 +106,7 @@ export function createAddressRecovery(port: MutationRecoveryPort, owner: Owner) 
           fingerprint: await fingerprint(actor, id, nonce, change) };
         const original = JSON.stringify(attempt);
         parseAttempt(original);
-        check();
-        await port.write(key, original);
-        check();
-        if (await port.read(key) !== original) return { kind: "unavailable" };
+        await journal.replace(original);
         dispatch();
         try {
           const receipt = await owner.write(actor, id, change, signal, familyId);
@@ -132,12 +117,12 @@ export function createAddressRecovery(port: MutationRecoveryPort, owner: Owner) 
           if (definitiveAddressRejection(cause, "save") && cause instanceof DshPublicError) {
             // No preceding unknown generation: the admitted owner rejection
             // is sufficient to discard this uncommitted first command.
-            await clear(original);
+            await journal.replace(null);
             return { kind: "rejected", status: cause.status };
           }
           return { kind: "unknown" };
         }
-        const readback = await reconcile(attempt, original);
+        const readback = await reconcile(attempt);
         return readback.kind === "retry" ? { kind: "unknown" } : readback;
       });
     });

@@ -1,7 +1,7 @@
 import { type CustomerCartChange, DshCartError, isDefinitiveCustomerCartRejection, isPublicId, prepareCustomerCartChange } from "@bthwani/dsh";
 import { parseJSONDocument } from "@bthwani/http-json";
 import { isIdentityActorId } from "@bthwani/identity";
-import { type MutationRecoveryPort, recoveryHash } from "../mutation-recovery/recovery-core.ts";
+import { type MutationRecoveryPort, recoveryHash, withRecoveryJournal } from "../mutation-recovery/recovery-core.ts";
 
 const unavailable = () => new DshCartError(503, "OWNER_UNAVAILABLE");
 const pendingConflict = () => new DshCartError(409, "CART_PENDING_RECONCILIATION");
@@ -28,47 +28,28 @@ export function createCartRecovery(port: MutationRecoveryPort) {
     exchange: (pending: CustomerCartChange | undefined) => Promise<T>) {
     const key = await keyFor(actor, store);
     signal.throwIfAborted();
-    return port.lock(key, signal, async () => {
-      signal.throwIfAborted();
-      const pending = readAttempt(await port.read(key));
-      signal.throwIfAborted();
+    return withRecoveryJournal(port, key, signal, () => signal.throwIfAborted(), async journal => {
+      const pending = readAttempt(journal.original);
       const value = await exchange(pending);
       signal.throwIfAborted();
       return value;
-    });
+    }, unavailable);
   }
 
   async function send<T>(actor: string, store: string, change: CustomerCartChange, signal: AbortSignal,
     exchange: (change: CustomerCartChange, dispatch: () => void) => Promise<T>): Promise<T> {
     const key = await keyFor(actor, store);
     signal.throwIfAborted();
-    return port.lock(key, signal, async () => {
-      signal.throwIfAborted();
-      const original = await port.read(key);
+    return withRecoveryJournal(port, key, signal, () => signal.throwIfAborted(), async journal => {
+      const original = journal.original;
       const retained = readAttempt(original);
-      signal.throwIfAborted();
       let admitted: CustomerCartChange;
       try { admitted = prepareCustomerCartChange(change); }
       catch (error) { if (retained) throw pendingConflict(); throw error; }
       const raw = JSON.stringify(admitted);
       if (retained && raw !== original) throw pendingConflict();
 
-      async function clear() {
-        signal.throwIfAborted();
-        if (await port.read(key) !== raw) throw unavailable();
-        signal.throwIfAborted();
-        await port.remove(key);
-        signal.throwIfAborted();
-        if (await port.read(key) !== null) throw unavailable();
-        signal.throwIfAborted();
-      }
-
-      if (!retained) {
-        // An uncertain storage write is not permission to dispatch.
-        await port.write(key, raw);
-        signal.throwIfAborted();
-        if (await port.read(key) !== raw) throw unavailable();
-      }
+      if (!retained) await journal.replace(raw);
 
       let dispatched = false;
       let active = true;
@@ -80,7 +61,7 @@ export function createCartRecovery(port: MutationRecoveryPort) {
         });
         signal.throwIfAborted();
         if (!dispatched) throw unavailable();
-        await clear();
+        await journal.replace(null);
         return result;
       } catch (error) {
         // A first command refused before dispatch can be retired. A retained
@@ -88,10 +69,10 @@ export function createCartRecovery(port: MutationRecoveryPort) {
         // rejection or receipt resolves it. A rejection does not claim that
         // an earlier uncertain dispatch never committed.
         if (!signal.aborted && ((!retained && !dispatched) ||
-          (dispatched && isDefinitiveCustomerCartRejection(error)))) await clear();
+          (dispatched && isDefinitiveCustomerCartRejection(error)))) await journal.replace(null);
         throw error;
       } finally { active = false; }
-    });
+    }, unavailable);
   }
   return { read, send };
 }

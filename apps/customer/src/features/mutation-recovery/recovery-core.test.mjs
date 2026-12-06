@@ -1,0 +1,101 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { runMutationRecovery, withRecoveryJournal } from "./recovery-core.ts";
+
+function fixture() {
+  let value = null, tail = Promise.resolve();
+  const writes = [];
+  const port = {
+    read: async () => value,
+    write: async (_key, next) => { writes.push(next); value = next; },
+    remove: async () => { writes.push(null); value = null; },
+    lock: (_key, signal, action) => {
+      const result = tail.then(() => { signal.throwIfAborted(); return action(); });
+      tail = result.then(() => undefined, () => undefined);
+      return result;
+    },
+  };
+  return { port, writes, read: () => value, replace: next => { value = next; } };
+}
+const live = () => new AbortController().signal;
+const journal = (port, signal, action) => withRecoveryJournal(port, "scope", signal, () => signal.throwIfAborted(), action);
+
+test("one locked journal verifies creation, replacement and removal against the same generation", async () => {
+  const f = fixture();
+  await journal(f.port, live(), async j => {
+    assert.equal(j.original, null);
+    await j.replace("pending");
+    await j.replace("settled");
+    await j.replace(null);
+  });
+  assert.deepEqual(f.writes, ["pending", "settled", null]);
+  assert.equal(f.read(), null);
+});
+
+test("an unexpected generation cannot be overwritten or cleared; a failed visit cannot retry", async () => {
+  const f = fixture();
+  f.replace("original");
+  await journal(f.port, live(), async j => {
+    assert.equal(j.original, "original");
+    f.replace("successor");
+    await assert.rejects(j.replace(null), /STORAGE_UNVERIFIED/);
+    f.replace("original");
+    await assert.rejects(j.replace("new"), /STORAGE_UNVERIFIED/);
+  });
+  assert.deepEqual(f.writes, []);
+  assert.equal(f.read(), "original");
+});
+
+test("lost storage acknowledgement never admits a second transition in the same visit", async () => {
+  const f = fixture();
+  const write = f.port.write;
+  f.port.write = async (...args) => { await write(...args); throw Error("lost result"); };
+  await journal(f.port, live(), async j => {
+    await assert.rejects(j.replace("pending"), /lost result/);
+    await assert.rejects(j.replace("different"), /STORAGE_UNVERIFIED/);
+  });
+  assert.deepEqual(f.writes, ["pending"]);
+  assert.equal(f.read(), "pending");
+  await journal(f.port, live(), async j => assert.equal(j.original, "pending"));
+});
+
+test("silent storage write and removal are rejected by readback", async () => {
+  const f = fixture();
+  f.port.write = async () => {};
+  await assert.rejects(journal(f.port, live(), j => j.replace("pending")), /STORAGE_UNVERIFIED/);
+  f.replace("pending");
+  f.port.remove = async () => {};
+  await assert.rejects(journal(f.port, live(), j => j.replace(null)), /STORAGE_UNVERIFIED/);
+  assert.equal(f.read(), "pending");
+});
+
+test("abort withdraws caller but keeps the actual lock until storage settles", async () => {
+  const f = fixture();
+  let release, started;
+  const pending = new Promise(resolve => { release = resolve; });
+  const entered = new Promise(resolve => { started = resolve; });
+  const write = f.port.write;
+  f.port.write = async (...args) => { started(); await pending; await write(...args); };
+  const caller = new AbortController();
+  const first = runMutationRecovery(caller.signal, ({ signal, check }) =>
+    withRecoveryJournal(f.port, "scope", signal, check, async j => {
+      await j.replace("pending");
+      assert.fail("retired attempt reached dispatch");
+    }));
+  await entered;
+  caller.abort();
+  assert.deepEqual(await first, { kind: "unavailable" });
+  const successor = journal(f.port, live(), async j => j.original);
+  assert.equal(await Promise.race([successor, new Promise(resolve => setImmediate(() => resolve("locked")))]), "locked");
+  release();
+  assert.equal(await successor, "pending");
+});
+
+test("a retired journal cannot mutate its successor", async () => {
+  const f = fixture();
+  let old;
+  await journal(f.port, live(), async j => { old = j; await j.replace("original"); });
+  await journal(f.port, live(), j => j.replace("successor"));
+  await assert.rejects(old.replace(null), /STORAGE_UNVERIFIED/);
+  assert.equal(f.read(), "successor");
+});

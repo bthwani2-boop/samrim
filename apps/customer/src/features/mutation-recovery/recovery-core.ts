@@ -13,6 +13,56 @@ export async function recoveryHash(port: MutationRecoveryPort, value: string) {
   return digest;
 }
 
+type RecoveryJournal = Readonly<{
+  original: string | null;
+  replace: (next: string | null) => Promise<void>;
+}>;
+
+/** One storage protocol for all recovery namespaces. Only the native lock
+ * owns exclusion; a local record never proves a business outcome. A failed
+ * transition poisons this visit, even if the storage effect is unknown.
+ */
+export async function withRecoveryJournal<T>(
+  port: MutationRecoveryPort, key: string, signal: AbortSignal, check: () => void,
+  action: (journal: RecoveryJournal) => Promise<T>,
+  invalid: () => Error = () => new Error("MUTATION_RECOVERY_STORAGE_UNVERIFIED"),
+): Promise<T> {
+  check();
+  return port.lock(key, signal, async () => {
+    check();
+    let current = await port.read(key);
+    check();
+    let active = true;
+    let transitioning = false;
+    const journal: RecoveryJournal = Object.freeze({
+      original: current,
+      async replace(next: string | null) {
+        check();
+        if (!active || transitioning) throw invalid();
+        transitioning = true;
+        try {
+          if (await port.read(key) !== current) throw invalid();
+          check();
+          if (next === null) await port.remove(key);
+          else await port.write(key, next);
+          check();
+          if (await port.read(key) !== next) throw invalid();
+          check();
+          current = next;
+        } catch (error) {
+          active = false;
+          throw error;
+        } finally { transitioning = false; }
+      },
+    });
+    try {
+      const result = await action(journal);
+      check();
+      return result;
+    } finally { active = false; }
+  });
+}
+
 type Interrupted = { kind: "unknown" | "unavailable" };
 type Lifetime = { signal: AbortSignal; check: () => void; admit: (result: { kind: string; expiresAt?: number }) => void; dispatch: () => void };
 // One bounded recovery may include multiple owner exchanges. A single outer budget

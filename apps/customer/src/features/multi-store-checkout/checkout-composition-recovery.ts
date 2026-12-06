@@ -1,6 +1,6 @@
 import { type CheckoutCompositionChild, captureCheckoutCompositionChildren, parseCustomerCheckoutComposition, parseRegistrationAttempt } from "@bthwani/dsh";
 import { isIdentityActorId } from "@bthwani/identity";
-import { type MutationRecoveryPort, recoveryHash, runMutationRecovery } from "../mutation-recovery/recovery-core.ts";
+import { type MutationRecoveryPort, recoveryHash, runMutationRecovery, withRecoveryJournal } from "../mutation-recovery/recovery-core.ts";
 import type { CompositionResult } from "./checkout-composition-core.ts";
 
 type Owner = (actor: string, operation: string, selection: readonly CheckoutCompositionChild[] | undefined, signal: AbortSignal, familyId?: string) => Promise<CompositionResult>;
@@ -16,14 +16,6 @@ export function createCheckoutCompositionRecovery(port: MutationRecoveryPort, ow
     return attempt.fingerprint === await fingerprint(attempt.operationId, receipt.children);
   }
 
-  async function markSettled(key: string, attempt: Attempt) {
-    try {
-      await port.write(key, JSON.stringify({ ...attempt, settled: true }));
-    } catch {
-      // The original ID remains recoverable even if the local marker cannot be written.
-    }
-  }
-
   return async function recover(actor: string, selection: readonly CheckoutCompositionChild[] | undefined, caller: AbortSignal, familyId?: string): Promise<CompositionRecovery> {
     if (!isIdentityActorId(actor) || caller.aborted) return { kind: "unavailable" };
     const children = captureCheckoutCompositionChildren(selection);
@@ -31,10 +23,12 @@ export function createCheckoutCompositionRecovery(port: MutationRecoveryPort, ow
     return runMutationRecovery<CompositionRecovery>(caller, async ({ signal, check, admit, dispatch }) => {
       const key = `bthwani.customer.multi-store-checkout.v1.${await recoveryHash(port, actor)}`;
       check();
-      return port.lock(key, signal, async () => {
-        check();
-        const saved = parseRegistrationAttempt(await port.read(key));
-        check();
+      return withRecoveryJournal(port, key, signal, check, async journal => {
+        const saved = parseRegistrationAttempt(journal.original);
+        async function markSettled(attempt: Attempt) {
+          try { await journal.replace(JSON.stringify({ ...attempt, settled: true })); }
+          catch { check(); /* A verified receipt survives local settlement failure, but no new write is admitted. */ }
+        }
         if (!saved && !children) return { kind: "no-attempt" };
         const same = saved && children && saved.fingerprint === await fingerprint(saved.operationId, children);
         check();
@@ -47,7 +41,7 @@ export function createCheckoutCompositionRecovery(port: MutationRecoveryPort, ow
           if (result.kind === "recorded") {
             if (!await matches(actor, saved, result)) return { kind: "unavailable" };
             admit(result);
-            if (!saved.settled) await markSettled(key, saved);
+            if (!saved.settled) await markSettled(saved);
             admit(result);
             if (!children || same) return result;
             // Only a matching, current owner receipt permits a replacement.
@@ -62,10 +56,7 @@ export function createCheckoutCompositionRecovery(port: MutationRecoveryPort, ow
         const pending = { fingerprint: await fingerprint(operationId, children), operationId };
         const raw = JSON.stringify(pending);
         parseRegistrationAttempt(raw);
-        check();
-        await port.write(key, raw);
-        check();
-        if (await port.read(key) !== raw) return { kind: "unavailable" };
+        await journal.replace(raw);
         dispatch();
         const result = await owner(actor, operationId, children, signal, familyId);
         admit(result);
@@ -74,7 +65,7 @@ export function createCheckoutCompositionRecovery(port: MutationRecoveryPort, ow
         if (result.kind === "recorded") {
           if (!await matches(actor, pending, result)) return { kind: "unknown" };
           admit(result);
-          await markSettled(key, pending);
+          await markSettled(pending);
         }
         admit(result);
         return result;

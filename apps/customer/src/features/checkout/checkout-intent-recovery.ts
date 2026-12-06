@@ -1,6 +1,6 @@
 import { type CustomerCheckoutReviewInput, captureCustomerCheckoutReviewInput, isPublicId, parseCustomerCheckoutIntentReceipt, parseRegistrationAttempt } from "@bthwani/dsh";
 import { isIdentityActorId } from "@bthwani/identity";
-import { type MutationRecoveryPort, recoveryHash, runMutationRecovery } from "../mutation-recovery/recovery-core.ts";
+import { type MutationRecoveryPort, recoveryHash, runMutationRecovery, withRecoveryJournal } from "../mutation-recovery/recovery-core.ts";
 import type { CheckoutIntentState } from "./checkout-intent-transport-core.ts";
 
 type Owner = {
@@ -21,10 +21,8 @@ export function createCheckoutIntentRecovery(port: MutationRecoveryPort, owner: 
     return runMutationRecovery<CheckoutRecoveryState>(caller, async ({ signal, check, admit, dispatch }) => {
       const key = `bthwani.customer.checkout-attempt.v1.${await recoveryHash(port, JSON.stringify([actor, store]))}`;
       check();
-      return port.lock(key, signal, async () => {
-        check();
-        const previous = parseRegistrationAttempt(await port.read(key));
-        check();
+      return withRecoveryJournal(port, key, signal, check, async journal => {
+        const previous = parseRegistrationAttempt(journal.original);
         // No terminal abandonment/confirmation command exists yet. Never
         // replace a previous generation, even if a GET currently finds nothing.
         if (previous?.settled) return { kind: "unavailable" };
@@ -52,11 +50,7 @@ export function createCheckoutIntentRecovery(port: MutationRecoveryPort, owner: 
         } else {
           const raw = JSON.stringify({ fingerprint, operationId });
           parseRegistrationAttempt(raw);
-          check();
-          await port.write(key, raw);
-          check();
-          // A storage failure or competing generation cannot admit a write.
-          if (await port.read(key) !== raw) return { kind: "unavailable" };
+          await journal.replace(raw);
         }
         dispatch();
         const result = await owner.recordCheckoutIntent(actor, store, operationId, submitted, signal, familyId);
