@@ -169,10 +169,8 @@ func TestAllContainerGrantOperationsUsePrivateTLSWithoutFallback(t *testing.T) {
 				var standing string
 				var status int
 				switch op.role {
-				case "merchant":
-					actor, standing, status = reader.merchantAgreement(t.Context(), grant, op.operation)
-				case "operator":
-					actor, standing, status = reader.financeAgreement(t.Context(), grant, agreementOperation(op.operation))
+				case "merchant", "operator":
+					actor, standing, status = reader.agreementPrincipal(t.Context(), grant, agreementOperation(op.operation))
 				default:
 					actor, status = reader.readOperation(t.Context(), grant, op.role, op.operation)
 				}
@@ -339,5 +337,99 @@ func TestBrowserHealthChecksGrantResolverOnlyWhenConfigured(t *testing.T) {
 				t.Fatalf("health status=%d resolver=%d owner=%d", rec.Code, resolverCalls.Load(), healthCalls.Load())
 			}
 		})
+	}
+}
+
+func TestAgreementPrincipalOperationAndReceiptAdmission(t *testing.T) {
+	native := "Bearer " + base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{4}, 32))
+	grant := "Bearer " + base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{7}, 68))
+	delegated := base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{8}, 68))
+	for _, op := range []agreementOperation{merchantReview, merchantDecision, financeReview, financeProposal, financeDecision} {
+		stage, _ := op.stage()
+		role := "merchant"
+		if stage == financeStage {
+			role = "operator"
+		}
+		for _, mode := range []string{"native", "grant", "foreign-role", "same-grant", "missing-standing", "expired", "wrong-permission", "invalid-operation-native", "invalid-operation-grant"} {
+			t.Run(string(op)+"/"+mode, func(t *testing.T) {
+				var calls atomic.Int32
+				peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					calls.Add(1)
+					w.Header().Set("Cache-Control", "no-store")
+					w.Header().Set("Content-Type", "application/json")
+					actorRole := role
+					if mode == "foreign-role" {
+						actorRole = "captain"
+					}
+					expiry := time.Now().Add(time.Minute)
+					if mode == "expired" {
+						expiry = time.Now().Add(-time.Minute)
+					}
+					if r.URL.Path == financePermissionPath && mode == "native" && role == "operator" {
+						fmt.Fprint(w, `{"actorId":"actor-a","permission":"finance"}`)
+						return
+					}
+					if r.URL.Path == sessionPath && mode == "native" {
+						fmt.Fprintf(w, `{"actorId":"actor-a","role":%q,"sessionExpiresAt":%q}`, actorRole, expiry.UTC().Format(time.RFC3339Nano))
+						return
+					}
+					if r.URL.Path != "/v1/internal/browser/owner-session" || r.Header.Get("X-Bthwani-Owner-Operation") != string(op) {
+						t.Error("unexpected owner dispatch")
+						w.WriteHeader(500)
+						return
+					}
+					extra := ""
+					if mode != "missing-standing" {
+						value := delegated
+						if mode == "same-grant" {
+							value = strings.TrimPrefix(grant, "Bearer ")
+						}
+						extra += fmt.Sprintf(",\"standingGrant\":%q", value)
+					}
+					if mode == "wrong-permission" {
+						extra += `,"permission":"hr"`
+					} else if role == "operator" {
+						extra += `,"permission":"finance"`
+					}
+					fmt.Fprintf(w, `{"actorId":"actor-a","role":%q,"sessionExpiresAt":%q%s}`, actorRole, expiry.UTC().Format(time.RFC3339Nano), extra)
+				}))
+				defer peer.Close()
+				reader, err := newIdentityReader(peer.URL, false)
+				if err != nil {
+					t.Fatal(err)
+				}
+				auth, operation := grant, op
+				want, wantCalls := http.StatusServiceUnavailable, int32(1)
+				switch mode {
+				case "native":
+					auth, want = native, http.StatusOK
+					if stage == financeStage {
+						wantCalls = 3
+					}
+				case "grant":
+					want = http.StatusOK
+				case "invalid-operation-native":
+					auth = native
+					fallthrough
+				case "invalid-operation-grant":
+					operation, want, wantCalls = agreementOperation("uncontracted"), http.StatusUnauthorized, 0
+				}
+				actor, standing, status := reader.agreementPrincipal(t.Context(), auth, operation)
+				if status != want || calls.Load() != wantCalls {
+					t.Fatalf("status=%d calls=%d want=%d/%d", status, calls.Load(), want, wantCalls)
+				}
+				if status == http.StatusOK {
+					expected := auth
+					if mode == "grant" {
+						expected = "Bearer " + delegated
+					}
+					if actor.ActorID != "actor-a" || actor.Role != role || standing != expected {
+						t.Fatal("incorrect admitted owner scope")
+					}
+				} else if actor != (principal{}) || standing != "" {
+					t.Fatal("denied operation exposed authority")
+				}
+			})
+		}
 	}
 }

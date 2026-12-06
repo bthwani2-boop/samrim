@@ -272,59 +272,61 @@ func (identity identityReader) operationRead(role, operation string) func(contex
 	}
 }
 
-// The same Identity access digest authorizes WLT and a narrower DSH read.
-// The DSH grant has no ability to invoke a WLT operation.
-func (identity identityReader) merchantAgreement(ctx context.Context, auth, operation string) (principal, string, int) {
-	if !validOwnerGrant(auth) {
-		actor, status := identity.readRole(ctx, auth, "merchant")
-		return actor, auth, status
-	}
-	if operation != "getOwnedMerchantCommercialAgreementReview" && operation != "recordIsolatedMerchantAgreementDecision" {
+// Resolve exactly one admitted agreement operation. Native and browser
+// credentials share the operation boundary, but the two Identity receipt
+// schemas remain distinct: Merchant must not carry Finance permission.
+func (identity identityReader) agreementPrincipal(ctx context.Context, auth string, operation agreementOperation) (principal, string, int) {
+	stage, valid := operation.stage()
+	if !valid {
 		return principal{}, "", http.StatusUnauthorized
 	}
-	var receipt struct {
+	role := "merchant"
+	if stage == financeStage {
+		role = "operator"
+	}
+	if !validOwnerGrant(auth) {
+		var actor principal
+		var status int
+		if stage == financeStage {
+			actor, status = identity.finance(ctx, auth)
+		} else {
+			actor, status = identity.readRole(ctx, auth, role)
+		}
+		if status != http.StatusOK {
+			return principal{}, "", status
+		}
+		return actor, auth, http.StatusOK
+	}
+	type standingPrincipal struct {
 		principal
 		StandingGrant string `json:"standingGrant"`
 	}
-	status, err := identity.readGrant(ctx, auth, operation, &receipt, identitySessionDocument)
+	var receipt standingPrincipal
+	var status int
+	var err error
+	if stage == financeStage {
+		var finance struct {
+			standingPrincipal
+			Permission string `json:"permission"`
+		}
+		status, err = identity.readGrant(ctx, auth, string(operation), &finance, identityFinanceDocument)
+		if err == nil && status == http.StatusOK && finance.Permission != "finance" {
+			return principal{}, "", http.StatusServiceUnavailable
+		}
+		receipt = finance.standingPrincipal
+	} else {
+		status, err = identity.readGrant(ctx, auth, string(operation), &receipt, identitySessionDocument)
+	}
 	if err != nil {
 		return principal{}, "", http.StatusServiceUnavailable
 	}
 	if status != http.StatusOK {
 		return principal{}, "", status
 	}
-	if !validActorID(receipt.ActorID) || receipt.Role != "merchant" || !receipt.Expires.After(time.Now()) ||
-		!validOwnerGrant("Bearer "+receipt.StandingGrant) || "Bearer "+receipt.StandingGrant == auth {
+	standingAuth := "Bearer " + receipt.StandingGrant
+	if !validActorID(receipt.ActorID) || receipt.Role != role || !receipt.Expires.After(time.Now()) ||
+		!validOwnerGrant(standingAuth) || standingAuth == auth {
 		return principal{}, "", http.StatusServiceUnavailable
 	}
-	return receipt.principal, "Bearer " + receipt.StandingGrant, http.StatusOK
-}
-
-// A Finance browser grant must prove current explicit permission and a
-// distinct DSH read capability. Native Finance keeps its existing checks.
-func (identity identityReader) financeAgreement(ctx context.Context, auth string, operation agreementOperation) (principal, string, int) {
-	if operation != financeReview && operation != financeProposal && operation != financeDecision {
-		return principal{}, "", http.StatusUnauthorized
-	}
-	if !validOwnerGrant(auth) {
-		actor, status := identity.finance(ctx, auth)
-		return actor, auth, status
-	}
-	var receipt struct {
-		principal
-		Permission    string `json:"permission"`
-		StandingGrant string `json:"standingGrant"`
-	}
-	status, err := identity.readGrant(ctx, auth, string(operation), &receipt, identityFinanceDocument)
-	if err != nil {
-		return principal{}, "", http.StatusServiceUnavailable
-	}
-	if status != http.StatusOK {
-		return principal{}, "", status
-	}
-	if !validActorID(receipt.ActorID) || receipt.Role != "operator" || receipt.Permission != "finance" || !receipt.Expires.After(time.Now()) ||
-		!validOwnerGrant("Bearer "+receipt.StandingGrant) || "Bearer "+receipt.StandingGrant == auth {
-		return principal{}, "", http.StatusServiceUnavailable
-	}
-	return receipt.principal, "Bearer " + receipt.StandingGrant, http.StatusOK
+	return receipt.principal, standingAuth, http.StatusOK
 }

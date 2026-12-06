@@ -117,22 +117,14 @@ func (a agreementAuthority) current(ctx context.Context) (principal, financialSt
 	if !valid {
 		return principal{}, financialStanding{}, ErrAgreementInvalid
 	}
-	var actor principal
+	actor, standingAuth, status := a.identity.agreementPrincipal(ctx, a.auth, a.operation)
+	if status != http.StatusOK {
+		return principal{}, financialStanding{}, agreementAuthorityError(status)
+	}
 	var standing financialStanding
-	var status int
 	if stage == financeStage {
-		var standingAuth string
-		actor, standingAuth, status = a.identity.financeAgreement(ctx, a.auth, a.operation)
-		if status != http.StatusOK {
-			return principal{}, financialStanding{}, agreementAuthorityError(status)
-		}
 		standing, status = financeStoreStanding(ctx, isolatedOwnerClient, a.dshOrigin, standingAuth, actor.ActorID, a.store, a.containerMode)
 	} else {
-		var standingAuth string
-		actor, standingAuth, status = a.identity.merchantAgreement(ctx, a.auth, string(a.operation))
-		if status != http.StatusOK {
-			return principal{}, financialStanding{}, agreementAuthorityError(status)
-		}
 		var relation string
 		relation, status = ownedStoreRelation(ctx, isolatedOwnerClient, a.dshOrigin, standingAuth, actor.ActorID, a.store, a.containerMode)
 		standing = financialStanding{ActorID: actor.ActorID, StoreID: a.store, Relation: relation, OwnerActorID: actor.ActorID}
@@ -141,12 +133,7 @@ func (a agreementAuthority) current(ctx context.Context) (principal, financialSt
 		return principal{}, financialStanding{}, agreementAuthorityError(status)
 	}
 	// Revalidate the current Identity authority after the cross-owner read.
-	var verified principal
-	if stage == financeStage {
-		verified, _, status = a.identity.financeAgreement(ctx, a.auth, a.operation)
-	} else {
-		verified, _, status = a.identity.merchantAgreement(ctx, a.auth, string(a.operation))
-	}
+	verified, _, status := a.identity.agreementPrincipal(ctx, a.auth, a.operation)
 	if status != http.StatusOK {
 		return principal{}, financialStanding{}, agreementAuthorityError(status)
 	}
