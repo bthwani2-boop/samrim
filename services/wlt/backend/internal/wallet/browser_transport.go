@@ -67,45 +67,42 @@ func parseBrowserOrigins(raw string) (map[string]browserOriginRole, error) {
 	return origins, nil
 }
 
-// Native route registration is the only source of admitted methods.
-func mountedMethod(mux *http.ServeMux, r *http.Request, method string) bool {
-	if method != http.MethodGet && method != http.MethodPost {
-		return false
-	}
-	probe := r.Clone(r.Context())
-	probe.Method = method
-	_, pattern := mux.Handler(probe)
-	return strings.HasPrefix(pattern, method+" ")
+// walletRoutes keeps role metadata at native route registration. ServeMux
+// alone matches and dispatches requests; the role map is not another router.
+type walletRoutes struct {
+	*http.ServeMux
+	browserRoles map[string]browserOriginRole
 }
 
-func admittedBrowserOperation(mux *http.ServeMux, r *http.Request, role browserOriginRole, method string) bool {
+func newWalletRoutes() *walletRoutes {
+	return &walletRoutes{ServeMux: http.NewServeMux(), browserRoles: make(map[string]browserOriginRole)}
+}
 
+func (routes *walletRoutes) mountBrowser(pattern string, role browserOriginRole, handler http.HandlerFunc) {
+	routes.HandleFunc(pattern, handler)
+	routes.browserRoles[pattern] = role
+}
+
+// Native route registration is the only source of admitted methods.
+// A GET pattern implicitly matches HEAD in ServeMux, but not in this contract.
+func mountedPattern(mux *http.ServeMux, r *http.Request, method string) string {
+	if method != http.MethodGet && method != http.MethodPost {
+		return ""
+	}
 	probe := r.Clone(r.Context())
 	probe.Method = method
 	_, pattern := mux.Handler(probe)
-	switch role {
-	case browserMerchant:
-		return pattern == "GET /v1/merchants/stores/{storeID}/commercial-agreement" ||
-			pattern == "POST /v1/merchants/stores/{storeID}/commercial-agreement/decisions"
-	case browserCustomer:
-		return pattern == "GET /v1/wallets/me" || pattern == "GET /v1/wallets/me/transactions" ||
-			pattern == "GET /v1/wallets/me/order-payment-allocations/{checkoutID}"
-	case browserCaptain:
-		return pattern == "GET /v1/captains/me/personal-funding" || pattern == "GET /v1/captains/me/personal-funding/transactions"
-	case browserOperator:
-		return pattern == "GET /v1/operators/stores/{storeID}/commercial-agreement" ||
-			pattern == "POST /v1/operators/stores/{storeID}/commercial-agreement/proposals" ||
-			pattern == "POST /v1/operators/stores/{storeID}/commercial-agreement/decisions"
-	default:
-		return false
+	if !strings.HasPrefix(pattern, method+" ") {
+		return ""
 	}
+	return pattern
 }
 
 const browserVary = "Origin, Access-Control-Request-Method, Access-Control-Request-Headers"
 
-func admittedPreflight(r *http.Request, mux *http.ServeMux) (string, bool) {
+func admittedPreflight(r *http.Request) (string, bool) {
 	methods := r.Header.Values("Access-Control-Request-Method")
-	if len(methods) != 1 || !mountedMethod(mux, r, methods[0]) ||
+	if len(methods) != 1 ||
 		len(r.Header.Values("Authorization")) != 0 || !admitWalletRead(r, methods[0] == http.MethodGet) {
 		return "", false
 	}
@@ -124,7 +121,7 @@ func admittedPreflight(r *http.Request, mux *http.ServeMux) (string, bool) {
 
 // One canonical wire boundary; no request forwarding, financial authority,
 // credential issuance or cookie-based browser admission is introduced.
-func walletTransport(mux *http.ServeMux, origins map[string]browserOriginRole) http.Handler {
+func walletTransport(mux *walletRoutes, origins map[string]browserOriginRole) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Vary", browserVary)
 		if r.URL.RawPath != "" || path.Clean(r.URL.Path) != r.URL.Path {
@@ -148,8 +145,8 @@ func walletTransport(mux *http.ServeMux, origins map[string]browserOriginRole) h
 			}
 			role := origins[source[0]]
 			if r.Method == http.MethodOptions {
-				method, ok := admittedPreflight(r, mux)
-				if !ok || !admittedBrowserOperation(mux, r, role, method) {
+				method, ok := admittedPreflight(r)
+				if !ok || mux.browserRoles[mountedPattern(mux.ServeMux, r, method)] != role {
 					failure(w, http.StatusForbidden, "FORBIDDEN")
 					return
 				}
@@ -160,7 +157,7 @@ func walletTransport(mux *http.ServeMux, origins map[string]browserOriginRole) h
 				w.WriteHeader(http.StatusNoContent)
 				return
 			}
-			if !mountedMethod(mux, r, r.Method) || !admittedBrowserOperation(mux, r, role, r.Method) {
+			if mux.browserRoles[mountedPattern(mux.ServeMux, r, r.Method)] != role {
 				failure(w, http.StatusForbidden, "FORBIDDEN")
 				return
 			}
@@ -176,9 +173,9 @@ func walletTransport(mux *http.ServeMux, origins map[string]browserOriginRole) h
 			return
 		}
 		// Retain the established JSON method rejection for native clients.
-		if !mountedMethod(mux, r, r.Method) {
+		if mountedPattern(mux.ServeMux, r, r.Method) == "" {
 			for _, method := range []string{http.MethodGet, http.MethodPost} {
-				if mountedMethod(mux, r, method) {
+				if mountedPattern(mux.ServeMux, r, method) != "" {
 					w.Header().Set("Allow", method)
 					failure(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED")
 					return

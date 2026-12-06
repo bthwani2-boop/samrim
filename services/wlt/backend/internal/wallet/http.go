@@ -30,7 +30,7 @@ func newHandlerWithHistory(origin string, balance balanceReader, history history
 	return walletTransport(mux, nil), nil
 }
 
-func newHandlerWithHistoryMode(origin string, balance balanceReader, history historyReader, agreement agreementReader, allocation allocationReader, captainFunding captainFundingReader, containerMode bool, dshOrigin ...string) (*http.ServeMux, error) {
+func newHandlerWithHistoryMode(origin string, balance balanceReader, history historyReader, agreement agreementReader, allocation allocationReader, captainFunding captainFundingReader, containerMode bool, dshOrigin ...string) (*walletRoutes, error) {
 	identity, err := newIdentityReader(origin, containerMode)
 	if err != nil {
 		return nil, err
@@ -44,12 +44,12 @@ func newHandlerWithHistoryMode(origin string, balance balanceReader, history his
 }
 
 // Both reads and commands use the same configured owner verifier.
-func newHandlerWithPeers(peers agreementPeers, balance balanceReader, history historyReader, agreement agreementReader, allocation allocationReader, captainFunding captainFundingReader) (*http.ServeMux, error) {
+func newHandlerWithPeers(peers agreementPeers, balance balanceReader, history historyReader, agreement agreementReader, allocation allocationReader, captainFunding captainFundingReader) (*walletRoutes, error) {
 	identity := peers.identity
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /v1/merchants/stores/{storeID}/commercial-agreement", agreementReadHandler(peers, merchantReview, agreement))
-	mux.HandleFunc("GET /v1/operators/stores/{storeID}/commercial-agreement", agreementReadHandler(peers, financeReview, agreement))
-	mux.HandleFunc("GET /v1/wallets/me", func(w http.ResponseWriter, r *http.Request) {
+	mux := newWalletRoutes()
+	mux.mountBrowser("GET /v1/merchants/stores/{storeID}/commercial-agreement", browserMerchant, agreementReadHandler(peers, merchantReview, agreement))
+	mux.mountBrowser("GET /v1/operators/stores/{storeID}/commercial-agreement", browserOperator, agreementReadHandler(peers, financeReview, agreement))
+	mux.mountBrowser("GET /v1/wallets/me", browserCustomer, func(w http.ResponseWriter, r *http.Request) {
 		serveAuthorizedRead(w, r, identity.operationRead("customer", "getCurrentCustomerWalletBalance"), func(ctx context.Context, actorID string) (any, error) {
 			value, err := balance(ctx, actorID)
 			if err != nil {
@@ -68,7 +68,7 @@ func newHandlerWithPeers(peers agreementPeers, balance balanceReader, history hi
 			}{actorID, "YER", value.Posted, value.Available}, nil
 		}, false, true)
 	})
-	mux.HandleFunc("GET /v1/captains/me/personal-funding", func(w http.ResponseWriter, r *http.Request) {
+	mux.mountBrowser("GET /v1/captains/me/personal-funding", browserCaptain, func(w http.ResponseWriter, r *http.Request) {
 		verify := func(ctx context.Context, auth string) (principal, int) {
 			return identity.readOperation(ctx, auth, "captain", "getCurrentCaptainPersonalFundingBalance")
 		}
@@ -97,7 +97,7 @@ func newHandlerWithPeers(peers agreementPeers, balance balanceReader, history hi
 		verify := func(ctx context.Context, auth string) (principal, int) {
 			return identity.readOperation(ctx, auth, scope.role, scope.operation)
 		}
-		mux.HandleFunc("GET "+scope.path, func(w http.ResponseWriter, r *http.Request) {
+		mux.mountBrowser("GET "+scope.path, browserOriginRole(scope.role), func(w http.ResponseWriter, r *http.Request) {
 			if r.Method == http.MethodGet {
 				if r.URL.ForceQuery {
 					failure(w, http.StatusBadRequest, "INVALID_REQUEST")
@@ -126,7 +126,7 @@ func newHandlerWithPeers(peers agreementPeers, balance balanceReader, history hi
 			serveAuthorizedRead(w, r, verify, nil, false, true)
 		})
 	}
-	mux.HandleFunc("GET /v1/wallets/me/order-payment-allocations/{checkoutID}", func(w http.ResponseWriter, r *http.Request) {
+	mux.mountBrowser("GET /v1/wallets/me/order-payment-allocations/{checkoutID}", browserCustomer, func(w http.ResponseWriter, r *http.Request) {
 		checkout := r.PathValue("checkoutID")
 		if !fundingIDPattern.MatchString(checkout) {
 			failure(w, http.StatusBadRequest, "INVALID_REQUEST")

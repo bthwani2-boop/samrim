@@ -457,3 +457,53 @@ func TestDirectOperatorBrowserAgreementGrants(t *testing.T) {
 		}
 	}
 }
+
+func TestNativeRegistrationOwnsBrowserRouteScope(t *testing.T) {
+	const origin = "http://customer.bthwani.localhost:8081"
+	routes := newWalletRoutes()
+	calls := 0
+	fixture := func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		w.WriteHeader(http.StatusNoContent)
+	}
+	// Synthetic handlers test native matching and browser metadata, not
+	// Identity permission or any financial effect.
+	routes.HandleFunc("GET /v1/native-only", fixture)
+	routes.mountBrowser("GET /v1/scoped/{id}", browserCustomer, fixture)
+	origins, err := parseBrowserOrigins(origin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := walletTransport(routes, origins)
+	for _, tc := range []struct {
+		method, target, source, requested string
+		want, calls                       int
+	}{
+		{"GET", "/v1/native-only", "", "", 204, 1},
+		{"GET", "/v1/native-only", origin, "", 403, 0},
+		{"OPTIONS", "/v1/native-only", origin, "GET", 403, 0},
+		{"OPTIONS", "/v1/scoped/item", origin, "GET", 204, 0},
+		{"OPTIONS", "/v1/scoped/item", origin, "HEAD", 403, 0},
+		{"OPTIONS", "/v1/scoped/item", origin, "POST", 403, 0},
+		{"GET", "/v1/scoped/item", origin, "", 401, 0},
+		{"HEAD", "/v1/scoped/item", origin, "", 403, 0},
+		{"HEAD", "/v1/scoped/item", "", "", 405, 0},
+	} {
+		r := httptest.NewRequest(tc.method, tc.target, nil)
+		if tc.source != "" {
+			r.Header.Set("Origin", tc.source)
+		}
+		if tc.requested != "" {
+			r.Header.Set("Access-Control-Request-Method", tc.requested)
+		}
+		before := calls
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, r)
+		if rec.Code != tc.want || calls-before != tc.calls {
+			t.Fatalf("%s %s source=%q requested=%q: status=%d calls=%d", tc.method, tc.target, tc.source, tc.requested, rec.Code, calls-before)
+		}
+		if tc.want == 403 && rec.Header().Get("Access-Control-Allow-Origin") != "" {
+			t.Fatal("unscoped or wrong-method route inherited browser access")
+		}
+	}
+}

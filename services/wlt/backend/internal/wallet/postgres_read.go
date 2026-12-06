@@ -167,7 +167,7 @@ func readAdmittedRuntime[T any](ctx context.Context, db *sql.DB, read func(*sql.
 	return result, nil
 }
 
-func newWalletHandler(db *sql.DB, peers agreementPeers) (*http.ServeMux, error) {
+func newWalletHandler(db *sql.DB, peers agreementPeers) (*walletRoutes, error) {
 	if db == nil {
 		return nil, errors.New("WLT financial reader unavailable")
 	}

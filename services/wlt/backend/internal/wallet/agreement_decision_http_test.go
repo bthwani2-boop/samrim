@@ -218,7 +218,7 @@ func TestIsolatedServingReadsAndCommands(t *testing.T) {
 // Unit tests use the same native route registration as the isolated serving
 // constructor; a non-command route is invalid on this deliberately narrow seam.
 func agreementCommandRoutes(merchant, finance agreementDecisionExecutor, propose agreementProposalExecutor) http.Handler {
-	mux := http.NewServeMux()
+	mux := newWalletRoutes()
 	mountAgreementCommandRoutes(mux, merchant, finance, propose)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		failure(w, http.StatusBadRequest, "INVALID_REQUEST")

@@ -30,10 +30,10 @@ type agreementDecisionReceipt struct {
 
 type agreementDecisionExecutor func(context.Context, string, AgreementDecision) (string, error)
 
-func mountAgreementCommandRoutes(mux *http.ServeMux, merchant, finance agreementDecisionExecutor, propose agreementProposalExecutor) {
-	mux.HandleFunc("POST /v1/merchants/stores/{storeID}/commercial-agreement/decisions", agreementDecisionHandler(merchantStage, merchant))
-	mux.HandleFunc("POST /v1/operators/stores/{storeID}/commercial-agreement/decisions", agreementDecisionHandler(financeStage, finance))
-	mux.HandleFunc("POST /v1/operators/stores/{storeID}/commercial-agreement/proposals", agreementProposalHandler(propose))
+func mountAgreementCommandRoutes(mux *walletRoutes, merchant, finance agreementDecisionExecutor, propose agreementProposalExecutor) {
+	mux.mountBrowser("POST /v1/merchants/stores/{storeID}/commercial-agreement/decisions", browserMerchant, agreementDecisionHandler(merchantStage, merchant))
+	mux.mountBrowser("POST /v1/operators/stores/{storeID}/commercial-agreement/decisions", browserOperator, agreementDecisionHandler(financeStage, finance))
+	mux.mountBrowser("POST /v1/operators/stores/{storeID}/commercial-agreement/proposals", browserOperator, agreementProposalHandler(propose))
 }
 
 // Admit one complete bounded JSON document before invoking either command
