@@ -83,6 +83,21 @@ const stale = () => new IdentityClientError(0, "OWNER_RESPONSE_STALE");
 const signOutRequired = () => new IdentityClientError(409, "SIGN_OUT_REQUIRED");
 const unknown = () => new IdentityClientError(0, "OPERATION_RESULT_UNKNOWN");
 
+// One native Identity sequencing primitive. Each credential namespace owns
+// its own instance; callers keep independent storage and observation lanes.
+// A failed operation rejects its caller without poisoning subsequent work.
+export function createNativeIdentityQueue() {
+  let tail: Promise<void> = Promise.resolve();
+  return Object.freeze({
+    run<T>(operation: () => Promise<T>): Promise<T> {
+      const result = tail.then(operation);
+      tail = result.then(() => undefined, () => undefined);
+      return result;
+    },
+    idle: () => tail,
+  });
+}
+
 // Device credential handoff is app-owned; session verification and rotation are Identity-owned.
 export function createNativeIdentitySession(store: NativeIdentityStore, rawOrigin: string | null | undefined, role: "customer" | "merchant") {
   const configuredOrigin = isolatedIdentityStorageOrigin(rawOrigin, role === "merchant" ? "http" : "http-or-https");
@@ -90,12 +105,7 @@ export function createNativeIdentitySession(store: NativeIdentityStore, rawOrigi
   const changed = () => new IdentityClientError(409, role === "customer" ? "CUSTOMER_CONTEXT_CHANGED" : "MERCHANT_CONTEXT_CHANGED");
   const unverified = () => role === "customer" ? unavailable() : new IdentityClientError(409, "SESSION_BINDING_UNVERIFIED");
   const expiryNow = createIdentityExpiryClock();
-  let tail: Promise<void> = Promise.resolve();
-  function serial<T>(operation: () => Promise<T>): Promise<T> {
-    const result = tail.then(operation);
-    tail = result.then(() => undefined, () => undefined);
-    return result;
-  }
+  const { run: serial } = createNativeIdentityQueue();
   function owner(): string {
     if (!configuredOrigin) throw unavailable();
     return configuredOrigin;

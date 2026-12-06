@@ -168,3 +168,22 @@ test("native settlement observes the original receipt even when its local clock 
   await assert.rejects(settlement.confirm(), { code: "OWNER_RESPONSE_STALE" });
   assert.equal(verifies, 0);
 });
+
+// The same owner primitive serves Customer, Merchant and Captain without
+// conflating namespaces or blocking independent credential retirement.
+test("native Identity sequencing preserves failure, order and lane isolation", async () => {
+  const { createNativeIdentityQueue } = await import("./index.ts");
+  const storage = createNativeIdentityQueue(), observation = createNativeIdentityQueue();
+  const seen = [];
+  let release;
+  const blocked = observation.run(async () => { seen.push("read"); await new Promise(resolve => { release = resolve; }); throw Error("read failed"); });
+  const failed = assert.rejects(blocked, /read failed/);
+  const next = observation.run(async () => { seen.push("next"); return 17; });
+  const idle = observation.idle();
+  await storage.run(async () => { seen.push("retire"); });
+  assert.deepEqual(seen, ["read", "retire"]);
+  release(); await failed; assert.equal(await next, 17); await idle;
+  assert.deepEqual(seen, ["read", "retire", "next"]);
+  await assert.rejects(observation.run(() => { throw Error("sync failed"); }), /sync failed/);
+  assert.equal(await observation.run(async () => 23), 23);
+});

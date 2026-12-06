@@ -1,7 +1,7 @@
 import type * as DshSdk from "@bthwani/dsh";
 import { type CaptainStanding, CaptainStandingError, captainStandingFrom } from "@bthwani/dsh";
 import type * as IdentitySdk from "@bthwani/identity";
-import { constrainIdentitySessionLifetime, createIdentityExpiryClock, createNativeCredentialStorage, createNativeIdentitySettlement, IdentityClientError, isIdentityActorId, isIdentitySessionDenied, type NativeCredentialSnapshot, parseNativeIdentityBinding, requireLivePersistentGrant, sameNativeCredentialSnapshot } from "@bthwani/identity";
+import { constrainIdentitySessionLifetime, createIdentityExpiryClock, createNativeCredentialStorage, createNativeIdentityQueue, createNativeIdentitySettlement, IdentityClientError, isIdentityActorId, isIdentitySessionDenied, type NativeCredentialSnapshot, parseNativeIdentityBinding, requireLivePersistentGrant, sameNativeCredentialSnapshot } from "@bthwani/identity";
 import { type CaptainAdmissionState, type CaptainFamily, type CaptainVerifiedResult, captainEligibilityDenied, captainStandingDenied } from "./admission-contract.ts";
 import { type CaptainSessionView, captureCaptainSession } from "./captain-session.ts";
 
@@ -59,19 +59,8 @@ export function createCaptainAdmission(binding: Binding) {
 
   // Separate queues: a sign-out cannot wait for a stalled DSH read. Its durable
   // marker and the final storage readback reject late owner replies.
-  function serialQueue() {
-    let tail: Promise<void> = Promise.resolve();
-    return {
-      run<T>(operation: () => Promise<T>): Promise<T> {
-        const result = tail.then(operation);
-        tail = result.then(() => undefined, () => undefined);
-        return result;
-      },
-      idle: () => tail,
-    };
-  }
-  const storage = serialQueue();
-  const identityReads = serialQueue();
+  const storage = createNativeIdentityQueue();
+  const identityReads = createNativeIdentityQueue();
   const expiryNow = createIdentityExpiryClock();
   let admissionBusy = false;
 
