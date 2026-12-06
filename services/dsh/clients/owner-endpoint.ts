@@ -1,5 +1,5 @@
 import { parseExplicitHttpOrigin } from "@bthwani/http-json";
-import { isolatedIdentityStorageOrigin } from "@bthwani/identity";
+import { isolatedNativeOwnerOrigin } from "@bthwani/identity";
 import { DshPublicError } from "./owner-error.ts";
 
 /** Default direct browser origin for isolated development; SDK admission remains independent. */
@@ -56,18 +56,7 @@ export function isolatedNativeDshOrigin(
   owner: string | undefined,
   development: boolean,
 ): string | null {
-  if (platform !== "android" || development !== true ||
-      (physical !== true && physical !== false && physical !== null && physical !== undefined)) return null;
-  const identityOrigin = isolatedIdentityStorageOrigin(identity, "http");
-  if (identityOrigin === null || !isIsolatedDshOrigin(owner)) return null;
-  const identityAddress = new URL(identityOrigin);
-  const ownerAddress = new URL(owner);
-  if (identityAddress.hostname === "127.0.0.1" &&
-      identityAddress.port === "3211" && ownerAddress.hostname === "127.0.0.1" &&
-      ownerAddress.port === "3212") return owner;
-  return physical === false && identityAddress.hostname === "10.0.2.2" &&
-    ownerAddress.hostname === "10.0.2.2" &&
-    identityAddress.port !== ownerAddress.port ? owner : null;
+  return isolatedNativeOwnerOrigin(platform, physical, identity, owner, development, 3212);
 }
 
 /** Compose an owner-relative path without ever resolving untrusted data as

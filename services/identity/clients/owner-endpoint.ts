@@ -27,6 +27,27 @@ export function isolatedRoleBrowserOrigins(
   return { browser: browser.origin, identity: identity.origin };
 }
 
+/** One Identity-bound Android connection topology. The consuming owner
+ * supplies its admitted ADB port and explicit default-port contract.
+ * Native connection selection never establishes actor or operation authority. */
+export function isolatedNativeOwnerOrigin(
+  platform: string, physical: boolean | null | undefined,
+  identity: string | undefined, owner: string | undefined, development: boolean,
+  ownerPort: number, allowOwnerDefaultPort = false,
+): string | null {
+  if (platform !== "android" || development !== true ||
+      (physical !== true && physical !== false && physical !== null && physical !== undefined) ||
+      !Number.isInteger(ownerPort) || ownerPort <= 0 || ownerPort > 65535 || ownerPort === 3211) return null;
+  const identityAddress = parseExplicitHttpOrigin(identity);
+  const ownerAddress = parseExplicitHttpOrigin(owner, false, allowOwnerDefaultPort);
+  if (!identityAddress || !ownerAddress || typeof owner !== "string") return null;
+  const selectedPort = Number(ownerAddress.port || "80");
+  if (identityAddress.hostname === "127.0.0.1" && identityAddress.port === "3211" &&
+      ownerAddress.hostname === "127.0.0.1" && selectedPort === ownerPort) return owner;
+  return physical === false && identityAddress.hostname === "10.0.2.2" &&
+    ownerAddress.hostname === "10.0.2.2" && Number(identityAddress.port) !== selectedPort ? owner : null;
+}
+
 export function endpoint(origin: string, path: string, method: Method, bearer: string | null): URL {
   if (typeof origin !== "string") {
     throw new IdentityClientError(0, "IDENTITY_ENDPOINT_INVALID");

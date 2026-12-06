@@ -22,9 +22,13 @@ test("native financial connection admits exact ADB or positively identified emul
   assert.equal(connect("android", false, identity, wallet, false), null);
   const hostIdentity = "http://127.0.0.1:3211";
   const hostWallet = "http://127.0.0.1:3213";
-  for (const device of [true, false, undefined]) {
+  for (const device of [true, false, null, undefined]) {
     assert.equal(connect("android", device, hostIdentity, hostWallet), hostWallet);
     assert.equal(connect("android", device, hostIdentity, hostWallet, false), null);
+  }
+  for (const invalid of ["false", 0, {}, new Boolean(false)]) {
+    assert.equal(connect("android", invalid, hostIdentity, hostWallet), null);
+    assert.equal(connect("android", invalid, identity, wallet), null);
   }
   for (const wrong of ["http://localhost:3213", "http://127.0.0.1:3212", "http://127.0.0.1:3213/", "https://127.0.0.1:3213"]) {
     assert.equal(connect("android", true, hostIdentity, wrong), null);

@@ -10,7 +10,7 @@ export { createNativeIdentitySession, createNativeIdentitySettlement, parseNativ
 export { parseInitialOperatorOptions, parsePasskeyOptions, validAssertion, validInitialOperatorPayload } from "./operator-passkeys.ts";
 export { canChangeOperatorPermissionRevision, canonicalOperatorPermissionCommand, type IdentityOperatorPermission, identityOperatorPermissions, normalizeOperatorPermissionReason, type OperatorPermissionChange, type OperatorPermissionRevision } from "./operator-permission-evidence.ts";
 export { changeOriginalOperatorPermission, readEffectiveOperatorPermission, reviewOriginalOperatorPermissions } from "./operator-permissions.ts";
-export { identityDevelopmentBrowserOrigin } from "./owner-endpoint.ts";
+export { identityDevelopmentBrowserOrigin, isolatedNativeOwnerOrigin } from "./owner-endpoint.ts";
 export { IdentityClientError } from "./owner-response.ts";
 export type { PersistedIdentityCredentials, PersistentIdentityGrant, RotatedIdentitySession } from "./persistent-sessions.ts";
 export { establishPersistentIdentitySession, readPersistentIdentityRole, revokePersistentIdentitySession, rotatePersistentIdentitySession } from "./persistent-sessions.ts";

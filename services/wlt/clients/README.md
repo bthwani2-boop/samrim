@@ -19,7 +19,7 @@ agreements or settle payments.
 | `errors.ts` | Bounded owner errors; wallet and funding DTOs reside with their respective parsers |
 | `financial-domain.ts` | Exact financial identifiers, YER and PostgreSQL instants |
 | `funding-cursor.ts` | Canonical funding keyset cursor encoding and admission |
-| `native-connection.ts` | Isolated native owner origin and Android connection selection |
+| `native-connection.ts` | WLT-specific native host/port admission using the shared HTTP parser and Identity-owned Android connection topology |
 | `agreement-command-input.ts` | Detached exact agreement proposal and decision inputs, including pre-recovery drafts |
 | `isolated-agreement-command.ts` | Isolated agreement exchange and verified receipt settlement with explicit uncertain outcomes |
 | `request-admission.ts` | One generated-operation-based route, role, native/browser connection and cursor admission boundary |

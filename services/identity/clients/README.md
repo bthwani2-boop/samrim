@@ -20,7 +20,7 @@ and WLT owns financial authority. See the [owner guide](../README.md) and
 | `role-admission.ts` | Customer-bound Merchant/Captain admission and re-entry |
 | `operator-permissions.ts` | Original Operator permission read and versioned command |
 | `identity-evidence.ts` | Canonical credential, actor, session receipt and expiry validation |
-| `owner-endpoint.ts` | Native and browser origin admission, exact endpoint and browser operation scope |
+| `owner-endpoint.ts` | Native and browser origin admission, Identity-bound Android owner connection topology, exact endpoint and browser operation scope |
 | `owner-response.ts` | Stable owner errors and operation-specific refusal admission |
 | `transport.ts` | One request deadline, dispatch, bounded response stream and settlement |
 | `operator-permission-evidence.ts` | Immutable permission identifiers, command and receipt admission; independent of HTTP dispatch |

@@ -1,12 +1,16 @@
-/** Admit an exact serialized HTTP(S) origin with a nondefault explicit port.
- * Host allowlists and caller/owner trust are the responsibility of each consumer.
- * Never coerce input or repair a URL alias. */
-export function parseExplicitHttpOrigin(raw: unknown, allowHttps = false): URL | null {
+/** Admit an exact serialized HTTP(S) origin with an explicit port.
+ * Default-port spelling is excluded unless the consuming contract explicitly
+ * admits it; URL.port is empty for that case. Host and trust remain owner policy.
+ * Never coerce input or repair an alias. */
+export function parseExplicitHttpOrigin(raw: unknown, allowHttps = false, allowDefaultPort = false): URL | null {
   if (typeof raw !== "string") return null;
   try {
     const url = new URL(raw);
-    return raw === url.origin && Number(url.port) > 0 &&
-      (url.protocol === "http:" || (allowHttps === true && url.protocol === "https:")) ? url : null;
+    if (url.protocol !== "http:" && !(allowHttps === true && url.protocol === "https:")) return null;
+    if (raw === url.origin && Number(url.port) > 0) return url;
+    if (allowDefaultPort === true && url.port === "" &&
+        raw === url.origin + (url.protocol === "http:" ? ":80" : ":443")) return url;
+    return null;
   } catch { return null; }
 }
 

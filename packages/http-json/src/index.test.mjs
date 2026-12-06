@@ -694,6 +694,15 @@ test("explicit HTTP origin admission preserves canonical listener identity acros
   }
   const hostile = {toString() { assert.fail("Origin coercion"); }};
   assert.equal(parseExplicitHttpOrigin(hostile), null);
+  for (const [raw, https] of [["http://127.0.0.1:80", false], ["https://localhost:443", true]]) {
+    assert.equal(parseExplicitHttpOrigin(raw, https, true)?.port, "");
+    assert.equal(parseExplicitHttpOrigin(raw, https), null);
+    for (const bad of [raw + "/", raw + "\n", raw.replace(/:(80|443)$/, ":0$1"), raw.replace(/:(80|443)$/, "")]) {
+      assert.equal(parseExplicitHttpOrigin(bad, https, true), null);
+    }
+  }
+  assert.equal(parseExplicitHttpOrigin("https://localhost:443", false, true), null);
+  assert.equal(parseExplicitHttpOrigin("http://localhost:0", false, true), null);
 });
 
 test("HTTP body rejects a regressed or nonfinite clock in metadata and projection", async t => {
