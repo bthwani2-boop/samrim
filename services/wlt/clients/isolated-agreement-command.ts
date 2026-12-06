@@ -2,11 +2,12 @@ import { isPublicId } from "@bthwani/dsh";
 import { captureJsonRecord } from "@bthwani/http-json";
 import type { BrowserIdentitySession } from "@bthwani/identity";
 import { type AgreementDecisionInput, type AgreementProposalInput, admitDecision, type Decision, type FinanceDecision, type MerchantDecision, prepareFinanceAgreementDecision, prepareFinanceAgreementProposal, prepareMerchantAgreementDecision } from "./agreement-command-input.ts";
+import { createBrowserFinancialAccess } from "./browser-financial-access.ts";
 import { parseCommercialAgreementReview } from "./commercial-agreement.ts";
 import { WltDecisionError, WltProposalError, WltReadError } from "./errors.ts";
 import { wltOperations } from "./generated/wlt-operations.ts";
 import { admitAgreementCommandConnection } from "./request-admission.ts";
-import { commonOwnerRejectionCode, createBrowserFinancialAccess, readBrowserOwner, requestIsolatedAgreementCommand } from "./transport.ts";
+import { commonOwnerRejectionCode, readBrowserOwner, requestIsolatedAgreementCommand } from "./transport.ts";
 
 type AgreementReceipt = Readonly<{
   storeId: string;

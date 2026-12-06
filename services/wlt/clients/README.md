@@ -23,7 +23,8 @@ agreements or settle payments.
 | `agreement-command-input.ts` | Detached exact agreement proposal and decision inputs, including pre-recovery drafts |
 | `isolated-agreement-command.ts` | Isolated agreement exchange and verified receipt settlement with explicit uncertain outcomes |
 | `request-admission.ts` | One generated-operation-based route, role, native/browser connection and cursor admission boundary |
-| `transport.ts` | Contract-bound reads and isolated agreement commands; one browser grant, dispatch and same-family settlement lifetime across all four roles; verified response framing and cancellation |
+| `browser-financial-access.ts` | One browser grant, dispatch and same-family settlement lifetime across all four roles |
+| `transport.ts` | Contract-bound read and command exchange, verified response framing, shared budget and cancellation |
 | `generated/wlt-operations.ts` | Contract-derived method/path metadata; never edit manually |
 
 ## Admission and financial meaning
