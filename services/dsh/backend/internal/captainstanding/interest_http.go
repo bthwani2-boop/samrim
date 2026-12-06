@@ -99,7 +99,7 @@ func interestFilter(raw string) (InterestFilter, error) {
 			filter.Limit = int(limit)
 		case "before":
 			before, valid := jsonwire.ParseCanonicalNonnegativeInt64(value)
-			if !valid || !validInterestID(before) {
+			if !valid || !jsonwire.ValidVersion(before) {
 				return InterestFilter{}, ErrInvalidChange
 			}
 			filter.BeforeID = before
@@ -146,7 +146,7 @@ func resolveInterestRoute(target *url.URL) (interestRoute, bool) {
 		}
 		value := strings.TrimSuffix(strings.TrimPrefix(path, OperatorCaptainInterestPath+"/"), "/contact")
 		id, valid := jsonwire.ParseCanonicalNonnegativeInt64(value)
-		if !valid || !validInterestID(id) {
+		if !valid || !jsonwire.ValidVersion(id) {
 			id = 0
 		}
 		return interestRoute{method: http.MethodPatch, contactID: id}, true

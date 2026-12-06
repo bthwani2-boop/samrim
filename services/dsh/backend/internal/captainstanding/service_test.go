@@ -79,7 +79,7 @@ func TestCaptainActorAdmissionAtEveryOwnerBoundary(t *testing.T) {
 			}
 			id.actor = identityaccess.VerifiedActor{Subject: actorID, Role: identityaccess.OperatorRole}
 			interest := &memoryInterestRepo{entries: []Interest{{ID: 1}}}
-			if _, err := NewInterestService(id, interest).MarkContacted(t.Context(), "synthetic", 1); !errors.Is(err, ErrOwnerUnavailable) || interest.entries[0].Contacted {
+			if _, err := NewInterestService(id, interest).markContacted(t.Context(), "synthetic", 1, ""); !errors.Is(err, ErrOwnerUnavailable) || interest.entries[0].Contacted {
 				t.Errorf("invalid contact audit actor admitted: %v", err)
 			}
 		})
@@ -388,11 +388,11 @@ func TestPrivateCaptainAuthorityMustSurviveOwnerOperation(t *testing.T) {
 					}
 				case "contact-list":
 					var result InterestPage
-					result, err = interest.List(t.Context(), "synthetic-bearer", InterestFilter{Limit: 20})
+					result, err = interest.list(t.Context(), "synthetic-bearer", InterestFilter{Limit: 20}, "")
 					disclosed = len(result.Items) != 0 || result.NextCursor != ""
 				case "contact-mark":
 					var result Interest
-					result, err = interest.MarkContacted(t.Context(), "synthetic-bearer", 42)
+					result, err = interest.markContacted(t.Context(), "synthetic-bearer", 42, "")
 					disclosed = result != (Interest{})
 					if !contact.entries[0].Contacted {
 						t.Fatal("contact owner result not retained")
