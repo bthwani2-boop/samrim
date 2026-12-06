@@ -1,26 +1,12 @@
 import type { StoreOperationalAvailability } from "@bthwani/dsh";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
-import { CryptoDigestAlgorithm, digestStringAsync, randomUUID } from "expo-crypto";
-import * as SecureStore from "expo-secure-store";
 import { useLayoutEffect, useMemo, useSyncExternalStore } from "react";
-import { ActivityIndicator, Platform, Pressable, Text, TextInput, View } from "react-native";
+import { ActivityIndicator, Pressable, Text, TextInput, View } from "react-native";
 import type { MerchantWorkspaceAccess } from "../access/entry-access";
-import { withMutationRecoveryLock } from "../mutation-recovery/recovery-lock";
+import { mutationRecoveryStorage as recoveryPort } from "../mutation-recovery/recovery-storage";
 import { clock, createStoreAvailabilityController, type ScheduleDraft } from "./store-availability-controller";
-import type { RecoveryPort } from "./store-availability-recovery";
 import { readMerchantAvailability, saveMerchantAvailability } from "./store-availability-transport";
 
-const secureOptions = { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY };
-const recoveryPort: RecoveryPort = {
-  read: async key => Platform.OS === "web" ? window.localStorage.getItem(key) : SecureStore.getItemAsync(key, secureOptions),
-  write: async (key, value) => {
-    if (Platform.OS === "web") window.localStorage.setItem(key, value);
-    else await SecureStore.setItemAsync(key, value, secureOptions);
-  },
-  lock: (key, action) => withMutationRecoveryLock(Platform.OS, key, action),
-  digest: value => digestStringAsync(CryptoDigestAlgorithm.SHA256, value),
-  randomUUID,
-};
 const weekdays = ["الأحد", "الإثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة", "السبت"];
 
 function pauseTime(snapshot: StoreOperationalAvailability): string {
@@ -120,7 +106,7 @@ function AvailabilityScope({ access, storeId, actorId }: { access: MerchantWorks
                 ))}
                 <Pressable accessibilityRole="button" accessibilityLabel={`إضافة فترة يوم ${day}`}
                   disabled={saving} onPress={() => {
-                    const period = { id: randomUUID(), weekday, opens: "", closes: "" };
+                    const period = { id: recoveryPort.randomUUID(), weekday, opens: "", closes: "" };
                     setSchedule(current => current && ({
                       ...current, periods: [...current.periods, period], closedWeek: false,
                     }));

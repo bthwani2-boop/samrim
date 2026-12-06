@@ -1,25 +1,11 @@
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
-import { CryptoDigestAlgorithm, digestStringAsync, randomUUID } from "expo-crypto";
-import * as SecureStore from "expo-secure-store";
 import { useLayoutEffect, useMemo, useSyncExternalStore } from "react";
-import { ActivityIndicator, Platform, Pressable, Text, TextInput, View } from "react-native";
+import { ActivityIndicator, Pressable, Text, TextInput, View } from "react-native";
 import type { MerchantWorkspaceAccess } from "../access/entry-access";
-import { withMutationRecoveryLock } from "../mutation-recovery/recovery-lock";
+import { mutationRecoveryStorage as recoveryPort } from "../mutation-recovery/recovery-storage";
 import { createStoreProfileController } from "./store-profile-controller";
-import type { ProfileRecoveryPort } from "./store-profile-recovery";
 import { readStoreProfile, saveStoreProfile } from "./store-profile-transport";
 
-const secureOptions = { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY };
-const recoveryPort: ProfileRecoveryPort = {
-  read: async key => Platform.OS === "web" ? window.localStorage.getItem(key) : SecureStore.getItemAsync(key, secureOptions),
-  write: async (key, value) => {
-    if (Platform.OS === "web") window.localStorage.setItem(key, value);
-    else await SecureStore.setItemAsync(key, value, secureOptions);
-  },
-  lock: (key, action) => withMutationRecoveryLock(Platform.OS, key, action),
-  digest: value => digestStringAsync(CryptoDigestAlgorithm.SHA256, value),
-  randomUUID,
-};
 
 type Props = Readonly<{ access: MerchantWorkspaceAccess; storeId: string; actorId: string; onUpdated?: (() => void) | undefined }>;
 

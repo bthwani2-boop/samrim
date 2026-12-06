@@ -99,7 +99,7 @@ test("decision recovery persists the operation before dispatch and refuses chang
     write: async (key, value) => { stored.set(key, value); },
     lock: (_key, run) => run(),
     digest: async value => createHash("sha256").update(value).digest("hex"),
-    operationId: () => `6408a285-10ac-4657-be4f-${String(++ids).padStart(12, "0")}`,
+    randomUUID: () => `6408a285-10ac-4657-be4f-${String(++ids).padStart(12, "0")}`,
   };
   const draft = { version: 3, proposalOperationId: "agreement-3", decision: "DECLINED", reason: "السبب الأصلي" };
   const original = await assert.rejects(submitAgreementDecision(port, actorId, storeId, draft, () => authorized, async command => {
@@ -139,7 +139,7 @@ test("recovery rejects corrupted stored identity and invalid new identity before
       write: async () => { writes++; },
       lock: (_key, run) => run(),
       digest: async value => hash(value),
-      operationId: () => { allocations++; return generated; },
+      randomUUID: () => { allocations++; return generated; },
     };
     await assert.rejects(submitAgreementDecision(port, actorId, storeId, draft, () => true, async () => { sends++; }));
     assert.equal(writes, 0);
@@ -160,7 +160,7 @@ test("recovery refuses invalid scope and revocation during digest, read and pers
       write: async () => { writes++; },
       lock: (_key, run) => run(),
       digest: async value => createHash("sha256").update(value).digest("hex"),
-      operationId: () => "6408a285-10ac-4657-be4f-000000000001",
+      randomUUID: () => "6408a285-10ac-4657-be4f-000000000001",
     };
     await assert.rejects(submitAgreementDecision(port, actor, store, draft, () => ++checks < revokedAt,
       async () => { sends++; }), { outcome: "NOT_SENT", status: 403 });
@@ -186,7 +186,7 @@ test("recovery binds scope, fingerprint and dispatch to the same immutable draft
       if (digests === 1) draft.reason = "changed after digest";
       return createHash("sha256").update(value).digest("hex");
     },
-    operationId: () => `6408a285-10ac-4657-be4f-${String(++ids).padStart(12, "0")}`,
+    randomUUID: () => `6408a285-10ac-4657-be4f-${String(++ids).padStart(12, "0")}`,
   };
   await assert.rejects(submitAgreementDecision(port, actorId, storeId, draft, () => true, async command => {
     sent.push(command);

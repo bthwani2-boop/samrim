@@ -92,3 +92,58 @@ test("Web dispatch delegates to the supplied real LockManager, not the native lo
   }
   assert.equal(await queued, "released");
 });
+
+test("all Merchant mutation recovery consumers use the single platform storage owner", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const paths = [
+    "../stores/store-profile.tsx", "../stores/store-availability.tsx",
+    "../employees/employees-screen.tsx", "../finance/commercial-agreement-decision.ts",
+    "../catalog/merchant-catalog-draft-form.tsx", "../catalog/catalog-import-run.tsx",
+    "../onboarding/merchant-store-registration.tsx",
+  ];
+  for (const path of paths) {
+    const source = await readFile(new URL(path, import.meta.url), "utf8");
+    assert.match(source, /from ["']\.\.\/mutation-recovery\/recovery-storage["']/,
+      path + " must consume the canonical platform storage");
+    assert.doesNotMatch(source, /expo-secure-store|localStorage|digestStringAsync|withMutationRecoveryLock/,
+      path + " must not own competing persistence or locking");
+  }
+});
+
+test("browser recovery retains exact stored bytes and SHA-256/UUID compatibility; denied storage never falls back", async t => {
+  const { mutationRecoveryStorage: storage } = await import("./recovery-storage.web.ts");
+  const { createHash } = await import("node:crypto");
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "window");
+  const rows = new Map();
+  const locks = navigator.locks;
+  const raw = JSON.stringify({ operationId: "6408a285-10ac-4657-be4f-000000000001", fingerprint: "a".repeat(64) });
+  const key = "bthwani.merchant.store-profile-attempt.v1.synthetic";
+  let denied = false;
+  const check = () => { if (denied) throw new Error("storage denied"); };
+  Object.defineProperty(globalThis, "window", { configurable: true, value: { navigator: { locks }, localStorage: {
+    getItem: k => { check(); return rows.get(k) ?? null; },
+    setItem: (k, v) => { check(); rows.set(k, v); },
+    removeItem: k => { check(); rows.delete(k); },
+  } } });
+  t.after(() => { if (previous) Object.defineProperty(globalThis, "window", previous); else Reflect.deleteProperty(globalThis, "window"); });
+  rows.set(key, raw);
+  assert.equal(await storage.read(key), raw);
+  await storage.lock(key, async () => {
+    assert.equal(await storage.read(key), raw);
+    await storage.write(key, raw);
+  });
+  assert.equal(rows.get(key), raw);
+  assert.equal(await storage.read(key + ".other"), null);
+  for (const text of ["", "المنتج", JSON.stringify(["merchant-a", "store-a", "٢٠"])]) {
+    assert.equal(await storage.digest(text), createHash("sha256").update(text, "utf8").digest("hex"));
+  }
+  assert.match(storage.randomUUID(), /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+  denied = true;
+  await assert.rejects(storage.read(key), /storage denied/);
+  await assert.rejects(storage.write(key, "other"), /storage denied/);
+  await assert.rejects(storage.remove(key), /storage denied/);
+  assert.equal(rows.get(key), raw);
+  denied = false;
+  await storage.remove(key);
+  assert.equal(await storage.read(key), null);
+});

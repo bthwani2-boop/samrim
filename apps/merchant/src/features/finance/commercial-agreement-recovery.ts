@@ -10,7 +10,7 @@ type RecoveryPort = Readonly<{
   write: (key: string, value: string) => Promise<void>;
   lock: <T>(key: string, run: () => Promise<T>) => Promise<T>;
   digest: (value: string) => Promise<string>;
-  operationId: () => string;
+  randomUUID: () => string;
 }>;
 
 export async function submitAgreementDecision(port: RecoveryPort, actorId: string, storeId: string, draft: DecisionDraft,
@@ -28,7 +28,7 @@ export async function submitAgreementDecision(port: RecoveryPort, actorId: strin
   const key = `bthwani.merchant.agreement-decision.v1.${scopeDigest}`;
   await port.lock(key, async () => {
     if (!admitted()) throw new WltDecisionError("NOT_SENT", 403);
-    const recovery = resolveAgreementRecovery(await port.read(key), [fingerprint], () => port.operationId());
+    const recovery = resolveAgreementRecovery(await port.read(key), [fingerprint], () => port.randomUUID());
     if (!recovery) throw new WltDecisionError("UNCONFIRMED", 409);
     const command = prepareMerchantAgreementDecision({ ...terms, operationId: recovery.operationId });
     if (!admitted()) throw new WltDecisionError("NOT_SENT", 403);
