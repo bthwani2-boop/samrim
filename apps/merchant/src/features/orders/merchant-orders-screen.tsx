@@ -1,10 +1,10 @@
-import { isOrderId, listCurrentMerchantStoreOrders, type MerchantDSHStanding, type OrderPreparation, readOrderPreparation } from "@bthwani/dsh";
+import { isOrderId, type MerchantDSHStanding, type OrderPreparation } from "@bthwani/dsh";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { useLayoutEffect, useMemo, useState, useSyncExternalStore } from "react";
-import { Pressable, Text, TextInput, View } from "react-native";
-import { withNativeMerchantSession } from "../access/admission-transport";
+import { Platform, Pressable, Text, TextInput, View } from "react-native";
 import type { MerchantWorkspaceAccess } from "../access/entry-access";
-import { createMerchantOrders, type OrderContent } from "./merchant-orders";
+import { createMerchantOrders } from "./merchant-orders";
+import { merchantOrderReader } from "./merchant-orders-transport";
 
 const stageLabels: Record<OrderPreparation["stage"], string> = {
   CREATED: "تم إنشاء الطلب",
@@ -38,10 +38,7 @@ function OrderLookup({ onLookup }: Readonly<{ onLookup: (orderId: string) => voi
 
 function StoreOrders({ access, actorId, storeId }: Readonly<{ access: MerchantWorkspaceAccess; actorId: string; storeId: string }>) {
   const { theme } = useMobileAppearance();
-  const controller = useMemo(() => createMerchantOrders(actorId, storeId, (target, signal) =>
-    withNativeMerchantSession<OrderContent>("dsh", signal, async (bearer, origin) => target.kind === "list"
-      ? { kind: "list", page: await listCurrentMerchantStoreOrders(origin, bearer, actorId, storeId, target.after, signal) }
-      : { kind: "detail", preparation: await readOrderPreparation(origin, bearer, storeId, target.orderId, signal) }, actorId)), [actorId, storeId]);
+  const controller = useMemo(() => createMerchantOrders(actorId, storeId, merchantOrderReader(actorId, storeId)), [actorId, storeId]);
   const view = useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getServerSnapshot);
   useLayoutEffect(() => controller.bindWorkspace(access), [controller, access]);
   const button = { minHeight: 44, justifyContent: "center" as const, paddingHorizontal: 12, borderWidth: 1, borderRadius: 10, borderColor: theme.borderColor };
@@ -90,6 +87,10 @@ export default function MerchantOrdersScreen({ access, actorId, stores, storeId,
   storeId: string | undefined; onSelectStore: (storeId: string) => void;
 }>) {
   const { theme } = useMobileAppearance();
+  if (Platform.OS === "web") return <View testID="merchant-orders-web-unavailable" style={{ gap: 10 }}>
+    <Text accessibilityRole="alert" style={{ color: theme.warningText, fontWeight: "700" }}>عرض الطلبات غير متاح عبر الويب حاليًا.</Text>
+    <Text style={{ color: theme.colorSecondary }}>يمكنك عرض الطلبات ومراحل التجهيز من تطبيق التاجر الأصلي. لا تتوفر أوامر تغيير الحالة بعد.</Text>
+  </View>;
   const store = storeId ? stores.find(item => item.id === storeId) : (stores.length === 1 ? stores[0] : undefined);
   return <View style={{ gap: 12 }}>
     <Text accessibilityRole="header" style={{ color: theme.color, fontSize: 20, fontWeight: "700" }}>طلبات المتجر</Text>

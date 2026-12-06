@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { DshPublicError } from "@bthwani/dsh";
 import { createMerchantOrders } from "./merchant-orders.ts";
@@ -15,8 +16,8 @@ function fixture() {
   const listeners = new Set();
   const source = { getSnapshot: () => state, subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); } };
   const calls = [];
-  const owner = createMerchantOrders("actor-a", "store-a", (target, signal) =>
-    new Promise((resolve, reject) => calls.push({ target, signal, resolve, reject })));
+  const owner = createMerchantOrders("actor-a", "store-a", (target, signal, receipt) =>
+    new Promise((resolve, reject) => calls.push({ target, signal, receipt, resolve, reject })));
   const close = owner.bindWorkspace(source);
   return { owner, calls, admitted, close, listeners, source, silent(next) { state = next; }, publish(next) { state = next; for (const notify of [...listeners]) notify(); } };
 }
@@ -411,4 +412,29 @@ test("a replacement session family within the same route cannot reuse an earlier
   assert.equal(f.calls.length,2);
   f.calls[1].resolve(page([],null));await settle();
   assert.equal(f.owner.getSnapshot().content.page.orders.length,0);
+});
+
+test("each Order read receives its initiating admitted receipt, not a renewed replacement", async t => {
+  const f = fixture(); t.after(f.close);
+  f.publish(f.admitted);
+  assert.equal(f.calls[0].receipt, f.admitted.session);
+  const session = { ...f.admitted.session, sessionExpiresAt: new Date(Date.now() + 240000).toISOString() };
+  f.publish({ ...f.admitted, session, standing: { ...f.admitted.standing, session } });
+  assert.equal(f.calls[0].receipt, f.admitted.session);
+  f.calls[0].resolve(page()); await settle();
+  f.owner.open(f.owner.getSnapshot(), id);
+  assert.equal(f.calls[1].receipt, session);
+});
+
+test("orders own their platform availability and renderer does not implement owner transport", () => {
+  const source = path => readFileSync(new URL(path, import.meta.url), "utf8");
+  const screen = source("./merchant-orders-screen.tsx");
+  const navigation = source("../navigation/merchant-workspace.tsx");
+  assert.doesNotMatch(screen, /withNativeMerchantSession|listCurrentMerchantStoreOrders|readOrderPreparation/);
+  assert.match(screen, /Platform\.OS === "web"/);
+  assert.match(screen, /merchantOrderReader\(actorId, storeId\)/);
+  assert.doesNotMatch(navigation, /section === "orders" && !web|merchant-section-unavailable/);
+  const transport = source("./merchant-orders-transport.ts");
+  assert.match(transport, /merchantSessionRemaining\(session\)/);
+  assert.match(transport, /withNativeMerchantSession/);
 });

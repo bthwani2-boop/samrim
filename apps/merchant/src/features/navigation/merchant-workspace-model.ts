@@ -4,8 +4,8 @@ import type { MerchantDirectoryFilters } from "../stores/store-directory-model";
 export const merchantNavigation = [
   { id: "home", label: "الرئيسية", description: "ملخص المتاجر المرتبطة بحسابك" },
   { id: "stores", label: "المتاجر", description: "ابحث عن متجرك وراجع حالة نشره" },
-  { id: "orders", label: "الطلبات", description: "إدارة الطلبات غير متاحة حاليًا" },
-  { id: "products", label: "المنتجات", description: "الكتالوج الخاص بمتاجرك من DSH؛ الإدارة والتعديل قيد التطوير" },
+  { id: "orders", label: "الطلبات", description: "عرض الطلبات ومراحل التجهيز على التطبيق الأصلي" },
+  { id: "products", label: "المنتجات", description: "الكتالوج الخاص بمتاجرك من DSH وإدارة المسودات والاستيراد والتصدير" },
   { id: "inventory", label: "المخزون", description: "ملخص المخزون وأسعار وكميات المسودات لدى DSH" },
   { id: "staff", label: "الموظفون", description: "إدارة سجل موظفي متجرك وفق صلاحياتك الحالية" },
   { id: "insights", label: "التقارير", description: "تقارير المخزون والكتالوج حسب المتجر من DSH" },

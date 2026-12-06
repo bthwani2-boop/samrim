@@ -1,17 +1,18 @@
 import { DshPublicError, isOrderId, type MerchantOrderDirectory, type OrderPreparation } from "@bthwani/dsh";
 import { identitySessionExpiryMilliseconds } from "@bthwani/identity";
-import { type MerchantStoreVisit, type MerchantWorkspaceAccess, merchantSessionClock, merchantStoreVisit, sameMerchantStoreVisit } from "../access/entry-access.ts";
+import { type MerchantSession, type MerchantStoreVisit, type MerchantWorkspaceAccess, merchantSessionClock, merchantStoreVisit, sameMerchantStoreVisit } from "../access/entry-access.ts";
 
 type DirectoryPage = Readonly<{ kind: "list"; after?: string; previous?: DirectoryPage }>;
 type Target = DirectoryPage | Readonly<{ kind: "detail"; orderId: string; returnTo: DirectoryPage }>;
 export type OrderContent = { kind: "list"; page: MerchantOrderDirectory } | { kind: "detail"; preparation: OrderPreparation };
+export type MerchantOrderRead = (target: Target, signal: AbortSignal, session: MerchantSession) => Promise<OrderContent>;
 type View = { kind: "hidden" | "loading" } | { kind: "unavailable"; target: Target; notFound?: true } |
   { kind: "ready"; target: Target; content: OrderContent };
 const hidden: View = Object.freeze({ kind: "hidden" });
 const budgetMs = 20_000;
 
 // Presentation only: Identity and DSH remain responsible for session and Store authorization.
-export function createMerchantOrders(actorId: string, storeId: string, read: (target: Target, signal: AbortSignal) => Promise<OrderContent>) {
+export function createMerchantOrders(actorId: string, storeId: string, read: MerchantOrderRead) {
   let binding: { source: MerchantWorkspaceAccess } | undefined;
   let visit: MerchantStoreVisit | null = null;
   let view: View = hidden;
@@ -81,7 +82,7 @@ export function createMerchantOrders(actorId: string, storeId: string, read: (ta
     void (async () => {
       try {
         if (!active()) return;
-        const content = await read(target, controller.signal);
+        const content = await read(target, controller.signal, owner.session);
         const latest = active();
         if (!latest) return;
         const expiry = Math.min(owner.expiry, latest.expiry);

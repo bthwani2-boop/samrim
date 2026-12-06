@@ -305,7 +305,7 @@ export default function MerchantWorkspace({ section, access, actorId, stores, on
           ) : section === "insights" ? (
             <InsightsScreen access={access} key={JSON.stringify([actorId, scopedStoreId])} actorId={actorId} stores={stores}
               storeId={scopedStoreId} onSelectStore={selectStore} onOpenCatalog={openReportCatalog} />
-          ) : section === "orders" && !web ? (
+          ) : section === "orders" ? (
             <MerchantOrdersScreen key={actorId} access={access} actorId={actorId} stores={stores} storeId={scopedStoreId} onSelectStore={selectStore} />
           ) : section === "wallet" ? (
             <WalletScreen access={access} key={actorId} actorId={actorId} stores={stores} storeId={scopedStoreId} onSelectStore={selectStore} />
@@ -316,21 +316,7 @@ export default function MerchantWorkspace({ section, access, actorId, stores, on
               {section === "more" ? merchantNavigation.filter(item => item.id !== "more" && item.id !== "home" && item.id !== "account")
                 .map(item => navigationButton(item)) : null}
             </View>
-          ) : (
-            <View testID="merchant-section-unavailable" style={{
-              padding: 24, borderWidth: 1, borderColor: theme.borderColor,
-              borderRadius: 14, gap: 10, backgroundColor: theme.surface,
-            }}>
-              <Text accessibilityRole="alert" style={{ color: theme.warningText, fontSize: 18, fontWeight: "700" }}>
-                هذه الوظيفة غير متاحة حاليًا
-              </Text>
-              <Text style={{ color: theme.colorSecondary }}>
-                {section === "orders" ? "لم تُفعّل إدارة الطلبات بعد. يمكنك متابعة إعداد متجرك ومنتجاته." :
-                  "لم تُفعّل الأرصدة والمستحقات بعد. لن تُعرض مبالغ غير مؤكدة."}
-              </Text>
-              {showStores}
-            </View>
-          )}
+          ) : null}
         </ScrollView>
       </View>
       {!desktop && web ? (
