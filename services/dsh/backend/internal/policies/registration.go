@@ -58,17 +58,59 @@ func ValidRegistrationRevision(version int64, enabled bool) bool {
 		(!enabled || version < jsonwire.MaxExactInteger)
 }
 
-func validStoreRegistrationPolicyChange(change StoreRegistrationPolicyChange) bool {
-	reason := strings.TrimSpace(change.Reason)
-	text := strings.TrimSpace(change.TermsText)
-	return publicid.Valid(change.CityID) && storeaccess.ValidRelation(change.Relation) &&
-		publicid.ValidOperation(change.OperationID) && jsonwire.ValidExpectedCounter(change.ExpectedVersion) && ValidRegistrationRevision(change.ExpectedVersion+1, change.Enabled) &&
-		ValidTermsVersion(change.TermsVersion) &&
-		utf8.ValidString(change.TermsText) && len([]rune(text)) >= 1 && len([]rune(text)) <= 4000 &&
-		!strings.ContainsRune(change.TermsText, 0) &&
-		utf8.ValidString(reason) && len([]rune(reason)) >= 1 && len([]rune(reason)) <= 300 &&
-		!strings.ContainsFunc(reason, unicode.IsControl)
+// ValidRegistrationTerms is the one terms evidence contract used by policy
+// commands, Operator projections and Merchant admission.
+func ValidRegistrationTerms(version, text string) bool {
+	return ValidTermsVersion(version) && utf8.ValidString(text) &&
+		strings.TrimSpace(text) != "" && utf8.RuneCountInString(text) <= 4000 &&
+		!strings.ContainsRune(text, 0)
 }
+
+func validRegistrationReason(reason string) bool {
+	return utf8.ValidString(reason) && strings.TrimSpace(reason) != "" &&
+		utf8.RuneCountInString(reason) <= 300 &&
+		!strings.ContainsFunc(strings.TrimSpace(reason), unicode.IsControl)
+}
+
+func validRegistrationRecord(version int64, enabled bool, termsVersion, actor, reason string, updated time.Time, historical bool) bool {
+	if !ValidRegistrationRevision(version, enabled) || !ValidTermsVersion(termsVersion) ||
+		!identityaccess.ValidActorID(actor) || updated.IsZero() || updated.Year() < 1 ||
+		(reason == "" && historical) || (reason != "" && !validRegistrationReason(reason)) ||
+		(historical && strings.TrimSpace(reason) != reason) {
+		return false
+	}
+	_, err := updated.MarshalJSON()
+	return err == nil
+}
+
+func validRegistrationPolicyProjection(p StoreRegistrationPolicy, city, relation string) bool {
+	if !publicid.Valid(city) || !storeaccess.ValidRelation(relation) || p.CityID != city || p.Relation != relation {
+		return false
+	}
+	if p.Version == 0 {
+		return !p.Enabled && p.TermsVersion == "" && p.TermsText == "" &&
+			p.ChangedByActor == "" && p.ChangeReason == "" && p.UpdatedAt == nil
+	}
+	return p.UpdatedAt != nil && ValidRegistrationTerms(p.TermsVersion, p.TermsText) &&
+		validRegistrationRecord(p.Version, p.Enabled, p.TermsVersion, p.ChangedByActor, p.ChangeReason, *p.UpdatedAt, false)
+}
+
+func validStoreRegistrationPolicyChange(change StoreRegistrationPolicyChange) bool {
+	return publicid.Valid(change.CityID) && storeaccess.ValidRelation(change.Relation) &&
+		publicid.ValidOperation(change.OperationID) && jsonwire.ValidExpectedCounter(change.ExpectedVersion) &&
+		ValidRegistrationRevision(change.ExpectedVersion+1, change.Enabled) &&
+		ValidRegistrationTerms(change.TermsVersion, change.TermsText) && validRegistrationReason(change.Reason)
+}
+
+func matchesRegistrationPolicyChange(policy StoreRegistrationPolicy, actor string, change StoreRegistrationPolicyChange) bool {
+	return validStoreRegistrationPolicyChange(change) &&
+		validRegistrationPolicyProjection(policy, change.CityID, change.Relation) &&
+		policy.ChangedByActor == actor && policy.Version == change.ExpectedVersion+1 &&
+		policy.Enabled == change.Enabled && policy.TermsVersion == change.TermsVersion &&
+		policy.TermsText == strings.TrimSpace(change.TermsText) &&
+		policy.ChangeReason == strings.TrimSpace(change.Reason)
+}
+
 func (s *PostgresPolicySource) ReadRegistrationPolicy(
 	ctx context.Context, cityID, relation string,
 ) (StoreRegistrationPolicy, error) {
@@ -91,11 +133,11 @@ func (s *PostgresPolicySource) ReadRegistrationPolicy(
 		return StoreRegistrationPolicy{}, storeaccess.ErrStoreOwnerUnavailable
 	}
 	if err == nil {
-		if !ValidRegistrationRevision(policy.Version, policy.Enabled) {
-			return StoreRegistrationPolicy{}, storeaccess.ErrStoreOwnerUnavailable
-		}
 		changedAt = changedAt.UTC()
 		policy.UpdatedAt = &changedAt
+	}
+	if !validRegistrationPolicyProjection(policy, cityID, relation) {
+		return StoreRegistrationPolicy{}, storeaccess.ErrStoreOwnerUnavailable
 	}
 	return policy, nil
 }
@@ -165,11 +207,11 @@ func applyRegistrationPolicyTx(ctx context.Context, tx *sql.Tx, schema, actorID 
 		if savedHash != fingerprint {
 			return StoreRegistrationPolicyResult{}, storeaccess.ErrOperationConflict
 		}
-		if !ValidRegistrationRevision(policy.Version, policy.Enabled) {
-			return StoreRegistrationPolicyResult{}, storeaccess.ErrStoreOwnerUnavailable
-		}
 		timestamp = timestamp.UTC()
 		policy.UpdatedAt = &timestamp
+		if !matchesRegistrationPolicyChange(policy, actorID, change) {
+			return StoreRegistrationPolicyResult{}, storeaccess.ErrUnknownResult
+		}
 		return StoreRegistrationPolicyResult{Policy: policy, Replay: true}, nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
@@ -242,6 +284,9 @@ func applyRegistrationPolicyTx(ctx context.Context, tx *sql.Tx, schema, actorID 
 		CityID: change.CityID, Relation: change.Relation, Version: resultVersion,
 		Enabled: change.Enabled, TermsVersion: change.TermsVersion, TermsText: change.TermsText,
 		ChangedByActor: actorID, ChangeReason: change.Reason, UpdatedAt: &appliedAt,
+	}
+	if !matchesRegistrationPolicyChange(policy, actorID, change) {
+		return StoreRegistrationPolicyResult{}, storeaccess.ErrUnknownResult
 	}
 	return StoreRegistrationPolicyResult{Policy: policy}, nil
 }
@@ -320,10 +365,7 @@ func MountStoreRegistrationPolicyRoutes(mux *http.ServeMux, identity identityacc
 			return
 		}
 		if err != nil {
-			if errors.Is(err, storeaccess.ErrRegistrationInvalid) || errors.Is(err, storeaccess.ErrRegistrationPolicyChanged) {
-				storeaccess.WriteFailure(w, err)
-				return
-			}
+
 			storeaccess.WriteFailure(w, err)
 			return
 		}

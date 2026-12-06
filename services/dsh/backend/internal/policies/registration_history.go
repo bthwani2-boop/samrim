@@ -2,7 +2,6 @@ package policies
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"strconv"
 	"time"
@@ -55,6 +54,7 @@ func (s *PostgresPolicySource) ReadRegistrationPolicyHistory(
 		CityID: cityID, Relation: relation,
 		Entries: make([]StoreRegistrationPolicyHistoryEntry, 0, limit),
 	}
+	previous := int64(0)
 	for rows.Next() {
 		var entry StoreRegistrationPolicyHistoryEntry
 		var rowCity, rowRelation string
@@ -62,12 +62,15 @@ func (s *PostgresPolicySource) ReadRegistrationPolicyHistory(
 			&entry.ChangedByActor, &entry.ChangeReason, &entry.UpdatedAt); err != nil {
 			break
 		}
-		if rowCity != cityID || rowRelation != relation || !ValidRegistrationRevision(entry.Version, entry.Enabled) {
+		entry.UpdatedAt = entry.UpdatedAt.UTC()
+		if rowCity != cityID || rowRelation != relation ||
+			!validRegistrationRecord(entry.Version, entry.Enabled, entry.TermsVersion, entry.ChangedByActor, entry.ChangeReason, entry.UpdatedAt, true) ||
+			(before != 0 && entry.Version >= before) || (previous != 0 && entry.Version >= previous) {
 			err = storeaccess.ErrStoreOwnerUnavailable
 			break
 		}
+		previous = entry.Version
 		if len(result.Entries) < limit {
-			entry.UpdatedAt = entry.UpdatedAt.UTC()
 			result.Entries = append(result.Entries, entry)
 		} else {
 			result.NextBeforeVersion = strconv.FormatInt(result.Entries[len(result.Entries)-1].Version, 10)
@@ -110,11 +113,7 @@ func storeRegistrationPolicyHistoryHandler(identity identityaccess.Sessions, s *
 			return
 		}
 		if err != nil {
-			if errors.Is(err, storeaccess.ErrRegistrationInvalid) {
-				storeaccess.WriteFailure(w, err)
-			} else {
-				storeaccess.WriteFailure(w, err)
-			}
+			storeaccess.WriteFailure(w, err)
 			return
 		}
 		jsonwire.WriteJSON(w, http.StatusOK, result)

@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/storeaccess"
@@ -116,5 +117,55 @@ func TestRegistrationRevisionExactDomain(t *testing.T) {
 		if got := validStoreRegistrationPolicyChange(change); got != tc.valid {
 			t.Errorf("expected=%d enabled=%v: got %v want %v", tc.expected, tc.enabled, got, tc.valid)
 		}
+	}
+}
+
+func TestRegistrationPolicyProjectionAndReceipt(t *testing.T) {
+	change := registrationPolicyFixture()
+	now := time.Date(2026, 12, 6, 0, 0, 0, 0, time.UTC)
+	policy := StoreRegistrationPolicy{CityID: change.CityID, Relation: change.Relation, Version: 1, Enabled: change.Enabled,
+		TermsVersion: change.TermsVersion, TermsText: change.TermsText, ChangedByActor: "operator-a", ChangeReason: change.Reason, UpdatedAt: &now}
+	if !matchesRegistrationPolicyChange(policy, "operator-a", change) {
+		t.Fatal("original receipt rejected")
+	}
+	legacy := policy
+	legacy.ChangeReason = ""
+	if !validRegistrationPolicyProjection(legacy, change.CityID, change.Relation) || matchesRegistrationPolicyChange(legacy, "operator-a", change) {
+		t.Fatal("retained policy without old reason must be readable, never a new receipt")
+	}
+	for _, tc := range []struct {
+		name   string
+		mutate func(*StoreRegistrationPolicy)
+	}{
+		{"scope", func(p *StoreRegistrationPolicy) { p.CityID = "aden" }},
+		{"relation", func(p *StoreRegistrationPolicy) { p.Relation = "DIRECT" }},
+		{"version", func(p *StoreRegistrationPolicy) { p.Version = 2 }},
+		{"enabled", func(p *StoreRegistrationPolicy) { p.Enabled = false }},
+		{"terms revision", func(p *StoreRegistrationPolicy) { p.TermsVersion = "other-terms" }},
+		{"terms text", func(p *StoreRegistrationPolicy) { p.TermsText = "Other terms" }},
+		{"actor", func(p *StoreRegistrationPolicy) { p.ChangedByActor = "operator-b" }},
+		{"reason", func(p *StoreRegistrationPolicy) { p.ChangeReason = "Other reason" }},
+		{"unrepresentable timestamp", func(p *StoreRegistrationPolicy) {
+			later := time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC)
+			p.UpdatedAt = &later
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			other := policy
+			tc.mutate(&other)
+			if matchesRegistrationPolicyChange(other, "operator-a", change) {
+				t.Fatal("different result admitted as original command")
+			}
+		})
+	}
+	for _, terms := range []string{"", " \t", "a\x00b", strings.Repeat("x", 4001), " " + strings.Repeat("x", 4000)} {
+		if ValidRegistrationTerms(change.TermsVersion, terms) {
+			t.Fatal("unrepresentable terms admitted")
+		}
+	}
+	if validRegistrationRecord(1, true, change.TermsVersion, "operator-a", " bad ", now, true) ||
+		validRegistrationRecord(1, true, change.TermsVersion, "operator-a", "bad\x01", now, true) ||
+		validRegistrationRecord(1, true, change.TermsVersion, "operator-a", "", now, true) {
+		t.Fatal("invalid immutable history admitted")
 	}
 }

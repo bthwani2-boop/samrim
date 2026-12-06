@@ -335,6 +335,14 @@ func TestStoreRegistrationPolicyRealPostgresAuthorizationAndReconciliation(t *te
 	if err = independent.QueryRowContext(ctx, "SELECT count(*) FROM "+schema+".store_registration_policy_commands WHERE relation='DIRECT'").Scan(&directCommands); err != nil || directCommands != 0 {
 		t.Errorf("stale authorization persisted %d commands: %v", directCommands, err)
 	}
+	// Only this disposable fixture inserts conflicting evidence; never modify
+	// a retained command or weaken the immutable trigger.
+	if _, err = independent.ExecContext(ctx, "INSERT INTO "+schema+".store_registration_policy_commands(actor_id,operation_id,request_hash,city_id,relation,result_version,enabled,terms_version,change_reason) VALUES('operator-b','duplicate-version-proof',repeat('b',64),'sanaa','MARKETPLACE',9007199254740991,false,'merchant-terms-v1','conflicting history')"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := policySource.ReadRegistrationPolicyHistory(ctx, "sanaa", "MARKETPLACE", 1, 0); !errors.Is(err, storeaccess.ErrStoreOwnerUnavailable) {
+		t.Fatalf("duplicate version hidden by continuation lookahead: %v", err)
+	}
 
 }
 

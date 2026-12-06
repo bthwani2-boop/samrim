@@ -121,7 +121,7 @@ func (s *Lifecycle) options(ctx context.Context, resolve storeaccess.MerchantAct
 			rows.Close()
 			return MerchantRegistrationOptions{}, storeaccess.ErrStoreOwnerUnavailable
 		}
-		if !policies.ValidRegistrationRevision(choice.PolicyVersion, true) || !publicid.Valid(choice.CityID) || !storeaccess.ValidRelation(choice.Relation) || !policies.ValidTermsVersion(choice.TermsVersion) || !utf8.ValidString(choice.TermsText) || strings.TrimSpace(choice.TermsText) == "" || utf8.RuneCountInString(choice.TermsText) > 4000 || strings.ContainsRune(choice.TermsText, 0) {
+		if !policies.ValidRegistrationRevision(choice.PolicyVersion, true) || !publicid.Valid(choice.CityID) || !storeaccess.ValidRelation(choice.Relation) || !policies.ValidRegistrationTerms(choice.TermsVersion, choice.TermsText) {
 			rows.Close()
 			return MerchantRegistrationOptions{}, storeaccess.ErrStoreOwnerUnavailable
 		}
@@ -276,10 +276,11 @@ func (s *Lifecycle) registerInTransaction(ctx context.Context, tx *sql.Tx, actor
 	}
 	var enabled bool
 	var policyVersion int64
-	var termsVersion string
-	err = tx.QueryRowContext(ctx, `SELECT enabled,version,terms_version FROM `+pq.QuoteIdentifier(s.repository.schema)+`.store_registration_policies
-        WHERE city_id=$1 AND relation=$2 FOR SHARE`, input.CityID, input.Relation).
-		Scan(&enabled, &policyVersion, &termsVersion)
+	var termsVersion, termsText string
+	err = tx.QueryRowContext(ctx, `SELECT p.enabled,p.version,p.terms_version,t.body FROM `+pq.QuoteIdentifier(s.repository.schema)+`.store_registration_policies p
+        JOIN `+pq.QuoteIdentifier(s.repository.schema)+`.store_registration_terms t ON t.version=p.terms_version
+        WHERE p.city_id=$1 AND p.relation=$2 FOR SHARE OF p`, input.CityID, input.Relation).
+		Scan(&enabled, &policyVersion, &termsVersion, &termsText)
 	if errors.Is(err, sql.ErrNoRows) {
 		return MerchantRegistrationResult{}, storeaccess.ErrRegistrationClosed
 	}
@@ -289,7 +290,7 @@ func (s *Lifecycle) registerInTransaction(ctx context.Context, tx *sql.Tx, actor
 	if !enabled {
 		return MerchantRegistrationResult{}, storeaccess.ErrRegistrationClosed
 	}
-	if !policies.ValidRegistrationRevision(policyVersion, true) {
+	if !policies.ValidRegistrationRevision(policyVersion, true) || !policies.ValidRegistrationTerms(termsVersion, termsText) {
 		return MerchantRegistrationResult{}, storeaccess.ErrStoreOwnerUnavailable
 	}
 	if policyVersion != input.PolicyVersion || termsVersion != input.TermsVersion {
