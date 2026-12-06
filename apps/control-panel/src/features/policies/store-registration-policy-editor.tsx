@@ -4,7 +4,7 @@
 import { isPublicId, type OperatorStoreRegistrationChange, type OperatorStoreRegistrationPolicy, type OperatorStoreRegistrationPolicyHistoryPage, type StoreRegistrationRelation, validOperatorStoreRegistrationChange } from "@bthwani/dsh";
 import type { BrowserIdentitySession } from "@bthwani/identity";
 import { Alert, Button, Card, Checkbox, Form, Input, Radio, Select, Space, Typography } from "antd";
-import { useEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import type { PolicyCityDirectory } from "./policy-city-directory";
 import { type RegistrationOverview, readRegistrationHistory, readRegistrationOverview, readStoreRegistrationPolicy, reconcileRegistrationPolicy, registrationPolicyRecovery } from "./store-registration-command";
 
@@ -18,9 +18,7 @@ export default function StoreRegistrationPolicyEditor({ session, directory = { c
   const [relation, setRelation] = useState<StoreRegistrationRelation>("MARKETPLACE");
   const [policy, setPolicy] = useState<OperatorStoreRegistrationPolicy | null>(null);
   const [overview, setOverview] = useState<RegistrationOverview | null>(null);
-  const [overviewBusy, setOverviewBusy] = useState(false);
   const [history, setHistory] = useState<OperatorStoreRegistrationPolicyHistoryPage | null>(null);
-  const [historyBusy, setHistoryBusy] = useState(false);
   const [historyError, setHistoryError] = useState("");
   const [enabled, setEnabled] = useState(false);
   const [termsVersion, setTermsVersion] = useState("");
@@ -28,22 +26,25 @@ export default function StoreRegistrationPolicyEditor({ session, directory = { c
   const [reason, setReason] = useState("");
   const [reviewed, setReviewed] = useState(false);
   const [pending, setPending] = useState<OperatorStoreRegistrationChange | null>(null);
-  const [unknown, setUnknown] = useState(false);
   const [needsRead, setNeedsRead] = useState(true);
-  const [busy, setBusy] = useState(false);
+  const [activity, setActivity] = useState<"read" | "overview" | "history" | "save" | null>(null);
+  const busy = activity === "read" || activity === "save";
+  const overviewBusy = activity === "overview";
+  const historyBusy = activity === "history";
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const [recoveryReady, setRecoveryReady] = useState(false);
-  const saving = useRef(false);
-  const reading = useRef(false);
-  useEffect(() => {
+  const active = useRef<AbortController | null>(null);
+  const visit = useRef<AbortController | null>(null);
+  useLayoutEffect(() => {
+    const controller = new AbortController();
+    visit.current = controller;
     try {
       const saved = registrationPolicyRecovery(actorId).read(window.sessionStorage);
       if (saved) {
         setCity(saved.cityId);
         setRelation(saved.relation);
         setPending(saved.change);
-        setUnknown(true);
         setEnabled(saved.change.enabled);
         setTermsVersion(saved.change.termsVersion);
         setTermsText(saved.change.termsText);
@@ -54,11 +55,33 @@ export default function StoreRegistrationPolicyEditor({ session, directory = { c
     } catch {
       setError("تعذر استرداد سجل عملية التسجيل في جلسة المتصفح. لن تُرسل عملية جديدة.");
     }
+    return () => {
+      controller.abort();
+      if (visit.current === controller) visit.current = null;
+      active.current?.abort();
+      active.current = null;
+    };
   }, [actorId]);
+
+  function start(kind: NonNullable<typeof activity>) {
+    if (!recoveryReady || !visit.current || visit.current.signal.aborted || active.current) return null;
+    const controller = new AbortController();
+    active.current = controller;
+    setActivity(kind);
+    return controller;
+  }
+  function current(controller: AbortController) {
+    return active.current === controller && !controller.signal.aborted && visit.current !== null && !visit.current.signal.aborted;
+  }
+  function finish(controller: AbortController) {
+    if (!current(controller)) return;
+    active.current = null;
+    setActivity(null);
+  }
 
   const validCity = isPublicId(city);
   const locked = !recoveryReady || busy || overviewBusy || historyBusy || pending !== null;
-  const canWrite = recoveryReady && !!validCity && !needsRead && !busy && !overviewBusy && !historyBusy && policy !== null &&
+  const canWrite = recoveryReady && !!validCity && !needsRead && activity === null && pending === null && policy !== null &&
     validOperatorStoreRegistrationChange({
       operationId: "registration-form-validation", expectedVersion: policy.version,
       enabled, termsVersion, termsText, reason,
@@ -70,7 +93,6 @@ export default function StoreRegistrationPolicyEditor({ session, directory = { c
     setOverview(null);
     setPolicy(null);
     setPending(null);
-    setUnknown(false);
     setNeedsRead(true);
     setTermsVersion("");
     setTermsText("");
@@ -81,143 +103,152 @@ export default function StoreRegistrationPolicyEditor({ session, directory = { c
     setError("");
   }
   async function refresh(selectedCity = city, selectedRelation = relation) {
-    if (!recoveryReady || !isPublicId(selectedCity) || reading.current || saving.current || busy || overviewBusy || historyBusy) return;
-    reading.current = true;
-    setBusy(true);
+    if (!isPublicId(selectedCity)) return;
+    const controller = start("read");
+    if (!controller) return;
+    setPolicy(null);
+    setNeedsRead(true);
     setMessage("");
     setError("");
     setOverview(null);
     setHistory(null);
     setHistoryError("");
     try {
-      const current = await readStoreRegistrationPolicy(selectedCity, selectedRelation, session);
-      setPolicy(current);
+      const snapshot = await readStoreRegistrationPolicy(selectedCity, selectedRelation, session, controller.signal);
+      if (!current(controller)) return;
+      setPolicy(snapshot);
       setNeedsRead(false);
       if (pending) {
         // A matching current policy is not proof of this exact operation ID.
-        setUnknown(true);
         setError("قراءة السياسة لا تؤكد معرّف العملية السابقة. أعد إرسال العملية نفسها للتحقق دون تكرار.");
       } else {
-        setEnabled(current.enabled);
-        setTermsVersion(current.termsVersion ?? "");
-        setTermsText(current.termsText ?? "");
+        setEnabled(snapshot.enabled);
+        setTermsVersion(snapshot.termsVersion ?? "");
+        setTermsText(snapshot.termsText ?? "");
         setReviewed(false);
         setReason("");
-        setMessage(current.version === 0 ?
+        setMessage(snapshot.version === 0 ?
           "لا توجد سياسة مسجلة؛ التسجيل مغلق، ويمكن إنشاء سياسة أولى بإصدار متوقع 0." :
           "تمت قراءة سياسة قبول المتاجر الحالية من DSH.");
       }
     } catch (cause) {
+      if (!current(controller)) return;
       setNeedsRead(true);
       setPolicy(null);
       setError(cause instanceof Error ? cause.message : "تعذرت قراءة السياسة من DSH.");
     } finally {
-      reading.current = false;
-      setBusy(false);
+      finish(controller);
     }
   }
   async function checkBothModels() {
     if (!isPublicId(city) || locked) return;
-    setOverviewBusy(true);
+    const controller = start("overview");
+    if (!controller) return;
     setOverview(null);
     setError("");
     try {
-      setOverview(await readRegistrationOverview(city, session));
+      const overview = await readRegistrationOverview(city, session, controller.signal);
+      if (current(controller)) setOverview(overview);
     } catch {
-      setError("تعذر قراءة حالتي تسجيل المتاجر من DSH. لم تُفترض أي حالة إتاحة.");
+      if (current(controller)) setError("تعذر قراءة حالتي تسجيل المتاجر من DSH. لم تُفترض أي حالة إتاحة.");
     } finally {
-      setOverviewBusy(false);
+      finish(controller);
     }
   }
 
   async function viewHistory(older = false) {
     if (!validCity || locked || (older && !history?.nextBeforeVersion)) return;
+    const controller = start("history");
+    if (!controller) return;
     const cursor = older ? history?.nextBeforeVersion : undefined;
-    setHistoryBusy(true);
     setHistoryError("");
     try {
-      const page = await readRegistrationHistory(city, relation, session, cursor);
+      const page = await readRegistrationHistory(city, relation, session, cursor, controller.signal);
+      if (!current(controller)) return;
       setHistory(older && history ? {
         cityId: page.cityId, relation: page.relation,
         entries: [...history.entries, ...page.entries],
         ...(page.nextBeforeVersion ? { nextBeforeVersion: page.nextBeforeVersion } : {}),
       } : page);
     } catch {
-      setHistoryError("تعذرت قراءة سجل السياسات من DSH؛ لم تُعرض سجلات تقديرية.");
+      if (current(controller)) setHistoryError("تعذرت قراءة سجل السياسات من DSH؛ لم تُعرض سجلات تقديرية.");
     } finally {
-      setHistoryBusy(false);
+      finish(controller);
     }
   }
 
   async function save() {
-    if (!recoveryReady || !validCity || busy || saving.current || (!pending && !canWrite)) return;
-    const change: OperatorStoreRegistrationChange = pending ?? {
-      operationId: crypto.randomUUID(),
-      expectedVersion: policy?.version ?? 0,
-      enabled,
-      termsVersion,
-      termsText,
-      reason,
-    };
-    const recovery = { cityId: city, relation, change };
+    if (!validCity || activity !== null || (!pending && !canWrite)) return;
+    const recovering = pending !== null;
+    const controller = start("save");
+    if (!controller) return;
     try {
-      registrationPolicyRecovery(actorId).retain(window.sessionStorage, recovery);
-    } catch {
-      setError("تعذر حفظ معرّف العملية بأمان. لم يُرسل التعديل.");
-      return;
-    }
-    saving.current = true;
-    setPending(change);
-    setBusy(true);
-    setMessage("");
-    setError("");
-    setOverview(null);
-    setHistory(null);
-    setHistoryError("");
-    const result = await reconcileRegistrationPolicy(city, relation, session, change);
-    saving.current = false;
-    setBusy(false);
-    if (result.status === "confirmed" || (!unknown && result.status !== "unknown")) {
+      const change: OperatorStoreRegistrationChange = pending ?? {
+        operationId: crypto.randomUUID(),
+        expectedVersion: policy?.version ?? 0,
+        enabled,
+        termsVersion,
+        termsText,
+        reason,
+      };
+      const recovery = { cityId: city, relation, change };
       try {
-        registrationPolicyRecovery(actorId).clear(window.sessionStorage, recovery);
+        registrationPolicyRecovery(actorId).retain(window.sessionStorage, recovery);
       } catch {
-        setUnknown(true);
-        setError("تعذر تحديث سجل العملية. أعد نفس العملية للتحقق، ولا تبدأ عملية جديدة.");
+        setRecoveryReady(false);
+        setError("تعذر حفظ معرّف العملية بأمان. لم يُرسل التعديل.");
         return;
       }
-    }
-    if (result.status === "confirmed") {
+      setPending(change);
+      setMessage("");
+      setError("");
+      setOverview(null);
+      setHistory(null);
+      setHistoryError("");
+      const result = await reconcileRegistrationPolicy(city, relation, session, change, controller.signal);
+      if (!current(controller)) return;
+      if (result.status === "confirmed" || (!recovering && result.status !== "unknown")) {
+        try {
+          registrationPolicyRecovery(actorId).clear(window.sessionStorage, recovery);
+        } catch {
+          setError("تعذر تحديث سجل العملية. أعد نفس العملية للتحقق، ولا تبدأ عملية جديدة.");
+          return;
+        }
+      }
+      if (result.status === "confirmed") {
+        setPending(null);
+        setPolicy(result.current);
+        setEnabled(result.current.enabled);
+        setTermsVersion(result.current.termsVersion ?? "");
+        setTermsText(result.current.termsText ?? "");
+        setReason("");
+        setReviewed(false);
+        setNeedsRead(false);
+        setMessage(result.superseded ? "نجحت العملية، ثم عدّل مشغّل آخر السياسة." :
+          result.replay ? "أكد DSH استعادة نتيجة العملية السابقة دون تكرار." :
+            "تم حفظ سياسة قبول المتاجر والتحقق من قراءتها لدى DSH.");
+        return;
+      }
+      if (result.status === "unknown" || recovering) {
+        setError(result.status === "denied"
+          ? "تعذر التحقق من صلاحيتك لاسترداد العملية. احتفظ بالعملية نفسها حتى استعادة الصلاحية."
+          : "نتيجة التعديل غير مؤكدة. حافظنا على معرّف العملية ونصها؛ اقرأ DSH أو أعد المحاولة نفسها.");
+        return;
+      }
       setPending(null);
-      setUnknown(false);
-      setPolicy(result.current);
-      setEnabled(result.current.enabled);
-      setTermsVersion(result.current.termsVersion ?? "");
-      setTermsText(result.current.termsText ?? "");
-      setReason("");
-      setReviewed(false);
-      setNeedsRead(false);
-      setMessage(result.superseded ? "نجحت العملية، ثم عدّل مشغّل آخر السياسة." :
-        result.replay ? "أكد DSH استعادة نتيجة العملية السابقة دون تكرار." :
-          "تم حفظ سياسة قبول المتاجر والتحقق من قراءتها لدى DSH.");
-      return;
-    }
-    if (result.status === "unknown" || unknown) {
-      setUnknown(true);
-      setError(result.status === "denied"
-        ? "تعذر التحقق من صلاحيتك لاسترداد العملية. احتفظ بالعملية نفسها حتى استعادة الصلاحية."
-        : "نتيجة التعديل غير مؤكدة. حافظنا على معرّف العملية ونصها؛ اقرأ DSH أو أعد المحاولة نفسها.");
-      return;
-    }
-    setPending(null);
-    setUnknown(false);
-    if (result.status === "conflict" || result.status === "denied") {
-      setNeedsRead(true);
-      setPolicy(null);
-      setError(result.status === "conflict" ?
-        "تغيّر الإصدار أو استخدم معرّف العملية لطلب آخر. اقرأ سياسة DSH قبل إعادة المحاولة." :
-        "رفض Identity الصلاحية أو جلسة المشغّل؛ لن نكرر العملية دون تحقق جديد.");
-    } else {
-      setError("رفض DSH البيانات. راجع الشروط والإصدار والسبب قبل الإرسال مجددًا.");
+      if (result.status === "conflict" || result.status === "denied") {
+        setNeedsRead(true);
+        setPolicy(null);
+        setError(result.status === "conflict" ?
+          "تغيّر الإصدار أو استخدم معرّف العملية لطلب آخر. اقرأ سياسة DSH قبل إعادة المحاولة." :
+          "رفض Identity الصلاحية أو جلسة المشغّل؛ لن نكرر العملية دون تحقق جديد.");
+      } else {
+        setError("رفض DSH البيانات. راجع الشروط والإصدار والسبب قبل الإرسال مجددًا.");
+      }
+    } catch {
+      if (current(controller)) setError("تعذر تأكيد نتيجة العملية. أعد التحقق من السجل الأصلي.");
+    } finally {
+      finish(controller);
     }
   }
 
@@ -239,7 +270,7 @@ export default function StoreRegistrationPolicyEditor({ session, directory = { c
               value={city || null} options={[...directory.cities]}
               disabled={locked || directory.cities.length === 0} placeholder="اختر مدينة الخدمة"
               onChange={value => {
-                if (locked || reading.current) return;
+                if (locked || active.current) return;
                 const selectedCity = value ?? "";
                 setCity(selectedCity);
                 resetScope();
@@ -253,11 +284,11 @@ export default function StoreRegistrationPolicyEditor({ session, directory = { c
           <details style={{ marginBlockEnd: 12 }}>
             <summary>قراءة مدينة معروفة أو مراجعة سجل تاريخي</summary>
             <Input aria-label="معرّف مدينة قبول المتاجر" value={city} maxLength={64}
-              disabled={locked} onChange={event => { if (!locked && !reading.current) { setCity(event.target.value); resetScope(); } }} />
+              disabled={locked} onChange={event => { if (!locked && !active.current) { setCity(event.target.value); resetScope(); } }} />
           </details>
           <Form.Item label="طريقة العمل">
             <Radio.Group value={relation} disabled={locked} onChange={event => {
-              if (locked || reading.current) return;
+              if (locked || active.current) return;
               const selectedRelation = event.target.value as StoreRegistrationRelation;
               setRelation(selectedRelation);
               resetScope();
@@ -405,7 +436,7 @@ export default function StoreRegistrationPolicyEditor({ session, directory = { c
           <Space wrap style={{ marginBlockStart: 16 }}>
             <Button type="primary" htmlType="submit" loading={busy}
               disabled={!recoveryReady || busy || (!pending && !canWrite)}>
-              {unknown ? "إعادة العملية نفسها دون تكرار" : "حفظ سياسة قبول المتاجر في DSH"}
+              {pending ? "إعادة العملية نفسها دون تكرار" : "حفظ سياسة قبول المتاجر في DSH"}
             </Button>
             {pending && <Button disabled={busy} onClick={() => void refresh()}>التحقق من نتيجة العملية لدى DSH</Button>}
           </Space>

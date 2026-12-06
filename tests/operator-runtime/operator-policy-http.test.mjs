@@ -209,8 +209,18 @@ test("Operator policy controls read and reconcile versioned DSH owner commands w
     await registrationEdit.locator("textarea").first().fill("Synthetic registration terms");
     await registrationEdit.locator("textarea").nth(1).fill("Synthetic terms review");
     await registrationEdit.locator('input[type="checkbox"]').last().check();
+    lose=true;
     await registrationEdit.locator('button[type="submit"]').click();
     await eventually(()=>[...registration.values()].some(p=>p.version===1),"registration policy not recorded");
+    await eventually(async()=>!(await registrationEdit.locator('button[type="submit"]').isDisabled())&&await page.getByRole("alert").count()>0,"registration recovery unavailable");
+    const registrationWrites=()=>writes().filter(e=>e.operation==="changeOperatorStoreRegistrationPolicy");
+    assert.equal(registrationWrites().length,1);
+    await page.reload();
+    await eventually(async()=>await registrationEdit.locator("textarea").first().inputValue()==="Synthetic registration terms"&&!(await registrationEdit.locator('button[type="submit"]').isDisabled()),"registration command not restored");
+    await registrationEdit.locator('button[type="submit"]').click();
+    await eventually(()=>registrationWrites().length===2,"original registration replay missing");
+    assert.deepEqual(registrationWrites()[1].body,registrationWrites()[0].body);
+    await eventually(async()=>await registrationEdit.locator("textarea").nth(1).inputValue()==="","registration readback not settled");
     assert.equal([...registration.values()].filter(p=>p.version===1).length,1);
     assert.equal([...registration.values()].find(p=>p.version===1).termsText,"Synthetic registration terms");
     await page.close();
@@ -246,7 +256,7 @@ test("Operator Store pause and resume are owner-versioned and reconcile the orig
       assert.deepEqual(Object.keys(command).sort(),["expectedVersion","operationId","pausedUntil","preparationMinutes","reason","weekly"]);
       assert.deepEqual(command.weekly,availability.weekly);
       assert.equal(command.preparationMinutes,availability.preparationMinutes);
-      let previous=effects.get(command.operationId);
+      const previous=effects.get(command.operationId);
       if(previous){
         assert.deepEqual(command,previous.command);
         if (rejectReplay) { await send({code:"STORE_AVAILABILITY_VERSION_CONFLICT"},409); return true; }

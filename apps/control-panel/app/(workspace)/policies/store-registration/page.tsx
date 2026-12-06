@@ -14,7 +14,7 @@ async function load(_input: null, browserAccess: BrowserOperatorWorkspaceAccess,
       reason="access-unverified" />;
   }
   const directory = await loadPolicyCities(signal);
-  return <StoreRegistrationPolicyEditor key={access.actorId} session={browserAccess.session} directory={directory} />;
+  return <StoreRegistrationPolicyEditor key={JSON.stringify([access.actorId, access.familyId])} session={browserAccess.session} directory={directory} />;
 }
 
 export default function Page() { return <OperatorOwnerView input={null} load={load} />; }
