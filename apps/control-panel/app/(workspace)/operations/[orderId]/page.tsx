@@ -1,17 +1,12 @@
-import { isOrderId, isPublicId } from "@bthwani/dsh";
 import { notFound, redirect } from "next/navigation";
-import { admitsRouteQuery } from "../../../../src/features/route-admission/query";
+import { orderPreparationHref } from "../../../../src/features/operations/order-selection";
 
 export default async function Page({ params, searchParams }: Readonly<{
   params: Promise<{ orderId: string }>;
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }>) {
   const [{ orderId }, query] = await Promise.all([params, searchParams]);
-  if (!isOrderId(orderId) || !admitsRouteQuery(query, ["storeId"])) notFound();
-  const selection = new URLSearchParams({ orderId });
-  if (Object.hasOwn(query, "storeId")) {
-    if (!isPublicId(query.storeId)) notFound();
-    selection.set("storeId", query.storeId);
-  }
-  redirect(`/operations?${selection}`);
+  const href = orderPreparationHref(orderId, query);
+  if (href === null) notFound();
+  redirect(href);
 }
