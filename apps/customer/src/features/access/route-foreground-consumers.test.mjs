@@ -12,7 +12,6 @@ test("Customer admission, checkout and address renderers delegate platform foreg
     "../discovery/favorite-stores.tsx",
     "../cart/use-cart-foreground.ts",
     "../wallet/wallet-screen.tsx",
-    "../wallet/wallet-screen.web.tsx",
     "../../../app/notifications/index.tsx",
   ];
   for (const path of paths) {

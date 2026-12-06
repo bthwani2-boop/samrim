@@ -113,3 +113,45 @@ test("checkout review uses the DSH owner and discards a response after family re
   assert.equal((await readCheckoutReview(actorId, storeId, input, signal(), familyId)).kind, "signed-out");
   assert.equal(reviews, 3);
 });
+
+test("native review rejects a browser family before entering the credential or commerce owner",async t=>{
+  const {createNativeCheckoutReview}=await import("./checkout-review-read.ts");
+  let calls=0;
+  const fetch=t.mock.method(globalThis,"fetch",()=>assert.fail("invalid native context reached network"));
+  const read=createNativeCheckoutReview("http://127.0.0.1:3212",async()=>{calls++;assert.fail("invalid context entered native credentials");});
+  for(const family of ["12345678-1234-4234-8234-123456789abc","",null]){
+    assert.deepEqual(await read(actorId,storeId,input,signal(),family),{kind:"signed-out"});
+  }
+  assert.equal(calls,0);
+  assert.equal(fetch.mock.callCount(),0);
+});
+
+test("native review obtains the DSH result through the initiating native Identity readback",async t=>{
+  const {createNativeCheckoutReview}=await import("./checkout-review-read.ts");
+  const origin="http://127.0.0.1:3212", token=Buffer.alloc(32,8).toString("base64url");
+  const expiresAt=Date.now()+60000;
+  let admissions=0, settlements=0, status=200, response=review, settled=true;
+  const read=createNativeCheckoutReview(origin,async (lifetime,exchange,expected)=>{
+    assert.equal(expected,actorId);
+    admissions++;
+    const value=await exchange(token,actorId);
+    lifetime.throwIfAborted();
+    settlements++;
+    return settled ? {kind:"ready",value,expiresAt} : {kind:"signed-out"};
+  });
+  const fetch=t.mock.method(globalThis,"fetch",async (url,init)=>{
+    assert.equal(String(url),origin+"/v1/carts/"+storeId+"/checkout-review");
+    assert.equal(init.method,"POST");
+    assert.equal(new Headers(init.headers).get("Authorization"),"Bearer "+token);
+    assert.deepEqual(JSON.parse(init.body),input);
+    return json(response,status);
+  });
+  assert.deepEqual(await read(actorId,storeId,input,signal()),{kind:"ready",review,expiresAt});
+  status=409; response={error:"CART_VERSION_CONFLICT"};
+  assert.deepEqual(await read(actorId,storeId,input,signal()),{kind:"conflict",code:"CART_VERSION_CONFLICT",expiresAt});
+  settled=false;
+  assert.deepEqual(await read(actorId,storeId,input,signal()),{kind:"signed-out"});
+  assert.equal(admissions,3);
+  assert.equal(settlements,3);
+  assert.equal(fetch.mock.callCount(),3);
+});

@@ -173,3 +173,36 @@ test("malformed WLT continuation is rejected before Customer Identity admission"
   }
   assert.equal(fetch.mock.callCount(),0);
 });
+
+test("native finance uses one reader contract and never admits a browser family", async t => {
+  const { createNativeWalletReaders } = await import("./wallet-read-lifetime.ts");
+  const origin="http://127.0.0.1:3213";
+  const token=Buffer.alloc(32,9).toString("base64url");
+  const expiresAt=Date.now()+60000;
+  let admissions=0;
+  const readers=createNativeWalletReaders(origin,async (_signal, read, expected)=>{
+    admissions++;
+    assert.equal(expected,actorId);
+    return {kind:"ready",value:await read(token,actorId),expiresAt};
+  });
+  const calls=[];
+  t.mock.method(globalThis,"fetch",async (url,init)=>{
+    assert.equal(init.method,"GET");
+    assert.equal(new Headers(init.headers).get("Authorization"),"Bearer "+token);
+    assert.ok(String(url).startsWith(origin+"/v1/wallets/me"));
+    calls.push(String(url));
+    return Response.json(String(url).includes("transactions")?history:String(url).includes("order-payment-allocations")?payment:balance,{headers:{"Cache-Control":"no-store"}});
+  });
+  for(const family of ["12345678-1234-4234-8234-123456789abc","",null]){
+    assert.deepEqual(await readers.readVerifiedWallet(signal(),actorId,family),{kind:"signed-out"});
+    assert.deepEqual(await readers.readVerifiedWalletTransactions(signal(),cursor,actorId,family),{kind:"signed-out"});
+    assert.deepEqual(await readers.readOrderPayment(actorId,"store-a",checkoutId,signal(),family),{kind:"signed-out"});
+  }
+  assert.equal(admissions,0);
+  assert.equal(calls.length,0);
+  assert.deepEqual(await readers.readVerifiedWallet(signal(),actorId),{kind:"ready",balance,expiresAt});
+  assert.deepEqual(await readers.readVerifiedWalletTransactions(signal(),cursor,actorId),{kind:"ready",history,expiresAt});
+  assert.deepEqual(await readers.readOrderPayment(actorId,"store-a",checkoutId,signal()),{kind:"ready",value:payment,expiresAt});
+  assert.equal(admissions,3);
+  assert.equal(calls.length,3);
+});

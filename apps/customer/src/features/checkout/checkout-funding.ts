@@ -1,12 +1,11 @@
-import { readNativeWallet } from "../wallet/wallet-read";
+import { readVerifiedWallet } from "../wallet/wallet-read";
 import { alignCheckoutFunding, type CheckoutFundingState } from "./checkout-funding-state";
 
-// The native wallet SDK reads a current Identity Customer twice. Only the
-// isolated Android emulator has a WLT endpoint; other platforms fail closed.
+// Admit WLT evidence for the exact initiating DSH cart context on either platform.
 export async function readCheckoutFunding(
-  cartActorId: string, signal: AbortSignal, _familyId?: string,
+  cartActorId: string, signal: AbortSignal, familyId?: string,
 ): Promise<CheckoutFundingState> {
-  const result = await readNativeWallet(signal, cartActorId);
+  const result = await readVerifiedWallet(signal, cartActorId, familyId);
   signal.throwIfAborted();
-  return alignCheckoutFunding(cartActorId, result);
+  return alignCheckoutFunding(cartActorId, familyId, result);
 }

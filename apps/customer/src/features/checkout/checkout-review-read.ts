@@ -1,5 +1,6 @@
-import { type CustomerCheckoutReview, type CustomerCheckoutReviewInput, DshPublicError, isPublicId, validCustomerCheckoutReviewInput } from "@bthwani/dsh";
+import { type CustomerCheckoutReview, type CustomerCheckoutReviewInput, DshPublicError, isPublicId, validCustomerCheckoutReviewInput, reviewCurrentCustomerCheckout } from "@bthwani/dsh";
 import { isIdentitySessionDenied } from "@bthwani/identity";
+import type { createCustomerNativeSession } from "../access/customer-native-session.ts";
 
 // Presentation recovery for the finite conflict codes admitted by the DSH SDK.
 export const checkoutConflictRecovery = {
@@ -62,5 +63,28 @@ export async function runCheckoutReview(actor: string, store: string, input: Cus
   } finally {
     clearTimeout(timer);
     signal.removeEventListener("abort", interrupt);
+  }
+}
+
+/** Native review preserves Identity readback and rejects browser families before dispatch. */
+export function createNativeCheckoutReview(origin: string | null, withRead: ReturnType<typeof createCustomerNativeSession>["withRead"]) {
+  return function readCheckoutReview(actor: string, store: string, input: CustomerCheckoutReviewInput, signal: AbortSignal, familyId?: string) {
+    return runCheckoutReview(actor, store, input, signal, async (submitted, lifetime) => {
+      if (familyId !== undefined) return { kind: "signed-out" };
+      if (!origin) return { kind: "unavailable" };
+      const result = await withRead(lifetime, async bearer => {
+        // Preserve the Identity readback even if the commerce exchange fails.
+        try {
+          const review = await reviewCurrentCustomerCheckout(origin, bearer, actor, store, submitted, lifetime);
+          return { actorId: review.actorId, outcome: { kind: "ready", review } as CheckoutReviewOwnerOutcome };
+        } catch (error) {
+          return { actorId: actor, outcome: checkoutReviewFailure(error) };
+        }
+      }, actor);
+      lifetime.throwIfAborted();
+      if (result.kind !== "ready") return result;
+      const outcome = result.value.outcome;
+      return outcome.kind === "unavailable" ? outcome : { ...outcome, expiresAt: result.expiresAt };
+    });
   }
 }

@@ -6,9 +6,9 @@ import { AppState, Platform } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import WalletContent from "./wallet-content";
 import { createWalletLifecycle, emptyWalletView } from "./wallet-lifecycle";
-import { readNativeWallet, readNativeWalletTransactions } from "./wallet-read";
+import { readVerifiedWallet, readVerifiedWalletTransactions } from "./wallet-read";
 
-// Native visibility and owner transport only; presentation is shared with Web.
+// One foreground lifecycle and presentation; Metro selects the admitted owner transport.
 export default function WalletScreen() {
   const { theme } = useMobileAppearance();
   const [view, setView] = useState(emptyWalletView);
@@ -16,8 +16,8 @@ export default function WalletScreen() {
   useFocusEffect(useCallback(() => bindRouteForeground(Platform.OS, AppState, active => {
     const owner = createWalletLifecycle({
       active,
-      readBalance: readNativeWallet,
-      readHistory: readNativeWalletTransactions,
+      readBalance: readVerifiedWallet,
+      readHistory: readVerifiedWalletTransactions,
     }, next => { if (lifecycle.current === owner) setView(next); });
     lifecycle.current = owner;
     return {
@@ -36,6 +36,6 @@ export default function WalletScreen() {
   const owner = lifecycle.current;
   const displayed = owner?.visible(view) ?? emptyWalletView;
   return <SafeAreaView style={{ flex: 1, backgroundColor: theme.background }}>
-    <WalletContent view={displayed} native refresh={() => owner?.refresh(displayed)} loadMore={() => owner?.loadMore(displayed)} />
+    <WalletContent view={displayed} native={Platform.OS !== "web"} refresh={() => owner?.refresh(displayed)} loadMore={() => owner?.loadMore(displayed)} />
   </SafeAreaView>;
 }
