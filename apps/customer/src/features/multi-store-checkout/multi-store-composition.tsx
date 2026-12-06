@@ -7,8 +7,8 @@ import type { PrivatePresentationScope } from "../access/private-presentation-sc
 import { listCheckoutIntents } from "../checkout/checkout-intent-transport";
 import CheckoutPaymentReadback from "../checkout/checkout-payment-readback";
 import { customerRecoveryStorage } from "../mutation-recovery/recovery-storage";
-import { exchangeCheckoutComposition } from "./checkout-composition-exchange";
 import { type CompositionRecovery, createCheckoutCompositionRecovery } from "./checkout-composition-recovery";
+import { exchangeCheckoutComposition } from "./checkout-composition-transport";
 
 const recover = createCheckoutCompositionRecovery(customerRecoveryStorage, exchangeCheckoutComposition);
 const messages: Record<CompositionRecovery["kind"], string> = {

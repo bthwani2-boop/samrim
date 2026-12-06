@@ -5,7 +5,7 @@ import {
 import { readCustomerAdmission, withVerifiedNativeCustomerRead } from "../access/customer-session-transport";
 import { customerOwnerConfiguration } from "../access/owner-configuration";
 import { customerRecoveryStorage } from "../mutation-recovery/recovery-storage";
-import { createCartTransport } from "./cart-transport-core";
+import { createCartTransport } from "./cart-operations";
 
 async function execute<T>(actor: string, signal: AbortSignal,
   operation: (origin: string, bearer: string) => Promise<T>, actorOf: (value: T) => string): Promise<{ value: T; expiresAt: number }> {

@@ -8,9 +8,9 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { formatExactYer } from "../../components/format-exact-yer";
 import type { PrivatePresentationScope } from "../access/private-presentation-scope";
 import { usePrivatePresentation } from "../access/use-private-presentation";
+import type { CartReadState } from "./cart-operations";
 import { previewLineSubtotalYer, summarizeCartPreview } from "./cart-preview";
 import { readVerifiedCart, readVerifiedCartMerchandiseEstimate, replaceVerifiedCart } from "./cart-transport";
-import type { CartReadState } from "./cart-transport-core";
 
 export default function CartScreen() {
   const { theme } = useMobileAppearance();

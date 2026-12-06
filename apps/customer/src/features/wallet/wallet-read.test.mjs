@@ -175,7 +175,7 @@ test("malformed WLT continuation is rejected before Customer Identity admission"
 });
 
 test("native finance uses one reader contract and never admits a browser family", async t => {
-  const { createNativeWalletReaders } = await import("./wallet-read-lifetime.ts");
+  const { createNativeWalletReaders } = await import("./wallet-read-operations.ts");
   const origin="http://127.0.0.1:3213";
   const token=Buffer.alloc(32,9).toString("base64url");
   const expiresAt=Date.now()+60000;
@@ -209,7 +209,7 @@ test("native finance uses one reader contract and never admits a browser family"
 
 
 test("financial read cannot publish expired evidence after wall-clock rollback", async t => {
-  const { runWalletRead }=await import("./wallet-read-lifetime.ts");
+  const { runWalletRead }=await import("./wallet-read-operations.ts");
   const start=Date.now();
   let wall=start, monotonic=100;
   t.mock.method(Date,"now",()=>wall);

@@ -1,7 +1,7 @@
 import * as Crypto from "expo-crypto";
 import * as SecureStore from "expo-secure-store";
 import { Platform } from "react-native";
-import { type MutationRecoveryPort, withNativeCustomerJournal } from "./recovery-core";
+import { type MutationRecoveryPort, withNativeCustomerJournal } from "./mutation-recovery";
 
 const secureOptions = { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY };
 

@@ -1,4 +1,4 @@
-import type { MutationRecoveryPort } from "./recovery-core";
+import type { MutationRecoveryPort } from "./mutation-recovery";
 
 // Metro selects this original browser transport for every Customer journal.
 // Web Locks retains the exclusion until the actual callback completes.

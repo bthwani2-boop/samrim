@@ -3,10 +3,10 @@ import { createHash } from "node:crypto";
 import { test } from "node:test";
 import { DshCartError } from "@bthwani/dsh";
 import { customerBrowserOrigins } from "../access/browser-owner-configuration.ts";
+import { createCartTransport } from "./cart-operations.ts";
 import { createCartRecovery } from "./cart-recovery.ts";
-import { cartRecoveryFixture } from "./cart-recovery-test-support.mjs";
+import { cartRecoveryFixture } from "./cart-recovery-fixture.mjs";
 import { readVerifiedCart, readVerifiedCartMerchandiseEstimate, replaceVerifiedCart } from "./cart-transport.web.ts";
-import { createCartTransport } from "./cart-transport-core.ts";
 
 const actorId = "customer-cart-test";
 const storeId = "store-a";

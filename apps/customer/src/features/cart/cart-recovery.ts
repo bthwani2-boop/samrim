@@ -1,7 +1,7 @@
 import { type CustomerCartChange, DshCartError, isDefinitiveCustomerCartRejection, isPublicId, prepareCustomerCartChange } from "@bthwani/dsh";
 import { parseJSONDocument } from "@bthwani/http-json";
 import { isIdentityActorId } from "@bthwani/identity";
-import { type MutationRecoveryPort, recoveryHash, withRecoveryJournal } from "../mutation-recovery/recovery-core.ts";
+import { type MutationRecoveryPort, recoveryHash, withRecoveryJournal } from "../mutation-recovery/mutation-recovery.ts";
 
 const unavailable = () => new DshCartError(503, "OWNER_UNAVAILABLE");
 const pendingConflict = () => new DshCartError(409, "CART_PENDING_RECONCILIATION");

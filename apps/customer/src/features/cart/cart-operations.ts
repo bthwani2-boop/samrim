@@ -1,7 +1,7 @@
 import { type CustomerCart, type CustomerCartChange, type CustomerCartMerchandiseEstimate, type CustomerCartResult, DshCartError, isDefinitiveCustomerCartRejection, isPublicId } from "@bthwani/dsh";
 import { identitySessionExpiryMilliseconds, isIdentityActorId, isIdentityPermissionDenied, isIdentitySessionContextLost, type VerifiedIdentitySession } from "@bthwani/identity";
 import { type OwnerOperationClock, runCustomerOwnerOperation } from "../access/owner-operation-lifetime.ts";
-import type { MutationRecoveryPort } from "../mutation-recovery/recovery-core.ts";
+import type { MutationRecoveryPort } from "../mutation-recovery/mutation-recovery.ts";
 import { createCartRecovery } from "./cart-recovery.ts";
 
 type CartSession = VerifiedIdentitySession & { familyId?: string };

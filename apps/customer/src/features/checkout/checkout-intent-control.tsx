@@ -4,9 +4,9 @@ import { useEffect, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import type { PrivatePresentationScope } from "../access/private-presentation-scope";
 import { customerRecoveryStorage } from "../mutation-recovery/recovery-storage";
+import type { CheckoutIntentDirectoryState } from "./checkout-intent-operations";
 import { type CheckoutRecoveryState, createCheckoutIntentRecovery } from "./checkout-intent-recovery";
 import { listCheckoutIntents, readCheckoutIntent, recordCheckoutIntent } from "./checkout-intent-transport";
-import type { CheckoutIntentDirectoryState } from "./checkout-intent-transport-core";
 import CheckoutPaymentReadback from "./checkout-payment-readback";
 import { checkoutConflictRecovery } from "./checkout-review-read";
 

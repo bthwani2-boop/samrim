@@ -2,7 +2,7 @@ import { createBrowserCustomerCommerce } from "@bthwani/dsh";
 import { isIdentitySessionContextLost } from "@bthwani/identity";
 import { customerBrowserOrigins } from "../access/browser-owner-configuration.ts";
 import { readCustomerBrowserAdmission } from "../access/customer-session-transport.web.ts";
-import { createCheckoutIntentTransport, intentFailure } from "./checkout-intent-transport-core.ts";
+import { createCheckoutIntentTransport, intentFailure } from "./checkout-intent-operations.ts";
 
 export const { recordCheckoutIntent, readCheckoutIntent, listCheckoutIntents } = createCheckoutIntentTransport(async (actor, store, operation, input, signal, dispatch, directory, familyId) => {
   const expected = directory ? directory.familyId : familyId;

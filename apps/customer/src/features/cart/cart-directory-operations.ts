@@ -1,20 +1,16 @@
 import { type CustomerCartDirectory, DshPublicError, isPublicId, listCurrentCustomerCarts } from "@bthwani/dsh";
-import { identitySessionExpiryMilliseconds, isIdentityActorId, isIdentityPermissionDenied, isIdentitySessionContextLost, type VerifiedIdentitySession } from "@bthwani/identity";
-
+import { identitySessionExpiryMilliseconds, isIdentityPermissionDenied, isIdentitySessionContextLost, parseBrowserIdentitySession, parseVerifiedIdentitySession, type VerifiedIdentitySession } from "@bthwani/identity";
 import type { createCustomerNativeSession } from "../access/customer-native-session.ts";
 import { type OwnerOperationClock, runCustomerOwnerOperation } from "../access/owner-operation-lifetime.ts";
 
 type CartSession = VerifiedIdentitySession & { familyId?: string };
 type Admission = (signal: AbortSignal, expected?: string, familyId?: string, renew?: boolean) => Promise<{ enabled: boolean; session: CartSession | null }>;
 type DirectoryResult = { value: CustomerCartDirectory; expiresAt: number; familyId?: string };
-type VerifiedAdmission = { session: CartSession; expiresAt: number };
 type Checkpoint = () => void;
-type Verify = (expected?: string, familyId?: string) => Promise<VerifiedAdmission>;
-type Exchange = (before: CartSession, after: string | undefined, signal: AbortSignal, verify: Verify, ensureCurrent: Checkpoint) => Promise<DirectoryResult>;
+type Exchange = (before: CartSession, after: string | undefined, signal: AbortSignal, ensureCurrent: Checkpoint) => Promise<DirectoryResult>;
 
 const directoryReadTimeoutMs = 12000;
 const sessionPollTimeoutMs = 5000;
-
 const unavailable = () => new DshPublicError(503, "OWNER_UNAVAILABLE");
 const denied = () => new DshPublicError(401, "UNAUTHORIZED");
 
@@ -29,39 +25,49 @@ async function withinRead<T>(caller: AbortSignal, timeoutMs: number, run: (signa
   });
 }
 
-// Both platforms use one bounded admission and expiry policy; the platform
-// exchange must establish a fresh owner-bound result before returning.
-export function createCartDirectoryTransport(admit: Admission, exchange: Exchange) {
-  async function verify(signal: AbortSignal, ensureCurrent: Checkpoint, now: OwnerOperationClock, expected?: string, familyId?: string, renew = false): Promise<VerifiedAdmission> {
-    ensureCurrent();
-    try {
-      const state = await admit(signal, expected, familyId, renew);
-      ensureCurrent();
-      if (!state.enabled) throw unavailable();
-      if (state.session?.role !== "customer" || !isIdentityActorId(state.session.actorId) ||
-          (expected !== undefined && state.session.actorId !== expected) ||
-          ((expected !== undefined || familyId !== undefined) && state.session.familyId !== familyId)) throw denied();
-      const expiresAt = identitySessionExpiryMilliseconds(state.session.sessionExpiresAt);
-      if (expiresAt === null || expiresAt <= now()) throw denied();
-      return { session: state.session, expiresAt };
-    } catch (error) {
-      ensureCurrent();
+// A directory read or session poll consumes only the original Identity
+// receipt of its platform. No family crosses the native/browser boundary.
+// Identity's SDK owns receipt parsing and the owner exchange owns revalidation.
+export function createCartDirectoryTransport(platform: "native" | "browser", admit: Admission, exchange: Exchange) {
+  async function verify(signal: AbortSignal, check: Checkpoint, now: OwnerOperationClock, actor?: string, familyId?: string, renew = false) {
+    check();
+    if (platform === "native" ? familyId !== undefined : (actor === undefined) !== (familyId === undefined)) throw denied();
+    let state: Awaited<ReturnType<Admission>>;
+    try { state = await admit(signal, actor, familyId, renew); }
+    catch (error) {
+      check();
       if (isIdentitySessionContextLost(error) || isIdentityPermissionDenied(error)) throw denied();
       throw error;
     }
+    check();
+    if (!state.enabled) throw unavailable();
+    if (!state.session) throw denied();
+    let session: CartSession;
+    try {
+      session = platform === "native" ? parseVerifiedIdentitySession(state.session) : parseBrowserIdentitySession(state.session);
+    } catch { throw denied(); }
+    if (session.role !== "customer" ||
+        (actor !== undefined && session.actorId !== actor) ||
+        (familyId !== undefined && session.familyId !== familyId)) throw denied();
+    const expiresAt = identitySessionExpiryMilliseconds(session.sessionExpiresAt);
+    if (expiresAt === null || expiresAt <= now()) throw denied();
+    return { session, expiresAt };
   }
 
   function verifyCartDirectorySession(signal: AbortSignal, actor?: string, familyId?: string) {
-    return withinRead(signal, sessionPollTimeoutMs, async (current, ensureCurrent, now) => (await verify(current, ensureCurrent, now, actor, familyId)).session);
+    return withinRead(signal, sessionPollTimeoutMs, async (current, check, now) => (await verify(current, check, now, actor, familyId)).session);
   }
 
   function readVerifiedCartDirectory(caller: AbortSignal, after?: string, actor?: string, familyId?: string): Promise<DirectoryResult> {
-    return withinRead(caller, directoryReadTimeoutMs, async (signal, ensureCurrent, now) => {
+    return withinRead(caller, directoryReadTimeoutMs, async (signal, check, now) => {
       if (after !== undefined && !isPublicId(after)) throw new DshPublicError(400, "INVALID_REQUEST");
-      const verifyCurrent: Verify = (expected, family) => verify(signal, ensureCurrent, now, expected, family);
-      const before = await verify(signal, ensureCurrent, now, actor, familyId, true);
+      const before = await verify(signal, check, now, actor, familyId, true);
+      const ensureCurrent = () => {
+        check();
+        if (before.expiresAt <= now()) throw denied();
+      };
       ensureCurrent();
-      const result = await exchange(before.session, after, signal, verifyCurrent, ensureCurrent);
+      const result = await exchange(before.session, after, signal, ensureCurrent);
       ensureCurrent();
       const expiresAt = Math.min(before.expiresAt, result.expiresAt);
       if (result.value.actorId !== before.session.actorId || !Number.isFinite(result.expiresAt)) throw unavailable();
@@ -69,7 +75,6 @@ export function createCartDirectoryTransport(admit: Admission, exchange: Exchang
       return { value: result.value, expiresAt, ...(before.session.familyId ? { familyId: before.session.familyId } : {}) };
     });
   }
-
   return { verifyCartDirectorySession, readVerifiedCartDirectory };
 }
 
@@ -81,10 +86,7 @@ type NativeBinding = Readonly<{
 
 export function createNativeCartDirectoryTransport(binding: NativeBinding) {
   const { origin, readAdmission, withRead } = binding;
-
-  // Even a failed DSH read passes through the native session's owner
-  // readback, so a commerce refusal cannot impersonate Identity sign-out.
-  const transport = createCartDirectoryTransport(readAdmission, async (before, after, signal, _verify, ensureCurrent) => {
+  const transport = createCartDirectoryTransport("native", readAdmission, async (before, after, signal, ensureCurrent) => {
     if (origin === null) throw unavailable();
     const result = await withRead(signal, async bearer => {
       ensureCurrent();

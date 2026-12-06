@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
 import { isDshOperationId } from "@bthwani/dsh";
-import { createCompositionExchange } from "./checkout-composition-core.ts";
-import { exchangeCheckoutComposition } from "./checkout-composition-exchange.web.ts";
+import { createCompositionExchange } from "./checkout-composition-operation.ts";
 import { createCheckoutCompositionRecovery } from "./checkout-composition-recovery.ts";
+import { exchangeCheckoutComposition } from "./checkout-composition-transport.web.ts";
 
 const actor = "customer-a";
 const original = "00000000-0000-4000-8000-000000000001";

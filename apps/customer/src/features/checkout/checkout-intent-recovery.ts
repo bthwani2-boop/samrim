@@ -1,7 +1,7 @@
 import { type CustomerCheckoutReviewInput, captureCustomerCheckoutReviewInput, isPublicId, parseCustomerCheckoutIntentReceipt, parseRegistrationAttempt } from "@bthwani/dsh";
 import { isIdentityActorId } from "@bthwani/identity";
-import { type MutationRecoveryPort, recoveryHash, runMutationRecovery, withRecoveryJournal } from "../mutation-recovery/recovery-core.ts";
-import type { CheckoutIntentState } from "./checkout-intent-transport-core.ts";
+import { type MutationRecoveryPort, recoveryHash, runMutationRecovery, withRecoveryJournal } from "../mutation-recovery/mutation-recovery.ts";
+import type { CheckoutIntentState } from "./checkout-intent-operations.ts";
 
 type Owner = {
   readCheckoutIntent: (actor: string, store: string, operation: string, signal: AbortSignal, familyId?: string) => Promise<CheckoutIntentState>;

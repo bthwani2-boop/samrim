@@ -1,8 +1,8 @@
 import { type CustomerAddress, type CustomerAddressChange, type CustomerAddressResult, DshPublicError, isCustomerAddressId, matchesCustomerAddressChange, normalizeCustomerAddressChange } from "@bthwani/dsh";
 import { parseJSONDocument } from "@bthwani/http-json";
 import { isIdentityActorId } from "@bthwani/identity";
-import { type MutationRecoveryPort, recoveryHash, runMutationRecovery, withRecoveryJournal } from "../mutation-recovery/recovery-core.ts";
-import { definitiveAddressRejection } from "./address-session.ts";
+import { type MutationRecoveryPort, recoveryHash, runMutationRecovery, withRecoveryJournal } from "../mutation-recovery/mutation-recovery.ts";
+import { definitiveAddressRejection } from "./address-operations.ts";
 
 type Attempt = Readonly<{ id: string; expectedVersion: number; nonce: string; fingerprint: string }>;
 type Scope = Readonly<Pick<Attempt, "id" | "expectedVersion">>;

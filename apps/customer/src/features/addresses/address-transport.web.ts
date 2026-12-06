@@ -3,7 +3,7 @@ import { IdentityClientError, isIdentitySessionContextLost } from "@bthwani/iden
 import { customerBrowserOrigins } from "../access/browser-owner-configuration.ts";
 import { readCustomerBrowserAdmission } from "../access/customer-session-transport.web.ts";
 import type { OwnerOperationClock } from "../access/owner-operation-lifetime.ts";
-import { type AddressOperation, addressDenied, addressInvalid, addressUnavailable, definitiveAddressRejection, runAddressOperation } from "./address-session.ts";
+import { type AddressOperation, addressDenied, addressInvalid, addressUnavailable, definitiveAddressRejection, runAddressOperation } from "./address-operations.ts";
 
 type BrowserOwner = ReturnType<typeof createBrowserCustomerCommerce>;
 function identityFailure(error: unknown): never {

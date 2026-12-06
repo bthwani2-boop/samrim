@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { runMutationRecovery, withNativeCustomerJournal, withRecoveryJournal } from "./recovery-core.ts";
+import { runMutationRecovery, withNativeCustomerJournal, withRecoveryJournal } from "./mutation-recovery.ts";
 
 function fixture() {
   let value = null, tail = Promise.resolve();

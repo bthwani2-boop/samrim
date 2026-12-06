@@ -1,6 +1,6 @@
 import { readCustomerAdmission, withVerifiedNativeCustomerRead } from "../access/customer-session-transport";
 import { customerOwnerConfiguration } from "../access/owner-configuration";
-import { createNativeCartDirectoryTransport } from "./cart-directory-session.ts";
+import { createNativeCartDirectoryTransport } from "./cart-directory-operations.ts";
 
 
 export const { cartDirectoryConfigured, verifyCartDirectorySession, readVerifiedCartDirectory } = createNativeCartDirectoryTransport({

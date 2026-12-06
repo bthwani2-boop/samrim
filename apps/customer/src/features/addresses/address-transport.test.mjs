@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createNativeAddressTransport, runAddressOperation } from "./address-session.ts";
+import { createNativeAddressTransport, runAddressOperation } from "./address-operations.ts";
 import { readVerifiedAddress, readVerifiedAddresses, readVerifiedDeliveryServiceability, verifyAddressSession, writeVerifiedAddress } from "./address-transport.web.ts";
 
 const actor = "fixture-customer";

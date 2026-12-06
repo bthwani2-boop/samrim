@@ -3,7 +3,7 @@ import { isIdentitySessionContextLost } from "@bthwani/identity";
 import { createBrowserWallet, decodeFundingHistoryCursor } from "@bthwani/wlt";
 import { customerBrowserOrigins } from "../access/browser-owner-configuration.ts";
 import { readCustomerBrowserAdmission } from "../access/customer-session-transport.web.ts";
-import { runWalletRead, type WalletReadResult } from "./wallet-read-lifetime.ts";
+import { runWalletRead, type WalletReadResult } from "./wallet-read-operations.ts";
 
 type BrowserWallet = ReturnType<typeof createBrowserWallet>;
 type Read<T> = (wallet: BrowserWallet, signal: AbortSignal) => Promise<{ value: T; expiresAt: number }>;

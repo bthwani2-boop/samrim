@@ -1,7 +1,7 @@
 import { listCurrentCustomerCheckoutIntents, readCurrentCustomerCheckoutIntent, recordCurrentCustomerCheckoutIntent } from "@bthwani/dsh";
 import { withVerifiedNativeCustomerRead } from "../access/customer-session-transport";
 import { customerOwnerConfiguration } from "../access/owner-configuration";
-import { createCheckoutIntentTransport, intentFailure } from "./checkout-intent-transport-core";
+import { createCheckoutIntentTransport, intentFailure } from "./checkout-intent-operations";
 
 export const { recordCheckoutIntent, readCheckoutIntent, listCheckoutIntents } = createCheckoutIntentTransport(async (actor, store, operation, input, signal, dispatch, directory, familyId) => {
   if (familyId !== undefined || directory?.familyId !== undefined) return { kind: "signed-out" };

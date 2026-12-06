@@ -1,7 +1,7 @@
 import { readCurrentCustomerCheckoutComposition, recordCurrentCustomerCheckoutComposition } from "@bthwani/dsh";
 import { withVerifiedNativeCustomerRead } from "../access/customer-session-transport";
 import { customerOwnerConfiguration } from "../access/owner-configuration";
-import { compositionOwnerFailure, createCompositionExchange } from "./checkout-composition-core";
+import { compositionOwnerFailure, createCompositionExchange } from "./checkout-composition-operation";
 
 export const exchangeCheckoutComposition = createCompositionExchange(async (actor, operation, children, signal, dispatch, familyId) => {
   if (familyId !== undefined) return { kind: "signed-out" };

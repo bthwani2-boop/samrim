@@ -3,7 +3,7 @@ import { IdentityClientError, type VerifiedIdentitySession } from "@bthwani/iden
 import { customerBrowserOrigins } from "../access/browser-owner-configuration.ts";
 import { readCustomerAdmission, readCustomerBrowserAdmission } from "../access/customer-session-transport.web.ts";
 import { customerRecoveryStorage } from "../mutation-recovery/recovery-storage.web.ts";
-import { createCartTransport } from "./cart-transport-core.ts";
+import { createCartTransport } from "./cart-operations.ts";
 
 function owner(session: VerifiedIdentitySession & { familyId?: string }) {
   if (!session.familyId) throw new DshCartError(401, "UNAUTHORIZED");

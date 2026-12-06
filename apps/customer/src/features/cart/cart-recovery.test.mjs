@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { DshCartError } from "@bthwani/dsh";
 import { createCartRecovery } from "./cart-recovery.ts";
-import { cartRecoveryFixture } from "./cart-recovery-test-support.mjs";
+import { cartRecoveryFixture } from "./cart-recovery-fixture.mjs";
 
 const command = () => ({
   operationId: "cart-original-001",

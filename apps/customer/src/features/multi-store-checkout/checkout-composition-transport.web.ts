@@ -2,7 +2,7 @@ import { createBrowserCustomerCommerce } from "@bthwani/dsh";
 import { isIdentitySessionContextLost } from "@bthwani/identity";
 import { customerBrowserOrigins } from "../access/browser-owner-configuration.ts";
 import { readCustomerBrowserAdmission } from "../access/customer-session-transport.web.ts";
-import { compositionOwnerFailure, createCompositionExchange } from "./checkout-composition-core.ts";
+import { compositionOwnerFailure, createCompositionExchange } from "./checkout-composition-operation.ts";
 
 export const exchangeCheckoutComposition = createCompositionExchange(async (actor, operation, children, signal, dispatch, familyId) => {
   if (!familyId) return { kind: "signed-out" };

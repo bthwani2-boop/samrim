@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { DshPublicError, isDshOperationId } from "@bthwani/dsh";
+import { createCheckoutIntentTransport, intentFailure } from "./checkout-intent-operations.ts";
 import { listCheckoutIntents, readCheckoutIntent, recordCheckoutIntent } from "./checkout-intent-transport.web.ts";
-import { createCheckoutIntentTransport, intentFailure } from "./checkout-intent-transport-core.ts";
 
 const actor = "customer-a", store = "store-a", operation = "intent-operation";
 const input = { expectedCartVersion: 4, salesChannel: "DIRECT", recipientPurpose: "SELF", fulfillmentMode: "CUSTOMER_PICKUP" };
