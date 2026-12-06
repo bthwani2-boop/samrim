@@ -1,4 +1,5 @@
-import { type MerchantSession, type MerchantStoreVisit, type MerchantWorkspaceAccess, merchantSessionClock, merchantStoreVisit, sameMerchantStoreVisit } from "../access/entry-access";
+import { identitySessionClock } from "@bthwani/identity";
+import { type MerchantSession, type MerchantStoreVisit, type MerchantWorkspaceAccess, merchantStoreVisit, sameMerchantStoreVisit } from "../access/entry-access";
 import { captureMerchantPublicLinkTarget, type MerchantPublicLinkTarget, merchantPublicUrl } from "./merchant-public-link-proof";
 
 export type SharingAction = "open" | "copy" | "share";
@@ -92,7 +93,7 @@ export function createMerchantPublicLinkController(input: Scope, published: bool
       if (!current(request)) return;
       const verified = await read(scope, request.signal, session);
       if (!current(request)) return;
-      if (verified.value !== link || !Number.isSafeInteger(verified.expiresAt) || verified.expiresAt <= merchantSessionClock(session)()) {
+      if (verified.value !== link || !Number.isSafeInteger(verified.expiresAt) || verified.expiresAt <= identitySessionClock(session)()) {
         throw Error("Unproved public link");
       }
       delivery = request;

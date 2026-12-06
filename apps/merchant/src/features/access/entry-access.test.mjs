@@ -716,3 +716,16 @@ test("joined Store admission rejects elapsed or noncanonical settlement bounds",
     });
   }
 });
+
+test("forward wall expiry observed by Merchant browser admission cannot be undone by rollback", async t => {
+  const { requireMerchantBrowserSession } = await import("./entry-access.ts");
+  let wall = start;
+  t.mock.method(Date, "now", () => wall);
+  t.mock.method(performance, "now", () => 100);
+  const receipt = { ...session("merchant-a", 500), familyId: "01234567-89ab-4def-8123-456789abcdef" };
+  assert.equal(requireMerchantBrowserSession("merchant-a", receipt).actorId, "merchant-a");
+  wall = start + 1000;
+  assert.throws(() => requireMerchantBrowserSession("merchant-a", receipt));
+  wall = start;
+  assert.throws(() => requireMerchantBrowserSession("merchant-a", receipt));
+});

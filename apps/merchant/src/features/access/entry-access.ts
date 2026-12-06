@@ -1,6 +1,6 @@
 import { DshPublicError, type MerchantDSHStanding, MerchantStandingError, standingFrom } from "@bthwani/dsh";
 import { createHttpDeadline, type HttpDeadline } from "@bthwani/http-json";
-import { type BrowserIdentitySession, createIdentityExpiryClock, IdentityClientError, identitySessionExpiryMilliseconds, isIdentityPhoneCode, normalizeYemeniMobile, parseBrowserIdentitySession, parseVerifiedIdentitySession, type VerifiedIdentitySession } from "@bthwani/identity";
+import { type BrowserIdentitySession, createIdentityExpiryClock, IdentityClientError, identitySessionClock, identitySessionExpiryMilliseconds, isIdentityPhoneCode, normalizeYemeniMobile, parseBrowserIdentitySession, parseVerifiedIdentitySession, type VerifiedIdentitySession } from "@bthwani/identity";
 import type { readAdmission, readMerchantStanding, requestAdmissionCode, signOutOfAdmission, submitAdmissionCode } from "./admission-transport";
 
 type Port = Readonly<{
@@ -13,11 +13,16 @@ type Port = Readonly<{
 export type MerchantSession = Readonly<VerifiedIdentitySession & { familyId?: string }>;
 // Bind the caller to its currently admitted Merchant session before constructing an owner client.
 export function requireMerchantBrowserSession(actorId: string, session?: MerchantSession, failure: () => Error = () => new DshPublicError(401, "UNAUTHENTICATED")): BrowserIdentitySession {
+  if (!session) throw failure();
+  const now = identitySessionClock(session);
+  if (!Number.isFinite(now())) throw failure();
   let admitted: BrowserIdentitySession;
   try { admitted = parseBrowserIdentitySession(session); }
   catch { throw failure(); }
-  if (!session || admitted.actorId !== actorId || admitted.role !== "merchant" ||
-      expiry(admitted) <= merchantSessionClock(session)()) throw failure();
+  const observed = now();
+  if (admitted.actorId !== actorId || admitted.role !== "merchant" ||
+      !Number.isFinite(observed) || expiry(admitted) <= observed) throw failure();
+  identitySessionClock(admitted, now);
   return admitted;
 }
 type Standing = Readonly<{ session: MerchantSession; value: MerchantDSHStanding }>;
@@ -39,19 +44,8 @@ type Request = { controller: AbortController; deadline: HttpDeadline; timer: Ret
 function expiry(session: VerifiedIdentitySession) {
   return identitySessionExpiryMilliseconds(session.sessionExpiresAt) ?? 0;
 }
-// Anchor each detached Identity receipt once, at admission. A fresh receipt
-// is a new observation; an old receipt can never regain elapsed authority.
-const sessionClocks = new WeakMap<VerifiedIdentitySession, () => number>();
-export function merchantSessionClock(session: VerifiedIdentitySession): () => number {
-  let now = sessionClocks.get(session);
-  if (!now) {
-    now = createIdentityExpiryClock();
-    sessionClocks.set(session, now);
-  }
-  return now;
-}
 export function merchantSessionRemaining(session: VerifiedIdentitySession): number {
-  return expiry(session) - merchantSessionClock(session)();
+  return expiry(session) - identitySessionClock(session)();
 }
 export function merchantWorkspaceAdmitted(view: Entry) {
   const session = view.session, standing = view.standing;
@@ -97,7 +91,7 @@ function verified(value: unknown, now = createIdentityExpiryClock()): MerchantSe
   const session = value && typeof value === "object" && "familyId" in value
     ? parseBrowserIdentitySession(value)
     : parseVerifiedIdentitySession(value);
-  sessionClocks.set(session, now);
+  identitySessionClock(session, now);
   requireCurrent(session);
   return Object.freeze(session);
 }

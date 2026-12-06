@@ -1,9 +1,9 @@
 import { DshPublicError, MerchantStandingError, readMerchantDSHStanding } from "@bthwani/dsh";
-import { type BrowserIdentitySession, bindIsolatedIdentityStorage, createBrowserIdentitySession } from "@bthwani/identity";
+import { type BrowserIdentitySession, bindIsolatedIdentityStorage, createBrowserIdentitySession, identitySessionClock } from "@bthwani/identity";
 import * as SecureStore from "expo-secure-store";
 import { Platform } from "react-native";
 import { merchantBrowserOrigins } from "./browser-owner-configuration.ts";
-import { type MerchantSession, merchantSessionClock, merchantSessionRemaining, requireMerchantBrowserSession } from "./entry-access";
+import { type MerchantSession, merchantSessionRemaining, requireMerchantBrowserSession } from "./entry-access";
 import {
   readBrowserAdmission, readBrowserStanding, signOutBrowserAdmission,
 } from "./merchant-browser-admission.ts";
@@ -49,7 +49,7 @@ export async function readMerchantStanding(signal: AbortSignal, actorId: string,
     if (standing.actorId !== actorId) throw new MerchantStandingError(502, "OWNER_RESPONSE_INVALID");
     return standing;
   }, actorId);
-  if (receipt.expiresAt <= merchantSessionClock(current())()) throw new MerchantStandingError(0, "OWNER_RESPONSE_STALE");
+  if (receipt.expiresAt <= identitySessionClock(current())()) throw new MerchantStandingError(0, "OWNER_RESPONSE_STALE");
   return receipt;
 }
 // One technical boundary; each feature retains its original DSH SDK,
@@ -65,7 +65,7 @@ export async function executeMerchantDshOperation<Client, Value>(
     if (!session || session.actorId !== actorId || session.role !== "merchant" || merchantSessionRemaining(session) <= 0) {
       throw new DshPublicError(401, "UNAUTHENTICATED");
     }
-    if (expiresAt !== undefined && (!Number.isSafeInteger(expiresAt) || expiresAt <= merchantSessionClock(session)())) {
+    if (expiresAt !== undefined && (!Number.isSafeInteger(expiresAt) || expiresAt <= identitySessionClock(session)())) {
       throw new DshPublicError(0, "OWNER_RESPONSE_STALE");
     }
     return session;

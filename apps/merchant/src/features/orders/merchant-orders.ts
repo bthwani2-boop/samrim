@@ -1,7 +1,7 @@
 import { DshPublicError, isOrderId, type MerchantOrderDirectory, type OrderPreparation } from "@bthwani/dsh";
 import { createHttpDeadline } from "@bthwani/http-json";
-import { identitySessionExpiryMilliseconds } from "@bthwani/identity";
-import { type MerchantSession, type MerchantStoreVisit, type MerchantWorkspaceAccess, merchantSessionClock, merchantStoreVisit, sameMerchantStoreVisit } from "../access/entry-access.ts";
+import { identitySessionClock, identitySessionExpiryMilliseconds } from "@bthwani/identity";
+import { type MerchantSession, type MerchantStoreVisit, type MerchantWorkspaceAccess, merchantStoreVisit, sameMerchantStoreVisit } from "../access/entry-access.ts";
 
 type DirectoryPage = Readonly<{ kind: "list"; after?: string; previous?: DirectoryPage }>;
 type Target = DirectoryPage | Readonly<{ kind: "detail"; orderId: string; returnTo: DirectoryPage }>;
@@ -26,7 +26,7 @@ export function createMerchantOrders(actorId: string, storeId: string, read: Mer
 
   function scope() {
     const current = binding ? merchantStoreVisit(binding.source.getSnapshot(), actorId, storeId) : null;
-    return current ? { ...current, expiry: identitySessionExpiryMilliseconds(current.session.sessionExpiresAt) ?? 0, now: merchantSessionClock(current.session) } : null;
+    return current ? { ...current, expiry: identitySessionExpiryMilliseconds(current.session.sessionExpiresAt) ?? 0, now: identitySessionClock(current.session) } : null;
   }
   function publish(next: View) {
     view = next;

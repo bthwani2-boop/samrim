@@ -64,6 +64,19 @@ export function createIdentityExpiryClock(): () => number {
   };
 }
 
+/** A detached receipt retains one original observation clock. Reusing an
+ * admitted receipt must never establish a new wall-time anchor. This clock
+ * constrains presentation only; Identity still owns actual authorization. */
+const sessionClocks = new WeakMap<VerifiedIdentitySession, () => number>();
+export function identitySessionClock(session: VerifiedIdentitySession, admittedNow?: () => number): () => number {
+  let now = sessionClocks.get(session);
+  if (!now) {
+    now = admittedNow ?? createIdentityExpiryClock();
+    sessionClocks.set(session, now);
+  }
+  return now;
+}
+
 export function validSessionExpiry(value: unknown): value is string {
   const expiry = sessionExpiryMilliseconds(value);
   return expiry !== null && expiry > Date.now();

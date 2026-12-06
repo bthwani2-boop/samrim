@@ -1,10 +1,10 @@
 import { isPublicId } from "@bthwani/dsh";
-import { identitySessionExpiryMilliseconds } from "@bthwani/identity";
+import { identitySessionClock, identitySessionExpiryMilliseconds } from "@bthwani/identity";
 import { type CommercialAgreementReview, createBrowserMerchantAgreement, readOwnedMerchantCommercialAgreementReview, recordIsolatedMerchantAgreementDecision, WltDecisionError, WltReadError } from "@bthwani/wlt";
 import { Platform } from "react-native";
 import { withNativeMerchantSession } from "../access/admission-transport";
 import { merchantBrowserOrigins } from "../access/browser-owner-configuration";
-import { type MerchantSession, merchantSessionClock, merchantSessionRemaining, requireMerchantBrowserSession } from "../access/entry-access";
+import { type MerchantSession, merchantSessionRemaining, requireMerchantBrowserSession } from "../access/entry-access";
 import { merchantOwnerConfiguration } from "../access/owner-configuration";
 import { merchantCommandStorage as port } from "../mutation-recovery/command-storage";
 import { type DecisionDraft, submitAgreementDecision } from "./commercial-agreement-recovery";
@@ -39,7 +39,7 @@ export async function readMerchantCommercialAgreement(actorId: string, storeId: 
     }, actorId);
   current();
   const expiresAt = Math.min(owner.expiresAt, receipt.expiresAt);
-  if (!Number.isFinite(expiresAt) || expiresAt <= merchantSessionClock(owner.session)()) throw new WltReadError(401);
+  if (!Number.isFinite(expiresAt) || expiresAt <= identitySessionClock(owner.session)()) throw new WltReadError(401);
   return { value: receipt.value, expiresAt };
 }
 

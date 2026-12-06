@@ -78,3 +78,32 @@ test("canonical detached receipt retains its original monotonic deadline across 
   assert.equal(captureCaptainSession({ ...valid, get actorId() { getterCalls++; return "forged"; } }), null);
   assert.equal(getterCalls, 0);
 });
+
+test("a captured source receipt never acquires a fresh clock after its original admission expires", t => {
+  let wall = now, mono = 100;
+  t.mock.method(Date, "now", () => wall);
+  t.mock.method(performance, "now", () => mono);
+  const input = { ...valid, sessionExpiresAt: new Date(now + 500).toISOString() };
+  const start = mono;
+  const admitted = () => now + mono - start;
+  assert.ok(captureCaptainSession(input, admitted));
+  const predicateInput = { ...input };
+  assert.equal(hasActiveCaptainSession(predicateInput), true);
+  mono += 1000;
+  wall -= 10000;
+  assert.equal(captureCaptainSession(input), null);
+  assert.equal(hasActiveCaptainSession(predicateInput), false);
+});
+
+test("forward wall expiry observed by Captain admission cannot be undone by rollback", t => {
+  let wall = now;
+  t.mock.method(Date, "now", () => wall);
+  t.mock.method(performance, "now", () => 100);
+  const source = { ...valid, sessionExpiresAt: new Date(now + 500).toISOString() };
+  const receipt = captureCaptainSession(source);
+  assert.ok(receipt);
+  wall = now + 1000;
+  assert.equal(captureCaptainSession(receipt.session), null);
+  wall = now;
+  assert.equal(captureCaptainSession(receipt.session), null);
+});

@@ -1,5 +1,6 @@
 import { bindRouteForeground } from "@bthwani/device-readiness/route-foreground";
 import type { CaptainStanding, NotificationKind } from "@bthwani/dsh";
+import { identitySessionClock } from "@bthwani/identity";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { NotificationInboxPanel } from "@bthwani/tamagui-config/notification-inbox";
 import { createNotificationInbox, emptyNotificationInbox, type InboxState } from "@bthwani/tamagui-config/notification-inbox-state";
@@ -8,7 +9,7 @@ import { Link, useFocusEffect } from "expo-router";
 import { useCallback, useRef, useState } from "react";
 import { AppState, Platform, ScrollView, Text } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { type CaptainSessionView, captainSessionClock } from "../access/captain-session";
+import type { CaptainSessionView } from "../access/captain-session";
 import { useCaptainWorkspace } from "../access/protected-route";
 import { acknowledgeCaptainNotification, readCaptainNotifications } from "./inbox-transport";
 
@@ -28,7 +29,7 @@ function CaptainInbox({ standing, session, familyId }: Readonly<{ standing: Capt
     const expected: CaptainStanding = { actorId, version, status: "APPROVED" };
     return bindRouteForeground(Platform.OS, AppState, active => {
       const inbox = createNotificationInbox({
-        actorId, active, expiryNow: captainSessionClock(session),
+        actorId, active, expiryNow: identitySessionClock(session),
         read: (signal, _actor, after) => readCaptainNotifications(signal, expected, session, familyId, after),
         acknowledge: (signal, _actor, id) => acknowledgeCaptainNotification(signal, expected, session, familyId, id),
       }, setState);

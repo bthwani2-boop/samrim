@@ -1,7 +1,7 @@
 import { createHttpDeadline, type HttpDeadline } from "@bthwani/http-json";
-import { identitySessionExpiryMilliseconds } from "@bthwani/identity";
+import { identitySessionClock, identitySessionExpiryMilliseconds } from "@bthwani/identity";
 import { type CommercialAgreementReview, parseCommercialAgreementReview, WltDecisionError } from "@bthwani/wlt";
-import { type MerchantSession, type MerchantStoreVisit, type MerchantWorkspaceAccess, merchantSessionClock, merchantSessionRemaining, merchantStoreVisit, sameMerchantStoreVisit } from "../access/entry-access";
+import { type MerchantSession, type MerchantStoreVisit, type MerchantWorkspaceAccess, merchantSessionRemaining, merchantStoreVisit, sameMerchantStoreVisit } from "../access/entry-access";
 import type { DecisionDraft, MerchantDecision } from "./commercial-agreement-recovery";
 
 type DecisionStatus = "sending" | "uncertain" | "rejected" | "invalid";
@@ -123,7 +123,7 @@ export function createCommercialAgreementController(actorId: string, storeId: st
     const session = binding?.source.getSnapshot().session;
     const initialExpiry = session ? identitySessionExpiryMilliseconds(session.sessionExpiresAt) : null;
     if (!session || initialExpiry === null || merchantSessionRemaining(session) <= 0) return;
-    const now = merchantSessionClock(session);
+    const now = identitySessionClock(session);
     clearReview();
     const request = begin({ state: "error" });
     try {
