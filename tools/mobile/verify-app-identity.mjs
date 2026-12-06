@@ -171,6 +171,21 @@ function verifyAppConfig(source, name, slug) {
 	assert.deepEqual(options, approved, name + " protected native configuration options changed");
 }
 
+// The native loader chooses the configuration file before its contents are
+// interpreted. Admit the complete installed discovery family before reading
+// the single authored configuration; do not execute an unadmitted candidate.
+function verifyRendererSelection(read, base, renderer, pkg) {
+  const metro = renderer === "Metro";
+  const canonical = metro ? "metro.config.cjs" : "next.config.mjs";
+  const candidates = metro
+    ? ["metro.config", ".config/metro"].flatMap(prefix => ["js", "cjs", "mjs", "json", "ts", "cts", "mts"].map(ext => prefix + "." + ext))
+    : ["next.config.js", "next.config.mjs", "next.config.ts", "next.config.mts"];
+  for (const candidate of candidates) {
+    if (candidate !== canonical) assert.ok(!read.entry(base + "/" + candidate), base + " alternate native " + renderer + " configuration: " + candidate);
+  }
+  if (metro) assert.ok(!Object.hasOwn(pkg, "metro"), base + " alternate native Metro configuration: package.json");
+}
+
 function verifyMetro(source, name) {
 	const message = `${name} must preserve native Expo Metro defaults and scoped watch roots`;
 	let body;
@@ -372,6 +387,7 @@ function verifyMobile(read, name, checkout) {
 	);
 	verifyAppConfig(read.text(base + "/app.config.ts"), name, manifest.slug);
 	verifyArchiveExclusions(read.text(base + "/.easignore"), name);
+	verifyRendererSelection(read, base, "Metro", pkg);
 	verifyMetro(read.text(base + "/metro.config.cjs"), name);
 	assert.equal(pkg.main, "expo-router/entry", name + " must use direct Expo Router entry");
 	assert.ok(!read.entry(base + "/index.js"), name + " retired Expo entry wrapper must remain absent");
@@ -603,6 +619,7 @@ export function verifyApplicationIdentities(selected = names, base = root) {
 	assert.equal(operator.name, "@bthwani/control-panel");
 	assert.equal(operator.private, true);
 	assert.ok(operator.dependencies.antd && operator.dependencies.next, "Operator renderer dependencies missing");
+	verifyRendererSelection(read, "apps/control-panel", "Next", operator);
 	verifyOperatorNext(read.text("apps/control-panel/next.config.mjs"));
 	for (const name of selected) {
 		const manifest = read.json("apps/" + name + "/mobile.config.json");
