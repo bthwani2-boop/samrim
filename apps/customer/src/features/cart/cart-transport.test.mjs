@@ -3,8 +3,8 @@ import { createHash } from "node:crypto";
 import { test } from "node:test";
 import { DshCartError } from "@bthwani/dsh";
 import { directCustomerOwnerOrigins } from "../access/customer-session-transport.web.ts";
+import { createCartRecovery } from "./cart-recovery.ts";
 import { cartRecoveryFixture } from "./cart-recovery-test-support.mjs";
-import { createCartRecovery } from "./cart-session.ts";
 import { readVerifiedCart, readVerifiedCartMerchandiseEstimate, replaceVerifiedCart } from "./cart-transport.web.ts";
 import { createCartTransport } from "./cart-transport-core.ts";
 

@@ -6,11 +6,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { formatExactYer } from "../../components/format-exact-yer";
+import type { PrivatePresentationScope } from "../access/private-presentation-scope";
+import { usePrivatePresentation } from "../access/use-private-presentation";
 import { previewLineSubtotalYer, summarizeCartPreview } from "./cart-preview";
-import type { CartDisplayScope } from "./cart-session";
 import { readVerifiedCart, readVerifiedCartMerchandiseEstimate, replaceVerifiedCart } from "./cart-transport";
 import type { CartReadState } from "./cart-transport-core";
-import { useCartForeground } from "./use-cart-foreground";
 
 export default function CartScreen() {
   const { theme } = useMobileAppearance();
@@ -33,11 +33,11 @@ export default function CartScreen() {
   const estimateRead = useRef<AbortController | null>(null);
   const mutation = useRef<AbortController | null>(null);
   const generation = useRef(0);
-  const displayScope = useRef<CartDisplayScope | null>(null);
+  const displayScope = useRef<PrivatePresentationScope | null>(null);
   const view = snapshot?.kind === "ready" && (snapshot !== currentView.current || snapshot.cart.storeId !== storeId || !displayScope.current?.isCurrent()) ? null : snapshot;
   const pending = view?.kind === "ready" ? view.pending : undefined;
 
-  useCartForeground(useCallback(scope => {
+  usePrivatePresentation(useCallback(scope => {
     displayScope.current = scope;
     const epoch = ++generation.current;
     currentView.current = null;

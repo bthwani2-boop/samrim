@@ -2,7 +2,7 @@ import type { CustomerCheckoutIntentReceipt, CustomerCheckoutReviewInput } from 
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { useEffect, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
-import type { CartDisplayScope } from "../cart/cart-session";
+import type { PrivatePresentationScope } from "../access/private-presentation-scope";
 import { customerRecoveryStorage } from "../mutation-recovery/recovery-storage";
 import { type CheckoutRecoveryState, createCheckoutIntentRecovery } from "./checkout-intent-recovery";
 import { listCheckoutIntents, readCheckoutIntent, recordCheckoutIntent } from "./checkout-intent-transport";
@@ -32,12 +32,12 @@ function intentMessage(state: CheckoutRecoveryState): string {
 }
 
 export default function CheckoutIntentControl({ actorId, storeId, input, scope, familyId }: Readonly<{
-  actorId: string; storeId: string; input: CustomerCheckoutReviewInput | null; scope: CartDisplayScope; familyId: string | undefined;
+  actorId: string; storeId: string; input: CustomerCheckoutReviewInput | null; scope: PrivatePresentationScope; familyId: string | undefined;
 }>) {
   const { theme } = useMobileAppearance();
-  const [busyScope, setBusyScope] = useState<CartDisplayScope | null>(null);
-  const [display, setDisplay] = useState<{ scope: CartDisplayScope; familyId: string | undefined; result: CheckoutRecoveryState | CheckoutIntentDirectoryState } | null>(null);
-  const active = useRef<{ scope: CartDisplayScope; familyId: string | undefined; controller: AbortController } | null>(null);
+  const [busyScope, setBusyScope] = useState<PrivatePresentationScope | null>(null);
+  const [display, setDisplay] = useState<{ scope: PrivatePresentationScope; familyId: string | undefined; result: CheckoutRecoveryState | CheckoutIntentDirectoryState } | null>(null);
+  const active = useRef<{ scope: PrivatePresentationScope; familyId: string | undefined; controller: AbortController } | null>(null);
   useEffect(() => {
     // One foreground generation owns the in-flight request and its display.
     return () => { if (active.current?.scope === scope && active.current.familyId === familyId) { active.current.controller.abort(); active.current = null; } };

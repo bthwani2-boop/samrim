@@ -3,13 +3,13 @@ import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { useEffect, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { formatExactYer } from "../../components/format-exact-yer";
-import type { CartDisplayScope } from "../cart/cart-session";
+import type { PrivatePresentationScope } from "../access/private-presentation-scope";
 import { readOrderPayment } from "../wallet/wallet-read";
 
 const paymentNames = { COD: "نقدًا", WALLET: "المحفظة", MIXED: "المحفظة والنقد" } as const;
 
 export default function CheckoutPaymentReadback({ receipt, scope, onSignedOut, storeName, familyId }: Readonly<{
-  receipt: CustomerCheckoutIntentReceipt; scope: CartDisplayScope; familyId: string | undefined; onSignedOut: () => void; storeName?: string;
+  receipt: CustomerCheckoutIntentReceipt; scope: PrivatePresentationScope; familyId: string | undefined; onSignedOut: () => void; storeName?: string;
 }>) {
   const { theme } = useMobileAppearance();
   const active = useRef<AbortController | null>(null);

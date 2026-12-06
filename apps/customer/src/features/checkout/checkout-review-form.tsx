@@ -15,8 +15,8 @@ import { Link, useFocusEffect } from "expo-router";
 import { useCallback, useRef, useState } from "react";
 import { AppState, Platform, Pressable, Text, View } from "react-native";
 import { formatExactYer } from "../../components/format-exact-yer";
+import { createPrivatePresentationScope, type PrivatePresentationScope } from "../access/private-presentation-scope";
 import { verifyAddressSession } from "../addresses/address-transport";
-import { type CartDisplayScope, createCartDisplayLifetime } from "../cart/cart-session";
 import CheckoutIntentControl from "./checkout-intent-control";
 import { type CheckoutReviewConflict, checkoutConflictRecovery } from "./checkout-review-read";
 import { readCheckoutReview } from "./checkout-review-transport";
@@ -77,7 +77,7 @@ export default function CheckoutReviewForm({ actorId, storeId, cartVersion, fami
   const [address, setAddress] = useState<AddressSelection | null>(null);
   const [state, setState] = useState<ReviewState>({ kind: "idle" });
   const [admitted, setAdmitted] = useState(false);
-  const admission = useRef<CartDisplayScope | null>(null);
+  const admission = useRef<PrivatePresentationScope | null>(null);
   const active = useRef<AbortController | null>(null);
 
   const cancelReview = useCallback(() => {
@@ -102,7 +102,7 @@ export default function CheckoutReviewForm({ actorId, storeId, cartVersion, fami
   // Reuse the cart presentation lifetime: all private review evidence has
   // one earliest deadline per foreground entry, including conflicts.
   useFocusEffect(useCallback(() => bindRouteForeground(Platform.OS, AppState, foreground => {
-    const lifetime = createCartDisplayLifetime(foreground, entry => {
+    const lifetime = createPrivatePresentationScope(foreground, entry => {
       const controller = new AbortController();
       let checking = false;
       async function verify() {

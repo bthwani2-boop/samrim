@@ -2,7 +2,7 @@ import { type CustomerCart, type CustomerCartChange, type CustomerCartMerchandis
 import { identitySessionExpiryMilliseconds, isIdentityActorId, isIdentityPermissionDenied, isIdentitySessionContextLost, type VerifiedIdentitySession } from "@bthwani/identity";
 import { type OwnerOperationClock, runCustomerOwnerOperation } from "../access/owner-operation-lifetime.ts";
 import type { MutationRecoveryPort } from "../mutation-recovery/recovery-core.ts";
-import { createCartRecovery } from "./cart-session.ts";
+import { createCartRecovery } from "./cart-recovery.ts";
 
 type CartSession = VerifiedIdentitySession & { familyId?: string };
 type CartContext = Readonly<{ actorId: string; familyId: string | undefined }>;

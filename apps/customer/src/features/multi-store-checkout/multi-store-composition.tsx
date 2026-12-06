@@ -3,7 +3,7 @@ import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { Link } from "expo-router";
 import { useEffect, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
-import type { CartDisplayScope } from "../cart/cart-session";
+import type { PrivatePresentationScope } from "../access/private-presentation-scope";
 import { listCheckoutIntents } from "../checkout/checkout-intent-transport";
 import CheckoutPaymentReadback from "../checkout/checkout-payment-readback";
 import { customerRecoveryStorage } from "../mutation-recovery/recovery-storage";
@@ -89,7 +89,7 @@ export default function MultiStoreComposition({ page, familyId, current, admitEx
   }
 
   if (!current()) return null;
-  const paymentScope: CartDisplayScope = { isCurrent: current, admitExpiry };
+  const paymentScope: PrivatePresentationScope = { isCurrent: current, admitExpiry };
   const button = { minHeight: 44, padding: 12, borderRadius: 10, backgroundColor: theme.actionSoft, justifyContent: "center" as const };
   const canRecord = selected.size >= 2 && !busy;
   return <View style={{ gap: 12 }}>

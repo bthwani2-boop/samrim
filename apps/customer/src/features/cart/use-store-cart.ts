@@ -1,9 +1,9 @@
 import { type CustomerCart, type CustomerCartChange, DshCartError, type PublicOffer } from "@bthwani/dsh";
 import { randomUUID } from "expo-crypto";
 import { useCallback, useRef, useState } from "react";
-import type { CartDisplayScope } from "./cart-session";
+import type { PrivatePresentationScope } from "../access/private-presentation-scope";
+import { usePrivatePresentation } from "../access/use-private-presentation";
 import { readVerifiedCart, replaceVerifiedCart } from "./cart-transport";
-import { useCartForeground } from "./use-cart-foreground";
 
 type CartView = Readonly<{
   storeId: string | undefined;
@@ -26,7 +26,7 @@ export function useStoreCart(storeId: string | undefined) {
   const request = useRef<AbortController | null>(null);
   const read = useRef<AbortController | null>(null);
   const refresh = useRef<((message?: string) => void) | null>(null);
-  const displayScope = useRef<CartDisplayScope | null>(null);
+  const displayScope = useRef<PrivatePresentationScope | null>(null);
   const view = snapshot === current.current && snapshot.storeId === storeId && (snapshot.expiresAt === null || displayScope.current?.isCurrent()) ? snapshot : emptyView(storeId, storeId ? "loading" : "idle");
   const { cart, status, busy, message } = view;
   const pending = view.pending;
@@ -36,7 +36,7 @@ export function useStoreCart(storeId: string | undefined) {
     setSnapshot(next);
   }, []);
 
-  useCartForeground(useCallback(scope => {
+  usePrivatePresentation(useCallback(scope => {
     if (!storeId) {
       publish(emptyView(undefined, "idle"));
       return () => {};

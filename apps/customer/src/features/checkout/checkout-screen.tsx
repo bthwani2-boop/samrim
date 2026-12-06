@@ -5,11 +5,11 @@ import { useCallback, useRef, useState } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { formatExactYer } from "../../components/format-exact-yer";
+import type { PrivatePresentationScope } from "../access/private-presentation-scope";
+import { usePrivatePresentation } from "../access/use-private-presentation";
 import { matchCartMerchandiseLines, previewLineSubtotalYer, summarizeCartPreview } from "../cart/cart-preview";
-import type { CartDisplayScope } from "../cart/cart-session";
 import { readVerifiedCart, readVerifiedCartMerchandiseEstimate } from "../cart/cart-transport";
 import type { CartReadState, MerchandiseEstimateReadState } from "../cart/cart-transport-core";
-import { useCartForeground } from "../cart/use-cart-foreground";
 import { readCheckoutFunding } from "./checkout-funding";
 import type { CheckoutFundingState } from "./checkout-funding-state";
 import CheckoutIntentControl from "./checkout-intent-control";
@@ -17,9 +17,9 @@ import CheckoutReviewForm, { type CheckoutInputDraft } from "./checkout-review-f
 import DeliveryAddressReview from "./delivery-address-review";
 
 
-type CurrentCart = Readonly<{ scope: CartDisplayScope; storeId: string; view: CartReadState }>;
-type CurrentFunding = Readonly<{ scope: CartDisplayScope; storeId: string; actorId: string; proof: CheckoutFundingState }>;
-type CurrentMerchandise = Readonly<{ scope: CartDisplayScope; storeId: string; actorId: string; cartVersion: number; read: MerchandiseEstimateReadState }>;
+type CurrentCart = Readonly<{ scope: PrivatePresentationScope; storeId: string; view: CartReadState }>;
+type CurrentFunding = Readonly<{ scope: PrivatePresentationScope; storeId: string; actorId: string; proof: CheckoutFundingState }>;
+type CurrentMerchandise = Readonly<{ scope: PrivatePresentationScope; storeId: string; actorId: string; cartVersion: number; read: MerchandiseEstimateReadState }>;
 
 /**
  * Read-only review of the current DSH-owned Store Cart.
@@ -35,7 +35,7 @@ export default function CheckoutScreen() {
   const [merchandise, setMerchandise] = useState<CurrentMerchandise | null>(null);
   const [retry, setRetry] = useState(0);
   const generation = useRef(0);
-  const displayScope = useRef<CartDisplayScope | null>(null);
+  const displayScope = useRef<PrivatePresentationScope | null>(null);
   // Only unsubmitted input, never an authorization, quote or payment proof.
   const draftCache = useRef<{ scope: string; storeId: string; active: boolean; draft?: CheckoutInputDraft } | null>(null);
   const rememberDraft = useCallback((scope: string, draft: CheckoutInputDraft | null) => {
@@ -46,7 +46,7 @@ export default function CheckoutScreen() {
   }, []);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: retry deliberately refreshes the same DSH Store review.
-  useCartForeground(useCallback(scope => {
+  usePrivatePresentation(useCallback(scope => {
     displayScope.current = scope;
     const epoch = ++generation.current;
     if (draftCache.current?.storeId !== storeId) draftCache.current = null;
