@@ -20,7 +20,8 @@ agreements or settle payments.
 | `financial-domain.ts` | Exact financial identifiers, YER and PostgreSQL instants |
 | `funding-cursor.ts` | Canonical funding keyset cursor encoding and admission |
 | `native-connection.ts` | Isolated native owner origin and Android connection selection |
-| `isolated-agreement-command.ts` | Isolated development Finance proposals and Merchant and Finance decisions with verified receipts and explicit uncertain outcomes |
+| `agreement-command-input.ts` | Detached exact agreement proposal and decision inputs, including pre-recovery drafts |
+| `isolated-agreement-command.ts` | Isolated agreement exchange and verified receipt settlement with explicit uncertain outcomes |
 | `request-admission.ts` | One generated-operation-based route, role, native/browser connection and cursor admission boundary |
 | `transport.ts` | Contract-bound reads and isolated agreement commands; one browser grant, dispatch and same-family settlement lifetime across all four roles; verified response framing and cancellation |
 | `generated/wlt-operations.ts` | Contract-derived method/path metadata; never edit manually |

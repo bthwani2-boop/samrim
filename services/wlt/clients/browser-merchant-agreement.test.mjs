@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createBrowserFinanceAgreement, createBrowserMerchantAgreement, prepareFinanceAgreementProposal } from "./isolated-agreement-command.ts";
+import { prepareFinanceAgreementProposal } from "./agreement-command-input.ts";
+import { createBrowserFinanceAgreement, createBrowserMerchantAgreement } from "./isolated-agreement-command.ts";
 import { readBrowserOwner, requestIsolatedAgreementCommand } from "./transport.ts";
 
 const identity = "http://identity.bthwani.localhost:3211";

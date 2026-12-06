@@ -1,38 +1,12 @@
 import { isPublicId } from "@bthwani/dsh";
 import { captureJsonRecord } from "@bthwani/http-json";
 import type { BrowserIdentitySession } from "@bthwani/identity";
-import { type AgreementCollector, agreementInteger, agreementMember, agreementTermsFrom, type FulfillmentMode } from "./agreement-terms.ts";
+import { type AgreementDecisionInput, type AgreementProposalInput, admitDecision, type Decision, type FinanceDecision, type MerchantDecision, prepareFinanceAgreementDecision, prepareFinanceAgreementProposal, prepareMerchantAgreementDecision } from "./agreement-command-input.ts";
 import { parseCommercialAgreementReview } from "./commercial-agreement.ts";
-import { WltReadError } from "./errors.ts";
-import { fundingIdValid } from "./financial-domain.ts";
+import { WltDecisionError, WltProposalError, WltReadError } from "./errors.ts";
 import { wltOperations } from "./generated/wlt-operations.ts";
 import { admitAgreementCommandConnection } from "./request-admission.ts";
 import { commonOwnerRejectionCode, createBrowserFinancialAccess, readBrowserOwner, requestIsolatedAgreementCommand } from "./transport.ts";
-
-type MerchantDecision = "ACCEPTED" | "DECLINED";
-type FinanceDecision = "FINANCE_APPROVED" | "FINANCE_REJECTED";
-type Decision = MerchantDecision | FinanceDecision;
-type Outcome = "NOT_SENT" | "REJECTED" | "UNCONFIRMED";
-
-export type AgreementDecisionInput<D extends Decision = Decision> = Readonly<{
-  version: number;
-  proposalOperationId: string;
-  operationId: string;
-  decision: D;
-  reason: string;
-}>;
-
-export type AgreementProposalInput = Readonly<{
-  expectedVersion: number;
-  operationId: string;
-  collector: AgreementCollector;
-  fulfillmentModes: readonly FulfillmentMode[];
-  proposedEffectiveAt: string;
-  reason: string;
-} & (
-  { feeModel: "COMMISSION"; commissionBasisPoints: number; subscriptionAmountYer?: null; subscriptionPeriodDays?: null } |
-  { feeModel: "SUBSCRIPTION"; commissionBasisPoints?: null; subscriptionAmountYer: string; subscriptionPeriodDays: number }
-)>;
 
 type AgreementReceipt = Readonly<{
   storeId: string;
@@ -44,101 +18,11 @@ type AgreementReceipt = Readonly<{
 export type AgreementDecisionReceipt = AgreementReceipt & Readonly<{ proposalOperationId: string }>;
 export type AgreementProposalReceipt = AgreementReceipt;
 
-export class WltDecisionError extends Error {
-  constructor(readonly outcome: Outcome, readonly status: number) {
-    super(outcome === "UNCONFIRMED"
-      ? "Agreement decision unconfirmed; reconcile the same operation and payload"
-      : "Agreement decision not admitted");
-    this.name = "WltDecisionError";
-  }
-}
-
-export class WltProposalError extends Error {
-  constructor(readonly outcome: Outcome, readonly status: number) {
-    super(outcome === "UNCONFIRMED"
-      ? "Agreement proposal unconfirmed; reconcile the same operation and payload"
-      : "Agreement proposal not admitted");
-    this.name = "WltProposalError";
-  }
-}
-
 type CommandError = typeof WltDecisionError | typeof WltProposalError;
 type DecisionOperation = typeof wltOperations.recordIsolatedMerchantAgreementDecision |
   typeof wltOperations.recordIsolatedFinanceAgreementDecision;
 type CommandOperation = DecisionOperation | typeof wltOperations.recordIsolatedFinanceAgreementProposal;
 
-
-function validReason(value: unknown): value is string {
-  return typeof value === "string" && value.length > 0 && Array.from(value).length <= 300 &&
-    !/^\p{White_Space}|\p{White_Space}$|[\p{Cc}\p{Cs}]/u.test(value);
-}
-
-const decisionFields = ["version", "proposalOperationId", "decision", "reason"] as const;
-
-function admitDecisionTerms<D extends Decision>(fields: Record<string, unknown>, choices: readonly D[]): Omit<AgreementDecisionInput<D>, "operationId"> {
-  const { version, proposalOperationId, decision, reason } = fields;
-  if (typeof version !== "number" || !Number.isSafeInteger(version) || version < 1 ||
-      !fundingIdValid(proposalOperationId) || !agreementMember(decision, choices) || !validReason(reason)) {
-    throw new WltDecisionError("NOT_SENT", 400);
-  }
-  return Object.freeze({ version, proposalOperationId, decision, reason });
-}
-
-function admitDecision<D extends Decision>(input: unknown, choices: readonly D[]): AgreementDecisionInput<D> {
-  try {
-    const fields = captureJsonRecord(input, [...decisionFields, "operationId"]);
-    if (!fields) throw new WltDecisionError("NOT_SENT", 400);
-    const terms = admitDecisionTerms(fields, choices);
-    const { operationId } = fields;
-    if (!fundingIdValid(operationId)) throw new WltDecisionError("NOT_SENT", 400);
-    return Object.freeze({ ...terms, operationId });
-  } catch {
-    throw new WltDecisionError("NOT_SENT", 400);
-  }
-}
-
-// Freeze the admitted decision before asynchronous recovery can compute its
-// fingerprint or resolve the operation ID of an interrupted command.
-export function prepareMerchantAgreementDecisionDraft(input: unknown): Omit<AgreementDecisionInput<MerchantDecision>, "operationId"> {
-  try {
-    const fields = captureJsonRecord(input, decisionFields);
-    if (!fields) throw new WltDecisionError("NOT_SENT", 400);
-    return admitDecisionTerms(fields, ["ACCEPTED", "DECLINED"]);
-  } catch {
-    throw new WltDecisionError("NOT_SENT", 400);
-  }
-}
-
-export function prepareMerchantAgreementDecision(input: unknown): AgreementDecisionInput<MerchantDecision> {
-  return admitDecision(input, ["ACCEPTED", "DECLINED"]);
-}
-
-export function prepareFinanceAgreementProposal(input: unknown): AgreementProposalInput {
-  try {
-    const fields = captureJsonRecord(
-      input,
-      ["expectedVersion", "operationId", "feeModel", "collector", "fulfillmentModes", "proposedEffectiveAt", "reason"],
-      ["commissionBasisPoints", "subscriptionAmountYer", "subscriptionPeriodDays"],
-    );
-    if (!fields) throw new WltProposalError("NOT_SENT", 400);
-    const { expectedVersion, operationId, reason } = fields;
-    if (!agreementInteger(expectedVersion, 0, Number.MAX_SAFE_INTEGER - 1) ||
-      !fundingIdValid(operationId) || !validReason(reason)) throw new WltProposalError("NOT_SENT", 400);
-    const terms = agreementTermsFrom(fields, "proposal");
-    const common = {
-      expectedVersion, operationId, collector: terms.collector,
-      fulfillmentModes: Object.freeze(terms.fulfillmentModes),
-      proposedEffectiveAt: terms.proposedEffectiveAt, reason,
-    };
-    if (terms.feeModel === "COMMISSION") {
-      return Object.freeze({ ...common, feeModel: terms.feeModel, commissionBasisPoints: terms.commissionBasisPoints });
-    }
-    return Object.freeze({ ...common, feeModel: terms.feeModel, subscriptionAmountYer: terms.subscriptionAmountYer,
-      subscriptionPeriodDays: terms.subscriptionPeriodDays });
-  } catch {
-    throw new WltProposalError("NOT_SENT", 400);
-  }
-}
 
 function admitConnection(origin: string, bearer: string, storeId: string, operation: CommandOperation, ErrorType: CommandError): void {
   if (!isPublicId(storeId)) throw new ErrorType("NOT_SENT", 400);
@@ -227,10 +111,6 @@ export function recordIsolatedFinanceAgreementDecision(
 ): Promise<AgreementDecisionReceipt> {
   return recordDecision(wltOperations.recordIsolatedFinanceAgreementDecision, ["FINANCE_APPROVED", "FINANCE_REJECTED"],
     origin, bearer, storeId, input, signal);
-}
-
-export function prepareFinanceAgreementDecision(input: unknown): AgreementDecisionInput<"FINANCE_APPROVED" | "FINANCE_REJECTED"> {
-  return admitDecision(input, ["FINANCE_APPROVED", "FINANCE_REJECTED"]);
 }
 
 type AgreementRole = "merchant" | "operator";

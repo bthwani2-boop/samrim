@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import test from "node:test";
+import { prepareFinanceAgreementProposal } from "./agreement-command-input.ts";
 import { parseCommercialAgreementReview, readOperatorCommercialAgreementReview, readOwnedMerchantCommercialAgreementReview } from "./commercial-agreement.ts";
-import { prepareFinanceAgreementProposal } from "./isolated-agreement-command.ts";
 
 const proposal = {
   version: 2, operationId: "proposal-0002", storeRelation: "DIRECT", feeModel: "SUBSCRIPTION",
