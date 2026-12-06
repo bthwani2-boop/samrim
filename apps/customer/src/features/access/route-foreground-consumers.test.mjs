@@ -5,7 +5,6 @@ import { test } from "node:test";
 test("Customer admission, checkout and address renderers delegate platform foreground admission to the canonical owner", () => {
   const paths = [
     "./identity-gate.tsx",
-    "../addresses/addresses-screen.tsx",
     "../checkout/checkout-review-form.tsx",
     "../checkout/multi-store-checkout-screen.tsx",
     "../stores/favorite-stores.tsx",
@@ -21,6 +20,9 @@ test("Customer admission, checkout and address renderers delegate platform foreg
   const addressReview = readFileSync(new URL("../checkout/delivery-address-review.tsx", import.meta.url), "utf8");
   assert.match(addressReview, /usePrivatePresentation\(useCallback\(/);
   assert.doesNotMatch(addressReview, /useFocusEffect|bindRouteForeground|scheduleCustomerEvidenceExpiry|createIdentityExpiryClock|setInterval/);
+  const addresses = readFileSync(new URL("../addresses/addresses-screen.tsx", import.meta.url), "utf8");
+  assert.match(addresses, /usePrivatePresentation\(useCallback\(/);
+  assert.doesNotMatch(addresses, /useFocusEffect|bindRouteForeground|scheduleCustomerEvidenceExpiry|createIdentityExpiryClock|setInterval/);
   const sharing = readFileSync(new URL("../stores/store-share-button.tsx", import.meta.url), "utf8");
   assert.match(sharing, /useFocusEffect\(/);
   assert.match(sharing, /bindRouteForeground\(/);
