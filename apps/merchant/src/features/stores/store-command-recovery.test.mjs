@@ -3,7 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { test } from "node:test";
 import { DshPublicError } from "@bthwani/dsh";
 import { withNativeRecoveryLock } from "@bthwani/recovery-lock";
-import { executeProfileChange, executeAvailabilityChange, openAvailabilityRecovery, openProfileRecovery } from "./store-command-recovery.ts";
+import { executeAvailabilityChange, executeProfileChange, openAvailabilityRecovery, openProfileRecovery } from "./store-command-recovery.ts";
 
 function fixture() {
   const storage = new Map();

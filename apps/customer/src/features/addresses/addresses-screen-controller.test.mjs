@@ -99,9 +99,12 @@ test("draft and map interactions require a live owner; same family restores a dr
 
 test("new address and unknown result preserve exact submitted draft and reconcile instead of retrying blindly",async t=>{
   let unknown=false;
-  const sent=[];
+  const sent=[], signals=[];
   const f=fixture(t,{recover:async(who,command,signal,fam)=>{
     assert.deepEqual([who,fam],[actor,family]);
+    assert.ok(signal instanceof AbortSignal);
+    assert.equal(signal.aborted,false);
+    signals.push(signal);
     if(command){sent.push(command);unknown=true;return {kind:"unknown"};}
     return unknown?{kind:"retry",scope:{id:sent[0].id,expectedVersion:0},expiresAt:Date.now()+100000}:noAttempt;
   },read:async()=>{throw new DshPublicError(404,"ADDRESS_NOT_FOUND",Date.now()+100000);}});
@@ -112,8 +115,14 @@ test("new address and unknown result preserve exact submitted draft and reconcil
   assert.equal(sent.length,1);
   assert.equal(f.renew,1);
   assert.equal(f.state.view,null);
+  assert.equal(signals.length,2);
+  assert.notEqual(signals[0],signals[1]);
+  assert.ok(signals.every(signal=>signal.aborted));
   f.reopen();
   await flush();
+  assert.equal(signals.length,3);
+  assert.notEqual(signals[2],signals[0]);
+  assert.equal(signals[2].aborted,false);
   assert.equal(f.state.pending.id,sent[0].id);
   assert.equal(f.state.draft.label,"New");
   f.visit.choose(a);

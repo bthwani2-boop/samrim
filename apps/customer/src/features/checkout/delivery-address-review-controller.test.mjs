@@ -53,7 +53,8 @@ function fixture(t, overrides = {}, initial = "active", context = identity) {
 test("no private address read before foreground admission; blur retires all work and late reads cannot publish", async t=>{
   const delayed=deferred(), signals=[];
   const f=fixture(t,{list:async(signal,who,after,fam)=>{
-    signals.push(signal); assert.equal(who,actor); assert.equal(fam,family);
+    signals.push(signal); assert.deepEqual([who,after,fam],[actor,undefined,family]);
+    assert.equal(signal.aborted,false);
     return signals.length===1?delayed.promise:receipt();
   }},"background");
   assert.equal(f.visits.length,0);
