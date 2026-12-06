@@ -1,3 +1,15 @@
+/** Admit an exact serialized HTTP(S) origin with a nondefault explicit port.
+ * Host allowlists and caller/owner trust are the responsibility of each consumer.
+ * Never coerce input or repair a URL alias. */
+export function parseExplicitHttpOrigin(raw: unknown, allowHttps = false): URL | null {
+  if (typeof raw !== "string") return null;
+  try {
+    const url = new URL(raw);
+    return raw === url.origin && Number(url.port) > 0 &&
+      (url.protocol === "http:" || (allowHttps === true && url.protocol === "https:")) ? url : null;
+  } catch { return null; }
+}
+
 /** Domain-neutral bounded HTTP representation admission. */
 type Message = Pick<Request, "headers" | "body"> & Partial<Pick<Request, "bodyUsed">>;
 export type BodyOptions = Readonly<{

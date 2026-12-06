@@ -1,3 +1,4 @@
+import { parseExplicitHttpOrigin } from "@bthwani/http-json";
 import { IdentityClientError, isIdentityActorId, isIdentityCredential, isolatedRoleBrowserOrigins } from "./transport.ts";
 
 type Storage = Readonly<{
@@ -10,15 +11,8 @@ type Storage = Readonly<{
 export function isolatedIdentityStorageOrigin(
   raw: unknown, transport: "http" | "http-or-https" = "http-or-https",
 ): string | null {
-  if (typeof raw !== "string" || !raw) return null;
-  try {
-    const url = new URL(raw);
-    return raw === url.origin && Number(url.port) > 0 &&
-      (url.protocol === "http:" || (transport === "http-or-https" && url.protocol === "https:")) &&
-      ["localhost", "127.0.0.1", "10.0.2.2"].includes(url.hostname) ? raw : null;
-  } catch {
-    return null;
-  }
+  const url = parseExplicitHttpOrigin(raw, transport === "http-or-https");
+  return url !== null && ["localhost", "127.0.0.1", "10.0.2.2"].includes(url.hostname) ? url.origin : null;
 }
 
 // The isolated host topology uses distinct listeners for the application and

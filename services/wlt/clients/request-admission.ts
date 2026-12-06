@@ -1,4 +1,5 @@
 import { isPublicId } from "@bthwani/dsh";
+import { parseExplicitHttpOrigin } from "@bthwani/http-json";
 import { type BrowserIdentitySession, isIdentityCredential, isIdentityOwnerGrant } from "@bthwani/identity";
 import { WltReadError } from "./errors.ts";
 import { wltOperations } from "./generated/wlt-operations.ts";
@@ -62,20 +63,11 @@ export function admitAgreementCommandConnection(origin: unknown, bearer: unknown
   return nativeConnection(origin, bearer, policy.role === "operator");
 }
 
-function isolatedBrowserOrigin(value: unknown, host: string): boolean {
-  if (typeof value !== "string") return false;
-  try {
-    const url = new URL(value);
-    return value === url.origin && url.protocol === "http:" && url.hostname === host &&
-      /^[1-9][0-9]{0,4}$/.test(url.port) && Number(url.port) <= 65535;
-  } catch { return false; }
-}
-
 export function browserWalletOriginAdmitted(origin: unknown, role: FinancialRole): boolean {
   if (role !== "customer" && role !== "captain" && role !== "merchant" && role !== "operator") return false;
   const caller = role === "operator" ? globalThis.location?.origin === "http://localhost:13000"
-    : isolatedBrowserOrigin(globalThis.location?.origin, role + ".bthwani.localhost");
-  return caller && isolatedBrowserOrigin(origin, "wlt.bthwani.localhost");
+    : parseExplicitHttpOrigin(globalThis.location?.origin)?.hostname === role + ".bthwani.localhost";
+  return caller && parseExplicitHttpOrigin(origin)?.hostname === "wlt.bthwani.localhost";
 }
 
 function browserConnection(origin: unknown, grant: unknown, role: FinancialRole, policy: OperationPolicy | undefined) {

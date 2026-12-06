@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { captureJsonArray, captureJsonRecord, decodeHTTPText, discardResponse, parseJSONDocument, readBoundedBody } from "./index.ts";
+import { captureJsonArray, captureJsonRecord, decodeHTTPText, discardResponse, parseExplicitHttpOrigin, parseJSONDocument, readBoundedBody } from "./index.ts";
 
 const headers = new Headers({"Content-Type":"application/json"});
 const encoder = new TextEncoder();
@@ -676,4 +676,22 @@ test("canonical array capture rejects inconsistent descriptors and never evaluat
     Object.assign([1, 2], { extra: 3 }), [1, 2, 3],
   ]) assert.equal(captureJsonArray(value, 2), undefined);
   assert.equal(invoked, 0);
+});
+
+test("explicit HTTP origin admission preserves canonical listener identity across SDKs", () => {
+  for (const raw of ["http://localhost:1", "http://127.0.0.1:3211", "http://10.0.2.2:65535", "http://dsh.bthwani.localhost:3212", "http://identity.bthwani.localhost:3211", "http://wlt.bthwani.localhost:3213", "http://[::1]:8080"]) {
+    assert.equal(parseExplicitHttpOrigin(raw)?.origin, raw);
+  }
+  assert.equal(parseExplicitHttpOrigin("https://localhost:8443"), null);
+  assert.equal(parseExplicitHttpOrigin("https://localhost:8443", true)?.origin, "https://localhost:8443");
+  for (const raw of [null, undefined, 1, {}, ["http://localhost:3211"], new String("http://localhost:3211"),
+    "http://localhost", "http://localhost:80", "https://localhost:443", "http://localhost:0", "http://localhost:65536",
+    "http://localhost:03211", "http://localhost:3211/", "http://localhost:3211?", "http://localhost:3211#",
+    "http://user@localhost:3211", "http://LOCALHOST:3211", "http://127.1:3211", "http://localhost:3211\n",
+    " http://localhost:3211", "ftp://localhost:3211", "http://localhost:3211/path"]) {
+    assert.equal(parseExplicitHttpOrigin(raw), null);
+    assert.equal(parseExplicitHttpOrigin(raw, true), null);
+  }
+  const hostile = {toString() { assert.fail("Origin coercion"); }};
+  assert.equal(parseExplicitHttpOrigin(hostile), null);
 });

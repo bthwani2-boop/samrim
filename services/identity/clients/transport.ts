@@ -1,4 +1,4 @@
-import { decodeHTTPText, discardResponse, parseJSONDocument, readBoundedBody } from "@bthwani/http-json";
+import { decodeHTTPText, discardResponse, parseExplicitHttpOrigin, parseJSONDocument, readBoundedBody } from "@bthwani/http-json";
 import { identityOperations } from "./generated/identity-operations.ts";
 import { type IdentityOperatorPermission, type IdentityRole, type IssuedRoleSession, identityOperatorPermissions, type VerifiedIdentitySession } from "./types.ts";
 
@@ -207,24 +207,14 @@ function confirmedOwnerError(path: string, method: Method, status: number, value
   }
 }
 
-function exactIsolatedHttpOrigin(raw: unknown): URL | null {
-  if (typeof raw !== "string") return null;
-  try {
-    const parsed = new URL(raw);
-    return raw === parsed.origin && parsed.protocol === "http:" && Number(parsed.port) > 0 ? parsed : null;
-  } catch {
-    return null;
-  }
-}
-
 /** The isolated phone browser topology uses distinct role and owner hosts.
  * These origins never admit native credential storage or bearer transport.
  */
 export function isolatedRoleBrowserOrigins(
   rawBrowser: unknown, rawIdentity: unknown,
 ): Readonly<{ browser: string; identity: string }> | null {
-  const browser = exactIsolatedHttpOrigin(rawBrowser);
-  const identity = exactIsolatedHttpOrigin(rawIdentity);
+  const browser = parseExplicitHttpOrigin(rawBrowser);
+  const identity = parseExplicitHttpOrigin(rawIdentity);
   if (!browser || !identity ||
       !["customer.bthwani.localhost", "merchant.bthwani.localhost", "captain.bthwani.localhost"].includes(browser.hostname) ||
       identity.hostname !== "identity.bthwani.localhost" || browser.port === identity.port) return null;
@@ -504,7 +494,7 @@ export function browserRoleOrigin(baseUrl: string, role: IdentityRole): string |
   // cannot issue a session; Identity must independently admit its cookies.
   if (role === "operator") {
     if (globalThis.location?.origin !== "http://localhost:13000") return null;
-    const owner = exactIsolatedHttpOrigin(baseUrl);
+    const owner = parseExplicitHttpOrigin(baseUrl);
     return owner?.hostname === "identity.bthwani.localhost" && owner.port !== "13000" ? owner.origin : null;
   }
   if (role !== "customer" && role !== "merchant" && role !== "captain") return null;

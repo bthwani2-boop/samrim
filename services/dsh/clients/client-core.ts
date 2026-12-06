@@ -1,4 +1,4 @@
-import { decodeHTTPText, discardResponse, HttpBodyError, parseJSONDocument, readBoundedBody } from "@bthwani/http-json";
+import { decodeHTTPText, discardResponse, HttpBodyError, parseExplicitHttpOrigin, parseJSONDocument, readBoundedBody } from "@bthwani/http-json";
 import { isolatedIdentityStorageOrigin } from "@bthwani/identity";
 
 /** Shared DSH SDK error, endpoint validation and bounded owner-response decoding. */
@@ -15,12 +15,7 @@ export class DshPublicError extends Error {
 }
 
 export function browserDshOriginAdmitted(origin: unknown): origin is string {
-  if (typeof origin !== "string") return false;
-  try {
-    const url = new URL(origin);
-    return url.origin === origin && url.protocol === "http:" && url.hostname === "dsh.bthwani.localhost" &&
-      /^[1-9][0-9]{0,4}$/.test(url.port) && Number(url.port) <= 65535;
-  } catch { return false; }
+  return parseExplicitHttpOrigin(origin)?.hostname === "dsh.bthwani.localhost";
 }
 
 /** Admit a serialized HTTP(S) origin, optionally followed by one root slash.
@@ -51,13 +46,9 @@ export function configuredOrigin(value: unknown, audience: "owner" | "anonymous-
 
 /** Exact isolated DSH HTTP origin; never coerce or normalize an input. */
 export function isIsolatedDshOrigin(value: unknown, audience: "ip-only" | "local" = "ip-only"): value is string {
-  if (typeof value !== "string") return false;
-  try {
-    const root = configuredOrigin(value);
-    return value === root.origin && root.protocol === "http:" && Boolean(root.port) &&
-      (root.hostname === "127.0.0.1" || root.hostname === "10.0.2.2" ||
-        (audience === "local" && root.hostname === "localhost"));
-  } catch { return false; }
+  const root = parseExplicitHttpOrigin(value);
+  return root !== null && (root.hostname === "127.0.0.1" || root.hostname === "10.0.2.2" ||
+    (audience === "local" && root.hostname === "localhost"));
 }
 
 /** Native isolated-development owner selection. The fixed loopback pair is
