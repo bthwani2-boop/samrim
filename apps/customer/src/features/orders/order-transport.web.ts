@@ -9,14 +9,19 @@ const unavailable = () => new DshPublicError(503, "OWNER_UNAVAILABLE");
 export async function verifyOrderSession(signal: AbortSignal, actor: string, familyId?: string) {
   if (!familyId) throw new DshPublicError(401, "UNAUTHORIZED");
   const receipt = await runCustomerOwnerOperation(signal, 15000,
-    (lifetime, _check, now) => readCustomerBrowserAdmission(lifetime, actor, familyId, false, now),
+    async (lifetime, _check, now, constrain) => {
+      const before = await readCustomerBrowserAdmission(lifetime, actor, familyId, false, now);
+      constrain(before.expiresAt, before.session);
+      return before;
+    },
     (error, interrupted, expired) => { if (expired) throw new DshPublicError(401, "UNAUTHORIZED"); if (interrupted) throw unavailable(); throw error; }, value => value.expiresAt);
   return receipt.session;
 }
 
 export async function readOrder(target: OrderTarget, signal: AbortSignal, actor?: string, after?: string, familyId?: string): Promise<OrderReceipt> {
-  return runCustomerOwnerOperation(signal, 15000, async (lifetime, check, now) => {
-    const { session } = await readCustomerBrowserAdmission(lifetime, actor, familyId, actor === undefined, now);
+  return runCustomerOwnerOperation(signal, 15000, async (lifetime, check, now, constrain) => {
+    const { session, expiresAt } = await readCustomerBrowserAdmission(lifetime, actor, familyId, actor === undefined, now);
+    constrain(expiresAt, session);
     check();
     const identityOrigin = resolveIdentityBrowserOrigin(process.env.EXPO_PUBLIC_BTHWANI_BROWSER_IDENTITY_ORIGIN);
     const dshOrigin = resolveDshBrowserOrigin(process.env.EXPO_PUBLIC_BTHWANI_BROWSER_DSH_ORIGIN);

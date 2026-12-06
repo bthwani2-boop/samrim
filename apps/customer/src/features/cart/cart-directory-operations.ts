@@ -1,7 +1,7 @@
 import { type CustomerCartDirectory, DshPublicError, isPublicId, listCurrentCustomerCarts } from "@bthwani/dsh";
 import { isIdentityPermissionDenied, isIdentitySessionContextLost, type VerifiedIdentitySession } from "@bthwani/identity";
 import { type NativeOwnerDependencies, readNativeCustomerAdmission } from "../access/customer-owner-session.ts";
-import { type OwnerOperationClock, runCustomerOwnerOperation } from "../access/owner-operation-lifetime.ts";
+import { type ConstrainExpiry, type OwnerOperationClock, runCustomerOwnerOperation } from "../access/owner-operation-lifetime.ts";
 
 type CartSession = VerifiedIdentitySession & { familyId?: string };
 type DirectoryAdmission = { session: CartSession; expiresAt: number };
@@ -15,7 +15,7 @@ const sessionPollTimeoutMs = 5000;
 const unavailable = () => new DshPublicError(503, "OWNER_UNAVAILABLE");
 const denied = () => new DshPublicError(401, "UNAUTHORIZED");
 
-async function withinRead<T extends { expiresAt: number }>(caller: AbortSignal, timeoutMs: number, run: (signal: AbortSignal, ensureCurrent: Checkpoint, now: OwnerOperationClock) => Promise<T>): Promise<T> {
+async function withinRead<T extends { expiresAt: number }>(caller: AbortSignal, timeoutMs: number, run: (signal: AbortSignal, ensureCurrent: Checkpoint, now: OwnerOperationClock, constrain: ConstrainExpiry) => Promise<T>): Promise<T> {
   caller.throwIfAborted();
   return runCustomerOwnerOperation(caller, timeoutMs, run, (error, interrupted, expired) => {
     caller.throwIfAborted();
@@ -32,9 +32,10 @@ async function withinRead<T extends { expiresAt: number }>(caller: AbortSignal, 
 // consume the original Customer access admission, on this operation's clock.
 export function createCartDirectoryTransport(configured: () => boolean, admit: Admit, exchange: Exchange) {
   async function verifyCartDirectorySession(signal: AbortSignal, actor?: string, familyId?: string) {
-    const receipt = await withinRead(signal, sessionPollTimeoutMs, async (current, check, now) => {
+    const receipt = await withinRead(signal, sessionPollTimeoutMs, async (current, check, now, constrain) => {
       check();
       const before = await admit(current, actor, familyId, false, now);
+      constrain(before.expiresAt, before.session);
       check();
       return before;
     });
@@ -42,11 +43,12 @@ export function createCartDirectoryTransport(configured: () => boolean, admit: A
   }
 
   function readVerifiedCartDirectory(caller: AbortSignal, after?: string, actor?: string, familyId?: string): Promise<DirectoryResult> {
-    return withinRead(caller, directoryReadTimeoutMs, async (signal, check, now) => {
+    return withinRead(caller, directoryReadTimeoutMs, async (signal, check, now, constrain) => {
       if (after !== undefined && !isPublicId(after)) throw new DshPublicError(400, "INVALID_REQUEST");
       if (!configured()) throw unavailable();
       check();
       const before = await admit(signal, actor, familyId, true, now);
+      constrain(before.expiresAt, before.session);
       const ensureCurrent = () => {
         check();
         if (!Number.isFinite(before.expiresAt) || before.expiresAt <= now()) throw denied();

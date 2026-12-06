@@ -462,3 +462,28 @@ test("an expired initiating native receipt cannot authorize a delayed cart dispa
   assert.equal(sent, 0);
   assert.equal(await readPending(port), undefined);
 });
+
+test("cart recovery distinguishes expired original authority before dispatch from an uncertain sent generation", async t=>{
+  const {createIdentityExpiryClock,parseVerifiedIdentitySession}=await import("@bthwani/identity");
+  for(const phase of ["dispatch","settlement"])await t.test(phase,async t=>{
+    const start=Date.now();let wall=start,elapsed=100,sent=0;
+    t.mock.method(Date,"now",()=>wall);t.mock.method(performance,"now",()=>elapsed);
+    const source=createIdentityExpiryClock();
+    const proof=parseVerifiedIdentitySession({...session(),sessionExpiresAt:new Date(start+15000).toISOString()},source);
+    wall=start+10000;source();wall=start;
+    const {port}=cartRecoveryFixture();
+    const transport=createCartTransport({
+      admit:nativeAdmission(async()=>({enabled:true,session:proof})),
+      cart:unexpected,estimate:unexpected,
+      replace:async(_store,_actor,_change,_signal,dispatch)=>{
+        if(phase==="dispatch")elapsed+=5001;
+        dispatch();sent++;
+        if(phase==="settlement")elapsed+=5001;
+        return ownerReceipt(receipt);
+      },
+    },port);
+    await assert.rejects(transport.replaceVerifiedCart(storeId,change,actorId,signal()),{code:phase==="dispatch"?"UNAUTHORIZED":"OPERATION_RESULT_UNKNOWN"});
+    assert.equal(sent,phase==="dispatch"?0:1);
+    assert.deepEqual(await readPending(port),phase==="dispatch"?undefined:change);
+  });
+});

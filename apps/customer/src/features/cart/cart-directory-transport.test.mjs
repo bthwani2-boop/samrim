@@ -166,3 +166,23 @@ test("browser directory consumes explicitly selected owner endpoints without a c
   assert.deepEqual((await readVerifiedCartDirectory(signal())).value, page);
   assert.deepEqual(f.ownerCalls, ["http://dsh.bthwani.localhost:4212/v1/carts"]);
 });
+
+test("directory refuses a delayed owner read and a late result on the admitted receipt clock",async t=>{
+  const {createIdentityExpiryClock,parseVerifiedIdentitySession}=await import("@bthwani/identity");
+  for(const phase of ["dispatch","settlement"])await t.test(phase,async t=>{
+    const start=Date.now();let wall=start,elapsed=100,sent=0;
+    t.mock.method(Date,"now",()=>wall);t.mock.method(performance,"now",()=>elapsed);
+    const source=createIdentityExpiryClock();
+    const proof=parseVerifiedIdentitySession({...principal(),sessionExpiresAt:new Date(start+15000).toISOString()},source);
+    wall=start+10000;source();wall=start;
+    const transport=createCartDirectoryTransport(()=>true,(signal,actor,_family,_renew,now)=>
+      readNativeCustomerAdmission(async()=>({enabled:true,session:proof}),signal,actor,now),async(_before,_after,_signal,check)=>{
+      if(phase==="dispatch")elapsed+=5001;
+      check();sent++;
+      if(phase==="settlement")elapsed+=5001;
+      return {value:page,expiresAt:start+60000};
+    });
+    await assert.rejects(transport.readVerifiedCartDirectory(signal()),{code:"UNAUTHORIZED"});
+    assert.equal(sent,phase==="dispatch"?0:1);
+  });
+});

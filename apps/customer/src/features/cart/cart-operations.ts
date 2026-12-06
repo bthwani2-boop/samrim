@@ -1,6 +1,6 @@
 import { type CustomerCart, type CustomerCartChange, type CustomerCartMerchandiseEstimate, type CustomerCartResult, DshCartError, DshPublicError, isDefinitiveCustomerCartRejection, isPublicId } from "@bthwani/dsh";
-import { isIdentityPermissionDenied, isIdentitySessionContextLost, type VerifiedIdentitySession } from "@bthwani/identity";
-import { type OwnerOperationClock, runCustomerOwnerOperation } from "../access/owner-operation-lifetime.ts";
+import { identitySessionClock, isIdentityPermissionDenied, isIdentitySessionContextLost, type VerifiedIdentitySession } from "@bthwani/identity";
+import { type ConstrainExpiry, type OwnerOperationClock, runCustomerOwnerOperation } from "../access/owner-operation-lifetime.ts";
 import type { MutationRecoveryPort } from "../mutation-recovery/mutation-recovery.ts";
 import { createCartRecovery } from "./cart-recovery.ts";
 
@@ -50,13 +50,14 @@ function isIdentityDenial(error: unknown) {
   return isIdentitySessionContextLost(error) || isIdentityPermissionDenied(error);
 }
 async function run<T>(caller: AbortSignal, write: boolean,
-  operation: (signal: AbortSignal, dispatch: () => void, now: OwnerOperationClock, constrain: (expiresAt: number) => number, check: () => void) => Promise<T>): Promise<T> {
+  operation: (signal: AbortSignal, dispatch: () => void, now: OwnerOperationClock, constrain: ConstrainExpiry, check: () => void) => Promise<T>): Promise<T> {
   caller.throwIfAborted();
   let dispatched = false;
   return runCustomerOwnerOperation(caller, 15000, (signal, check, now, constrain) =>
     operation(signal, () => { check(); dispatched = write; }, now, constrain, check),
-  (error, interrupted) => {
+  (error, interrupted, expired) => {
     if (dispatched && (interrupted || !isDefinitiveCustomerCartRejection(error))) throw unknown();
+    if (expired) throw denied();
     if (!interrupted && error instanceof DshCartError) throw error;
     if (!interrupted && isIdentityDenial(error)) throw denied();
     throw unavailable();
@@ -68,6 +69,7 @@ async function verifiedRead<S extends CartSession, T extends { actorId: string }
   try {
     return await run(caller, false, async (signal, _dispatch, now, constrain) => {
       const before = await current(admit, signal, now, expected);
+      constrain(before.expiresAt, before.session);
       let receipt: OwnerReceipt<T>;
       try { receipt = await exchange(before.session.actorId, signal, before.session); }
       catch (error) { if (isIdentityDenial(error)) throw denied(); throw unavailable(); }
@@ -108,9 +110,23 @@ export function createCartTransport<S extends CartSession>(boundary: Boundary<S>
     const sendPrepared = recovery.prepareSend(input);
     return run(caller, true, async (signal, dispatch, now, constrain, check) => {
       const before = await current(boundary.admit, signal, now, Object.freeze({ actorId: actor, familyId }));
+      // The recovery journal must be able to retire its own undispatched
+      // first generation even when owner authority expires. Keep its storage
+      // lifetime separate until dispatch is admitted; no expired owner call.
+      const receiptNow = identitySessionClock(before.session);
+      const requireAuthority = () => {
+        const observed = receiptNow();
+        if (!Number.isFinite(observed) || observed < 0 || before.expiresAt <= observed || before.expiresAt <= now()) throw denied();
+      };
+      requireAuthority();
       return sendPrepared(actor, store, signal, async (admitted, markDispatched) => {
-        if (before.expiresAt <= now()) throw denied();
-        const send = () => { if (before.expiresAt <= now()) throw denied(); dispatch(); markDispatched(); };
+        requireAuthority();
+        const send = () => {
+          requireAuthority();
+          dispatch();
+          markDispatched();
+          constrain(before.expiresAt, before.session);
+        };
         try {
           const { value, expiresAt: ownerExpiry } = await boundary.replace(store, actor, admitted, signal, send, before.session);
           check();

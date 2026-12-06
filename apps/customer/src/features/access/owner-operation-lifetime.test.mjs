@@ -127,3 +127,24 @@ test("the shared HTTP budget refuses negative clock anchors and invalid timer bu
       async () => assert.fail("invalid budget admitted"), fail)).interrupted, true);
   }
 });
+
+test("binding Identity evidence arms the earliest deadline and retains its clock through delivery",async t=>{
+  const {createIdentityExpiryClock,parseVerifiedIdentitySession}=await import("@bthwani/identity");
+  const start=Date.now();let wall=start,mono=100;
+  t.mock.method(Date,"now",()=>wall);t.mock.method(performance,"now",()=>mono);
+  const source=createIdentityExpiryClock();
+  const session=parseVerifiedIdentitySession({actorId:"fixture",role:"customer",sessionExpiresAt:new Date(start+15000).toISOString()},source);
+  wall=start+10000;source();wall=start;
+  t.mock.timers.enable({apis:["setTimeout"]});
+  let captured;
+  const pending=Promise.withResolvers();
+  const result=runCustomerOwnerOperation(live(),15000,async(signal,_check,_now,constrain)=>{
+    captured=signal;
+    constrain(start+15000,session);
+    return pending.promise;
+  },(cause,interrupted,expired)=>({cause,interrupted,expired}));
+  mono+=5000;t.mock.timers.tick(5000);
+  assert.equal((await result).expired,true);
+  assert.equal(captured.aborted,true);
+  pending.resolve("late");
+});

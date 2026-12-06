@@ -12,12 +12,16 @@ function identityFailure(error: unknown): never {
 async function currentSession(signal: AbortSignal, actor: string | undefined, familyId: string | undefined, renew: boolean, now: OwnerOperationClock) {
   try {
     const state = await readCustomerBrowserAdmission(signal, actor, familyId, renew, now);
-    return state.session;
+    return state;
   } catch (error) { return identityFailure(error); }
 }
 
 export function verifyAddressSession(signal: AbortSignal, actor: string | undefined, familyId: string | undefined) {
-  return runAddressOperation(signal, "session", (lifetime, _dispatch, now) => currentSession(lifetime, actor, familyId, false, now));
+  return runAddressOperation(signal, "session", async (lifetime, _dispatch, now, constrain) => {
+    const before = await currentSession(lifetime, actor, familyId, false, now);
+    constrain(before.expiresAt, before.session);
+    return before.session;
+  });
 }
 
 async function execute<T extends { actorId: string }>(
@@ -25,7 +29,8 @@ async function execute<T extends { actorId: string }>(
   operation: (owner: BrowserOwner, signal: AbortSignal, dispatch: () => void) => Promise<{ value: T; expiresAt: number }>,
 ) {
   return runAddressOperation<{ value: T; expiresAt: number; familyId: string }>(signal, kind, async (lifetime, dispatch, now, constrain) => {
-    const session = await currentSession(lifetime, actor, familyId, true, now);
+    const { session, expiresAt } = await currentSession(lifetime, actor, familyId, true, now);
+    constrain(expiresAt, session);
     const identityOrigin = resolveIdentityBrowserOrigin(process.env.EXPO_PUBLIC_BTHWANI_BROWSER_IDENTITY_ORIGIN);
     const dshOrigin = resolveDshBrowserOrigin(process.env.EXPO_PUBLIC_BTHWANI_BROWSER_DSH_ORIGIN);
     try {

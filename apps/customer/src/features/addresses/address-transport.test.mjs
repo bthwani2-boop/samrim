@@ -192,3 +192,26 @@ test("native missing address retains the original settled expiry, never a fresh 
     assert.equal(reads, 1);
   } finally { globalThis.fetch = oldFetch; }
 });
+
+test("native address dispatch and settlement respect Identity's independently observed time", async t=>{
+  const {createIdentityExpiryClock,parseVerifiedIdentitySession}=await import("@bthwani/identity");
+  for(const phase of ["dispatch","settlement"])await t.test(phase,async t=>{
+    const start=Date.now();let wall=start,elapsed=100,sent=0;
+    t.mock.method(Date,"now",()=>wall);t.mock.method(performance,"now",()=>elapsed);
+    const source=createIdentityExpiryClock();
+    const proof=parseVerifiedIdentitySession({...session(),sessionExpiresAt:new Date(start+15000).toISOString()},source);
+    wall=start+10000;source();wall=start;
+    t.mock.method(globalThis,"fetch",async()=>{
+      sent++;
+      if(phase==="settlement")elapsed+=5001;
+      return Response.json({actorId:actor,address,replay:false},{headers:{"Cache-Control":"no-store"}});
+    });
+    const transport=createNativeAddressTransport({origin:"http://127.0.0.1:3212",
+      readAdmission:async()=>({enabled:true,session:proof}),withRead:async(_signal,read)=>{
+        if(phase==="dispatch")elapsed+=5001;
+        return {kind:"ready",value:await read(Buffer.alloc(32,14).toString("base64url"),actor),expiresAt:start+60000};
+      }});
+    await assert.rejects(transport.writeVerifiedAddress(actor,id,change,signal()),{code:phase==="dispatch"?"UNAUTHORIZED":"OPERATION_RESULT_UNKNOWN"});
+    assert.equal(sent,phase==="dispatch"?0:1);
+  });
+});

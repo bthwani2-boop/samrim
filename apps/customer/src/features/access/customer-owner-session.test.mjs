@@ -308,3 +308,38 @@ test("strict operational admission shares one refusal contract across every brow
   }
   assert.equal(calls, 4);
 });
+
+test("native and direct Customer exchanges retain the observed Identity clock before dispatch and final delivery", async t => {
+  const {createIdentityExpiryClock,parseVerifiedIdentitySession,parseBrowserIdentitySession,identitySessionClock} = await import("@bthwani/identity");
+  for (const platform of ["native","web"]) for (const phase of ["dispatch","settlement"]) await t.test(platform+" "+phase,async t=>{
+    const start=Date.now();
+    let wall=start, elapsed=100, sent=0;
+    t.mock.method(Date,"now",()=>wall);
+    t.mock.method(performance,"now",()=>elapsed);
+    const source=createIdentityExpiryClock();
+    const raw={actorId,role:"customer",sessionExpiresAt:new Date(start+15000).toISOString()};
+    const session=platform==="native"?parseVerifiedIdentitySession(raw,source):parseBrowserIdentitySession({...raw,familyId},source);
+    wall=start+10000;
+    assert.equal(identitySessionClock(session)(),start+10000);
+    wall=start;
+    const advance=()=>{elapsed+=5001;};
+    if(platform==="native"){
+      const owner=native({readAdmission:async()=>({enabled:true,session}),withRead:async(_signal,read)=>{
+        if(phase==="dispatch")advance();
+        return {kind:"ready",value:await read("synthetic"),expiresAt:start+60000};
+      }});
+      await assert.rejects(owner.execute(signal(),actorId,true,async()=>{sent++;if(phase==="settlement")advance();return {actorId};}),
+        {code:phase==="dispatch"?"UNAUTHORIZED":"OPERATION_RESULT_UNKNOWN"});
+    }else{
+      const owner=direct(async()=>({enabled:true,renewalRequired:false,session}));
+      await acquire(owner,signal());
+      await assert.rejects(owner.execute(signal(),actorId,true,async(_session,_signal,dispatch)=>{
+        if(phase==="dispatch")advance();
+        dispatch();sent++;
+        if(phase==="settlement")advance();
+        return {value:{actorId},expiresAt:start+60000};
+      }),{code:phase==="dispatch"?"UNAUTHORIZED":"OPERATION_RESULT_UNKNOWN"});
+    }
+    assert.equal(sent,phase==="dispatch"?0:1);
+  });
+});

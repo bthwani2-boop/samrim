@@ -1,8 +1,8 @@
 import { createHttpDeadline } from "@bthwani/http-json";
-import { createIdentityExpiryClock } from "@bthwani/identity";
+import { createIdentityExpiryClock, identitySessionClock, type VerifiedIdentitySession } from "@bthwani/identity";
 
 export type OwnerOperationClock = () => number;
-type ConstrainExpiry = (expiresAt: number) => number;
+export type ConstrainExpiry = (expiresAt: number, session?: VerifiedIdentitySession) => number;
 
 // Customer owns its bounded local exchange, not the owner's business decision.
 // Each exchange has one time anchor, one cancellation signal and one deadline.
@@ -22,12 +22,19 @@ export async function runCustomerOwnerOperation<T>(
   let retired = false;
   let expired = false;
   let evidenceExpiry = Infinity;
+  const evidenceClocks = new Set<OwnerOperationClock>();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const remaining = () => {
     if (retired) return 0;
     const elapsedRemaining = elapsedBudget.remaining();
-    const instant = now();
-    if (!Number.isFinite(instant)) return 0;
+    let instant = now();
+    if (!Number.isFinite(instant) || instant < 0) return 0;
+    for (const clock of evidenceClocks) {
+      const sample = clock();
+      if (!Number.isFinite(sample) || sample < 0) return 0;
+      instant = Math.max(instant, sample);
+    }
+    if (instant >= evidenceExpiry) expired = true;
     return Math.min(elapsedRemaining, evidenceExpiry - instant);
   };
   const current = () => {
@@ -44,15 +51,16 @@ export async function runCustomerOwnerOperation<T>(
     if (left <= 0) deadline.abort();
     else timer = setTimeout(() => deadline.abort(), Math.ceil(left));
   };
-  const constrainExpiry: ConstrainExpiry = expiresAt => {
+  const constrainExpiry: ConstrainExpiry = (expiresAt, session) => {
     check();
     if (!Number.isFinite(expiresAt)) deadline.abort();
     signal.throwIfAborted();
-    if (expiresAt < evidenceExpiry) {
-      evidenceExpiry = expiresAt;
-      check();
-      arm();
-    }
+    // Receipt clocks can include this operation's original clock. Retain
+    // them separately rather than creating a recursive time dependency.
+    if (session) evidenceClocks.add(identitySessionClock(session));
+    evidenceExpiry = Math.min(evidenceExpiry, expiresAt);
+    check();
+    arm();
     check();
     return evidenceExpiry;
   };

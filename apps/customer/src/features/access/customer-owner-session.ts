@@ -2,7 +2,7 @@ import { DshPublicError } from "@bthwani/dsh";
 import { captureJsonRecord } from "@bthwani/http-json";
 import { type BrowserIdentitySession, type createBrowserIdentitySession, createIdentityExpiryClock, IdentityClientError, identitySessionExpiryMilliseconds, isIdentityPermissionDenied, isIdentitySessionContextLost, isIdentitySessionDenied, parseBrowserIdentitySession, parseVerifiedIdentitySession, type VerifiedIdentitySession } from "@bthwani/identity";
 import type { createCustomerNativeSession } from "./customer-native-session.ts";
-import { type OwnerOperationClock, runCustomerOwnerOperation } from "./owner-operation-lifetime.ts";
+import { type ConstrainExpiry, type OwnerOperationClock, runCustomerOwnerOperation } from "./owner-operation-lifetime.ts";
 
 type Admission = (signal: AbortSignal) => Promise<{ enabled: boolean; session: (VerifiedIdentitySession & { familyId?: string }) | null }>;
 export type NativeOwnerDependencies = {
@@ -29,16 +29,16 @@ function sessionExpiry(session: VerifiedIdentitySession): number {
 // Identity and owner rejection semantics stay at this adapter; all bounded
 // exchange mechanics belong to the single Customer operation lifetime.
 async function run<T>(caller: AbortSignal, mutation: boolean,
-  operation: (signal: AbortSignal, dispatch: (expiresAt: number) => void, now: OwnerOperationClock) => Promise<T>,
+  operation: (signal: AbortSignal, dispatch: (expiresAt: number) => void, now: OwnerOperationClock, constrain: ConstrainExpiry) => Promise<T>,
   expiryOf: (value: T) => number | null): Promise<T> {
   caller.throwIfAborted();
   let dispatched = false;
-  return runCustomerOwnerOperation(caller, 15000, (signal, check, now) =>
+  return runCustomerOwnerOperation(caller, 15000, (signal, check, now, constrain) =>
     operation(signal, expiresAt => {
       check();
       requireLive(expiresAt, now);
       dispatched = mutation;
-    }, now), (cause, interrupted, expired) => {
+    }, now, constrain), (cause, interrupted, expired) => {
       if (dispatched) throw uncertain();
       if (expired) throw denied();
       if (!interrupted && cause instanceof DshPublicError && cause.status === 401 && cause.code === "UNAUTHORIZED") throw cause;
@@ -74,16 +74,21 @@ export async function readNativeCustomerAdmission(admission: Admission, signal: 
 }
 export function createNativeCustomerOwner(dependencies: NativeOwnerDependencies) {
   function verifySession(signal: AbortSignal, actor?: string) {
-    return run(signal, false, async (lifetime, _dispatch, now) => (await readNativeCustomerAdmission(dependencies.readAdmission, lifetime, actor, now)).session, sessionExpiry);
+    return run(signal, false, async (lifetime, _dispatch, now, constrain) => {
+      const before = await readNativeCustomerAdmission(dependencies.readAdmission, lifetime, actor, now);
+      constrain(before.expiresAt, before.session);
+      return before.session;
+    }, sessionExpiry);
   }
   function execute<T extends { actorId: string }>(
     signal: AbortSignal, expected: string | undefined, mutation: boolean,
     operation: (owner: string, bearer: string, actor: string, lifetime: AbortSignal) => Promise<T>,
   ) {
-    return run(signal, mutation, async (lifetime, dispatch, now) => {
+    return run(signal, mutation, async (lifetime, dispatch, now, constrain) => {
       const origin = dependencies.origin;
       if (origin === null) throw unavailable();
       const { session: before, expiresAt: initialExpiry } = await readNativeCustomerAdmission(dependencies.readAdmission, lifetime, expected, now);
+      constrain(initialExpiry, before);
       const result = await dependencies.withRead(lifetime, bearer => {
         dispatch(initialExpiry);
         return operation(origin, bearer, before.actorId, lifetime);
@@ -91,6 +96,7 @@ export function createNativeCustomerOwner(dependencies: NativeOwnerDependencies)
       lifetime.throwIfAborted();
       if (result.kind !== "ready") throw result.kind === "signed-out" ? denied() : unavailable();
       const expiresAt = requireLive(Math.min(initialExpiry, result.expiresAt), now);
+      constrain(expiresAt);
       if (result.value.actorId !== before.actorId) throw unavailable();
       return { value: result.value, expiresAt };
     }, receipt => receipt.expiresAt);
@@ -160,18 +166,23 @@ export function createDirectCustomerOwner(identity: ReturnType<typeof createBrow
     return session;
   }
   function verifySession(signal: AbortSignal, actor: string) {
-    return run(signal, false, (lifetime, _dispatch, now) => admit(lifetime, actor, false, now), sessionExpiry);
+    return run(signal, false, async (lifetime, _dispatch, now, constrain) => {
+      const session = await admit(lifetime, actor, false, now);
+      constrain(sessionExpiry(session), session);
+      return session;
+    }, sessionExpiry);
   }
   function execute<T extends { actorId: string }>(signal: AbortSignal, actor: string | undefined, mutation: boolean,
     operation: (session: BrowserIdentitySession, lifetime: AbortSignal, dispatch: () => void) => Promise<{ value: T; expiresAt: number }>) {
     if (mutation && actor === undefined) return Promise.reject(ownerInvalid());
-    return run(signal, mutation, async (lifetime, dispatch, now) => {
+    return run(signal, mutation, async (lifetime, dispatch, now, constrain) => {
       const session = await admit(lifetime, actor, true, now);
       const initial = requireLive(sessionExpiry(session), now);
+      constrain(initial, session);
       const result = await operation(session, lifetime, () => dispatch(initial));
       lifetime.throwIfAborted();
       if (result.value.actorId !== session.actorId) throw unavailable();
-      return { value: result.value, expiresAt: Math.min(initial, result.expiresAt) };
+      return { value: result.value, expiresAt: constrain(result.expiresAt) };
     }, receipt => receipt.expiresAt);
   }
   return { verifySession, execute };
