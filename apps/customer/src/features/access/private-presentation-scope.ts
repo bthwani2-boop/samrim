@@ -77,7 +77,14 @@ export function createPrivatePresentationScope(
     if (current !== entry) cleanup();
   }
 
+  function isTimeValid(expiresAt?: number) {
+    const instant = now();
+    return !disposed && visible() && Number.isFinite(instant) &&
+      (expiresAt === undefined || (Number.isFinite(expiresAt) && instant < expiresAt));
+  }
+
   return {
+    isTimeValid,
     sync,
     hide,
     dispose() { disposed = true; hide(); },

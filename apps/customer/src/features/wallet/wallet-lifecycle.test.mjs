@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { createWalletLifecycle, emptyWalletView } from "./wallet-lifecycle.ts";
 
@@ -640,4 +641,27 @@ test("wallet presentation refuses an invalid monotonic anchor before contacting 
   assert.equal(h.balanceCalls.length, 0);
   assert.equal(h.historyCalls.length, 0);
   assert.equal(h.view().balance.kind, "unavailable");
+});
+
+test("wallet borrows canonical presentation evidence without a private clock or scheduler", () => {
+  const source = readFileSync(new URL("./wallet-lifecycle.ts", import.meta.url), "utf8");
+  assert.match(source, /createPrivatePresentationScope\(/);
+  assert.doesNotMatch(source, /createIdentityExpiryClock|scheduleCustomerEvidenceExpiry|CancelEvidenceExpiry/);
+});
+
+test("fully verified new wallet generation survives the replaced expiry but retained history does not", async t => {
+  const h = harness(t, [balance(actor, now + 40000), balance(actor, now + 90000)], [
+    history(["funding-0001"], false, actor, now + 40000),
+    shiftedHead(now + 90000),
+  ]);
+  await h.refresh();
+  const original = h.view();
+  h.tick(30000);
+  await settle();
+  assert.equal(h.view().history.history.items[0].fundingId, "funding-fresh");
+  const replacement = h.view();
+  h.tick(10000);
+  assert.equal(h.controller.visible(original), emptyWalletView);
+  assert.equal(h.controller.visible(replacement), replacement);
+  assert.equal(h.view().history.expiresAt, now + 90000);
 });

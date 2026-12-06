@@ -1,7 +1,6 @@
 import { createHttpDeadline, type HttpDeadline } from "@bthwani/http-json";
-import { createIdentityExpiryClock } from "@bthwani/identity";
 import { type CustomerWalletBalance, type FundingHistory, mergeFundingHistory, reconcileFundingHistory } from "@bthwani/wlt";
-import { type CancelEvidenceExpiry, scheduleCustomerEvidenceExpiry } from "../access/presentation-expiry.ts";
+import { createPrivatePresentationScope, type PrivatePresentationScope } from "../access/private-presentation-scope.ts";
 
 type Denied = { kind: "signed-out" | "unavailable" };
 type Balance = { kind: "ready"; balance: CustomerWalletBalance; expiresAt: number; familyId?: string } | Denied;
@@ -31,20 +30,24 @@ const pollInterval = 30_000;
 // A foreground scope binds the verified actor independently of its disposable view.
 // Only withdrawal of the foreground scope releases that binding.
 export function createWalletLifecycle(readers: Readers, publish: (view: WalletView) => void) {
-  const expiryNow = createIdentityExpiryClock();
   let foreground: Readonly<{ actorId: string; familyId?: string }> | undefined;
   let view = emptyWalletView;
   let stopped = false;
   let current: Work | undefined;
-  let expiry: CancelEvidenceExpiry | undefined;
+  let evidence: PrivatePresentationScope | undefined;
+  // The foreground account binding survives disposable evidence generations.
+  // A fresh full snapshot may replace, but never extend, its predecessor.
+  const lifetime = createPrivatePresentationScope(readers.active, scope => {
+    evidence = scope;
+    return () => { if (evidence === scope) evidence = undefined; };
+  }, { onExpired: () => { if (!stopped) withdraw("signed-out"); } });
 
   function update(next: WalletView) {
     view = Object.freeze(next);
     publish(view);
   }
   function clearExpiry() {
-    expiry?.();
-    expiry = undefined;
+    lifetime.hide();
   }
   function retire(work: Work) {
     if (current !== work) return false;
@@ -64,23 +67,19 @@ export function createWalletLifecycle(readers: Readers, publish: (view: WalletVi
     foreground = undefined;
     withdraw();
   }
-  function scheduleExpiry(at: number) {
-    clearExpiry();
-    expiry = scheduleCustomerEvidenceExpiry(expiryNow, at, () => {
-      if (!stopped) withdraw("signed-out");
-    });
+  function replaceEvidence(at: number) {
+    if (!lifetime.isTimeValid(at)) return false;
+    lifetime.hide();
+    lifetime.sync();
+    return evidence?.admitExpiry(at) === true;
   }
-  function verifiedUntil() {
-    if (view.balance?.kind !== "ready") return 0;
-    return Math.min(view.balance.expiresAt,
-      view.history?.kind === "ready" ? view.history.expiresAt : view.balance.expiresAt);
+  function validEvidence() {
+    return evidence?.isCurrent() === true;
   }
-  function validExpiry(at: number) {
-    return Number.isFinite(at) && at > expiryNow();
-  }
+
   function visible(expected: WalletView) {
     if (stopped || !readers.active() || expected !== view) return emptyWalletView;
-    return view.balance?.kind === "ready" && !validExpiry(verifiedUntil()) ? signedOutView : view;
+    return view.balance?.kind === "ready" && !validEvidence() ? signedOutView : view;
   }
 
   function reserve(timeout: (work: Work) => void) {
@@ -96,7 +95,7 @@ export function createWalletLifecycle(readers: Readers, publish: (view: WalletVi
   }
   function admit(work: Work, timeout: (work: Work) => void) {
     if (!isCurrent(work)) return false;
-    if (work.deadline.remaining() > 0 && Number.isFinite(expiryNow())) return true;
+    if (work.deadline.remaining() > 0 && lifetime.isTimeValid()) return true;
     timeout(work);
     return false;
   }
@@ -107,9 +106,9 @@ export function createWalletLifecycle(readers: Readers, publish: (view: WalletVi
     if (silent && current) return;
     const context = foreground;
     const actor = context?.actorId;
-    const prior = view.history?.kind === "ready" && validExpiry(verifiedUntil()) ? view.history : undefined;
+    const prior = view.history?.kind === "ready" && validEvidence() ? view.history : undefined;
     const retainPrevious = silent && view.balance?.kind === "ready";
-    if (retainPrevious && !validExpiry(verifiedUntil())) {
+    if (retainPrevious && !validEvidence()) {
       withdraw("signed-out");
       return;
     }
@@ -133,14 +132,14 @@ export function createWalletLifecycle(readers: Readers, publish: (view: WalletVi
         if (balance.kind !== "ready") { withdraw(balance.kind); return; }
         const verifiedActor = balance.balance.actorId;
         if (!verifiedActor || (context !== undefined && (actor !== verifiedActor || context.familyId !== balance.familyId)) ||
-            !validExpiry(balance.expiresAt) ||
-            (retainPrevious && !validExpiry(verifiedUntil()))) {
+            !lifetime.isTimeValid(balance.expiresAt) ||
+            (retainPrevious && !validEvidence())) {
           withdraw("signed-out");
           return;
         }
         foreground = Object.freeze({ actorId: verifiedActor, ...(balance.familyId === undefined ? {} : { familyId: balance.familyId }) });
         if (!retainPrevious) {
-          scheduleExpiry(balance.expiresAt);
+          if (!replaceEvidence(balance.expiresAt)) { withdraw("signed-out"); return; }
           update({ ...emptyWalletView, balance });
         }
         if (!admit(work, timeout)) return;
@@ -148,13 +147,13 @@ export function createWalletLifecycle(readers: Readers, publish: (view: WalletVi
         if (!admit(work, timeout)) return;
         if (history.kind !== "ready") { withdraw(history.kind); return; }
         const until = Math.min(balance.expiresAt, history.expiresAt);
-        if (history.history.actorId !== verifiedActor || history.familyId !== balance.familyId || !validExpiry(until) ||
-            !validExpiry(verifiedUntil())) {
+        if (history.history.actorId !== verifiedActor || history.familyId !== balance.familyId || !lifetime.isTimeValid(until) ||
+            !validEvidence()) {
           withdraw("signed-out");
           return;
         }
         const reconciled = prior
-          ? reconcileFundingHistory(prior.history, history.history, silent && validExpiry(prior.expiresAt))
+          ? reconcileFundingHistory(prior.history, history.history, silent && validEvidence())
           : { history: history.history, retained: false };
         const confirmed: History = {
           kind: "ready", history: reconciled.history,
@@ -163,7 +162,7 @@ export function createWalletLifecycle(readers: Readers, publish: (view: WalletVi
         };
         if (!admit(work, timeout)) return;
         retire(work);
-        scheduleExpiry(Math.min(balance.expiresAt, confirmed.expiresAt));
+        if (!replaceEvidence(Math.min(balance.expiresAt, confirmed.expiresAt))) { withdraw("signed-out"); return; }
         update({ balance, history: confirmed, loadingMore: false, moreError: reconciled.retained && view.moreError });
       } catch {
         timeout(work);
@@ -180,13 +179,13 @@ export function createWalletLifecycle(readers: Readers, publish: (view: WalletVi
     const context = foreground;
     const actor = context?.actorId;
     if (actor === undefined || balance.balance.actorId !== actor ||
-        history.history.actorId !== actor || balance.familyId !== context?.familyId || history.familyId !== context?.familyId || !validExpiry(verifiedUntil())) {
+        history.history.actorId !== actor || balance.familyId !== context?.familyId || history.familyId !== context?.familyId || !validEvidence()) {
       withdraw("signed-out");
       return;
     }
     function failed(work: Work) {
       if (!isCurrent(work)) return;
-      if (!validExpiry(verifiedUntil())) { withdraw("signed-out"); return; }
+      if (!validEvidence()) { withdraw("signed-out"); return; }
       retire(work);
       try { update({ ...view, loadingMore: false, moreError: true }); }
       finally { work.controller.abort(); }
@@ -201,14 +200,14 @@ export function createWalletLifecycle(readers: Readers, publish: (view: WalletVi
         if (next.kind === "signed-out") { withdraw("signed-out"); return; }
         if (next.kind !== "ready") { failed(work); return; }
         const until = Math.min(balance.expiresAt, history.expiresAt, next.expiresAt);
-        if (next.history.actorId !== actor || next.familyId !== context?.familyId || !validExpiry(until)) {
+        if (next.history.actorId !== actor || next.familyId !== context?.familyId || !lifetime.isTimeValid(until)) {
           withdraw("signed-out");
           return;
         }
         const combined = mergeFundingHistory(history.history, next.history);
         if (!admit(work, failed)) return;
         retire(work);
-        scheduleExpiry(until);
+        if (evidence?.admitExpiry(until) !== true) { withdraw("signed-out"); return; }
         update({
           balance,
           history: { kind: "ready", history: combined, ...(history.familyId === undefined ? {} : { familyId: history.familyId }), expiresAt: Math.min(history.expiresAt, next.expiresAt) },
@@ -227,7 +226,7 @@ export function createWalletLifecycle(readers: Readers, publish: (view: WalletVi
     sync: () => refresh(false),
     refresh(expected: WalletView) {
       if (expected !== view || stopped || !readers.active()) return;
-      if (view.balance?.kind === "ready" && !validExpiry(verifiedUntil())) { withdraw("signed-out"); return; }
+      if (view.balance?.kind === "ready" && !validEvidence()) { withdraw("signed-out"); return; }
       refresh(false);
     },
     loadMore,
@@ -237,6 +236,7 @@ export function createWalletLifecycle(readers: Readers, publish: (view: WalletVi
       stopped = true;
       clearInterval(interval);
       suspend();
+      lifetime.dispose();
     },
   };
 }

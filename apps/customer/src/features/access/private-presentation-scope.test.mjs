@@ -183,3 +183,31 @@ test("expiry notification cannot replace a successor opened by cleanup", t => {
     assert.equal(expired, 0);
   } finally { lifetime.dispose(); }
 });
+
+
+test("candidate time validation cannot renew or revive an admitted generation", t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000 });
+  t.mock.method(performance, "now", () => Date.now() - 1000);
+  let entry;
+  const lifetime = createPrivatePresentationScope(() => true, scope => {
+    entry = scope;
+    return () => {};
+  }, { onExpired: () => {} });
+  try {
+    lifetime.sync();
+    const original = entry;
+    assert.equal(original.admitExpiry(1500), true);
+    assert.equal(lifetime.isTimeValid(2000), true);
+    assert.equal(lifetime.isTimeValid(Infinity), false);
+    t.mock.timers.tick(500);
+    assert.equal(original.isCurrent(), false);
+    assert.equal(lifetime.isTimeValid(2000), true);
+    assert.equal(original.admitExpiry(2000), false);
+    lifetime.sync();
+    assert.notEqual(entry, original);
+    assert.equal(entry.admitExpiry(2000), true);
+    assert.equal(original.isCurrent(), false);
+    lifetime.dispose();
+    assert.equal(lifetime.isTimeValid(), false);
+  } finally { lifetime.dispose(); }
+});
