@@ -187,7 +187,7 @@ function coverageFixture(callback) {
     }
     add("tools/security/verify-secrets.mjs",readFileSync(new URL("../security/verify-secrets.mjs",import.meta.url),"utf8"));
     add(".gitignore", "coverage/\ntools/dev/ignored.test.mjs\n");
-    add("packages/design-system/tools/ts-resolver.mjs", "export {};\n");
+    add("tools/dev/ts-resolver.mjs", "export {};\n");
     add("sonar-project.properties", readFileSync(new URL("../../sonar-project.properties", import.meta.url), "utf8"));
     add("tools/mobile/verify-app-identity.mjs", "export const measured = 1;\n");
     add("tools/mobile/define-bthwani-expo-app.cjs", "module.exports = 1;\n");

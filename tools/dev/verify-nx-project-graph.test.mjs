@@ -124,7 +124,7 @@ test("changes to a runtime owner reach downstream Go consumer tests", () => {
 test("shared verification harnesses reach exactly the suites that execute them", () => {
   expectAffected([
     ["tools/dev/check-go.mjs", goProjects],
-    ...["run-coverage.mjs", "source-test-discovery.mjs", "source-snapshot.mjs"].map(name => ["tools/dev/" + name, nodeProjects]),
+    ...["run-coverage.mjs", "source-test-discovery.mjs", "source-snapshot.mjs", "ts-resolver.mjs"].map(name => ["tools/dev/" + name, nodeProjects]),
     ["tools/security/verify-secrets.mjs", nodeProjects],
   ]);
 });
@@ -213,5 +213,8 @@ test("design verification follows all direct renderer and manifest consumers", (
   ];
   for (const file of consumers) assert.ok(affected(file).includes(design), file);
   assert.ok(!affected("apps/merchant/app/products/quick-prices.tsx").includes(design));
-  expectAffected([["apps/control-panel/app/providers.tsx", []]], "theme:check");
+  expectAffected([
+    ["apps/control-panel/app/providers.tsx", []],
+    ["tools/dev/ts-resolver.mjs", [design]],
+  ], "theme:check");
 });

@@ -33,12 +33,15 @@
         "runtime": "go version"
       }
     ],
+    "nodeTypeScriptResolver": [
+      "{workspaceRoot}/tools/dev/ts-resolver.mjs"
+    ],
     "nodeTestHarness": [
       "{workspaceRoot}/tools/dev/run-coverage.mjs",
       "{workspaceRoot}/tools/dev/source-test-discovery.mjs",
       "{workspaceRoot}/tools/dev/source-snapshot.mjs",
       "{workspaceRoot}/tools/security/verify-secrets.mjs",
-      "{workspaceRoot}/packages/design-system/tools/ts-resolver.mjs"
+      "nodeTypeScriptResolver"
     ],
     "goTestHarness": [
       "{workspaceRoot}/tools/dev/check-go.mjs",
@@ -72,7 +75,8 @@
       "inputs": [
         "default",
         "^default",
-        "nodeToolchain"
+        "nodeToolchain",
+        "nodeTypeScriptResolver"
       ]
     },
     "test": {

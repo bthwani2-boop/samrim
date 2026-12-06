@@ -11,7 +11,7 @@ import { discoverNodeSourceTests, discoverWindowsPlatformTests, discoverWorkspac
 
 const repositoryRoot = resolve(fileURLToPath(new URL("../..", import.meta.url)));
 const maxReportBytes = 128 * 1024 * 1024;
-const nodeOptions = ["--experimental-transform-types", "--import", "./packages/design-system/tools/ts-resolver.mjs"];
+const nodeOptions = ["--experimental-transform-types", "--import", "./tools/dev/ts-resolver.mjs"];
 const requiredSources = [
   "tools/mobile/verify-app-identity.mjs",
   "tools/mobile/define-bthwani-expo-app.cjs",

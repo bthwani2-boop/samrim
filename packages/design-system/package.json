@@ -17,7 +17,7 @@
   "scripts": {
     "test": "node ../../tools/dev/run-coverage.mjs --project",
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "theme:check": "node --import ./tools/ts-resolver.mjs tools/generate-theme-css.mjs --check"
+    "theme:check": "node --import ../../tools/dev/ts-resolver.mjs tools/generate-theme-css.mjs --check"
   },
   "devDependencies": {
     "typescript": "7.0.2"
