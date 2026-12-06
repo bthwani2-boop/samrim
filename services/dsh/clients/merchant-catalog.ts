@@ -43,6 +43,13 @@ function projectionText(value: unknown, maximum: number): value is string {
     !value.includes("\u0000") && !/\p{Cs}/u.test(value);
 }
 
+// Necessary consistency of an owner receipt, not a local edit authorization:
+// an inactive Store-scoped offer may still lack durable creation provenance.
+function inactiveStoreDraft(offer: MerchantCatalogOffer): boolean {
+  return offer.productScope !== "SHARED" && !offer.productActive && !offer.variantSellable &&
+    !offer.requiredAttributesValid && !offer.published && !offer.available;
+}
+
 function parseOffer(value: unknown, storeId: string): MerchantCatalogOffer | undefined {
   const v = captureJsonRecord(value);
   if (!v || !isPublicId(storeId) || !exactJsonKeys(v, [
@@ -59,7 +66,9 @@ function parseOffer(value: unknown, storeId: string): MerchantCatalogOffer | und
     typeof v.draftVersion !== "number" || !Number.isSafeInteger(v.draftVersion) || v.draftVersion < 1 ||
     !["draftEditable", "productActive", "variantSellable", "requiredAttributesValid", "published", "available"]
       .every(k => typeof v[k] === "boolean")) return;
-  return { ...v } as MerchantCatalogOffer;
+  const offer = { ...v } as MerchantCatalogOffer;
+  if (offer.draftEditable && (!inactiveStoreDraft(offer) || offer.draftVersion >= Number.MAX_SAFE_INTEGER)) return;
+  return offer;
 }
 export type MerchantCatalogStatus = "published" | "unpublished" | "available" | "unavailable" | "stockout";
 
@@ -265,10 +274,9 @@ export function parseMerchantCatalogDraftResult(
     throw new DshPublicError(502, "OPERATION_RESULT_UNKNOWN");
   }
   const command = captureDraft(input);
-  if (!command || offer.productScope === "SHARED" || offer.name !== normalizeMerchantCatalogDraftName(command.name) ||
+  if (!command || offer.name !== normalizeMerchantCatalogDraftName(command.name) ||
     offer.priceYer !== command.priceYer || offer.stockUnits !== command.stockUnits ||
-    offer.draftVersion !== 1 || !offer.draftEditable || offer.published || offer.available || offer.productActive ||
-    offer.variantSellable || offer.requiredAttributesValid) {
+    offer.draftVersion !== 1 || !offer.draftEditable) {
     throw new DshPublicError(502, "OPERATION_RESULT_UNKNOWN");
   }
   return { offer, replay: value.replay };
@@ -316,13 +324,11 @@ export function parseMerchantCatalogDraftEditResult(
     throw new DshPublicError(502, "OPERATION_RESULT_UNKNOWN");
   }
   const command = captureDraftEdit(input);
-  if (!command || offer.productScope === "SHARED" || offer.id !== offerId ||
+  if (!command || !inactiveStoreDraft(offer) || offer.id !== offerId ||
     offer.draftVersion !== command.expectedVersion + 1 ||
     offer.draftEditable !== (offer.draftVersion < Number.MAX_SAFE_INTEGER) ||
     offer.name !== normalizeMerchantCatalogDraftName(command.name) ||
-    offer.priceYer !== command.priceYer || offer.stockUnits !== command.stockUnits ||
-    offer.published || offer.available || offer.productActive ||
-    offer.variantSellable || offer.requiredAttributesValid) {
+    offer.priceYer !== command.priceYer || offer.stockUnits !== command.stockUnits) {
     throw new DshPublicError(502, "OPERATION_RESULT_UNKNOWN");
   }
   return { offer, replay: value.replay };

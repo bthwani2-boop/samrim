@@ -19,7 +19,7 @@ test("private draft is visible only in its exact owner actor and Store scope", (
   assert.throws(() => parseMerchantCatalogPage({ ...page, items: [{ ...offer, storeId: "store-b" }] }, "merchant-a", "store-a"));
 });
 test("private catalog distinguishes shared identity without admitting a foreign Store offer", () => {
-  const shared = { ...offer, productScope: "SHARED" };
+  const shared = { ...offer, productScope: "SHARED", draftEditable: false };
   assert.deepEqual(parseMerchantCatalogPage({ ...page, items: [shared] }, "merchant-a", "store-a").items, [shared]);
   for (const item of [{ ...shared, productScope: "GLOBAL" }, { ...shared, storeId: "store-b" }]) {
     assert.throws(() => parseMerchantCatalogPage({ ...page, items: [item] }, "merchant-a", "store-a"), { code: "OWNER_RESPONSE_INVALID" });
@@ -748,4 +748,23 @@ test("All Merchant Catalog browser operations retain exact owner authority and r
   const count=sent;
   await assert.rejects(row[6](),{code:"SESSION_CONTEXT_CHANGED"});
   assert.equal(sent,count);
+});
+
+test("catalog admission rejects impossible positive draft edit evidence without deriving a positive owner decision", async t => {
+  const contradictions = [
+    { productScope: "SHARED" }, { productActive: true }, { variantSellable: true },
+    { requiredAttributesValid: true }, { published: true }, { available: true },
+    { draftVersion: Number.MAX_SAFE_INTEGER },
+  ];
+  for (const change of contradictions) {
+    const invalid = { ...offer, ...change };
+    const body = { ...page, items: [invalid] };
+    assert.throws(() => parseMerchantCatalogPage(body, "merchant-a", "store-a"), { code: "OWNER_RESPONSE_INVALID" });
+    const denied = { ...invalid, draftEditable: false };
+    assert.deepEqual(parseMerchantCatalogPage({ ...page, items: [denied] }, "merchant-a", "store-a").items, [denied]);
+  }
+  const fetch = t.mock.method(globalThis, "fetch", async () => Response.json(
+    { ...page, items: [{ ...offer, published: true }] }, { headers: { "Cache-Control": "no-store" } }));
+  await assert.rejects(listMerchantCatalog("http://127.0.0.1:3202", "store-a", "merchant-a", fixtureBearer), { code: "OWNER_RESPONSE_INVALID" });
+  assert.equal(fetch.mock.callCount(), 1);
 });
