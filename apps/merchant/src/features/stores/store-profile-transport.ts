@@ -2,7 +2,7 @@ import { changeMerchantStoreProfile, createBrowserMerchantStoreProfile, DshPubli
 import { isIdentityActorId } from "@bthwani/identity";
 import { executeMerchantDshOperation } from "../access/admission-transport";
 import type { MerchantSession } from "../access/entry-access.ts";
-import { createBrowserMerchantPublicLink, type MerchantPublicLinkTarget, verifyMerchantPublicLink } from "./merchant-public-link-proof.ts";
+import { captureMerchantPublicLinkTarget, createBrowserMerchantPublicLink, type MerchantPublicLinkTarget, verifyMerchantPublicLink } from "./merchant-public-link-proof.ts";
 
 function requireScope(storeId: string, actorId: string) {
   if (!isPublicId(storeId) || !actorId) throw new DshPublicError(400, "INVALID_STORE_PROFILE");
@@ -20,8 +20,9 @@ export async function readStoreProfile(
 }
 
 export async function readMerchantPublicLink(
-  scope: MerchantPublicLinkTarget, signal: AbortSignal, session?: MerchantSession,
+  input: MerchantPublicLinkTarget, signal: AbortSignal, session?: MerchantSession,
 ): Promise<string> {
+  const scope = captureMerchantPublicLinkTarget(input);
   requireScope(scope.storeId, scope.actorId);
   signal.throwIfAborted();
   return executeMerchantDshOperation(scope.actorId, signal, session, false,

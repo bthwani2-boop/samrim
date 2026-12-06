@@ -1,5 +1,5 @@
 import { type MerchantSession, type MerchantStoreVisit, type MerchantWorkspaceAccess, merchantStoreVisit, sameMerchantStoreVisit } from "../access/entry-access";
-import { type MerchantPublicLinkTarget, merchantPublicUrl } from "./merchant-public-link-proof";
+import { captureMerchantPublicLinkTarget, type MerchantPublicLinkTarget, merchantPublicUrl } from "./merchant-public-link-proof";
 
 export type SharingAction = "open" | "copy" | "share";
 type Scope = MerchantPublicLinkTarget;
@@ -9,7 +9,7 @@ type View = Readonly<{ foreground: boolean; published: boolean; available: boole
 const hidden: View = Object.freeze({ foreground: false, published: false, available: false, busy: false, notice: "" });
 
 export function createMerchantPublicLinkController(input: Scope, published: boolean, native: boolean, read: Read, deliver: Deliver) {
-  const scope = Object.freeze({ ...input, ...(input.offer ? { offer: Object.freeze({ ...input.offer }) } : {}) });
+  const scope = captureMerchantPublicLinkTarget(input);
   const link = merchantPublicUrl(scope);
   const target = scope.offer ? "العرض" : "المتجر";
   let view = hidden;

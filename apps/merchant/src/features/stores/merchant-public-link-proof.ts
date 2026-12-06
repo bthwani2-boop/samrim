@@ -9,27 +9,42 @@ export type MerchantPublicLinkTarget = Readonly<{
 }>;
 
 type LinkScope = MerchantPublicLinkTarget & Readonly<{ dshOrigin: string }>;
-
 type ReadProfile = (storeId: string, actorId: string, signal: AbortSignal) => Promise<MerchantStoreProfile>;
+
+// Capture one target before any owner observation or deferred session
+// admission. The public lookup, private lookup and link must share it.
+export function captureMerchantPublicLinkTarget(input: MerchantPublicLinkTarget): MerchantPublicLinkTarget {
+  const { actorId, storeId, customerOrigin, offer } = input;
+  return Object.freeze({ actorId, storeId, customerOrigin,
+    ...(offer === undefined ? {} : { offer: Object.freeze({ id: offer.id, variantId: offer.variantId }) }),
+  });
+}
 
 export function merchantPublicUrl(scope: Pick<MerchantPublicLinkTarget, "storeId" | "customerOrigin" | "offer">): string | null {
   return scope.offer
-    ? publicStorefrontOfferUrl(scope.storeId, scope.offer.id, scope.customerOrigin)
+    ? isPublicId(scope.offer.variantId) ? publicStorefrontOfferUrl(scope.storeId, scope.offer.id, scope.customerOrigin) : null
     : publicStorefrontUrl(scope.storeId, scope.customerOrigin);
 }
 
-// Public visibility and current Merchant scope are separate facts. The
-// authenticated profile read is last, so the action never relies solely on a
-// previously rendered Store or an anonymous public response.
-export async function verifyMerchantPublicLink(scope: LinkScope, readProfile: ReadProfile, signal: AbortSignal): Promise<string> {
+function requireTarget(scope: MerchantPublicLinkTarget): string {
   const link = merchantPublicUrl(scope);
-  if (!link || !scope.actorId) throw new Error("Invalid Merchant public link scope");
+  if (!link || !isIdentityActorId(scope.actorId)) throw new DshPublicError(400, "INVALID_STORE_PROFILE");
+  return link;
+}
+
+// Public visibility and current Merchant scope are separate facts. Both
+// observations must prove the exact original target. Private authorization
+// remains the DSH owner's decision, not a local publication decision.
+export async function verifyMerchantPublicLink(input: LinkScope, readProfile: ReadProfile, signal: AbortSignal): Promise<string> {
+  const scope = captureMerchantPublicLinkTarget(input);
+  const origin = input.dshOrigin;
+  const link = requireTarget(scope);
   signal.throwIfAborted();
   if (scope.offer) {
-    const offer = await getPublicOffer(scope.dshOrigin, scope.storeId, scope.offer.id, signal);
+    const offer = await getPublicOffer(origin, scope.storeId, scope.offer.id, signal);
     if (offer.variantId !== scope.offer.variantId) throw new Error("Unexpected public variant");
   } else {
-    await getPublicStore(scope.dshOrigin, scope.storeId, signal);
+    await getPublicStore(origin, scope.storeId, signal);
   }
   signal.throwIfAborted();
   const profile = await readProfile(scope.storeId, scope.actorId, signal);
@@ -41,8 +56,9 @@ export async function verifyMerchantPublicLink(scope: LinkScope, readProfile: Re
 }
 
 export function createBrowserMerchantPublicLink(identity: string, dsh: string, admitted: BrowserIdentitySession) {
-  return async (scope: MerchantPublicLinkTarget, signal: AbortSignal, current: () => void) => {
-    if (!isPublicId(scope.storeId) || !isIdentityActorId(scope.actorId)) throw new DshPublicError(400, "INVALID_STORE_PROFILE");
+  return async (input: MerchantPublicLinkTarget, signal: AbortSignal, current: () => void) => {
+    const scope = captureMerchantPublicLinkTarget(input);
+    requireTarget(scope);
     if (admitted.actorId !== scope.actorId || admitted.role !== "merchant") throw new DshPublicError(401, "UNAUTHENTICATED");
     current();
     if (!browserDshOriginAdmitted(dsh) || !createBrowserIdentitySession(identity, "merchant").configured()) {

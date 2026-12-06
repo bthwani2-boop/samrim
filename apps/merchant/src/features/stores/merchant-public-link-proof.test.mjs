@@ -83,3 +83,42 @@ test("offer links require public visibility of the exact Store Offer and current
   await assert.rejects(verify());
   assert.deepEqual(calls.at(-1), ["/v1/stores/store-a/profile", "Bearer " + Buffer.alloc(32, 7).toString("base64url")]);
 });
+
+test("public and private observations cannot be spliced by mutating the original target", async t => {
+  const dshOrigin = "http://127.0.0.1:3212";
+  const input = { actorId: "merchant-a", storeId: "store-a", customerOrigin: "https://customer.example", dshOrigin };
+  const signal = new AbortController().signal;
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async raw => {
+    calls.push(String(raw));
+    input.storeId = "store-b";
+    input.actorId = "merchant-b";
+    input.customerOrigin = "https://changed.example";
+    return Response.json({ id: "store-a", name: "Store", cityId: "sanaa", verticalId: "grocery", orderabilityStatus: "CLOSED_BY_SCHEDULE", orderingAvailable: false }, { headers: { "Cache-Control": "no-store" } });
+  });
+  await assert.rejects(verifyMerchantPublicLink(input, async (storeId, actorId, lifetime) => {
+    assert.equal(storeId, "store-a");
+    assert.equal(actorId, "merchant-a");
+    assert.equal(lifetime, signal);
+    return { storeId: "store-b", actorId: "merchant-b", published: true };
+  }, signal), /publication not verified/);
+  assert.deepEqual(calls, [dshOrigin + "/v1/public/stores/store-a"]);
+});
+
+test("offer verification retains original variant and rejects invalid targets before owner I/O", async t => {
+  const input = { actorId: "merchant-a", storeId: "store-a", customerOrigin: "https://customer.example",
+    dshOrigin: "http://127.0.0.1:3212", offer: { id: "offer-a", variantId: "variant-a" } };
+  let reads = 0;
+  t.mock.method(globalThis, "fetch", async raw => {
+    reads++;
+    assert.equal(String(raw), input.dshOrigin + "/v1/public/stores/store-a/offers/offer-a");
+    input.offer.id = "offer-b";
+    input.offer.variantId = "variant-b";
+    return Response.json({ id: "offer-a", variantId: "variant-b", name: "Product", storeId: "store-a", available: true, priceYer: 100 }, { headers: { "Cache-Control": "no-store" } });
+  });
+  const signal = new AbortController().signal;
+  const read = async () => assert.fail("private read on unverified target");
+  await assert.rejects(verifyMerchantPublicLink(input, read, signal), /Unexpected public variant/);
+  await assert.rejects(verifyMerchantPublicLink({ ...input, offer: { id: "offer-a", variantId: "" } }, read, signal), { status: 400 });
+  assert.equal(reads, 1);
+});
