@@ -364,3 +364,63 @@ test("browser financial expiry actively cancels pending owner requests without r
     });
   }
 });
+
+test("all three agreement commands bind the same exact receipt in Native and Web", async t => {
+  const sdk = await import("./isolated-agreement-command.ts");
+  for (const kind of ["merchant", "proposal", "decision"]) {
+    await t.test(kind, async t => {
+      const role = kind === "merchant" ? "merchant" : "operator";
+      const session = setup(t, role);
+      const proposal = { expectedVersion: 7, operationId: "proposal-0008", feeModel: "COMMISSION", collector: "STORE_MANAGED",
+        commissionBasisPoints: 150, fulfillmentModes: ["CUSTOMER_PICKUP"], proposedEffectiveAt: "2027-01-01T00:00:00Z", reason: "proposal" };
+      const input = kind === "proposal" ? proposal : kind === "decision" ? { ...command, decision: "FINANCE_APPROVED" } : command;
+      const expected = kind === "proposal" ? { storeId, version: 8, operationId: proposal.operationId, state: "RECORDED" } : receipt;
+      const nativeOrigin = "http://127.0.0.1:3213";
+      const owner = role === "merchant" ? sdk.createBrowserMerchantAgreement(identity,wlt,session) : sdk.createBrowserFinanceAgreement(identity,wlt,session);
+      const browser = (body = input) => kind === "proposal" ? owner.propose(storeId,body,signal(),()=>true) : owner.decide(storeId,body,signal(),()=>true);
+      const local = (body = input) => (kind === "proposal" ? sdk.recordIsolatedFinanceAgreementProposal : kind === "decision" ? sdk.recordIsolatedFinanceAgreementDecision : sdk.recordIsolatedMerchantAgreementDecision)(nativeOrigin,native,storeId,body,signal());
+      let result = expected, mode = "receipt", grants = 0, writes = [];
+      t.mock.method(globalThis,"fetch",async (raw,init)=>{
+        const url=String(raw);
+        if(url===identity+"/v1/browser/sessions/current"){
+          const { familyId: id, ...value } = session;
+          return json({enabled:true,renewalRequired:false,session:value,familyId:id});
+        }
+        if(url===identity+"/v1/browser/sessions/owner-grant"){
+          grants++;
+          return json({grant,expiresAt:new Date(Date.now()+15000).toISOString()});
+        }
+        const route = role === "merchant" ? path : "/v1/operators/stores/store-a/commercial-agreement";
+        const suffix = kind === "proposal" ? "/proposals" : "/decisions";
+        const isNative = url.startsWith(nativeOrigin);
+        assert.equal(url,(isNative?nativeOrigin:wlt)+route+suffix);
+        assert.equal(init.headers.Authorization,"Bearer "+(isNative?native:grant));
+        assert.equal(init.credentials,"omit");
+        writes.push(JSON.parse(init.body));
+        if(mode==="lost")throw Error("response lost");
+        if(mode==="conflict")return json({error:kind==="proposal"?"PROPOSAL_CONFLICT":"DECISION_CONFLICT"},409);
+        return json(result);
+      });
+      assert.deepEqual(await local(), expected);
+      assert.deepEqual(await browser(), expected);
+      for (const bad of [{...expected,version:expected.version+1},{...expected,operationId:"other-operation"},{...expected,extra:true}]){
+        result=bad;
+        await assert.rejects(local(),{outcome:"UNCONFIRMED"});
+        await assert.rejects(browser(),{outcome:"UNCONFIRMED"});
+      }
+      mode="conflict";
+      await assert.rejects(local(),{outcome:"REJECTED",status:409});
+      await assert.rejects(browser(),{outcome:"REJECTED",status:409});
+      mode="lost";
+      await assert.rejects(local(),{outcome:"UNCONFIRMED"});
+      await assert.rejects(browser(),{outcome:"UNCONFIRMED"});
+      assert.equal(writes.length,12);
+      assert.equal(grants,6);
+      for (const value of writes) assert.deepEqual(value,input);
+      await assert.rejects(local({...input,extra:true}),{outcome:"NOT_SENT",status:400});
+      await assert.rejects(browser({...input,extra:true}),{outcome:"NOT_SENT",status:400});
+      assert.equal(writes.length,12);
+      assert.equal(grants,6);
+    });
+  }
+});
