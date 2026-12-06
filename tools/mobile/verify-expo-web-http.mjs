@@ -7,7 +7,7 @@ import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { assertHtmlDocument, assertIsolatedSsrEnvironment, assertNoSsrEnvironmentFiles, attr, bodyText, child, elements, htmlElement, isDocumentContent, isExecutableScriptEntry, isolatedSsrEnvironment, javascriptMimes, mimeEssence, parseDocument, requestSsr, scriptKind } from "../dev/ssr-document.mjs";
+import { assertHtmlDocument, assertIsolatedSsrEnvironment, assertNoSsrEnvironmentFiles, attr, child, elements, htmlElement, isDocumentContent, isExecutableScriptEntry, isolatedSsrEnvironment, javascriptMimes, mimeEssence, parseDocument, requestSsr, scriptKind } from "../dev/ssr-document.mjs";
 
 const root = path.resolve(import.meta.dirname, "../..");
 const timeout = 15000;
@@ -139,18 +139,41 @@ function exportedApplication(app) {
   return { client, middleware };
 }
 
-// The single-page export contains an empty root and native executable assets.
+// The native single-page template contains one empty mount, an optional
+// fixed no-JavaScript message, and Expo's external deferred entry scripts.
+// Text visibility is not an empty-shell contract: hidden controls and inert
+// markup can still serialize data into the public document.
 export function assertSpaDocument(html) {
   const doc = parseDocument(html);
   const root = child(doc, "html");
   const body = root && child(root, "body");
   assert.ok(root?.sourceCodeLocation?.startTag && body?.sourceCodeLocation?.startTag &&
     attr(root, "lang") === "ar" && attr(root, "dir") === "rtl", "SPA Arabic RTL document required");
-  assert.ok(attr(body, "lang") === undefined && attr(body, "dir") === undefined,
-    "SPA body must inherit document direction and language");
+  assert.equal(body.attrs.length, 0, "SPA body must be the unadorned native shell");
+
   const roots = [...elements(root)].filter(node => attr(node, "id") === "root");
-  assert.ok(roots.length === 1 && htmlElement(roots[0], "div") && roots[0].parentNode === body &&
-    roots[0].childNodes.length === 0 && bodyText(body).trim() === "", "SPA must contain only the empty public Expo root");
+  const mount = roots[0];
+  assert.ok(roots.length === 1 && htmlElement(mount, "div") && mount.parentNode === body &&
+    mount.attrs.length === 1 && mount.childNodes.length === 0, "SPA must contain one empty native mount");
+
+  let fallbacks = 0;
+  let entries = 0;
+  for (const node of body.childNodes) {
+    if (node === mount || node.nodeName === "#comment" ||
+      (node.nodeName === "#text" && /^[\t\n\f\r ]*$/.test(node.value))) continue;
+    if (htmlElement(node, "noscript")) {
+      assert.ok(++fallbacks === 1 && node.attrs.length === 0 &&
+        node.childNodes.length === 1 && node.childNodes[0].nodeName === "#text" &&
+        node.childNodes[0].value.trim() === "يجب تفعيل JavaScript لتشغيل التطبيق.",
+      "SPA must admit only the native no-JavaScript message");
+      continue;
+    }
+    assert.ok(htmlElement(node, "script") && node.attrs.length === 2 &&
+      attr(node, "defer") === "" && attr(node, "src") && isExecutableScriptEntry(node) &&
+      node.childNodes.length === 0, "SPA body contains non-native or populated markup");
+    entries++;
+  }
+  assert.ok(entries > 0, "SPA must contain an external native entry script");
 }
 
 // Isolated presentation fixture for the emitted static bundle, not a deployed

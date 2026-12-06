@@ -228,6 +228,27 @@ test("SSR rejects active React client-render instructions, not inert lookalikes"
   ]) assert.doesNotThrow(() => assertHtmlDocument(document(markup), page));
 });
 
+test("SPA shell admits only the native empty mount, static fallback and external entry scripts", () => {
+  const root = '<div id="root"></div>';
+  const entry = '<script src="' + script + '" defer></script>';
+  const fallback = '<noscript> يجب تفعيل JavaScript لتشغيل التطبيق. </noscript>';
+  const shell = content => document(content + entry);
+  assert.doesNotThrow(() => assertSpaDocument(shell(root)));
+  assert.doesNotThrow(() => assertSpaDocument(shell(fallback + root)));
+  for (const markup of [
+    root + '<input type="hidden" value="synthetic-private">',
+    root + '<div hidden>synthetic-private</div>',
+    root + '<img src="/synthetic-private.png">',
+    root + '<template><div id="root">synthetic-private</div></template>',
+    root + '<noscript>synthetic-private</noscript>',
+    root + fallback + fallback,
+    '<div id="root" hidden></div>',
+    '<div id="root" data-private="synthetic-private"></div>',
+    root + '<script>globalThis.syntheticPrivate = "fixture"</script>',
+    root + '<script type="application/json">{"syntheticPrivate":true}</script>',
+  ]) assert.throws(() => assertSpaDocument(shell(markup)), /SPA/, markup);
+});
+
 test("native SPA export serves only the empty public shell and exact assets; no application mutation routes", async t => {
   const base = mkdtempSync(join(tmpdir(), "bthwani-spa-export-"));
   t.after(() => rmSync(base, { recursive: true, force: true }));
