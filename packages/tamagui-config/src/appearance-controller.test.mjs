@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { resolveTheme } from "@bthwani/design-system/theme";
-import { createMobileAppearanceController } from "../src/appearance-controller.ts";
+import { createMobileAppearanceController } from "./appearance-controller.ts";
 
 function deferred() {
   let resolve;
@@ -823,4 +823,37 @@ test("appearance admission preserves failure and cleanup errors without retainin
   retained[0]({ colorScheme: "dark" });
   assert.equal(controller.getSnapshot().themeName, "light");
   release();
+});
+
+test("appearance restoration uses the device read window and never certifies an invalid clock", async t => {
+  let now = 100;
+  t.mock.method(performance, "now", () => now);
+  for (const invalid of [NaN, Infinity, -1]) {
+    now = invalid;
+    let reads = 0, writes = 0;
+    const { controller, unmount } = harness({
+      getItem: async () => { reads++; return "dark"; },
+      setItem: async () => { writes++; },
+    });
+    try {
+      await controller.restore();
+      assert.equal(reads, 0);
+      assert.equal(controller.getSnapshot().preference, "system");
+      assert.ok(Object.isFrozen(controller.getSnapshot()));
+      await controller.setPreference("system");
+      assert.equal(writes, 1, "unavailable restoration is not a persistence receipt");
+    } finally { unmount(); }
+  }
+  for (const end of [99, NaN, Infinity, 20100, 20099]) {
+    now = 100;
+    const read = deferred();
+    const { controller, unmount } = harness({ getItem: () => read.promise, setItem: async () => {} });
+    try {
+      const restoring = controller.restore();
+      now = end;
+      read.resolve("dark");
+      await restoring;
+      assert.equal(controller.getSnapshot().preference, end === 20099 ? "dark" : "system");
+    } finally { unmount(); }
+  }
 });

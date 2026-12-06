@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { usesDesktopNavigation } from "../src/navigation-mode.ts";
+import { usesDesktopNavigation } from "./navigation-mode.ts";
 
 test("only finite wide web viewports use desktop navigation", () => {
   for (const width of [1024, 1024.5, 1440, 1920]) {

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createNotificationInbox, emptyNotificationInbox } from "../src/notification-inbox-state.ts";
+import { createNotificationInbox, emptyNotificationInbox } from "./notification-inbox-state.ts";
 
 const actor = "recipient-a";
 const id = "captain-standing-2";

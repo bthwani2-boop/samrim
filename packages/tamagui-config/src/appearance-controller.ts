@@ -6,6 +6,7 @@ import {
   type ThemeName,
   type ThemePreference,
 } from "@bthwani/design-system/theme";
+import { createDeviceReadWindow } from "@bthwani/device-readiness";
 
 type SystemScheme = Parameters<typeof resolveThemeName>[1];
 
@@ -55,7 +56,7 @@ export function createMobileAppearanceController({ storage, key, appearance }: {
 
   function snapshotFor(preference: ThemePreference, ready: boolean, saveState: SaveState): MobileAppearanceSnapshot {
     const themeName = resolveThemeName(preference, systemScheme);
-    return { preference, themeName, theme: resolveTheme(themeName), ready, saveState };
+    return Object.freeze({ preference, themeName, theme: resolveTheme(themeName), ready, saveState });
   }
 
   let snapshot = snapshotFor("system", false, "idle");
@@ -80,14 +81,15 @@ export function createMobileAppearanceController({ storage, key, appearance }: {
   }
 
   async function observePreference(): Promise<ThemePreference | undefined> {
-    const expires = performance.now() + storageDeadlineMs;
+    const withinDeadline = createDeviceReadWindow(storageDeadlineMs);
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
+      if (!withinDeadline()) return undefined;
       const timeout = new Promise<undefined>(resolve => {
         timer = setTimeout(() => resolve(undefined), storageDeadlineMs);
       });
       const stored = await Promise.race([timeout, storage.getItem(key)]);
-      if (stored === undefined || performance.now() >= expires) return undefined;
+      if (stored === undefined || !withinDeadline()) return undefined;
       return isThemePreference(stored) ? stored : "system";
     } catch {
       return undefined;

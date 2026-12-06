@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createRadioGroup } from "../src/radio-group.ts";
+import { createRadioGroup } from "./radio-group.ts";
 
 function fixture(values, selected, { web = true, disabled = false, canSelect } = {}) {
   const calls = [];

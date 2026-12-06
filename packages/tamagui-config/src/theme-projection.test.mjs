@@ -3,7 +3,7 @@ import test from "node:test";
 import { brandRoots, brandScale, colorRoles, neutralScale } from "@bthwani/design-system";
 import { themes } from "@bthwani/design-system/theme";
 import { defaultConfig } from "@tamagui/config/v6";
-import { tamaguiConfig } from "../src/index.ts";
+import { tamaguiConfig } from "./index.ts";
 
 const value = entry => entry?.val ?? entry;
 const expectedRamp = {
