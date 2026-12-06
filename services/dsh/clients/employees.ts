@@ -1,5 +1,5 @@
 import { captureJsonArray, captureJsonRecord, exactJsonKeys } from "@bthwani/http-json";
-import { type BrowserIdentitySession, isIdentityActorId } from "@bthwani/identity";
+import { type BrowserIdentitySession, createIdentityExpiryClock, isIdentityActorId } from "@bthwani/identity";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { DshPublicError } from "./owner-error.ts";
 import { createBrowserDshAccess, privateOwnerRequest } from "./private-owner-request.ts";
@@ -345,19 +345,39 @@ export function createBrowserEmployees(identityOrigin: string, origin: string, s
   } as const;
   const path = (op: typeof operations[keyof typeof operations]) =>
     store === undefined ? dshOperations[op].path : merchantEmployeePath(dshOperations[op].path, store);
+  function detail(employeeId: string, signal: AbortSignal) {
+    const id = operations.detail;
+    return execute(signal, id, employeePath(path(id), employeeId), undefined, value => parseEmployeeDetail(value, employeeId));
+  }
+  function audit(employeeId: string, signal: AbortSignal) {
+    const id = operations.audit;
+    return execute(signal, id, employeePath(path(id), employeeId), undefined, value => parseEmployeeRegistrationAudit(value, employeeId));
+  }
   return {
     list(signal: AbortSignal, cursor?: string, endState?: EmployeeEndState) {
       const query = employeePageQuery(cursor, endState);
       const id = operations.list;
       return execute(signal,id,path(id)+query,undefined,value=>parseEmployeePage(value,cursor,endState));
     },
-    detail(employeeId:string,signal:AbortSignal) {
-      const id=operations.detail;
-      return execute(signal,id,employeePath(path(id),employeeId),undefined,value=>parseEmployeeDetail(value,employeeId));
-    },
-    audit(employeeId:string,signal:AbortSignal) {
-      const id=operations.audit;
-      return execute(signal,id,employeePath(path(id),employeeId),undefined,value=>parseEmployeeRegistrationAudit(value,employeeId));
+    detail,
+    audit,
+    async detailWithAudit(employeeId: string, signal: AbortSignal, current: (expiresAt?: number) => void) {
+      const now = createIdentityExpiryClock();
+      function requireEvidence(expiresAt?: number) {
+        signal.throwIfAborted();
+        current(expiresAt);
+        signal.throwIfAborted();
+        if (expiresAt !== undefined && (!Number.isSafeInteger(expiresAt) || expiresAt <= now())) {
+          throw new DshPublicError(0, "OWNER_RESPONSE_STALE");
+        }
+      }
+      requireEvidence();
+      const employee = await detail(employeeId, signal);
+      requireEvidence(employee.expiresAt);
+      const registration = await audit(employeeId, signal);
+      const expiresAt = Math.min(employee.expiresAt, registration.expiresAt);
+      requireEvidence(expiresAt);
+      return Object.freeze({ value: Object.freeze({ employee: employee.value, audit: registration.value }), expiresAt });
     },
     register(input:EmployeeRegistration,signal:AbortSignal) {
       const id=operations.register;

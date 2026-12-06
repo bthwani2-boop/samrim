@@ -26,7 +26,7 @@ function fixture(t, opts = {}) {
   const source = {getSnapshot:()=>parent, subscribe(fn){listeners.add(fn);return()=>listeners.delete(fn);}};
   const publish = next => {parent=next;for(const fn of [...listeners]) fn();};
   const owner = createMerchantPublicLinkController(opts.scope??scope,opts.published??true,opts.native??false,
-    (scope,signal)=>new Promise((resolve,reject)=>reads.push({scope,signal,resolve,reject})),
+    (scope,signal)=>new Promise((resolve,reject)=>reads.push({scope,signal,resolve:(value,expiresAt=Date.parse(session.sessionExpiresAt))=>resolve({value,expiresAt}),reject})),
     (action,link,target)=>new Promise((resolve,reject)=>handoffs.push({action,link,target,resolve,reject})));
   const stop = owner.bindWorkspace(source);t.after(stop);
   return {owner,source,admitted,reads,handoffs,publish,stop,listeners,view:owner.getSnapshot,setParent(next){parent=next;}};
@@ -152,4 +152,23 @@ test("unnotified publication withdrawal conceals a previously actionable link", 
   assert.equal(f.view().available, false);
   await f.owner.act(old, "copy");
   assert.equal(f.reads.length, 0);
+});
+
+test("public link handoff rejects elapsed owner proof even while workspace remains admitted", async t => {
+  const start = Date.now();
+  let mono = 0;
+  t.mock.timers.enable({ apis: ["Date"], now: start });
+  t.mock.method(performance, "now", () => mono);
+  const f = fixture(t);
+  f.publish(f.admitted);
+  const pending = f.owner.act(f.view(), "copy");
+  mono = 1001;
+  t.mock.timers.setTime(start - 10000);
+  f.reads[0].resolve(targetLink, start + 1000);
+  await turn();
+  for (const handoff of f.handoffs) handoff.resolve("unexpected");
+  await pending;
+  assert.equal(f.handoffs.length, 0);
+  assert.equal(f.view().available, true);
+  assert.match(f.view().notice, /تعذّر/);
 });

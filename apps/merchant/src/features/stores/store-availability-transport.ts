@@ -11,9 +11,9 @@ function requireScope(storeId: string, actorId: string) {
 export async function readMerchantAvailability(storeId: string, signal: AbortSignal, actorId: string, session?: MerchantSession): Promise<StoreOperationalAvailability> {
   requireScope(storeId, actorId);
   signal.throwIfAborted();
-  return executeMerchantDshOperation(actorId, signal, session, false, createBrowserStoreAvailability,
+  return (await executeMerchantDshOperation(actorId, signal, session, false, createBrowserStoreAvailability,
     owner => owner.read(storeId, signal),
-    (bearer, origin) => getStoreOperationalAvailability(origin, storeId, bearer, signal));
+    (bearer, origin) => getStoreOperationalAvailability(origin, storeId, bearer, signal))).value;
 }
 
 export async function saveMerchantAvailability(

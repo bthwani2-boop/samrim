@@ -1,9 +1,9 @@
-import { type MerchantSession, type MerchantStoreVisit, type MerchantWorkspaceAccess, merchantStoreVisit, sameMerchantStoreVisit } from "../access/entry-access";
+import { type MerchantSession, type MerchantStoreVisit, type MerchantWorkspaceAccess, merchantSessionClock, merchantStoreVisit, sameMerchantStoreVisit } from "../access/entry-access";
 import { captureMerchantPublicLinkTarget, type MerchantPublicLinkTarget, merchantPublicUrl } from "./merchant-public-link-proof";
 
 export type SharingAction = "open" | "copy" | "share";
 type Scope = MerchantPublicLinkTarget;
-type Read = (scope: Scope, signal: AbortSignal, session?: MerchantSession) => Promise<string>;
+type Read = (scope: Scope, signal: AbortSignal, session?: MerchantSession) => Promise<Readonly<{ value: string; expiresAt: number }>>;
 type Deliver = (action: SharingAction, link: string, target: string) => Promise<string>;
 type View = Readonly<{ foreground: boolean; published: boolean; available: boolean; busy: boolean; notice: string }>;
 const hidden: View = Object.freeze({ foreground: false, published: false, available: false, busy: false, notice: "" });
@@ -92,9 +92,11 @@ export function createMerchantPublicLinkController(input: Scope, published: bool
       if (!current(request)) return;
       const verified = await read(scope, request.signal, session);
       if (!current(request)) return;
-      if (verified !== link) throw Error("Unexpected public link");
+      if (verified.value !== link || !Number.isSafeInteger(verified.expiresAt) || verified.expiresAt <= merchantSessionClock(session)()) {
+        throw Error("Unproved public link");
+      }
       delivery = request;
-      notice = await deliver(action, verified, target);
+      notice = await deliver(action, verified.value, target);
     } catch {
       notice = `تعذّر تأكيد إتاحة ${target} للعامة وصلاحية حسابك لدى DSH.`;
     } finally {

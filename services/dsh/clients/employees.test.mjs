@@ -762,3 +762,47 @@ test("employee recovery captures one immutable scope before hashing, locking or 
   assert.equal(JSON.parse(records.get(b.key)).settled, undefined);
   assert.ok(effects.every(([, key]) => key === a.key));
 });
+
+test("joined employee detail retains the earliest settled lifetime and refuses an elapsed first receipt", async t => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "location");
+  Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: "http://merchant.bthwani.localhost:8082" } });
+  t.after(() => previous ? Object.defineProperty(globalThis, "location", previous) : Reflect.deleteProperty(globalThis, "location"));
+  const identity = "http://identity.bthwani.localhost:3211", dsh = "http://dsh.bthwani.localhost:3212";
+  const start = Date.parse("2026-12-06T12:00:00Z");
+  let mono = 0;
+  t.mock.timers.enable({ apis: ["Date"], now: start });
+  t.mock.method(performance, "now", () => mono);
+  const actorId = "merchant-a", familyId = id(101), storeId = "store-a";
+  const record = employee(1);
+  const audit = { employeeId: record.id, registeredByActorId: actorId, recordedAt: "2026-12-06T00:00:00Z" };
+  const session = { actorId, role: "merchant", familyId, sessionExpiresAt: new Date(start + 60000).toISOString() };
+  const grant = Buffer.alloc(68, 7).toString("base64url");
+  const path = dsh + "/v1/stores/" + storeId + "/employees/" + record.id;
+  let phase = "initial", advance = false;
+  const ownerCalls = [], checks = [];
+  t.mock.method(globalThis, "fetch", async (raw, init) => {
+    const url = String(raw);
+    if (url === identity + "/v1/browser/sessions/current") {
+      const expiresAt = phase === "first-settlement" ? new Date(start + 2000).toISOString() : session.sessionExpiresAt;
+      if (phase === "first-settlement") phase = "audit-admission";
+      return json({ enabled: true, renewalRequired: false, session: { actorId, role: "merchant", sessionExpiresAt: expiresAt }, familyId });
+    }
+    if (url === identity + "/v1/browser/sessions/owner-grant") return json({ grant, expiresAt: new Date(start + 15000).toISOString() });
+    assert.equal(init.headers.Authorization, "Bearer " + grant);
+    ownerCalls.push(url);
+    if (url === path) { phase = "first-settlement"; return json(record); }
+    assert.equal(url, path + "/registration-audit");
+    phase = "audit-settlement";
+    if (advance) mono = 2001;
+    return json(audit);
+  });
+  const sdk = createBrowserEmployees(identity, dsh, session, { kind: "merchant", storeId });
+  const signal = () => new AbortController().signal;
+  const current = expiresAt => checks.push(expiresAt);
+  assert.deepEqual(await sdk.detailWithAudit(record.id, signal(), current), { value: { employee: record, audit }, expiresAt: start + 2000 });
+  assert.deepEqual(checks, [undefined, start + 2000, start + 2000]);
+  phase = "initial";
+  advance = true;
+  await assert.rejects(sdk.detailWithAudit(record.id, signal(), current), { code: "OWNER_RESPONSE_STALE" });
+  assert.deepEqual(ownerCalls, [path, path + "/registration-audit", path, path + "/registration-audit"]);
+});

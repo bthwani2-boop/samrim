@@ -90,10 +90,10 @@ test("public sharing uses the exact configured browser DSH for anonymous and own
   async function readBrowserMerchantPublicLink(scope, signal, receipt) {
     const {identity,dsh}=merchantBrowserOrigins();
     const admitted=requireMerchantBrowserSession(scope.actorId,receipt);
-    return createBrowserMerchantPublicLink(identity,dsh,admitted)(scope,signal,()=> {
+    return (await createBrowserMerchantPublicLink(identity,dsh,admitted)(scope,signal,()=> {
       signal.throwIfAborted();
       requireMerchantBrowserSession(scope.actorId,receipt);
-    });
+    })).value;
   }
   const calls = [];
   let withdrawn = false, foreign = false;
@@ -332,4 +332,34 @@ test("Merchant standing cannot re-anchor an elapsed initiating receipt after a w
   await assert.rejects(readBrowserStanding(actorId, new AbortController().signal, session), { code: "OWNER_RESPONSE_STALE" });
   assert.equal(sent, true);
   assert.equal(finalObserved, true);
+});
+
+test("public link retains the exact private publication settlement lifetime", async t => {
+  const prior = Object.getOwnPropertyDescriptor(globalThis, "location");
+  Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: "http://merchant.bthwani.localhost:8082" } });
+  t.after(() => prior ? Object.defineProperty(globalThis, "location", prior) : Reflect.deleteProperty(globalThis, "location"));
+  const { identity, dsh } = merchantBrowserOrigins();
+  const actorId = "merchant-a", storeId = "store-a", familyId = "11111111-1111-4111-a111-111111111111";
+  const start = Date.now();
+  const session = { actorId, role: "merchant", familyId, sessionExpiresAt: new Date(start + 60000).toISOString() };
+  const shorter = new Date(start + 30000).toISOString();
+  const grant = Buffer.alloc(68, 7).toString("base64url");
+  let dispatched = false;
+  const reply = value => Response.json(value, { headers: { "Cache-Control": "no-store" } });
+  t.mock.method(globalThis, "fetch", async raw => {
+    const url = String(raw);
+    if (url === dsh + "/v1/public/stores/store-a") return reply({ id: storeId, name: "Store", cityId: "sanaa", verticalId: "grocery", orderabilityStatus: "CLOSED_BY_SCHEDULE", orderingAvailable: false });
+    if (url === identity + "/v1/browser/sessions/current") return reply({ enabled: true, renewalRequired: false,
+      session: { actorId, role: "merchant", sessionExpiresAt: dispatched ? shorter : session.sessionExpiresAt }, familyId });
+    if (url === identity + "/v1/browser/sessions/owner-grant") return reply({ grant, expiresAt: new Date(start + 15000).toISOString() });
+    assert.equal(url, dsh + "/v1/stores/store-a/profile");
+    dispatched = true;
+    return reply({ storeId, actorId, name: "Store", description: "", version: 1, published: true });
+  });
+  const target = { actorId, storeId, customerOrigin: "http://customer.bthwani.localhost:8081" };
+  const owner = createBrowserMerchantPublicLink(identity, dsh, requireMerchantBrowserSession(actorId, session));
+  assert.deepEqual(await owner(target, new AbortController().signal, () => {}), {
+    value: target.customerOrigin + "/storefront/store-a", expiresAt: Date.parse(shorter),
+  });
+  assert.equal(dispatched, true);
 });

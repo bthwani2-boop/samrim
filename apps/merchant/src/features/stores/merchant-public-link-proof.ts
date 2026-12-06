@@ -9,7 +9,7 @@ export type MerchantPublicLinkTarget = Readonly<{
 }>;
 
 type LinkScope = MerchantPublicLinkTarget & Readonly<{ dshOrigin: string }>;
-type ReadProfile = (storeId: string, actorId: string, signal: AbortSignal) => Promise<MerchantStoreProfile>;
+type ReadProfile<Receipt extends { value: MerchantStoreProfile }> = (storeId: string, actorId: string, signal: AbortSignal) => Promise<Receipt>;
 
 // Capture one target before any owner observation or deferred session
 // admission. The public lookup, private lookup and link must share it.
@@ -35,7 +35,7 @@ function requireTarget(scope: MerchantPublicLinkTarget): string {
 // Public visibility and current Merchant scope are separate facts. Both
 // observations must prove the exact original target. Private authorization
 // remains the DSH owner's decision, not a local publication decision.
-export async function verifyMerchantPublicLink(input: LinkScope, readProfile: ReadProfile, signal: AbortSignal): Promise<string> {
+export async function verifyMerchantPublicLink<Receipt extends { value: MerchantStoreProfile }>(input: LinkScope, readProfile: ReadProfile<Receipt>, signal: AbortSignal): Promise<Omit<Receipt, "value"> & { value: string }> {
   const scope = captureMerchantPublicLinkTarget(input);
   const origin = input.dshOrigin;
   const link = requireTarget(scope);
@@ -47,16 +47,16 @@ export async function verifyMerchantPublicLink(input: LinkScope, readProfile: Re
     await getPublicStore(origin, scope.storeId, signal);
   }
   signal.throwIfAborted();
-  const profile = await readProfile(scope.storeId, scope.actorId, signal);
+  const { value: profile, ...evidence } = await readProfile(scope.storeId, scope.actorId, signal);
   signal.throwIfAborted();
   if (profile.actorId !== scope.actorId || profile.storeId !== scope.storeId || !profile.published) {
     throw new Error("Merchant Store publication not verified");
   }
-  return link;
+  return { ...evidence, value: link };
 }
 
 export function createBrowserMerchantPublicLink(identity: string, dsh: string, admitted: BrowserIdentitySession) {
-  return async (input: MerchantPublicLinkTarget, signal: AbortSignal, current: () => void) => {
+  return async (input: MerchantPublicLinkTarget, signal: AbortSignal, current: (expiresAt?: number) => void) => {
     const scope = captureMerchantPublicLinkTarget(input);
     requireTarget(scope);
     if (admitted.actorId !== scope.actorId || admitted.role !== "merchant") throw new DshPublicError(401, "UNAUTHENTICATED");
@@ -65,11 +65,11 @@ export function createBrowserMerchantPublicLink(identity: string, dsh: string, a
       throw new DshPublicError(503, "OWNER_UNAVAILABLE");
     }
     const owner = createBrowserMerchantStoreProfile(identity, dsh, admitted);
-    const value = await verifyMerchantPublicLink({ ...scope, dshOrigin: dsh }, async (storeId, _actorId, lifetime) => {
+    const receipt = await verifyMerchantPublicLink({ ...scope, dshOrigin: dsh }, (storeId, _actorId, lifetime) => {
       current();
-      return (await owner.read(storeId, lifetime)).value;
+      return owner.read(storeId, lifetime);
     }, signal);
-    current();
-    return value;
+    current(receipt.expiresAt);
+    return receipt;
   };
 }

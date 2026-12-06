@@ -17,12 +17,12 @@ test("public link requires public visibility and owned publication", async t=>{
   await new Promise(r=>server.listen(0,"127.0.0.1",r));
   t.after(()=>new Promise(r=>{server.closeAllConnections();server.close(r);}));
   const dshOrigin=`http://127.0.0.1:${server.address().port}`,input={storeId,actorId,customerOrigin,dshOrigin};
-  const read=(id,actor,s)=>getMerchantStoreProfile(dshOrigin,id,actor,Buffer.alloc(32, 7).toString("base64url"),s);
+  const read=async (id,actor,s)=>({value:await getMerchantStoreProfile(dshOrigin,id,actor,Buffer.alloc(32, 7).toString("base64url"),s)});
   const verify=(over={})=>verifyMerchantPublicLink({...input,...over},read,new AbortController().signal);
-  assert.equal(await verify(),`${customerOrigin}/storefront/store-a`);
+  assert.equal((await verify()).value,`${customerOrigin}/storefront/store-a`);
   assert.deepEqual(calls,[["/v1/public/stores/store-a",undefined],["/v1/stores/store-a/profile","Bearer " + Buffer.alloc(32, 7).toString("base64url")]]);
   const canonical = "http://customer.bthwani.localhost:8081";
-  assert.equal(await verify({customerOrigin:canonical}), canonical + "/storefront/store-a");
+  assert.equal((await verify({customerOrigin:canonical})).value, canonical + "/storefront/store-a");
   assert.deepEqual(calls.slice(-2), calls.slice(0, 2));
   for(const next of ["denied","foreign","unpublished","withdrawn"]){mode=next;await assert.rejects(verify());}
   const before=calls.length;
@@ -31,7 +31,7 @@ test("public link requires public visibility and owned publication", async t=>{
   await assert.rejects(verify({actorId:""}));
   assert.equal(calls.length,before);
   mode="ok";const c=new AbortController();
-  await assert.rejects(verifyMerchantPublicLink(input,async()=>{c.abort();return profile;},c.signal),{name:"AbortError"});
+  await assert.rejects(verifyMerchantPublicLink(input,async()=>{c.abort();return {value:profile};},c.signal),{name:"AbortError"});
   const after=calls.length;
   await assert.rejects(verifyMerchantPublicLink(input,read,c.signal),{name:"AbortError"});
   assert.equal(calls.length,after);
@@ -62,15 +62,15 @@ test("offer links require public visibility of the exact Store Offer and current
   t.after(() => new Promise(resolve => { server.closeAllConnections(); server.close(resolve); }));
   const dshOrigin = `http://127.0.0.1:${server.address().port}`;
   const input = { storeId, actorId, offer, customerOrigin, dshOrigin };
-  const read = (id, actor, signal) => getMerchantStoreProfile(dshOrigin, id, actor, Buffer.alloc(32, 7).toString("base64url"), signal);
+  const read = async (id, actor, signal) => ({value:await getMerchantStoreProfile(dshOrigin, id, actor, Buffer.alloc(32, 7).toString("base64url"), signal)});
   const verify = () => verifyMerchantPublicLink(input, read, new AbortController().signal);
-  assert.equal(await verify(), `${customerOrigin}/storefront/store-a?offer=offer-a`);
+  assert.equal((await verify()).value, `${customerOrigin}/storefront/store-a?offer=offer-a`);
   assert.deepEqual(calls, [
     ["/v1/public/stores/store-a/offers/offer-a", undefined],
     ["/v1/stores/store-a/profile", "Bearer " + Buffer.alloc(32, 7).toString("base64url")],
   ]);
   const canonical = "http://customer.bthwani.localhost:8081";
-  assert.equal(await verifyMerchantPublicLink({...input, customerOrigin: canonical}, read, new AbortController().signal),
+  assert.equal((await verifyMerchantPublicLink({...input, customerOrigin: canonical}, read, new AbortController().signal)).value,
     canonical + "/storefront/store-a?offer=offer-a");
   assert.deepEqual(calls.slice(-2), calls.slice(0, 2));
   for (const rejected of ["withdrawn", "foreign", "changed-variant"]) {
@@ -100,7 +100,7 @@ test("public and private observations cannot be spliced by mutating the original
     assert.equal(storeId, "store-a");
     assert.equal(actorId, "merchant-a");
     assert.equal(lifetime, signal);
-    return { storeId: "store-b", actorId: "merchant-b", published: true };
+    return {value:{ storeId: "store-b", actorId: "merchant-b", published: true }};
   }, signal), /publication not verified/);
   assert.deepEqual(calls, [dshOrigin + "/v1/public/stores/store-a"]);
 });

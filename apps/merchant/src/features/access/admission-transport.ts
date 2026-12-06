@@ -57,33 +57,33 @@ export async function readMerchantStanding(signal: AbortSignal, actorId: string,
 export async function executeMerchantDshOperation<Client, Value>(
   actorId: string, signal: AbortSignal, session: MerchantSession | undefined, writing: boolean,
   factory: (identity: string, dsh: string, session: BrowserIdentitySession) => Client,
-  browser: (client: Client, current: () => void) => Promise<{ value: Value; expiresAt?: number }>,
+  browser: (client: Client, current: (expiresAt?: number) => void) => Promise<{ value: Value; expiresAt: number }>,
   native: (bearer: string, origin: string, current: () => void) => Promise<Value>,
-): Promise<Value> {
-  function current() {
+): Promise<Readonly<{ value: Value; expiresAt: number }>> {
+  function current(expiresAt?: number) {
     signal.throwIfAborted();
     if (!session || session.actorId !== actorId || session.role !== "merchant" || merchantSessionRemaining(session) <= 0) {
       throw new DshPublicError(401, "UNAUTHENTICATED");
     }
+    if (expiresAt !== undefined && (!Number.isSafeInteger(expiresAt) || expiresAt <= merchantSessionClock(session)())) {
+      throw new DshPublicError(0, "OWNER_RESPONSE_STALE");
+    }
     return session;
   }
-  current();
+  const original = current();
+  let result: Readonly<{ value: Value; expiresAt: number }>;
   if (Platform.OS === "web") {
     const { identity, dsh } = merchantBrowserOrigins();
-    const client = factory(identity, dsh, requireMerchantBrowserSession(actorId, session));
-    const result = await browser(client, current);
-    if (!writing) {
-      const now = merchantSessionClock(current())();
-      if (result.expiresAt !== undefined && (!Number.isFinite(result.expiresAt) || result.expiresAt <= now)) {
-        throw new DshPublicError(0, "OWNER_RESPONSE_STALE");
-      }
-    }
-    return result.value;
+    result = await browser(factory(identity, dsh, requireMerchantBrowserSession(actorId, original)), current);
+  } else {
+    result = await withNativeMerchantSession("dsh", signal, (bearer, origin) => {
+      current();
+      return native(bearer, origin, current);
+    }, actorId, writing);
   }
-  const result = await withNativeMerchantSession("dsh", signal, (bearer, origin) => {
-    current();
-    return native(bearer, origin, current);
-  }, actorId, writing);
-  if (!writing && result.expiresAt <= merchantSessionClock(current())()) throw new DshPublicError(0, "OWNER_RESPONSE_STALE");
-  return result.value;
+  // A settled command is evidence of an owner effect, not a new permission
+  // to act. Do not turn an acknowledged effect into a false rejection.
+  const expiresAt = Math.min(Date.parse(original.sessionExpiresAt), result.expiresAt);
+  if (!writing) current(expiresAt);
+  return Object.freeze({ value: result.value, expiresAt });
 }

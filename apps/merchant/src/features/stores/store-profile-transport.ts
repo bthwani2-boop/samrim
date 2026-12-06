@@ -14,25 +14,25 @@ export async function readStoreProfile(
   requireScope(storeId, actorId);
   signal.throwIfAborted();
   if (!isIdentityActorId(actorId)) throw new DshPublicError(400, "INVALID_STORE_PROFILE");
-  return executeMerchantDshOperation(actorId, signal, session, false, createBrowserMerchantStoreProfile,
+  return (await executeMerchantDshOperation(actorId, signal, session, false, createBrowserMerchantStoreProfile,
     owner => owner.read(storeId, signal),
-    (bearer, origin) => getMerchantStoreProfile(origin, storeId, actorId, bearer, signal));
+    (bearer, origin) => getMerchantStoreProfile(origin, storeId, actorId, bearer, signal))).value;
 }
 
 export async function readMerchantPublicLink(
   input: MerchantPublicLinkTarget, signal: AbortSignal, session?: MerchantSession,
-): Promise<string> {
+): Promise<Readonly<{ value: string; expiresAt: number }>> {
   const scope = captureMerchantPublicLinkTarget(input);
   requireScope(scope.storeId, scope.actorId);
   signal.throwIfAborted();
   return executeMerchantDshOperation(scope.actorId, signal, session, false,
     createBrowserMerchantPublicLink,
-    async (owner, current) => ({ value: await owner(scope, signal, current) }),
-    (bearer, origin, current) => verifyMerchantPublicLink({ ...scope, dshOrigin: origin },
-      (storeId, actorId, lifetime) => {
+    (owner, current) => owner(scope, signal, current),
+    async (bearer, origin, current) => (await verifyMerchantPublicLink({ ...scope, dshOrigin: origin },
+      async (storeId, actorId, lifetime) => {
         current();
-        return getMerchantStoreProfile(origin, storeId, actorId, bearer, lifetime);
-      }, signal));
+        return { value: await getMerchantStoreProfile(origin, storeId, actorId, bearer, lifetime) };
+      }, signal)).value);
 }
 
 export async function saveStoreProfile(
@@ -41,7 +41,7 @@ export async function saveStoreProfile(
   requireScope(storeId, actorId);
   const command = prepareMerchantStoreProfileChange(change);
   signal.throwIfAborted();
-  return executeMerchantDshOperation(actorId, signal, session, true, createBrowserMerchantStoreProfile,
+  return (await executeMerchantDshOperation(actorId, signal, session, true, createBrowserMerchantStoreProfile,
     owner => owner.save(storeId, command, signal),
-    (bearer, origin) => changeMerchantStoreProfile(origin, storeId, actorId, bearer, command, signal));
+    (bearer, origin) => changeMerchantStoreProfile(origin, storeId, actorId, bearer, command, signal))).value;
 }
