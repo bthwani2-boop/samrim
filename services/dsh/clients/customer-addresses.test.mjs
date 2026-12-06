@@ -267,3 +267,25 @@ test("full contracted address page admits escaped Unicode within the bounded own
   body = JSON.stringify({ ...full, items: [...items, { ...items.at(-1), id: "addr-" + "f".repeat(32) }] });
   await assert.rejects(listCustomerAddresses(origin, bearer, actor), invalid);
 });
+
+
+test("address owner projections retain immutable admitted facts across all native and browser consumers", () => {
+  const items = Array.from({length:20}, (_,i) => ({...address,id:"addr-"+(i+1).toString(16).padStart(32,"0")}));
+  const complete = parseCustomerAddressPage(page,actor);
+  const continued = parseCustomerAddressPage({actorId:actor,items,nextCursor:items.at(-1).id},actor);
+  const saved = parseCustomerAddressResult(receipt,actor,id,change);
+  const found = parseCustomerAddress(read,actor,id);
+  const service = {actorId:actor,storeId:"store-a",addressId:id,status:"SERVICEABLE",evidence:{storeCityId:"sanaa",addressCityId:"sanaa",addressVersion:1,policyVersion:2,radiusMetres:30000,distanceMetres:30000}};
+  const priced = parseDeliveryServiceability({...service,distanceFeeEstimate:{policyVersion:2,distanceMetres:30000,feeYer:"450"}},actor,"store-a",id);
+  const denied = parseDeliveryServiceability({...service,status:"UNSERVICEABLE",evidence:{...service.evidence,distanceMetres:30001}},actor,"store-a",id);
+  const unavailable = parseDeliveryServiceability({actorId:actor,storeId:"store-a",addressId:id,status:"UNAVAILABLE"},actor,"store-a",id);
+  const normalized = normalizeCustomerAddressChange(change);
+  const nodes = [normalized,complete,complete.items,complete.items[0],continued,continued.items,...continued.items,saved,saved.address,found,found.address,priced,priced.evidence,priced.distanceFeeEstimate,denied,denied.evidence,unavailable];
+  assert.deepEqual(nodes.map(Object.isFrozen),nodes.map(()=>true));
+  assert.throws(()=>{priced.evidence.addressVersion=999;},TypeError);
+  assert.throws(()=>{priced.distanceFeeEstimate.feeYer="1";},TypeError);
+  assert.throws(()=>complete.items.push(address),TypeError);
+  assert.throws(()=>{found.address.latitude=0;},TypeError);
+  assert.deepEqual(found,read);
+  assert.deepEqual(saved,receipt);
+});

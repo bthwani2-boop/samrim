@@ -7,7 +7,7 @@ import type { AddressRecovery } from "./address-recovery.ts";
 export type AddressDraft = { id: string; expectedVersion: number; cityId: string; label: string; details: string; latitude: string; longitude: string };
 type Pending = Readonly<Pick<AddressDraft, "id" | "expectedVersion">>;
 type OwnerScope = Readonly<{ actor: string; familyId: string | undefined }>;
-type ReadState = OwnerScope & { items: CustomerAddress[]; next: string | undefined };
+type ReadState = OwnerScope & { items: readonly CustomerAddress[]; next: string | undefined };
 type Retained = OwnerScope & { draft: AddressDraft };
 type Notice = OwnerScope & { message: string };
 export type AddressScreenMemory = { retained: Retained | null; notice: Notice | null };

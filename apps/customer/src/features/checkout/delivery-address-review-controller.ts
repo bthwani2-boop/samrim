@@ -10,7 +10,7 @@ type Transport = Readonly<{
   serviceability: (actor: string, store: string, address: string, signal: AbortSignal, familyId: string | undefined) => Promise<{ value: DeliveryServiceability; expiresAt: number }>;
 }>;
 export type DeliveryAddressReviewViewState = Readonly<{
-  page: { items: CustomerAddress[]; next: string | undefined } | null;
+  page: { items: readonly CustomerAddress[]; next: string | undefined } | null;
   selection: CustomerAddress | null;
   current: DeliveryServiceability | null;
   error: boolean;

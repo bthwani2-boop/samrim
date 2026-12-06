@@ -16,7 +16,7 @@ export type CustomerAddress = Readonly<{
   version: number;
 }>;
 export type CustomerAddressChange = Readonly<Omit<CustomerAddress, "id" | "version"> & { expectedVersion: number }>;
-export type CustomerAddressPage = Readonly<{ actorId: string; items: CustomerAddress[]; nextCursor?: string }>;
+export type CustomerAddressPage = Readonly<{ actorId: string; items: readonly CustomerAddress[]; nextCursor?: string }>;
 export type CustomerAddressRead = Readonly<{ actorId: string; address: CustomerAddress }>;
 export type CustomerAddressResult = Readonly<{ actorId: string; address: CustomerAddress; replay: boolean }>;
 export type DistanceFeeEstimate = Readonly<{ policyVersion: number; distanceMetres: number; feeYer: string }>;
@@ -72,7 +72,7 @@ export function normalizeCustomerAddressChange(raw: unknown): CustomerAddressCha
     !coordinate(latitude, 90) || !coordinate(longitude, 180) || !integer(expectedVersion, 0, Number.MAX_SAFE_INTEGER - 1)) {
     return undefined;
   }
-  return { cityId, label: canonicalLabel, details: canonicalDetails, latitude, longitude, expectedVersion };
+  return Object.freeze({ cityId, label: canonicalLabel, details: canonicalDetails, latitude, longitude, expectedVersion });
 }
 export function validCustomerAddressChange(value: unknown): value is CustomerAddressChange {
   return normalizeCustomerAddressChange(value) !== undefined;
@@ -83,7 +83,7 @@ function addressFrom(raw: unknown): CustomerAddress | undefined {
   const { id, cityId, label, details, latitude, longitude, version } = value;
   if (!isCustomerAddressId(id) || !isPublicId(cityId) || !canonicalText(label, 80) || !canonicalText(details, 300) ||
     !coordinate(latitude, 90) || !coordinate(longitude, 180) || !integer(version, 1)) return undefined;
-  return { id, cityId, label, details, latitude, longitude, version };
+  return Object.freeze({ id, cityId, label, details, latitude, longitude, version });
 }
 function invalidResponse(): never {
   throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
@@ -119,9 +119,10 @@ export function parseCustomerAddressPage(raw: unknown, actor: string, after = ""
     items.push(item);
     previous = item.id;
   }
-  if (!hasCursor) return { actorId: actor, items };
-  if (items.length !== pageLimit || value.nextCursor !== previous) invalidResponse();
-  return { actorId: actor, items, nextCursor: previous };
+  if (hasCursor && (items.length !== pageLimit || value.nextCursor !== previous)) invalidResponse();
+  // The admitted address facts, page membership and cursor belong to one
+  // immutable owner projection. Consumers may accumulate a separate view.
+  return Object.freeze({ actorId: actor, items: Object.freeze(items), ...(hasCursor ? { nextCursor: previous } : {}) });
 }
 export function parseCustomerAddress(raw: unknown, actor: string, id: string): CustomerAddressRead {
   const value = captureJsonRecord(raw);
@@ -129,7 +130,7 @@ export function parseCustomerAddress(raw: unknown, actor: string, id: string): C
     !value || !exactJsonKeys(value, ["actorId", "address"]) || value.actorId !== actor) invalidResponse();
   const address = addressFrom(value.address);
   if (!address || address.id !== id) invalidResponse();
-  return { actorId: actor, address };
+  return Object.freeze({ actorId: actor, address });
 }
 function matchingAddress(value: unknown, id: string, change: CustomerAddressChange): CustomerAddress | undefined {
   const command = normalizeCustomerAddressChange(change);
@@ -150,7 +151,7 @@ export function parseCustomerAddressResult(raw: unknown, actor: string, id: stri
     typeof value.replay !== "boolean") unknownResult();
   const address = matchingAddress(value.address, id, change);
   if (!address) unknownResult();
-  return { actorId: actor, address, replay: value.replay };
+  return Object.freeze({ actorId: actor, address, replay: value.replay });
 }
 export async function listCustomerAddresses(origin: string, bearer: string, actor: string, after?: string, signal?: AbortSignal) {
   requireContext(bearer, actor);
@@ -187,7 +188,7 @@ export function parseDistanceFeeEstimate(raw: unknown, delivery?: DeliveryServic
   if (policyVersion !== evidence.policyVersion || !integer(distanceMetres, 0, evidence.radiusMetres) ||
     distanceMetres !== Math.round(evidence.distanceMetres) ||
     !isAdvisoryDistanceFee(feeYer, distanceMetres)) invalidResponse();
-  return { policyVersion, distanceMetres, feeYer };
+  return Object.freeze({ policyVersion, distanceMetres, feeYer });
 }
 
 export function parseDeliveryServiceability(raw: unknown, actor: string, store: string, address: string): DeliveryServiceability {
@@ -202,7 +203,7 @@ export function parseDeliveryServiceability(raw: unknown, actor: string, store: 
     value.actorId !== actor || value.storeId !== store || value.addressId !== address) invalidResponse();
   if (value.status === "UNAVAILABLE") {
     if (hasEvidence || hasFee) invalidResponse();
-    return { actorId: actor, storeId: store, addressId: address, status: value.status };
+    return Object.freeze({ actorId: actor, storeId: store, addressId: address, status: value.status });
   }
   if (!hasEvidence || (value.status !== "SERVICEABLE" && value.status !== "UNSERVICEABLE")) invalidResponse();
   const evidence = captureJsonRecord(value.evidence);
@@ -214,13 +215,13 @@ export function parseDeliveryServiceability(raw: unknown, actor: string, store: 
   if (serviceable !== (value.status === "SERVICEABLE")) invalidResponse();
   const delivery: DeliveryServiceability = {
     actorId: actor, storeId: store, addressId: address, status: value.status,
-    evidence: {
+    evidence: Object.freeze({
       storeCityId: evidence.storeCityId, addressCityId: evidence.addressCityId,
       addressVersion: evidence.addressVersion, policyVersion: evidence.policyVersion,
       radiusMetres: evidence.radiusMetres, distanceMetres: evidence.distanceMetres,
-    },
+    }),
   };
-  return hasFee ? { ...delivery, distanceFeeEstimate: parseDistanceFeeEstimate(value.distanceFeeEstimate, delivery) } : delivery;
+  return Object.freeze(hasFee ? { ...delivery, distanceFeeEstimate: parseDistanceFeeEstimate(value.distanceFeeEstimate, delivery) } : delivery);
 }
 export async function evaluateDeliveryServiceability(origin: string, bearer: string, actor: string, store: string, address: string, signal?: AbortSignal) {
   requireContext(bearer, actor);
