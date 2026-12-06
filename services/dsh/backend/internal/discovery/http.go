@@ -243,7 +243,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case publicStoreDetail:
 		s.storeDetail(ctx, w, route.storeID, r.URL.RawQuery == "profile=1")
 	case publicMarketplaceOffers, publicOffers:
-		s.listOffers(ctx, w, r, route.storeID)
+		s.listOffers(ctx, w, r, route)
 	case publicOfferDetail:
 		s.offerDetail(ctx, w, route.storeID, route.offerID)
 	case publicEstimate:
@@ -327,20 +327,6 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 
 func errorJSON(w http.ResponseWriter, status int, code string) {
 	jsonwire.WriteJSON(w, status, map[string]string{"error": code}, jsonwire.ErrorResponse)
-}
-func limitParam(r *http.Request) (int, bool) {
-	values, present := r.URL.Query()["limit"]
-	if !present {
-		return 20, true
-	}
-	if len(values) != 1 {
-		return 0, false
-	}
-	n, valid := jsonwire.ParseCanonicalNonnegativeInt64(values[0])
-	if !valid || n < 1 || n > 50 {
-		return 0, false
-	}
-	return int(n), true
 }
 
 // A page and its revision must come from the same PostgreSQL snapshot.

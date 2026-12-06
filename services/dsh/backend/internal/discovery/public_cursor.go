@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
@@ -40,8 +41,8 @@ func validPublicCursorWire(raw string) bool {
 // An opaque continuation has two independent admission stages: its
 // canonical wire format and route scope are checked before any owner read;
 // its revision is resolved against the actual transaction snapshot.
-func readPublicCursor(r *http.Request, kind, scope string) (pageCursor, error) {
-	values, present := r.URL.Query()["cursor"]
+func readPublicCursor(query url.Values, kind, scope string) (pageCursor, error) {
+	values, present := query["cursor"]
 	if !present {
 		return pageCursor{}, nil
 	}

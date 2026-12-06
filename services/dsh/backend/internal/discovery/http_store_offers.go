@@ -120,62 +120,11 @@ type marketplaceOffer struct {
 	VerticalID string      `json:"verticalId"`
 }
 
-type offerListSelection struct {
-	marketplace                         bool
-	kind, city, vertical, search, scope string
-	limit                               int
-	cursor                              pageCursor
-}
-
-// Admit the complete query and cursor scope before opening an owner snapshot.
-func readOfferListSelection(w http.ResponseWriter, r *http.Request, id string) (offerListSelection, bool) {
-	sel := offerListSelection{marketplace: id == "", kind: "offers"}
-	scopeID := id
-	if sel.marketplace {
-		sel.kind = "marketplace-offers"
-		sel.city = r.URL.Query().Get("city_id")
-		if !publicid.Valid(sel.city) {
-			errorJSON(w, 400, "INVALID_CITY")
-			return sel, false
-		}
-		var valid bool
-		sel.vertical, valid = publicVertical(r)
-		if !valid {
-			errorJSON(w, 400, "INVALID_VERTICAL")
-			return sel, false
-		}
-		scopeID = sel.city
-	}
-	var valid bool
-	sel.search, sel.scope, valid = publicSearch(r, scopeID)
-	if !valid {
-		errorJSON(w, 400, "INVALID_SEARCH")
-		return sel, false
-	}
-	if !validPublicListSelectors(r, sel.marketplace) {
-		errorJSON(w, 400, "INVALID_REQUEST")
-		return sel, false
-	}
-	sel.limit, valid = limitParam(r)
-	if !valid {
-		errorJSON(w, 400, "INVALID_LIMIT")
-		return sel, false
-	}
-	if sel.marketplace {
-		sel.scope = scopedStoreCursor(sel.scope, sel.vertical)
-	}
-	var err error
-	sel.cursor, err = readPublicCursor(r, sel.kind, sel.scope)
-	if err != nil {
-		cursorError(w, err)
-		return sel, false
-	}
-	return sel, true
-}
-
-func (s *Server) listOffers(ctx context.Context, w http.ResponseWriter, r *http.Request, id string) {
-	sel, ok := readOfferListSelection(w, r, id)
-	if !ok {
+func (s *Server) listOffers(ctx context.Context, w http.ResponseWriter, r *http.Request, route publicRoute) {
+	id := route.storeID
+	sel, code := readPublicListSelection(r.URL.RawQuery, route.kind, id)
+	if code != "" {
+		errorJSON(w, 400, code)
 		return
 	}
 	tx, err := s.Owner.viewTx(ctx)
@@ -184,7 +133,7 @@ func (s *Server) listOffers(ctx context.Context, w http.ResponseWriter, r *http.
 		return
 	}
 	defer tx.Rollback()
-	if !sel.marketplace {
+	if id != "" {
 		if _, err = s.visibleStore(ctx, tx.QueryContext, id); err != nil {
 			publicOfferReadError(w, err)
 			return
@@ -214,7 +163,7 @@ func (s *Server) listOffers(ctx context.Context, w http.ResponseWriter, r *http.
 
 // Search, cursor and paging are bound values. All rows are read and closed
 // before the snapshot commits; partial pages never leave the owner.
-func (s *Server) readOfferPage(ctx context.Context, tx *sql.Tx, id, after string, sel offerListSelection) ([]marketplaceOffer, error) {
+func (s *Server) readOfferPage(ctx context.Context, tx *sql.Tx, id, after string, sel publicListSelection) ([]marketplaceOffer, error) {
 	rows, err := tx.QueryContext(ctx, s.publicOffersSQL(), id, after, sel.limit+1, sel.search, searchArabicVariants, searchArabicReplacements, sel.city, sel.vertical)
 	if err != nil {
 		return nil, err
@@ -235,13 +184,13 @@ func (s *Server) readOfferPage(ctx context.Context, tx *sql.Tx, id, after string
 	return items, rows.Close()
 }
 
-func writeOfferPage(w http.ResponseWriter, sel offerListSelection, items []marketplaceOffer, rev int64) {
+func writeOfferPage(w http.ResponseWriter, sel publicListSelection, items []marketplaceOffer, rev int64) {
 	next := ""
 	if len(items) > sel.limit {
 		items = items[:sel.limit]
 		next = makeCursor(pageCursor{Kind: sel.kind, Scope: sel.scope, After: items[sel.limit-1].Offer.ID, Revision: rev})
 	}
-	if sel.marketplace {
+	if sel.kind == "marketplace-offers" {
 		jsonwire.WriteJSON(w, 200, page[marketplaceOffer]{Items: items, Revision: rev, NextCursor: next}, jsonwire.ErrorResponse)
 		return
 	}

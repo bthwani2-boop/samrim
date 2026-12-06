@@ -64,7 +64,7 @@ func TestPublicDirectorySearchAdmission(t *testing.T) {
 	for _, raw := range []string{"vertical_id=", "vertical_id=a&vertical_id=b", "vertical_id=../grocery", "vertical_id=%00", "vertical_id=FOOD", "vertical_id=" + strings.Repeat("x", 65)} {
 		w := httptest.NewRecorder()
 		r := httptest.NewRequest("GET", stores+"&"+raw, nil)
-		if _, ok := publicVertical(r); ok {
+		if _, ok := publicVertical(r.URL.Query()); ok {
 			t.Fatalf("unsafe vertical accepted: %q", raw)
 		}
 		(&Server{}).ServeHTTP(w, r)
@@ -88,7 +88,7 @@ func TestPublicSearchScopeAndCompatibility(t *testing.T) {
 	} {
 		for _, query := range []string{"\u0645\u062a\u062c\u0631", "\u062f\u0642\u064a\u0642", "%_", "' OR true --", strings.Repeat("\U0001f600", 76)} {
 			r := httptest.NewRequest("GET", tc.route+"q="+url.QueryEscape("  "+query+"  "), nil)
-			got, scope, ok := publicSearch(r, tc.scope)
+			got, scope, ok := publicSearch(r.URL.Query(), tc.scope)
 			if !ok || got != query {
 				t.Fatalf("%s search %q: %q %v", tc.kind, query, got, ok)
 			}
@@ -110,7 +110,7 @@ func TestPublicSearchScopeAndCompatibility(t *testing.T) {
 		}
 		legacy := makeCursor(pageCursor{Kind: tc.kind, Scope: tc.scope, After: "entry-a", Revision: 4})
 		for _, q := range []string{"", "q=", "q=+++"} {
-			got, scope, ok := publicSearch(httptest.NewRequest("GET", tc.route+q, nil), tc.scope)
+			got, scope, ok := publicSearch(httptest.NewRequest("GET", tc.route+q, nil).URL.Query(), tc.scope)
 			if !ok || got != "" || scope != tc.scope {
 				t.Fatal("blank query changed scope")
 			}
@@ -119,13 +119,13 @@ func TestPublicSearchScopeAndCompatibility(t *testing.T) {
 			}
 		}
 	}
-	text, _, ok := publicSearch(httptest.NewRequest("GET", "/v1/public/stores/store-a/offers?q="+url.QueryEscape(strings.Repeat("\U0001f600", 80)), nil), "store-a")
+	text, _, ok := publicSearch(httptest.NewRequest("GET", "/v1/public/stores/store-a/offers?q="+url.QueryEscape(strings.Repeat("\U0001f600", 80)), nil).URL.Query(), "store-a")
 	if !ok || text != strings.Repeat("\U0001f600", 80) {
 		t.Fatal("80-scalar boundary rejected")
 	}
 	for _, raw := range []string{"", "vertical_id=grocery"} {
 		r := httptest.NewRequest("GET", "/v1/public/stores?city_id=sanaa&"+raw, nil)
-		vertical, ok := publicVertical(r)
+		vertical, ok := publicVertical(r.URL.Query())
 		if !ok {
 			t.Fatal("valid vertical rejected")
 		}
@@ -445,5 +445,34 @@ func TestOwnerBackedOfferSearch(t *testing.T) {
 	readDiscoveryJSON(t, server, target+"&cursor="+cursor, 409, &denied)
 	if denied["error"] != "STALE_CURSOR" {
 		t.Fatalf("stale offer cursor: %v", denied)
+	}
+}
+
+func TestPublicListingSingleAdmission(t *testing.T) {
+	server := httptest.NewServer(&Server{})
+	defer server.Close()
+	for _, tc := range []struct {
+		path, code string
+		status     int
+	}{
+		{"/v1/public/cities?limit=%31", "OWNER_UNAVAILABLE", 503},
+		{"/v1/public/cities?cursor=bad&limit=0", "INVALID_CURSOR", 400},
+		{"/v1/public/verticals?city_id=sanaa&limit=1", "OWNER_UNAVAILABLE", 503},
+		{"/v1/public/verticals?city_id=sanaa&cursor=", "INVALID_REQUEST", 400},
+		{"/v1/public/stores?city_id=sanaa&q=", "OWNER_UNAVAILABLE", 503},
+		{"/v1/public/stores?city_id=sanaa&%63ity_id=aden", "INVALID_REQUEST", 400},
+		{"/v1/public/stores?city_id=sanaa&vertical_id=grocery&limit=2", "OWNER_UNAVAILABLE", 503},
+		{"/v1/public/offers?city_id=sanaa&q=a%26b", "OWNER_UNAVAILABLE", 503},
+		{"/v1/public/offers?city_id=sanaa&vertical_id=FOOD", "INVALID_VERTICAL", 400},
+		{"/v1/public/stores/store-a/offers?q=%ZZ", "INVALID_SEARCH", 400},
+		{"/v1/public/stores/store-a/offers?city_id=sanaa", "INVALID_REQUEST", 400},
+		{"/v1/public/stores/store-a/offers?limit=01", "INVALID_LIMIT", 400},
+		{"/v1/public/stores/store-a/offers?limit=1&%6cimit=2", "INVALID_REQUEST", 400},
+	} {
+		var failure map[string]string
+		readDiscoveryJSON(t, server, tc.path, tc.status, &failure)
+		if failure["error"] != tc.code {
+			t.Errorf("%s: %v want %s", tc.path, failure, tc.code)
+		}
 	}
 }

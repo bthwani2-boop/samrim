@@ -5,33 +5,17 @@ import (
 	"database/sql"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
 	"net/http"
-	"net/url"
 
 	"github.com/lib/pq"
 )
 
 func (s *Server) listCities(ctx context.Context, w http.ResponseWriter, r *http.Request) {
-	values, err := url.ParseQuery(r.URL.RawQuery)
-	if err != nil {
-		errorJSON(w, 400, "INVALID_REQUEST")
+	sel, code := readPublicListSelection(r.URL.RawQuery, publicCities, "")
+	if code != "" {
+		errorJSON(w, 400, code)
 		return
 	}
-	for key, entries := range values {
-		if (key != "limit" && key != "cursor") || len(entries) != 1 {
-			errorJSON(w, 400, "INVALID_REQUEST")
-			return
-		}
-	}
-	cursor, err := readPublicCursor(r, "cities", "active")
-	if err != nil {
-		cursorError(w, err)
-		return
-	}
-	limit, ok := limitParam(r)
-	if !ok {
-		errorJSON(w, 400, "INVALID_LIMIT")
-		return
-	}
+	cursor, limit := sel.cursor, sel.limit
 	tx, err := s.Owner.viewTx(ctx)
 	if err != nil {
 		errorJSON(w, 503, "OWNER_UNAVAILABLE")
@@ -43,7 +27,6 @@ func (s *Server) listCities(ctx context.Context, w http.ResponseWriter, r *http.
 		errorJSON(w, 503, "OWNER_UNAVAILABLE")
 		return
 	}
-	const scope = "active"
 	after, err := cursor.after(rev)
 	if err != nil {
 		cursorError(w, err)
@@ -61,7 +44,7 @@ func (s *Server) listCities(ctx context.Context, w http.ResponseWriter, r *http.
 	result := page[string]{Items: items, Revision: rev}
 	if len(items) > limit {
 		result.Items = items[:limit]
-		result.NextCursor = makeCursor(pageCursor{Kind: "cities", Scope: scope, After: items[limit-1], Revision: rev})
+		result.NextCursor = makeCursor(pageCursor{Kind: sel.kind, Scope: sel.scope, After: items[limit-1], Revision: rev})
 	}
 	jsonwire.WriteJSON(w, 200, result, jsonwire.ErrorResponse)
 }

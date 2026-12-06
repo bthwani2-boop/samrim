@@ -16,7 +16,11 @@ func resolveCursorForTest(raw, kind, scope string, revision int64) (string, erro
 	if raw != "" {
 		r.URL.RawQuery = "cursor=" + url.QueryEscape(raw)
 	}
-	cursor, err := readPublicCursor(r, kind, scope)
+	values, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		return "", err
+	}
+	cursor, err := readPublicCursor(values, kind, scope)
 	if err != nil {
 		return "", err
 	}
