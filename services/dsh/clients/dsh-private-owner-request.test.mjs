@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { DshPublicError } from "./client-core.ts";
-import { createBrowserDshAccess, privateOwnerRequest } from "./private-owner-request.ts";
+import { browserOwnerRequest, createBrowserDshAccess, privateOwnerRequest } from "./private-owner-request.ts";
 
 const origin = "http://127.0.0.1:3202";
 const bearer = Buffer.alloc(32, 7).toString("base64url");
@@ -372,4 +372,44 @@ test("catalog operations never inherit Store-registration failure semantics", as
   }
   reply = json({code:"INVALID_STORE_REGISTRATION"},400);
   await errorCode(() => privateOwnerRequest(origin,"/v1/stores",bearer,"POST",change),400,"INVALID_STORE_REGISTRATION");
+});
+
+test("operation identifiers are admitted before native or browser credential dispatch", async t => {
+  const dsh = "http://dsh.bthwani.localhost:3212";
+  const grant = Buffer.alloc(68, 7).toString("base64url");
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "location");
+  const location = { origin: "http://customer.bthwani.localhost:8081" };
+  Object.defineProperty(globalThis, "location", { configurable: true, value: location });
+  t.after(() => previous ? Object.defineProperty(globalThis, "location", previous) : Reflect.deleteProperty(globalThis, "location"));
+  const paths = [
+    ["customer", "/v1/carts/store-a/checkout-intents/"],
+    ["customer", "/v1/customers/me/multi-store-checkouts/"],
+    ["merchant", "/v1/store-registration-receipts/"],
+    ["merchant", "/v1/stores/store-a/catalog-imports/"],
+  ];
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (url, options) => { calls.push([url, options.method]); return json({ admitted: true }); });
+  for (const [role, prefix] of paths) {
+    location.origin = "http://" + role + ".bthwani.localhost:" + (role === "customer" ? "8081" : "8082");
+    for (const id of ["short", "x".repeat(129), "operation%0A", "operation%2F", "operation%61", "operation:invalid", "operation/foreign"]) {
+      const before = calls.length;
+      assert.throws(() => browserOwnerRequest(dsh, prefix + id, grant, "GET", undefined, undefined, 4096), { code: "DSH_ENDPOINT_UNSAFE" });
+      await errorCode(() => privateOwnerRequest(origin, prefix + id, bearer, "GET"), 0, "DSH_ENDPOINT_UNSAFE");
+      assert.equal(calls.length, before);
+    }
+    for (const id of ["A0._-xyz", "x".repeat(128)]) {
+      const before = calls.length;
+      assert.deepEqual(await browserOwnerRequest(dsh, prefix + id, grant, "GET", undefined, undefined, 4096), { admitted: true });
+      assert.deepEqual(await privateOwnerRequest(origin, prefix + id, bearer, "GET"), { admitted: true });
+      assert.equal(calls.length, before + 2);
+    }
+  }
+  location.origin = "http://customer.bthwani.localhost:8081";
+  const list = "/v1/carts/store-a/checkout-intents?after=";
+  for (const id of ["short", "operation%61", "operation+other", "operation&role=other", "operation%0A"]) {
+    const before = calls.length;
+    assert.throws(() => browserOwnerRequest(dsh, list + id, grant, "GET", undefined, undefined, 4096), { code: "DSH_ENDPOINT_UNSAFE" });
+    assert.equal(calls.length, before);
+  }
+  assert.deepEqual(await browserOwnerRequest(dsh, list + "A0._-xyz", grant, "GET", undefined, undefined, 4096), { admitted: true });
 });

@@ -1,6 +1,6 @@
 import type { BrowserIdentitySession } from "@bthwani/identity";
 /** DSH-owned Store registration; Identity grants an actor role, not a Store. */
-import { DshPublicError, isPublicId, trimOwnerWhitespace } from "./client-core.ts";
+import { DshPublicError, isDshOperationId, isPublicId, trimOwnerWhitespace } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { type MerchantOwnedStore, merchantOwnedStoreFrom, normalizeMerchantStoreName } from "./merchant-standing.ts";
 import { exactOwnerKeys, ownerList, ownerRecord } from "./owner-data.ts";
@@ -97,14 +97,10 @@ export function parseMerchantRegistrationResult(body: unknown): MerchantRegistra
   return { store, replay: value.replay };
 }
 
-export function validMerchantRegistrationOperationID(value: unknown): value is string {
-  return typeof value === "string" && /^[A-Za-z0-9._-]{8,128}$/u.test(value);
-}
-
 export function parseMerchantRegistrationReceipt(body: unknown, operationId: string): MerchantRegistrationReceipt {
   const value = ownerRecord(body);
   const store = value && merchantOwnedStoreFrom(value.store);
-  if (!validMerchantRegistrationOperationID(operationId) || !value ||
+  if (!isDshOperationId(operationId) || !value ||
     !exactOwnerKeys(value, ["operationId", "store"]) || value.operationId !== operationId || !store) {
     throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
   }
@@ -118,7 +114,7 @@ function registrationSnapshot(input: unknown): MerchantStoreRegistration | null 
   const v = ownerRecord(input);
   const name = normalizeMerchantStoreName(v?.name);
   if (!v || !exactOwnerKeys(v, requestKeys) || name === null ||
-      !validMerchantRegistrationOperationID(v.operationId) ||
+      !isDshOperationId(v.operationId) ||
       !isPublicId(v.cityId) || !isPublicId(v.verticalId) ||
       !relation(v.relation) || !coordinate(v.latitude, 90) || !coordinate(v.longitude, 180) ||
       !positiveVersion(v.policyVersion) || !termsVersion(v.termsVersion) || v.acceptedTerms !== true) {
@@ -176,7 +172,7 @@ export async function registerMerchantStore(origin: string, bearer: string, inpu
     bearer, "POST", command, signal, [200, 201], receiptLimit), command);
 }
 function receiptPath(operationId: string) {
-  if (!validMerchantRegistrationOperationID(operationId)) throw new DshPublicError(400, "INVALID_STORE_REGISTRATION");
+  if (!isDshOperationId(operationId)) throw new DshPublicError(400, "INVALID_STORE_REGISTRATION");
   return dshOperations.getMerchantStoreRegistrationReceipt.path.replace("{operationID}", encodeURIComponent(operationId));
 }
 export async function readMerchantRegistrationReceipt(origin: string, bearer: string, operationId: string, signal?: AbortSignal): Promise<MerchantRegistrationReceipt> {

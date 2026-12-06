@@ -1,5 +1,5 @@
 import { isIdentityActorId, isIdentityCredential } from "@bthwani/identity";
-import { DshPublicError, isDateTime, isPublicId, trimOwnerWhitespace } from "./client-core.ts";
+import { DshPublicError, isDateTime, isDshOperationId, isPublicId, trimOwnerWhitespace } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
 
@@ -28,7 +28,6 @@ export type OperatorStoreRegistrationResult = {
   replay: boolean;
 };
 
-const operationId = /^[A-Za-z0-9._-]{8,128}$/;
 const termsVersionRule = /^[a-z0-9._-]{3,80}$/;
 const basePolicyKeys = ["cityId", "relation", "version", "enabled"];
 const fullPolicyKeys = ["termsVersion", "termsText", "changedByActor", "updatedAt"];
@@ -98,7 +97,7 @@ export function isOperatorStoreRegistrationPolicy(
 
 function commandSnapshot(value: unknown): Readonly<OperatorStoreRegistrationChange> | null {
   const c = dataRecord(value, changeKeys);
-  if (!c || typeof c.operationId !== "string" || !operationId.test(c.operationId) ||
+  if (!c || !isDshOperationId(c.operationId) ||
     !version(c.expectedVersion) || c.expectedVersion >= Number.MAX_SAFE_INTEGER ||
     typeof c.enabled !== "boolean" || (c.enabled && c.expectedVersion === Number.MAX_SAFE_INTEGER - 1) || typeof c.termsVersion !== "string" || !termsVersionRule.test(c.termsVersion) ||
     !validTerms(c.termsText) || !validReason(c.reason)) return null;

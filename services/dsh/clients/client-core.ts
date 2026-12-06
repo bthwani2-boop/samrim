@@ -157,6 +157,11 @@ export function isPublicId(value: unknown): value is string {
   return typeof value === "string" && publicIdPattern.test(value);
 }
 
+/** DSH command and import identity syntax; no authority is conveyed by an ID. */
+export function isDshOperationId(value: unknown): value is string {
+  return typeof value === "string" && value.length >= 8 && value.length <= 128 && !/[^A-Za-z0-9._-]/.test(value);
+}
+
 /** Validate the DSH advisory tariff envelope without recalculating the owner tariff.
  * Each metre contributes 1..100000000 YER per kilometre; the owner rounds
  * the cumulative fee up once. The zero-distance fee is exactly zero.

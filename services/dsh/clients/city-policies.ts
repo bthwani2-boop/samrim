@@ -1,5 +1,5 @@
 import { type BrowserIdentitySession, isIdentityActorId } from "@bthwani/identity";
-import { DshPublicError, isAdvisoryDistanceFee, isDateTime, isPublicId, onlyKeys, trimOwnerWhitespace } from "./client-core.ts";
+import { DshPublicError, isAdvisoryDistanceFee, isDateTime, isDshOperationId, isPublicId, onlyKeys, trimOwnerWhitespace } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { type OperatorStoreRegistrationChange, prepareRegistrationPolicyRead, prepareRegistrationPolicyWrite, type StoreRegistrationRelation } from "./operator-store-registration-policy.ts";
 import { prepareRegistrationPolicyHistory } from "./operator-store-registration-policy-history.ts";
@@ -47,9 +47,6 @@ function captureArray(value: unknown, min: number, max: number): unknown[] | nul
 }
 function integer(value: unknown, min: number, max = Number.MAX_SAFE_INTEGER): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= min && value <= max;
-}
-function operationValid(value: unknown): value is string {
-  return typeof value === "string" && /^[A-Za-z0-9._-]{8,128}$/.test(value);
 }
 function reasonValid(value: unknown, controlsForbidden = false): value is string {
   if (typeof value !== "string" || /\p{Cs}/u.test(value) || [...value].length > 300) return false;
@@ -129,7 +126,7 @@ function storeSubmission(value: unknown): Readonly<CityStoreOperationalPolicyCha
   const input = captureFields(value, ["operationId", "expectedVersion", "maxPauseSeconds", "maxPreparationMinutes", "reason"]);
   if (!input) return null;
   const { operationId, expectedVersion, maxPauseSeconds, maxPreparationMinutes, reason } = input;
-  if (!operationValid(operationId) || !integer(expectedVersion, 0, Number.MAX_SAFE_INTEGER - 1) ||
+  if (!isDshOperationId(operationId) || !integer(expectedVersion, 0, Number.MAX_SAFE_INTEGER - 1) ||
       !integer(maxPauseSeconds, 0, 31536000) || !integer(maxPreparationMinutes, 0, 1440) || !reasonValid(reason)) return null;
   return Object.freeze({ operationId, expectedVersion, maxPauseSeconds, maxPreparationMinutes, reason });
 }
@@ -293,7 +290,7 @@ function deliverySubmission(value: unknown): CityDeliveryPolicyChange | null {
   if (!input) return null;
   const { operationId, expectedVersion, radiusMetres, reason } = input;
   const distanceBands = captureBands(input.distanceBands);
-  if (!operationValid(operationId) || !integer(expectedVersion, 0, Number.MAX_SAFE_INTEGER - 1) ||
+  if (!isDshOperationId(operationId) || !integer(expectedVersion, 0, Number.MAX_SAFE_INTEGER - 1) ||
     !integer(radiusMetres, 1, 2147483647) || !distanceBands || !reasonValid(reason)) return null;
   return { operationId, expectedVersion, radiusMetres, distanceBands, reason };
 }
@@ -382,7 +379,7 @@ function fulfillmentSubmission(value: unknown): CityFulfillmentPolicyChange | nu
   if (!input) return null;
   const { operationId, expectedVersion, reason } = input;
   const allowedModes = captureModes(input.allowedModes);
-  if (!operationValid(operationId) || !integer(expectedVersion, 0, Number.MAX_SAFE_INTEGER - 1) ||
+  if (!isDshOperationId(operationId) || !integer(expectedVersion, 0, Number.MAX_SAFE_INTEGER - 1) ||
     !allowedModes || !reasonValid(reason, true)) return null;
   return { operationId, expectedVersion, allowedModes, reason };
 }

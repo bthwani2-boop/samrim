@@ -1,5 +1,5 @@
 import { isIdentityActorId } from "@bthwani/identity";
-import { DshPublicError, isPublicId } from "./client-core.ts";
+import { DshPublicError, isDshOperationId, isPublicId } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { catalogPageItems, catalogText } from "./operator-catalog-admission.ts";
 import { exactOwnerKeys, ownerRecord } from "./owner-data.ts";
@@ -57,7 +57,7 @@ export function parseCatalogCategoryPage(value: unknown, actor: string, vertical
 export function prepareCatalogCategoryChange(id: string, value: unknown): CatalogCategoryChange | undefined {
   const v = ownerRecord(value);
   if (!isPublicId(id) || !v || !exactOwnerKeys(v, ["operationId", "expectedVersion", "parentId", "name", "active", "reason"]) ||
-      typeof v.operationId !== "string" || !/^[A-Za-z0-9._-]{8,128}$/u.test(v.operationId) ||
+      !isDshOperationId(v.operationId) ||
       typeof v.expectedVersion !== "number" || !Number.isSafeInteger(v.expectedVersion) ||
       v.expectedVersion < 0 || v.expectedVersion >= Number.MAX_SAFE_INTEGER ||
       (v.parentId !== null && (!isPublicId(v.parentId) || v.parentId === id)) ||

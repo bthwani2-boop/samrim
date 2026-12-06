@@ -1,4 +1,4 @@
-import { DshPublicError, isMerchantRegistrationRejection, type MerchantRegistrationOptions, type MerchantRegistrationReceipt, type MerchantRegistrationResult, type MerchantStoreRegistration, prepareMerchantStoreRegistration, readMerchantRegistrationOptions, readMerchantRegistrationReceipt, registerMerchantStore, validMerchantRegistrationOperationID } from "@bthwani/dsh";
+import { DshPublicError, isMerchantRegistrationRejection, type MerchantRegistrationOptions, type MerchantRegistrationReceipt, type MerchantRegistrationResult, type MerchantStoreRegistration, prepareMerchantStoreRegistration, readMerchantRegistrationOptions, readMerchantRegistrationReceipt, registerMerchantStore, isDshOperationId } from "@bthwani/dsh";
 import { Platform } from "react-native";
 import { withNativeMerchantSession } from "../access/admission-transport";
 import type { MerchantSession } from "../access/entry-access";
@@ -25,7 +25,7 @@ export async function createMerchantStore(actorId: string, input: MerchantStoreR
   }
 }
 export async function readMerchantStoreRegistrationReceipt(actorId: string, operationId: string, signal: AbortSignal, session?: MerchantSession): Promise<MerchantRegistrationReceipt> {
-  if (!actorId || !validMerchantRegistrationOperationID(operationId)) throw new DshPublicError(400, "INVALID_STORE_REGISTRATION");
+  if (!actorId || !isDshOperationId(operationId)) throw new DshPublicError(400, "INVALID_STORE_REGISTRATION");
   if (signal.aborted) throw new DshPublicError(0, "OWNER_RESPONSE_STALE");
   if (Platform.OS !== "web") return withNativeMerchantSession(signal, (bearer, origin) =>
     readMerchantRegistrationReceipt(origin, bearer, operationId, signal), actorId);

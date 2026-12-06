@@ -1,5 +1,5 @@
 import type { BrowserIdentitySession } from "@bthwani/identity";
-import { DshPublicError, isPublicId } from "./client-core.ts";
+import { DshPublicError, isDshOperationId, isPublicId } from "./client-core.ts";
 import { type CustomerAddressChange, customerAddressPageMaxBytes, isCustomerAddressId, normalizeCustomerAddressChange, parseCustomerAddress, parseCustomerAddressPage, parseCustomerAddressResult, parseDeliveryServiceability } from "./customer-addresses.ts";
 import { type CustomerCartChange, DshCartError, parseCustomerCart, parseCustomerCartMerchandiseEstimate, parseCustomerCartResult, prepareCustomerCartChange } from "./customer-cart.ts";
 import { customerCartDirectoryMaxBytes, parseCustomerCartDirectory } from "./customer-cart-directory.ts";
@@ -9,7 +9,6 @@ import { dshOperations } from "./generated/dsh-operations.ts";
 import { createBrowserDshAccess } from "./private-owner-request.ts";
 
 const invalid = () => new DshPublicError(400, "INVALID_REQUEST");
-const operationId = (value: unknown): value is string => typeof value === "string" && value.length >= 8 && value.length <= 128 && !/[^A-Za-z0-9._-]/.test(value);
 
 /** The owner remains responsible for pricing, eligibility, persistence and
  * idempotency. The browser never carries the native credential. */
@@ -88,34 +87,34 @@ export function createBrowserCustomerCommerce(identityOrigin: string, origin: st
         raw => parseCustomerCheckoutReview(raw, store, actorId, command), customerCheckoutReviewMaxBytes);
     },
     listIntents(signal: AbortSignal, store: string, after?: string) {
-      if (!isPublicId(store) || (after !== undefined && !operationId(after))) throw invalid();
+      if (!isPublicId(store) || (after !== undefined && !isDshOperationId(after))) throw invalid();
       const id = "listCurrentCustomerCheckoutIntents";
       const path = dshOperations[id].path.replace("{storeID}", store) + (after === undefined ? "" : "?after=" + encodeURIComponent(after));
       return execute(signal, id, path, undefined,
         raw => parseCustomerCheckoutIntentPage(raw, actorId, store, after), customerCheckoutIntentPageMaxBytes);
     },
     readIntent(signal: AbortSignal, store: string, operation: string) {
-      if (!isPublicId(store) || !operationId(operation)) throw invalid();
+      if (!isPublicId(store) || !isDshOperationId(operation)) throw invalid();
       const id = "readCurrentCustomerCheckoutIntent";
       const path = dshOperations[id].path.replace("{storeID}", store).replace("{operationID}", operation);
       return execute(signal, id, path, undefined, raw => parseCustomerCheckoutIntentReceipt(raw, actorId, store, operation), 4096);
     },
     recordIntent(signal: AbortSignal, store: string, operation: string, input: CustomerCheckoutReviewInput, dispatch?: () => void) {
       const command = captureCustomerCheckoutReviewInput(input);
-      if (!isPublicId(store) || !operationId(operation) || !command) throw invalid();
+      if (!isPublicId(store) || !isDshOperationId(operation) || !command) throw invalid();
       const id = "recordCurrentCustomerCheckoutIntent";
       const path = dshOperations[id].path.replace("{storeID}", store).replace("{operationID}", operation);
       return execute(signal, id, path, command, raw => parseCustomerCheckoutIntentReceipt(raw, actorId, store, operation, command), 4096, dispatch);
     },
     readComposition(signal: AbortSignal, operation: string) {
-      if (!operationId(operation)) throw invalid();
+      if (!isDshOperationId(operation)) throw invalid();
       const id = "readCurrentCustomerCheckoutComposition";
       return execute(signal, id, dshOperations[id].path.replace("{operationID}", operation), undefined,
         raw => parseCustomerCheckoutComposition(raw, actorId, operation), checkoutCompositionMaxBytes);
     },
     recordComposition(signal: AbortSignal, operation: string, selection: readonly CheckoutCompositionChild[], dispatch?: () => void) {
       const children = captureCheckoutCompositionChildren(selection);
-      if (!operationId(operation) || !children) throw invalid();
+      if (!isDshOperationId(operation) || !children) throw invalid();
       const id = "recordCurrentCustomerCheckoutComposition";
       return execute(signal, id, dshOperations[id].path.replace("{operationID}", operation), { children },
         raw => {

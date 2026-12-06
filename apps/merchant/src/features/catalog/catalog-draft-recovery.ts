@@ -1,4 +1,4 @@
-import { isPublicId } from "@bthwani/dsh";
+import { isDshOperationId, isPublicId } from "@bthwani/dsh";
 import { parseJSONDocument } from "@bthwani/http-json";
 
 export type DraftMode = "private" | "edit" | "shared";
@@ -33,7 +33,7 @@ export function parseDraftAttempt(raw: string | null, mode: DraftMode): DraftAtt
     ["operationId", "fingerprint", "expectedVersion"];
   if (Object.keys(value).length !== keys.length || !keys.every(key => Object.hasOwn(value, key)) ||
     typeof value.fingerprint !== "string" || !/^[a-f0-9]{64}$/.test(value.fingerprint) ||
-    typeof value.operationId !== "string" || !/^[A-Za-z0-9._-]{8,128}$/.test(value.operationId) ||
+    !isDshOperationId(value.operationId) ||
     (mode === "edit" ? typeof value.expectedVersion !== "number" || !Number.isSafeInteger(value.expectedVersion) ||
       value.expectedVersion < 1 || value.expectedVersion >= Number.MAX_SAFE_INTEGER : value.expectedVersion !== null) ||
     (mode === "shared" && !isPublicId(value.variantId))) throw new Error("Invalid draft recovery metadata");

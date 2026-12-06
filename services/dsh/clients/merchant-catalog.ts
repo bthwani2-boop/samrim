@@ -1,6 +1,6 @@
 import { type BrowserIdentitySession, isIdentityActorId } from "@bthwani/identity";
 /** Private DSH catalog projection. A Merchant role is not a Store grant. */
-import { DshPublicError, isPublicId } from "./client-core.ts";
+import { DshPublicError, isDshOperationId, isPublicId } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { catalogText } from "./operator-catalog-admission.ts";
 import { exactOwnerKeys, ownerList, ownerRecord } from "./owner-data.ts";
@@ -224,7 +224,6 @@ export type MerchantCatalogDraftResult = Readonly<{
   offer: MerchantCatalogOffer;
   replay: boolean;
 }>;
-const operation = /^[A-Za-z0-9._-]{8,128}$/;
 
 export function normalizeMerchantCatalogDraftName(name: string): string {
   // The DSH draft writer uses Go strings.TrimSpace, which uses Unicode White_Space.
@@ -235,7 +234,7 @@ function draftFields(value: Record<string, unknown>): MerchantCatalogDraftChange
   const { operationId, name, priceYer, stockUnits } = value;
   if (typeof name !== "string" || typeof operationId !== "string") return;
   const normalized = normalizeMerchantCatalogDraftName(name);
-  if (!operation.test(operationId) || normalized.length === 0 || [...normalized].length > 160 ||
+  if (!isDshOperationId(operationId) || normalized.length === 0 || [...normalized].length > 160 ||
     /[\p{Cc}\p{Cs}]/u.test(normalized) ||
     typeof priceYer !== "string" || !/^[1-9][0-9]{0,18}$/.test(priceYer) ||
     BigInt(priceYer) > 9223372036854775807n ||

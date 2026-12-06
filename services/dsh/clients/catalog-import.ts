@@ -1,5 +1,5 @@
 import { type BrowserIdentitySession, isIdentityActorId } from "@bthwani/identity";
-import { DshPublicError, isPublicId, utf8Within } from "./client-core.ts";
+import { DshPublicError, isDshOperationId, isPublicId, utf8Within } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { exactOwnerKeys, ownerList, ownerRecord } from "./owner-data.ts";
 import { createBrowserDshAccess, privateOwnerRequest } from "./private-owner-request.ts";
@@ -10,7 +10,6 @@ export type MerchantCatalogImportOutcome = Readonly<{ row: number; status: "ACCE
 export type MerchantCatalogImportResult = Readonly<{ actorId: string; storeId: string; runId: string; sourceSha256: string; total: number; processed: number; accepted: number; held: number; failed: number; offset: number; outcomes: MerchantCatalogImportOutcome[] }>;
 type ImportMethod = "GET" | "PUT" | "PATCH";
 
-const run = /^[A-Za-z0-9._-]{8,128}$/;
 const digest = /^[a-f0-9]{64}$/;
 const maxRows = 5000;
 const pageSize = 25;
@@ -94,7 +93,7 @@ function outcomeFrom(raw: unknown, expectedRow: number): MerchantCatalogImportOu
 
 function validImportScope(actorId: unknown, storeId: unknown, runId: unknown): boolean {
   return isIdentityActorId(actorId) && isPublicId(storeId) &&
-    typeof runId === "string" && run.test(runId);
+    isDshOperationId(runId);
 }
 
 export function parseMerchantCatalogImportResult(raw: unknown, actorId: string, storeId: string, runId: string): MerchantCatalogImportResult {

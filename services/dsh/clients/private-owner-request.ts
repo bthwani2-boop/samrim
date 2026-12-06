@@ -1,6 +1,6 @@
 import { type BrowserIdentitySession, createBrowserIdentitySession, createIdentityExpiryClock, IdentityClientError, identitySessionExpiryMilliseconds, isIdentityActorId, isIdentityCredential } from "@bthwani/identity";
 /** Shared authenticated DSH transport for fixed owner-authored routes. */
-import { browserDshOriginAdmitted, consumeOwnerResponse, DshPublicError, endpoint, fetchOwnerHeaders, isPublicId, readBoundedOwnerJSON } from "./client-core.ts";
+import { browserDshOriginAdmitted, consumeOwnerResponse, DshPublicError, endpoint, fetchOwnerHeaders, isDshOperationId, isPublicId, readBoundedOwnerJSON } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { ownerRecord } from "./owner-data.ts";
 
@@ -157,7 +157,8 @@ function admitPrivateOperation(url: URL, method: OwnerMethod): FailurePolicy {
     if (operation.method !== method) continue;
     const template = operation.path.split("/");
     if (template.length === segments.length && template.every((part, index) =>
-      part.startsWith("{") ? Boolean(segments[index]) : part === segments[index])) return policy;
+      part === "{operationID}" || part === "{runID}" ? isDshOperationId(segments[index]) :
+        part.startsWith("{") ? Boolean(segments[index]) : part === segments[index])) return policy;
   }
   throw new DshPublicError(0, "DSH_ENDPOINT_UNSAFE");
 }
@@ -273,6 +274,7 @@ export function browserOwnerRequest(origin: string, path: string, grant: string,
   }
   const url = new URL(path, origin);
   if (path !== url.pathname + url.search || url.origin !== origin || url.hash) throw new DshPublicError(0, "DSH_ENDPOINT_UNSAFE");
+  const operationTail = isDshOperationId(url.pathname.split("/").at(-1));
   const cart = /^http:\/\/customer\.bthwani\.localhost:/.test(here ?? "") && (
     (url.pathname === dshOperations.listCurrentCustomerCarts.path && method === "GET" && change === undefined &&
       (url.search === "" || /^\?after=[a-z0-9-]+$/.test(url.search))) ||
@@ -281,8 +283,8 @@ export function browserOwnerRequest(origin: string, path: string, grant: string,
     (/^\/v1\/carts\/[a-z0-9-]+\/merchandise-estimate$/.test(url.pathname) &&
       method === "GET" && change === undefined && /^\?expectedVersion=(?:0|[1-9][0-9]*)$/.test(url.search)) ||
     (/^\/v1\/carts\/[a-z0-9-]+\/checkout-intents$/.test(url.pathname) && method === "GET" && change === undefined &&
-      (url.search === "" || /^\?after=[A-Za-z0-9._-]{8,128}$/.test(url.search))) ||
-    (/^\/v1\/carts\/[a-z0-9-]+\/checkout-intents\/[A-Za-z0-9._-]{8,128}$/.test(url.pathname) && url.search === "" &&
+      (url.search === "" || (url.search.startsWith("?after=") && isDshOperationId(url.search.slice(7))))) ||
+    ((operationTail && /^\/v1\/carts\/[a-z0-9-]+\/checkout-intents\/[^/]+$/.test(url.pathname)) && url.search === "" &&
       ((method === "GET" && change === undefined) || (method === "POST" && change !== undefined)))
   );
   const customerCommerce = /^http:\/\/customer\.bthwani\.localhost:/.test(here ?? "") && (
@@ -290,7 +292,7 @@ export function browserOwnerRequest(origin: string, path: string, grant: string,
     (/^\/v1\/addresses\/addr-[a-f0-9]{32}$/.test(url.pathname) && url.search === "" && ((method === "GET" && change === undefined) || (method === "PUT" && change !== undefined))) ||
     (/^\/v1\/carts\/[a-z0-9-]+\/serviceability$/.test(url.pathname) && method === "GET" && change === undefined && /^\?addressId=addr-[a-f0-9]{32}$/.test(url.search)) ||
     (/^\/v1\/carts\/[a-z0-9-]+\/checkout-review$/.test(url.pathname) && method === "POST" && change !== undefined && url.search === "") ||
-    (/^\/v1\/customers\/me\/multi-store-checkouts\/[A-Za-z0-9._-]{8,128}$/.test(url.pathname) && url.search === "" && ((method === "GET" && change === undefined) || (method === "POST" && change !== undefined))) ||
+    ((operationTail && /^\/v1\/customers\/me\/multi-store-checkouts\/[^/]+$/.test(url.pathname)) && url.search === "" && ((method === "GET" && change === undefined) || (method === "POST" && change !== undefined))) ||
     (url.pathname === "/v1/customers/me/favorite-stores" && method === "GET" && change === undefined && (url.search === "" || /^\?after=[a-z0-9-]+$/.test(url.search))) ||
     (/^\/v1\/customers\/me\/favorite-stores\/[a-z0-9-]+$/.test(url.pathname) && url.search === "" && ((method === "GET" && change === undefined) || (method === "PUT" && change !== undefined)))
   );
@@ -299,7 +301,7 @@ export function browserOwnerRequest(origin: string, path: string, grant: string,
   const merchant = /^http:\/\/merchant\.bthwani\.localhost:/.test(here ?? "") && url.search === "" && (
     (method === "GET" && url.pathname === dshOperations.listCurrentMerchantStores.path && change === undefined) ||
     (method === "GET" && change === undefined && (url.pathname === dshOperations.getMerchantStoreRegistrationOptions.path ||
-      /^\/v1\/store-registration-receipts\/[A-Za-z0-9._-]{8,128}$/.test(url.pathname))) ||
+      (operationTail && /^\/v1\/store-registration-receipts\/[^/]+$/.test(url.pathname)))) ||
     (method === "POST" && url.pathname === dshOperations.registerMerchantStore.path && change !== undefined) ||
     (/^\/v1\/stores\/[a-z0-9-]+\/profile$/.test(url.pathname) &&
       ((method === "GET" && change === undefined) || (method === "PATCH" && change !== undefined)))
@@ -326,7 +328,7 @@ export function browserOwnerRequest(origin: string, path: string, grant: string,
       method === "GET" && change === undefined && catalogQuery(["limit","beforeVersion"])) ||
     (/^\/v1\/stores\/[a-z0-9-]+\/inventory-summary$/.test(url.pathname) &&
       method === "GET" && change === undefined && url.search === "") ||
-    (/^\/v1\/stores\/[a-z0-9-]+\/catalog-imports\/[A-Za-z0-9._-]{8,128}$/.test(url.pathname) &&
+    ((operationTail && /^\/v1\/stores\/[a-z0-9-]+\/catalog-imports\/[^/]+$/.test(url.pathname)) &&
       ((method === "GET" && change === undefined && catalogQuery(["offset"])) ||
        (url.search === "" && ((method === "PUT" && change !== undefined) || (method === "PATCH" && change === undefined)))))
   );

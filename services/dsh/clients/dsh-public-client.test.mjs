@@ -1008,3 +1008,14 @@ test("all public owner reads require the current no-store response contract", as
     });
   }
 });
+
+test("DSH operation identity has the exact owner ASCII and length domain", async () => {
+  const { isDshOperationId } = await import("./index.ts");
+  for (const id of ["A0._-xyz", "12345678", "x".repeat(128)]) assert.equal(isDshOperationId(id), true);
+  for (const id of [null, 12345678, "", "1234567", "x".repeat(129), "operation\n", "operation\r", "operation/", "operation\\", "operation\u0000", "operationش", "operation\uD800"]) assert.equal(isDshOperationId(id), false, JSON.stringify(id));
+  for (let code = 0; code < 256; code++) {
+    const ch = String.fromCharCode(code);
+    const wanted = (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || ".-_".includes(ch);
+    assert.equal(isDshOperationId("operatio" + ch), wanted, "character " + code);
+  }
+});

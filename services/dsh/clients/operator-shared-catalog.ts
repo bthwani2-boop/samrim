@@ -1,5 +1,5 @@
 import { isIdentityActorId } from "@bthwani/identity";
-import { DshPublicError, isPublicId } from "./client-core.ts";
+import { DshPublicError, isDshOperationId, isPublicId } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { catalogPageItems, catalogText } from "./operator-catalog-admission.ts";
 import { exactOwnerKeys, ownerRecord } from "./owner-data.ts";
@@ -40,7 +40,7 @@ export async function listOperatorSharedCatalogProducts(origin: string, actorId:
 export function prepareSharedCatalogDraftChange(verticalId: string, input: unknown): SharedCatalogDraftChange | undefined {
   const value = ownerRecord(input);
   if (!isPublicId(verticalId) || !value || !exactOwnerKeys(value, ["operationId", "name", "reason"]) ||
-    typeof value.operationId !== "string" || !/^[A-Za-z0-9._-]{8,128}$/u.test(value.operationId) ||
+    !isDshOperationId(value.operationId) ||
     !catalogText(value.name, 160) || !catalogText(value.reason, 500)) return;
   return { operationId: value.operationId, name: value.name, reason: value.reason };
 }

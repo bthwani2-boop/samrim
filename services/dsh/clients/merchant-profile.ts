@@ -1,5 +1,5 @@
 import { type BrowserIdentitySession, isIdentityActorId } from "@bthwani/identity";
-import { DshPublicError, isPublicId } from "./client-core.ts";
+import { DshPublicError, isDshOperationId, isPublicId } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { createBrowserDshAccess, privateOwnerRequest } from "./private-owner-request.ts";
 
@@ -63,7 +63,7 @@ function version(value: unknown): value is number {
 
 function profileCommand(value: unknown): Readonly<MerchantStoreProfileChange> | null {
   const c = dataRecord(value, commandKeys);
-  if (!c || typeof c.operationId !== "string" || !/^[A-Za-z0-9._-]{8,128}$/u.test(c.operationId) ||
+  if (!c || !isDshOperationId(c.operationId) ||
       !version(c.expectedVersion) || c.expectedVersion >= Number.MAX_SAFE_INTEGER ||
       !validText(c.name, 1, 120) || !validText(c.description, 0, 1000)) return null;
   return Object.freeze({

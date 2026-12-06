@@ -1,6 +1,6 @@
 import { isIdentityActorId, isIdentityCredential } from "@bthwani/identity";
 /** DSH owns Customer Cart drafts; neither the SDK nor UI can author price or Order truth. */
-import { DshPublicError, isIsolatedDshOrigin, isPublicId } from "./client-core.ts";
+import { DshPublicError, isDshOperationId, isIsolatedDshOrigin, isPublicId } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { exactOwnerKeys, ownerList, ownerRecord } from "./owner-data.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
@@ -64,7 +64,6 @@ export function isDefinitiveCustomerCartRejection(error: unknown): error is DshC
 }
 // Owner wire budget includes all twenty escaped offer identifiers.
 export const customerCartCommandMaxBytes = 16 * 1024;
-const operationRule = /^[A-Za-z0-9._-]{8,128}$/;
 const yerRule = /^(0|[1-9][0-9]{0,18})$/;
 const maxOwnerYER = 9223372036854775807n;
 const ownerError = () => new DshCartError(502, "OWNER_RESPONSE_INVALID");
@@ -148,7 +147,7 @@ export function prepareCustomerCartChange(value: unknown): CustomerCartChange {
   if (!exactOwnerKeys(command, ["operationId", "expectedVersion", "lines"])) return reject();
   const { operationId, expectedVersion } = command;
   const input = ownerList(command.lines, 20);
-  if (typeof operationId !== "string" || !operationRule.test(operationId) ||
+  if (!isDshOperationId(operationId) ||
     typeof expectedVersion !== "number" || !Number.isSafeInteger(expectedVersion) ||
     expectedVersion < 0 || expectedVersion >= Number.MAX_SAFE_INTEGER ||
     !input) return reject();

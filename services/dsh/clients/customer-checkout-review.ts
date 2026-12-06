@@ -1,5 +1,5 @@
 import { isIdentityActorId } from "@bthwani/identity";
-import { DshPublicError, isDateTime, isPublicId, ownerTimestampFitsStorage } from "./client-core.ts";
+import { DshPublicError, isDateTime, isDshOperationId, isPublicId, ownerTimestampFitsStorage } from "./client-core.ts";
 import { type DeliveryServiceability, type DistanceFeeEstimate, isCustomerAddressId, parseDeliveryServiceability, parseDistanceFeeEstimate } from "./customer-addresses.ts";
 import { type CustomerCartMerchandiseEstimate, parseCustomerCartMerchandiseEstimate } from "./customer-cart.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
@@ -186,10 +186,6 @@ export type CustomerCheckoutIntentReceipt = Readonly<{
   fulfillmentMode: CheckoutFulfillmentMode; status: "INTENT_RECORDED";
 }>;
 
-function intentOperation(value: unknown): value is string {
-  return typeof value === "string" && value.length >= 8 && value.length <= 128 && !/[^A-Za-z0-9._-]/.test(value);
-}
-
 function intentReceipt(raw: unknown, actorId: string, storeId: string, operationId: string): CustomerCheckoutIntentReceipt {
   const value = ownerRecord(raw);
   if (!value || !exactOwnerKeys(value, ["checkoutId", "operationId", "actorId", "storeId", "cartVersion",
@@ -206,7 +202,7 @@ function intentReceipt(raw: unknown, actorId: string, storeId: string, operation
 
 export function parseCustomerCheckoutIntentReceipt(raw: unknown, actorId: string, storeId: string, operationId: string,
   input?: CustomerCheckoutReviewInput): CustomerCheckoutIntentReceipt {
-  if (!isIdentityActorId(actorId) || !isPublicId(storeId) || !intentOperation(operationId)) invalid();
+  if (!isIdentityActorId(actorId) || !isPublicId(storeId) || !isDshOperationId(operationId)) invalid();
   const receipt = intentReceipt(raw, actorId, storeId, operationId);
   if (input !== undefined) {
     const submitted = submission(input);
@@ -219,7 +215,7 @@ export function parseCustomerCheckoutIntentReceipt(raw: unknown, actorId: string
 export async function recordCurrentCustomerCheckoutIntent(origin: string, bearer: string, actorId: string,
   storeId: string, operationId: string, input: CustomerCheckoutReviewInput, signal?: AbortSignal): Promise<CustomerCheckoutIntentReceipt> {
   const submitted = submission(input);
-  if (!isPublicId(storeId) || !isIdentityActorId(actorId) || !intentOperation(operationId) || !submitted) {
+  if (!isPublicId(storeId) || !isIdentityActorId(actorId) || !isDshOperationId(operationId) || !submitted) {
     throw new DshPublicError(400, "INVALID_REQUEST");
   }
   const operation = dshOperations.recordCurrentCustomerCheckoutIntent;
@@ -233,7 +229,7 @@ export async function recordCurrentCustomerCheckoutIntent(origin: string, bearer
 
 export async function readCurrentCustomerCheckoutIntent(origin: string, bearer: string, actorId: string,
   storeId: string, operationId: string, signal?: AbortSignal): Promise<CustomerCheckoutIntentReceipt> {
-  if (!isPublicId(storeId) || !isIdentityActorId(actorId) || !intentOperation(operationId)) {
+  if (!isPublicId(storeId) || !isIdentityActorId(actorId) || !isDshOperationId(operationId)) {
     throw new DshPublicError(400, "INVALID_REQUEST");
   }
   const operation = dshOperations.readCurrentCustomerCheckoutIntent;
@@ -251,7 +247,7 @@ export const customerCheckoutIntentPageMaxBytes = 64 * 1024;
 
 export function parseCustomerCheckoutIntentPage(raw: unknown, actorId: string, storeId: string, after = ""): CustomerCheckoutIntentPage {
   const page = ownerRecord(raw);
-  if (!page || !isIdentityActorId(actorId) || !isPublicId(storeId) || (after !== "" && !intentOperation(after))) invalid();
+  if (!page || !isIdentityActorId(actorId) || !isPublicId(storeId) || (after !== "" && !isDshOperationId(after))) invalid();
   const hasCursor = Object.hasOwn(page, "nextCursor");
   if (!exactOwnerKeys(page, hasCursor ? ["actorId", "storeId", "intents", "nextCursor"] : ["actorId", "storeId", "intents"]) ||
       page.actorId !== actorId || page.storeId !== storeId) invalid();
@@ -262,7 +258,7 @@ export function parseCustomerCheckoutIntentPage(raw: unknown, actorId: string, s
   const checkoutIds = new Set<string>();
   for (const row of rows) {
     const value = ownerRecord(row);
-    if (!value || !intentOperation(value.operationId) || value.operationId <= previous) invalid();
+    if (!value || !isDshOperationId(value.operationId) || value.operationId <= previous) invalid();
     const receipt = intentReceipt(value, actorId, storeId, value.operationId);
     if (checkoutIds.has(receipt.checkoutId)) invalid();
     checkoutIds.add(receipt.checkoutId);
@@ -276,7 +272,7 @@ export function parseCustomerCheckoutIntentPage(raw: unknown, actorId: string, s
 
 export async function listCurrentCustomerCheckoutIntents(origin: string, bearer: string, actorId: string,
   storeId: string, after?: string, signal?: AbortSignal): Promise<CustomerCheckoutIntentPage> {
-  if (!isPublicId(storeId) || !isIdentityActorId(actorId) || (after !== undefined && !intentOperation(after))) {
+  if (!isPublicId(storeId) || !isIdentityActorId(actorId) || (after !== undefined && !isDshOperationId(after))) {
     throw new DshPublicError(400, "INVALID_REQUEST");
   }
   const operation = dshOperations.listCurrentCustomerCheckoutIntents;
@@ -303,7 +299,7 @@ export function captureCheckoutCompositionChildren(raw: unknown): CheckoutCompos
   for (const row of list) {
     const child = ownerRecord(row);
     if (!child || !exactOwnerKeys(child, ["storeId", "operationId"]) ||
-        !isPublicId(child.storeId) || !intentOperation(child.operationId) ||
+        !isPublicId(child.storeId) || !isDshOperationId(child.operationId) ||
         stores.has(child.storeId) || operations.has(child.operationId)) return undefined;
     stores.add(child.storeId);
     operations.add(child.operationId);
@@ -314,7 +310,7 @@ export function captureCheckoutCompositionChildren(raw: unknown): CheckoutCompos
 
 export function parseCustomerCheckoutComposition(raw: unknown, actorId: string, operationId: string): CustomerCheckoutComposition {
   const value = ownerRecord(raw);
-  if (!value || !isIdentityActorId(actorId) || !intentOperation(operationId) ||
+  if (!value || !isIdentityActorId(actorId) || !isDshOperationId(operationId) ||
       !exactOwnerKeys(value, ["parentCheckoutId", "actorId", "operationId", "children", "status"]) ||
       value.actorId !== actorId || value.operationId !== operationId || value.status !== "COMPOSITION_RECORDED" ||
       typeof value.parentCheckoutId !== "string" || value.parentCheckoutId.length !== 47 ||
@@ -326,7 +322,7 @@ export function parseCustomerCheckoutComposition(raw: unknown, actorId: string, 
   let previous = "";
   for (const row of rows) {
     const child = ownerRecord(row);
-    if (!child || !isPublicId(child.storeId) || !intentOperation(child.operationId) ||
+    if (!child || !isPublicId(child.storeId) || !isDshOperationId(child.operationId) ||
         child.storeId <= previous || operations.has(child.operationId)) invalid();
     const receipt = intentReceipt(child, actorId, child.storeId, child.operationId);
     if (checkouts.has(receipt.checkoutId)) invalid();
@@ -341,7 +337,7 @@ export function parseCustomerCheckoutComposition(raw: unknown, actorId: string, 
 export async function recordCurrentCustomerCheckoutComposition(origin: string, bearer: string, actorId: string,
   operationId: string, selected: readonly CheckoutCompositionChild[], signal?: AbortSignal): Promise<CustomerCheckoutComposition> {
   const children = captureCheckoutCompositionChildren(selected);
-  if (!isIdentityActorId(actorId) || !intentOperation(operationId) || !children) throw new DshPublicError(400, "INVALID_REQUEST");
+  if (!isIdentityActorId(actorId) || !isDshOperationId(operationId) || !children) throw new DshPublicError(400, "INVALID_REQUEST");
   const operation = dshOperations.recordCurrentCustomerCheckoutComposition;
   const raw = await privateOwnerRequest(origin, operation.path.replace("{operationID}", operationId),
     bearer, operation.method, { children }, signal, [200], checkoutCompositionMaxBytes);
@@ -356,7 +352,7 @@ export async function recordCurrentCustomerCheckoutComposition(origin: string, b
 
 export async function readCurrentCustomerCheckoutComposition(origin: string, bearer: string, actorId: string,
   operationId: string, signal?: AbortSignal): Promise<CustomerCheckoutComposition> {
-  if (!isIdentityActorId(actorId) || !intentOperation(operationId)) throw new DshPublicError(400, "INVALID_REQUEST");
+  if (!isIdentityActorId(actorId) || !isDshOperationId(operationId)) throw new DshPublicError(400, "INVALID_REQUEST");
   const operation = dshOperations.readCurrentCustomerCheckoutComposition;
   const raw = await privateOwnerRequest(origin, operation.path.replace("{operationID}", operationId),
     bearer, operation.method, undefined, signal, [200], checkoutCompositionMaxBytes);

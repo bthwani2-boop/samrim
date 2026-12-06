@@ -1,6 +1,6 @@
 import { type BrowserIdentitySession, isIdentityActorId } from "@bthwani/identity";
 import { captainStandingVersionValid } from "./captain-standing.ts";
-import { DshPublicError } from "./client-core.ts";
+import { DshPublicError, isDshOperationId } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { exactOwnerKeys, ownerList, ownerRecord } from "./owner-data.ts";
 import { createBrowserDshAccess, privateOwnerRequest } from "./private-owner-request.ts";
@@ -105,7 +105,7 @@ export function operatorCaptainStandingChangeFrom(value: unknown): OperatorCapta
   if (!v || !exactOwnerKeys(v, ["status", "expectedVersion", "operationId", "reason"]) ||
       (v.status !== "APPROVED" && v.status !== "SUSPENDED" && v.status !== "REVOKED") ||
       !captainStandingChangeVersionValid(v.status, v.expectedVersion) ||
-      typeof v.operationId !== "string" || !/^[A-Za-z0-9._-]{8,128}$/.test(v.operationId) ||
+      !isDshOperationId(v.operationId) ||
       typeof v.reason !== "string" || v.reason.trim() !== v.reason ||
       Array.from(v.reason).length < 1 || Array.from(v.reason).length > 300) return undefined;
   return { status: v.status, expectedVersion: v.expectedVersion, operationId: v.operationId, reason: v.reason };
