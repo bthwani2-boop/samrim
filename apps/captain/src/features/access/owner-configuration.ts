@@ -1,4 +1,6 @@
-import { isolatedIdentityStorageOrigin } from "@bthwani/identity";
+import { dshDevelopmentBrowserOrigin } from "@bthwani/dsh";
+import { identityDevelopmentBrowserOrigin, isolatedIdentityStorageOrigin } from "@bthwani/identity";
+import { wltDevelopmentBrowserOrigin } from "@bthwani/wlt";
 
 type OwnerConfiguration = Readonly<{
   platform: string;
@@ -23,9 +25,9 @@ export function captainOwnerConfiguration(platform: string, development = false)
   if (platform === "web") {
     return Object.freeze({
       platform, development,
-      identityOrigin: process.env.EXPO_PUBLIC_BTHWANI_BROWSER_IDENTITY_ORIGIN ?? "http://identity.bthwani.localhost:3211",
-      dshOrigin: process.env.EXPO_PUBLIC_BTHWANI_BROWSER_DSH_ORIGIN ?? "http://dsh.bthwani.localhost:3212",
-      wltOrigin: process.env.EXPO_PUBLIC_BTHWANI_BROWSER_WLT_ORIGIN ?? "http://wlt.bthwani.localhost:3213",
+      identityOrigin: process.env.EXPO_PUBLIC_BTHWANI_BROWSER_IDENTITY_ORIGIN ?? identityDevelopmentBrowserOrigin,
+      dshOrigin: process.env.EXPO_PUBLIC_BTHWANI_BROWSER_DSH_ORIGIN ?? dshDevelopmentBrowserOrigin,
+      wltOrigin: process.env.EXPO_PUBLIC_BTHWANI_BROWSER_WLT_ORIGIN ?? wltDevelopmentBrowserOrigin,
     });
   }
   return Object.freeze({

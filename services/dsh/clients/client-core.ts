@@ -1,6 +1,9 @@
 import { decodeHTTPText, discardResponse, HttpBodyError, parseExplicitHttpOrigin, parseJSONDocument, readBoundedBody } from "@bthwani/http-json";
 import { isolatedIdentityStorageOrigin } from "@bthwani/identity";
 
+/** Default direct browser origin for isolated development; SDK admission remains independent. */
+export const dshDevelopmentBrowserOrigin = "http://dsh.bthwani.localhost:3212";
+
 /** Shared DSH SDK error, endpoint validation and bounded owner-response decoding. */
 export class DshPublicError extends Error {
   readonly status: number;

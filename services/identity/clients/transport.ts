@@ -2,6 +2,9 @@ import { decodeHTTPText, discardResponse, parseExplicitHttpOrigin, parseJSONDocu
 import { browserOwnerOperations, identityOperations } from "./generated/identity-operations.ts";
 import { type IdentityOperatorPermission, type IdentityRole, type IssuedRoleSession, identityOperatorPermissions, type VerifiedIdentitySession } from "./types.ts";
 
+/** Default direct browser origin for isolated development; SDK admission remains independent. */
+export const identityDevelopmentBrowserOrigin = "http://identity.bthwani.localhost:3211";
+
 export class IdentityClientError extends Error {
   readonly status: number;
   readonly code: string;

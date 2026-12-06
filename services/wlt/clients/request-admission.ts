@@ -5,6 +5,9 @@ import { WltReadError } from "./errors.ts";
 import { wltBrowserGrantRoles, wltOperations } from "./generated/wlt-operations.ts";
 import { decodeFundingHistoryCursor, fundingIdValid, isolatedWltAddress } from "./validation.ts";
 
+/** Default direct browser origin for isolated development; SDK admission remains independent. */
+export const wltDevelopmentBrowserOrigin = "http://wlt.bthwani.localhost:3213";
+
 export type FinancialOperation = Exclude<keyof typeof wltOperations, "getWltDevelopmentHealth">;
 type FinancialRole = BrowserIdentitySession["role"];
 type FinancialMethod = "GET" | "POST";

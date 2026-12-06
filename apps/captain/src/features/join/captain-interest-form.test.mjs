@@ -301,7 +301,8 @@ test("one Captain configuration keeps named browser destinations distinct from n
   const original = keys.map(key => [key, process.env[key]]);
   try {
     for (const key of keys) delete process.env[key];
-    assert.equal(captainOwnerConfiguration("web").dshOrigin, "http://dsh.bthwani.localhost:3212");
+    const defaultBrowser = captainOwnerConfiguration("web");
+    assert.deepEqual([defaultBrowser.identityOrigin, defaultBrowser.dshOrigin, defaultBrowser.wltOrigin], ["http://identity.bthwani.localhost:3211","http://dsh.bthwani.localhost:3212","http://wlt.bthwani.localhost:3213"]);
     assert.equal(captainOwnerConfiguration("android", true).dshOrigin, "");
     process.env.EXPO_PUBLIC_BTHWANI_BROWSER_IDENTITY_ORIGIN = "http://identity.bthwani.localhost:4211";
     process.env.EXPO_PUBLIC_BTHWANI_BROWSER_DSH_ORIGIN = "http://dsh.bthwani.localhost:4212";

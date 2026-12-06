@@ -176,3 +176,18 @@ test("Merchant consumes the owner receipt parser without a local family syntax",
   assert.match(source,/\? parseBrowserIdentitySession\(value\)/);
   assert.doesNotMatch(source,/\[a-f0-9\]/);
 });
+
+test("Merchant defaults and explicit empty/alternate browser origins retain the native environment contract", () => {
+  const keys = ["EXPO_PUBLIC_BTHWANI_BROWSER_IDENTITY_ORIGIN", "EXPO_PUBLIC_BTHWANI_BROWSER_DSH_ORIGIN", "EXPO_PUBLIC_BTHWANI_BROWSER_WLT_ORIGIN"];
+  const original = keys.map(key => [key, process.env[key]]);
+  try {
+    for (const key of keys) delete process.env[key];
+    assert.deepEqual(Object.values(merchantBrowserOrigins()), ["http://identity.bthwani.localhost:3211","http://dsh.bthwani.localhost:3212","http://wlt.bthwani.localhost:3213"]);
+    process.env.EXPO_PUBLIC_BTHWANI_BROWSER_IDENTITY_ORIGIN = "";
+    process.env.EXPO_PUBLIC_BTHWANI_BROWSER_DSH_ORIGIN = "http://dsh.bthwani.localhost:4212";
+    process.env.EXPO_PUBLIC_BTHWANI_BROWSER_WLT_ORIGIN = "";
+    assert.deepEqual(Object.values(merchantBrowserOrigins()), ["", "http://dsh.bthwani.localhost:4212", ""]);
+  } finally {
+    for (const [key, value] of original) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
+  }
+});
