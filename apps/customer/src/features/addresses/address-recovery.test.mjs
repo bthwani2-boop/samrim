@@ -211,3 +211,21 @@ test("address recovery carries one family across original-ID readback and retry"
   assert.deepEqual(calls, [["write", family], ["read", family], ["write", family], ["read", family]]);
   assert.equal(f.storage.size, 0);
 });
+
+test("an address retry cannot dispatch after absence evidence expires during fingerprinting", async t => {
+  const start=Date.parse("2026-12-01T00:00:00Z");
+  t.mock.timers.enable({apis:["Date"],now:start});
+  let mono=0;
+  t.mock.method(performance,"now",()=>mono);
+  const f=fixture(), recover=createAddressRecovery(f.port,f.owner);
+  assert.equal((await recover(actor,command(),signal())).kind,"unknown");
+  const retained=new Map(f.storage);
+  let read=false;
+  f.owner.read=async()=>{read=true;return {kind:"missing",expiresAt:start+1000};};
+  const hash=f.port.digest;
+  f.port.digest=async value=>{if(read)mono=1001;return hash(value);};
+  f.setMode("ok");
+  assert.deepEqual(await recover(actor,command(),signal()),{kind:"unavailable"});
+  assert.equal(writes(f).length,1);
+  assert.deepEqual(f.storage,retained);
+});

@@ -126,3 +126,63 @@ test("native Customer cancellation never retires a held durable journal slot", a
     await assert.rejects(withNativeCustomerJournal(platform, key, live(), async () => assert.fail("unexpected action")), /MUTATION_RECOVERY_LOCK_UNAVAILABLE/);
   }
 });
+
+test("a later receipt cannot extend the earliest admitted evidence deadline", async t => {
+  const start = Date.parse("2026-12-01T00:00:00Z");
+  t.mock.timers.enable({apis:["Date"], now:start});
+  let mono = 0;
+  t.mock.method(performance,"now",()=>mono);
+  const result = await runMutationRecovery(live(), async ({admit}) => {
+    admit({kind:"not-found",expiresAt:start+1000});
+    mono = 100;
+    return {kind:"recorded",expiresAt:start+5000};
+  });
+  assert.deepEqual(result,{kind:"recorded",expiresAt:start+1000});
+});
+
+test("elapsed earlier evidence cannot authorize dispatch even after wall-clock rollback", async t => {
+  const start = Date.parse("2026-12-01T00:00:00Z");
+  t.mock.timers.enable({apis:["Date"], now:start});
+  let mono = 0, writes = 0;
+  t.mock.method(performance,"now",()=>mono);
+  const result = await runMutationRecovery(live(), async ({admit,dispatch}) => {
+    admit({kind:"not-found",expiresAt:start+1000});
+    mono = 1001;
+    t.mock.timers.setTime(start-10000);
+    dispatch();
+    writes++;
+    return {kind:"recorded",expiresAt:start+5000};
+  });
+  assert.deepEqual(result,{kind:"unavailable"});
+  assert.equal(writes,0);
+});
+
+test("the earliest admitted expiry retires a stalled dependency without releasing its journal lock", async t => {
+  const start = Date.parse("2026-12-01T00:00:00Z");
+  t.mock.timers.enable({apis:["Date","setTimeout"], now:start});
+  let mono = 0;
+  t.mock.method(performance,"now",()=>mono);
+  const f=fixture(), entered=Promise.withResolvers(), release=Promise.withResolvers();
+  const pending=runMutationRecovery(live(), ({signal,check,admit,dispatch})=>
+    withRecoveryJournal(f.port,"scope",signal,check,async j=>{
+      admit({kind:"not-found",expiresAt:start+1000});
+      entered.resolve();
+      await release.promise;
+      dispatch();
+      await j.replace("late");
+      return {kind:"recorded",expiresAt:start+5000};
+    }));
+  await entered.promise;
+  mono=1000;
+  t.mock.timers.tick(1000);
+  const result=await Promise.race([pending,new Promise(resolve=>setImmediate(()=>resolve("still waiting")))]);
+  let successor;
+  try {
+    assert.deepEqual(result,{kind:"unavailable"});
+    successor=journal(f.port,live(),async j=>j.original);
+    assert.equal(await Promise.race([successor,new Promise(resolve=>setImmediate(()=>resolve("locked")))]),"locked");
+  } finally {release.resolve();}
+  await pending;
+  assert.equal(await successor,null);
+  assert.deepEqual(f.writes,[]);
+});
