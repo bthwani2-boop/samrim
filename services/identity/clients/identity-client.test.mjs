@@ -3032,3 +3032,27 @@ test("Identity exchange retires a regressed clock without confirming a read or c
   }
   assert.equal(cancelled, 2);
 });
+
+test("acknowledged enrollment with an expired refresh receipt cannot publish or revoke the installed generation", async t => {
+  let wall = Date.now(), mono = 100;
+  t.mock.method(Date, "now", () => wall);
+  t.mock.method(performance, "now", () => mono);
+  const next = Buffer.alloc(32, 39).toString("base64url");
+  const current = { ...principal(), sessionExpiresAt: new Date(wall + 60_000).toISOString() };
+  const calls = [];
+  let acknowledged = 0;
+  await withFetch(async (url, options) => {
+    calls.push(options.method);
+    if (new URL(url).pathname === "/v1/sessions/current") return response(current);
+    if (options.method === "POST") return response({ refreshToken: next, refreshExpiresAt: new Date(wall + 500).toISOString() }, 201);
+    assert.fail("acknowledged generation was revoked");
+  }, () => rejectsAs(() => readPersistentIdentityRole(origin, bearer, null, "customer",
+    new AbortController().signal, async () => assert.fail("unexpected rotation"), async () => {
+      acknowledged++;
+      mono += 501;
+      wall -= 10000;
+      return true;
+    }), 0, "OWNER_RESPONSE_STALE"));
+  assert.equal(acknowledged, 1);
+  assert.deepEqual(calls, ["GET", "POST"]);
+});

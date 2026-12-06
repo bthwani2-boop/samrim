@@ -13,7 +13,7 @@ export { changeOriginalOperatorPermission, readEffectiveOperatorPermission, revi
 export { identityDevelopmentBrowserOrigin, isolatedNativeOwnerOrigin } from "./owner-endpoint.ts";
 export { IdentityClientError } from "./owner-response.ts";
 export type { PersistedIdentityCredentials, PersistentIdentityGrant, RotatedIdentitySession } from "./persistent-sessions.ts";
-export { establishPersistentIdentitySession, readPersistentIdentityRole, revokePersistentIdentitySession, rotatePersistentIdentitySession } from "./persistent-sessions.ts";
+export { establishPersistentIdentitySession, readPersistentIdentityRole, requireLivePersistentGrant, revokePersistentIdentitySession, rotatePersistentIdentitySession } from "./persistent-sessions.ts";
 export { isIdentityPhoneCode, issueCustomerPhoneChallenge, normalizeYemeniMobile, parseCustomerPhoneChallenge, verifyCustomerPhoneChallenge } from "./phone-challenge.ts";
 export { admitCurrentCustomerAsCaptain, admitCurrentCustomerAsMerchant, resumeCurrentCustomerCaptainSession, resumeCurrentCustomerMerchantSession, verifyMerchantAdmission } from "./role-admission.ts";
 export { confirmIdentityRevocation, isIdentityPermissionDenied, isIdentitySessionContextChanged, isIdentitySessionContextLost, isIdentitySessionDenied, readVerifiedIdentitySession, revokeVerifiedIdentitySession } from "./sessions.ts";

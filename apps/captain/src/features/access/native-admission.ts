@@ -1,7 +1,7 @@
 import type * as DshSdk from "@bthwani/dsh";
 import { type CaptainStanding, CaptainStandingError, captainStandingFrom } from "@bthwani/dsh";
 import type * as IdentitySdk from "@bthwani/identity";
-import { constrainIdentitySessionLifetime, createIdentityExpiryClock, createNativeCredentialStorage, createNativeIdentitySettlement, IdentityClientError, isIdentityActorId, isIdentitySessionDenied, type NativeCredentialSnapshot, parseNativeIdentityBinding, sameNativeCredentialSnapshot } from "@bthwani/identity";
+import { constrainIdentitySessionLifetime, createIdentityExpiryClock, createNativeCredentialStorage, createNativeIdentitySettlement, IdentityClientError, isIdentityActorId, isIdentitySessionDenied, type NativeCredentialSnapshot, parseNativeIdentityBinding, requireLivePersistentGrant, sameNativeCredentialSnapshot } from "@bthwani/identity";
 import { type CaptainAdmissionState, type CaptainFamily, type CaptainVerifiedResult, captainEligibilityDenied, captainStandingDenied } from "./admission-contract.ts";
 import { type CaptainSessionView, captureCaptainSession } from "./captain-session.ts";
 
@@ -205,8 +205,8 @@ export function createCaptainAdmission(binding: Binding) {
     }
   }
 
-  async function commitAdmission(bearer: string, refresh: string, receipt: IdentitySdk.VerifiedIdentitySession,
-    signal: AbortSignal): Promise<IdentitySdk.VerifiedIdentitySession> {
+  async function commitAdmission(bearer: string, grant: IdentitySdk.PersistentIdentityGrant, receipt: IdentitySdk.VerifiedIdentitySession,
+    signal: AbortSignal, acknowledge: () => void): Promise<IdentitySdk.VerifiedIdentitySession> {
     return storage.run(async () => {
       checkActive(signal);
       let expected = await installed();
@@ -222,7 +222,7 @@ export function createCaptainAdmission(binding: Binding) {
         expected = await credentials.change(expected, "marker", "in-flight");
         expected = await credentials.change(expected, "bearer", bearer);
         checkActive(signal);
-        expected = await credentials.change(expected, "refresh", refresh);
+        expected = await credentials.change(expected, "refresh", grant.refreshToken);
         expected = await credentials.change(expected, "binding", binding);
       } catch {
         // A received session and refresh are not disproved by local failure.
@@ -233,11 +233,14 @@ export function createCaptainAdmission(binding: Binding) {
       await settlement.requireCurrent();
       await readApprovedCaptainStanding(dshOrigin, bearer, "captain", receipt.actorId, signal);
       const confirmed = await settlement.confirm();
+      requireLivePersistentGrant(grant);
       try {
         expected = await credentials.release(expected);
       } catch {
         throw unknown();
       }
+      acknowledge();
+      requireLivePersistentGrant(grant);
       // The release acknowledgement is also asynchronous. A shorter
       // confirmed lifetime and the exact installed generation must survive it.
       await createNativeIdentitySettlement(confirmed.session, signal, expiryNow, requireInstalled, verify).requireCurrent();
@@ -292,9 +295,10 @@ export function createCaptainAdmission(binding: Binding) {
         actorId = captain.actorId;
         await readApprovedCaptainStanding(dshOrigin, captainBearer, "captain", captain.actorId, signal);
         checkActive(signal);
-        refresh = (await establishPersistentIdentitySession(identityOrigin, captainBearer, signal)).refreshToken;
-        const confirmed = await commitAdmission(captainBearer, refresh, captain, signal);
-        captainBearer = null;
+        const grant = await establishPersistentIdentitySession(identityOrigin, captainBearer, signal);
+        refresh = grant.refreshToken;
+        requireLivePersistentGrant(grant);
+        const confirmed = await commitAdmission(captainBearer, grant, captain, signal, () => { captainBearer = null; });
         return { state: "approved", session: confirmed };
       } catch (error) {
         if (captainBearer) await abandonCaptain(captainBearer, refresh, actorId);

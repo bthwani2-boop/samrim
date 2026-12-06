@@ -40,7 +40,7 @@ function fixture(options = {}) {
         if (options.resumeError) throw options.resumeError;
         return issued;
       },
-      async establishPersistentIdentitySession() { calls.push("enroll"); options.afterEnroll?.(); return { refreshToken: refresh }; },
+      async establishPersistentIdentitySession() { calls.push("enroll"); options.afterEnroll?.(); return { refreshToken: refresh, refreshExpiresAt: options.refreshExpiry ?? session.sessionExpiresAt }; },
       async revokeVerifiedIdentitySession(_origin, token, signal) {
         assert.ok(!signal.aborted);
         calls.push("revoke:" + token);
@@ -1041,4 +1041,33 @@ test("initial Captain handoff preserves the shorter issued lifetime even when bo
   assert.deepEqual(await h.verify(), { state: "approved", session: { ...session, sessionExpiresAt: issuedExpiry } });
   assert.equal(h.stored.get(pendingKey), undefined);
   assert.equal(h.count("enroll"), 1);
+});
+
+test("Captain initial handoff refuses a refresh grant expired before release", async t => {
+  let wall = Date.now(), mono = 100;
+  t.mock.method(Date, "now", () => wall);
+  t.mock.method(performance, "now", () => mono);
+  const h = fixture({
+    refreshExpiry: new Date(wall + 500).toISOString(),
+    afterStoragePut(name) { if (name === bindingKey) { mono += 501; wall -= 10000; } },
+  });
+  await assert.rejects(h.verify(), { code: "OPERATION_RESULT_UNKNOWN" });
+  assert.equal(h.count("revoke-refresh"), 1);
+  assert.equal(h.stored.size, 0);
+});
+
+test("Captain expired presentation after acknowledged release does not revoke the installed family", async t => {
+  const start = Date.now();
+  let wall = start;
+  t.mock.method(Date, "now", () => wall);
+  const h = fixture({
+    issuedExpiry: new Date(start + 500).toISOString(),
+    afterStorageRemove(name) { if (name === pendingKey) wall = start + 1000; },
+  });
+  await assert.rejects(h.verify());
+  assert.equal(h.count("revoke-refresh"), 0);
+  assert.equal(h.count("revoke:" + bearer), 0);
+  assert.equal(h.stored.get(pendingKey), undefined);
+  assert.equal(h.stored.get(accessKey), bearer);
+  assert.equal(h.stored.get(refreshKey), refresh);
 });

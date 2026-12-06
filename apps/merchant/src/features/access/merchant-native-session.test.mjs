@@ -32,7 +32,7 @@ async function fixture(t, activeActor = actor) {
   let live = access, family = refresh, customerLive = false, verified = session("merchant", activeActor);
   let familyActor = activeActor, familyRole = "merchant";
   let admission = "fresh", rotatedActor = actor, denyCommerce = false, revokeAfter = false, revokeFailure = false;
-  let sourceRole = "customer", admittedActor = actor, customerRevoke = 204, accessRevoke = 204, issuedMerchantSeconds;
+  let sourceRole = "customer", admittedActor = actor, customerRevoke = 204, accessRevoke = 204, issuedMerchantSeconds, grantSeconds = 3600;
   function json(res, status, value) {
     res.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" });
     res.end(JSON.stringify(value));
@@ -70,7 +70,7 @@ async function fixture(t, activeActor = actor) {
         live = access; verified = session("merchant", admittedActor); return json(res, 200, { accessToken: live, sessionExpiresAt: issuedMerchantSeconds === undefined ? verified.sessionExpiresAt : expiry(issuedMerchantSeconds) });
       case ids.establishPersistentIdentitySession.path:
         if (bearer !== live) return denied();
-        family = refresh; return json(res, 201, { refreshToken: family, refreshExpiresAt: expiry(3600) });
+        family = refresh; return json(res, 201, { refreshToken: family, refreshExpiresAt: expiry(grantSeconds) });
       case ids.rotatePersistentIdentitySession.path: {
         if (bearer !== family || !family) return denied();
         const expected = req.headers["x-session-context"];
@@ -93,7 +93,7 @@ async function fixture(t, activeActor = actor) {
     if (req.url === ops.listCurrentMerchantStores.path) return json(res, 200, { actorId: activeActor, stores: [] });
     return json(res, 404, { code: "NOT_FOUND" });
   });
-  return { origin, dsh, calls, commerce, onVerified: fn => { onVerified = fn; }, onCustomerRevoke: fn => { onCustomerRevoke = fn; }, issuedMerchantSeconds: value => { issuedMerchantSeconds = value; }, admission: v => { admission = v; },
+  return { origin, dsh, calls, commerce, grantSeconds: n => { grantSeconds = n; }, onVerified: fn => { onVerified = fn; }, onCustomerRevoke: fn => { onCustomerRevoke = fn; }, issuedMerchantSeconds: value => { issuedMerchantSeconds = value; }, admission: v => { admission = v; },
     sourceRole: v => { sourceRole = v; }, admittedActor: v => { admittedActor = v; }, customerRevoke: v => { customerRevoke = v; }, accessRevoke: v => { accessRevoke = v; },
     short: () => { verified = session("merchant", actor, 60); }, rotateActor: v => { rotatedActor = v; },
     denyCommerce: () => { denyCommerce = true; }, revokeAfter: () => { revokeAfter = true; },
@@ -855,4 +855,26 @@ test("expired Merchant presentation after acknowledged issuance preserves the in
   assert.equal(f.live(), access);
   assert.equal(f.family(), refresh);
   assert.deepEqual(f.calls.filter(c => c.method === "DELETE").map(c => c.bearer), [customer]);
+});
+
+test("Merchant initial handoff refuses a refresh grant expired during storage before release", async t => {
+  let wall = Date.now(), mono = 100;
+  t.mock.method(Date, "now", () => wall);
+  t.mock.method(performance, "now", () => mono);
+  const f = await fixture(t);
+  f.grantSeconds(1);
+  const saved = storage(), put = saved.put, remove = saved.remove;
+  let released = false;
+  saved.put = async (name, value) => {
+    await put(name, value);
+    if (name === key + ".refresh.v1") { mono += 1001; wall -= 10000; }
+  };
+  saved.remove = async name => {
+    if (name === key + ".pending.v1" && saved.values.get(key)) released = true;
+    await remove(name);
+  };
+  await assert.rejects(createMerchantNativeSession(saved, f.origin).verify(ticket, "123456", signal()), { code: "OPERATION_RESULT_UNKNOWN" });
+  assert.equal(released, false);
+  assert.equal(f.family(), null);
+  assert.equal(saved.values.size, 0);
 });

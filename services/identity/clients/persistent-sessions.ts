@@ -28,12 +28,21 @@ function receipt(value: unknown, keys: readonly string[]): Record<string, unknow
   return result;
 }
 
+/** Preserve the original refresh grant observation until durable handoff.
+ * Local expiry is not evidence of owner-side revocation. */
+export function requireLivePersistentGrant(grant: PersistentIdentityGrant): void {
+  let expiry: PropertyDescriptor | undefined;
+  try { expiry = Object.getOwnPropertyDescriptor(grant, "refreshExpiresAt"); } catch { /* invalid evidence */ }
+  if (!expiry || !Object.hasOwn(expiry, "value") ||
+      !validSessionExpiry(expiry.value, identitySessionClock(grant)())) throw unknownResult();
+}
+
 function grantFrom(value: unknown, admittedNow: () => number): PersistentIdentityGrant {
   const grant = receipt(value, ["refreshToken", "refreshExpiresAt"]);
-  if (!isIdentityCredential(grant.refreshToken) ||
-      !validSessionExpiry(grant.refreshExpiresAt, admittedNow())) throw unknownResult();
+  if (!isIdentityCredential(grant.refreshToken) || typeof grant.refreshExpiresAt !== "string") throw unknownResult();
   const admitted = Object.freeze({ refreshToken: grant.refreshToken, refreshExpiresAt: grant.refreshExpiresAt });
   identitySessionClock(admitted, admittedNow);
+  requireLivePersistentGrant(admitted);
   return admitted;
 }
 
@@ -128,18 +137,21 @@ async function acknowledgeGrant(
   previous: string, rotated: boolean, verify: () => Promise<VerifiedIdentitySession>,
   commit: CredentialHandoff, issued?: IssuedRoleSession, view?: AbortSignal,
 ): Promise<VerifiedIdentitySession> {
+  let admitted: VerifiedIdentitySession;
   try {
     const session = await verify();
     if (view?.aborted) throw staleView();
-    if (!validSessionExpiry(grant.refreshExpiresAt, identitySessionClock(grant)())) throw unknownResult();
+    requireLivePersistentGrant(grant);
     if (!validSessionExpiry(session.sessionExpiresAt, identitySessionClock(session)())) throw staleView();
-    const admitted = issued ? constrainIdentitySessionLifetime(session, issued, "OPERATION_RESULT_UNKNOWN") : session;
+    admitted = issued ? constrainIdentitySessionLifetime(session, issued, "OPERATION_RESULT_UNKNOWN") : session;
     if (!await commit(received, previous, rotated)) throw staleView();
-    return admitted;
   } catch (error) {
     await revokeFamily(origin, grant.refreshToken, undefined, true).catch(() => undefined);
     throw error;
   }
+  // An acknowledged generation stays installed even if local time elapsed.
+  try { requireLivePersistentGrant(grant); } catch { throw staleView(); }
+  return admitted;
 }
 
 async function enrollCurrent(

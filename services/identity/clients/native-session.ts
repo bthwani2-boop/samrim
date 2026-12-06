@@ -4,7 +4,7 @@ import { constrainIdentitySessionLifetime, createIdentityExpiryClock, identitySe
 import { isolatedIdentityStorageOrigin } from "./isolated-session-storage.ts";
 import { createNativeCredentialStorage, type NativeCredentialSnapshot, type NativeIdentityStore, sameNativeCredentialSnapshot } from "./native-credential-storage.ts";
 import { IdentityClientError } from "./owner-response.ts";
-import { establishPersistentIdentitySession, type readPersistentIdentityRole, revokePersistentIdentitySession } from "./persistent-sessions.ts";
+import { establishPersistentIdentitySession, type readPersistentIdentityRole, requireLivePersistentGrant, revokePersistentIdentitySession } from "./persistent-sessions.ts";
 import { issueCustomerPhoneChallenge, verifyCustomerPhoneChallenge } from "./phone-challenge.ts";
 import { verifyMerchantAdmission } from "./role-admission.ts";
 import { confirmIdentityRevocation, isIdentitySessionDenied, readVerifiedIdentitySession, revokeVerifiedIdentitySession } from "./sessions.ts";
@@ -190,6 +190,7 @@ export function createNativeIdentitySession(store: NativeIdentityStore, rawOrigi
         binding = { origin: owner(), actorId: verified.actorId };
         const grant = await establishPersistentIdentitySession(owner(), bearer, signal);
         refresh = grant.refreshToken;
+        requireLivePersistentGrant(grant);
         signal.throwIfAborted();
         expected = await credentials.change(expected, "binding", JSON.stringify(binding));
         expected = await credentials.change(expected, "bearer", bearer);
@@ -197,8 +198,10 @@ export function createNativeIdentitySession(store: NativeIdentityStore, rawOrigi
         signal.throwIfAborted();
         const expiry = identitySessionExpiryMilliseconds(verified.sessionExpiresAt);
         if (expiry === null || expiry <= Math.max(expiryNow(), identitySessionClock(verified)())) throw role === "merchant" ? unknown() : stale();
+        requireLivePersistentGrant(grant);
         expected = await credentials.release(expected);
         acknowledged = true;
+        requireLivePersistentGrant(grant);
         signal.throwIfAborted();
         if (expiry <= Math.max(expiryNow(), identitySessionClock(verified)())) throw role === "merchant" ? unknown() : stale();
         return verified;

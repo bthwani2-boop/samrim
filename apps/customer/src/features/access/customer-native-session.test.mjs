@@ -24,7 +24,7 @@ async function fixture(t) {
   let rotatedActor = actor;
   let revokeFailure = false;
   let enrollFailure = false;
-  let issuedRole = "customer";
+  let issuedRole = "customer", grantSeconds = 3600;
   let familyActor = actor, familyRole = "customer";
   const server = createServer(async (req, res) => {
     const chunks = [];
@@ -48,7 +48,7 @@ async function fixture(t) {
         if (enrollFailure) return json(503, { error: "OWNER_UNAVAILABLE" });
         if (key !== live) return denied();
         family = refresh; familyActor = verified.actorId; familyRole = verified.role;
-        return json(201, { refreshToken: family, refreshExpiresAt: expiry(3600) });
+        return json(201, { refreshToken: family, refreshExpiresAt: expiry(grantSeconds) });
       case ops.getVerifiedIdentitySession.path:
         if (req.method === "GET") return key === live ? json(200, verified) : denied();
         if (key !== live) return denied();
@@ -74,7 +74,7 @@ async function fixture(t) {
   await new Promise((resolve, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", resolve); });
   t.after(() => { server.closeAllConnections(); return new Promise(resolve => server.close(resolve)); });
   const origin = "http://127.0.0.1:" + server.address().port;
-  return { origin, calls, short: () => { verified = session(60); },
+  return { origin, calls, grantSeconds: n => { grantSeconds = n; }, short: () => { verified = session(60); },
     outage: value => { outage = value; }, actor: value => { rotatedActor = value; },
     wrongRole: () => { verified = session(600, actor, "merchant"); },
     foreignFamily: (id, role = "customer") => { familyActor = id; familyRole = role; },
@@ -696,4 +696,28 @@ test("expired Customer presentation after acknowledged issuance preserves the in
   assert.equal(f.current(), access);
   assert.equal(f.family(), refresh);
   assert.equal(f.calls.filter(c => c.method === "DELETE").length, 0);
+});
+
+test("Customer initial handoff refuses a refresh grant expired during storage before release", async t => {
+  const start = Date.now();
+  let wall = start, mono = 100;
+  t.mock.method(Date, "now", () => wall);
+  t.mock.method(performance, "now", () => mono);
+  const f = await fixture(t);
+  f.grantSeconds(1);
+  const local = storage(), put = local.store.put;
+  let released = false;
+  local.store.put = async (key, value) => {
+    await put(key, value);
+    if (key === refreshKey) { mono += 1001; wall -= 10000; }
+  };
+  const remove = local.store.remove;
+  local.store.remove = async key => {
+    if (key === pendingKey && local.values.get(accessKey)) released = true;
+    await remove(key);
+  };
+  await assert.rejects(createCustomerNativeSession(local.store, f.origin).verify(ticket, "123456", signal()), { code: "OPERATION_RESULT_UNKNOWN" });
+  assert.equal(released, false);
+  assert.equal(f.family(), null);
+  assert.equal(local.values.size, 0);
 });
