@@ -58,28 +58,46 @@ function fingerprintFields(port: EmployeeRegistrationRecoveryPort, fields: Emplo
   return recoveryDigest(port, JSON.stringify([fields.displayName, fields.department, fields.jobTitle, fields.startDate]));
 }
 
+async function reconcileGeneration(
+  port: EmployeeRegistrationRecoveryPort, key: string, observed: string | null,
+  next?: RegistrationAttempt, signal?: AbortSignal,
+): Promise<boolean> {
+  const current = await port.read(key);
+  signal?.throwIfAborted();
+  if (current !== observed) return false;
+  if (next !== undefined) {
+    const encoded = JSON.stringify(next);
+    parseRegistrationAttempt(encoded);
+    await port.write(key, encoded);
+    if (await port.read(key) !== encoded) throw new Error("Employee recovery persistence unverified");
+  }
+  signal?.throwIfAborted();
+  return true;
+}
+
 export async function claimEmployeeRegistration(
   port: EmployeeRegistrationRecoveryPort, recovery: EmployeeRegistrationRecovery,
   draft: EmployeeRegistrationDraft, signal?: AbortSignal,
 ): Promise<Claim> {
   signal?.throwIfAborted();
-  const canonical = normalizeEmployeeRegistrationDraft(draft);
+  const snapshot = { displayName: draft.displayName, department: draft.department, jobTitle: draft.jobTitle, startDate: draft.startDate };
+  const canonical = normalizeEmployeeRegistrationDraft(snapshot);
   const fingerprint = await fingerprintFields(port, canonical);
   return port.lock(recovery.key, async () => {
     signal?.throwIfAborted();
-    const current = parseRegistrationAttempt(await port.read(recovery.key));
+    const observed = await port.read(recovery.key);
+    const current = parseRegistrationAttempt(observed);
     signal?.throwIfAborted();
     if (!sameRegistrationGeneration(current, recovery.attempt)) return { status: "changed" };
 
     const pending = current && !current.settled ? current : null;
     let fields = canonical;
     if (pending && pending.fingerprint !== fingerprint) {
-      // Pre-existing attempts used ECMAScript trim. Reconstruct their exact
-      // original fields only when their immutable fingerprint proves a match.
-      // Never apply legacy normalization to a new operation.
+      // Historical attempts used ECMAScript trim. Match only the original
+      // input snapshot; never apply legacy normalization to a new operation.
       const legacy = {
-        displayName: draft.displayName.trim(), department: draft.department.trim(),
-        jobTitle: draft.jobTitle.trim(), startDate: draft.startDate.trim(),
+        displayName: snapshot.displayName.trim(), department: snapshot.department.trim(),
+        jobTitle: snapshot.jobTitle.trim(), startDate: snapshot.startDate.trim(),
       };
       if (pending.fingerprint !== await fingerprintFields(port, legacy)) return { status: "mismatch" };
       signal?.throwIfAborted();
@@ -88,12 +106,9 @@ export async function claimEmployeeRegistration(
     const attempt = pending ?? { fingerprint, operationId: port.randomUUID() };
     const input = { ...fields, operationId: attempt.operationId };
     if (!validEmployeeRegistration(input)) return { status: "invalid" };
-    if (!pending) {
-      const raw = JSON.stringify(attempt);
-      parseRegistrationAttempt(raw);
-      await port.write(recovery.key, raw);
-    }
-    signal?.throwIfAborted();
+    // A replay must preserve the original bytes. New claims require durable
+    // readback before any consumer is allowed to dispatch the command.
+    if (!await reconcileGeneration(port, recovery.key, observed, pending ? undefined : attempt, signal)) return { status: "changed" };
     return { status: "claimed", recovery: { key: recovery.key, attempt }, input, replay: pending !== null };
   });
 }
@@ -107,11 +122,12 @@ export async function settleEmployeeRegistration(
 
   const attempt: RegistrationAttempt = { ...recovery.attempt, settled: true };
   return port.lock(recovery.key, async () => {
-    const current = parseRegistrationAttempt(await port.read(recovery.key));
-    if (sameRegistrationGeneration(current, attempt)) return { key: recovery.key, attempt };
-    if (!sameRegistrationGeneration(current, recovery.attempt)) throw new Error("Employee recovery changed before settlement");
+    const observed = await port.read(recovery.key);
+    const current = parseRegistrationAttempt(observed);
+    const settled = sameRegistrationGeneration(current, attempt);
+    if (!settled && !sameRegistrationGeneration(current, recovery.attempt)) throw new Error("Employee recovery changed before settlement");
     // Retain the opaque last generation to prevent a stale tab from claiming anew.
-    await port.write(recovery.key, JSON.stringify(attempt));
+    if (!await reconcileGeneration(port, recovery.key, observed, settled ? undefined : attempt)) throw new Error("Employee recovery changed before settlement");
     return { key: recovery.key, attempt };
   });
 }

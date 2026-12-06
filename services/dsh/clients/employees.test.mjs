@@ -640,3 +640,87 @@ test("employee admission captures exact own data before validating or dispatchin
   assert.equal(evaluated,0);
   assert.equal(network.mock.callCount(),0);
 });
+
+test("employee recovery refuses unverified persistence and preserves the original generation", async () => {
+  const dsh = await import("./index.ts");
+  const { createHash } = await import("node:crypto");
+  let raw = null, mode = "drop", writes = 0;
+  const port = {
+    read: async () => raw,
+    write: async (_key, value) => {
+      writes++;
+      if (mode === "drop") return;
+      raw = value;
+      if (mode === "lost") throw new Error("lost acknowledgement");
+    },
+    lock: async (_key, action) => action(),
+    digest: async value => createHash("sha256").update(value).digest("hex"),
+    randomUUID: () => id(71),
+  };
+  const draft = { displayName: "Employee", department: "Ops", jobTitle: "Role", startDate: "2026-11-20" };
+  const initial = await dsh.openEmployeeRegistrationRecovery(port, "company", "actor-a");
+  await assert.rejects(dsh.claimEmployeeRegistration(port, initial, draft), /recovery/i);
+  assert.equal(raw, null);
+  mode = "lost";
+  await assert.rejects(dsh.claimEmployeeRegistration(port, initial, draft), /lost acknowledgement/);
+  const pending = raw;
+  mode = "drop";
+  const reopened = await dsh.openEmployeeRegistrationRecovery(port, "company", "actor-a");
+  const replay = await dsh.claimEmployeeRegistration(port, reopened, draft);
+  assert.equal(replay.status, "claimed");
+  assert.equal(replay.input.operationId, id(71));
+  assert.equal(writes, 2);
+  await assert.rejects(dsh.settleEmployeeRegistration(port, replay.recovery, "confirmed", true), /recovery/i);
+  assert.equal(raw, pending);
+  mode = "save";
+  const settled = await dsh.settleEmployeeRegistration(port, replay.recovery, "confirmed", true);
+  assert.equal(settled.attempt.settled, true);
+  assert.deepEqual(JSON.parse(raw), settled.attempt);
+});
+
+test("employee recovery rejects generation changes during claim and settlement", async () => {
+  const dsh = await import("./index.ts");
+  const { createHash } = await import("node:crypto");
+  let raw = null, replacement = null, reads = 0, drift = false, writes = 0;
+  const port = {
+    read: async () => { const value = raw; if (drift && ++reads === 1) raw = replacement; return value; },
+    write: async (_key, value) => { writes++; raw = value; },
+    lock: async (_key, action) => action(),
+    digest: async value => createHash("sha256").update(value).digest("hex"),
+    randomUUID: () => id(72),
+  };
+  const draft = { displayName: "Employee", department: "Ops", jobTitle: "Role", startDate: "2026-11-20" };
+  const initial = await dsh.openEmployeeRegistrationRecovery(port, "merchant", "actor-a");
+  replacement = JSON.stringify({ fingerprint: await port.digest("other"), operationId: id(73) });
+  drift = true;
+  assert.equal((await dsh.claimEmployeeRegistration(port, initial, draft)).status, "changed");
+  assert.equal(raw, replacement);
+  assert.equal(writes, 0);
+  drift = false; raw = null;
+  const claim = await dsh.claimEmployeeRegistration(port, initial, draft);
+  assert.equal(claim.status, "claimed");
+  drift = true; reads = 0;
+  await assert.rejects(dsh.settleEmployeeRegistration(port, claim.recovery, "confirmed", false), /changed/);
+  assert.equal(raw, replacement);
+  assert.equal(writes, 1);
+});
+
+test("employee recovery uses the original draft snapshot during legacy fingerprint matching", async () => {
+  const dsh = await import("./index.ts");
+  const { createHash } = await import("node:crypto");
+  const hash = value => createHash("sha256").update(value).digest("hex");
+  const draft = { displayName: "\uFEFFDifferent\uFEFF", department: "Ops", jobTitle: "Role", startDate: "2026-11-20" };
+  const legacy = { ...draft, displayName: "Employee" };
+  const raw = JSON.stringify({ fingerprint: hash(JSON.stringify(Object.values(legacy))), operationId: id(74) });
+  let mutate = false;
+  const port = {
+    read: async () => raw,
+    write: async () => assert.fail("legacy retry must not write"),
+    lock: async (_key, action) => action(),
+    digest: async value => { if (mutate) draft.displayName = "\uFEFFEmployee\uFEFF"; return hash(value); },
+    randomUUID: () => assert.fail("legacy retry must not allocate"),
+  };
+  const recovery = await dsh.openEmployeeRegistrationRecovery(port, "company", "actor-a");
+  mutate = true;
+  assert.equal((await dsh.claimEmployeeRegistration(port, recovery, draft)).status, "mismatch");
+});
