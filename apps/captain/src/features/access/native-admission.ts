@@ -2,7 +2,7 @@ import type * as DshSdk from "@bthwani/dsh";
 import { type CaptainStanding, CaptainStandingError, captainStandingFrom } from "@bthwani/dsh";
 import type * as IdentitySdk from "@bthwani/identity";
 import { createIdentityExpiryClock, createNativeCredentialStorage, createNativeIdentitySettlement, IdentityClientError, isIdentityActorId, isIdentitySessionDenied, type NativeCredentialSnapshot, parseNativeIdentityBinding, sameNativeCredentialSnapshot } from "@bthwani/identity";
-import { type CaptainAdmissionState, type CaptainVerifiedResult, captainStandingDenied } from "./admission-contract.ts";
+import { type CaptainAdmissionState, type CaptainFamily, type CaptainVerifiedResult, captainEligibilityDenied, captainStandingDenied } from "./admission-contract.ts";
 import { type CaptainSessionView, captureCaptainSession } from "./captain-session.ts";
 
 type Binding = Readonly<{
@@ -139,7 +139,8 @@ export function createCaptainAdmission(binding: Binding) {
       () => readVerifiedIdentitySession(identityOrigin, current.bearer, signal));
   }
 
-  async function readCaptainAdmission(signal: AbortSignal): Promise<CaptainAdmissionState> {
+  async function readCaptainAdmission(signal: AbortSignal, expected?: CaptainFamily): Promise<CaptainAdmissionState> {
+    if (expected !== undefined) throw contextChanged();
     if (!configured()) return guest(false, false, false);
     if (!dshOrigin) return entryGuest(false);
     const current = await currentCredential(signal);
@@ -171,7 +172,7 @@ export function createCaptainAdmission(binding: Binding) {
       await readApprovedCaptainStanding(dshOrigin, bearer, "customer", actorId, signal);
       return "APPROVED";
     } catch (error) {
-      if (!(error instanceof CaptainStandingError && error.code === "CAPTAIN_NOT_ELIGIBLE")) throw error;
+      if (!captainEligibilityDenied(error)) throw error;
     }
     try {
       return await requestCaptainApplication(dshOrigin, bearer, actorId, signal);
@@ -180,7 +181,7 @@ export function createCaptainAdmission(binding: Binding) {
       try {
         return await readCaptainApplication(dshOrigin, bearer, actorId, signal);
       } catch (readError) {
-        if (readError instanceof CaptainStandingError && readError.code === "CAPTAIN_NOT_ELIGIBLE") throw readError;
+        if (captainEligibilityDenied(readError)) throw readError;
         throw error;
       }
     }
@@ -276,8 +277,8 @@ export function createCaptainAdmission(binding: Binding) {
         if (captainBearer) await abandonCaptain(captainBearer, refresh, actorId);
         if (signal.aborted ||
           (error instanceof IdentityClientError && error.code === "OPERATION_RESULT_UNKNOWN") ||
-          (error instanceof CaptainStandingError &&
-            ["CAPTAIN_NOT_ELIGIBLE", "OPERATION_RESULT_UNKNOWN"].includes(error.code))) throw error;
+          captainEligibilityDenied(error) ||
+          (error instanceof CaptainStandingError && error.code === "OPERATION_RESULT_UNKNOWN")) throw error;
         throw new IdentityClientError(0, "PHONE_CHALLENGE_CONSUMED");
       } finally {
         await boundedCleanup(cleanup => revokeVerifiedIdentitySession(identityOrigin, customerIssued.accessToken, cleanup));
@@ -289,7 +290,8 @@ export function createCaptainAdmission(binding: Binding) {
 
   // The protected view may retire only a verified actor context. Entry
   // recovery is explicitly unbound and owns the installed credential state.
-  async function leaveCaptainAdmission(signal: AbortSignal, expectedActorId?: string): Promise<void> {
+  async function leaveCaptainAdmission(signal: AbortSignal, expectedActorId?: string, familyId?: string): Promise<void> {
+    if (familyId !== undefined) throw contextChanged();
     if (!configured()) throw unavailable();
     if (admissionBusy) throw signOutRequired();
     await storage.run(async () => {

@@ -25,7 +25,11 @@ export function captainFamily(session: VerifiedIdentitySession | null, familyId?
 
 // Only the definitive DSH refusal admits a logout-only Identity context.
 // Unavailable, ambiguous or malformed owner outcomes are not refusals.
+export function captainEligibilityDenied(error: unknown): boolean {
+  return error instanceof CaptainStandingError && error.status === 403 && error.code === "CAPTAIN_NOT_ELIGIBLE";
+}
+
 export function captainStandingDenied(error: unknown): boolean {
-  return error instanceof CaptainStandingError && error.status === 403 &&
-    ["CAPTAIN_NOT_ELIGIBLE", "FORBIDDEN"].includes(error.code);
+  return captainEligibilityDenied(error) ||
+    (error instanceof CaptainStandingError && error.status === 403 && error.code === "FORBIDDEN");
 }

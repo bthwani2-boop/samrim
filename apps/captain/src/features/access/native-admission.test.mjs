@@ -59,8 +59,8 @@ function fixture(options = {}) {
     },
     dsh: {
       async readApprovedCaptainStanding() { return options.standing?.() ?? { status: "APPROVED" }; },
-      async readCaptainApplication() { throw new Error("unexpected application read"); },
-      async requestCaptainApplication() { throw new Error("unexpected application mutation"); },
+      async readCaptainApplication() { calls.push("read-application"); if (options.readApplication) return options.readApplication(); throw new Error("unexpected application read"); },
+      async requestCaptainApplication() { calls.push("request-application"); if (options.requestApplication) return options.requestApplication(); throw new Error("unexpected application mutation"); },
     },
     secureStorage: {
       async get(key) { options.beforeStorageRead?.(key); return stored.get(key) ?? null; },
@@ -920,4 +920,44 @@ test("native DSH refusal cannot publish recovery for a replacement or unverified
   const h = fixture({ installed: true, actor: "foreign", standing() { throw new dsh.CaptainStandingError(403, "CAPTAIN_NOT_ELIGIBLE"); } });
   await assert.rejects(h.read(), { code: "OWNER_RESPONSE_STALE" });
   assert.equal(h.count("revoke-refresh"), 0);
+});
+
+test("native admission refuses a browser family before any storage read or revocation", async () => {
+  let reads = 0;
+  const h = fixture({ installed: true, beforeStorageRead() { reads++; } });
+  const familyId = "12345678-1234-4234-8234-123456789abc";
+  await assert.rejects(h.api.readCaptainAdmission(AbortSignal.timeout(1000), { actorId: session.actorId, familyId }), { code: "CAPTAIN_CONTEXT_CHANGED" });
+  await assert.rejects(h.api.leaveCaptainAdmission(AbortSignal.timeout(1000), session.actorId, familyId), { code: "CAPTAIN_CONTEXT_CHANGED" });
+  assert.equal(reads, 0);
+  assert.equal(h.count("revoke-refresh"), 0);
+  assert.equal(h.stored.get(accessKey), bearer);
+});
+
+test("only definitive DSH eligibility refusal admits a Captain application command", async () => {
+  for (const status of [400, 401, 502, 503]) {
+    const h = fixture({ standing() { throw new dsh.CaptainStandingError(status, "CAPTAIN_NOT_ELIGIBLE"); },
+      requestApplication: () => "PENDING" });
+    await assert.rejects(h.verify());
+    assert.equal(h.count("request-application"), 0);
+    assert.equal(h.count("admit"), 0);
+    assert.equal(h.stored.size, 0);
+  }
+  const h = fixture({ standing() { throw new dsh.CaptainStandingError(403, "CAPTAIN_NOT_ELIGIBLE"); },
+    requestApplication: () => "PENDING" });
+  assert.deepEqual(await h.verify(), { state: "pending" });
+  assert.equal(h.count("request-application"), 1);
+  assert.equal(h.count("admit"), 0);
+});
+
+test("unknown application outcome reconciles once and cannot turn malformed refusal into definitive rejection", async () => {
+  for (const status of [403, 502]) {
+    const h = fixture({ standing() { throw new dsh.CaptainStandingError(403, "CAPTAIN_NOT_ELIGIBLE"); },
+      requestApplication() { throw new dsh.CaptainStandingError(0, "OPERATION_RESULT_UNKNOWN"); },
+      readApplication() { throw new dsh.CaptainStandingError(status, "CAPTAIN_NOT_ELIGIBLE"); } });
+    await assert.rejects(h.verify(), { code: status === 403 ? "CAPTAIN_NOT_ELIGIBLE" : "OPERATION_RESULT_UNKNOWN" });
+    assert.equal(h.count("request-application"), 1);
+    assert.equal(h.count("read-application"), 1);
+    assert.equal(h.count("admit"), 0);
+    assert.equal(h.stored.size, 0);
+  }
 });
