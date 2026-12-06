@@ -40,7 +40,7 @@ function fixture(options = {}) {
         if (options.resumeError) throw options.resumeError;
         return issued;
       },
-      async establishPersistentIdentitySession() { calls.push("enroll"); return { refreshToken: refresh }; },
+      async establishPersistentIdentitySession() { calls.push("enroll"); options.afterEnroll?.(); return { refreshToken: refresh }; },
       async revokeVerifiedIdentitySession(_origin, token, signal) {
         assert.ok(!signal.aborted);
         calls.push("revoke:" + token);
@@ -979,4 +979,58 @@ test("missing DSH configuration does not promote stale Identity evidence to an a
   await assert.rejects(h.read(), { code: "OWNER_RESPONSE_STALE" });
   assert.equal(h.count("revoke-refresh"), 0);
   assert.equal(h.stored.get(accessKey), bearer);
+});
+
+test("initial Captain handoff refuses owner context replacement after persistent enrollment", async () => {
+  let enrolled = false;
+  const h = fixture({
+    afterEnroll() { enrolled = true; },
+    ownerSession: () => enrolled ? { ...session, actorId: "foreign" } : session,
+  });
+  await assert.rejects(h.verify(), { code: "PHONE_CHALLENGE_CONSUMED" });
+  assert.equal(h.count("enroll"), 1);
+  assert.equal(h.count("revoke-refresh"), 0);
+  assert.equal(h.count("revoke:" + bearer), 0);
+  assert.equal(h.stored.get(pendingKey), "in-flight");
+  assert.equal(h.stored.get(accessKey), bearer);
+  assert.equal(h.stored.get(refreshKey), refresh);
+  assert.equal((await h.read()).recoveryRequired, true);
+});
+
+test("initial Captain handoff cannot release persistent credentials after its original receipt expires", async t => {
+  let wall = Date.parse("2026-12-06T00:00:00Z");
+  t.mock.method(Date, "now", () => wall);
+  const original = { ...session, sessionExpiresAt: new Date(wall + 500).toISOString() };
+  const h = fixture({
+    ownerSession: () => original,
+    afterStoragePut(key) { if (key === bindingKey) wall += 1000; },
+  });
+  await assert.rejects(h.verify());
+  assert.equal(h.count("enroll"), 1);
+  assert.equal(h.count("revoke-refresh"), 1);
+  assert.equal(h.stored.size, 0);
+});
+
+test("initial Captain handoff rejects withdrawn DSH standing before releasing the issued generation", async () => {
+  let enrolled = false;
+  const h = fixture({
+    afterEnroll() { enrolled = true; },
+    standing() {
+      if (enrolled) throw new dsh.CaptainStandingError(403, "FORBIDDEN");
+      return { status: "APPROVED" };
+    },
+  });
+  await assert.rejects(h.verify(), { code: "PHONE_CHALLENGE_CONSUMED" });
+  assert.equal(h.count("enroll"), 1);
+  assert.equal(h.count("revoke-refresh"), 1);
+  assert.equal(h.stored.size, 0);
+});
+
+test("initial Captain handoff returns only the shorter confirmed Identity lifetime", async () => {
+  let enrolled = false;
+  const shorter = { ...session, sessionExpiresAt: new Date(Date.now() + 60000).toISOString() };
+  const h = fixture({ afterEnroll() { enrolled = true; }, ownerSession: () => enrolled ? shorter : session });
+  assert.deepEqual(await h.verify(), { state: "approved", session: shorter });
+  assert.equal(h.stored.get(pendingKey), undefined);
+  assert.equal(h.count("enroll"), 1);
 });

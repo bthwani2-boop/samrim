@@ -205,25 +205,43 @@ export function createCaptainAdmission(binding: Binding) {
     }
   }
 
-  async function commitAdmission(bearer: string, refresh: string, actorId: string, signal: AbortSignal): Promise<void> {
-    await storage.run(async () => {
+  async function commitAdmission(bearer: string, refresh: string, receipt: IdentitySdk.VerifiedIdentitySession,
+    signal: AbortSignal): Promise<IdentitySdk.VerifiedIdentitySession> {
+    return storage.run(async () => {
       checkActive(signal);
       let expected = await installed();
       if (expected.marker || expected.bearer || expected.refresh || expected.binding) throw signOutRequired();
-      const binding = bindingFor(actorId);
+      const binding = bindingFor(receipt.actorId);
+      const requireInstalled = async () => {
+        if (!sameInstalled(expected, await installed())) throw unknown();
+      };
+      const verify = () => readVerifiedIdentitySession(identityOrigin, bearer, signal);
+      const settlement = createNativeIdentitySettlement(receipt, signal, expiryNow, requireInstalled, verify);
+      await settlement.requireCurrent();
       try {
         expected = await credentials.change(expected, "marker", "in-flight");
         expected = await credentials.change(expected, "bearer", bearer);
         checkActive(signal);
         expected = await credentials.change(expected, "refresh", refresh);
         expected = await credentials.change(expected, "binding", binding);
-        checkActive(signal);
-        await credentials.release(expected);
       } catch {
-        // Identity already issued a session; storage failure is not a
-        // definitive rejection of that owner operation.
+        // A received session and refresh are not disproved by local failure.
         throw unknown();
       }
+      // Keep the issued generation quarantined until both original owners
+      // confirm the same actor and the initiating lifetime still permits use.
+      await settlement.requireCurrent();
+      await readApprovedCaptainStanding(dshOrigin, bearer, "captain", receipt.actorId, signal);
+      const confirmed = await settlement.confirm();
+      try {
+        expected = await credentials.release(expected);
+      } catch {
+        throw unknown();
+      }
+      // The release acknowledgement is also asynchronous. A shorter
+      // confirmed lifetime and the exact installed generation must survive it.
+      await createNativeIdentitySettlement(confirmed.session, signal, expiryNow, requireInstalled, verify).requireCurrent();
+      return confirmed.session;
     });
   }
 
@@ -275,9 +293,9 @@ export function createCaptainAdmission(binding: Binding) {
         await readApprovedCaptainStanding(dshOrigin, captainBearer, "captain", captain.actorId, signal);
         checkActive(signal);
         refresh = (await establishPersistentIdentitySession(identityOrigin, captainBearer, signal)).refreshToken;
-        await commitAdmission(captainBearer, refresh, captain.actorId, signal);
+        const confirmed = await commitAdmission(captainBearer, refresh, captain, signal);
         captainBearer = null;
-        return { state: "approved", session: captain };
+        return { state: "approved", session: confirmed };
       } catch (error) {
         if (captainBearer) await abandonCaptain(captainBearer, refresh, actorId);
         if (signal.aborted ||
