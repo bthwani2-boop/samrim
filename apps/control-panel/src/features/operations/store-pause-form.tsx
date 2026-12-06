@@ -1,6 +1,7 @@
 "use client";
 
 import { createBrowserStoreAvailability, dshDevelopmentBrowserOrigin, type StoreOperationalAvailability, type StoreOperationalChange, validStoreOperationalChange } from "@bthwani/dsh";
+import { createHttpDeadline } from "@bthwani/http-json";
 import type { BrowserIdentitySession } from "@bthwani/identity";
 import { identityDevelopmentBrowserOrigin } from "@bthwani/identity";
 import { Alert, Button, Form, Input, Space } from "antd";
@@ -65,13 +66,14 @@ export default function StorePauseForm({ snapshot, session }: Props) {
     }
     const controller = new AbortController();
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]);
-    const expires = performance.now() + 10000;
+    const deadline = createHttpDeadline(10000);
     request.current = controller;
-    const current = () => request.current === controller && !signal.aborted && performance.now() < expires;
+    const current = () => request.current === controller && !signal.aborted && deadline.remaining() > 0;
     setPending(command);
     setBusy(true);
     setNotice("");
     try {
+      if (!current()) throw new Error("OPERATION_RESULT_UNKNOWN");
       const owner = createBrowserStoreAvailability(identityDevelopmentBrowserOrigin, dshDevelopmentBrowserOrigin, session);
       await owner.save(snapshot.storeId, command, signal);
       if (!current()) throw new Error("OPERATION_RESULT_UNKNOWN");

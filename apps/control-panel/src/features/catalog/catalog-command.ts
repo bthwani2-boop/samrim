@@ -1,5 +1,5 @@
 import { type CatalogCategoryChange, type CatalogCategoryReceipt, type CatalogVerticalChange, type CatalogVerticalReceipt, createBrowserOperatorCatalog, DshPublicError, dshDevelopmentBrowserOrigin, isPublicId, prepareCatalogCategoryChange, prepareCatalogVerticalChange } from "@bthwani/dsh";
-import { captureJsonRecord } from "@bthwani/http-json";
+import { captureJsonRecord, createHttpDeadline } from "@bthwani/http-json";
 import { type BrowserIdentitySession, IdentityClientError, identityDevelopmentBrowserOrigin, isIdentityActorId } from "@bthwani/identity";
 import { useEffect, useRef, useState } from "react";
 import { createPendingCommandRecovery } from "../command-recovery/pending-command.ts";
@@ -43,9 +43,9 @@ function catalogCommands<C, R>(resource: CatalogResource, actor: string, key: st
   const recovery = createPendingCommandRecovery(key, attemptFrom);
 
   async function reconcile(input: Attempt<C>, signal: AbortSignal): Promise<Outcome<R>> {
-    const expiresAt = performance.now() + 10_000;
+    const deadline = createHttpDeadline(10_000);
     const lifetime = AbortSignal.any([signal, AbortSignal.timeout(10_000)]);
-    const current = () => !lifetime.aborted && performance.now() < expiresAt;
+    const current = () => !lifetime.aborted && deadline.remaining() > 0;
     try {
       const attempt = attemptFrom(input);
       if (!current()) return { status: "unknown" };

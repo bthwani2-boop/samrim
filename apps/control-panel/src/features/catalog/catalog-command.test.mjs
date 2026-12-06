@@ -184,3 +184,20 @@ test("both catalog resources retain a reused operation identity as unresolved, n
   }
   assert.equal(fetch.mock.callCount(), 2);
 });
+
+test("catalog command admission refuses a corrupt initial deadline without contacting Identity or DSH", async t => {
+  let invalidNext = false;
+  t.mock.method(performance, "now", () => {
+    if (invalidNext) { invalidNext = false; return -100; }
+    return 100;
+  });
+  const commands = categoryCommands(bound, vertical);
+  const saved = storage();
+  commands.retain(saved, attempt);
+  const fetch = mockDsh(t, bound, () => assert.fail("invalid deadline dispatched"));
+  invalidNext = true;
+  assert.deepEqual(await commands.reconcile(attempt, new AbortController().signal), { status: "unknown" });
+  assert.deepEqual(fetch.events, []);
+  assert.equal(fetch.mock.callCount(), 0);
+  assert.deepEqual(commands.read(saved), attempt);
+});

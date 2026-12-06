@@ -1,6 +1,7 @@
 "use client";
 
 import { type OperatorCaptainStanding as CaptainStanding, captainStandingChangeVersionValid, createBrowserCaptainReview, dshDevelopmentBrowserOrigin, type OperatorCaptainStandingChange } from "@bthwani/dsh";
+import { createHttpDeadline } from "@bthwani/http-json";
 import type { BrowserIdentitySession } from "@bthwani/identity";
 import { identityDevelopmentBrowserOrigin } from "@bthwani/identity";
 import { Alert, Button, Card, Input, Popconfirm, Select, Space, Spin, Typography } from "antd";
@@ -119,12 +120,13 @@ export default function CaptainStandingDetail({ actorId, session }: Readonly<{ a
     writeRequest.current = controller;
     const operationId = command.operationId;
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]);
-    const deadline = performance.now() + 10000;
+    const deadline = createHttpDeadline(10000);
     let confirmed = false;
     try {
+      if (signal.aborted || deadline.remaining() <= 0) throw Error("OPERATION_RESULT_UNKNOWN");
       const result = await submitCaptainStanding(actorId, session, command, signal);
       if (!mounted.current || writeRequest.current !== controller || controller.signal.aborted) return;
-      if (signal.aborted || performance.now() >= deadline) throw Error("OPERATION_RESULT_UNKNOWN");
+      if (signal.aborted || deadline.remaining() <= 0) throw Error("OPERATION_RESULT_UNKNOWN");
       if (result.status === "confirmed" || (!replay && result.status !== "unknown")) {
         recovery.clear(window.sessionStorage, command);
         setPending(null);

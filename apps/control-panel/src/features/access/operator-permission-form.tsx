@@ -1,4 +1,5 @@
 "use client";
+import { createHttpDeadline } from "@bthwani/http-json";
 import { type BrowserIdentitySession, canChangeOperatorPermissionRevision, IdentityClientError, type IdentityOperatorPermission, identityOperatorPermissions, normalizeOperatorPermissionReason, type OperatorPermissionRevision } from "@bthwani/identity";
 import { Alert, Button, Form, Input, Select } from "antd";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -74,11 +75,12 @@ export default function OperatorPermissionForm({ actorId, originalActorId, permi
     setPending(command);
     setBusy(true);
     setNotice("");
-    const expiresAt = performance.now() + 12000;
+    const deadline = createHttpDeadline(12000);
     const lifetime = AbortSignal.any([controller.signal, AbortSignal.timeout(12000)]);
     try {
       let outcome: "confirmed" | "invalid" | "denied" | "conflict" | "unknown" = "unknown";
       try {
+        if (lifetime.aborted || deadline.remaining() <= 0) throw new Error("OPERATION_RESULT_UNKNOWN");
         if (session.actorId !== originalActorId) throw new IdentityClientError(403, "FORBIDDEN");
         const { permission, ...input } = command;
         await operatorIdentity.changeOperatorPermission(lifetime, session, actorId, permission, input);
@@ -91,7 +93,7 @@ export default function OperatorPermissionForm({ actorId, originalActorId, permi
         }
       }
       if (controller.signal.aborted || request.current !== controller) return;
-      if (lifetime.aborted || performance.now() >= expiresAt) {
+      if (lifetime.aborted || deadline.remaining() <= 0) {
         setNotice(unconfirmed);
       } else if (outcome === "confirmed") {
         recovery.clear(window.sessionStorage, command);

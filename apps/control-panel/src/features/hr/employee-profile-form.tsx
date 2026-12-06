@@ -1,5 +1,6 @@
 "use client";
 import { createBrowserEmployees, DshPublicError, dshDevelopmentBrowserOrigin, type EmployeeProfileChange, type EmployeeRecord, normalizeEmployeeProfileChange } from "@bthwani/dsh";
+import { createHttpDeadline } from "@bthwani/http-json";
 import { type BrowserIdentitySession, identityDevelopmentBrowserOrigin, isIdentityPermissionDenied, isIdentitySessionContextLost } from "@bthwani/identity";
 import { type FormEvent, useLayoutEffect, useRef, useState } from "react";
 import { useOperatorSession } from "../session/operator-session-context";
@@ -58,10 +59,11 @@ export default function EmployeeProfileForm({ employee, session }: Readonly<{ em
     request.current = controller;
     setPending(true);
     const signal = AbortSignal.any([view.signal, controller.signal, AbortSignal.timeout(10000)]);
-    const deadline = performance.now() + 10000;
-    const current = () => !signal.aborted && performance.now() < deadline;
+    const deadline = createHttpDeadline(10000);
+    const current = () => !signal.aborted && deadline.remaining() > 0;
     let result: ProfileCorrectionOutcome = "unknown";
     try {
+      if (!current()) throw new Error("OPERATION_RESULT_UNKNOWN");
       await createBrowserEmployees(identityDevelopmentBrowserOrigin, dshDevelopmentBrowserOrigin, session, { kind: "company" })
         .correct(employee.id, command, signal);
       if (current()) result = "confirmed";
