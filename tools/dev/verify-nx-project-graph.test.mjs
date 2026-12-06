@@ -202,7 +202,8 @@ test("all Go owners expose native build and one verification target", () => {
 test("design verification follows all direct renderer and manifest consumers", () => {
   const consumers = [
     "apps/control-panel/app/layout.tsx",
-    "apps/control-panel/app/providers.tsx",
+    "apps/control-panel/src/providers/operator-appearance-provider.tsx",
+    "apps/control-panel/src/providers/operator-theme.ts",
     "packages/tamagui-config/src/index.ts",
     "packages/tamagui-config/src/appearance.tsx",
     "packages/tamagui-config/src/animations.ts",
@@ -214,7 +215,7 @@ test("design verification follows all direct renderer and manifest consumers", (
   for (const file of consumers) assert.ok(affected(file).includes(design), file);
   assert.ok(!affected("apps/merchant/app/products/quick-prices.tsx").includes(design));
   expectAffected([
-    ["apps/control-panel/app/providers.tsx", []],
+    ["apps/control-panel/src/providers/operator-appearance-provider.tsx", []],
     ["tools/dev/ts-resolver.mjs", [design]],
   ], "theme:check");
 });

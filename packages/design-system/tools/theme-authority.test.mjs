@@ -106,7 +106,7 @@ test("both browser projections expose the same semantic variables without render
 
 test("Operator and mobile renderers consume the one semantic authority", () => {
   const layout = read("apps/control-panel/app/layout.tsx");
-  const provider = read("apps/control-panel/app/providers.tsx");
+  const provider = read("apps/control-panel/src/providers/operator-appearance-provider.tsx");
   assert.match(layout, /import "@bthwani\/design-system\/theme\.css"/);
   assert.match(provider, /from "@bthwani\/design-system\/theme"/);
   assert.match(provider, /direction="rtl"/);
@@ -130,7 +130,7 @@ test("Operator and mobile renderers consume the one semantic authority", () => {
 });
 
 test("Operator delegates preference admission and resolution to the semantic owner", () => {
-  const provider = read("apps/control-panel/app/providers.tsx");
+  const provider = read("apps/control-panel/src/providers/operator-appearance-provider.tsx");
   assert.match(provider, /import\s*\{[^}]*\bisThemePreference\b[^}]*\}\s*from "@bthwani\/design-system\/theme"/s);
   assert.match(provider, /\bresolveThemeName\(pref,/);
   assert.doesNotMatch(provider, /\?\s*"light"\s*:\s*"system"|:\s*"light"\s*\}\)|as\s+AppearancePreference/);

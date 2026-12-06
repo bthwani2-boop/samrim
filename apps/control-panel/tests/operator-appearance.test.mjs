@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { parse } from "@babel/parser";
 import { themes } from "@bthwani/design-system/theme";
 import { theme } from "antd";
-import { operatorTheme } from "./operator-theme.ts";
+import { operatorTheme } from "../src/providers/operator-theme.ts";
 
 for (const [name, colors] of Object.entries(themes)) {
   test(name + " Ant projection preserves semantic surfaces, text, action and status", () => {
@@ -36,7 +36,7 @@ for (const [name, colors] of Object.entries(themes)) {
 }
 
 test("all authored Operator Alert consumers use Ant 6 title rather than deprecated message", () => {
-  const roots = ["./", "../src/"].map(path => fileURLToPath(new URL(path, import.meta.url)));
+  const roots = ["../app/", "../src/"].map(path => fileURLToPath(new URL(path, import.meta.url)));
   let alerts = 0;
   for (const file of roots.flatMap(root => readdirSync(root, { recursive: true, withFileTypes: true }))) {
     if (!file.isFile() || !file.name.endsWith(".tsx") || /(?:^|[\\/])(?:node_modules|\.next|coverage)(?:[\\/]|$)/.test(file.parentPath)) continue;
@@ -62,8 +62,8 @@ test("all authored Operator Alert consumers use Ant 6 title rather than deprecat
 });
 
 test("server HTML and initial Ant theme agree before preference restoration", () => {
-  const layout = readFileSync(new URL("./layout.tsx", import.meta.url), "utf8");
-  const provider = readFileSync(new URL("./providers.tsx", import.meta.url), "utf8");
+  const layout = readFileSync(new URL("../app/layout.tsx", import.meta.url), "utf8");
+  const provider = readFileSync(new URL("../src/providers/operator-appearance-provider.tsx", import.meta.url), "utf8");
   assert.match(layout, /<html lang="ar" dir="rtl" data-theme="light">/);
   assert.match(provider, /useState\(false\)/);
   assert.match(provider, /useLayoutEffect\(\(\) => \{\s*document\.documentElement\.dataset\.theme = themeName;/);

@@ -53,7 +53,7 @@ export function OperatorAppearanceControl() {
   );
 }
 
-export function Providers({ children, cspNonce, operatorActorId }: Readonly<{
+export function OperatorAppearanceProvider({ children, cspNonce, operatorActorId }: Readonly<{
   children: ReactNode;
   cspNonce: string;
   operatorActorId: string | null;

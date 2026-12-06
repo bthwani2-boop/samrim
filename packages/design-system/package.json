@@ -38,7 +38,8 @@
     "namedInputs": {
       "designAuthorityConsumers": [
         "{workspaceRoot}/apps/control-panel/app/layout.tsx",
-        "{workspaceRoot}/apps/control-panel/app/providers.tsx",
+        "{workspaceRoot}/apps/control-panel/src/providers/operator-appearance-provider.tsx",
+        "{workspaceRoot}/apps/control-panel/src/providers/operator-theme.ts",
         "{workspaceRoot}/packages/tamagui-config/src/index.ts",
         "{workspaceRoot}/packages/tamagui-config/src/appearance.tsx",
         "{workspaceRoot}/packages/tamagui-config/src/animations.ts",
