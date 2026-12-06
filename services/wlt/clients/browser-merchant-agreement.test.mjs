@@ -235,3 +235,43 @@ test("withdrawn command authority in the dispatch queue never reaches WLT", asyn
   assert.deepEqual(await owner.decide(storeId, command, signal(), () => true), receipt);
   assert.equal(writes, 1);
 });
+
+test("financial settlement never confirms after synchronous cancellation or expiry during its final admission", async t => {
+  const session = setup(t);
+  const originalNow = Date.now();
+  let wall = originalNow, clock = 0, writes = 0, grants = 0;
+  t.mock.method(Date, "now", () => wall);
+  t.mock.method(performance, "now", () => clock);
+  t.mock.method(globalThis, "fetch", async raw => {
+    const url = String(raw);
+    if (url === identity + "/v1/browser/sessions/current") {
+      return json({ enabled: true, renewalRequired: false, session: { actorId, role: "merchant", sessionExpiresAt: session.sessionExpiresAt }, familyId });
+    }
+    if (url === identity + "/v1/browser/sessions/owner-grant") {
+      grants++;
+      return json({ grant, expiresAt: new Date(originalNow + 15000).toISOString() });
+    }
+    assert.equal(url, wlt + path + "/decisions");
+    writes++;
+    return json(receipt);
+  });
+  const owner = createBrowserMerchantAgreement(identity, wlt, session);
+  for (const invalidate of [
+    controller => controller.abort(),
+    () => { clock = 12001; },
+    () => { wall = originalNow + 15001; },
+    () => { wall = Date.parse(session.sessionExpiresAt) + 1; },
+  ]) {
+    clock = 0;
+    wall = originalNow;
+    const controller = new AbortController();
+    let checks = 0;
+    await assert.rejects(owner.decide(storeId, command, controller.signal, () => {
+      if (++checks === 4) invalidate(controller);
+      return true;
+    }), { outcome: "UNCONFIRMED" });
+    assert.equal(checks, 4);
+  }
+  assert.equal(writes, 4);
+  assert.equal(grants, 4);
+});

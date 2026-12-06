@@ -75,9 +75,10 @@ type FinancialCommandBoundary = Readonly<{
   unconfirmed: () => Error;
 }>;
 
-/** A single browser financial exchange: bind the originating family, acquire
- * one exact operation grant, dispatch once, and settle only against current
- * Identity evidence. A denied owner response is not itself session loss. */
+/** A single browser financial exchange owns admission, dispatch and settlement.
+ * The caller's presentation callback is not authority and may synchronously
+ * invalidate the operation. Recheck the same lifetime after it returns.
+ * Never retry an already dispatched command or relabel unknown effects. */
 export function createBrowserFinancialAccess(identityOrigin: string, origin: string,
   session: BrowserIdentitySession, role: BrowserIdentitySession["role"]) {
   const { actorId, familyId, sessionExpiresAt } = session;
@@ -91,19 +92,26 @@ export function createBrowserFinancialAccess(identityOrigin: string, origin: str
     const deadline = new AbortController();
     const cutoff = performance.now() + readBudgetMs;
     const signal = AbortSignal.any([caller, deadline.signal]);
-    const check = () => {
+    const timer = setTimeout(() => deadline.abort(), readBudgetMs);
+
+    function current(grantExpiry?: number, observedExpiry?: number): number {
       if (performance.now() >= cutoff) deadline.abort();
       signal.throwIfAborted();
-    };
-    const timer = setTimeout(() => deadline.abort(), readBudgetMs);
-    function admit(grantExpiry?: number) {
-      check();
-      if (command && !command.admitted()) throw new WltReadError(403);
-      check();
-      if (expiry === null || expiry <= Date.now()) throw new IdentityClientError(401, "UNAUTHORIZED");
-      if (!identity.configured() || !browserWalletOriginAdmitted(origin, role)) throw new WltReadError(503);
-      if (grantExpiry !== undefined && grantExpiry <= Date.now()) throw new WltReadError(503);
+      const now = Date.now();
+      if (expiry === null || expiry <= now || (observedExpiry !== undefined && observedExpiry <= now)) {
+        throw new IdentityClientError(401, "UNAUTHORIZED");
+      }
+      if (!identity.configured() || !browserWalletOriginAdmitted(origin, role) ||
+          (grantExpiry !== undefined && grantExpiry <= now)) throw new WltReadError(503);
+      return observedExpiry === undefined ? expiry : Math.min(expiry, observedExpiry);
     }
+
+    function admit(grantExpiry?: number, observedExpiry?: number): number {
+      current(grantExpiry, observedExpiry);
+      if (command && !command.admitted()) throw new WltReadError(403);
+      return current(grantExpiry, observedExpiry);
+    }
+
     try {
       let authorization: Awaited<ReturnType<typeof identity.authorizeOwner>>;
       try {
@@ -114,14 +122,16 @@ export function createBrowserFinancialAccess(identityOrigin: string, origin: str
         if (command) throw command.notSent();
         throw error;
       }
+
       let dispatched = false;
       let result: { ok: true; value: T } | { ok: false; error: unknown };
       try {
-        result = { ok: true, value: await exchange(authorization.grant, signal, () => {
+        const value = await exchange(authorization.grant, signal, () => {
+          if (dispatched) throw new WltReadError(503);
           admit(authorization.expiresAt);
-          check();
           dispatched = true;
-        }) };
+        });
+        result = { ok: true, value };
       } catch (error) { result = { ok: false, error }; }
       if (!dispatched) {
         if (command) throw command.notSent();
@@ -131,17 +141,14 @@ export function createBrowserFinancialAccess(identityOrigin: string, origin: str
 
       let expiresAt: number;
       try {
-        check();
+        current(authorization.expiresAt);
         const state = await identity.observe(signal, family);
-        check();
+        current(authorization.expiresAt);
         if (!state.enabled) throw new IdentityClientError(503, "OWNER_UNAVAILABLE");
         if (!state.session || state.renewalRequired) throw new IdentityClientError(401, "UNAUTHORIZED");
         const observedExpiry = identitySessionExpiryMilliseconds(state.session.sessionExpiresAt);
-        if (observedExpiry === null || authorization.expiresAt <= Date.now()) throw new WltReadError(503);
-        if (expiry === null) throw new IdentityClientError(401, "UNAUTHORIZED");
-        expiresAt = Math.min(expiry, observedExpiry);
-        if (expiresAt <= Date.now()) throw new IdentityClientError(401, "UNAUTHORIZED");
-        if (command && !command.admitted()) throw new WltReadError(401);
+        if (observedExpiry === null) throw new WltReadError(503);
+        expiresAt = admit(authorization.expiresAt, observedExpiry);
       } catch (error) {
         if (command) throw command.unconfirmed();
         throw error;
@@ -154,7 +161,6 @@ export function createBrowserFinancialAccess(identityOrigin: string, origin: str
     }
   };
 }
-
 function admitBrowserConnection(origin: unknown, grant: unknown, method: "GET" | "POST", path: string, role: "customer" | "captain" | "merchant" | "operator") {
   if (typeof origin !== "string" || !browserWalletOriginAdmitted(origin, role)) throw new WltReadError(503);
   const checkout = path.split("/").at(-1);
