@@ -1,3 +1,5 @@
+import { createDeviceReadWindow } from "./read-window.ts";
+
 type Idle = Readonly<{ kind: "checking" }> | Readonly<{ kind: "opening" }>;
 type Failed = Readonly<{ kind: "unavailable" }> | Readonly<{ kind: "settings-failed" }>;
 type Ready = Readonly<{ kind: "ready" }>;
@@ -31,16 +33,7 @@ export function createReadiness<R extends Ready>(port: ReadinessPort<R>) {
   async function read(scope: Scope) {
     if (current !== scope || !scope.active || pending || scope.cancelRead) return;
     return new Promise<void>(resolve => {
-      const start = performance.now();
-      let last = start;
-      // One admitted elapsed-time interval covers dispatch and settlement.
-      // A corrupt or regressing sample permanently retires this attempt.
-      function withinDeadline() {
-        const now = performance.now();
-        if (!Number.isFinite(start) || start < 0 || !Number.isFinite(now) || now < last) return false;
-        last = now;
-        return now - start < readDeadlineMs;
-      }
+      const withinDeadline = createDeviceReadWindow(readDeadlineMs);
       const finish = (next: Reading<R> | null) => {
         if (scope.cancelRead !== cancel) return;
         scope.cancelRead = null;

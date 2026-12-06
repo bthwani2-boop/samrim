@@ -161,3 +161,40 @@ test("address drafts reject radix literals, grouping, partial decimals and embed
   }
   assert.equal(parseDraftCoordinates("٠", "١٨١"), null);
 });
+
+test("a corrupt initial device clock cannot start a location provider", t => {
+  let now = 100;
+  t.mock.method(performance, "now", () => now);
+  const model = createAddressLocationSelection(null);
+  const detach = model.attach();
+  try {
+    for (const invalid of [NaN, Infinity, -Infinity, -1]) {
+      now = invalid;
+      assert.equal(model.begin("timeout"), null);
+      assert.deepEqual(model.getSnapshot(), { kind: "failed", message: "timeout" });
+    }
+    now = 100;
+    assert.ok(model.begin("timeout"));
+  } finally { detach(); }
+});
+
+test("a regressing device clock cannot admit another GPS step or position", t => {
+  let now = 100;
+  t.mock.method(performance, "now", () => now);
+  const model = createAddressLocationSelection(null);
+  const detach = model.attach();
+  try {
+    for (const invalid of [149, NaN, Infinity, -Infinity]) {
+      now = 100;
+      const attempt = model.begin("timeout");
+      assert.ok(attempt);
+      now = 150;
+      assert.equal(model.isCurrent(attempt), true);
+      now = invalid;
+      assert.equal(model.resolve(attempt, saved, "invalid"), false);
+      assert.deepEqual(model.getSnapshot(), { kind: "failed", message: "timeout" });
+      now = 200;
+      assert.equal(model.isCurrent(attempt), false);
+    }
+  } finally { detach(); }
+});
