@@ -1,3 +1,5 @@
+import { captureJsonRecord } from "@bthwani/http-json";
+
 /** Opaque recovery metadata shared by Store and employee registration. */
 export type PendingRegistration = Readonly<{
   fingerprint: string;
@@ -30,22 +32,30 @@ export function parseRegistrationAttempt(raw: string | null): RegistrationAttemp
     invalidMetadata();
   }
 
-  const record = value as Record<string, unknown>;
-  const { fingerprint, operationId } = record;
-  if (!Object.hasOwn(record, "fingerprint") || !Object.hasOwn(record, "operationId") ||
-      typeof fingerprint !== "string" || !fingerprintPattern.test(fingerprint) ||
-      typeof operationId !== "string" || !operationIdPattern.test(operationId)) invalidMetadata();
+  return captureRegistrationAttempt(value);
+}
 
-  const pending = { fingerprint, operationId };
+/** Detach an exact generation before comparison or asynchronous storage. */
+export function captureRegistrationAttempt(value: unknown): RegistrationAttempt | null {
+  if (value === null) return null;
+  const record = captureJsonRecord(value, ["fingerprint", "operationId"], ["settled"]);
+  if (!record) invalidMetadata();
+  const { fingerprint, operationId } = record;
+  if (typeof fingerprint !== "string" || fingerprint.length !== 64 || !fingerprintPattern.test(fingerprint) ||
+      typeof operationId !== "string" || operationId.length !== 36 || !operationIdPattern.test(operationId)) invalidMetadata();
   if (Object.hasOwn(record, "settled")) {
-    if (Object.keys(record).length !== 3 || record.settled !== true) invalidMetadata();
-    return { ...pending, settled: true };
+    if (record.settled !== true) invalidMetadata();
+    return Object.freeze({ fingerprint, operationId, settled: true });
   }
-  if (Object.keys(record).length !== 2) invalidMetadata();
-  return pending;
+  return Object.freeze({ fingerprint, operationId });
 }
 
 export function sameRegistrationGeneration(a: RegistrationAttempt | null, b: RegistrationAttempt | null): boolean {
-  if (a === null || b === null) return a === b;
-  return a.operationId === b.operationId && a.fingerprint === b.fingerprint && a.settled === b.settled;
+  try {
+    const left = captureRegistrationAttempt(a), right = captureRegistrationAttempt(b);
+    if (left === null || right === null) return left === right;
+    return left.operationId === right.operationId && left.fingerprint === right.fingerprint && left.settled === right.settled;
+  } catch {
+    return false;
+  }
 }

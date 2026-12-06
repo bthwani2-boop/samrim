@@ -445,9 +445,9 @@ test("employee recovery preserves newer generations and confirms settlement only
   assert.equal(writes, 0);
   const first = await claimEmployeeRegistration(port, initial, draft);
   for (const outcome of ["denied", "conflict", "unknown"]) {
-    assert.equal(await settleEmployeeRegistration(port, first.recovery, outcome, false), first.recovery);
+    assert.deepEqual(await settleEmployeeRegistration(port, first.recovery, outcome, false), first.recovery);
   }
-  assert.equal(await settleEmployeeRegistration(port, first.recovery, "invalid", true), first.recovery);
+  assert.deepEqual(await settleEmployeeRegistration(port, first.recovery, "invalid", true), first.recovery);
   const settled = await settleEmployeeRegistration(port, first.recovery, "confirmed", false);
   assert.deepEqual(await settleEmployeeRegistration(port, first.recovery, "confirmed", true), settled);
   assert.equal(writes, 2);
@@ -723,4 +723,42 @@ test("employee recovery uses the original draft snapshot during legacy fingerpri
   const recovery = await dsh.openEmployeeRegistrationRecovery(port, "company", "actor-a");
   mutate = true;
   assert.equal((await dsh.claimEmployeeRegistration(port, recovery, draft)).status, "mismatch");
+});
+
+test("employee recovery captures one immutable scope before hashing, locking or settling", async () => {
+  const dsh = await import("./index.ts");
+  const { createHash } = await import("node:crypto");
+  const records = new Map();
+  const effects = [];
+  const port = {
+    read: async key => { effects.push(["read", key]); return records.get(key) ?? null; },
+    write: async (key, value) => { effects.push(["write", key]); records.set(key, value); },
+    lock: async (key, action) => { effects.push(["lock", key]); return action(); },
+    digest: async value => createHash("sha256").update(value).digest("hex"),
+    randomUUID: () => id(75),
+  };
+  const draft = { displayName: "Employee", department: "Ops", jobTitle: "Role", startDate: "2026-11-20" };
+  const a = await dsh.openEmployeeRegistrationRecovery(port, "merchant", "actor-a");
+  const b = await dsh.openEmployeeRegistrationRecovery(port, "merchant", "actor-b");
+  const first = await dsh.claimEmployeeRegistration(port, a, draft);
+  await dsh.claimEmployeeRegistration(port, b, draft);
+  assert.ok(Object.isFrozen(first) && Object.isFrozen(first.recovery) && Object.isFrozen(first.recovery.attempt) && Object.isFrozen(first.input));
+  let reads = 0;
+  const forged = { get key() { return ++reads === 1 ? a.key : b.key; }, attempt: first.recovery.attempt };
+  effects.length = 0;
+  await assert.rejects(dsh.settleEmployeeRegistration(port, forged, "confirmed", false), /recovery scope/);
+  await assert.rejects(dsh.claimEmployeeRegistration(port, forged, draft), /recovery scope/);
+  assert.equal(reads, 0);
+  assert.deepEqual(effects, []);
+  const invalidDraft = { ...draft, get displayName() { reads++; return draft.displayName; } };
+  assert.equal((await dsh.claimEmployeeRegistration(port, first.recovery, invalidDraft)).status, "invalid");
+  assert.equal(reads, 0);
+  assert.deepEqual(effects, []);
+  const mutable = { key: a.key, attempt: { ...first.recovery.attempt } };
+  const switchingPort = { ...port, lock: async (key, action) => { mutable.key = b.key; mutable.attempt.operationId = id(76); return port.lock(key, action); } };
+  const settled = await dsh.settleEmployeeRegistration(switchingPort, mutable, "confirmed", false);
+  assert.equal(settled.key, a.key);
+  assert.equal(JSON.parse(records.get(a.key)).settled, true);
+  assert.equal(JSON.parse(records.get(b.key)).settled, undefined);
+  assert.ok(effects.every(([, key]) => key === a.key));
 });

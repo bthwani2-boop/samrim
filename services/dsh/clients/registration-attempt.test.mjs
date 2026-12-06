@@ -61,3 +61,17 @@ test("opaque registration restoration rejects ambiguous or non-writer metadata w
   assert.deepEqual(parseRegistrationAttempt(encode({ operationId: operation, fingerprint: fp })), pending);
   assert.deepEqual(parseRegistrationAttempt(encode({ settled: true, operationId: operation, fingerprint: fp })), settled);
 });
+
+test("registration generations are detached immutable and reject accessor or hidden identity", () => {
+  const parsed = parseRegistrationAttempt(encode(pending));
+  assert.ok(Object.isFrozen(parsed));
+  assert.throws(() => { parsed.operationId = "other"; }, TypeError);
+  let reads = 0;
+  const computed = { ...pending, get operationId() { reads++; return pending.operationId; } };
+  assert.equal(sameRegistrationGeneration(computed, pending), false);
+  assert.equal(sameRegistrationGeneration(pending, computed), false);
+  assert.equal(reads, 0);
+  assert.equal(sameRegistrationGeneration(Object.create(pending), pending), false);
+  assert.equal(sameRegistrationGeneration({ ...pending, extra: true }, pending), false);
+  assert.equal(sameRegistrationGeneration({ ...pending, settled: undefined }, pending), false);
+});
