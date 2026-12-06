@@ -1,4 +1,4 @@
-import { createCaptainBrowserAdmission } from "./captain-browser-admission.ts";
+import { createCaptainBrowserAdmission } from "./browser-admission.ts";
 import { captainOwnerConfiguration } from "./owner-configuration.ts";
 
 const config = captainOwnerConfiguration("web");

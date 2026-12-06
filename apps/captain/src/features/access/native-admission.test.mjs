@@ -5,8 +5,8 @@ import * as dsh from "@bthwani/dsh";
 import * as identity from "@bthwani/identity";
 import { IdentityClientError } from "@bthwani/identity";
 import { createNativeCaptainWalletReaders } from "../wallet/wallet-native-readers.ts";
-import { createCaptainAdmission } from "./captain-admission.ts";
 import { captureCaptainSession } from "./captain-session.ts";
+import { createCaptainAdmission } from "./native-admission.ts";
 
 const bearer = "fixture-captain";
 const customer = "fixture-customer";

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createCaptainBrowserAdmission } from "./captain-browser-admission.ts";
+import { createCaptainBrowserAdmission } from "./browser-admission.ts";
 
 const identity = "http://identity.bthwani.localhost:3211";
 const dsh = "http://dsh.bthwani.localhost:3212";

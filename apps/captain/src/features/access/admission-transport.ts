@@ -9,7 +9,7 @@ import {
 } from "@bthwani/identity";
 import * as SecureStore from "expo-secure-store";
 import { Platform } from "react-native";
-import { createCaptainAdmission } from "./captain-admission.ts";
+import { createCaptainAdmission } from "./native-admission.ts";
 import { captainOwnerConfiguration } from "./owner-configuration";
 
 const config = captainOwnerConfiguration(Platform.OS, __DEV__);
