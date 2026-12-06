@@ -1,7 +1,8 @@
 import { DshPublicError, type StoreOperationalAvailability, type StoreOperationalChange, type StoreWeeklyWindow, validStoreOperationalChange } from "@bthwani/dsh";
 import { type MerchantSession, type MerchantWorkspaceAccess, merchantWorkspaceAdmitted } from "../access/entry-access";
+import type { MerchantCommandRecoveryPort } from "../mutation-recovery/command-journal";
 import type { readMerchantAvailability, saveMerchantAvailability } from "./store-availability-transport";
-import { type AvailabilityRecovery, executeAvailabilityChange, openAvailabilityRecovery, type StoreRecoveryPort } from "./store-command-recovery";
+import { type AvailabilityRecovery, executeAvailabilityChange, openAvailabilityRecovery } from "./store-command-recovery";
 
 export const clock = (minutes: number) =>
   `${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`;
@@ -42,7 +43,7 @@ function scheduleFields(draft: ScheduleDraft): Pick<StoreOperationalChange, "wee
 }
 
 export function createStoreAvailabilityController({ actorId, storeId, port, read, save }: {
-  actorId: string; storeId: string; port: StoreRecoveryPort;
+  actorId: string; storeId: string; port: MerchantCommandRecoveryPort;
   read: typeof readMerchantAvailability; save: typeof saveMerchantAvailability;
 }) {
   let view = initial;

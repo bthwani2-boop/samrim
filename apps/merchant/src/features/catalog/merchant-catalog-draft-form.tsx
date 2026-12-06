@@ -2,8 +2,9 @@ import { type MerchantCatalogDraftChange, type MerchantCatalogDraftEditChange, t
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { useEffect, useRef, useState } from "react";
 import { Pressable, Text, TextInput, View } from "react-native";
+import { withMerchantCommandJournal } from "../mutation-recovery/command-journal";
 import { merchantCommandStorage } from "../mutation-recovery/command-storage";
-import { canSettleDraftConflict, type DraftAttempt, type DraftMode, draftRecoveryPayload, draftRecoveryScope, parseDraftAttempt, sameDraftAttempt, withCatalogRecovery } from "./catalog-command-recovery";
+import { canSettleDraftConflict, type DraftAttempt, type DraftMode, draftRecoveryPayload, draftRecoveryScope, parseDraftAttempt, sameDraftAttempt } from "./catalog-command-recovery";
 import { submitMerchantCatalogDraft, submitMerchantCatalogDraftEdit, submitMerchantSharedOffer } from "./catalog-transport";
 import type { CatalogVisit } from "./catalog-visit";
 import MerchantSharedCatalogPicker from "./merchant-shared-catalog-picker";
@@ -55,7 +56,7 @@ export default function MerchantCatalogDraftForm({ visit, actorId, storeId, onCr
       try {
         const key = "bthwani.merchant.catalog-attempt." +
           await merchantCommandStorage.digest(draftRecoveryScope(actorId, storeId, mode, draft?.id));
-        const attempt = await withCatalogRecovery(merchantCommandStorage, key, raw => parseDraftAttempt(raw, mode), async journal => journal.attempt);
+        const attempt = await withMerchantCommandJournal(merchantCommandStorage, key, raw => parseDraftAttempt(raw, mode), async journal => journal.attempt);
         if (controller.signal.aborted || !visit.current()) return;
         setRecovery({ key, attempt });
         if (attempt) setMessage(focused
@@ -96,7 +97,7 @@ export default function MerchantCatalogDraftForm({ visit, actorId, storeId, onCr
     setMessage("");
     let dispatchedId: string | undefined;
     try {
-      await withCatalogRecovery(merchantCommandStorage, key, raw => parseDraftAttempt(raw, mode), async journal => {
+      await withMerchantCommandJournal(merchantCommandStorage, key, raw => parseDraftAttempt(raw, mode), async journal => {
         try {
           const claim = await (async () => {
             if (!visit.current() || controller.signal.aborted) return null;

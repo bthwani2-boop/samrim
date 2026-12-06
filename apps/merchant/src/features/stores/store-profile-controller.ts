@@ -1,6 +1,7 @@
 import { type MerchantStoreProfile, validMerchantStoreProfileChange } from "@bthwani/dsh";
 import { type MerchantSession, type MerchantWorkspaceAccess, merchantWorkspaceAdmitted } from "../access/entry-access";
-import { claimProfileChange, openProfileRecovery, type ProfileRecovery, profileRejection, type StoreRecoveryPort, settleProfileChange } from "./store-command-recovery";
+import type { MerchantCommandRecoveryPort } from "../mutation-recovery/command-journal";
+import { claimProfileChange, openProfileRecovery, type ProfileRecovery, profileRejection, settleProfileChange } from "./store-command-recovery";
 import type { readStoreProfile, saveStoreProfile } from "./store-profile-transport";
 
 type ProfileView = Readonly<{
@@ -26,7 +27,7 @@ const trimmed = (value: string) => value.replace(/^\p{White_Space}+|\p{White_Spa
 export function createStoreProfileController({ actorId, storeId, recoveryPort, read, save }: {
   actorId: string;
   storeId: string;
-  recoveryPort: StoreRecoveryPort;
+  recoveryPort: MerchantCommandRecoveryPort;
   read: typeof readStoreProfile;
   save: typeof saveStoreProfile;
 }) {

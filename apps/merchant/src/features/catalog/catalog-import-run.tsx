@@ -2,8 +2,9 @@ import { type MerchantCatalogImportResult, validMerchantCatalogImportChange } fr
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { useLayoutEffect, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
+import { withMerchantCommandJournal } from "../mutation-recovery/command-journal";
 import { merchantCommandStorage } from "../mutation-recovery/command-storage";
-import { type ImportAttempt, parseImportAttempt, withCatalogRecovery } from "./catalog-command-recovery";
+import { type ImportAttempt, parseImportAttempt } from "./catalog-command-recovery";
 import { buildImportManifest, type previewCatalogCsv } from "./catalog-import-data";
 import { requestCatalogImport } from "./catalog-import-transport";
 import type { CatalogVisit } from "./catalog-visit";
@@ -27,7 +28,7 @@ export default function CatalogImportRun({visit,actorId,storeId,rows,sourceSha25
     void (async()=>{
       try{
         const key="bthwani.merchant.import."+await merchantCommandStorage.digest(JSON.stringify([actorId,storeId]));
-        const attempt=await withCatalogRecovery(merchantCommandStorage,key,parseImportAttempt,async journal=>journal.attempt);
+        const attempt=await withMerchantCommandJournal(merchantCommandStorage,key,parseImportAttempt,async journal=>journal.attempt);
         if(controller.signal.aborted||!visit.current())return;
         setRecovery({key,attempt});
         if(attempt)setMessage("توجد دفعة محفوظة. اقرأ نتيجتها أو أعد اختيار الملف نفسه عند الحاجة.");
@@ -65,7 +66,7 @@ export default function CatalogImportRun({visit,actorId,storeId,rows,sourceSha25
       if(action==="start"){
         const fingerprint=await merchantCommandStorage.digest(JSON.stringify(manifest));
         if(!currentStart())return;
-        const confirmed=await withCatalogRecovery(merchantCommandStorage,key,parseImportAttempt,async journal=>{
+        const confirmed=await withMerchantCommandJournal(merchantCommandStorage,key,parseImportAttempt,async journal=>{
           check();
           const previous=journal.attempt;
           check();
@@ -96,7 +97,7 @@ export default function CatalogImportRun({visit,actorId,storeId,rows,sourceSha25
         check();setResult(confirmed);
         setMessage("أكد DSH تسجيل الدفعة. اختر تنفيذ الصفوف المعتمدة.");
       }else if(attempt){
-        await withCatalogRecovery(merchantCommandStorage,key,parseImportAttempt,async journal=>{
+        await withMerchantCommandJournal(merchantCommandStorage,key,parseImportAttempt,async journal=>{
           check();
           const stored=journal.attempt;
           check();

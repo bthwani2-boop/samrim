@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { canSettleDraftConflict, draftRecoveryPayload, draftRecoveryScope, parseDraftAttempt, parseImportAttempt, sameDraftAttempt, withCatalogRecovery } from "./catalog-command-recovery.ts";
+import { withMerchantCommandJournal } from "../mutation-recovery/command-journal.ts";
+import { canSettleDraftConflict, draftRecoveryPayload, draftRecoveryScope, parseDraftAttempt, parseImportAttempt, sameDraftAttempt } from "./catalog-command-recovery.ts";
 
 const base = { operationId:"catalog-op-0001",fingerprint:"a".repeat(64),expectedVersion:null };
 const parse = (record,mode) => parseDraftAttempt(JSON.stringify(record),mode);
@@ -97,7 +98,7 @@ test("catalog journal requires durable readback and never removes a successor", 
     write: async (_key, next) => { if (!suppress) raw = next; },
     lock: async (_key, action) => action(),
   };
-  const run = action => withCatalogRecovery(port, "original-key", parseImportAttempt, action);
+  const run = action => withMerchantCommandJournal(port, "original-key", parseImportAttempt, action);
   await assert.rejects(run(async journal => {
     await journal.replace(attempt);
     dispatched++;
@@ -123,4 +124,49 @@ test("draft recovery compares all generation fields", () => {
     { ...base, variantId: "variant-a" }, { ...base, operationId: "catalog-op-0002" }, null]) {
     assert.equal(sameDraftAttempt(base, changed), false);
   }
+});
+
+test("a retired catalog journal cannot confirm or mutate an unchanged retained generation", async () => {
+  const original={runId:"fixture-run-001",fingerprint:"a".repeat(64)};
+  const replacement={...original,runId:"fixture-run-002"};
+  let raw=JSON.stringify(original),writes=0,old;
+  const port={read:async()=>raw,write:async(_key,next)=>{writes++;raw=next;},lock:async(_key,action)=>action()};
+  await withMerchantCommandJournal(port,"scope",parseImportAttempt,async j=>{old=j;});
+  await assert.rejects(old.confirm(),/RECOVERY_CHANGED/);
+  await assert.rejects(old.replace(replacement),/RECOVERY_CHANGED/);
+  assert.equal(writes,0);
+  assert.deepEqual(parseImportAttempt(raw),original);
+});
+
+test("an unknown catalog storage transition poisons the visit instead of permitting a second write", async () => {
+  const attempt={runId:"fixture-run-001",fingerprint:"a".repeat(64)};
+  let raw=null,writes=0;
+  const port={read:async()=>raw,write:async(_key,next)=>{writes++;if(writes>1)raw=next;},lock:async(_key,action)=>action()};
+  await withMerchantCommandJournal(port,"scope",parseImportAttempt,async journal=>{
+    await assert.rejects(journal.replace(attempt),/RECOVERY_UNCONFIRMED/);
+    await assert.rejects(journal.replace(attempt),/RECOVERY_CHANGED/);
+  });
+  assert.equal(raw,null);
+  assert.equal(writes,1);
+});
+
+test("catalog exclusion is retained until an unawaited storage effect actually finishes",async()=>{
+  const attempt={runId:"fixture-run-001",fingerprint:"a".repeat(64)};
+  let raw=null,tail=Promise.resolve(),work;
+  const entered=Promise.withResolvers(),release=Promise.withResolvers();
+  const port={read:async()=>raw,write:async(_key,next)=>{entered.resolve();await release.promise;raw=next;},
+    lock:(_key,action)=>{const next=tail.then(action);tail=next.then(()=>undefined,()=>undefined);return next;}};
+  const first=withMerchantCommandJournal(port,"scope",parseImportAttempt,async journal=>{
+    work=journal.replace(attempt);void work.catch(()=>undefined);await entered.promise;
+  });
+  const result=first.then(()=> "returned",()=> "rejected");
+  await entered.promise;
+  const next=withMerchantCommandJournal(port,"scope",parseImportAttempt,async journal=>journal.attempt);
+  try{
+    assert.equal(await Promise.race([next,new Promise(resolve=>setImmediate(()=>resolve("locked")))]),"locked");
+    assert.equal(await Promise.race([result,new Promise(resolve=>setImmediate(()=>resolve("held")))]),"held");
+  }finally{release.resolve();}
+  assert.equal(await result,"rejected");
+  await work.catch(()=>undefined);
+  assert.deepEqual(await next,attempt);
 });

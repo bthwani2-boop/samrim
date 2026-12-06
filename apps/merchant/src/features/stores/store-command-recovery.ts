@@ -1,13 +1,7 @@
 import { DshPublicError, isDateTime, isPublicId, type MerchantStoreProfileChange, parseRegistrationAttempt, prepareMerchantStoreProfileChange, prepareStoreOperationalChange, type RegistrationAttempt, type StoreOperationalChange, sameRegistrationGeneration } from "@bthwani/dsh";
 import { isIdentityActorId } from "@bthwani/identity";
 
-export type StoreRecoveryPort = Readonly<{
-  read: (key: string) => Promise<string | null>;
-  write: (key: string, value: string) => Promise<void>;
-  lock: <T>(key: string, action: () => Promise<T>) => Promise<T>;
-  digest: (value: string) => Promise<string>;
-  randomUUID: () => string;
-}>;
+import { type MerchantCommandJournal, type MerchantCommandRecoveryPort, withMerchantCommandJournal } from "../mutation-recovery/command-journal";
 
 type Kind = "profile" | "availability";
 type ProfileRecord = Readonly<{ expectedVersion: number; attempt: RegistrationAttempt }>;
@@ -19,7 +13,7 @@ export type AvailabilityRecovery = Opened<"availability">;
 type ProfileDraft = Omit<MerchantStoreProfileChange, "operationId">;
 type AvailabilityDraft = Omit<StoreOperationalChange, "operationId"> & { pausedUntil: string | null };
 
-function failure(kind: Kind, reason: "INVALID" | "CHANGED" | "MISMATCH" | "UNCONFIRMED"): never {
+function failure(kind: Kind, reason: "INVALID" | "CHANGED" | "MISMATCH"): never {
   throw Error(kind.toUpperCase() + "_RECOVERY_" + reason);
 }
 
@@ -53,16 +47,16 @@ function same<K extends Kind>(kind: K, a: Records[K] | null, b: Records[K] | nul
     (kind === "profile" || (a as AvailabilityRecord).pausedUntil === (b as AvailabilityRecord).pausedUntil);
 }
 
-async function digest(port: StoreRecoveryPort, kind: Kind, input: string): Promise<string> {
+async function digest(port: MerchantCommandRecoveryPort, kind: Kind, input: string): Promise<string> {
   const hash = await port.digest(input);
   if (typeof hash !== "string" || !/^[a-f0-9]{64}$/.test(hash)) return failure(kind, "INVALID");
   return hash;
 }
 
-async function open<K extends Kind>(port: StoreRecoveryPort, kind: K, actorId: string, storeId: string): Promise<Opened<K>> {
+async function open<K extends Kind>(port: MerchantCommandRecoveryPort, kind: K, actorId: string, storeId: string): Promise<Opened<K>> {
   if (!isIdentityActorId(actorId) || !isPublicId(storeId)) return failure(kind, "INVALID");
   const key = "bthwani.merchant.store-" + kind + "-attempt.v1." + await digest(port, kind, JSON.stringify([actorId, storeId]));
-  return port.lock(key, async () => Object.freeze({ key, record: parse(kind, await port.read(key)) }));
+  return withMerchantCommandJournal(port, key, raw => parse(kind, raw), async journal => Object.freeze({ key, record: journal.attempt }), kind.toUpperCase() + "_RECOVERY");
 }
 
 
@@ -72,72 +66,46 @@ type Prepared<K extends Kind, Command> = Readonly<{
   record: (attempt: RegistrationAttempt) => Records[K];
 }>;
 
-// A storage acknowledgement alone is not a durable generation. Compare
-// the exact bytes under the existing native lock before replacing them,
-// then read back the exact successor before allowing dispatch or settlement.
-// A lost acknowledgement or contradictory readback is never retried here.
-async function confirmCurrent(port: StoreRecoveryPort, kind: Kind, key: string, expected: string | null) {
-  if (await port.read(key) !== expected) return failure(kind, "CHANGED");
-}
-
-async function replaceGeneration(port: StoreRecoveryPort, kind: Kind, key: string,
-  expected: string | null, next: string, signal?: AbortSignal) {
-  await confirmCurrent(port, kind, key, expected);
-  signal?.throwIfAborted();
-  await port.write(key, next);
-  if (await port.read(key) !== next) return failure(kind, "UNCONFIRMED");
-}
-
-// Both profile and availability use one claim and transition protocol.
-// Retain the original durable version and operationId on retries; a claim
-// that cannot be confirmed is never handed to the owner transport.
+// Profile and availability retain their own command semantics; both consume
+// the same locked storage generation. No feature owns a second writer.
 async function claim<K extends Kind, Command extends { operationId: string }>(
-  port: StoreRecoveryPort, kind: K, opened: Opened<K>, signal: AbortSignal,
+  port: MerchantCommandRecoveryPort, kind: K, opened: Opened<K>, journal: MerchantCommandJournal<Records[K]>, signal: AbortSignal,
   prepare: (pending: Records[K] | null, operationId: string) => Prepared<K, Command>,
 ) {
   signal.throwIfAborted();
-  const raw = await port.read(opened.key);
-  const current = parse(kind, raw);
-  signal.throwIfAborted();
+  const current = journal.attempt;
   if (!same(kind, current, opened.record)) return failure(kind, "CHANGED");
   const pending = current && !current.attempt.settled ? current : null;
   const prepared = prepare(pending, pending?.attempt.operationId ?? port.randomUUID());
   const fingerprint = await digest(port, kind, prepared.fingerprintInput);
   signal.throwIfAborted();
   if (pending && pending.attempt.fingerprint !== fingerprint) return failure(kind, "MISMATCH");
-  let record: Records[K];
   if (pending) {
-    await confirmCurrent(port, kind, opened.key, raw);
-    record = pending;
+    await journal.confirm(signal);
   } else {
-    const next = JSON.stringify(prepared.record({ operationId: prepared.command.operationId, fingerprint }));
-    const admitted = parse(kind, next);
-    if (!admitted) return failure(kind, "INVALID");
-    await replaceGeneration(port, kind, opened.key, raw, next, signal);
-    record = admitted;
+    await journal.replace(prepared.record({ operationId: prepared.command.operationId, fingerprint }), signal);
   }
   signal.throwIfAborted();
+  const record = journal.attempt;
+  if (!record) return failure(kind, "INVALID");
   return { command: prepared.command, recovery: Object.freeze({ key: opened.key, record }), retry: pending !== null };
 }
 
-// Only a terminal owner outcome may settle the exact claimed generation.
-// Keep the existing marker format and reject stale forms without erasing
-// or replacing any successor. Completion requires storage readback.
-async function settle<K extends Kind>(port: StoreRecoveryPort, kind: K, claimed: Opened<K>) {
-  const raw = await port.read(claimed.key);
-  const current = parse(kind, raw);
+// Only a terminal owner outcome settles the exact original claimed record.
+async function settle<K extends Kind>(kind: K, claimed: Opened<K>, journal: MerchantCommandJournal<Records[K]>) {
+  const current = journal.attempt;
   if (!current || !claimed.record) return failure(kind, "CHANGED");
   const settled: Records[K] = { ...claimed.record, attempt: { ...claimed.record.attempt, settled: true } };
-  if (same(kind, current, settled)) return;
+  if (same(kind, current, settled)) { await journal.confirm(); return; }
   if (!same(kind, current, claimed.record)) return failure(kind, "CHANGED");
-  await replaceGeneration(port, kind, claimed.key, raw, JSON.stringify(settled));
+  await journal.replace(settled);
 }
 
-export function openProfileRecovery(port: StoreRecoveryPort, scope: { actorId: string; storeId: string }): Promise<ProfileRecovery> {
+export function openProfileRecovery(port: MerchantCommandRecoveryPort, scope: { actorId: string; storeId: string }): Promise<ProfileRecovery> {
   return open(port, "profile", scope.actorId, scope.storeId);
 }
 
-export function openAvailabilityRecovery(port: StoreRecoveryPort, actorId: string, storeId: string): Promise<AvailabilityRecovery> {
+export function openAvailabilityRecovery(port: MerchantCommandRecoveryPort, actorId: string, storeId: string): Promise<AvailabilityRecovery> {
   return open(port, "availability", actorId, storeId);
 }
 
@@ -149,10 +117,10 @@ export function profileRejection(error: unknown): "version" | "published" | null
   return null;
 }
 
-export async function claimProfileChange(port: StoreRecoveryPort, opened: ProfileRecovery, draft: ProfileDraft, signal: AbortSignal) {
+export async function claimProfileChange(port: MerchantCommandRecoveryPort, opened: ProfileRecovery, draft: ProfileDraft, signal: AbortSignal) {
   signal.throwIfAborted();
-  return port.lock(opened.key, async () => {
-    const { command, recovery } = await claim(port, "profile", opened, signal, (pending, operationId) => {
+  return withMerchantCommandJournal(port, opened.key, raw => parse("profile", raw), async journal => {
+    const { command, recovery } = await claim(port, "profile", opened, journal, signal, (pending, operationId) => {
       const command = prepareMerchantStoreProfileChange({
         name: draft.name, description: draft.description, expectedVersion: pending?.expectedVersion ?? draft.expectedVersion, operationId,
       });
@@ -162,18 +130,18 @@ export async function claimProfileChange(port: StoreRecoveryPort, opened: Profil
       };
     });
     return { command, recovery };
-  });
+  }, "PROFILE_RECOVERY");
 }
 
-export async function settleProfileChange(port: StoreRecoveryPort, claimed: ProfileRecovery): Promise<void> {
-  await port.lock(claimed.key, () => settle(port, "profile", claimed));
+export async function settleProfileChange(port: MerchantCommandRecoveryPort, claimed: ProfileRecovery): Promise<void> {
+  await withMerchantCommandJournal(port, claimed.key, raw => parse("profile", raw), journal => settle("profile", claimed, journal), "PROFILE_RECOVERY");
 }
 
-export async function executeAvailabilityChange(port: StoreRecoveryPort, opened: AvailabilityRecovery, draft: AvailabilityDraft,
+export async function executeAvailabilityChange(port: MerchantCommandRecoveryPort, opened: AvailabilityRecovery, draft: AvailabilityDraft,
   signal: AbortSignal, save: (command: StoreOperationalChange) => Promise<void>): Promise<"saved" | "version" | "invalid"> {
   signal.throwIfAborted();
-  return port.lock(opened.key, async () => {
-    const { command, recovery, retry } = await claim(port, "availability", opened, signal, (pending, operationId) => {
+  return withMerchantCommandJournal(port, opened.key, raw => parse("availability", raw), async journal => {
+    const { command, recovery, retry } = await claim(port, "availability", opened, journal, signal, (pending, operationId) => {
       // A weekly schedule is a set of disjoint windows; preserve the first
       // dispatch ordering and exact original pause instant across retries.
       const weekly = [...draft.weekly].sort((a, b) => a.weekday - b.weekday || a.opens - b.opens || a.closes - b.closes);
@@ -194,7 +162,7 @@ export async function executeAvailabilityChange(port: StoreRecoveryPort, opened:
       else if (!retry && error instanceof DshPublicError && error.status === 400 && error.code === "INVALID_OPERATIONAL_CHANGE") outcome = "invalid";
       else throw error;
     }
-    await settle(port, "availability", recovery);
+    await settle("availability", recovery, journal);
     return outcome;
-  });
+  }, "AVAILABILITY_RECOVERY");
 }
