@@ -125,9 +125,10 @@ paths:
     get:
       operationId: listOperatorStorePublicationReview
       summary: Read unpublished Store evidence for Operator publication review
-      description: Requires current Identity Operator merchant permission before and after DSH read. Returns existing unpublished Stores scoped to city and relation, not a submitted case, approval, financial eligibility or checkout permission. Fixed page size of 20, ordered by Store ID; no writes.
+      description: Requires current Identity Operator merchant permission before and after DSH read. Browser requests require the exact operation-bound owner grant; native requests retain the opaque session contract. Returns existing unpublished Stores scoped to city and relation, not a submitted case, approval, financial eligibility or checkout permission. Fixed page size of 20, ordered by Store ID; no writes.
       security:
         - OpaqueSession: []
+        - BrowserOwnerGrant: []
       parameters:
         - in: query
           name: after

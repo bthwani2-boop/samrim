@@ -597,7 +597,8 @@ func TestOperatorPasskeyRealWebAuthnSignatureSQL(t *testing.T) {
 		}{
 			{"hr", []string{"listCompanyEmployees", "registerCompanyEmployee", "getCompanyEmployee", "changeCompanyEmployeeProfile", "listCompanyEmployeeProfileChanges", "getCompanyEmployeeRegistrationAudit"}},
 			{"catalog", []string{"listOperatorCatalogVerticals", "changeOperatorCatalogVertical", "listOperatorCatalogCategories", "changeOperatorCatalogCategory", "listOperatorSharedCatalogProducts", "createOperatorSharedCatalogDraft"}},
-			{"operations", []string{"listOperatorCaptainStandings", "getOperatorCaptainStanding", "changeCaptainStandingByAuthorizedOperator", "getStoreOperationalAvailability", "updateStoreOperationalAvailability"}},
+			{"merchant", []string{"listOperatorStorePublicationReview"}},
+			{"operations", []string{"listOperatorCaptainInterest", "markOperatorCaptainInterestContacted", "listOperatorCaptainStandings", "getOperatorCaptainStanding", "changeCaptainStandingByAuthorizedOperator", "getStoreOperationalAvailability", "updateStoreOperationalAvailability"}},
 			{"platform_policies", []string{"getCityStoreOperationalPolicy", "replaceCityStoreOperationalPolicy", "listCityStoreOperationalPolicyHistory", "getCityDeliveryPolicy", "replaceCityDeliveryPolicy", "previewCityDeliveryPolicy", "getCityFulfillmentPolicy", "replaceCityFulfillmentPolicy", "getOperatorStoreRegistrationPolicy", "changeOperatorStoreRegistrationPolicy", "listOperatorStoreRegistrationPolicyHistory"}},
 		}
 		allOperations := append([]string{}, ops...)

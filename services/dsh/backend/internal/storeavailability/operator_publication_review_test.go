@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/browseraccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/testfixture"
 )
 
@@ -219,8 +220,102 @@ func TestOperatorPublicationReviewRealPostgres(t *testing.T) {
 			}
 		})
 	}
+
+	// Exercise the same actual database snapshot through the scoped grant
+	// boundary, including revocation after read and changed principal.
+	for _, tc := range []struct {
+		name, actor     string
+		denyAfter, want int
+	}{
+		{"browser read", "", 0, 200},
+		{"browser revoked after read", "", 2, 403},
+		{"browser changed actor", "operator-b", 0, 403},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			i := &publicationBrowserIdentity{publicationAdmissionIdentity: &publicationAdmissionIdentity{t: t, role: OperatorRole}, operation: publicationReviewOperation, denyAfter: tc.denyAfter, secondActor: tc.actor}
+			w := publicationBrowserRequest(i, grants, ctx, publicationTestPath, "http://localhost:13000", strings.Repeat("A", 91), false)
+			if w.Code != tc.want || i.calls != 2 || i.sessions != 0 || i.permissions != 0 {
+				t.Fatalf("HTTP=%d calls=%d native=%d/%d", w.Code, i.calls, i.sessions, i.permissions)
+			}
+			if tc.want == 200 {
+				var p PublicationReviewPage
+				if json.Unmarshal(w.Body.Bytes(), &p) != nil || p.NextCursor != first.NextCursor || len(p.Items) != len(first.Items) || p.Items[0] != first.Items[0] {
+					t.Fatal("direct projection differs from owner read")
+				}
+			} else if strings.Contains(w.Body.String(), "items") || strings.Contains(w.Body.String(), "store-01") {
+				t.Fatal("revoked grant leaked private page")
+			}
+		})
+	}
 	var count int
 	if err = db.QueryRowContext(ctx, "SELECT count(*) FROM "+schema+".stores WHERE published").Scan(&count); err != nil || count != 1 {
 		t.Fatalf("review changed publication: %d %v", count, err)
+	}
+}
+
+type publicationBrowserIdentity struct {
+	*publicationAdmissionIdentity
+	operation   string
+	calls       int
+	denyAfter   int
+	secondActor string
+}
+
+func (i *publicationBrowserIdentity) ResolveBrowserOwnerGrant(_ context.Context, token, operation string) (VerifiedActor, error) {
+	i.calls++
+	if token != strings.Repeat("A", 91) || operation != i.operation {
+		return VerifiedActor{}, ErrUnauthorized
+	}
+	if i.denyAfter != 0 && i.calls >= i.denyAfter {
+		return VerifiedActor{}, ErrForbidden
+	}
+	actor := "operator-a"
+	if i.calls > 1 && i.secondActor != "" {
+		actor = i.secondActor
+	}
+	return VerifiedActor{Subject: actor, Role: i.role}, nil
+}
+
+func publicationBrowserRequest(identity IdentitySessions, grants *PostgresStoreGrants, ctx context.Context, target, origin, token string, cookie bool) *httptest.ResponseRecorder {
+	mux := http.NewServeMux()
+	mux.Handle("GET /v1/operators/cities/{cityID}/store-publication-review/{relation}", NewOperatorPublicationReviewHandler(identity, grants))
+	r := httptest.NewRequest("GET", target, nil).WithContext(ctx)
+	if origin != "" {
+		r.Header.Set("Origin", origin)
+	}
+	r.Header.Set("Authorization", "Bearer "+token)
+	if cookie {
+		r.Header.Set("Cookie", "synthetic=1")
+	}
+	w := httptest.NewRecorder()
+	browseraccess.PrivateMux(mux, map[string]bool{"http://localhost:13000": true}).ServeHTTP(w, r)
+	return w
+}
+
+func TestPublicationBrowserGrantAdmission(t *testing.T) {
+	const origin = "http://localhost:13000"
+	grant := strings.Repeat("A", 91)
+	for _, tc := range []struct {
+		name, source, token, operation, path string
+		role                                 ActorRole
+		cookie                               bool
+		want, calls                          int
+	}{
+		{"exact", origin, grant, publicationReviewOperation, publicationTestPath, OperatorRole, false, 503, 1},
+		{"wrong operation", origin, grant, "listOperatorCatalogVerticals", publicationTestPath, OperatorRole, false, 401, 1},
+		{"wrong role", origin, grant, publicationReviewOperation, publicationTestPath, MerchantRole, false, 403, 1},
+		{"foreign origin", "http://foreign.invalid", grant, publicationReviewOperation, publicationTestPath, OperatorRole, false, 403, 0},
+		{"cookie", origin, grant, publicationReviewOperation, publicationTestPath, OperatorRole, true, 403, 0},
+		{"native in browser", origin, testfixture.Bearer("synthetic"), publicationReviewOperation, publicationTestPath, OperatorRole, false, 403, 0},
+		{"grant without origin", "", grant, publicationReviewOperation, publicationTestPath, OperatorRole, false, 401, 0},
+		{"foreign cursor", origin, grant, publicationReviewOperation, publicationTestPath + "?after=aden.DIRECT.store-01", OperatorRole, false, 400, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			i := &publicationBrowserIdentity{publicationAdmissionIdentity: &publicationAdmissionIdentity{t: t, role: tc.role}, operation: tc.operation}
+			w := publicationBrowserRequest(i, nil, t.Context(), tc.path, tc.source, tc.token, tc.cookie)
+			if w.Code != tc.want || i.calls != tc.calls || i.sessions != 0 || i.permissions != 0 || w.Header().Get("Cache-Control") != "no-store" {
+				t.Fatalf("HTTP=%d want=%d calls=%d native=%d/%d body=%s", w.Code, tc.want, i.calls, i.sessions, i.permissions, w.Body.String())
+			}
+		})
 	}
 }

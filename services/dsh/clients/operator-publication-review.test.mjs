@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { isPublicationReviewPage, listOperatorStorePublicationReview } from "./operator-publication-review.ts";
+import { createBrowserOperatorPublicationReview, isPublicationReviewPage, listOperatorStorePublicationReview } from "./operator-publication-review.ts";
 
 const origin = "http://127.0.0.1:33222";
 const bearer = Buffer.alloc(32, 7).toString("base64url");
@@ -90,4 +90,45 @@ test("publication review rejects a noncanonical Identity credential before dispa
   const invalid = bearer.slice(0, -1) + "B";
   await assert.rejects(listOperatorStorePublicationReview(origin, "sanaa", "DIRECT", invalid), { status: 401, code: "UNAUTHENTICATED" });
   assert.equal(fetch.mock.callCount(), 0);
+});
+
+test("direct publication evidence binds operator family, exact operation and scoped cursor", async t => {
+  const identity = "http://identity.bthwani.localhost:3211";
+  const dsh = "http://dsh.bthwani.localhost:3212";
+  const familyId = "12345678-1234-4234-8234-123456789abc";
+  const grant = Buffer.alloc(68, 8).toString("base64url");
+  const session = { actorId: "operator-review", role: "operator", sessionExpiresAt: new Date(Date.now()+60000).toISOString() };
+  const prior = Object.getOwnPropertyDescriptor(globalThis, "location");
+  Object.defineProperty(globalThis,"location",{configurable:true,value:{origin:"http://localhost:13000"}});
+  t.after(()=>prior?Object.defineProperty(globalThis,"location",prior):Reflect.deleteProperty(globalThis,"location"));
+  const json = (value,status=200)=>Response.json(value,{status,headers:{"Cache-Control":"no-store"}});
+  let mode="ready", calls=0;
+  t.mock.method(globalThis,"fetch",async (input,init)=>{
+    const url=String(input);
+    if(url===identity+"/v1/browser/sessions/owner-grant"){
+      assert.equal(init.headers["X-Bthwani-Owner-Operation"],"listOperatorStorePublicationReview");
+      assert.equal(init.headers["X-Session-Context"],"operator:"+session.actorId+":"+familyId);
+      return mode==="denied"?json({error:"FORBIDDEN"},403):json({grant,expiresAt:new Date(Date.now()+15000).toISOString()});
+    }
+    if(url===identity+"/v1/browser/sessions/current") return json({enabled:true,renewalRequired:false,session,familyId:mode==="replaced"&&calls>0?"12345678-1234-4234-8234-123456789abd":familyId});
+    assert.equal(url,dsh+"/v1/operators/cities/sanaa/store-publication-review/DIRECT?after=sanaa.DIRECT.store-00");
+    assert.equal(init.method,"GET");
+    assert.equal(init.credentials,"omit");
+    assert.equal(init.headers.Authorization,"Bearer "+grant);
+    calls++;
+    return json(mode==="foreign"?{...page,cityId:"aden"}:page);
+  });
+  const read=createBrowserOperatorPublicationReview(identity,dsh,{...session,familyId});
+  const invoke=()=>read(AbortSignal.timeout(5000),"sanaa","DIRECT","sanaa.DIRECT.store-00");
+  assert.deepEqual((await invoke()).value,page);
+  assert.throws(()=>read(AbortSignal.timeout(5000),"sanaa","DIRECT","aden.DIRECT.store-00"),{code:"INVALID_REQUEST"});
+  mode="denied";
+  await assert.rejects(invoke(),{status:403});
+  assert.equal(calls,1);
+  mode="foreign";
+  await assert.rejects(invoke(),{code:"OWNER_RESPONSE_INVALID"});
+  mode="replaced";
+  await assert.rejects(invoke(),{code:"SESSION_CONTEXT_CHANGED"});
+  assert.equal(calls,2);
+  assert.throws(()=>createBrowserOperatorPublicationReview(identity,dsh,{...session,role:"merchant",familyId}),{status:401});
 });

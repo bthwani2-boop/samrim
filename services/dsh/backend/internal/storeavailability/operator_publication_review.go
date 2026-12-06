@@ -2,11 +2,11 @@ package storeavailability
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"strings"
 	"time"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/browseraccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 	"github.com/lib/pq"
@@ -86,25 +86,43 @@ ORDER BY s.id COLLATE "C" LIMIT $4`, cityID, relation, after, publicationReviewL
 	return page, nil
 }
 
-func verifyPublicationReviewer(ctx context.Context, identity IdentitySessions, token string) (string, error) {
+const publicationReviewOperation = "listOperatorStorePublicationReview"
+
+// Both admitted transports share one current-merchant-permission read boundary.
+// Browser grants cannot fall back to the native credential or another operation.
+func verifyPublicationReviewer(ctx context.Context, identity IdentitySessions, token string, browser bool) (string, error) {
 	if token == "" {
 		return "", ErrUnauthorized
 	}
-	if identity == nil {
+	if identity == nil || ctx.Err() != nil {
 		return "", ErrIdentityUnavailable
 	}
-	actor, err := identity.ResolveCurrentSession(ctx, token)
-	if errors.Is(err, ErrIdentityUnavailable) {
-		return "", ErrIdentityUnavailable
+	var actor VerifiedActor
+	var err error
+	if browser {
+		resolver, ok := identity.(interface {
+			ResolveBrowserOwnerGrant(context.Context, string, string) (VerifiedActor, error)
+		})
+		if !ok {
+			return "", ErrIdentityUnavailable
+		}
+		actor, err = resolver.ResolveBrowserOwnerGrant(ctx, token, publicationReviewOperation)
+	} else {
+		actor, err = identity.ResolveCurrentSession(ctx, token)
 	}
-	if err != nil || !identityaccess.ValidActorID(actor.Subject) {
+	if err != nil {
+		return "", err
+	}
+	if !identityaccess.ValidActorID(actor.Subject) {
 		return "", ErrUnauthorized
 	}
 	if actor.Role != OperatorRole {
 		return "", ErrForbidden
 	}
-	if err = identity.RequireOperatorPermission(ctx, token, actor.Subject, "merchant"); err != nil {
-		return "", err
+	if !browser {
+		if err = identity.RequireOperatorPermission(ctx, token, actor.Subject, "merchant"); err != nil {
+			return "", err
+		}
 	}
 	return actor.Subject, nil
 }
@@ -120,21 +138,32 @@ func NewOperatorPublicationReviewHandler(identity IdentitySessions, grants *Post
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
 		}
-		token, ok := identityaccess.Bearer(r.Header)
+		if !browseraccess.NativeOrAdmitted(r) || len(r.Header.Values("Cookie")) != 0 {
+			writeFailure(w, ErrForbidden)
+			return
+		}
+		browser := len(r.Header.Values("Origin")) != 0
+		var token string
+		var ok bool
+		if browser {
+			token, ok = identityaccess.BrowserOwnerGrant(r.Header)
+		} else {
+			token, ok = identityaccess.Bearer(r.Header)
+		}
 		if !ok {
 			writeFailure(w, ErrUnauthorized)
 			return
 		}
 		cityID, relation := r.PathValue("cityID"), r.PathValue("relation")
 		after, ok := publicationReviewCursor(r.URL.RawQuery, cityID, relation)
-		if !ok || r.URL.ForceQuery || r.ContentLength != 0 || len(r.TransferEncoding) != 0 ||
+		if !ok || r.URL.RawPath != "" || r.URL.ForceQuery || r.ContentLength != 0 || len(r.TransferEncoding) != 0 ||
 			!publicid.Valid(cityID) || !validRegistrationRelation(relation) {
 			writeFailure(w, ErrInvalidChange)
 			return
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
 		defer cancel()
-		actor, err := verifyPublicationReviewer(ctx, identity, token)
+		actor, err := verifyPublicationReviewer(ctx, identity, token, browser)
 		if err != nil {
 			writeFailure(w, err)
 			return
@@ -144,7 +173,7 @@ func NewOperatorPublicationReviewHandler(identity IdentitySessions, grants *Post
 			writeFailure(w, err)
 			return
 		}
-		current, err := verifyPublicationReviewer(ctx, identity, token)
+		current, err := verifyPublicationReviewer(ctx, identity, token, browser)
 		if err != nil {
 			writeFailure(w, err)
 			return

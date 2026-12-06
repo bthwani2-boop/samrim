@@ -120,6 +120,7 @@ const dshBrowserOwnerOperations = new Set([
   ["GET", "/v1/operators/verticals/{verticalID}/shared-products", "listOperatorSharedCatalogProducts"],
   ["POST", "/v1/operators/verticals/{verticalID}/shared-products", "createOperatorSharedCatalogDraft"],
   ["GET", "/v1/operators/captains", "listOperatorCaptainStandings"],
+  ["GET", "/v1/operators/cities/{cityID}/store-publication-review/{relation}", "listOperatorStorePublicationReview"],
   ["GET", "/v1/operators/captain-interest", "listOperatorCaptainInterest"],
   ["PATCH", "/v1/operators/captain-interest/{id}/contact", "markOperatorCaptainInterestContacted"],
   ["GET", "/v1/operators/captains/{actorId}/standing", "getOperatorCaptainStanding"],

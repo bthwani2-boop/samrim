@@ -420,8 +420,8 @@ func TestAuthorizationHeaderAdmission(t *testing.T) {
 	}
 }
 
-func TestCompanyEmployeeBrowserGrantsUseExactOwnerDecision(t *testing.T) {
-	for _, op := range []string{"listCompanyEmployees", "registerCompanyEmployee", "getCompanyEmployee", "changeCompanyEmployeeProfile", "listCompanyEmployeeProfileChanges", "getCompanyEmployeeRegistrationAudit"} {
+func TestOperatorBrowserGrantsUseExactOwnerDecision(t *testing.T) {
+	for _, op := range []string{"listOperatorStorePublicationReview", "listCompanyEmployees", "registerCompanyEmployee", "getCompanyEmployee", "changeCompanyEmployeeProfile", "listCompanyEmployeeProfileChanges", "getCompanyEmployeeRegistrationAudit"} {
 		t.Run(op, func(t *testing.T) {
 			grant := base64.RawURLEncoding.EncodeToString(make([]byte, 68))
 			var status, calls atomic.Int64
@@ -460,7 +460,7 @@ func TestCompanyEmployeeBrowserGrantsUseExactOwnerDecision(t *testing.T) {
 			}
 			status.Store(403)
 			if _, err = identity.ResolveBrowserOwnerGrant(t.Context(), grant, op); err != ErrForbidden {
-				t.Fatal("HR revocation not preserved", err)
+				t.Fatal("Operator revocation not preserved", err)
 			}
 			status.Store(200)
 			foreign.Store(true)

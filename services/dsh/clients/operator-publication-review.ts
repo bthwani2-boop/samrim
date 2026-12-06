@@ -1,8 +1,8 @@
-import { isIdentityCredential } from "@bthwani/identity";
+import { type BrowserIdentitySession, isIdentityCredential } from "@bthwani/identity";
 import { DshPublicError, isPublicId, onlyKeys } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import type { StoreRegistrationRelation } from "./operator-store-registration-policy.ts";
-import { privateOwnerRequest } from "./private-owner-request.ts";
+import { createBrowserDshAccess, privateOwnerRequest } from "./private-owner-request.ts";
 
 export type PublicationReviewItem = {
   id: string;
@@ -84,22 +84,36 @@ export function isPublicationReviewPage(
     || (value.items.length === pageLimit && publicationReviewCursorStoreId(value.nextCursor, city, relation) === previous);
 }
 
-export async function listOperatorStorePublicationReview(
-  origin: string, city: string, relation: StoreRegistrationRelation, bearer: string,
-  after?: string, signal?: AbortSignal,
-): Promise<PublicationReviewPage> {
+function reviewPath(city: string, relation: StoreRegistrationRelation, after?: string): string {
   if (!isScope(city, relation) || (after !== undefined && !publicationReviewCursorStoreId(after, city, relation))) {
     throw new DshPublicError(400, "INVALID_REQUEST");
   }
-  if (!isIdentityCredential(bearer)) {
-    throw new DshPublicError(401, "UNAUTHENTICATED");
-  }
   const path = dshOperations.listOperatorStorePublicationReview.path
     .replace("{cityID}", city).replace("{relation}", relation);
-  const result = await privateOwnerRequest(origin, after === undefined ? path : path + "?after=" + after,
-    bearer, "GET", undefined, signal);
+  return after === undefined ? path : path + "?after=" + after;
+}
+
+function reviewPage(result: unknown, city: string, relation: StoreRegistrationRelation, after?: string): PublicationReviewPage {
   if (!isPublicationReviewPage(result, city, relation, after)) {
     throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
   }
   return result;
+}
+
+export async function listOperatorStorePublicationReview(
+  origin: string, city: string, relation: StoreRegistrationRelation, bearer: string,
+  after?: string, signal?: AbortSignal,
+): Promise<PublicationReviewPage> {
+  const path = reviewPath(city, relation, after);
+  if (!isIdentityCredential(bearer)) throw new DshPublicError(401, "UNAUTHENTICATED");
+  return reviewPage(await privateOwnerRequest(origin, path, bearer, "GET", undefined, signal), city, relation, after);
+}
+
+/** Direct publication evidence read using the existing owner grant lifecycle.
+ * Neither the browser nor the projection authorizes publication. */
+export function createBrowserOperatorPublicationReview(identityOrigin: string, origin: string, session: BrowserIdentitySession) {
+  const execute = createBrowserDshAccess(identityOrigin, origin, session, "operator");
+  return (signal: AbortSignal, city: string, relation: StoreRegistrationRelation, after?: string) =>
+    execute(signal, "listOperatorStorePublicationReview", reviewPath(city, relation, after), undefined,
+      raw => reviewPage(raw, city, relation, after));
 }

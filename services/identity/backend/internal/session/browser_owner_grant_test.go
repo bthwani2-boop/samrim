@@ -74,6 +74,7 @@ func TestOwnerGrantSealing(t *testing.T) {
 		{"changeOperatorStoreRegistrationPolicy", []string{"operator"}},
 		{"listOperatorStoreRegistrationPolicyHistory", []string{"operator"}},
 		{"getCurrentCaptainStanding", []string{"captain"}},
+		{"listOperatorStorePublicationReview", []string{"operator"}},
 		{"listOperatorCaptainInterest", []string{"operator"}},
 		{"markOperatorCaptainInterestContacted", []string{"operator"}},
 		{"listOperatorCatalogVerticals", []string{"operator"}},
@@ -285,5 +286,12 @@ func TestOperatorCaptainInterestGrantPurpose(t *testing.T) {
 		if grant.destination != "dsh" || grant.permission != "operations" || len(grant.roles) != 1 || grant.roles[0] != "operator" {
 			t.Fatal("invalid Captain interest scope", op)
 		}
+	}
+}
+
+func TestOperatorPublicationGrantPurpose(t *testing.T) {
+	grant := grantOperation(t, "listOperatorStorePublicationReview")
+	if grant.destination != "dsh" || grant.permission != "merchant" || len(grant.roles) != 1 || grant.roles[0] != "operator" {
+		t.Fatal("publication review must retain exact merchant permission", grant)
 	}
 }

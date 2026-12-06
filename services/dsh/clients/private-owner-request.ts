@@ -383,6 +383,11 @@ export function browserOwnerRequest(origin: string, path: string, grant: string,
       catalogQuery(["limit","before","city","vehicle","contacted"])) ||
     (interestId !== undefined && Number.isSafeInteger(Number(interestId)) && method === "PATCH" && change !== undefined && url.search === "")
   );
+  const reviewScope = /^\/v1\/operators\/cities\/([^/]+)\/store-publication-review\/(DIRECT|MARKETPLACE)$/.exec(url.pathname);
+  const reviewPrefix = reviewScope ? "?after=" + reviewScope[1] + "." + reviewScope[2] + "." : "";
+  const publicationReview = here === "http://localhost:13000" && reviewScope !== null && isPublicId(reviewScope[1]) &&
+    method === "GET" && change === undefined && (url.search === "" ||
+      (url.search.startsWith(reviewPrefix) && isPublicId(url.search.slice(reviewPrefix.length))));
   const cityPolicies = here === "http://localhost:13000" && (
     (/^\/v1\/operators\/cities\/[a-z0-9-]+\/(?:store-availability-policy|delivery-policy|fulfillment-policy\/(?:DIRECT|MARKETPLACE)|store-registration-policy\/(?:DIRECT|MARKETPLACE))$/.test(url.pathname) && url.search === "" &&
       ((method === "GET" && change === undefined) || (method === "PATCH" && change !== undefined))) ||
@@ -419,7 +424,7 @@ export function browserOwnerRequest(origin: string, path: string, grant: string,
   const financeStanding = here === "http://localhost:13000" && method === "GET" &&
     isPublicId(store) && url.pathname === dshOperations.getOperatorStoreFinancialStanding.path.replace("{storeID}", store) &&
     url.search === "" && change === undefined;
-  if (url.origin !== origin || (!captainInterest && !cityPolicies && !cart && !customerCommerce && !standing && !merchant && !availability && !merchantCatalog && !operatorCatalog && !employees && !inbox && !acknowledgement && !orderRead && !financeStanding && !captainReview) ||
+  if (url.origin !== origin || (!publicationReview && !captainInterest && !cityPolicies && !cart && !customerCommerce && !standing && !merchant && !availability && !merchantCatalog && !operatorCatalog && !employees && !inbox && !acknowledgement && !orderRead && !financeStanding && !captainReview) ||
       !/^[A-Za-z0-9_-]{90}[AEIMQUYcgkosw048]$/.test(grant)) {
     throw new DshPublicError(0, "DSH_ENDPOINT_UNSAFE");
   }
