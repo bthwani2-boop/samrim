@@ -118,6 +118,9 @@ func (a agreementAuthority) current(ctx context.Context) (principal, financialSt
 	if status != http.StatusOK {
 		return principal{}, financialStanding{}, agreementAuthorityError(status)
 	}
+	// A peer standing read cannot outlive the session that authorized it.
+	ctx, cancel := context.WithDeadline(ctx, actor.Expires)
+	defer cancel()
 	var standing financialStanding
 	if stage == financeStage {
 		standing, status = financeStoreStanding(ctx, isolatedOwnerClient, a.dshOrigin, standingAuth, actor.ActorID, a.store, a.containerMode)
@@ -203,11 +206,18 @@ func completeAgreementCommand[T any](ctx context.Context,
 	actor principal, standing financialStanding, result T, outcome error, verify func(context.Context) error, commit func() error) (T, error) {
 	var empty T
 	confirm := func() error {
-		current, currentStanding, err := observe(ctx)
+		// Each re-observation retains the earliest admitted expiry, including
+		// after COMMIT. Expiry or interruption after dispatch is unconfirmed.
+		bounded, cancel := context.WithDeadline(ctx, actor.Expires)
+		defer cancel()
+		if err := bounded.Err(); err != nil {
+			return ErrAgreementUnconfirmed
+		}
+		current, currentStanding, err := observe(bounded)
 		if err != nil {
 			return err
 		}
-		verified, status := reconcilePrincipal(ctx, actor, current)
+		verified, status := reconcilePrincipal(bounded, actor, current)
 		if status != http.StatusOK {
 			return agreementAuthorityError(status)
 		}

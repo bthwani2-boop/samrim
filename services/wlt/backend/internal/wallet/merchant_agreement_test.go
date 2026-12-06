@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -190,7 +191,7 @@ func TestAgreementCommandReceiptRequiresCurrentAuthority(t *testing.T) {
 		{name: "postcommit owner outage", after: ErrAgreementUnconfirmed, want: ErrAgreementUnconfirmed, commits: 1, observations: 2},
 		{name: "postcommit Store transfer", changeStanding: true, want: ErrAgreementUnconfirmed, commits: 1, observations: 2},
 		{name: "postcommit switched actor", switchActor: true, want: ErrAgreementUnconfirmed, commits: 1, observations: 2},
-		{name: "postcommit cancellation", cancelAfter: true, want: ErrAgreementUnconfirmed, commits: 1, observations: 2},
+		{name: "postcommit cancellation", cancelAfter: true, want: ErrAgreementUnconfirmed, commits: 1, observations: 1},
 		{name: "precommit expired proof", shortenBefore: true, want: ErrAgreementUnauthorized, observations: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -234,6 +235,136 @@ func TestAgreementCommandReceiptRequiresCurrentAuthority(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Each owner exchange must be bounded by the shortest observed lifetime,
+// not merely have its response discarded after that lifetime expires.
+type financialDeadlineTransport func(*http.Request) (*http.Response, error)
+
+func (f financialDeadlineTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestFinancialAuthorityObservationsUseAdmittedDeadline(t *testing.T) {
+	for _, mode := range []string{"finance", "sandbox funding", "sandbox relationship"} {
+		t.Run(mode, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				start := time.Now()
+				expires := start.Add(time.Second)
+				before := principal{ActorID: "actor-one", Role: "captain", Expires: expires}
+				if mode == "finance" {
+					before.Role = "operator"
+				}
+				calls := 0
+				reader := identityReader{endpoint: "http://127.0.0.1:1" + sessionPath, client: &http.Client{Transport: financialDeadlineTransport(func(r *http.Request) (*http.Response, error) {
+					calls++
+					if mode != "finance" || calls > 1 {
+						deadline, ok := r.Context().Deadline()
+						if !ok || !deadline.Equal(expires) {
+							t.Errorf("exchange %d: expected deadline %v, got %v", calls, expires, deadline)
+						}
+					}
+					var body string
+					if r.URL.Path == financePermissionPath {
+						body = "{\"actorId\":\"actor-one\",\"permission\":\"finance\"}"
+					} else {
+						p := before
+						if calls > 1 {
+							p.Expires = start.Add(time.Hour)
+						}
+						encoded, err := json.Marshal(p)
+						if err != nil {
+							t.Fatal(err)
+						}
+						body = string(encoded)
+					}
+					h := http.Header{"Content-Type": []string{"application/json"}, "Cache-Control": []string{"no-store"}}
+					return &http.Response{StatusCode: 200, Header: h, Body: io.NopCloser(strings.NewReader(body)), ContentLength: int64(len(body))}, nil
+				})}}
+				const auth = "Bearer AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+				var got principal
+				var err error
+				switch mode {
+				case "finance":
+					var status int
+					got, status = reader.finance(t.Context(), auth)
+					if status != 200 {
+						t.Fatalf("status %d", status)
+					}
+				case "sandbox funding":
+					got, err = confirmSandboxPrincipal(t.Context(), reader, auth, before)
+				case "sandbox relationship":
+					got, err = (sandboxRelationshipDecision{actor: before.ActorID, action: "END_CAPTAIN"}).confirm(t.Context(), reader, auth, before)
+				}
+				wantCalls := 1
+				if mode == "finance" {
+					wantCalls = 3
+				}
+				if err != nil || !got.Expires.Equal(expires) || calls != wantCalls {
+					t.Fatalf("result=%v err=%v calls=%d", got, err, calls)
+				}
+			})
+		})
+	}
+}
+
+func TestAgreementStandingStopsAtSessionDeadline(t *testing.T) {
+	var sessions atomic.Int32
+	standingCancelled := make(chan struct{}, 1)
+	owner := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		switch r.URL.Path {
+		case sessionPath:
+			_ = json.NewEncoder(w).Encode(principal{ActorID: "merchant-one", Role: "merchant", Expires: time.Now().Add(500 * time.Millisecond)})
+			sessions.Add(1)
+		case merchantStandingPath:
+			select {
+			case <-r.Context().Done():
+				standingCancelled <- struct{}{}
+				return
+			case <-time.After(1100 * time.Millisecond):
+			}
+			fmt.Fprint(w, "{\"actorId\":\"merchant-one\",\"stores\":[{\"id\":\"store-a\",\"name\":\"Shop\",\"relation\":\"DIRECT\",\"published\":true}]}")
+		default:
+			t.Errorf("unexpected path %s", r.URL.Path)
+			w.WriteHeader(404)
+		}
+	}))
+	defer owner.Close()
+	peers := fixtureAgreementPeers(t, owner.URL)
+	a := agreementAuthority{agreementPeers: peers, auth: "Bearer AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", store: "store-a", operation: merchantReview}
+	if _, _, err := a.current(t.Context()); err == nil {
+		t.Fatal("expired standing admitted")
+	}
+	if sessions.Load() != 1 {
+		t.Errorf("expired authority contacted Identity again: %d", sessions.Load())
+	}
+	select {
+	case <-standingCancelled:
+	case <-time.After(time.Second):
+		t.Error("standing exchange not cancelled at admitted deadline")
+	}
+}
+
+func TestAgreementReceiptDoesNotObserveAfterCommitExpiry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		actor := principal{ActorID: "actor-one", Role: "operator", Expires: start.Add(time.Hour)}
+		standing := financialStanding{ActorID: actor.ActorID, StoreID: "store-a", Relation: "DIRECT", OwnerActorID: "merchant-one"}
+		observations, commits := 0, 0
+		got, err := completeAgreementCommand(t.Context(), func(ctx context.Context) (principal, financialStanding, error) {
+			observations++
+			deadline, ok := ctx.Deadline()
+			if !ok || !deadline.Equal(actor.Expires) {
+				t.Errorf("observation outside authority: %v", deadline)
+			}
+			current := actor
+			current.Expires = start.Add(time.Second)
+			return current, standing, nil
+		}, actor, standing, "RECORDED", nil, func(context.Context) error { return nil }, func() error { commits++; time.Sleep(time.Second); return nil })
+		if got != "" || err != ErrAgreementUnconfirmed || commits != 1 || observations != 1 {
+			t.Fatalf("receipt=%q err=%v commits=%d observations=%d", got, err, commits, observations)
+		}
+	})
 }
 
 func TestAgreementCommandCannotCommitAfterObservedExpiry(t *testing.T) {

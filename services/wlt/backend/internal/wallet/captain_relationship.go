@@ -52,6 +52,8 @@ func (c sandboxRelationshipDecision) read(ctx context.Context, identity identity
 	return p, nil
 }
 func (c sandboxRelationshipDecision) confirm(ctx context.Context, identity identityReader, auth string, before principal) (principal, error) {
+	ctx, cancel := context.WithDeadline(ctx, before.Expires)
+	defer cancel()
 	p, err := c.read(ctx, identity, auth)
 	if err != nil {
 		return principal{}, err

@@ -181,6 +181,9 @@ func (identity identityReader) finance(ctx context.Context, auth string) (princi
 	if status != http.StatusOK {
 		return principal{}, status
 	}
+	// Both the grant and the final session read belong to this observation.
+	ctx, cancel := context.WithDeadline(ctx, before.Expires)
+	defer cancel()
 	var grant struct {
 		ActorID    string `json:"actorId"`
 		Permission string `json:"permission"`

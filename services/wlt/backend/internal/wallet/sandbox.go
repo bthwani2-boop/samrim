@@ -86,6 +86,8 @@ func sandboxAuthorityFailure(status int) error {
 // Repeated verification narrows the original authority lifetime. An
 // apparently newer session observation may never extend this command.
 func confirmSandboxPrincipal(ctx context.Context, identity identityReader, auth string, before principal) (principal, error) {
+	ctx, cancel := context.WithDeadline(ctx, before.Expires)
+	defer cancel()
 	after, status := identity.readOperation(ctx, auth, before.Role, "")
 	if status != http.StatusOK {
 		return principal{}, sandboxAuthorityFailure(status)
