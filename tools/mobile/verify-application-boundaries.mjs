@@ -12,7 +12,8 @@ const services = ["identity", "dsh", "wlt"];
 const rendererPackages = ["design-system", "tamagui-config"];
 const sourceExtensions = new Set([".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts"]);
 const appSourceRoots = new Set(["app", "src", "tests"]);
-const generated = new Set(["node_modules", ".git", ".expo", ".next", ".nx", "dist", "coverage"]);
+const generated = new Set(["node_modules", ".git", ".expo", ".next", ".next-dev", ".nx", "dist", "coverage"]);
+const generatedDeclarations = new Set(apps.map(app => "apps/" + app + "/" + (app === "control-panel" ? "next-env.d.ts" : "expo-env.d.ts")));
 const generic = new Set(["common", "shared", "misc", "legacy", "new", "v2", "features", "partners"]);
 const featureFile = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*(?:\.(?:native|web|ios|android|test|spec|d))*\.(?:[cm]?[jt]s|[jt]sx)$/;
 const serverTiers = new Set(["auth", "clients", "transport"]);
@@ -155,16 +156,24 @@ export function verifyApplicationBoundaries(checkout) {
   const label = path => relative(root, path).replaceAll("\\", "/");
   const report = (path, reason) => issues.push(label(path) + ": " + reason);
 
-  // Git owns authored app membership, including modules in noncanonical
-  // directories. Preserve physical canonical-root inspection for placement
-  // and links even when a directory contains no tracked or unignored files.
+  // Native Git owns authored membership across every source owner. A name
+  // reserved for generated output never exempts tracked or unignored source.
+  // Check these paths before pruning generated directories; do not traverse
+  // ignored dependency/build trees or classify their contents as authored.
   const git = openRepositoryReader(root);
-  const names = decoder.decode(git("ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "apps")).split("\0");
-  if (names.pop() !== "") throw new Error("Unterminated app source inventory");
-  const appFiles = new Set(names);
+  const names = decoder.decode(git("ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "apps", "services", "packages")).split("\0");
+  if (names.pop() !== "") throw new Error("Unterminated owner source inventory");
+  const authoredFiles = new Set(names);
   const appFolders = new Set();
-  for (const name of appFiles) {
+  for (const name of authoredFiles) {
     const parts = name.split("/");
+    if (sourceExtensions.has(extname(name).toLowerCase())) {
+      if (parts.slice(2, -1).some(part => generated.has(part)))
+        report(join(root, name), "authored source in generated output directory");
+      if (generatedDeclarations.has(name))
+        report(join(root, name), "authored framework-generated declaration");
+    }
+    if (parts[0] !== "apps") continue;
     for (let length = 3; length < parts.length; length++) {
       appFolders.add(parts.slice(0, length).join("/"));
     }
@@ -307,9 +316,9 @@ export function verifyApplicationBoundaries(checkout) {
         if (owner.kind !== "apps" || appSourceRoots.has(parts[0]) || appFolders.has(label(path))) scan(owner, path);
         continue;
       }
-      if (!sourceExtensions.has(extname(entry.name).toLowerCase()) || ["next-env.d.ts", "expo-env.d.ts"].includes(entry.name)) continue;
+      if (!sourceExtensions.has(extname(entry.name).toLowerCase()) || generatedDeclarations.has(label(path))) continue;
       const rel = label(path).split("/").slice(2);
-      if (owner.kind === "apps" && rel.length > 1 && !appSourceRoots.has(rel[0]) && !appFiles.has(label(path))) continue;
+      if (owner.kind === "apps" && rel.length > 1 && !appSourceRoots.has(rel[0]) && !authoredFiles.has(label(path))) continue;
       if (owner.kind === "apps" && rel[0] === "src") {
         const [, area, feature, ...rest] = rel;
         if (!["features", "components", "providers", ...(owner.name === "control-panel" ? ["server"] : [])].includes(area)) report(path, "misplaced app source");

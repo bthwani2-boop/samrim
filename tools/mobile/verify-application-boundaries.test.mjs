@@ -191,6 +191,35 @@ test("uses native ignore rules without omitting tracked app modules", t => {
   assert.ok(!issues.some(issue => issue.includes(ignored)));
 });
 
+test("authored modules cannot hide behind generated directory or declaration names", t => {
+  const { put, git, check } = fixture(t);
+  put(".gitignore", "node_modules/\n.next/\napps/customer/expo-env.d.ts\napps/control-panel/next-env.d.ts\n");
+  const hidden = [
+    "apps/customer/.next/retained.ts",
+    "apps/merchant/src/features/catalog/node_modules/retained.ts",
+    "packages/design-system/src/dist/retained.mts",
+    "services/dsh/clients/coverage/retained.cts",
+  ];
+  for (const file of hidden) put(file, "export {};");
+  git("add", "-f", "--", ...hidden.slice(0, 2));
+  const spoofed = [
+    "apps/customer/src/features/cart/expo-env.d.ts",
+    "packages/design-system/src/next-env.d.ts",
+    "services/dsh/clients/expo-env.d.ts",
+  ];
+  for (const file of spoofed) put(file, "import \"@bthwani/merchant\";");
+  put("apps/customer/expo-env.d.ts", "import \"@bthwani/merchant\";");
+  put("apps/control-panel/next-env.d.ts", "import \"@bthwani/merchant\";");
+  put("apps/customer/.next/ignored.ts", "import \"@bthwani/merchant\";");
+  let issues = check().issues;
+  for (const file of [...hidden, ...spoofed]) assert.ok(issues.some(issue => issue.includes(file)), file);
+  for (const file of ["apps/customer/expo-env.d.ts", "apps/control-panel/next-env.d.ts", "apps/customer/.next/ignored.ts"])
+    assert.ok(!issues.some(issue => issue.includes(file)), file);
+  git("add", "-f", "--", "apps/customer/expo-env.d.ts", "apps/control-panel/next-env.d.ts");
+  issues = check().issues;
+  for (const file of ["apps/customer/expo-env.d.ts", "apps/control-panel/next-env.d.ts"])
+    assert.ok(issues.some(issue => issue.includes(file)), file);
+});
 test("public runtime modules remain within their scanned source roots", t => {
   const { put, check } = fixture(t);
   put("services/dsh/clients/index.ts", 'import "./local.ts"; import "../backend/bridge.ts";');
