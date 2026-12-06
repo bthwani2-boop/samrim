@@ -8,6 +8,8 @@ import (
 	"net/url"
 	"time"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/browseraccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 	"github.com/lib/pq"
 )
@@ -29,7 +31,7 @@ func decodeFavorite(w http.ResponseWriter, r *http.Request) (bool, bool) {
 	var input struct {
 		Favorite *bool `json:"favorite"`
 	}
-	if !decodeCustomerCommand(w, r, 256, &input) || input.Favorite == nil {
+	if !browseraccess.NativeOrAdmitted(r) || jsonwire.DecodeObject(w, r, 256, &input) != nil || input.Favorite == nil {
 		return false, false
 	}
 	return *input.Favorite, true

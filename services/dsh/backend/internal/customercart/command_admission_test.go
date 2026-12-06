@@ -30,6 +30,7 @@ func TestCustomerCommandAdmission(t *testing.T) {
 		{"address", "PUT", "/v1/addresses/" + commandAdmissionAddressID, address},
 		{"favorite", "PUT", "/v1/customers/me/favorite-stores/store-a", favorite},
 		{"checkout", "POST", "/v1/carts/store-a/checkout-review", checkout},
+		{"composition", "POST", "/v1/customers/me/multi-store-checkouts/compose-op-0001", `{"children":[{"storeId":"store-a","operationId":"checkout-op-0001"},{"storeId":"store-b","operationId":"checkout-op-0002"}]}`},
 	}
 	for _, route := range routes {
 		t.Run(route.name, func(t *testing.T) {
@@ -108,47 +109,6 @@ type commandAdmissionIdentity struct{}
 
 func (commandAdmissionIdentity) ResolveCurrentSession(_ context.Context, _ string) (identityaccess.VerifiedActor, error) {
 	return identityaccess.VerifiedActor{Subject: "customer-a", Role: identityaccess.CustomerRole}, nil
-}
-
-func TestCustomerCommandDecoderBoundaries(t *testing.T) {
-	type payload struct {
-		Value string `json:"value"`
-	}
-	for _, tc := range []struct {
-		name          string
-		body          string
-		media         string
-		suffix        string
-		limit         int64
-		unknownLength bool
-		want          bool
-	}{
-		{"exact", "{\"value\":\"ok\"}", "application/json", "", 14, false, true},
-		{"utf8", "{\"value\":\"بثواني\"}", "application/json; charset=UTF-8", "", 128, false, true},
-		{"duplicate-escaped", "{\"value\":\"a\",\"\\u0076alue\":\"b\"}", "application/json", "", 128, false, false},
-		{"unknown", "{\"value\":\"a\",\"extra\":true}", "application/json", "", 128, false, false},
-		{"trailing", "{\"value\":\"a\"}{}", "application/json", "", 128, false, false},
-		{"case", "{\"Value\":\"a\"}", "application/json", "", 128, false, false},
-		{"query", "{\"value\":\"a\"}", "application/json", "?x=1", 128, false, false},
-		{"empty-query", "{\"value\":\"a\"}", "application/json", "?", 128, false, false},
-		{"declared-over-limit", "{\"value\":\"ok\"}", "application/json", "", 13, false, false},
-		{"stream-over-limit", "{\"value\":\"ok\"}", "application/json", "", 13, true, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			req := httptest.NewRequest("PUT", "/command"+tc.suffix, strings.NewReader(tc.body))
-			req.Header.Set("Content-Type", tc.media)
-			if tc.unknownLength {
-				req.ContentLength = -1
-			}
-			var result payload
-			if got := decodeCustomerCommand(httptest.NewRecorder(), req, tc.limit, &result); got != tc.want {
-				t.Fatalf("decode=%v want=%v", got, tc.want)
-			}
-			if tc.want && result.Value == "" {
-				t.Fatal("missing decoded value")
-			}
-		})
-	}
 }
 
 type actorAdmissionIdentity struct {

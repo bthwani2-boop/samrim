@@ -13,6 +13,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/browseraccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/policies"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
@@ -126,7 +127,7 @@ func admitCheckoutReview(wire checkoutReviewWire) (checkoutReviewInput, bool) {
 func decodeCheckoutReview(w http.ResponseWriter, r *http.Request) (checkoutReviewInput, bool) {
 	var wire checkoutReviewWire
 	if !publicid.Valid(r.PathValue("storeID")) ||
-		!decodeCustomerCommand(w, r, checkoutReviewMaxBody, &wire) {
+		!browseraccess.NativeOrAdmitted(r) || jsonwire.DecodeObject(w, r, checkoutReviewMaxBody, &wire) != nil {
 		return checkoutReviewInput{}, false
 	}
 	return admitCheckoutReview(wire)

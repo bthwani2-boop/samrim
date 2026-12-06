@@ -11,6 +11,8 @@ import (
 	"sort"
 	"time"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/browseraccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 	"github.com/lib/pq"
 )
@@ -160,7 +162,7 @@ func (h *Handler) getCheckoutComposition(w http.ResponseWriter, r *http.Request)
 func (h *Handler) createCheckoutComposition(w http.ResponseWriter, r *http.Request) {
 	var input compositionInput
 	// 20 pairs of escaped ASCII selectors and keys fit inside 32 KiB.
-	if !validCompositionSelector(r) || !decodeCustomerCommand(w, r, 32*1024, &input) || !canonicalComposition(input.Children) {
+	if !validCompositionSelector(r) || !browseraccess.NativeOrAdmitted(r) || jsonwire.DecodeObject(w, r, 32*1024, &input) != nil || !canonicalComposition(input.Children) {
 		fail(w, 400, "INVALID_REQUEST")
 		return
 	}

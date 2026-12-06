@@ -11,6 +11,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/browseraccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerschema"
@@ -284,7 +285,7 @@ func validChange(change Change) bool {
 func (h *Handler) put(w http.ResponseWriter, r *http.Request) {
 	store := r.PathValue("storeID")
 	var change Change
-	if !publicid.Valid(store) || !decodeCustomerCommand(w, r, cartCommandMaxBytes, &change) || !validChange(change) {
+	if !publicid.Valid(store) || !browseraccess.NativeOrAdmitted(r) || jsonwire.DecodeObject(w, r, cartCommandMaxBytes, &change) != nil || !validChange(change) {
 		fail(w, 400, "INVALID_REQUEST")
 		return
 	}

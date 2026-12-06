@@ -79,7 +79,7 @@ func validAddressChange(v *AddressChange) bool {
 // rejects ambiguous names and malformed Unicode before domain validation.
 func decodeAddressChange(w http.ResponseWriter, r *http.Request) (AddressChange, bool) {
 	var v AddressChange
-	if !decodeCustomerCommand(w, r, addressCommandMaxBytes, &v) || !validAddressChange(&v) {
+	if !browseraccess.NativeOrAdmitted(r) || jsonwire.DecodeObject(w, r, addressCommandMaxBytes, &v) != nil || !validAddressChange(&v) {
 		return AddressChange{}, false
 	}
 	return v, true
