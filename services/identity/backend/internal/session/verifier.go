@@ -46,17 +46,43 @@ type Verifier struct{ reader Reader }
 
 func NewVerifier(reader Reader) *Verifier { return &Verifier{reader: reader} }
 
+// decodeCanonicalBase64URL admits one unpadded wire representation.
+// This is representation validation, not authentication or authorization.
+func decodeCanonicalBase64URL(encoded string) ([]byte, error) {
+	raw, err := base64.RawURLEncoding.Strict().DecodeString(encoded)
+	if err != nil || base64.RawURLEncoding.EncodeToString(raw) != encoded {
+		return nil, ErrUnauthorized
+	}
+	return raw, nil
+}
+
+func decodeOpaque256(encoded string) ([32]byte, bool) {
+	var value [32]byte
+	if len(encoded) != base64.RawURLEncoding.EncodedLen(len(value)) {
+		return value, false
+	}
+	raw, err := decodeCanonicalBase64URL(encoded)
+	if err != nil || len(raw) != len(value) {
+		return value, false
+	}
+	copy(value[:], raw)
+	return value, true
+}
+
+func credentialDigest(encoded string) ([32]byte, error) {
+	raw, ok := decodeOpaque256(encoded)
+	if !ok {
+		return [32]byte{}, ErrUnauthorized
+	}
+	return sha256.Sum256(raw[:]), nil
+}
+
 func bearerDigest(authorization string) ([32]byte, error) {
 	const prefix = "Bearer "
-	if len(authorization) != len(prefix)+43 || authorization[:len(prefix)] != prefix {
+	if len(authorization) != len(prefix)+43 || !strings.HasPrefix(authorization, prefix) {
 		return [32]byte{}, ErrUnauthorized
 	}
-	encoded := authorization[len(prefix):]
-	raw, err := base64.RawURLEncoding.Strict().DecodeString(encoded)
-	if err != nil || len(raw) != 32 || base64.RawURLEncoding.EncodeToString(raw) != encoded {
-		return [32]byte{}, ErrUnauthorized
-	}
-	return sha256.Sum256(raw), nil
+	return credentialDigest(authorization[len(prefix):])
 }
 
 // Verify accepts exactly 32 random bytes as canonical unpadded base64url

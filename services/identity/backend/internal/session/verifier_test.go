@@ -156,3 +156,32 @@ func TestSessionReaderCannotApproveExpiredOrMalformedPrincipal(t *testing.T) {
 		})
 	}
 }
+
+func TestCanonicalCredentialRepresentationAcrossAdmission(t *testing.T) {
+	raw := bytes.Repeat([]byte{1}, 32)
+	token := base64.RawURLEncoding.EncodeToString(raw)
+	expected := sha256.Sum256(raw)
+	for _, candidate := range []string{token + "=", token + "\n", token[:len(token)-1] + "F", token[:len(token)-1], " " + token} {
+		if _, err := decodeCanonicalBase64URL(candidate); err == nil && candidate != token[:len(token)-1] {
+			t.Fatal("noncanonical byte representation accepted")
+		}
+		if _, ok := decodeOpaque256(candidate); ok {
+			t.Fatal("noncanonical 256-bit value accepted")
+		}
+		if _, err := credentialDigest(candidate); !errors.Is(err, ErrUnauthorized) {
+			t.Fatal("credential alias accepted")
+		}
+		if _, err := bearerDigest("Bearer " + candidate); !errors.Is(err, ErrUnauthorized) {
+			t.Fatal("native credential alias accepted")
+		}
+	}
+	if value, ok := decodeOpaque256(token); !ok || !bytes.Equal(value[:], raw) {
+		t.Fatal("canonical nonce rejected")
+	}
+	if digest, err := credentialDigest(token); err != nil || digest != expected {
+		t.Fatal("credential digest changed")
+	}
+	if digest, err := bearerDigest("Bearer " + token); err != nil || digest != expected {
+		t.Fatal("native digest changed")
+	}
+}

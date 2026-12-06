@@ -31,7 +31,7 @@ func parseInitialRegistrationBody(raw []byte, finish bool) (string, string, json
 		if err := jsonv2.Unmarshal(raw, &body, jsonv2.RejectUnknownMembers(true)); err != nil {
 			return "", "", nil, ErrUnauthorized
 		}
-		if _, ok := decodeInitialProof(body.Proof); !ok {
+		if _, ok := decodeOpaque256(body.Proof); !ok {
 			return "", "", nil, ErrUnauthorized
 		}
 		return body.Proof, "", nil, nil
@@ -45,10 +45,10 @@ func parseInitialRegistrationBody(raw []byte, finish bool) (string, string, json
 		body.Credential.Kind() != '{' {
 		return "", "", nil, ErrUnauthorized
 	}
-	if _, ok := decodeInitialProof(body.Proof); !ok {
+	if _, ok := decodeOpaque256(body.Proof); !ok {
 		return "", "", nil, ErrUnauthorized
 	}
-	if _, ok := decodeInitialProof(body.CeremonyID); !ok {
+	if _, ok := decodeOpaque256(body.CeremonyID); !ok {
 		return "", "", nil, ErrUnauthorized
 	}
 	return body.Proof, body.CeremonyID, body.Credential, nil

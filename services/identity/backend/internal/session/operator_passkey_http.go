@@ -91,7 +91,7 @@ func readOperatorAssertion(w http.ResponseWriter, r *http.Request) (string, json
 		body.Credential.Kind() != '{' {
 		return "", nil, false
 	}
-	if _, ok := decodeInitialProof(body.CeremonyID); !ok {
+	if _, ok := decodeOpaque256(body.CeremonyID); !ok {
 		return "", nil, false
 	}
 	return body.CeremonyID, body.Credential, true

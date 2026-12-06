@@ -100,7 +100,7 @@ func (s *OperatorPasskeyAuth) begin(ctx context.Context, scope *browserSessionSc
 		data.UserVerification != protocol.VerificationRequired || data.AuthorizeUVInitialization {
 		return OperatorPasskeyAssertionOptions{}, ErrUnauthorized
 	}
-	challenge, err := base64.RawURLEncoding.Strict().DecodeString(data.Challenge)
+	challenge, err := decodeCanonicalBase64URL(data.Challenge)
 	if err != nil || len(challenge) < 32 {
 		return OperatorPasskeyAssertionOptions{}, ErrUnauthorized
 	}
@@ -167,11 +167,11 @@ func finishOperatorPasskey[T any](s *OperatorPasskeyAuth, ctx context.Context, c
 	if len(assertionJSON) == 0 || len(assertionJSON) > 65536 {
 		return zero, ErrUnauthorized
 	}
-	id, err := base64.RawURLEncoding.Strict().DecodeString(ceremonyID)
-	if err != nil || len(id) != 32 || base64.RawURLEncoding.EncodeToString(id) != ceremonyID {
+	nonce, ok := decodeOpaque256(ceremonyID)
+	if !ok {
 		return zero, ErrUnauthorized
 	}
-	id = operatorCeremonyKey(id, scope)
+	id := operatorCeremonyKey(nonce[:], scope)
 	tx, err := s.owner.begin(ctx, false)
 	if err != nil {
 		return zero, err
@@ -193,7 +193,7 @@ func finishOperatorPasskey[T any](s *OperatorPasskeyAuth, ctx context.Context, c
 	if err = json.Unmarshal(storedSession, &sessionData); err != nil {
 		return zero, err
 	}
-	challenge, err := base64.RawURLEncoding.Strict().DecodeString(sessionData.Challenge)
+	challenge, err := decodeCanonicalBase64URL(sessionData.Challenge)
 	if err != nil || !bytes.Equal(challenge, storedChallenge) ||
 		sessionData.UserVerification != protocol.VerificationRequired ||
 		sessionData.AuthorizeUVInitialization ||

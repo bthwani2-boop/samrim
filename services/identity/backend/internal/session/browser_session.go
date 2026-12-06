@@ -55,7 +55,7 @@ func (s browserSessionScope) digest(native [32]byte, purpose string) [32]byte {
 }
 
 func (s browserSessionScope) credential(token, purpose string) ([32]byte, error) {
-	native, err := bearerDigest("Bearer " + token)
+	native, err := credentialDigest(token)
 	if err != nil {
 		return [32]byte{}, err
 	}

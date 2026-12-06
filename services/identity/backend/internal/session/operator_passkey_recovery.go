@@ -81,7 +81,7 @@ func (s *OperatorPasskeyAuth) BeginRecovery(ctx context.Context, proof string) (
 	if !s.recoveryAvailable() {
 		return OperatorRecoveryOptions{}, ErrUnauthorized
 	}
-	raw, ok := decodeInitialProof(proof)
+	raw, ok := decodeOpaque256(proof)
 	if !ok {
 		return OperatorRecoveryOptions{}, ErrUnauthorized
 	}
@@ -122,7 +122,7 @@ WHERE actor_id=$1 AND rp_id=$2 FOR UPDATE`, actor, s.rpID).Scan(&priorHandle)
 		!bytes.Equal(data.UserID, priorHandle) || data.GetRelyingPartyID(s.rpID) != s.rpID {
 		return OperatorRecoveryOptions{}, ErrUnauthorized
 	}
-	challenge, err := base64.RawURLEncoding.Strict().DecodeString(data.Challenge)
+	challenge, err := decodeCanonicalBase64URL(data.Challenge)
 	if err != nil || len(challenge) < 32 {
 		return OperatorRecoveryOptions{}, ErrUnauthorized
 	}
@@ -160,11 +160,11 @@ func (s *OperatorPasskeyAuth) FinishRecovery(ctx context.Context, proof, ceremon
 	if !s.recoveryAvailable() {
 		return ErrUnauthorized
 	}
-	raw, ok := decodeInitialProof(proof)
+	raw, ok := decodeOpaque256(proof)
 	if !ok {
 		return ErrUnauthorized
 	}
-	ceremony, ok := decodeInitialProof(ceremonyID)
+	ceremony, ok := decodeOpaque256(ceremonyID)
 	if !ok || len(credentialJSON) == 0 || len(credentialJSON) > 65536 {
 		return ErrUnauthorized
 	}
@@ -194,7 +194,7 @@ AND consumed_at IS NULL AND expires_at>clock_timestamp() FOR UPDATE`,
 	if err = json.Unmarshal(storedSession, &data); err != nil {
 		return ErrUnauthorized
 	}
-	challenge, err := base64.RawURLEncoding.Strict().DecodeString(data.Challenge)
+	challenge, err := decodeCanonicalBase64URL(data.Challenge)
 	if err != nil || !bytes.Equal(challenge, storedChallenge) ||
 		data.UserVerification != protocol.VerificationRequired ||
 		data.GetRelyingPartyID(s.rpID) != s.rpID ||

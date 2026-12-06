@@ -114,8 +114,8 @@ func (c ownerGrantCodec) read(raw string, purpose []byte) ([32]byte, time.Time, 
 	if len(raw) != base64.RawURLEncoding.EncodedLen(40+c.Overhead()) {
 		return digest, time.Time{}, ErrUnauthorized
 	}
-	sealed, err := base64.RawURLEncoding.Strict().DecodeString(raw)
-	if err != nil || base64.RawURLEncoding.EncodeToString(sealed) != raw {
+	sealed, err := decodeCanonicalBase64URL(raw)
+	if err != nil {
 		return digest, time.Time{}, ErrUnauthorized
 	}
 	plain, err := c.Open(nil, nil, sealed, purpose)

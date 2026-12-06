@@ -76,7 +76,7 @@ func (s *CaptainStandingHTTP) Approved(ctx context.Context, bearer, actorID stri
 	if s == nil || s.client == nil || ctx.Err() != nil {
 		return ErrCaptainStandingOwnerUnavailable
 	}
-	if _, err := bearerDigest("Bearer " + bearer); err != nil || actorID == "" {
+	if _, err := credentialDigest(bearer); err != nil || actorID == "" {
 		return ErrCaptainStandingNotApproved
 	}
 
