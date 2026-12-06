@@ -45,7 +45,7 @@ func (h *Handler) readDistanceFeeEstimate(ctx context.Context, tx *sql.Tx, deliv
 	var raw []byte
 	// Read from the SAME owner snapshot as serviceability. An absent schedule
 	// remains unavailable; there is no global/default tariff and no WLT effect.
-	err := tx.QueryRowContext(ctx, `SELECT distance_bands FROM `+pq.QuoteIdentifier(h.schema)+`.service_city_delivery_policies
+	err := tx.QueryRowContext(ctx, `SELECT distance_bands FROM `+pq.QuoteIdentifier(h.Schema())+`.service_city_delivery_policies
  WHERE city_id=$1 AND version=$2 AND radius_metres=$3`, e.StoreCityID, e.PolicyVersion, e.RadiusMetres).Scan(&raw)
 	if err != nil {
 		return nil, err

@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"time"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/customeraccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerschema"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
@@ -54,11 +55,11 @@ func intentDigest(input checkoutReviewInput) ([32]byte, error) {
 }
 
 func (h *Handler) beginCheckoutIntent(ctx context.Context, write bool) (*sql.Tx, error) {
-	tx, err := h.beginAt(ctx, write, sql.LevelRepeatableRead)
+	tx, err := h.BeginAt(ctx, write, sql.LevelRepeatableRead)
 	if err != nil {
 		return nil, err
 	}
-	if err = ownerschema.BindTransaction(ctx, tx, h.schema); err != nil {
+	if err = ownerschema.BindTransaction(ctx, tx, h.Schema()); err != nil {
 		_ = tx.Rollback()
 		return nil, err
 	}
@@ -115,8 +116,8 @@ func (h *Handler) listCheckoutIntents(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
 	defer cancel()
-	token := customerCredential(r)
-	actor, status := h.actor(ctx, token)
+	token := customeraccess.Credential(r)
+	actor, status := h.Actor(ctx, token)
 	if status != 200 {
 		jsonwire.WriteJSON(w, status, map[string]string{"error": "UNAUTHORIZED_OR_OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
@@ -159,7 +160,7 @@ func (h *Handler) listCheckoutIntents(w http.ResponseWriter, r *http.Request) {
 		jsonwire.WriteJSON(w, 503, map[string]string{"error": "OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
 	}
-	if status = h.stillCurrent(ctx, token, actor); status != 200 {
+	if status = h.StillCurrent(ctx, token, actor); status != 200 {
 		jsonwire.WriteJSON(w, status, map[string]string{"error": "UNAUTHORIZED_OR_OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
 	}
@@ -173,8 +174,8 @@ func (h *Handler) getCheckoutIntent(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
 	defer cancel()
-	token := customerCredential(r)
-	actor, status := h.actor(ctx, token)
+	token := customeraccess.Credential(r)
+	actor, status := h.Actor(ctx, token)
 	if status != 200 {
 		jsonwire.WriteJSON(w, status, map[string]string{"error": "UNAUTHORIZED_OR_OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
@@ -187,14 +188,14 @@ func (h *Handler) getCheckoutIntent(w http.ResponseWriter, r *http.Request) {
 	defer tx.Rollback()
 	receipt, _, err := h.readIntent(ctx, tx, actor, r.PathValue("operationID"))
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && receipt.StoreID != r.PathValue("storeID")) {
-		h.rejectDecision(w, ctx, token, actor, 404, "CHECKOUT_INTENT_NOT_FOUND")
+		h.RejectDecision(w, ctx, token, actor, 404, "CHECKOUT_INTENT_NOT_FOUND")
 		return
 	}
 	if err != nil || tx.Commit() != nil {
 		jsonwire.WriteJSON(w, 503, map[string]string{"error": "OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
 	}
-	if status = h.stillCurrent(ctx, token, actor); status != 200 {
+	if status = h.StillCurrent(ctx, token, actor); status != 200 {
 		jsonwire.WriteJSON(w, status, map[string]string{"error": "UNAUTHORIZED_OR_OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
 	}
@@ -213,8 +214,8 @@ func (h *Handler) createCheckoutIntent(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 6*time.Second)
 	defer cancel()
-	token := customerCredential(r)
-	actor, status := h.actor(ctx, token)
+	token := customeraccess.Credential(r)
+	actor, status := h.Actor(ctx, token)
 	if status != 200 {
 		jsonwire.WriteJSON(w, status, map[string]string{"error": "UNAUTHORIZED_OR_OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
@@ -239,7 +240,7 @@ func (h *Handler) createCheckoutIntent(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case err == nil:
 		if receipt.StoreID != store || !bytes.Equal(previous, digest[:]) {
-			h.rejectDecision(w, ctx, token, actor, 409, "CHECKOUT_INTENT_CONFLICT")
+			h.RejectDecision(w, ctx, token, actor, 409, "CHECKOUT_INTENT_CONFLICT")
 			return
 		}
 	case errors.Is(err, sql.ErrNoRows):
@@ -249,11 +250,11 @@ func (h *Handler) createCheckoutIntent(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if code != "" {
-			h.rejectDecision(w, ctx, token, actor, 409, code)
+			h.RejectDecision(w, ctx, token, actor, 409, code)
 			return
 		}
 		if review.Delivery != nil && review.Delivery.Status != "SERVICEABLE" {
-			h.rejectDecision(w, ctx, token, actor, 409, "ADDRESS_UNSERVICEABLE")
+			h.RejectDecision(w, ctx, token, actor, 409, "ADDRESS_UNSERVICEABLE")
 			return
 		}
 
@@ -282,11 +283,11 @@ func (h *Handler) createCheckoutIntent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if status = h.stillCurrent(ctx, token, actor); status != 200 {
+	if status = h.StillCurrent(ctx, token, actor); status != 200 {
 		jsonwire.WriteJSON(w, status, map[string]string{"error": "UNAUTHORIZED_OR_OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
 	}
-	if tx.Commit() != nil || h.stillCurrent(ctx, token, actor) != 200 {
+	if tx.Commit() != nil || h.StillCurrent(ctx, token, actor) != 200 {
 		jsonwire.WriteJSON(w, 503, map[string]string{"error": "OPERATION_RESULT_UNKNOWN"}, jsonwire.PlainErrorResponse)
 		return
 	}

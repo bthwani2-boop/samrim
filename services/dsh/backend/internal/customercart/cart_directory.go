@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"time"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/customeraccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 	"github.com/lib/pq"
@@ -34,13 +35,13 @@ func (h *Handler) listCarts(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
-	token := customerCredential(r)
-	actor, status := h.actor(ctx, token)
+	token := customeraccess.Credential(r)
+	actor, status := h.Actor(ctx, token)
 	if status != 200 {
 		jsonwire.WriteJSON(w, status, map[string]string{"error": "UNAUTHORIZED_OR_OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
 	}
-	tx, err := h.begin(ctx, false)
+	tx, err := h.Begin(ctx, false)
 	if err != nil {
 		jsonwire.WriteJSON(w, 503, map[string]string{"error": "OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
@@ -50,11 +51,11 @@ func (h *Handler) listCarts(w http.ResponseWriter, r *http.Request) {
 	rows, err := tx.QueryContext(ctx, `SELECT c.store_id,
    CASE WHEN s.published AND sc.active AND v.active THEN trim(s.name) ELSE '' END,
    c.version, lines.count
- FROM `+pq.QuoteIdentifier(h.schema)+`.customer_carts c
- JOIN `+pq.QuoteIdentifier(h.schema)+`.stores s ON s.id=c.store_id
- JOIN `+pq.QuoteIdentifier(h.schema)+`.service_cities sc ON sc.id=s.city_id
- JOIN `+pq.QuoteIdentifier(h.schema)+`.verticals v ON v.id=s.vertical_id
- JOIN LATERAL (SELECT count(*) AS count FROM `+pq.QuoteIdentifier(h.schema)+`.customer_cart_lines l
+ FROM `+pq.QuoteIdentifier(h.Schema())+`.customer_carts c
+ JOIN `+pq.QuoteIdentifier(h.Schema())+`.stores s ON s.id=c.store_id
+ JOIN `+pq.QuoteIdentifier(h.Schema())+`.service_cities sc ON sc.id=s.city_id
+ JOIN `+pq.QuoteIdentifier(h.Schema())+`.verticals v ON v.id=s.vertical_id
+ JOIN LATERAL (SELECT count(*) AS count FROM `+pq.QuoteIdentifier(h.Schema())+`.customer_cart_lines l
    WHERE l.actor_id=c.actor_id AND l.store_id=c.store_id) lines ON lines.count>0
  WHERE c.actor_id=$1 AND c.store_id COLLATE "C">$2
  ORDER BY c.store_id COLLATE "C" LIMIT $3`, actor, query.Get("after"), cartDirectoryLimit+1)
@@ -87,7 +88,7 @@ func (h *Handler) listCarts(w http.ResponseWriter, r *http.Request) {
 		page.Carts = page.Carts[:cartDirectoryLimit]
 		page.NextCursor = page.Carts[cartDirectoryLimit-1].StoreID
 	}
-	if status = h.stillCurrent(ctx, token, actor); status != 200 {
+	if status = h.StillCurrent(ctx, token, actor); status != 200 {
 		jsonwire.WriteJSON(w, status, map[string]string{"error": "UNAUTHORIZED_OR_OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
 	}
@@ -95,7 +96,7 @@ func (h *Handler) listCarts(w http.ResponseWriter, r *http.Request) {
 		jsonwire.WriteJSON(w, 503, map[string]string{"error": "OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
 	}
-	if status = h.stillCurrent(ctx, token, actor); status != 200 {
+	if status = h.StillCurrent(ctx, token, actor); status != 200 {
 		jsonwire.WriteJSON(w, status, map[string]string{"error": "UNAUTHORIZED_OR_OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
 	}

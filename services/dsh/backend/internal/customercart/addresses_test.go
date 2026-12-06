@@ -10,6 +10,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/customeraddress"
 )
 
 const addressID = "addr-00000000000000000000000000000001"
@@ -33,7 +35,7 @@ func TestCustomerAddressStrictBoundary(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	h, err := MountRoutes(http.NewServeMux(), db, "dsh_test_addresses", &testSession{})
+	h, err := mountCustomerRoutes(http.NewServeMux(), db, "dsh_test_addresses", &testSession{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,22 +91,22 @@ func verifyAddressesOnRealPostgres(t *testing.T, ctx context.Context, db *sql.DB
 	}
 	path := "/v1/addresses/" + addressID
 	input := addressInput()
-	var created AddressResult
+	var created customeraddress.AddressResult
 	if err := json.Unmarshal(run("PUT", path, "customer-a", input, 200), &created); err != nil || created.Replay || created.ActorID != "customer-a" || created.Address.Version != 1 {
 		t.Fatalf("create: %+v %v", created, err)
 	}
-	var replay AddressResult
+	var replay customeraddress.AddressResult
 	if err := json.Unmarshal(run("PUT", path, "customer-a", input, 200), &replay); err != nil || !replay.Replay || replay.Address != created.Address {
 		t.Fatalf("replay: %+v %v", replay, err)
 	}
-	var page AddressPage
+	var page customeraddress.AddressPage
 	if err := json.Unmarshal(run("GET", "/v1/addresses", "customer-b", nil, 200), &page); err != nil || len(page.Items) != 0 || page.ActorID != "customer-b" {
 		t.Fatal("cross-actor read")
 	}
 	input["expectedVersion"] = 1
 	input["label"] = "عنوان محدث"
 	run("PUT", path, "customer-b", input, 409)
-	var updated AddressResult
+	var updated customeraddress.AddressResult
 	if err := json.Unmarshal(run("PUT", path, "customer-a", input, 200), &updated); err != nil || updated.Address.Version != 2 || updated.Address.Label != "عنوان محدث" {
 		t.Fatal("update failed")
 	}
@@ -162,14 +164,14 @@ func verifyAddressesOnRealPostgres(t *testing.T, ctx context.Context, db *sql.DB
 		t.Fatal("first page")
 	}
 	cursor := page.NextCursor
-	page = AddressPage{}
+	page = customeraddress.AddressPage{}
 	if err := json.Unmarshal(run("GET", "/v1/addresses?after="+cursor, "customer-a", nil, 200), &page); err != nil || len(page.Items) != 1 || page.NextCursor != "" {
 		t.Fatal("second page")
 	}
 	secondPageAddress := "/v1/addresses/" + page.Items[0].ID
 	var read struct {
-		ActorID string  `json:"actorId"`
-		Address Address `json:"address"`
+		ActorID string                  `json:"actorId"`
+		Address customeraddress.Address `json:"address"`
 	}
 	if err := json.Unmarshal(run("GET", secondPageAddress, "customer-a", nil, 200), &read); err != nil || read.ActorID != "customer-a" || read.Address != page.Items[0] {
 		t.Fatalf("targeted later-page address read: %+v %v", read, err)
@@ -188,29 +190,4 @@ func verifyAddressesOnRealPostgres(t *testing.T, ctx context.Context, db *sql.DB
 	sessions.mu.Lock()
 	sessions.revoked = false
 	sessions.mu.Unlock()
-}
-
-func TestCustomerAddressEscapedRepresentation(t *testing.T) {
-	escaped := strings.Repeat(`\ud83d\ude00`, 80)
-	details := strings.Repeat(`\ud83d\ude00`, 300)
-	body := []byte(`{"cityId":"sanaa","label":"` + escaped + `","details":"` + details + `","latitude":15.3,"longitude":44.2,"expectedVersion":0}`)
-	for _, tc := range []struct {
-		name string
-		body []byte
-		want bool
-	}{
-		{"full escaped text", body, true},
-		{"exact wire ceiling", append(append([]byte{}, body...), bytes.Repeat([]byte(" "), 8192-len(body))...), true},
-		{"over wire ceiling", append(append([]byte{}, body...), bytes.Repeat([]byte(" "), 8193-len(body))...), false},
-		{"over decoded label", bytes.Replace(body, []byte(escaped), []byte(escaped+`\ud83d\ude00`), 1), false},
-		{"invalid Unicode", bytes.Replace(body, []byte(`\ud83d\ude00`), []byte(`\ud800`), 1), false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			r := addressRequest(http.MethodPut, "/v1/addresses/"+addressID, "customer-a", tc.body)
-			got, ok := decodeAddressChange(httptest.NewRecorder(), r)
-			if ok != tc.want || ok && (got.Label != strings.Repeat("\U0001f600", 80) || got.Details != strings.Repeat("\U0001f600", 300)) {
-				t.Fatalf("escaped address bytes=%d admitted=%v want=%v", len(tc.body), ok, tc.want)
-			}
-		})
-	}
 }

@@ -1,4 +1,4 @@
-package customercart
+package customeraccess
 
 import (
 	"context"
@@ -15,7 +15,7 @@ import (
 // public discovery projection does not establish that the draft routes can run.
 func VerifyRuntime(ctx context.Context, db *sql.DB, schema string) error {
 	if db == nil || !ownerschema.Isolated(schema) {
-		return errors.New("Customer Cart requires isolated DSH storage")
+		return errors.New("Customer access requires isolated DSH storage")
 	}
 	var database, role string
 	var sameRole bool
@@ -58,7 +58,7 @@ func VerifyRuntime(ctx context.Context, db *sql.DB, schema string) error {
 	SELECT pg_catalog.current_database(), current_user, session_user=current_user,
 		COALESCE((SELECT pg_catalog.string_agg(DISTINCT requirement, ', ' ORDER BY requirement) FROM missing), '')`, schema).
 		Scan(&database, &role, &sameRole, &missingRequirements)
-	const unavailable = "Customer Cart requires its owner schema, PostGIS and serving privileges"
+	const unavailable = "Customer access requires its owner schema, PostGIS and serving privileges"
 	if err != nil {
 		var cause *pq.Error
 		if errors.As(err, &cause) {

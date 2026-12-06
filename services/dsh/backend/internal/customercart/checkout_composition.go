@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/browseraccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/customeraccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 	"github.com/lib/pq"
@@ -69,7 +70,7 @@ func compositionMatches(result checkoutComposition, children []compositionChild)
 }
 
 func (h *Handler) compositionTables() (string, string) {
-	schema := pq.QuoteIdentifier(h.schema)
+	schema := pq.QuoteIdentifier(h.Schema())
 	return schema + ".checkout_compositions", schema + ".checkout_composition_children"
 }
 
@@ -129,8 +130,8 @@ func (h *Handler) getCheckoutComposition(w http.ResponseWriter, r *http.Request)
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
 	defer cancel()
-	token := customerCredential(r)
-	actor, status := h.actor(ctx, token)
+	token := customeraccess.Credential(r)
+	actor, status := h.Actor(ctx, token)
 	if status != 200 {
 		jsonwire.WriteJSON(w, status, map[string]string{"error": "UNAUTHORIZED_OR_OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
@@ -143,14 +144,14 @@ func (h *Handler) getCheckoutComposition(w http.ResponseWriter, r *http.Request)
 	defer tx.Rollback()
 	receipt, err := h.readComposition(ctx, tx, actor, r.PathValue("operationID"))
 	if errors.Is(err, sql.ErrNoRows) {
-		h.rejectDecision(w, ctx, token, actor, 404, "CHECKOUT_COMPOSITION_NOT_FOUND")
+		h.RejectDecision(w, ctx, token, actor, 404, "CHECKOUT_COMPOSITION_NOT_FOUND")
 		return
 	}
 	if err != nil || tx.Commit() != nil {
 		jsonwire.WriteJSON(w, 503, map[string]string{"error": "OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
 	}
-	if status = h.stillCurrent(ctx, token, actor); status != 200 {
+	if status = h.StillCurrent(ctx, token, actor); status != 200 {
 		jsonwire.WriteJSON(w, status, map[string]string{"error": "UNAUTHORIZED_OR_OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
 	}
@@ -168,8 +169,8 @@ func (h *Handler) createCheckoutComposition(w http.ResponseWriter, r *http.Reque
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 6*time.Second)
 	defer cancel()
-	token := customerCredential(r)
-	actor, status := h.actor(ctx, token)
+	token := customeraccess.Credential(r)
+	actor, status := h.Actor(ctx, token)
 	if status != 200 {
 		jsonwire.WriteJSON(w, status, map[string]string{"error": "UNAUTHORIZED_OR_OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
@@ -185,7 +186,7 @@ func (h *Handler) createCheckoutComposition(w http.ResponseWriter, r *http.Reque
 	switch {
 	case err == nil:
 		if !compositionMatches(receipt, input.Children) {
-			h.rejectDecision(w, ctx, token, actor, 409, "CHECKOUT_COMPOSITION_CONFLICT")
+			h.RejectDecision(w, ctx, token, actor, 409, "CHECKOUT_COMPOSITION_CONFLICT")
 			return
 		}
 	case errors.Is(err, sql.ErrNoRows):
@@ -195,7 +196,7 @@ func (h *Handler) createCheckoutComposition(w http.ResponseWriter, r *http.Reque
 		for _, ref := range input.Children {
 			child, _, readErr := h.readIntent(ctx, tx, actor, ref.OperationID)
 			if errors.Is(readErr, sql.ErrNoRows) || (readErr == nil && child.StoreID != ref.StoreID) {
-				h.rejectDecision(w, ctx, token, actor, 409, "CHECKOUT_COMPOSITION_CONFLICT")
+				h.RejectDecision(w, ctx, token, actor, 409, "CHECKOUT_COMPOSITION_CONFLICT")
 				return
 			}
 			if readErr != nil {
@@ -208,7 +209,7 @@ func (h *Handler) createCheckoutComposition(w http.ResponseWriter, r *http.Reque
 				return
 			}
 			if used {
-				h.rejectDecision(w, ctx, token, actor, 409, "CHECKOUT_COMPOSITION_CONFLICT")
+				h.RejectDecision(w, ctx, token, actor, 409, "CHECKOUT_COMPOSITION_CONFLICT")
 				return
 			}
 		}
@@ -238,11 +239,11 @@ func (h *Handler) createCheckoutComposition(w http.ResponseWriter, r *http.Reque
 		jsonwire.WriteJSON(w, 503, map[string]string{"error": "OPERATION_RESULT_UNKNOWN"}, jsonwire.PlainErrorResponse)
 		return
 	}
-	if status = h.stillCurrent(ctx, token, actor); status != 200 {
+	if status = h.StillCurrent(ctx, token, actor); status != 200 {
 		jsonwire.WriteJSON(w, status, map[string]string{"error": "UNAUTHORIZED_OR_OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
 	}
-	if tx.Commit() != nil || h.stillCurrent(ctx, token, actor) != 200 {
+	if tx.Commit() != nil || h.StillCurrent(ctx, token, actor) != 200 {
 		jsonwire.WriteJSON(w, 503, map[string]string{"error": "OPERATION_RESULT_UNKNOWN"}, jsonwire.PlainErrorResponse)
 		return
 	}

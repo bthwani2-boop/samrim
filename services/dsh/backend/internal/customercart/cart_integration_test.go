@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/customeraccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/discovery"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerbootstrap"
@@ -177,7 +178,7 @@ func verifyPrivateDecisions(t *testing.T, ctx context.Context, db *sql.DB, schem
 		} {
 			t.Run(route.name+"/"+auth.name, func(t *testing.T) {
 				identity := &decisionSession{current: auth.actor, failure: auth.failure}
-				handler, err := MountRoutes(http.NewServeMux(), db, schema, identity)
+				handler, err := mountCustomerRoutes(http.NewServeMux(), db, schema, identity)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -234,13 +235,13 @@ func TestRealCustomerCartPostgres(t *testing.T) {
 	}
 	const schema = "dsh_test_cart_ci"
 	root := "/agent02/services/dsh/database/schema"
-	if err := VerifyRuntime(ctx, db, schema); err == nil || strings.Count(err.Error(), "checkout_intents:missing") != 1 {
+	if err := customeraccess.VerifyRuntime(ctx, db, schema); err == nil || strings.Count(err.Error(), "checkout_intents:missing") != 1 {
 		t.Fatalf("Customer Cart did not identify the missing baseline: %v", err)
 	}
 	if err = ownerbootstrap.BootstrapFresh(ctx, db, schema, root); err != nil {
 		t.Fatalf("reviewed DSH owner baseline: %v", err)
 	}
-	if err := VerifyRuntime(ctx, db, schema); err != nil {
+	if err := customeraccess.VerifyRuntime(ctx, db, schema); err != nil {
 		t.Fatalf("Customer Cart rejected the fresh owner baseline: %v", err)
 	}
 	for _, privilege := range []string{
@@ -253,7 +254,7 @@ func TestRealCustomerCartPostgres(t *testing.T) {
 		if _, err := db.ExecContext(ctx, "REVOKE "+privilege+" FROM CURRENT_USER"); err != nil {
 			t.Fatal(err)
 		}
-		if err := VerifyRuntime(ctx, db, schema); err == nil {
+		if err := customeraccess.VerifyRuntime(ctx, db, schema); err == nil {
 			t.Fatalf("Customer Cart admitted without %s", privilege)
 		} else if privilege == "SELECT ON dsh_test_cart_ci.order_transitions" && !strings.Contains(err.Error(), "order_transitions:SELECT") {
 			t.Fatalf("Customer Cart did not identify the missing grant: %v", err)
@@ -261,7 +262,7 @@ func TestRealCustomerCartPostgres(t *testing.T) {
 		if _, err := db.ExecContext(ctx, "GRANT "+privilege+" TO CURRENT_USER"); err != nil {
 			t.Fatal(err)
 		}
-		if err := VerifyRuntime(ctx, db, schema); err != nil {
+		if err := customeraccess.VerifyRuntime(ctx, db, schema); err != nil {
 			t.Fatalf("Customer Cart did not recover after restoring %s: %v", privilege, err)
 		}
 	}
@@ -281,7 +282,7 @@ func TestRealCustomerCartPostgres(t *testing.T) {
 	t.Run("FulfillmentPolicyOwnerReadback", func(t *testing.T) { verifyFulfillmentPolicyOnPostgres(t, ctx, db, schema) })
 	t.Run("OrderPreparationPersistence", func(t *testing.T) { verifyOrderPreparationPersistence(t, ctx, db, schema) })
 	sessions := &testSession{}
-	handler, err := MountRoutes(http.NewServeMux(), db, schema, sessions)
+	handler, err := mountCustomerRoutes(http.NewServeMux(), db, schema, sessions)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -325,13 +326,13 @@ func TestRealCustomerCartPostgres(t *testing.T) {
 		AND pg_catalog.to_regclass('dsh_test_seed_boundary.customer_carts') IS NOT NULL`).Scan(&boundaryReady); err != nil || !boundaryReady {
 		t.Fatal("Customer Cart requires a real alternate database fixture")
 	}
-	boundaryHandler, boundaryErr := MountRoutes(http.NewServeMux(), boundaryDB, "dsh_test_seed_boundary", sessions)
+	boundaryHandler, boundaryErr := mountCustomerRoutes(http.NewServeMux(), boundaryDB, "dsh_test_seed_boundary", sessions)
 	if boundaryErr != nil {
 		t.Fatal(boundaryErr)
 	}
 	boundaryStatus, boundaryBody := runCart(t, boundaryHandler, "GET", "store-a", "customer-a", nil)
 	assertCartStatus(t, boundaryStatus, 503, boundaryBody)
-	if _, err = MountRoutes(http.NewServeMux(), db, "public", sessions); err == nil {
+	if _, err = mountCustomerRoutes(http.NewServeMux(), db, "public", sessions); err == nil {
 		t.Fatal("cart admitted unisolated schema")
 	}
 	for _, c := range []struct {
@@ -833,7 +834,7 @@ func TestRealCustomerCartPostgres(t *testing.T) {
 				// First admission and precommit admission succeed. The
 				// next admission, after the native commit, is withdrawn.
 				identity := &cartReceiptTestIdentity{remaining: 2}
-				withdrawn, err := MountRoutes(http.NewServeMux(), db, schema, identity)
+				withdrawn, err := mountCustomerRoutes(http.NewServeMux(), db, schema, identity)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -876,7 +877,11 @@ func TestRealCustomerCartPostgres(t *testing.T) {
 // The public contract requires an explicit optimistic version. Without it,
 // Go's zero value would silently turn a malformed first write into version 0.
 func TestCustomerCartRequiresExplicitExpectedVersion(t *testing.T) {
-	handler := &Handler{}
+	scope, err := customeraccess.New(&sql.DB{}, "dsh_test_commands", &testSession{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := &Handler{Scope: scope}
 	router := http.NewServeMux()
 	router.HandleFunc("PUT /v1/carts/{storeID}", handler.put)
 	cases := []struct {
@@ -908,10 +913,10 @@ func TestCustomerCartRequiresExplicitExpectedVersion(t *testing.T) {
 }
 
 func TestCustomerCartRequiresCurrentVerifiedCustomer(t *testing.T) {
-	if _, err := MountRoutes(http.NewServeMux(), nil, "dsh_test_cart_ci", &testSession{}); err == nil {
+	if _, err := mountCustomerRoutes(http.NewServeMux(), nil, "dsh_test_cart_ci", &testSession{}); err == nil {
 		t.Fatal("nil Cart owner database accepted")
 	}
-	if _, err := MountRoutes(http.NewServeMux(), &sql.DB{}, "dsh_test_cart_ci", nil); err == nil {
+	if _, err := mountCustomerRoutes(http.NewServeMux(), &sql.DB{}, "dsh_test_cart_ci", nil); err == nil {
 		t.Fatal("nil Identity verifier accepted")
 	}
 	negativeVersion := int64(-1)
@@ -957,7 +962,7 @@ func verifyMissingOwnerRelations(t *testing.T, dsn, sourceSchema string) {
 	if _, err = db.Exec("INSERT INTO pg_temp.service_cities(id,active) VALUES ('sanaa',true)"); err != nil {
 		t.Fatal(err)
 	}
-	h, err := MountRoutes(http.NewServeMux(), db, schema, &testSession{})
+	h, err := mountCustomerRoutes(http.NewServeMux(), db, schema, &testSession{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1032,7 +1037,11 @@ func TestCartCompletionRevalidatesReceipt(t *testing.T) {
 		} {
 			t.Run(tc.name+"/replay="+strconv.FormatBool(replay), func(t *testing.T) {
 				identity := &testSession{revoked: !tc.before}
-				h := &Handler{identity: identity}
+				scope, err := customeraccess.New(&sql.DB{}, "dsh_test_commands", identity)
+				if err != nil {
+					t.Fatal(err)
+				}
+				h := &Handler{Scope: scope}
 				receipt := ChangeResult{Cart: testEstimateCart("100", 1, true), Replay: replay}
 				commits := 0
 				got, status := h.completeChange(t.Context(), "customer-a", cartTestBearer("customer-a"), receipt, func() error {

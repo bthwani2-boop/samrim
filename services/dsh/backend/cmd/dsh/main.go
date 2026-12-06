@@ -16,7 +16,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/customercart"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/customeraccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/discovery"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerbootstrap"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerschema"
@@ -278,7 +278,7 @@ func verifyConfiguredCustomerCart(ctx context.Context, db *sql.DB, schema string
 	if os.Getenv("DSH_ENABLE_ISOLATED_CUSTOMER_CART") != "true" {
 		return false, nil
 	}
-	if err := customercart.VerifyRuntime(ctx, db, schema); err != nil {
+	if err := customeraccess.VerifyRuntime(ctx, db, schema); err != nil {
 		return false, fmt.Errorf("DSH Customer Cart cannot start: %w", err)
 	}
 	return true, nil

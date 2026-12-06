@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/customeraccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 )
 
@@ -74,7 +75,7 @@ func assertFavoritePage(t *testing.T, value map[string]any, actor, cursor string
 // Inject a failure only at an Identity verification boundary. SQL is real
 // in the owner test; this adapter proves controlled failure, not live Identity.
 type favoriteIdentityFailure struct {
-	delegate Identity
+	delegate customeraccess.Identity
 	failAt   int
 	calls    int
 }
@@ -88,7 +89,7 @@ func (f *favoriteIdentityFailure) ResolveCurrentSession(ctx context.Context, tok
 }
 
 func TestFavoriteStoreRequiresCurrentCustomer(t *testing.T) {
-	h, err := MountRoutes(http.NewServeMux(), &sql.DB{}, "dsh_test_favorite", &testSession{})
+	h, err := mountCustomerRoutes(http.NewServeMux(), &sql.DB{}, "dsh_test_favorite", &testSession{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,7 +119,7 @@ func TestFavoriteStoreRequiresCurrentCustomer(t *testing.T) {
 	}
 	t.Run("identity-unavailable", func(t *testing.T) {
 		fault := &favoriteIdentityFailure{delegate: &testSession{}, failAt: 1}
-		handler, err := MountRoutes(http.NewServeMux(), &sql.DB{}, "dsh_test_favorite", fault)
+		handler, err := mountCustomerRoutes(http.NewServeMux(), &sql.DB{}, "dsh_test_favorite", fault)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -183,7 +184,7 @@ func verifyFavoritesOnRealPostgres(t *testing.T, ctx context.Context, db *sql.DB
 		{3, 1, "OPERATION_RESULT_UNKNOWN"},
 	} {
 		fault := &favoriteIdentityFailure{delegate: sessions, failAt: failure.at}
-		handler, err := MountRoutes(http.NewServeMux(), db, schema, fault)
+		handler, err := mountCustomerRoutes(http.NewServeMux(), db, schema, fault)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -199,7 +200,7 @@ func verifyFavoritesOnRealPostgres(t *testing.T, ctx context.Context, db *sql.DB
 
 	// A read must not publish a private response after a failed final check.
 	fault := &favoriteIdentityFailure{delegate: sessions, failAt: 3}
-	handler, err := MountRoutes(http.NewServeMux(), db, schema, fault)
+	handler, err := mountCustomerRoutes(http.NewServeMux(), db, schema, fault)
 	if err != nil {
 		t.Fatal(err)
 	}

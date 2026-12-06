@@ -1,35 +1,54 @@
-package customercart
+package customeraccess
 
 import (
 	"context"
+	"errors"
 	"net/http"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
 )
 
-type browserCustomerOperation string
+type Route struct {
+	Method    string
+	Path      string
+	Operation string
+	Handler   http.HandlerFunc
+}
 
-const (
-	directoryGrant    browserCustomerOperation = "listCurrentCustomerCarts"
-	detailGrant       browserCustomerOperation = "getCurrentCustomerCart"
-	estimateGrant     browserCustomerOperation = "estimateCurrentCustomerCartMerchandise"
-	replaceGrant      browserCustomerOperation = "replaceCurrentCustomerCart"
-	listIntentsGrant  browserCustomerOperation = "listCurrentCustomerCheckoutIntents"
-	readIntentGrant   browserCustomerOperation = "readCurrentCustomerCheckoutIntent"
-	recordIntentGrant browserCustomerOperation = "recordCurrentCustomerCheckoutIntent"
-)
+// MountRoutes registers the original native domain routes through one common
+// method and grant boundary, without introducing a second dispatch engine.
+func MountRoutes(mux *http.ServeMux, groups ...[]Route) (http.Handler, error) {
+	if mux == nil {
+		return nil, errors.New("Customer access requires a native router")
+	}
+	methods := make(map[string]string)
+	for _, routes := range groups {
+		for _, route := range routes {
+			if methods[route.Path] != "" {
+				methods[route.Path] += ", "
+			}
+			methods[route.Path] += route.Method
+		}
+	}
+	for _, routes := range groups {
+		for _, route := range routes {
+			mux.HandleFunc(route.Method+" "+route.Path, customerRequest(route.Method, methods[route.Path], route.Operation, route.Handler))
+		}
+	}
+	return mux, nil
+}
 
 type browserCustomerContext struct{}
 type browserCustomerCredential struct {
-	operation browserCustomerOperation
+	operation string
 	token     string
 }
 type browserCustomerResolver interface {
 	ResolveBrowserOwnerGrant(context.Context, string, string) (identityaccess.VerifiedActor, error)
 }
 
-func customerRequest(method, allowed string, operation browserCustomerOperation, handler http.HandlerFunc) http.HandlerFunc {
+func customerRequest(method, allowed string, operation string, handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != method {
 			w.Header().Set("Allow", allowed)
@@ -49,7 +68,7 @@ func customerRequest(method, allowed string, operation browserCustomerOperation,
 		handler(w, r)
 	}
 }
-func customerCredential(r *http.Request) string {
+func Credential(r *http.Request) string {
 	if grant, ok := r.Context().Value(browserCustomerContext{}).(browserCustomerCredential); ok {
 		return grant.token
 	}

@@ -49,7 +49,7 @@ func TestBrowserIntentGrantUsesMatchedOwnerOperation(t *testing.T) {
 	} {
 		t.Run(tc.method+tc.path, func(t *testing.T) {
 			owner := &browserIntentResolver{admitted: tc.status == 400 && tc.operation == "saveCurrentCustomerAddress"}
-			h, err := MountRoutes(http.NewServeMux(), db, "dsh_test_checkout", owner)
+			h, err := mountCustomerRoutes(http.NewServeMux(), db, "dsh_test_checkout", owner)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -87,7 +87,7 @@ func TestCheckoutIntentAdmission(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	h, err := MountRoutes(http.NewServeMux(), db, "dsh_test_checkout", &testSession{})
+	h, err := mountCustomerRoutes(http.NewServeMux(), db, "dsh_test_checkout", &testSession{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -229,7 +229,7 @@ func TestCheckoutIntentDirectoryAdmission(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	h, err := MountRoutes(http.NewServeMux(), db, "dsh_test_checkout", &testSession{})
+	h, err := mountCustomerRoutes(http.NewServeMux(), db, "dsh_test_checkout", &testSession{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -333,7 +333,7 @@ func TestBrowserCustomerCommerceGrantRouteSelection(t *testing.T) {
 	} {
 		t.Run(tc.method+tc.path+tc.body, func(t *testing.T) {
 			owner := &browserIntentResolver{admitted: tc.status == 400 && tc.operation == "saveCurrentCustomerAddress"}
-			h, err := MountRoutes(http.NewServeMux(), db, "dsh_test_checkout", owner)
+			h, err := mountCustomerRoutes(http.NewServeMux(), db, "dsh_test_checkout", owner)
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -1,4 +1,4 @@
-package customercart
+package customerfavorites
 
 import (
 	"context"
@@ -9,10 +9,22 @@ import (
 	"time"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/browseraccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/customeraccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 	"github.com/lib/pq"
 )
+
+type Handler struct{ *customeraccess.Scope }
+
+func Routes(scope *customeraccess.Scope) []customeraccess.Route {
+	h := &Handler{Scope: scope}
+	return []customeraccess.Route{
+		{Method: "GET", Path: "/v1/customers/me/favorite-stores", Operation: "listCurrentCustomerFavoriteStores", Handler: h.favorites},
+		{Method: "GET", Path: "/v1/customers/me/favorite-stores/{storeID}", Operation: "getCurrentCustomerFavoriteStore", Handler: h.favorites},
+		{Method: "PUT", Path: "/v1/customers/me/favorite-stores/{storeID}", Operation: "setCurrentCustomerFavoriteStore", Handler: h.favorites},
+	}
+}
 
 const favoritePageLimit = 20
 
@@ -66,13 +78,13 @@ func (h *Handler) favorites(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
-	token := customerCredential(r)
-	actor, status := h.actor(ctx, token)
+	token := customeraccess.Credential(r)
+	actor, status := h.Actor(ctx, token)
 	if status != 200 {
 		jsonwire.WriteJSON(w, status, map[string]string{"error": "UNAUTHORIZED_OR_OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
 	}
-	tx, err := h.begin(ctx, write)
+	tx, err := h.Begin(ctx, write)
 	if err != nil {
 		jsonwire.WriteJSON(w, 503, map[string]string{"error": "OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
@@ -83,7 +95,7 @@ func (h *Handler) favorites(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case list:
 		page := favoritePage{ActorID: actor, StoreIDs: []string{}}
-		rows, e := tx.QueryContext(ctx, "SELECT f.store_id FROM "+pq.QuoteIdentifier(h.schema)+".customer_favorite_stores f JOIN "+pq.QuoteIdentifier(h.schema)+".stores s ON s.id=f.store_id JOIN "+pq.QuoteIdentifier(h.schema)+".service_cities c ON c.id=s.city_id JOIN "+pq.QuoteIdentifier(h.schema)+".verticals v ON v.id=s.vertical_id WHERE f.actor_id=$1 AND f.store_id COLLATE \"C\">$2 AND s.published AND c.active AND v.active ORDER BY f.store_id COLLATE \"C\" LIMIT $3", actor, after, favoritePageLimit+1)
+		rows, e := tx.QueryContext(ctx, "SELECT f.store_id FROM "+pq.QuoteIdentifier(h.Schema())+".customer_favorite_stores f JOIN "+pq.QuoteIdentifier(h.Schema())+".stores s ON s.id=f.store_id JOIN "+pq.QuoteIdentifier(h.Schema())+".service_cities c ON c.id=s.city_id JOIN "+pq.QuoteIdentifier(h.Schema())+".verticals v ON v.id=s.vertical_id WHERE f.actor_id=$1 AND f.store_id COLLATE \"C\">$2 AND s.published AND c.active AND v.active ORDER BY f.store_id COLLATE \"C\" LIMIT $3", actor, after, favoritePageLimit+1)
 		if e != nil {
 			jsonwire.WriteJSON(w, 503, map[string]string{"error": "OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 			return
@@ -113,17 +125,17 @@ func (h *Handler) favorites(w http.ResponseWriter, r *http.Request) {
 			// Keep eligibility rows stable until the mutation commits; withdrawal
 			// after commit is still enforced on every read of the favorite set.
 			var id string
-			err = tx.QueryRowContext(ctx, `SELECT s.id FROM `+pq.QuoteIdentifier(h.schema)+`.stores s JOIN `+pq.QuoteIdentifier(h.schema)+`.service_cities c ON c.id=s.city_id JOIN `+pq.QuoteIdentifier(h.schema)+`.verticals v ON v.id=s.vertical_id
+			err = tx.QueryRowContext(ctx, `SELECT s.id FROM `+pq.QuoteIdentifier(h.Schema())+`.stores s JOIN `+pq.QuoteIdentifier(h.Schema())+`.service_cities c ON c.id=s.city_id JOIN `+pq.QuoteIdentifier(h.Schema())+`.verticals v ON v.id=s.vertical_id
 				WHERE s.id=$1 AND s.published AND c.active AND v.active FOR SHARE OF s,c,v`, store).Scan(&id)
 			if errors.Is(err, sql.ErrNoRows) {
-				h.rejectDecision(w, ctx, token, actor, http.StatusNotFound, "STORE_UNAVAILABLE")
+				h.RejectDecision(w, ctx, token, actor, http.StatusNotFound, "STORE_UNAVAILABLE")
 				return
 			}
 			if err == nil {
-				_, err = tx.ExecContext(ctx, "INSERT INTO "+pq.QuoteIdentifier(h.schema)+".customer_favorite_stores(actor_id,store_id) VALUES ($1,$2) ON CONFLICT (actor_id,store_id) DO NOTHING", actor, store)
+				_, err = tx.ExecContext(ctx, "INSERT INTO "+pq.QuoteIdentifier(h.Schema())+".customer_favorite_stores(actor_id,store_id) VALUES ($1,$2) ON CONFLICT (actor_id,store_id) DO NOTHING", actor, store)
 			}
 		} else {
-			_, err = tx.ExecContext(ctx, "DELETE FROM "+pq.QuoteIdentifier(h.schema)+".customer_favorite_stores WHERE actor_id=$1 AND store_id=$2", actor, store)
+			_, err = tx.ExecContext(ctx, "DELETE FROM "+pq.QuoteIdentifier(h.Schema())+".customer_favorite_stores WHERE actor_id=$1 AND store_id=$2", actor, store)
 		}
 		if err != nil {
 			jsonwire.WriteJSON(w, 503, map[string]string{"error": "OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
@@ -132,14 +144,14 @@ func (h *Handler) favorites(w http.ResponseWriter, r *http.Request) {
 		result = favoriteState{actor, store, desired}
 	default:
 		var favorite bool
-		err = tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM "+pq.QuoteIdentifier(h.schema)+".customer_favorite_stores f JOIN "+pq.QuoteIdentifier(h.schema)+".stores s ON s.id=f.store_id JOIN "+pq.QuoteIdentifier(h.schema)+".service_cities c ON c.id=s.city_id JOIN "+pq.QuoteIdentifier(h.schema)+".verticals v ON v.id=s.vertical_id WHERE f.actor_id=$1 AND f.store_id=$2 AND s.published AND c.active AND v.active)", actor, store).Scan(&favorite)
+		err = tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM "+pq.QuoteIdentifier(h.Schema())+".customer_favorite_stores f JOIN "+pq.QuoteIdentifier(h.Schema())+".stores s ON s.id=f.store_id JOIN "+pq.QuoteIdentifier(h.Schema())+".service_cities c ON c.id=s.city_id JOIN "+pq.QuoteIdentifier(h.Schema())+".verticals v ON v.id=s.vertical_id WHERE f.actor_id=$1 AND f.store_id=$2 AND s.published AND c.active AND v.active)", actor, store).Scan(&favorite)
 		if err != nil {
 			jsonwire.WriteJSON(w, 503, map[string]string{"error": "OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 			return
 		}
 		result = favoriteState{actor, store, favorite}
 	}
-	if status = h.stillCurrent(ctx, token, actor); status != 200 {
+	if status = h.StillCurrent(ctx, token, actor); status != 200 {
 		jsonwire.WriteJSON(w, status, map[string]string{"error": "UNAUTHORIZED_OR_OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
 	}
@@ -147,7 +159,7 @@ func (h *Handler) favorites(w http.ResponseWriter, r *http.Request) {
 		jsonwire.WriteJSON(w, 503, map[string]string{"error": "OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
 	}
-	if status = h.stillCurrent(ctx, token, actor); status != 200 {
+	if status = h.StillCurrent(ctx, token, actor); status != 200 {
 		if write {
 			jsonwire.WriteJSON(w, 503, map[string]string{"error": "OPERATION_RESULT_UNKNOWN"}, jsonwire.PlainErrorResponse)
 		} else {

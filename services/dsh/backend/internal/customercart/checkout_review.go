@@ -14,6 +14,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/browseraccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/customeraccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/customeraddress"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/policies"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
@@ -115,7 +117,7 @@ func admitCheckoutReview(wire checkoutReviewWire) (checkoutReviewInput, bool) {
 			return checkoutReviewInput{}, false
 		}
 	case "BTHWANI_CAPTAIN", "PARTNER_CAPTAIN":
-		if !addressIDRule.MatchString(v.AddressID) || !jsonwire.ValidVersion(v.ExpectedAddressVersion) {
+		if !customeraddress.ValidID(v.AddressID) || !jsonwire.ValidVersion(v.ExpectedAddressVersion) {
 			return checkoutReviewInput{}, false
 		}
 	default:
@@ -140,13 +142,13 @@ func (h *Handler) checkoutReview(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
 	defer cancel()
-	token := customerCredential(r)
-	actor, status := h.actor(ctx, token)
+	token := customeraccess.Credential(r)
+	actor, status := h.Actor(ctx, token)
 	if status != 200 {
 		jsonwire.WriteJSON(w, status, map[string]string{"error": "UNAUTHORIZED_OR_OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
 	}
-	tx, err := h.begin(ctx, false)
+	tx, err := h.Begin(ctx, false)
 	if err != nil {
 		jsonwire.WriteJSON(w, 503, map[string]string{"error": "OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
@@ -158,14 +160,14 @@ func (h *Handler) checkoutReview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if code != "" {
-		h.rejectDecision(w, ctx, token, actor, http.StatusConflict, code)
+		h.RejectDecision(w, ctx, token, actor, http.StatusConflict, code)
 		return
 	}
 	if tx.Commit() != nil {
 		jsonwire.WriteJSON(w, 503, map[string]string{"error": "OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
 	}
-	if status = h.stillCurrent(ctx, token, actor); status != 200 {
+	if status = h.StillCurrent(ctx, token, actor); status != 200 {
 		jsonwire.WriteJSON(w, status, map[string]string{"error": "UNAUTHORIZED_OR_OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
 	}
@@ -187,8 +189,8 @@ func (h *Handler) readCheckoutReview(ctx context.Context, tx *sql.Tx, actor, sto
 		return checkoutReviewResult{}, code, nil
 	}
 	var city, relation string
-	err = tx.QueryRowContext(ctx, `SELECT s.city_id,s.relation FROM `+pq.QuoteIdentifier(h.schema)+`.stores s JOIN `+pq.QuoteIdentifier(h.schema)+`.service_cities c ON c.id=s.city_id
-		JOIN `+pq.QuoteIdentifier(h.schema)+`.verticals v ON v.id=s.vertical_id
+	err = tx.QueryRowContext(ctx, `SELECT s.city_id,s.relation FROM `+pq.QuoteIdentifier(h.Schema())+`.stores s JOIN `+pq.QuoteIdentifier(h.Schema())+`.service_cities c ON c.id=s.city_id
+		JOIN `+pq.QuoteIdentifier(h.Schema())+`.verticals v ON v.id=s.vertical_id
 		WHERE s.id=$1 AND s.published AND c.active AND v.active
 		AND (($2='DIRECT' AND s.relation IN ('DIRECT','MARKETPLACE'))
 		  OR ($2='MARKETPLACE' AND s.relation='MARKETPLACE'))`, store, input.SalesChannel).Scan(&city, &relation)
@@ -201,11 +203,11 @@ func (h *Handler) readCheckoutReview(ctx context.Context, tx *sql.Tx, actor, sto
 	result := checkoutReviewResult{ActorID: actor, StoreID: store, CartVersion: cart.Version, SalesChannel: input.SalesChannel,
 		RecipientPurpose: input.RecipientPurpose, FulfillmentMode: input.FulfillmentMode, Merchandise: amount,
 		CheckoutReady: false, Blockers: []string{"FULFILLMENT_MODE_NOT_ADMITTED", "PAYABLE_QUOTE_NOT_AVAILABLE", "PAYMENT_ALLOCATION_NOT_AVAILABLE"}}
-	result.StoreSchedule, err = stores.ReadCustomerSchedule(ctx, tx, h.schema, store)
+	result.StoreSchedule, err = stores.ReadCustomerSchedule(ctx, tx, h.Schema(), store)
 	if err != nil {
 		return checkoutReviewResult{}, "", err
 	}
-	result.CityFulfillment, err = policies.ReadCityFulfillmentEvidence(ctx, tx, h.schema, city, relation, input.FulfillmentMode)
+	result.CityFulfillment, err = policies.ReadCityFulfillmentEvidence(ctx, tx, h.Schema(), city, relation, input.FulfillmentMode)
 	if err != nil {
 		return checkoutReviewResult{}, "", err
 	}

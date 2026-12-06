@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/customeraccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 )
@@ -99,15 +100,15 @@ func (h *Handler) merchandiseEstimate(w http.ResponseWriter, r *http.Request) {
 		jsonwire.WriteJSON(w, http.StatusBadRequest, map[string]string{"error": "INVALID_REQUEST"}, jsonwire.PlainErrorResponse)
 		return
 	}
-	token := customerCredential(r)
+	token := customeraccess.Credential(r)
 	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
 	defer cancel()
-	actor, status := h.actor(ctx, token)
+	actor, status := h.Actor(ctx, token)
 	if status != http.StatusOK {
 		jsonwire.WriteJSON(w, status, map[string]string{"error": "UNAUTHORIZED_OR_OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
 	}
-	tx, err := h.begin(ctx, false)
+	tx, err := h.Begin(ctx, false)
 	if err != nil {
 		jsonwire.WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
@@ -119,19 +120,19 @@ func (h *Handler) merchandiseEstimate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if cart.Version != expectedVersion {
-		h.rejectDecision(w, ctx, token, actor, http.StatusConflict, "CART_VERSION_CONFLICT")
+		h.RejectDecision(w, ctx, token, actor, http.StatusConflict, "CART_VERSION_CONFLICT")
 		return
 	}
 	estimate, code := estimateFromSnapshot(cart)
 	if code != "" {
-		h.rejectDecision(w, ctx, token, actor, http.StatusConflict, code)
+		h.RejectDecision(w, ctx, token, actor, http.StatusConflict, code)
 		return
 	}
 	if err = tx.Commit(); err != nil {
 		jsonwire.WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
 	}
-	if status = h.stillCurrent(ctx, token, actor); status != http.StatusOK {
+	if status = h.StillCurrent(ctx, token, actor); status != http.StatusOK {
 		jsonwire.WriteJSON(w, status, map[string]string{"error": "UNAUTHORIZED_OR_OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
 	}

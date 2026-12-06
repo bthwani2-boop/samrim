@@ -11,7 +11,7 @@ import (
 )
 
 func TestCartDirectoryRejectsInvalidScope(t *testing.T) {
-	h, err := MountRoutes(http.NewServeMux(), &sql.DB{}, "dsh_test_directory", &testSession{})
+	h, err := mountCustomerRoutes(http.NewServeMux(), &sql.DB{}, "dsh_test_directory", &testSession{})
 	if err != nil {
 		t.Fatal(err)
 	}

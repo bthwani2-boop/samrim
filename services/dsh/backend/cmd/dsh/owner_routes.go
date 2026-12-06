@@ -11,7 +11,10 @@ import (
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/browseraccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/captainstanding"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/customeraccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/customeraddress"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/customercart"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/customerfavorites"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/employees"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/notifications"
@@ -124,7 +127,11 @@ func composeOwnerRoutes(ctx context.Context, db *sql.DB, schema string, identity
 		}
 	}
 	if c.cart {
-		if _, err := customercart.MountRoutes(routes, db, schema, identity); err != nil {
+		scope, err := customeraccess.New(db, schema, identity)
+		if err != nil {
+			return nil, fmt.Errorf("DSH Customer access cannot start: %w", err)
+		}
+		if _, err := customeraccess.MountRoutes(routes, customercart.Routes(scope), customeraddress.Routes(scope), customerfavorites.Routes(scope)); err != nil {
 			return nil, fmt.Errorf("DSH Customer Cart cannot start: %w", err)
 		}
 		for _, route := range []struct {

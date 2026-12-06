@@ -4,18 +4,19 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/customeraccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
 )
 
 func TestCustomerCommandAdmission(t *testing.T) {
-	handler, err := MountRoutes(http.NewServeMux(), &sql.DB{}, "dsh_test_commands", commandAdmissionIdentity{})
+	handler, err := mountCustomerRoutes(http.NewServeMux(), &sql.DB{}, "dsh_test_commands", commandAdmissionIdentity{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,7 +99,10 @@ func TestCustomerCommandAdmission(t *testing.T) {
 	} {
 		req := httptest.NewRequest("PUT", "/v1/addresses/"+commandAdmissionAddressID, strings.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
-		if _, ok := decodeAddressChange(httptest.NewRecorder(), req); ok {
+		req.Header.Set("Authorization", "Bearer "+strings.Repeat("A", 43))
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+		if w.Code != 400 {
 			t.Error("malformed Unicode address admitted")
 		}
 	}
@@ -142,8 +146,11 @@ func TestCustomerActorAdmissionMatchesIdentityDomain(t *testing.T) {
 		{"invalid UTF8", "a\xffb", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h := &Handler{identity: actorAdmissionIdentity{subject: tc.id}}
-			got, status := h.actor(t.Context(), strings.Repeat("A", 43))
+			h, err := customeraccess.New(&sql.DB{}, "dsh_test_commands", actorAdmissionIdentity{subject: tc.id})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, status := h.Actor(t.Context(), strings.Repeat("A", 43))
 			want := http.StatusUnauthorized
 			if tc.admitted {
 				want = http.StatusOK
@@ -151,19 +158,22 @@ func TestCustomerActorAdmissionMatchesIdentityDomain(t *testing.T) {
 			if status != want || (tc.admitted && got != tc.id) || (!tc.admitted && got != "") {
 				t.Errorf("actor admission=%q status=%d want=%d", got, status, want)
 			}
-			if status = h.stillCurrent(t.Context(), strings.Repeat("A", 43), tc.id); status != want {
+			if status = h.StillCurrent(t.Context(), strings.Repeat("A", 43), tc.id); status != want {
 				t.Errorf("current actor admission status=%d want=%d", status, want)
 			}
 		})
 	}
-	h := &Handler{identity: actorAdmissionIdentity{subject: "customer-a"}}
-	if status := h.stillCurrent(t.Context(), strings.Repeat("A", 43), "customer-b"); status != http.StatusUnauthorized {
+	h, err := customeraccess.New(&sql.DB{}, "dsh_test_commands", actorAdmissionIdentity{subject: "customer-a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status := h.StillCurrent(t.Context(), strings.Repeat("A", 43), "customer-b"); status != http.StatusUnauthorized {
 		t.Fatal("changed actor admitted")
 	}
 }
 
 func TestCustomerPrivateResponseContract(t *testing.T) {
-	handler, err := MountRoutes(http.NewServeMux(), &sql.DB{}, "dsh_test_commands", commandAdmissionIdentity{})
+	handler, err := mountCustomerRoutes(http.NewServeMux(), &sql.DB{}, "dsh_test_commands", commandAdmissionIdentity{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -246,7 +256,7 @@ func TestCustomerResponsePreservesWireSemantics(t *testing.T) {
 }
 
 func TestCustomerReadRepresentationAdmission(t *testing.T) {
-	handler, err := MountRoutes(http.NewServeMux(), &sql.DB{}, "dsh_test_commands", commandAdmissionIdentity{})
+	handler, err := mountCustomerRoutes(http.NewServeMux(), &sql.DB{}, "dsh_test_commands", commandAdmissionIdentity{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -282,21 +292,21 @@ func TestCustomerReadRepresentationAdmission(t *testing.T) {
 func TestCustomerCartOwnerSchemaDomain(t *testing.T) {
 	for _, size := range []int{1, 50, 51, 54, 55} {
 		schema := "dsh_test_" + strings.Repeat("a", size)
-		handler, err := MountRoutes(http.NewServeMux(), &sql.DB{}, schema, commandAdmissionIdentity{})
+		handler, err := mountCustomerRoutes(http.NewServeMux(), &sql.DB{}, schema, commandAdmissionIdentity{})
 		want := size <= 54
 		if (err == nil && handler != nil) != want {
 			t.Errorf("schema length %d: admitted=%v want=%v", len(schema), err == nil, want)
 		}
 	}
 	for _, schema := range []string{"dsh", "public", "dsh_test_", "identity_test_dev", "dsh_test_a.b", "dsh_test_ع", "dsh_test_A", "dsh_test_a\x00"} {
-		if handler, err := MountRoutes(http.NewServeMux(), &sql.DB{}, schema, commandAdmissionIdentity{}); err == nil || handler != nil {
+		if handler, err := mountCustomerRoutes(http.NewServeMux(), &sql.DB{}, schema, commandAdmissionIdentity{}); err == nil || handler != nil {
 			t.Errorf("invalid isolated schema admitted: %q", schema)
 		}
 	}
 }
 
 func TestCustomerCommandFullWireDomains(t *testing.T) {
-	handler, err := MountRoutes(http.NewServeMux(), &sql.DB{}, "dsh_test_commands", commandAdmissionIdentity{})
+	handler, err := mountCustomerRoutes(http.NewServeMux(), &sql.DB{}, "dsh_test_commands", commandAdmissionIdentity{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -371,7 +381,7 @@ func TestCustomerRoutesRejectNoncanonicalTargetsBeforeIdentity(t *testing.T) {
 			for _, credential := range []string{strings.Repeat("A", 43), strings.Repeat("A", 91)} {
 				for _, alias := range []string{strings.Replace(route.target, "/v1/", "/%761/", 1)} {
 					owner := &browserIntentResolver{}
-					h, err := MountRoutes(http.NewServeMux(), &sql.DB{}, "dsh_test_commands", owner)
+					h, err := mountCustomerRoutes(http.NewServeMux(), &sql.DB{}, "dsh_test_commands", owner)
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -395,7 +405,7 @@ func TestCustomerRoutesRejectNoncanonicalTargetsBeforeIdentity(t *testing.T) {
 					}
 				}
 				owner := &browserIntentResolver{}
-				h, err := MountRoutes(http.NewServeMux(), &sql.DB{}, "dsh_test_commands", owner)
+				h, err := mountCustomerRoutes(http.NewServeMux(), &sql.DB{}, "dsh_test_commands", owner)
 				if err != nil {
 					t.Fatal(err)
 				}

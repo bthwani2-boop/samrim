@@ -12,9 +12,8 @@ import (
 	"time"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/browseraccess"
-	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/customeraccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
-	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerschema"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 	"github.com/lib/pq"
 )
@@ -47,139 +46,31 @@ type ChangeResult struct {
 	Cart   Snapshot `json:"cart"`
 	Replay bool     `json:"replay"`
 }
-type Identity interface {
-	ResolveCurrentSession(context.Context, string) (identityaccess.VerifiedActor, error)
-}
-type Handler struct {
-	db       *sql.DB
-	schema   string
-	identity Identity
-}
+type Handler struct{ *customeraccess.Scope }
 
 // Twenty 64-character offer IDs and a 128-character operation ID can use
 // six JSON bytes per ASCII character, plus escaped keys and numeric fields.
 const cartCommandMaxBytes = 16 * 1024
 
-func MountRoutes(mux *http.ServeMux, db *sql.DB, schema string, identity Identity) (http.Handler, error) {
-	if mux == nil || db == nil || identity == nil || !ownerschema.Isolated(schema) {
-		return nil, errors.New("Customer Cart requires isolated DSH owner and Identity")
+func Routes(scope *customeraccess.Scope) []customeraccess.Route {
+	h := &Handler{Scope: scope}
+	return []customeraccess.Route{
+		{Method: "GET", Path: "/v1/customers/me/multi-store-checkouts/{operationID}", Operation: "readCurrentCustomerCheckoutComposition", Handler: h.getCheckoutComposition},
+		{Method: "POST", Path: "/v1/customers/me/multi-store-checkouts/{operationID}", Operation: "recordCurrentCustomerCheckoutComposition", Handler: h.createCheckoutComposition},
+		{Method: "GET", Path: "/v1/carts", Operation: "listCurrentCustomerCarts", Handler: h.listCarts},
+		{Method: "GET", Path: "/v1/carts/{storeID}", Operation: "getCurrentCustomerCart", Handler: h.get},
+		{Method: "GET", Path: "/v1/carts/{storeID}/merchandise-estimate", Operation: "estimateCurrentCustomerCartMerchandise", Handler: h.merchandiseEstimate},
+		{Method: "GET", Path: "/v1/carts/{storeID}/serviceability", Operation: "evaluateCurrentCustomerDeliveryAddress", Handler: h.deliveryServiceability},
+		{Method: "POST", Path: "/v1/carts/{storeID}/checkout-review", Operation: "reviewCurrentCustomerCheckout", Handler: h.checkoutReview},
+		{Method: "GET", Path: "/v1/carts/{storeID}/checkout-intents", Operation: "listCurrentCustomerCheckoutIntents", Handler: h.listCheckoutIntents},
+		{Method: "GET", Path: "/v1/carts/{storeID}/checkout-intents/{operationID}", Operation: "readCurrentCustomerCheckoutIntent", Handler: h.getCheckoutIntent},
+		{Method: "POST", Path: "/v1/carts/{storeID}/checkout-intents/{operationID}", Operation: "recordCurrentCustomerCheckoutIntent", Handler: h.createCheckoutIntent},
+		{Method: "PUT", Path: "/v1/carts/{storeID}", Operation: "replaceCurrentCustomerCart", Handler: h.put},
 	}
-	h := &Handler{db: db, schema: schema, identity: identity}
-	// One native route table binds the HTTP method, owner operation and handler.
-	// Group methods by path so rejection advertises only contracted methods,
-	// not the implicit HEAD method that ServeMux adds to GET patterns.
-	routes := []struct {
-		method, path string
-		operation    browserCustomerOperation
-		handler      http.HandlerFunc
-	}{
-		{"GET", "/v1/customers/me/multi-store-checkouts/{operationID}", "readCurrentCustomerCheckoutComposition", h.getCheckoutComposition},
-		{"POST", "/v1/customers/me/multi-store-checkouts/{operationID}", "recordCurrentCustomerCheckoutComposition", h.createCheckoutComposition},
-		{"GET", "/v1/carts", directoryGrant, h.listCarts},
-		{"GET", "/v1/carts/{storeID}", detailGrant, h.get},
-		{"GET", "/v1/carts/{storeID}/merchandise-estimate", estimateGrant, h.merchandiseEstimate},
-		{"GET", "/v1/carts/{storeID}/serviceability", "evaluateCurrentCustomerDeliveryAddress", h.deliveryServiceability},
-		{"POST", "/v1/carts/{storeID}/checkout-review", "reviewCurrentCustomerCheckout", h.checkoutReview},
-		{"GET", "/v1/carts/{storeID}/checkout-intents", listIntentsGrant, h.listCheckoutIntents},
-		{"GET", "/v1/carts/{storeID}/checkout-intents/{operationID}", readIntentGrant, h.getCheckoutIntent},
-		{"POST", "/v1/carts/{storeID}/checkout-intents/{operationID}", recordIntentGrant, h.createCheckoutIntent},
-		{"PUT", "/v1/carts/{storeID}", replaceGrant, h.put},
-		{"GET", "/v1/customers/me/favorite-stores", "listCurrentCustomerFavoriteStores", h.favorites},
-		{"GET", "/v1/customers/me/favorite-stores/{storeID}", "getCurrentCustomerFavoriteStore", h.favorites},
-		{"PUT", "/v1/customers/me/favorite-stores/{storeID}", "setCurrentCustomerFavoriteStore", h.favorites},
-		{"GET", "/v1/addresses", "listCurrentCustomerAddresses", h.listAddresses},
-		{"GET", "/v1/addresses/{addressID}", "getCurrentCustomerAddress", h.getAddress},
-		{"PUT", "/v1/addresses/{addressID}", "saveCurrentCustomerAddress", h.saveAddress},
-	}
-	methods := make(map[string]string)
-	for _, route := range routes {
-		if methods[route.path] != "" {
-			methods[route.path] += ", "
-		}
-		methods[route.path] += route.method
-	}
-	for _, route := range routes {
-		mux.HandleFunc(route.method+" "+route.path, customerRequest(route.method, methods[route.path], route.operation, route.handler))
-	}
-	return mux, nil
-}
-func (h *Handler) actor(ctx context.Context, token string) (string, int) {
-	if token == "" {
-		return "", http.StatusUnauthorized
-	}
-	if grant, ok := ctx.Value(browserCustomerContext{}).(browserCustomerCredential); ok && grant.token == token {
-		owner, ok := h.identity.(browserCustomerResolver)
-		if !ok {
-			return "", http.StatusServiceUnavailable
-		}
-		return customerActor(owner.ResolveBrowserOwnerGrant(ctx, token, string(grant.operation)))
-	}
-	subject, err := h.identity.ResolveCurrentSession(ctx, token)
-	return customerActor(subject, err)
-}
-
-func customerActor(subject identityaccess.VerifiedActor, err error) (string, int) {
-	switch {
-	case errors.Is(err, identityaccess.ErrIdentityUnavailable):
-		return "", http.StatusServiceUnavailable
-	case err != nil:
-		return "", http.StatusUnauthorized
-	case subject.Role != identityaccess.CustomerRole:
-		return "", http.StatusForbidden
-	case !identityaccess.ValidActorID(subject.Subject):
-		return "", http.StatusUnauthorized
-	default:
-		return subject.Subject, http.StatusOK
-	}
-}
-func (h *Handler) stillCurrent(ctx context.Context, token, actor string) int {
-	current, status := h.actor(ctx, token)
-	if status != http.StatusOK {
-		return status
-	}
-	if current != actor {
-		return http.StatusUnauthorized
-	}
-	return http.StatusOK
-}
-
-// Owner-derived rejections disclose private resource and command state too.
-// Release them only to the same current Customer, never to a revoked or
-// switched session. A rejected operation has not attempted a commit.
-func (h *Handler) rejectDecision(w http.ResponseWriter, ctx context.Context, token, actor string, status int, code string) {
-	if current := h.stillCurrent(ctx, token, actor); current != http.StatusOK {
-		jsonwire.WriteJSON(w, current, map[string]string{"error": "UNAUTHORIZED_OR_OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
-		return
-	}
-	jsonwire.WriteJSON(w, status, map[string]string{"error": code}, jsonwire.PlainErrorResponse)
-}
-
-func (h *Handler) begin(ctx context.Context, write bool) (*sql.Tx, error) {
-	level := sql.LevelReadCommitted
-	if !write {
-		level = sql.LevelRepeatableRead
-	}
-	return h.beginAt(ctx, write, level)
-}
-
-func (h *Handler) beginAt(ctx context.Context, write bool, level sql.IsolationLevel) (*sql.Tx, error) {
-	tx, err := h.db.BeginTx(ctx, &sql.TxOptions{Isolation: level, ReadOnly: !write})
-	if err != nil {
-		return nil, err
-	}
-	// A test schema name and a process toggle do not prove database isolation.
-	// Never run Customer draft reads/writes against a protected or donor DB.
-	var databaseName, currentRole string
-	if err = tx.QueryRowContext(ctx, "SELECT pg_catalog.current_database(), current_user").Scan(&databaseName, &currentRole); err != nil ||
-		!ownerschema.IsolatedCheckoutPrincipal(databaseName, currentRole) {
-		_ = tx.Rollback()
-		return nil, errors.New("Customer Cart requires an isolated DSH database and role")
-	}
-	return tx, nil
 }
 
 func (h *Handler) cartLinesSQL() string {
-	schema := pq.QuoteIdentifier(h.schema)
+	schema := pq.QuoteIdentifier(h.Schema())
 	return `SELECT l.offer_id,o.variant_id,o.name,l.quantity,o.price_yer::text,
     (o.eligible AND o.stock_units >= l.quantity)
     FROM ` + schema + `.customer_cart_lines l
@@ -189,7 +80,7 @@ func (h *Handler) cartLinesSQL() string {
 
 func (h *Handler) snapshot(ctx context.Context, tx *sql.Tx, actor, store string) (Snapshot, error) {
 	result := Snapshot{ActorID: actor, StoreID: store, Lines: []Line{}}
-	err := tx.QueryRowContext(ctx, `SELECT version FROM `+pq.QuoteIdentifier(h.schema)+`.customer_carts WHERE actor_id=$1 AND store_id=$2`, actor, store).Scan(&result.Version)
+	err := tx.QueryRowContext(ctx, `SELECT version FROM `+pq.QuoteIdentifier(h.Schema())+`.customer_carts WHERE actor_id=$1 AND store_id=$2`, actor, store).Scan(&result.Version)
 	if errors.Is(err, sql.ErrNoRows) {
 		return result, nil
 	}
@@ -220,15 +111,15 @@ func (h *Handler) get(w http.ResponseWriter, r *http.Request) {
 		jsonwire.WriteJSON(w, 400, map[string]string{"error": "INVALID_REQUEST"}, jsonwire.PlainErrorResponse)
 		return
 	}
-	token := customerCredential(r)
+	token := customeraccess.Credential(r)
 	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
 	defer cancel()
-	actor, status := h.actor(ctx, token)
+	actor, status := h.Actor(ctx, token)
 	if status != 200 {
 		jsonwire.WriteJSON(w, status, map[string]string{"error": "UNAUTHORIZED_OR_OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
 	}
-	tx, err := h.begin(ctx, false)
+	tx, err := h.Begin(ctx, false)
 	if err != nil {
 		jsonwire.WriteJSON(w, 503, map[string]string{"error": "OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
@@ -243,7 +134,7 @@ func (h *Handler) get(w http.ResponseWriter, r *http.Request) {
 		jsonwire.WriteJSON(w, 503, map[string]string{"error": "OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
 	}
-	if status = h.stillCurrent(ctx, token, actor); status != 200 {
+	if status = h.StillCurrent(ctx, token, actor); status != 200 {
 		jsonwire.WriteJSON(w, status, map[string]string{"error": "UNAUTHORIZED_OR_OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
 	}
@@ -270,10 +161,10 @@ func (h *Handler) put(w http.ResponseWriter, r *http.Request) {
 		jsonwire.WriteJSON(w, 400, map[string]string{"error": "INVALID_REQUEST"}, jsonwire.PlainErrorResponse)
 		return
 	}
-	token := customerCredential(r)
+	token := customeraccess.Credential(r)
 	ctx, cancel := context.WithTimeout(r.Context(), 6*time.Second)
 	defer cancel()
-	actor, status := h.actor(ctx, token)
+	actor, status := h.Actor(ctx, token)
 	if status != 200 {
 		jsonwire.WriteJSON(w, status, map[string]string{"error": "UNAUTHORIZED_OR_OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
@@ -287,9 +178,9 @@ func (h *Handler) put(w http.ResponseWriter, r *http.Request) {
 	if status != 200 {
 		switch status {
 		case http.StatusConflict:
-			h.rejectDecision(w, ctx, token, actor, status, "CART_VERSION_OR_OPERATION_CONFLICT")
+			h.RejectDecision(w, ctx, token, actor, status, "CART_VERSION_OR_OPERATION_CONFLICT")
 		case http.StatusNotFound:
-			h.rejectDecision(w, ctx, token, actor, status, "STORE_OR_OFFER_NOT_AVAILABLE")
+			h.RejectDecision(w, ctx, token, actor, status, "STORE_OR_OFFER_NOT_AVAILABLE")
 		case http.StatusUnauthorized, http.StatusForbidden:
 			jsonwire.WriteJSON(w, status, map[string]string{"error": "UNAUTHORIZED"}, jsonwire.PlainErrorResponse)
 		default:
@@ -300,7 +191,7 @@ func (h *Handler) put(w http.ResponseWriter, r *http.Request) {
 	jsonwire.WriteJSON(w, http.StatusOK, result, jsonwire.PlainErrorResponse)
 }
 func (h *Handler) change(ctx context.Context, actor, store, token string, change Change, digest []byte) (ChangeResult, int) {
-	tx, err := h.begin(ctx, true)
+	tx, err := h.Begin(ctx, true)
 	if err != nil {
 		return ChangeResult{}, 503
 	}
@@ -308,7 +199,7 @@ func (h *Handler) change(ctx context.Context, actor, store, token string, change
 	// Admit a draft only against a real Store. Keep the Store key stable
 	// through commit and serialize mutations using the existing cart key.
 	// A Store that does not exist cannot create a draft or command.
-	schema := pq.QuoteIdentifier(h.schema)
+	schema := pq.QuoteIdentifier(h.Schema())
 	_, err = tx.ExecContext(ctx, `INSERT INTO `+schema+`.customer_carts(actor_id,store_id,version)
         SELECT $1,s.id,0 FROM `+schema+`.stores s WHERE s.id=$2 FOR KEY SHARE OF s
         ON CONFLICT (actor_id,store_id) DO NOTHING`, actor, store)
@@ -331,7 +222,7 @@ func (h *Handler) change(ctx context.Context, actor, store, token string, change
 	}
 	var previousDigest []byte
 	var previousVersion int64
-	err = tx.QueryRowContext(ctx, `SELECT payload_hash,version FROM `+pq.QuoteIdentifier(h.schema)+`.customer_cart_commands
+	err = tx.QueryRowContext(ctx, `SELECT payload_hash,version FROM `+pq.QuoteIdentifier(h.Schema())+`.customer_cart_commands
         WHERE actor_id=$1 AND store_id=$2 AND operation_id=$3`, actor, store, change.OperationID).
 		Scan(&previousDigest, &previousVersion)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -361,20 +252,20 @@ func (h *Handler) change(ctx context.Context, actor, store, token string, change
 	if !allowed {
 		return ChangeResult{}, http.StatusNotFound
 	}
-	if _, err = tx.ExecContext(ctx, `DELETE FROM `+pq.QuoteIdentifier(h.schema)+`.customer_cart_lines WHERE actor_id=$1 AND store_id=$2`, actor, store); err != nil {
+	if _, err = tx.ExecContext(ctx, `DELETE FROM `+pq.QuoteIdentifier(h.Schema())+`.customer_cart_lines WHERE actor_id=$1 AND store_id=$2`, actor, store); err != nil {
 		return ChangeResult{}, 503
 	}
 	for _, line := range change.Lines {
-		if _, err = tx.ExecContext(ctx, `INSERT INTO `+pq.QuoteIdentifier(h.schema)+`.customer_cart_lines(actor_id,store_id,offer_id,quantity)
+		if _, err = tx.ExecContext(ctx, `INSERT INTO `+pq.QuoteIdentifier(h.Schema())+`.customer_cart_lines(actor_id,store_id,offer_id,quantity)
             VALUES ($1,$2,$3,$4)`, actor, store, line.OfferID, line.Quantity); err != nil {
 			return ChangeResult{}, 503
 		}
 	}
-	if _, err = tx.ExecContext(ctx, `UPDATE `+pq.QuoteIdentifier(h.schema)+`.customer_carts SET version=$3,updated_at=transaction_timestamp()
+	if _, err = tx.ExecContext(ctx, `UPDATE `+pq.QuoteIdentifier(h.Schema())+`.customer_carts SET version=$3,updated_at=transaction_timestamp()
         WHERE actor_id=$1 AND store_id=$2`, actor, store, nextVersion); err != nil {
 		return ChangeResult{}, 503
 	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO `+pq.QuoteIdentifier(h.schema)+`.customer_cart_commands(actor_id,store_id,operation_id,payload_hash,version)
+	if _, err = tx.ExecContext(ctx, `INSERT INTO `+pq.QuoteIdentifier(h.Schema())+`.customer_cart_commands(actor_id,store_id,operation_id,payload_hash,version)
         VALUES ($1,$2,$3,$4,$5)`, actor, store, change.OperationID, digest, nextVersion); err != nil {
 		return ChangeResult{}, 503
 	}
@@ -400,7 +291,7 @@ func (h *Handler) admitCartLines(ctx context.Context, tx *sql.Tx, actor, store s
 		quantities = append(quantities, line.Quantity)
 	}
 	var allowed bool
-	schema := pq.QuoteIdentifier(h.schema)
+	schema := pq.QuoteIdentifier(h.Schema())
 	err := tx.QueryRowContext(ctx, `
 SELECT EXISTS (
     SELECT 1 FROM `+schema+`.stores s
@@ -426,13 +317,13 @@ SELECT EXISTS (
 // never be represented as a definite rejection or expose the old receipt;
 // the Customer reconciles the original operation identity.
 func (h *Handler) completeChange(ctx context.Context, actor, token string, result ChangeResult, commit func() error) (ChangeResult, int) {
-	if status := h.stillCurrent(ctx, token, actor); status != http.StatusOK {
+	if status := h.StillCurrent(ctx, token, actor); status != http.StatusOK {
 		return ChangeResult{}, status
 	}
 	if commit() != nil {
 		return ChangeResult{}, http.StatusServiceUnavailable
 	}
-	if status := h.stillCurrent(ctx, token, actor); status != http.StatusOK {
+	if status := h.StillCurrent(ctx, token, actor); status != http.StatusOK {
 		return ChangeResult{}, http.StatusServiceUnavailable
 	}
 	return result, http.StatusOK

@@ -4,11 +4,13 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
 	"net/http"
 	"net/url"
 	"time"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/customeraccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/customeraddress"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 	"github.com/lib/pq"
 )
@@ -35,19 +37,19 @@ func (h *Handler) deliveryServiceability(w http.ResponseWriter, r *http.Request)
 	store := r.PathValue("storeID")
 	params, err := url.ParseQuery(r.URL.RawQuery)
 	address := params.Get("addressId")
-	if err != nil || len(params) != 1 || len(params["addressId"]) != 1 || !publicid.Valid(store) || !addressIDRule.MatchString(address) {
+	if err != nil || len(params) != 1 || len(params["addressId"]) != 1 || !publicid.Valid(store) || !customeraddress.ValidID(address) {
 		jsonwire.WriteJSON(w, 400, map[string]string{"error": "INVALID_REQUEST"}, jsonwire.PlainErrorResponse)
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
 	defer cancel()
-	token := customerCredential(r)
-	actor, status := h.actor(ctx, token)
+	token := customeraccess.Credential(r)
+	actor, status := h.Actor(ctx, token)
 	if status != 200 {
 		jsonwire.WriteJSON(w, status, map[string]string{"error": "UNAUTHORIZED_OR_OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
 	}
-	tx, err := h.begin(ctx, false)
+	tx, err := h.Begin(ctx, false)
 	if err != nil {
 		jsonwire.WriteJSON(w, 503, map[string]string{"error": "OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
@@ -65,7 +67,7 @@ func (h *Handler) deliveryServiceability(w http.ResponseWriter, r *http.Request)
 		jsonwire.WriteJSON(w, 503, map[string]string{"error": "OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
 	}
-	if status = h.stillCurrent(ctx, token, actor); status != 200 {
+	if status = h.StillCurrent(ctx, token, actor); status != 200 {
 		jsonwire.WriteJSON(w, status, map[string]string{"error": "UNAUTHORIZED_OR_OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
 	}
@@ -79,7 +81,7 @@ func (h *Handler) deliveryServiceability(w http.ResponseWriter, r *http.Request)
 func (h *Handler) readDeliveryServiceability(ctx context.Context, tx *sql.Tx, actor, store, address string) (DeliveryServiceability, error) {
 	result := DeliveryServiceability{ActorID: actor, StoreID: store, AddressID: address, Status: "UNAVAILABLE"}
 	var evidence DeliveryEvidence
-	schema := pq.QuoteIdentifier(h.schema)
+	schema := pq.QuoteIdentifier(h.Schema())
 	err := tx.QueryRowContext(ctx, `WITH delivery AS MATERIALIZED (
   SELECT s.city_id AS store_city_id,a.city_id AS address_city_id,
     a.version AS address_version,p.version AS policy_version,p.radius_metres,
