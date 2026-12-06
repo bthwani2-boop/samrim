@@ -31,11 +31,11 @@ export function definitiveAddressRejection(cause: unknown, kind: AddressOperatio
 
 // Only an exact, currently authorized rejection can clear a dispatched write.
 export async function runAddressOperation<T>(signal: AbortSignal, kind: AddressOperation,
-  operation: (lifetime: AbortSignal, dispatch: () => void, now: OwnerOperationClock) => Promise<T>): Promise<T> {
+  operation: (lifetime: AbortSignal, dispatch: () => void, now: OwnerOperationClock, constrain: (expiresAt: number) => number) => Promise<T>): Promise<T> {
   signal.throwIfAborted();
   let dispatched = false;
-  return runCustomerOwnerOperation(signal, 15000, (lifetime, check, now) =>
-    operation(lifetime, () => { check(); dispatched = kind === "save"; }, now),
+  return runCustomerOwnerOperation(signal, 15000, (lifetime, check, now, constrain) =>
+    operation(lifetime, () => { check(); dispatched = kind === "save"; }, now, constrain),
   (cause, interrupted) => {
     if (dispatched && (interrupted || !definitiveAddressRejection(cause, kind))) throw addressUnknown();
     if (!interrupted && (definitiveAddressRejection(cause, kind) ||
@@ -54,23 +54,32 @@ export function createNativeAddressTransport(binding: NativeBinding) {
 
   async function execute<T extends { actorId: string }>(signal: AbortSignal, expected: string | undefined, kind: AddressOperation,
     operation: (origin: string, bearer: string, actor: string, lifetime: AbortSignal) => Promise<T>) {
-    return runAddressOperation(signal, kind, async (lifetime, dispatch, now) => {
+    return runAddressOperation(signal, kind, async (lifetime, dispatch, now, constrain) => {
       if (origin === null) throw addressUnavailable();
       const before = await readNativeCustomerAdmission(readAdmission, lifetime, expected, now);
-      // The canonical native session owner revalidates even rejected callbacks.
-      const result = await withRead(lifetime, bearer => {
+      // Keep the callback's outcome within the original Identity settlement.
+      const result = await withRead(lifetime, async bearer => {
         if (before.expiresAt <= now()) throw addressDenied();
         dispatch();
-        return operation(origin, bearer, before.session.actorId, lifetime).catch(cause => {
-          throw definitiveAddressRejection(cause, kind) ? cause : addressUnavailable();
-        });
+        try {
+          const value = await operation(origin, bearer, before.session.actorId, lifetime);
+          return { actorId: value.actorId, value, error: null } as const;
+        } catch (error) {
+          return { actorId: before.session.actorId, value: null, error } as const;
+        }
       }, before.session.actorId);
       lifetime.throwIfAborted();
       if (result.kind !== "ready") throw result.kind === "signed-out" ? addressDenied() : addressUnavailable();
       const expiresAt = Math.min(before.expiresAt, result.expiresAt);
-      if (!(expiresAt > now())) throw addressDenied();
+      if (!Number.isFinite(expiresAt) || expiresAt <= now()) throw addressDenied();
       if (result.value.actorId !== before.session.actorId) throw addressUnavailable();
-      return { value: result.value, expiresAt };
+      constrain(expiresAt);
+      if (result.value.value === null) {
+        const error = result.value.error;
+        if (definitiveAddressRejection(error, kind)) throw new DshPublicError(error.status, error.code, expiresAt);
+        throw addressUnavailable();
+      }
+      return { value: result.value.value, expiresAt };
     });
   }
 

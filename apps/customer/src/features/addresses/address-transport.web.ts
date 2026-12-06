@@ -27,17 +27,22 @@ async function execute<T extends { actorId: string }>(
   signal: AbortSignal, actor: string | undefined, familyId: string | undefined, kind: AddressOperation,
   operation: (owner: BrowserOwner, signal: AbortSignal, dispatch: () => void) => Promise<{ value: T; expiresAt: number }>,
 ) {
-  return runAddressOperation<{ value: T; expiresAt: number; familyId: string }>(signal, kind, async (lifetime, dispatch, now) => {
+  return runAddressOperation<{ value: T; expiresAt: number; familyId: string }>(signal, kind, async (lifetime, dispatch, now, constrain) => {
     const session = await currentSession(lifetime, actor, familyId, true, now);
     const origins = customerBrowserOrigins();
     try {
       const receipt = await operation(createBrowserCustomerCommerce(origins.identity, origins.dsh, session), lifetime, dispatch);
       lifetime.throwIfAborted();
       if (receipt.expiresAt <= now()) throw addressUnavailable();
+      constrain(receipt.expiresAt);
       return { ...receipt, familyId: session.familyId };
     } catch (error) {
       lifetime.throwIfAborted();
-      if (definitiveAddressRejection(error, kind)) throw error;
+      if (definitiveAddressRejection(error, kind)) {
+        if (error.settledExpiresAt === undefined) throw addressUnavailable();
+        constrain(error.settledExpiresAt);
+        throw error;
+      }
       if (error instanceof IdentityClientError) return identityFailure(error);
       throw addressUnavailable();
     }

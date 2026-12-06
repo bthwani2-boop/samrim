@@ -43,7 +43,7 @@ function fixture() {
       assert.ok(marker, "generation must be durable before dispatch");
       assert.ok(!marker.includes("Private fixture") && !marker.includes("Synthetic home") && !marker.includes("15.3694") && !marker.includes("44.191"));
       if (mode === "lost") throw Error("connection lost before known effect");
-      if (mode === "rejected") throw new DshPublicError(404, "CITY_UNAVAILABLE");
+      if (mode === "rejected") throw new DshPublicError(404, "CITY_UNAVAILABLE", expiresAt());
       const existing = records.get(key(a, i));
       const proposed = address(c, i);
       if (existing && existing.version !== c.expectedVersion) {
@@ -228,4 +228,15 @@ test("an address retry cannot dispatch after absence evidence expires during fin
   assert.deepEqual(await recover(actor,command(),signal()),{kind:"unavailable"});
   assert.equal(writes(f).length,1);
   assert.deepEqual(f.storage,retained);
+});
+
+test("an expired or unadmitted owner rejection cannot retire a first generation", async () => {
+  for (const expiry of [undefined, Date.now() - 1000]) {
+    const f = fixture();
+    const recover = createAddressRecovery(f.port, { ...f.owner,
+      write: async () => { throw new DshPublicError(404, "CITY_UNAVAILABLE", expiry); },
+    });
+    assert.deepEqual(await recover(actor, command(), signal()), { kind: "unknown" });
+    assert.equal(f.storage.size, 1);
+  }
 });

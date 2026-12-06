@@ -1,4 +1,4 @@
-import { type CustomerAddress, type CustomerAddressChange, type CustomerAddressResult, DshPublicError, isCustomerAddressId, matchesCustomerAddressChange, normalizeCustomerAddressChange } from "@bthwani/dsh";
+import { type CustomerAddress, type CustomerAddressChange, type CustomerAddressResult, isCustomerAddressId, matchesCustomerAddressChange, normalizeCustomerAddressChange } from "@bthwani/dsh";
 import { parseJSONDocument } from "@bthwani/http-json";
 import { isIdentityActorId } from "@bthwani/identity";
 import { type MutationRecoveryPort, recoveryHash, runMutationRecovery, withRecoveryJournal } from "../mutation-recovery/mutation-recovery.ts";
@@ -114,9 +114,10 @@ export function createAddressRecovery(port: MutationRecoveryPort, owner: Owner) 
           check();
         } catch (cause) {
           check();
-          if (definitiveAddressRejection(cause, "save") && cause instanceof DshPublicError) {
+          if (definitiveAddressRejection(cause, "save") && cause.settledExpiresAt !== undefined) {
             // No preceding unknown generation: the admitted owner rejection
             // is sufficient to discard this uncommitted first command.
+            admit({ kind: "rejected", expiresAt: cause.settledExpiresAt });
             await journal.replace(null);
             return { kind: "rejected", status: cause.status };
           }

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { DshPublicError } from "@bthwani/dsh";
 import { createNativeAddressTransport, runAddressOperation } from "./address-operations.ts";
 import { readVerifiedAddress, readVerifiedAddresses, readVerifiedDeliveryServiceability, verifyAddressSession, writeVerifiedAddress } from "./address-transport.web.ts";
 
@@ -51,6 +52,7 @@ test("direct address list, detail, serviceability and save bind the initiating b
       if (mode === "replaced") current = replacement;
       return reply({ actorId: actor, address, replay: false });
     }
+    if (mode === "missing") return reply({ error: "ADDRESS_NOT_FOUND" }, 404);
     return reply({ actorId: actor, address });
   });
   const list = await readVerifiedAddresses(signal());
@@ -65,6 +67,10 @@ test("direct address list, detail, serviceability and save bind the initiating b
   assert.equal((await readVerifiedDeliveryServiceability(actor, store, id, signal(), family)).value.status, "UNAVAILABLE");
   assert.deepEqual(await writeVerifiedAddress(actor, id, change, signal(), family), { actorId: actor, address, replay: false });
   let before = observations;
+  mode = "missing";
+  await assert.rejects(readVerifiedAddress(signal(), actor, id, family), { code: "ADDRESS_NOT_FOUND", settledExpiresAt: Date.parse(principal.sessionExpiresAt) });
+  assert.equal(observations - before, 3, "missing address retains SDK settlement");
+  before = observations;
   mode = "conflict";
   await assert.rejects(writeVerifiedAddress(actor, id, change, signal(), family), { code: "ADDRESS_VERSION_CONFLICT" });
   assert.equal(observations - before, 3, "one renewal, one grant admission, one SDK settlement");
@@ -154,4 +160,30 @@ test("missing admitted native DSH endpoint never acquires credentials or dispatc
   await assert.rejects(transport.readVerifiedAddresses(signal(), actor), { code: "OWNER_UNAVAILABLE" });
   await assert.rejects(transport.readVerifiedAddress(signal(), actor, id), { code: "OWNER_UNAVAILABLE" });
   await assert.rejects(transport.writeVerifiedAddress(actor, id, change, signal()), { code: "OWNER_UNAVAILABLE" });
+});
+
+test("native missing address retains the original settled expiry, never a fresh Identity observation", async () => {
+  const before = Date.now() + 60000;
+  const settled = before - 30000;
+  let reads = 0;
+  const transport = createNativeAddressTransport({
+    origin: "http://127.0.0.1:3212",
+    readAdmission: async () => { reads++; return { enabled: true, session: { ...session(), sessionExpiresAt: new Date(before).toISOString() } }; },
+    withRead: async (_signal, read) => {
+      const value = await read(Buffer.alloc(32, 14).toString("base64url"), actor);
+      return { kind: "ready", value, expiresAt: settled };
+    },
+  });
+  // The native SDK request rejects through the real HTTP parser.
+  const oldFetch = globalThis.fetch;
+  globalThis.fetch = async () => Response.json({ error: "ADDRESS_NOT_FOUND" }, { status: 404, headers: { "Cache-Control": "no-store" } });
+  try {
+    await assert.rejects(transport.readVerifiedAddress(signal(), actor, id), error => {
+      assert.ok(error instanceof DshPublicError);
+      assert.equal(error.code, "ADDRESS_NOT_FOUND");
+      assert.equal(error.settledExpiresAt, settled);
+      return true;
+    });
+    assert.equal(reads, 1);
+  } finally { globalThis.fetch = oldFetch; }
 });

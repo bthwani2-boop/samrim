@@ -23,10 +23,8 @@ const recoverAddress = createAddressRecovery(customerRecoveryStorage, {
       return { kind: "found", ...await readVerifiedAddress(signal, actor, id, familyId) };
     } catch (error) {
       if (!(error instanceof DshPublicError) || error.status !== 404 || error.code !== "ADDRESS_NOT_FOUND") throw error;
-      const session = await verifyAddressSession(signal, actor, familyId);
-      const expiresAt = identitySessionExpiryMilliseconds(session.sessionExpiresAt);
-      if (expiresAt === null) throw new DshPublicError(503,"OWNER_UNAVAILABLE");
-      return { kind: "missing", expiresAt };
+      if (error.settledExpiresAt === undefined) throw new DshPublicError(503,"OWNER_UNAVAILABLE");
+      return { kind: "missing", expiresAt: error.settledExpiresAt };
     }
   },
   write: writeVerifiedAddress,
@@ -110,9 +108,9 @@ export default function AddressesScreen() {
           admitExpiry(controller,lookup.expiresAt);
           return lookup.address;
         }catch(error){
-          if(!(error instanceof DshPublicError)||error.status!==404)throw error;
-          const session=await verifyAddressSession(controller.signal,actor,familyId);
-          admitExpiry(controller,identitySessionExpiryMilliseconds(session.sessionExpiresAt));
+          if(!(error instanceof DshPublicError)||error.status!==404||error.code!=="ADDRESS_NOT_FOUND")throw error;
+          if(error.settledExpiresAt===undefined)throw new DshPublicError(503,"OWNER_UNAVAILABLE");
+          admitExpiry(controller,error.settledExpiresAt);
           return undefined;
         }
       };
