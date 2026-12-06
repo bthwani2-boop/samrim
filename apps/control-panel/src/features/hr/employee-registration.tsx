@@ -11,7 +11,7 @@ import {
 } from "@bthwani/dsh";
 import type { BrowserIdentitySession } from "@bthwani/identity";
 import { identityDevelopmentBrowserOrigin } from "@bthwani/identity";
-import { withBrowserRecoveryLock } from "@bthwani/recovery-lock";
+import { browserRecoveryStorage, withBrowserRecoveryLock } from "@bthwani/recovery-lock";
 import { type FormEvent, useLayoutEffect, useRef, useState } from "react";
 import styles from "./employees.module.css";
 
@@ -20,14 +20,8 @@ type EmployeeRegistrationResult =
   | { status: Exclude<EmployeeRegistrationOutcome, "confirmed">; message: string };
 
 const registrationRecoveryPort = {
-  read: async (key: string) => window.localStorage.getItem(key),
-  write: async (key: string, value: string) => { window.localStorage.setItem(key, value); },
+  ...browserRecoveryStorage,
   lock: <T,>(key: string, action: () => Promise<T>) => withBrowserRecoveryLock(key, undefined, action),
-  digest: async (value: string) => {
-    const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
-    return Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, "0")).join("");
-  },
-  randomUUID: () => crypto.randomUUID(),
 };
 const fields = [
   { name: "displayName", label: "الاسم الكامل" },

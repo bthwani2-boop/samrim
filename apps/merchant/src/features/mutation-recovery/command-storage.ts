@@ -1,4 +1,4 @@
-import { withBrowserRecoveryLock, withNativeRecoveryLock } from "@bthwani/recovery-lock";
+import { browserRecoveryStorage, withBrowserRecoveryLock, withNativeRecoveryLock } from "@bthwani/recovery-lock";
 import * as Crypto from "expo-crypto";
 import * as SecureStore from "expo-secure-store";
 import { Platform } from "react-native";
@@ -7,15 +7,14 @@ const secureOptions = { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVIC
 
 // Platform adapter only: domain owners retain command admission and settlement.
 export const merchantCommandStorage = Object.freeze({
-  digest: (value: string) => Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, value),
-  randomUUID: Crypto.randomUUID,
+  digest: (value: string) => Platform.OS === "web" ? browserRecoveryStorage.digest(value) : Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, value),
+  randomUUID: () => Platform.OS === "web" ? browserRecoveryStorage.randomUUID() : Crypto.randomUUID(),
   async read(key: string): Promise<string | null> {
-    return Platform.OS === "web" ? window.localStorage.getItem(key) : SecureStore.getItemAsync(key, secureOptions);
+    return Platform.OS === "web" ? browserRecoveryStorage.read(key) : SecureStore.getItemAsync(key, secureOptions);
   },
   async write(key: string, raw: string | null): Promise<void> {
     if (Platform.OS === "web") {
-      if (raw === null) window.localStorage.removeItem(key);
-      else window.localStorage.setItem(key, raw);
+      await browserRecoveryStorage.write(key, raw);
     } else if (raw === null) {
       await SecureStore.deleteItemAsync(key, secureOptions);
     } else {

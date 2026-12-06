@@ -25,6 +25,23 @@ export async function withBrowserRecoveryLock<T>(key: string, signal: AbortSigna
   });
 }
 
+/** Native browser storage and cryptography for durable command recovery.
+ * Callers retain their own namespaces, lock lifetime and domain settlement.
+ * Errors propagate; no fallback storage, digest or generated identity. */
+export const browserRecoveryStorage = Object.freeze({
+  read: async (key: string) => window.localStorage.getItem(key),
+  write: async (key: string, raw: string | null) => {
+    if (raw === null) window.localStorage.removeItem(key);
+    else window.localStorage.setItem(key, raw);
+  },
+  remove: async (key: string) => { window.localStorage.removeItem(key); },
+  digest: async (value: string) => {
+    const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
+    return Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, "0")).join("");
+  },
+  randomUUID: () => crypto.randomUUID(),
+});
+
 type GenerationPort<T> = Readonly<{
   read: () => Promise<string | null>;
   write: (raw: string | null) => Promise<void>;

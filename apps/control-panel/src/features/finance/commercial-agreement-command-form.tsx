@@ -1,16 +1,12 @@
 "use client";
 import type { BrowserIdentitySession } from "@bthwani/identity";
 import { identityDevelopmentBrowserOrigin } from "@bthwani/identity";
-import { withBrowserRecoveryLock } from "@bthwani/recovery-lock";
+import { browserRecoveryStorage, withBrowserRecoveryLock } from "@bthwani/recovery-lock";
 import { claimAgreementRecovery, createBrowserFinanceAgreement, WltDecisionError, WltProposalError, wltDevelopmentBrowserOrigin } from "@bthwani/wlt";
 import { Alert, Button } from "antd";
 import { type FormEvent, useEffect, useId, useRef, useState } from "react";
 import { type AgreementCommandScope, agreementFingerprintInputs, prepareAgreementCommand } from "./commercial-agreement-command-input";
 
-async function agreementDigest(value: string): Promise<string> {
-  const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
-  return Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, "0")).join("");
-}
 const modes = [
   ["BTHWANI_CAPTAIN", "توصيل بثواني"], ["PARTNER_CAPTAIN", "توصيل المتجر"], ["CUSTOMER_PICKUP", "استلام من المتجر"],
 ] as const;
@@ -37,14 +33,14 @@ export default function CommercialAgreementCommandForm({ session, ...scope }: Ag
       try { preview = prepareAgreementCommand(scope, form, "proposal-input"); }
       catch { setStatus("invalid"); return; }
       const subject = scope.kind === "decisions" ? scope.proposalOperationId : "";
-      const key = "bthwani.operator.agreement.v1." + await agreementDigest(JSON.stringify([scope.actorId, scope.storeId, scope.kind, scope.version, subject]));
-      const fingerprints = await Promise.all(agreementFingerprintInputs(preview).map(agreementDigest));
+      const key = "bthwani.operator.agreement.v1." + await browserRecoveryStorage.digest(JSON.stringify([scope.actorId, scope.storeId, scope.kind, scope.version, subject]));
+      const fingerprints = await Promise.all(agreementFingerprintInputs(preview).map(browserRecoveryStorage.digest));
       const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(18000)]);
       const outcome = await withBrowserRecoveryLock(key, signal, async () => {
         const admitted = () => !signal.aborted && active.current === controller;
-        const recovery = await claimAgreementRecovery(fingerprints, () => crypto.randomUUID(),
-          async () => window.localStorage.getItem(key),
-          async record => { window.localStorage.setItem(key, record); }, admitted);
+        const recovery = await claimAgreementRecovery(fingerprints, browserRecoveryStorage.randomUUID,
+          () => browserRecoveryStorage.read(key),
+          record => browserRecoveryStorage.write(key, record), admitted);
         if (recovery.outcome !== "CONFIRMED" || !admitted()) return "uncertain";
         const { operationId } = recovery;
         const owner = createBrowserFinanceAgreement(identityDevelopmentBrowserOrigin, wltDevelopmentBrowserOrigin, session);

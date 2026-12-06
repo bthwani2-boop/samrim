@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { test } from "node:test";
-import { withBrowserRecoveryLock, withLockedRecoveryGeneration, withNativeRecoveryLock } from "./index.ts";
+import { browserRecoveryStorage, withBrowserRecoveryLock, withLockedRecoveryGeneration, withNativeRecoveryLock } from "./index.ts";
 
 test("one native namespace queues cancelled work without releasing an active durable effect", async () => {
   const entered = Promise.withResolvers(), release = Promise.withResolvers();
@@ -106,4 +107,29 @@ test("return-time lifetime checking cannot reopen a retired generation", async (
   assert.equal(await f.run(async admitted => { journal = admitted; return "read"; }), "read");
   await assert.rejects(inner, /CHANGED/);
   assert.deepEqual(f.writes, []);
+});
+
+test("browser recovery uses exact original UTF-8 SHA-256, UUID and storage operations", async t => {
+  const old = Object.getOwnPropertyDescriptor(globalThis, "window");
+  const records = new Map();
+  const unavailable = Error("storage denied");
+  Object.defineProperty(globalThis, "window", { configurable: true, value: { localStorage: {
+    getItem: key => records.get(key) ?? null,
+    setItem: (key, value) => { if (key === "denied") throw unavailable; records.set(key, value); },
+    removeItem: key => { if (key === "denied") throw unavailable; records.delete(key); },
+  } } });
+  t.after(() => old ? Object.defineProperty(globalThis, "window", old) : Reflect.deleteProperty(globalThis, "window"));
+  for (const value of ["", "abc", "\u0627\u0644\u064a\u0645\u0646", "\u{1f600}", "\u0000", JSON.stringify(["a", "b", 1])]) {
+    assert.equal(await browserRecoveryStorage.digest(value), createHash("sha256").update(value, "utf8").digest("hex"));
+  }
+  assert.match(browserRecoveryStorage.randomUUID(), /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/);
+  await browserRecoveryStorage.write("a", "original");
+  await browserRecoveryStorage.write("b", "other");
+  assert.equal(await browserRecoveryStorage.read("a"), "original");
+  await browserRecoveryStorage.write("a", null);
+  assert.equal(await browserRecoveryStorage.read("a"), null);
+  await browserRecoveryStorage.remove("b");
+  assert.equal(await browserRecoveryStorage.read("b"), null);
+  await assert.rejects(browserRecoveryStorage.write("denied", "x"), error => error === unavailable);
+  await assert.rejects(browserRecoveryStorage.remove("denied"), error => error === unavailable);
 });
