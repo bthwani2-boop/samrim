@@ -3,20 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { test } from "node:test";
 import { DshPublicError } from "@bthwani/dsh";
 import { withNativeRecoveryLock } from "@bthwani/recovery-lock";
-import { claimProfileChange, executeAvailabilityChange, openAvailabilityRecovery, openProfileRecovery, profileRejection, settleProfileChange } from "./store-command-recovery.ts";
-
-test("classify terminal stale-version and nonterminal publication decisions without trusting generic denial", () => {
-  assert.equal(profileRejection(new DshPublicError(409, "STORE_PROFILE_VERSION_CONFLICT")), "version");
-  assert.equal(profileRejection(new DshPublicError(403, "STORE_PROFILE_PUBLISHED")), "published");
-  for (const error of [
-    new DshPublicError(403, "STORE_OPERATION_FORBIDDEN"),
-    new DshPublicError(401, "UNAUTHENTICATED"),
-    new DshPublicError(409, "IDEMPOTENCY_KEY_REUSED"),
-    new DshPublicError(503, "OPERATION_RESULT_UNKNOWN"),
-    new DshPublicError(409, "STORE_PROFILE_PUBLISHED"),
-    { status: 403, code: "STORE_PROFILE_PUBLISHED" },
-  ]) assert.equal(profileRejection(error), null);
-});
+import { executeProfileChange, executeAvailabilityChange, openAvailabilityRecovery, openProfileRecovery } from "./store-command-recovery.ts";
 
 function fixture() {
   const storage = new Map();
@@ -33,38 +20,76 @@ const scope = { actorId: "merchant-1", storeId: "store-1" };
 const draft = { name: "Private store name", description: "Private description", expectedVersion: 3 };
 const signal = () => new AbortController().signal;
 
+const unknown = new Error("Unknown outcome");
+async function leaveProfilePending(port, opened, selected = draft) {
+  let sent;
+  await assert.rejects(executeProfileChange(port, opened, selected, signal(), async command => { sent = command; throw unknown; }),
+    error => error === unknown);
+  return sent;
+}
+
+test("classify terminal stale-version and nonterminal publication decisions without trusting generic denial", async () => {
+  const { port } = fixture();
+  for (const error of [
+    new DshPublicError(403, "STORE_OPERATION_FORBIDDEN"),
+    new DshPublicError(401, "UNAUTHENTICATED"),
+    new DshPublicError(409, "IDEMPOTENCY_KEY_REUSED"),
+    new DshPublicError(503, "OPERATION_RESULT_UNKNOWN"),
+    new DshPublicError(409, "STORE_PROFILE_PUBLISHED"),
+    { status: 403, code: "STORE_PROFILE_PUBLISHED" },
+  ]) {
+    await assert.rejects(executeProfileChange(port, await openProfileRecovery(port, scope), draft, signal(), async () => { throw error; }),
+      cause => cause === error);
+    assert.equal((await openProfileRecovery(port, scope)).record.attempt.settled, undefined);
+  }
+  assert.equal(await executeProfileChange(port, await openProfileRecovery(port, scope), draft, signal(),
+    async () => { throw new DshPublicError(403, "STORE_PROFILE_PUBLISHED"); }), "published");
+  assert.equal((await openProfileRecovery(port, scope)).record.attempt.settled, undefined);
+  assert.equal(await executeProfileChange(port, await openProfileRecovery(port, scope), draft, signal(),
+    async () => { throw new DshPublicError(409, "STORE_PROFILE_VERSION_CONFLICT"); }), "version");
+  assert.equal((await openProfileRecovery(port, scope)).record.attempt.settled, true);
+});
+
 test("reopen retains original operation and version even when the owner has advanced", async () => {
   const { port, storage } = fixture();
   const opened = await openProfileRecovery(port, scope);
-  const first = await claimProfileChange(port, opened, draft, signal());
+  const first = await leaveProfilePending(port, opened);
   const reopened = await openProfileRecovery(port, scope);
-  const retry = await claimProfileChange(port, reopened, { ...draft, expectedVersion: 4 }, signal());
-  assert.deepEqual(retry.command, first.command);
-  assert.equal(retry.command.expectedVersion, 3);
   assert.doesNotMatch([...storage.values()].join(""), /Private|merchant-1|store-1/);
-  await assert.rejects(claimProfileChange(port, reopened, { ...draft, name: "different" }, signal()), /PROFILE_RECOVERY_MISMATCH/);
-  await settleProfileChange(port, retry.recovery);
-  const next = await claimProfileChange(port, await openProfileRecovery(port, scope), { ...draft, expectedVersion: 4 }, signal());
-  assert.notEqual(next.command.operationId, first.command.operationId);
+  await assert.rejects(executeProfileChange(port, reopened, { ...draft, name: "different" }, signal(), async () => assert.fail("changed dispatch")), /PROFILE_RECOVERY_MISMATCH/);
+  assert.equal(await executeProfileChange(port, reopened, { ...draft, expectedVersion: 4 }, signal(), async command => {
+    assert.deepEqual(command, first); assert.equal(command.expectedVersion, 3);
+  }), "saved");
+  const next = await leaveProfilePending(port, await openProfileRecovery(port, scope), { ...draft, expectedVersion: 4 });
+  assert.notEqual(next.operationId, first.operationId);
 });
 
 test("concurrent stale form cannot create a second generation or erase a successor", async () => {
   const { port } = fixture();
   const a = await openProfileRecovery(port, scope);
   const b = await openProfileRecovery(port, scope);
-  const results = await Promise.allSettled([claimProfileChange(port, a, draft, signal()), claimProfileChange(port, b, draft, signal())]);
-  assert.equal(results.filter(r => r.status === "fulfilled").length, 1);
-  const first = results.find(r => r.status === "fulfilled").value;
-  await settleProfileChange(port, first.recovery);
-  const second = await claimProfileChange(port, await openProfileRecovery(port, scope), { ...draft, expectedVersion: 4 }, signal());
-  await assert.rejects(settleProfileChange(port, first.recovery), /PROFILE_RECOVERY_CHANGED/);
-  assert.deepEqual((await openProfileRecovery(port, scope)).record, second.recovery.record);
+  const entered = Promise.withResolvers(), release = Promise.withResolvers();
+  const first = executeProfileChange(port, a, draft, signal(), async () => { entered.resolve(); await release.promise; });
+  await entered.promise;
+  const other = assert.rejects(executeProfileChange(port, b, draft, signal(), async () => assert.fail("stale dispatched")), /CHANGED/);
+  let reopened = false;
+  const waiting = openProfileRecovery(port, scope).then(value => { reopened = true; return value; });
+  try {
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(reopened, false);
+  } finally { release.resolve(); }
+  assert.equal(await first, "saved"); await other;
+  const settled = await waiting;
+  assert.equal(settled.record.attempt.settled, true);
+  const second = await leaveProfilePending(port, settled, { ...draft, expectedVersion: 4 });
+  await assert.rejects(executeProfileChange(port, settled, draft, signal(), async () => assert.fail("stale dispatched")), /CHANGED/);
+  assert.equal((await openProfileRecovery(port, scope)).record.attempt.operationId, second.operationId);
 });
 
 test("scope isolation and malformed recovery fail closed", async () => {
   const { port, storage } = fixture();
   const opened = await openProfileRecovery(port, scope);
-  await claimProfileChange(port, opened, draft, signal());
+  await leaveProfilePending(port, opened);
   assert.equal((await openProfileRecovery(port, { ...scope, actorId: "merchant-2" })).record, null);
   assert.equal((await openProfileRecovery(port, { ...scope, storeId: "store-2" })).record, null);
   storage.set(opened.key, '{"expectedVersion":3,"expectedVersion":4,"attempt":{}}');
@@ -76,12 +101,12 @@ test("abort before lock admission never persists; abort during persistence retai
   const opened = await openProfileRecovery(port, scope);
   const controller = new AbortController();
   controller.abort();
-  await assert.rejects(claimProfileChange(port, opened, draft, controller.signal));
+  await assert.rejects(executeProfileChange(port, opened, draft, controller.signal, async () => assert.fail("aborted dispatch")));
   assert.equal(storage.size, 0);
   const interrupted = new AbortController();
   const original = port.write;
   port.write = async (key, value) => { await original(key, value); interrupted.abort(); };
-  await assert.rejects(claimProfileChange(port, opened, draft, interrupted.signal));
+  await assert.rejects(executeProfileChange(port, opened, draft, interrupted.signal, async () => assert.fail("interrupted dispatch")));
   assert.ok((await openProfileRecovery(port, scope)).record);
 });
 
@@ -122,8 +147,8 @@ test("both historical v1 records keep exact keys, generation and command bytes a
   const availability = await openAvailabilityRecovery(port, scope.actorId, scope.storeId);
   assert.equal(profile.key, profileKey);
   assert.equal(availability.key, availabilityKey);
-  const result = await claimProfileChange(port, profile, { ...draft, expectedVersion: 9 }, signal());
-  assert.deepEqual(result.command, { ...draft, operationId });
+  const command = await leaveProfilePending(port, profile, { ...draft, expectedVersion: 9 });
+  assert.deepEqual(command, { ...draft, operationId });
   assert.equal(storage.get(profileKey), profileRaw);
   await assert.rejects(executeAvailabilityChange(port, availability, { ...availabilityDraft, expectedVersion: 9, pausedUntil: null },
     signal(), async command => {
@@ -131,7 +156,7 @@ test("both historical v1 records keep exact keys, generation and command bytes a
       throw Error("Unknown outcome");
     }), /Unknown outcome/);
   assert.equal(storage.get(availabilityKey), availabilityRaw);
-  await settleProfileChange(port, result.recovery);
+  assert.equal(await executeProfileChange(port, profile, draft, signal(), async sent => assert.deepEqual(sent, command)), "saved");
   assert.equal(storage.get(availabilityKey), availabilityRaw);
   assert.equal((await openProfileRecovery(port, scope)).record.attempt.settled, true);
   assert.equal(await executeAvailabilityChange(port, availability, availabilityDraft, signal(), async () => {}), "saved");
@@ -157,7 +182,7 @@ const operations = [
   {
     name: "profile",
     open: port => openProfileRecovery(port, scope),
-    claim: (port, opened) => claimProfileChange(port, opened, draft, signal()),
+    claim: (port, opened, send) => executeProfileChange(port, opened, draft, signal(), send),
   },
   {
     name: "availability",
@@ -202,26 +227,29 @@ for (const operation of operations) {
     assert.equal(sends, 0);
     const original = JSON.parse(storage.get(opened.key)).attempt.operationId;
     port.write = write;
-    const retry = await operation.claim(port, await operation.open(port), async command => {
+    await operation.claim(port, await operation.open(port), async command => {
       sends++;
       assert.equal(command.operationId, original);
     });
-    if (operation.name === "profile") assert.equal(retry.command.operationId, original);
-    else assert.equal(sends, 1);
+    assert.equal(sends, 1);
   });
 }
 
 test("profile settlement must read back its terminal marker before acknowledging completion", async () => {
   const { port, storage } = fixture();
   const opened = await openProfileRecovery(port, scope);
-  const claimed = await claimProfileChange(port, opened, draft, signal());
+  const command = await leaveProfilePending(port, opened);
+  const claimed = await openProfileRecovery(port, scope);
   const original = storage.get(opened.key);
   const write = port.write;
   port.write = async () => {};
-  await assert.rejects(settleProfileChange(port, claimed.recovery), /PROFILE_RECOVERY_UNCONFIRMED/);
+  let decision;
+  await assert.rejects(executeProfileChange(port, claimed, draft, signal(), async sent => assert.deepEqual(sent, command),
+    value => { decision = value; }), /PROFILE_RECOVERY_UNCONFIRMED/);
+  assert.equal(decision, "saved");
   assert.equal(storage.get(opened.key), original);
   port.write = write;
-  await settleProfileChange(port, claimed.recovery);
+  assert.equal(await executeProfileChange(port, claimed, draft, signal(), async sent => assert.deepEqual(sent, command)), "saved");
   assert.equal((await openProfileRecovery(port, scope)).record.attempt.settled, true);
 });
 
@@ -254,15 +282,15 @@ test("Store recovery admits detached scope, generation and draft before the lock
     port.lock = (key, action) => new Promise(resolve => { release = () => resolve(lock(key, action)); });
     let sent;
     const work = operation.name === "profile"
-      ? claimProfileChange(port, mutable, selected, signal())
+      ? executeProfileChange(port, mutable, selected, signal(), async command => { sent = command; })
       : executeAvailabilityChange(port, mutable, selected, signal(), async command => { sent = command; });
     mutable.key = original.key.replace(/[a-f0-9]$/, original.key.endsWith("a") ? "b" : "a");
     mutable.record = { unexpected: true };
     if (operation.name === "profile") selected.name = "Changed after lock";
     else { selected.reason = "Changed after lock"; selected.weekly[0].opens = 500; }
     release();
-    const result = await work;
-    const command = operation.name === "profile" ? result.command : sent;
+    await work;
+    const command = sent;
     assert.equal(storage.has(original.key), true);
     assert.equal(storage.has(mutable.key), false);
     assert.equal(command.name ?? command.reason, operation.name === "profile" ? draft.name : availabilityDraft.reason);

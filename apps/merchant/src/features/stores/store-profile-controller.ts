@@ -2,7 +2,7 @@ import { type MerchantStoreProfile, validMerchantStoreProfileChange } from "@bth
 import type { MerchantWorkspaceAccess } from "../access/entry-access";
 import { createMerchantStoreViewLifetime, type MerchantStoreViewLifetime } from "../access/store-view-lifetime";
 import type { MerchantCommandRecoveryPort } from "../mutation-recovery/command-journal";
-import { claimProfileChange, openProfileRecovery, type ProfileRecovery, profileRejection, settleProfileChange } from "./store-command-recovery";
+import { executeProfileChange, openProfileRecovery, type ProfileRecovery } from "./store-command-recovery";
 import type { readStoreProfile, saveStoreProfile } from "./store-profile-transport";
 
 type ProfileView = Readonly<{
@@ -64,10 +64,9 @@ export function createStoreProfileController({ actorId, storeId, recoveryPort, r
     publish({ ...initial, visit: {}, foreground: true, loading: true });
     if (!current(controller)) return;
     try {
-      const [profile, recovery] = await Promise.all([
-        read(storeId, actorId, controller.signal, admitted.session),
-        openProfileRecovery(recoveryPort, { actorId, storeId }),
-      ]);
+      const recovery = await openProfileRecovery(recoveryPort, { actorId, storeId });
+      if (!current(controller)) return;
+      const profile = await read(storeId, actorId, controller.signal, admitted.session);
       if (!current(controller)) return;
       publish({ ...view, profile, recovery, name: profile.name, description: profile.description, loading: false });
     } catch {
@@ -116,38 +115,29 @@ export function createStoreProfileController({ actorId, storeId, recoveryPort, r
     if (!controller || !proposed || !admitted) return;
     publish({ ...view, saving: true, message: "" });
     let outcome: "saved" | "published" | "version" | null = null;
-    let claimed = false;
+    let dispatched = false;
     try {
       if (!current(controller)) return;
-      const result = await claimProfileChange(recoveryPort, proposed.recovery, proposed.change, controller.signal);
-      claimed = true;
-      if (!current(controller)) return;
-      try {
-        await save(storeId, actorId, result.command, controller.signal, admitted);
-        outcome = "saved";
-      } catch (error) {
-        outcome = profileRejection(error);
-        if (!outcome) throw error;
-      }
-      // An exact owner receipt or stale-version decision settles the existing
-      // generation even if its presentation was retired during dispatch.
-      if (outcome !== "published") await settleProfileChange(recoveryPort, result.recovery);
+      outcome = await executeProfileChange(recoveryPort, proposed.recovery, proposed.change, controller.signal, command => {
+        if (!current(controller)) throw new Error("PROFILE_VIEW_RETIRED");
+        dispatched = true;
+        return save(storeId, actorId, command, controller.signal, admitted);
+      }, decision => { outcome = decision; });
       if (!current(controller)) return;
       const message = outcome === "saved"
         ? "تم تأكيد العملية الأصلية لدى DSH وقراءة أحدث بيانات المتجر."
         : outcome === "published"
           ? "رفض DSH التعديل أثناء النشر. العملية الأصلية ما زالت معلقة؛ لا يُسمح بإنشاء عملية بديلة."
           : "رفض DSH الإصدار القديم. راجع أحدث البيانات قبل الحفظ مجددًا.";
-      const [profile, recovery] = await Promise.all([
-        read(storeId, actorId, controller.signal, admitted),
-        openProfileRecovery(recoveryPort, { actorId, storeId }),
-      ]);
+      const recovery = await openProfileRecovery(recoveryPort, { actorId, storeId });
+      if (!current(controller)) return;
+      const profile = await read(storeId, actorId, controller.signal, admitted);
       if (!current(controller)) return;
       publish({ ...view, visit: {}, profile, recovery, name: profile.name, description: profile.description, saving: false, message });
       if (current(controller)) onUpdated?.();
     } catch (error) {
       if (!current(controller)) return;
-      if (!claimed && error instanceof Error && error.message === "PROFILE_RECOVERY_MISMATCH") {
+      if (!dispatched && error instanceof Error && error.message === "PROFILE_RECOVERY_MISMATCH") {
         publish({ ...view, saving: false, message: "أدخل الاسم والوصف الأصليين للعملية المعلقة؛ لا يمكن استبدالها بعملية جديدة." });
       } else {
         publish({ ...initial, visit: {}, foreground: true, message: outcome === "saved" || outcome === "version"

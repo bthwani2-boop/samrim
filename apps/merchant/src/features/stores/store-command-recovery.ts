@@ -125,14 +125,16 @@ export function openAvailabilityRecovery(port: MerchantCommandRecoveryPort, acto
 }
 
 // Publication is a current policy denial, not a terminal stale-version receipt.
-export function profileRejection(error: unknown): "version" | "published" | null {
+function profileRejection(error: unknown): "version" | "published" | null {
   if (!(error instanceof DshPublicError)) return null;
   if (error.status === 409 && error.code === "STORE_PROFILE_VERSION_CONFLICT") return "version";
   if (error.status === 403 && error.code === "STORE_PROFILE_PUBLISHED") return "published";
   return null;
 }
 
-export async function claimProfileChange(port: MerchantCommandRecoveryPort, opened: ProfileRecovery, draft: ProfileDraft, signal: AbortSignal) {
+export async function executeProfileChange(port: MerchantCommandRecoveryPort, opened: ProfileRecovery, draft: ProfileDraft,
+  signal: AbortSignal, save: (command: MerchantStoreProfileChange) => Promise<unknown>,
+  onDecision?: (outcome: "saved" | "version" | "published") => void): Promise<"saved" | "version" | "published"> {
   signal.throwIfAborted();
   const original = captureOpened("profile", opened);
   const fields = captureJsonRecord(draft, ["name", "description", "expectedVersion"]);
@@ -146,15 +148,36 @@ export async function claimProfileChange(port: MerchantCommandRecoveryPort, open
     command, fingerprintInput: JSON.stringify([command.expectedVersion, command.name, command.description]),
     record: attempt => ({ expectedVersion: command.expectedVersion, attempt }),
   };
-  return withMerchantCommandJournal(port, original.key, raw => parse("profile", raw), async journal => {
-    const { command, recovery } = await claim(port, "profile", original, journal, signal, prepared);
-    return { command, recovery };
-  }, "PROFILE_RECOVERY");
+  return executePrepared(port, "profile", original, signal, prepared, async command => {
+    let outcome: "saved" | "version" | "published" = "saved";
+    try { await save(command); }
+    catch (error) {
+      const rejection = profileRejection(error);
+      if (!rejection) throw error;
+      outcome = rejection;
+    }
+    return { outcome, terminal: outcome !== "published" };
+  }, onDecision);
 }
 
-export async function settleProfileChange(port: MerchantCommandRecoveryPort, claimed: ProfileRecovery): Promise<void> {
-  const original = captureOpened("profile", claimed);
-  await withMerchantCommandJournal(port, original.key, raw => parse("profile", raw), journal => settle("profile", original, journal), "PROFILE_RECOVERY");
+// One locked generation owns claim, dispatch and terminal settlement.
+// Presentation retirement cannot erase an already confirmed owner outcome.
+async function executePrepared<K extends Kind, Command extends { operationId: string }, Outcome>(
+  port: MerchantCommandRecoveryPort, kind: K, original: Opened<K>, signal: AbortSignal,
+  prepared: Prepared<K, Command>, decide: (command: Command, retry: boolean) => Promise<{ outcome: Outcome; terminal: boolean }>,
+  onDecision?: (outcome: Outcome) => void,
+): Promise<Outcome> {
+  return withMerchantCommandJournal(port, original.key, raw => parse(kind, raw), async journal => {
+    const { command, recovery, retry } = await claim(port, kind, original, journal, signal, prepared);
+    signal.throwIfAborted();
+    const decision = await decide(command, retry);
+    if (decision.terminal) {
+      try { await settle(kind, recovery, journal); }
+      catch (error) { onDecision?.(decision.outcome); throw error; }
+    }
+    onDecision?.(decision.outcome);
+    return decision.outcome;
+  }, kind.toUpperCase() + "_RECOVERY");
 }
 
 export async function executeAvailabilityChange(port: MerchantCommandRecoveryPort, opened: AvailabilityRecovery, draft: AvailabilityDraft,
@@ -177,9 +200,7 @@ export async function executeAvailabilityChange(port: MerchantCommandRecoveryPor
     command, fingerprintInput: JSON.stringify([command.expectedVersion, command.weekly, command.preparationMinutes, command.pausedUntil, command.reason]),
     record: attempt => ({ expectedVersion: command.expectedVersion, pausedUntil: command.pausedUntil ?? null, attempt }),
   };
-  return withMerchantCommandJournal(port, original.key, raw => parse("availability", raw), async journal => {
-    const { command, recovery, retry } = await claim(port, "availability", original, journal, signal, prepared);
-    signal.throwIfAborted();
+  return executePrepared(port, "availability", original, signal, prepared, async (command, retry) => {
     let outcome: "saved" | "version" | "invalid" = "saved";
     try { await save(command); }
     catch (error) {
@@ -187,7 +208,6 @@ export async function executeAvailabilityChange(port: MerchantCommandRecoveryPor
       else if (!retry && error instanceof DshPublicError && error.status === 400 && error.code === "INVALID_OPERATIONAL_CHANGE") outcome = "invalid";
       else throw error;
     }
-    await settle("availability", recovery, journal);
-    return outcome;
-  }, "AVAILABILITY_RECOVERY");
+    return { outcome, terminal: true };
+  });
 }
