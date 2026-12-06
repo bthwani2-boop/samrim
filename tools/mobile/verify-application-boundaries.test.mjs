@@ -85,6 +85,26 @@ test("public export targets use the same canonical module identity as source ref
   assert.deepEqual(check().issues, []);
 });
 
+test("owner manifests cannot introduce a second module entrypoint", t => {
+  const { put, check } = fixture(t);
+  put("apps/customer/src/features/cart/cart.test.mjs", "export const value = 1;");
+  put("apps/customer/src/features/cart/components/entry/package.json", JSON.stringify({ main: "../../cart.test.mjs" }));
+  put("apps/customer/src/features/cart/consumer.ts", 'require("./components/entry");');
+  put("packages/design-system/src/fixture.test.mjs", "export const value = 2;");
+  put("packages/design-system/package.json", JSON.stringify({
+    name: "@bthwani/design-system", private: true,
+    main: "./src/fixture.test.mjs", exports: { ".": "./src/index.ts" },
+  }));
+  const { issues } = check();
+  assert.ok(issues.some(issue => issue.includes("components/entry/package.json") && issue.includes("nested package manifest")));
+  assert.ok(issues.some(issue => issue.includes("design-system/package.json") && issue.includes("main must match")));
+  put("packages/design-system/package.json", JSON.stringify({
+    name: "@bthwani/design-system", private: true,
+    main: "./src/index.ts", exports: { ".": { types: "./src/index.ts", default: "./src/index.ts" } },
+  }));
+  assert.ok(!check().issues.some(issue => issue.includes("main must match")));
+});
+
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), "bthwani-boundaries-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));

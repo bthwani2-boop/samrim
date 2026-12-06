@@ -220,7 +220,13 @@ export function verifyApplicationBoundaries(checkout) {
   if (names.pop() !== "") throw new Error("Unterminated owner source inventory");
   const authoredFiles = new Set(names);
   const appFolders = new Set();
+  const nestedManifests = new Set();
+  function admitManifestPath(name) {
+    const parts = name.split("/");
+    if (parts.length > 3 && parts.at(-1).toLowerCase() === "package.json") nestedManifests.add(name);
+  }
   for (const name of authoredFiles) {
+    admitManifestPath(name);
     const parts = name.split("/");
     if (sourceExtensions.has(extname(name).toLowerCase())) {
       if (parts.slice(2, -1).some(part => generated.has(part)))
@@ -261,7 +267,8 @@ export function verifyApplicationBoundaries(checkout) {
       return null;
     }
   }
-  function exportsOf(owner, value) {
+  function exportsOf(owner, pkg) {
+    const value = pkg.exports;
     const keys = new Set();
     const file = join(owner.path, "package.json");
     function target(value, key) {
@@ -289,6 +296,16 @@ export function verifyApplicationBoundaries(checkout) {
       }
     }
     if (!keys.has(".")) report(file, "missing root public export");
+    // Directory-based CommonJS loading can use main instead of exports.
+    // Retain an existing native fallback only when it names the same default
+    // public entrypoint; a separate entrypoint is not an independent owner.
+    let fallback = value?.["."];
+    while (fallback && typeof fallback === "object" && !Array.isArray(fallback)) {
+      fallback = Object.hasOwn(fallback, "default") ? fallback.default : undefined;
+    }
+    if (Object.hasOwn(pkg, "main") && (!keys.has(".") || typeof fallback !== "string" || pkg.main !== fallback)) {
+      report(file, "main must match the default root public export");
+    }
     return keys;
   }
   for (const [kind, required] of [["apps", apps], ["services", services], ["packages", rendererPackages]]) {
@@ -313,7 +330,7 @@ export function verifyApplicationBoundaries(checkout) {
       // Developer tools remain independent consumers, never runtime dependencies.
       const sourceRoot = kind === "apps" ? path : join(path, kind === "services" ? "clients" : "src");
       const owner = { kind, name, path, sourceRoot, exports: new Set() };
-      if (kind !== "apps") owner.exports = exportsOf(owner, pkg.exports);
+      if (kind !== "apps") owner.exports = exportsOf(owner, pkg);
       owners.set(pkg.name, owner);
       if (kind === "packages" && !rendererPackages.includes(name)) consumers.set(pkg.name, new Set());
     }
@@ -373,6 +390,7 @@ export function verifyApplicationBoundaries(checkout) {
         if (owner.kind !== "apps" || appSourceRoots.has(parts[0]) || appFolders.has(label(path))) scan(owner, path);
         continue;
       }
+      admitManifestPath(label(path));
       if (!sourceExtensions.has(extname(entry.name).toLowerCase()) || generatedDeclarations.has(label(path))) continue;
       const rel = label(path).split("/").slice(2);
       if (owner.kind === "apps" && rel.length > 1 && !appSourceRoots.has(rel[0]) && !authoredFiles.has(label(path))) continue;
@@ -402,6 +420,7 @@ export function verifyApplicationBoundaries(checkout) {
     }
     scan(owner, owner.sourceRoot);
   }
+  for (const name of nestedManifests) report(join(root, name), "nested package manifest creates an unapproved module boundary");
   for (const [name, set] of consumers) if (set.size < 2) report(owners.get(name).path, "shared package requires two actual source-owner consumers");
   return { scanned, issues };
 }
