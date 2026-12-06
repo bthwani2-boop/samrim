@@ -44,11 +44,6 @@ func validateMerchantCatalogEdit(input MerchantCatalogDraftEditChange) (Merchant
 	input.Name = canonical.Name
 	return input, price, nil
 }
-func (s *Catalog) EditCatalogDraft(
-	ctx context.Context, token, storeID, offerID string, change MerchantCatalogDraftEditChange,
-) (MerchantCatalogDraftEditResult, error) {
-	return s.editCatalogDraft(ctx, storeaccess.NativeMerchantActor(s.identity, token), storeID, offerID, change)
-}
 func (s *Catalog) editCatalogDraft(ctx context.Context, resolve storeaccess.MerchantActorResolver, storeID, offerID string, change MerchantCatalogDraftEditChange) (MerchantCatalogDraftEditResult, error) {
 	actor, err := resolve(ctx)
 	if err != nil {

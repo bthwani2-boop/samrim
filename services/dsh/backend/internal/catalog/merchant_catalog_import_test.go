@@ -136,7 +136,7 @@ func TestMerchantCatalogImportRealPostgresOwnerReadback(t *testing.T) {
 	service := &Catalog{identity: catalogTestIdentity{actor: identityaccess.VerifiedActor{Subject: "merchant-a", Role: identityaccess.MerchantRole}}, db: db, schema: schema}
 	other := &Catalog{identity: catalogTestIdentity{actor: identityaccess.VerifiedActor{Subject: "merchant-b", Role: identityaccess.MerchantRole}}, db: db, schema: schema}
 	offer := func(name, id string) MerchantCatalogOffer {
-		r, e := service.CreateCatalogDraft(ctx, "synthetic", "import-a", MerchantCatalogDraftChange{OperationID: id, Name: name, PriceYER: "100", StockUnits: 1})
+		r, e := service.createCatalogDraft(ctx, storeaccess.NativeMerchantActor(service.identity, "synthetic"), "import-a", MerchantCatalogDraftChange{OperationID: id, Name: name, PriceYER: "100", StockUnits: 1})
 		if e != nil {
 			t.Fatal(e)
 		}
@@ -200,13 +200,13 @@ func TestMerchantCatalogImportRealPostgresOwnerReadback(t *testing.T) {
 	if code, _ := call("PUT", changed); code != 409 {
 		t.Fatalf("mutated run %d", code)
 	}
-	if _, e := other.CatalogImport(ctx, "synthetic", "import-a", "import-0001", nil, true, 0); !errors.Is(e, identityaccess.ErrForbidden) {
+	if _, e := other.catalogImport(ctx, storeaccess.NativeMerchantActor(other.identity, "synthetic"), "import-a", "import-0001", nil, true, 0); !errors.Is(e, identityaccess.ErrForbidden) {
 		t.Fatalf("foreign grant %v", e)
 	}
 	// Revocation after the actor was resolved must roll back both row
 	// receipts and edits, not only suppress the HTTP acknowledgement.
 	revoked := &Catalog{identity: &testfixture.ChangingMerchantIdentity{}, db: service.db, schema: service.schema}
-	if _, e := revoked.CatalogImport(ctx, "synthetic", "import-a", "import-0001", nil, true, 0); !errors.Is(e, storeaccess.ErrUnknownResult) {
+	if _, e := revoked.catalogImport(ctx, storeaccess.NativeMerchantActor(revoked.identity, "synthetic"), "import-a", "import-0001", nil, true, 0); !errors.Is(e, storeaccess.ErrUnknownResult) {
 		t.Fatalf("revoked transaction returned %v", e)
 	}
 	if code, r := call("GET", nil); code != 200 || r.Processed != 0 || len(r.Outcomes) != 0 {

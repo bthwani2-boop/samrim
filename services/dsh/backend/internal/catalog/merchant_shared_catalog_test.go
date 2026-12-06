@@ -246,7 +246,7 @@ func testMerchantSharedCatalogRealPostgres(t *testing.T) {
 	} {
 		attempt := command
 		attempt.VariantID, attempt.Name = tc.variant, tc.name
-		if _, err := registrar.AttachSharedCatalogVariant(ctx, "test", tc.store, attempt); !errors.Is(err, tc.want) {
+		if _, err := registrar.attachSharedCatalogVariant(ctx, storeaccess.NativeMerchantActor(registrar.identity, "test"), tc.store, attempt); !errors.Is(err, tc.want) {
 			t.Fatalf("attachment denial %s/%s: %v, want %v", tc.store, tc.variant, err, tc.want)
 		}
 	}
@@ -276,7 +276,7 @@ func testMerchantSharedCatalogRealPostgres(t *testing.T) {
 		attemptCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
 		defer cancel()
 		go func() {
-			_, e := contender.AttachSharedCatalogVariant(attemptCtx, "test", "store-a", attempt)
+			_, e := contender.attachSharedCatalogVariant(attemptCtx, storeaccess.NativeMerchantActor(contender.identity, "test"), "store-a", attempt)
 			waiting <- e
 		}()
 		for {
@@ -304,7 +304,7 @@ func testMerchantSharedCatalogRealPostgres(t *testing.T) {
 		}
 	})
 	revoked := &Catalog{identity: &testfixture.ChangingMerchantIdentity{}, db: registrar.db, schema: registrar.schema}
-	if _, err := revoked.AttachSharedCatalogVariant(ctx, "test", "store-a", command); !errors.Is(err, storeaccess.ErrUnknownResult) {
+	if _, err := revoked.attachSharedCatalogVariant(ctx, storeaccess.NativeMerchantActor(revoked.identity, "test"), "store-a", command); !errors.Is(err, storeaccess.ErrUnknownResult) {
 		t.Fatalf("revoked attachment: %v", err)
 	}
 	type attemptResult struct {
@@ -319,7 +319,7 @@ func testMerchantSharedCatalogRealPostgres(t *testing.T) {
 		attempt.OperationID = operation
 		go func() {
 			<-start
-			receipt, err := registrar.AttachSharedCatalogVariant(ctx, "test", "store-a", attempt)
+			receipt, err := registrar.attachSharedCatalogVariant(ctx, storeaccess.NativeMerchantActor(registrar.identity, "test"), "store-a", attempt)
 			results <- attemptResult{attempt, receipt, err}
 		}()
 	}
@@ -361,11 +361,11 @@ func testMerchantSharedCatalogRealPostgres(t *testing.T) {
 	}
 	changed := winner.command
 	changed.PriceYER = "126"
-	if _, err := registrar.AttachSharedCatalogVariant(ctx, "test", "store-a", changed); !errors.Is(err, storeaccess.ErrOperationConflict) {
+	if _, err := registrar.attachSharedCatalogVariant(ctx, storeaccess.NativeMerchantActor(registrar.identity, "test"), "store-a", changed); !errors.Is(err, storeaccess.ErrOperationConflict) {
 		t.Fatalf("changed replay: %v", err)
 	}
 	private := MerchantCatalogDraftChange{OperationID: winner.command.OperationID, Name: "Private", PriceYER: "1", StockUnits: 1}
-	if _, err := registrar.CreateCatalogDraft(ctx, "test", "store-a", private); !errors.Is(err, storeaccess.ErrOperationConflict) {
+	if _, err := registrar.createCatalogDraft(ctx, storeaccess.NativeMerchantActor(registrar.identity, "test"), "store-a", private); !errors.Is(err, storeaccess.ErrOperationConflict) {
 		t.Fatalf("cross-kind operation reuse: %v", err)
 	}
 	if _, err := db.ExecContext(ctx, "UPDATE "+schema+".products SET active=false,name='Retired rice' WHERE id='shared-b'"); err != nil {

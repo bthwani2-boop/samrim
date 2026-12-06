@@ -150,11 +150,8 @@ func validateSharedOffer(input MerchantSharedOfferChange) (int64, error) {
 	return price, err
 }
 
-// AttachSharedCatalogVariant creates an unpublished Offer only. It never
+// attachSharedCatalogVariant creates an unpublished Offer only. It never
 // writes Product or Variant metadata, modifies other Stores, or reserves stock.
-func (s *Catalog) AttachSharedCatalogVariant(ctx context.Context, token, storeID string, input MerchantSharedOfferChange) (MerchantCatalogDraftResult, error) {
-	return s.attachSharedCatalogVariant(ctx, storeaccess.NativeMerchantActor(s.identity, token), storeID, input)
-}
 func (s *Catalog) attachSharedCatalogVariant(ctx context.Context, resolve storeaccess.MerchantActorResolver, storeID string, input MerchantSharedOfferChange) (MerchantCatalogDraftResult, error) {
 	actor, err := resolve(ctx)
 	if err != nil {

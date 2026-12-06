@@ -383,14 +383,14 @@ func TestMerchantCatalogRealPostgresOwnerReadback(t *testing.T) {
 	}
 	shadowRegistrar := &Catalog{identity: merchant, db: shadow, schema: schema + "_missing"}
 	shadowCommand := MerchantCatalogDraftChange{OperationID: "shadow-create-0001", Name: "Shadow draft", PriceYER: "100", StockUnits: 1}
-	if _, err := shadowRegistrar.CreateCatalogDraft(ctx, "synthetic", "catalog-a", shadowCommand); !errors.Is(err, storeaccess.ErrStoreOwnerUnavailable) {
+	if _, err := shadowRegistrar.createCatalogDraft(ctx, storeaccess.NativeMerchantActor(shadowRegistrar.identity, "synthetic"), "catalog-a", shadowCommand); !errors.Is(err, storeaccess.ErrStoreOwnerUnavailable) {
 		t.Fatalf("missing owner catalog command must fail closed: %v", err)
 	}
 	shadowEdit := MerchantCatalogDraftEditChange{OperationID: "shadow-edit-0001", ExpectedVersion: 1, Name: "Shadow edit", PriceYER: "200", StockUnits: 2}
-	if _, err := shadowRegistrar.EditCatalogDraft(ctx, "synthetic", "catalog-a", "of-a", shadowEdit); !errors.Is(err, storeaccess.ErrStoreOwnerUnavailable) {
+	if _, err := shadowRegistrar.editCatalogDraft(ctx, storeaccess.NativeMerchantActor(shadowRegistrar.identity, "synthetic"), "catalog-a", "of-a", shadowEdit); !errors.Is(err, storeaccess.ErrStoreOwnerUnavailable) {
 		t.Fatalf("missing owner catalog edit must fail closed: %v", err)
 	}
-	if _, err := shadowRegistrar.CatalogImport(ctx, "synthetic", "catalog-a", "shadow-import-0001", nil, false, 0); !errors.Is(err, storeaccess.ErrStoreOwnerUnavailable) {
+	if _, err := shadowRegistrar.catalogImport(ctx, storeaccess.NativeMerchantActor(shadowRegistrar.identity, "synthetic"), "catalog-a", "shadow-import-0001", nil, false, 0); !errors.Is(err, storeaccess.ErrStoreOwnerUnavailable) {
 		t.Fatalf("missing owner catalog import must fail closed: %v", err)
 	}
 	var shadowCount int
@@ -555,7 +555,7 @@ func TestMerchantCatalogRealPostgresOwnerReadback(t *testing.T) {
 		group.Add(1)
 		go func() {
 			defer group.Done()
-			value, e := registrar.CreateCatalogDraft(ctx, "synthetic", "catalog-a", command)
+			value, e := registrar.createCatalogDraft(ctx, storeaccess.NativeMerchantActor(registrar.identity, "synthetic"), "catalog-a", command)
 			if e != nil {
 				errorsFound <- e
 				return
@@ -603,15 +603,15 @@ func TestMerchantCatalogRealPostgresOwnerReadback(t *testing.T) {
 	}
 	conflict := command
 	conflict.PriceYER = "9999"
-	if _, e := registrar.CreateCatalogDraft(ctx, "synthetic", "catalog-a", conflict); !errors.Is(e, storeaccess.ErrOperationConflict) {
+	if _, e := registrar.createCatalogDraft(ctx, storeaccess.NativeMerchantActor(registrar.identity, "synthetic"), "catalog-a", conflict); !errors.Is(e, storeaccess.ErrOperationConflict) {
 		t.Fatalf("operation key reused with different price: %v", e)
 	}
-	if _, e := registrar.CreateCatalogDraft(ctx, "synthetic", "catalog-b", command); !errors.Is(e, identityaccess.ErrForbidden) {
+	if _, e := registrar.createCatalogDraft(ctx, storeaccess.NativeMerchantActor(registrar.identity, "synthetic"), "catalog-b", command); !errors.Is(e, identityaccess.ErrForbidden) {
 		t.Fatalf("another Store created draft: %v", e)
 	}
 	otherRegistrar := &Catalog{identity: catalogTestIdentity{actor: identityaccess.VerifiedActor{Subject: "merchant-b", Role: identityaccess.MerchantRole}},
 		db: db, schema: schema}
-	if _, e := otherRegistrar.CreateCatalogDraft(ctx, "synthetic", "catalog-a", command); !errors.Is(e, identityaccess.ErrForbidden) {
+	if _, e := otherRegistrar.createCatalogDraft(ctx, storeaccess.NativeMerchantActor(otherRegistrar.identity, "synthetic"), "catalog-a", command); !errors.Is(e, identityaccess.ErrForbidden) {
 		t.Fatalf("another Merchant created draft: %v", e)
 	}
 	// HTTP and SQL use the same owner command; replay never creates another record.
@@ -695,7 +695,7 @@ func TestMerchantCatalogRealPostgresOwnerReadback(t *testing.T) {
 		group.Add(1)
 		go func(input MerchantCatalogDraftEditChange) {
 			defer group.Done()
-			value, e := registrar.EditCatalogDraft(ctx, "synthetic", "catalog-a", draftOfferID, input)
+			value, e := registrar.editCatalogDraft(ctx, storeaccess.NativeMerchantActor(registrar.identity, "synthetic"), "catalog-a", draftOfferID, input)
 			edits <- editOutcome{result: value, err: e}
 		}(input)
 	}
@@ -724,41 +724,41 @@ func TestMerchantCatalogRealPostgresOwnerReadback(t *testing.T) {
 	if success != 1 || conflicts != 1 {
 		t.Fatalf("lost-update protection failed: successes=%d conflicts=%d", success, conflicts)
 	}
-	if _, e := registrar.EditCatalogDraft(ctx, "synthetic", "catalog-b", draftOfferID, winning); !errors.Is(e, identityaccess.ErrForbidden) {
+	if _, e := registrar.editCatalogDraft(ctx, storeaccess.NativeMerchantActor(registrar.identity, "synthetic"), "catalog-b", draftOfferID, winning); !errors.Is(e, identityaccess.ErrForbidden) {
 		t.Fatalf("cross-Store draft edit accepted: %v", e)
 	}
-	if _, e := otherRegistrar.EditCatalogDraft(ctx, "synthetic", "catalog-a", draftOfferID, winning); !errors.Is(e, identityaccess.ErrForbidden) {
+	if _, e := otherRegistrar.editCatalogDraft(ctx, storeaccess.NativeMerchantActor(otherRegistrar.identity, "synthetic"), "catalog-a", draftOfferID, winning); !errors.Is(e, identityaccess.ErrForbidden) {
 		t.Fatalf("cross-actor draft edit accepted: %v", e)
 	}
 	publishedAttempt := winning
 	publishedAttempt.OperationID = "edit-draft-published-0004"
-	if _, e := registrar.EditCatalogDraft(ctx, "synthetic", "catalog-a", "of-b", publishedAttempt); !errors.Is(e, identityaccess.ErrForbidden) {
+	if _, e := registrar.editCatalogDraft(ctx, storeaccess.NativeMerchantActor(registrar.identity, "synthetic"), "catalog-a", "of-b", publishedAttempt); !errors.Is(e, identityaccess.ErrForbidden) {
 		t.Fatalf("published offer editable as draft: %v", e)
 	}
 	foreignDraftAttempt := winning
 	foreignDraftAttempt.OperationID = "edit-draft-unregistered-0005"
-	if _, e := registrar.EditCatalogDraft(ctx, "synthetic", "catalog-a", "of-a", foreignDraftAttempt); !errors.Is(e, identityaccess.ErrForbidden) {
+	if _, e := registrar.editCatalogDraft(ctx, storeaccess.NativeMerchantActor(registrar.identity, "synthetic"), "catalog-a", "of-a", foreignDraftAttempt); !errors.Is(e, identityaccess.ErrForbidden) {
 		t.Fatalf("non-DSH-created draft editable: %v", e)
 	}
 	malformed := winning
 	malformed.PriceYER = "9999"
-	if _, e := registrar.EditCatalogDraft(ctx, "synthetic", "catalog-a", draftOfferID, malformed); !errors.Is(e, storeaccess.ErrOperationConflict) {
+	if _, e := registrar.editCatalogDraft(ctx, storeaccess.NativeMerchantActor(registrar.identity, "synthetic"), "catalog-a", draftOfferID, malformed); !errors.Is(e, storeaccess.ErrOperationConflict) {
 		t.Fatalf("same edit operation mutated on retry: %v", e)
 	}
 	const nextName = "مرحلة ثالثة\uFEFF"
 	next := MerchantCatalogDraftEditChange{
 		OperationID: "edit-draft-0003", ExpectedVersion: 2, Name: "\u0085" + nextName + "\u2003", PriceYER: "3000", StockUnits: 2,
 	}
-	third, e := registrar.EditCatalogDraft(ctx, "synthetic", "catalog-a", draftOfferID, next)
+	third, e := registrar.editCatalogDraft(ctx, storeaccess.NativeMerchantActor(registrar.identity, "synthetic"), "catalog-a", draftOfferID, next)
 	if e != nil || third.Replay || third.Offer.DraftVersion != 3 || third.Offer.Name != nextName {
 		t.Fatalf("second versioned edit not durable: %+v err=%v", third, e)
 	}
-	replay, e := registrar.EditCatalogDraft(ctx, "synthetic", "catalog-a", draftOfferID, winning)
+	replay, e := registrar.editCatalogDraft(ctx, storeaccess.NativeMerchantActor(registrar.identity, "synthetic"), "catalog-a", draftOfferID, winning)
 	if e != nil || !replay.Replay || replay.Offer.DraftVersion != 2 ||
 		replay.Offer.Name != winning.Name || replay.Offer.PriceYER != winning.PriceYER {
 		t.Fatalf("historical edit replay changed after later edit: %+v err=%v", replay, e)
 	}
-	original, e := registrar.CreateCatalogDraft(ctx, "synthetic", "catalog-a", command)
+	original, e := registrar.createCatalogDraft(ctx, storeaccess.NativeMerchantActor(registrar.identity, "synthetic"), "catalog-a", command)
 	if e != nil || !original.Replay || original.Offer.DraftVersion != 1 ||
 		original.Offer.Name != "مسودة جديدة" || original.Offer.PriceYER != "2300" {
 		t.Fatalf("original creation replay drifted after edit: %+v err=%v", original, e)
@@ -1010,12 +1010,12 @@ func TestMerchantCatalogRealPostgresOwnerReadback(t *testing.T) {
 		if code, _ := get(handler, "/v1/stores/catalog-b/catalog"); code != http.StatusForbidden {
 			t.Fatalf("shared Product allowed foreign inventory read: %d", code)
 		}
-		if _, e := registrar.EditCatalogDraft(ctx, "synthetic", "catalog-a", "shared-a", winning); !errors.Is(e, storeaccess.ErrOperationConflict) {
+		if _, e := registrar.editCatalogDraft(ctx, storeaccess.NativeMerchantActor(registrar.identity, "synthetic"), "catalog-a", "shared-a", winning); !errors.Is(e, storeaccess.ErrOperationConflict) {
 			t.Fatalf("conflicting prior key crossed Offer scope: %v", e)
 		}
 		attempt := winning
 		attempt.OperationID = "shared-forbidden-rename"
-		if _, e := registrar.EditCatalogDraft(ctx, "synthetic", "catalog-a", "shared-a", attempt); !errors.Is(e, identityaccess.ErrForbidden) {
+		if _, e := registrar.editCatalogDraft(ctx, storeaccess.NativeMerchantActor(registrar.identity, "synthetic"), "catalog-a", "shared-a", attempt); !errors.Is(e, identityaccess.ErrForbidden) {
 			t.Fatalf("Store draft editor could modify a shared Product: %v", e)
 		}
 		var name string
@@ -1254,16 +1254,16 @@ func TestMerchantCatalogRealPostgresOwnerReadback(t *testing.T) {
 		OperationID: "catalog-max-version-0001", ExpectedVersion: jsonwire.MaxExactInteger - 1,
 		Name: "مسودة نهائية", PriceYER: "3500", StockUnits: maxCatalogStockUnits,
 	}
-	terminal, err := registrar.EditCatalogDraft(ctx, "synthetic", "catalog-a", draftOfferID, terminalChange)
+	terminal, err := registrar.editCatalogDraft(ctx, storeaccess.NativeMerchantActor(registrar.identity, "synthetic"), "catalog-a", draftOfferID, terminalChange)
 	if err != nil || terminal.Replay || terminal.Offer.DraftEditable || terminal.Offer.DraftVersion != jsonwire.MaxExactInteger || terminal.Offer.StockUnits != maxCatalogStockUnits {
 		t.Fatalf("terminal exact owner edit failed: %+v err=%v", terminal, err)
 	}
-	replayedTerminal, err := registrar.EditCatalogDraft(ctx, "synthetic", "catalog-a", draftOfferID, terminalChange)
+	replayedTerminal, err := registrar.editCatalogDraft(ctx, storeaccess.NativeMerchantActor(registrar.identity, "synthetic"), "catalog-a", draftOfferID, terminalChange)
 	if err != nil || !replayedTerminal.Replay || replayedTerminal.Offer.DraftVersion != jsonwire.MaxExactInteger ||
 		replayedTerminal.Offer.StockUnits != maxCatalogStockUnits || replayedTerminal.Offer.DraftEditable {
 		t.Fatalf("terminal exact owner replay failed: %+v err=%v", replayedTerminal, err)
 	}
-	if _, err = registrar.EditCatalogDraft(ctx, "synthetic", "catalog-a", draftOfferID, MerchantCatalogDraftEditChange{
+	if _, err = registrar.editCatalogDraft(ctx, storeaccess.NativeMerchantActor(registrar.identity, "synthetic"), "catalog-a", draftOfferID, MerchantCatalogDraftEditChange{
 		OperationID: "catalog-overflow-version-1", ExpectedVersion: jsonwire.MaxExactInteger,
 		Name: "غير مسموح", PriceYER: "3600", StockUnits: 0,
 	}); !errors.Is(err, ErrInvalidCatalogChange) {

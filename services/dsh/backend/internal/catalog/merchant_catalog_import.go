@@ -169,9 +169,6 @@ func catalogImportRowOperation(actor, store, run string, row int) string {
 	return "bulk-edit-v1-" + hex.EncodeToString(sum[:])
 }
 
-func (s *Catalog) CatalogImport(ctx context.Context, token, storeID, runID string, start *MerchantCatalogImportChange, process bool, offset int) (MerchantCatalogImportResult, error) {
-	return s.catalogImport(ctx, storeaccess.NativeMerchantActor(s.identity, token), storeID, runID, start, process, offset)
-}
 func (s *Catalog) catalogImport(ctx context.Context, resolve storeaccess.MerchantActorResolver, storeID, runID string, start *MerchantCatalogImportChange, process bool, offset int) (MerchantCatalogImportResult, error) {
 	actor, err := resolve(ctx)
 	if err != nil {

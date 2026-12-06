@@ -110,11 +110,6 @@ func (s *Catalog) commitCatalogCommand(ctx context.Context, tx *sql.Tx, resolve 
 	return nil
 }
 
-func (s *Catalog) CreateCatalogDraft(
-	ctx context.Context, token, storeID string, input MerchantCatalogDraftChange,
-) (MerchantCatalogDraftResult, error) {
-	return s.createCatalogDraft(ctx, storeaccess.NativeMerchantActor(s.identity, token), storeID, input)
-}
 func (s *Catalog) createCatalogDraft(ctx context.Context, resolve storeaccess.MerchantActorResolver, storeID string, input MerchantCatalogDraftChange) (MerchantCatalogDraftResult, error) {
 	actorID, err := resolve(ctx)
 	if err != nil {
