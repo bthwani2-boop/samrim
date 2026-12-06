@@ -443,10 +443,9 @@ test("each Expo surface retains its exact route-loading and navigation contract"
   const routerPlugins = config => config.plugins.filter(plugin =>
     plugin === "expo-router" || (Array.isArray(plugin) && plugin[0] === "expo-router"));
   assert.deepEqual(routerPlugins(defineBthwaniExpoApp("customer", { web: true })),
-    [["expo-router", { sitemap: false, asyncRoutes: { web: "production" } }]]);
+    [["expo-router", { asyncRoutes: { web: "production" } }]]);
   assert.deepEqual(routerPlugins(defineBthwaniExpoApp("merchant", { web: true })),
     [["expo-router", {
-      sitemap: false,
       asyncRoutes: { web: "production" },
       redirects: [
         { source: "/activate", destination: "/", methods: ["GET", "HEAD"] },
@@ -454,7 +453,7 @@ test("each Expo surface retains its exact route-loading and navigation contract"
       ],
     }]]);
   assert.deepEqual(routerPlugins(defineBthwaniExpoApp("app-captain", { web: true })),
-    [["expo-router", { sitemap: false, asyncRoutes: { web: "production" } }]]);
+    [["expo-router", { asyncRoutes: { web: "production" } }]]);
 });
 
 test("all Expo applications use their Arabic unmatched recovery instead of generated developer routes", () => {
@@ -463,25 +462,26 @@ test("all Expo applications use their Arabic unmatched recovery instead of gener
     const appRequire = createRequire(new URL("package.json", app));
     const { getRoutes } = appRequire("expo-router/build/getRoutes");
     const config = defineBthwaniExpoApp(key, { web: true });
-    const router = config.extra.router;
-    const plugin = config.plugins.find(plugin => Array.isArray(plugin) && plugin[0] === "expo-router");
-    assert.strictEqual(router, plugin[1], "Native plugin and runtime manifest must share the same configuration owner");
-    assert.equal(router.sitemap, false);
-    const native = defineBthwaniExpoApp(key);
-    assert.strictEqual(native.extra.router, native.plugins.find(plugin => Array.isArray(plugin) && plugin[0] === "expo-router")[1]);
-    assert.equal(native.extra.router.sitemap, false);
+    const router = config.plugins.find(plugin => Array.isArray(plugin) && plugin[0] === "expo-router")[1];
     const routeRoot = new URL("app/", app);
     const keys = fs.readdirSync(routeRoot, { recursive: true }).filter(name => /[.]tsx?$/.test(name))
       .map(name => "./" + name.replaceAll("\\", "/"));
     const context = Object.assign(() => { throw new Error("Route modules must not be evaluated"); }, { keys: () => [...keys] });
-    assert.equal(fs.readFileSync(new URL("+not-found.tsx", routeRoot), "utf8").trim(),
-      'export { MobileRouteNotFound as default } from "@bthwani/tamagui-config/navigation";');
+    for (const route of ["+not-found", "_sitemap"]) {
+      assert.equal(fs.readFileSync(new URL(`${route}.tsx`, routeRoot), "utf8").trim(),
+        'export { MobileRouteNotFound as default } from "@bthwani/tamagui-config/navigation";');
+    }
     for (const platform of ["android", "ios", "web"]) {
-      const tree = getRoutes(context, { platform, ...router, ignoreEntryPoints: true, internal_stripLoadRoute: true });
-      const missing = tree.children.find(route => route.route === "+not-found");
-      assert.equal(missing?.contextKey, "./+not-found.tsx");
-      assert.ok(!missing.generated);
-      assert.equal(tree.children.some(route => route.route === "_sitemap"), false);
+      // Prove file ownership even when the development manifest enables the
+      // generated Sitemap. The installed Router must not add a parallel route.
+      const tree = getRoutes(context, { platform, ...router, sitemap: true,
+        ignoreEntryPoints: true, internal_stripLoadRoute: true });
+      for (const route of ["+not-found", "_sitemap"]) {
+        const matches = tree.children.filter(node => node.route === route);
+        assert.equal(matches.length, 1);
+        assert.equal(matches[0].contextKey, `./${route}.tsx`);
+        assert.ok(!matches[0].generated);
+      }
     }
   }
 });
