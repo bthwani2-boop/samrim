@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createOrderView, hiddenOrderView } from "./order-view.ts";
+import { createOrderView, hiddenOrderView, readOrderDetailTarget } from "./order-view.ts";
 
 const now = Date.parse("2026-12-03T00:00:00Z");
 const actor = "customer-a";
@@ -395,4 +395,18 @@ test("same-actor replacement browser families cannot extend or paginate the visi
   await settle();
   assert.equal(h.calls.at(-1).familyId, familyId);
   assert.deepEqual(h.state(), { kind: "unavailable" });
+});
+
+test("Order detail routing admits only exact DSH identifiers before mounting private reads", () => {
+  const orderId = id(1);
+  for (const storeId of ["store-a", "-", "a".repeat(64)]) {
+    assert.deepEqual(readOrderDetailTarget(orderId, storeId), { kind: "detail", storeId, orderId });
+  }
+  for (const invalid of [undefined, null, "", "ORDER-" + "a".repeat(32), "order-" + "A".repeat(32),
+    "order-" + "a".repeat(31), "order-" + "a".repeat(33), orderId + "\n", "../private", [orderId], [orderId, id(2)], 1, true]) {
+    assert.equal(readOrderDetailTarget(invalid, "store-a"), null);
+  }
+  for (const invalid of [undefined, null, "", "UPPER", "store/a", "a".repeat(65), "store-a\n", ["store-a"], ["store-a", "store-b"], 1, true]) {
+    assert.equal(readOrderDetailTarget(orderId, invalid), null);
+  }
 });

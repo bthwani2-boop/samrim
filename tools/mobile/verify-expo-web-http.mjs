@@ -15,6 +15,7 @@ const retiredRoutes = ["/lab", "/foundation", "/health", "/not-a-real-applicatio
 const hosts = [
   {
     name: "customer",
+    retiredRoutes: ["/wallet-cash-in", "/discovery-content/example"],
     pages: [
       { route: "/", body: "جميع المتاجر", title: "بثواني — الرئيسية", searchLabel: "البحث باسم المتجر" },
       { route: "/stores", body: "تصفّح السوق", title: "بثواني — المتاجر", searchLabel: "البحث باسم المتجر" },
@@ -34,8 +35,8 @@ const hosts = [
     name: "captain",
     rendering: "single",
     developmentOnly: true,
-    documentRoutes: ["/join", "/home", "/deliveries", "/delivery/example", "/wallet", "/account", "/notifications", "/offers"],
-    retiredRoutes: [],
+    documentRoutes: ["/join", "/home", "/wallet", "/account", "/notifications"],
+    retiredRoutes: ["/deliveries", "/delivery/example", "/offers"],
     absentApiRoutes: [],
   },
 ];
@@ -247,7 +248,7 @@ export function assertRenderedPage(html, page) {
   }
 }
 
-async function verifyHost({ name, pages }) {
+async function verifyHost({ name, pages, retiredRoutes: retired = [] }) {
   const receipt = await withLoopback(exportedApplication(path.join(root, "apps", name)), async (origin, client) => {
     const assets = new Map();
     const request = (route, method = "GET") =>
@@ -266,10 +267,10 @@ async function verifyHost({ name, pages }) {
       const expected = readFileSync(path.join(client, ...asset.file.split("/")));
       await assertAssetResponse(await request(asset.url), expected, asset);
     }
-    for (const route of [...retiredRoutes, "/_expo/server/render.js", "/_expo/static/missing-client-chunk.js"]) {
+    for (const route of [...retiredRoutes, ...retired, "/_expo/server/render.js", "/_expo/static/missing-client-chunk.js"]) {
       const response = await request(route);
       assert.equal(response.status, 404, name + route + ": retired/unknown or private export path must not render");
-      if (retiredRoutes.includes(route)) assert.equal(mimeEssence(response), "text/html");
+      if (retiredRoutes.includes(route) || retired.includes(route)) assert.equal(mimeEssence(response), "text/html");
       await response.arrayBuffer();
       routes++;
     }

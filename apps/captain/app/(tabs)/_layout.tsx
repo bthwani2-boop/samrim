@@ -9,7 +9,6 @@ export default function CaptainTabsLayout() {
     <CaptainProtectedRoute>
       <Tabs screenOptions={screenOptions} backBehavior="history">
         <Tabs.Screen name="home" options={{ title: "الرئيسية" }} />
-        <Tabs.Screen name="deliveries" options={{ title: "التوصيلات" }} />
         <Tabs.Screen name="wallet" options={{ title: "المحفظة" }} />
         <Tabs.Screen name="account" options={{ title: "حسابي" }} />
       </Tabs>

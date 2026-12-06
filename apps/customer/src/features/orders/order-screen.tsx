@@ -17,6 +17,20 @@ const stages: Record<OrderPreparation["stage"], string> = {
   READY_FOR_PICKUP: "جاهز للاستلام",
 };
 
+/** Invalid selectors must not mount a private owner/session lifecycle. */
+export function InvalidOrderDetail() {
+  const { theme } = useMobileAppearance();
+  return <SafeAreaView style={{ flex: 1, backgroundColor: theme.background }}>
+    <ScrollView contentContainerStyle={{ padding: 24, gap: 16, width: "100%", maxWidth: 720, alignSelf: "center" }}>
+      <Text accessibilityRole="header" style={{ color: theme.color, fontSize: 26, fontWeight: "700" }}>تفاصيل الطلب</Text>
+      <Text testID="invalid-order-route" accessibilityRole="alert" style={{ color: theme.dangerText }}>
+        رابط الطلب غير صالح. افتح الطلب من سجل طلباتك.
+      </Text>
+      <Link href="/orders" replace style={{ color: theme.interactiveText, minHeight: 44 }}>العودة إلى طلباتي</Link>
+    </ScrollView>
+  </SafeAreaView>;
+}
+
 export default function OrderScreen({ target }: Readonly<{ target: OrderTarget }>) {
   const { theme } = useMobileAppearance();
   const [state, setState] = useState<OrderView>(hiddenOrderView);

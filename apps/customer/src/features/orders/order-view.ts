@@ -1,6 +1,11 @@
-import { type CustomerOrderDirectory, type OrderPreparation, orderDirectoryEntryPrecedes } from "@bthwani/dsh";
+import { type CustomerOrderDirectory, isOrderId, isPublicId, type OrderPreparation, orderDirectoryEntryPrecedes } from "@bthwani/dsh";
 
 export type OrderTarget = { kind: "list" } | { kind: "detail"; storeId: string; orderId: string };
+/** Route selectors are untrusted; DSH owns both identifier domains. */
+export function readOrderDetailTarget(orderId: unknown, storeId: unknown): OrderTarget | null {
+  return isOrderId(orderId) && isPublicId(storeId) ? { kind: "detail", storeId, orderId } : null;
+}
+
 type Content = { kind: "list"; page: CustomerOrderDirectory } | { kind: "detail"; preparation: OrderPreparation };
 export type OrderReceipt = { value: { actorId: string; familyId?: string; content: Content }; expiresAt: number };
 type Ready = Readonly<{ kind: "ready"; actorId: string; familyId?: string; content: Content; expiresAt: number; busy: boolean }>;
