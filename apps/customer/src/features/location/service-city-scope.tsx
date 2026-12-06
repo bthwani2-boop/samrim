@@ -5,7 +5,7 @@ import { useLayoutEffect, useMemo, useRef } from "react";
 import { ActivityIndicator, Platform, Pressable, Text, View } from "react-native";
 import { createPublicPageAccess, retainsPublicContinuation } from "../discovery/public-page";
 import { usePublicPage } from "../discovery/use-public-page";
-import { serviceCityLabel } from "./serviceability";
+import { serviceCityLabel } from "./service-city-label";
 
 type Props = Readonly<{
   origin: string;

@@ -9,8 +9,8 @@ import { AppState, Platform, Pressable, ScrollView, Text, TextInput, View } from
 import { SafeAreaView } from "react-native-safe-area-context";
 import { customerOwnerConfiguration } from "../access/owner-configuration";
 import { type CancelEvidenceExpiry, scheduleCustomerEvidenceExpiry } from "../access/presentation-expiry";
+import { serviceCityLabel } from "../location/service-city-label";
 import ServiceCityScope from "../location/service-city-scope";
-import { serviceCityLabel } from "../location/serviceability";
 import { customerRecoveryStorage } from "../mutation-recovery/recovery-storage";
 import AddressEditor from "./address-editor";
 import { parseDraftCoordinates } from "./address-location-selection";

@@ -1,5 +1,5 @@
 import { isPublicId } from "@bthwani/dsh";
-import { type BrowseParams, readStoreBrowseScope } from "../location/serviceability";
+import { type BrowseParams, readStoreBrowseScope } from "../stores/store-browse";
 
 /** Navigation only: the destination independently rechecks owner authority.
  * An Offer selector is meaningful only on the two public Store surfaces.

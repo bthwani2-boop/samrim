@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { normalizePublicSearch } from "@bthwani/dsh";
-import { capturePublicSearchDraft, normalizeBrowseId, publicVerticalLabel, readPublicStoreId, readStoreBrowseScope, serviceCityLabel } from "./serviceability.ts";
+import { isPublicId, normalizePublicSearch } from "@bthwani/dsh";
+import { capturePublicSearchDraft, normalizeBrowseId, publicVerticalLabel, readStoreBrowseScope } from "./store-browse.ts";
 
 test("city scope is normalized but never asserts serviceability", () => {
   assert.equal(normalizeBrowseId(" SANAA "), "sanaa");
@@ -20,7 +20,6 @@ test("Store links restore only bounded city and search text", () => {
   for (const unsafe of ["../grocery", "صيدليات", "a".repeat(65)]) {
     assert.equal(readStoreBrowseScope({ vertical: unsafe }, "sanaa").vertical, undefined);
   }
-  assert.equal(serviceCityLabel("sanaa"), "صنعاء");
 });
 
 test("route search validates raw scalar length before owner-compatible whitespace normalization", () => {
@@ -48,29 +47,24 @@ test("public search preserves literal Unicode, validates raw input, and trims ex
 });
 
 test("Store identifiers use owner admission without coercion", () => {
-  for (const value of ["store-a", "-", "a".repeat(64)]) assert.equal(readPublicStoreId(value), value);
+  for (const value of ["store-a", "-", "a".repeat(64)]) assert.equal(isPublicId(value), true);
   for (const value of ["", "../store", "Store-A", "a".repeat(65), null, ["store-a"]]) {
-    assert.equal(readPublicStoreId(value), null);
+    assert.equal(isPublicId(value), false);
   }
   assert.equal(normalizePublicSearch("�".repeat(81)), null);
   assert.equal(normalizePublicSearch("�".repeat(80)), "�".repeat(80));
-  assert.equal(serviceCityLabel("constructor"), "constructor");
-  assert.equal(serviceCityLabel("aden"), "عدن");
 });
 
 test("all admitted owner city and vertical IDs survive route restoration", () => {
   for (const id of ["-", "-aden", "constructor", "a".repeat(64)]) {
-    assert.equal(readPublicStoreId(id), id);
+    assert.equal(isPublicId(id), true);
     assert.equal(normalizeBrowseId(id), id);
     assert.deepEqual(readStoreBrowseScope({ city: id, vertical: id }, "sanaa"), {
       city: id, vertical: id, q: "",
     });
   }
 });
-test("public labels preserve exact owner IDs without inherited object properties", () => {
-  for (const [id, expected] of [["sanaa", "صنعاء"], ["aden", "عدن"], ["constructor", "constructor"], ["-", "-"]]) {
-    assert.equal(serviceCityLabel(id), expected);
-  }
+test("public vertical labels preserve exact owner IDs without inherited object properties", () => {
   for (const [id, expected] of [["grocery", "المقاضي"], ["restaurant", "المطاعم"], ["pharmacy", "الصيدليات"], ["constructor", "constructor"], ["-aden", "-aden"], ["bakery", "bakery"]]) {
     assert.equal(publicVerticalLabel(id), expected);
   }

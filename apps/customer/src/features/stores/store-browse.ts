@@ -6,11 +6,6 @@ export function normalizeBrowseId(value: string): string {
   return isPublicId(normalized) ? normalized : "";
 }
 
-/** Store route identifiers follow DSH's PublicId contract; never coerce an alias. */
-export function readPublicStoreId(value: unknown): string | null {
-  return isPublicId(value) ? value : null;
-}
-
 export const INVALID_PUBLIC_SEARCH_MESSAGE = "عبارة البحث غير صالحة. استخدم ٨٠ حرفًا أو أقل دون محارف غير صالحة.";
 
 /** Keep one excess scalar visible so an oversized paste is rejected, not submitted as a different query. */
@@ -35,14 +30,6 @@ export function readStoreBrowseScope(params: BrowseParams, defaultCity: string) 
     ...(params.mode === "offers" ? { mode: "offers" as const } : {}),
     q: normalizePublicSearch(params.q) ?? "",
   };
-}
-
-export function serviceCityLabel(city: string): string {
-  switch (city) {
-    case "sanaa": return "صنعاء";
-    case "aden": return "عدن";
-    default: return city;
-  }
 }
 
 export function publicVerticalLabel(vertical: string): string {

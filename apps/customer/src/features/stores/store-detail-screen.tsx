@@ -11,9 +11,10 @@ import StoreOffers from "../catalog/store-offers";
 import FavoriteStores from "../discovery/favorite-stores";
 import { createPublicPageAccess } from "../discovery/public-page";
 import { usePublicPage } from "../discovery/use-public-page";
-import { capturePublicSearchDraft, INVALID_PUBLIC_SEARCH_MESSAGE, readStoreBrowseScope, serviceCityLabel } from "../location/serviceability";
+import { serviceCityLabel } from "../location/service-city-label";
 import StoreShareButton from "../sharing/store-share-button";
 import { describeStoreOrderability } from "./orderability";
+import { capturePublicSearchDraft, INVALID_PUBLIC_SEARCH_MESSAGE, readStoreBrowseScope } from "./store-browse";
 import { readLinkedOffer, resolvePublicStoreDetail } from "./store-detail-loader";
 
 type Props = Readonly<{ storeID: string; fullPage?: boolean }>;

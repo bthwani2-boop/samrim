@@ -12,7 +12,7 @@ test("Customer admission, checkout and address renderers delegate platform foreg
     "../discovery/favorite-stores.tsx",
     "./use-private-presentation.ts",
     "../wallet/wallet-screen.tsx",
-    "../../../app/notifications/index.tsx",
+    "../notifications/notifications-screen.tsx",
   ];
   for (const path of paths) {
     const source = readFileSync(new URL(path, import.meta.url), "utf8");

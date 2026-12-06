@@ -9,9 +9,10 @@ import { formatExactYer } from "../../components/format-exact-yer";
 import { customerOwnerConfiguration } from "../access/owner-configuration";
 import { createPublicPageAccess } from "../discovery/public-page";
 import { usePublicPage } from "../discovery/use-public-page";
+import { serviceCityLabel } from "../location/service-city-label";
 import ServiceCityScope from "../location/service-city-scope";
-import { capturePublicSearchDraft, INVALID_PUBLIC_SEARCH_MESSAGE, publicVerticalLabel, readStoreBrowseScope, serviceCityLabel } from "../location/serviceability";
 import { describeStoreOrderability } from "./orderability";
+import { capturePublicSearchDraft, INVALID_PUBLIC_SEARCH_MESSAGE, publicVerticalLabel, readStoreBrowseScope } from "./store-browse";
 
 const INITIAL_CITY = customerOwnerConfiguration.initialCity;
 type BrowseItem = PublicStore | MarketplaceOffer;

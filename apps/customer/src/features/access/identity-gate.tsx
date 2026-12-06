@@ -4,7 +4,7 @@ import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { Link, useFocusEffect, useLocalSearchParams } from "expo-router";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AppState, Platform, Pressable, SafeAreaView, ScrollView, Text, TextInput, View } from "react-native";
-import type { BrowseParams } from "../location/serviceability";
+import type { BrowseParams } from "../stores/store-browse";
 import { customerAuthDestination } from "./auth-return-path";
 import {
   readCustomerAdmission,

@@ -8,7 +8,7 @@ import { AppState, Platform, Pressable, Text, View } from "react-native";
 import { formatExactYer } from "../../components/format-exact-yer";
 import { type CancelEvidenceExpiry, scheduleCustomerEvidenceExpiry } from "../access/presentation-expiry";
 import { readVerifiedAddresses, readVerifiedDeliveryServiceability, verifyAddressSession } from "../addresses/address-transport";
-import { serviceCityLabel } from "../location/serviceability";
+import { serviceCityLabel } from "../location/service-city-label";
 
 type Page = {items:CustomerAddress[];next:string|undefined};
 export default function DeliveryAddressReview({ actorId, storeId, familyId, onSelectionChange, showFeePreview = true }: Readonly<{
