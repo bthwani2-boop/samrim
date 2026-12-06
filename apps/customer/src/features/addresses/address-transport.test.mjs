@@ -111,16 +111,38 @@ test("address lifetime refuses late dispatch and late receipt before timer callb
   }), { code: "OPERATION_RESULT_UNKNOWN" });
 });
 
-test("Identity's noncanonical expiry never admits a native address read or write", async () => {
-  let calls = 0;
+test("native address admission rejects malformed proof and browser-family evidence before all owner reads and writes", async () => {
+  let calls = 0, current = session();
   const transport = createNativeAddressTransport({
     platform: "android", isDevice: true, development: true,
     identityOrigin: "http://127.0.0.1:3211", dshOrigin: "http://127.0.0.1:3212",
-    readAdmission: async () => ({ enabled: true, session: { ...session(), sessionExpiresAt: "2099-01-01" } }),
+    readAdmission: async () => ({ enabled: true, session: current }),
     withRead: async () => { calls++; throw new Error("must not reach owner"); },
   });
-  await assert.rejects(transport.verifyAddressSession(signal(), actor, undefined), { code: "UNAUTHORIZED" });
-  await assert.rejects(transport.readVerifiedAddresses(signal(), actor), { code: "UNAUTHORIZED" });
-  await assert.rejects(transport.writeVerifiedAddress(actor, id, change, signal()), { code: "UNAUTHORIZED" });
-  assert.equal(calls, 0);
+  for (const [proof, expected, code] of [
+    [{ ...session(), sessionExpiresAt: "2099-01-01" },actor,"OWNER_UNAVAILABLE"],
+    [{ ...session(), actorId: " malformed" },undefined,"OWNER_UNAVAILABLE"],
+    [{ ...session(), familyId: "12345678-1234-4234-8234-123456789abc" },actor,"UNAUTHORIZED"],
+  ]) {
+    current=proof;
+    await assert.rejects(transport.verifyAddressSession(signal(),expected,undefined),{code});
+    await assert.rejects(transport.readVerifiedAddresses(signal(),expected),{code});
+  }
+  current={...session(),familyId:"12345678-1234-4234-8234-123456789abc"};
+  await assert.rejects(transport.writeVerifiedAddress(actor,id,change,signal()),{code:"UNAUTHORIZED"});
+  assert.equal(calls,0);
+});
+
+test("native address cannot dispatch after the original admission expires while awaiting the credential owner",async t=>{
+  const now=Date.now(),expiresAt=now+1000;
+  let wall=now;
+  t.mock.method(Date,"now",()=>wall);
+  const fetch=t.mock.method(globalThis,"fetch",()=>assert.fail("expired address dispatched"));
+  const transport=createNativeAddressTransport({
+    platform:"android",isDevice:true,development:true,identityOrigin:"http://127.0.0.1:3211",dshOrigin:"http://127.0.0.1:3212",
+    readAdmission:async()=>({enabled:true,session:{...session(),sessionExpiresAt:new Date(expiresAt).toISOString()}}),
+    withRead:async (_signal,read)=>{wall=expiresAt;return {kind:"ready",value:await read("synthetic",actor),expiresAt:expiresAt+1000};},
+  });
+  await assert.rejects(transport.writeVerifiedAddress(actor,id,change,signal()),{code:"UNAUTHORIZED"});
+  assert.equal(fetch.mock.callCount(),0);
 });

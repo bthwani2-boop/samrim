@@ -1,8 +1,8 @@
 import { DshPublicError, isolatedNativeDshOrigin } from "@bthwani/dsh";
-import { type BrowserIdentitySession, type createBrowserIdentitySession, IdentityClientError, identitySessionExpiryMilliseconds, isIdentityActorId, isIdentitySessionContextLost, isIdentitySessionDenied, type VerifiedIdentitySession } from "@bthwani/identity";
+import { type BrowserIdentitySession, type createBrowserIdentitySession, IdentityClientError, identitySessionExpiryMilliseconds, isIdentityActorId, isIdentityPermissionDenied, isIdentitySessionContextLost, isIdentitySessionDenied, type VerifiedIdentitySession } from "@bthwani/identity";
 import type { createCustomerNativeSession } from "./customer-native-session.ts";
 
-type Admission = (signal: AbortSignal) => Promise<{ enabled: boolean; session: VerifiedIdentitySession | null }>;
+type Admission = (signal: AbortSignal) => Promise<{ enabled: boolean; session: (VerifiedIdentitySession & { familyId?: string }) | null }>;
 export type NativeOwnerDependencies = {
   configuration: () => {
     platform: string; isDevice: boolean | null | undefined; development: boolean;
@@ -67,25 +67,26 @@ async function run<T>(caller: AbortSignal, mutation: boolean,
   }
 }
 
-async function verify(admission: Admission, signal: AbortSignal, actor?: string) {
+/** One native Customer admission projection; browser families cannot enter native commerce. */
+export async function readNativeCustomerAdmission(admission: Admission, signal: AbortSignal, actor?: string) {
   signal.throwIfAborted();
   const state = await admission(signal).catch(cause => {
     signal.throwIfAborted();
-    if (isIdentitySessionDenied(cause) || (cause instanceof IdentityClientError && cause.status === 403 && cause.code === "FORBIDDEN")) throw denied();
+    if (isIdentitySessionDenied(cause) || isIdentityPermissionDenied(cause)) throw denied();
     throw unavailable();
   });
   signal.throwIfAborted();
   if (!state.enabled) throw unavailable();
-  if (state.session?.role !== "customer" || (actor !== undefined && actor !== state.session.actorId)) throw denied();
+  if (state.session?.role !== "customer" || state.session.familyId !== undefined || (actor !== undefined && actor !== state.session.actorId)) throw denied();
   if (!isIdentityActorId(state.session.actorId)) throw unavailable();
-  const session = Object.freeze({ actorId: state.session.actorId, role: state.session.role,
+  const session: Readonly<VerifiedIdentitySession & { role: "customer"; familyId?: never }> = Object.freeze({ actorId: state.session.actorId, role: state.session.role,
     sessionExpiresAt: state.session.sessionExpiresAt });
-  requireLive(sessionExpiry(session));
-  return session;
+  const expiresAt = requireLive(sessionExpiry(session));
+  return { session, expiresAt };
 }
 export function createNativeCustomerOwner(dependencies: NativeOwnerDependencies) {
   function verifySession(signal: AbortSignal, actor?: string) {
-    return run(signal, false, lifetime => verify(dependencies.readAdmission, lifetime, actor), sessionExpiry);
+    return run(signal, false, async lifetime => (await readNativeCustomerAdmission(dependencies.readAdmission, lifetime, actor)).session, sessionExpiry);
   }
   function execute<T extends { actorId: string }>(
     signal: AbortSignal, expected: string | undefined, mutation: boolean,
@@ -95,8 +96,7 @@ export function createNativeCustomerOwner(dependencies: NativeOwnerDependencies)
       const { platform, isDevice, identityOrigin, dshOrigin, development } = dependencies.configuration();
       const origin = isolatedNativeDshOrigin(platform, isDevice, identityOrigin, dshOrigin, development);
       if (origin === null) throw unavailable();
-      const before = await verify(dependencies.readAdmission, lifetime, expected);
-      const initialExpiry = requireLive(sessionExpiry(before));
+      const { session: before, expiresAt: initialExpiry } = await readNativeCustomerAdmission(dependencies.readAdmission, lifetime, expected);
       const result = await dependencies.withRead(lifetime, bearer => {
         dispatch(initialExpiry);
         return operation(origin, bearer, before.actorId, lifetime).catch(() => { throw unavailable(); });

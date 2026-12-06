@@ -216,3 +216,12 @@ test("all Customer browser operations share one actor-family and expiry projecti
   const interrupted = { ...identity, async observe() { abort.abort(); return good; } };
   await assert.rejects(readCustomerBrowserState(interrupted, abort.signal), { name: "AbortError" });
 });
+
+test("native Customer admission cannot silently accept browser session evidence",async t=>{
+  clock(t);
+  let dispatched=0;
+  const owner=native({readAdmission:async()=>({enabled:true,session:{...proof(),familyId}}),withRead:async()=>{dispatched++;assert.fail("native owner reached");}});
+  await assert.rejects(owner.verifySession(signal(),actorId),{code:"UNAUTHORIZED"});
+  await assert.rejects(owner.execute(signal(),actorId,false,async()=>assert.fail("operation reached")),{code:"UNAUTHORIZED"});
+  assert.equal(dispatched,0);
+});

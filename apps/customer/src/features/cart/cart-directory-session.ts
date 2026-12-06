@@ -1,5 +1,5 @@
 import { type CustomerCartDirectory, DshPublicError, isolatedNativeDshOrigin, isPublicId, listCurrentCustomerCarts } from "@bthwani/dsh";
-import { IdentityClientError, identitySessionExpiryMilliseconds, type VerifiedIdentitySession, isIdentitySessionContextLost } from "@bthwani/identity";
+import { isIdentityPermissionDenied, isIdentityActorId, identitySessionExpiryMilliseconds, type VerifiedIdentitySession, isIdentitySessionContextLost } from "@bthwani/identity";
 
 import type { createCustomerNativeSession } from "../access/customer-native-session.ts";
 
@@ -57,7 +57,7 @@ export function createCartDirectoryTransport(admit: Admission, exchange: Exchang
       const state = await admit(signal, expected, familyId, renew);
       ensureCurrent();
       if (!state.enabled) throw unavailable();
-      if (state.session?.role !== "customer" ||
+      if (state.session?.role !== "customer" || !isIdentityActorId(state.session.actorId) ||
           (expected !== undefined && state.session.actorId !== expected) ||
           ((expected !== undefined || familyId !== undefined) && state.session.familyId !== familyId)) throw denied();
       const expiresAt = identitySessionExpiryMilliseconds(state.session.sessionExpiresAt);
@@ -65,7 +65,7 @@ export function createCartDirectoryTransport(admit: Admission, exchange: Exchang
       return { session: state.session, expiresAt };
     } catch (error) {
       ensureCurrent();
-      if (isIdentitySessionContextLost(error) || (error instanceof IdentityClientError && error.status === 403 && error.code === "FORBIDDEN")) throw denied();
+      if (isIdentitySessionContextLost(error) || isIdentityPermissionDenied(error)) throw denied();
       throw error;
     }
   }

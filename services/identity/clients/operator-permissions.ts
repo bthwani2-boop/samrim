@@ -1,5 +1,6 @@
 import { identityOperations } from "./generated/identity-operations.ts";
 import { exactKeys, IdentityClientError, isIdentityActorId, isOperatorActorId, ownerRequest } from "./transport.ts";
+import { isIdentityPermissionDenied } from "./sessions.ts";
 import type { IdentityOperatorPermission, OperatorPermissionChange, OperatorPermissionRevision } from "./types.ts";
 import { identityOperatorPermissions } from "./types.ts";
 
@@ -122,7 +123,7 @@ export async function readEffectiveOperatorPermission(
     body = await ownerRequest(baseUrl, operation.path.replace("{permission}", permission),
       bearer, operation.method, 200, signal);
   } catch (error) {
-    if (error instanceof IdentityClientError && error.status === 403 && error.code === "FORBIDDEN") return false;
+    if (isIdentityPermissionDenied(error)) return false;
     throw error;
   }
   if (!body || typeof body !== "object" || Array.isArray(body)) {

@@ -9,7 +9,7 @@ export { canChangeOperatorPermissionRevision, changeOriginalOperatorPermission, 
 export { establishPersistentIdentitySession, readPersistentIdentityRole, revokePersistentIdentitySession, rotatePersistentIdentitySession } from "./persistent-sessions.ts";
 export { issueCustomerPhoneChallenge, normalizeYemeniMobile, parseCustomerPhoneChallenge, verifyCustomerPhoneChallenge } from "./phone-challenge.ts";
 export { admitCurrentCustomerAsCaptain, admitCurrentCustomerAsMerchant, resumeCurrentCustomerCaptainSession, resumeCurrentCustomerMerchantSession, verifyMerchantAdmission } from "./role-admission.ts";
-export { confirmIdentityRevocation, isIdentitySessionContextChanged, isIdentitySessionContextLost, isIdentitySessionDenied, readVerifiedIdentitySession, revokeVerifiedIdentitySession } from "./sessions.ts";
+export { confirmIdentityRevocation, isIdentityPermissionDenied, isIdentitySessionContextChanged, isIdentitySessionContextLost, isIdentitySessionDenied, readVerifiedIdentitySession, revokeVerifiedIdentitySession } from "./sessions.ts";
 export { createIdentityExpiryClock, IdentityClientError, isIdentityActorId, isIdentityCredential, isIdentityOwnerGrant, isOperatorActorId, issuedSessionFrom as parseIssuedIdentitySession, sessionExpiryMilliseconds as identitySessionExpiryMilliseconds, sessionFrom as parseVerifiedIdentitySession } from "./transport.ts";
 export type {
   IdentityOperatorPermission,

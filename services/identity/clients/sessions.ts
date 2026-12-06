@@ -19,6 +19,11 @@ export function isIdentitySessionDenied(error: unknown): boolean {
   return error instanceof IdentityClientError && error.status === 401 && error.code === "UNAUTHORIZED";
 }
 
+/** Exact Identity authorization refusal, not proof of credential revocation. */
+export function isIdentityPermissionDenied(error: unknown): boolean {
+  return error instanceof IdentityClientError && error.status === 403 && error.code === "FORBIDDEN";
+}
+
 /** A different session family is not proof that the former credential was revoked. */
 export function isIdentitySessionContextChanged(error: unknown): boolean {
   return error instanceof IdentityClientError && error.status === 409 && error.code === "SESSION_CONTEXT_CHANGED";

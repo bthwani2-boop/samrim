@@ -13,6 +13,7 @@ import {
   isIdentitySessionContextChanged,
   isIdentitySessionContextLost,
   isIdentitySessionDenied,
+  isIdentityPermissionDenied,
   issueCustomerPhoneChallenge,
   normalizeOperatorPermissionReason,
   normalizeYemeniMobile,
@@ -2928,4 +2929,20 @@ test("session context loss never conflates replacement, revocation or unverified
   for (const value of [null, new Error("SESSION_CONTEXT_CHANGED"), { status: 409, code: "SESSION_CONTEXT_CHANGED" }, { status: 401, code: "UNAUTHORIZED" }]) {
     assert.equal(isIdentitySessionContextLost(value), false);
   }
+});
+
+test("Identity permission refusal is exact and never implies session revocation", async () => {
+  for (const status of [401,403,409,503]) {
+    for (const code of ["FORBIDDEN","UNAUTHORIZED","SESSION_CONTEXT_CHANGED","OWNER_UNAVAILABLE"]) {
+      const error = new IdentityClientError(status,code);
+      const denied = status===403 && code==="FORBIDDEN";
+      assert.equal(isIdentityPermissionDenied(error),denied);
+      if (denied) {
+        assert.equal(isIdentitySessionDenied(error),false);
+        assert.equal(isIdentitySessionContextLost(error),false);
+        await assert.rejects(confirmIdentityRevocation(async()=>{throw error}),actual=>actual===error);
+      }
+    }
+  }
+  assert.equal(isIdentityPermissionDenied({status:403,code:"FORBIDDEN"}),false);
 });

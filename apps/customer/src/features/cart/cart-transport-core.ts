@@ -1,5 +1,5 @@
 import { type CustomerCart, type CustomerCartChange, type CustomerCartMerchandiseEstimate, type CustomerCartResult, DshCartError, isDefinitiveCustomerCartRejection, isPublicId } from "@bthwani/dsh";
-import { IdentityClientError, identitySessionExpiryMilliseconds, type VerifiedIdentitySession, isIdentitySessionContextLost } from "@bthwani/identity";
+import { isIdentityPermissionDenied, isIdentityActorId, identitySessionExpiryMilliseconds, type VerifiedIdentitySession, isIdentitySessionContextLost } from "@bthwani/identity";
 import type { MutationRecoveryPort } from "../mutation-recovery/recovery-core.ts";
 import { createCartRecovery } from "./cart-session.ts";
 
@@ -43,14 +43,14 @@ async function current(admit: Admission, signal: AbortSignal, expected?: CartCon
   try { state = await admit(signal, expected, renew); }
   catch (error) {
     signal.throwIfAborted();
-    if (isIdentitySessionContextLost(error) || (error instanceof IdentityClientError && error.status === 403 && error.code === "FORBIDDEN")) throw denied();
+    if (isIdentitySessionContextLost(error) || isIdentityPermissionDenied(error)) throw denied();
     throw unavailable();
   }
   signal.throwIfAborted();
   if (!state.enabled) throw unavailable();
   // Undefined is the native/transition context, not a wildcard permitting
   // an observed browser family to replace the one that initiated the view.
-  if (state.session?.role !== "customer" ||
+  if (state.session?.role !== "customer" || !isIdentityActorId(state.session.actorId) ||
       (expected !== undefined && (state.session.actorId !== expected.actorId || state.session.familyId !== expected.familyId)) ||
       expiry(state.session) <= Date.now()) throw denied();
   return state.session;

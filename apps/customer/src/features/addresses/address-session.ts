@@ -1,5 +1,6 @@
 import { type CustomerAddressChange, DshPublicError, evaluateDeliveryServiceability, getCustomerAddress, isCustomerAddressId, isolatedNativeDshOrigin, isPublicId, listCustomerAddresses, normalizeCustomerAddressChange, saveCustomerAddress } from "@bthwani/dsh";
-import { IdentityClientError, identitySessionExpiryMilliseconds, type VerifiedIdentitySession } from "@bthwani/identity";
+import type { VerifiedIdentitySession } from "@bthwani/identity";
+import { readNativeCustomerAdmission } from "../access/customer-owner-session.ts";
 import type { createCustomerNativeSession } from "../access/customer-native-session.ts";
 
 type Admission = (signal: AbortSignal) => Promise<{ enabled: boolean; session: (VerifiedIdentitySession & { familyId?: string }) | null }>;
@@ -17,27 +18,6 @@ export const addressInvalid = () => new DshPublicError(400, "INVALID_REQUEST");
 export const addressDenied = () => new DshPublicError(401, "UNAUTHORIZED");
 export const addressUnavailable = () => new DshPublicError(503, "OWNER_UNAVAILABLE");
 const addressUnknown = () => new DshPublicError(503, "OPERATION_RESULT_UNKNOWN");
-
-function addressIdentityDenial(cause: unknown): cause is IdentityClientError {
-  return cause instanceof IdentityClientError && (
-    (cause.status === 401 && cause.code === "UNAUTHORIZED") ||
-    (cause.status === 403 && cause.code === "FORBIDDEN"));
-}
-
-async function verifyAddressActor(admit: Admission, signal: AbortSignal, expected?: string) {
-  signal.throwIfAborted();
-  const state = await admit(signal).catch(cause => {
-    signal.throwIfAborted();
-    throw addressIdentityDenial(cause) ? addressDenied() : addressUnavailable();
-  });
-  signal.throwIfAborted();
-  if (!state.enabled) throw addressUnavailable();
-  const session = state.session;
-  const expiresAt = identitySessionExpiryMilliseconds(session?.sessionExpiresAt);
-  if (session?.role !== "customer" || (expected !== undefined && session.actorId !== expected) ||
-      expiresAt === null || expiresAt <= Date.now()) throw addressDenied();
-  return { session, expiresAt };
-}
 
 // Admit only exact operation-specific DSH rejections, never a Commerce
 // authorization status as evidence of Identity session loss.
@@ -96,7 +76,7 @@ export function createNativeAddressTransport(binding: NativeBinding) {
   const { platform, isDevice, identityOrigin, dshOrigin, development, readAdmission, withRead } = binding;
   function verifyAddressSession(signal: AbortSignal, actor: string | undefined, familyId: string | undefined) {
     if (familyId !== undefined) return Promise.reject(addressDenied());
-    return runAddressOperation(signal, "session", async lifetime => (await verifyAddressActor(readAdmission, lifetime, actor)).session);
+    return runAddressOperation(signal, "session", async lifetime => (await readNativeCustomerAdmission(readAdmission, lifetime, actor)).session);
   }
 
   async function execute<T extends { actorId: string }>(signal: AbortSignal, expected: string | undefined, kind: AddressOperation,
@@ -104,9 +84,10 @@ export function createNativeAddressTransport(binding: NativeBinding) {
     return runAddressOperation(signal, kind, async (lifetime, dispatch) => {
       const origin = isolatedNativeDshOrigin(platform, isDevice, identityOrigin, dshOrigin, development);
       if (origin === null) throw addressUnavailable();
-      const before = await verifyAddressActor(readAdmission, lifetime, expected);
+      const before = await readNativeCustomerAdmission(readAdmission, lifetime, expected);
       // The canonical native session owner revalidates even rejected callbacks.
       const result = await withRead(lifetime, bearer => {
+        if (before.expiresAt <= Date.now()) throw addressDenied();
         dispatch();
         return operation(origin, bearer, before.session.actorId, lifetime).catch(cause => {
           throw definitiveAddressRejection(cause, kind) ? cause : addressUnavailable();
