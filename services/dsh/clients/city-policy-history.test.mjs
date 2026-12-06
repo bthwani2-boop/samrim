@@ -252,3 +252,23 @@ test("operational history rejects executable rows, sparse lists and hidden field
   }
   assert.equal(evaluated,0);
 });
+
+test("policy reason admission rejects unpersistable NUL across owner commands and operational evidence", async () => {
+  const api = await import("./city-policies.ts");
+  const { prepareOperatorStoreRegistrationChange } = await import("./operator-store-registration-policy.ts");
+  const store = {operationId:"city-store-001",expectedVersion:1,maxPauseSeconds:900,maxPreparationMinutes:30};
+  const delivery = {operationId:"city-delivery-001",expectedVersion:1,radiusMetres:20000,distanceBands:[{upToMeters:null,ratePerKmMinor:100}]};
+  const fulfillment = {operationId:"city-fulfillment-001",expectedVersion:1,allowedModes:["CUSTOMER_PICKUP"]};
+  const registration = {operationId:"registration-001",expectedVersion:1,enabled:true,termsVersion:"terms-1",termsText:"terms"};
+  const variants = [[api.prepareCityStoreOperationalPolicyChange,store,false],[api.prepareCityDeliveryPolicyChange,delivery,false],
+    [api.prepareCityFulfillmentPolicyChange,fulfillment,true],[prepareOperatorStoreRegistrationChange,registration,true]];
+  for (const [prepare,input,strict] of variants) {
+    for (const invalid of ["\u0000","review\u0000reason","\u0085 \t","😀".repeat(301),"\ud800"]) {
+      assert.throws(()=>prepare({...input,reason:invalid}),{status:400});
+    }
+    for(const reason of ["review","\u0085review\t","😀".repeat(300)]) assert.equal(prepare({...input,reason}).reason,reason);
+    if(strict) assert.throws(()=>prepare({...input,reason:"review\nreason"}),{status:400});
+    else assert.equal(prepare({...input,reason:"review\nreason"}).reason,"review\nreason");
+  }
+  assert.equal(api.isCityStoreOperationalPolicy({...policy,changeReason:"review\u0000reason"},"sanaa"),false);
+});

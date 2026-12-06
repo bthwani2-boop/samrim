@@ -6,10 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"slices"
-	"strings"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
@@ -68,11 +65,6 @@ func (source *PostgresPolicySource) beginFulfillmentPolicy(ctx context.Context, 
 	return tx, nil
 }
 
-func validFulfillmentReason(reason string) bool {
-	return utf8.ValidString(reason) && reason != "" && strings.TrimSpace(reason) == reason &&
-		utf8.RuneCountInString(reason) <= 300 && !strings.ContainsFunc(reason, unicode.IsControl)
-}
-
 // One owner projection contract for SQL reads, checkout evidence and HTTP.
 func validFulfillmentProjection(policy CityFulfillmentPolicy, city, relation string) bool {
 	if !publicid.Valid(city) || !storeaccess.ValidRelation(relation) ||
@@ -87,7 +79,7 @@ func validFulfillmentProjection(policy CityFulfillmentPolicy, city, relation str
 		return len(modes) == 0 && policy.ChangedByActor == "" && policy.Reason == "" && policy.UpdatedAt == nil
 	}
 	if !jsonwire.ValidVersion(policy.Version) ||
-		!identityaccess.ValidActorID(policy.ChangedByActor) || !validFulfillmentReason(policy.Reason) ||
+		!identityaccess.ValidActorID(policy.ChangedByActor) || !canonicalPolicyReason(policy.Reason, true) ||
 		policy.UpdatedAt == nil || policy.UpdatedAt.IsZero() {
 		return false
 	}
@@ -96,15 +88,15 @@ func validFulfillmentProjection(policy CityFulfillmentPolicy, city, relation str
 }
 
 func admitFulfillmentChange(actor, city, relation, operation string, expected int64, modes []string, rawReason string) ([]string, string, bool) {
-	if !utf8.ValidString(rawReason) || utf8.RuneCountInString(rawReason) > 300 ||
+	reason, reasonValid := policyReason(rawReason, true)
+	if !reasonValid ||
 		!identityaccess.ValidActorID(actor) || !publicid.Valid(city) ||
 		!storeaccess.ValidRelation(relation) || !publicid.ValidOperation(operation) ||
 		!jsonwire.ValidExpectedCounter(expected) {
 		return nil, "", false
 	}
 	normalized, valid := canonicalFulfillmentModes(modes)
-	reason := strings.TrimSpace(rawReason)
-	if !valid || !validFulfillmentReason(reason) {
+	if !valid {
 		return nil, "", false
 	}
 	return normalized, reason, true

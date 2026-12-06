@@ -210,6 +210,7 @@ func TestDeliveryPolicyVersionedWriteBoundary(t *testing.T) {
 		{"valid", valid, "verified", false, 200, 1},
 		{"no permission", valid, "verified", true, 403, 0},
 		{"anonymous", valid, "", false, 401, 0},
+		{"unpersistable NUL reason", `{"operationId":"delivery-001","expectedVersion":2,"radiusMetres":18000,"distanceBands":[{"upToMeters":null,"ratePerKmMinor":300}],"reason":"review\u0000reason"}`, "verified", false, 400, 0},
 		{"invalid reason", `{"operationId":"delivery-001","expectedVersion":2,"radiusMetres":18000,"distanceBands":[{"upToMeters":null,"ratePerKmMinor":300}],"reason":""}`, "verified", false, 400, 0},
 		{"invalid tariff", `{"operationId":"delivery-001","expectedVersion":2,"radiusMetres":18000,"distanceBands":[{"upToMeters":null,"ratePerKmMinor":0}],"reason":"Reviewed"}`, "verified", false, 400, 0},
 	} {

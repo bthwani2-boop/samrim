@@ -3,9 +3,7 @@ package policies
 import (
 	"context"
 	"database/sql"
-	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
@@ -112,9 +110,7 @@ func validCityPolicyProjection(policy CityPolicy, cityID string) bool {
 		policy.MaxPauseSeconds < 0 || policy.MaxPauseSeconds > 31536000 ||
 		policy.MaxPreparationMinutes < 0 || policy.MaxPreparationMinutes > 1440 ||
 		!identityaccess.ValidActorID(policy.ChangedByActor) ||
-		!utf8.ValidString(policy.ChangeReason) || policy.ChangeReason == "" ||
-		strings.TrimSpace(policy.ChangeReason) != policy.ChangeReason ||
-		utf8.RuneCountInString(policy.ChangeReason) > 300 || policy.UpdatedAt.IsZero() {
+		!canonicalPolicyReason(policy.ChangeReason, false) || policy.UpdatedAt.IsZero() {
 		return false
 	}
 	_, err := policy.UpdatedAt.MarshalJSON()

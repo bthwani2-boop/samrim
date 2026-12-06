@@ -22,10 +22,6 @@ export function isRegistrationTermsText(value: unknown): value is string {
   return boundedText(value, 4000) && !value.includes("\u0000");
 }
 
-export function isRegistrationReason(value: unknown): value is string {
-  return boundedText(value, 300) && !/\p{Cc}/u.test(trimOwnerWhitespace(value));
-}
-
 export function isRegistrationTimestamp(value: unknown): value is string {
   // Go rejects the zero instant and dates outside the representable UTC
   // year range. Compare the whole second without rounding submillisecond

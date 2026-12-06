@@ -202,6 +202,12 @@ components:
         description: { type: string, maxLength: 1000 }
         published: { type: boolean }
         version: { type: integer, minimum: 1, maximum: 9007199254740991 }
+    PolicyAuditReason:
+      type: string
+      minLength: 1
+      maxLength: 300
+      pattern: '^[^\u0000]+$'
+      description: Nonblank after owner Unicode whitespace trimming. NUL cannot be stored in PostgreSQL text. The owner retains the original submitted text bound and normalizes the committed reason.
     CityFulfillmentPolicy:
       type: object
       additionalProperties: false
@@ -216,7 +222,7 @@ components:
           uniqueItems: true
           items: { type: string, enum: [BTHWANI_CAPTAIN, PARTNER_CAPTAIN, CUSTOMER_PICKUP] }
         changedByActor: { $ref: '#/components/schemas/IdentityActorId' }
-        reason: { type: string, minLength: 1, maxLength: 300 }
+        reason: { $ref: '#/components/schemas/PolicyAuditReason', description: 'After trimming owner whitespace, control characters are forbidden.' }
         updatedAt: { type: string, format: date-time }
       if:
         properties:
@@ -243,7 +249,7 @@ components:
           maxItems: 3
           uniqueItems: true
           items: { type: string, enum: [BTHWANI_CAPTAIN, PARTNER_CAPTAIN, CUSTOMER_PICKUP] }
-        reason: { type: string, minLength: 1, maxLength: 300 }
+        reason: { $ref: '#/components/schemas/PolicyAuditReason', description: 'After trimming owner whitespace, control characters are forbidden.' }
     MerchantCatalogImportChange:
       type: object
       additionalProperties: false
@@ -938,7 +944,7 @@ components:
         termsVersion: { type: string, pattern: '^[a-z0-9._-]{3,80}$' }
         termsText: { type: string, minLength: 1, maxLength: 4000 }
         changedByActor: { $ref: '#/components/schemas/IdentityActorId' }
-        changeReason: { type: string, minLength: 1, maxLength: 300 }
+        changeReason: { $ref: '#/components/schemas/PolicyAuditReason', description: 'After trimming owner whitespace, control characters are forbidden.' }
         updatedAt: { type: string, format: date-time }
     StoreRegistrationPolicyHistoryEntry:
       type: object
@@ -951,7 +957,7 @@ components:
         enabled: { type: boolean }
         termsVersion: { type: string, pattern: '^[a-z0-9._-]{3,80}$' }
         changedByActor: { $ref: '#/components/schemas/IdentityActorId' }
-        changeReason: { type: string, minLength: 1, maxLength: 300 }
+        changeReason: { $ref: '#/components/schemas/PolicyAuditReason', description: 'After trimming owner whitespace, control characters are forbidden.' }
         updatedAt: { type: string, format: date-time }
     StoreRegistrationPolicyHistoryPage:
       type: object
@@ -977,7 +983,7 @@ components:
         enabled: { type: boolean }
         termsVersion: { type: string, pattern: '^[a-z0-9._-]{3,80}$' }
         termsText: { type: string, minLength: 1, maxLength: 4000 }
-        reason: { type: string, minLength: 1, maxLength: 300 }
+        reason: { $ref: '#/components/schemas/PolicyAuditReason', description: 'After trimming owner whitespace, control characters are forbidden.' }
     StoreRegistrationPolicyResult:
       type: object
       additionalProperties: false
@@ -1154,7 +1160,7 @@ components:
         maxPauseSeconds: { type: integer, minimum: 0, maximum: 31536000 }
         maxPreparationMinutes: { type: integer, minimum: 0, maximum: 1440 }
         changedByActor: { $ref: '#/components/schemas/IdentityActorId' }
-        changeReason: { type: string, minLength: 1, maxLength: 300 }
+        changeReason: { $ref: '#/components/schemas/PolicyAuditReason' }
         updatedAt: { type: string, format: date-time }
     CityStoreOperationalPolicyState:
       oneOf:
@@ -1186,7 +1192,7 @@ components:
         expectedVersion: { type: integer, minimum: 0, maximum: 9007199254740990, description: 0 only for deliberate first provisioning }
         maxPauseSeconds: { type: integer, minimum: 0, maximum: 31536000 }
         maxPreparationMinutes: { type: integer, minimum: 0, maximum: 1440 }
-        reason: { type: string, minLength: 1, maxLength: 300 }
+        reason: { $ref: '#/components/schemas/PolicyAuditReason' }
     CityStoreOperationalPolicyResult:
       type: object
       additionalProperties: false

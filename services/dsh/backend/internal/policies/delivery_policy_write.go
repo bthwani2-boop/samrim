@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
@@ -26,9 +25,10 @@ type CityDeliveryPolicyWriter interface {
 func validDeliveryPolicyChange(city, operation string, expected, radius int64, bands []DistanceBand, reason string) bool {
 	raw, err := json.Marshal(bands)
 	_, valid := DecodeDistanceBands(raw)
+	_, reasonValid := policyReason(reason, false)
 	return err == nil && valid && publicid.Valid(city) && publicid.ValidOperation(operation) &&
 		jsonwire.ValidExpectedCounter(expected) && radius >= 1 && radius <= 2147483647 &&
-		utf8.ValidString(reason) && utf8.RuneCountInString(reason) <= 300 && strings.TrimSpace(reason) != ""
+		reasonValid
 }
 
 func cityDeliveryPolicyWriteHandler(identity identityaccess.Sessions, writer CityDeliveryPolicyWriter) http.HandlerFunc {

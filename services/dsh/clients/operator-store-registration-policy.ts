@@ -2,8 +2,9 @@ import { captureJsonRecord } from "@bthwani/http-json";
 import { isIdentityActorId, isIdentityCredential } from "@bthwani/identity";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { DshPublicError } from "./owner-error.ts";
+import { isPolicyReason } from "./policy-reason.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
-import { isRegistrationReason, isRegistrationRevision, isRegistrationTermsText, isRegistrationTermsVersion, isRegistrationTimestamp } from "./registration-policy-evidence.ts";
+import { isRegistrationRevision, isRegistrationTermsText, isRegistrationTermsVersion, isRegistrationTimestamp } from "./registration-policy-evidence.ts";
 import { isStoreRelation, type StoreRelation } from "./store-relation.ts";
 import { isDshOperationId, isPublicId, trimOwnerWhitespace } from "./wire-values.ts";
 
@@ -43,7 +44,7 @@ function policySnapshot(value: unknown): OperatorStoreRegistrationPolicy | null 
   if (p.version === 0) return p.enabled === false && Object.keys(p).length === basePolicyKeys.length ? base : null;
   if (!isRegistrationTermsVersion(p.termsVersion) ||
     !isRegistrationTermsText(p.termsText) || !isIdentityActorId(p.changedByActor) ||
-    !isRegistrationTimestamp(p.updatedAt) || (Object.hasOwn(p, "changeReason") && !isRegistrationReason(p.changeReason))) return null;
+    !isRegistrationTimestamp(p.updatedAt) || (Object.hasOwn(p, "changeReason") && !isPolicyReason(p.changeReason, true))) return null;
   // Retained policies may omit an old audit reason. They are readable, but
   // cannot confirm a new command.
   return { ...base, termsVersion: p.termsVersion, termsText: p.termsText,
@@ -67,7 +68,7 @@ function commandSnapshot(value: unknown): Readonly<OperatorStoreRegistrationChan
   if (!c || !isDshOperationId(c.operationId) ||
     typeof c.expectedVersion !== "number" || !Number.isSafeInteger(c.expectedVersion) || c.expectedVersion < 0 ||
     typeof c.enabled !== "boolean" || !isRegistrationRevision(c.expectedVersion + 1, c.enabled) || !isRegistrationTermsVersion(c.termsVersion) ||
-    !isRegistrationTermsText(c.termsText) || !isRegistrationReason(c.reason)) return null;
+    !isRegistrationTermsText(c.termsText) || !isPolicyReason(c.reason, true)) return null;
   // Preserve the exact wire text. The DSH owner normalizes it for the
   // committed receipt and immutable operation fingerprint.
   return Object.freeze({ operationId: c.operationId, expectedVersion: c.expectedVersion, enabled: c.enabled,

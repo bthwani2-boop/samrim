@@ -6,6 +6,7 @@ import { type OperatorStoreRegistrationChange, prepareRegistrationPolicyRead, pr
 import { prepareRegistrationPolicyHistory } from "./operator-store-registration-policy-history.ts";
 import { isDateTime } from "./owner-datetime.ts";
 import { DshPublicError } from "./owner-error.ts";
+import { isPolicyReason } from "./policy-reason.ts";
 import { createBrowserDshAccess, privateOwnerRequest } from "./private-owner-request.ts";
 import { isStoreRelation, type StoreRelation } from "./store-relation.ts";
 import { isDshOperationId, isDshSafeVersionCursor, isPublicId, trimOwnerWhitespace } from "./wire-values.ts";
@@ -15,11 +16,6 @@ import { isDshOperationId, isDshSafeVersionCursor, isPublicId, trimOwnerWhitespa
 // Owner-normalized text follows Go strings.TrimSpace, not JavaScript trim.
 function integer(value: unknown, min: number, max = Number.MAX_SAFE_INTEGER): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= min && value <= max;
-}
-function reasonValid(value: unknown, controlsForbidden = false): value is string {
-  if (typeof value !== "string" || /\p{Cs}/u.test(value) || [...value].length > 300) return false;
-  const normalized = trimOwnerWhitespace(value);
-  return normalized.length > 0 && (!controlsForbidden || !/\p{Cc}/u.test(normalized));
 }
 function invalid(): never { throw new DshPublicError(400, "INVALID_OPERATIONAL_CHANGE"); }
 function invalidOwner(): never { throw new DshPublicError(502, "OWNER_RESPONSE_INVALID"); }
@@ -85,7 +81,7 @@ const operationalFields = ["cityId", "version", "maxPauseSeconds", "maxPreparati
 function operationalPolicy(value: Record<string, unknown>, city: string): CityStoreOperationalPolicy | undefined {
   if (!isPublicId(city) || !exactJsonKeys(value, operationalFields) || value.cityId !== city || !integer(value.version, 1) ||
     !integer(value.maxPauseSeconds, 0, 31536000) || !integer(value.maxPreparationMinutes, 0, 1440) ||
-    !isIdentityActorId(value.changedByActor) || !reasonValid(value.changeReason) || trimOwnerWhitespace(value.changeReason) !== value.changeReason ||
+    !isIdentityActorId(value.changedByActor) || !isPolicyReason(value.changeReason, false) || trimOwnerWhitespace(value.changeReason) !== value.changeReason ||
     !isDateTime(value.updatedAt)) return undefined;
   return { cityId: city, version: value.version, maxPauseSeconds: value.maxPauseSeconds, maxPreparationMinutes: value.maxPreparationMinutes,
     changedByActor: value.changedByActor, changeReason: value.changeReason as string, updatedAt: value.updatedAt };
@@ -108,7 +104,7 @@ function storeSubmission(value: unknown): Readonly<CityStoreOperationalPolicyCha
   if (!input) return null;
   const { operationId, expectedVersion, maxPauseSeconds, maxPreparationMinutes, reason } = input;
   if (!isDshOperationId(operationId) || !integer(expectedVersion, 0, Number.MAX_SAFE_INTEGER - 1) ||
-      !integer(maxPauseSeconds, 0, 31536000) || !integer(maxPreparationMinutes, 0, 1440) || !reasonValid(reason)) return null;
+      !integer(maxPauseSeconds, 0, 31536000) || !integer(maxPreparationMinutes, 0, 1440) || !isPolicyReason(reason, false)) return null;
   return Object.freeze({ operationId, expectedVersion, maxPauseSeconds, maxPreparationMinutes, reason });
 }
 export function prepareCityStoreOperationalPolicyChange(value: unknown): Readonly<CityStoreOperationalPolicyChange> {
@@ -293,7 +289,7 @@ function deliverySubmission(value: unknown): CityDeliveryPolicyChange | null {
   const { operationId, expectedVersion, radiusMetres, reason } = input;
   const distanceBands = captureBands(input.distanceBands);
   if (!isDshOperationId(operationId) || !integer(expectedVersion, 0, Number.MAX_SAFE_INTEGER - 1) ||
-    !integer(radiusMetres, 1, 2147483647) || !distanceBands || !reasonValid(reason)) return null;
+    !integer(radiusMetres, 1, 2147483647) || !distanceBands || !isPolicyReason(reason, false)) return null;
   return { operationId, expectedVersion, radiusMetres, distanceBands, reason };
 }
 export function isCityDeliveryPolicyChange(value: unknown): value is CityDeliveryPolicyChange {
@@ -381,7 +377,7 @@ function fulfillmentPolicy(input: unknown, city: string, relation: StoreRelation
   if (value.version === 0) return exactJsonKeys(value, ["cityId", "relation", "version", "allowedModes"]) && modes.length === 0 ?
     {cityId:city,relation,version:0,allowedModes:modes} : undefined;
   if (!exactJsonKeys(value, ["cityId", "relation", "version", "allowedModes", "changedByActor", "reason", "updatedAt"]) ||
-    !isIdentityActorId(value.changedByActor) || !reasonValid(value.reason, true) || trimOwnerWhitespace(value.reason) !== value.reason || !isDateTime(value.updatedAt)) return undefined;
+    !isIdentityActorId(value.changedByActor) || !isPolicyReason(value.reason, true) || trimOwnerWhitespace(value.reason) !== value.reason || !isDateTime(value.updatedAt)) return undefined;
   return {cityId:city,relation,version:value.version,allowedModes:modes,changedByActor:value.changedByActor,reason:value.reason as string,updatedAt:value.updatedAt};
 }
 export function isCityFulfillmentPolicy(input: unknown, city: string, relation: StoreRelation): input is CityFulfillmentPolicy {
@@ -393,7 +389,7 @@ function fulfillmentSubmission(value: unknown): CityFulfillmentPolicyChange | nu
   const { operationId, expectedVersion, reason } = input;
   const allowedModes = captureModes(input.allowedModes);
   if (!isDshOperationId(operationId) || !integer(expectedVersion, 0, Number.MAX_SAFE_INTEGER - 1) ||
-    !allowedModes || !reasonValid(reason, true)) return null;
+    !allowedModes || !isPolicyReason(reason, true)) return null;
   return { operationId, expectedVersion, allowedModes, reason };
 }
 export function prepareCityFulfillmentPolicyChange(value: unknown): CityFulfillmentPolicyChange {

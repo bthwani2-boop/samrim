@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
@@ -34,12 +33,12 @@ type CityPolicyWriter interface {
 }
 
 func validCityPolicyChange(change CityPolicyChange) bool {
+	_, reasonValid := policyReason(change.Reason, false)
 	return publicid.Valid(change.CityID) &&
 		publicid.ValidOperation(change.OperationID) && jsonwire.ValidExpectedCounter(change.ExpectedVersion) &&
 		change.MaxPauseSeconds >= 0 && change.MaxPauseSeconds <= 31536000 &&
 		change.MaxPreparationMinutes >= 0 && change.MaxPreparationMinutes <= 1440 &&
-		utf8.ValidString(change.Reason) && utf8.RuneCountInString(strings.TrimSpace(change.Reason)) >= 1 &&
-		utf8.RuneCountInString(change.Reason) <= 300
+		reasonValid
 }
 
 func policyCommandHash(actorID string, change CityPolicyChange) (string, error) {

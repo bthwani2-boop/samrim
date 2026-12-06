@@ -11,7 +11,6 @@ import (
 	"regexp"
 	"strings"
 	"time"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/browseraccess"
@@ -66,16 +65,11 @@ func ValidRegistrationTerms(version, text string) bool {
 		!strings.ContainsRune(text, 0)
 }
 
-func validRegistrationReason(reason string) bool {
-	return utf8.ValidString(reason) && strings.TrimSpace(reason) != "" &&
-		utf8.RuneCountInString(reason) <= 300 &&
-		!strings.ContainsFunc(strings.TrimSpace(reason), unicode.IsControl)
-}
-
 func validRegistrationRecord(version int64, enabled bool, termsVersion, actor, reason string, updated time.Time, historical bool) bool {
+	_, reasonValid := policyReason(reason, true)
 	if !ValidRegistrationRevision(version, enabled) || !ValidTermsVersion(termsVersion) ||
 		!identityaccess.ValidActorID(actor) || updated.IsZero() || updated.Year() < 1 ||
-		(reason == "" && historical) || (reason != "" && !validRegistrationReason(reason)) ||
+		(reason == "" && historical) || (reason != "" && !reasonValid) ||
 		(historical && strings.TrimSpace(reason) != reason) {
 		return false
 	}
@@ -96,10 +90,11 @@ func validRegistrationPolicyProjection(p StoreRegistrationPolicy, city, relation
 }
 
 func validStoreRegistrationPolicyChange(change StoreRegistrationPolicyChange) bool {
+	_, reasonValid := policyReason(change.Reason, true)
 	return publicid.Valid(change.CityID) && storeaccess.ValidRelation(change.Relation) &&
 		publicid.ValidOperation(change.OperationID) && jsonwire.ValidExpectedCounter(change.ExpectedVersion) &&
 		ValidRegistrationRevision(change.ExpectedVersion+1, change.Enabled) &&
-		ValidRegistrationTerms(change.TermsVersion, change.TermsText) && validRegistrationReason(change.Reason)
+		ValidRegistrationTerms(change.TermsVersion, change.TermsText) && reasonValid
 }
 
 func matchesRegistrationPolicyChange(policy StoreRegistrationPolicy, actor string, change StoreRegistrationPolicyChange) bool {

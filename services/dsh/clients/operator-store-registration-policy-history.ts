@@ -2,8 +2,9 @@ import { captureJsonArray, captureJsonRecord } from "@bthwani/http-json";
 import { isIdentityActorId, isIdentityCredential } from "@bthwani/identity";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { DshPublicError } from "./owner-error.ts";
+import { isPolicyReason } from "./policy-reason.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
-import { isRegistrationReason, isRegistrationRevision, isRegistrationTermsVersion, isRegistrationTimestamp } from "./registration-policy-evidence.ts";
+import { isRegistrationRevision, isRegistrationTermsVersion, isRegistrationTimestamp } from "./registration-policy-evidence.ts";
 import { isStoreRelation, type StoreRelation } from "./store-relation.ts";
 import { isDshInt64VersionCursor, isPublicId, trimOwnerWhitespace } from "./wire-values.ts";
 
@@ -36,7 +37,7 @@ function historyEntry(input: unknown): OperatorStoreRegistrationPolicyHistoryEnt
   const value = captureJsonRecord(input, entryKeys);
   if (!value || typeof value.enabled !== "boolean" || !isRegistrationRevision(value.version, value.enabled) ||
     !isRegistrationTermsVersion(value.termsVersion) || !isIdentityActorId(value.changedByActor) ||
-    !isRegistrationReason(value.changeReason) || trimOwnerWhitespace(value.changeReason) !== value.changeReason ||
+    !isPolicyReason(value.changeReason, true) || trimOwnerWhitespace(value.changeReason) !== value.changeReason ||
     !isRegistrationTimestamp(value.updatedAt)) return undefined;
   return {version:value.version,enabled:value.enabled,termsVersion:value.termsVersion,changedByActor:value.changedByActor,changeReason:value.changeReason,updatedAt:value.updatedAt};
 }
