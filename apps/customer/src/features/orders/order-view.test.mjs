@@ -422,3 +422,23 @@ test("noncanonical Identity expiry cannot retain private orders on revalidation"
   assert.deepEqual(h.state(), { kind: "unavailable" });
   assert.equal(h.view.visible(old), hiddenOrderView);
 });
+
+
+test("expired order evidence cannot reappear or authorize navigation and pagination after clock rollback", async t => {
+  let monotonic = 100;
+  t.mock.method(performance, "now", () => monotonic);
+  const h = harness(t);
+  h.queue.push(receipt([row(2)], id(2), actor, now + 500));
+  h.focus(true);
+  await settle();
+  const original = h.state();
+  monotonic += 1000;
+  t.mock.timers.setTime(now + 1000);
+  assert.equal(h.view.visible(original), hiddenOrderView);
+  t.mock.timers.setTime(now - 10000);
+  assert.equal(h.view.visible(original), hiddenOrderView);
+  assert.equal(h.view.canOpen(original, id(2), "store-a"), false);
+  h.view.more(original);
+  await settle();
+  assert.equal(h.calls.length, 1);
+});

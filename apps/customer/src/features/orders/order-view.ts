@@ -1,5 +1,5 @@
 import { type CustomerOrderDirectory, isOrderId, isPublicId, type OrderPreparation, orderDirectoryEntryPrecedes } from "@bthwani/dsh";
-import { identitySessionExpiryMilliseconds } from "@bthwani/identity";
+import { createIdentityExpiryClock, identitySessionExpiryMilliseconds } from "@bthwani/identity";
 
 export type OrderTarget = { kind: "list" } | { kind: "detail"; storeId: string; orderId: string };
 /** Route selectors are untrusted; DSH owns both identifier domains. */
@@ -21,12 +21,13 @@ type Readers = {
 };
 type Work = { kind: "read" | "verify"; controller: AbortController };
 
-const live = (at: number) => Number.isFinite(at) && at > Date.now();
 const cursor = (view: Ready) => view.content.kind === "list" ? view.content.page.nextCursor : undefined;
 
 // Only transient presentation belongs here. Owner reads verify Identity and
 // DSH scope independently; a periodic session check cannot grant a new read.
 export function createOrderView(readers: Readers, publish: (state: OrderView) => void) {
+  const expiryNow = createIdentityExpiryClock();
+  const live = (at: number) => Number.isFinite(at) && at > expiryNow();
   let state = hiddenOrderView;
   let stopped = false;
   let work: Work | undefined;
@@ -57,9 +58,9 @@ export function createOrderView(readers: Readers, publish: (state: OrderView) =>
     function expire() {
       if (generation !== mine || stopped) return;
       if (!live(next.expiresAt)) hide({ kind: "unavailable" });
-      else expiry = setTimeout(expire, Math.min(2147483647, next.expiresAt - Date.now()));
+      else expiry = setTimeout(expire, Math.min(2147483647, next.expiresAt - expiryNow()));
     }
-    expiry = setTimeout(expire, Math.min(2147483647, Math.max(0, next.expiresAt - Date.now())));
+    expiry = setTimeout(expire, Math.min(2147483647, Math.max(0, next.expiresAt - expiryNow())));
     update(next);
   }
   function start(kind: Work["kind"]): Work {
