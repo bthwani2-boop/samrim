@@ -58,7 +58,7 @@ func ownerOperationFrom(headers http.Header) (ownerGrantOperation, bool) {
 		roles, permission = []string{"operator"}, "hr"
 	case "listOperatorCatalogVerticals", "changeOperatorCatalogVertical", "listOperatorCatalogCategories", "changeOperatorCatalogCategory", "listOperatorSharedCatalogProducts", "createOperatorSharedCatalogDraft":
 		roles, permission = []string{"operator"}, "catalog"
-	case "listOperatorCaptainStandings", "getOperatorCaptainStanding", "changeCaptainStandingByAuthorizedOperator":
+	case "listOperatorCaptainStandings", "getOperatorCaptainStanding", "changeCaptainStandingByAuthorizedOperator", "listOperatorCaptainInterest", "markOperatorCaptainInterestContacted":
 		roles, permission = []string{"operator"}, "operations"
 	case "getStoreOperationalAvailability", "updateStoreOperationalAvailability":
 		roles, permission = []string{"merchant", "operator"}, "operations"

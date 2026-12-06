@@ -128,11 +128,11 @@ func (s *InterestService) Submit(ctx context.Context, candidate InterestSubmissi
 	}
 	return nil
 }
-func (s *InterestService) authorizeOperator(ctx context.Context, bearer string) (Actor, error) {
+func (s *InterestService) authorizeOperator(ctx context.Context, bearer, operation string) (Actor, error) {
 	if s == nil || s.repo == nil {
 		return Actor{}, ErrOwnerUnavailable
 	}
-	return authorizeActor(ctx, s.identity, bearer, "operator", "", "")
+	return authorizeActor(ctx, s.identity, bearer, "operator", "", operation)
 }
 
 func (filter InterestFilter) valid() bool {
@@ -149,15 +149,18 @@ func (filter InterestFilter) valid() bool {
 }
 
 func (s *InterestService) List(ctx context.Context, bearer string, filter InterestFilter) (InterestPage, error) {
+	return s.list(ctx, bearer, filter, "")
+}
+func (s *InterestService) list(ctx context.Context, bearer string, filter InterestFilter, operation string) (InterestPage, error) {
 	if !filter.valid() {
 		return InterestPage{}, ErrInvalidChange
 	}
-	actor, err := s.authorizeOperator(ctx, bearer)
+	actor, err := s.authorizeOperator(ctx, bearer, operation)
 	if err != nil {
 		return InterestPage{}, err
 	}
 	page, err := s.repo.List(ctx, filter)
-	if authorityErr := confirmAuthority(ctx, s.identity, bearer, actor, false, ""); authorityErr != nil {
+	if authorityErr := confirmAuthority(ctx, s.identity, bearer, actor, false, operation); authorityErr != nil {
 		return InterestPage{}, authorityErr
 	}
 	if err != nil {
@@ -178,15 +181,18 @@ func (s *InterestService) List(ctx context.Context, bearer string, filter Intere
 }
 
 func (s *InterestService) MarkContacted(ctx context.Context, bearer string, id int64) (Interest, error) {
+	return s.markContacted(ctx, bearer, id, "")
+}
+func (s *InterestService) markContacted(ctx context.Context, bearer string, id int64, operation string) (Interest, error) {
 	if !validInterestID(id) {
 		return Interest{}, ErrInvalidChange
 	}
-	actor, err := s.authorizeOperator(ctx, bearer)
+	actor, err := s.authorizeOperator(ctx, bearer, operation)
 	if err != nil {
 		return Interest{}, err
 	}
 	row, err := s.repo.MarkContacted(ctx, id, actor.ID)
-	if authorityErr := confirmAuthority(ctx, s.identity, bearer, actor, true, ""); authorityErr != nil {
+	if authorityErr := confirmAuthority(ctx, s.identity, bearer, actor, true, operation); authorityErr != nil {
 		return Interest{}, authorityErr
 	}
 	if err != nil {

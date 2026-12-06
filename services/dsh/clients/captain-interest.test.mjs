@@ -287,3 +287,43 @@ test("interest identity and cursor preserve the last exact JSON integer", async 
   await assert.rejects(markOperatorCaptainInterestContacted(origin, bearer, max + 1), { code: "INVALID_REQUEST" });
   assert.equal(network.mock.callCount(), 2);
 });
+
+test("browser interest review binds both private operations to the admitted operator family", async t => {
+  const identity = "http://identity.bthwani.localhost:3211", dsh = "http://dsh.bthwani.localhost:3212";
+  const actorId = "operator-a", familyId = "12345678-1234-4234-8234-123456789abc";
+  const session = {actorId, role:"operator",sessionExpiresAt:new Date(Date.now()+600000).toISOString()};
+  const old = Object.getOwnPropertyDescriptor(globalThis,"location");
+  Object.defineProperty(globalThis,"location",{configurable:true,value:{origin:"http://localhost:13000"}});
+  t.after(()=>old?Object.defineProperty(globalThis,"location",old):Reflect.deleteProperty(globalThis,"location"));
+  const {createBrowserCaptainInterest}=await import("./captain-interest.ts");
+  const sdk=createBrowserCaptainInterest(identity,dsh,{...session,familyId});
+  const grant=Buffer.alloc(68,7).toString("base64url"), signal=()=>AbortSignal.timeout(5000);
+  let family=familyId,mode="ok",calls=0,op="listOperatorCaptainInterest";
+  t.mock.method(globalThis,"fetch",async(url,init)=>{
+    if(url===identity+"/v1/browser/sessions/current")return reply({enabled:true,renewalRequired:false,session,familyId:family});
+    if(url===identity+"/v1/browser/sessions/owner-grant"){
+      assert.equal(init.headers["X-Session-Context"],"operator:"+actorId+":"+familyId);
+      assert.equal(init.headers["X-Bthwani-Owner-Operation"],op);
+      if(mode==="deny")return reply({error:"FORBIDDEN"},403);
+      return reply({grant,expiresAt:new Date(Date.now()+15000).toISOString()});
+    }
+    assert.equal(init.credentials,"omit");assert.equal(init.headers.Authorization,"Bearer "+grant);calls++;
+    if(op==="listOperatorCaptainInterest"){
+      assert.equal(url,dsh+"/v1/operators/captain-interest?limit=20&city=Sanaa");assert.equal(init.method,"GET");
+      assert.equal(init.body,undefined);
+      return reply({items:[record]});
+    }
+    assert.equal(url,dsh+"/v1/operators/captain-interest/13/contact");assert.equal(init.method,"PATCH");
+    assert.deepEqual(JSON.parse(init.body),{contacted:true});
+    if(mode==="replace")family="12345678-1234-4234-8234-123456789abd";
+    if(mode==="lost")throw Error("lost reply");
+    return reply({...record,contacted:true});
+  });
+  assert.deepEqual((await sdk.list(signal(),{city:"Sanaa"})).value,{items:[record]});
+  op="markOperatorCaptainInterestContacted";
+  assert.deepEqual((await sdk.contact(signal(),13)).value,{...record,contacted:true});
+  mode="deny";await assert.rejects(sdk.contact(signal(),13),{status:403});assert.equal(calls,2);
+  mode="lost";await assert.rejects(sdk.contact(signal(),13),{code:"OPERATION_RESULT_UNKNOWN"});
+  mode="replace";await assert.rejects(sdk.contact(signal(),13),{code:"OPERATION_RESULT_UNKNOWN"});
+  await assert.rejects(sdk.contact(signal(),13),{code:"SESSION_CONTEXT_CHANGED"});assert.equal(calls,4);
+});

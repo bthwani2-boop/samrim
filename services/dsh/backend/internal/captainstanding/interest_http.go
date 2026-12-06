@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/browseraccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 )
 
@@ -197,7 +198,20 @@ func (h *interestHTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 		reply(w, http.StatusAccepted, map[string]bool{"received": true})
 		return
 	}
+	if !browseraccess.NativeOrAdmitted(r) || len(r.Header.Values("Cookie")) != 0 {
+		errorReply(w, ErrForbidden)
+		return
+	}
 	bearer, ok := identityaccess.Bearer(r.Header)
+	operation := ""
+	if len(r.Header.Values("Origin")) != 0 {
+		bearer, ok = identityaccess.BrowserOwnerGrant(r.Header)
+		if isList {
+			operation = "listOperatorCaptainInterest"
+		} else {
+			operation = "markOperatorCaptainInterestContacted"
+		}
+	}
 	if !ok {
 		errorReply(w, ErrUnauthorized)
 		return
@@ -208,7 +222,7 @@ func (h *interestHTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 			errorReply(w, err)
 			return
 		}
-		page, err := h.service.List(ctx, bearer, filter)
+		page, err := h.service.list(ctx, bearer, filter, operation)
 		if err != nil {
 			errorReply(w, err)
 			return
@@ -228,7 +242,7 @@ func (h *interestHTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 		errorReply(w, ErrInvalidChange)
 		return
 	}
-	item, err := h.service.MarkContacted(ctx, bearer, id)
+	item, err := h.service.markContacted(ctx, bearer, id, operation)
 	if err != nil {
 		errorReply(w, err)
 		return

@@ -63,6 +63,8 @@ const browserOwnerOperations = {
   listOperatorSharedCatalogProducts: ["operator"],
   createOperatorSharedCatalogDraft: ["operator"],
   listOperatorCaptainStandings: ["operator"],
+  listOperatorCaptainInterest: ["operator"],
+  markOperatorCaptainInterestContacted: ["operator"],
   getOperatorCaptainStanding: ["operator"],
   changeCaptainStandingByAuthorizedOperator: ["operator"],
   listCurrentMerchantStores: ["merchant"],

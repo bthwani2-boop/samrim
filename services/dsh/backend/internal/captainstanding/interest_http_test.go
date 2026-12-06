@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/browseraccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/testfixture"
 )
 
@@ -245,5 +246,75 @@ func TestCaptainInterestExactIdentityDomain(t *testing.T) {
 	repo.entries = []Interest{{ID: max + 1}}
 	if got := interestCall(h, http.MethodGet, OperatorCaptainInterestPath, "", token); got.Code != 503 {
 		t.Errorf("unsafe owner identity published: %d", got.Code)
+	}
+}
+
+type interestBrowserIdentity struct {
+	operation                string
+	role                     string
+	calls, revokedAt, native int
+}
+
+func (i *interestBrowserIdentity) Resolve(context.Context, string) (Actor, error) {
+	i.native++
+	return Actor{}, ErrUnauthorized
+}
+func (i *interestBrowserIdentity) RequireOperations(context.Context, string, string) error {
+	i.native++
+	return ErrForbidden
+}
+func (i *interestBrowserIdentity) ResolveStandingGrant(_ context.Context, token, operation string) (Actor, error) {
+	i.calls++
+	if operation != i.operation || token != strings.Repeat("A", 91) {
+		return Actor{}, ErrUnauthorized
+	}
+	if i.calls == i.revokedAt {
+		return Actor{}, ErrForbidden
+	}
+	return Actor{ID: "operator-a", Role: i.role}, nil
+}
+func TestCaptainInterestBrowserReviewPrivacyAndMutationSettlement(t *testing.T) {
+	const origin = "http://localhost:13000"
+	const grant = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+	for _, tc := range []struct {
+		name, method, op, source, token, role string
+		revokedAt, status, calls              int
+		contacted                             bool
+	}{
+		{"read", "GET", "listOperatorCaptainInterest", origin, grant, "operator", 0, 200, 2, false},
+		{"contact", "PATCH", "markOperatorCaptainInterestContacted", origin, grant, "operator", 0, 200, 2, true},
+		{"wrong purpose", "PATCH", "listOperatorCaptainInterest", origin, grant, "operator", 0, 401, 1, false},
+		{"revoked", "GET", "listOperatorCaptainInterest", origin, grant, "operator", 1, 403, 1, false},
+		{"revoked after read", "GET", "listOperatorCaptainInterest", origin, grant, "operator", 2, 403, 2, false},
+		{"revoked after contact", "PATCH", "markOperatorCaptainInterestContacted", origin, grant, "operator", 2, 503, 2, true},
+		{"foreign role", "GET", "listOperatorCaptainInterest", origin, grant, "merchant", 0, 403, 1, false},
+		{"native credential", "GET", "listOperatorCaptainInterest", origin, testfixture.Bearer("operator-test-token"), "operator", 0, 403, 0, false},
+		{"foreign origin", "GET", "listOperatorCaptainInterest", "http://foreign.localhost:13000", grant, "operator", 0, 403, 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := &memoryInterestRepo{entries: []Interest{{ID: 42, InterestSubmission: InterestSubmission{Name: "Synthetic Candidate", Phone: "771234567"}}}}
+			id := &interestBrowserIdentity{operation: tc.op, role: tc.role, revokedAt: tc.revokedAt}
+			h := browseraccess.Private(NewInterestHTTPHandler(NewInterestService(id, repo)), map[string]bool{origin: true})
+			path, body := OperatorCaptainInterestPath, ""
+			if tc.method == "PATCH" {
+				path += "/42/contact"
+				body = `{"contacted":true}`
+			}
+			req := httptest.NewRequest(tc.method, path, strings.NewReader(body))
+			req.Header.Set("Origin", tc.source)
+			req.Header.Set("Authorization", "Bearer "+tc.token)
+			req.Header.Set("X-Bthwani-Owner-Operation", "getCurrentCaptainStanding")
+			if body != "" {
+				req.Header.Set("Content-Type", "application/json")
+			}
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, req)
+			if w.Code != tc.status || id.calls != tc.calls || id.native != 0 || repo.entries[0].Contacted != tc.contacted {
+				t.Fatalf("status=%d calls=%d native=%d contacted=%t body=%s", w.Code, id.calls, id.native, repo.entries[0].Contacted, w.Body)
+			}
+			if tc.status != 200 && strings.Contains(w.Body.String(), "771234567") {
+				t.Fatal("private candidate escaped")
+			}
+		})
 	}
 }

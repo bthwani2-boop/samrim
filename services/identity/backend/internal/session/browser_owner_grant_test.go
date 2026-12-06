@@ -74,6 +74,8 @@ func TestOwnerGrantSealing(t *testing.T) {
 		{"changeOperatorStoreRegistrationPolicy", []string{"operator"}},
 		{"listOperatorStoreRegistrationPolicyHistory", []string{"operator"}},
 		{"getCurrentCaptainStanding", []string{"captain"}},
+		{"listOperatorCaptainInterest", []string{"operator"}},
+		{"markOperatorCaptainInterestContacted", []string{"operator"}},
 		{"listOperatorCatalogVerticals", []string{"operator"}},
 		{"changeOperatorCatalogVertical", []string{"operator"}},
 		{"listOperatorCatalogCategories", []string{"operator"}},
@@ -273,6 +275,15 @@ func TestOperatorPolicyGrantPurpose(t *testing.T) {
 		grant := grantOperation(t, op)
 		if grant.permission != "platform_policies" || grant.destination != "dsh" || len(grant.roles) != 1 || grant.roles[0] != "operator" {
 			t.Fatalf("invalid policy grant %s: %+v", op, grant)
+		}
+	}
+}
+
+func TestOperatorCaptainInterestGrantPurpose(t *testing.T) {
+	for _, op := range []string{"listOperatorCaptainInterest", "markOperatorCaptainInterestContacted"} {
+		grant := grantOperation(t, op)
+		if grant.destination != "dsh" || grant.permission != "operations" || len(grant.roles) != 1 || grant.roles[0] != "operator" {
+			t.Fatal("invalid Captain interest scope", op)
 		}
 	}
 }

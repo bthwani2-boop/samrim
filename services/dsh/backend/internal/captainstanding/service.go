@@ -116,7 +116,7 @@ func authorizeActor(ctx context.Context, identity Identity, bearer, role, expect
 		allowed := operation == "getCurrentCaptainStanding" && role == "captain"
 		if role == "operator" {
 			switch operation {
-			case "listOperatorCaptainStandings", "getOperatorCaptainStanding", "changeCaptainStandingByAuthorizedOperator":
+			case "listOperatorCaptainStandings", "getOperatorCaptainStanding", "changeCaptainStandingByAuthorizedOperator", "listOperatorCaptainInterest", "markOperatorCaptainInterestContacted":
 				allowed = true
 			}
 		}

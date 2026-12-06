@@ -1,9 +1,10 @@
+import type { BrowserIdentitySession } from "@bthwani/identity";
 import {
   consumeOwnerResponse, DshPublicError, endpoint, fetchOwnerHeaders, isDateTime, onlyKeys,
   readBoundedOwnerJSON, utf8Within,
 } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
-import { privateOwnerRequest } from "./private-owner-request.ts";
+import { createBrowserDshAccess, privateOwnerRequest } from "./private-owner-request.ts";
 
 export const captainVehicleTypes = ["MOTORCYCLE", "ELECTRIC", "BICYCLE", "NONE"] as const;
 export const captainPhoneTypes = ["SMART", "BASIC", "NONE"] as const;
@@ -164,46 +165,71 @@ export function captainInterestFilterQuery(options: OperatorCaptainInterestFilte
   return query;
 }
 
-export async function listOperatorCaptainInterest(
-  baseUrl: string, bearer: string, options: OperatorCaptainInterestFilter & { signal?: AbortSignal } = {},
-): Promise<OperatorCaptainInterestPage> {
-  const { before, city, vehicle, contacted, signal } = options;
+
+function prepareInterestPage(options: OperatorCaptainInterestFilter) {
+  const { before, city, vehicle, contacted } = options;
   const limit = options.limit ?? 20;
   const query = captainInterestFilterQuery(options);
   if (!query) throw new DshPublicError(400, "INVALID_REQUEST");
-  const wire = query.toString();
+  const operation = "listOperatorCaptainInterest" as const;
+  return { operation, path: dshOperations[operation].path + "?" + query.toString(), limit: pageOverheadBytes + limit * rowBytes,
+    admit(document: unknown): OperatorCaptainInterestPage {
+      const invalid = () => new DshPublicError(502, "OWNER_RESPONSE_INVALID");
+      const page = object(document);
+      if (!page || !exactFields(page, ["items"], ["items", "nextCursor"]) ||
+          !Array.isArray(page.items) || page.items.length > limit) throw invalid();
+      let previous = before;
+      for (const item of page.items) {
+        if (!isOperatorCaptainInterest(item) ||
+            (previous !== undefined && item.id >= previous) ||
+            (city !== undefined && item.city !== city) ||
+            (vehicle !== undefined && item.vehicleType !== vehicle) ||
+            (contacted !== undefined && item.contacted !== contacted)) throw invalid();
+        previous = item.id;
+      }
+      if (page.nextCursor !== undefined &&
+          (page.items.length !== limit || page.nextCursor !== String(previous))) throw invalid();
+      return document as OperatorCaptainInterestPage;
+    } };
+}
 
-  const document = await privateOwnerRequest(baseUrl,
-    dshOperations.listOperatorCaptainInterest.path + "?" + wire,
-    bearer, "GET", undefined, signal, [200], pageOverheadBytes + limit * rowBytes);
-  const invalid = () => new DshPublicError(502, "OWNER_RESPONSE_INVALID");
-  const page = object(document);
-  if (!page || !exactFields(page, ["items"], ["items", "nextCursor"]) ||
-      !Array.isArray(page.items) || page.items.length > limit) throw invalid();
+function prepareInterestContact(id: number) {
+  if (!positiveId(id)) throw new DshPublicError(400, "INVALID_REQUEST");
+  const operation = "markOperatorCaptainInterestContacted" as const;
+  return { operation, path: dshOperations[operation].path.replace("{id}", String(id)), change: { contacted: true }, limit: rowBytes,
+    admit(document: unknown): OperatorCaptainInterest {
+      if (!isOperatorCaptainInterest(document) || document.id !== id || !document.contacted) {
+        throw new DshPublicError(502, "OPERATION_RESULT_UNKNOWN");
+      }
+      return document;
+    } };
+}
 
-  let previous = before;
-  for (const item of page.items) {
-    if (!isOperatorCaptainInterest(item) ||
-        (previous !== undefined && item.id >= previous) ||
-        (city !== undefined && item.city !== city) ||
-        (vehicle !== undefined && item.vehicleType !== vehicle) ||
-        (contacted !== undefined && item.contacted !== contacted)) throw invalid();
-    previous = item.id;
-  }
-  if (page.nextCursor !== undefined &&
-      (page.items.length !== limit || page.nextCursor !== String(previous))) throw invalid();
-  return document as OperatorCaptainInterestPage;
+export async function listOperatorCaptainInterest(
+  baseUrl: string, bearer: string, options: OperatorCaptainInterestFilter & { signal?: AbortSignal } = {},
+): Promise<OperatorCaptainInterestPage> {
+  const request = prepareInterestPage(options);
+  return request.admit(await privateOwnerRequest(baseUrl, request.path, bearer, "GET", undefined, options.signal, [200], request.limit));
 }
 
 export async function markOperatorCaptainInterestContacted(
   baseUrl: string, bearer: string, id: number, signal?: AbortSignal,
 ): Promise<OperatorCaptainInterest> {
-  if (!positiveId(id)) throw new DshPublicError(400, "INVALID_REQUEST");
-  const document = await privateOwnerRequest(baseUrl,
-    dshOperations.markOperatorCaptainInterestContacted.path.replace("{id}", String(id)),
-    bearer, "PATCH", { contacted: true }, signal, [200], rowBytes);
-  if (!isOperatorCaptainInterest(document) || document.id !== id || !document.contacted) {
-    throw new DshPublicError(502, "OPERATION_RESULT_UNKNOWN");
-  }
-  return document;
+  const request = prepareInterestContact(id);
+  return request.admit(await privateOwnerRequest(baseUrl, request.path, bearer, "PATCH", request.change, signal, [200], request.limit));
+}
+
+/** Candidate contact data remains private DSH data. No standing or account is created. */
+export function createBrowserCaptainInterest(identityOrigin: string, origin: string, session: BrowserIdentitySession) {
+  const execute = createBrowserDshAccess(identityOrigin, origin, session, "operator");
+  return {
+    list(signal: AbortSignal, options: OperatorCaptainInterestFilter = {}) {
+      const request = prepareInterestPage(options);
+      return execute(signal, request.operation, request.path, undefined, request.admit, request.limit);
+    },
+    contact(signal: AbortSignal, id: number) {
+      const request = prepareInterestContact(id);
+      return execute(signal, request.operation, request.path, request.change, request.admit, request.limit);
+    },
+  };
 }
