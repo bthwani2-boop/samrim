@@ -4,11 +4,11 @@ import {
   claimEmployeeRegistration,
   type EmployeeRegistrationDraft,
   type EmployeeRegistrationRecovery,
-  type EmployeeRegistrationRecoveryPort,
   normalizeEmployeeRegistrationDraft,
   openEmployeeRegistrationRecovery,
   settleEmployeeRegistration,
 } from "@bthwani/dsh";
+import { browserRecoveryStorage } from "@bthwani/mutation-recovery";
 import { type FormEvent, useLayoutEffect, useRef, useState } from "react";
 import styles from "./employees.module.css";
 import type { EmployeeRegistrationResult } from "./register-employee-action";
@@ -28,18 +28,6 @@ const recoveryUnavailable: EmployeeRegistrationResult = {
   status: "unknown",
   message: "تعذر استعادة هوية التسجيل. أعد فتح الصفحة قبل المتابعة.",
 };
-const recoveryPort: EmployeeRegistrationRecoveryPort = {
-  read: async key => window.localStorage.getItem(key),
-  write: async (key, value) => { window.localStorage.setItem(key, value); },
-  lock: (key, action) => {
-    if (!window.navigator.locks) return Promise.reject(new Error("Cross-tab recovery lock unavailable"));
-    return window.navigator.locks.request(key, action);
-  },
-  digest: async value => Array.from(new Uint8Array(await window.crypto.subtle.digest("SHA-256", new TextEncoder().encode(value))),
-    byte => byte.toString(16).padStart(2, "0")).join(""),
-  randomUUID: () => window.crypto.randomUUID(),
-};
-
 type RegistrationView = Readonly<{
   draft: EmployeeRegistrationDraft;
   recovery: EmployeeRegistrationRecovery | null;
@@ -78,7 +66,7 @@ export default function EmployeeRegistration({
       setView(next);
     }
 
-    void openEmployeeRegistrationRecovery(recoveryPort, "company", actorId).then(recovery => {
+    void openEmployeeRegistrationRecovery(browserRecoveryStorage, "company", actorId).then(recovery => {
       restore({ ...initialView, recovery });
     }).catch(() => {
       restore({ ...initialView, result: recoveryUnavailable });
@@ -113,7 +101,7 @@ export default function EmployeeRegistration({
     publish(session, { ...view, pending: true });
 
     try {
-      const claimed = await claimEmployeeRegistration(recoveryPort, view.recovery, view.draft, signal);
+      const claimed = await claimEmployeeRegistration(browserRecoveryStorage, view.recovery, view.draft, signal);
       if (signal.aborted) return;
       if (claimed.status !== "claimed") {
         publish(session, {
@@ -144,7 +132,7 @@ export default function EmployeeRegistration({
       // Never publish the result or navigate on behalf of a replacement session.
       let settled: EmployeeRegistrationRecovery;
       try {
-        settled = await settleEmployeeRegistration(recoveryPort, claimed.recovery, outcome.status, claimed.replay);
+        settled = await settleEmployeeRegistration(browserRecoveryStorage, claimed.recovery, outcome.status, claimed.replay);
       } catch {
         if (outcome.status === "confirmed") {
           publish(session, { ...session.view, draft: emptyDraft, pending: false, recovery: null, result: outcome });

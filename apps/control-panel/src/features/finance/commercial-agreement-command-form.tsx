@@ -1,5 +1,6 @@
 "use client";
 import type { BrowserIdentitySession } from "@bthwani/identity";
+import { browserRecoveryStorage } from "@bthwani/mutation-recovery";
 import { createBrowserFinanceAgreement, resolveAgreementRecovery, WltDecisionError, WltProposalError } from "@bthwani/wlt";
 import { Alert, Button } from "antd";
 import { type FormEvent, useEffect, useId, useRef, useState } from "react";
@@ -12,11 +13,6 @@ const modes = [
 const field: React.CSSProperties = { display: "grid", gap: 4 };
 const control: React.CSSProperties = { minHeight: 44, maxWidth: "100%" };
 
-async function digest(input: string) {
-  const value = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(input));
-  return Array.from(new Uint8Array(value), byte => byte.toString(16).padStart(2, "0")).join("");
-}
-
 export default function CommercialAgreementCommandForm({ session, ...scope }: AgreementCommandScope & { session: BrowserIdentitySession }) {
   const heading = useId();
   const [feeModel, setFeeModel] = useState("COMMISSION");
@@ -27,6 +23,7 @@ export default function CommercialAgreementCommandForm({ session, ...scope }: Ag
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (active.current || status === "readback") return;
+    if (session.actorId !== scope.actorId) { setStatus("rejected"); return; }
     const form = new FormData(event.currentTarget);
     const controller = new AbortController();
     active.current = controller;
@@ -36,25 +33,25 @@ export default function CommercialAgreementCommandForm({ session, ...scope }: Ag
       try { preview = prepareAgreementCommand(scope, form, "proposal-input"); }
       catch { setStatus("invalid"); return; }
       const subject = scope.kind === "decisions" ? scope.proposalOperationId : "";
-      const key = "bthwani.operator.agreement.v1." + await digest(JSON.stringify([scope.actorId, scope.storeId, scope.kind, scope.version, subject]));
-      const fingerprints = await Promise.all(agreementFingerprintInputs(preview).map(digest));
+      const key = "bthwani.operator.agreement.v1." + await browserRecoveryStorage.digest(JSON.stringify([scope.actorId, scope.storeId, scope.kind, scope.version, subject]));
+      const fingerprints = await Promise.all(agreementFingerprintInputs(preview).map(browserRecoveryStorage.digest));
       const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(18000)]);
-      const outcome = await navigator.locks.request(key, { signal }, async () => {
+      const outcome = await browserRecoveryStorage.lock(key, signal, async () => {
         signal.throwIfAborted();
-        const saved = localStorage.getItem(key);
-        const recovery = resolveAgreementRecovery(saved, fingerprints, () => crypto.randomUUID());
+        const saved = await browserRecoveryStorage.read(key);
+        const recovery = resolveAgreementRecovery(saved, fingerprints, browserRecoveryStorage.randomUUID);
         if (!recovery) return "uncertain";
         const { operationId, record } = recovery;
         signal.throwIfAborted();
-        if (record !== null) localStorage.setItem(key, record);
-        if (session.actorId !== scope.actorId) return "rejected";
+        if (record !== null) await browserRecoveryStorage.write(key, record);
+        signal.throwIfAborted();
         const owner = createBrowserFinanceAgreement(operatorOwnerOrigins.identity, operatorOwnerOrigins.wlt, session);
         const command = { ...preview, operationId };
         const admitted = () => !signal.aborted && active.current === controller;
         try {
           if ("decision" in command) await owner.decide(scope.storeId, command, signal, admitted);
           else await owner.propose(scope.storeId, command, signal, admitted);
-          return "readback" as const;
+          return admitted() ? "readback" as const : "uncertain" as const;
         } catch (error) {
           if ((error instanceof WltDecisionError || error instanceof WltProposalError) && error.outcome !== "UNCONFIRMED") return "rejected" as const;
           return "uncertain" as const;
