@@ -1,4 +1,5 @@
 import type { FavoriteStorePage, FavoriteStoreState, PublicStore } from "@bthwani/dsh";
+import { identitySessionExpiryMilliseconds } from "@bthwani/identity";
 
 type Detail = Readonly<{ kind: "detail"; actor: string; storeId: string; favorite: boolean; expiresAt: number }>;
 type Page = Readonly<{ kind: "list"; actor: string; items: readonly PublicStore[]; next?: string | undefined; expiresAt: number }>;
@@ -92,7 +93,9 @@ export function createFavoriteStoresView(readers: Readers, publish: (state: Favo
     admit(entry, signal, receipt.expiresAt);
     const verified = await readers.verify(signal, receipt.value.actorId);
     admit(entry, signal, receipt.expiresAt);
-    const expiresAt = Math.min(receipt.expiresAt, Date.parse(verified.sessionExpiresAt));
+    const verifiedExpiry = identitySessionExpiryMilliseconds(verified.sessionExpiresAt);
+    if (verifiedExpiry === null) throw new Error("FAVORITE_SCOPE_INVALID");
+    const expiresAt = Math.min(receipt.expiresAt, verifiedExpiry);
     if (verified.actorId !== receipt.value.actorId || !live(expiresAt)) throw new Error("FAVORITE_SCOPE_INVALID");
     return { kind: "list", actor: receipt.value.actorId, items, next: receipt.value.nextCursor, expiresAt };
   }
@@ -107,8 +110,8 @@ export function createFavoriteStoresView(readers: Readers, publish: (state: Favo
       const verified = await readers.verify(entry.controller.signal, view.actor);
       admit(entry, entry.controller.signal);
       const latest = state.view;
-      const expiresAt = Date.parse(verified.sessionExpiresAt);
-      if (!latest || latest.actor !== verified.actorId || !live(expiresAt)) {
+      const expiresAt = identitySessionExpiryMilliseconds(verified.sessionExpiresAt);
+      if (!latest || latest.actor !== verified.actorId || expiresAt === null || !live(expiresAt)) {
         throw new Error("FAVORITE_SCOPE_INVALID");
       }
       // A periodic read can shorten, never extend, already admitted proof.

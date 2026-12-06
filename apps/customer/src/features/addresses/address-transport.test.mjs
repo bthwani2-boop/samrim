@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { runAddressOperation } from "./address-session.ts";
+import { createNativeAddressTransport, runAddressOperation } from "./address-session.ts";
 import { readVerifiedAddress, readVerifiedAddresses, readVerifiedDeliveryServiceability, verifyAddressSession, writeVerifiedAddress } from "./address-transport.web.ts";
 
 const actor = "fixture-customer";
@@ -109,4 +109,18 @@ test("address lifetime refuses late dispatch and late receipt before timer callb
     now += 15000;
     return { actorId: actor, address, replay: false };
   }), { code: "OPERATION_RESULT_UNKNOWN" });
+});
+
+test("Identity's noncanonical expiry never admits a native address read or write", async () => {
+  let calls = 0;
+  const transport = createNativeAddressTransport({
+    platform: "android", isDevice: true, development: true,
+    identityOrigin: "http://127.0.0.1:3211", dshOrigin: "http://127.0.0.1:3212",
+    readAdmission: async () => ({ enabled: true, session: { ...session(), sessionExpiresAt: "2099-01-01" } }),
+    withRead: async () => { calls++; throw new Error("must not reach owner"); },
+  });
+  await assert.rejects(transport.verifyAddressSession(signal(), actor, undefined), { code: "UNAUTHORIZED" });
+  await assert.rejects(transport.readVerifiedAddresses(signal(), actor), { code: "UNAUTHORIZED" });
+  await assert.rejects(transport.writeVerifiedAddress(actor, id, change, signal()), { code: "UNAUTHORIZED" });
+  assert.equal(calls, 0);
 });

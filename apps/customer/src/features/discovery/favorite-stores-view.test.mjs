@@ -426,3 +426,20 @@ test("a late public detail result and its failed identity check cannot revive hi
   await settle();
   assert.equal(h.state().view.items[0].name, "store-a");
 });
+
+test("noncanonical Identity expiry cannot admit favorite list or renew private display", async t => {
+  const malformed = { actorId: actor, sessionExpiresAt: "2026-12-02" };
+  const initial = harness(t, undefined, { verify: async () => malformed });
+  initial.visible(true);
+  await settle();
+  assert.equal(initial.state().view, null);
+  initial.owner.stop();
+  t.mock.timers.reset();
+  const current = harness(t, "store-a", { verify: async () => malformed });
+  current.visible(true);
+  await settle();
+  assert.ok(current.state().view);
+  current.tick(15000);
+  await settle();
+  assert.equal(current.state().view, null);
+});

@@ -1,5 +1,6 @@
 import { bindRouteForeground } from "@bthwani/device-readiness/route-foreground";
 import { type CustomerCartDirectory, type CustomerCheckoutIntentReceipt, DshPublicError } from "@bthwani/dsh";
+import { identitySessionExpiryMilliseconds } from "@bthwani/identity";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { Link, useFocusEffect } from "expo-router";
 import { useCallback, useRef, useState } from "react";
@@ -163,9 +164,9 @@ export default function MultiStoreCheckoutScreen() {
         }
         void verifyCartDirectorySession(signal, result.value.actorId, result.familyId).then(session => {
           if (!canPublish()) return;
-          const until = Date.parse(session.sessionExpiresAt);
+          const until = identitySessionExpiryMilliseconds(session.sessionExpiresAt);
           if (session.actorId !== result.value.actorId || session.role !== "customer" ||
-              !Number.isFinite(until) || until <= Date.now()) {
+              until === null || until <= Date.now()) {
             expired();
             return;
           }

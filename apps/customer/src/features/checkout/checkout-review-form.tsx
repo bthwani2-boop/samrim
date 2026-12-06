@@ -9,6 +9,7 @@ import {
   DshPublicError,
   validCustomerCheckoutReviewInput,
 } from "@bthwani/dsh";
+import { identitySessionExpiryMilliseconds } from "@bthwani/identity";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { Link, useFocusEffect } from "expo-router";
 import { useCallback, useRef, useState } from "react";
@@ -111,7 +112,8 @@ export default function CheckoutReviewForm({ actorId, storeId, cartVersion, fami
           const session = await verifyAddressSession(controller.signal, actorId, familyId);
           if (controller.signal.aborted || !entry.isCurrent()) return;
           if (session.familyId !== familyId) { discard(); return; }
-          if (!entry.admitExpiry(Date.parse(session.sessionExpiresAt))) {
+          const expiresAt = identitySessionExpiryMilliseconds(session.sessionExpiresAt);
+          if (expiresAt === null || !entry.admitExpiry(expiresAt)) {
             conceal();
             return;
           }

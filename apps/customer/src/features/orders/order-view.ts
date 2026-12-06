@@ -1,4 +1,5 @@
 import { type CustomerOrderDirectory, isOrderId, isPublicId, type OrderPreparation, orderDirectoryEntryPrecedes } from "@bthwani/dsh";
+import { identitySessionExpiryMilliseconds } from "@bthwani/identity";
 
 export type OrderTarget = { kind: "list" } | { kind: "detail"; storeId: string; orderId: string };
 /** Route selectors are untrusted; DSH owns both identifier domains. */
@@ -113,7 +114,9 @@ export function createOrderView(readers: Readers, publish: (state: OrderView) =>
     try {
       const verified = await readers.verify(operation.controller.signal, previous.actorId, previous.familyId);
       if (!current(operation)) return;
-      const expiresAt = Math.min(previous.expiresAt, Date.parse(verified.sessionExpiresAt));
+      const verifiedExpiry = identitySessionExpiryMilliseconds(verified.sessionExpiresAt);
+      if (verifiedExpiry === null) throw new Error("ORDER_SCOPE_INVALID");
+      const expiresAt = Math.min(previous.expiresAt, verifiedExpiry);
       if (verified.actorId !== previous.actorId || verified.familyId !== previous.familyId || !live(expiresAt)) throw new Error("ORDER_SCOPE_INVALID");
       // During verification, busy means exactly one continuation was requested.
       // No request escapes a failed check, expiry, refresh or retired scope.

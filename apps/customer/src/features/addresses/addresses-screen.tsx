@@ -1,5 +1,6 @@
 import { bindRouteForeground } from "@bthwani/device-readiness/route-foreground";
 import { type CustomerAddress, type CustomerAddressChange, DshPublicError, isCustomerAddressId, normalizeCustomerAddressChange } from "@bthwani/dsh";
+import { identitySessionExpiryMilliseconds } from "@bthwani/identity";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { randomUUID } from "expo-crypto";
 import { Link, useFocusEffect, useLocalSearchParams } from "expo-router";
@@ -22,7 +23,9 @@ const recoverAddress = createAddressRecovery(mutationRecoveryStorage, {
     } catch (error) {
       if (!(error instanceof DshPublicError) || error.status !== 404 || error.code !== "ADDRESS_NOT_FOUND") throw error;
       const session = await verifyAddressSession(signal, actor, familyId);
-      return { kind: "missing", expiresAt: Date.parse(session.sessionExpiresAt) };
+      const expiresAt = identitySessionExpiryMilliseconds(session.sessionExpiresAt);
+      if (expiresAt === null) throw new DshPublicError(503,"OWNER_UNAVAILABLE");
+      return { kind: "missing", expiresAt };
     }
   },
   write: writeVerifiedAddress,
@@ -69,8 +72,9 @@ export default function AddressesScreen() {
     clearTimeout(expires.current);deadline.current=0;setView(null);setDraft(null);setPending(null);setRecoveryBlocked(false);setMap(false);setBusy(false);
   },[]);
   const reload=useCallback(()=>{clear();setRetry(v=>v+1);},[clear]);
-  const admitExpiry=useCallback((controller:AbortController,expiresAt:number)=>{
+  const admitExpiry=useCallback((controller:AbortController,expiresAt:number|null)=>{
     controller.signal.throwIfAborted();
+    if(expiresAt===null)throw new DshPublicError(503,"OWNER_UNAVAILABLE");
     const limit=deadline.current===0?expiresAt:Math.min(deadline.current,expiresAt);
     if(scope.current!==controller||!Number.isFinite(limit)||limit<=Date.now()){
       throw new DshPublicError(503,"OWNER_UNAVAILABLE");
@@ -106,7 +110,7 @@ export default function AddressesScreen() {
         }catch(error){
           if(!(error instanceof DshPublicError)||error.status!==404)throw error;
           const session=await verifyAddressSession(controller.signal,actor,familyId);
-          admitExpiry(controller,Date.parse(session.sessionExpiresAt));
+          admitExpiry(controller,identitySessionExpiryMilliseconds(session.sessionExpiresAt));
           return undefined;
         }
       };
@@ -147,7 +151,7 @@ export default function AddressesScreen() {
         // Recovery may have observed a revoked or switched session. Keep the
         // independent read surface only after renewed Identity verification.
         const session=await verifyAddressSession(controller.signal,actor,familyId);
-        admitExpiry(controller,Date.parse(session.sessionExpiresAt));
+        admitExpiry(controller,identitySessionExpiryMilliseconds(session.sessionExpiresAt));
         setRecoveryBlocked(true);
         setMessage("تعذّر التحقق من استرداد الحفظ السابق. لا يمكن إرسال عملية جديدة قبل التحقق.");
       }
@@ -173,7 +177,7 @@ export default function AddressesScreen() {
     const timer=setInterval(()=>{
       if(checking||active.current||controller.signal.aborted)return;
       checking=true;
-      void verifyAddressSession(controller.signal,view.actor,view.familyId).then(session=>{admitExpiry(controller,Date.parse(session.sessionExpiresAt));}).catch(error=>{
+      void verifyAddressSession(controller.signal,view.actor,view.familyId).then(session=>{admitExpiry(controller,identitySessionExpiryMilliseconds(session.sessionExpiresAt));}).catch(error=>{
         if(!controller.signal.aborted){discardOnDenial(error);clear();setMessage("تعذّر التحقق من الجلسة. أعد التحقق من الحساب.");}
       }).finally(()=>{checking=false;});
     },15000);

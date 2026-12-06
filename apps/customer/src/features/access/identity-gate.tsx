@@ -1,5 +1,5 @@
 import { bindRouteForeground } from "@bthwani/device-readiness/route-foreground";
-import { IdentityClientError, normalizeYemeniMobile, type VerifiedIdentitySession } from "@bthwani/identity";
+import { IdentityClientError, identitySessionExpiryMilliseconds, normalizeYemeniMobile, type VerifiedIdentitySession } from "@bthwani/identity";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { Link, useFocusEffect, useLocalSearchParams } from "expo-router";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -102,7 +102,8 @@ export default function CustomerIdentityGate() {
       try {
         const state = await readCustomerAdmission(signal);
         if (signal.aborted || !foreground.current()) return;
-        if (state.session && !(Date.parse(state.session.sessionExpiresAt) > Date.now())) {
+        const expiry = identitySessionExpiryMilliseconds(state.session?.sessionExpiresAt);
+        if (state.session && (expiry === null || expiry <= Date.now())) {
           conceal();
           throw new IdentityClientError(0, "OWNER_RESPONSE_STALE");
         }
@@ -144,7 +145,7 @@ export default function CustomerIdentityGate() {
       // A pending owner response must not extend an expired grant.
       invalidate();
       refresh();
-    }, Math.max(0, Date.parse(session.sessionExpiresAt) - Date.now())) : undefined;
+    }, Math.max(0, Math.min(2147483647, (identitySessionExpiryMilliseconds(session.sessionExpiresAt) ?? 0) - Date.now()))) : undefined;
     const revalidate = setInterval(() => {
       if (foreground.current()) refresh(true);
     }, 30_000);
@@ -165,7 +166,8 @@ export default function CustomerIdentityGate() {
   const verify = () => void run(async signal => {
     const next = await verifyCustomerCode(ticket, code.trim(), signal);
     if (signal.aborted || !foreground.current()) return;
-    if (next.role !== "customer" || !(Date.parse(next.sessionExpiresAt) > Date.now())) {
+    const expiry = identitySessionExpiryMilliseconds(next.sessionExpiresAt);
+    if (next.role !== "customer" || expiry === null || expiry <= Date.now()) {
       throw new IdentityClientError(502, "OPERATION_RESULT_UNKNOWN");
     }
     setSession(next);

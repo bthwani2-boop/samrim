@@ -1,5 +1,6 @@
 import { bindRouteForeground } from "@bthwani/device-readiness/route-foreground";
 import type { CustomerAddress, DeliveryServiceability } from "@bthwani/dsh";
+import { identitySessionExpiryMilliseconds } from "@bthwani/identity";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { Link, useFocusEffect } from "expo-router";
 import { useCallback, useRef, useState } from "react";
@@ -32,7 +33,8 @@ export default function DeliveryAddressReview({ actorId, storeId, familyId, onSe
     setPage(null);setSelection(null);setResult(null);setBusy(false);setError(false);
     onSelectionChange?.(null);
   },[onSelectionChange]);
-  const acceptExpiry=useCallback((deadline:number)=>{
+  const acceptExpiry=useCallback((deadline:number|null)=>{
+    if(deadline===null){clear();setError(true);return false;}
     const limit=Math.min(expiresAt.current??deadline,deadline);
     if(!Number.isFinite(limit)||limit<=Date.now()){clear();setError(true);return false;}
     expiresAt.current=limit;
@@ -54,7 +56,7 @@ export default function DeliveryAddressReview({ actorId, storeId, familyId, onSe
     const timer=setInterval(()=>{
       if(controller.signal.aborted)return;
       void verifyAddressSession(controller.signal,actorId,familyId).then(session=>{
-        if(!controller.signal.aborted){if(session.familyId!==familyId){clear();setError(true);return;}acceptExpiry(Date.parse(session.sessionExpiresAt));}
+        if(!controller.signal.aborted){if(session.familyId!==familyId){clear();setError(true);return;}acceptExpiry(identitySessionExpiryMilliseconds(session.sessionExpiresAt));}
       }).catch(()=>{
         if(!controller.signal.aborted){clear();setError(true);}
       });

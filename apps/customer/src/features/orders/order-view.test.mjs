@@ -410,3 +410,15 @@ test("Order detail routing admits only exact DSH identifiers before mounting pri
     assert.equal(readOrderDetailTarget(orderId, invalid), null);
   }
 });
+
+test("noncanonical Identity expiry cannot retain private orders on revalidation", async t => {
+  const h = harness(t, { verify: async () => ({ actorId: actor, sessionExpiresAt: "2026-12-04" }) });
+  h.focus(true);
+  await settle();
+  const old = h.state();
+  assert.equal(old.kind, "ready");
+  h.tick(15000);
+  await settle();
+  assert.deepEqual(h.state(), { kind: "unavailable" });
+  assert.equal(h.view.visible(old), hiddenOrderView);
+});
