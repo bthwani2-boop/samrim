@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { workspaceRegistry } from "../../apps/control-panel/src/features/navigation/workspace-registry.ts";
-import { assertOperatorPolicy, freePort, operatorInvocation, withOperatorHost } from "../../tools/dev/verify-operator-http.mjs";
+import { assertOperatorPolicy, availableLoopbackPort, operatorInvocation, withOperatorHost } from "../../tools/dev/verify-operator-http.mjs";
 import { navigate, operatorOrigin, principal, withOperatorBrowser } from "./operator-browser-fixture.mjs";
 
 const routes = [...new Set([
@@ -123,7 +123,7 @@ test("Guest Operator documents expose no privileged navigation or owner projecti
 
 test("Production Operator documents retain the private SSR policy and no retired relay", { timeout: 120000 }, async () => {
   const {app,nextCli,mode,env}=operatorInvocation([]);
-  const port=await freePort(), origin="http://127.0.0.1:"+port;
+  const port=await availableLoopbackPort(0), origin="http://127.0.0.1:"+port;
   await withOperatorHost(process.execPath,[nextCli,mode,"-H","127.0.0.1","-p",String(port)],{cwd:app,env},origin,async()=>{
     const nonces=new Set();
     for(const route of ["/",...routes]){

@@ -13,7 +13,7 @@ import { assertHtmlDocument, assertNoSsrEnvironmentFiles, attr, bodyText, child,
 
 // The OS owns endpoint admission. The probe never accepts or sends an HTTP request
 // to an existing listener, and closes only its own disposable socket.
-async function availableLoopbackPort(port) {
+export async function availableLoopbackPort(port) {
   const socket = createServer(connection => connection.destroy());
   await new Promise((resolve, reject) => {
     socket.once("error", reject);
@@ -27,8 +27,6 @@ async function availableLoopbackPort(port) {
     await new Promise((resolve, reject) => socket.close(error => error ? reject(error) : resolve()));
   }
 }
-
-export async function freePort() { return availableLoopbackPort(0); }
 
 function operatorHostPort(base, readinessPath) {
   const url = new URL(base);
@@ -242,7 +240,7 @@ export async function withOperatorHost(executable, args, { cwd, env, readinessPa
 
 async function main(args) {
   const { development, app, nextCli, mode, env } = operatorInvocation(args);
-  const port = await freePort();
+  const port = await availableLoopbackPort(0);
   const base = "http://127.0.0.1:" + port;
   const receipt = await withOperatorHost(process.execPath, [nextCli, mode, "-H", "127.0.0.1", "-p", String(port)],
     { cwd: app, env }, base, async () => {

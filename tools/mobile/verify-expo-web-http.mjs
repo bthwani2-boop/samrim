@@ -94,7 +94,7 @@ export function documentAssets(html, origin, route = "/") {
 export async function assertAssetResponse(response, expected, asset) {
   assert.equal(response.status, 200, asset.url + ": asset HTTP status");
   const mime = mimeEssence(response);
-  assert.ok(asset.type === "script" ? javascriptMimes.has(mime) : mime === "text/css", asset.url + ": asset MIME type");
+  assert.ok(asset.type === "script" ? javascriptMimes.includes(mime) : mime === "text/css", asset.url + ": asset MIME type");
   assert.ok(expected.length > 0, asset.url + ": empty exported asset");
   assert.ok(Buffer.from(await response.arrayBuffer()).equals(expected), asset.url + ": served bytes differ from export");
 }

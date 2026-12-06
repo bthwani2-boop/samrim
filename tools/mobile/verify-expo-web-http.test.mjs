@@ -10,7 +10,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import React from "react";
 import { renderToPipeableStream } from "react-dom/server";
-import { assertHtmlDocument, assertIsolatedSsrEnvironment, assertNoSsrEnvironmentFiles, elements, htmlElement, isExecutableScriptEntry, isolatedSsrEnvironment, mimeEssence, parseDocument, requestSsr } from "../dev/ssr-document.mjs";
+import { assertHtmlDocument, assertIsolatedSsrEnvironment, assertNoSsrEnvironmentFiles, elements, htmlElement, isExecutableScriptEntry, isolatedSsrEnvironment, javascriptMimes, mimeEssence, parseDocument, requestSsr } from "../dev/ssr-document.mjs";
 import { assertAssetResponse, assertSpaDocument, documentAssets, spaApplication, verifySpaExport, withLoopback } from "./verify-expo-web-http.mjs";
 
 const page = { route: "merchant/", title: "بثواني — التاجر", body: "تسجيل الدخول أو الانضمام" };
@@ -848,4 +848,24 @@ test("shared SSR transport settles every response transition and closes rejected
   const deadline = Date.now() + 1000;
   while (sockets.size && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 10));
   assert.equal(sockets.size, 0, "all response and rejected transport sockets must close");
+});
+
+test("the shared JavaScript MIME vocabulary cannot be extended or weakened by a consumer", async () => {
+  const invalid = "application/x-synthetic-unadmitted";
+  const original = [...javascriptMimes];
+  assert.ok(Object.isFrozen(javascriptMimes));
+  assert.throws(() => javascriptMimes.push(invalid), TypeError);
+  assert.throws(() => { javascriptMimes[0] = invalid; }, TypeError);
+  assert.throws(() => { delete javascriptMimes[0]; }, TypeError);
+  assert.deepEqual(javascriptMimes, original);
+  const bytes = Buffer.from("fixture");
+  const asset = { url: script, type: "script" };
+  await assert.rejects(assertAssetResponse(new Response(bytes, { headers: { "content-type": invalid } }), bytes, asset), /asset MIME type/);
+  const tag = [...elements(parseDocument('<script type="' + invalid + '" src="' + script + '"></script>'))].find(node => htmlElement(node, "script"));
+  assert.equal(isExecutableScriptEntry(tag), false);
+  for (const type of original) {
+    const node = [...elements(parseDocument('<script type="' + type.toUpperCase() + '" src="' + script + '"></script>'))].find(item => htmlElement(item, "script"));
+    assert.equal(isExecutableScriptEntry(node), true);
+    await assertAssetResponse(new Response(bytes, { headers: { "content-type": type } }), bytes, asset);
+  }
 });
