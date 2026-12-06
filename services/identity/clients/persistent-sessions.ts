@@ -1,7 +1,7 @@
 import { captureJsonRecord } from "@bthwani/http-json";
 import { identityOperations } from "./generated/identity-operations.ts";
 import type { IdentityRole, IssuedRoleSession, VerifiedIdentitySession } from "./identity-evidence.ts";
-import { identitySessionClock, isIdentityActorId, isIdentityCredential, issuedSessionFrom, sessionExpiryMilliseconds, sessionFrom, validSessionExpiry } from "./identity-evidence.ts";
+import { constrainIdentitySessionLifetime, createIdentityExpiryClock, identitySessionClock, isIdentityActorId, isIdentityCredential, issuedSessionFrom, sessionExpiryMilliseconds, validSessionExpiry } from "./identity-evidence.ts";
 import { IdentityClientError } from "./owner-response.ts";
 import { isIdentitySessionDenied, readVerifiedIdentitySession } from "./sessions.ts";
 import { ownerRequest } from "./transport.ts";
@@ -28,18 +28,21 @@ function receipt(value: unknown, keys: readonly string[]): Record<string, unknow
   return result;
 }
 
-function grantFrom(value: unknown): PersistentIdentityGrant {
+function grantFrom(value: unknown, admittedNow: () => number): PersistentIdentityGrant {
   const grant = receipt(value, ["refreshToken", "refreshExpiresAt"]);
   if (!isIdentityCredential(grant.refreshToken) ||
-      !validSessionExpiry(grant.refreshExpiresAt)) throw unknownResult();
-  return Object.freeze({ refreshToken: grant.refreshToken, refreshExpiresAt: grant.refreshExpiresAt });
+      !validSessionExpiry(grant.refreshExpiresAt, admittedNow())) throw unknownResult();
+  const admitted = Object.freeze({ refreshToken: grant.refreshToken, refreshExpiresAt: grant.refreshExpiresAt });
+  identitySessionClock(admitted, admittedNow);
+  return admitted;
 }
 
 export async function establishPersistentIdentitySession(
   baseUrl: string, accessToken: string, signal?: AbortSignal,
 ): Promise<PersistentIdentityGrant> {
+  const now = createIdentityExpiryClock();
   return grantFrom(await ownerRequest(baseUrl, identityOperations.establishPersistentIdentitySession.path,
-    accessToken, "POST", 201, signal));
+    accessToken, "POST", 201, signal), now);
 }
 
 export const isIdentityFamilyId = (value: unknown): value is string =>
@@ -82,12 +85,15 @@ export function encodeFamilyContext(expected?: FamilyContext): string | undefine
 export async function rotatePersistentIdentitySession(
   baseUrl: string, refreshToken: string, signal?: AbortSignal, expected?: FamilyContext,
 ): Promise<RotatedIdentitySession> {
+  const now = createIdentityExpiryClock();
   const value = receipt(await ownerRequest(baseUrl, identityOperations.rotatePersistentIdentitySession.path,
     refreshToken, "POST", 200, signal, undefined, false, encodeFamilyContext(expected)), ["accessToken", "sessionExpiresAt", "refreshToken", "refreshExpiresAt"]);
-  return Object.freeze({
-    ...issuedSessionFrom({ accessToken: value.accessToken, sessionExpiresAt: value.sessionExpiresAt }),
-    ...grantFrom({ refreshToken: value.refreshToken, refreshExpiresAt: value.refreshExpiresAt }),
+  const admitted = Object.freeze({
+    ...issuedSessionFrom({ accessToken: value.accessToken, sessionExpiresAt: value.sessionExpiresAt }, now),
+    ...grantFrom({ refreshToken: value.refreshToken, refreshExpiresAt: value.refreshExpiresAt }, now),
   });
+  identitySessionClock(admitted, now);
+  return admitted;
 }
 
 async function revokeFamily(
@@ -112,15 +118,7 @@ function publishRead(session: VerifiedIdentitySession, bearer: string, signal: A
   return { session, bearer };
 }
 
-function handoffSession(session: VerifiedIdentitySession, issuedExpiry?: string): VerifiedIdentitySession {
-  const now = identitySessionClock(session);
-  const verified = sessionExpiryMilliseconds(session.sessionExpiresAt);
-  if (verified === null || verified <= now()) throw staleView();
-  if (issuedExpiry === undefined) return session;
-  const issued = sessionExpiryMilliseconds(issuedExpiry);
-  if (issued === null || issued <= now()) throw unknownResult();
-  return issued < verified ? sessionFrom({ ...session, sessionExpiresAt: issuedExpiry }, now) : session;
-}
+
 
 // The owner receipt, verified principal and secure-storage acknowledgement
 // are separate boundaries. Only an unacknowledged handoff is eligible for
@@ -128,13 +126,14 @@ function handoffSession(session: VerifiedIdentitySession, issuedExpiry?: string)
 async function acknowledgeGrant(
   origin: string, received: PersistedIdentityCredentials, grant: PersistentIdentityGrant,
   previous: string, rotated: boolean, verify: () => Promise<VerifiedIdentitySession>,
-  commit: CredentialHandoff, issuedExpiry?: string, view?: AbortSignal,
+  commit: CredentialHandoff, issued?: IssuedRoleSession, view?: AbortSignal,
 ): Promise<VerifiedIdentitySession> {
   try {
     const session = await verify();
     if (view?.aborted) throw staleView();
-    if (!validSessionExpiry(grant.refreshExpiresAt)) throw unknownResult();
-    const admitted = handoffSession(session, issuedExpiry);
+    if (!validSessionExpiry(grant.refreshExpiresAt, identitySessionClock(grant)())) throw unknownResult();
+    if (!validSessionExpiry(session.sessionExpiresAt, identitySessionClock(session)())) throw staleView();
+    const admitted = issued ? constrainIdentitySessionLifetime(session, issued, "OPERATION_RESULT_UNKNOWN") : session;
     if (!await commit(received, previous, rotated)) throw staleView();
     return admitted;
   } catch (error) {
@@ -176,7 +175,7 @@ async function rotateVerified(
       throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
     }
     return verified;
-  }, commit, received.sessionExpiresAt);
+  }, commit, received);
   return publishRead(session, received.accessToken, signal);
 }
 

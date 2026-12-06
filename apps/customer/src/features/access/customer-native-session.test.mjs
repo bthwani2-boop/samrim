@@ -677,3 +677,23 @@ test("native renewal cancellation during durable quarantine prevents owner rotat
   assert.equal(local.values.get(refreshKey), refresh);
   assert.equal(local.values.get(pendingKey), "refreshing");
 });
+
+test("expired Customer presentation after acknowledged issuance preserves the installed credential generation", async t => {
+  const start = Date.now();
+  let wall = start;
+  t.mock.method(Date, "now", () => wall);
+  const f = await fixture(t);
+  const local = storage();
+  const remove = local.store.remove;
+  local.store.remove = async key => {
+    await remove(key);
+    if (key === pendingKey) wall = start + 601_000;
+  };
+  await assert.rejects(createCustomerNativeSession(local.store, f.origin).verify(ticket, "123456", signal()), { code: "OWNER_RESPONSE_STALE" });
+  assert.equal(local.values.get(pendingKey), undefined);
+  assert.equal(local.values.get(accessKey), access);
+  assert.equal(local.values.get(refreshKey), refresh);
+  assert.equal(f.current(), access);
+  assert.equal(f.family(), refresh);
+  assert.equal(f.calls.filter(c => c.method === "DELETE").length, 0);
+});

@@ -836,3 +836,23 @@ test("native Store standing retains the shorter final Identity observation", asy
   assert.ok(result.expiresAt >= before + 60000 && result.expiresAt < before + 120000);
   assert.equal(Object.isFrozen(result), true);
 });
+
+test("expired Merchant presentation after acknowledged issuance preserves the installed credential generation", async t => {
+  const start = Date.now();
+  let wall = start;
+  t.mock.method(Date, "now", () => wall);
+  const f = await fixture(t);
+  const saved = storage();
+  const remove = saved.remove;
+  saved.remove = async name => {
+    await remove(name);
+    if (name === key + ".pending.v1") wall = start + 601_000;
+  };
+  await assert.rejects(createMerchantNativeSession(saved, f.origin).verify(ticket, "123456", signal()), { code: "OPERATION_RESULT_UNKNOWN" });
+  assert.equal(saved.values.get(key + ".pending.v1"), undefined);
+  assert.equal(saved.values.get(key), access);
+  assert.equal(saved.values.get(key + ".refresh.v1"), refresh);
+  assert.equal(f.live(), access);
+  assert.equal(f.family(), refresh);
+  assert.deepEqual(f.calls.filter(c => c.method === "DELETE").map(c => c.bearer), [customer]);
+});

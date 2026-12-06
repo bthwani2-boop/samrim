@@ -118,3 +118,53 @@ test("native settlement admits exact detached receipts and refuses unusable expi
   const interrupted = createNativeIdentitySettlement(initial, signal, () => sample, async () => { sample = NaN; }, verify);
   await assert.rejects(interrupted.confirm(), { code: "OWNER_RESPONSE_STALE" });
 });
+
+test("issued access receipts retain their original expiry observation across reparsing", async t => {
+  const { identitySessionClock } = await import("./index.ts");
+  const epoch = Date.parse("2026-12-06T12:00:00Z");
+  let wall = epoch, elapsed = 100;
+  t.mock.method(Date, "now", () => wall);
+  t.mock.method(performance, "now", () => elapsed);
+  const input = { ...issued(), sessionExpiresAt: new Date(epoch + 500).toISOString() };
+  const first = parseIssuedIdentitySession(input);
+  const second = parseIssuedIdentitySession(first);
+  assert.equal(identitySessionClock(first), identitySessionClock(second));
+  elapsed += 501;
+  wall -= 10000;
+  for (const prior of [input, first, second]) {
+    assert.throws(() => parseIssuedIdentitySession(prior), { code: "OPERATION_RESULT_UNKNOWN" });
+  }
+});
+
+test("a later verification cannot replace the original issued clock or lengthen its deadline", async t => {
+  const { constrainIdentitySessionLifetime, identitySessionClock } = await import("./index.ts");
+  const epoch = Date.parse("2026-12-06T12:00:00Z");
+  let wall = epoch, elapsed = 100;
+  t.mock.method(Date, "now", () => wall);
+  t.mock.method(performance, "now", () => elapsed);
+  const issuance = parseIssuedIdentitySession({ ...issued(), sessionExpiresAt: new Date(epoch + 500).toISOString() });
+  elapsed += 100;
+  wall -= 10000;
+  const observation = parseVerifiedIdentitySession({ ...verified(), sessionExpiresAt: new Date(epoch + 60000).toISOString() });
+  const receipt = constrainIdentitySessionLifetime(observation, issuance);
+  assert.equal(receipt.sessionExpiresAt, issuance.sessionExpiresAt);
+  assert.equal(identitySessionClock(receipt)(), epoch + 100);
+  elapsed += 401;
+  assert.throws(() => constrainIdentitySessionLifetime(observation, issuance), { code: "OWNER_RESPONSE_INVALID" });
+  assert.throws(() => parseVerifiedIdentitySession(receipt), { code: "OWNER_RESPONSE_INVALID" });
+});
+
+test("native settlement observes the original receipt even when its local clock is still live", async t => {
+  const { createNativeIdentitySettlement } = await import("./index.ts");
+  const epoch = Date.parse("2026-12-06T12:00:00Z");
+  let wall = epoch, elapsed = 100;
+  t.mock.method(Date, "now", () => wall);
+  t.mock.method(performance, "now", () => elapsed);
+  const receipt = parseVerifiedIdentitySession({ ...verified(), sessionExpiresAt: new Date(epoch + 500).toISOString() });
+  let verifies = 0;
+  const settlement = createNativeIdentitySettlement(receipt, new AbortController().signal, () => epoch,
+    async () => { elapsed += 501; wall -= 10000; },
+    async () => { verifies++; return receipt; });
+  await assert.rejects(settlement.confirm(), { code: "OWNER_RESPONSE_STALE" });
+  assert.equal(verifies, 0);
+});

@@ -21,10 +21,10 @@ function fixture(options = {}) {
   const stored = new Map(options.installed ? [[accessKey, bearer], [refreshKey, refresh]] : options.rotate ? [[accessKey, "previous-bearer"], [refreshKey, "previous-refresh"]] : []);
   const calls = [];
   const count = name => calls.filter(item => item === name).length;
-  const issued = { accessToken: bearer, sessionExpiresAt: session.sessionExpiresAt };
+  const issued = { accessToken: bearer, sessionExpiresAt: options.issuedExpiry ?? session.sessionExpiresAt };
   const dependencies = {
     identity: {
-      async verifyCustomerPhoneChallenge() { calls.push("phone"); return { accessToken: customer }; },
+      async verifyCustomerPhoneChallenge() { calls.push("phone"); return { accessToken: customer, sessionExpiresAt: session.sessionExpiresAt }; },
       async readVerifiedIdentitySession(_origin, token) {
         if (token !== customer) options.beforeOwnerRead?.(stored);
         if (token !== customer && options.ownerError) throw options.ownerError;
@@ -1031,6 +1031,14 @@ test("initial Captain handoff returns only the shorter confirmed Identity lifeti
   const shorter = { ...session, sessionExpiresAt: new Date(Date.now() + 60000).toISOString() };
   const h = fixture({ afterEnroll() { enrolled = true; }, ownerSession: () => enrolled ? shorter : { ...session } });
   assert.deepEqual(await h.verify(), { state: "approved", session: shorter });
+  assert.equal(h.stored.get(pendingKey), undefined);
+  assert.equal(h.count("enroll"), 1);
+});
+
+test("initial Captain handoff preserves the shorter issued lifetime even when both verification receipts are longer", async () => {
+  const issuedExpiry = new Date(Date.now() + 60_000).toISOString();
+  const h = fixture({ issuedExpiry });
+  assert.deepEqual(await h.verify(), { state: "approved", session: { ...session, sessionExpiresAt: issuedExpiry } });
   assert.equal(h.stored.get(pendingKey), undefined);
   assert.equal(h.count("enroll"), 1);
 });

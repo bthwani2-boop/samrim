@@ -1,7 +1,7 @@
 import type * as DshSdk from "@bthwani/dsh";
 import { type CaptainStanding, CaptainStandingError, captainStandingFrom } from "@bthwani/dsh";
 import type * as IdentitySdk from "@bthwani/identity";
-import { createIdentityExpiryClock, createNativeCredentialStorage, createNativeIdentitySettlement, IdentityClientError, isIdentityActorId, isIdentitySessionDenied, type NativeCredentialSnapshot, parseNativeIdentityBinding, sameNativeCredentialSnapshot } from "@bthwani/identity";
+import { constrainIdentitySessionLifetime, createIdentityExpiryClock, createNativeCredentialStorage, createNativeIdentitySettlement, IdentityClientError, isIdentityActorId, isIdentitySessionDenied, type NativeCredentialSnapshot, parseNativeIdentityBinding, sameNativeCredentialSnapshot } from "@bthwani/identity";
 import { type CaptainAdmissionState, type CaptainFamily, type CaptainVerifiedResult, captainEligibilityDenied, captainStandingDenied } from "./admission-contract.ts";
 import { type CaptainSessionView, captureCaptainSession } from "./captain-session.ts";
 
@@ -279,13 +279,13 @@ export function createCaptainAdmission(binding: Binding) {
       let refresh: string | null = null;
       let actorId: string | null = null;
       try {
-        const customer = await readVerifiedIdentitySession(identityOrigin, customerIssued.accessToken, signal);
+        const customer = constrainIdentitySessionLifetime(await readVerifiedIdentitySession(identityOrigin, customerIssued.accessToken, signal), customerIssued);
         if (customer.role !== "customer") throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
         if (await currentApplication(customerIssued.accessToken, customer.actorId, signal) === "PENDING") return { state: "pending" };
         checkActive(signal);
         const issued = await issueCaptain(customerIssued.accessToken, signal);
         captainBearer = issued.accessToken;
-        const captain = await readVerifiedIdentitySession(identityOrigin, captainBearer, signal);
+        const captain = constrainIdentitySessionLifetime(await readVerifiedIdentitySession(identityOrigin, captainBearer, signal), issued);
         if (captain.role !== "captain" || captain.actorId !== customer.actorId) {
           throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
         }

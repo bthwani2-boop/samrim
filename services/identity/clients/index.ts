@@ -3,7 +3,7 @@
 export { type BrowserIdentitySession, type BrowserOperatorWorkspaceAccess, type BrowserSessionState, createBrowserIdentitySession, parseBrowserIdentitySession } from "./browser-sessions.ts";
 export { identityOperations } from "./generated/identity-operations.ts";
 export type { IdentityRole, IssuedRoleSession, VerifiedIdentitySession } from "./identity-evidence.ts";
-export { createIdentityExpiryClock, identitySessionClock, isIdentityActorId, isIdentityCredential, isIdentityOwnerGrant, isOperatorActorId, issuedSessionFrom as parseIssuedIdentitySession, sessionExpiryMilliseconds as identitySessionExpiryMilliseconds, sessionFrom as parseVerifiedIdentitySession } from "./identity-evidence.ts";
+export { constrainIdentitySessionLifetime, createIdentityExpiryClock, identitySessionClock, isIdentityActorId, isIdentityCredential, isIdentityOwnerGrant, isOperatorActorId, issuedSessionFrom as parseIssuedIdentitySession, sessionExpiryMilliseconds as identitySessionExpiryMilliseconds, sessionFrom as parseVerifiedIdentitySession } from "./identity-evidence.ts";
 export { bindIsolatedIdentityStorage, encodeIsolatedIdentityCookieCredential, isolatedIdentityBrowserOrigins, isolatedIdentityCredentialKey, isolatedIdentityStorageOrigin, parseIdentityActorExpectation, parseIsolatedIdentityCookieCredential } from "./isolated-session-storage.ts";
 export { createNativeCredentialStorage, type NativeCredentialSnapshot, type NativeIdentityStore, sameNativeCredentialSnapshot } from "./native-credential-storage.ts";
 export { createNativeIdentitySession, createNativeIdentitySettlement, parseNativeIdentityBinding } from "./native-session.ts";

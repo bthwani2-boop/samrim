@@ -77,7 +77,7 @@ export function identitySessionClock(session: object, admittedNow?: () => number
   return now;
 }
 
-export function validSessionExpiry(value: unknown, now = Date.now()): value is string {
+export function validSessionExpiry(value: unknown, now: number): value is string {
   const expiry = sessionExpiryMilliseconds(value);
   return expiry !== null && Number.isFinite(now) && now >= 0 && expiry > now;
 }
@@ -111,12 +111,37 @@ export function sessionFrom(value: unknown, admittedNow?: () => number): Verifie
   return admitted;
 }
 
-export function issuedSessionFrom(value: unknown): IssuedRoleSession {
+export function issuedSessionFrom(value: unknown, admittedNow?: () => number): IssuedRoleSession {
   const session = captureJsonRecord(value, ["accessToken", "sessionExpiresAt"]);
-  if (!session ||
-      !isIdentityCredential(session.accessToken) ||
-      !validSessionExpiry(session.sessionExpiresAt)) throw new IdentityClientError(502, "OPERATION_RESULT_UNKNOWN");
-  return Object.freeze({ accessToken: session.accessToken, sessionExpiresAt: session.sessionExpiresAt });
+  if (!session || !isIdentityCredential(session.accessToken)) throw new IdentityClientError(502, "OPERATION_RESULT_UNKNOWN");
+  const now = identitySessionClock(value as object, admittedNow);
+  if (!validSessionExpiry(session.sessionExpiresAt, now())) throw new IdentityClientError(502, "OPERATION_RESULT_UNKNOWN");
+  const admitted = Object.freeze({ accessToken: session.accessToken, sessionExpiresAt: session.sessionExpiresAt });
+  identitySessionClock(admitted, now);
+  return admitted;
+}
+
+/** Issuance and later verification may only narrow a principal's lifetime.
+ * Keep both original observation clocks through detached handoffs. */
+export function constrainIdentitySessionLifetime(session: VerifiedIdentitySession, bound: Pick<IssuedRoleSession, "sessionExpiresAt">, boundFailure: "OWNER_RESPONSE_INVALID" | "OPERATION_RESULT_UNKNOWN" = "OWNER_RESPONSE_INVALID"): VerifiedIdentitySession {
+  const principal = sessionFrom(session);
+  let field: PropertyDescriptor | undefined;
+  try { field = Object.getOwnPropertyDescriptor(bound, "sessionExpiresAt"); } catch { /* invalid evidence */ }
+  if (!field || !Object.hasOwn(field, "value")) throw new IdentityClientError(502, boundFailure);
+  const boundExpiry: unknown = field.value;
+  const boundNow = identitySessionClock(bound);
+  const principalNow = identitySessionClock(principal);
+  const now = () => {
+    const a = principalNow(), b = boundNow();
+    return Number.isFinite(a) && a >= 0 && Number.isFinite(b) && b >= 0 ? Math.max(a, b) : Infinity;
+  };
+  const observed = now();
+  if (!validSessionExpiry(boundExpiry, observed)) throw new IdentityClientError(502, boundFailure);
+  if (!validSessionExpiry(principal.sessionExpiresAt, observed)) throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
+  const initialEnd = sessionExpiryMilliseconds(principal.sessionExpiresAt);
+  const boundEnd = sessionExpiryMilliseconds(boundExpiry);
+  if (initialEnd === null || boundEnd === null) throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
+  return sessionFrom({ ...principal, sessionExpiresAt: boundEnd < initialEnd ? boundExpiry : principal.sessionExpiresAt }, now);
 }
 
 export function isOperatorActorId(value: unknown): value is string {

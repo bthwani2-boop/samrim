@@ -1,6 +1,6 @@
 import { exactJsonKeys, parseJSONDocument } from "@bthwani/http-json";
 import type { VerifiedIdentitySession } from "./identity-evidence.ts";
-import { createIdentityExpiryClock, sessionExpiryMilliseconds as identitySessionExpiryMilliseconds, isIdentityActorId, isIdentityCredential, sessionFrom } from "./identity-evidence.ts";
+import { constrainIdentitySessionLifetime, createIdentityExpiryClock, identitySessionClock, sessionExpiryMilliseconds as identitySessionExpiryMilliseconds, isIdentityActorId, isIdentityCredential, sessionFrom } from "./identity-evidence.ts";
 import { isolatedIdentityStorageOrigin } from "./isolated-session-storage.ts";
 import { createNativeCredentialStorage, type NativeCredentialSnapshot, type NativeIdentityStore, sameNativeCredentialSnapshot } from "./native-credential-storage.ts";
 import { IdentityClientError } from "./owner-response.ts";
@@ -41,8 +41,9 @@ export function createNativeIdentitySettlement(
   }
   const initial = admit(receipt);
   const firstExpiry = identitySessionExpiryMilliseconds(initial.sessionExpiresAt);
-  function requireLifetime(expiresAt: number | null): number {
-    const observed = now();
+  function requireLifetime(expiresAt: number | null, evidence = initial): number {
+    const local = now(), original = identitySessionClock(evidence)();
+    const observed = Number.isFinite(local) && local >= 0 && Number.isFinite(original) && original >= 0 ? Math.max(local, original) : Infinity;
     if (signal.aborted || !Number.isFinite(observed) || observed < 0 || expiresAt === null || expiresAt <= observed) throw stale();
     return expiresAt;
   }
@@ -64,11 +65,14 @@ export function createNativeIdentitySettlement(
     const latestExpiry = identitySessionExpiryMilliseconds(latest.sessionExpiresAt);
     if (latest.role !== initial.role || latest.actorId !== initial.actorId ||
         latestExpiry === null || firstExpiry === null) throw stale();
+    let session: VerifiedIdentitySession;
+    try { session = constrainIdentitySessionLifetime(initial, latest); }
+    catch { throw stale(); }
     const expiresAt = Math.min(firstExpiry, latestExpiry);
-    requireLifetime(expiresAt);
+    requireLifetime(expiresAt, session);
     await requireInstalled();
-    requireLifetime(expiresAt);
-    return Object.freeze({ session: latestExpiry < firstExpiry ? latest : initial, expiresAt });
+    requireLifetime(expiresAt, session);
+    return Object.freeze({ session, expiresAt });
   }
   return { requireCurrent, confirm };
 }
@@ -170,6 +174,7 @@ export function createNativeIdentitySession(store: NativeIdentityStore, rawOrigi
       let bearer: string | undefined;
       let refresh: string | undefined;
       let binding: Binding | undefined;
+      let acknowledged = false;
       try {
         let verified: VerifiedIdentitySession;
         if (role === "merchant") {
@@ -179,7 +184,7 @@ export function createNativeIdentitySession(store: NativeIdentityStore, rawOrigi
         } else {
           const issued = await verifyCustomerPhoneChallenge(owner(), ticket, code, signal);
           bearer = issued.accessToken;
-          verified = await readVerifiedIdentitySession(owner(), bearer, signal);
+          verified = constrainIdentitySessionLifetime(await readVerifiedIdentitySession(owner(), bearer, signal), issued);
         }
         if (verified.role !== role) throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
         binding = { origin: owner(), actorId: verified.actorId };
@@ -191,11 +196,14 @@ export function createNativeIdentitySession(store: NativeIdentityStore, rawOrigi
         expected = await credentials.change(expected, "refresh", refresh);
         signal.throwIfAborted();
         const expiry = identitySessionExpiryMilliseconds(verified.sessionExpiresAt);
-        if (expiry === null || expiry <= expiryNow()) throw role === "merchant" ? unknown() : stale();
+        if (expiry === null || expiry <= Math.max(expiryNow(), identitySessionClock(verified)())) throw role === "merchant" ? unknown() : stale();
         expected = await credentials.release(expected);
+        acknowledged = true;
         signal.throwIfAborted();
+        if (expiry <= Math.max(expiryNow(), identitySessionClock(verified)())) throw role === "merchant" ? unknown() : stale();
         return verified;
       } catch (cause) {
+        if (acknowledged) throw cause;
         // Preserve quarantine and any received family when cleanup is uncertain.
         // Never retry an OTP automatically.
         const receivedAccess = bearer;

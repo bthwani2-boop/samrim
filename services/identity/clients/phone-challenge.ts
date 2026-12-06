@@ -1,7 +1,7 @@
 import { captureJsonRecord } from "@bthwani/http-json";
 import { identityOperations } from "./generated/identity-operations.ts";
 import type { IssuedRoleSession } from "./identity-evidence.ts";
-import { issuedSessionFrom } from "./identity-evidence.ts";
+import { createIdentityExpiryClock, issuedSessionFrom } from "./identity-evidence.ts";
 import { IdentityClientError } from "./owner-response.ts";
 import { ownerRequest } from "./transport.ts";
 
@@ -52,6 +52,7 @@ export async function verifyCustomerPhoneChallenge(
   baseUrl: string, ticket: string, code: string, signal?: AbortSignal,
 ): Promise<IssuedRoleSession> {
   validatePhoneProof(ticket, code);
+  const now = createIdentityExpiryClock();
   return issuedSessionFrom(await ownerRequest(baseUrl, identityOperations.verifyCustomerPhoneChallenge.path, null,
-    "POST", 200, signal, { ticket, code }));
+    "POST", 200, signal, { ticket, code }), now);
 }
