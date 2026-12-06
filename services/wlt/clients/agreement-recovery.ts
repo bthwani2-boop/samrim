@@ -10,26 +10,41 @@ export function isAgreementRecoveryFingerprint(value: unknown): value is string 
   return typeof value === "string" && value.length === 64 && fingerprintPattern.test(value);
 }
 
-export function resolveAgreementRecovery(saved: string | null, fingerprints: readonly string[],
-  createOperationId: () => string): Readonly<{ operationId: string; record: string | null }> | null {
-  // Use the existing exact sequence boundary for both canonical and
-  // historical fingerprint candidates. Never invoke caller array methods
-  // or resolve a stored identity from inherited, missing or accessor data.
-  const candidates = captureJsonArray(fingerprints, Number.MAX_SAFE_INTEGER, 1);
+type Recovery = Readonly<{ operationId: string; record: string | null }>;
+
+// Capture canonical and historical fingerprints once, before any storage
+// effect. Later caller mutations cannot select another operation identity.
+function admitFingerprints(value: unknown): readonly string[] | null {
+  const candidates = captureJsonArray(value, Number.MAX_SAFE_INTEGER, 1);
   if (!candidates || !candidates.every(isAgreementRecoveryFingerprint)) return null;
+  return Object.freeze(candidates);
+}
+
+function resolveAdmitted(saved: string | null, candidates: readonly string[],
+  createOperationId: () => string): Recovery | null {
   const [canonical] = candidates;
   if (canonical === undefined) return null;
   if (saved !== null) {
     if (typeof saved !== "string") return null;
     const [matched, fingerprint, operationId] = recordPattern.exec(saved) ?? [];
     if (matched !== saved || !fingerprint || !operationId || !candidates.includes(fingerprint)) return null;
-    return { operationId, record: null };
+    return Object.freeze({ operationId, record: null });
   }
   const operationId = createOperationId();
   if (typeof operationId !== "string") return null;
   const record = canonical + ":" + operationId;
-  return recordPattern.exec(record)?.[0] === record ? { operationId, record } : null;
+  return recordPattern.exec(record)?.[0] === record ? Object.freeze({ operationId, record }) : null;
 }
+
+export function resolveAgreementRecovery(saved: string | null, fingerprints: readonly string[],
+  createOperationId: () => string): Recovery | null {
+  const candidates = admitFingerprints(fingerprints);
+  return candidates ? resolveAdmitted(saved, candidates, createOperationId) : null;
+}
+
+type Claim = Readonly<{ outcome: "CONFIRMED"; operationId: string } | { outcome: "UNCONFIRMED" | "NOT_ADMITTED" }>;
+const notAdmitted: Claim = Object.freeze({ outcome: "NOT_ADMITTED" });
+const unconfirmed: Claim = Object.freeze({ outcome: "UNCONFIRMED" });
 
 // Called under the surface's original lock. WLT owns the recovery format
 // and its admission; platform storage remains at the consuming surface.
@@ -37,17 +52,20 @@ export async function claimAgreementRecovery(
   fingerprints: readonly string[], createOperationId: () => string,
   read: () => Promise<string | null>, write: (record: string) => Promise<void>,
   admitted: () => boolean,
-): Promise<Readonly<{ outcome: "CONFIRMED"; operationId: string } | { outcome: "UNCONFIRMED" | "NOT_ADMITTED" }>> {
+): Promise<Claim> {
+  const candidates = admitFingerprints(fingerprints);
+  if (!candidates) return unconfirmed;
+  if (!admitted()) return notAdmitted;
   const saved = await read();
-  if (!admitted()) return { outcome: "NOT_ADMITTED" };
-  const recovery = resolveAgreementRecovery(saved, fingerprints, createOperationId);
-  if (!recovery) return { outcome: "UNCONFIRMED" };
+  if (!admitted()) return notAdmitted;
+  const recovery = resolveAdmitted(saved, candidates, createOperationId);
+  if (!recovery) return unconfirmed;
   const current = await read();
-  if (!admitted()) return { outcome: "NOT_ADMITTED" };
-  if (current !== saved) return { outcome: "UNCONFIRMED" };
+  if (!admitted()) return notAdmitted;
+  if (current !== saved) return unconfirmed;
   if (recovery.record !== null) await write(recovery.record);
   const persisted = await read();
-  if (!admitted()) return { outcome: "NOT_ADMITTED" };
-  if (persisted !== (recovery.record ?? saved)) return { outcome: "UNCONFIRMED" };
-  return { outcome: "CONFIRMED", operationId: recovery.operationId };
+  if (!admitted()) return notAdmitted;
+  if (persisted !== (recovery.record ?? saved)) return unconfirmed;
+  return Object.freeze({ outcome: "CONFIRMED", operationId: recovery.operationId });
 }

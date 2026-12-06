@@ -447,3 +447,45 @@ test("agreement recovery admits a detached exact fingerprint sequence before res
   assert.deepEqual(sdk.resolveAgreementRecovery(null, Object.freeze([fingerprint, alias]), create), { operationId: id, record: fingerprint + ":" + id });
   assert.equal(allocations, 1);
 });
+
+test("agreement recovery retains the initiating fingerprint set through asynchronous storage", async () => {
+  const fingerprint = "a".repeat(64), other = "b".repeat(64);
+  const id = "6408a285-10ac-4657-be4f-000000000001";
+  const foreign = other + ":" + id;
+  const original = fingerprint + ":" + id;
+  const candidates = [fingerprint];
+  let reads = 0, writes = 0, allocations = 0, stored = foreign;
+  const claim = () => sdk.claimAgreementRecovery(candidates,
+    () => { allocations++; return id; },
+    async () => { reads++; candidates[0] = other; return stored; },
+    async value => { writes++; stored = value; }, () => true);
+  assert.deepEqual(await claim(), { outcome: "UNCONFIRMED" });
+  assert.equal(stored, foreign);
+  assert.equal(allocations, 0);
+  assert.equal(writes, 0);
+  candidates[0] = fingerprint;
+  stored = null;
+  const created = await claim();
+  assert.deepEqual(created, { outcome: "CONFIRMED", operationId: id });
+  assert.equal(stored, original);
+  assert.equal(allocations, 1);
+  assert.equal(writes, 1);
+  assert.ok(Object.isFrozen(created));
+  candidates[0] = fingerprint;
+  assert.deepEqual(await claim(), created);
+  assert.equal(allocations, 1);
+  assert.equal(writes, 1);
+  let getters = 0;
+  const invalid = [fingerprint];
+  Object.defineProperty(invalid, "0", { enumerable: true, get() { getters++; return fingerprint; } });
+  const previousReads = reads;
+  assert.deepEqual(await sdk.claimAgreementRecovery(invalid, () => assert.fail("allocated"),
+    async () => { reads++; return original; }, async () => assert.fail("wrote"), () => true),
+    { outcome: "UNCONFIRMED" });
+  assert.equal(getters, 0);
+  assert.equal(reads, previousReads);
+  assert.deepEqual(await sdk.claimAgreementRecovery([fingerprint], () => assert.fail("allocated"),
+    async () => assert.fail("read without admission"), async () => assert.fail("wrote"), () => false),
+    { outcome: "NOT_ADMITTED" });
+  assert.ok(Object.isFrozen(sdk.resolveAgreementRecovery(original, [fingerprint], () => id)));
+});
