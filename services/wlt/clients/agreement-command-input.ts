@@ -5,7 +5,7 @@ import { fundingIdValid } from "./financial-domain.ts";
 
 export type MerchantDecision = "ACCEPTED" | "DECLINED";
 export type FinanceDecision = "FINANCE_APPROVED" | "FINANCE_REJECTED";
-export type Decision = MerchantDecision | FinanceDecision;
+type Decision = MerchantDecision | FinanceDecision;
 
 export type AgreementDecisionInput<D extends Decision = Decision> = Readonly<{
   version: number;
