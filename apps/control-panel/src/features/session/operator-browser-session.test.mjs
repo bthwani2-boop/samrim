@@ -137,7 +137,7 @@ test("ambiguous or stale session receipts never settle logout or dispatch revoca
 });
 test("access rejects malformed grants and unavailable or stale owner evidence",async t=>{
   const o=owner(t);const {familyId,...session}=o.bound;
-  for(const patch of [{grants:["finance","finance"]},{grants:["unknown"]},{originalOperator:null},{extra:true},{familyId:replacementFamilyId}]){
+  for(const patch of [{grants:["finance","finance"]},{grants:["unknown"]}, ...[null,42,{},"","admin","Operations","hr "].map(value=>({grants:[value]})),{originalOperator:null},{extra:true},{familyId:replacementFamilyId}]){
     o.access(()=>json({session,familyId,grants:["finance"],originalOperator:false,...patch}));
     await assert.rejects(readOperatorBrowserAccess(AbortSignal.timeout(5000),o.bound));
   }

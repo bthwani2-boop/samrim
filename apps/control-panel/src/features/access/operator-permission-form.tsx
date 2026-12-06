@@ -1,15 +1,15 @@
 "use client";
-import { type BrowserIdentitySession, canChangeOperatorPermissionRevision, IdentityClientError, normalizeOperatorPermissionReason, type OperatorPermissionChange, type OperatorPermissionRevision } from "@bthwani/identity";
+import { type BrowserIdentitySession, canChangeOperatorPermissionRevision, IdentityClientError, type IdentityOperatorPermission, identityOperatorPermissions, normalizeOperatorPermissionReason, type OperatorPermissionChange, type OperatorPermissionRevision } from "@bthwani/identity";
 import { Alert, Button, Form, Input, Select } from "antd";
 import { useEffect, useRef, useState } from "react";
 import { operatorIdentity } from "../session/operator-browser-session.ts";
-import { type OperatorPermission, operatorPermissionLabels, operatorPermissions } from "../session/operator-permissions";
+import { operatorPermissionLabels } from "../session/operator-permissions";
 
-const choices = operatorPermissions.map(value => ({ value, label: operatorPermissionLabels[value] }));
+const choices = identityOperatorPermissions.map(value => ({ value, label: operatorPermissionLabels[value] }));
 const unconfirmed = "تعذّر تأكيد الحفظ. أعد التحقق من الطلب نفسه قبل إجراء تعديل جديد.";
 const denied = "تعذّر إكمال التغيير. أعد قراءة الصلاحيات بجلسة المشغّل الأساسية.";
 
-type Attempt = OperatorPermissionChange & { permission: OperatorPermission };
+type Attempt = OperatorPermissionChange & { permission: IdentityOperatorPermission };
 
 export default function OperatorPermissionForm({ actorId, originalActorId, permissions, session }: Readonly<{
   session: BrowserIdentitySession;
@@ -17,7 +17,7 @@ export default function OperatorPermissionForm({ actorId, originalActorId, permi
   originalActorId: string;
   permissions: readonly OperatorPermissionRevision[];
 }>) {
-  const [permission, setPermission] = useState<OperatorPermission>("operations");
+  const [permission, setPermission] = useState<IdentityOperatorPermission>("operations");
   const [reason, setReason] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);

@@ -6,8 +6,7 @@ import {
   findWorkspaceEntry, workspaceGroupLabels, workspaceRegistry, workspaceSubsections,
 } from "../navigation/workspace-registry.ts";
 import {
-  canEnterOperatorWorkspace, canShowNavigation, isOperatorPermission, operatorPermissionLabels,
-  operatorPermissions, visibleWorkspaceEntries,
+  canEnterOperatorWorkspace, operatorPermissionLabels, visibleWorkspaceEntries,
 } from "../session/operator-permissions.ts";
 
 // Independent expected projection; the actual server authorization is separate.
@@ -24,15 +23,10 @@ const grants = Object.keys(routesByGrant);
 const deniedRoutes = ["/customers", "/notifications", "/unknown", "/operations-other", "/"];
 
 test("permission names and labels project the Identity owner without invented grants", () => {
-  assert.equal(operatorPermissions, identityOperatorPermissions);
-  assert.deepEqual([...operatorPermissions], grants);
+  assert.deepEqual([...identityOperatorPermissions], grants);
   assert.deepEqual(Object.keys(operatorPermissionLabels), grants);
   for (const grant of grants) {
-    assert.equal(isOperatorPermission(grant), true);
     assert.ok(operatorPermissionLabels[grant].trim());
-  }
-  for (const value of [null, undefined, 42, {}, "", "admin", "Operations", "hr "]) {
-    assert.equal(isOperatorPermission(value), false);
   }
 });
 
@@ -57,12 +51,14 @@ test("all 256 grant and original-Operator combinations project exactly the permi
   }
 });
 
-test("unverified navigation and unrelated permissions never admit scoped destinations", () => {
-  for (const permission of [...grants, null]) {
-    assert.equal(canShowNavigation(false, grants, permission), false);
-    assert.equal(canShowNavigation(true, [], permission), false);
-    for (const granted of grants) {
-      assert.equal(canShowNavigation(true, [granted], permission), granted === permission);
+test("absence of admitted grants and unrelated permissions never expose scoped destinations", () => {
+  assert.deepEqual(visibleWorkspaceEntries([]), []);
+  for (const [permission, routes] of Object.entries(routesByGrant)) {
+    for (const route of routes) {
+      assert.equal(canEnterOperatorWorkspace([], route), false);
+      for (const granted of grants) {
+        assert.equal(canEnterOperatorWorkspace([granted], route), granted === permission);
+      }
     }
   }
   assert.equal(canEnterOperatorWorkspace(grants, "/access"), false);

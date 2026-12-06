@@ -1,7 +1,8 @@
+import type { IdentityOperatorPermission } from "@bthwani/identity";
 import { Alert, Card, Tag } from "antd";
 import type { ReactNode } from "react";
 import { OperatorIcon, workspaceEntryIcons } from "../operator-shell/operator-icon";
-import { type OperatorPermission, visibleWorkspaceEntries } from "../session/operator-permissions";
+import { visibleWorkspaceEntries } from "../session/operator-permissions";
 import styles from "./home-dashboard.module.css";
 
 const descriptions: Readonly<Record<string, string>> = {
@@ -19,7 +20,7 @@ const descriptions: Readonly<Record<string, string>> = {
 };
 
 export default function HomeDashboard({ grants, originalOperator = false, marketOverview }: Readonly<{
-  grants: readonly OperatorPermission[];
+  grants: readonly IdentityOperatorPermission[];
   originalOperator?: boolean;
   marketOverview?: ReactNode;
 }>) {

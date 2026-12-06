@@ -1,11 +1,11 @@
-import type { OperatorPermission } from "../session/operator-permissions";
+import type { IdentityOperatorPermission } from "@bthwani/identity";
 
 export type WorkspaceGroup = "home" | "operations" | "stores" | "catalog" | "marketing" | "finance" | "administration" | "policies";
 export type WorkspaceEntry = Readonly<{
   href: string;
   label: string;
   group: WorkspaceGroup;
-  permission: OperatorPermission | null;
+  permission: IdentityOperatorPermission | null;
   owner: "Identity" | "DSH" | "WLT" | "multiple";
 }>;
 
