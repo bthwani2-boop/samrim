@@ -1,31 +1,16 @@
 import { type CustomerCartDirectory, type CustomerCheckoutIntentPage, type CustomerCheckoutIntentReceipt, checkoutCompositionMaxChildren } from "@bthwani/dsh";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
-import * as Crypto from "expo-crypto";
 import { Link } from "expo-router";
-import * as SecureStore from "expo-secure-store";
 import { useEffect, useRef, useState } from "react";
-import { Platform, Pressable, Text, View } from "react-native";
+import { Pressable, Text, View } from "react-native";
 import type { CartDisplayScope } from "../cart/cart-session";
 import { listCheckoutIntents } from "../checkout/checkout-intent-transport";
 import CheckoutPaymentReadback from "../checkout/checkout-payment-readback";
-import { withNativeCustomerJournal } from "../mutation-recovery/recovery-core";
+import { customerRecoveryStorage } from "../mutation-recovery/recovery-storage";
 import { exchangeCheckoutComposition } from "./checkout-composition-exchange";
 import { type CompositionRecovery, createCheckoutCompositionRecovery } from "./checkout-composition-recovery";
 
-const recoveryPort = {
-  read: async (key: string) => Platform.OS === "web" ? window.localStorage.getItem(key) : SecureStore.getItemAsync(key, { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY }),
-  write: async (key: string, value: string) => { await (Platform.OS === "web" ? window.localStorage.setItem(key, value) : SecureStore.setItemAsync(key, value, { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY })); },
-  remove: async (key: string) => { await (Platform.OS === "web" ? window.localStorage.removeItem(key) : SecureStore.deleteItemAsync(key, { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY })); },
-  lock: async <T,>(key: string, signal: AbortSignal, action: () => Promise<T>): Promise<T> => {
-    if (Platform.OS !== "web") return withNativeCustomerJournal(Platform.OS, key, signal, action);
-    if (!navigator.locks) throw Error("MUTATION_RECOVERY_LOCK_UNAVAILABLE");
-    return navigator.locks.request(key, { signal }, () => { signal.throwIfAborted(); return action(); });
-  },
-  digest: (value: string) => Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, value),
-  randomUUID: Crypto.randomUUID,
-};
-
-const recover = createCheckoutCompositionRecovery(recoveryPort, exchangeCheckoutComposition);
+const recover = createCheckoutCompositionRecovery(customerRecoveryStorage, exchangeCheckoutComposition);
 const messages: Record<CompositionRecovery["kind"], string> = {
   "recorded": "سُجّلت المحاولة المجمّعة لدى DSH.",
   "not-found": "لم يظهر السجل بعد. أعد اختيار المحاولات الأصلية لمتابعتها بالمعرّف نفسه.",

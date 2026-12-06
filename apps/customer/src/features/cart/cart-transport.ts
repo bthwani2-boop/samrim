@@ -2,24 +2,10 @@ import {
   type CustomerCartChange, DshCartError, readCurrentCustomerCart,
   readCurrentCustomerCartMerchandiseEstimate, replaceCurrentCustomerCart,
 } from "@bthwani/dsh";
-import * as Crypto from "expo-crypto";
-import * as SecureStore from "expo-secure-store";
-import { Platform } from "react-native";
 import { readCustomerAdmission, withVerifiedNativeCustomerRead } from "../access/customer-session-transport";
 import { customerNativeDshOrigin } from "../access/owner-configuration";
-import { withNativeCustomerJournal } from "../mutation-recovery/recovery-core";
+import { customerRecoveryStorage } from "../mutation-recovery/recovery-storage";
 import { createCartTransport } from "./cart-transport-core";
-
-const recoveryPort = {
-  read: async (key: string) => SecureStore.getItemAsync(key, { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY }),
-  write: async (key: string, value: string) => { await (SecureStore.setItemAsync(key, value, { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY })); },
-  remove: async (key: string) => { await (SecureStore.deleteItemAsync(key, { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY })); },
-  lock: async <T,>(key: string, signal: AbortSignal, action: () => Promise<T>): Promise<T> => {
-    return withNativeCustomerJournal(Platform.OS, key, signal, action);
-  },
-  digest: (value: string) => Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, value),
-  randomUUID: Crypto.randomUUID,
-};
 
 async function execute<T>(actor: string, signal: AbortSignal,
   operation: (origin: string, bearer: string) => Promise<T>, actorOf: (value: T) => string): Promise<{ value: T; expiresAt: number }> {
@@ -49,4 +35,4 @@ export const { readVerifiedCart, readVerifiedCartMerchandiseEstimate, replaceVer
     dispatch();
     return replaceCurrentCustomerCart(owner, bearer, store, actor, change, signal);
   }, value => value.cart.actorId),
-}, recoveryPort);
+}, customerRecoveryStorage);

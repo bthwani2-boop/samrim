@@ -2,36 +2,21 @@ import { bindRouteForeground } from "@bthwani/device-readiness/route-foreground"
 import { type CustomerAddress, type CustomerAddressChange, DshPublicError, isCustomerAddressId, normalizeCustomerAddressChange } from "@bthwani/dsh";
 import { identitySessionExpiryMilliseconds } from "@bthwani/identity";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
-import * as Crypto from "expo-crypto";
 import { randomUUID } from "expo-crypto";
 import { Link, useFocusEffect, useLocalSearchParams } from "expo-router";
-import * as SecureStore from "expo-secure-store";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AppState, Platform, Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { customerOwnerConfiguration } from "../access/owner-configuration";
 import ServiceCityScope from "../location/service-city-scope";
 import { serviceCityLabel } from "../location/serviceability";
-import { withNativeCustomerJournal } from "../mutation-recovery/recovery-core";
+import { customerRecoveryStorage } from "../mutation-recovery/recovery-storage";
 import AddressEditor from "./address-editor";
 import { parseDraftCoordinates } from "./address-location-selection";
 import { createAddressRecovery } from "./address-recovery";
 import { readVerifiedAddress, readVerifiedAddresses, verifyAddressSession, writeVerifiedAddress } from "./address-transport";
 
-const recoveryPort = {
-  read: async (key: string) => Platform.OS === "web" ? window.localStorage.getItem(key) : SecureStore.getItemAsync(key, { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY }),
-  write: async (key: string, value: string) => { await (Platform.OS === "web" ? window.localStorage.setItem(key, value) : SecureStore.setItemAsync(key, value, { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY })); },
-  remove: async (key: string) => { await (Platform.OS === "web" ? window.localStorage.removeItem(key) : SecureStore.deleteItemAsync(key, { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY })); },
-  lock: async <T,>(key: string, signal: AbortSignal, action: () => Promise<T>): Promise<T> => {
-    if (Platform.OS !== "web") return withNativeCustomerJournal(Platform.OS, key, signal, action);
-    if (!navigator.locks) throw Error("MUTATION_RECOVERY_LOCK_UNAVAILABLE");
-    return navigator.locks.request(key, { signal }, () => { signal.throwIfAborted(); return action(); });
-  },
-  digest: (value: string) => Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, value),
-  randomUUID: Crypto.randomUUID,
-};
-
-const recoverAddress = createAddressRecovery(recoveryPort, {
+const recoverAddress = createAddressRecovery(customerRecoveryStorage, {
   read: async (actor, id, signal, familyId) => {
     try {
       return { kind: "found", ...await readVerifiedAddress(signal, actor, id, familyId) };
