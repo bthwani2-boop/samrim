@@ -1,6 +1,6 @@
 import { captureJsonArray, captureJsonRecord } from "@bthwani/http-json";
 import type { IdentityRole, VerifiedIdentitySession } from "./identity-evidence.ts";
-import { createIdentityExpiryClock, isIdentityCredential, isIdentityOwnerGrant, isOperatorActorId, sessionExpiryMilliseconds, sessionFrom } from "./identity-evidence.ts";
+import { createIdentityExpiryClock, identitySessionClock, isIdentityCredential, isIdentityOwnerGrant, isOperatorActorId, sessionExpiryMilliseconds, sessionFrom } from "./identity-evidence.ts";
 import { parseInitialOperatorOptions, parsePasskeyOptions, validAssertion, validInitialOperatorPayload } from "./operator-passkeys.ts";
 import { canonicalOperatorPermissionCommand, type IdentityOperatorPermission, identityOperatorPermissions, type OperatorPermissionChange, type OperatorPermissionRevision, parseOperatorPermissionChange, parseOperatorPermissionReview } from "./operator-permission-evidence.ts";
 import { type BrowserOwnerOperation, browserOwnerOperationAdmits, browserRoleOrigin } from "./owner-endpoint.ts";
@@ -33,14 +33,17 @@ const invalidReply = (mutation = false) => new IdentityClientError(502, mutation
 /** Admit a detached browser receipt through the same Identity session and
  * family contracts used by the wire decoder. Owner grants still require
  * the live, exact family on every exchange. */
-export function parseBrowserIdentitySession(value: unknown): BrowserIdentitySession {
+export function parseBrowserIdentitySession(value: unknown, admittedNow?: () => number): BrowserIdentitySession {
   const receipt = captureJsonRecord(value, ["actorId", "role", "sessionExpiresAt", "familyId"]);
   if (!receipt || !isIdentityFamilyId(receipt.familyId)) throw invalidReply();
   const { actorId, role, sessionExpiresAt, familyId } = receipt;
-  return Object.freeze({ ...sessionFrom({ actorId, role, sessionExpiresAt }), familyId });
+  const now = identitySessionClock(value as object, admittedNow);
+  const admitted = Object.freeze({ ...sessionFrom({ actorId, role, sessionExpiresAt }, now), familyId });
+  identitySessionClock(admitted, now);
+  return admitted;
 }
 
-function stateFrom(value: unknown, role: IdentityRole, now: number, mutation = false): BrowserSessionState {
+function stateFrom(value: unknown, role: IdentityRole, now: () => number, mutation = false): BrowserSessionState {
   const state = captureJsonRecord(value, ["enabled", "session", "renewalRequired", "familyId"]);
   if (!state || typeof state.enabled !== "boolean" || typeof state.renewalRequired !== "boolean" ||
       (!state.enabled && (state.session !== null || state.renewalRequired))) throw invalidReply(mutation);
@@ -48,10 +51,10 @@ function stateFrom(value: unknown, role: IdentityRole, now: number, mutation = f
   if (state.session !== null) {
     const fields = captureJsonRecord(state.session, ["actorId", "role", "sessionExpiresAt"]);
     if (!fields) throw invalidReply(mutation);
-    try { session = parseBrowserIdentitySession({ ...fields, familyId: state.familyId }); }
+    try { session = parseBrowserIdentitySession({ ...fields, familyId: state.familyId }, now); }
     catch { throw invalidReply(mutation); }
     const expiry = sessionExpiryMilliseconds(session.sessionExpiresAt);
-    if (session.role !== role || expiry === null || expiry <= now) throw invalidReply(mutation);
+    if (session.role !== role || expiry === null || expiry <= now()) throw invalidReply(mutation);
   } else if (state.familyId !== null) throw invalidReply(mutation);
   return Object.freeze({ enabled: state.enabled, session, renewalRequired: state.renewalRequired });
 }
@@ -91,7 +94,7 @@ export function createBrowserIdentitySession(baseUrl: string, role: IdentityRole
   const expiryNow = createIdentityExpiryClock();
   // One time basis for all browser session receipts, including Operator access
   // and grant issuance. This projection is never an authorization authority.
-  const parseState = (value: unknown, mutation = false) => stateFrom(value, role, expiryNow(), mutation);
+  const parseState = (value: unknown, mutation = false) => stateFrom(value, role, expiryNow, mutation);
 
   async function serial<T>(signal: AbortSignal, run: () => Promise<T>): Promise<T> {
     if (signal.aborted) throw stale();

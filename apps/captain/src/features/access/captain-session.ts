@@ -6,16 +6,12 @@ type Evidence = Readonly<{ session: CaptainSessionView; expiresAt: number; now: 
 
 export function captureCaptainSession(value: unknown, admittedNow?: () => number): Evidence | null {
   try {
-    if (value === null || typeof value !== "object") return null;
-    const now = identitySessionClock(value as CaptainSessionView, admittedNow);
-    if (!Number.isFinite(now())) return null;
-    const parsed = parseVerifiedIdentitySession(value);
+    const parsed = parseVerifiedIdentitySession(value, admittedNow);
     if (parsed.role !== "captain") return null;
     const session = parsed as CaptainSessionView;
     const expiresAt = identitySessionExpiryMilliseconds(session.sessionExpiresAt);
-    const observed = now();
-    if (expiresAt === null || !Number.isFinite(observed) || expiresAt <= observed) return null;
-    identitySessionClock(session, now);
+    const now = identitySessionClock(session);
+    if (expiresAt === null || expiresAt <= now()) return null;
     return Object.freeze({ session, expiresAt, now });
   } catch {
     return null;

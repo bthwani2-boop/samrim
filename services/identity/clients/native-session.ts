@@ -37,7 +37,7 @@ export function createNativeIdentitySettlement(
   verify: () => Promise<VerifiedIdentitySession>,
 ) {
   function admit(value: unknown): VerifiedIdentitySession {
-    try { return sessionFrom(value); } catch { throw stale(); }
+    try { return sessionFrom(value, now); } catch { throw stale(); }
   }
   const initial = admit(receipt);
   const firstExpiry = identitySessionExpiryMilliseconds(initial.sessionExpiresAt);

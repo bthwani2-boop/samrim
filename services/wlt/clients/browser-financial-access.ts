@@ -1,5 +1,5 @@
 import { createHttpDeadline } from "@bthwani/http-json";
-import { type BrowserIdentitySession, createBrowserIdentitySession, createIdentityExpiryClock, IdentityClientError, identitySessionExpiryMilliseconds, parseBrowserIdentitySession } from "@bthwani/identity";
+import { type BrowserIdentitySession, createBrowserIdentitySession, IdentityClientError, identitySessionClock, identitySessionExpiryMilliseconds, parseBrowserIdentitySession } from "@bthwani/identity";
 import { WltReadError } from "./errors.ts";
 import { browserWalletOriginAdmitted, type FinancialOperation, financialRoleAdmitted } from "./request-admission.ts";
 import { financialExchangeBudgetMs } from "./transport.ts";
@@ -23,7 +23,7 @@ export function createBrowserFinancialAccess(identityOrigin: string, origin: str
   if (!roles.includes(role)) throw new WltReadError(401);
   const family = Object.freeze({ actorId, familyId });
   const expiry = identitySessionExpiryMilliseconds(sessionExpiresAt);
-  const expiryNow = createIdentityExpiryClock();
+  const expiryNow = identitySessionClock(session);
   const identity = createBrowserIdentitySession(identityOrigin, role);
 
   async function execute<T>(operation: FinancialOperation, caller: AbortSignal,

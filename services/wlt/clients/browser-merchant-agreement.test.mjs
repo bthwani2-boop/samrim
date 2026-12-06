@@ -264,8 +264,8 @@ test("financial settlement never confirms after synchronous cancellation or expi
   ]) {
     clock = 0;
     wall = originalNow;
-    // Each case is a fresh browser visit, not a reset of a real monotonic clock.
-    const owner = createBrowserMerchantAgreement(identity, wlt, session);
+    // Each independent owner observation has its own receipt identity and clock.
+    const owner = createBrowserMerchantAgreement(identity, wlt, { ...session });
     const controller = new AbortController();
     let checks = 0;
     await assert.rejects(owner.decide(storeId, command, controller.signal, () => {
@@ -480,4 +480,18 @@ test("Native and Web review share the exact Store-bound financial projection", a
       assert.equal(grants,6);
     });
   }
+});
+
+test("an observed expired financial receipt cannot be re-admitted by resetting wall time", t => {
+  const session = setup(t);
+  let wall = Date.now(), elapsed = 0;
+  t.mock.method(Date, "now", () => wall);
+  t.mock.method(performance, "now", () => elapsed);
+  const old = { ...session, sessionExpiresAt: new Date(wall + 500).toISOString() };
+  const fetch = t.mock.method(globalThis, "fetch", async () => assert.fail("expired receipt dispatched"));
+  createBrowserMerchantAgreement(identity, wlt, old);
+  elapsed = 501;
+  wall -= 10000;
+  assert.throws(() => createBrowserMerchantAgreement(identity, wlt, old), { status: 401 });
+  assert.equal(fetch.mock.callCount(), 0);
 });

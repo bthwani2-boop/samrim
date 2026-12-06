@@ -100,8 +100,7 @@ test("native settlement admits exact detached receipts and refuses unusable expi
     assert.throws(() => createNativeIdentitySettlement(bad, signal, Date.now, check, verify), { code: "OWNER_RESPONSE_STALE" });
   }
   for (const fault of [NaN, Infinity, -Infinity, -1]) {
-    const settlement = createNativeIdentitySettlement(initial, signal, () => fault, check, verify);
-    await assert.rejects(settlement.confirm(), { code: "OWNER_RESPONSE_STALE" });
+    assert.throws(() => createNativeIdentitySettlement({ ...initial }, signal, () => fault, check, verify), { code: "OWNER_RESPONSE_STALE" });
   }
   assert.equal(getters, 0);
   assert.equal(installed, 0);

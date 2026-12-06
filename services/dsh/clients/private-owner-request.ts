@@ -1,5 +1,5 @@
 import { captureJsonRecord } from "@bthwani/http-json";
-import { type BrowserIdentitySession, createBrowserIdentitySession, createIdentityExpiryClock, IdentityClientError, identitySessionExpiryMilliseconds, isIdentityActorId, isIdentityCredential, isIdentityOwnerGrant, parseBrowserIdentitySession } from "@bthwani/identity";
+import { type BrowserIdentitySession, createBrowserIdentitySession, IdentityClientError, identitySessionClock, identitySessionExpiryMilliseconds, isIdentityActorId, isIdentityCredential, isIdentityOwnerGrant, parseBrowserIdentitySession } from "@bthwani/identity";
 import { dshBrowserGrantRoles, dshOperations } from "./generated/dsh-operations.ts";
 /** Shared authenticated DSH transport for fixed owner-authored routes. */
 import { browserDshOriginAdmitted, endpoint } from "./owner-endpoint.ts";
@@ -209,7 +209,7 @@ export function createBrowserDshAccess(identityOrigin: string, origin: string, i
   const expectedRole = role;
   const family = Object.freeze({ actorId, familyId });
   const initialExpiry = identitySessionExpiryMilliseconds(sessionExpiresAt);
-  const expiryNow = createIdentityExpiryClock();
+  const expiryNow = identitySessionClock(session);
   const identity = createBrowserIdentitySession(identityOrigin, expectedRole);
 
   async function execute<T>(signal: AbortSignal, operation: BrowserOperation, path: string, change: unknown,
@@ -222,7 +222,7 @@ export function createBrowserDshAccess(identityOrigin: string, origin: string, i
     function current(observedExpiry?: number): number {
       signal.throwIfAborted();
       const now = expiryNow();
-      if (initialExpiry === null || initialExpiry <= now) throw denied();
+      if (initialExpiry === null || !Number.isFinite(now) || initialExpiry <= now) throw new DshPublicError(0, "OWNER_RESPONSE_STALE");
       if (observedExpiry !== undefined && observedExpiry <= now) throw new IdentityClientError(401, "UNAUTHORIZED");
       if (!identity.configured() || !browserDshOriginAdmitted(origin)) throw unavailable();
       if (grantExpiry !== undefined && grantExpiry <= now) throw unavailable();

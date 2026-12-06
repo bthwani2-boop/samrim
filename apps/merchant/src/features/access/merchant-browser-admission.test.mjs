@@ -185,7 +185,7 @@ test("Merchant consumes the owner receipt parser without a local family syntax",
   const {readFile}=await import("node:fs/promises");
   const source=await readFile(new URL("./entry-access.ts",import.meta.url),"utf8");
   assert.match(source,/admitted = parseBrowserIdentitySession\(session\)/);
-  assert.match(source,/\? parseBrowserIdentitySession\(value\)/);
+  assert.match(source,/\? parseBrowserIdentitySession\(value, now\)/);
   assert.doesNotMatch(source,/\[a-f0-9\]/);
 });
 
@@ -331,7 +331,7 @@ test("Merchant standing cannot re-anchor an elapsed initiating receipt after a w
   });
   await assert.rejects(readBrowserStanding(actorId, new AbortController().signal, session), { code: "OWNER_RESPONSE_STALE" });
   assert.equal(sent, true);
-  assert.equal(finalObserved, true);
+  assert.equal(finalObserved, false, "an expired initiating receipt must not dispatch another owner observation");
 });
 
 test("public link retains the exact private publication settlement lifetime", async t => {

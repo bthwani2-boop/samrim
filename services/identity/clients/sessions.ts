@@ -1,6 +1,6 @@
 import { identityOperations } from "./generated/identity-operations.ts";
 import type { VerifiedIdentitySession } from "./identity-evidence.ts";
-import { sessionFrom } from "./identity-evidence.ts";
+import { createIdentityExpiryClock, sessionFrom } from "./identity-evidence.ts";
 import { IdentityClientError } from "./owner-response.ts";
 import { ownerRequest } from "./transport.ts";
 
@@ -12,7 +12,8 @@ export async function revokeVerifiedIdentitySession(
 export async function readVerifiedIdentitySession(
   baseUrl: string, bearer: string, signal?: AbortSignal,
 ): Promise<VerifiedIdentitySession> {
-  return sessionFrom(await ownerRequest(baseUrl, identityOperations.getVerifiedIdentitySession.path, bearer, "GET", 200, signal));
+  const now = createIdentityExpiryClock();
+  return sessionFrom(await ownerRequest(baseUrl, identityOperations.getVerifiedIdentitySession.path, bearer, "GET", 200, signal), now);
 }
 
 // Only a definitive contracted Identity denial establishes that a session

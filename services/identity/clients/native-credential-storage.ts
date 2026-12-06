@@ -1,4 +1,4 @@
-import { isIdentityActorId, sessionExpiryMilliseconds } from "./identity-evidence.ts";
+import { isIdentityActorId, sessionExpiryMilliseconds, sessionFrom } from "./identity-evidence.ts";
 import { IdentityClientError } from "./owner-response.ts";
 import { readPersistentIdentityRole, revokePersistentIdentitySession } from "./persistent-sessions.ts";
 import { confirmIdentityRevocation, isIdentitySessionContextChanged, isIdentitySessionContextLost, isIdentitySessionDenied, readVerifiedIdentitySession, revokeVerifiedIdentitySession } from "./sessions.ts";
@@ -123,7 +123,7 @@ export function createNativeCredentialStorage(store: NativeIdentityStore, role: 
         }
         await requireExpected();
         if (expiresAt <= expiryNow()) throw stale();
-        return { kind: "ready" as const, session: Object.freeze({ ...result.session }), bearer: result.bearer, snapshot: expected };
+        return { kind: "ready" as const, session: sessionFrom(result.session, expiryNow), bearer: result.bearer, snapshot: expected };
       });
     } catch (error) {
       if (!isIdentitySessionDenied(error) || signal.aborted) throw error;

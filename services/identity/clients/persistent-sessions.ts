@@ -1,7 +1,7 @@
 import { captureJsonRecord } from "@bthwani/http-json";
 import { identityOperations } from "./generated/identity-operations.ts";
 import type { IdentityRole, IssuedRoleSession, VerifiedIdentitySession } from "./identity-evidence.ts";
-import { isIdentityActorId, isIdentityCredential, issuedSessionFrom, sessionExpiryMilliseconds, validSessionExpiry } from "./identity-evidence.ts";
+import { identitySessionClock, isIdentityActorId, isIdentityCredential, issuedSessionFrom, sessionExpiryMilliseconds, sessionFrom, validSessionExpiry } from "./identity-evidence.ts";
 import { IdentityClientError } from "./owner-response.ts";
 import { isIdentitySessionDenied, readVerifiedIdentitySession } from "./sessions.ts";
 import { ownerRequest } from "./transport.ts";
@@ -108,17 +108,18 @@ export async function revokePersistentIdentitySession(
 // Local time and cancellation can invalidate a view, never establish an
 // authoritative owner denial or revoke an acknowledged credential family.
 function publishRead(session: VerifiedIdentitySession, bearer: string, signal: AbortSignal): VerifiedRead {
-  if (signal.aborted || !validSessionExpiry(session.sessionExpiresAt)) throw staleView();
+  if (signal.aborted || !validSessionExpiry(session.sessionExpiresAt, identitySessionClock(session)())) throw staleView();
   return { session, bearer };
 }
 
 function handoffSession(session: VerifiedIdentitySession, issuedExpiry?: string): VerifiedIdentitySession {
+  const now = identitySessionClock(session);
   const verified = sessionExpiryMilliseconds(session.sessionExpiresAt);
-  if (verified === null || verified <= Date.now()) throw staleView();
+  if (verified === null || verified <= now()) throw staleView();
   if (issuedExpiry === undefined) return session;
   const issued = sessionExpiryMilliseconds(issuedExpiry);
-  if (issued === null || issued <= Date.now()) throw unknownResult();
-  return issued < verified ? Object.freeze({ ...session, sessionExpiresAt: issuedExpiry }) : session;
+  if (issued === null || issued <= now()) throw unknownResult();
+  return issued < verified ? sessionFrom({ ...session, sessionExpiresAt: issuedExpiry }, now) : session;
 }
 
 // The owner receipt, verified principal and secure-storage acknowledgement
@@ -201,7 +202,7 @@ export async function readPersistentIdentityRole(
     if (current.role !== role) throw new IdentityClientError(403, "FORBIDDEN");
     if (!refreshToken) return enrollCurrent(origin, current, bearer, signal, commit);
     const expiry = sessionExpiryMilliseconds(current.sessionExpiresAt);
-    if (expiry !== null && expiry - Date.now() > 120_000) return publishRead(current, bearer, signal);
+    if (expiry !== null && expiry - identitySessionClock(current)() > 120_000) return publishRead(current, bearer, signal);
   }
   const actorId = expectedActorId ?? current?.actorId;
   if (!refreshToken || actorId === undefined) throw staleView();

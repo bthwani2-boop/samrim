@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { parseBrowserIdentitySession } from "./index.ts";
+import { identitySessionClock, parseBrowserIdentitySession, parseVerifiedIdentitySession } from "./index.ts";
 import { captureIdentityFamilyContext } from "./persistent-sessions.ts";
 
 test("browser session receipt and family constraint admit one exact detached Identity representation", () => {
@@ -27,4 +27,28 @@ test("browser session receipt and family constraint admit one exact detached Ide
     assert.throws(() => parseBrowserIdentitySession(value), { code: "OWNER_RESPONSE_INVALID" });
   }
   assert.equal(invoked, 0);
+});
+
+test("Identity parsers retain the original observation across detached copies and reject expired receipts after rollback", t => {
+  const epoch = 1796000000000;
+  let wall = epoch, mono = 100;
+  t.mock.method(Date, "now", () => wall);
+  t.mock.method(performance, "now", () => mono);
+  const principal = { actorId: "merchant-a", role: "merchant", sessionExpiresAt: new Date(epoch + 500).toISOString() };
+  for (const [parse, raw] of [
+    [parseVerifiedIdentitySession, { ...principal }],
+    [parseBrowserIdentitySession, { ...principal, familyId: "11111111-1111-4111-a111-111111111111" }],
+  ]) {
+    wall = epoch;
+    mono += 100;
+    const first = parse(raw);
+    const second = parse(first);
+    assert.equal(identitySessionClock(first), identitySessionClock(second));
+    wall = epoch + 1000;
+    assert.throws(() => parse(first), { code: "OWNER_RESPONSE_INVALID" });
+    wall = epoch;
+    for (const prior of [raw, first, second]) {
+      assert.throws(() => parse(prior), { code: "OWNER_RESPONSE_INVALID" });
+    }
+  }
 });

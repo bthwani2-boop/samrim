@@ -67,8 +67,8 @@ export function createIdentityExpiryClock(): () => number {
 /** A detached receipt retains one original observation clock. Reusing an
  * admitted receipt must never establish a new wall-time anchor. This clock
  * constrains presentation only; Identity still owns actual authorization. */
-const sessionClocks = new WeakMap<VerifiedIdentitySession, () => number>();
-export function identitySessionClock(session: VerifiedIdentitySession, admittedNow?: () => number): () => number {
+const sessionClocks = new WeakMap<object, () => number>();
+export function identitySessionClock(session: object, admittedNow?: () => number): () => number {
   let now = sessionClocks.get(session);
   if (!now) {
     now = admittedNow ?? createIdentityExpiryClock();
@@ -77,9 +77,9 @@ export function identitySessionClock(session: VerifiedIdentitySession, admittedN
   return now;
 }
 
-export function validSessionExpiry(value: unknown): value is string {
+export function validSessionExpiry(value: unknown, now = Date.now()): value is string {
   const expiry = sessionExpiryMilliseconds(value);
-  return expiry !== null && expiry > Date.now();
+  return expiry !== null && Number.isFinite(now) && now >= 0 && expiry > now;
 }
 
 export function isIdentityActorId(value: unknown): value is string {
@@ -97,13 +97,18 @@ export function isIdentityActorId(value: unknown): value is string {
   return true;
 }
 
-export function sessionFrom(value: unknown): VerifiedIdentitySession {
+export function sessionFrom(value: unknown, admittedNow?: () => number): VerifiedIdentitySession {
   const session = captureJsonRecord(value, ["actorId", "role", "sessionExpiresAt"]);
   if (!session ||
       !isIdentityActorId(session.actorId) || typeof session.role !== "string" ||
-      !["customer", "merchant", "captain", "operator"].includes(session.role) ||
-      !validSessionExpiry(session.sessionExpiresAt)) throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
-  return Object.freeze({ actorId: session.actorId, role: session.role as VerifiedIdentitySession["role"], sessionExpiresAt: session.sessionExpiresAt });
+      !["customer", "merchant", "captain", "operator"].includes(session.role)) {
+    throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
+  }
+  const now = identitySessionClock(value as object, admittedNow);
+  if (!validSessionExpiry(session.sessionExpiresAt, now())) throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
+  const admitted = Object.freeze({ actorId: session.actorId, role: session.role as VerifiedIdentitySession["role"], sessionExpiresAt: session.sessionExpiresAt });
+  identitySessionClock(admitted, now);
+  return admitted;
 }
 
 export function issuedSessionFrom(value: unknown): IssuedRoleSession {

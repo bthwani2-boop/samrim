@@ -47,13 +47,13 @@ function fixture(options = {}) {
       },
       async revokePersistentIdentitySession() { calls.push("revoke-refresh"); options.afterRefreshRevocation?.(stored); },
       async readPersistentIdentityRole(_origin, previous, _refresh, role, _signal, prepare, commit) {
-        if (options.installed) return { session, bearer };
+        if (options.installed) return { session: { ...session }, bearer };
         assert.equal(options.rotate, true);
         assert.equal(role, "captain");
         await prepare();
         calls.push("rotation-dispatched");
         assert.equal(await commit({ accessToken: bearer, refreshToken: refresh }, previous, true), true);
-        return { session, bearer };
+        return { session: { ...session }, bearer };
       },
       async issueCustomerPhoneChallenge() { return "fixture-ticket"; },
     },
@@ -452,7 +452,7 @@ test("Captain owner operation binds the current actor and standing before and af
   const standing = { actorId: session.actorId, status: "APPROVED", version: 2 };
   const h = fixture({ rotate: true, standing: () => standing });
   const signal = new AbortController().signal;
-  const receipt = await h.api.withVerifiedCaptainOwner(signal, standing, session, undefined, false, async (origin, token, actor) => {
+  const receipt = await h.api.withVerifiedCaptainOwner(signal, standing, { ...session }, undefined, false, async (origin, token, actor) => {
     assert.equal(origin, "http://127.0.0.1:3202");
     assert.equal(token, bearer);
     assert.equal(actor, session.actorId);
@@ -470,7 +470,7 @@ test("Captain owner operation rejects changed recipient, standing, credentials a
     const controller = new AbortController();
     let dispatched = false;
     const expected = change === "actor" ? { ...standing, actorId: "foreign" } : standing;
-    await assert.rejects(h.api.withVerifiedCaptainOwner(controller.signal, expected, session, undefined, false, async () => {
+    await assert.rejects(h.api.withVerifiedCaptainOwner(controller.signal, expected, { ...session }, undefined, false, async () => {
       dispatched = true;
       if (change === "version") current = { ...standing, version: 3 };
       if (change === "credential") h.stored.set(accessKey, "different");
@@ -484,7 +484,7 @@ test("Captain owner operation rejects changed recipient, standing, credentials a
 test("Captain acknowledgement with uncertain result is never reported as confirmed", async () => {
   const standing = { actorId: session.actorId, status: "APPROVED", version: 2 };
   const h = fixture({ rotate: true, standing: () => standing });
-  await assert.rejects(h.api.withVerifiedCaptainOwner(new AbortController().signal, standing, session, undefined, true, async () => {
+  await assert.rejects(h.api.withVerifiedCaptainOwner(new AbortController().signal, standing, { ...session }, undefined, true, async () => {
     h.stored.set(pendingKey, "sign-out");
     return { actorId: session.actorId };
   }), { code: "OPERATION_RESULT_UNKNOWN" });
@@ -572,7 +572,7 @@ test("Captain owner receipt expires or cancels during asynchronous storage readb
       h.stored.set(bindingKey, JSON.stringify({ origin: "http://127.0.0.1:3201", actorId: session.actorId }));
       const before = [...h.stored];
       const mutation = scenario.startsWith("mutation");
-      await assert.rejects(h.api.withVerifiedCaptainOwner(controller.signal, standing, session, undefined, mutation, async () => {
+      await assert.rejects(h.api.withVerifiedCaptainOwner(controller.signal, standing, { ...session }, undefined, mutation, async () => {
         dispatched = true;
         return { actorId: session.actorId };
       }), { code: mutation ? "OPERATION_RESULT_UNKNOWN" : "OWNER_RESPONSE_STALE" });
@@ -755,7 +755,7 @@ test("Captain settlement rejects a replaced refresh credential even with the sam
       return { actorId: session.actorId };
     };
     const run = phase === "entry" ? h.read : () => h.api.withVerifiedCaptainOwner(
-      new AbortController().signal, standing, session, undefined, phase === "after-write", action);
+      new AbortController().signal, standing, { ...session }, undefined, phase === "after-write", action);
     await assert.rejects(run, { code: phase === "after-write" ? "OPERATION_RESULT_UNKNOWN" : "OWNER_RESPONSE_STALE" }, phase);
     assert.equal(dispatched, phase === "after-read" || phase === "after-write", phase);
     assert.equal(h.stored.get(accessKey), bearer);
@@ -985,7 +985,7 @@ test("initial Captain handoff refuses owner context replacement after persistent
   let enrolled = false;
   const h = fixture({
     afterEnroll() { enrolled = true; },
-    ownerSession: () => enrolled ? { ...session, actorId: "foreign" } : session,
+    ownerSession: () => enrolled ? { ...session, actorId: "foreign" } : { ...session },
   });
   await assert.rejects(h.verify(), { code: "PHONE_CHALLENGE_CONSUMED" });
   assert.equal(h.count("enroll"), 1);
@@ -1029,7 +1029,7 @@ test("initial Captain handoff rejects withdrawn DSH standing before releasing th
 test("initial Captain handoff returns only the shorter confirmed Identity lifetime", async () => {
   let enrolled = false;
   const shorter = { ...session, sessionExpiresAt: new Date(Date.now() + 60000).toISOString() };
-  const h = fixture({ afterEnroll() { enrolled = true; }, ownerSession: () => enrolled ? shorter : session });
+  const h = fixture({ afterEnroll() { enrolled = true; }, ownerSession: () => enrolled ? shorter : { ...session } });
   assert.deepEqual(await h.verify(), { state: "approved", session: shorter });
   assert.equal(h.stored.get(pendingKey), undefined);
   assert.equal(h.count("enroll"), 1);

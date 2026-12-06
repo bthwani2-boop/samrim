@@ -58,7 +58,7 @@ export async function readNativeCustomerAdmission(admission: Admission, signal: 
   if (!state.enabled) throw unavailable();
   if (state.session === null) throw denied();
   let receipt: VerifiedIdentitySession;
-  try { receipt = parseVerifiedIdentitySession(state.session); }
+  try { receipt = parseVerifiedIdentitySession(state.session, now); }
   catch {
     // Classify a rejected receipt without reading its getters or granting
     // authority. Identity's original parser alone admits successful evidence.
@@ -69,7 +69,7 @@ export async function readNativeCustomerAdmission(admission: Admission, signal: 
     throw unavailable();
   }
   if (receipt.role !== "customer" || (actor !== undefined && actor !== receipt.actorId)) throw denied();
-  const session: Readonly<VerifiedIdentitySession & { role: "customer"; familyId?: never }> = Object.freeze({ ...receipt, role: "customer" });
+  const session: Readonly<VerifiedIdentitySession & { role: "customer"; familyId?: never }> = receipt as Readonly<VerifiedIdentitySession & { role: "customer"; familyId?: never }>;
   return { session, expiresAt: requireLive(sessionExpiry(session), now) };
 }
 export function createNativeCustomerOwner(dependencies: NativeOwnerDependencies) {
@@ -118,7 +118,7 @@ export async function readCustomerBrowserState(
   const deniedState = { enabled: state.enabled, renewalRequired: state.renewalRequired, session: null, expiresAt: null } as const;
   if (!state.enabled || state.session === null) return deniedState;
   let session: BrowserIdentitySession;
-  try { session = parseBrowserIdentitySession(state.session); }
+  try { session = parseBrowserIdentitySession(state.session, now); }
   catch { return deniedState; }
   if (expected && (session.actorId !== expected.actorId || session.familyId !== expected.familyId)) {
     throw new IdentityClientError(409, "SESSION_CONTEXT_CHANGED");

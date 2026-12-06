@@ -16,7 +16,7 @@ export async function withCurrentBrowserCaptain<T extends { actorId: string }>(
   if (!evidence) throw changed();
   let initiating: BrowserIdentitySession, standing: CaptainStanding;
   try {
-    initiating = parseBrowserIdentitySession({ ...evidence.session, familyId });
+    initiating = parseBrowserIdentitySession({ ...evidence.session, familyId }, evidence.now);
     standing = captainStandingFrom(expected, initiating.actorId);
   } catch { throw changed(); }
   const { expiresAt: initialExpiry, now } = evidence;

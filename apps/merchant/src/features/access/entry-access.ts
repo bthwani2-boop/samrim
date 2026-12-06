@@ -13,16 +13,10 @@ type Port = Readonly<{
 export type MerchantSession = Readonly<VerifiedIdentitySession & { familyId?: string }>;
 // Bind the caller to its currently admitted Merchant session before constructing an owner client.
 export function requireMerchantBrowserSession(actorId: string, session?: MerchantSession, failure: () => Error = () => new DshPublicError(401, "UNAUTHENTICATED")): BrowserIdentitySession {
-  if (!session) throw failure();
-  const now = identitySessionClock(session);
-  if (!Number.isFinite(now())) throw failure();
   let admitted: BrowserIdentitySession;
   try { admitted = parseBrowserIdentitySession(session); }
   catch { throw failure(); }
-  const observed = now();
-  if (admitted.actorId !== actorId || admitted.role !== "merchant" ||
-      !Number.isFinite(observed) || expiry(admitted) <= observed) throw failure();
-  identitySessionClock(admitted, now);
+  if (admitted.actorId !== actorId || admitted.role !== "merchant") throw failure();
   return admitted;
 }
 type Standing = Readonly<{ session: MerchantSession; value: MerchantDSHStanding }>;
@@ -89,9 +83,9 @@ export function sameMerchantStoreVisit(original: MerchantStoreVisit | null, curr
 
 function verified(value: unknown, now = createIdentityExpiryClock()): MerchantSession {
   const session = value && typeof value === "object" && "familyId" in value
-    ? parseBrowserIdentitySession(value)
-    : parseVerifiedIdentitySession(value);
-  identitySessionClock(session, now);
+    ? parseBrowserIdentitySession(value, now)
+    : parseVerifiedIdentitySession(value, now);
+  if (expiry(session) <= now()) throw new IdentityClientError(0, "OWNER_RESPONSE_STALE");
   requireCurrent(session);
   return Object.freeze(session);
 }

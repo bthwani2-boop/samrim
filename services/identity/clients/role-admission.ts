@@ -1,6 +1,6 @@
 import { identityOperations } from "./generated/identity-operations.ts";
 import type { IssuedRoleSession } from "./identity-evidence.ts";
-import { issuedSessionFrom, sessionExpiryMilliseconds } from "./identity-evidence.ts";
+import { identitySessionClock, issuedSessionFrom, sessionExpiryMilliseconds, sessionFrom } from "./identity-evidence.ts";
 import { IdentityClientError } from "./owner-response.ts";
 import { verifyCustomerPhoneChallenge } from "./phone-challenge.ts";
 import { confirmIdentityRevocation, readVerifiedIdentitySession, revokeVerifiedIdentitySession } from "./sessions.ts";
@@ -66,9 +66,10 @@ export async function verifyMerchantAdmission(origin: string, ticket: string, co
     customerRevocationStarted = true;
     await retire(customer.accessToken);
     signal.throwIfAborted();
-    if (Math.min(issuedExpiry, verifiedExpiry) <= Date.now()) throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
-    return { bearer: merchant, session: { ...session,
-      sessionExpiresAt: issuedExpiry < verifiedExpiry ? issued.sessionExpiresAt : session.sessionExpiresAt } };
+    const now = identitySessionClock(session);
+    if (Math.min(issuedExpiry, verifiedExpiry) <= now()) throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
+    return { bearer: merchant, session: sessionFrom({ ...session,
+      sessionExpiresAt: issuedExpiry < verifiedExpiry ? issued.sessionExpiresAt : session.sessionExpiresAt }, now) };
   } catch (error) {
     if (merchant !== undefined) await retire(merchant).catch(() => undefined);
     if (!customerRevocationStarted) await retire(customer.accessToken).catch(() => undefined);

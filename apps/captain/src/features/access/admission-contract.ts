@@ -68,7 +68,7 @@ export function captureCaptainAdmission(value: unknown, now: () => number): Read
 function captureSessionContext(original: unknown, familyId: unknown, now: () => number) {
   const evidence = captureCaptainSession(original, now);
   if (!evidence) return null;
-  const context = familyId === undefined ? {} : { familyId: parseBrowserIdentitySession({ ...evidence.session, familyId }).familyId };
+  const context = familyId === undefined ? {} : { familyId: parseBrowserIdentitySession({ ...evidence.session, familyId }, evidence.now).familyId };
   return { ...evidence, context };
 }
 

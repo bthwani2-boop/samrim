@@ -1,7 +1,7 @@
 import { browserDshOriginAdmitted, readBrowserCaptainStanding } from "@bthwani/dsh";
 import {
   type BrowserIdentitySession, createBrowserIdentitySession, createIdentityExpiryClock, IdentityClientError,
-  identitySessionExpiryMilliseconds, isIdentitySessionContextChanged, type VerifiedIdentitySession,
+  identitySessionClock, identitySessionExpiryMilliseconds, isIdentitySessionContextChanged, parseVerifiedIdentitySession, type VerifiedIdentitySession,
 } from "@bthwani/identity";
 import { type CaptainAdmissionPort, type CaptainAdmissionState, type CaptainFamily, captainStandingDenied } from "./admission-contract.ts";
 
@@ -11,9 +11,9 @@ const guest = (enabled: boolean, standingReady: boolean, recoveryRequired = fals
   ({ enabled, standingReady, recoveryRequired, session: null });
 
 function projection(session: BrowserIdentitySession, expiresAt?: number): VerifiedIdentitySession {
-  return Object.freeze({ actorId: session.actorId, role: session.role,
+  return parseVerifiedIdentitySession({ actorId: session.actorId, role: session.role,
     sessionExpiresAt: expiresAt === undefined || expiresAt === identitySessionExpiryMilliseconds(session.sessionExpiresAt)
-      ? session.sessionExpiresAt : new Date(expiresAt).toISOString() });
+      ? session.sessionExpiresAt : new Date(expiresAt).toISOString() }, identitySessionClock(session));
 }
 
 export function createCaptainBrowserAdmission(identityOrigin: string, dshOrigin: string): CaptainAdmissionPort {
