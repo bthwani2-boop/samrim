@@ -3,13 +3,13 @@ import { WltReadError } from "./errors.ts";
 import { wltOperations } from "./generated/wlt-operations.ts";
 import { readOwner } from "./transport.ts";
 import type { FundingHistory, FundingTransaction } from "./types.ts";
-import { exactArray, exactRecord, fundingIdValid, int64YerValid, postgresUtcInstant } from "./validation.ts";
+import { exactArray, exactRecord, fundingIdValid, int64YerValid, postgresFinancialInstant } from "./validation.ts";
 
 type FundingKey = Readonly<{ timestamp: string; fundingId: string }>;
 const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 function fundingKey(postedAt: unknown, fundingId: unknown): FundingKey | null {
   if (!fundingIdValid(fundingId)) return null;
-  const timestamp = postgresUtcInstant(postedAt);
+  const timestamp = postgresFinancialInstant(postedAt);
   return timestamp === null ? null : { timestamp, fundingId };
 }
 function strictlyOlder(key: FundingKey, previous: FundingKey): boolean {
@@ -99,8 +99,8 @@ function assertFundingRelationships(items: readonly FundingTransaction[], comple
       if (complete) throw new WltReadError(502);
       continue;
     }
-    const originalTime = postgresUtcInstant(original.postedAt);
-    const reversalTime = postgresUtcInstant(item.postedAt);
+    const originalTime = postgresFinancialInstant(original.postedAt);
+    const reversalTime = postgresFinancialInstant(item.postedAt);
     if (original.reversesFundingId !== undefined || original.amountYer !== item.amountYer ||
         originalTime === null || reversalTime === null || originalTime > reversalTime) {
       throw new WltReadError(502);
@@ -176,7 +176,7 @@ export function reconcileFundingHistory(previous: FundingHistory, incoming: Fund
   const boundary = tail ? fundingKey(tail.postedAt, tail.fundingId) : null;
   const sameFact = (a: FundingTransaction, b: FundingTransaction) =>
     a.fundingId === b.fundingId && a.amountYer === b.amountYer &&
-    postgresUtcInstant(a.postedAt) === postgresUtcInstant(b.postedAt) &&
+    postgresFinancialInstant(a.postedAt) === postgresFinancialInstant(b.postedAt) &&
     a.reversesFundingId === b.reversesFundingId;
   for (const known of prior.items) {
     const observed = byID.get(known.fundingId);

@@ -95,19 +95,23 @@ export function isolatedNativeWltOrigin(
     wallet.host === "10.0.2.2" && Number(identityAddress.port) !== wallet.port ? wltOrigin : null;
 }
 
-// Every persisted WLT read uses the same exact PostgreSQL UTC instant
-// domain as its Go owner. Normalize the comparison key without rounding
-// microseconds or changing the original public timestamp.
-const utcStamp = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,6}))?Z$/;
+// One exact PostgreSQL microsecond domain. Reads must use UTC with at
+// most six fraction digits. Proposal inputs may also use RFC 3339 offsets
+// and trailing zero precision, but neither profile may round a value.
+const financialStamp = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.([0-9]{1,6}0*))?(Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])$/;
 
-export function postgresUtcInstant(value: unknown): string | null {
+export function postgresFinancialInstant(value: unknown, profile: "read" | "proposal" = "read"): string | null {
   if (typeof value !== "string") return null;
-  const stamp = utcStamp.exec(value);
-  if (!stamp || stamp[0] !== value) return null;
-  const [, seconds = "", fraction = ""] = stamp;
-  const time = Date.parse(seconds + "Z");
-  if (seconds.startsWith("0000-") || !Number.isFinite(time) ||
-      new Date(time).toISOString().slice(0, 19) !== seconds ||
-      (seconds === "0001-01-01T00:00:00" && !/[1-9]/.test(fraction))) return null;
-  return seconds + "." + fraction.padEnd(6, "0");
+  const match = financialStamp.exec(value);
+  if (!match || match[0] !== value) return null;
+  const [, seconds = "", fraction = "", zone = ""] = match;
+  if (profile === "read" && (zone !== "Z" || fraction.length > 6)) return null;
+  const local = Date.parse(seconds + "Z");
+  if (!Number.isFinite(local) || new Date(local).toISOString().slice(0, 19) !== seconds) return null;
+  const instant = new Date(seconds + zone);
+  const year = instant.getUTCFullYear();
+  if (!(year >= 1 && year <= 9999)) return null;
+  const utc = instant.toISOString().slice(0, 19);
+  if (utc === "0001-01-01T00:00:00" && !/[1-9]/.test(fraction)) return null;
+  return utc + "." + fraction.slice(0, 6).padEnd(6, "0");
 }

@@ -1,29 +1,20 @@
 import { isPublicId } from "@bthwani/dsh";
+import { type AgreementTerms, agreementInteger, agreementMember, agreementTermsFrom } from "./agreement-terms.ts";
 import { WltReadError } from "./errors.ts";
 import { wltOperations } from "./generated/wlt-operations.ts";
 import { readOwner } from "./transport.ts";
-import { exactArray, exactRecord, fundingIdValid, int64YerValid, postgresUtcInstant } from "./validation.ts";
+import { exactRecord, fundingIdValid } from "./validation.ts";
 
 const relations = ["MARKETPLACE", "DIRECT"] as const;
-export const agreementCollectors = ["PLATFORM_MANAGED", "STORE_MANAGED"] as const;
 const states = ["AWAITING_MERCHANT_CONSENT", "AWAITING_FINANCE_REVIEW", "DECLINED",
   "FINANCE_REJECTED", "REVIEW_APPROVED_PENDING_ACTIVATION"] as const;
-const modes = ["BTHWANI_CAPTAIN", "PARTNER_CAPTAIN", "CUSTOMER_PICKUP"] as const;
-export type FulfillmentMode = (typeof modes)[number];
-export type AgreementCollector = (typeof agreementCollectors)[number];
-type Proposal = {
+type Proposal = AgreementTerms & {
   version: number;
   operationId: string;
   storeRelation: (typeof relations)[number];
-  collector: AgreementCollector;
   currency: "YER";
-  fulfillmentModes: FulfillmentMode[];
-  proposedEffectiveAt: string;
   reviewState: (typeof states)[number];
-} & (
-  { feeModel: "COMMISSION"; commissionBasisPoints: number; subscriptionAmountYer: null; subscriptionPeriodDays: null } |
-  { feeModel: "SUBSCRIPTION"; commissionBasisPoints: null; subscriptionAmountYer: string; subscriptionPeriodDays: number }
-);
+};
 export type CommercialAgreementReview = { storeId: string; proposal: Proposal | null };
 
 const proposalFields = [
@@ -32,46 +23,13 @@ const proposalFields = [
   "fulfillmentModes", "proposedEffectiveAt", "reviewState",
 ] as const;
 
-
-export function agreementMember<T extends string>(value: unknown, list: readonly T[]): value is T {
-  return typeof value === "string" && list.some(item => item === value);
-}
-
-function integer(value: unknown, min: number, max: number): value is number {
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= min && value <= max;
-}
-
-export function agreementFulfillmentFrom(value: unknown): FulfillmentMode[] {
-  const result: FulfillmentMode[] = [];
-  for (const mode of exactArray(value, 1, modes.length)) {
-    if (!agreementMember(mode, modes) || result.includes(mode)) throw new WltReadError(502);
-    result.push(mode);
-  }
-  return result;
-}
-
 function proposalFrom(value: unknown): Proposal {
-  const {
-    version, operationId, storeRelation, feeModel, collector, currency,
-    commissionBasisPoints, subscriptionAmountYer, subscriptionPeriodDays,
-    fulfillmentModes, proposedEffectiveAt, reviewState,
-  } = exactRecord(value, proposalFields);
-  if (!integer(version, 1, Number.MAX_SAFE_INTEGER) || !fundingIdValid(operationId) ||
-    !agreementMember(storeRelation, relations) || !agreementMember(collector, agreementCollectors) || currency !== "YER" ||
-    typeof proposedEffectiveAt !== "string" || postgresUtcInstant(proposedEffectiveAt) === null || !agreementMember(reviewState, states)) throw new WltReadError(502);
-  const common = {
-    version, operationId, storeRelation, collector, currency: "YER" as const,
-    fulfillmentModes: agreementFulfillmentFrom(fulfillmentModes), proposedEffectiveAt, reviewState,
-  };
-  if (feeModel === "COMMISSION") {
-    if (!integer(commissionBasisPoints, 0, 10000) || subscriptionAmountYer !== null ||
-      subscriptionPeriodDays !== null) throw new WltReadError(502);
-    return { ...common, feeModel, commissionBasisPoints, subscriptionAmountYer, subscriptionPeriodDays };
-  }
-  if (feeModel !== "SUBSCRIPTION" || commissionBasisPoints !== null ||
-    !int64YerValid(subscriptionAmountYer, true) ||
-    !integer(subscriptionPeriodDays, 1, 2147483647)) throw new WltReadError(502);
-  return { ...common, feeModel, commissionBasisPoints, subscriptionAmountYer, subscriptionPeriodDays };
+  const fields = exactRecord(value, proposalFields);
+  const { version, operationId, storeRelation, currency, reviewState } = fields;
+  if (!agreementInteger(version, 1, Number.MAX_SAFE_INTEGER) || !fundingIdValid(operationId) ||
+    !agreementMember(storeRelation, relations) || currency !== "YER" ||
+    !agreementMember(reviewState, states)) throw new WltReadError(502);
+  return { version, operationId, storeRelation, currency, reviewState, ...agreementTermsFrom(fields, "read") };
 }
 
 export function parseCommercialAgreementReview(value: unknown, storeId: string): CommercialAgreementReview {

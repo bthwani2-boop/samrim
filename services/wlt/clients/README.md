@@ -15,6 +15,7 @@ agreements or settle payments.
 | `funding-history.ts` | Current Customer funding history, reversals and bounded UTC keyset cursor (at most ten entries per page) |
 | `order-payment-readback.ts` | Actor- and checkout-bound allocation/release or explicit absence |
 | `commercial-agreement.ts` | Operator and owned Merchant Store agreement proposal/review readback |
+| `agreement-terms.ts` | Shared exact fee, collector, fulfillment and effective-instant domain for review and proposal commands |
 | `types.ts`, `errors.ts`, `validation.ts` | Shared DTOs, bounded errors and field/native-origin validation |
 | `isolated-agreement-command.ts` | Isolated development Finance proposals and Merchant and Finance decisions with verified receipts and explicit uncertain outcomes |
 | `request-admission.ts` | One generated-operation-based route, role, native/browser connection and cursor admission boundary |

@@ -1,11 +1,12 @@
 import { isPublicId } from "@bthwani/dsh";
 import type { BrowserIdentitySession } from "@bthwani/identity";
-import { type AgreementCollector, agreementCollectors, agreementFulfillmentFrom, agreementMember, type FulfillmentMode, parseCommercialAgreementReview } from "./commercial-agreement.ts";
+import { type AgreementCollector, agreementInteger, agreementMember, agreementTermsFrom, type FulfillmentMode } from "./agreement-terms.ts";
+import { parseCommercialAgreementReview } from "./commercial-agreement.ts";
 import { WltReadError } from "./errors.ts";
 import { wltOperations } from "./generated/wlt-operations.ts";
 import { admitAgreementCommandConnection } from "./request-admission.ts";
 import { commonOwnerRejectionCode, createBrowserFinancialAccess, readBrowserOwner, requestIsolatedAgreementCommand } from "./transport.ts";
-import { exactRecord, fundingIdValid, int64YerValid } from "./validation.ts";
+import { exactRecord, fundingIdValid } from "./validation.ts";
 
 type MerchantDecision = "ACCEPTED" | "DECLINED";
 type FinanceDecision = "FINANCE_APPROVED" | "FINANCE_REJECTED";
@@ -66,23 +67,6 @@ type DecisionOperation = typeof wltOperations.recordIsolatedMerchantAgreementDec
 type CommandOperation = DecisionOperation | typeof wltOperations.recordIsolatedFinanceAgreementProposal;
 
 
-const proposalInstant = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.([0-9]{1,6}0*))?(Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])$/;
-
-function validProposalInstant(value: unknown): value is string {
-  if (typeof value !== "string") return false;
-  const match = proposalInstant.exec(value);
-  if (!match || match[0] !== value) return false;
-  const [, stamp = "", fraction = "", zone = ""] = match;
-
-  // Validate whole seconds independently; Date truncates microsecond precision.
-  const local = Date.parse(stamp.concat("Z"));
-  if (!Number.isFinite(local) || new Date(local).toISOString().slice(0, 19) !== stamp) return false;
-  const instant = new Date(stamp + zone);
-  const year = instant.getUTCFullYear();
-  return year >= 1 && year <= 9999 &&
-    (instant.toISOString() !== "0001-01-01T00:00:00.000Z" || /[1-9]/.test(fraction));
-}
-
 function validReason(value: unknown): value is string {
   return typeof value === "string" && value.length > 0 && Array.from(value).length <= 300 &&
     !/^\p{White_Space}|\p{White_Space}$|[\p{Cc}\p{Cs}]/u.test(value);
@@ -127,40 +111,28 @@ export function prepareMerchantAgreementDecision(input: unknown): AgreementDecis
 
 export function prepareFinanceAgreementProposal(input: unknown): AgreementProposalInput {
   try {
-    const {
-      expectedVersion, operationId, feeModel, collector, fulfillmentModes, proposedEffectiveAt, reason,
-      commissionBasisPoints, subscriptionAmountYer, subscriptionPeriodDays,
-    } = exactRecord(
+    const fields = exactRecord(
       input,
       ["expectedVersion", "operationId", "feeModel", "collector", "fulfillmentModes", "proposedEffectiveAt", "reason"],
       ["commissionBasisPoints", "subscriptionAmountYer", "subscriptionPeriodDays"],
     );
-
-    if (typeof expectedVersion === "number" && Number.isSafeInteger(expectedVersion) &&
-      expectedVersion >= 0 && expectedVersion < Number.MAX_SAFE_INTEGER && fundingIdValid(operationId) &&
-      agreementMember(collector, agreementCollectors) && validProposalInstant(proposedEffectiveAt) &&
-      validReason(reason)) {
-      const common = {
-        expectedVersion, operationId, collector,
-        fulfillmentModes: Object.freeze(agreementFulfillmentFrom(fulfillmentModes)),
-        proposedEffectiveAt, reason,
-      };
-
-      if (feeModel === "COMMISSION" && typeof commissionBasisPoints === "number" &&
-        Number.isInteger(commissionBasisPoints) && commissionBasisPoints >= 0 && commissionBasisPoints <= 10000 &&
-        subscriptionAmountYer == null && subscriptionPeriodDays == null) {
-        return Object.freeze({ ...common, feeModel, commissionBasisPoints });
-      }
-      if (feeModel === "SUBSCRIPTION" && commissionBasisPoints == null &&
-        int64YerValid(subscriptionAmountYer, true) && typeof subscriptionPeriodDays === "number" &&
-        Number.isInteger(subscriptionPeriodDays) && subscriptionPeriodDays > 0 && subscriptionPeriodDays <= 2147483647) {
-        return Object.freeze({ ...common, feeModel, subscriptionAmountYer, subscriptionPeriodDays });
-      }
+    const { expectedVersion, operationId, reason } = fields;
+    if (!agreementInteger(expectedVersion, 0, Number.MAX_SAFE_INTEGER - 1) ||
+      !fundingIdValid(operationId) || !validReason(reason)) throw new WltProposalError("NOT_SENT", 400);
+    const terms = agreementTermsFrom(fields, "proposal");
+    const common = {
+      expectedVersion, operationId, collector: terms.collector,
+      fulfillmentModes: Object.freeze(terms.fulfillmentModes),
+      proposedEffectiveAt: terms.proposedEffectiveAt, reason,
+    };
+    if (terms.feeModel === "COMMISSION") {
+      return Object.freeze({ ...common, feeModel: terms.feeModel, commissionBasisPoints: terms.commissionBasisPoints });
     }
+    return Object.freeze({ ...common, feeModel: terms.feeModel, subscriptionAmountYer: terms.subscriptionAmountYer,
+      subscriptionPeriodDays: terms.subscriptionPeriodDays });
   } catch {
-    // Reject invalid records, amounts, and fulfillment modes before transport.
+    throw new WltProposalError("NOT_SENT", 400);
   }
-  throw new WltProposalError("NOT_SENT", 400);
 }
 
 function admitConnection(origin: string, bearer: string, storeId: string, operation: CommandOperation, ErrorType: CommandError): void {
