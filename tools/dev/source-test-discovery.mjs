@@ -15,7 +15,7 @@ const testSourceExtension = /\.(?:[cm]?[jt]s|[jt]sx)$/i;
 // JS/TS file under a singular test/ directory. Detect these at both the
 // filesystem and admitted-source boundaries; only .test.mjs is executable
 // in this workspace. Other candidates must be reconciled, not omitted.
-function isTestCandidate(file) {
+export function isTestCandidate(file) {
   const stem = file.replace(testSourceExtension, "");
   if (stem === file) return false;
   const name = stem.slice(stem.lastIndexOf("/") + 1);

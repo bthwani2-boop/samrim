@@ -109,7 +109,7 @@ test("checks shared package ownership and distinct non-test consumers", t => {
   pkg("packages/money-format", "money-format", { ".": "./src/index.ts" });
   put("packages/money-format/src/index.ts", "export const fmt = 1;");
   put("apps/customer/app/index.tsx", 'import "@bthwani/money-format"');
-  put("apps/merchant/app/index.test.ts", 'import "@bthwani/money-format"');
+  put("apps/merchant/src/features/catalog/consumer.test.mjs", 'import "@bthwani/money-format"');
   assert.ok(check().issues.some(x => x.includes("money-format") && x.includes("consumer")));
   put("apps/merchant/app/index.tsx", 'import "@bthwani/money-format"');
   assert.deepEqual(check().issues, []);
@@ -274,4 +274,42 @@ test("contains native process authority across import, export and CommonJS refer
     "export {env} from 'node:process'",
     "type P = import('node:process').Process;",
   ]) assert.deepEqual(moduleReferences(source, "x.ts").issues, [], source);
+});
+
+test("router roots cannot contain authored test entrypoints or test support", t => {
+  const { put, check } = fixture(t);
+  const paths = [
+    "apps/customer/app/cart/cart.test.mjs",
+    "apps/customer/app/cart/test-cart.tsx",
+    "apps/captain/app/(tabs)/tests/support.ts",
+    "apps/control-panel/app/(workspace)/catalog/route.spec.ts",
+    "apps/merchant/app/cart-test-support.mjs",
+  ];
+  for (const path of paths) put(path, "export {};");
+  const { issues } = check();
+  for (const path of paths) assert.ok(issues.some(issue => issue.includes(path) && issue.includes("test source in route root")), path);
+});
+
+test("runtime imports and public exports cannot depend on explicitly test-only source", t => {
+  const { put, pkg, check } = fixture(t);
+  put("apps/customer/app/index.tsx", [
+    'import "../tests/fixture";',
+    'import "../src/features/cart/cart.test";',
+    'export { fixture } from "../src/features/cart/cart-test-support.mjs";',
+  ].join("\n"));
+  put("apps/customer/tests/fixture.ts", "export const fixture = 1;");
+  put("apps/customer/src/features/cart/cart.test.mjs", "export {};");
+  put("apps/customer/src/features/cart/cart-test-support.mjs", "export const fixture = 1;");
+  put("apps/customer/src/features/cart/cart.ts", "export const cart = 1;");
+  put("apps/customer/tests/cart.test.mjs", 'import "../src/features/cart/cart.ts"; import "../src/features/cart/cart-test-support.mjs";');
+  put("services/dsh/clients/index.ts", 'import "./private.test.mjs";');
+  put("services/dsh/clients/private.test.mjs", "export {};");
+  pkg("packages/design-system", "design-system", { ".": "./src/index.ts", "./test": "./src/fixture.test.mjs" });
+  put("packages/design-system/src/fixture.test.mjs", "export {};");
+  const { issues } = check();
+  for (const ref of ["../tests/fixture", "../src/features/cart/cart.test", "../src/features/cart/cart-test-support.mjs", "./private.test.mjs"]) {
+    assert.ok(issues.some(issue => issue.includes(ref) && issue.includes("runtime dependency on test source")), ref);
+  }
+  assert.ok(issues.some(issue => issue.includes("./test") && issue.includes("invalid public export")));
+  assert.ok(!issues.some(issue => issue.startsWith("apps/customer/tests/cart.test.mjs:")));
 });

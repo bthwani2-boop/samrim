@@ -5,6 +5,7 @@ import { dirname, extname, isAbsolute, join, relative, resolve } from "node:path
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parse } from "@babel/parser";
 import babelTraverse from "@babel/traverse";
+import { isTestCandidate } from "../dev/source-test-discovery.mjs";
 import { openRepositoryReader, readVerifiedFile, samePath } from "../security/verify-secrets.mjs";
 
 const apps = ["customer", "merchant", "captain", "control-panel"];
@@ -21,6 +22,16 @@ const aliases = new Set(["partner", "partners"]);
 const tiers = new Set(["screens", "components", "hooks", "queries", "mappers", "state", "tests"]);
 const kebab = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
 const decoder = new TextDecoder("utf-8", { fatal: true });
+
+// Reuse the native source-test owner for executable test names. Explicit
+// test directories and colocated test-support files are also test-only,
+// even when they are not independently executable test entrypoints.
+function testOnlyPath(path) {
+  const parts = path.split("/");
+  const candidate = sourceExtensions.has(extname(path).toLowerCase()) ? path : path + ".ts";
+  return parts.some(part => ["test", "tests", "__tests__"].includes(part)) ||
+    isTestCandidate(candidate) || /(?:^|[.-])test-(?:support|fixture)(?:[.-]|$)/.test(parts.at(-1));
+}
 
 function literal(node) {
   if (node?.type === "StringLiteral") return node.value;
@@ -216,7 +227,7 @@ export function verifyApplicationBoundaries(checkout) {
         const allowed = owner.kind === "services"
           ? key === "." && value === "./clients/index.ts"
           : value.startsWith("./src/") || (owner.name === "design-system" && value === "./theme.css");
-        if (!local || !allowed || text(full) === null) {
+        if (!local || !allowed || testOnlyPath(value.slice(2)) || text(full) === null) {
           report(file, "invalid public export " + key + " -> " + value);
           return false;
         }
@@ -270,6 +281,7 @@ export function verifyApplicationBoundaries(checkout) {
         samePath(path, join(owner.path, "app.config.ts")) &&
         samePath(dest, join(root, "tools/mobile/define-bthwani-expo-app.cjs"));
       if ((!inside(owner.sourceRoot, dest) && !config) || specifier.includes("\\") || relative(owner.path, dest).split(/[\\/]/).some(part => generated.has(part))) fail("relative owner escape");
+      else if (!testOnly && testOnlyPath(relative(owner.path, dest).replaceAll("\\", "/"))) fail("runtime dependency on test source");
       return;
     }
     if (/^(?:[/\\]|[a-zA-Z]:|file:|#|(?:apps|services|packages)\/|@apps\/)/.test(specifier) || specifier.includes("\\")) {
@@ -334,7 +346,8 @@ export function verifyApplicationBoundaries(checkout) {
       scanned++;
       const { references, issues: syntaxIssues } = moduleReferences(raw, path);
       for (const issue of syntaxIssues) report(path, issue);
-      const testOnly = rel.includes("tests") || rel.includes("__tests__") || /\.(?:test|spec)\.[^.]+$/.test(entry.name);
+      const testOnly = testOnlyPath(rel.join("/"));
+      if (owner.kind === "apps" && rel[0] === "app" && testOnly) report(path, "test source in route root");
       for (const { specifier, line } of references) checkReference(owner, path, specifier, line, testOnly);
     }
   }
