@@ -5,7 +5,8 @@ import { isAdvisoryDistanceFee } from "./delivery-fee.ts";
 import { isDateTime } from "./owner-datetime.ts";
 import { isDshOperationId, isDshSafeVersionCursor, isPublicId, trimOwnerWhitespace } from "./wire-values.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
-import { type OperatorStoreRegistrationChange, prepareRegistrationPolicyRead, prepareRegistrationPolicyWrite, type StoreRegistrationRelation } from "./operator-store-registration-policy.ts";
+import { type OperatorStoreRegistrationChange, prepareRegistrationPolicyRead, prepareRegistrationPolicyWrite } from "./operator-store-registration-policy.ts";
+import { isStoreRelation, type StoreRelation } from "./store-relation.ts";
 import { prepareRegistrationPolicyHistory } from "./operator-store-registration-policy-history.ts";
 import { createBrowserDshAccess, privateOwnerRequest } from "./private-owner-request.ts";
 
@@ -345,7 +346,7 @@ export async function replaceCityDeliveryPolicy(baseUrl:string,cityId:string,bea
 }
 
 export type CityFulfillmentMode = "BTHWANI_CAPTAIN" | "PARTNER_CAPTAIN" | "CUSTOMER_PICKUP";
-export type CityFulfillmentRelation = "DIRECT" | "MARKETPLACE";
+export type CityFulfillmentRelation = StoreRelation;
 export type CityFulfillmentPolicy = Readonly<{
   cityId: string; relation: CityFulfillmentRelation; version: number; allowedModes: CityFulfillmentMode[];
   changedByActor?: string; reason?: string; updatedAt?: string;
@@ -370,7 +371,7 @@ function canonicalModes(modes: readonly CityFulfillmentMode[]): CityFulfillmentM
   return fulfillmentModes.filter(mode => modes.includes(mode));
 }
 function validFulfillmentScope(city: unknown, relation: unknown): boolean {
-  return isPublicId(city) && (relation === "DIRECT" || relation === "MARKETPLACE");
+  return isPublicId(city) && isStoreRelation(relation);
 }
 function fulfillmentPolicy(input: unknown, city: string, relation: CityFulfillmentRelation): CityFulfillmentPolicy | undefined {
   const value = captureJsonRecord(input);
@@ -442,8 +443,8 @@ export function createBrowserOperatorPolicies(identityOrigin:string,origin:strin
     replaceDelivery(city:string,change:CityDeliveryPolicyChange,signal:AbortSignal){return run(signal,prepareDeliveryWrite(city,change));},
     fulfillment(city:string,relation:CityFulfillmentRelation,signal:AbortSignal){return run(signal,prepareFulfillmentRead(city,relation));},
     replaceFulfillment(city:string,relation:CityFulfillmentRelation,change:CityFulfillmentPolicyChange,signal:AbortSignal){return run(signal,prepareFulfillmentWrite(city,relation,change,session.actorId));},
-    registration(city:string,relation:StoreRegistrationRelation,signal:AbortSignal){return run(signal,prepareRegistrationPolicyRead(city,relation));},
-    replaceRegistration(city:string,relation:StoreRegistrationRelation,change:OperatorStoreRegistrationChange,signal:AbortSignal){return run(signal,prepareRegistrationPolicyWrite(city,relation,change,session.actorId));},
-    registrationHistory(city:string,relation:StoreRegistrationRelation,signal:AbortSignal,limit=20,beforeVersion?:string){return run(signal,prepareRegistrationPolicyHistory(city,relation,limit,beforeVersion));},
+    registration(city:string,relation:StoreRelation,signal:AbortSignal){return run(signal,prepareRegistrationPolicyRead(city,relation));},
+    replaceRegistration(city:string,relation:StoreRelation,change:OperatorStoreRegistrationChange,signal:AbortSignal){return run(signal,prepareRegistrationPolicyWrite(city,relation,change,session.actorId));},
+    registrationHistory(city:string,relation:StoreRelation,signal:AbortSignal,limit=20,beforeVersion?:string){return run(signal,prepareRegistrationPolicyHistory(city,relation,limit,beforeVersion));},
   };
 }

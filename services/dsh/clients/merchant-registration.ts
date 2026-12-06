@@ -2,7 +2,9 @@ import { captureJsonArray, captureJsonRecord, exactJsonKeys } from "@bthwani/htt
 import type { BrowserIdentitySession } from "@bthwani/identity";
 /** DSH-owned Store registration; Identity grants an actor role, not a Store. */
 import { DshPublicError } from "./owner-error.ts";
-import { isDshOperationId, isPublicId, trimOwnerWhitespace } from "./wire-values.ts";
+import { isDshOperationId, isPublicId } from "./wire-values.ts";
+import { isStoreRelation, type StoreRelation } from "./store-relation.ts";
+import { isRegistrationRevision, isRegistrationTermsVersion, isRegistrationTermsText } from "./registration-policy-evidence.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { type MerchantOwnedStore, merchantOwnedStoreFrom, normalizeMerchantStoreName } from "./merchant-standing.ts";
 import { createBrowserDshAccess, privateOwnerRequest } from "./private-owner-request.ts";
@@ -10,7 +12,7 @@ import { createBrowserDshAccess, privateOwnerRequest } from "./private-owner-req
 
 export type MerchantRegistrationChoice = {
   cityId: string;
-  relation: "MARKETPLACE" | "DIRECT";
+  relation: StoreRelation;
   policyVersion: number;
   termsVersion: string;
   termsText: string;
@@ -43,19 +45,6 @@ export const merchantRegistrationOptionsByteLimit = 2_500_000;
 const receiptLimit = 65536;
 const requestKeys = ["operationId", "name", "cityId", "verticalId", "relation", "latitude",
   "longitude", "policyVersion", "termsVersion", "acceptedTerms"];
-function termsVersion(value: unknown): value is string {
-  return typeof value === "string" && /^[a-z0-9._-]{3,80}$/u.test(value);
-}
-function relation(value: unknown): value is MerchantRegistrationChoice["relation"] {
-  return value === "MARKETPLACE" || value === "DIRECT";
-}
-function positiveVersion(value: unknown): value is number {
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= 1 && value < Number.MAX_SAFE_INTEGER;
-}
-function validTerms(value: unknown): value is string {
-  return typeof value === "string" && !/\p{Cs}/u.test(value) && !value.includes("\u0000")
-    && trimOwnerWhitespace(value).length > 0 && [...value].length <= 4000;
-}
 function coordinate(value: unknown, maximum: number): value is number {
   return typeof value === "number" && Number.isFinite(value) && Math.abs(value) <= maximum;
 }
@@ -76,8 +65,8 @@ export function parseMerchantRegistrationOptions(body: unknown): MerchantRegistr
   for (const entry of rows) {
     const c = captureJsonRecord(entry);
     if (!c || !exactJsonKeys(c, ["cityId", "relation", "policyVersion", "termsVersion", "termsText"]) ||
-        !isPublicId(c.cityId) || !relation(c.relation) || !positiveVersion(c.policyVersion) ||
-        !termsVersion(c.termsVersion) || !validTerms(c.termsText)) {
+        !isPublicId(c.cityId) || !isStoreRelation(c.relation) || !isRegistrationRevision(c.policyVersion, true) ||
+        !isRegistrationTermsVersion(c.termsVersion) || !isRegistrationTermsText(c.termsText)) {
       throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
     }
     const scope = c.cityId + ":" + c.relation;
@@ -117,8 +106,8 @@ function registrationSnapshot(input: unknown): MerchantStoreRegistration | null 
   if (!v || !exactJsonKeys(v, requestKeys) || name === null ||
       !isDshOperationId(v.operationId) ||
       !isPublicId(v.cityId) || !isPublicId(v.verticalId) ||
-      !relation(v.relation) || !coordinate(v.latitude, 90) || !coordinate(v.longitude, 180) ||
-      !positiveVersion(v.policyVersion) || !termsVersion(v.termsVersion) || v.acceptedTerms !== true) {
+      !isStoreRelation(v.relation) || !coordinate(v.latitude, 90) || !coordinate(v.longitude, 180) ||
+      !isRegistrationRevision(v.policyVersion, true) || !isRegistrationTermsVersion(v.termsVersion) || v.acceptedTerms !== true) {
     return null;
   }
   return Object.freeze({

@@ -2,7 +2,7 @@ import { type BrowserIdentitySession, isIdentityCredential } from "@bthwani/iden
 import { DshPublicError } from "./owner-error.ts";
 import { isPublicId, onlyKeys } from "./wire-values.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
-import type { StoreRegistrationRelation } from "./operator-store-registration-policy.ts";
+import { isStoreRelation, type StoreRelation } from "./store-relation.ts";
 import { createBrowserDshAccess, privateOwnerRequest } from "./private-owner-request.ts";
 
 export type PublicationReviewItem = {
@@ -18,7 +18,7 @@ export type PublicationReviewItem = {
 };
 export type PublicationReviewPage = {
   cityId: string;
-  relation: StoreRegistrationRelation;
+  relation: StoreRelation;
   items: PublicationReviewItem[];
   nextCursor?: string;
 };
@@ -36,11 +36,11 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 
 function isScope(city: unknown, relation: unknown): boolean {
-  return isPublicId(city) && (relation === "DIRECT" || relation === "MARKETPLACE");
+  return isPublicId(city) && isStoreRelation(relation);
 }
 
 export function publicationReviewCursorStoreId(
-  cursor: unknown, city: string, relation: StoreRegistrationRelation,
+  cursor: unknown, city: string, relation: StoreRelation,
 ): string | undefined {
   if (typeof cursor !== "string" || !isScope(city, relation)) return;
   const prefix = `${city}.${relation}.`;
@@ -66,7 +66,7 @@ function isReviewItem(value: unknown, previous: string): value is PublicationRev
 
 /** Observed facts only: this projection never confers publication approval. */
 export function isPublicationReviewPage(
-  value: unknown, city: string, relation: StoreRegistrationRelation, after = "",
+  value: unknown, city: string, relation: StoreRelation, after = "",
 ): value is PublicationReviewPage {
   const afterStoreId = after === "" ? "" : publicationReviewCursorStoreId(after, city, relation);
   if (!isScope(city, relation) || afterStoreId === undefined
@@ -85,7 +85,7 @@ export function isPublicationReviewPage(
     || (value.items.length === pageLimit && publicationReviewCursorStoreId(value.nextCursor, city, relation) === previous);
 }
 
-function reviewPath(city: string, relation: StoreRegistrationRelation, after?: string): string {
+function reviewPath(city: string, relation: StoreRelation, after?: string): string {
   if (!isScope(city, relation) || (after !== undefined && !publicationReviewCursorStoreId(after, city, relation))) {
     throw new DshPublicError(400, "INVALID_REQUEST");
   }
@@ -94,7 +94,7 @@ function reviewPath(city: string, relation: StoreRegistrationRelation, after?: s
   return after === undefined ? path : path + "?after=" + after;
 }
 
-function reviewPage(result: unknown, city: string, relation: StoreRegistrationRelation, after?: string): PublicationReviewPage {
+function reviewPage(result: unknown, city: string, relation: StoreRelation, after?: string): PublicationReviewPage {
   if (!isPublicationReviewPage(result, city, relation, after)) {
     throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
   }
@@ -102,7 +102,7 @@ function reviewPage(result: unknown, city: string, relation: StoreRegistrationRe
 }
 
 export async function listOperatorStorePublicationReview(
-  origin: string, city: string, relation: StoreRegistrationRelation, bearer: string,
+  origin: string, city: string, relation: StoreRelation, bearer: string,
   after?: string, signal?: AbortSignal,
 ): Promise<PublicationReviewPage> {
   const path = reviewPath(city, relation, after);
@@ -114,7 +114,7 @@ export async function listOperatorStorePublicationReview(
  * Neither the browser nor the projection authorizes publication. */
 export function createBrowserOperatorPublicationReview(identityOrigin: string, origin: string, session: BrowserIdentitySession) {
   const execute = createBrowserDshAccess(identityOrigin, origin, session, "operator");
-  return (signal: AbortSignal, city: string, relation: StoreRegistrationRelation, after?: string) =>
+  return (signal: AbortSignal, city: string, relation: StoreRelation, after?: string) =>
     execute(signal, "listOperatorStorePublicationReview", reviewPath(city, relation, after), undefined,
       raw => reviewPage(raw, city, relation, after));
 }

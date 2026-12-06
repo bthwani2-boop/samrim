@@ -1,3 +1,4 @@
+import { isStoreRelation, type StoreRelation } from "./store-relation.ts";
 import { type BrowserIdentitySession, isIdentityActorId, isIdentityCredential } from "@bthwani/identity";
 import { DshPublicError } from "./owner-error.ts";
 import { isPublicId, onlyKeys } from "./wire-values.ts";
@@ -8,7 +9,7 @@ import { createBrowserDshAccess, privateOwnerRequest } from "./private-owner-req
 export type OperatorStoreFinancialStanding = Readonly<{
   actorId: string;
   storeId: string;
-  relation: "DIRECT" | "MARKETPLACE";
+  relation: StoreRelation;
   ownerActorId: string;
 }>;
 
@@ -32,7 +33,7 @@ function standingFrom(value: unknown, actorId: string, storeId: string): Operato
   const record = value as Record<string, unknown>;
   if (Object.keys(record).length !== 4 || !onlyKeys(record, ["actorId", "storeId", "relation", "ownerActorId"]) ||
     record.actorId !== actorId || record.storeId !== storeId || !isIdentityActorId(record.ownerActorId) ||
-    (record.relation !== "DIRECT" && record.relation !== "MARKETPLACE")) {
+    !isStoreRelation(record.relation)) {
     throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
   }
   return { actorId, storeId, relation: record.relation, ownerActorId: record.ownerActorId };

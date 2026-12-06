@@ -65,7 +65,8 @@ export { type OperatorStoreFinancialStanding, readBrowserOperatorStoreFinancialS
 export type { PublicationReviewItem, PublicationReviewPage } from "./operator-publication-review.ts";
 export { createBrowserOperatorPublicationReview, isPublicationReviewPage, listOperatorStorePublicationReview, publicationReviewCursorStoreId } from "./operator-publication-review.ts";
 export { createOperatorSharedCatalogDraft, listOperatorSharedCatalogProducts, type SharedCatalogDraftChange, type SharedCatalogDraftReceipt, type SharedCatalogProductPage } from "./operator-shared-catalog.ts";
-export type { OperatorStoreRegistrationChange, OperatorStoreRegistrationPolicy, OperatorStoreRegistrationResult, StoreRegistrationRelation } from "./operator-store-registration-policy.ts";
+export type { OperatorStoreRegistrationChange, OperatorStoreRegistrationPolicy, OperatorStoreRegistrationResult } from "./operator-store-registration-policy.ts";
+export type { StoreRelation as StoreRegistrationRelation } from "./store-relation.ts";
 export { changeOperatorStoreRegistrationPolicy, getOperatorStoreRegistrationPolicy, isOperatorStoreRegistrationPolicy, matchesOperatorStoreRegistrationChange, prepareOperatorStoreRegistrationChange, validOperatorStoreRegistrationChange } from "./operator-store-registration-policy.ts";
 export type { OperatorStoreRegistrationPolicyHistoryEntry, OperatorStoreRegistrationPolicyHistoryPage } from "./operator-store-registration-policy-history.ts";
 export { isStoreRegistrationPolicyHistoryPage, listOperatorStoreRegistrationPolicyHistory } from "./operator-store-registration-policy-history.ts";

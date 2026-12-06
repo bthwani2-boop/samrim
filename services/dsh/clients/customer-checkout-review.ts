@@ -1,3 +1,4 @@
+import { isStoreRelation, type StoreRelation } from "./store-relation.ts";
 import { captureJsonArray, captureJsonRecord, exactJsonKeys } from "@bthwani/http-json";
 import { isIdentityActorId } from "@bthwani/identity";
 import { DshPublicError } from "./owner-error.ts";
@@ -20,7 +21,7 @@ export type CustomerCheckoutReviewInput = Readonly<{
 }>;
 export type CustomerCheckoutBlocker = "FULFILLMENT_MODE_NOT_ADMITTED" | "PAYABLE_QUOTE_NOT_AVAILABLE" |
   "PAYMENT_ALLOCATION_NOT_AVAILABLE" | "ADDRESS_UNSERVICEABLE";
-type CityFulfillmentPolicy = Readonly<{storeRelation: "DIRECT" | "MARKETPLACE"} & (
+type CityFulfillmentPolicy = Readonly<{storeRelation: StoreRelation} & (
   {status: "UNCONFIGURED"} |
   {status: "ALLOWED_BY_CITY_POLICY" | "DENIED_BY_CITY_POLICY"; version: number}
 )>;
@@ -113,7 +114,7 @@ function cityFulfillmentFrom(raw: unknown, channel: CheckoutSalesChannel): CityF
   const value = captureJsonRecord(raw);
   if (!value) invalid();
   const { storeRelation, status } = value;
-  if ((storeRelation !== "DIRECT" && storeRelation !== "MARKETPLACE") ||
+  if (!isStoreRelation(storeRelation) ||
     (channel === "MARKETPLACE" && storeRelation !== "MARKETPLACE")) invalid();
   if (status === "UNCONFIGURED" && exactJsonKeys(value, ["storeRelation", "status"])) return { storeRelation, status };
   if ((status === "ALLOWED_BY_CITY_POLICY" || status === "DENIED_BY_CITY_POLICY") &&

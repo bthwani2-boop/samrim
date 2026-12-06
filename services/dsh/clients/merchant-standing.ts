@@ -1,3 +1,4 @@
+import { isStoreRelation, type StoreRelation } from "./store-relation.ts";
 import { captureJsonArray, captureJsonRecord, exactJsonKeys } from "@bthwani/http-json";
 import { type BrowserIdentitySession, isIdentityActorId, isIdentityCredential } from "@bthwani/identity";
 /** DSH-owned Merchant Store standing. A projection never grants authority. */
@@ -10,7 +11,7 @@ import { createBrowserDshAccess, privateOwnerRequest } from "./private-owner-req
 export interface MerchantOwnedStore {
   id: string;
   name: string;
-  relation: "MARKETPLACE" | "DIRECT";
+  relation: StoreRelation;
   published: boolean;
 }
 export interface MerchantDSHStanding {
@@ -47,7 +48,7 @@ export function merchantOwnedStoreFrom(value: unknown): MerchantOwnedStore | nul
   if (!store || !exactJsonKeys(store, ["id", "name", "relation", "published"]) ||
       !isPublicId(store.id) || typeof store.name !== "string" ||
       normalizeMerchantStoreName(store.name) === null || Array.from(store.name).length > 120 ||
-      (store.relation !== "MARKETPLACE" && store.relation !== "DIRECT") ||
+      !isStoreRelation(store.relation) ||
       typeof store.published !== "boolean") return null;
   return { id: store.id, name: store.name, relation: store.relation, published: store.published };
 }
