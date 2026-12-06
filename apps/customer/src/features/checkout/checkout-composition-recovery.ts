@@ -1,17 +1,17 @@
-import { type CheckoutCompositionChild, captureCheckoutCompositionChildren, parseCustomerCheckoutComposition, parseRegistrationAttempt } from "@bthwani/dsh";
+import { type CheckoutCompositionChild, captureCheckoutCompositionChildren, type PendingOperationAttempt, parseCustomerCheckoutComposition, parseOperationAttempt } from "@bthwani/dsh";
 import { isIdentityActorId } from "@bthwani/identity";
 import { type MutationRecoveryPort, recoveryHash, runMutationRecovery, withRecoveryJournal } from "../mutation-recovery/mutation-recovery.ts";
 import type { CompositionResult } from "./checkout-composition-operation.ts";
 
 type Owner = (actor: string, operation: string, selection: readonly CheckoutCompositionChild[] | undefined, signal: AbortSignal, familyId?: string) => Promise<CompositionResult>;
-type Attempt = { operationId: string; fingerprint: string };
+
 export type CompositionRecovery = CompositionResult | { kind: "no-attempt" | "selection-changed" };
 
 export function createCheckoutCompositionRecovery(port: MutationRecoveryPort, owner: Owner) {
   const fingerprint = (operation: string, children: readonly CheckoutCompositionChild[]) =>
     recoveryHash(port, JSON.stringify([operation, children.map(child => [child.storeId, child.operationId])]));
 
-  async function matches(actor: string, attempt: Attempt, result: Extract<CompositionResult, { kind: "recorded" }>) {
+  async function matches(actor: string, attempt: PendingOperationAttempt, result: Extract<CompositionResult, { kind: "recorded" }>) {
     const receipt = parseCustomerCheckoutComposition(result.receipt, actor, attempt.operationId);
     return attempt.fingerprint === await fingerprint(attempt.operationId, receipt.children);
   }
@@ -24,8 +24,8 @@ export function createCheckoutCompositionRecovery(port: MutationRecoveryPort, ow
       const key = `bthwani.customer.multi-store-checkout.v1.${await recoveryHash(port, actor)}`;
       check();
       return withRecoveryJournal(port, key, signal, check, async journal => {
-        const saved = parseRegistrationAttempt(journal.original);
-        async function markSettled(attempt: Attempt) {
+        const saved = parseOperationAttempt(journal.original);
+        async function markSettled(attempt: PendingOperationAttempt) {
           try { await journal.replace(JSON.stringify({ ...attempt, settled: true })); }
           catch { check(); /* A verified receipt survives local settlement failure, but no new write is admitted. */ }
         }
@@ -55,7 +55,7 @@ export function createCheckoutCompositionRecovery(port: MutationRecoveryPort, ow
         const operationId = same && saved ? saved.operationId : port.randomUUID();
         const pending = { fingerprint: await fingerprint(operationId, children), operationId };
         const raw = JSON.stringify(pending);
-        parseRegistrationAttempt(raw);
+        parseOperationAttempt(raw);
         await journal.replace(raw);
         dispatch();
         const result = await owner(actor, operationId, children, signal, familyId);

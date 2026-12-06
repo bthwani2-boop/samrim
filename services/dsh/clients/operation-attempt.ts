@@ -1,11 +1,11 @@
 import { captureJsonRecord } from "@bthwani/http-json";
 
-/** Opaque recovery metadata shared by Store and employee registration. */
-export type PendingRegistration = Readonly<{
+/** Opaque DSH operation identity and fingerprint shared by registration, Store commands and checkout recovery. */
+export type PendingOperationAttempt = Readonly<{
   fingerprint: string;
   operationId: string;
 }>;
-export type RegistrationAttempt = PendingRegistration & { readonly settled?: true };
+export type OperationAttempt = PendingOperationAttempt & { readonly settled?: true };
 
 const fingerprintPattern = /^[a-f0-9]{64}$/;
 const operationIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -14,7 +14,7 @@ const maximumStoredLength = JSON.stringify({
 }).length;
 
 function invalidMetadata(): never {
-  throw new Error("Invalid registration recovery metadata");
+  throw new Error("Invalid operation recovery metadata");
 }
 
 /** Only absent storage admits a fresh generation. All current and historical
@@ -22,7 +22,7 @@ function invalidMetadata(): never {
  * that exact representation, including any original member order, so native
  * JSON last-member-wins cannot disguise ambiguous durable operation identity.
  */
-export function parseRegistrationAttempt(raw: string | null): RegistrationAttempt | null {
+export function parseOperationAttempt(raw: string | null): OperationAttempt | null {
   if (raw === null) return null;
   if (typeof raw !== "string" || raw.length > maximumStoredLength) invalidMetadata();
   let value: unknown;
@@ -32,11 +32,11 @@ export function parseRegistrationAttempt(raw: string | null): RegistrationAttemp
     invalidMetadata();
   }
 
-  return captureRegistrationAttempt(value);
+  return captureOperationAttempt(value);
 }
 
 /** Detach an exact generation before comparison or asynchronous storage. */
-export function captureRegistrationAttempt(value: unknown): RegistrationAttempt | null {
+export function captureOperationAttempt(value: unknown): OperationAttempt | null {
   if (value === null) return null;
   const record = captureJsonRecord(value, ["fingerprint", "operationId"], ["settled"]);
   if (!record) invalidMetadata();
@@ -50,9 +50,9 @@ export function captureRegistrationAttempt(value: unknown): RegistrationAttempt 
   return Object.freeze({ fingerprint, operationId });
 }
 
-export function sameRegistrationGeneration(a: RegistrationAttempt | null, b: RegistrationAttempt | null): boolean {
+export function sameOperationGeneration(a: OperationAttempt | null, b: OperationAttempt | null): boolean {
   try {
-    const left = captureRegistrationAttempt(a), right = captureRegistrationAttempt(b);
+    const left = captureOperationAttempt(a), right = captureOperationAttempt(b);
     if (left === null || right === null) return left === right;
     return left.operationId === right.operationId && left.fingerprint === right.fingerprint && left.settled === right.settled;
   } catch {

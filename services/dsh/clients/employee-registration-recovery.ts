@@ -1,17 +1,17 @@
 import { captureJsonRecord } from "@bthwani/http-json";
 import { isIdentityActorId } from "@bthwani/identity";
 import { type EmployeeRegistration, type EmployeeRegistrationDraft, normalizeEmployeeRegistrationDraft, validEmployeeRegistration } from "./employees.ts";
+import { captureOperationAttempt, type OperationAttempt, parseOperationAttempt, sameOperationGeneration } from "./operation-attempt.ts";
 import { DshPublicError } from "./owner-error.ts";
-import { captureRegistrationAttempt, parseRegistrationAttempt, type RegistrationAttempt, sameRegistrationGeneration } from "./registration-attempt.ts";
 
 export type EmployeeRegistrationOutcome = "confirmed" | "invalid" | "denied" | "conflict" | "unknown";
-export type EmployeeRegistrationRecovery = Readonly<{ key: string; attempt: RegistrationAttempt | null }>;
+export type EmployeeRegistrationRecovery = Readonly<{ key: string; attempt: OperationAttempt | null }>;
 function captureRecovery(value: unknown): EmployeeRegistrationRecovery {
   const record = captureJsonRecord(value, ["key", "attempt"]);
   if (!record || typeof record.key !== "string" ||
       !/^bthwani\.(operator|merchant)\.employee-attempt\.[a-f0-9]{64}$/.test(record.key) ||
       record.key.endsWith("\n")) throw new Error("Invalid employee recovery scope");
-  return Object.freeze({ key: record.key, attempt: captureRegistrationAttempt(record.attempt) });
+  return Object.freeze({ key: record.key, attempt: captureOperationAttempt(record.attempt) });
 }
 
 export interface EmployeeRegistrationRecoveryPort {
@@ -57,7 +57,7 @@ export async function openEmployeeRegistrationRecovery(
   const scope = employer === "company" ? "operator" : "merchant";
   const digest = await recoveryDigest(port, JSON.stringify([actorId, "employee-registration"]));
   const key = "bthwani." + scope + ".employee-attempt." + digest;
-  return Object.freeze({ key, attempt: parseRegistrationAttempt(await port.read(key)) });
+  return Object.freeze({ key, attempt: parseOperationAttempt(await port.read(key)) });
 }
 
 type Claim = { status: "claimed"; recovery: EmployeeRegistrationRecovery; input: EmployeeRegistration; replay: boolean }
@@ -69,14 +69,14 @@ function fingerprintFields(port: EmployeeRegistrationRecoveryPort, fields: Emplo
 
 async function reconcileGeneration(
   port: EmployeeRegistrationRecoveryPort, key: string, observed: string | null,
-  next?: RegistrationAttempt, signal?: AbortSignal,
+  next?: OperationAttempt, signal?: AbortSignal,
 ): Promise<boolean> {
   const current = await port.read(key);
   signal?.throwIfAborted();
   if (current !== observed) return false;
   if (next !== undefined) {
     const encoded = JSON.stringify(next);
-    parseRegistrationAttempt(encoded);
+    parseOperationAttempt(encoded);
     await port.write(key, encoded);
     if (await port.read(key) !== encoded) throw new Error("Employee recovery persistence unverified");
   }
@@ -99,9 +99,9 @@ export async function claimEmployeeRegistration(
   return port.lock(opened.key, async () => {
     signal?.throwIfAborted();
     const observed = await port.read(opened.key);
-    const current = parseRegistrationAttempt(observed);
+    const current = parseOperationAttempt(observed);
     signal?.throwIfAborted();
-    if (!sameRegistrationGeneration(current, opened.attempt)) return { status: "changed" };
+    if (!sameOperationGeneration(current, opened.attempt)) return { status: "changed" };
 
     const pending = current && !current.settled ? current : null;
     let fields = canonical;
@@ -116,7 +116,7 @@ export async function claimEmployeeRegistration(
       signal?.throwIfAborted();
       fields = legacy;
     }
-    const attempt = pending ?? captureRegistrationAttempt({ fingerprint, operationId: port.randomUUID() });
+    const attempt = pending ?? captureOperationAttempt({ fingerprint, operationId: port.randomUUID() });
     if (!attempt) throw new Error("Invalid employee recovery attempt");
     const input = Object.freeze({ ...fields, operationId: attempt.operationId });
     if (!validEmployeeRegistration(input)) return { status: "invalid" };
@@ -135,12 +135,12 @@ export async function settleEmployeeRegistration(
   if (outcome !== "confirmed" && (outcome !== "invalid" || replay)) return opened;
   if (!opened.attempt || opened.attempt.settled) throw new Error("Missing pending employee recovery identity");
 
-  const attempt: RegistrationAttempt = Object.freeze({ ...opened.attempt, settled: true });
+  const attempt: OperationAttempt = Object.freeze({ ...opened.attempt, settled: true });
   return port.lock(opened.key, async () => {
     const observed = await port.read(opened.key);
-    const current = parseRegistrationAttempt(observed);
-    const settled = sameRegistrationGeneration(current, attempt);
-    if (!settled && !sameRegistrationGeneration(current, opened.attempt)) throw new Error("Employee recovery changed before settlement");
+    const current = parseOperationAttempt(observed);
+    const settled = sameOperationGeneration(current, attempt);
+    if (!settled && !sameOperationGeneration(current, opened.attempt)) throw new Error("Employee recovery changed before settlement");
     // Retain the opaque last generation to prevent a stale tab from claiming anew.
     if (!await reconcileGeneration(port, opened.key, observed, settled ? undefined : attempt)) throw new Error("Employee recovery changed before settlement");
     return Object.freeze({ key: opened.key, attempt });

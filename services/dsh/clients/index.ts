@@ -42,6 +42,8 @@ export type { MerchantDSHStanding, MerchantOwnedStore } from "./merchant-standin
 export { MerchantStandingError, readBrowserMerchantDSHStanding, readMerchantDSHStanding, standingFrom } from "./merchant-standing.ts";
 export type { NotificationItem, NotificationKind, NotificationPage, NotificationReadReceipt } from "./notifications.ts";
 export { createBrowserActorNotifications, isNotificationId, listActorNotifications, markActorNotificationRead, parseNotificationPage, parseNotificationReadReceipt } from "./notifications.ts";
+export type { OperationAttempt, PendingOperationAttempt } from "./operation-attempt.ts";
+export { captureOperationAttempt, parseOperationAttempt, sameOperationGeneration } from "./operation-attempt.ts";
 export type {
   CaptainStandingStatus, OperatorCaptainStanding, OperatorCaptainStandingChange,
   OperatorCaptainStandingPage,
@@ -74,8 +76,6 @@ export {
   estimatePublicOffer, getPublicOffer, getPublicStore,
   isPublicOfferPriceYer, listMarketplaceOffers, listPublicCities, listPublicOffers, listPublicStores, listPublicVerticals, normalizePublicSearch, parseOfferEstimateQuantity, publicSearchInputPattern, publicSearchScalarLimit, publicStorefrontOfferUrl, publicStorefrontPath, publicStorefrontUrl,
 } from "./public-discovery.ts";
-export type { PendingRegistration, RegistrationAttempt } from "./registration-attempt.ts";
-export { captureRegistrationAttempt, parseRegistrationAttempt, sameRegistrationGeneration } from "./registration-attempt.ts";
 export type {
   StoreOperationalAvailability, StoreOperationalChange, StoreOperationalResult, StoreWeeklyWindow,
 } from "./store-availability.ts";

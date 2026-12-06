@@ -1,10 +1,10 @@
-import { captureRegistrationAttempt, type PendingRegistration, parseRegistrationAttempt, type RegistrationAttempt, sameRegistrationGeneration } from "@bthwani/dsh";
+import { captureOperationAttempt, type OperationAttempt, type PendingOperationAttempt, parseOperationAttempt, sameOperationGeneration } from "@bthwani/dsh";
 import { captureJsonRecord } from "@bthwani/http-json";
 import { isIdentityActorId } from "@bthwani/identity";
 import { type MerchantCommandRecoveryPort, MerchantJournalError, withMerchantCommandJournal } from "../mutation-recovery/command-journal";
 
-export type StoreRegistrationRecovery = Readonly<{ key: string; record: RegistrationAttempt | null }>;
-type Claim = { status: "claimed"; pending: PendingRegistration } | { status: "changed" } | { status: "mismatch" };
+export type StoreRegistrationRecovery = Readonly<{ key: string; record: OperationAttempt | null }>;
+type Claim = { status: "claimed"; pending: PendingOperationAttempt } | { status: "changed" } | { status: "mismatch" };
 
 const prefix = "REGISTRATION_RECOVERY";
 const namespace = "bthwani.merchant.store-registration.pending.v1.";
@@ -12,7 +12,7 @@ function captureOpened(value: unknown): StoreRegistrationRecovery {
   const fields = captureJsonRecord(value, ["key", "record"]);
   if (!fields || typeof fields.key !== "string" || !fields.key.startsWith(namespace) ||
       fields.key.length !== namespace.length + 64 || /[^a-f0-9]/.test(fields.key.slice(namespace.length))) throw Error(prefix + "_INVALID");
-  return Object.freeze({ key: fields.key, record: captureRegistrationAttempt(fields.record) });
+  return Object.freeze({ key: fields.key, record: captureOperationAttempt(fields.record) });
 }
 function generationChanged(error: unknown) {
   return error instanceof MerchantJournalError && error.reason === "CHANGED";
@@ -27,7 +27,7 @@ async function fingerprint(port: MerchantCommandRecoveryPort, input: string) {
 export async function openStoreRegistrationRecovery(port: MerchantCommandRecoveryPort, actorId: string): Promise<StoreRegistrationRecovery> {
   if (!isIdentityActorId(actorId)) throw Error("REGISTRATION_RECOVERY_INVALID");
   const key = namespace + await fingerprint(port, actorId);
-  return withMerchantCommandJournal(port, key, parseRegistrationAttempt, async journal =>
+  return withMerchantCommandJournal(port, key, parseOperationAttempt, async journal =>
     Object.freeze({ key, record: journal.attempt }), prefix);
 }
 
@@ -39,13 +39,13 @@ export async function claimStoreRegistration(port: MerchantCommandRecoveryPort, 
   const hash = await fingerprint(port, signature);
   signal.throwIfAborted();
   try {
-    return await withMerchantCommandJournal<RegistrationAttempt, Claim>(port, original.key, parseRegistrationAttempt, async journal => {
+    return await withMerchantCommandJournal<OperationAttempt, Claim>(port, original.key, parseOperationAttempt, async journal => {
       signal.throwIfAborted();
       const current = journal.attempt;
-      if (!sameRegistrationGeneration(current, original.record)) return { status: "changed" };
+      if (!sameOperationGeneration(current, original.record)) return { status: "changed" };
       const previous = current && !current.settled ? current : null;
       if (previous && previous.fingerprint !== hash) return { status: "mismatch" };
-      const pending = previous ?? captureRegistrationAttempt({ fingerprint: hash, operationId: port.randomUUID() });
+      const pending = previous ?? captureOperationAttempt({ fingerprint: hash, operationId: port.randomUUID() });
       if (!pending) throw Error(prefix + "_INVALID");
       if (previous) await journal.confirm(signal);
       else await journal.replace(pending, signal);
@@ -62,9 +62,9 @@ export async function currentStoreRegistration(port: MerchantCommandRecoveryPort
   signal.throwIfAborted();
   const original = captureOpened(opened);
   try {
-    return await withMerchantCommandJournal(port, original.key, parseRegistrationAttempt, async journal => {
+    return await withMerchantCommandJournal(port, original.key, parseOperationAttempt, async journal => {
       signal.throwIfAborted();
-      if (!sameRegistrationGeneration(journal.attempt, original.record)) return false;
+      if (!sameOperationGeneration(journal.attempt, original.record)) return false;
       await journal.confirm(signal);
       return true;
     }, prefix);
@@ -74,16 +74,16 @@ export async function currentStoreRegistration(port: MerchantCommandRecoveryPort
   }
 }
 
-export async function settleStoreRegistration(port: MerchantCommandRecoveryPort, key: string, pending: PendingRegistration): Promise<RegistrationAttempt> {
+export async function settleStoreRegistration(port: MerchantCommandRecoveryPort, key: string, pending: PendingOperationAttempt): Promise<OperationAttempt> {
   const original = captureOpened({ key, record: pending });
   if (!original.record || original.record.settled) throw Error(prefix + "_INVALID");
   const attempt = original.record;
   const settled = Object.freeze({ ...attempt, settled: true as const });
   try {
-    return await withMerchantCommandJournal(port, original.key, parseRegistrationAttempt, async journal => {
+    return await withMerchantCommandJournal(port, original.key, parseOperationAttempt, async journal => {
       const current = journal.attempt;
-      const alreadySettled = sameRegistrationGeneration(current, settled);
-      if (!alreadySettled && !sameRegistrationGeneration(current, attempt)) throw Error("REGISTRATION_GENERATION_CHANGED");
+      const alreadySettled = sameOperationGeneration(current, settled);
+      if (!alreadySettled && !sameOperationGeneration(current, attempt)) throw Error("REGISTRATION_GENERATION_CHANGED");
       if (alreadySettled) await journal.confirm();
       else await journal.replace(settled);
       return settled;

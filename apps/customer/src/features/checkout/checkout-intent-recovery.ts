@@ -1,4 +1,4 @@
-import { type CustomerCheckoutReviewInput, captureCustomerCheckoutReviewInput, isPublicId, parseCustomerCheckoutIntentReceipt, parseRegistrationAttempt } from "@bthwani/dsh";
+import { type CustomerCheckoutReviewInput, captureCustomerCheckoutReviewInput, isPublicId, parseCustomerCheckoutIntentReceipt, parseOperationAttempt } from "@bthwani/dsh";
 import { isIdentityActorId } from "@bthwani/identity";
 import { type MutationRecoveryPort, recoveryHash, runMutationRecovery, withRecoveryJournal } from "../mutation-recovery/mutation-recovery.ts";
 import type { CheckoutIntentState } from "./checkout-intent-operations.ts";
@@ -22,7 +22,7 @@ export function createCheckoutIntentRecovery(port: MutationRecoveryPort, owner: 
       const key = `bthwani.customer.checkout-attempt.v1.${await recoveryHash(port, JSON.stringify([actor, store]))}`;
       check();
       return withRecoveryJournal(port, key, signal, check, async journal => {
-        const previous = parseRegistrationAttempt(journal.original);
+        const previous = parseOperationAttempt(journal.original);
         // No terminal abandonment/confirmation command exists yet. Never
         // replace a previous generation, even if a GET currently finds nothing.
         if (previous?.settled) return { kind: "unavailable" };
@@ -49,7 +49,7 @@ export function createCheckoutIntentRecovery(port: MutationRecoveryPort, owner: 
           if (outcome.kind !== "not-found") return outcome;
         } else {
           const raw = JSON.stringify({ fingerprint, operationId });
-          parseRegistrationAttempt(raw);
+          parseOperationAttempt(raw);
           await journal.replace(raw);
         }
         dispatch();

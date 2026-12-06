@@ -1,11 +1,11 @@
-import { captureRegistrationAttempt, DshPublicError, isDateTime, isPublicId, type MerchantStoreProfileChange, prepareMerchantStoreProfileChange, prepareStoreOperationalChange, type RegistrationAttempt, type StoreOperationalChange, sameRegistrationGeneration } from "@bthwani/dsh";
+import { captureOperationAttempt, DshPublicError, isDateTime, isPublicId, type MerchantStoreProfileChange, type OperationAttempt, prepareMerchantStoreProfileChange, prepareStoreOperationalChange, type StoreOperationalChange, sameOperationGeneration } from "@bthwani/dsh";
 import { captureJsonRecord } from "@bthwani/http-json";
 import { isIdentityActorId } from "@bthwani/identity";
 
 import { type MerchantCommandJournal, type MerchantCommandRecoveryPort, withMerchantCommandJournal } from "../mutation-recovery/command-journal";
 
 type Kind = "profile" | "availability";
-type ProfileRecord = Readonly<{ expectedVersion: number; attempt: RegistrationAttempt }>;
+type ProfileRecord = Readonly<{ expectedVersion: number; attempt: OperationAttempt }>;
 type AvailabilityRecord = ProfileRecord & Readonly<{ pausedUntil: string | null }>;
 type Records = { profile: ProfileRecord; availability: AvailabilityRecord };
 type Opened<K extends Kind> = Readonly<{ key: string; record: Records[K] | null }>;
@@ -29,7 +29,7 @@ function captureRecord<K extends Kind>(kind: K, value: unknown): Records[K] | nu
   if (typeof expectedVersion !== "number" || !Number.isSafeInteger(expectedVersion) || expectedVersion < 1 ||
       expectedVersion >= Number.MAX_SAFE_INTEGER ||
       (kind === "availability" && pausedUntil !== null && !isDateTime(pausedUntil))) return failure(kind, "INVALID");
-  const attempt = captureRegistrationAttempt(fields.attempt);
+  const attempt = captureOperationAttempt(fields.attempt);
   if (!attempt) return failure(kind, "INVALID");
   return Object.freeze(kind === "profile" ? { expectedVersion, attempt } :
     { expectedVersion, pausedUntil, attempt }) as Records[K];
@@ -56,7 +56,7 @@ function captureOpened<K extends Kind>(kind: K, value: unknown): Opened<K> {
 
 function same<K extends Kind>(kind: K, a: Records[K] | null, b: Records[K] | null): boolean {
   if (!a || !b) return a === b;
-  return a.expectedVersion === b.expectedVersion && sameRegistrationGeneration(a.attempt, b.attempt) &&
+  return a.expectedVersion === b.expectedVersion && sameOperationGeneration(a.attempt, b.attempt) &&
     (kind === "profile" || (a as AvailabilityRecord).pausedUntil === (b as AvailabilityRecord).pausedUntil);
 }
 
@@ -76,7 +76,7 @@ async function open<K extends Kind>(port: MerchantCommandRecoveryPort, kind: K, 
 type Prepared<K extends Kind, Command> = Readonly<{
   command: Command;
   fingerprintInput: string;
-  record: (attempt: RegistrationAttempt) => Records[K];
+  record: (attempt: OperationAttempt) => Records[K];
 }>;
 
 // Profile and availability retain their own command semantics; both consume

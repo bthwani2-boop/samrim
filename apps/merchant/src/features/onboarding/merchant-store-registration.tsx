@@ -1,5 +1,5 @@
 import type { MerchantRegistrationChoice, MerchantRegistrationOptions, MerchantStoreRegistration } from "@bthwani/dsh";
-import { DshPublicError, type PendingRegistration, prepareMerchantStoreRegistration, type RegistrationAttempt } from "@bthwani/dsh";
+import { DshPublicError, type OperationAttempt, type PendingOperationAttempt, prepareMerchantStoreRegistration } from "@bthwani/dsh";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { createRadioGroup } from "@bthwani/tamagui-config/radio-group";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
@@ -24,7 +24,7 @@ function coordinateNumber(value: string, limit: number): number | null {
   return Number.isFinite(number) && Math.abs(number) <= limit ? number : null;
 }
 
-type RegistrationScope = Readonly<{ actorId: string; revision: number; key: string; record: RegistrationAttempt | null }>;
+type RegistrationScope = Readonly<{ actorId: string; revision: number; key: string; record: OperationAttempt | null }>;
 
 export default function MerchantRegistrationEntry({ access, actorId, onCreated }: Readonly<{
   access: MerchantWorkspaceAccess;
@@ -194,7 +194,7 @@ function MerchantStoreRegistrationForm({ access, scope, onRetired, onCreated }: 
     </View>
   );
 
-  async function confirmRegistration(controller: AbortController, key: string, pending: PendingRegistration, replay: boolean) {
+  async function confirmRegistration(controller: AbortController, key: string, pending: PendingOperationAttempt, replay: boolean) {
     let settlementFailed = false;
     try {
       const settled = await settleStoreRegistration(registrationPort, key, pending);
@@ -247,7 +247,7 @@ function MerchantStoreRegistrationForm({ access, scope, onRetired, onCreated }: 
     setMessage("");
     void (async () => {
       let dispatched = false;
-      let claimed: PendingRegistration | null = null;
+      let claimed: PendingOperationAttempt | null = null;
       const { key } = openedAttempt;
       try {
         assertCurrent(controller);
