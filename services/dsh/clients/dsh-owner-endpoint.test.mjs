@@ -328,3 +328,57 @@ test("canonical Customer browser origin is a public storefront destination only"
     denied(() => endpoint(rejected, "/v1/public/stores"));
   }
 });
+
+test("named DSH browser destination admits anonymous owner operations without admitting native credentials", async t => {
+  const sdk = await import("./index.ts");
+  const origin = "http://dsh.bthwani.localhost:3212";
+  const store = {id:"store-a", name:"Store A", cityId:"sanaa", verticalId:"food", orderabilityStatus:"OPERATIONALLY_UNAVAILABLE", orderingAvailable:false};
+  const offer = {id:"offer-a", storeId:store.id, name:"Offer A", variantId:"variant-a", priceYer:1200, available:true};
+  const estimate = {storeId:store.id, offerId:offer.id, variantId:offer.variantId, quantity:2, unitYer:"1200", subtotalYer:"2400"};
+  const page = items => ({items, revision:1});
+  const interest = {name:"Test Captain", phone:"771234567", city:"Sanaa", district:"Test District", vehicleType:"MOTORCYCLE", plateRegistered:true, phoneType:"SMART", experienced:false};
+  const rows = [
+    ["/v1/public/cities", page(["sanaa"]), () => sdk.listPublicCities(origin)],
+    ["/v1/public/verticals", page([{id:"food",storeCount:1}]), () => sdk.listPublicVerticals(origin,"sanaa")],
+    ["/v1/public/stores", page([store]), () => sdk.listPublicStores(origin,"sanaa")],
+    ["/v1/public/offers", page([{storeName:store.name,cityId:store.cityId,verticalId:store.verticalId,offer}]), () => sdk.listMarketplaceOffers(origin,"sanaa")],
+    ["/v1/public/stores/store-a", store, () => sdk.getPublicStore(origin,store.id)],
+    ["/v1/public/stores/store-a/offers", page([offer]), () => sdk.listPublicOffers(origin,store.id)],
+    ["/v1/public/stores/store-a/offers/offer-a", offer, () => sdk.getPublicOffer(origin,store.id,offer.id)],
+    ["/v1/public/stores/store-a/offers/offer-a/estimate", estimate, () => sdk.estimatePublicOffer(origin,store.id,offer.id,2)],
+    ["/v1/captain-interest", {received:true}, () => sdk.submitCaptainInterest(origin,interest)],
+  ];
+  let selected;
+  const fetch = t.mock.method(globalThis,"fetch",async (raw,init) => {
+    const url = new URL(raw);
+    assert.equal(url.origin,origin);
+    assert.equal(url.pathname,selected[0]);
+    assert.equal(init.credentials,"omit");
+    assert.equal(init.redirect,"error");
+    assert.equal(init.cache,"no-store");
+    const headers = new Headers(init.headers);
+    assert.equal(headers.has("Authorization"),false);
+    assert.equal(headers.has("Cookie"),false);
+    const post = url.pathname === "/v1/captain-interest";
+    assert.equal(init.method,post?"POST":"GET");
+    if(post) assert.deepEqual(JSON.parse(init.body),interest);
+    return Response.json(selected[1],{status:post?202:200,headers:{"Cache-Control":"no-store"}});
+  });
+  for(selected of rows) assert.deepEqual(await selected[2](),selected[0]==="/v1/captain-interest"?undefined:selected[1]);
+  assert.equal(fetch.mock.callCount(),rows.length);
+  denied(() => endpoint(origin,"/v1/stores/store-a/availability"));
+  assert.equal(isIsolatedDshOrigin(origin,"local"),false);
+  assert.equal(publicStorefrontUrl("store-a",origin),null);
+  await assert.rejects(privateOwnerRequest(origin,"/v1/stores/store-a/availability",Buffer.alloc(32,7).toString("base64url"),"GET"),{code:"DSH_ENDPOINT_UNSAFE"});
+  for(const bad of [
+    "http://dsh.bthwani.localhost", "http://dsh.bthwani.localhost:0",
+    "http://dsh.bthwani.localhost:03212", "http://dsh.bthwani.localhost.:3212",
+    "http://DSH.bthwani.localhost:3212", "http://dsh.bthwani.localhost.evil.invalid:3212",
+    "http://identity.bthwani.localhost:3211", "http://wlt.bthwani.localhost:3213",
+    "http://user@dsh.bthwani.localhost:3212", origin+"/",origin+"/private",origin+"/?",origin+"/#",
+  ]) {
+    await assert.rejects(sdk.listPublicCities(bad),{code:"DSH_ENDPOINT_UNSAFE"},bad);
+    await assert.rejects(sdk.submitCaptainInterest(bad,interest),{code:"DSH_ENDPOINT_UNSAFE"},bad);
+  }
+  assert.equal(fetch.mock.callCount(),rows.length);
+});

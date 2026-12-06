@@ -1,6 +1,7 @@
 import type { BrowserIdentitySession } from "@bthwani/identity";
 import {
-  consumeOwnerResponse, DshPublicError, endpoint, fetchOwnerHeaders, isDateTime, onlyKeys,
+  anonymousOwnerEndpoint,
+  consumeOwnerResponse, DshPublicError, fetchOwnerHeaders, isDateTime, onlyKeys,
   readBoundedOwnerJSON, utf8Within,
 } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
@@ -115,7 +116,7 @@ export async function submitCaptainInterest(
   const body = commandBody(input);
   if (body === null) throw new DshPublicError(400, "INVALID_REQUEST");
   if (signal?.aborted) throw new DshPublicError(0, "OPERATION_RESULT_UNKNOWN");
-  const url = endpoint(baseUrl, dshOperations.submitPublicCaptainInterest.path);
+  const url = anonymousOwnerEndpoint(baseUrl, dshOperations.submitPublicCaptainInterest.path);
   let response: Response;
   try {
     response = await fetchOwnerHeaders(url.toString(), {

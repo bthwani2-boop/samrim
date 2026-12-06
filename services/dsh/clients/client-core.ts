@@ -14,12 +14,21 @@ export class DshPublicError extends Error {
   }
 }
 
+export function browserDshOriginAdmitted(origin: unknown): origin is string {
+  if (typeof origin !== "string") return false;
+  try {
+    const url = new URL(origin);
+    return url.origin === origin && url.protocol === "http:" && url.hostname === "dsh.bthwani.localhost" &&
+      /^[1-9][0-9]{0,4}$/.test(url.port) && Number(url.port) <= 65535;
+  } catch { return false; }
+}
+
 /** Admit a serialized HTTP(S) origin, optionally followed by one root slash.
  * Preserve the original wire form and distinguish owner transport from a
  * public Customer link. The canonical Customer development site is a link
  * destination only; it must never receive DSH requests or native credentials.
  */
-export function configuredOrigin(value: unknown, audience: "owner" | "storefront" = "owner"): URL {
+export function configuredOrigin(value: unknown, audience: "owner" | "anonymous-owner" | "storefront" = "owner"): URL {
   if (value === "") throw new DshPublicError(0, "DSH_ENDPOINT_NOT_CONFIGURED");
   if (typeof value !== "string") throw new DshPublicError(0, "DSH_ENDPOINT_INVALID");
   let root: URL;
@@ -30,9 +39,9 @@ export function configuredOrigin(value: unknown, audience: "owner" | "storefront
   }
   const canonical = value === root.origin || value === `${root.origin}/`;
   const local = root.hostname === "localhost" || root.hostname === "127.0.0.1";
-  const development = audience === "owner"
-    ? local || root.hostname === "10.0.2.2"
-    : local || root.origin === "http://customer.bthwani.localhost:8081";
+  const development = audience === "storefront"
+    ? local || root.origin === "http://customer.bthwani.localhost:8081"
+    : local || root.hostname === "10.0.2.2" || (audience === "anonymous-owner" && browserDshOriginAdmitted(value));
   const admitted = root.protocol === "https:" || (root.protocol === "http:" && development);
   if (!canonical || root.port === "0" || !admitted) {
     throw new DshPublicError(0, "DSH_ENDPOINT_UNSAFE");
@@ -81,8 +90,8 @@ export function isolatedNativeDshOrigin(
  * an authority. The caller's route-specific admission still owns selectors.
  * Do not normalize dot segments or accept alternate URL forms.
  */
-export function endpoint(baseUrl: string, path: string): URL {
-  const root = configuredOrigin(baseUrl);
+export function endpoint(baseUrl: string, path: string, audience: "owner" | "anonymous-owner" = "owner"): URL {
+  const root = configuredOrigin(baseUrl, audience);
   if (typeof path !== "string") throw new DshPublicError(0, "DSH_ENDPOINT_INVALID");
   const separator = path.indexOf("?");
   const pathname = separator === -1 ? path : path.slice(0, separator);
@@ -93,12 +102,20 @@ export function endpoint(baseUrl: string, path: string): URL {
     /(^|\/)(?:\.|%2e){1,2}(\/|$)/i.test(pathname)) {
     throw new DshPublicError(0, "DSH_ENDPOINT_UNSAFE");
   }
+  if (audience === "anonymous-owner" && !pathname.startsWith("/v1/public/") && pathname !== "/v1/captain-interest") {
+    throw new DshPublicError(0, "DSH_ENDPOINT_UNSAFE");
+  }
   // The URL already has the admitted scheme, host and port. Only path and
   // query slots can be populated by resource selectors; never reparse them
   // as a relative/absolute URL that can affect the network destination.
   root.pathname = pathname;
   root.search = search;
   return root;
+}
+
+/** Anonymous operations may address the named browser owner without permitting native bearer transport to that host. */
+export function anonymousOwnerEndpoint(baseUrl: string, path: string): URL {
+  return endpoint(baseUrl, path, "anonymous-owner");
 }
 
 /** Bound the UTF-8 representation without allocating an encoded copy or

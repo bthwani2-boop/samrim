@@ -1,6 +1,6 @@
 import { type BrowserIdentitySession, createBrowserIdentitySession, createIdentityExpiryClock, IdentityClientError, identitySessionExpiryMilliseconds, isIdentityActorId, isIdentityCredential } from "@bthwani/identity";
 /** Shared authenticated DSH transport for fixed owner-authored routes. */
-import { consumeOwnerResponse, DshPublicError, endpoint, fetchOwnerHeaders, isPublicId, readBoundedOwnerJSON } from "./client-core.ts";
+import { browserDshOriginAdmitted, consumeOwnerResponse, DshPublicError, endpoint, fetchOwnerHeaders, isPublicId, readBoundedOwnerJSON } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { ownerRecord } from "./owner-data.ts";
 
@@ -261,15 +261,6 @@ export function createBrowserDshAccess(identityOrigin: string, origin: string, s
     }
     return { value: result.value, expiresAt };
   };
-}
-
-function browserDshOriginAdmitted(origin: unknown): origin is string {
-  if (typeof origin !== "string") return false;
-  try {
-    const url = new URL(origin);
-    return url.origin === origin && url.protocol === "http:" && url.hostname === "dsh.bthwani.localhost" &&
-      /^[1-9][0-9]{0,4}$/.test(url.port) && Number(url.port) <= 65535;
-  } catch { return false; }
 }
 
 export function browserOwnerRequest(origin: string, path: string, grant: string, method: OwnerMethod,
