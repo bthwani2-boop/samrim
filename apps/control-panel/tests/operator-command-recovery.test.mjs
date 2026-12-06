@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { operatorPermissionRecovery } from "../src/features/access/operator-permission-recovery.ts";
+import { captainStandingRecovery } from "../src/features/captains/captain-standing-browser.ts";
 import { categoryCommands, verticalCommands } from "../src/features/catalog/catalog-command.ts";
 import { storePauseRecovery } from "../src/features/operations/store-pause-recovery.ts";
 import { cityPolicyRecovery } from "../src/features/policies/city-policy-command.ts";
@@ -195,3 +197,80 @@ for (const [name, commands, original] of cases) {
     assert.equal(removals, 0);
   });
 }
+
+const allRecovery = [
+  ...cases.map(([name, commands, original]) => [name, () => commands, original]),
+  ["operator permission", () => operatorPermissionRecovery("operator-original", "operator-target"),
+    { permission: "operations", state: "ACTIVE", expectedVersion: 0, operationId: "fixture-op-001", reason: "Reviewed synthetic permission" }],
+  ["captain standing", () => captainStandingRecovery("operator-a", "captain-1"),
+    { status: "APPROVED", expectedVersion: 1, operationId: "fixture-op-001", reason: "Review verified" }],
+];
+
+for (const [name, open, original] of allRecovery) {
+  test(name + " never returns a read of a replaced generation", () => {
+    let raw = null, drift = false;
+    const storage = {
+      getItem() {
+        const seen = raw;
+        if (drift) { drift = false; raw = raw.replace("fixture-op-001", "fixture-op-002"); }
+        return seen;
+      },
+      setItem(_key, next) { raw = next; },
+      removeItem() { raw = null; },
+    };
+    open().retain(storage, original);
+    drift = true;
+    assert.throws(() => open().read(storage), /PENDING_COMMAND_CHANGED/);
+    assert.match(raw, /fixture-op-002/);
+    const current = open().read(storage);
+    assert.equal((current.change ?? current).operationId, "fixture-op-002");
+  });
+}
+
+test("independent recovery consumers of the same storage/key refuse reentry before a write", () => {
+  const original = delivery;
+  const replacement = { ...original, operationId: "fixture-op-002" };
+  for (const phase of ["read", "retain", "clear"]) {
+    let raw = null, writes = 0, removals = 0, armed = false;
+    const open = () => deliveryPolicyRecovery(city, actor);
+    const storage = {
+      getItem() {
+        const seen = raw;
+        if (armed) {
+          armed = false;
+          assert.throws(() => open().retain(storage, replacement), /PENDING_COMMAND_CHANGED/);
+        }
+        return seen;
+      },
+      setItem(_key, next) { writes++; raw = next; },
+      removeItem() { removals++; raw = null; },
+    };
+    if (phase !== "retain") open().retain(storage, original);
+    const before = raw, priorWrites = writes;
+    armed = true;
+    assert.throws(() => phase === "read" ? open().read(storage) :
+      phase === "retain" ? open().retain(storage, original) : open().clear(storage, original), /PENDING_COMMAND_CHANGED/);
+    assert.equal(raw, before);
+    assert.equal(writes, priorWrites);
+    assert.equal(removals, 0);
+    assert.deepEqual(open().read(storage), phase === "retain" ? null : original);
+  }
+});
+
+test("a reentrant write acknowledgement cannot publish success or erase the admitted record", () => {
+  const open = () => deliveryPolicyRecovery(city, actor);
+  let raw = null, calls = 0;
+  const storage = {
+    getItem: () => raw,
+    setItem(_key, next) {
+      calls++;
+      raw = next;
+      assert.throws(() => open().clear(storage, delivery), /PENDING_COMMAND_CHANGED/);
+    },
+    removeItem() { assert.fail("unexpected erase"); },
+  };
+  assert.throws(() => open().retain(storage, delivery), /PENDING_COMMAND_CHANGED/);
+  assert.deepEqual(open().read(storage), delivery);
+  assert.deepEqual(open().retain(storage, delivery), delivery);
+  assert.equal(calls, 1);
+});
