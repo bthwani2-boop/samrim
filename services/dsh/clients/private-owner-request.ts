@@ -189,15 +189,19 @@ type BrowserOperation = Extract<Parameters<ReturnType<typeof createBrowserIdenti
 type BrowserRole = Parameters<typeof createBrowserIdentitySession>[1];
 
 /** One browser DSH grant and settlement lifecycle, shared by every SDK
- * projection and command. Neither a replacement family nor a renewal-required
- * session can publish the owner receipt. Native credentials stay separate. */
+ * projection and command. Capture the initiating family and wall/monotonic
+ * expiry once. Presentation callbacks are not authority: revalidate before
+ * and after them, and after the owner response and Identity observation.
+ * A dispatched command with an unproved outcome remains unknown. */
 export function createBrowserDshAccess(identityOrigin: string, origin: string, session: BrowserIdentitySession, expectedRole: BrowserRole) {
   const { actorId, role, familyId, sessionExpiresAt } = session;
   const denied = () => new DshPublicError(401, "UNAUTHENTICATED");
+  const unavailable = () => new DshPublicError(503, "OWNER_UNAVAILABLE");
   const unknown = () => new DshPublicError(503, "OPERATION_RESULT_UNKNOWN");
   if (!isIdentityActorId(actorId) || role !== expectedRole) throw denied();
   const family = Object.freeze({ actorId, familyId });
   const initialExpiry = identitySessionExpiryMilliseconds(sessionExpiresAt);
+  const initialDeadline = initialExpiry === null ? -Infinity : performance.now() + (initialExpiry - Date.now());
   const identity = createBrowserIdentitySession(identityOrigin, expectedRole);
 
   return async function execute<T>(signal: AbortSignal, operation: BrowserOperation, path: string, change: unknown,
@@ -206,44 +210,55 @@ export function createBrowserDshAccess(identityOrigin: string, origin: string, s
     const policy: FailurePolicy = failurePolicies[operation];
     if (method !== "GET" && method !== "PUT" && method !== "POST" && method !== "PATCH") throw new DshPublicError(400, "INVALID_REQUEST");
     const mutation = method !== "GET" && !policy.readOnlyPost;
-    if (initialExpiry === null || initialExpiry <= Date.now()) throw denied();
-    if (!identity.configured() || !browserDshOriginAdmitted(origin)) throw new DshPublicError(503, "OWNER_UNAVAILABLE");
-    signal.throwIfAborted();
-    const { grant, expiresAt: grantExpiry } = await identity.authorizeOwner(signal, family, operation);
-    signal.throwIfAborted();
-    if (grantExpiry <= Date.now() || initialExpiry <= Date.now()) throw denied();
+    let grantExpiry: number | undefined;
+    let grantDeadline: number | undefined;
+    function current(observedExpiry?: number): number {
+      signal.throwIfAborted();
+      const wall = Date.now();
+      const monotonic = performance.now();
+      if (initialExpiry === null || initialExpiry <= wall || initialDeadline <= monotonic) throw denied();
+      if (observedExpiry !== undefined && observedExpiry <= wall) throw new IdentityClientError(401, "UNAUTHORIZED");
+      if (!identity.configured() || !browserDshOriginAdmitted(origin)) throw unavailable();
+      if (grantExpiry !== undefined && (grantExpiry <= wall || grantDeadline === undefined || grantDeadline <= monotonic)) throw unavailable();
+      return observedExpiry === undefined ? initialExpiry : Math.min(initialExpiry, observedExpiry);
+    }
+    current();
+    const authorization = await identity.authorizeOwner(signal, family, operation);
+    grantExpiry = authorization.expiresAt;
+    grantDeadline = performance.now() + (grantExpiry - Date.now());
+    current();
     let sent = false;
-    let result: { value: T } | undefined;
-    let failure: unknown;
+    let result: { ok: true; value: T } | { ok: false; error: unknown };
     try {
-      result = { value: parse(await browserOwnerRequest(origin, path, grant, method, change, signal, limit, () => {
-        signal.throwIfAborted();
-        if (grantExpiry <= Date.now() || initialExpiry <= Date.now()) throw denied();
+      const value = parse(await browserOwnerRequest(origin, path, authorization.grant, method, change, signal, limit, () => {
+        if (sent) throw unavailable();
+        current();
         dispatch();
-        signal.throwIfAborted();
+        current();
         sent = true;
-      })) };
-    } catch (error) { failure = error; }
+      }));
+      result = { ok: true, value };
+    } catch (error) { result = { ok: false, error }; }
     if (!sent) {
-      if (!result) throw failure;
-      throw new DshPublicError(503, "OWNER_UNAVAILABLE");
+      if (!result.ok) throw result.error;
+      throw unavailable();
     }
     let expiresAt: number;
     try {
-      signal.throwIfAborted();
+      current();
       const after = await identity.observe(signal, family);
-      signal.throwIfAborted();
-      if (!after.enabled) throw new DshPublicError(503, "OWNER_UNAVAILABLE");
+      current();
+      if (!after.enabled) throw unavailable();
       if (!after.session || after.renewalRequired) throw new IdentityClientError(401, "UNAUTHORIZED");
-      const expiry = identitySessionExpiryMilliseconds(after.session.sessionExpiresAt);
-      if (expiry === null || grantExpiry <= Date.now()) throw new DshPublicError(503, "OWNER_UNAVAILABLE");
-      expiresAt = Math.min(initialExpiry, expiry);
-      if (expiresAt <= Date.now()) throw new IdentityClientError(401, "UNAUTHORIZED");
+      const observedExpiry = identitySessionExpiryMilliseconds(after.session.sessionExpiresAt);
+      if (observedExpiry === null) throw unavailable();
+      expiresAt = current(observedExpiry);
     } catch (error) {
       if (mutation) throw unknown();
       throw error;
     }
-    if (!result) {
+    if (!result.ok) {
+      const failure = result.error;
       if (mutation && !(failure instanceof DshPublicError && [400, 401, 403, 404, 409].includes(failure.status))) throw unknown();
       throw failure;
     }

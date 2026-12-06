@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { DshPublicError } from "./client-core.ts";
-import { privateOwnerRequest } from "./private-owner-request.ts";
+import { createBrowserDshAccess, privateOwnerRequest } from "./private-owner-request.ts";
 
 const origin = "http://127.0.0.1:3202";
 const bearer = Buffer.alloc(32, 7).toString("base64url");
@@ -300,5 +300,53 @@ test("DSH rejects header delivery at or beyond the elapsed deadline before its t
         });
       }
     }
+  }
+});
+
+// The owner selects the URL before the presentation callback runs. That
+// callback is not authority: it may synchronously invalidate the visit,
+// grant, session or origin. No private request may leave after that change.
+test("browser DSH dispatch rechecks exact admission after presentation callback", async t => {
+  for (const invalidation of ["grant-wall", "grant-monotonic", "session-wall", "origin", "abort"]) {
+    await t.test(invalidation, async t => {
+      const identity = "http://identity.bthwani.localhost:3211";
+      const dsh = "http://dsh.bthwani.localhost:3212";
+      const actorId = "operator-boundary";
+      const familyId = "12345678-1234-4234-8234-123456789abc";
+      const grant = Buffer.alloc(68, 7).toString("base64url");
+      const previous = Object.getOwnPropertyDescriptor(globalThis, "location");
+      const location = { origin: "http://localhost:13000" };
+      Object.defineProperty(globalThis, "location", { configurable: true, value: location });
+      t.after(() => previous ? Object.defineProperty(globalThis, "location", previous) : Reflect.deleteProperty(globalThis, "location"));
+      let wall = Date.now(), elapsed = 0;
+      t.mock.method(Date, "now", () => wall);
+      t.mock.method(performance, "now", () => elapsed);
+      const session = { actorId, role: "operator", sessionExpiresAt: new Date(wall + 60000).toISOString() };
+      const controller = new AbortController();
+      const body = { operationId: "catalog-boundary", expectedVersion: 0, active: true, reason: "Review" };
+      let ownerCalls = 0, callbackCalls = 0;
+      t.mock.method(globalThis, "fetch", async (input) => {
+        const url = String(input);
+        if (url === identity + "/v1/browser/sessions/current")
+          return json({ enabled: true, renewalRequired: false, session, familyId });
+        if (url === identity + "/v1/browser/sessions/owner-grant")
+          return json({ grant, expiresAt: new Date(wall + 15000).toISOString() });
+        assert.equal(url, dsh + "/v1/operators/verticals/food");
+        ownerCalls++;
+        return json({ actorId, operationId: body.operationId, vertical: { id: "food", active: true, version: 1 }, replay: false });
+      });
+      const execute = createBrowserDshAccess(identity, dsh, { ...session, familyId }, "operator");
+      await assert.rejects(execute(controller.signal, "changeOperatorCatalogVertical", "/v1/operators/verticals/food", body,
+        value => value, undefined, () => {
+          callbackCalls++;
+          if (invalidation === "grant-wall") wall += 15000;
+          if (invalidation === "grant-monotonic") elapsed += 15000;
+          if (invalidation === "session-wall") wall += 60000;
+          if (invalidation === "origin") location.origin = "http://foreign.localhost:13000";
+          if (invalidation === "abort") controller.abort();
+        }));
+      assert.equal(callbackCalls, 1);
+      assert.equal(ownerCalls, 0, "stale authorization escaped to DSH");
+    });
   }
 });
