@@ -142,24 +142,29 @@ export function createCaptainAdmission(binding: Binding) {
   async function readCaptainAdmission(signal: AbortSignal, expected?: CaptainFamily): Promise<CaptainAdmissionState> {
     if (expected !== undefined) throw contextChanged();
     if (!configured()) return guest(false, false, false);
-    if (!dshOrigin) return entryGuest(false);
+    const standingReady = Boolean(dshOrigin);
     const current = await currentCredential(signal);
-    if (!current || signal.aborted) return entryGuest(true);
+    if (!current || signal.aborted) return entryGuest(standingReady);
     const settlement = settlementFor(current, signal);
     await settlement.requireCurrent();
-    let outcome: { kind: "approved"; standing: CaptainStanding } | { kind: "denied" };
-    try {
-      outcome = { kind: "approved", standing: await readApprovedCaptainStanding(dshOrigin, current.bearer, "captain", current.session.actorId, signal) };
-    } catch (error) {
-      if (!captainStandingDenied(error)) throw error;
-      outcome = { kind: "denied" };
+    let outcome: { kind: "approved"; standing: CaptainStanding } | { kind: "recovery" };
+    if (standingReady) {
+      try {
+        outcome = { kind: "approved", standing: await readApprovedCaptainStanding(dshOrigin, current.bearer, "captain", current.session.actorId, signal) };
+      } catch (error) {
+        if (!captainStandingDenied(error)) throw error;
+        outcome = { kind: "recovery" };
+      }
+    } else {
+      outcome = { kind: "recovery" };
     }
-    // The same installed Identity pair must still be current after either
-    // outcome. DSH denial can withdraw access, never retire credentials.
+    // Missing DSH configuration and definitive refusal withdraw workspace
+    // access without erasing a verifiable Identity context. Only incomplete
+    // installed credentials enter the unidentified recovery path above.
     const verified = await settlement.confirm();
-    return outcome.kind === "denied"
-      ? { enabled: true, standingReady: true, recoveryRequired: true, session: verified.session }
-      : { enabled: true, standingReady: true, recoveryRequired: false, session: verified.session, standing: outcome.standing };
+    return outcome.kind === "recovery"
+      ? { enabled: true, standingReady, recoveryRequired: true, session: verified.session }
+      : { enabled: true, standingReady, recoveryRequired: false, session: verified.session, standing: outcome.standing };
   }
 
   async function requestCaptainPhoneCode(phone: string, signal: AbortSignal): Promise<string> {

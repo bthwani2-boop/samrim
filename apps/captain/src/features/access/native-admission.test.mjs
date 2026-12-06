@@ -961,3 +961,22 @@ test("unknown application outcome reconciles once and cannot turn malformed refu
     assert.equal(h.stored.size, 0);
   }
 });
+
+test("missing DSH configuration preserves verified actor-bound recovery instead of treating a complete session as unidentified", async () => {
+  const h = fixture({ installed: true, dshOrigin: "", standing() { assert.fail("unconfigured DSH must never be contacted"); } });
+  const observed = await h.read();
+  assert.deepEqual(observed, { enabled: true, standingReady: false, recoveryRequired: true, session });
+  assert.equal(h.count("revoke-refresh"), 0);
+  await assert.rejects(h.leave("replacement-actor"), { code: "CAPTAIN_CONTEXT_CHANGED" });
+  assert.equal(h.stored.get(accessKey), bearer);
+  await h.leave(observed.session.actorId);
+  assert.equal(h.count("revoke-refresh"), 1);
+  assert.equal(h.stored.size, 0);
+});
+
+test("missing DSH configuration does not promote stale Identity evidence to an actor-bound recovery", async () => {
+  const h = fixture({ installed: true, dshOrigin: "", actor: "foreign" });
+  await assert.rejects(h.read(), { code: "OWNER_RESPONSE_STALE" });
+  assert.equal(h.count("revoke-refresh"), 0);
+  assert.equal(h.stored.get(accessKey), bearer);
+});
