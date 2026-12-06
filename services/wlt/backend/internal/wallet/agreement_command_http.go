@@ -2,9 +2,7 @@ package wallet
 
 import (
 	"context"
-	"encoding/json/v2"
 	"errors"
-	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -36,25 +34,9 @@ func mountAgreementCommandRoutes(mux *walletRoutes, merchant, finance agreementD
 	mux.mountBrowser("POST /v1/operators/stores/{storeID}/commercial-agreement/proposals", browserOperator, walletTargetStore, agreementProposalHandler(propose))
 }
 
-// Admit one complete bounded JSON document before invoking either command
-// owner. Chunked/HTTP2 framing is supported, but not contradictory metadata
-// or an uncontracted trailer (including one discovered only at EOF).
-func decodeAgreementCommandBody(w http.ResponseWriter, r *http.Request, input any) bool {
-	if !admitsWalletEnvelope(r) || !admitsJSONMedia(r.Header.Values("Content-Type")) ||
-		r.Body == nil || r.ContentLength < -1 || r.ContentLength == 0 || r.ContentLength > agreementCommandMaxBody ||
-		(len(r.TransferEncoding) != 0 && (len(r.TransferEncoding) != 1 || r.TransferEncoding[0] != "chunked" || r.ContentLength != -1)) {
-		return false
-	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, agreementCommandMaxBody))
-	if err != nil || len(body) == 0 || (r.ContentLength >= 0 && int64(len(body)) != r.ContentLength) || !admitsWalletEnvelope(r) {
-		return false
-	}
-	return json.Unmarshal(body, input, json.RejectUnknownMembers(true)) == nil
-}
-
-func decodeAgreementDecision(w http.ResponseWriter, r *http.Request, stage decisionStage) (AgreementDecision, bool) {
+func decodeAgreementDecision(ctx context.Context, w http.ResponseWriter, r *http.Request, stage decisionStage) (AgreementDecision, bool) {
 	var wire agreementDecisionWire
-	if !decodeAgreementCommandBody(w, r, &wire) {
+	if !decodeWalletJSONCommand(ctx, w, r, agreementCommandMaxBody, &wire) {
 		return AgreementDecision{}, false
 	}
 	d := AgreementDecision{StoreID: r.PathValue("storeID"), Version: wire.Version,
@@ -65,8 +47,8 @@ func decodeAgreementDecision(w http.ResponseWriter, r *http.Request, stage decis
 
 func agreementDecisionHandler(stage decisionStage, execute agreementDecisionExecutor) walletOperationHandler {
 	return agreementCommandHandler("DECISION_CONFLICT", "DECISION_UNCONFIRMED",
-		func(w http.ResponseWriter, r *http.Request) (AgreementDecision, bool) {
-			return decodeAgreementDecision(w, r, stage)
+		func(ctx context.Context, w http.ResponseWriter, r *http.Request) (AgreementDecision, bool) {
+			return decodeAgreementDecision(ctx, w, r, stage)
 		},
 		func(ctx context.Context, token string, d AgreementDecision) (agreementDecisionReceipt, time.Time, error) {
 			if execute == nil {
@@ -85,7 +67,7 @@ func agreementDecisionHandler(stage decisionStage, execute agreementDecisionExec
 }
 
 func agreementCommandHandler[I, R any](conflict, unconfirmed string,
-	decode func(http.ResponseWriter, *http.Request) (I, bool),
+	decode func(context.Context, http.ResponseWriter, *http.Request) (I, bool),
 	execute func(context.Context, string, I) (R, time.Time, error)) walletOperationHandler {
 	return func(w http.ResponseWriter, r *http.Request, _ *historyCursor) {
 		if r.Method != http.MethodPost {
@@ -100,13 +82,17 @@ func agreementCommandHandler[I, R any](conflict, unconfirmed string,
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
 		defer cancel()
-		input, valid := decode(w, r)
-		if !valid {
-			failure(w, http.StatusBadRequest, "INVALID_REQUEST")
-			return
-		}
 		if ctx.Err() != nil {
 			failure(w, http.StatusServiceUnavailable, unconfirmed)
+			return
+		}
+		input, valid := decode(ctx, w, r)
+		if ctx.Err() != nil {
+			failure(w, http.StatusServiceUnavailable, unconfirmed)
+			return
+		}
+		if !valid {
+			failure(w, http.StatusBadRequest, "INVALID_REQUEST")
 			return
 		}
 		result, expires, err := execute(ctx, strings.TrimPrefix(auth, "Bearer "), input)

@@ -2,6 +2,7 @@ package wallet
 
 import (
 	"context"
+	"encoding/json/v2"
 	"errors"
 	"io"
 	"net/http"
@@ -13,12 +14,12 @@ import (
 
 // Admit the native route path without repairing or redirecting the target.
 func canonicalWalletPath(r *http.Request) bool {
-	return r.URL.RawPath == "" && path.Clean(r.URL.Path) == r.URL.Path
+	return r != nil && r.URL != nil && r.URL.RawPath == "" && strings.HasPrefix(r.URL.Path, "/") && path.Clean(r.URL.Path) == r.URL.Path
 }
 
 func admitsWalletEnvelope(r *http.Request) bool {
-	return canonicalWalletPath(r) &&
-		r.URL.Fragment == "" &&
+	return canonicalWalletPath(r) && r.Context().Err() == nil &&
+		!r.URL.ForceQuery && r.URL.Fragment == "" &&
 		len(r.Header.Values("Content-Encoding")) == 0 &&
 		len(r.Header.Values("Trailer")) == 0 && len(r.Trailer) == 0
 }
@@ -35,6 +36,34 @@ func admitWalletRead(r *http.Request) bool {
 		}
 	}
 	return admitsWalletEnvelope(r)
+}
+
+// Commands and reads share the same ingress lifetime and representation owner.
+// Capture the declared length before reading and re-admit after EOF. The
+// native HTTP server owns transfer framing; domain owners decode their own
+// fields and retain their independent authentication and financial checks.
+func admitsWalletJSONCommand(r *http.Request, limit int64) bool {
+	return limit > 0 && admitsWalletEnvelope(r) && r.URL.RawQuery == "" &&
+		admitsJSONMedia(r.Header.Values("Content-Type")) && r.Body != nil &&
+		r.ContentLength >= -1 && r.ContentLength != 0 && r.ContentLength <= limit &&
+		(len(r.TransferEncoding) == 0 || (len(r.TransferEncoding) == 1 && r.TransferEncoding[0] == "chunked" && r.ContentLength == -1))
+}
+
+func decodeWalletJSONCommand(ctx context.Context, w http.ResponseWriter, r *http.Request, limit int64, input any) bool {
+	if ctx.Err() != nil || !admitsWalletJSONCommand(r, limit) {
+		return false
+	}
+	length := r.ContentLength
+	ceiling := limit
+	if length >= 0 {
+		ceiling = length
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, ceiling))
+	if err != nil || len(body) == 0 || (length >= 0 && int64(len(body)) != length) ||
+		r.ContentLength != length || ctx.Err() != nil || !admitsWalletJSONCommand(r, limit) {
+		return false
+	}
+	return json.Unmarshal(body, input, json.RejectUnknownMembers(true)) == nil && ctx.Err() == nil && admitsWalletEnvelope(r)
 }
 
 // Both isolated peer and browser configurations use the same exact HTTP

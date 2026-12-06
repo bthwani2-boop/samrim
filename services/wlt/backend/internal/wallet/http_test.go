@@ -265,3 +265,53 @@ func TestWalletCompleteRequestAdmission(t *testing.T) {
 type walletReadFailure struct{}
 
 func (*walletReadFailure) Read([]byte) (int, error) { return 0, io.ErrUnexpectedEOF }
+
+// A canceled request must not consume body bytes or admit a new owner read.
+type cancelWalletBody struct {
+	io.Reader
+	cancel context.CancelFunc
+	reads  int
+}
+
+func (b *cancelWalletBody) Read(p []byte) (int, error) {
+	b.reads++
+	n, err := b.Reader.Read(p)
+	if b.cancel != nil {
+		b.cancel()
+	}
+	return n, err
+}
+func (*cancelWalletBody) Close() error { return nil }
+
+func TestWalletRepresentationLifetime(t *testing.T) {
+	for _, command := range []bool{false, true} {
+		for _, before := range []bool{false, true} {
+			t.Run(fmt.Sprintf("command=%t/before=%t", command, before), func(t *testing.T) {
+				r := httptest.NewRequest(http.MethodGet, "/v1/wallets/me", nil)
+				raw := ""
+				if command {
+					raw = validDecisionBody
+					r = decisionRequest(merchantDecisionPath, raw)
+				}
+				ctx, cancel := context.WithCancel(r.Context())
+				defer cancel()
+				r = r.WithContext(ctx)
+				body := &cancelWalletBody{Reader: strings.NewReader(raw), cancel: cancel}
+				r.Body = body
+				if before {
+					cancel()
+				}
+				var admitted bool
+				if command {
+					var wire agreementDecisionWire
+					admitted = decodeWalletJSONCommand(ctx, httptest.NewRecorder(), r, agreementCommandMaxBody, &wire)
+				} else {
+					admitted = admitWalletRead(r)
+				}
+				if admitted || (before && body.reads != 0) {
+					t.Fatalf("retired representation admitted=%t reads=%d", admitted, body.reads)
+				}
+			})
+		}
+	}
+}

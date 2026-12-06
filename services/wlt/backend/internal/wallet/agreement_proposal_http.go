@@ -28,9 +28,9 @@ type agreementProposalHTTPReceipt struct {
 
 type agreementProposalExecutor func(context.Context, string, AgreementProposal) (AgreementProposalReceipt, time.Time, error)
 
-func decodeAgreementProposal(w http.ResponseWriter, r *http.Request) (AgreementProposal, bool) {
+func decodeAgreementProposal(ctx context.Context, w http.ResponseWriter, r *http.Request) (AgreementProposal, bool) {
 	var wire agreementProposalWire
-	if !decodeAgreementCommandBody(w, r, &wire) || wire.ExpectedVersion == nil {
+	if !decodeWalletJSONCommand(ctx, w, r, agreementCommandMaxBody, &wire) || wire.ExpectedVersion == nil {
 		return AgreementProposal{}, false
 	}
 	proposedAt, valid := parseAgreementInstant(wire.ProposedEffectiveAt)
