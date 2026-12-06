@@ -3,10 +3,10 @@ import { captureJsonRecord } from "@bthwani/http-json";
 import type { BrowserIdentitySession } from "@bthwani/identity";
 import { type AgreementDecisionInput, type AgreementProposalInput, type FinanceDecision, type MerchantDecision, prepareFinanceAgreementDecision, prepareFinanceAgreementProposal, prepareMerchantAgreementDecision } from "./agreement-command-input.ts";
 import { createBrowserFinancialAccess } from "./browser-financial-access.ts";
-import { parseCommercialAgreementReview } from "./commercial-agreement.ts";
+import { readAgreement } from "./commercial-agreement.ts";
 import { WltDecisionError, WltProposalError, WltReadError } from "./errors.ts";
 import { wltOperations } from "./generated/wlt-operations.ts";
-import { commonOwnerRejectionCode, readBrowserOwner, requestIsolatedAgreementCommand } from "./transport.ts";
+import { commonOwnerRejectionCode, requestIsolatedAgreementCommand } from "./transport.ts";
 
 type AgreementReceipt = Readonly<{
   storeId: string;
@@ -22,7 +22,6 @@ type DecisionOperation = "recordIsolatedMerchantAgreementDecision" | "recordIsol
 type ProposalOperation = "recordIsolatedFinanceAgreementProposal";
 type CommandOperation = DecisionOperation | ProposalOperation;
 type AgreementRole = "merchant" | "operator";
-type BrowserReview = "getOwnedMerchantCommercialAgreementReview" | "getOperatorCommercialAgreementReview";
 
 type NativeConnection = { origin: string; bearer: string };
 type BrowserConnection = {
@@ -111,23 +110,11 @@ export function recordIsolatedFinanceAgreementDecision(
   return submit("recordIsolatedFinanceAgreementDecision", { origin, bearer }, storeId, input, signal);
 }
 
-function browserAgreementOwner(identityOrigin: string, origin: string, session: BrowserIdentitySession, role: AgreementRole) {
-  const { execute } = createBrowserFinancialAccess(identityOrigin, origin, session, [role]);
-  return {
-    connection: { origin, role, execute },
-    async review(operation: BrowserReview, storeId: string, signal: AbortSignal) {
-      if (!isPublicId(storeId)) throw new WltReadError(400);
-      return execute(operation, signal, async (grant, lifetime, dispatch) =>
-        parseCommercialAgreementReview(await readBrowserOwner(origin, grant, role,
-          wltOperations[operation].path.replace("{storeID}", storeId), lifetime, undefined, dispatch), storeId));
-    },
-  };
-}
-
 export function createBrowserMerchantAgreement(identityOrigin: string, wltOrigin: string, session: BrowserIdentitySession) {
-  const { connection, review } = browserAgreementOwner(identityOrigin, wltOrigin, session, "merchant");
+  const { execute } = createBrowserFinancialAccess(identityOrigin, wltOrigin, session, ["merchant"]);
+  const connection = { origin: wltOrigin, role: "merchant" as const, execute };
   return {
-    review: (storeId: string, signal: AbortSignal) => review("getOwnedMerchantCommercialAgreementReview", storeId, signal),
+    review: (storeId: string, signal: AbortSignal) => readAgreement("getOwnedMerchantCommercialAgreementReview", connection, storeId, signal),
     decide(storeId: string, input: AgreementDecisionInput<MerchantDecision>, signal: AbortSignal, admitted: () => boolean) {
       return submit("recordIsolatedMerchantAgreementDecision", { ...connection, admitted }, storeId, input, signal);
     },
@@ -135,9 +122,10 @@ export function createBrowserMerchantAgreement(identityOrigin: string, wltOrigin
 }
 
 export function createBrowserFinanceAgreement(identityOrigin: string, wltOrigin: string, session: BrowserIdentitySession) {
-  const { connection, review } = browserAgreementOwner(identityOrigin, wltOrigin, session, "operator");
+  const { execute } = createBrowserFinancialAccess(identityOrigin, wltOrigin, session, ["operator"]);
+  const connection = { origin: wltOrigin, role: "operator" as const, execute };
   return {
-    review: (storeId: string, signal: AbortSignal) => review("getOperatorCommercialAgreementReview", storeId, signal),
+    review: (storeId: string, signal: AbortSignal) => readAgreement("getOperatorCommercialAgreementReview", connection, storeId, signal),
     propose(storeId: string, input: AgreementProposalInput, signal: AbortSignal, admitted: () => boolean) {
       return submit("recordIsolatedFinanceAgreementProposal", { ...connection, admitted }, storeId, input, signal);
     },

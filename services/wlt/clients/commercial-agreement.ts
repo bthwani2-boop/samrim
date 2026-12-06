@@ -1,10 +1,11 @@
 import { isPublicId } from "@bthwani/dsh";
 import { captureJsonRecord } from "@bthwani/http-json";
 import { type AgreementTerms, agreementInteger, agreementMember, agreementTermsFrom } from "./agreement-terms.ts";
+import type { createBrowserFinancialAccess } from "./browser-financial-access.ts";
 import { WltReadError } from "./errors.ts";
 import { fundingIdValid } from "./financial-domain.ts";
 import { wltOperations } from "./generated/wlt-operations.ts";
-import { readOwner } from "./transport.ts";
+import { readBrowserOwner, readOwner } from "./transport.ts";
 
 const relations = ["MARKETPLACE", "DIRECT"] as const;
 const states = ["AWAITING_MERCHANT_CONSENT", "AWAITING_FINANCE_REVIEW", "DECLINED",
@@ -40,23 +41,38 @@ export function parseCommercialAgreementReview(value: unknown, storeId: string):
   return { storeId, proposal: data.proposal === null ? null : proposalFrom(data.proposal) };
 }
 
-type AgreementOperation =
-  typeof wltOperations.getOperatorCommercialAgreementReview |
-  typeof wltOperations.getOwnedMerchantCommercialAgreementReview;
+type AgreementOperation = "getOperatorCommercialAgreementReview" | "getOwnedMerchantCommercialAgreementReview";
+type NativeConnection = { origin: string; bearer: string };
+type BrowserConnection = {
+  origin: string;
+  role: "merchant" | "operator";
+  execute: ReturnType<typeof createBrowserFinancialAccess>["execute"];
+};
 
-async function readAgreement(operation: AgreementOperation, origin: string, bearer: string,
-  storeId: string, signal: AbortSignal): Promise<CommercialAgreementReview> {
+// One operation-bound Store admission and response projection, independent
+// of the platform credential. Browser settlement retains the original expiry.
+export function readAgreement(operation: AgreementOperation, connection: NativeConnection,
+  storeId: string, signal: AbortSignal): Promise<CommercialAgreementReview>;
+export function readAgreement(operation: AgreementOperation, connection: BrowserConnection,
+  storeId: string, signal: AbortSignal): Promise<{ value: CommercialAgreementReview; expiresAt: number }>;
+export async function readAgreement(operation: AgreementOperation, connection: NativeConnection | BrowserConnection,
+  storeId: string, signal: AbortSignal) {
   if (!isPublicId(storeId)) throw new WltReadError(400);
-  const value = await readOwner(origin, bearer, operation.method, operation.path.replace("{storeID}", storeId), signal);
-  return parseCommercialAgreementReview(value, storeId);
+  const { method, path: template } = wltOperations[operation];
+  const path = template.replace("{storeID}", storeId);
+  if ("bearer" in connection) {
+    return parseCommercialAgreementReview(await readOwner(connection.origin, connection.bearer, method, path, signal), storeId);
+  }
+  return connection.execute(operation, signal, async (grant, lifetime, dispatch) =>
+    parseCommercialAgreementReview(await readBrowserOwner(connection.origin, grant, connection.role, path, lifetime, undefined, dispatch), storeId));
 }
 
 export function readOperatorCommercialAgreementReview(origin: string, bearer: string,
   storeId: string, signal: AbortSignal): Promise<CommercialAgreementReview> {
-  return readAgreement(wltOperations.getOperatorCommercialAgreementReview, origin, bearer, storeId, signal);
+  return readAgreement("getOperatorCommercialAgreementReview", { origin, bearer }, storeId, signal);
 }
 
 export function readOwnedMerchantCommercialAgreementReview(origin: string, bearer: string,
   storeId: string, signal: AbortSignal): Promise<CommercialAgreementReview> {
-  return readAgreement(wltOperations.getOwnedMerchantCommercialAgreementReview, origin, bearer, storeId, signal);
+  return readAgreement("getOwnedMerchantCommercialAgreementReview", { origin, bearer }, storeId, signal);
 }

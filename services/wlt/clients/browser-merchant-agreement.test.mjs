@@ -424,3 +424,60 @@ test("all three agreement commands bind the same exact receipt in Native and Web
     });
   }
 });
+
+test("Native and Web review share the exact Store-bound financial projection", async t => {
+  const sdk = await import("./commercial-agreement.ts");
+  for (const role of ["merchant", "operator"]) {
+    await t.test(role, async t => {
+      const session = setup(t,role);
+      const browser = role === "merchant" ? createBrowserMerchantAgreement(identity,wlt,session) : createBrowserFinanceAgreement(identity,wlt,session);
+      const nativeRead = role === "merchant" ? sdk.readOwnedMerchantCommercialAgreementReview : sdk.readOperatorCommercialAgreementReview;
+      const host = "http://127.0.0.1:3213";
+      const route = role === "merchant" ? path : "/v1/operators/stores/store-a/commercial-agreement";
+      const proposal = { version: 2, operationId: "proposal-0002", storeRelation: "DIRECT", feeModel: "SUBSCRIPTION",
+        collector: "STORE_MANAGED", currency: "YER", commissionBasisPoints: null, subscriptionAmountYer: "9007199254740993",
+        subscriptionPeriodDays: 30, fulfillmentModes: ["CUSTOMER_PICKUP"], proposedEffectiveAt: "2027-01-01T00:00:00Z", reviewState: "REVIEW_APPROVED_PENDING_ACTIVATION" };
+      let response = {storeId, proposal}, requests = 0, grants = 0, status = 200;
+      t.mock.method(globalThis,"fetch",async (raw,init)=>{
+        const url=String(raw);
+        if(url===identity+"/v1/browser/sessions/current"){
+          const {familyId:id,...proof}=session;
+          return json({enabled:true,renewalRequired:false,session:proof,familyId:id});
+        }
+        if(url===identity+"/v1/browser/sessions/owner-grant"){
+          grants++;
+          assert.equal(init.headers["X-Bthwani-Owner-Operation"],role==="merchant"?"getOwnedMerchantCommercialAgreementReview":"getOperatorCommercialAgreementReview");
+          return json({grant,expiresAt:new Date(Date.now()+15000).toISOString()});
+        }
+        const local=url.startsWith(host);
+        assert.equal(url,(local?host:wlt)+route);
+        assert.equal(init.headers.Authorization,"Bearer "+(local?native:grant));
+        assert.equal(init.credentials,"omit");
+        assert.equal(init.method,"GET");
+        requests++;
+        return json(response,status);
+      });
+      const local=(store=storeId)=>nativeRead(host,native,store,signal());
+      const web=(store=storeId)=>browser.review(store,signal());
+      for(const value of [{storeId,proposal},{storeId,proposal:null}]){
+        response=value;
+        assert.deepEqual(await local(),value);
+        const observed=await web();
+        assert.deepEqual(observed.value,value);
+        assert.equal(observed.expiresAt,Date.parse(session.sessionExpiresAt));
+      }
+      for(const value of [{storeId:"other",proposal},{storeId,proposal,extra:true},{storeId,proposal:{...proposal,reviewState:"ACTIVE"}}]){
+        response=value;
+        await assert.rejects(local(),{status:502});
+        await assert.rejects(web(),{status:502});
+      }
+      status=403; response={error:"FORBIDDEN"};
+      await assert.rejects(local(),{status:403});
+      await assert.rejects(web(),{status:403});
+      await assert.rejects(local("../wallets/me"),{status:400});
+      await assert.rejects(web("../wallets/me"),{status:400});
+      assert.equal(requests,12);
+      assert.equal(grants,6);
+    });
+  }
+});
