@@ -4,7 +4,7 @@ Derived from [spec.md](spec.md) and [catalog governance](../../governance/catalo
 
 ## Bounded review and recovery
 
-1. Use Merchant catalog-import, catalog-pages, merchant-private-catalog and existing direct DSH SDK. Reuse verified traversal, pre-file permission, scope and cancellation. Verify multi-page matches, repeated cursors, invalid/duplicate rows and no partial result.
+1. Use Merchant catalog-import, catalog-read, merchant-private-catalog and existing direct DSH SDK. Reuse verified traversal, pre-file permission, scope and cancellation. Verify multi-page matches, repeated cursors, invalid/duplicate rows and no partial result.
 2. Keep conflict counts, exact comparison values, filters and row identity. Use existing generation/actor/Store proof for first read, switches, failure and control withdrawal; test overlap, cancellation, ordinary filter, revocation and retry.
 3. Reuse draft edit/recovery for explicit unique inactive match, exact values and canonical name. Verify version, stable operation identity, eligibility and acknowledgment. No automatic dispatch or second write path.
 4. For compatible CSV use complete unfiltered traversal, same normalization/eligibility rules and existing Web/Android delivery. Preserve reports; exclude unsafe/ambiguous names instead of transforming identity. Reuse existing CatalogExport/CatalogImport and owner-confirmed refresh within verified Inventory.

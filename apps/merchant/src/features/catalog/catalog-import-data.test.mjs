@@ -313,7 +313,7 @@ test("import preview rejects a vanished advertised continuation rather than appr
 });
 
 test("CSV preflight stops before a further file read once the catalog deadline has elapsed", async (t) => {
-  const { runCatalogRead } = await import("./catalog-pages.ts");
+  const { runCatalogRead } = await import("./catalog-read.ts");
   let now = 0;
   let pulls = 0;
   let cancelled = 0;

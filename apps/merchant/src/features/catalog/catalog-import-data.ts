@@ -1,5 +1,5 @@
 import { type MerchantCatalogImportChange, type MerchantCatalogOffer, validMerchantCatalogDraft, validMerchantCatalogImportChange } from "@bthwani/dsh";
-import { type CatalogReader, collectMerchantCatalogOffers } from "./catalog-pages.ts";
+import { type CatalogReader, collectMerchantCatalogOffers } from "./catalog-read.ts";
 
 // Local CSV preflight is not DSH import admission or identity resolution.
 export const csvPreviewByteLimit = 8 * 1024 * 1024;

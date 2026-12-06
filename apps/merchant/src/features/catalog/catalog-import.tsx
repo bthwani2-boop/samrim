@@ -6,7 +6,7 @@ import { Platform, Pressable, Text, View } from "react-native";
 import type { MerchantStoreViewLifetime } from "../access/store-view-lifetime";
 import { createCatalogImportSource, csvPreviewByteLimit, type previewCatalogCsv, readCatalogCsv, reviewCatalogImportRows } from "./catalog-import-data";
 import CatalogImportRun from "./catalog-import-run";
-import { runCatalogRead } from "./catalog-pages";
+import { runCatalogRead } from "./catalog-read";
 import { readMerchantCatalogPage } from "./catalog-transport";
 import MerchantCatalogDraftForm from "./merchant-catalog-draft-form";
 

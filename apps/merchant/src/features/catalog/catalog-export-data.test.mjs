@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { collectCatalogExport } from "./catalog-export-data.ts";
-import { readVerifiedCatalogPage } from "./catalog-pages.ts";
+import { readVerifiedCatalogPage } from "./catalog-read.ts";
 
 const offer = (id, name = "قهوة يمنية") => ({
   id, storeId: "store-a", productId: "product-"+id, name, variantId: "variant-"+id,
@@ -162,7 +162,7 @@ test("export refuses a vanished advertised page but still accepts a true empty c
 });
 
 test("catalog read cannot accept a page or start the next one after the elapsed deadline", async (t) => {
-  const { runCatalogRead } = await import("./catalog-pages.ts");
+  const { runCatalogRead } = await import("./catalog-read.ts");
   let now = 0;
   t.mock.method(performance, "now", () => now);
   const controller = new AbortController();
@@ -178,7 +178,7 @@ test("catalog read cannot accept a page or start the next one after the elapsed 
 });
 
 test("catalog read gives up stalled owner calls and lets caller cancellation win", async (t) => {
-  const { runCatalogRead } = await import("./catalog-pages.ts");
+  const { runCatalogRead } = await import("./catalog-read.ts");
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const stalled = () => new Promise(() => {});
   for (const kind of ["timeout", "cancel"]) {
@@ -191,7 +191,7 @@ test("catalog read gives up stalled owner calls and lets caller cancellation win
 });
 
 test("read deadline is retired after success, before the user may share the file", async (t) => {
-  const { runCatalogRead } = await import("./catalog-pages.ts");
+  const { runCatalogRead } = await import("./catalog-read.ts");
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const controller = new AbortController();
   const result = await runCatalogRead(controller, async () => page([offer("of-a")]),

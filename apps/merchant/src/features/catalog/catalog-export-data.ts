@@ -1,6 +1,6 @@
 import { validMerchantCatalogDraftEdit } from "@bthwani/dsh";
 import { catalogImportNameKey, trimCatalogLookupName } from "./catalog-import-data.ts";
-import { type CatalogReader, type CatalogSelectors, collectMerchantCatalogOffers } from "./catalog-pages.ts";
+import { type CatalogReader, type CatalogSelectors, collectMerchantCatalogOffers } from "./catalog-read.ts";
 
 // Treat spreadsheet formula prefixes as text; quoting alone does not prevent
 // formula execution. Keep the underlying decimal amount unrounded in the CSV.

@@ -5,7 +5,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { Platform, Pressable, Text, View } from "react-native";
 import type { MerchantStoreViewLifetime } from "../access/store-view-lifetime";
 import { collectCatalogExport } from "./catalog-export-data";
-import { runCatalogRead } from "./catalog-pages";
+import { runCatalogRead } from "./catalog-read";
 import { readMerchantCatalogPage } from "./catalog-transport";
 
 type ExportMode = "full" | "filtered" | "draft-edit";

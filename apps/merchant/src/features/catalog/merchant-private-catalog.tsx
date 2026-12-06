@@ -9,7 +9,7 @@ import MerchantPublicLink from "../stores/merchant-public-link";
 import CatalogDraftHistory from "./catalog-draft-history";
 import CatalogExport from "./catalog-export";
 import CatalogImport from "./catalog-import";
-import { readVerifiedCatalogPage } from "./catalog-pages";
+import { readVerifiedCatalogPage } from "./catalog-read";
 import { readMerchantCatalogPage } from "./catalog-transport";
 import InventorySummary from "./inventory-summary";
 import MerchantCatalogDraftForm from "./merchant-catalog-draft-form";

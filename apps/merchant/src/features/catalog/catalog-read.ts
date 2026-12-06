@@ -10,24 +10,58 @@ const catalogReadTimeoutMs = 120000;
 
 type CatalogReadScope = Readonly<{ read: CatalogReader; check: () => void }>;
 
-// One budget for checking the Store, reading pages and preparing the result.
-// A queued timer is not evidence that the operation still has time left.
+// The complete read owns one bounded lifetime, one signal and one sequential
+// owner request at a time. No captured scope can dispatch or deliver a result
+// after its task ends. The caller's controller stays usable after success
+// because subsequent CSV delivery is outside the read lifetime.
 export async function runCatalogRead<T>(
   controller: AbortController, owner: CatalogReader, task: (scope: CatalogReadScope) => Promise<T>,
 ): Promise<T> {
   const { signal } = controller;
   signal.throwIfAborted();
   const cutoff = performance.now() + catalogReadTimeoutMs;
+  let active = true;
+  let inFlight = false;
+  let failure: { cause: unknown } | null = null;
+  function fail(cause: unknown) {
+    if (active && !failure) failure = { cause };
+  }
   const expire = () => controller.abort(new Error("CATALOG_READ_TIMEOUT"));
-  const check = () => {
+  function check() {
+    if (!active) throw new Error("CATALOG_READ_RETIRED");
     if (!signal.aborted && performance.now() >= cutoff) expire();
     signal.throwIfAborted();
-  };
-  const read: CatalogReader = async (...args) => {
-    check();
-    const page = await owner(...args);
-    check();
-    return page;
+    if (failure) throw failure.cause;
+  }
+  function refuse(cause: unknown): Promise<never> {
+    fail(cause);
+    const rejected = Promise.reject(cause);
+    void rejected.catch(() => undefined);
+    return rejected;
+  }
+  const read: CatalogReader = (...args) => {
+    try {
+      check();
+      if (args[2] !== signal) throw new Error("CATALOG_READ_SCOPE");
+      if (inFlight) throw new Error("CATALOG_READ_INCOMPLETE");
+    } catch (cause) { return refuse(cause); }
+    inFlight = true;
+    // Claim the generation before invoking any potentially re-entrant port.
+    const work = Promise.resolve().then(async () => {
+      try {
+        check();
+        const page = await owner(...args);
+        check();
+        return page;
+      } catch (cause) {
+        fail(cause);
+        throw cause;
+      } finally {
+        inFlight = false;
+      }
+    });
+    void work.catch(() => undefined);
+    return work;
   };
   let interrupt!: () => void;
   const interrupted = new Promise<never>((_resolve, reject) => {
@@ -38,13 +72,18 @@ export async function runCatalogRead<T>(
   try {
     const result = await Promise.race([interrupted, Promise.resolve().then(() => {
       check();
-      return task({ read, check });
+      return task(Object.freeze({ read, check }));
     })]);
     check();
+    if (inFlight) throw new Error("CATALOG_READ_INCOMPLETE");
     return result;
   } finally {
+    active = false;
     clearTimeout(timer);
     signal.removeEventListener("abort", interrupt);
+    // An unawaited or uncooperative read cannot publish a partial result or
+    // extend this bounded review. Abort its actual transport signal.
+    if (inFlight) controller.abort(new Error("CATALOG_READ_INCOMPLETE"));
   }
 }
 
