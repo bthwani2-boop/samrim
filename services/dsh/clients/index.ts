@@ -68,13 +68,13 @@ export type { OperatorStoreRegistrationPolicyHistoryEntry, OperatorStoreRegistra
 export { isStoreRegistrationPolicyHistoryPage, listOperatorStoreRegistrationPolicyHistory } from "./operator-store-registration-policy-history.ts";
 export { type CustomerOrderDirectory, createBrowserCustomerOrders, createBrowserOperatorOrderPreparation, isOrderId, listCurrentCustomerOrders, listCurrentMerchantStoreOrders, type MerchantOrderDirectory, type OrderPreparation, orderDirectoryEntryPrecedes, readOrderPreparation } from "./order-preparation.ts";
 export { isDateTime } from "./owner-datetime.ts";
-export { browserDshOriginAdmitted, dshDevelopmentBrowserOrigin, resolveDshBrowserOrigin, isIsolatedDshOrigin, isolatedNativeDshOrigin } from "./owner-endpoint.ts";
+export { browserDshOriginAdmitted, dshDevelopmentBrowserOrigin, isIsolatedDshOrigin, isolatedNativeDshOrigin, resolveDshBrowserOrigin } from "./owner-endpoint.ts";
 export { DshPublicError } from "./owner-error.ts";
 export { consumeOwnerResponse, fetchOwnerHeaders, readBoundedOwnerJSON } from "./owner-response.ts";
 export type { MarketplaceOffer, PublicOffer, PublicOfferEstimate, PublicPage, PublicStore, PublicStoreDetail, PublicVertical } from "./public-discovery.ts";
 export {
   estimatePublicOffer, getPublicOffer, getPublicStore,
-  isPublicOfferPriceYer, listMarketplaceOffers, listPublicCities, listPublicOffers, listPublicStores, listPublicVerticals, normalizePublicSearch, parseOfferEstimateQuantity, publicSearchInputPattern, publicSearchScalarLimit, publicStorefrontOfferUrl, publicStorefrontPath, publicStorefrontUrl,
+  isPublicOfferPriceYer, listMarketplaceOffers, listPublicCities, listPublicOffers, listPublicStores, listPublicVerticals, mergePublicPage, normalizePublicSearch, parseOfferEstimateQuantity, publicSearchInputPattern, publicSearchScalarLimit, publicStorefrontOfferUrl, publicStorefrontPath, publicStorefrontUrl,
 } from "./public-discovery.ts";
 export type {
   StoreOperationalAvailability, StoreOperationalChange, StoreOperationalResult, StoreWeeklyWindow,

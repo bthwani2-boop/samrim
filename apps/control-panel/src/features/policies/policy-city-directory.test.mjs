@@ -122,4 +122,19 @@ test("policy city directory admits only complete, bounded, single-revision owner
       cities: [{ value: "sanaa", label: "صنعاء" }], status: "current",
     });
   });
+
+  await t.test("complete directory cannot outlive the original monotonic traversal budget", async child => {
+    let clock = performance.now();
+    child.mock.method(performance,"now",()=>clock);
+    const observedFetch = globalThis.fetch;
+    child.mock.method(globalThis,"fetch",async(...args)=>{
+      const response = await observedFetch(...args);
+      clock += 3000;
+      return response;
+    });
+    assert.deepEqual(await run([
+      {items:ids(0,50),revision:19,nextCursor:"page2"},
+      {items:["sanaa"],revision:19},
+    ],[undefined,"page2"]),unavailable);
+  });
 });

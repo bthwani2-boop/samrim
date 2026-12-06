@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   DshPublicError, estimatePublicOffer, getPublicOffer, getPublicStore,
-  isPublicId, listPublicCities, listPublicOffers, listPublicStores, listPublicVerticals, normalizePublicSearch, parseOfferEstimateQuantity, publicSearchInputPattern, publicStorefrontOfferUrl, publicStorefrontPath, publicStorefrontUrl,
+  isPublicId, listPublicCities, listPublicOffers, listPublicStores, listPublicVerticals, mergePublicPage, normalizePublicSearch, parseOfferEstimateQuantity, publicSearchInputPattern, publicStorefrontOfferUrl, publicStorefrontPath, publicStorefrontUrl,
 } from "./index.ts";
 
 test("HTML UnicodeSets PublicId pattern matches the owner admission", async () => {
@@ -1016,4 +1016,57 @@ test("DSH operation identity has the exact owner ASCII and length domain", async
     const wanted = (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || ".-_".includes(ch);
     assert.equal(isDshOperationId("operatio" + ch), wanted, "character " + code);
   }
+});
+
+const sequenceKey = item => item.id;
+const sequenceItem = id => Object.freeze({id});
+const sequencePage = (ids, revision = 3, nextCursor) => Object.freeze({
+  items: Object.freeze(ids.map(sequenceItem)),
+  revision,
+  ...(nextCursor === undefined ? {} : { nextCursor }),
+});
+test("first page and same-revision continuations preserve owner order without mutating inputs", () => {
+  const first = sequencePage(["a", "b"], 3, "next");
+  const initial = Object.freeze([]);
+  const current = mergePublicPage(initial, undefined, undefined, first, sequenceKey);
+  assert.deepEqual(current, first.items);
+  assert.notEqual(current, first.items);
+  assert.deepEqual(initial, []);
+  Object.freeze(current);
+  const second = sequencePage(["c", "d"], 3, "last");
+  const merged = mergePublicPage(current, 3, "next", second, sequenceKey);
+  assert.deepEqual(merged, [...first.items, ...second.items]);
+  assert.deepEqual(current, first.items);
+  assert.deepEqual(mergePublicPage(merged, 3, "last", sequencePage([]), sequenceKey), merged);
+});
+
+test("a changed or missing revision and a repeated cursor reject the entire continuation", () => {
+  const current = Object.freeze([sequenceItem("a")]);
+  for (const [revision, continuation] of [
+    [3, sequencePage(["b"], 4, "last")],
+    [undefined, sequencePage(["b"], 3, "last")],
+    [3, sequencePage(["b"], 3, "next")],
+  ]) {
+    assert.equal(mergePublicPage(current, revision, "next", continuation, sequenceKey), null);
+    assert.deepEqual(current, [sequenceItem("a")]);
+  }
+});
+
+test("duplicate identifiers within a page or across pages never publish a partial merge", () => {
+  assert.equal(mergePublicPage([], undefined, undefined, sequencePage(["a", "a"]), sequenceKey), null);
+  const current = Object.freeze([sequenceItem("a"), sequenceItem("b")]);
+  for (const ids of [["c", "a"], ["c", "c"], ["b"]]) {
+    assert.equal(mergePublicPage(current, 3, "next", sequencePage(ids), sequenceKey), null);
+    assert.deepEqual(current, [sequenceItem("a"), sequenceItem("b")]);
+  }
+  // The same shared rule also admits a valid directory of scalar city IDs.
+  assert.deepEqual(mergePublicPage(["sanaa"], 3, "next", {
+    items: ["aden"], revision: 3,
+  }, id => id), ["sanaa", "aden"]);
+});
+
+test("public continuation never admits a missing revision or a consumed cursor", () => {
+  assert.equal(mergePublicPage([],undefined,undefined,{items:["sanaa"],nextCursor:"a"},id=>id),null);
+  assert.equal(mergePublicPage(["sanaa"],undefined,"a",{items:["aden"]},id=>id),null);
+  assert.equal(mergePublicPage(["sanaa"],3,"a",{items:["aden"],revision:3,nextCursor:"previous"},id=>id,new Set(["previous"])),null);
 });

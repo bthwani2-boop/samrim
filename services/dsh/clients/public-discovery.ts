@@ -51,6 +51,27 @@ export interface PublicPage<T> {
   revision: number;
 }
 
+// Admission of a continuation is atomic: never mix revisions or repeated IDs.
+export function mergePublicPage<T>(
+  items: readonly T[],
+  revision: number | undefined,
+  cursor: string | undefined,
+  page: Readonly<{ items: readonly T[]; revision?: number | undefined; nextCursor?: string | undefined }>,
+  key: (item: T) => string,
+  consumedCursors?: ReadonlySet<string>,
+): T[] | null {
+  if (cursor !== undefined && (revision === undefined || page.revision !== revision || page.nextCursor === cursor ||
+      (page.nextCursor !== undefined && consumedCursors?.has(page.nextCursor)))) return null;
+  if (page.nextCursor !== undefined && page.revision === undefined) return null;
+  const seen = new Set(items.map(key));
+  for (const item of page.items) {
+    const id = key(item);
+    if (seen.has(id)) return null;
+    seen.add(id);
+  }
+  return [...items, ...page.items];
+}
+
 type Paging = { cursor?: string; limit?: number; signal?: AbortSignal };
 type SearchPaging = Paging & { query?: string };
 
