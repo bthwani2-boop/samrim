@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createCaptainWalletAccess } from "./wallet-access.ts";
-import { readCaptainFundingPage, readCaptainWallet } from "./wallet-transport.ts";
+import { createNativeCaptainWalletReaders } from "./wallet-native-readers.ts";
+const nativeSession = () => ({ actorId: "captain-a", role: "captain", sessionExpiresAt: new Date(Date.now() + 60000).toISOString() });
 
 const now = Date.parse("2026-12-03T00:00:00Z");
 const standing = { actorId: "captain-a", version: 3, status: "APPROVED" };
@@ -90,7 +91,7 @@ test("wallet transport rejects unsupported origins before entering the credentia
   const withOwner = async () => { calls++; throw new Error("must not enter"); };
   const config = { platform: "android", development: true, identityOrigin: "http://127.0.0.1:3211", wltOrigin: "http://127.0.0.1:3213" };
   for (const change of [{ development: false }, { platform: "ios" }, { wltOrigin: "http://127.0.0.1:3212" }, { wltOrigin: undefined }]) {
-    await assert.rejects(readCaptainWallet(standing, AbortSignal.timeout(1000), { ...config, ...change }, withOwner), { status: 503 });
+    await assert.rejects(createNativeCaptainWalletReaders(nativeSession(), undefined, { ...config, ...change }, withOwner).read(standing, AbortSignal.timeout(1000)), { status: 503 });
   }
   assert.equal(calls, 0);
 });
@@ -111,13 +112,14 @@ test("wallet transport binds verified Captain context and only the configured WL
     assert.equal(lifetime, signal);
     assert.deepEqual(expected, standing);
     assert.equal(mutation, false);
-    return { value: await read("http://127.0.0.1:3212", credential, standing.actorId, lifetime), expiresAt: now + 60_000 };
+    return { value: await read("http://127.0.0.1:3212", credential, standing.actorId, lifetime), expiresAt: Date.now() + 60_000 };
   };
-  const result = await readCaptainWallet(standing, signal, config, withOwner);
+  const readers = createNativeCaptainWalletReaders(nativeSession(), undefined, config, withOwner);
+  const result = await readers.read(standing, signal);
   assert.deepEqual(result.value, wallet());
   assert.equal(fetch.mock.callCount(), 2);
   const cursor = Buffer.from("2026-12-03T00:00:00Z|funding-0001").toString("base64url");
-  assert.deepEqual((await readCaptainFundingPage(standing, cursor, signal, config, withOwner)).value, history());
+  assert.deepEqual((await readers.page(standing, cursor, signal)).value, history());
   assert.equal(String(fetch.mock.calls[2].arguments[0]), config.wltOrigin + "/v1/captains/me/personal-funding/transactions?cursor=" + cursor);
   assert.equal(fetch.mock.callCount(), 3);
 });
@@ -274,6 +276,24 @@ test("Captain native continuation must be a canonical WLT cursor before credenti
   const config={platform:"android",development:true,identityOrigin:"http://127.0.0.1:3211",wltOrigin:"http://127.0.0.1:3213"};
   let calls=0;
   const withOwner=async()=>{calls++;throw Error("invalid cursor reached credential owner")};
-  for(const invalid of ["a".repeat(24),Buffer.from("2026-02-30T00:00:00Z|funding-001").toString("base64url")])await assert.rejects(readCaptainFundingPage(standing,invalid,AbortSignal.timeout(1000),config,withOwner),{status:400});
+  for(const invalid of ["a".repeat(24),Buffer.from("2026-02-30T00:00:00Z|funding-001").toString("base64url")])await assert.rejects(createNativeCaptainWalletReaders(nativeSession(),undefined,config,withOwner).page(standing,invalid,AbortSignal.timeout(1000)),{status:400});
+  assert.equal(calls,0);
+});
+
+test("native wallet never admits a browser family, foreign actor, wrong role or expired initiating view", async () => {
+  const config = {platform:"android",development:true,identityOrigin:"http://127.0.0.1:3211",wltOrigin:"http://127.0.0.1:3213"};
+  const cursor = Buffer.from("2026-12-03T00:00:00Z|funding-0001").toString("base64url");
+  let calls = 0;
+  const owner = async () => { calls++; assert.fail("invalid initiating view reached owner"); };
+  for (const [session, family] of [
+    [nativeSession(), "12345678-1234-4234-8234-123456789abc"],
+    [{...nativeSession(),actorId:"captain-b"},undefined],
+    [{...nativeSession(),role:"customer"},undefined],
+    [{...nativeSession(),sessionExpiresAt:new Date(Date.now()-1).toISOString()},undefined],
+  ]) {
+    const readers = createNativeCaptainWalletReaders(session,family,config,owner);
+    await assert.rejects(readers.read(standing,AbortSignal.timeout(1000)),{code:"CAPTAIN_CONTEXT_CHANGED"});
+    await assert.rejects(readers.page(standing,cursor,AbortSignal.timeout(1000)),{code:"CAPTAIN_CONTEXT_CHANGED"});
+  }
   assert.equal(calls,0);
 });

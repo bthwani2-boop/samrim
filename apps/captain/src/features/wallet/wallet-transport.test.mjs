@@ -40,9 +40,8 @@ test("Captain wallet direct read and pagination bind standing, actor and family 
     if(mode==="family") currentFamily=replacement;
     return json(url.includes("/transactions") ? history : balance);
   });
-  const native=()=>assert.fail("native owner invoked by browser");
-  const readers=createCaptainWalletReaders(session,familyId,{},native);
-  await assert.rejects(createCaptainWalletReaders(session,undefined,{},native).read(standing,signal()),{code:"CAPTAIN_CONTEXT_CHANGED"});
+  const readers=createCaptainWalletReaders(session,familyId);
+  await assert.rejects(createCaptainWalletReaders(session,undefined).read(standing,signal()),{code:"CAPTAIN_CONTEXT_CHANGED"});
   assert.equal(routes.length,0);
   assert.deepEqual((await readers.read(standing,signal())).value,{actorId,balance,history});
   assert.deepEqual((await readers.page(standing,cursor,signal())).value,history);
@@ -63,7 +62,7 @@ test("Captain browser continuation must be a canonical WLT cursor before Identit
   Object.defineProperty(globalThis,"location",{configurable:true,value:{origin:"http://captain.bthwani.localhost:8083"}});
   t.after(()=>previous?Object.defineProperty(globalThis,"location",previous):Reflect.deleteProperty(globalThis,"location"));
   const fetch=t.mock.method(globalThis,"fetch",()=>json({enabled:true,session:null,familyId:null,renewalRequired:false}));
-  const readers=createCaptainWalletReaders({actorId,role:"captain",sessionExpiresAt:new Date(Date.now()+60000).toISOString()},familyId,{},()=>assert.fail("native owner invoked"));
+  const readers=createCaptainWalletReaders({actorId,role:"captain",sessionExpiresAt:new Date(Date.now()+60000).toISOString()},familyId);
   for(const invalid of ["a".repeat(24),cursor+"\n",Buffer.from("2026-02-30T00:00:00Z|funding-001").toString("base64url")])await assert.rejects(readers.page(standing,invalid,signal()),{status:400});
   assert.equal(fetch.mock.callCount(),0);
 });

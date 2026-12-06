@@ -5,9 +5,7 @@ import { useFocusEffect } from "expo-router";
 import { useCallback, useState, useSyncExternalStore } from "react";
 import { AppState, Platform, Pressable, ScrollView, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { withVerifiedCaptainOwner } from "../access/admission-transport";
 import type { CaptainSessionView } from "../access/captain-session";
-import { captainOwnerConfiguration } from "../access/owner-configuration";
 import { useCaptainWorkspace } from "../access/protected-route";
 import { createCaptainWalletAccess } from "./wallet-access";
 import { createCaptainWalletReaders } from "./wallet-transport";
@@ -15,7 +13,7 @@ import { createCaptainWalletReaders } from "./wallet-transport";
 function CaptainFunding({ standing, session, familyId }: Readonly<{ standing: CaptainStanding; session: CaptainSessionView; familyId: string | undefined }>) {
   const { theme } = useMobileAppearance();
   const [owner] = useState(() => {
-    const readers = createCaptainWalletReaders(session, familyId, captainOwnerConfiguration(Platform.OS, __DEV__), withVerifiedCaptainOwner);
+    const readers = createCaptainWalletReaders(session, familyId);
     return createCaptainWalletAccess(standing, readers.read, readers.page);
   });
   const view = useSyncExternalStore(owner.subscribe, owner.getSnapshot, owner.getServerSnapshot);
