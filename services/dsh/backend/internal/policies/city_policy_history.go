@@ -90,7 +90,7 @@ func cityPolicyHistoryHandler(identity identityaccess.Sessions, reader CityPolic
 			return
 		}
 		limit, before, ok := jsonwire.VersionHistoryParams(r.URL.RawQuery)
-		if !ok || before > jsonwire.MaxExactInteger || r.URL.ForceQuery || r.ContentLength != 0 || len(r.TransferEncoding) != 0 {
+		if !ok || before > jsonwire.MaxExactInteger || !jsonwire.ReadEmpty(r) {
 			storeaccess.WriteFailure(w, storeaccess.ErrInvalidChange)
 			return
 		}

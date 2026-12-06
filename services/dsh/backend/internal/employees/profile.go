@@ -198,7 +198,7 @@ func (d directory) profileHistory(ctx context.Context, id string, before int64) 
 
 func profileHistorySelectors(r *http.Request) (string, int64, bool) {
 	id := r.PathValue("id")
-	if !bodylessRead(r) || !recordID.MatchString(id) {
+	if !jsonwire.ReadEmpty(r) || !recordID.MatchString(id) {
 		return "", 0, false
 	}
 	if r.URL.RawQuery == "" {

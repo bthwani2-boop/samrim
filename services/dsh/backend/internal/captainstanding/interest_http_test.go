@@ -318,3 +318,20 @@ func TestCaptainInterestBrowserReviewPrivacyAndMutationSettlement(t *testing.T) 
 		})
 	}
 }
+
+func TestCaptainInterestRejectsEmptyRepresentationViolations(t *testing.T) {
+	repo := &memoryInterestRepo{entries: []Interest{}}
+	h := NewInterestHTTPHandler(NewInterestService(interestIdentity{allow: true}, repo))
+	for name, alter := range testfixture.InvalidEmptyRepresentations() {
+		t.Run(name, func(t *testing.T) {
+			r := httptest.NewRequest(http.MethodGet, OperatorCaptainInterestPath, nil)
+			r.Header.Set("Authorization", "Bearer "+testfixture.Bearer("operator-test-token"))
+			alter(r)
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+			if w.Code != 400 || w.Header().Get("Cache-Control") != "no-store" {
+				t.Fatalf("representation admitted: %d %s", w.Code, w.Body)
+			}
+		})
+	}
+}

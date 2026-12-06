@@ -12,6 +12,7 @@ import (
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/browseraccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
 )
 
 type interestWindow struct {
@@ -172,7 +173,7 @@ func (h *interestHTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 		reply(w, http.StatusMethodNotAllowed, map[string]string{"error": "METHOD_NOT_ALLOWED"})
 		return
 	}
-	if (!isList && (r.URL.RawQuery != "" || r.URL.ForceQuery)) || (isList && !captainBodyless(r)) {
+	if (!isList && (r.URL.RawQuery != "" || r.URL.ForceQuery)) || (isList && !jsonwire.ReadEmpty(r)) {
 		errorReply(w, ErrInvalidChange)
 		return
 	}

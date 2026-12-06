@@ -266,10 +266,6 @@ func cityFulfillmentPolicyHandler(identity identityaccess.Sessions, owner cityFu
 		defer cancel()
 
 		if r.Method == http.MethodGet {
-			if r.ContentLength != 0 || len(r.TransferEncoding) != 0 {
-				storeaccess.WriteFailure(w, storeaccess.ErrInvalidChange)
-				return
-			}
 			policy, err := owner.ReadCityFulfillmentPolicy(ctx, city, relation)
 			if !authority.recheck(w, r.WithContext(ctx), actor) {
 				return

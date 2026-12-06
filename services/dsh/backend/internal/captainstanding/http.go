@@ -82,11 +82,6 @@ func decodeCaptainCommand(w http.ResponseWriter, r *http.Request, limit int64, d
 	return nil
 }
 
-func captainBodyless(r *http.Request) bool {
-	return r.ContentLength == 0 && len(r.TransferEncoding) == 0 &&
-		len(r.Header.Values("Content-Encoding")) == 0
-}
-
 // standingRoute is the authoritative admission decision for both the HTTP
 // handler and its browser preflight. It never resolves Identity or accesses SQL.
 type standingRoute struct {
@@ -155,7 +150,7 @@ func (h *HTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reply(w, http.StatusMethodNotAllowed, map[string]string{"error": "METHOD_NOT_ALLOWED"})
 		return
 	}
-	if (!operatorList && (r.URL.RawQuery != "" || r.URL.ForceQuery)) || (r.Method != http.MethodPatch && !captainBodyless(r)) {
+	if (!operatorList && (r.URL.RawQuery != "" || r.URL.ForceQuery)) || (r.Method != http.MethodPatch && !jsonwire.ReadEmpty(r)) {
 		errorReply(w, ErrInvalidChange)
 		return
 	}

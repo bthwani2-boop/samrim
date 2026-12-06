@@ -158,7 +158,7 @@ func NewOperatorPublicationReviewHandler(identity identityaccess.Sessions, grant
 		}
 		cityID, relation := r.PathValue("cityID"), r.PathValue("relation")
 		after, ok := publicationReviewCursor(r.URL.RawQuery, cityID, relation)
-		if !ok || r.URL.RawPath != "" || r.URL.ForceQuery || r.ContentLength != 0 || len(r.TransferEncoding) != 0 ||
+		if !ok || r.URL.RawPath != "" || !jsonwire.ReadEmpty(r) ||
 			!publicid.Valid(cityID) || !storeaccess.ValidRelation(relation) {
 			writeFailure(w, storeaccess.ErrInvalidChange)
 			return

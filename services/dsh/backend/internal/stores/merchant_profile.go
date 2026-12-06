@@ -195,7 +195,7 @@ func NewMerchantStoreProfileHandler(service *Lifecycle) http.Handler {
 
 		storeID := r.PathValue("storeID")
 		if !publicid.Valid(storeID) || r.URL.RawQuery != "" || r.URL.ForceQuery || !browseraccess.NativeOrAdmitted(r) ||
-			(r.Method == http.MethodGet && (r.ContentLength != 0 || len(r.TransferEncoding) != 0)) {
+			(r.Method == http.MethodGet && !jsonwire.ReadEmpty(r)) {
 			jsonwire.WriteJSON(w, http.StatusBadRequest, map[string]string{"code": "INVALID_STORE_PROFILE"})
 			return
 		}

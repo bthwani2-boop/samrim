@@ -115,7 +115,7 @@ func cityDeliveryPolicyHandler(identity identityaccess.Sessions, reader CityDeli
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
 		}
-		if r.ContentLength != 0 || len(r.TransferEncoding) != 0 || r.URL.ForceQuery {
+		if !jsonwire.ReadEmpty(r) {
 			storeaccess.WriteFailure(w, storeaccess.ErrInvalidChange)
 			return
 		}

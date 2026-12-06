@@ -11,7 +11,24 @@ import (
 	"time"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerschema"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/testfixture"
 )
+
+func TestDiscoveryReadRejectsRepresentationMetadata(t *testing.T) {
+	for _, path := range []string{"/health", "/v1/public/cities", "/v1/public/verticals", "/v1/public/stores", "/v1/public/offers", "/v1/public/stores/store-a", "/v1/public/stores/store-a/offers", "/v1/public/stores/store-a/offers/offer-a", "/v1/public/stores/store-a/offers/offer-a/estimate"} {
+		for name, alter := range testfixture.InvalidEmptyRepresentations() {
+			t.Run(path+"/"+name, func(t *testing.T) {
+				r := httptest.NewRequest(http.MethodGet, path, nil)
+				alter(r)
+				w := httptest.NewRecorder()
+				(&Server{}).ServeHTTP(w, r)
+				if w.Code != http.StatusBadRequest || w.Header().Get("Cache-Control") != "no-store" {
+					t.Fatalf("representation metadata admitted: %d %s", w.Code, w.Body)
+				}
+			})
+		}
+	}
+}
 
 func TestDiscoveryHealthFailsClosedWithoutOwner(t *testing.T) {
 	// Unsupported read envelopes must be rejected before any owner query.

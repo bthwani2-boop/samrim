@@ -83,7 +83,9 @@ func TestCityPolicyProjectionFailsClosed(t *testing.T) {
 		}
 		r := httptest.NewRequest(method, target, strings.NewReader(body))
 		r.Header.Set("Authorization", "Bearer "+testfixture.Bearer("verified"))
-		r.Header.Set("Content-Type", "application/json")
+		if method != "GET" {
+			r.Header.Set("Content-Type", "application/json")
+		}
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, r)
 		if w.Code != want {
@@ -380,4 +382,39 @@ func (i *policyBrowserTestIdentity) ResolveBrowserOwnerGrant(_ context.Context, 
 		return identityaccess.VerifiedActor{}, identityaccess.ErrForbidden
 	}
 	return identityaccess.VerifiedActor{Subject: "operator-a", Role: i.role}, nil
+}
+
+func TestPolicyEmptyRequestRepresentationAcrossOwners(t *testing.T) {
+	identity := policyTestIdentity{actor: identityaccess.VerifiedActor{Subject: "operator-a", Role: identityaccess.OperatorRole}}
+	owner := &PostgresPolicySource{}
+	city, err := NewCityPolicyHandler(identity, owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	registration, err := NewStoreRegistrationPolicyHandler(identity, owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const base = "/v1/operators/cities/sanaa/"
+	for _, route := range []struct {
+		path    string
+		handler http.Handler
+	}{
+		{base + "store-availability-policy", city}, {base + "store-availability-policy/history", city},
+		{base + "delivery-policy", city}, {base + "fulfillment-policy/DIRECT", city},
+		{base + "store-registration-policy/DIRECT", registration}, {base + "store-registration-policy/DIRECT/history", registration},
+	} {
+		for name, alter := range testfixture.InvalidEmptyRepresentations() {
+			t.Run(route.path+"/"+name, func(t *testing.T) {
+				r := httptest.NewRequest("GET", route.path, nil)
+				r.Header.Set("Authorization", "Bearer "+testfixture.Bearer("synthetic"))
+				alter(r)
+				w := httptest.NewRecorder()
+				route.handler.ServeHTTP(w, r)
+				if w.Code != 400 || w.Header().Get("Cache-Control") != "no-store" {
+					t.Fatalf("representation admitted: %d %s", w.Code, w.Body)
+				}
+			})
+		}
+	}
 }

@@ -52,7 +52,9 @@ func TestDeliveryPolicyExactProjection(t *testing.T) {
 		}
 		req := httptest.NewRequest(method, target, bytes.NewBufferString(body))
 		req.Header.Set("Authorization", "Bearer "+testfixture.Bearer("verified"))
-		req.Header.Set("Content-Type", "application/json")
+		if method != "GET" {
+			req.Header.Set("Content-Type", "application/json")
+		}
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, req)
 		if w.Code != want {

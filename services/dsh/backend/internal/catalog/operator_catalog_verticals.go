@@ -158,7 +158,7 @@ func NewOperatorCatalogVerticalsHandler(service *Catalog) http.Handler {
 		switch r.Method {
 		case http.MethodGet:
 			after, ok := catalogListAfter(r.URL.RawQuery)
-			if !ok || r.ContentLength != 0 || len(r.TransferEncoding) != 0 {
+			if !ok || !jsonwire.ReadEmpty(r) {
 				writeFailure(w, ErrInvalidCatalogChange)
 				return
 			}

@@ -9,7 +9,6 @@ import (
 	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
 	"errors"
-	"io"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -451,12 +450,9 @@ func NewMerchantCatalogImportHandler(service *Catalog) (http.Handler, error) {
 				return
 			}
 			start = &command
-		} else {
-			body, e := io.ReadAll(io.LimitReader(r.Body, 1))
-			if e != nil || len(body) != 0 {
-				writeFailure(w, ErrInvalidCatalogChange)
-				return
-			}
+		} else if !jsonwire.ReadEmpty(r) {
+			writeFailure(w, ErrInvalidCatalogChange)
+			return
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
 		defer cancel()

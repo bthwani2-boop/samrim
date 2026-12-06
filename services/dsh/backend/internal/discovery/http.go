@@ -171,12 +171,6 @@ func matchPublicRoute(path string) (publicRoute, bool) {
 	return route, true
 }
 
-// Read framing and query admission are shared by readiness, dispatch and
-// preflight. Only routes with documented selectors admit a query.
-func publicReadEnvelope(r *http.Request, kind publicRouteKind) bool {
-	return r.ContentLength == 0 && len(r.TransferEncoding) == 0 && publicReadTarget(r, kind)
-}
-
 func publicReadTarget(r *http.Request, kind publicRouteKind) bool {
 	if r.URL.ForceQuery {
 		return false
@@ -248,7 +242,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		errorJSON(w, http.StatusNotFound, "NOT_FOUND")
 		return
 	}
-	if !publicReadEnvelope(r, route.kind) {
+	if !jsonwire.ReadEmpty(r) || !publicReadTarget(r, route.kind) {
 		errorJSON(w, http.StatusBadRequest, "INVALID_REQUEST")
 		return
 	}
@@ -333,7 +327,7 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 		errorJSON(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED")
 		return
 	}
-	if !publicReadEnvelope(r, publicHealth) {
+	if !jsonwire.ReadEmpty(r) || !publicReadTarget(r, publicHealth) {
 		errorJSON(w, http.StatusBadRequest, "INVALID_REQUEST")
 		return
 	}

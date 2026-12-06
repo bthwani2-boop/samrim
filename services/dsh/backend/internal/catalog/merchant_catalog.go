@@ -127,7 +127,7 @@ func newMerchantCatalogReadHandler(service *Catalog, kind merchantCatalogReadKin
 		var valid bool
 		if kind == merchantDraftHistoryRead {
 			limit, before, valid = jsonwire.VersionHistoryParams(r.URL.RawQuery)
-			valid = valid && !r.URL.ForceQuery && r.ContentLength == 0 && len(r.TransferEncoding) == 0 &&
+			valid = valid && jsonwire.ReadEmpty(r) &&
 				publicid.Valid(r.PathValue("storeID")) && publicid.Valid(r.PathValue("offerID")) &&
 				before <= jsonwire.MaxExactInteger
 		} else {
@@ -170,7 +170,7 @@ func newMerchantCatalogReadHandler(service *Catalog, kind merchantCatalogReadKin
 
 func merchantCatalogPageParameters(r *http.Request, kind merchantCatalogReadKind) (int, string, string, string, bool) {
 	if !publicid.Valid(r.PathValue("storeID")) ||
-		r.URL.ForceQuery || r.ContentLength != 0 || len(r.TransferEncoding) > 0 {
+		!jsonwire.ReadEmpty(r) {
 		return 0, "", "", "", false
 	}
 	params, err := url.ParseQuery(r.URL.RawQuery)

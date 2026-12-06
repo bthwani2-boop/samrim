@@ -320,3 +320,34 @@ func TestPublicationBrowserGrantAdmission(t *testing.T) {
 		})
 	}
 }
+
+func TestStoreEmptyRequestRepresentationAcrossOwners(t *testing.T) {
+	identity := fakeIdentity{actor: identityaccess.VerifiedActor{Subject: "merchant-a", Role: identityaccess.MerchantRole}}
+	profile := NewMerchantStoreProfileHandler(&Lifecycle{identity: identity})
+	operator := &publicationAdmissionIdentity{t: t, role: identityaccess.OperatorRole}
+	finance := http.NewServeMux()
+	finance.Handle("GET /v1/operators/stores/{storeID}/financial-standing", NewOperatorFinancialStandingHandler(operator, nil))
+	publication := publicationTestMux(operator, nil)
+	for _, route := range []struct {
+		path    string
+		handler http.Handler
+	}{
+		{"/v1/stores/store-a/profile", profile}, {"/v1/operators/stores/store-a/financial-standing", finance}, {publicationTestPath, publication},
+	} {
+		for name, alter := range testfixture.InvalidEmptyRepresentations() {
+			t.Run(route.path+"/"+name, func(t *testing.T) {
+				r := httptest.NewRequest("GET", route.path, nil)
+				r.Header.Set("Authorization", "Bearer "+testfixture.Bearer("synthetic"))
+				alter(r)
+				w := httptest.NewRecorder()
+				route.handler.ServeHTTP(w, r)
+				if w.Code != 400 || w.Header().Get("Cache-Control") != "no-store" {
+					t.Fatalf("representation admitted: %d %s", w.Code, w.Body)
+				}
+			})
+		}
+	}
+	if operator.sessions != 0 || operator.permissions != 0 {
+		t.Fatal("malformed representation reached Identity")
+	}
+}

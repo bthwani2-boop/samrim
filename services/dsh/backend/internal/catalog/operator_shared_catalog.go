@@ -105,7 +105,7 @@ func NewOperatorSharedCatalogHandler(service *Catalog) http.Handler {
 			return
 		}
 		after, valid := catalogListAfter(r.URL.RawQuery)
-		if !valid || r.ContentLength != 0 || len(r.TransferEncoding) != 0 {
+		if !valid || !jsonwire.ReadEmpty(r) {
 			writeFailure(w, ErrInvalidCatalogChange)
 			return
 		}

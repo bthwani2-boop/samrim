@@ -311,3 +311,25 @@ func TestOperatorReviewBrowserGrantBoundToMatchedOperation(t *testing.T) {
 		})
 	}
 }
+
+func TestCaptainEmptyRequestRepresentationAcrossStanding(t *testing.T) {
+	repo := &fakeStandingRepository{standing: Standing{ActorID: "captain-17", Status: Approved, Version: 3}}
+	h := NewHTTPHandler(NewService(&fakeIdentity{actor: Actor{ID: "captain-17", Role: "captain"}}, repo))
+	for _, route := range []struct{ method, path string }{
+		{"GET", CaptainStandingPath}, {"GET", CaptainEligibilityPath}, {"GET", CaptainApplicationPath}, {"POST", CaptainApplicationPath},
+		{"GET", OperatorCaptainsPath}, {"GET", "/v1/operators/captains/captain-17/standing"},
+	} {
+		for name, alter := range testfixture.InvalidEmptyRepresentations() {
+			t.Run(route.method+"/"+route.path+"/"+name, func(t *testing.T) {
+				r := httptest.NewRequest(route.method, route.path, nil)
+				r.Header.Set("Authorization", "Bearer "+testfixture.Bearer("synthetic"))
+				alter(r)
+				w := httptest.NewRecorder()
+				h.ServeHTTP(w, r)
+				if w.Code != 400 || repo.changes != 0 || w.Header().Get("Cache-Control") != "no-store" {
+					t.Fatalf("representation admitted: %d %s", w.Code, w.Body)
+				}
+			})
+		}
+	}
+}

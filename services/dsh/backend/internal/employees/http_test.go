@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/testfixture"
 )
 
 type employeeRecheckIdentity struct {
@@ -387,5 +388,27 @@ func TestCompanyBrowserEmployeeAuthorityRechecked(t *testing.T) {
 	}
 	if i.calls != 4 {
 		t.Fatal("authority was not checked every time", i.calls)
+	}
+}
+
+func TestEmployeeEmptyRequestRepresentationAcrossReads(t *testing.T) {
+	for _, op := range []struct {
+		name   string
+		handle func(employeeAccess, http.ResponseWriter, *http.Request)
+	}{
+		{"list", employeeAccess.list}, {"detail", employeeAccess.detail}, {"audit", employeeAccess.audit}, {"history", employeeAccess.history},
+	} {
+		for name, alter := range testfixture.InvalidEmptyRepresentations() {
+			t.Run(op.name+"/"+name, func(t *testing.T) {
+				r := httptest.NewRequest("GET", "/v1/operators/employees", nil)
+				r.SetPathValue("id", "00000000-0000-0000-0000-000000000001")
+				alter(r)
+				w := httptest.NewRecorder()
+				op.handle(employeeAccess{}, w, r)
+				if w.Code != 400 {
+					t.Fatalf("representation admitted: %d %s", w.Code, w.Body)
+				}
+			})
+		}
 	}
 }

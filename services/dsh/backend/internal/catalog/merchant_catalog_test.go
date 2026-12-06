@@ -1340,3 +1340,55 @@ func TestMerchantDraftHistoryRejectsInvalidScope(t *testing.T) {
 		}
 	}
 }
+
+func TestCatalogEmptyRequestRepresentationAcrossOwners(t *testing.T) {
+	db, err := sql.Open("postgres", "postgres://synthetic@127.0.0.1:1/unused?sslmode=disable")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	owner, err := New(catalogTestIdentity{actor: identityaccess.VerifiedActor{Subject: "merchant-a", Role: identityaccess.MerchantRole}}, db, "dsh_test_catalog_read")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	for _, route := range []struct {
+		pattern    string
+		newHandler func(*Catalog) (http.Handler, error)
+	}{
+		{"GET /v1/stores/{storeID}/catalog", NewMerchantCatalogHandler},
+		{"GET /v1/stores/{storeID}/inventory-summary", NewMerchantInventorySummaryHandler},
+		{"GET /v1/stores/{storeID}/catalog/{offerID}/draft-history", NewMerchantCatalogDraftHistoryHandler},
+		{"GET /v1/stores/{storeID}/catalog/shared-variants", NewMerchantSharedCatalogHandler},
+		{"GET /v1/stores/{storeID}/catalog-imports/{runID}", NewMerchantCatalogImportHandler},
+		{"PATCH /v1/stores/{storeID}/catalog-imports/{runID}", NewMerchantCatalogImportHandler},
+	} {
+		h, err := route.newHandler(owner)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mux.Handle(route.pattern, h)
+	}
+	operator := catalogForIdentity(nil, &categoryIdentity{role: identityaccess.OperatorRole, grant: true})
+	mux.Handle("GET /v1/operators/verticals", NewOperatorCatalogVerticalsHandler(operator))
+	mux.Handle("GET /v1/operators/verticals/{verticalID}/categories", NewOperatorCatalogCategoriesHandler(operator))
+	mux.Handle("GET /v1/operators/verticals/{verticalID}/shared-products", NewOperatorSharedCatalogHandler(operator))
+	for _, route := range []struct{ method, path string }{
+		{"GET", "/v1/stores/store-a/catalog"}, {"GET", "/v1/stores/store-a/inventory-summary"}, {"GET", "/v1/stores/store-a/catalog/offer-a/draft-history"},
+		{"GET", "/v1/stores/store-a/catalog/shared-variants"}, {"GET", "/v1/stores/store-a/catalog-imports/import-0001"}, {"PATCH", "/v1/stores/store-a/catalog-imports/import-0001"},
+		{"GET", "/v1/operators/verticals"}, {"GET", "/v1/operators/verticals/food/categories"}, {"GET", "/v1/operators/verticals/food/shared-products"},
+	} {
+		for name, alter := range testfixture.InvalidEmptyRepresentations() {
+			t.Run(route.method+"/"+route.path+"/"+name, func(t *testing.T) {
+				r := httptest.NewRequest(route.method, route.path, nil)
+				r.Header.Set("Authorization", "Bearer "+testfixture.Bearer("synthetic"))
+				alter(r)
+				w := httptest.NewRecorder()
+				mux.ServeHTTP(w, r)
+				if w.Code != 400 || w.Header().Get("Cache-Control") != "no-store" {
+					t.Fatalf("representation admitted: %d %s", w.Code, w.Body)
+				}
+			})
+		}
+	}
+}

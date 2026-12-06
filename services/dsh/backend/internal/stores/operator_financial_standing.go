@@ -84,7 +84,7 @@ func NewOperatorFinancialStandingHandler(identity identityaccess.Sessions, grant
 			return
 		}
 		store := r.PathValue("storeID")
-		if !publicid.Valid(store) || r.URL.RawQuery != "" || r.URL.ForceQuery || r.ContentLength != 0 || len(r.TransferEncoding) != 0 {
+		if !publicid.Valid(store) || r.URL.RawQuery != "" || !jsonwire.ReadEmpty(r) {
 			writeFailure(w, storeaccess.ErrInvalidChange)
 			return
 		}

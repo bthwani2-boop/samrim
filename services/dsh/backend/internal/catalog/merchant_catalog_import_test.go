@@ -108,7 +108,9 @@ func TestCatalogImportHandlerDeniesAnonymousAndMalformed(t *testing.T) {
 		{"DELETE", "/v1/stores/catalog-a/catalog-imports/import-0001", "synthetic", "", 405},
 	} {
 		req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
-		req.Header.Set("Content-Type", "application/json")
+		if tc.method == "PUT" {
+			req.Header.Set("Content-Type", "application/json")
+		}
 		if tc.token != "" {
 			req.Header.Set("Authorization", "Bearer "+testfixture.Bearer(tc.token))
 		}
@@ -178,7 +180,9 @@ func TestMerchantCatalogImportRealPostgresOwnerReadback(t *testing.T) {
 		}
 		r := httptest.NewRequest(method, "/v1/stores/import-a/catalog-imports/import-0001", strings.NewReader(data))
 		r.Header.Set("Authorization", "Bearer "+testfixture.Bearer("synthetic"))
-		r.Header.Set("Content-Type", "application/json")
+		if method == "PUT" {
+			r.Header.Set("Content-Type", "application/json")
+		}
 		w := httptest.NewRecorder()
 		mux.ServeHTTP(w, r)
 		var result MerchantCatalogImportResult

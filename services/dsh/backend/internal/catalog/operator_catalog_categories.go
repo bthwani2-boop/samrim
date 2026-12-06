@@ -346,7 +346,7 @@ func NewOperatorCatalogCategoriesHandler(service *Catalog) http.Handler {
 // Read and mutation have distinct admission and receipt rules.
 func readOperatorCatalogCategories(ctx context.Context, w http.ResponseWriter, r *http.Request, identity identityaccess.Sessions, grants *Catalog, credential catalogCredential, route catalogCategoryRoute) {
 	after, ok := catalogListAfter(r.URL.RawQuery)
-	if !ok || route.id != "" || r.ContentLength != 0 || len(r.TransferEncoding) != 0 {
+	if !ok || route.id != "" || !jsonwire.ReadEmpty(r) {
 		writeFailure(w, ErrInvalidCatalogChange)
 		return
 	}

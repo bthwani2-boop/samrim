@@ -234,7 +234,7 @@ func (a policyAuthority) resolve(r *http.Request) (string, error) {
 			}
 		}
 	}
-	if r.Method == http.MethodGet && (r.ContentLength != 0 || len(r.TransferEncoding) != 0) {
+	if r.Method == http.MethodGet && !jsonwire.ReadEmpty(r) {
 		return "", storeaccess.ErrInvalidChange
 	}
 	if r.Context().Err() != nil {

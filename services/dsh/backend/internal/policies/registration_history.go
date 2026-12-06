@@ -91,7 +91,7 @@ func storeRegistrationPolicyHistoryHandler(identity identityaccess.Sessions, s *
 			return
 		}
 		limit, before, ok := jsonwire.VersionHistoryParams(r.URL.RawQuery)
-		if !ok || r.URL.ForceQuery || r.ContentLength != 0 || len(r.TransferEncoding) != 0 ||
+		if !ok || !jsonwire.ReadEmpty(r) ||
 			!publicid.Valid(r.PathValue("cityID")) ||
 			!storeaccess.ValidRelation(r.PathValue("relation")) {
 			storeaccess.WriteFailure(w, storeaccess.ErrRegistrationInvalid)

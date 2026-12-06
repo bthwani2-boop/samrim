@@ -175,13 +175,8 @@ func NewHandler(ctx context.Context, db *sql.DB, schema string, identity identit
 }
 
 // All directory reads reject content. Only list admits query selectors.
-func bodylessRead(r *http.Request) bool {
-	return r.ContentLength == 0 && len(r.TransferEncoding) == 0 &&
-		len(r.Header.Values("Content-Encoding")) == 0 && !r.URL.ForceQuery
-}
-
 func listSelectors(r *http.Request) (cursor, endState string, valid bool) {
-	if !bodylessRead(r) {
+	if !jsonwire.ReadEmpty(r) {
 		return "", "", false
 	}
 	q, err := url.ParseQuery(r.URL.RawQuery)
@@ -212,7 +207,7 @@ func listSelectors(r *http.Request) (cursor, endState string, valid bool) {
 
 func recordSelector(r *http.Request) (string, bool) {
 	id := r.PathValue("id")
-	return id, bodylessRead(r) && r.URL.RawQuery == "" && recordID.MatchString(id)
+	return id, jsonwire.ReadEmpty(r) && r.URL.RawQuery == "" && recordID.MatchString(id)
 }
 
 func (a employeeAccess) list(w http.ResponseWriter, r *http.Request) {

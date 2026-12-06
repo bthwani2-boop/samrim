@@ -47,7 +47,9 @@ func TestMerchantStoreProfileHTTPBoundary(t *testing.T) {
 			if tc.token != "" {
 				req.Header.Set("Authorization", "Bearer "+testfixture.Bearer(tc.token))
 			}
-			req.Header.Set("Content-Type", "application/json")
+			if tc.method != "GET" {
+				req.Header.Set("Content-Type", "application/json")
+			}
 			if tc.origin != "" {
 				req.Header.Set("Origin", tc.origin)
 			}
@@ -86,7 +88,9 @@ func TestMerchantStoreProfileRealPostgres(t *testing.T) {
 	send := func(method, store, body string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(method, "/v1/stores/"+store+"/profile", strings.NewReader(body))
 		r.Header.Set("Authorization", "Bearer "+testfixture.Bearer("token"))
-		r.Header.Set("Content-Type", "application/json")
+		if method != "GET" {
+			r.Header.Set("Content-Type", "application/json")
+		}
 		w := httptest.NewRecorder()
 		handler.ServeHTTP(w, r)
 		return w
@@ -262,7 +266,9 @@ func TestMerchantStoreProfileRealPostgres(t *testing.T) {
 			}
 			req := httptest.NewRequest(tc.method, "/v1/stores/store-a/profile", strings.NewReader(tc.body))
 			req.Header.Set("Authorization", "Bearer "+testfixture.Bearer("token"))
-			req.Header.Set("Content-Type", "application/json")
+			if tc.method != "GET" {
+				req.Header.Set("Content-Type", "application/json")
+			}
 			w := httptest.NewRecorder()
 			NewMerchantStoreProfileHandler(registrar).ServeHTTP(w, req)
 			var failure map[string]string

@@ -245,7 +245,9 @@ func TestFulfillmentPolicyExactProjection(t *testing.T) {
 		}
 		req := httptest.NewRequest(method, path, bytes.NewBufferString(body))
 		req.Header.Set("Authorization", "Bearer "+testfixture.Bearer("verified"))
-		req.Header.Set("Content-Type", "application/json")
+		if method != "GET" {
+			req.Header.Set("Content-Type", "application/json")
+		}
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, req)
 		if rec.Code != want {
@@ -435,7 +437,9 @@ func TestCityPolicyReadDecisionPublication(t *testing.T) {
 			}
 			req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
 			req.Header.Set("Authorization", "Bearer "+testfixture.Bearer("verified"))
-			req.Header.Set("Content-Type", "application/json")
+			if tc.method != "GET" {
+				req.Header.Set("Content-Type", "application/json")
+			}
 			rec := httptest.NewRecorder()
 			h.ServeHTTP(rec, req)
 			if rec.Code != 403 || id.Resolves != 2 {

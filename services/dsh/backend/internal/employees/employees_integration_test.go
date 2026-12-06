@@ -114,7 +114,9 @@ func TestCompanyEmployeeDirectoryPostgres(t *testing.T) {
 		if token != "" {
 			r.Header.Set("Authorization", "Bearer "+employeeTestBearer(token))
 		}
-		r.Header.Set("Content-Type", "application/json")
+		if method != "GET" {
+			r.Header.Set("Content-Type", "application/json")
+		}
 		w := httptest.NewRecorder()
 		handler.ServeHTTP(w, r)
 		return w
