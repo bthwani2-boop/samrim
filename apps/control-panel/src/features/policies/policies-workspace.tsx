@@ -1,18 +1,19 @@
 "use client";
 
 
-import { type CityDeliveryPolicyState, isCityDeliveryPolicyState, isCityStoreOperationalPolicyState, isPublicId } from "@bthwani/dsh";
+import { type CityDeliveryPolicyState, type CityStoreOperationalPolicy, type CityStoreOperationalPolicyChange, createBrowserOperatorPolicies, isPublicId } from "@bthwani/dsh";
 import type { BrowserIdentitySession } from "@bthwani/identity";
 import { Alert, Button, Card, Checkbox, Form, Input, InputNumber, Select, Space } from "antd";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
-import { type CityPolicy, type CityPolicyChange, cityPolicyRecovery, type PendingCityPolicy, parseCityPolicy, reconcileCityPolicy } from "./city-policy-command";
+import { operatorOwnerOrigins } from "../session/operator-topology.ts";
+import { cityPolicyRecovery, type PendingCityPolicy, reconcileCityPolicy } from "./city-policy-command";
 import CityPolicyHistory from "./city-policy-history";
 import DeliveryPolicyPreview from "./delivery-policy-preview";
 import FulfillmentPolicyEditor from "./fulfillment-policy-editor";
 import styles from "./policies-workspace.module.css";
 import type { PolicyCityDirectory } from "./policy-city-directory";
-import { policyOwner, requestPolicyOwner } from "./policy-owner-web.ts";
+import { requestPolicyOwner } from "./policy-owner-web.ts";
 import { type RegistrationOverview, readRegistrationOverview } from "./store-registration-command";
 
 
@@ -22,7 +23,7 @@ export default function PoliciesWorkspace({ session, directory }: Readonly<{
 }>) {
   const actorId = session.actorId;
   const [city, setCity] = useState("");
-  const [policy, setPolicy] = useState<CityPolicy | null>(null);
+  const [policy, setPolicy] = useState<CityStoreOperationalPolicy | null>(null);
   const [admission, setAdmission] = useState<RegistrationOverview | null>(null);
   const [delivery, setDelivery] = useState<CityDeliveryPolicyState | "unavailable" | null>(null);
   const [maxPause, setMaxPause] = useState<number | null>(null);
@@ -30,7 +31,7 @@ export default function PoliciesWorkspace({ session, directory }: Readonly<{
   const [reason, setReason] = useState("");
   const [provision, setProvision] = useState(false);
   const [unconfigured, setUnconfigured] = useState(false);
-  const [pending, setPending] = useState<CityPolicyChange | null>(null);
+  const [pending, setPending] = useState<CityStoreOperationalPolicyChange | null>(null);
   const [uncertain, setUncertain] = useState(false);
   const [requiresRead, setRequiresRead] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -109,11 +110,11 @@ export default function PoliciesWorkspace({ session, directory }: Readonly<{
     setDelivery(null);
     try {
       const [response, overview, radius] = await Promise.allSettled([
-        requestPolicyOwner(() => policyOwner(session).operational(city, controller.signal)),
+        requestPolicyOwner(() => createBrowserOperatorPolicies(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, session).operational(city, controller.signal)),
         pending ? Promise.resolve(null) : readRegistrationOverview(city, session, controller.signal),
-        pending ? Promise.resolve(null) : requestPolicyOwner(() => policyOwner(session).delivery(city, controller.signal)).then(result => {
+        pending ? Promise.resolve(null) : requestPolicyOwner(() => createBrowserOperatorPolicies(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, session).delivery(city, controller.signal)).then(result => {
           if (result.status === 401 || result.status === 403) return "denied" as const;
-          return result.status === 200 && isCityDeliveryPolicyState(result.document, city)
+          return result.status === 200
             ? result.document : "unavailable" as const;
         }),
       ]);
@@ -132,15 +133,14 @@ export default function PoliciesWorkspace({ session, directory }: Readonly<{
         throw new Error("تعذر قراءة سياسة إتاحة المتاجر من DSH. لا توجد قيم افتراضية مفترضة؛ لا تعتبر 503 دليلًا على غياب السياسة.");
       }
       const document = response.value.document;
-      if (!isCityStoreOperationalPolicyState(document, city)) throw new Error("أعاد DSH بيانات سياسة غير معتمدة.");
       if (document.version === 0) {
         setUnconfigured(true);
         setRequiresRead(false);
         setMessage("تم التحقق من أن المدينة نشطة ولم تُهيأ سياسة الإتاحة بعد.");
         return;
       }
-      const current = parseCityPolicy(document, city);
-      if (!current) throw new Error("أعاد DSH بيانات سياسة غير معتمدة.");
+      if (!("maxPauseSeconds" in document)) throw new Error("أعاد DSH بيانات سياسة غير معتمدة.");
+      const current = document;
       setPolicy(current);
       setRequiresRead(false);
       setProvision(false);
@@ -161,7 +161,7 @@ export default function PoliciesWorkspace({ session, directory }: Readonly<{
     }
   }
 
-  function draftHistoricalLimits(entry: CityPolicy) {
+  function draftHistoricalLimits(entry: CityStoreOperationalPolicy) {
     if (!policy || draftLocked || active.current || requiresRead ||
         entry.cityId !== city || policy.cityId !== city || entry.version >= policy.version) return;
     setMaxPause(entry.maxPauseSeconds);

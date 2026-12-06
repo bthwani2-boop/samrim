@@ -1,8 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import {
-  matchesPendingPolicy,
-  parseRegistrationPolicy, readRegistrationHistory, readRegistrationOverview, readStoreRegistrationPolicy, reconcileRegistrationPolicy,
+import { createBrowserOperatorPolicies, isOperatorStoreRegistrationPolicy, matchesOperatorStoreRegistrationChange } from "@bthwani/dsh";
+import { readRegistrationHistory, readRegistrationOverview, readStoreRegistrationPolicy, reconcileRegistrationPolicy,
 } from "../src/features/policies/store-registration-command.ts";
 import { operatorOwnerOrigins } from "../src/features/session/operator-topology.ts";
 import { mockDsh, session } from "./operator-browser-fixture.mjs";
@@ -18,11 +17,11 @@ const policy = { cityId: city, relation, version: 1, enabled: true,
 const reply = (body, status = 200) => Response.json(body, { status, headers: { "Cache-Control": "no-store" } });
 
 test("Operator policy parser refuses optimistic or cross-city data", () => {
-  assert.equal(parseRegistrationPolicy(policy, city, relation)?.version, 1);
-  assert.equal(parseRegistrationPolicy({ ...policy, cityId: "other" }, city, relation), null);
-  assert.equal(parseRegistrationPolicy({ ...policy, enabled: "true" }, city, relation), null);
-  assert.equal(matchesPendingPolicy(policy, actor, change), true);
-  assert.equal(matchesPendingPolicy({ ...policy, changedByActor: "other" }, actor, change), false);
+  assert.equal(isOperatorStoreRegistrationPolicy(policy, city, relation), true);
+  assert.equal(isOperatorStoreRegistrationPolicy({ ...policy, cityId: "other" }, city, relation), false);
+  assert.equal(isOperatorStoreRegistrationPolicy({ ...policy, enabled: "true" }, city, relation), false);
+  assert.equal(matchesOperatorStoreRegistrationChange(policy, change, actor), true);
+  assert.equal(matchesOperatorStoreRegistrationChange({ ...policy, changedByActor: "other" }, change, actor), false);
 });
 test("Operator policy PATCH is confirmed only after DSH owner GET readback", async t => {
   const methods = [];
@@ -213,7 +212,7 @@ test("mutation cannot confirm unexpected response status or malformed envelope",
 test("browser confirms the same Go-normalized policy receipt as the owner SDK", async t => {
   const requested = { ...change, termsText: "\u0085\uFEFFterms\u0085", reason: "\u0085Reviewed\u0085" };
   const committed = { ...policy, termsText: "\uFEFFterms", changeReason: "Reviewed" };
-  assert.equal(matchesPendingPolicy(committed, actor, requested), true);
+  assert.equal(matchesOperatorStoreRegistrationChange(committed, requested, actor), true);
   const calls = mockDsh(t, bound, async (_url, init) => {
     if (init.method === "PATCH") {
       assert.deepEqual(JSON.parse(init.body), requested);
@@ -241,34 +240,34 @@ test("registration receipt cannot confirm a command with a different immutable a
 });
 
 test("one policy transport rejects malformed scope, nonprivate and oversized failures",async t=>{
-  const {requestPolicyOwner,policyOwner,policyLifetime}=await import("../src/features/policies/policy-owner-web.ts");
+  const {requestPolicyOwner,policyLifetime}=await import("../src/features/policies/policy-owner-web.ts");
   let response=reply(policy);
   const calls=mockDsh(t, bound, async()=>response);
   for(const [badCity,badRelation] of [["a/b","DIRECT"],["a".repeat(65),"DIRECT"],["sanaa","OTHER"]]){
-    assert.equal((await requestPolicyOwner(()=>policyOwner(bound).registration(badCity,badRelation,policyLifetime()))).status,400)
+    assert.equal((await requestPolicyOwner(()=>createBrowserOperatorPolicies(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, bound).registration(badCity,badRelation,policyLifetime()))).status,400)
   }
   assert.equal(calls.mock.callCount(),0);
   for(const [status,code] of [[400,"INVALID_STORE_REGISTRATION"],[401,"UNAUTHENTICATED"],[403,"STORE_OPERATION_FORBIDDEN"],[409,"OPERATIONAL_POLICY_VERSION_CONFLICT"]]){
     response=reply({code},status);
-    assert.deepEqual(await requestPolicyOwner(()=>policyOwner(bound).replaceRegistration(city,relation,change,policyLifetime())),{status,document:null});
+    assert.deepEqual(await requestPolicyOwner(()=>createBrowserOperatorPolicies(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, bound).replaceRegistration(city,relation,change,policyLifetime())),{status,document:null});
   }
   for(const bad of [reply(null,409),reply({code:"WRONG"},409),reply({code:"OPERATIONAL_POLICY_VERSION_CONFLICT",extra:true},409),
     reply({code:"OPERATIONAL_POLICY_VERSION_CONFLICT",text:"x".repeat(4096)},409),Response.json({code:"STORE_OPERATION_FORBIDDEN"},{status:403}),
     reply({code:"DSH_OWNER_UNAVAILABLE"},503),reply(policy,201)]){
     response=bad;
-    await assert.rejects(requestPolicyOwner(()=>policyOwner(bound).replaceRegistration(city,relation,change,policyLifetime())),/OPERATION_RESULT_UNKNOWN|OWNER_RESPONSE_INVALID|OWNER_NETWORK_UNAVAILABLE|AbortError|aborted|response invalid/);
+    await assert.rejects(requestPolicyOwner(()=>createBrowserOperatorPolicies(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, bound).replaceRegistration(city,relation,change,policyLifetime())),/OPERATION_RESULT_UNKNOWN|OWNER_RESPONSE_INVALID|OWNER_NETWORK_UNAVAILABLE|AbortError|aborted|response invalid/);
   }
 });
 test("policy transport cancels a stalled body and refuses late or pre-abandoned responses",async t=>{
-  const {requestPolicyOwner,policyOwner,policyLifetime}=await import("../src/features/policies/policy-owner-web.ts");
+  const {requestPolicyOwner,policyLifetime}=await import("../src/features/policies/policy-owner-web.ts");
   const pre=new AbortController();pre.abort();
   let cancelled=0;
   let resolveFetch;
   const calls=mockDsh(t, bound, ()=>new Promise(resolve=>{resolveFetch=resolve}));
-  await assert.rejects(requestPolicyOwner(()=>policyOwner(bound).registration(city,relation,policyLifetime(pre.signal))),/OPERATION_RESULT_UNKNOWN|OWNER_RESPONSE_INVALID|OWNER_NETWORK_UNAVAILABLE|AbortError|aborted|response invalid/);
+  await assert.rejects(requestPolicyOwner(()=>createBrowserOperatorPolicies(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, bound).registration(city,relation,policyLifetime(pre.signal))),/OPERATION_RESULT_UNKNOWN|OWNER_RESPONSE_INVALID|OWNER_NETWORK_UNAVAILABLE|AbortError|aborted|response invalid/);
   assert.equal(calls.mock.callCount(),0);
   const late=new AbortController();
-  const lateReply=requestPolicyOwner(()=>policyOwner(bound).registration(city,relation,policyLifetime(late.signal)));
+  const lateReply=requestPolicyOwner(()=>createBrowserOperatorPolicies(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, bound).registration(city,relation,policyLifetime(late.signal)));
   while(!resolveFetch) await new Promise(resolve=>setImmediate(resolve));
   late.abort();
   await assert.rejects(lateReply,/OPERATION_RESULT_UNKNOWN|OWNER_RESPONSE_INVALID|OWNER_NETWORK_UNAVAILABLE|AbortError|aborted|response invalid/);
@@ -280,7 +279,7 @@ test("policy transport cancels a stalled body and refuses late or pre-abandoned 
   const body=new ReadableStream({cancel(){cancelled++;}});
   calls.mock.mockImplementation(async()=>new Response(body,{headers:{"Content-Type":"application/json","Cache-Control":"no-store"}}));
   const interrupted=new AbortController();
-  const read=requestPolicyOwner(()=>policyOwner(bound).registration(city,relation,policyLifetime(interrupted.signal)));
+  const read=requestPolicyOwner(()=>createBrowserOperatorPolicies(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, bound).registration(city,relation,policyLifetime(interrupted.signal)));
   while(!body.locked) await new Promise(resolve=>setImmediate(resolve));
   assert.equal(body.locked,true);
   interrupted.abort();
@@ -302,11 +301,11 @@ test("registration reconciles immutable submitted snapshot even when caller muta
 });
 
 test("the shared policy deadline bounds even a fetch that ignores abort",async t=>{
-  const {requestPolicyOwner,policyOwner,policyLifetime}=await import("../src/features/policies/policy-owner-web.ts");
+  const {requestPolicyOwner,policyLifetime}=await import("../src/features/policies/policy-owner-web.ts");
   t.mock.timers.enable({apis:["setTimeout"]});
   let signal;
   mockDsh(t, bound, (_url,init)=>{signal=init.signal;return new Promise(()=>{});});
-  const pending=requestPolicyOwner(()=>policyOwner(bound).registration(city,relation,policyLifetime()));
+  const pending=requestPolicyOwner(()=>createBrowserOperatorPolicies(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, bound).registration(city,relation,policyLifetime()));
   const refused=assert.rejects(pending,/OPERATION_RESULT_UNKNOWN|OWNER_RESPONSE_INVALID|OWNER_NETWORK_UNAVAILABLE|AbortError|aborted|response invalid/);
   while(!signal) await new Promise(resolve=>setImmediate(resolve));
   t.mock.timers.tick(10000);
@@ -438,7 +437,7 @@ test("recovery persists and clears only the captured command despite synchronous
 });
 
 test("policy owner admits only unambiguous private response documents", async t => {
-  const { requestPolicyOwner,policyOwner,policyLifetime } = await import("../src/features/policies/policy-owner-web.ts");
+  const { requestPolicyOwner,policyLifetime } = await import("../src/features/policies/policy-owner-web.ts");
   const cases = [
     ['{"code":"OPERATIONAL_POLICY_VERSION_CONFLICT"}', 409, {}, true],
     ['{"code":"UNRELATED","code":"OPERATIONAL_POLICY_VERSION_CONFLICT"}', 409, {}, false],
@@ -454,7 +453,7 @@ test("policy owner admits only unambiguous private response documents", async t 
     response = new Response(body, { status, headers: {
       "Cache-Control": "no-store", "Content-Type": "application/json", ...extra,
     } });
-    const execute = () => requestPolicyOwner(() => status === 409 ? policyOwner(bound).replaceRegistration(city,relation,change,policyLifetime()) : policyOwner(bound).registration(city,relation,policyLifetime()));
+    const execute = () => requestPolicyOwner(() => status === 409 ? createBrowserOperatorPolicies(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, bound).replaceRegistration(city,relation,change,policyLifetime()) : createBrowserOperatorPolicies(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, bound).registration(city,relation,policyLifetime()));
     if (valid) assert.equal((await execute()).status, status);
     else await assert.rejects(execute(), /OPERATION_RESULT_UNKNOWN|OWNER_RESPONSE_INVALID|OWNER_NETWORK_UNAVAILABLE|AbortError|aborted|response invalid/, body);
     assert.equal(response.body.locked, false);

@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { isCityStoreOperationalPolicy } from "@bthwani/dsh";
 import { mockDsh, session } from "../../../tests/operator-browser-fixture.mjs";
 import { operatorOwnerOrigins } from "../session/operator-topology.ts";
-import { parseCityPolicy, readCityPolicyHistory, reconcileCityPolicy } from "./city-policy-command.ts";
+import { readCityPolicyHistory, reconcileCityPolicy } from "./city-policy-command.ts";
 
 const endpoint = operatorOwnerOrigins.dsh + "/v1/operators/cities/sanaa/store-availability-policy";
 const privateReply = (body, init = {}) => Response.json(body, {
@@ -67,7 +68,7 @@ test("a PATCH result for another version, city or command cannot be reported as 
 });
 
 test("operational policy refuses malformed owner evidence", () => {
-  assert.deepEqual(parseCityPolicy(committed, "sanaa"), committed);
+  assert.equal(isCityStoreOperationalPolicy(committed, "sanaa"), true);
   for (const invalid of [
     { ...committed, maxPauseSeconds: -1 },
     { ...committed, maxPreparationMinutes: 1441 },
@@ -75,7 +76,7 @@ test("operational policy refuses malformed owner evidence", () => {
     { ...committed, changedByActor: " " },
     { ...committed, changeReason: "" },
     { ...committed, extra: "unknown" },
-  ]) assert.equal(parseCityPolicy(invalid, "sanaa"), null);
+  ]) assert.equal(isCityStoreOperationalPolicy(invalid, "sanaa"), false);
 });
 
 test("operational policy never confirms a different audit identity or reason at the same version", async t => {

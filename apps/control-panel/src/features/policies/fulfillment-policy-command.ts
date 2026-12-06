@@ -1,8 +1,9 @@
-import { type CityFulfillmentPolicy, type CityFulfillmentPolicyChange, type CityFulfillmentRelation, isCityFulfillmentPolicy, isPublicId, prepareCityFulfillmentPolicyChange } from "@bthwani/dsh";
+import { type CityFulfillmentPolicy, type CityFulfillmentPolicyChange, type CityFulfillmentRelation, createBrowserOperatorPolicies, isPublicId, prepareCityFulfillmentPolicyChange } from "@bthwani/dsh";
 import type { BrowserIdentitySession } from "@bthwani/identity";
 import { isIdentityActorId } from "@bthwani/identity";
 import { createPendingCommandRecovery } from "../command-recovery/pending-command.ts";
-import { policyLifetime, policyOwner, policyRecord, requestPolicyOwner } from "./policy-owner-web.ts";
+import { operatorOwnerOrigins } from "../session/operator-topology.ts";
+import { confirmsPolicyReadback, policyLifetime, requestPolicyOwner } from "./policy-owner-web.ts";
 
 type Outcome =
   | { status: "confirmed"; policy: CityFulfillmentPolicy; superseded: boolean }
@@ -24,20 +25,12 @@ export function fulfillmentPolicyRecovery(city: string, relation: CityFulfillmen
   return createPendingCommandRecovery(key(city, relation, actor), prepareCityFulfillmentPolicyChange);
 }
 
-function matches(policy: CityFulfillmentPolicy, change: CityFulfillmentPolicyChange, actor: string): boolean {
-  // DSH canonicalizes order and trims Go's Unicode whitespace domain.
-  return policy.version === change.expectedVersion + 1 && policy.changedByActor === actor &&
-    policy.reason === change.reason.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "") &&
-    policy.allowedModes.length === change.allowedModes.length &&
-    policy.allowedModes.every(mode => change.allowedModes.includes(mode));
-}
-
 export async function readFulfillmentPolicy(city: string, relation: CityFulfillmentRelation, session: BrowserIdentitySession,
   signal?: AbortSignal): Promise<CityFulfillmentPolicy> {
   assertScope(city, relation, session.actorId);
   const lifetime = policyLifetime(signal);
-  const response = await requestPolicyOwner(() => policyOwner(session).fulfillment(city, relation, lifetime));
-  if (lifetime.aborted || response.status !== 200 || !isCityFulfillmentPolicy(response.document, city, relation)) {
+  const response = await requestPolicyOwner(() => createBrowserOperatorPolicies(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, session).fulfillment(city, relation, lifetime));
+  if (lifetime.aborted || response.status !== 200) {
     throw new Error("FULFILLMENT_POLICY_UNAVAILABLE");
   }
   return response.document;
@@ -47,23 +40,17 @@ export async function reconcileFulfillmentPolicy(city: string, relation: CityFul
   change: CityFulfillmentPolicyChange, signal?: AbortSignal): Promise<Outcome> {
   const actor = session.actorId;
   const lifetime = policyLifetime(signal);
-  const owner = policyOwner(session);
+  const owner = createBrowserOperatorPolicies(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, session);
   let submitted: CityFulfillmentPolicyChange;
   try { assertScope(city, relation, actor); submitted = prepareCityFulfillmentPolicyChange(change); }
   catch { return { status: "rejected" }; }
   try {
     const reply = await requestPolicyOwner(() => owner.replaceFulfillment(city, relation, submitted, lifetime));
     if (lifetime.aborted) return { status: "unknown" };
-    if (reply.status === 409) return { status: "conflict" };
-    if (reply.status === 401 || reply.status === 403) return { status: "denied" };
-    if (reply.status === 400) return { status: "rejected" };
+    if (reply.status !== 200) return { status: reply.status === 409 ? "conflict" : reply.status === 400 ? "rejected" : "denied" };
     const receipt = reply.document;
-    if (!policyRecord(receipt) || Object.keys(receipt).length !== 2 || typeof receipt.replay !== "boolean" ||
-      !isCityFulfillmentPolicy(receipt.policy, city, relation) || !matches(receipt.policy, submitted, actor)) return { status: "unknown" };
     const policy = await readFulfillmentPolicy(city, relation, session, lifetime);
-    if (lifetime.aborted || policy.version < receipt.policy.version ||
-      (policy.version === receipt.policy.version &&
-        (!matches(policy, submitted, actor) || policy.updatedAt !== receipt.policy.updatedAt))) return { status: "unknown" };
+    if (!confirmsPolicyReadback(receipt.policy, policy, lifetime)) return { status: "unknown" };
     return { status: "confirmed", policy, superseded: policy.version > receipt.policy.version };
   } catch { return { status: "unknown" }; }
 }

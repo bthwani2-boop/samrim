@@ -1,30 +1,26 @@
-import { type CityStoreOperationalPolicy as CityPolicy, type CityStoreOperationalPolicyChange as CityPolicyChange, type CityStoreOperationalPolicyHistoryPage, isCityStoreOperationalPolicy, isCityStoreOperationalPolicyHistoryPage, isPublicId, matchesCityStoreOperationalPolicyChange, prepareCityStoreOperationalPolicyChange, isDshSafeVersionCursor } from "@bthwani/dsh";
+import { type CityStoreOperationalPolicy, type CityStoreOperationalPolicyChange, type CityStoreOperationalPolicyHistoryPage, createBrowserOperatorPolicies, isDshSafeVersionCursor, isPublicId, prepareCityStoreOperationalPolicyChange } from "@bthwani/dsh";
 import type { BrowserIdentitySession } from "@bthwani/identity";
 import { isIdentityActorId } from "@bthwani/identity";
 import { createPendingCommandRecovery } from "../command-recovery/pending-command.ts";
-import { policyLifetime, policyOwner, policyRecord, requestPolicyOwner } from "./policy-owner-web.ts";
+import { operatorOwnerOrigins } from "../session/operator-topology.ts";
+import { confirmsPolicyReadback, policyLifetime, requestPolicyOwner } from "./policy-owner-web.ts";
 
-export type { CityStoreOperationalPolicy as CityPolicy, CityStoreOperationalPolicyChange as CityPolicyChange } from "@bthwani/dsh";
-
-export function parseCityPolicy(value: unknown, cityId: string): CityPolicy | null {
-  return isCityStoreOperationalPolicy(value, cityId) ? value : null;
-}
 type CommandResult =
-  | { status: "confirmed"; current: CityPolicy; replay: boolean; superseded: boolean }
+  | { status: "confirmed"; current: CityStoreOperationalPolicy; replay: boolean; superseded: boolean }
   | { status: "conflict" | "denied" | "rejected" | "unknown" };
 
 function validScope(city: string, actorId: string): boolean {
   return isPublicId(city) && isIdentityActorId(actorId);
 }
 
-export type PendingCityPolicy = Readonly<{ cityId: string; change: Readonly<CityPolicyChange> }>;
+export type PendingCityPolicy = Readonly<{ cityId: string; change: Readonly<CityStoreOperationalPolicyChange> }>;
 
 function recoveryKey(actorId: string): string {
   if (!isIdentityActorId(actorId)) throw new Error("INVALID_POLICY_RECOVERY_SCOPE");
   return "bthwani:city-operational-policy:pending:" + encodeURIComponent(actorId);
 }
 function pendingSnapshot(value: unknown): PendingCityPolicy {
-  if (!policyRecord(value)) throw new Error("INVALID_PENDING_POLICY");
+  if (typeof value !== "object" || value === null || Array.isArray(value)) throw new Error("INVALID_PENDING_POLICY");
   const prototype = Object.getPrototypeOf(value);
   if (prototype !== null && prototype !== Object.prototype) throw new Error("INVALID_PENDING_POLICY");
   const descriptors = Object.getOwnPropertyDescriptors(value);
@@ -40,31 +36,24 @@ export function cityPolicyRecovery(actorId: string) {
 }
 
 export async function reconcileCityPolicy(
-  city: string, session: BrowserIdentitySession, change: CityPolicyChange, signal?: AbortSignal,
+  city: string, session: BrowserIdentitySession, change: CityStoreOperationalPolicyChange, signal?: AbortSignal,
 ): Promise<CommandResult> {
   if (!validScope(city, session.actorId)) return { status: "rejected" };
-  const actorId = session.actorId;
-  const owner = policyOwner(session);
+  const owner = createBrowserOperatorPolicies(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, session);
   const lifetime = policyLifetime(signal);
-  let submitted: Readonly<CityPolicyChange>;
+  let submitted: Readonly<CityStoreOperationalPolicyChange>;
   try { submitted = prepareCityStoreOperationalPolicyChange(change); }
   catch { return { status: "rejected" }; }
   try {
     const reply = await requestPolicyOwner(() => owner.replaceOperational(city, submitted, lifetime));
     if (lifetime.aborted) return { status: "unknown" };
-    if (reply.status === 409) return { status: "conflict" };
-    if (reply.status === 401 || reply.status === 403) return { status: "denied" };
-    if (reply.status === 400) return { status: "rejected" };
+    if (reply.status !== 200) return { status: reply.status === 409 ? "conflict" : reply.status === 400 ? "rejected" : "denied" };
     const result = reply.document;
-    if (!policyRecord(result) || Object.keys(result).length !== 2 || typeof result.replay !== "boolean") return { status: "unknown" };
-    const committed = parseCityPolicy(result.policy, city);
-    if (!committed || !matchesCityStoreOperationalPolicyChange(committed, submitted, actorId)) return { status: "unknown" };
-
+    const committed = result.policy;
     const verify = await requestPolicyOwner(() => owner.operational(city, lifetime));
-    const current = verify.status === 200 ? parseCityPolicy(verify.document, city) : null;
-    if (lifetime.aborted || !current || current.version < committed.version ||
-      (current.version === committed.version && (!matchesCityStoreOperationalPolicyChange(current, submitted, actorId) ||
-        current.updatedAt !== committed.updatedAt))) return { status: "unknown" };
+    if (verify.status !== 200 || !("maxPauseSeconds" in verify.document)) return { status: "unknown" };
+    const current = verify.document;
+    if (!confirmsPolicyReadback(committed, current, lifetime)) return { status: "unknown" };
     return { status: "confirmed", current, replay: result.replay, superseded: current.version > committed.version };
   } catch { return { status: "unknown" }; }
 }
@@ -75,10 +64,7 @@ export async function readCityPolicyHistory(
     throw new Error("INVALID_HISTORY_SCOPE");
   }
   const lifetime = policyLifetime(signal);
-  const reply = await requestPolicyOwner(() => policyOwner(session).operationalHistory(city, lifetime, 10, beforeVersion));
+  const reply = await requestPolicyOwner(() => createBrowserOperatorPolicies(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, session).operationalHistory(city, lifetime, 10, beforeVersion));
   if (reply.status !== 200 || lifetime.aborted) throw new Error("HISTORY_UNAVAILABLE");
-  if (!isCityStoreOperationalPolicyHistoryPage(reply.document, city, 10, beforeVersion)) {
-    throw new Error("INVALID_HISTORY_RESPONSE");
-  }
   return reply.document;
 }

@@ -1,8 +1,9 @@
-import { isOperatorStoreRegistrationPolicy, isPublicId, isStoreRegistrationPolicyHistoryPage, matchesOperatorStoreRegistrationChange, type OperatorStoreRegistrationChange, type OperatorStoreRegistrationPolicy, type OperatorStoreRegistrationPolicyHistoryPage, prepareOperatorStoreRegistrationChange, type StoreRegistrationRelation, isDshInt64VersionCursor } from "@bthwani/dsh";
+import { createBrowserOperatorPolicies, isDshInt64VersionCursor, isPublicId, type OperatorStoreRegistrationChange, type OperatorStoreRegistrationPolicy, type OperatorStoreRegistrationPolicyHistoryPage, prepareOperatorStoreRegistrationChange, type StoreRegistrationRelation } from "@bthwani/dsh";
 import type { BrowserIdentitySession } from "@bthwani/identity";
 import { isIdentityActorId } from "@bthwani/identity";
 import { createPendingCommandRecovery } from "../command-recovery/pending-command.ts";
-import { policyLifetime, policyOwner, policyRecord, requestPolicyOwner } from "./policy-owner-web.ts";
+import { operatorOwnerOrigins } from "../session/operator-topology.ts";
+import { confirmsPolicyReadback, policyLifetime, requestPolicyOwner } from "./policy-owner-web.ts";
 
 export type RegistrationPolicyResult =
   | { status: "confirmed"; current: OperatorStoreRegistrationPolicy; replay: boolean; superseded: boolean }
@@ -33,18 +34,14 @@ function assertScope(cityId: string, relation: StoreRegistrationRelation, actorI
   if (!validLocation(cityId, relation)) throw new Error("Invalid registration policy scope");
   actorBinding(actorId);
 }
-export function parseRegistrationPolicy(
-  value: unknown, cityId: string, relation: StoreRegistrationRelation,
-): OperatorStoreRegistrationPolicy | null {
-  return validLocation(cityId, relation) && isOperatorStoreRegistrationPolicy(value, cityId, relation) ? value : null;
-}
 export async function readStoreRegistrationPolicy(
   cityId: string, relation: StoreRegistrationRelation, session: BrowserIdentitySession, signal?: AbortSignal,
 ): Promise<OperatorStoreRegistrationPolicy> {
   assertScope(cityId, relation, session.actorId);
-  const policy = parseRegistrationPolicy((await policyOwner(session).registration(cityId, relation, policyLifetime(signal))).value, cityId, relation);
-  if (!policy) throw new Error("DSH policy owner response invalid");
-  return policy;
+  const lifetime = policyLifetime(signal);
+  const result = await createBrowserOperatorPolicies(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, session).registration(cityId, relation, lifetime);
+  if (lifetime.aborted) throw new Error("DSH policy owner response stale");
+  return result.value;
 }
 export async function readRegistrationOverview(cityId: string, session: BrowserIdentitySession, signal?: AbortSignal): Promise<RegistrationOverview> {
   if (!isPublicId(cityId)) throw new Error("Invalid DSH city");
@@ -62,16 +59,10 @@ export async function readRegistrationHistory(
 ): Promise<OperatorStoreRegistrationPolicyHistoryPage> {
   if (beforeVersion !== undefined && !isDshInt64VersionCursor(beforeVersion)) throw new Error("Invalid DSH history scope");
   assertScope(cityId, relation, session.actorId);
-  const result = (await policyOwner(session).registrationHistory(cityId, relation, policyLifetime(signal), historyLimit, beforeVersion)).value;
-  if (!isStoreRegistrationPolicyHistoryPage(result, cityId, relation, historyLimit, beforeVersion)) {
-    throw new Error("DSH policy audit owner response invalid or cursor mismatch");
-  }
-  return result;
-}
-export function matchesPendingPolicy(
-  policy: OperatorStoreRegistrationPolicy, actorId: string, change: OperatorStoreRegistrationChange,
-): boolean {
-  return matchesOperatorStoreRegistrationChange(policy, change, actorId);
+  const lifetime = policyLifetime(signal);
+  const result = await createBrowserOperatorPolicies(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, session).registrationHistory(cityId, relation, lifetime, historyLimit, beforeVersion);
+  if (lifetime.aborted) throw new Error("DSH policy history stale");
+  return result.value;
 }
 
 /** A detached command is reconciled only against admitted receipts and current owner evidence. */
@@ -79,7 +70,6 @@ export async function reconcileRegistrationPolicy(
   cityId: string, relation: StoreRegistrationRelation,
   session: BrowserIdentitySession, change: OperatorStoreRegistrationChange, signal?: AbortSignal,
 ): Promise<RegistrationPolicyResult> {
-  const actorId = session.actorId;
   const lifetime = policyLifetime(signal);
   let submitted: Readonly<OperatorStoreRegistrationChange>;
   try {
@@ -87,19 +77,14 @@ export async function reconcileRegistrationPolicy(
     submitted = prepareOperatorStoreRegistrationChange(change);
   } catch { return { status: "rejected" }; }
   try {
-    const owner = policyOwner(session);
+    const owner = createBrowserOperatorPolicies(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, session);
     const reply = await requestPolicyOwner(() => owner.replaceRegistration(cityId, relation, submitted, lifetime));
-    if (reply.status === 409) return { status: "conflict" };
-    if (reply.status === 401 || reply.status === 403) return { status: "denied" };
-    if (reply.status === 400) return { status: "rejected" };
+    if (lifetime.aborted) return { status: "unknown" };
+    if (reply.status !== 200) return { status: reply.status === 409 ? "conflict" : reply.status === 400 ? "rejected" : "denied" };
     const envelope = reply.document;
-    if (!policyRecord(envelope) || Object.keys(envelope).length !== 2 || typeof envelope.replay !== "boolean") return { status: "unknown" };
-    const committed = parseRegistrationPolicy(envelope.policy, cityId, relation);
-    if (!committed || !matchesPendingPolicy(committed, actorId, submitted)) return { status: "unknown" };
+    const committed = envelope.policy;
     const current = await readStoreRegistrationPolicy(cityId, relation, session, lifetime);
-    if (current.version < committed.version
-      || (current.version === committed.version && (!matchesPendingPolicy(current, actorId, submitted)
-        || current.updatedAt !== committed.updatedAt))) return { status: "unknown" };
+    if (!confirmsPolicyReadback(committed, current, lifetime)) return { status: "unknown" };
     return { status: "confirmed", current, replay: envelope.replay, superseded: current.version > committed.version };
   } catch { return { status: "unknown" }; }
 }
@@ -107,7 +92,7 @@ function recoveryKey(actorId: string): string {
   return "bthwani:store-registration-policy:pending:" + actorBinding(actorId);
 }
 function pendingSnapshot(value: unknown): PendingRegistrationPolicy {
-  if (!policyRecord(value)) throw new Error("Invalid pending registration policy");
+  if (typeof value !== "object" || value === null || Array.isArray(value)) throw new Error("Invalid pending registration policy");
   const prototype = Object.getPrototypeOf(value);
   if (prototype !== null && prototype !== Object.prototype) throw new Error("Invalid pending registration policy");
   const fields = Object.getOwnPropertyDescriptors(value);

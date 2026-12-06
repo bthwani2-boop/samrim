@@ -1,13 +1,5 @@
-import { createBrowserOperatorPolicies, DshPublicError } from "@bthwani/dsh";
-import { type BrowserIdentitySession, IdentityClientError } from "@bthwani/identity";
-import { operatorOwnerOrigins } from "../session/operator-topology.ts";
-
-export function policyRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-export function policyOwner(session: BrowserIdentitySession) {
-  return createBrowserOperatorPolicies(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, session);
-}
+import { DshPublicError } from "@bthwani/dsh";
+import { IdentityClientError } from "@bthwani/identity";
 export function policyLifetime(signal?: AbortSignal) {
   return AbortSignal.any([AbortSignal.timeout(10000), ...(signal ? [signal] : [])]);
 }
@@ -21,4 +13,13 @@ export async function requestPolicyOwner<T>(run: () => Promise<{value: T}>): Pro
     }
     throw error;
   }
+}
+
+/** Both documents have already been admitted and detached by the DSH SDK.
+ * At an equal revision their canonical projections must be identical.
+ * A newer revision is valid readback evidence, never a second write.
+ */
+export function confirmsPolicyReadback(committed: {version: number}, current: {version: number}, signal: AbortSignal): boolean {
+  return !signal.aborted && (current.version > committed.version ||
+    (current.version === committed.version && JSON.stringify(current) === JSON.stringify(committed)));
 }

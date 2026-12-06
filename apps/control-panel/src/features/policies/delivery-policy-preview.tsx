@@ -1,12 +1,13 @@
 "use client";
 
 
-import { type CityDeliveryPolicy, type CityDeliveryPolicyChange, type CityDeliveryPolicyPreview, type CityDeliveryPolicyState, isCityDeliveryPolicy, isCityDeliveryPolicyChange, isCityDeliveryPolicyPreview, isCityDeliveryPolicyPreviewInput, isCityDeliveryPolicyResult, matchesCityDeliveryPolicy } from "@bthwani/dsh";
+import { type CityDeliveryPolicy, type CityDeliveryPolicyChange, type CityDeliveryPolicyPreview, type CityDeliveryPolicyState, createBrowserOperatorPolicies, isCityDeliveryPolicyChange, isCityDeliveryPolicyPreviewInput } from "@bthwani/dsh";
 import type { BrowserIdentitySession } from "@bthwani/identity";
 import { Alert, Button, Input, InputNumber, Space, Typography } from "antd";
 import { useEffect, useRef, useState } from "react";
+import { operatorOwnerOrigins } from "../session/operator-topology.ts";
 import { deliveryPolicyRecovery } from "./delivery-policy-command.ts";
-import { policyOwner, requestPolicyOwner } from "./policy-owner-web.ts";
+import { confirmsPolicyReadback, requestPolicyOwner } from "./policy-owner-web.ts";
 
 type Band = { draftId: string; upToMeters: number | null; ratePerKmMinor: number | null };
 
@@ -61,14 +62,13 @@ export default function DeliveryPolicyPreview({ policy, session, disabled, onDen
     active.current = controller;
     setBusy(true); setResult(null); setError("");
     try {
-      const response = await requestPolicyOwner(() => policyOwner(session).previewDelivery(policy.cityId, input, controller.signal));
+      const response = await requestPolicyOwner(() => createBrowserOperatorPolicies(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, session).previewDelivery(policy.cityId, input, controller.signal));
       if (controller.signal.aborted || active.current !== controller) return;
       if (response.status === 401 || response.status === 403) { onDenied(); return; }
       if (response.status === 409) { setStale(true); setError("تغير إصدار السياسة. أعد قراءة السياسة الحالية."); return; }
       if (response.status !== 200) throw new Error("unavailable");
       const value = response.document;
       if (controller.signal.aborted || active.current !== controller) return;
-      if (!isCityDeliveryPolicyPreview(value, policy.cityId, input)) throw new Error("invalid");
       setResult(value);
     } catch {
       if (!controller.signal.aborted && active.current === controller) setError("تعذرت معاينة التعرفة من DSH.");
@@ -92,7 +92,7 @@ export default function DeliveryPolicyPreview({ policy, session, disabled, onDen
     active.current = controller;
     setPending(candidate); onLockChange(true); setBusy(true); setError("");
     try {
-      const response = await requestPolicyOwner(() => policyOwner(session).replaceDelivery(policy.cityId, candidate, controller.signal));
+      const response = await requestPolicyOwner(() => createBrowserOperatorPolicies(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, session).replaceDelivery(policy.cityId, candidate, controller.signal));
       if (controller.signal.aborted || active.current !== controller) return;
       if (!pending && [400,401,403,409].includes(response.status)) {
         clearPending(candidate);
@@ -105,14 +105,13 @@ export default function DeliveryPolicyPreview({ policy, session, disabled, onDen
       }
       const saved = response.status === 200 ? response.document : null;
       if (controller.signal.aborted || active.current !== controller) return;
-      if (!isCityDeliveryPolicyResult(saved, policy.cityId, candidate)) throw new Error("unknown");
-      const read = await requestPolicyOwner(() => policyOwner(session).delivery(policy.cityId, controller.signal));
+      if (!saved) throw new Error("unknown");
+      const read = await requestPolicyOwner(() => createBrowserOperatorPolicies(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, session).delivery(policy.cityId, controller.signal));
       if (controller.signal.aborted || active.current !== controller) return;
       if (read.status === 401 || read.status === 403) { onLockChange(false); onDenied(); return; }
       const current = read.status === 200 ? read.document : null;
       if (controller.signal.aborted || active.current !== controller) return;
-      if (!isCityDeliveryPolicy(current, policy.cityId) || current.version < candidate.expectedVersion + 1 ||
-          (current.version === candidate.expectedVersion + 1 && (!matchesCityDeliveryPolicy(current, candidate) || current.updatedAt !== saved.policy.updatedAt))) throw new Error("unknown");
+      if (!current || current.radiusMetres === undefined || !confirmsPolicyReadback(saved.policy, current, controller.signal)) throw new Error("unknown");
       clearPending(candidate); onCommitted(current);
     } catch {
       if (!controller.signal.aborted && active.current === controller)
