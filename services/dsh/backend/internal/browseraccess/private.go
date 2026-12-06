@@ -125,9 +125,17 @@ func Private(next http.Handler, origins map[string]bool) http.Handler {
 		privateNetwork := r.Header.Values("Access-Control-Request-Private-Network")
 		deny := func() { w.WriteHeader(http.StatusForbidden) }
 
+		canonicalTarget := r.URL != nil && r.URL.Path == path.Clean(r.URL.Path)
 		if len(supplied) == 0 {
 			if !NativeOrAdmitted(r) {
 				deny()
+				return
+			}
+			// ServeMux may otherwise redirect a noncanonical target before
+			// invoking the actual owner, including replaying a write at a
+			// different path. The private boundary rejects that target.
+			if !canonicalTarget {
+				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
 			next.ServeHTTP(w, r)
@@ -136,7 +144,7 @@ func Private(next http.Handler, origins map[string]bool) http.Handler {
 		origin := Origin(r, origins)
 		if origin == "" || len(r.Header.Values("Cookie")) != 0 || len(privateNetwork) != 0 ||
 			len(r.Header.Values("Sec-Fetch-Site")) > 1 ||
-			r.URL.Path != path.Clean(r.URL.Path) || r.URL.ForceQuery ||
+			!canonicalTarget || r.URL.ForceQuery ||
 			r.URL.Fragment != "" {
 			deny()
 			return

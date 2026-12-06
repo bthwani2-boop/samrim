@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 )
 
@@ -201,5 +202,83 @@ func TestPrivateAdmissionCannotBecomeNativeByRemovingOrigin(t *testing.T) {
 	Private(mux, map[string]bool{origin: true}).ServeHTTP(w, r)
 	if w.Code != http.StatusNoContent {
 		t.Fatalf("status=%d", w.Code)
+	}
+}
+
+func TestPrivateTransportRejectsNoncanonicalPathWithoutRedirect(t *testing.T) {
+	const origin = "http://localhost:8081"
+	const canonical = "/v1/carts/store-a"
+	for _, h2 := range []bool{false, true} {
+		name := "HTTP1"
+		if h2 {
+			name = "HTTP2"
+		}
+		t.Run(name, func(t *testing.T) {
+			var calls, fallbackCalls atomic.Int32
+			mux := http.NewServeMux()
+			owner := func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				w.WriteHeader(http.StatusNoContent)
+			}
+			mux.HandleFunc("GET /v1/carts/{storeID}", owner)
+			mux.HandleFunc("PUT /v1/carts/{storeID}", owner)
+			fallback := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				fallbackCalls.Add(1)
+				w.WriteHeader(http.StatusNotFound)
+			})
+			server := httptest.NewUnstartedServer(PrivateMux(mux, map[string]bool{origin: true}, fallback, "/v1/carts/"))
+			server.EnableHTTP2 = h2
+			server.StartTLS()
+			defer server.Close()
+			client := server.Client()
+			client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+			for _, method := range []string{http.MethodGet, http.MethodPut} {
+				for _, tc := range []struct {
+					path  string
+					valid bool
+				}{
+					{canonical, true},
+					{"/v1/carts//store-a", false},
+					{"/v1/carts/./store-a", false},
+					{"/v1/carts/../carts/store-a", false},
+					{"/v1/carts/%2e/store-a", false},
+					{"/v1/carts/%2e%2e/carts/store-a", false},
+					{canonical + "/", false},
+				} {
+					for _, browser := range []bool{false, true} {
+						before, beforeFallback := calls.Load(), fallbackCalls.Load()
+						req, err := http.NewRequest(method, server.URL+tc.path, nil)
+						if err != nil {
+							t.Fatal(err)
+						}
+						if browser {
+							req.Header.Set("Origin", origin)
+						}
+						res, err := client.Do(req)
+						if err != nil {
+							t.Fatal(err)
+						}
+						res.Body.Close()
+						want, ownerCalls := 400, int32(0)
+						wantOrigin := ""
+						if browser {
+							want = 403
+						}
+						if tc.valid {
+							want, ownerCalls = 204, 1
+							if browser {
+								wantOrigin = origin
+							}
+						}
+						if res.StatusCode != want || res.Header.Get("Location") != "" ||
+							res.Header.Get("Access-Control-Allow-Origin") != wantOrigin ||
+							calls.Load()-before != ownerCalls || fallbackCalls.Load() != beforeFallback ||
+							(res.ProtoMajor == 2) != h2 {
+							t.Errorf("%s %s browser=%v: status=%d want=%d location=%q calls=%d fallback=%d", method, tc.path, browser, res.StatusCode, want, res.Header.Get("Location"), calls.Load()-before, fallbackCalls.Load()-beforeFallback)
+						}
+					}
+				}
+			}
+		})
 	}
 }
