@@ -1,5 +1,8 @@
+import { exactJsonKeys } from "@bthwani/http-json";
 import { identityOperations } from "./generated/identity-operations.ts";
-import { exactKeys, IdentityClientError, issuedSessionFrom, ownerRequest } from "./transport.ts";
+import { issuedSessionFrom } from "./identity-evidence.ts";
+import { IdentityClientError } from "./owner-response.ts";
+import { ownerRequest } from "./transport.ts";
 import type { IssuedRoleSession } from "./types.ts";
 
 const canonicalPhone = /^\+9677[01237][0-9]{7}$/;
@@ -20,7 +23,7 @@ export function parseCustomerPhoneChallenge(result: unknown): string {
     throw new IdentityClientError(502, "OPERATION_RESULT_UNKNOWN");
   }
   const record = result as Record<string, unknown>;
-  if (!exactKeys(record, ["ticket"]) || typeof record.ticket !== "string" || !phoneTicket.test(record.ticket)) {
+  if (!exactJsonKeys(record, ["ticket"]) || typeof record.ticket !== "string" || !phoneTicket.test(record.ticket)) {
     throw new IdentityClientError(502, "OPERATION_RESULT_UNKNOWN");
   }
   return record.ticket;

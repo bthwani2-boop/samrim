@@ -1,5 +1,7 @@
 import { parseExplicitHttpOrigin } from "@bthwani/http-json";
-import { IdentityClientError, isIdentityActorId, isIdentityCredential, isolatedRoleBrowserOrigins } from "./transport.ts";
+import { isIdentityActorId, isIdentityCredential } from "./identity-evidence.ts";
+import { isolatedRoleBrowserOrigins } from "./owner-endpoint.ts";
+import { IdentityClientError } from "./owner-response.ts";
 
 type Storage = Readonly<{
   get(key: string): Promise<string | null>;

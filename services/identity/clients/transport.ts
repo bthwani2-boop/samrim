@@ -1,38 +1,14 @@
-import { decodeHTTPText, discardResponse, parseExplicitHttpOrigin, parseJSONDocument, readBoundedBody } from "@bthwani/http-json";
-import { browserOwnerOperations, identityOperations } from "./generated/identity-operations.ts";
-import { type IdentityOperatorPermission, type IdentityRole, type IssuedRoleSession, identityOperatorPermissions, type VerifiedIdentitySession } from "./types.ts";
+import { decodeHTTPText, discardResponse, parseJSONDocument, readBoundedBody } from "@bthwani/http-json";
+import { identityOperations } from "./generated/identity-operations.ts";
+import { isIdentityCredential, isOperatorActorId } from "./identity-evidence.ts";
+import { type BrowserOwnerOperation, browserOwnerOperationAdmits, browserRoleOrigin, endpoint } from "./owner-endpoint.ts";
+import { confirmedOwnerError, IdentityClientError, type Method } from "./owner-response.ts";
+import { type IdentityOperatorPermission, type IdentityRole, identityOperatorPermissions } from "./types.ts";
 
-/** Default direct browser origin for isolated development; SDK admission remains independent. */
-export const identityDevelopmentBrowserOrigin = "http://identity.bthwani.localhost:3211";
-
-export class IdentityClientError extends Error {
-  readonly status: number;
-  readonly code: string;
-  readonly retryAfterSeconds?: number;
-
-  constructor(status: number, code: string, retryAfter?: string | null) {
-    super(code);
-    this.name = "IdentityClientError";
-    this.status = status;
-    this.code = code;
-    if (status === 429 && code === "PHONE_CHALLENGE_LIMIT" &&
-        typeof retryAfter === "string" && /^[1-9][0-9]{0,2}$/.test(retryAfter) && Number(retryAfter) <= 900) {
-      this.retryAfterSeconds = Number(retryAfter);
-    }
-  }
-}
-
-type Method = "GET" | "POST" | "PATCH" | "DELETE";
 type Payload = Record<string, string | number>;
 type BrowserPayload = Payload | { ceremonyId: string; credential: Record<string, unknown>; proof?: string };
 type Representation = "json" | "empty";
 type BrowserOperation = "beginBrowserOperatorBootstrap" | "finishBrowserOperatorBootstrap" | "beginBrowserOperatorRecovery" | "finishBrowserOperatorRecovery" | "reviewBrowserOriginalOperatorPermissions" | "manageBrowserOriginalOperatorPermission" | "getBrowserOperatorAccess" | "getBrowserSession" | "verifyBrowserPhoneSession" | "beginBrowserOperatorPasskey" | "finishBrowserOperatorPasskey" | "renewBrowserSession" | "revokeBrowserSession" | "issueBrowserOwnerGrant";
-export type BrowserOwnerOperation = keyof typeof browserOwnerOperations;
-export function browserOwnerOperationAdmits(value: unknown, role: IdentityRole): boolean {
-  if (typeof value !== "string" || !Object.hasOwn(browserOwnerOperations, value)) return false;
-  const allowed: readonly string[] = browserOwnerOperations[value as BrowserOwnerOperation].roles;
-  return allowed.includes(role);
-}
 
 type RequestScope = Readonly<{
   signal: AbortSignal;
@@ -41,229 +17,8 @@ type RequestScope = Readonly<{
   expires: number;
 }>;
 
-const credential = /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/;
-export function isIdentityCredential(value: unknown): value is string {
-  return typeof value === "string" && value.length === 43 && credential.test(value);
-}
-/** Canonical Identity-issued 68-byte browser owner grant wire identity.
- * Format admission is not authorization; owner resolution remains mandatory. */
-export function isIdentityOwnerGrant(value: unknown): value is string {
-  return typeof value === "string" && value.length === 91 && /^[A-Za-z0-9_-]{90}[AEIMQUYcgkosw048]$/.test(value);
-}
 const responseByteLimit = 16_384;
 const responseBodyBudget = 5_000;
-type IdentityOperation = keyof typeof identityOperations;
-
-/** Resolve the generated owner operation once, including the admitted
- * permission path parameters. An unknown method/path has no refusal contract. */
-function refusalOperation(path: string, method: Method): IdentityOperation | undefined {
-  for (const [name, operation] of Object.entries(identityOperations) as [IdentityOperation, (typeof identityOperations)[IdentityOperation]][]) {
-    if (operation.method !== method) continue;
-    const template = operation.path.split("/");
-    const segments = path.split("/");
-    if (template.length === segments.length && template.every((part, index) =>
-      part.startsWith("{") ? /^[A-Za-z0-9_-]+$/.test(segments[index] ?? "") : part === segments[index])) return name;
-  }
-  return undefined;
-}
-
-/** One owner refusal boundary. A status is not a receipt until the generated
- * operation and exact JSON error agree. Unknown, malformed and contradictory
- * responses never establish a command rejection or a retired session. */
-function confirmedOwnerError(path: string, method: Method, status: number, value: unknown, contextBound: boolean): string | undefined {
-  const operation = refusalOperation(path, method);
-  const failure = record(value);
-  if (!operation || operation === "getIdentityDevelopmentHealth" ||
-      !failure || !exactKeys(failure, ["error"]) || typeof failure.error !== "string") return undefined;
-  const code = failure.error;
-  const is = (...names: IdentityOperation[]) => names.includes(operation);
-  const browserFamily = is("getBrowserSession", "renewBrowserSession", "revokeBrowserSession", "getBrowserOperatorAccess", "reviewBrowserOriginalOperatorPermissions", "manageBrowserOriginalOperatorPermission");
-  const persistentContext = contextBound && is("revokePersistentIdentitySession", "rotatePersistentIdentitySession");
-  switch (status) {
-    case 400:
-      return code === "INVALID_REQUEST" ? code : undefined;
-    case 401:
-      return code === "UNAUTHORIZED" && !is("issueCustomerPhoneChallenge") ? code : undefined;
-    case 403:
-      switch (code) {
-        case "FORBIDDEN": return code;
-        case "VERIFICATION_REQUIRED":
-          return is("admitVerifiedCurrentCustomerAsMerchant", "resumeVerifiedCurrentCustomerMerchantSession",
-            "admitVerifiedCustomerAsApprovedCaptain", "resumeApprovedCaptainRoleSession", "verifyBrowserPhoneSession") ? code : undefined;
-        case "MERCHANT_NOT_ACTIVE":
-          return is("resumeVerifiedCurrentCustomerMerchantSession", "verifyBrowserPhoneSession") ? code : undefined;
-        case "CAPTAIN_NOT_APPROVED":
-          return is("admitVerifiedCustomerAsApprovedCaptain", "resumeApprovedCaptainRoleSession", "verifyBrowserPhoneSession") ? code : undefined;
-        case "CAPTAIN_NOT_ACTIVE":
-          return is("resumeApprovedCaptainRoleSession", "verifyBrowserPhoneSession") ? code : undefined;
-        default: return undefined;
-      }
-    case 404:
-      return code === "NOT_FOUND" && is("getEffectiveOperatorPermission", "reviewOriginalOperatorPermissions", "manageOriginalOperatorPermission", "reviewBrowserOriginalOperatorPermissions", "manageBrowserOriginalOperatorPermission") ? code : undefined;
-    case 409:
-      switch (code) {
-        case "SESSION_CONTEXT_CHANGED":
-          return browserFamily || persistentContext || (contextBound && is("issueBrowserOwnerGrant")) ? code : undefined;
-        case "SIGN_OUT_REQUIRED":
-          return is("verifyBrowserPhoneSession", "beginBrowserOperatorPasskey", "finishBrowserOperatorPasskey", "beginBrowserOperatorBootstrap", "finishBrowserOperatorBootstrap", "beginBrowserOperatorRecovery", "finishBrowserOperatorRecovery") ? code : undefined;
-        case "ALREADY_PROVISIONED":
-          return is("admitVerifiedCurrentCustomerAsMerchant", "admitVerifiedCustomerAsApprovedCaptain") ? code : undefined;
-        case "CONFLICT":
-          return is("manageOriginalOperatorPermission", "manageBrowserOriginalOperatorPermission", "establishPersistentIdentitySession", "rotatePersistentIdentitySession",
-            "verifyBrowserPhoneSession", "renewBrowserSession", "revokeBrowserSession") ? code : undefined;
-        default: return undefined;
-      }
-    case 429:
-      return code === "PHONE_CHALLENGE_LIMIT" && is("issueCustomerPhoneChallenge") ? code : undefined;
-    case 503:
-      return code === "OWNER_UNAVAILABLE" ? code : undefined;
-    default:
-      return undefined;
-  }
-}
-
-/** The isolated phone browser topology uses distinct role and owner hosts.
- * These origins never admit native credential storage or bearer transport.
- */
-export function isolatedRoleBrowserOrigins(
-  rawBrowser: unknown, rawIdentity: unknown,
-): Readonly<{ browser: string; identity: string }> | null {
-  const browser = parseExplicitHttpOrigin(rawBrowser);
-  const identity = parseExplicitHttpOrigin(rawIdentity);
-  if (!browser || !identity ||
-      !["customer.bthwani.localhost", "merchant.bthwani.localhost", "captain.bthwani.localhost"].includes(browser.hostname) ||
-      identity.hostname !== "identity.bthwani.localhost" || browser.port === identity.port) return null;
-  return { browser: browser.origin, identity: identity.origin };
-}
-
-function endpoint(origin: string, path: string, method: Method, bearer: string | null): URL {
-  if (typeof origin !== "string") {
-    throw new IdentityClientError(0, "IDENTITY_ENDPOINT_INVALID");
-  }
-  let base: URL;
-  try {
-    base = new URL(origin);
-  } catch {
-    throw new IdentityClientError(0, "IDENTITY_ENDPOINT_INVALID");
-  }
-
-  // Admit the configured origin as written, not a normalized alias.
-  const localHttp = base.protocol === "http:" &&
-    ["localhost", "127.0.0.1", "10.0.2.2"].includes(base.hostname);
-  // The role-host transition is admitted only for the already contracted
-  // anonymous challenge. Never expose native proof verification or a bearer
-  // to the new browser origin through this transport.
-  const anonymousBrowserChallenge = method === "POST" && bearer === null &&
-    path === identityOperations.issueCustomerPhoneChallenge.path &&
-    isolatedRoleBrowserOrigins(globalThis.location?.origin, origin) !== null;
-  const reservedBrowserHost = base.hostname === "identity.bthwani.localhost";
-  if (base.port === "0" || (reservedBrowserHost && !anonymousBrowserChallenge) ||
-      !(base.protocol === "https:" || localHttp || anonymousBrowserChallenge) ||
-      (origin !== base.origin && origin !== base.origin + "/")) {
-    throw new IdentityClientError(0, "IDENTITY_ENDPOINT_UNSAFE");
-  }
-
-  // Generated Identity operations and validated permission identifiers use
-  // literal ASCII segments only. No query, fragment or encoded route alias.
-  if (typeof path !== "string" || !/^\/[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*$/.test(path)) {
-    throw new IdentityClientError(0, "IDENTITY_ENDPOINT_UNSAFE");
-  }
-  const target = new URL(path, base);
-  if (target.href !== base.origin + path) {
-    throw new IdentityClientError(0, "IDENTITY_ENDPOINT_UNSAFE");
-  }
-  return target;
-}
-
-export function record(value: unknown): Record<string, unknown> | null {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? value as Record<string, unknown> : null;
-}
-
-export function exactKeys(value: Record<string, unknown>, fields: readonly string[]): boolean {
-  return Object.keys(value).length === fields.length && fields.every(key => Object.hasOwn(value, key));
-}
-
-/** Identity Go emits RFC3339 timestamps with at most nanosecond precision.
- * Validate the local calendar before conversion: Date.parse normalizes
- * impossible days and 24:00 instead of rejecting them.
- */
-export function sessionExpiryMilliseconds(value: unknown): number | null {
-  if (typeof value !== "string") return null;
-  const match = /^(\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d)(?:\.(\d{1,9}))?(Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.exec(value);
-  if (!match || match[0] !== value) return null;
-  const [, wall = "", fraction = "", zone = ""] = match;
-  const local = Date.parse(wall + "Z");
-  if (!Number.isFinite(local) || new Date(local).toISOString().slice(0, 19) !== wall) return null;
-  const instant = Date.parse(wall + zone);
-  if (!Number.isFinite(instant)) return null;
-  // Browser clocks compare milliseconds; truncate rather than extending expiry.
-  return instant + Number(fraction.padEnd(3, "0").slice(0, 3));
-}
-
-/** A browser visit must not regain expired Identity authority when the
- * wall clock moves backwards. Project elapsed monotonic time onto the most
- * recent nondecreasing wall-time anchor. A forward wall correction tightens
- * the bound; an invalid monotonic clock fails closed for this visit.
- * This is a client-side deadline, not a substitute for owner verification. */
-export function createIdentityExpiryClock(): () => number {
-  let anchorWall = Date.now();
-  let anchorMonotonic = performance.now();
-  let latest = anchorMonotonic;
-  return () => {
-    const wall = Date.now(), monotonic = performance.now();
-    if (!Number.isFinite(anchorWall) || !Number.isFinite(anchorMonotonic) ||
-        !Number.isFinite(wall) || !Number.isFinite(monotonic) || monotonic < latest) {
-      anchorWall = Infinity;
-      return Infinity;
-    }
-    latest = monotonic;
-    const estimated = anchorWall + (monotonic - anchorMonotonic);
-    if (wall > estimated) {
-      anchorWall = wall;
-      anchorMonotonic = monotonic;
-      return wall;
-    }
-    return estimated;
-  };
-}
-
-export function validSessionExpiry(value: unknown): value is string {
-  const expiry = sessionExpiryMilliseconds(value);
-  return expiry !== null && expiry > Date.now();
-}
-
-export function isIdentityActorId(value: unknown): value is string {
-  // Match the owner's UTF-8 byte domain without depending on native/web
-  // availability of TextEncoder or replacing malformed UTF-16 input.
-  if (typeof value !== "string" || !value || value.length > 128 ||
-      /^\p{White_Space}|\p{White_Space}$/u.test(value) ||
-      /[\p{Cc}\p{Cs}]/u.test(value)) return false;
-  let bytes = 0;
-  for (const scalar of value) {
-    const code = scalar.charCodeAt(0);
-    bytes += scalar.length === 2 ? 4 : code <= 0x7f ? 1 : code <= 0x7ff ? 2 : 3;
-    if (bytes > 128) return false;
-  }
-  return true;
-}
-
-export function sessionFrom(value: unknown): VerifiedIdentitySession {
-  const session = record(value);
-  if (!session || !exactKeys(session, ["actorId", "role", "sessionExpiresAt"]) ||
-      !isIdentityActorId(session.actorId) || typeof session.role !== "string" ||
-      !["customer", "merchant", "captain", "operator"].includes(session.role) ||
-      !validSessionExpiry(session.sessionExpiresAt)) throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
-  return session as unknown as VerifiedIdentitySession;
-}
-
-export function issuedSessionFrom(value: unknown): IssuedRoleSession {
-  const session = record(value);
-  if (!session || !exactKeys(session, ["accessToken", "sessionExpiresAt"]) ||
-      !isIdentityCredential(session.accessToken) ||
-      !validSessionExpiry(session.sessionExpiresAt)) throw new IdentityClientError(502, "OPERATION_RESULT_UNKNOWN");
-  return session as unknown as IssuedRoleSession;
-}
 
 function requestBudget(method: Method, path: string, cleanup: boolean): number {
   const operations = identityOperations;
@@ -404,26 +159,9 @@ export async function ownerRequest(
   return exchange(endpoint(baseUrl, path, method, bearer), path, bearer, method, expectedStatus, caller, payload, cleanup, sessionContext);
 }
 
-export function browserRoleOrigin(baseUrl: string, role: IdentityRole): string | null {
-  // Preserve the original Operator relying-party origin. This SDK boundary
-  // cannot issue a session; Identity must independently admit its cookies.
-  if (role === "operator") {
-    if (globalThis.location?.origin !== "http://localhost:13000") return null;
-    const owner = parseExplicitHttpOrigin(baseUrl);
-    return owner?.hostname === "identity.bthwani.localhost" && owner.port !== "13000" ? owner.origin : null;
-  }
-  if (role !== "customer" && role !== "merchant" && role !== "captain") return null;
-  const origins = isolatedRoleBrowserOrigins(globalThis.location?.origin, baseUrl);
-  return origins && new URL(origins.browser).hostname === role + ".bthwani.localhost" ? origins.identity : null;
-}
-
 /** Cookie transport selects only the generated browser operations on the
  * exact current role host. Native ownerRequest cannot select this transport.
  */
-export function isOperatorActorId(value: unknown): value is string {
-  return typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(value);
-}
-
 type BrowserPermissionTarget = Readonly<{ actorId: string; permission?: IdentityOperatorPermission }>;
 
 export function browserSessionOwnerRequest(

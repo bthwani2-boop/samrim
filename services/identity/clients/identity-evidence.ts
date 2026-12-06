@@ -1,0 +1,98 @@
+import { exactJsonKeys } from "@bthwani/http-json";
+import { IdentityClientError, record } from "./owner-response.ts";
+import type { IssuedRoleSession, VerifiedIdentitySession } from "./types.ts";
+
+const credential = /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/;
+export function isIdentityCredential(value: unknown): value is string {
+  return typeof value === "string" && value.length === 43 && credential.test(value);
+}
+/** Canonical Identity-issued 68-byte browser owner grant wire identity.
+ * Format admission is not authorization; owner resolution remains mandatory. */
+export function isIdentityOwnerGrant(value: unknown): value is string {
+  return typeof value === "string" && value.length === 91 && /^[A-Za-z0-9_-]{90}[AEIMQUYcgkosw048]$/.test(value);
+}
+
+/** Identity Go emits RFC3339 timestamps with at most nanosecond precision.
+ * Validate the local calendar before conversion: Date.parse normalizes
+ * impossible days and 24:00 instead of rejecting them.
+ */
+export function sessionExpiryMilliseconds(value: unknown): number | null {
+  if (typeof value !== "string") return null;
+  const match = /^(\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d)(?:\.(\d{1,9}))?(Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.exec(value);
+  if (!match || match[0] !== value) return null;
+  const [, wall = "", fraction = "", zone = ""] = match;
+  const local = Date.parse(wall + "Z");
+  if (!Number.isFinite(local) || new Date(local).toISOString().slice(0, 19) !== wall) return null;
+  const instant = Date.parse(wall + zone);
+  if (!Number.isFinite(instant)) return null;
+  // Browser clocks compare milliseconds; truncate rather than extending expiry.
+  return instant + Number(fraction.padEnd(3, "0").slice(0, 3));
+}
+
+/** A browser visit must not regain expired Identity authority when the
+ * wall clock moves backwards. Project elapsed monotonic time onto the most
+ * recent nondecreasing wall-time anchor. A forward wall correction tightens
+ * the bound; an invalid monotonic clock fails closed for this visit.
+ * This is a client-side deadline, not a substitute for owner verification. */
+export function createIdentityExpiryClock(): () => number {
+  let anchorWall = Date.now();
+  let anchorMonotonic = performance.now();
+  let latest = anchorMonotonic;
+  return () => {
+    const wall = Date.now(), monotonic = performance.now();
+    if (!Number.isFinite(anchorWall) || !Number.isFinite(anchorMonotonic) ||
+        !Number.isFinite(wall) || !Number.isFinite(monotonic) || monotonic < latest) {
+      anchorWall = Infinity;
+      return Infinity;
+    }
+    latest = monotonic;
+    const estimated = anchorWall + (monotonic - anchorMonotonic);
+    if (wall > estimated) {
+      anchorWall = wall;
+      anchorMonotonic = monotonic;
+      return wall;
+    }
+    return estimated;
+  };
+}
+
+export function validSessionExpiry(value: unknown): value is string {
+  const expiry = sessionExpiryMilliseconds(value);
+  return expiry !== null && expiry > Date.now();
+}
+
+export function isIdentityActorId(value: unknown): value is string {
+  // Match the owner's UTF-8 byte domain without depending on native/web
+  // availability of TextEncoder or replacing malformed UTF-16 input.
+  if (typeof value !== "string" || !value || value.length > 128 ||
+      /^\p{White_Space}|\p{White_Space}$/u.test(value) ||
+      /[\p{Cc}\p{Cs}]/u.test(value)) return false;
+  let bytes = 0;
+  for (const scalar of value) {
+    const code = scalar.charCodeAt(0);
+    bytes += scalar.length === 2 ? 4 : code <= 0x7f ? 1 : code <= 0x7ff ? 2 : 3;
+    if (bytes > 128) return false;
+  }
+  return true;
+}
+
+export function sessionFrom(value: unknown): VerifiedIdentitySession {
+  const session = record(value);
+  if (!session || !exactJsonKeys(session, ["actorId", "role", "sessionExpiresAt"]) ||
+      !isIdentityActorId(session.actorId) || typeof session.role !== "string" ||
+      !["customer", "merchant", "captain", "operator"].includes(session.role) ||
+      !validSessionExpiry(session.sessionExpiresAt)) throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
+  return session as unknown as VerifiedIdentitySession;
+}
+
+export function issuedSessionFrom(value: unknown): IssuedRoleSession {
+  const session = record(value);
+  if (!session || !exactJsonKeys(session, ["accessToken", "sessionExpiresAt"]) ||
+      !isIdentityCredential(session.accessToken) ||
+      !validSessionExpiry(session.sessionExpiresAt)) throw new IdentityClientError(502, "OPERATION_RESULT_UNKNOWN");
+  return session as unknown as IssuedRoleSession;
+}
+
+export function isOperatorActorId(value: unknown): value is string {
+  return typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(value);
+}

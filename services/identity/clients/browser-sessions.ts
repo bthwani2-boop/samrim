@@ -1,12 +1,12 @@
-import { captureJsonRecord } from "@bthwani/http-json";
+import { captureJsonRecord, exactJsonKeys } from "@bthwani/http-json";
+import { createIdentityExpiryClock, isIdentityCredential, isIdentityOwnerGrant, isOperatorActorId, sessionExpiryMilliseconds, sessionFrom } from "./identity-evidence.ts";
 import { parseInitialOperatorOptions, parsePasskeyOptions, validAssertion, validInitialOperatorPayload } from "./operator-passkeys.ts";
 import { canonicalOperatorPermissionCommand, parseOperatorPermissionChange, parseOperatorPermissionReview } from "./operator-permissions.ts";
+import { type BrowserOwnerOperation, browserOwnerOperationAdmits, browserRoleOrigin } from "./owner-endpoint.ts";
+import { IdentityClientError } from "./owner-response.ts";
 import { captureIdentityFamilyContext, encodeFamilyContext, isIdentityFamilyId } from "./persistent-sessions.ts";
 import { issueCustomerPhoneChallenge, normalizeYemeniMobile, validatePhoneProof } from "./phone-challenge.ts";
-import {
-  type BrowserOwnerOperation, browserOwnerOperationAdmits, browserRoleOrigin, browserSessionOwnerRequest, createIdentityExpiryClock, exactKeys,
-  IdentityClientError, isIdentityCredential, isIdentityOwnerGrant, isOperatorActorId, sessionExpiryMilliseconds, sessionFrom,
-} from "./transport.ts";
+import { browserSessionOwnerRequest } from "./transport.ts";
 import { type IdentityOperatorPermission, type IdentityRole, identityOperatorPermissions, type OperatorPermissionChange, type OperatorPermissionRevision, type VerifiedIdentitySession } from "./types.ts";
 
 export type BrowserIdentitySession = Readonly<VerifiedIdentitySession & { familyId: string }>;
@@ -75,7 +75,7 @@ function issuedSession(state: BrowserSessionState, expected?: BrowserFamily): Br
 function grantFrom(value: unknown, session: BrowserIdentitySession, now: number): { grant: string; expiresAt: number } {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw invalidReply();
   const receipt = value as Record<string, unknown>;
-  if (!exactKeys(receipt, ["grant", "expiresAt"])) throw invalidReply();
+  if (!exactJsonKeys(receipt, ["grant", "expiresAt"])) throw invalidReply();
   const { grant } = receipt;
   const expiresAt = sessionExpiryMilliseconds(receipt.expiresAt);
   const accessExpiry = sessionExpiryMilliseconds(session.sessionExpiresAt);
@@ -131,7 +131,7 @@ export function createBrowserIdentitySession(baseUrl: string, role: IdentityRole
         const raw = await browserSessionOwnerRequest(baseUrl, role, "getBrowserOperatorAccess", signal, undefined, encodeFamilyContext(family));
         if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw invalidReply();
         const value = raw as Record<string, unknown>;
-        if (!exactKeys(value, ["session", "familyId", "grants", "originalOperator"]) ||
+        if (!exactJsonKeys(value, ["session", "familyId", "grants", "originalOperator"]) ||
             typeof value.originalOperator !== "boolean" || !Array.isArray(value.grants) ||
             new Set(value.grants).size !== value.grants.length ||
             !value.grants.every(grant => identityOperatorPermissions.some(permission => permission === grant))) throw invalidReply();
@@ -237,7 +237,7 @@ export function createBrowserIdentitySession(baseUrl: string, role: IdentityRole
           const operation = mode === "initial" ? "finishBrowserOperatorBootstrap" : "finishBrowserOperatorRecovery";
           const receipt = await browserSessionOwnerRequest(baseUrl, role, operation, undefined, captured);
           const field = mode === "initial" ? "registered" : "recovered";
-          if (!receipt || typeof receipt !== "object" || Array.isArray(receipt) || !exactKeys(receipt as Record<string, unknown>, [field]) || (receipt as Record<string, unknown>)[field] !== true) throw invalidReply(true);
+          if (!receipt || typeof receipt !== "object" || Array.isArray(receipt) || !exactJsonKeys(receipt as Record<string, unknown>, [field]) || (receipt as Record<string, unknown>)[field] !== true) throw invalidReply(true);
         });
       });
     },

@@ -1,11 +1,13 @@
-import { exactKeys, isIdentityCredential, record as object } from "./transport.ts";
+import { exactJsonKeys } from "@bthwani/http-json";
+import { isIdentityCredential } from "./identity-evidence.ts";
+import { record as object } from "./owner-response.ts";
 
 type CeremonyOptions<T> = Readonly<{ ceremonyId: string; options: { publicKey: T } }>;
 type AuthenticationJSON = Parameters<typeof PublicKeyCredential.parseRequestOptionsFromJSON>[0];
 type RegistrationJSON = Parameters<typeof PublicKeyCredential.parseCreationOptionsFromJSON>[0];
 
 function exact(value: Record<string, unknown> | null, keys: readonly string[]): value is Record<string, unknown> {
-  return value !== null && exactKeys(value, keys);
+  return value !== null && exactJsonKeys(value, keys);
 }
 
 // Identity admits at least 32 challenge bytes. Use native base64 operations

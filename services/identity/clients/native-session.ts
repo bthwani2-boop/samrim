@@ -1,11 +1,12 @@
-import { parseJSONDocument } from "@bthwani/http-json";
+import { exactJsonKeys, parseJSONDocument } from "@bthwani/http-json";
+import { createIdentityExpiryClock, sessionExpiryMilliseconds as identitySessionExpiryMilliseconds, isIdentityActorId, isIdentityCredential } from "./identity-evidence.ts";
 import { isolatedIdentityStorageOrigin } from "./isolated-session-storage.ts";
 import { createNativeCredentialStorage, type NativeCredentialSnapshot, type NativeIdentityStore, sameNativeCredentialSnapshot } from "./native-credential-storage.ts";
-import { establishPersistentIdentitySession, readPersistentIdentityRole, revokePersistentIdentitySession } from "./persistent-sessions.ts";
+import { IdentityClientError } from "./owner-response.ts";
+import { establishPersistentIdentitySession, type readPersistentIdentityRole, revokePersistentIdentitySession } from "./persistent-sessions.ts";
 import { issueCustomerPhoneChallenge, verifyCustomerPhoneChallenge } from "./phone-challenge.ts";
 import { verifyMerchantAdmission } from "./role-admission.ts";
 import { confirmIdentityRevocation, isIdentitySessionDenied, readVerifiedIdentitySession, revokeVerifiedIdentitySession } from "./sessions.ts";
-import { createIdentityExpiryClock, exactKeys, IdentityClientError, sessionExpiryMilliseconds as identitySessionExpiryMilliseconds, isIdentityActorId, isIdentityCredential } from "./transport.ts";
 import type { VerifiedIdentitySession } from "./types.ts";
 
 type Binding = Readonly<{ origin: string; actorId: string }>;
@@ -17,7 +18,7 @@ export function parseNativeIdentityBinding(raw: string, origin: string | null | 
     const document = parseJSONDocument(raw, "integer");
     if (document === null || typeof document !== "object" || Array.isArray(document)) return null;
     const value = document as Record<string, unknown>;
-    if (!exactKeys(value, ["origin", "actorId"]) || typeof value.origin !== "string" ||
+    if (!exactJsonKeys(value, ["origin", "actorId"]) || typeof value.origin !== "string" ||
         value.origin !== origin || !isIdentityActorId(value.actorId)) return null;
     return { origin: value.origin, actorId: value.actorId };
   } catch {

@@ -1,8 +1,9 @@
+import { exactJsonKeys } from "@bthwani/http-json";
 import { identityOperations } from "./generated/identity-operations.ts";
+import { isIdentityActorId, isIdentityCredential, issuedSessionFrom, sessionExpiryMilliseconds, validSessionExpiry } from "./identity-evidence.ts";
+import { IdentityClientError } from "./owner-response.ts";
 import { isIdentitySessionDenied, readVerifiedIdentitySession } from "./sessions.ts";
-import {
-  exactKeys, IdentityClientError, isIdentityActorId, isIdentityCredential, issuedSessionFrom, ownerRequest, sessionExpiryMilliseconds, validSessionExpiry,
-} from "./transport.ts";
+import { ownerRequest } from "./transport.ts";
 import type {
   IdentityRole, PersistedIdentityCredentials, PersistentIdentityGrant,
   RotatedIdentitySession, VerifiedIdentitySession,
@@ -20,7 +21,7 @@ const staleView = () => new IdentityClientError(0, "OWNER_RESPONSE_STALE");
 function receipt(value: unknown, keys: readonly string[]): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw unknownResult();
   const result = value as Record<string, unknown>;
-  if (!exactKeys(result, keys)) throw unknownResult();
+  if (!exactJsonKeys(result, keys)) throw unknownResult();
   return result;
 }
 

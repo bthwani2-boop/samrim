@@ -1,7 +1,9 @@
 import { identityOperations } from "./generated/identity-operations.ts";
+import { issuedSessionFrom, sessionExpiryMilliseconds } from "./identity-evidence.ts";
+import { IdentityClientError } from "./owner-response.ts";
 import { verifyCustomerPhoneChallenge } from "./phone-challenge.ts";
 import { confirmIdentityRevocation, readVerifiedIdentitySession, revokeVerifiedIdentitySession } from "./sessions.ts";
-import { IdentityClientError, issuedSessionFrom, ownerRequest, sessionExpiryMilliseconds } from "./transport.ts";
+import { ownerRequest } from "./transport.ts";
 import type { IssuedRoleSession } from "./types.ts";
 
 /** Requires a verified Customer session. Never implies a DSH Store grant. */

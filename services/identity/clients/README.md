@@ -19,7 +19,10 @@ and WLT owns financial authority. See the [owner guide](../README.md) and
 | `operator-passkeys.ts` | Canonical Operator ceremony input and receipt validation |
 | `role-admission.ts` | Customer-bound Merchant/Captain admission and re-entry |
 | `operator-permissions.ts` | Original Operator permission read and versioned command |
-| `transport.ts` | Credential/origin admission, request deadline, bounded stream and stable error classification |
+| `identity-evidence.ts` | Canonical credential, actor, session receipt and expiry validation |
+| `owner-endpoint.ts` | Native and browser origin admission, exact endpoint and browser operation scope |
+| `owner-response.ts` | Stable owner errors and operation-specific refusal admission |
+| `transport.ts` | One request deadline, dispatch, bounded response stream and settlement |
 | `types.ts` | Shared public DTOs |
 | `generated/identity-operations.ts` | Contract-derived method/path metadata |
 

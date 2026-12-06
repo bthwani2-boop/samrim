@@ -1,6 +1,7 @@
+import { isIdentityActorId, sessionExpiryMilliseconds } from "./identity-evidence.ts";
+import { IdentityClientError } from "./owner-response.ts";
 import { readPersistentIdentityRole, revokePersistentIdentitySession } from "./persistent-sessions.ts";
 import { confirmIdentityRevocation, isIdentitySessionContextChanged, isIdentitySessionContextLost, isIdentitySessionDenied, readVerifiedIdentitySession, revokeVerifiedIdentitySession } from "./sessions.ts";
-import { IdentityClientError, isIdentityActorId, sessionExpiryMilliseconds } from "./transport.ts";
 
 export type NativeIdentityStore = Readonly<{
   get(key: string): Promise<string | null>;
