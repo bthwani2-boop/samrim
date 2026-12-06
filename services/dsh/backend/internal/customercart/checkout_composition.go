@@ -239,12 +239,8 @@ func (h *Handler) createCheckoutComposition(w http.ResponseWriter, r *http.Reque
 		jsonwire.WriteJSON(w, 503, map[string]string{"error": "OPERATION_RESULT_UNKNOWN"}, jsonwire.PlainErrorResponse)
 		return
 	}
-	if status = h.StillCurrent(ctx, token, actor); status != 200 {
-		jsonwire.WriteJSON(w, status, map[string]string{"error": "UNAUTHORIZED_OR_OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
-		return
-	}
-	if tx.Commit() != nil || h.StillCurrent(ctx, token, actor) != 200 {
-		jsonwire.WriteJSON(w, 503, map[string]string{"error": "OPERATION_RESULT_UNKNOWN"}, jsonwire.PlainErrorResponse)
+	if status, code := h.CompleteWrite(ctx, token, actor, tx.Commit); status != http.StatusOK {
+		jsonwire.WriteJSON(w, status, map[string]string{"error": code}, jsonwire.PlainErrorResponse)
 		return
 	}
 	jsonwire.WriteJSON(w, http.StatusOK, receipt, jsonwire.PlainErrorResponse)

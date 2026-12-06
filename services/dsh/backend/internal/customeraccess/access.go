@@ -81,6 +81,21 @@ func (h *Scope) RejectDecision(w http.ResponseWriter, ctx context.Context, token
 	jsonwire.WriteJSON(w, status, map[string]string{"error": code}, jsonwire.PlainErrorResponse)
 }
 
+// CompleteWrite is the common private mutation completion boundary. Before
+// attempting commit, a withdrawn or unavailable actor prevents the write.
+// After an attempted commit, neither a lost acknowledgement nor withdrawn
+// authority is proof of rollback. The caller must reconcile at its owner.
+// The caller retains the transaction, rollback and domain receipt ownership.
+func (h *Scope) CompleteWrite(ctx context.Context, token, actor string, commit func() error) (status int, code string) {
+	if status = h.StillCurrent(ctx, token, actor); status != http.StatusOK {
+		return status, "UNAUTHORIZED_OR_OWNER_UNAVAILABLE"
+	}
+	if commit() != nil || h.StillCurrent(ctx, token, actor) != http.StatusOK {
+		return http.StatusServiceUnavailable, "OPERATION_RESULT_UNKNOWN"
+	}
+	return http.StatusOK, ""
+}
+
 func (h *Scope) Begin(ctx context.Context, write bool) (*sql.Tx, error) {
 	level := sql.LevelReadCommitted
 	if !write {

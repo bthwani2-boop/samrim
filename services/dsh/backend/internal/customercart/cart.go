@@ -316,14 +316,8 @@ SELECT EXISTS (
 // never be represented as a definite rejection or expose the old receipt;
 // the Customer reconciles the original operation identity.
 func (h *Handler) completeChange(ctx context.Context, actor, token string, result ChangeResult, commit func() error) (ChangeResult, int) {
-	if status := h.StillCurrent(ctx, token, actor); status != http.StatusOK {
+	if status, _ := h.CompleteWrite(ctx, token, actor, commit); status != http.StatusOK {
 		return ChangeResult{}, status
-	}
-	if commit() != nil {
-		return ChangeResult{}, http.StatusServiceUnavailable
-	}
-	if status := h.StillCurrent(ctx, token, actor); status != http.StatusOK {
-		return ChangeResult{}, http.StatusServiceUnavailable
 	}
 	return result, http.StatusOK
 }

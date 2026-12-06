@@ -270,14 +270,8 @@ func (h *Handler) writeAddress(ctx context.Context, actor, token, id string, c A
 			return AddressResult{}, 503
 		}
 	}
-	if status := h.StillCurrent(ctx, token, actor); status != 200 {
+	if status, _ := h.CompleteWrite(ctx, token, actor, tx.Commit); status != http.StatusOK {
 		return AddressResult{}, status
-	}
-	if err = tx.Commit(); err != nil {
-		return AddressResult{}, 503
-	}
-	if status := h.StillCurrent(ctx, token, actor); status != 200 {
-		return AddressResult{}, 503
 	}
 	return AddressResult{ActorID: actor, Address: proposed, Replay: replay}, 200
 }
