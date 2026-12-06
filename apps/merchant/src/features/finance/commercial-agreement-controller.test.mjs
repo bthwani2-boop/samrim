@@ -524,3 +524,21 @@ test("Merchant financial read and decision use owner SDKs without an application
   assert.match(write, /recordIsolatedMerchantAgreementDecision\(origin, bearer, storeId, command, signal\)/);
   assert.match(write, /submitAgreementDecision\(port, actorId, storeId, draft, admitted,/);
 });
+
+test("elapsed financial evidence cannot authorize consent after wall-clock rollback", async t => {
+  let mono = 0, writes = 0;
+  t.mock.method(performance, "now", () => mono);
+  const f = fixture(t, async () => { writes++; });
+  const pending = { ...proposal, proposal: { ...proposal.proposal, reviewState: "AWAITING_MERCHANT_CONSENT" } };
+  const start = Date.now();
+  f.publish(f.admitted);
+  f.reads[0].resolve(pending, start + 1000);
+  await turn();
+  const old = f.view();
+  assert.equal(old.state, "ready");
+  mono = 1001;
+  t.mock.timers.setTime(start - 10000);
+  assert.equal(f.view().state, "hidden");
+  await f.owner.decide(old, "ACCEPTED", "السبب");
+  assert.equal(writes, 0);
+});

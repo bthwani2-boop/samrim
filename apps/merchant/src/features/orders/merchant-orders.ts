@@ -1,6 +1,6 @@
 import { DshPublicError, isOrderId, type MerchantOrderDirectory, type OrderPreparation } from "@bthwani/dsh";
 import { identitySessionExpiryMilliseconds } from "@bthwani/identity";
-import { type MerchantWorkspaceAccess, merchantWorkspaceAdmitted } from "../access/entry-access.ts";
+import { type MerchantWorkspaceAccess, merchantSessionClock, merchantWorkspaceAdmitted } from "../access/entry-access.ts";
 
 type DirectoryPage = Readonly<{ kind: "list"; after?: string; previous?: DirectoryPage }>;
 type Target = DirectoryPage | Readonly<{ kind: "detail"; orderId: string; returnTo: DirectoryPage }>;
@@ -16,6 +16,7 @@ export function createMerchantOrders(actorId: string, storeId: string, read: (ta
   let visit: object | undefined;
   let view: View = hidden;
   let validUntil = 0;
+  let evidenceNow: (() => number) | undefined;
   let generation = 0;
   let request: AbortController | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -25,7 +26,7 @@ export function createMerchantOrders(actorId: string, storeId: string, read: (ta
     const entry = binding?.source.getSnapshot();
     if (!entry || !merchantWorkspaceAdmitted(entry) || entry.session?.actorId !== actorId ||
       !entry.standing?.value.stores.some(store => store.id === storeId)) return undefined;
-    return { visit: entry.visit, expiry: identitySessionExpiryMilliseconds(entry.session.sessionExpiresAt) ?? 0 };
+    return { visit: entry.visit, expiry: identitySessionExpiryMilliseconds(entry.session.sessionExpiresAt) ?? 0, now: merchantSessionClock(entry.session) };
   }
   function publish(next: View) {
     view = next;
@@ -38,6 +39,7 @@ export function createMerchantOrders(actorId: string, storeId: string, read: (ta
     clearTimeout(timer);
     timer = undefined;
     validUntil = 0;
+    evidenceNow = undefined;
     previous?.abort();
     return generation === retired;
   }
@@ -47,15 +49,22 @@ export function createMerchantOrders(actorId: string, storeId: string, read: (ta
   }
   function getSnapshot(): View {
     const owner = current();
-    return owner && (view.kind !== "ready" || Math.min(owner.expiry, validUntil) > Date.now()) ? view : hidden;
+    return owner && (view.kind !== "ready" || evidenceNow !== undefined && Math.min(owner.expiry, validUntil) > evidenceNow()) ? view : hidden;
   }
-  function armExpiry(expiry: number) {
+  function armExpiry(expiry: number, now: () => number) {
     clearTimeout(timer);
     validUntil = expiry;
-    timer = setTimeout(() => {
-      retire();
-      publish(hidden);
-    }, Math.min(2_147_483_647, Math.max(0, expiry - Date.now())));
+    evidenceNow = now;
+    function elapsed() {
+      if (evidenceNow !== now || validUntil !== expiry) return;
+      const remaining = expiry - now();
+      if (remaining > 0) {
+        timer = setTimeout(elapsed, Math.min(2_147_483_647, Math.ceil(remaining)));
+        return;
+      }
+      if (retire()) publish(hidden);
+    }
+    timer = setTimeout(elapsed, Math.min(2_147_483_647, Math.max(0, Math.ceil(expiry - now()))));
   }
   function load(target: Target) {
     const owner = current();
@@ -64,6 +73,7 @@ export function createMerchantOrders(actorId: string, storeId: string, read: (ta
     const controller = new AbortController();
     request = controller;
     const deadline = performance.now() + budgetMs;
+    const now = owner.now;
     const active = () => request === controller && !controller.signal.aborted && current();
     timer = setTimeout(() => {
       if (request !== controller) return;
@@ -77,19 +87,19 @@ export function createMerchantOrders(actorId: string, storeId: string, read: (ta
         const latest = active();
         if (!latest) return;
         const expiry = Math.min(owner.expiry, latest.expiry);
-        if (performance.now() >= deadline || expiry <= Date.now()) throw new Error("ORDER_READ_EXPIRED");
+        if (performance.now() >= deadline || expiry <= now()) throw new Error("ORDER_READ_EXPIRED");
         if (target.kind === "list") {
           if (content.kind !== "list" || content.page.actorId !== actorId || content.page.storeId !== storeId ||
             content.page.orders.some(order => order.storeId !== storeId)) throw new Error("ORDER_SCOPE_CHANGED");
         } else if (content.kind !== "detail" || content.preparation.storeId !== storeId ||
           content.preparation.orderId !== target.orderId) throw new Error("ORDER_SCOPE_CHANGED");
         if (!retire() || current()?.visit !== owner.visit) return;
-        armExpiry(expiry);
+        armExpiry(expiry, now);
         publish({ kind: "ready", target, content });
       } catch (error) {
         if (request !== controller) return;
         const latest = active();
-        const notFound = latest && performance.now() < deadline && Math.min(owner.expiry, latest.expiry) > Date.now() &&
+        const notFound = latest && performance.now() < deadline && Math.min(owner.expiry, latest.expiry) > now() &&
           target.kind === "detail" && error instanceof DshPublicError && error.status === 404 && error.code === "NOT_FOUND";
         if (retire()) publish(current() ? { kind: "unavailable", target, ...(notFound ? { notFound: true } : {}) } : hidden);
       }
@@ -102,8 +112,8 @@ export function createMerchantOrders(actorId: string, storeId: string, read: (ta
       if (!retire()) return;
       publish(hidden);
       if (owner && current()?.visit === owner.visit && !request) load({ kind: "list" });
-    } else if (owner && view.kind === "ready" && owner.expiry < validUntil) {
-      armExpiry(owner.expiry);
+    } else if (owner && view.kind === "ready" && owner.expiry < validUntil && evidenceNow) {
+      armExpiry(owner.expiry, evidenceNow);
     }
   }
   function openDetail(expected: View, orderId: string, fromDirectoryRow: boolean) {

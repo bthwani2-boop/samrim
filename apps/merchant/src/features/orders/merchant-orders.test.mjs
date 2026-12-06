@@ -378,3 +378,20 @@ test("new admission during old visit revocation owns the replacement read", asyn
   f.calls[1].resolve(page()); await settle();
   assert.equal(f.owner.getSnapshot().kind, "ready");
 });
+
+test("old order evidence cannot resurrect after the initiating session expires and the clock rolls back", async t => {
+  const start = Date.parse("2026-12-01T00:00:00Z");
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: start });
+  let mono = 0;
+  t.mock.method(performance, "now", () => mono);
+  const f = fixture(); t.after(f.close);
+  f.publish(f.admitted);
+  f.calls[0].resolve(page()); await settle();
+  const old = f.owner.getSnapshot();
+  assert.equal(old.kind, "ready");
+  mono = 120001;
+  t.mock.timers.setTime(start - 10000);
+  assert.equal(f.owner.getSnapshot().kind, "hidden");
+  f.owner.open(old, id);
+  assert.equal(f.calls.length, 1);
+});

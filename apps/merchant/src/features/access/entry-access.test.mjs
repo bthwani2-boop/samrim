@@ -617,3 +617,19 @@ test("entry rejects an invalid browser family before reading Store standing", as
   await h.stand(standing("merchant-a"));
   assert.equal(h.state().session.familyId, valid);
 });
+
+test("an elapsed Merchant session cannot regain workspace or logout authority after clock rollback", async t => {
+  let mono = 0;
+  t.mock.method(performance, "now", () => mono);
+  const h = harness(t);
+  await h.admit("merchant-a", 1000);
+  const old = h.state();
+  const { merchantWorkspaceAdmitted } = await import("./entry-access.ts");
+  assert.equal(merchantWorkspaceAdmitted(old), true);
+  mono = 1001;
+  t.mock.timers.setTime(start - 10000);
+  assert.equal(merchantWorkspaceAdmitted(old), false);
+  h.owner.signOut(old);
+  assert.equal(h.leaves.length, 0);
+  assert.equal(h.state().session, null);
+});

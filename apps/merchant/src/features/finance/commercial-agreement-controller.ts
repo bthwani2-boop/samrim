@@ -1,6 +1,6 @@
 import { identitySessionExpiryMilliseconds } from "@bthwani/identity";
 import { type CommercialAgreementReview, parseCommercialAgreementReview, WltDecisionError } from "@bthwani/wlt";
-import { type MerchantSession, type MerchantWorkspaceAccess, merchantWorkspaceAdmitted } from "../access/entry-access";
+import { type MerchantSession, type MerchantWorkspaceAccess, merchantSessionClock, merchantSessionRemaining, merchantWorkspaceAdmitted } from "../access/entry-access";
 import type { DecisionDraft, MerchantDecision } from "./commercial-agreement-recovery";
 
 type DecisionStatus = "sending" | "uncertain" | "rejected" | "invalid";
@@ -16,6 +16,7 @@ export function createCommercialAgreementController(actorId: string, storeId: st
   let binding: { source: MerchantWorkspaceAccess; familyId?: string } | null = null;
   let active: Request | null = null;
   let reviewExpiry = 0;
+  let reviewNow: (() => number) | undefined;
   let reviewTimer: ReturnType<typeof setTimeout> | undefined;
   const listeners = new Set<() => void>();
 
@@ -32,7 +33,7 @@ export function createCommercialAgreementController(actorId: string, storeId: st
   // The parent grants current access; an individual financial receipt also
   // has its own non-extendable deadline. Session renewal cannot extend it.
   function reviewCurrent() {
-    return view.state !== "ready" || Date.now() < reviewExpiry;
+    return view.state !== "ready" || reviewNow !== undefined && reviewNow() < reviewExpiry;
   }
   function getSnapshot() {
     return view === hidden || !admitted() || !reviewCurrent() ? hidden : view;
@@ -41,22 +42,24 @@ export function createCommercialAgreementController(actorId: string, storeId: st
     clearTimeout(reviewTimer);
     reviewTimer = undefined;
     reviewExpiry = 0;
+    reviewNow = undefined;
   }
-  function scheduleReview(expiry: number) {
+  function scheduleReview(expiry: number, now: () => number) {
     clearReview();
     reviewExpiry = expiry;
+    reviewNow = now;
     const owned = binding;
     function elapsed() {
-      if (binding !== owned || reviewExpiry !== expiry) return;
-      const remaining = expiry - Date.now();
+      if (binding !== owned || reviewExpiry !== expiry || reviewNow !== now) return;
+      const remaining = expiry - now();
       if (remaining > 0) {
-        reviewTimer = setTimeout(elapsed, Math.min(remaining, 2_147_483_647));
+        reviewTimer = setTimeout(elapsed, Math.min(Math.ceil(remaining), 2_147_483_647));
         return;
       }
       conceal();
       if (binding === owned && admitted() && view === hidden && !active) void load();
     }
-    reviewTimer = setTimeout(elapsed, Math.min(expiry - Date.now(), 2_147_483_647));
+    reviewTimer = setTimeout(elapsed, Math.min(Math.max(0, Math.ceil(expiry - now())), 2_147_483_647));
   }
   function retire(request: Request) {
     active = null;
@@ -113,7 +116,8 @@ export function createCommercialAgreementController(actorId: string, storeId: st
     if (!admitted() || active) return;
     const session = binding?.source.getSnapshot().session;
     const initialExpiry = session ? identitySessionExpiryMilliseconds(session.sessionExpiresAt) : null;
-    if (!session || initialExpiry === null || initialExpiry <= Date.now()) return;
+    if (!session || initialExpiry === null || merchantSessionRemaining(session) <= 0) return;
+    const now = merchantSessionClock(session);
     clearReview();
     const request = begin({ state: "error" });
     try {
@@ -124,7 +128,7 @@ export function createCommercialAgreementController(actorId: string, storeId: st
       const current = binding?.source.getSnapshot().session;
       const currentExpiry = current ? identitySessionExpiryMilliseconds(current.sessionExpiresAt) : null;
       const expiresAt = Math.min(initialExpiry, receipt.expiresAt, currentExpiry ?? 0);
-      if (!Number.isFinite(receipt.expiresAt) || expiresAt <= Date.now()) throw new Error("Agreement receipt expired");
+      if (!Number.isFinite(receipt.expiresAt) || expiresAt <= now()) throw new Error("Agreement receipt expired");
       const review = parseCommercialAgreementReview(receipt.value, storeId);
       if (review.proposal) {
         Object.freeze(review.proposal.fulfillmentModes);
@@ -132,7 +136,7 @@ export function createCommercialAgreementController(actorId: string, storeId: st
       }
       if (!admit(request)) return;
       retire(request);
-      scheduleReview(expiresAt);
+      scheduleReview(expiresAt, now);
       publish({ state: "ready", review: Object.freeze(review) });
     } catch {
       if (!admit(request)) return;

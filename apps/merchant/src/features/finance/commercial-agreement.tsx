@@ -7,7 +7,7 @@ import { Platform, Pressable, Text, TextInput, View } from "react-native";
 import MerchantCapabilityScreen from "../../components/merchant-capability-screen";
 import { withNativeMerchantSession } from "../access/admission-transport";
 import { merchantBrowserOrigins } from "../access/browser-owner-configuration.ts";
-import { type MerchantSession, type MerchantWorkspaceAccess, requireMerchantBrowserSession } from "../access/entry-access";
+import { type MerchantSession, type MerchantWorkspaceAccess, merchantSessionRemaining, requireMerchantBrowserSession } from "../access/entry-access";
 import { merchantOwnerConfiguration } from "../access/owner-configuration";
 import { createCommercialAgreementController } from "./commercial-agreement-controller";
 import { submitMerchantAgreementDecision } from "./commercial-agreement-decision";
@@ -17,7 +17,7 @@ async function readMerchantCommercialAgreement(actorId: string, storeId: string,
   if (!actorId || !isPublicId(storeId)) throw new WltReadError(400);
   const expiresAt = session && session.actorId === actorId && session.role === "merchant"
     ? identitySessionExpiryMilliseconds(session.sessionExpiresAt) : null;
-  if (expiresAt === null || expiresAt <= Date.now()) throw new WltReadError(401);
+  if (!session || expiresAt === null || merchantSessionRemaining(session) <= 0) throw new WltReadError(401);
   signal.throwIfAborted();
   if (Platform.OS === "web") {
     const { identity, wlt } = merchantBrowserOrigins();

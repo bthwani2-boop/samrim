@@ -1,5 +1,5 @@
 import { DshPublicError, type MerchantDSHStanding, MerchantStandingError, standingFrom } from "@bthwani/dsh";
-import { type BrowserIdentitySession, IdentityClientError, identitySessionExpiryMilliseconds, isIdentityPhoneCode, normalizeYemeniMobile, parseBrowserIdentitySession, parseVerifiedIdentitySession, type VerifiedIdentitySession } from "@bthwani/identity";
+import { type BrowserIdentitySession, createIdentityExpiryClock, IdentityClientError, identitySessionExpiryMilliseconds, isIdentityPhoneCode, normalizeYemeniMobile, parseBrowserIdentitySession, parseVerifiedIdentitySession, type VerifiedIdentitySession } from "@bthwani/identity";
 import type { readAdmission, readMerchantStanding, requestAdmissionCode, signOutOfAdmission, submitAdmissionCode } from "./admission-transport";
 
 type Port = Readonly<{
@@ -37,25 +37,40 @@ type Request = { controller: AbortController; deadline: number; timer: ReturnTyp
 function expiry(session: VerifiedIdentitySession) {
   return identitySessionExpiryMilliseconds(session.sessionExpiresAt) ?? 0;
 }
+// Anchor each detached Identity receipt once, at admission. A fresh receipt
+// is a new observation; an old receipt can never regain elapsed authority.
+const sessionClocks = new WeakMap<VerifiedIdentitySession, () => number>();
+export function merchantSessionClock(session: VerifiedIdentitySession): () => number {
+  let now = sessionClocks.get(session);
+  if (!now) {
+    now = createIdentityExpiryClock();
+    sessionClocks.set(session, now);
+  }
+  return now;
+}
+export function merchantSessionRemaining(session: VerifiedIdentitySession): number {
+  return expiry(session) - merchantSessionClock(session)();
+}
 export function merchantWorkspaceAdmitted(view: Entry) {
   const session = view.session, standing = view.standing;
   return Boolean(view.foreground && view.enabled && !view.busy && session && standing &&
-    session.role === "merchant" && expiry(session) > Date.now() &&
+    session.role === "merchant" && merchantSessionRemaining(session) > 0 &&
     standing.session === session && standing.value.actorId === session.actorId);
 }
 export type MerchantWorkspaceAccess = Pick<ReturnType<typeof createMerchantEntryAccess>, "getSnapshot" | "subscribe">;
 
 function requireCurrent(session: VerifiedIdentitySession) {
   if (session.role !== "merchant") throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
-  if (expiry(session) <= Date.now()) throw new IdentityClientError(0, "OWNER_RESPONSE_STALE");
+  if (merchantSessionRemaining(session) <= 0) throw new IdentityClientError(0, "OWNER_RESPONSE_STALE");
 }
 function sameMerchantFamily(left: MerchantSession, right: MerchantSession) {
   return left.actorId === right.actorId && left.familyId === right.familyId;
 }
-function verified(value: unknown): MerchantSession {
+function verified(value: unknown, now = createIdentityExpiryClock()): MerchantSession {
   const session = value && typeof value === "object" && "familyId" in value
     ? parseBrowserIdentitySession(value)
     : parseVerifiedIdentitySession(value);
+  sessionClocks.set(session, now);
   requireCurrent(session);
   return Object.freeze(session);
 }
@@ -194,20 +209,27 @@ export function createMerchantEntryAccess(port: Port) {
   }
   function arm(session: VerifiedIdentitySession) {
     clearExpiry();
-    expiryTimer = setTimeout(() => {
+    function elapsed() {
       if (!active() || view.session !== session) return;
+      const remaining = merchantSessionRemaining(session);
+      if (remaining > 0) {
+        expiryTimer = setTimeout(elapsed, Math.min(2_147_483_647, Math.ceil(remaining)));
+        return;
+      }
       if (current) retire(current, true);
       const visit = view.visit;
       conceal();
       if (currentVisit(visit)) void read();
-    }, Math.min(2_147_483_647, Math.max(0, expiry(session) - Date.now())));
+    }
+    expiryTimer = setTimeout(elapsed, Math.min(2_147_483_647, Math.max(0, Math.ceil(merchantSessionRemaining(session)))));
   }
   async function read(silent = false, expectedActor?: string) {
     if (!active() || current) return;
     await run("read", async (signal, check) => {
+      const now = createIdentityExpiryClock();
       const result = await port.read(signal);
       check();
-      const session = result.session ? verified(result.session) : null;
+      const session = result.session ? verified(result.session, now) : null;
       if (session && !result.enabled) throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
       if (expectedActor !== undefined && session?.actorId !== expectedActor) {
         throw new IdentityClientError(409, "MERCHANT_CONTEXT_CHANGED");
@@ -248,7 +270,7 @@ export function createMerchantEntryAccess(port: Port) {
         const observed = await port.read(signal);
         check();
         if (!observed.enabled || !observed.session) throw new IdentityClientError(409, "MERCHANT_CONTEXT_CHANGED");
-        const latest = verified(observed.session);
+        const latest = verified(observed.session, now);
         if (!sameMerchantFamily(latest, session)) throw new IdentityClientError(409, "MERCHANT_CONTEXT_CHANGED");
         // A later proof cannot extend the lifetime of the original read.
         const confirmed = expiry(latest) < expiry(session) ? latest : session;
@@ -322,7 +344,7 @@ export function createMerchantEntryAccess(port: Port) {
       const actor = view.session?.actorId ?? null;
       const familyId = view.session?.familyId;
       if (actor === null ? !merchantInstalledRecoveryAvailable(view) : view.enabled !== true) return;
-      if (view.session && expiry(view.session) <= Date.now()) { if (current) retire(current, true); conceal(); if (currentVisit(expected.visit)) void read(); return; }
+      if (view.session && merchantSessionRemaining(view.session) <= 0) { if (current) retire(current, true); conceal(); if (currentVisit(expected.visit)) void read(); return; }
       if (current && !current.silent) return;
       if (current) retire(current, true);
       conceal(true);
