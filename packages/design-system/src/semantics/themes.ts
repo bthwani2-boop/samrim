@@ -108,7 +108,6 @@ export const themes = {
 } as const;
 
 export type ThemeName = keyof typeof themes;
-export type UiTheme = ThemeColors;
 
 export const themePreferences = ["system", "light", "dark"] as const;
 export type ThemePreference = (typeof themePreferences)[number];
