@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"time"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerschema"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 )
@@ -39,7 +40,7 @@ var checkoutIDRule = regexp.MustCompile(`^checkout-[a-f0-9]{32}$`)
 
 func validIntentSelector(r *http.Request) bool {
 	return r.URL.RawPath == "" && r.URL.RawQuery == "" && !r.URL.ForceQuery &&
-		publicid.Valid(r.PathValue("storeID")) && operationRule.MatchString(r.PathValue("operationID"))
+		publicid.Valid(r.PathValue("storeID")) && publicid.ValidOperation(r.PathValue("operationID"))
 }
 
 // Hash the admitted typed selection, not the incoming JSON byte sequence.
@@ -73,8 +74,8 @@ func scanIntent(row interface{ Scan(...any) error }, actor string) (checkoutInte
 	if err != nil {
 		return checkoutIntentReceipt{}, nil, err
 	}
-	if !checkoutIDRule.MatchString(result.CheckoutID) || result.ActorID != actor || !operationRule.MatchString(result.OperationID) ||
-		!publicid.Valid(result.StoreID) || result.CartVersion < 1 || result.CartVersion > maxJSONSafeInteger || len(digest) != sha256.Size ||
+	if !checkoutIDRule.MatchString(result.CheckoutID) || result.ActorID != actor || !publicid.ValidOperation(result.OperationID) ||
+		!publicid.Valid(result.StoreID) || !jsonwire.ValidVersion(result.CartVersion) || len(digest) != sha256.Size ||
 		(result.SalesChannel != "DIRECT" && result.SalesChannel != "MARKETPLACE") ||
 		(result.RecipientPurpose != "SELF" && result.RecipientPurpose != "OTHER") ||
 		(result.FulfillmentMode != "CUSTOMER_PICKUP" && result.FulfillmentMode != "PARTNER_CAPTAIN" && result.FulfillmentMode != "BTHWANI_CAPTAIN") {
@@ -108,7 +109,7 @@ func (h *Handler) listCheckoutIntents(w http.ResponseWriter, r *http.Request) {
 	store := r.PathValue("storeID")
 	query, err := url.ParseQuery(r.URL.RawQuery)
 	if r.URL.RawPath != "" || r.URL.ForceQuery || !publicid.Valid(store) || err != nil ||
-		len(query) > 1 || (len(query) != 0 && (len(query["after"]) != 1 || !operationRule.MatchString(query.Get("after")))) {
+		len(query) > 1 || (len(query) != 0 && (len(query["after"]) != 1 || !publicid.ValidOperation(query.Get("after")))) {
 		fail(w, 400, "INVALID_REQUEST")
 		return
 	}

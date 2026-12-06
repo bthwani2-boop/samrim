@@ -92,10 +92,6 @@ type AvailabilityService struct {
 	now      func() time.Time
 }
 
-func validAvailabilityExpectedVersion(version int64) bool {
-	return version >= 1 && version < jsonwire.MaxVersion
-}
-
 func NewAvailabilityService(identity identityaccess.Sessions, grants StoreGrants, policies PolicySource, repo Repository) (*AvailabilityService, error) {
 	if identity == nil || grants == nil || policies == nil || repo == nil {
 		return nil, identityaccess.ErrUnauthorized
@@ -199,7 +195,7 @@ func (s *AvailabilityService) change(ctx context.Context, credential availabilit
 	if err != nil {
 		return Snapshot{}, false, err
 	}
-	if !publicid.ValidOperation(change.OperationID) || !validAvailabilityExpectedVersion(change.ExpectedVersion) ||
+	if !publicid.ValidOperation(change.OperationID) || !jsonwire.ValidExpectedVersion(change.ExpectedVersion) ||
 		len([]rune(strings.TrimSpace(change.Reason))) < 1 ||
 		len([]rune(change.Reason)) > 300 || change.PreparationMinutes < 0 || change.PreparationMinutes > 1440 {
 		return Snapshot{}, false, storeaccess.ErrInvalidChange

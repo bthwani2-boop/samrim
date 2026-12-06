@@ -49,11 +49,11 @@ func validProfileText(s string, min, max int) bool {
 	return utf8.ValidString(s) && s == strings.TrimSpace(s) && length >= min && length <= max && !strings.ContainsFunc(s, unicode.IsControl)
 }
 func (p MerchantStoreProfile) valid() bool {
-	return p.Version >= 1 && p.Version <= 9007199254740991 && validProfileText(p.Name, 1, 120) && validProfileText(p.Description, 0, 1000)
+	return jsonwire.ValidVersion(p.Version) && validProfileText(p.Name, 1, 120) && validProfileText(p.Description, 0, 1000)
 }
 
 func validateProfileChange(c MerchantStoreProfileChange) bool {
-	return publicid.ValidOperation(c.OperationID) && c.ExpectedVersion >= 1 && c.ExpectedVersion < 9007199254740991 && validProfileText(c.Name, 1, 120) && validProfileText(c.Description, 0, 1000)
+	return publicid.ValidOperation(c.OperationID) && jsonwire.ValidExpectedVersion(c.ExpectedVersion) && validProfileText(c.Name, 1, 120) && validProfileText(c.Description, 0, 1000)
 }
 
 func (s *Lifecycle) readProfile(ctx context.Context, queryRow func(context.Context, string, ...any) *sql.Row, actor, storeID string, lock bool) (MerchantStoreProfile, error) {
@@ -138,7 +138,7 @@ func (s *Lifecycle) changeProfileInTransaction(ctx context.Context, tx *sql.Tx, 
 	var priorExpected, priorVersion int64
 	err = tx.QueryRowContext(ctx, `SELECT store_id,expected_version,result_version,result_name,result_description FROM `+schema+`.store_profile_commands WHERE actor_id=$1 AND operation_id=$2`, actor, change.OperationID).Scan(&priorStore, &priorExpected, &priorVersion, &priorName, &priorDescription)
 	replay := err == nil
-	if replay && (priorExpected < 1 || priorExpected >= 9007199254740991 || priorVersion != priorExpected+1 || !validProfileText(priorName, 1, 120) || !validProfileText(priorDescription, 0, 1000) || (priorStore == storeID && priorVersion > p.Version)) {
+	if replay && (!jsonwire.ValidExpectedVersion(priorExpected) || priorVersion != priorExpected+1 || !validProfileText(priorName, 1, 120) || !validProfileText(priorDescription, 0, 1000) || (priorStore == storeID && priorVersion > p.Version)) {
 		return MerchantStoreProfileResult{}, storeaccess.ErrStoreOwnerUnavailable
 	}
 	switch {

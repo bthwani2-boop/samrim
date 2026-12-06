@@ -54,16 +54,15 @@ type StoreRegistrationPolicyResult struct {
 // JavaScript consumers. An enabled policy must retain one closing transition.
 
 func ValidRegistrationRevision(version int64, enabled bool) bool {
-	return version >= 1 && version <= jsonwire.MaxVersion &&
-		(!enabled || version < jsonwire.MaxVersion)
+	return jsonwire.ValidVersion(version) &&
+		(!enabled || version < jsonwire.MaxExactInteger)
 }
 
 func validStoreRegistrationPolicyChange(change StoreRegistrationPolicyChange) bool {
 	reason := strings.TrimSpace(change.Reason)
 	text := strings.TrimSpace(change.TermsText)
 	return publicid.Valid(change.CityID) && storeaccess.ValidRelation(change.Relation) &&
-		publicid.ValidOperation(change.OperationID) && change.ExpectedVersion >= 0 &&
-		change.ExpectedVersion < jsonwire.MaxVersion && ValidRegistrationRevision(change.ExpectedVersion+1, change.Enabled) &&
+		publicid.ValidOperation(change.OperationID) && jsonwire.ValidExpectedCounter(change.ExpectedVersion) && ValidRegistrationRevision(change.ExpectedVersion+1, change.Enabled) &&
 		ValidTermsVersion(change.TermsVersion) &&
 		utf8.ValidString(change.TermsText) && len([]rune(text)) >= 1 && len([]rune(text)) <= 4000 &&
 		!strings.ContainsRune(change.TermsText, 0) &&

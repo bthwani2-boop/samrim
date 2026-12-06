@@ -3,6 +3,8 @@ package orders
 import (
 	"errors"
 	"testing"
+
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
 )
 
 func TestPreparationProgress(t *testing.T) {
@@ -54,7 +56,7 @@ func TestPreparationDeniesUnprovenOrIllegalProgress(t *testing.T) {
 	}{
 		{"unknown mode", Progress{Mode: "OTHER", Stage: Created, Version: 1}, 1, Accept, AdjustmentsResolved, ErrInvalidProgress},
 		{"invalid version", Progress{Mode: CustomerPickup, Stage: Created}, 0, Accept, AdjustmentsResolved, ErrInvalidProgress},
-		{"impossible exhausted milestone", Progress{Mode: CustomerPickup, Stage: Created, Version: maxVersion}, maxVersion, Accept, AdjustmentsResolved, ErrInvalidProgress},
+		{"impossible exhausted milestone", Progress{Mode: CustomerPickup, Stage: Created, Version: jsonwire.MaxExactInteger}, jsonwire.MaxExactInteger, Accept, AdjustmentsResolved, ErrInvalidProgress},
 		{"stale version", Progress{Mode: CustomerPickup, Stage: MerchantAccepted, Version: 2}, 1, StartPreparation, AdjustmentsResolved, ErrVersion},
 		{"future version", Progress{Mode: CustomerPickup, Stage: MerchantAccepted, Version: 2}, 3, StartPreparation, AdjustmentsResolved, ErrVersion},
 		{"skip accept", Progress{Mode: CustomerPickup, Stage: Created, Version: 1}, 1, StartPreparation, AdjustmentsResolved, ErrTransition},
@@ -93,7 +95,7 @@ func TestPreparationRequiresCanonicalMilestoneVersion(t *testing.T) {
 			{Preparing, 3, MarkReady},
 			{tc.ready, 4, MarkReady},
 		} {
-			for _, version := range []int64{0, 1, 2, 3, 4, 5, maxVersion, maxVersion + 1} {
+			for _, version := range []int64{0, 1, 2, 3, 4, 5, jsonwire.MaxExactInteger, jsonwire.MaxExactInteger + 1} {
 				if version == step.version {
 					continue
 				}

@@ -9,6 +9,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
 )
 
 const (
@@ -29,10 +31,9 @@ type InterestSubmission struct {
 }
 
 // Interest IDs cross JSON number, decimal path and pagination boundaries.
-const maxInterestID int64 = 1<<53 - 1
 
 func validInterestID(id int64) bool {
-	return id >= 1 && id <= maxInterestID
+	return jsonwire.ValidVersion(id)
 }
 
 type Interest struct {
@@ -136,7 +137,7 @@ func (s *InterestService) authorizeOperator(ctx context.Context, bearer, operati
 }
 
 func (filter InterestFilter) valid() bool {
-	if filter.Limit < 1 || filter.Limit > 50 || filter.BeforeID < 0 || filter.BeforeID > maxInterestID ||
+	if filter.Limit < 1 || filter.Limit > 50 || !jsonwire.ValidCounter(filter.BeforeID) ||
 		(filter.City != "" && !cleanInterestText(filter.City, 2, 80)) {
 		return false
 	}

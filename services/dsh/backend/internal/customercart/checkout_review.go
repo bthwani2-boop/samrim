@@ -13,6 +13,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/policies"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/stores"
@@ -85,7 +86,7 @@ func admitCheckoutReview(wire checkoutReviewWire) (checkoutReviewInput, bool) {
 		SalesChannel: wire.SalesChannel, ExpectedCartVersion: wire.ExpectedCartVersion,
 		RecipientPurpose: wire.RecipientPurpose, FulfillmentMode: wire.FulfillmentMode,
 	}
-	if v.ExpectedCartVersion < 1 || v.ExpectedCartVersion > maxJSONSafeInteger ||
+	if !jsonwire.ValidVersion(v.ExpectedCartVersion) ||
 		(v.SalesChannel != "DIRECT" && v.SalesChannel != "MARKETPLACE") ||
 		!checkoutOptional(wire.AddressID, &v.AddressID) ||
 		!checkoutOptional(wire.ExpectedAddressVersion, &v.ExpectedAddressVersion) ||
@@ -113,7 +114,7 @@ func admitCheckoutReview(wire checkoutReviewWire) (checkoutReviewInput, bool) {
 			return checkoutReviewInput{}, false
 		}
 	case "BTHWANI_CAPTAIN", "PARTNER_CAPTAIN":
-		if !addressIDRule.MatchString(v.AddressID) || v.ExpectedAddressVersion < 1 || v.ExpectedAddressVersion > maxJSONSafeInteger {
+		if !addressIDRule.MatchString(v.AddressID) || !jsonwire.ValidVersion(v.ExpectedAddressVersion) {
 			return checkoutReviewInput{}, false
 		}
 	default:

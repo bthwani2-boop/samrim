@@ -76,7 +76,7 @@ func (wire catalogImportWire) command() (MerchantCatalogImportChange, error) {
 		if len(row.OfferID) != 0 && (jsonv2.Unmarshal(row.OfferID, &item.OfferID) != nil || !publicid.Valid(item.OfferID)) {
 			return MerchantCatalogImportChange{}, ErrInvalidCatalogChange
 		}
-		if len(row.ExpectedVersion) != 0 && (jsonv2.Unmarshal(row.ExpectedVersion, &item.ExpectedVersion) != nil || item.ExpectedVersion < 1 || item.ExpectedVersion >= 9007199254740991) {
+		if len(row.ExpectedVersion) != 0 && (jsonv2.Unmarshal(row.ExpectedVersion, &item.ExpectedVersion) != nil || !jsonwire.ValidExpectedVersion(item.ExpectedVersion)) {
 			return MerchantCatalogImportChange{}, ErrInvalidCatalogChange
 		}
 		if len(row.SourceIssue) != 0 && (jsonv2.Unmarshal(row.SourceIssue, &item.SourceIssue) != nil || item.SourceIssue != "INVALID_ROW") {
@@ -128,7 +128,7 @@ func validateCatalogImport(runID string, change MerchantCatalogImportChange) err
 			if row.ExpectedVersion != 0 {
 				return ErrInvalidCatalogChange
 			}
-		} else if !publicid.Valid(row.OfferID) || !validCatalogExpectedVersion(row.ExpectedVersion) {
+		} else if !publicid.Valid(row.OfferID) || !jsonwire.ValidExpectedVersion(row.ExpectedVersion) {
 			return ErrInvalidCatalogChange
 		}
 	}
@@ -321,8 +321,8 @@ func validCatalogImportOutcome(outcome MerchantCatalogImportOutcome, row Merchan
 	switch outcome.Status {
 	case "ACCEPTED":
 		return outcome.Reason == "UPDATED" && row.OfferID != "" && outcome.OfferID == row.OfferID &&
-			validCatalogExpectedVersion(row.ExpectedVersion) && outcome.ResultVersion == row.ExpectedVersion+1 &&
-			outcome.ResultVersion >= 2 && outcome.ResultVersion <= maxCatalogVersion
+			jsonwire.ValidExpectedVersion(row.ExpectedVersion) && outcome.ResultVersion == row.ExpectedVersion+1 &&
+			outcome.ResultVersion >= 2 && outcome.ResultVersion <= jsonwire.MaxExactInteger
 	case "FAILED":
 		return outcome.Reason == "OPERATION_CONFLICT" && outcome.OfferID == "" && outcome.ResultVersion == 0
 	case "HELD":

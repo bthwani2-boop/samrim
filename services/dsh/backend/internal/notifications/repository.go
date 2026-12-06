@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerschema"
 	"github.com/lib/pq"
 )
@@ -102,7 +103,7 @@ func (r *Repository) List(ctx context.Context, actor identityaccess.VerifiedActo
 		}
 		at = anchor
 	}
-	if err = tx.QueryRowContext(ctx, "SELECT count(*) FROM "+r.table+" WHERE recipient_actor_id=$1 AND read_at IS NULL AND ($2 OR kind<>'ORDER_READY')", actor.Subject, seeOrders).Scan(&p.UnreadCount); err != nil || p.UnreadCount < 0 || p.UnreadCount > 9007199254740991 {
+	if err = tx.QueryRowContext(ctx, "SELECT count(*) FROM "+r.table+" WHERE recipient_actor_id=$1 AND read_at IS NULL AND ($2 OR kind<>'ORDER_READY')", actor.Subject, seeOrders).Scan(&p.UnreadCount); err != nil || !jsonwire.ValidCounter(p.UnreadCount) {
 		return Page{}, ErrUnavailable
 	}
 	rows, err := tx.QueryContext(ctx, "SELECT event_id,kind,occurred_at,read_at IS NOT NULL FROM "+r.table+

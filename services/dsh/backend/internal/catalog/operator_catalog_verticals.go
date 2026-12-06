@@ -43,7 +43,7 @@ type catalogVerticalReceipt struct {
 }
 
 func (c catalogVerticalChange) valid() bool {
-	return publicid.ValidOperation(c.OperationID) && c.ExpectedVersion != nil && *c.ExpectedVersion >= 0 && *c.ExpectedVersion < categoryMaxVersion && c.Active != nil && catalogText(c.Reason, 500)
+	return publicid.ValidOperation(c.OperationID) && c.ExpectedVersion != nil && jsonwire.ValidExpectedCounter(*c.ExpectedVersion) && c.Active != nil && catalogText(c.Reason, 500)
 }
 func (g *Catalog) listCatalogVerticals(ctx context.Context, actor, after string) (catalogVerticalPage, error) {
 	page := catalogVerticalPage{ActorID: actor, Items: []catalogVertical{}}

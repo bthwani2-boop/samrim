@@ -34,7 +34,7 @@ func (r *PostgresRepository) ReplayAuthorized(ctx context.Context, c AuthorizedC
 		(c.AuthoritySource != "MERCHANT_STORE_GRANT" && c.AuthoritySource != "OPERATOR_OPERATIONS") {
 		return Snapshot{}, false, identityaccess.ErrForbidden
 	}
-	if !validAvailabilityExpectedVersion(c.ExpectedVersion) {
+	if !jsonwire.ValidExpectedVersion(c.ExpectedVersion) {
 		return Snapshot{}, false, storeaccess.ErrInvalidChange
 	}
 	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
@@ -104,7 +104,7 @@ func (r *PostgresRepository) readHistoricalReceipt(ctx context.Context, tx *sql.
 	if wantHash != hash {
 		return Snapshot{}, false, storeaccess.ErrOperationConflict
 	}
-	if !validAvailabilityExpectedVersion(c.ExpectedVersion) || historical.Version != c.ExpectedVersion+1 {
+	if !jsonwire.ValidExpectedVersion(c.ExpectedVersion) || historical.Version != c.ExpectedVersion+1 {
 		return Snapshot{}, false, storeaccess.ErrUnknownResult
 	}
 	return historical, true, nil
@@ -114,7 +114,7 @@ func (r *PostgresRepository) readHistoricalReceipt(ctx context.Context, tx *sql.
 // reapplying effects. Only an identically-bound durable operation is replayed;
 // a truly stale expected version remains a conflict.
 func (r *PostgresRepository) Apply(ctx context.Context, c AuthorizedChange) (Snapshot, bool, error) {
-	if !validAvailabilityExpectedVersion(c.ExpectedVersion) || c.PreparationMinutes < 0 || c.PreparationMinutes > 1440 {
+	if !jsonwire.ValidExpectedVersion(c.ExpectedVersion) || c.PreparationMinutes < 0 || c.PreparationMinutes > 1440 {
 		return Snapshot{}, false, storeaccess.ErrInvalidChange
 	}
 	hash, err := commandHash(c)

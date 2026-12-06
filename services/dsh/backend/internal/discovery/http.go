@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/browseraccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerschema"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/stores"
@@ -99,9 +100,8 @@ type publicOffer struct {
 type publicPriceYER int64
 
 func (price publicPriceYER) MarshalJSON() ([]byte, error) {
-	const maxSafeJSONInteger = 1<<53 - 1
 	amount := strconv.FormatInt(int64(price), 10)
-	if price > maxSafeJSONInteger {
+	if int64(price) > jsonwire.MaxExactInteger {
 		return json.Marshal(amount)
 	}
 	return []byte(amount), nil

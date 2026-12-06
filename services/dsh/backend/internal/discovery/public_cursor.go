@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 )
 
@@ -70,7 +71,7 @@ func decodePublicCursor(raw, kind, scope string) (pageCursor, error) {
 	// closed domain as the SQL owner and public page contract.
 	if json.Unmarshal(b, &c) != nil || makeCursor(c) != raw ||
 		c.Kind != kind || c.Scope != scope || !publicid.Valid(c.After) ||
-		c.Revision <= 0 || c.Revision > maxPublicRevision {
+		!jsonwire.ValidVersion(c.Revision) {
 		return pageCursor{}, errInvalid
 	}
 	return c, nil

@@ -38,7 +38,7 @@ func validateMerchantCatalogEdit(input MerchantCatalogDraftEditChange) (Merchant
 	canonical, price, err := validateMerchantCatalogDraft(MerchantCatalogDraftChange{
 		OperationID: input.OperationID, Name: input.Name, PriceYER: input.PriceYER, StockUnits: input.StockUnits,
 	})
-	if err != nil || !validCatalogExpectedVersion(input.ExpectedVersion) {
+	if err != nil || !jsonwire.ValidExpectedVersion(input.ExpectedVersion) {
 		return input, 0, ErrInvalidCatalogChange
 	}
 	input.Name = canonical.Name

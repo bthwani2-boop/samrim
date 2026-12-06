@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"time"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
 	"github.com/lib/pq"
 )
 
@@ -20,7 +21,6 @@ var (
 )
 
 const pageSize = 30
-const maxProfileVersion int64 = 9007199254740991
 
 type employee struct {
 	ID          string  `json:"id"`
@@ -100,7 +100,7 @@ func scanEmployee(row rowScanner) (employee, error) {
 	if err != nil {
 		return employee{}, err
 	}
-	if record.Version < 1 || record.Version > maxProfileVersion {
+	if !jsonwire.ValidVersion(record.Version) {
 		return employee{}, errors.New("invalid employee profile version")
 	}
 	record.StartDate = start.Format(time.DateOnly)

@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 )
 
@@ -30,15 +31,13 @@ type MerchandiseEstimate struct {
 	CheckoutReady          bool                      `json:"checkoutReady"`
 }
 
-const maxJSONSafeInteger = 9007199254740991
-
 // Only DSH's canonical current Offer values, read in one repeatable-read
 // transaction, contribute to this non-payable merchandise estimate.
 func estimateFromSnapshot(cart Snapshot) (MerchandiseEstimate, string) {
 	if len(cart.Lines) == 0 || len(cart.Lines) > 20 {
 		return MerchandiseEstimate{}, "CART_EMPTY_OR_TOO_LARGE"
 	}
-	if cart.Version < 1 || cart.Version > maxJSONSafeInteger {
+	if !jsonwire.ValidVersion(cart.Version) {
 		return MerchandiseEstimate{}, "CART_VERSION_CONFLICT"
 	}
 	estimate := MerchandiseEstimate{
@@ -91,7 +90,7 @@ func validExpectedVersion(r *http.Request) (int64, bool) {
 		}
 	}
 	value, err := strconv.ParseInt(raw, 10, 64)
-	return value, err == nil && value >= 0 && value <= maxJSONSafeInteger
+	return value, err == nil && jsonwire.ValidCounter(value)
 }
 
 func (h *Handler) merchandiseEstimate(w http.ResponseWriter, r *http.Request) {

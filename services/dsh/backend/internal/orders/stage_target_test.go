@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
 )
 
 func TestStageTargetAdmission(t *testing.T) {
@@ -30,7 +31,7 @@ func TestStageTargetAdmission(t *testing.T) {
 	}
 	for _, modify := range []func(*StageTargetChange){
 		func(v *StageTargetChange) { v.ExpectedVersion = -1 },
-		func(v *StageTargetChange) { v.ExpectedVersion = maxVersion },
+		func(v *StageTargetChange) { v.ExpectedVersion = jsonwire.MaxExactInteger },
 		func(v *StageTargetChange) { v.TargetMinutes = 0 },
 		func(v *StageTargetChange) { v.TargetMinutes = 1441 },
 		func(v *StageTargetChange) { v.WarningMinutes = -1 },

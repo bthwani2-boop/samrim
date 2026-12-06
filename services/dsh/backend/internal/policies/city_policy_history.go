@@ -25,7 +25,7 @@ type CityPolicyHistoryReader interface {
 }
 
 func (source *PostgresPolicySource) ReadCityPolicyHistory(ctx context.Context, city string, limit int, before int64) (CityPolicyHistoryPage, error) {
-	if !publicid.Valid(city) || limit < 1 || limit > 50 || before < 0 || before > jsonwire.MaxVersion {
+	if !publicid.Valid(city) || limit < 1 || limit > 50 || !jsonwire.ValidCounter(before) {
 		return CityPolicyHistoryPage{}, storeaccess.ErrInvalidChange
 	}
 	if source == nil || source.db == nil {
@@ -61,7 +61,7 @@ func (source *PostgresPolicySource) ReadCityPolicyHistory(ctx context.Context, c
 
 func cityPolicyHistoryUpperBound(before int64) int64 {
 	if before == 0 {
-		return jsonwire.MaxVersion + 1
+		return jsonwire.MaxExactInteger + 1
 	}
 	return before
 }
@@ -90,7 +90,7 @@ func cityPolicyHistoryHandler(identity identityaccess.Sessions, reader CityPolic
 			return
 		}
 		limit, before, ok := jsonwire.VersionHistoryParams(r.URL.RawQuery)
-		if !ok || before > jsonwire.MaxVersion || r.URL.ForceQuery || r.ContentLength != 0 || len(r.TransferEncoding) != 0 {
+		if !ok || before > jsonwire.MaxExactInteger || r.URL.ForceQuery || r.ContentLength != 0 || len(r.TransferEncoding) != 0 {
 			storeaccess.WriteFailure(w, storeaccess.ErrInvalidChange)
 			return
 		}

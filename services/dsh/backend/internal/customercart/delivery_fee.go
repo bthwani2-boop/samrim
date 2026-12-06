@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"math"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/policies"
 	"github.com/lib/pq"
 )
@@ -24,7 +25,7 @@ type DistanceFeeEstimate struct {
 func estimateDistanceFee(delivery DeliveryServiceability, raw []byte) *DistanceFeeEstimate {
 	e := delivery.Evidence
 	if delivery.Status != "SERVICEABLE" || e == nil || e.StoreCityID == "" || e.StoreCityID != e.AddressCityID ||
-		e.PolicyVersion < 1 || e.PolicyVersion > maxJSONSafeInteger || e.RadiusMetres <= 0 || e.RadiusMetres > math.MaxInt32 ||
+		!jsonwire.ValidVersion(e.PolicyVersion) || e.RadiusMetres <= 0 || e.RadiusMetres > math.MaxInt32 ||
 		math.IsNaN(e.DistanceMetres) || math.IsInf(e.DistanceMetres, 0) || e.DistanceMetres < 0 || e.DistanceMetres > float64(e.RadiusMetres) {
 		return nil
 	}

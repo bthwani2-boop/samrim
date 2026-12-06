@@ -35,7 +35,7 @@ type profileChange struct {
 }
 
 func (c *profileChange) valid() bool {
-	return c.ExpectedVersion >= 1 && c.ExpectedVersion < maxProfileVersion &&
+	return jsonwire.ValidExpectedVersion(c.ExpectedVersion) &&
 		c.Profile.normalize() && normalizeText(&c.Reason, 240)
 }
 
@@ -60,7 +60,7 @@ func scanProfileEvent(row rowScanner) (profileEvent, error) {
 	}
 	stamp = stamp.UTC()
 	before, after, reason := event.Before, event.After, event.Reason
-	if !recordID.MatchString(event.EmployeeID) || event.Version < 2 || event.Version > maxProfileVersion ||
+	if !recordID.MatchString(event.EmployeeID) || event.Version < 2 || event.Version > jsonwire.MaxExactInteger ||
 		!identityaccess.ValidActorID(event.ChangedByActorID) || !before.normalize() || before != event.Before ||
 		!after.normalize() || after != event.After || before == after ||
 		!normalizeText(&reason, 240) || reason != event.Reason || stamp.Year() < 1 || stamp.Year() > 9999 {
@@ -155,7 +155,7 @@ func (d directory) profileHistory(ctx context.Context, id string, before int64) 
 	if err = tx.QueryRowContext(ctx, "SELECT profile_version FROM "+schema+".employees WHERE id=$1 AND employer_kind=$2 AND employer_id=$3", id, d.scope.kind, d.scope.id).Scan(&version); err != nil {
 		return profileHistoryPage{}, err
 	}
-	if version < 1 || version > maxProfileVersion {
+	if !jsonwire.ValidVersion(version) {
 		return profileHistoryPage{}, errors.New("invalid employee profile version")
 	}
 	if before != 0 {
@@ -210,7 +210,7 @@ func profileHistorySelectors(r *http.Request) (string, int64, bool) {
 	}
 	raw := q.Get("beforeVersion")
 	before, err := strconv.ParseInt(raw, 10, 64)
-	if err != nil || before < 2 || before > maxProfileVersion || strconv.FormatInt(before, 10) != raw {
+	if err != nil || before < 2 || before > jsonwire.MaxExactInteger || strconv.FormatInt(before, 10) != raw {
 		return "", 0, false
 	}
 	return id, before, true

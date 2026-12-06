@@ -71,7 +71,7 @@ func validDeliveryProjection(p CityDeliveryPolicy, city string) bool {
 	if p.Version == 0 {
 		return p.RadiusMetres == 0 && p.UpdatedAt.IsZero() && p.DistanceBands == nil
 	}
-	if p.Version < 1 || p.Version > jsonwire.MaxVersion ||
+	if !jsonwire.ValidVersion(p.Version) ||
 		p.RadiusMetres < 1 || p.RadiusMetres > 2147483647 || p.UpdatedAt.IsZero() {
 		return false
 	}
@@ -99,7 +99,7 @@ func decodeDeliveryProjection(p *CityDeliveryPolicy, raw []byte, city string) bo
 }
 
 func matchesDeliveryChange(p CityDeliveryPolicy, city string, expected, radius int64, bands []DistanceBand) bool {
-	return expected >= 0 && expected < jsonwire.MaxVersion &&
+	return jsonwire.ValidExpectedCounter(expected) &&
 		validDeliveryProjection(p, city) && p.Version == expected+1 && p.RadiusMetres == radius &&
 		p.DistanceBands != nil && slices.EqualFunc(p.DistanceBands, bands, func(a, b DistanceBand) bool {
 		return a.RatePerKmMinor == b.RatePerKmMinor &&
@@ -163,7 +163,7 @@ func cityDeliveryPolicyPreviewHandler(identity identityaccess.Sessions, reader C
 			DistanceMetres  *int64          `json:"distanceMetres"`
 			DistanceBands   json.RawMessage `json:"distanceBands"`
 		}
-		if jsonwire.DecodeObject(w, r, 8*1024, &input) != nil || input.ExpectedVersion == nil || *input.ExpectedVersion < 0 || *input.ExpectedVersion > jsonwire.MaxVersion ||
+		if jsonwire.DecodeObject(w, r, 8*1024, &input) != nil || input.ExpectedVersion == nil || !jsonwire.ValidCounter(*input.ExpectedVersion) ||
 			input.RadiusMetres == nil || *input.RadiusMetres < 1 || *input.RadiusMetres > 2147483647 ||
 			input.DistanceMetres == nil || *input.DistanceMetres < 0 || *input.DistanceMetres > *input.RadiusMetres {
 			storeaccess.WriteFailure(w, storeaccess.ErrInvalidChange)

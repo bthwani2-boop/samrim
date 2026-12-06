@@ -23,7 +23,6 @@ import (
 )
 
 const categoryPageLimit = 20
-const categoryMaxVersion int64 = 9007199254740991
 
 var errCategoryConflict = errors.New("catalog category conflict")
 
@@ -66,7 +65,7 @@ func catalogText(value string, limit int) bool {
 
 func (c catalogCategoryChange) valid(id string) bool {
 	return publicid.ValidOperation(c.OperationID) && c.ExpectedVersion != nil &&
-		*c.ExpectedVersion >= 0 && *c.ExpectedVersion < categoryMaxVersion &&
+		jsonwire.ValidExpectedCounter(*c.ExpectedVersion) &&
 		c.Active != nil && catalogText(c.Name, 160) && catalogText(c.Reason, 500) &&
 		(c.ParentID == nil || (*c.ParentID != id && publicid.Valid(*c.ParentID)))
 }

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/storeaccess"
 	"github.com/lib/pq"
@@ -34,7 +35,7 @@ type MerchantCatalogDraftHistoryPage struct {
 
 func readMerchantCatalogDraftHistory(ctx context.Context, db *sql.DB, schema, actorID, storeID, offerID string, limit int, before int64) (MerchantCatalogDraftHistoryPage, error) {
 	if !publicid.Valid(storeID) || !publicid.Valid(offerID) ||
-		limit < 1 || limit > 50 || before < 0 || before > maxCatalogVersion {
+		limit < 1 || limit > 50 || !jsonwire.ValidCounter(before) {
 		return MerchantCatalogDraftHistoryPage{}, ErrInvalidCatalogChange
 	}
 	tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
@@ -69,7 +70,7 @@ func readMerchantCatalogDraftHistory(ctx context.Context, db *sql.DB, schema, ac
 	for rows.Next() {
 		var e MerchantCatalogDraftHistoryEntry
 		if err = rows.Scan(&e.Version, &e.PreviousPriceYER, &e.PriceYER, &e.PreviousStockUnits, &e.StockUnits, &e.CommittedAt); err != nil ||
-			e.Version < 2 || e.Version > maxCatalogVersion || e.CommittedAt.IsZero() {
+			e.Version < 2 || e.Version > jsonwire.MaxExactInteger || e.CommittedAt.IsZero() {
 			return MerchantCatalogDraftHistoryPage{}, storeaccess.ErrStoreOwnerUnavailable
 		}
 		if len(result.Entries) == limit {

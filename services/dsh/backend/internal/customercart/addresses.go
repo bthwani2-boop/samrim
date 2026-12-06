@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/browseraccess"
 	"math"
 	"net/http"
 	"net/url"
@@ -14,6 +13,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/browseraccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 	"github.com/lib/pq"
 )
@@ -71,7 +72,7 @@ func validAddressChange(v *AddressChange) bool {
 	return publicid.Valid(v.CityID) && validAddressText(v.Label, 80) && validAddressText(v.Details, 300) &&
 		v.Latitude != nil && v.Longitude != nil && !math.IsNaN(*v.Latitude) && !math.IsNaN(*v.Longitude) &&
 		math.Abs(*v.Latitude) <= 90 && math.Abs(*v.Longitude) <= 180 &&
-		v.ExpectedVersion != nil && *v.ExpectedVersion >= 0 && *v.ExpectedVersion < maxJSONSafeInteger
+		v.ExpectedVersion != nil && jsonwire.ValidExpectedCounter(*v.ExpectedVersion)
 }
 
 // All address fields are required by the owner. The shared command boundary

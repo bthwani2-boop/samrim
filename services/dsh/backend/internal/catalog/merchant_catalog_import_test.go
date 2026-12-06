@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/storeaccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/testfixture"
 )
@@ -329,10 +330,10 @@ func TestCatalogImportWholeRunProjection(t *testing.T) {
 		}
 	}
 	terminal := MerchantCatalogImportResult{Total: 1, Outcomes: []MerchantCatalogImportOutcome{{
-		Row: 2, Status: "ACCEPTED", Reason: "UPDATED", OfferID: "of-a", ResultVersion: maxCatalogVersion,
+		Row: 2, Status: "ACCEPTED", Reason: "UPDATED", OfferID: "of-a", ResultVersion: jsonwire.MaxExactInteger,
 	}}}
-	terminalRows := []MerchantCatalogImportRow{{Row: 2, OfferID: "of-a", ExpectedVersion: maxCatalogVersion - 1}}
-	if err := terminal.projectPage(0, terminalRows); err != nil || terminal.Accepted != 1 || terminal.Outcomes[0].ResultVersion != maxCatalogVersion {
+	terminalRows := []MerchantCatalogImportRow{{Row: 2, OfferID: "of-a", ExpectedVersion: jsonwire.MaxExactInteger - 1}}
+	if err := terminal.projectPage(0, terminalRows); err != nil || terminal.Accepted != 1 || terminal.Outcomes[0].ResultVersion != jsonwire.MaxExactInteger {
 		t.Fatalf("maximum safe import result version rejected: %+v, %v", terminal, err)
 	}
 	for _, bad := range []MerchantCatalogImportResult{
@@ -340,7 +341,7 @@ func TestCatalogImportWholeRunProjection(t *testing.T) {
 		{Total: 1, Outcomes: []MerchantCatalogImportOutcome{{Row: 2, Status: "UNKNOWN"}}},
 		{Total: 1, Outcomes: []MerchantCatalogImportOutcome{{Row: 3, Status: "HELD"}}},
 		{Total: 1, Outcomes: []MerchantCatalogImportOutcome{{Row: 2, Status: "ACCEPTED", Reason: "UPDATED", OfferID: "of-a", ResultVersion: 3}}},
-		{Total: 1, Outcomes: []MerchantCatalogImportOutcome{{Row: 2, Status: "ACCEPTED", Reason: "UPDATED", OfferID: "of-a", ResultVersion: maxCatalogVersion + 1}}},
+		{Total: 1, Outcomes: []MerchantCatalogImportOutcome{{Row: 2, Status: "ACCEPTED", Reason: "UPDATED", OfferID: "of-a", ResultVersion: jsonwire.MaxExactInteger + 1}}},
 	} {
 		badRows := make([]MerchantCatalogImportRow, bad.Total)
 		for i := range badRows {

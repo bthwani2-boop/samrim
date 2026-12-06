@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"time"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 	"github.com/lib/pq"
 )
@@ -67,7 +68,7 @@ func (h *Handler) listCarts(w http.ResponseWriter, r *http.Request) {
 		if err = rows.Scan(&entry.StoreID, &entry.StoreName, &entry.Version, &entry.LineCount); err != nil {
 			break
 		}
-		if entry.Version < 1 || entry.Version > 9007199254740991 || entry.LineCount < 1 || entry.LineCount > 20 {
+		if !jsonwire.ValidVersion(entry.Version) || entry.LineCount < 1 || entry.LineCount > 20 {
 			rows.Close()
 			fail(w, 503, "OWNER_UNAVAILABLE")
 			return

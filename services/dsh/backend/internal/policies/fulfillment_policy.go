@@ -87,7 +87,7 @@ func validFulfillmentProjection(policy CityFulfillmentPolicy, city, relation str
 	if policy.Version == 0 {
 		return len(modes) == 0 && policy.ChangedByActor == "" && policy.Reason == "" && policy.UpdatedAt == nil
 	}
-	if policy.Version < 1 || policy.Version > jsonwire.MaxVersion ||
+	if !jsonwire.ValidVersion(policy.Version) ||
 		!identityaccess.ValidActorID(policy.ChangedByActor) || !validFulfillmentReason(policy.Reason) ||
 		policy.UpdatedAt == nil || policy.UpdatedAt.IsZero() {
 		return false
@@ -100,7 +100,7 @@ func admitFulfillmentChange(actor, city, relation, operation string, expected in
 	if !utf8.ValidString(rawReason) || utf8.RuneCountInString(rawReason) > 300 ||
 		!identityaccess.ValidActorID(actor) || !publicid.Valid(city) ||
 		!storeaccess.ValidRelation(relation) || !publicid.ValidOperation(operation) ||
-		expected < 0 || expected >= jsonwire.MaxVersion {
+		!jsonwire.ValidExpectedCounter(expected) {
 		return nil, "", false
 	}
 	normalized, valid := canonicalFulfillmentModes(modes)
@@ -112,7 +112,7 @@ func admitFulfillmentChange(actor, city, relation, operation string, expected in
 }
 
 func matchesFulfillmentChange(policy CityFulfillmentPolicy, actor, city, relation string, expected int64, modes []string, reason string) bool {
-	return expected >= 0 && expected < jsonwire.MaxVersion &&
+	return jsonwire.ValidExpectedCounter(expected) &&
 		validFulfillmentProjection(policy, city, relation) && policy.Version == expected+1 &&
 		policy.ChangedByActor == actor && policy.Reason == reason && slices.Equal(policy.AllowedModes, modes)
 }

@@ -40,7 +40,7 @@ func canonicalComposition(children []compositionChild) bool {
 	}
 	operations := make(map[string]bool, len(children))
 	for _, c := range children {
-		if !publicid.Valid(c.StoreID) || !operationRule.MatchString(c.OperationID) || operations[c.OperationID] {
+		if !publicid.Valid(c.StoreID) || !publicid.ValidOperation(c.OperationID) || operations[c.OperationID] {
 			return false
 		}
 		operations[c.OperationID] = true
@@ -117,7 +117,7 @@ func (h *Handler) readComposition(ctx context.Context, tx *sql.Tx, actor, operat
 }
 
 func validCompositionSelector(r *http.Request) bool {
-	return r.URL.RawPath == "" && r.URL.RawQuery == "" && !r.URL.ForceQuery && operationRule.MatchString(r.PathValue("operationID"))
+	return r.URL.RawPath == "" && r.URL.RawQuery == "" && !r.URL.ForceQuery && publicid.ValidOperation(r.PathValue("operationID"))
 }
 
 func (h *Handler) getCheckoutComposition(w http.ResponseWriter, r *http.Request) {

@@ -5,10 +5,11 @@ package captainstanding
 import (
 	"context"
 	"errors"
-	"regexp"
 	"strings"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 )
 
 var (
@@ -33,25 +34,23 @@ const (
 
 // Reserve exact JSON revisions for withdrawal of eligibility and terminal
 // revocation. Never grant a standing that cannot be suspended and revoked.
-const maxStandingVersion int64 = 9007199254740991
-
 func validStandingVersion(status Status, version int64) bool {
 	if version < 1 {
 		return false
 	}
 	switch status {
 	case Pending, Approved:
-		return version <= maxStandingVersion-2
+		return version <= jsonwire.MaxExactInteger-2
 	case Suspended:
-		return version <= maxStandingVersion-1
+		return version <= jsonwire.MaxExactInteger-1
 	case Revoked:
-		return version <= maxStandingVersion
+		return version <= jsonwire.MaxExactInteger
 	default:
 		return false
 	}
 }
 func validChangeVersion(status Status, expected int64) bool {
-	return expected >= 1 && expected < maxStandingVersion && validStandingVersion(status, expected+1)
+	return jsonwire.ValidExpectedVersion(expected) && validStandingVersion(status, expected+1)
 }
 
 type Actor struct {
@@ -253,8 +252,6 @@ func (s *Service) readSelf(ctx context.Context, bearer, requiredRole, operation 
 	return standing, nil
 }
 
-var operationID = regexp.MustCompile(`^[A-Za-z0-9._-]{8,128}$`)
-
 // Change requires current Operations authority and a distinct approving actor.
 // The repository owns the immutable decision, replay record and audit.
 func (s *Service) Change(ctx context.Context, bearer string, cmd Change) (Standing, error) {
@@ -267,7 +264,7 @@ func (s *Service) change(ctx context.Context, bearer string, cmd Change, operati
 	}
 	if !reviewActorID(cmd.ActorID) || !validChangeVersion(cmd.Status, cmd.ExpectedVersion) ||
 		(cmd.Status != Approved && cmd.Status != Suspended && cmd.Status != Revoked) ||
-		!operationID.MatchString(cmd.OperationID) ||
+		!publicid.ValidOperation(cmd.OperationID) ||
 		len(strings.TrimSpace(cmd.Reason)) < 1 || len([]rune(cmd.Reason)) > 300 ||
 		cmd.ActingActorID != "" {
 		return Standing{}, ErrInvalidChange

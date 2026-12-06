@@ -10,6 +10,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 	"github.com/lib/pq"
 )
 
@@ -50,8 +52,8 @@ func validTargetReason(reason string) bool {
 
 func validStageTargetChange(change StageTargetChange, actor identityaccess.VerifiedActor) bool {
 	return actor.Role == identityaccess.OperatorRole && identityaccess.ValidActorID(actor.Subject) &&
-		validTargetScope(change.Mode, change.Stage) && operationIDRule.MatchString(change.OperationID) &&
-		change.ExpectedVersion >= 0 && change.ExpectedVersion < maxVersion &&
+		validTargetScope(change.Mode, change.Stage) && publicid.ValidOperation(change.OperationID) &&
+		jsonwire.ValidExpectedCounter(change.ExpectedVersion) &&
 		change.TargetMinutes >= 1 && change.TargetMinutes <= 1440 &&
 		change.WarningMinutes >= 0 && change.WarningMinutes < change.TargetMinutes && validTargetReason(change.Reason)
 }
@@ -62,7 +64,7 @@ func scanStageTarget(row *sql.Row) (StageTarget, error) {
 		return StageTarget{}, err
 	}
 	target.EffectiveAt = target.EffectiveAt.UTC()
-	if !validTargetScope(target.Mode, target.Stage) || target.Version < 1 || target.Version > maxVersion ||
+	if !validTargetScope(target.Mode, target.Stage) || !jsonwire.ValidVersion(target.Version) ||
 		target.TargetMinutes < 1 || target.TargetMinutes > 1440 || target.WarningMinutes < 0 || target.WarningMinutes >= target.TargetMinutes ||
 		!identityaccess.ValidActorID(target.ApprovedBy) || !validTargetReason(target.Reason) || target.EffectiveAt.IsZero() {
 		return StageTarget{}, ErrInvalidProgress

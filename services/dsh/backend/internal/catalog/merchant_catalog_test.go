@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/storeaccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/testfixture"
 	"github.com/lib/pq"
@@ -112,27 +113,27 @@ func TestMerchantCatalogSelectorsAndAuthentication(t *testing.T) {
 }
 
 func TestCatalogDraftNumericBoundaries(t *testing.T) {
-	for _, value := range [][2]int64{{1, 0}, {maxCatalogVersion, maxCatalogStockUnits}} {
+	for _, value := range [][2]int64{{1, 0}, {jsonwire.MaxExactInteger, maxCatalogStockUnits}} {
 		if !validCatalogDraftNumbers(value[0], value[1]) {
 			t.Fatalf("valid catalog numeric boundary rejected: version=%d stock=%d", value[0], value[1])
 		}
 	}
-	for _, value := range [][2]int64{{0, 0}, {maxCatalogVersion + 1, 0}, {1, -1}, {1, maxCatalogStockUnits + 1}} {
+	for _, value := range [][2]int64{{0, 0}, {jsonwire.MaxExactInteger + 1, 0}, {1, -1}, {1, maxCatalogStockUnits + 1}} {
 		if validCatalogDraftNumbers(value[0], value[1]) {
 			t.Fatalf("invalid catalog numeric boundary admitted: version=%d stock=%d", value[0], value[1])
 		}
 	}
-	if !validCatalogExpectedVersion(1) || !validCatalogExpectedVersion(maxCatalogVersion-1) ||
-		validCatalogExpectedVersion(0) || validCatalogExpectedVersion(maxCatalogVersion) {
+	if !jsonwire.ValidExpectedVersion(1) || !jsonwire.ValidExpectedVersion(jsonwire.MaxExactInteger-1) ||
+		jsonwire.ValidExpectedVersion(0) || jsonwire.ValidExpectedVersion(jsonwire.MaxExactInteger) {
 		t.Fatal("catalog expected-version domain does not leave one safe result version")
 	}
 	if !validMerchantInventorySummary(MerchantInventorySummary{
-		TotalOffers: maxCatalogVersion, PublishedOffers: maxCatalogVersion, AvailableOffers: maxCatalogVersion,
+		TotalOffers: jsonwire.MaxExactInteger, PublishedOffers: jsonwire.MaxExactInteger, AvailableOffers: jsonwire.MaxExactInteger,
 	}) {
 		t.Fatal("maximum safe catalog counter summary rejected")
 	}
 	for _, summary := range []MerchantInventorySummary{
-		{TotalOffers: maxCatalogVersion + 1},
+		{TotalOffers: jsonwire.MaxExactInteger + 1},
 		{TotalOffers: 1, PublishedOffers: 2},
 		{TotalOffers: 2, PublishedOffers: 1, AvailableOffers: 2},
 		{TotalOffers: 2, PublishedOffers: 2, AvailableOffers: 1, UnavailableOffers: 0},
@@ -150,7 +151,7 @@ func TestCatalogDraftNumericBoundaries(t *testing.T) {
 	if _, _, err := validateMerchantCatalogDraft(draft); !errors.Is(err, ErrInvalidCatalogChange) {
 		t.Fatalf("stock above PostgreSQL integer range admitted: %v", err)
 	}
-	edit := MerchantCatalogDraftEditChange{OperationID: "domain-edit-001", ExpectedVersion: maxCatalogVersion - 1, Name: "Draft", PriceYER: "1", StockUnits: 0}
+	edit := MerchantCatalogDraftEditChange{OperationID: "domain-edit-001", ExpectedVersion: jsonwire.MaxExactInteger - 1, Name: "Draft", PriceYER: "1", StockUnits: 0}
 	if _, _, err := validateMerchantCatalogEdit(edit); err != nil {
 		t.Fatalf("maximum safe result version rejected: %v", err)
 	}
@@ -1207,24 +1208,24 @@ func TestMerchantCatalogRealPostgresOwnerReadback(t *testing.T) {
 
 	// Exercise the terminal safe JSON revision through the canonical owner edit
 	// and replay paths in the disposable PostgreSQL fixture.
-	if _, err := db.ExecContext(ctx, "UPDATE "+schema+".offers SET draft_version=$1 WHERE id=$2", maxCatalogVersion-1, draftOfferID); err != nil {
+	if _, err := db.ExecContext(ctx, "UPDATE "+schema+".offers SET draft_version=$1 WHERE id=$2", jsonwire.MaxExactInteger-1, draftOfferID); err != nil {
 		t.Fatal(err)
 	}
 	terminalChange := MerchantCatalogDraftEditChange{
-		OperationID: "catalog-max-version-0001", ExpectedVersion: maxCatalogVersion - 1,
+		OperationID: "catalog-max-version-0001", ExpectedVersion: jsonwire.MaxExactInteger - 1,
 		Name: "مسودة نهائية", PriceYER: "3500", StockUnits: maxCatalogStockUnits,
 	}
 	terminal, err := registrar.EditCatalogDraft(ctx, "synthetic", "catalog-a", draftOfferID, terminalChange)
-	if err != nil || terminal.Replay || terminal.Offer.DraftVersion != maxCatalogVersion || terminal.Offer.StockUnits != maxCatalogStockUnits {
+	if err != nil || terminal.Replay || terminal.Offer.DraftVersion != jsonwire.MaxExactInteger || terminal.Offer.StockUnits != maxCatalogStockUnits {
 		t.Fatalf("terminal exact owner edit failed: %+v err=%v", terminal, err)
 	}
 	replayedTerminal, err := registrar.EditCatalogDraft(ctx, "synthetic", "catalog-a", draftOfferID, terminalChange)
-	if err != nil || !replayedTerminal.Replay || replayedTerminal.Offer.DraftVersion != maxCatalogVersion ||
+	if err != nil || !replayedTerminal.Replay || replayedTerminal.Offer.DraftVersion != jsonwire.MaxExactInteger ||
 		replayedTerminal.Offer.StockUnits != maxCatalogStockUnits {
 		t.Fatalf("terminal exact owner replay failed: %+v err=%v", replayedTerminal, err)
 	}
 	if _, err = registrar.EditCatalogDraft(ctx, "synthetic", "catalog-a", draftOfferID, MerchantCatalogDraftEditChange{
-		OperationID: "catalog-overflow-version-1", ExpectedVersion: maxCatalogVersion,
+		OperationID: "catalog-overflow-version-1", ExpectedVersion: jsonwire.MaxExactInteger,
 		Name: "غير مسموح", PriceYER: "3600", StockUnits: 0,
 	}); !errors.Is(err, ErrInvalidCatalogChange) {
 		t.Fatalf("edit without a safe successor admitted: %v", err)
@@ -1236,18 +1237,18 @@ func TestMerchantCatalogRealPostgresOwnerReadback(t *testing.T) {
 	foundTerminal := false
 	for _, offer := range terminalPage.Items {
 		if offer.ID == draftOfferID {
-			foundTerminal = offer.DraftVersion == maxCatalogVersion && offer.StockUnits == maxCatalogStockUnits
+			foundTerminal = offer.DraftVersion == jsonwire.MaxExactInteger && offer.StockUnits == maxCatalogStockUnits
 		}
 	}
 	if !foundTerminal {
 		t.Fatal("private page did not preserve exact terminal revision and PostgreSQL integer stock")
 	}
 	terminalHistory, err := readMerchantCatalogDraftHistory(ctx, db, schema, "merchant-a", "catalog-a", draftOfferID, 1, 0)
-	if err != nil || len(terminalHistory.Entries) != 1 || terminalHistory.Entries[0].Version != maxCatalogVersion ||
-		terminalHistory.NextBeforeVersion != strconv.FormatInt(maxCatalogVersion, 10) {
+	if err != nil || len(terminalHistory.Entries) != 1 || terminalHistory.Entries[0].Version != jsonwire.MaxExactInteger ||
+		terminalHistory.NextBeforeVersion != strconv.FormatInt(jsonwire.MaxExactInteger, 10) {
 		t.Fatalf("terminal exact history readback failed: %+v err=%v", terminalHistory, err)
 	}
-	if _, err = db.ExecContext(ctx, "UPDATE "+schema+".offers SET draft_version=$1 WHERE id=$2", maxCatalogVersion+1, draftOfferID); err == nil {
+	if _, err = db.ExecContext(ctx, "UPDATE "+schema+".offers SET draft_version=$1 WHERE id=$2", jsonwire.MaxExactInteger+1, draftOfferID); err == nil {
 		t.Fatal("fresh DSH baseline admitted an unsafe JSON offer version")
 	} else if !strings.Contains(err.Error(), "check constraint") {
 		t.Fatalf("unsafe offer version was rejected for an unexpected reason: %v", err)
@@ -1256,7 +1257,7 @@ func TestMerchantCatalogRealPostgresOwnerReadback(t *testing.T) {
 		(actor_id,operation_id,request_hash,store_id,offer_id,expected_version,result_version,
 		old_name,old_price_yer,old_stock_units,result_name,result_price_yer,result_stock_units)
 		VALUES ('merchant-a','catalog-invalid-version-1',repeat('a',64),'catalog-a',$1,$2,$3,
-		'مسودة نهائية',3500,2147483647,'غير مسموح',3600,0)`, draftOfferID, maxCatalogVersion, maxCatalogVersion+1); err == nil {
+		'مسودة نهائية',3500,2147483647,'غير مسموح',3600,0)`, draftOfferID, jsonwire.MaxExactInteger, jsonwire.MaxExactInteger+1); err == nil {
 		t.Fatal("fresh DSH baseline admitted an unsafe expected/result version pair")
 	} else if !strings.Contains(err.Error(), "check constraint") {
 		t.Fatalf("unsafe expected/result version was rejected for an unexpected reason: %v", err)

@@ -47,24 +47,19 @@ type MerchantCatalogPage struct {
 }
 
 const (
-	maxCatalogVersion    int64 = 9007199254740991
 	maxCatalogStockUnits int64 = 2147483647
 )
 
 func validCatalogDraftNumbers(version, stockUnits int64) bool {
-	return version >= 1 && version <= maxCatalogVersion && stockUnits >= 0 && stockUnits <= maxCatalogStockUnits
-}
-
-func validCatalogExpectedVersion(version int64) bool {
-	return version >= 1 && version < maxCatalogVersion
+	return jsonwire.ValidVersion(version) && stockUnits >= 0 && stockUnits <= maxCatalogStockUnits
 }
 
 func validMerchantInventorySummary(summary MerchantInventorySummary) bool {
-	return summary.TotalOffers >= 0 && summary.TotalOffers <= maxCatalogVersion &&
-		summary.PublishedOffers >= 0 && summary.PublishedOffers <= maxCatalogVersion &&
-		summary.AvailableOffers >= 0 && summary.AvailableOffers <= maxCatalogVersion &&
-		summary.UnavailableOffers >= 0 && summary.UnavailableOffers <= maxCatalogVersion &&
-		summary.StockoutOffers >= 0 && summary.StockoutOffers <= maxCatalogVersion &&
+	return jsonwire.ValidCounter(summary.TotalOffers) &&
+		jsonwire.ValidCounter(summary.PublishedOffers) &&
+		jsonwire.ValidCounter(summary.AvailableOffers) &&
+		jsonwire.ValidCounter(summary.UnavailableOffers) &&
+		jsonwire.ValidCounter(summary.StockoutOffers) &&
 		summary.PublishedOffers <= summary.TotalOffers &&
 		summary.AvailableOffers <= summary.PublishedOffers &&
 		summary.UnavailableOffers == summary.PublishedOffers-summary.AvailableOffers &&
@@ -134,7 +129,7 @@ func newMerchantCatalogReadHandler(service *Catalog, kind merchantCatalogReadKin
 			limit, before, valid = jsonwire.VersionHistoryParams(r.URL.RawQuery)
 			valid = valid && !r.URL.ForceQuery && r.ContentLength == 0 && len(r.TransferEncoding) == 0 &&
 				publicid.Valid(r.PathValue("storeID")) && publicid.Valid(r.PathValue("offerID")) &&
-				before <= maxCatalogVersion
+				before <= jsonwire.MaxExactInteger
 		} else {
 			limit, cursor, query, status, valid = merchantCatalogPageParameters(r, kind)
 			valid = valid && (kind != merchantInventoryRead || r.URL.RawQuery == "")

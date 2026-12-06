@@ -4,6 +4,8 @@ import (
 	"math"
 	"net/http/httptest"
 	"testing"
+
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
 )
 
 func testEstimateCart(price string, quantity int64, available bool) Snapshot {
@@ -45,7 +47,7 @@ func TestEstimateFailsClosedOnUnavailableAndOverflow(t *testing.T) {
 		{"uncommitted version", Snapshot{Version: 0, Lines: []Line{
 			{PreviewUnitYER: "1", Quantity: 1, PreviewAvailable: true},
 		}}, "CART_VERSION_CONFLICT"},
-		{"unsafe version", Snapshot{Version: maxJSONSafeInteger + 1, Lines: []Line{
+		{"unsafe version", Snapshot{Version: jsonwire.MaxExactInteger + 1, Lines: []Line{
 			{PreviewUnitYER: "1", Quantity: 1, PreviewAvailable: true},
 		}}, "CART_VERSION_CONFLICT"},
 		{"invalid integer", testEstimateCart("9223372036854775808", 1, true), "CART_LINE_UNAVAILABLE"},

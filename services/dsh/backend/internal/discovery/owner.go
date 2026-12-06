@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerschema"
 	"github.com/lib/pq"
 )
@@ -77,14 +78,12 @@ func OpenFromEnvironment() (*sql.DB, error) {
 
 // Public page revisions are exact JSON numbers shared with the SDK.
 // The same closed domain is enforced at the fresh SQL owner.
-const maxPublicRevision int64 = 1<<53 - 1
-
 func (o *Owner) revision(ctx context.Context, tx *sql.Tx) (int64, error) {
 	var revision int64
 	if err := tx.QueryRowContext(ctx, "SELECT revision FROM "+pq.QuoteIdentifier(o.Schema)+".public_revision WHERE singleton").Scan(&revision); err != nil {
 		return 0, err
 	}
-	if revision < 0 || revision > maxPublicRevision {
+	if !jsonwire.ValidCounter(revision) {
 		return 0, errors.New("public revision outside exact JSON domain")
 	}
 	return revision, nil

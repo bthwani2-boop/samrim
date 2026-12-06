@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"regexp"
 	"sort"
 	"time"
 
@@ -59,8 +58,6 @@ type Handler struct {
 // Twenty 64-character offer IDs and a 128-character operation ID can use
 // six JSON bytes per ASCII character, plus escaped keys and numeric fields.
 const cartCommandMaxBytes = 16 * 1024
-
-var operationRule = regexp.MustCompile(`^[A-Za-z0-9._-]{8,128}$`)
 
 func NewHandler(db *sql.DB, schema string, identity Identity) (http.Handler, error) {
 	if db == nil || identity == nil || !ownerschema.Isolated(schema) {
@@ -220,7 +217,7 @@ func (h *Handler) snapshot(ctx context.Context, tx *sql.Tx, actor, store string)
 	}
 	// The owner must not publish an out-of-domain revision, including
 	// historical rows from a baseline that did not enforce the upper bound.
-	if result.Version < 0 || result.Version > maxJSONSafeInteger {
+	if !jsonwire.ValidCounter(result.Version) {
 		return Snapshot{}, errors.New("invalid stored Customer Cart revision")
 	}
 	rows, err := tx.QueryContext(ctx, h.cartLinesSQL(), actor, store)
@@ -272,7 +269,7 @@ func (h *Handler) get(w http.ResponseWriter, r *http.Request) {
 	reply(w, value)
 }
 func validChange(change Change) bool {
-	if !operationRule.MatchString(change.OperationID) || change.ExpectedVersion == nil || *change.ExpectedVersion < 0 || *change.ExpectedVersion >= maxJSONSafeInteger ||
+	if !publicid.ValidOperation(change.OperationID) || change.ExpectedVersion == nil || !jsonwire.ValidExpectedCounter(*change.ExpectedVersion) ||
 		change.Lines == nil || len(change.Lines) > 20 {
 		return false
 	}
@@ -348,7 +345,7 @@ func (h *Handler) change(ctx context.Context, actor, store, token string, change
 	}
 	// The locked stored revision is authoritative. Corruption is an owner
 	// failure, never an optimistic conflict or permission to retry a write.
-	if current < 0 || current > maxJSONSafeInteger {
+	if !jsonwire.ValidCounter(current) {
 		return ChangeResult{}, http.StatusServiceUnavailable
 	}
 	var previousDigest []byte
@@ -360,7 +357,7 @@ func (h *Handler) change(ctx context.Context, actor, store, token string, change
 		return ChangeResult{}, 503
 	}
 	if err == nil {
-		if previousVersion < 1 || previousVersion > maxJSONSafeInteger || previousVersion > current {
+		if !jsonwire.ValidVersion(previousVersion) || previousVersion > current {
 			return ChangeResult{}, http.StatusServiceUnavailable
 		}
 		if !bytes.Equal(previousDigest, digest) || current != previousVersion {
@@ -372,7 +369,7 @@ func (h *Handler) change(ctx context.Context, actor, store, token string, change
 		}
 		return h.completeChange(ctx, actor, token, ChangeResult{Cart: result, Replay: true}, tx.Commit)
 	}
-	if current != *change.ExpectedVersion || current == maxJSONSafeInteger {
+	if current != *change.ExpectedVersion || current == jsonwire.MaxExactInteger {
 		return ChangeResult{}, http.StatusConflict
 	}
 	nextVersion := current + 1

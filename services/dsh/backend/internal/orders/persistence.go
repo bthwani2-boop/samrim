@@ -7,14 +7,15 @@ import (
 	"regexp"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerschema"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 	"github.com/lib/pq"
 )
 
 var (
-	orderIDRule          = regexp.MustCompile(`^order-[a-f0-9]{32}$`)
-	operationIDRule      = regexp.MustCompile(`^[A-Za-z0-9._-]{8,128}$`)
+	orderIDRule = regexp.MustCompile(`^order-[a-f0-9]{32}$`)
+
 	ErrOrderScope        = errors.New("order unavailable in verified scope")
 	ErrOperationConflict = errors.New("order operation payload conflict")
 	ErrInvalidCommand    = errors.New("invalid order command")
@@ -107,7 +108,7 @@ func readPreparationHistory(ctx context.Context, tx *sql.Tx, prefix, orderID str
 			return Progress{}, nil, err
 		}
 		next, err := current.AdvancePreparation(current.Version, event.action, AdjustmentsResolved)
-		if err != nil || next != event.Progress || !identityaccess.ValidActorID(event.actor) || !operationIDRule.MatchString(event.operation) {
+		if err != nil || next != event.Progress || !identityaccess.ValidActorID(event.actor) || !publicid.ValidOperation(event.operation) {
 			return Progress{}, nil, ErrInvalidProgress
 		}
 		current = next
@@ -154,7 +155,7 @@ func readPreparationProgress(ctx context.Context, tx *sql.Tx, schema, orderID, s
 // No serving writes are granted until actual confirmation and admission exist.
 func RecordPreparation(ctx context.Context, tx *sql.Tx, schema, orderID, storeID, operationID string, actor identityaccess.VerifiedActor, expected int64, action PreparationAction, readiness AdjustmentReadiness) (PreparationReceipt, error) {
 	if !validOrderSelector(orderID, storeID, actor) || actor.Role != identityaccess.MerchantRole ||
-		!operationIDRule.MatchString(operationID) || expected < 1 || expected > maxVersion {
+		!publicid.ValidOperation(operationID) || !jsonwire.ValidVersion(expected) {
 		return PreparationReceipt{}, ErrInvalidCommand
 	}
 	if err := admitOrderTransaction(ctx, tx, schema, true); err != nil {

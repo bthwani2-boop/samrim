@@ -35,7 +35,7 @@ type CityPolicyWriter interface {
 
 func validCityPolicyChange(change CityPolicyChange) bool {
 	return publicid.Valid(change.CityID) &&
-		publicid.ValidOperation(change.OperationID) && change.ExpectedVersion >= 0 && change.ExpectedVersion < jsonwire.MaxVersion &&
+		publicid.ValidOperation(change.OperationID) && jsonwire.ValidExpectedCounter(change.ExpectedVersion) &&
 		change.MaxPauseSeconds >= 0 && change.MaxPauseSeconds <= 31536000 &&
 		change.MaxPreparationMinutes >= 0 && change.MaxPreparationMinutes <= 1440 &&
 		utf8.ValidString(change.Reason) && utf8.RuneCountInString(strings.TrimSpace(change.Reason)) >= 1 &&
