@@ -7,7 +7,7 @@ import {
 } from "@bthwani/dsh";
 import type { BrowserIdentitySession } from "@bthwani/identity";
 import { Alert, Button, Card, Checkbox, Input, Space, Typography } from "antd";
-import { useEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { fulfillmentPolicyRecovery, readFulfillmentPolicy, reconcileFulfillmentPolicy } from "./fulfillment-policy-command";
 
 const options: ReadonlyArray<{ value: CityFulfillmentMode; label: string }> = [
@@ -36,7 +36,7 @@ export default function FulfillmentPolicyEditor({ session, city, relation, disab
   const active = useRef<AbortController | null>(null);
   const scope = JSON.stringify([actorId, city, relation]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     setRecoveryReady(false);
     setPolicy(null);
     setPending(null);

@@ -183,7 +183,7 @@ export default function StoreRegistrationPolicyEditor({ session, directory = { c
     const controller = start("save");
     if (!controller) return;
     try {
-      const change: OperatorStoreRegistrationChange = pending ?? {
+      const proposed: OperatorStoreRegistrationChange = pending ?? {
         operationId: crypto.randomUUID(),
         expectedVersion: policy?.version ?? 0,
         enabled,
@@ -191,21 +191,21 @@ export default function StoreRegistrationPolicyEditor({ session, directory = { c
         termsText,
         reason,
       };
-      const recovery = { cityId: city, relation, change };
+      let recovery: ReturnType<ReturnType<typeof registrationPolicyRecovery>["retain"]>;
       try {
-        registrationPolicyRecovery(actorId).retain(window.sessionStorage, recovery);
+        recovery = registrationPolicyRecovery(actorId).retain(window.sessionStorage, { cityId: city, relation, change: proposed });
       } catch {
         setRecoveryReady(false);
         setError("تعذر حفظ معرّف العملية بأمان. لم يُرسل التعديل.");
         return;
       }
-      setPending(change);
+      setPending(recovery.change);
       setMessage("");
       setError("");
       setOverview(null);
       setHistory(null);
       setHistoryError("");
-      const result = await reconcileRegistrationPolicy(city, relation, session, change, controller.signal);
+      const result = await reconcileRegistrationPolicy(recovery.cityId, recovery.relation, session, recovery.change, controller.signal);
       if (!current(controller)) return;
       if (result.status === "confirmed" || (!recovering && result.status !== "unknown")) {
         try {

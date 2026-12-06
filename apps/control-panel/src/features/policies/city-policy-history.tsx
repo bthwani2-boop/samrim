@@ -4,7 +4,7 @@
 import type { CityStoreOperationalPolicy, CityStoreOperationalPolicyHistoryPage } from "@bthwani/dsh";
 import type { BrowserIdentitySession } from "@bthwani/identity";
 import { Alert, Button, Card, Space, Typography } from "antd";
-import { useEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { readCityPolicyHistory } from "./city-policy-command";
 
 export default function CityPolicyHistory({ session, city, current, onDraft }: Readonly<{
@@ -17,7 +17,7 @@ export default function CityPolicyHistory({ session, city, current, onDraft }: R
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
   const active = useRef<AbortController | null>(null);
-  useEffect(() => () => { active.current?.abort(); active.current = null; }, []);
+  useLayoutEffect(() => () => { active.current?.abort(); active.current = null; }, []);
 
   async function read(target: readonly string[] = []) {
     if (active.current) return;

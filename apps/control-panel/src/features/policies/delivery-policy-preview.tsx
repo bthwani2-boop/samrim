@@ -4,10 +4,10 @@
 import { type CityDeliveryPolicy, type CityDeliveryPolicyChange, type CityDeliveryPolicyPreview, type CityDeliveryPolicyState, createBrowserOperatorPolicies, isCityDeliveryPolicyChange, isCityDeliveryPolicyPreviewInput } from "@bthwani/dsh";
 import type { BrowserIdentitySession } from "@bthwani/identity";
 import { Alert, Button, Input, InputNumber, Space, Typography } from "antd";
-import { useEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { operatorOwnerOrigins } from "../session/operator-topology.ts";
 import { deliveryPolicyRecovery } from "./delivery-policy-command.ts";
-import { confirmsPolicyReadback, policyRefusal } from "./policy-reconciliation.ts";
+import { confirmsPolicyReadback, policyLifetime, policyRefusal } from "./policy-reconciliation.ts";
 
 type Band = { draftId: string; upToMeters: number | null; ratePerKmMinor: number | null };
 
@@ -27,12 +27,12 @@ export default function DeliveryPolicyPreview({ policy, session, disabled, onDen
   const [pending, setPending] = useState<CityDeliveryPolicyChange | null>(null);
   const active = useRef<AbortController | null>(null);
   const [recoveryReady,setRecoveryReady] = useState(false);
-  useEffect(() => {
+  useLayoutEffect(() => {
     setRecoveryReady(false);
     try {
       const restored = deliveryPolicyRecovery(policy.cityId, actorId).read(window.sessionStorage);
       setPending(restored);
-      if (restored) onLockChange(true);
+      onLockChange(restored !== null);
       setRecoveryReady(true);
     } catch {
       setError("تعذر استرداد عملية الحفظ في جلسة المتصفح. لن تُرسل عملية جديدة قبل التحقق.");
@@ -43,11 +43,13 @@ export default function DeliveryPolicyPreview({ policy, session, disabled, onDen
     setPending(null);
     onLockChange(false);
   }
-  useEffect(() => () => { active.current?.abort(); active.current = null; }, []);
+  useLayoutEffect(() => () => { active.current?.abort(); active.current = null; }, []);
   const blocked = disabled || busy || stale || !recoveryReady || pending !== null;
   const distanceBands = bands.map(({upToMeters,ratePerKmMinor})=>({upToMeters,ratePerKmMinor}));
   const input = { expectedVersion: policy.version, radiusMetres: radius, distanceMetres: distance, distanceBands };
   const valid = isCityDeliveryPolicyPreviewInput(input);
+  const draft = { operationId: "draft-policy", expectedVersion: policy.version, radiusMetres: radius, distanceBands, reason };
+  const readyToSave = result !== null && isCityDeliveryPolicyChange(draft);
 
   function clear() {
     active.current?.abort(); active.current = null; setResult(null); setError(""); setBusy(false);
@@ -60,14 +62,16 @@ export default function DeliveryPolicyPreview({ policy, session, disabled, onDen
     if (!valid || blocked || active.current) return;
     const controller = new AbortController();
     active.current = controller;
+    const signal = policyLifetime(controller.signal);
     setBusy(true); setResult(null); setError("");
     try {
-      const { value } = await createBrowserOperatorPolicies(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, session).previewDelivery(policy.cityId, input, controller.signal);
+      const { value } = await createBrowserOperatorPolicies(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, session).previewDelivery(policy.cityId, input, signal);
       if (controller.signal.aborted || active.current !== controller) return;
+      signal.throwIfAborted();
       setResult(value);
     } catch (error) {
       if (controller.signal.aborted || active.current !== controller) return;
-      const refusal = policyRefusal(error, controller.signal);
+      const refusal = policyRefusal(error, signal);
       if (refusal === "denied") { onDenied(); return; }
       if (refusal === "conflict") { setStale(true); setError("تغير إصدار السياسة. أعد قراءة السياسة الحالية."); return; }
       setError("تعذرت معاينة التعرفة من DSH.");
@@ -77,9 +81,8 @@ export default function DeliveryPolicyPreview({ policy, session, disabled, onDen
   }
   async function save() {
     if (disabled || busy || active.current || stale || !recoveryReady) return;
-    const proposed = pending ?? { operationId: crypto.randomUUID(), expectedVersion: policy.version,
-      radiusMetres: radius, distanceBands, reason };
-    if (!isCityDeliveryPolicyChange(proposed) || (!pending && !result)) return;
+    const proposed = pending ?? { ...draft, operationId: crypto.randomUUID() };
+    if (!isCityDeliveryPolicyChange(proposed) || (!pending && !readyToSave)) return;
     let candidate: CityDeliveryPolicyChange;
     try {
       candidate = deliveryPolicyRecovery(policy.cityId, actorId).retain(window.sessionStorage, proposed);
@@ -89,20 +92,21 @@ export default function DeliveryPolicyPreview({ policy, session, disabled, onDen
     }
     const controller = new AbortController();
     active.current = controller;
+    const signal = policyLifetime(controller.signal);
     setPending(candidate); onLockChange(true); setBusy(true); setError("");
     let receiptAdmitted = false;
     try {
       const owner = createBrowserOperatorPolicies(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, session);
-      const { value: saved } = await owner.replaceDelivery(policy.cityId, candidate, controller.signal);
+      const { value: saved } = await owner.replaceDelivery(policy.cityId, candidate, signal);
       receiptAdmitted = true;
       if (controller.signal.aborted || active.current !== controller) return;
-      const { value: current } = await owner.delivery(policy.cityId, controller.signal);
+      const { value: current } = await owner.delivery(policy.cityId, signal);
       if (controller.signal.aborted || active.current !== controller) return;
-      if (current.radiusMetres === undefined || !confirmsPolicyReadback(saved.policy, current, controller.signal)) throw new Error("unknown");
+      if (current.radiusMetres === undefined || !confirmsPolicyReadback(saved.policy, current, signal)) throw new Error("unknown");
       clearPending(candidate); onCommitted(current);
     } catch (error) {
       if (controller.signal.aborted || active.current !== controller) return;
-      const refusal = policyRefusal(error, controller.signal);
+      const refusal = policyRefusal(error, signal);
       if (!receiptAdmitted && !pending && refusal !== "unknown") {
         try { clearPending(candidate); } catch {
           setError("تعذر مسح العملية المرفوضة من جلسة المتصفح. أعد التحقق قبل المحاولة.");
@@ -154,7 +158,7 @@ export default function DeliveryPolicyPreview({ policy, session, disabled, onDen
       {result && <Alert type="info" role="status" title={"تقدير الرسوم: " + new Intl.NumberFormat("ar-YE").format(BigInt(result.feeYer)) + " ريال يمني"}
         description="معاينة فقط — لا تحفظ السياسة ولا تسمح بالدفع أو تحصيل الأموال." />}
       <label htmlFor="delivery-policy-reason">سبب تغيير السياسة<Input id="delivery-policy-reason" aria-label="سبب تغيير سياسة التوصيل" maxLength={300} value={reason} disabled={blocked} onChange={event => setReason(event.target.value)} /></label>
-      <Button disabled={blocked || !result || !reason.trim()} loading={busy} onClick={() => void save()}>حفظ سياسة التوصيل لدى DSH</Button>
+      <Button disabled={blocked || !readyToSave} loading={busy} onClick={() => void save()}>حفظ سياسة التوصيل لدى DSH</Button>
       <Typography.Paragraph type="secondary">الحفظ في بيئة التطوير فقط؛ لا يفعّل الدفع أو الإسناد ولا يعدّل الطلبات السابقة.</Typography.Paragraph>
     </Space>
   </section>;

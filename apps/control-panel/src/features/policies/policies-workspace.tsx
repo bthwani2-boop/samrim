@@ -1,11 +1,11 @@
 "use client";
 
 
-import { type CityDeliveryPolicyState, type CityStoreOperationalPolicy, type CityStoreOperationalPolicyChange, createBrowserOperatorPolicies, isPublicId } from "@bthwani/dsh";
+import { type CityDeliveryPolicyState, type CityStoreOperationalPolicy, type CityStoreOperationalPolicyChange, createBrowserOperatorPolicies, isPublicId, prepareCityStoreOperationalPolicyChange } from "@bthwani/dsh";
 import type { BrowserIdentitySession } from "@bthwani/identity";
 import { Alert, Button, Card, Checkbox, Form, Input, InputNumber, Select, Space } from "antd";
 import Link from "next/link";
-import { useEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { operatorOwnerOrigins } from "../session/operator-topology.ts";
 import { cityPolicyRecovery, type PendingCityPolicy, reconcileCityPolicy } from "./city-policy-command";
 import CityPolicyHistory from "./city-policy-history";
@@ -32,7 +32,6 @@ export default function PoliciesWorkspace({ session, directory }: Readonly<{
   const [provision, setProvision] = useState(false);
   const [unconfigured, setUnconfigured] = useState(false);
   const [pending, setPending] = useState<CityStoreOperationalPolicyChange | null>(null);
-  const [uncertain, setUncertain] = useState(false);
   const [requiresRead, setRequiresRead] = useState(false);
   const [busy, setBusy] = useState(false);
   const [deliveryLocked, setDeliveryLocked] = useState(false);
@@ -42,13 +41,12 @@ export default function PoliciesWorkspace({ session, directory }: Readonly<{
   const [recoveryReady, setRecoveryReady] = useState(false);
   const active = useRef<AbortController | null>(null);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     try {
       const restored = cityPolicyRecovery(actorId).read(window.sessionStorage);
       if (restored) {
         setCity(restored.cityId);
         setPending(restored.change);
-        setUncertain(true);
         setMaxPause(restored.change.maxPauseSeconds);
         setMaxPreparation(restored.change.maxPreparationMinutes);
         setReason(restored.change.reason);
@@ -63,12 +61,17 @@ export default function PoliciesWorkspace({ session, directory }: Readonly<{
   }, [actorId]);
 
   const validCity = isPublicId(city);
-  const readyForChange = recoveryReady && !requiresRead && validCity && (policy !== null || (unconfigured && provision)) &&
-    maxPause !== null && Number.isSafeInteger(maxPause) && maxPause >= 0 && maxPause <= 31536000 &&
-    maxPreparation !== null && Number.isSafeInteger(maxPreparation) &&
-    maxPreparation >= 0 && maxPreparation <= 1440 &&
-    reason.trim().length >= 1 && [...reason].length <= 300;
-  const draftLocked = !recoveryReady || busy || uncertain || !!pending || deliveryLocked;
+  let draft: Readonly<CityStoreOperationalPolicyChange> | null = null;
+  if (recoveryReady && !requiresRead && validCity && (policy !== null || (unconfigured && provision))) {
+    try {
+      draft = prepareCityStoreOperationalPolicyChange({
+        operationId: "draft-policy", expectedVersion: policy?.version ?? 0,
+        maxPauseSeconds: maxPause, maxPreparationMinutes: maxPreparation, reason,
+      });
+    } catch { /* Only the owner contract admits a candidate. */ }
+  }
+  const readyForChange = draft !== null && pending === null;
+  const draftLocked = !recoveryReady || busy || pending !== null || deliveryLocked;
 
   function resetCommand() {
     setMessage("");
@@ -170,19 +173,14 @@ export default function PoliciesWorkspace({ session, directory }: Readonly<{
     let change = pending;
     const recovering = change !== null;
     if (!change) {
-      if (!readyForChange || maxPause === null || maxPreparation === null) return;
-      change = {
-        operationId: crypto.randomUUID(),
-        expectedVersion: policy?.version ?? 0,
-        maxPauseSeconds: maxPause,
-        maxPreparationMinutes: maxPreparation,
-        reason,
-      };
+      if (!draft || !readyForChange) return;
+      change = { ...draft, operationId: crypto.randomUUID() };
     }
     let attempt: PendingCityPolicy;
     try {
       attempt = cityPolicyRecovery(actorId).retain(window.sessionStorage, { cityId: city, change });
     } catch {
+      setRecoveryReady(false);
       setErrorMessage("تعذر حفظ أمر السياسة الأصلي أو التحقق منه؛ لم يُرسل الطلب.");
       return;
     }
@@ -190,7 +188,6 @@ export default function PoliciesWorkspace({ session, directory }: Readonly<{
     active.current = controller;
     const isCurrent = () => active.current === controller && !controller.signal.aborted;
     setPending(attempt.change);
-    setUncertain(true);
     setBusy(true);
     resetCommand();
     try {
@@ -204,7 +201,6 @@ export default function PoliciesWorkspace({ session, directory }: Readonly<{
         setMaxPreparation(result.current.maxPreparationMinutes);
         setReason("");
         setPending(null);
-        setUncertain(false);
         setProvision(false);
         setRequiresRead(false);
         setMessage(result.superseded
@@ -229,7 +225,6 @@ export default function PoliciesWorkspace({ session, directory }: Readonly<{
       }
       cityPolicyRecovery(actorId).clear(window.sessionStorage, attempt);
       setPending(null);
-      setUncertain(false);
       if (result.status === "conflict") {
         setPolicy(null);
         setUnconfigured(false);
@@ -345,9 +340,9 @@ export default function PoliciesWorkspace({ session, directory }: Readonly<{
                 <Space wrap>
                   <Button type="primary" htmlType="submit" loading={busy}
                     disabled={!recoveryReady || busy || deliveryLocked || (!pending && !readyForChange)}>
-                    {uncertain ? "إعادة إرسال نفس العملية للتحقق" : "اعتماد سياسة المدينة"}
+                    {pending ? "إعادة إرسال نفس العملية للتحقق" : "اعتماد سياسة المدينة"}
                   </Button>
-                  {uncertain && <Button disabled={!recoveryReady || busy} onClick={() => void readCurrent()}>
+                  {pending && <Button disabled={!recoveryReady || busy} onClick={() => void readCurrent()}>
                     قراءة الحالة الحالية
                   </Button>}
                 </Space>
@@ -355,7 +350,7 @@ export default function PoliciesWorkspace({ session, directory }: Readonly<{
               {pending && <details className={styles.advanced}>
                 <summary>مرجع العملية قيد التحقق</summary>
                 <p className={styles.reference}><code>{pending.operationId}</code></p>
-                {uncertain && <p>لا تغير الأمر إلى أن تتضح النتيجة.</p>}
+                {pending && <p>لا تغير الأمر إلى أن تتضح النتيجة.</p>}
               </details>}
             </Card>
             {delivery && <Card size="small" title="نطاق التوصيل والتعرفة">
@@ -367,8 +362,8 @@ export default function PoliciesWorkspace({ session, directory }: Readonly<{
                   </dl>
                   <p className={styles.muted}>آخر تحديث: <time dateTime={delivery.updatedAt}>{delivery.updatedAt}</time></p>
                 </>}
-                <DeliveryPolicyPreview key={JSON.stringify([actorId, city, delivery.version])}
-                  policy={delivery} session={session} disabled={busy || uncertain || !!pending}
+                <DeliveryPolicyPreview key={JSON.stringify([actorId, session.familyId, city, delivery.version])}
+                  policy={delivery} session={session} disabled={busy || pending !== null}
                   onLockChange={setDeliveryLocked} onCommitted={current => { setDelivery(current); setMessage("تم حفظ سياسة التوصيل والتحقق من الإصدار الحالي."); }}
                   onDenied={() => { setDelivery(null); setAdmission(null); setPolicy(null); setUnconfigured(false); setProvision(false); setRequiresRead(true); }} />
               </>}
@@ -380,12 +375,12 @@ export default function PoliciesWorkspace({ session, directory }: Readonly<{
                 <p className={styles.muted}>تُضبط لكل علاقة متجر. لا تمنح تفويضًا أو تفعّل الدفع.</p>
                 <div className={styles.editorColumn}>
                   {(["MARKETPLACE", "DIRECT"] as const).map(relation =>
-                    <FulfillmentPolicyEditor key={JSON.stringify([actorId, city, relation])}
+                    <FulfillmentPolicyEditor key={JSON.stringify([actorId, session.familyId, city, relation])}
                       session={session} city={city} relation={relation} disabled={draftLocked} />)}
                 </div>
               </> : <p className={styles.muted}>حدد مدينة لعرض خياراتها.</p>}
             </section>
-            {recoveryReady && validCity && !draftLocked && <CityPolicyHistory key={JSON.stringify([actorId, city, policy?.version ?? 0])}
+            {recoveryReady && validCity && !draftLocked && <CityPolicyHistory key={JSON.stringify([actorId, session.familyId, city, policy?.version ?? 0])}
               session={session} city={city} current={requiresRead ? null : policy}
               onDraft={policy && !pending && !requiresRead ? draftHistoricalLimits : undefined} />}
           </section>

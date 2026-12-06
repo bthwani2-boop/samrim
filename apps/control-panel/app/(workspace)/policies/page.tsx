@@ -12,7 +12,7 @@ async function load(_input: null, browserAccess: BrowserOperatorWorkspaceAccess,
     return <WorkspaceUnavailable title="السياسات" description="يتطلب تحرير السياسات صلاحية سارية." reason="access-unverified" />;
   }
   const directory = await loadPolicyCities(signal);
-  return <PoliciesWorkspace key={access.actorId} session={browserAccess.session} directory={directory} />;
+  return <PoliciesWorkspace key={JSON.stringify([access.actorId, access.familyId])} session={browserAccess.session} directory={directory} />;
 }
 
 export default function Page() { return <OperatorOwnerView input={null} load={load} />; }

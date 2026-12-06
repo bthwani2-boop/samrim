@@ -114,6 +114,11 @@ test("Operator policy controls read and reconcile versioned DSH owner commands w
     await selectCity();
     const baselineWrites=writes().length;
     assert.equal(await submit().isDisabled(),true,"reason required");
+    await reason().fill("\u0085");
+    assert.equal(await submit().isDisabled(),true,"owner rejects whitespace-only policy reason");
+    await reason().fill("\uFEFF");
+    assert.equal(await submit().isDisabled(),false,"owner whitespace semantics must not be replaced by ECMAScript trim");
+    await reason().fill("");
     assert.equal(writes().length,baselineWrites);
     await limits().first().fill("900");
     await limits().nth(1).fill("25");
@@ -166,6 +171,8 @@ test("Operator policy controls read and reconcile versioned DSH owner commands w
     await eventually(()=>calls().filter(e=>e.operation==="previewCityDeliveryPolicy").length===1,"delivery preview not dispatched");
     await deliveryArea.locator('[role="status"]').waitFor();
     assert.equal(delivery.version,4);
+    await page.locator("#delivery-policy-reason").fill("\u0085");
+    assert.equal(await deliveryArea.getByRole("button",{name:/DSH/}).last().isDisabled(),true,"owner rejects whitespace-only delivery reason");
     await page.locator("#delivery-policy-reason").fill("Synthetic delivery review");
     lose=true;
     await deliveryArea.getByRole("button",{name:/DSH/}).last().click();
