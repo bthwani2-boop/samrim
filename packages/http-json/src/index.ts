@@ -141,6 +141,11 @@ function admitFrame(headers: Headers, options: BodyOptions): Frame {
 type NumberProfile = "integer" | "decimal" | "finite";
 type NumberPolicy = NumberProfile | ((member: string | undefined, parent: string | undefined) => NumberProfile);
 
+function admitNumberProfile(value: unknown): NumberProfile {
+  if (value === "integer" || value === "decimal" || value === "finite") return value;
+  throw new Error("Invalid JSON number policy");
+}
+
 /** Preserve integral wire meaning before binary64 rounding can disguise a
  * fraction or underflow as a valid revision, count or quantity. Non-integral
  * finite values remain binary64 decimals; the domain owner checks their range. */
@@ -164,6 +169,12 @@ function admitsWireNumber(lexeme: string, numbers: NumberProfile): boolean {
 
 /** Admit the original JSON text after its transport has bounded and decoded it. */
 export function parseJSONDocument(text: string, numbers: NumberPolicy = "decimal"): unknown {
+  // The wire profile is narrower than ECMAScript JSON.parse, which coerces
+  // arbitrary input to a string. Admit original text and the closed numeric
+  // policy before native parsing; a resolver must return a valid profile
+  // for every numeric token. Never inspect a different coerced document.
+  if (typeof text !== "string") throw new Error("Invalid JSON text");
+  const policy = typeof numbers === "function" ? numbers : admitNumberProfile(numbers);
   // Native JSON alone owns grammar. Inspect its already validated text in a
   // forward-only pass: no backtracking expression, recursive grammar parser
   // or reserialization that could lose original names and number spellings.
@@ -204,7 +215,7 @@ export function parseJSONDocument(text: string, numbers: NumberPolicy = "decimal
     // remaining numeric characters cannot occur in a neighbouring JSON token.
     if (character === "-" || "0123456789".includes(character)) {
       while (index < text.length && "0123456789.eE+-".includes(text.charAt(index))) index++;
-      const profile = typeof numbers === "function" ? numbers(frame?.member, frame?.parent) : numbers;
+      const profile = typeof policy === "function" ? admitNumberProfile(policy(frame?.member, frame?.parent)) : policy;
       if (!admitsWireNumber(text.slice(start, index), profile)) throw new Error("Invalid JSON wire number");
     }
   }

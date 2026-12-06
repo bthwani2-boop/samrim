@@ -513,6 +513,33 @@ test("the JSON deadline includes metadata admission and reader acquisition", asy
   }
 });
 
+test("JSON admission rejects every nonprimitive text before coercion or wire inspection", () => {
+  let conversions = 0;
+  const ambiguous = '{"id":1,"id":2}';
+  const object = { toString() { conversions++; return ambiguous; } };
+  const custom = { [Symbol.toPrimitive]() { conversions++; return ambiguous; } };
+  for (const input of [undefined, null, true, false, 1, 1n, Symbol(), [], {}, new String(ambiguous), object, custom]) {
+    assert.throws(() => parseJSONDocument(input, "integer"), /Invalid JSON text/);
+  }
+  assert.equal(conversions, 0);
+  assert.throws(() => parseJSONDocument(ambiguous, "integer"), /Ambiguous JSON member/);
+  assert.deepEqual(parseJSONDocument('{"id":1}', "integer"), { id: 1 });
+});
+
+test("JSON admission rejects unknown numeric policies and resolver results without widening the wire domain", () => {
+  for (const policy of [null, false, "", "unknown", {}, new String("integer")]) {
+    for (const text of ["1", '"text"', "{}"]) {
+      assert.throws(() => parseJSONDocument(text, policy), /Invalid JSON number policy/);
+    }
+  }
+  for (const result of [undefined, null, false, "unknown", new String("finite"), {}]) {
+    assert.throws(() => parseJSONDocument('{"version":1}', () => result), /Invalid JSON number policy/);
+  }
+  assert.deepEqual(parseJSONDocument("1"), 1);
+  assert.deepEqual(parseJSONDocument("1.5", "decimal"), 1.5);
+  assert.deepEqual(parseJSONDocument("9007199254740992", () => "finite"), 9007199254740992);
+});
+
 test("integer-only wire profile preserves exact integers and rejects all fractional tokens", () => {
   assert.deepEqual(parseJSONDocument('{"values":[2.0,20e-1,0.02E+2,-2,0]}', "integer"), { values: [2,2,2,-2,0] });
   for (const raw of ['1.25','{"nested":[0.5]}','2.00000000000000001','1e-400','9007199254740992']) {
