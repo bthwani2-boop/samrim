@@ -220,6 +220,13 @@ func TestEmptyRepresentation(t *testing.T) {
 		{"empty", func(*http.Request) {}, true},
 		{"nil", func(r *http.Request) { r.Body = nil }, true},
 		{"query", func(r *http.Request) { r.URL.RawQuery = "after=a" }, true},
+		{"leading empty query field", func(r *http.Request) { r.URL.RawQuery = "&after=a" }, false},
+		{"trailing empty query field", func(r *http.Request) { r.URL.RawQuery = "after=a&" }, false},
+		{"internal empty query field", func(r *http.Request) { r.URL.RawQuery = "after=a&&limit=2" }, false},
+		{"only empty query fields", func(r *http.Request) { r.URL.RawQuery = "&&" }, false},
+		{"two selectors", func(r *http.Request) { r.URL.RawQuery = "after=a&limit=2" }, true},
+		{"encoded ampersand", func(r *http.Request) { r.URL.RawQuery = "q=%D8%B9%26a" }, true},
+		{"explicit empty value", func(r *http.Request) { r.URL.RawQuery = "q=" }, true},
 		{"force query", func(r *http.Request) { r.URL.ForceQuery = true }, false},
 		{"unknown length", func(r *http.Request) { r.ContentLength = -1 }, false},
 		{"length", func(r *http.Request) { r.ContentLength = 1 }, false},
@@ -258,11 +265,22 @@ func TestEmptyRepresentation(t *testing.T) {
 			}
 			defer server.Close()
 			for _, tc := range []struct {
+				query string
 				media string
 				body  string
 				want  int
-			}{{"", "", 204}, {"application/json", "", 400}, {"", "x", 400}} {
-				req, err := http.NewRequest("GET", server.URL+"/read?after=a", strings.NewReader(tc.body))
+			}{
+				{"after=a", "", "", 204},
+				{"after=a", "application/json", "", 400},
+				{"after=a", "", "x", 400},
+				{"&after=a", "", "", 400},
+				{"after=a&", "", "", 400},
+				{"after=a&&limit=2", "", "", 400},
+				{"&&", "", "", 400},
+				{"q=%D8%B9%26a&limit=2", "", "", 204},
+				{"q=", "", "", 204},
+			} {
+				req, err := http.NewRequest("GET", server.URL+"/read?"+tc.query, strings.NewReader(tc.body))
 				if err != nil {
 					t.Fatal(err)
 				}

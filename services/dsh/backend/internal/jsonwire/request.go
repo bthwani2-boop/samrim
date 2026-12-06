@@ -29,10 +29,19 @@ func MediaType(values []string) bool {
 		(value == "utf-8" || value == `"utf-8"`)
 }
 
+// validQuerySegments admits the raw query field framing, not endpoint-specific
+// selectors. net/url intentionally ignores empty segments; the DSH owner
+// rejects those representations instead of silently normalizing them.
+// Percent-encoded delimiters and explicitly empty values retain their meaning.
+func validQuerySegments(raw string) bool {
+	return raw == "" || (!strings.HasPrefix(raw, "&") && !strings.HasSuffix(raw, "&") && !strings.Contains(raw, "&&"))
+}
+
 // The native HTTP server decodes framing. Admit only the complete declared
 // representation, never authority or representation metadata in trailers.
 func admitsRepresentation(r *http.Request) bool {
 	return r.Context().Err() == nil && r.URL != nil && !r.URL.ForceQuery && r.URL.Fragment == "" &&
+		validQuerySegments(r.URL.RawQuery) &&
 		len(r.Header.Values("Content-Encoding")) == 0 && len(r.Header.Values("Trailer")) == 0 && len(r.Trailer) == 0
 }
 

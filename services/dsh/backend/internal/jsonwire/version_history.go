@@ -16,8 +16,7 @@ func VersionHistoryParams(raw string) (limit int, before int64, ok bool) {
 	if raw == "" {
 		return 20, 0, true
 	}
-	first, rest, separated := strings.Cut(raw, "&")
-	if first == "" || (separated && (rest == "" || strings.Contains(rest, "&"))) {
+	if !validQuerySegments(raw) || strings.Count(raw, "&") > 1 {
 		return 0, 0, false
 	}
 	values, err := url.ParseQuery(raw)

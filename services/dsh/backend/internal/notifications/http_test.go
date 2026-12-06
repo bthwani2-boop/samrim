@@ -242,3 +242,33 @@ func TestBrowserInboxGrantsBoundToRouteAndRechecked(t *testing.T) {
 		}
 	}
 }
+
+func TestInboxRejectsEmptyQueryFieldsBeforeAuthority(t *testing.T) {
+	a := identityaccess.VerifiedActor{Subject: "recipient-a", Role: identityaccess.CustomerRole}
+	for _, tc := range []struct {
+		query string
+		want  int
+	}{
+		{"&", 400},
+		{"&after=captain-standing-2", 400},
+		{"after=captain-standing-2&", 400},
+		{"after=captain-standing-2&&includeOrderReadiness=1", 400},
+		{"after=captain-standing-2&includeOrderReadiness=1", 200},
+	} {
+		t.Run(tc.query, func(t *testing.T) {
+			identity := &testIdentity{actors: []identityaccess.VerifiedActor{a, a}}
+			store := &testStore{}
+			r := httptest.NewRequest(http.MethodGet, InboxPath+"?"+tc.query, nil)
+			r.Header.Set("Authorization", "Bearer "+testfixture.Bearer("valid"))
+			w := httptest.NewRecorder()
+			NewHandler(identity, store).ServeHTTP(w, r)
+			wantIdentity, wantStore := 0, 0
+			if tc.want == 200 {
+				wantIdentity, wantStore = 2, 1
+			}
+			if w.Code != tc.want || identity.calls != wantIdentity || store.calls != wantStore {
+				t.Errorf("status=%d identity=%d store=%d", w.Code, identity.calls, store.calls)
+			}
+		})
+	}
+}

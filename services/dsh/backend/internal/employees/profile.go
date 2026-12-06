@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
@@ -204,7 +203,7 @@ func profileHistorySelectors(r *http.Request) (string, int64, bool) {
 		return id, 0, true
 	}
 	q, err := url.ParseQuery(r.URL.RawQuery)
-	if err != nil || len(q) != 1 || len(q["beforeVersion"]) != 1 || strings.Contains(r.URL.RawQuery, "&") {
+	if err != nil || len(q) != 1 || len(q["beforeVersion"]) != 1 {
 		return "", 0, false
 	}
 	raw := q.Get("beforeVersion")

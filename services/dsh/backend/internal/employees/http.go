@@ -192,7 +192,7 @@ func listSelectors(r *http.Request) (cursor, endState string, valid bool) {
 		return "", "", false
 	}
 	q, err := url.ParseQuery(r.URL.RawQuery)
-	if err != nil || (r.URL.RawQuery != "" && strings.Count(r.URL.RawQuery, "&")+1 != len(q)) {
+	if err != nil {
 		return "", "", false
 	}
 	for key, values := range q {
