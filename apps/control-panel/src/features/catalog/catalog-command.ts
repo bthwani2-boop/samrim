@@ -5,12 +5,31 @@ import { useEffect, useRef, useState } from "react";
 import { createPendingCommandRecovery } from "../command-recovery/pending-command.ts";
 import { operatorOwnerOrigins } from "../session/operator-topology.ts";
 
+type CatalogResource = "category" | "vertical";
 type Attempt<C> = Readonly<{ id: string; change: Readonly<C> }>;
-type Outcome<R> = { status: "confirmed"; receipt: R } | { status: "rejected" | "denied" | "conflict" | "unknown" };
+type Refusal = "rejected" | "denied" | "conflict" | "unknown";
+type Outcome<R> = { status: "confirmed"; receipt: R } | { status: Refusal };
 
-function catalogCommands<C, R>(actor: string, key: string, prepare: (id: string, input: unknown) => C | undefined,
-  execute: (id: string, change: C, signal: AbortSignal) => Promise<{ value: R }>,
-  conflictCode: string, missingCode?: string) {
+/** Translate only the admitted refusal of this resource into a UI outcome.
+ * DSH owns the operation identity and its durable receipt. A reused identity
+ * means the retained request cannot be reconciled with that receipt; it is
+ * not a stale resource version and must never release the original command.
+ * Identity failures can establish denial, not a DSH resource outcome. */
+function catalogRefusal(resource: CatalogResource, error: unknown): Refusal {
+  if (!(error instanceof DshPublicError || error instanceof IdentityClientError)) return "unknown";
+  const { status, code } = error;
+  if ((status === 401 && ["UNAUTHENTICATED", "UNAUTHORIZED"].includes(code)) ||
+    (status === 403 && ["FORBIDDEN", "STORE_OPERATION_FORBIDDEN"].includes(code))) return "denied";
+  if (!(error instanceof DshPublicError)) return "unknown";
+  if (status === 400 && ["INVALID_REQUEST", "INVALID_OPERATIONAL_CHANGE"].includes(code)) return "rejected";
+  if (resource === "category" && status === 404 && code === "STORE_NOT_FOUND") return "rejected";
+  if (status === 409 && code === (resource === "category" ? "CATALOG_CATEGORY_CONFLICT" : "CATALOG_VERTICAL_CONFLICT")) return "conflict";
+  return "unknown";
+}
+
+function catalogCommands<C, R>(resource: CatalogResource, actor: string, key: string,
+  prepare: (id: string, input: unknown) => C | undefined,
+  execute: (id: string, change: C, signal: AbortSignal) => Promise<{ value: R }>) {
   if (!isIdentityActorId(actor)) throw new Error("INVALID_CATALOG_SCOPE");
 
   function attemptFrom(value: unknown): Attempt<C> {
@@ -32,15 +51,10 @@ function catalogCommands<C, R>(actor: string, key: string, prepare: (id: string,
       const attempt = attemptFrom(input);
       if (!current()) return { status: "unknown" };
       const result = await execute(attempt.id, attempt.change, lifetime);
-      if (current()) return { status: "confirmed", receipt: result.value };
+      return current() ? { status: "confirmed", receipt: result.value } : { status: "unknown" };
     } catch (error) {
-      if (current() && (error instanceof DshPublicError || error instanceof IdentityClientError)) {
-        if ((error.status === 400 && ["INVALID_REQUEST","INVALID_OPERATIONAL_CHANGE"].includes(error.code)) || (missingCode !== undefined && error.status === 404 && error.code === missingCode)) return { status: "rejected" };
-        if ((error.status === 401 && ["UNAUTHENTICATED","UNAUTHORIZED"].includes(error.code)) || (error.status === 403 && ["FORBIDDEN","STORE_OPERATION_FORBIDDEN"].includes(error.code))) return { status: "denied" };
-        if (error.status === 409 && [conflictCode, "IDEMPOTENCY_KEY_REUSED"].includes(error.code)) return { status: "conflict" };
-      }
+      return { status: current() ? catalogRefusal(resource, error) : "unknown" };
     }
-    return { status: "unknown" };
   }
   return { ...recovery, reconcile };
 }
@@ -49,16 +63,16 @@ export function categoryCommands(session: BrowserIdentitySession, vertical: stri
   if (!isPublicId(vertical)) throw new Error("INVALID_CATALOG_SCOPE");
   const actor = session.actorId;
   const execute = createBrowserOperatorCatalog(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, session);
-  return catalogCommands<CatalogCategoryChange, CatalogCategoryReceipt>(actor,
+  return catalogCommands<CatalogCategoryChange, CatalogCategoryReceipt>("category", actor,
     "bthwani:catalog-category:pending:" + JSON.stringify([actor, vertical]),
-    prepareCatalogCategoryChange, (id, change, signal) => execute.changeCategory(signal, vertical, id, change), "CATALOG_CATEGORY_CONFLICT", "STORE_NOT_FOUND");
+    prepareCatalogCategoryChange, (id, change, signal) => execute.changeCategory(signal, vertical, id, change));
 }
 export function verticalCommands(session: BrowserIdentitySession) {
   const actor = session.actorId;
   const execute = createBrowserOperatorCatalog(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, session);
-  return catalogCommands<CatalogVerticalChange, CatalogVerticalReceipt>(actor,
+  return catalogCommands<CatalogVerticalChange, CatalogVerticalReceipt>("vertical", actor,
     "bthwani:catalog-vertical:pending:" + JSON.stringify([actor]),
-    prepareCatalogVerticalChange, (id, change, signal) => execute.changeVertical(signal, id, change), "CATALOG_VERTICAL_CONFLICT");
+    prepareCatalogVerticalChange, (id, change, signal) => execute.changeVertical(signal, id, change));
 }
 
 /** One UI command lifetime for the two catalog resource types. The selected

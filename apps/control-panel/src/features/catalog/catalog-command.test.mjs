@@ -169,3 +169,18 @@ test("catalog recovery admits only the shared detached JSON envelope",()=>{
   }
   assert.deepEqual(commands.retain(s,Object.assign(Object.create(null),attempt)),attempt);
 });
+
+test("both catalog resources retain a reused operation identity as unresolved, never as a version conflict", async t => {
+  const category = categoryCommands(bound, vertical);
+  const verticalOwner = verticalCommands(bound);
+  const verticalAttempt = { id: vertical, change: { operationId: "vertical-op-1", expectedVersion: 1, active: false, reason: "Reviewed" } };
+  const saved = storage();
+  category.retain(saved, attempt);
+  verticalOwner.retain(saved, verticalAttempt);
+  const fetch = mockDsh(t, bound, async () => Response.json({ code: "IDEMPOTENCY_KEY_REUSED" }, { status: 409, headers: { "Cache-Control": "no-store" } }));
+  for (const [commands, original] of [[category, attempt], [verticalOwner, verticalAttempt]]) {
+    assert.deepEqual(await commands.reconcile(original, new AbortController().signal), { status: "unknown" });
+    assert.deepEqual(commands.read(saved), original);
+  }
+  assert.equal(fetch.mock.callCount(), 2);
+});

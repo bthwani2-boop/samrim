@@ -387,3 +387,64 @@ test("Operator owner projection remains concealed until the fresh read and final
     }finally{finishRead();finishProof();await page.close()}
   });
 });
+
+
+test("Catalog operation-identity reuse preserves the original command across reload and retry", { timeout: 120000 }, async () => {
+  await withOperatorBrowser(async ui => {
+    const actor = principal(), vertical = "fixture-vertical", category = "fixture-category";
+    const root = "/v1/operators/verticals";
+    const writes = [];
+    ui.onDsh(async (req, send) => {
+      const categoryPath = root + "/" + vertical + "/categories";
+      if (req.method === "GET" && req.path === root) {
+        assert.equal(req.operation, "listOperatorCatalogVerticals");
+        await send({ actorId: actor.actorId, items: [{ id: vertical, active: true, version: 1 }] });
+        return true;
+      }
+      if (req.method === "GET" && req.path === categoryPath) {
+        assert.equal(req.operation, "listOperatorCatalogCategories");
+        await send({ actorId: actor.actorId, verticalId: vertical, items: [{ id: category, verticalId: vertical, parentId: null, name: "Fixture", active: true, version: 1 }] });
+        return true;
+      }
+      if (req.method === "PUT" && [root + "/" + vertical, categoryPath + "/" + category].includes(req.path)) {
+        assert.equal(req.operation, req.path === categoryPath + "/" + category ? "changeOperatorCatalogCategory" : "changeOperatorCatalogVertical");
+        writes.push({ path: req.path, body: req.body });
+        await send({ code: "IDEMPOTENCY_KEY_REUSED" }, 409);
+        return true;
+      }
+      return false;
+    });
+    ui.setSession(actor, ["catalog"]);
+    const page = await ui.page();
+    try {
+      for (const scope of ["vertical", "category"]) {
+        const isCategory = scope === "category";
+        await navigate(page, "/catalog/categories" + (isCategory ? "?vertical=" + vertical : ""));
+        const main = page.locator("main");
+        const reason = main.locator("#" + scope + "-reason");
+        await reason.waitFor();
+        await main.locator("tr").filter({ hasText: isCategory ? category : vertical }).getByRole("button").click();
+        await reason.fill("Reviewed");
+        const count = writes.length;
+        const retry = main.getByRole("button", { name: "إعادة نفس العملية للتحقق" });
+        await main.locator("button.ant-btn-primary").click();
+        await main.locator(".ant-alert-error").waitFor();
+        assert.ok(await retry.isVisible());
+        assert.equal(await reason.count(), 0);
+        const key = "bthwani:catalog-" + scope + ":pending:" + JSON.stringify(isCategory ? [actor.actorId, vertical] : [actor.actorId]);
+        const original = await page.evaluate(key => window.sessionStorage.getItem(key), key);
+        assert.ok(original);
+        assert.equal(writes.length, count + 1);
+        assert.deepEqual(JSON.parse(original).change, writes[count].body);
+        await page.reload({ waitUntil: "domcontentloaded" });
+        await retry.waitFor();
+        await retry.click();
+        await main.locator(".ant-alert-error").waitFor();
+        assert.equal(writes.length, count + 2);
+        assert.deepEqual(writes[count + 1], writes[count]);
+        assert.equal(await page.evaluate(key => window.sessionStorage.getItem(key), key), original);
+        assert.ok(await retry.isVisible());
+      }
+    } finally { await page.close(); }
+  });
+});
