@@ -1,4 +1,4 @@
-import { isPublicId, prepareCityDeliveryPolicyChange, type CityDeliveryPolicyChange } from "@bthwani/dsh";
+import { type CityDeliveryPolicyChange, isPublicId, prepareCityDeliveryPolicyChange } from "@bthwani/dsh";
 import { parseJSONDocument } from "@bthwani/http-json";
 import { isIdentityActorId } from "@bthwani/identity";
 

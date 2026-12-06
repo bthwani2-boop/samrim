@@ -10,6 +10,7 @@ import {
 import * as SecureStore from "expo-secure-store";
 import { createCaptainAdmission } from "./captain-admission.ts";
 import { captainOwnerConfiguration } from "./owner-configuration";
+
 const options = { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY };
 const storage = bindIsolatedIdentityStorage(captainOwnerConfiguration.identityOrigin, {
   get: key => SecureStore.getItemAsync(key, options),

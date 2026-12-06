@@ -1,6 +1,6 @@
 import { type CityFulfillmentPolicy, type CityFulfillmentPolicyChange, type CityFulfillmentRelation, isCityFulfillmentPolicy, isPublicId, prepareCityFulfillmentPolicyChange } from "@bthwani/dsh";
-import { isIdentityActorId } from "@bthwani/identity";
 import { parseJSONDocument } from "@bthwani/http-json";
+import { isIdentityActorId } from "@bthwani/identity";
 import { policyRecord, requestPolicyOwner } from "./policy-owner-web.ts";
 
 type RecoveryStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;

@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { categoryCommands, verticalCommands } from "../src/features/catalog/catalog-command.ts";
-import { readPendingCityPolicy, savePendingCityPolicy, clearPendingCityPolicy } from "../src/features/policies/city-policy-command.ts";
-import { readPendingFulfillment, savePendingFulfillment, clearPendingFulfillment } from "../src/features/policies/fulfillment-policy-command.ts";
-import { readPendingRegistrationPolicy, savePendingRegistrationPolicy, clearPendingRegistrationPolicy } from "../src/features/policies/store-registration-command.ts";
-import { readPendingDeliveryPolicy, savePendingDeliveryPolicy, clearPendingDeliveryPolicy } from "../src/features/policies/delivery-policy-command.ts";
+import { clearPendingCityPolicy, readPendingCityPolicy, savePendingCityPolicy } from "../src/features/policies/city-policy-command.ts";
+import { clearPendingDeliveryPolicy, readPendingDeliveryPolicy, savePendingDeliveryPolicy } from "../src/features/policies/delivery-policy-command.ts";
+import { clearPendingFulfillment, readPendingFulfillment, savePendingFulfillment } from "../src/features/policies/fulfillment-policy-command.ts";
+import { clearPendingRegistrationPolicy, readPendingRegistrationPolicy, savePendingRegistrationPolicy } from "../src/features/policies/store-registration-command.ts";
 
 const actor = "operator-a", city = "sanaa", relation = "DIRECT";
 const base = { operationId: "fixture-op-001", expectedVersion: 1, reason: "Reviewed policy" };
