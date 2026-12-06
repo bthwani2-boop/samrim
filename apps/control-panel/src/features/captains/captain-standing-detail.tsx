@@ -1,11 +1,11 @@
 "use client";
 
-import { type OperatorCaptainStanding as CaptainStanding, captainStandingChangeVersionValid, createBrowserCaptainReview } from "@bthwani/dsh";
+import { type OperatorCaptainStanding as CaptainStanding, captainStandingChangeVersionValid, createBrowserCaptainReview, type OperatorCaptainStandingChange } from "@bthwani/dsh";
 import type { BrowserIdentitySession } from "@bthwani/identity";
 import { Alert, Button, Card, Input, Popconfirm, Select, Space, Spin, Typography } from "antd";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { operatorOwnerOrigins } from "../session/operator-topology";
-import { captainStatusLabels, submitCaptainStanding } from "./captain-standing-browser";
+import { captainStandingRecovery, captainStatusLabels, submitCaptainStanding } from "./captain-standing-browser";
 
 type ReviewTarget = "APPROVED" | "SUSPENDED" | "REVOKED";
 type ReviewDraft = { target: ReviewTarget; reason: string };
@@ -27,6 +27,9 @@ export default function CaptainStandingDetail({ actorId, session }: Readonly<{ a
   const [writeError, setWriteError] = useState("");
   const [writeBlocked, setWriteBlocked] = useState(false);
   const request = useRef<AbortController | null>(null);
+  const writeRequest = useRef<AbortController | null>(null);
+  const [pending, setPending] = useState<OperatorCaptainStandingChange | null>(null);
+  const recovery = useMemo(() => captainStandingRecovery(session.actorId, actorId), [session.actorId, actorId]);
   const submittingRef = useRef(false);
   const activeStanding = useRef<CaptainStanding | null>(null);
   const activeDraft = useRef(draft);
@@ -42,7 +45,7 @@ export default function CaptainStandingDetail({ actorId, session }: Readonly<{ a
   }, []);
 
   const load = useCallback(async () => {
-    if (!mounted.current) return;
+    if (!mounted.current || submittingRef.current) return;
     const previous = activeStanding.current;
     activeStanding.current = null;
     request.current?.abort();
@@ -52,9 +55,12 @@ export default function CaptainStandingDetail({ actorId, session }: Readonly<{ a
     setError("");
     setStanding(null);
     try {
+      const restored = recovery.read(window.sessionStorage);
       const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]);
       const { value } = await createBrowserCaptainReview(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, session).detail(signal, actorId);
-      if (!controller.signal.aborted) {
+      if (!signal.aborted && request.current === controller && mounted.current) {
+        setPending(restored);
+        setWriteBlocked(false);
         activeStanding.current = value;
         setStanding(value);
         replaceDraft(previous?.actorId === value.actorId && previous.version === value.version && previous.status === value.status
@@ -69,7 +75,7 @@ export default function CaptainStandingDetail({ actorId, session }: Readonly<{ a
       if (!controller.signal.aborted) setLoading(false);
       if (request.current === controller) request.current = null;
     }
-  }, [actorId, session, replaceDraft]);
+  }, [actorId, session, replaceDraft, recovery]);
 
   useEffect(() => {
     mounted.current = true;
@@ -85,25 +91,44 @@ export default function CaptainStandingDetail({ actorId, session }: Readonly<{ a
       mounted.current = false;
       activeStanding.current = null;
       request.current?.abort();
+      writeRequest.current?.abort();
     };
   }, [load]);
 
-  const updateStanding = useCallback(async () => {
+  const updateStanding = useCallback(async (replay = false) => {
     if (!mounted.current || !standing || activeStanding.current !== standing || activeDraft.current !== draft ||
-      submittingRef.current || submitting || writeBlocked || !reviewTargets(standing).includes(target) ||
-      !reason.trim() || reason.trim().length > 300) return;
+      submittingRef.current || submitting || writeBlocked || replay !== (pending !== null) ||
+      (!replay && (!reviewTargets(standing).includes(target) || !reason.trim() || reason.trim().length > 300))) return;
+    let command: OperatorCaptainStandingChange;
+    try {
+      command = recovery.retain(window.sessionStorage, pending ?? {
+        status: target, expectedVersion: standing.version, operationId: crypto.randomUUID(), reason: reason.trim(),
+      });
+    } catch {
+      blockWrite();
+      setWriteError("تعذر تأكيد سجل العملية. لم يتم إرسال قرار جديد.");
+      return;
+    }
+    setPending(command);
     submittingRef.current = true;
     // A consumed confirmation cannot send a new operation, even after a definite rejection.
     replaceDraft({ ...draft });
     setSubmitting(true);
     setWriteError("");
     const controller = new AbortController();
-    const operationId = crypto.randomUUID();
+    writeRequest.current = controller;
+    const operationId = command.operationId;
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]);
+    const deadline = performance.now() + 10000;
+    let confirmed = false;
     try {
-      const result = await submitCaptainStanding(actorId, session, {
-        status: target, expectedVersion: standing.version, operationId, reason: reason.trim(),
-      }, AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]));
-      if (!mounted.current) return;
+      const result = await submitCaptainStanding(actorId, session, command, signal);
+      if (!mounted.current || writeRequest.current !== controller || controller.signal.aborted) return;
+      if (signal.aborted || performance.now() >= deadline) throw Error("OPERATION_RESULT_UNKNOWN");
+      if (result.status === "confirmed" || (!replay && result.status !== "unknown")) {
+        recovery.clear(window.sessionStorage, command);
+        setPending(null);
+      }
       if (result.status === "denied") {
         activeStanding.current = null;
         setStanding(null);
@@ -115,23 +140,29 @@ export default function CaptainStandingDetail({ actorId, session }: Readonly<{ a
         blockWrite();
         setWriteError("تغيرت الحالة أثناء المراجعة؛ حدّث الملف قبل أي قرار آخر.");
       } else if (result.status === "confirmed") {
+        confirmed = true;
         activeStanding.current = null;
         replaceDraft({ target: reviewTargets(result.standing)[0] ?? "REVOKED", reason: "" });
-        void load();
       } else {
         blockWrite();
         setWriteError(`نتيجة العملية غير مؤكدة (المعرف: ${operationId}). افحص حالة DSH قبل أي إجراء آخر.`);
       }
     } catch {
-      if (!mounted.current) return;
+      if (!mounted.current || writeRequest.current !== controller || controller.signal.aborted) return;
       blockWrite();
       setWriteError(`نتيجة العملية غير مؤكدة (المعرف: ${operationId}). افحص حالة DSH قبل أي إجراء آخر.`);
     } finally {
+      if (writeRequest.current === controller) {
+        writeRequest.current = null;
+        submittingRef.current = false;
+        if (mounted.current && !controller.signal.aborted) {
+          setSubmitting(false);
+          if (confirmed) void load();
+        }
+      }
       controller.abort();
-      submittingRef.current = false;
-      if (mounted.current) setSubmitting(false);
     }
-  }, [actorId, blockWrite, draft, load, session, reason, replaceDraft, standing, submitting, target, writeBlocked]);
+  }, [actorId, blockWrite, draft, load, session, reason, replaceDraft, standing, submitting, target, writeBlocked, pending, recovery]);
 
   return (
     <main style={{ padding: 24, maxWidth: 900, marginInline: "auto" }} aria-labelledby="captain-detail-heading">
@@ -152,12 +183,19 @@ export default function CaptainStandingDetail({ actorId, session }: Readonly<{ a
           <Typography.Paragraph>معرّف الكابتن: <Typography.Text copyable>{standing.actorId}</Typography.Text></Typography.Paragraph>
           <Typography.Paragraph>الحالة: {captainStatusLabels[standing.status]}</Typography.Paragraph>
           <Typography.Paragraph>الإصدار الحالي: {standing.version}</Typography.Paragraph>
-          {standing.status !== "REVOKED" && (
+          {pending ? (
+            <Space direction="vertical">
+              <Typography.Text type="warning">القرار السابق غير مؤكد. أعد إرسال العملية الأصلية للتحقق من نتيجتها.</Typography.Text>
+              <Typography.Text>{pending.operationId} — {captainStatusLabels[pending.status]} — {pending.reason}</Typography.Text>
+              <Button data-testid="captain-standing-replay" disabled={loading || submitting || writeBlocked}
+                onClick={() => { void updateStanding(true); }}>استرداد القرار السابق</Button>
+            </Space>
+          ) : standing.status !== "REVOKED" && (
             <Space direction="vertical" style={{ width: "100%", maxWidth: 460 }}>
               <Typography.Text strong>مراجعة الحالة التشغيلية</Typography.Text>
               <Select aria-label="قرار المراجعة" value={target} disabled={loading || submitting || writeBlocked}
                 onChange={(value: ReviewTarget) => {
-                  if (activeStanding.current === standing && !submittingRef.current && !writeBlocked) {
+                  if (activeStanding.current === standing && !submittingRef.current && !writeBlocked && !pending) {
                     replaceDraft({ ...activeDraft.current, target: value });
                   }
                 }}
@@ -171,7 +209,7 @@ export default function CaptainStandingDetail({ actorId, session }: Readonly<{ a
               <Input.TextArea aria-label="سبب القرار" placeholder="سبب القرار (إلزامي للتدقيق)"
                 maxLength={300} showCount rows={3} value={reason} disabled={loading || submitting || writeBlocked}
                 onChange={event => {
-                  if (activeStanding.current === standing && !submittingRef.current && !writeBlocked) {
+                  if (activeStanding.current === standing && !submittingRef.current && !writeBlocked && !pending) {
                     replaceDraft({ ...activeDraft.current, reason: event.target.value });
                   }
                 }} />

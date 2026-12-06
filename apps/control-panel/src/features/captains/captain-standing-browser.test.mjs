@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createBrowserCaptainReview, operatorCaptainStandingFrom } from "@bthwani/dsh";
-import { captainProfilePath, submitCaptainStanding } from "./captain-standing-browser.ts";
+import { captainProfilePath, captainStandingRecovery, submitCaptainStanding } from "./captain-standing-browser.ts";
 
 const actor = "captain-1";
 
@@ -27,6 +27,23 @@ const detailFixture = async (actor, session, signal) =>
   (await createBrowserCaptainReview(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, session).detail(signal, actor)).value;
 const read = () => listFixture("PENDING", undefined, bound, signal());
 const submit = () => submitCaptainStanding(actor, bound, change, signal());
+
+test("captain command recovery preserves original generation and refuses unverified persistence", () => {
+  const values = new Map();
+  const storage = { getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value), removeItem: key => values.delete(key) };
+  const open = () => captainStandingRecovery(operator, actor);
+  assert.deepEqual(open().retain(storage, change), change);
+  assert.deepEqual(open().read(storage), change);
+  assert.equal(captainStandingRecovery("another-operator", actor).read(storage), null);
+  assert.equal(captainStandingRecovery(operator, "another-captain").read(storage), null);
+  assert.throws(() => open().retain(storage, { ...change, operationId: "operation-5678" }));
+  assert.throws(() => open().clear({ ...storage, removeItem() {} }, change), /UNCONFIRMED/);
+  assert.deepEqual(open().read(storage), change);
+  open().clear(storage, change);
+  assert.equal(open().read(storage), null);
+  assert.throws(() => open().retain({ ...storage, setItem() {} }, change), /UNCONFIRMED/);
+  assert.throws(() => open().retain(storage, { ...change, expectedVersion: 0 }));
+});
 
 test("canonical list and detail are bound to the server actor", async t => {
   const fetch = mockDsh(t, bound, async (path, init) => {

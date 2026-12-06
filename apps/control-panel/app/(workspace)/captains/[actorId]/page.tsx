@@ -1,4 +1,5 @@
 "use client";
+import { isCaptainStandingActorId } from "@bthwani/dsh";
 import type { BrowserOperatorWorkspaceAccess } from "@bthwani/identity";
 import CaptainStandingDetail from "../../../../src/features/captains/captain-standing-detail";
 import WorkspaceUnavailable from "../../../../src/features/operator-shell/workspace-unavailable";
@@ -10,7 +11,8 @@ async function load({ params }: Readonly<{ params: Promise<{ actorId: string }> 
   if (!access?.grants.includes("operations")) {
     return <WorkspaceUnavailable title="ملف الكابتن" description="تتطلب مراجعة الكابتن صلاحية العمليات الحالية." reason="access-unverified" />;
   }
-  return <CaptainStandingDetail key={JSON.stringify([access.actorId, actorId])}
+  if (!isCaptainStandingActorId(actorId)) return <WorkspaceUnavailable title="ملف الكابتن" description="معرف الكابتن غير صالح." reason="read-unavailable" />;
+  return <CaptainStandingDetail key={JSON.stringify([access.actorId, access.familyId, actorId])}
     actorId={actorId} session={browserAccess.session} />;
 }
 

@@ -23,10 +23,11 @@ test("Captain review renders only owner-admitted operations and versioned mutati
         const change = event.body;
         assert.deepEqual(Object.keys(change).sort(), ["expectedVersion","operationId","reason","status"]);
         assert.equal(typeof change.operationId, "string");
+        const prior = history.get(change.operationId);
+        if (prior) { assert.deepEqual(change, prior.change); await send(prior.receipt); return true; }
         if (conflict || change.expectedVersion !== standing.version) { await send({ error: "CAPTAIN_STANDING_VERSION_CONFLICT" }, 409); return true; }
-        assert.ok(!history.has(change.operationId), "unexpected duplicate dispatch");
         standing = { actorId: captain, status: change.status, version: standing.version + 1 };
-        history.set(change.operationId, change);
+        history.set(change.operationId, { change, receipt: standing });
         if (unknown) { unknown = false; await send({ error: "OPERATION_RESULT_UNKNOWN" }, 503); }
         else await send(standing);
         return true;
@@ -74,12 +75,19 @@ test("Captain review renders only owner-admitted operations and versioned mutati
     assert.equal(standing.status, "SUSPENDED");
     assert.equal(writes().length, 2);
     await reason.waitFor({ state: "hidden" });
-    // A new document must obtain an independent owner read before enabling a write.
+    // A new document must recover the original operation, not allocate a replacement.
     await navigate(page, "/captains/" + captain);
+    const replay = page.getByTestId("captain-standing-replay");
+    await replay.waitFor();
+    assert.equal(await reason.count(), 0);
+    await replay.click();
+    await eventually(() => writes().length === 3, "original command replay missing");
+    assert.deepEqual(writes()[2].body, writes()[1].body);
+    assert.equal(history.size, 2);
     await reason.waitFor();
     conflict = true;
     await confirm("Synthetic stale version");
-    await eventually(() => writes().length === 3, "conflict case not dispatched");
+    await eventually(() => writes().length === 4, "conflict case not dispatched");
     await reason.waitFor({ state: "hidden" });
     assert.equal(standing.version, 3);
     assert.equal(history.size, 2);

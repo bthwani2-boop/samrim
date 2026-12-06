@@ -1,7 +1,17 @@
 import { type CaptainStandingStatus,
-  createBrowserCaptainReview, DshPublicError, isCaptainStandingActorId, type OperatorCaptainStanding, type OperatorCaptainStandingChange } from "@bthwani/dsh";
-import { type BrowserIdentitySession, IdentityClientError } from "@bthwani/identity";
+  createBrowserCaptainReview, DshPublicError, isCaptainStandingActorId, type OperatorCaptainStanding, type OperatorCaptainStandingChange, operatorCaptainStandingChangeFrom } from "@bthwani/dsh";
+import { type BrowserIdentitySession, IdentityClientError, isIdentityActorId } from "@bthwani/identity";
+import { createPendingCommandRecovery } from "../command-recovery/pending-command.ts";
 import { operatorOwnerOrigins } from "../session/operator-topology.ts";
+
+export function captainStandingRecovery(operatorId: string, actorId: string) {
+  if (!isIdentityActorId(operatorId) || !isCaptainStandingActorId(actorId)) throw Error("INVALID_CAPTAIN_RECOVERY_SCOPE");
+  return createPendingCommandRecovery("bthwani:captain-standing:pending:" + JSON.stringify([operatorId, actorId]), value => {
+    const command = operatorCaptainStandingChangeFrom(value);
+    if (!command) throw Error("INVALID_CAPTAIN_RECOVERY");
+    return Object.freeze(command);
+  });
+}
 
 export const captainStatusLabels: Readonly<Record<CaptainStandingStatus, string>> = {
   PENDING: "بانتظار المراجعة",
