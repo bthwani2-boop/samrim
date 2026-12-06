@@ -1,8 +1,8 @@
 "use client";
+import { captureJsonRecord } from "@bthwani/http-json";
 import type { BrowserOperatorWorkspaceAccess } from "@bthwani/identity";
 import { isOperatorActorId } from "@bthwani/identity";
 import styles from "../operator-shell/operator-shell.module.css";
-import { admitsRouteQuery } from "../route-admission/query.ts";
 import { operatorIdentity } from "../session/operator-browser-session";
 import { OperatorOwnerView } from "../session/operator-owner-view";
 import OperatorPermissionSummary from "./operator-permission-summary";
@@ -13,9 +13,8 @@ async function load({ searchParams }: Readonly<{
 }>, browserAccess: BrowserOperatorWorkspaceAccess, signal: AbortSignal) {
   if (!browserAccess.originalOperator) return <OperatorWorkspaceGate hasWorkspace />;
   const permissions = await operatorIdentity.reviewOperatorPermissions(signal, browserAccess.session, browserAccess.session.actorId);
-  const query = await searchParams;
-  const admitted = admitsRouteQuery(query, ["actorId"]);
-  const actorId = admitted ? query.actorId : undefined;
+  const admitted = captureJsonRecord(await searchParams, [], ["actorId"]);
+  const actorId = admitted?.actorId;
   if (isOperatorActorId(actorId)) window.location.replace(`/access/operators/${actorId}`);
   return (
     <main className={styles.workspace}>

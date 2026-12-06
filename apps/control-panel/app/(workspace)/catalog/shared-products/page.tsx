@@ -1,6 +1,7 @@
 "use client";
 
 import { type CatalogVerticalPage, createBrowserOperatorCatalog, DshPublicError, isPublicId, type SharedCatalogProductPage } from "@bthwani/dsh";
+import { captureJsonRecord } from "@bthwani/http-json";
 import type { BrowserOperatorWorkspaceAccess } from "@bthwani/identity";
 import styles from "../../../../src/features/operator-shell/operator-shell.module.css";
 import WorkspaceUnavailable from "../../../../src/features/operator-shell/workspace-unavailable";
@@ -23,13 +24,15 @@ async function load({ searchParams }: Readonly<{
   if (!access?.grants.includes("catalog")) {
     return <WorkspaceUnavailable title="المنتجات المشتركة" description="تتطلب هذه الصفحة صلاحية الكتالوج الحالية." reason="access-unverified" />;
   }
-  const { vertical, after, ...unexpected } = await searchParams;
+  const query = captureJsonRecord(await searchParams, [], ["vertical", "after"]);
+  const vertical = query?.vertical;
+  const after = query?.after;
   const origin = operatorOwnerOrigins.dsh;
   const catalog = createBrowserOperatorCatalog(operatorOwnerOrigins.identity, origin, browserAccess.session);
   let products: SharedCatalogProductPage | undefined;
   let verticals: CatalogVerticalPage | undefined;
   let error = "";
-  if (Object.keys(unexpected).length || (vertical !== undefined && !isPublicId(vertical)) || (after !== undefined && !isPublicId(after))) {
+  if (!query || (vertical !== undefined && !isPublicId(vertical)) || (after !== undefined && !isPublicId(after))) {
     error = "معلمات المجال أو الصفحة غير صالحة.";
   } else if (!origin) {
     error = "اتصال DSH أو جلسة المشغّل غير متاحة.";
@@ -63,8 +66,8 @@ async function load({ searchParams }: Readonly<{
         </tr>)}</tbody>
       </table> : <p>لا توجد منتجات مشتركة في هذه الصفحة.</p>}
     </section>}
-    {(products || verticals) && (next || after) && <nav aria-label="صفحات السجل">
-      {after && <a href={pageLink(products?.verticalId)}>الصفحة الأولى</a>}
+    {(products || verticals) && (next || isPublicId(after)) && <nav aria-label="صفحات السجل">
+      {isPublicId(after) && <a href={pageLink(products?.verticalId)}>الصفحة الأولى</a>}
       {next && <a href={pageLink(products?.verticalId, next)}>الصفحة التالية</a>}
     </nav>}
   </main>;

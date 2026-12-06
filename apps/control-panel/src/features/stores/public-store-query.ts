@@ -1,13 +1,15 @@
 /** Store directory and Store-detail URL state. DSH owns public read admission. */
 import { isPublicId, normalizePublicSearch } from "@bthwani/dsh";
-import { admitsRouteQuery, type PublicSearchPage, parsePublicSearchPage, publicSearchParams, type RouteQuery } from "../route-admission/query.ts";
+import { captureJsonRecord } from "@bthwani/http-json";
+import { type PublicSearchPage, parsePublicSearchPage, publicSearchParams } from "../route-admission/query.ts";
 
 export type StoreBrowse = PublicSearchPage & Readonly<{ city: string; vertical?: string | undefined }>;
 type OfferFilter = Readonly<{ offerQuery?: string | undefined }>;
 type StoreDetail = StoreBrowse & OfferFilter & Readonly<{ storeId: string }>;
 
-export function parsePublicStoreBrowse(params: RouteQuery): StoreBrowse | null {
-  if (!admitsRouteQuery(params, ["city", "q", "vertical", "cursor"])) return null;
+export function parsePublicStoreBrowse(input: unknown): StoreBrowse | null {
+  const params = captureJsonRecord(input, [], ["city", "q", "vertical", "cursor"]);
+  if (!params) return null;
   const { city, q, cursor } = params;
   const vertical = params.vertical === "" ? undefined : params.vertical;
   if (city === undefined && q === undefined && cursor === undefined && vertical === undefined) {
@@ -18,8 +20,9 @@ export function parsePublicStoreBrowse(params: RouteQuery): StoreBrowse | null {
   return { city, ...scope, ...(vertical === undefined ? {} : { vertical }) };
 }
 
-export function parsePublicStoreDetail(storeId: string, params: RouteQuery): StoreDetail | null {
-  if (!isPublicId(storeId) || !admitsRouteQuery(params, ["city", "q", "vertical", "cursor", "offerQ"])) return null;
+export function parsePublicStoreDetail(storeId: string, input: unknown): StoreDetail | null {
+  const params = captureJsonRecord(input, [], ["city", "q", "vertical", "cursor", "offerQ"]);
+  if (!isPublicId(storeId) || !params) return null;
   const { offerQ, ...directory } = params;
   const scope = parsePublicStoreBrowse(directory);
   const offerQuery = normalizePublicSearch(offerQ === undefined ? "" : offerQ);

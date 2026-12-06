@@ -1,6 +1,7 @@
 "use client";
 
-import { type CompanyEmployeeRegistrationAudit, createBrowserEmployees, DshPublicError, type EmployeeProfileHistory, isCompanyEmployeeId } from "@bthwani/dsh";
+import { type CompanyEmployeeRegistrationAudit, createBrowserEmployees, DshPublicError, type EmployeeProfileHistory, isCompanyEmployeeId, isDshSafeVersionCursor } from "@bthwani/dsh";
+import { captureJsonRecord } from "@bthwani/http-json";
 import type { BrowserOperatorWorkspaceAccess } from "@bthwani/identity";
 import shellStyles from "../operator-shell/operator-shell.module.css";
 import WorkspaceUnavailable from "../operator-shell/workspace-unavailable";
@@ -9,11 +10,17 @@ import { operatorOwnerOrigins } from "../session/operator-topology";
 import EmployeeProfileForm from "./employee-profile-form";
 import styles from "./employees.module.css";
 
-async function load({ id, beforeVersion }: Readonly<{ id: string; beforeVersion?: string }>, browserAccess: BrowserOperatorWorkspaceAccess, signal: AbortSignal) {
+async function load({ id, searchParams }: Readonly<{ id: string; searchParams: Promise<Record<string, string | string[] | undefined>> }>, browserAccess: BrowserOperatorWorkspaceAccess, signal: AbortSignal) {
   if (!browserAccess.grants.includes("hr")) return <WorkspaceUnavailable title="ملف الموظف" description="لا توجد صلاحية حالية." reason="access-unverified" />;
   const owner = createBrowserEmployees(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, browserAccess.session, { kind: "company" });
   const actorId = browserAccess.session.actorId;
   if (!isCompanyEmployeeId(id)) return <UnavailableRecord message="معرّف سجل الموظف غير صالح." />;
+  const query = captureJsonRecord(await searchParams, [], ["beforeVersion"]);
+  const beforeVersion = query?.beforeVersion;
+  if (!query || (beforeVersion !== undefined && (!isDshSafeVersionCursor(beforeVersion) || Number(beforeVersion) < 2))) {
+    return <UnavailableRecord message="مؤشر سجل التغييرات غير صالح." />;
+  }
+  const cursor = beforeVersion === undefined ? undefined : Number(beforeVersion);
   // Read the optional event first. The final employee read must re-establish
   // current HR authority before either record can be displayed, including
   // during a mixed-version rollout where the audit operation is unavailable.
@@ -32,8 +39,7 @@ async function load({ id, beforeVersion }: Readonly<{ id: string; beforeVersion?
     }
   }
   let history: EmployeeProfileHistory | undefined;
-  const cursor = beforeVersion === undefined ? undefined : Number(beforeVersion);
-  if (beforeVersion !== undefined && (!/^[1-9][0-9]*$/.test(beforeVersion) || cursor === undefined || !Number.isSafeInteger(cursor) || cursor < 2)) return <UnavailableRecord message="مؤشر سجل التغييرات غير صالح." />;
+
   try {
     history = (await owner.history(id, signal, cursor)).value;
   } catch (error) {

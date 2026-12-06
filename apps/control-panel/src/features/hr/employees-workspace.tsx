@@ -1,10 +1,10 @@
 "use client";
 
 import { createBrowserEmployees, DshPublicError, isCompanyEmployeeId, validEmployeeEndState } from "@bthwani/dsh";
+import { captureJsonRecord } from "@bthwani/http-json";
 import type { BrowserOperatorWorkspaceAccess } from "@bthwani/identity";
 import shellStyles from "../operator-shell/operator-shell.module.css";
 import WorkspaceUnavailable from "../operator-shell/workspace-unavailable";
-import { admitsRouteQuery } from "../route-admission/query.ts";
 import { OperatorOwnerView } from "../session/operator-owner-view";
 import { operatorOwnerOrigins } from "../session/operator-topology";
 import EmployeeRegistration from "./employee-registration";
@@ -16,10 +16,9 @@ async function load({
   if (!browserAccess.grants.includes("hr")) return <WorkspaceUnavailable title="الموارد البشرية" description="لا توجد صلاحية حالية." reason="access-unverified" />;
   const owner = createBrowserEmployees(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, browserAccess.session, { kind: "company" });
   const { actorId, familyId } = browserAccess.session;
-  const query = await searchParams;
-  const admitted = admitsRouteQuery(query, ["cursor", "endState"]);
-  const cursor = admitted ? query.cursor : undefined;
-  const endState = admitted ? query.endState : undefined;
+  const admitted = captureJsonRecord(await searchParams, [], ["cursor", "endState"]);
+  const cursor = admitted?.cursor;
+  const endState = admitted?.endState;
   if (!admitted || (cursor !== undefined && !isCompanyEmployeeId(cursor)) || (endState !== undefined && !validEmployeeEndState(endState))) {
     return <main className={shellStyles.workspace}><h1>موظفو بثواني</h1><p role="alert">رابط الصفحة غير صالح.</p>
       <a href="/hr/employees">صفحة الموظفين الأولى</a></main>;

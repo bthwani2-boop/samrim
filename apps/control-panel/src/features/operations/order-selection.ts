@@ -1,5 +1,5 @@
 import { isOrderId, isPublicId } from "@bthwani/dsh";
-import { admitsRouteQuery, type RouteQuery } from "../route-admission/query.ts";
+import { captureJsonRecord } from "@bthwani/http-json";
 
 type OrderSelection =
   | { kind: "empty" }
@@ -9,8 +9,8 @@ type OrderSelection =
 
 /** Admit the complete URL record before reading or reflecting any selector. */
 export function parseOrderSelection(input: unknown): OrderSelection {
-  if (!admitsRouteQuery(input, ["orderId", "storeId"])) return { kind: "invalid" };
-  const query = input as RouteQuery;
+  const query = captureJsonRecord(input, [], ["orderId", "storeId"]);
+  if (!query) return { kind: "invalid" };
   const hasOrder = Object.hasOwn(query, "orderId");
   const hasStore = Object.hasOwn(query, "storeId");
   if (!hasOrder && !hasStore) return { kind: "empty" };
@@ -22,8 +22,8 @@ export function parseOrderSelection(input: unknown): OrderSelection {
 
 /** The native detail route preserves an issued order link without inventing Store scope. */
 export function orderPreparationHref(orderId: unknown, input: unknown): string | null {
-  if (!admitsRouteQuery(input, ["storeId"])) return null;
-  const query = input as RouteQuery;
+  const query = captureJsonRecord(input, [], ["storeId"]);
+  if (!query) return null;
   const selection = parseOrderSelection({ orderId, ...query });
   if (selection.kind !== "needs-store" && selection.kind !== "selected") return null;
   const params = new URLSearchParams({ orderId: selection.orderId });

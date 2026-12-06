@@ -1,8 +1,9 @@
 import { isPublicId } from "@bthwani/dsh";
-import { admitsRouteQuery, type RouteQuery } from "../route-admission/query.ts";
+import { captureJsonRecord } from "@bthwani/http-json";
 
-export function parseOperatorHomeCity(params: RouteQuery): string | null {
-  if (!admitsRouteQuery(params, ["city"])) return null;
+export function parseOperatorHomeCity(input: unknown): string | null {
+  const params = captureJsonRecord(input, [], ["city"]);
+  if (!params) return null;
   const { city } = params;
   if (city === undefined || city === "") return "";
   return isPublicId(city) ? city : null;

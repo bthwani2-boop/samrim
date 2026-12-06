@@ -1,11 +1,12 @@
 import { isPublicId, publicationReviewCursorStoreId, type StoreRegistrationRelation } from "@bthwani/dsh";
-import { admitsRouteQuery } from "../route-admission/query.ts";
+import { captureJsonRecord } from "@bthwani/http-json";
 
 export type PublicationReviewScope = Readonly<{ city: string; relation: StoreRegistrationRelation; after?: string }>;
 
-export function parsePublicationReviewScope(input: Record<string, string | string[] | undefined>): PublicationReviewScope | null {
-  if (!admitsRouteQuery(input, ["city", "relation", "after"])) return null;
-  const { city, relation, after } = input;
+export function parsePublicationReviewScope(input: unknown): PublicationReviewScope | null {
+  const query = captureJsonRecord(input, [], ["city", "relation", "after"]);
+  if (!query) return null;
+  const { city, relation, after } = query;
   if (city === undefined && relation === undefined && after === undefined) return { city: "", relation: "MARKETPLACE" };
   if (!isPublicId(city) ||
     (relation !== "MARKETPLACE" && relation !== "DIRECT") ||

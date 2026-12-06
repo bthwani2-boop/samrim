@@ -1,11 +1,11 @@
 "use client";
 
 import { DshPublicError, isPublicId, type OperatorStoreFinancialStanding, publicIdInputPattern, readBrowserOperatorStoreFinancialStanding } from "@bthwani/dsh";
+import { captureJsonRecord } from "@bthwani/http-json";
 import type { BrowserOperatorWorkspaceAccess } from "@bthwani/identity";
 import { type CommercialAgreementReview, createBrowserFinanceAgreement, WltReadError } from "@bthwani/wlt";
 import styles from "../operator-shell/operator-shell.module.css";
 import WorkspaceUnavailable from "../operator-shell/workspace-unavailable";
-import { admitsRouteQuery } from "../route-admission/query.ts";
 import { OperatorOwnerView } from "../session/operator-owner-view";
 import { operatorOwnerOrigins } from "../session/operator-topology";
 import CommercialAgreementCommandForm from "./commercial-agreement-command-form";
@@ -34,8 +34,8 @@ async function load({ title, query }: Readonly<{ title: string; query: Query }>,
   if (!access?.grants.includes("finance")) {
     return <WorkspaceUnavailable title={title} description="تتطلب مراجعة الشروط المالية صلاحية العمليات المالية الحالية." reason="access-unverified" />;
   }
-  const admitted = admitsRouteQuery(query, ["storeId"]);
-  const raw = admitted && Object.hasOwn(query, "storeId") ? query.storeId : undefined;
+  const admitted = captureJsonRecord(query, [], ["storeId"]);
+  const raw = admitted?.storeId;
   const valid = admitted && (raw === undefined || isPublicId(raw));
   const storeId = valid && isPublicId(raw) ? raw : "";
   let result: CommercialAgreementReview | null = null;

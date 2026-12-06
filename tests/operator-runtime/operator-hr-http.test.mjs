@@ -107,6 +107,12 @@ test("Operator HR direct browser directory, detail and owner denial retain the c
     listFailure=null;
     checkCalls([read(directory,{cursor:employeeId(30),endState:"NO_END_DATE"}),read(directory),read(directory,{cursor:employeeId(30),endState:"NO_END_DATE"}),read(directory,{cursor:employeeId(30),endState:"NO_END_DATE"})]);
     const route=path+"/"+records[0].id;
+    for (const query of ["?foreign=1", "?beforeVersion=1", "?beforeVersion=2&beforeVersion=3", "?beforeVersion=02", "?beforeVersion=9007199254740992"]) {
+      await noPrivate(route + query);
+      checkCalls([]);
+    }
+    await open(route + "?beforeVersion=2", "#employee-heading");
+    checkCalls([read(event),read(history,{beforeVersion:"2"}),read(detail)]);
     await open(route,"#employee-heading");
     assert.match(await page.locator("main").innerText(),/Synthetic HR employee 01/);
     assert.match(await page.locator("main").innerText(),/synthetic-registrar/);

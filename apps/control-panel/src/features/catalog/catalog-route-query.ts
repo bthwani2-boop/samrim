@@ -1,24 +1,28 @@
 /** Catalog offer, category and marketplace URL state; no competing Store directory. */
 import { isPublicId } from "@bthwani/dsh";
-import { admitsRouteQuery, type PublicSearchPage, parsePublicSearchPage, publicSearchParams, type RouteQuery } from "../route-admission/query.ts";
+import { captureJsonRecord } from "@bthwani/http-json";
+import { type PublicSearchPage, parsePublicSearchPage, publicSearchParams } from "../route-admission/query.ts";
 import { parsePublicStoreBrowse, publicStoreDirectoryParams, type StoreBrowse } from "../stores/public-store-query.ts";
 
 type OfferBrowse = PublicSearchPage & Readonly<{ storeId: string }>;
 
-export function parsePublishedOfferQuery(params: RouteQuery): OfferBrowse | null {
-  if (!admitsRouteQuery(params, ["store", "q", "cursor"])) return null;
+export function parsePublishedOfferQuery(input: unknown): OfferBrowse | null {
+  const params = captureJsonRecord(input, [], ["store", "q", "cursor"]);
+  if (!params) return null;
   const { store, q, cursor } = params;
   if (store === undefined && q === undefined && cursor === undefined) return { storeId: "", query: "" };
   const scope = parsePublicSearchPage(q, cursor);
   return isPublicId(store) && scope ? { storeId: store, ...scope } : null;
 }
 
-export function parsePublicVerticalQuery(params: RouteQuery): StoreBrowse | null {
-  return admitsRouteQuery(params, ["city", "cursor"]) ? parsePublicStoreBrowse(params) : null;
+export function parsePublicVerticalQuery(input: unknown): StoreBrowse | null {
+  const params = captureJsonRecord(input, [], ["city", "cursor"]);
+  return params ? parsePublicStoreBrowse(params) : null;
 }
 
-export function parseCatalogTaxonomyQuery(params: RouteQuery): { vertical: string; after?: string; verticalAfter?: string } | null {
-  if (!admitsRouteQuery(params, ["vertical", "after", "verticalAfter"])) return null;
+export function parseCatalogTaxonomyQuery(input: unknown): { vertical: string; after?: string; verticalAfter?: string } | null {
+  const params = captureJsonRecord(input, [], ["vertical", "after", "verticalAfter"]);
+  if (!params) return null;
   const { vertical, after, verticalAfter } = params;
   if (verticalAfter !== undefined) {
     return vertical === undefined && after === undefined && isPublicId(verticalAfter) ? { vertical: "", verticalAfter } : null;
@@ -33,13 +37,18 @@ type CatalogQuery =
   | { kind: "offers"; scope: OfferBrowse | null }
   | { kind: "marketplace"; scope: StoreBrowse | null };
 
-export function parsePublicCatalogQuery(params: RouteQuery, pathname: "/catalog" | "/catalog/products"): CatalogQuery {
-  if (admitsRouteQuery(params, ["mode", "city", "vertical", "q", "cursor"]) && params.mode === "marketplace") {
-    const { mode: _mode, ...scope } = params;
+export function parsePublicCatalogQuery(input: unknown, pathname: "/catalog" | "/catalog/products"): CatalogQuery {
+  // Capture the original representation once, then discriminate on its detached fields.
+  const params = captureJsonRecord(input, [], ["mode", "city", "vertical", "q", "cursor", "store", "storeQ", "storeCursor"]);
+  if (!params) return { kind: "offers", scope: null };
+  const marketplace = captureJsonRecord(params, [], ["mode", "city", "vertical", "q", "cursor"]);
+  if (marketplace?.mode === "marketplace") {
+    const { mode: _mode, ...scope } = marketplace;
     return { kind: "marketplace", scope: parsePublicStoreBrowse(scope) };
   }
-  if (pathname === "/catalog/products" && admitsRouteQuery(params, ["city", "storeQ", "storeCursor"])) {
-    return { kind: "stores", scope: parsePublicStoreBrowse({ city: params.city, q: params.storeQ, cursor: params.storeCursor }) };
+  const picker = pathname === "/catalog/products" ? captureJsonRecord(params, [], ["city", "storeQ", "storeCursor"]) : undefined;
+  if (picker) {
+    return { kind: "stores", scope: parsePublicStoreBrowse({ city: picker.city, q: picker.storeQ, cursor: picker.storeCursor }) };
   }
   return { kind: "offers", scope: parsePublishedOfferQuery(params) };
 }

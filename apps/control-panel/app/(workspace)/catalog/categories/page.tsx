@@ -1,6 +1,7 @@
 "use client";
 
 import { type CatalogCategoryPage, type CatalogVerticalPage, createBrowserOperatorCatalog, listPublicCities, listPublicVerticals, type PublicPage, type PublicVertical, publicIdInputPattern } from "@bthwani/dsh";
+import { captureJsonRecord } from "@bthwani/http-json";
 import type { BrowserOperatorWorkspaceAccess } from "@bthwani/identity";
 import { parseCatalogTaxonomyQuery, parsePublicVerticalQuery } from "../../../../src/features/catalog/catalog-route-query";
 import CategoryEditor from "../../../../src/features/catalog/category-editor";
@@ -26,7 +27,7 @@ async function load({ searchParams }: Readonly<{
     return <WorkspaceUnavailable title="الفئات" description="تحتاج هذه الصفحة صلاحية الكتالوج الحالية." reason="access-unverified" />;
   }
 
-  const params = await searchParams;
+  const params = captureJsonRecord(await searchParams, [], ["vertical", "after", "verticalAfter", "city", "cursor"]);
   const taxonomy = parseCatalogTaxonomyQuery(params);
   if (taxonomy) {
     const owner = operatorOwnerOrigins.dsh;
