@@ -1,5 +1,5 @@
 import { captureJsonRecord, decodeHTTPText, discardResponse, HttpBodyError, parseJSONDocument, readBoundedBody } from "@bthwani/http-json";
-import { type BrowserIdentitySession, createBrowserIdentitySession, createIdentityExpiryClock, IdentityClientError, identitySessionExpiryMilliseconds, isIdentityActorId } from "@bthwani/identity";
+import { type BrowserIdentitySession, createBrowserIdentitySession, createIdentityExpiryClock, IdentityClientError, identitySessionExpiryMilliseconds, parseBrowserIdentitySession } from "@bthwani/identity";
 import { WltReadError } from "./errors.ts";
 import { admitRequest, browserWalletOriginAdmitted, type FinancialOperation, financialRoleAdmitted } from "./request-admission.ts";
 
@@ -30,15 +30,18 @@ type FinancialCommandBoundary = Readonly<{
  * invalidate the operation. Recheck the same lifetime after it returns.
  * Never retry an already dispatched command or relabel unknown effects. */
 export function createBrowserFinancialAccess(identityOrigin: string, origin: string,
-  session: BrowserIdentitySession, role: BrowserIdentitySession["role"]) {
-  const { actorId, familyId, sessionExpiresAt } = session;
-  if (!isIdentityActorId(actorId) || session.role !== role) throw new WltReadError(401);
+  input: BrowserIdentitySession, roles: readonly BrowserIdentitySession["role"][]) {
+  let session: BrowserIdentitySession;
+  try { session = parseBrowserIdentitySession(input); }
+  catch { throw new WltReadError(401); }
+  const { actorId, familyId, sessionExpiresAt, role } = session;
+  if (!roles.includes(role)) throw new WltReadError(401);
   const family = Object.freeze({ actorId, familyId });
   const expiry = identitySessionExpiryMilliseconds(sessionExpiresAt);
   const expiryNow = createIdentityExpiryClock();
   const identity = createBrowserIdentitySession(identityOrigin, role);
 
-  return async function execute<T>(operation: FinancialOperation, caller: AbortSignal,
+  async function execute<T>(operation: FinancialOperation, caller: AbortSignal,
     exchange: (grant: string, signal: AbortSignal, dispatch: () => void) => Promise<T>, command?: FinancialCommandBoundary): Promise<{ value: T; expiresAt: number }> {
     const deadline = new AbortController();
     const cutoff = performance.now() + readBudgetMs;
@@ -134,7 +137,8 @@ export function createBrowserFinancialAccess(identityOrigin: string, origin: str
       clearTimeout(timer);
       if (performance.now() >= cutoff) deadline.abort();
     }
-  };
+  }
+  return Object.freeze({ session, execute });
 }
 // The shared parser owns wire syntax, Unicode and exact integer admission.
 // WLT additionally requires an object; whole-YER amounts remain strings.

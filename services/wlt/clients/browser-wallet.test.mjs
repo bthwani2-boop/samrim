@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createBrowserWallet } from "./browser-wallet.ts";
+import { createBrowserFinanceAgreement, createBrowserMerchantAgreement } from "./isolated-agreement-command.ts";
 import { readBrowserOwner } from "./transport.ts";
 
 const identity = "http://identity.bthwani.localhost:3211";
@@ -102,4 +103,23 @@ test("financial browser transport rejects native bearer, foreign destination and
   await assert.rejects(readBrowserOwner("http://127.0.0.1:3213", grant, "customer", "/v1/wallets/me", signal()), {status:503});
   await assert.rejects(readBrowserOwner(wallet, grant, "customer", "/v1/captains/me/personal-funding", signal()), {status:403});
   await assert.rejects(readBrowserOwner(wallet, grant, "customer", "/v1/operators/stores/store-a/commercial-agreement", signal()), {status:403});
+});
+
+test("all WLT browser operations require one detached Identity family receipt", t => {
+  const fetch = t.mock.method(globalThis, "fetch", async () => assert.fail("invalid family dispatched"));
+  for (const role of ["customer", "captain", "merchant", "operator"]) {
+    const create = role === "merchant" ? createBrowserMerchantAgreement :
+      role === "operator" ? createBrowserFinanceAgreement : createBrowserWallet;
+    const valid = { actorId: role === "operator" ? "operator-a" : actorId, role, familyId,
+      sessionExpiresAt: new Date(Date.now() + 60000).toISOString() };
+    let accessed = 0;
+    const accessor = { ...valid, get actorId() { accessed++; return valid.actorId; } };
+    for (const invalid of [Object.create(valid), accessor, { ...valid, familyId: "invalid-family" },
+      { ...valid, sessionExpiresAt: "not-an-instant" }, { ...valid, extra: true }]) {
+      assert.throws(() => create(identity, wallet, invalid), { status: 401 }, role);
+    }
+    assert.equal(accessed, 0, role);
+    assert.doesNotThrow(() => create(identity, wallet, valid));
+  }
+  assert.equal(fetch.mock.callCount(), 0);
 });

@@ -14,9 +14,9 @@ type FinanceRead = "getCurrentCustomerWalletBalance" | "listCurrentCustomerWalle
 /** Same durable Identity family; no financial token storage or app relay.
  * Reuse the original WLT exchange, envelope, amount and history validators. */
 export function createBrowserWallet(identityOrigin: string, wltOrigin: string, session: BrowserIdentitySession) {
-  const { actorId, role } = session;
-  if (role !== "customer" && role !== "captain") throw new WltReadError(401);
-  const execute = createBrowserFinancialAccess(identityOrigin, wltOrigin, session, role);
+  const access = createBrowserFinancialAccess(identityOrigin, wltOrigin, session, ["customer", "captain"]);
+  const { actorId, role } = access.session;
+  const execute = access.execute;
 
   function read<T extends { actorId: string }>(signal: AbortSignal, operation: FinanceRead,
     path: string, parse: (value: unknown) => T, cursor?: string) {

@@ -241,7 +241,7 @@ type BrowserCommand = "recordIsolatedMerchantAgreementDecision" | "recordIsolate
  * decisions. Identity owns grants; WLT owns permission and durable effects.
  * No native credential, automatic retry, or relay fallback is admitted. */
 function browserAgreementOwner(identityOrigin: string, wltOrigin: string, session: BrowserIdentitySession, expectedRole: AgreementRole) {
-  const execute = createBrowserFinancialAccess(identityOrigin, wltOrigin, session, expectedRole);
+  const { execute } = createBrowserFinancialAccess(identityOrigin, wltOrigin, session, [expectedRole]);
   return {
     async review(operation: BrowserReview, storeId: string, signal: AbortSignal) {
       if (!isPublicId(storeId)) throw new WltReadError(400);

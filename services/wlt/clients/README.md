@@ -12,7 +12,7 @@ agreements or settle payments.
 | --- | --- |
 | `browser-wallet.ts` | Customer/Captain direct browser reads through the same family-bound financial exchange |
 | `wallet-balance.ts` | Current Customer posted and available exact-YER balance; current Captain posted personal funding, not COD coverage, earnings or payout |
-| `funding-history.ts` | Current Customer funding history, reversals and bounded UTC keyset cursor (at most ten entries per page) |
+| `funding-history.ts` | Current Customer and Captain funding history, reversals and bounded UTC keyset cursor (at most ten entries per page) |
 | `order-payment-readback.ts` | Actor- and checkout-bound allocation/release or explicit absence |
 | `commercial-agreement.ts` | Operator and owned Merchant Store agreement proposal/review readback |
 | `agreement-terms.ts` | Shared exact fee, collector, fulfillment and effective-instant domain for review and proposal commands |
@@ -27,8 +27,10 @@ agreements or settle payments.
 Native transport admits configured isolated HTTP origins on `127.0.0.1`
 or `10.0.2.2` with an explicit valid port. Browser transport admits the exact
 role-specific isolated application origin and WLT origin `wlt.bthwani.localhost`.
-Identity issues the operation-scoped grant for the initiating family; no native
-bearer enters browser code. Reads and commands share one 12-second browser
+The shared financial boundary admits one detached receipt through Identity's
+canonical browser-session parser before selecting the role and actor or
+issuing any operation-scoped grant. Both read and write consumers retain that
+same immutable family; no native bearer enters browser code. Reads and commands share one 12-second browser
 lifetime across grant issuance, owner exchange and observe-only Identity
 settlement. A renewal-required or replaced session never confirms an owner
 result. A lost dispatched command remains unconfirmed. The transport sends
