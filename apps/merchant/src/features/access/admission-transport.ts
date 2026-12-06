@@ -1,8 +1,7 @@
-import { DshPublicError, MerchantStandingError, readMerchantDSHStanding } from "@bthwani/dsh";
-import { type BrowserIdentitySession, bindIsolatedIdentityStorage, createBrowserIdentitySession, identitySessionClock } from "@bthwani/identity";
+import { DshPublicError, MerchantStandingError, readMerchantDSHStanding, resolveDshBrowserOrigin } from "@bthwani/dsh";
+import { type BrowserIdentitySession, bindIsolatedIdentityStorage, createBrowserIdentitySession, identitySessionClock, resolveIdentityBrowserOrigin } from "@bthwani/identity";
 import * as SecureStore from "expo-secure-store";
 import { Platform } from "react-native";
-import { merchantBrowserOrigins } from "./browser-owner-configuration.ts";
 import { type MerchantSession, merchantSessionRemaining, requireMerchantBrowserSession } from "./entry-access";
 import {
   readBrowserAdmission, readBrowserStanding, signOutBrowserAdmission,
@@ -21,9 +20,9 @@ const native = createMerchantNativeSession(storage, identityOrigin);
 
 export const readAdmission = (signal: AbortSignal) => Platform.OS === "web" ? readBrowserAdmission(signal) : native.read(signal);
 export const requestAdmissionCode = (phone: string, signal: AbortSignal) =>
-  Platform.OS === "web" ? createBrowserIdentitySession(merchantBrowserOrigins().identity, "merchant").requestCode(phone, signal) : native.requestCode(phone, signal);
+  Platform.OS === "web" ? createBrowserIdentitySession(resolveIdentityBrowserOrigin(process.env.EXPO_PUBLIC_BTHWANI_BROWSER_IDENTITY_ORIGIN), "merchant").requestCode(phone, signal) : native.requestCode(phone, signal);
 export const submitAdmissionCode = (ticket: string, code: string, signal: AbortSignal) =>
-  Platform.OS === "web" ? createBrowserIdentitySession(merchantBrowserOrigins().identity, "merchant").verify(ticket, code, signal) : native.verify(ticket, code, signal);
+  Platform.OS === "web" ? createBrowserIdentitySession(resolveIdentityBrowserOrigin(process.env.EXPO_PUBLIC_BTHWANI_BROWSER_IDENTITY_ORIGIN), "merchant").verify(ticket, code, signal) : native.verify(ticket, code, signal);
 export const signOutOfAdmission = (signal: AbortSignal, expectedActorId: string | null, familyId?: string) =>
   Platform.OS === "web" ? signOutBrowserAdmission(signal, expectedActorId, familyId) : native.signOut(signal, expectedActorId);
 export async function withNativeMerchantSession<T>(
@@ -73,7 +72,8 @@ export async function executeMerchantDshOperation<Client, Value>(
   const original = current();
   let result: Readonly<{ value: Value; expiresAt: number }>;
   if (Platform.OS === "web") {
-    const { identity, dsh } = merchantBrowserOrigins();
+    const identity = resolveIdentityBrowserOrigin(process.env.EXPO_PUBLIC_BTHWANI_BROWSER_IDENTITY_ORIGIN);
+    const dsh = resolveDshBrowserOrigin(process.env.EXPO_PUBLIC_BTHWANI_BROWSER_DSH_ORIGIN);
     result = await browser(factory(identity, dsh, requireMerchantBrowserSession(actorId, original)), current);
   } else {
     result = await withNativeMerchantSession("dsh", signal, (bearer, origin) => {

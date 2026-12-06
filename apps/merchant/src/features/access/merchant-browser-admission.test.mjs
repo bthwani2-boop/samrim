@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createBrowserEmployees } from "@bthwani/dsh";
+import { createBrowserEmployees, resolveDshBrowserOrigin } from "@bthwani/dsh";
+import { resolveIdentityBrowserOrigin } from "@bthwani/identity";
 import { createBrowserMerchantAgreement, resolveWltBrowserOrigin, WltReadError } from "@bthwani/wlt";
 import { createBrowserMerchantPublicLink } from "../stores/merchant-public-link-proof.ts";
-import { merchantBrowserOrigins } from "./browser-owner-configuration.ts";
 import { requireMerchantBrowserSession } from "./entry-access.ts";
 import { readBrowserAdmission, readBrowserStanding } from "./merchant-browser-admission.ts";
 
@@ -88,7 +88,8 @@ test("public sharing uses the exact configured browser DSH for anonymous and own
   const signal = () => new AbortController().signal;
   const reply = value => Response.json(value,{headers:{"Cache-Control":"no-store"}});
   async function readBrowserMerchantPublicLink(scope, signal, receipt) {
-    const {identity,dsh}=merchantBrowserOrigins();
+    const identity = resolveIdentityBrowserOrigin(process.env.EXPO_PUBLIC_BTHWANI_BROWSER_IDENTITY_ORIGIN);
+    const dsh = resolveDshBrowserOrigin(process.env.EXPO_PUBLIC_BTHWANI_BROWSER_DSH_ORIGIN);
     const admitted=requireMerchantBrowserSession(scope.actorId,receipt);
     return (await createBrowserMerchantPublicLink(identity,dsh,admitted)(scope,signal,()=> {
       signal.throwIfAborted();
@@ -158,7 +159,7 @@ test("merchant financial topology denial belongs to the canonical SDK before any
   const session={actorId,role:"merchant",familyId:"11111111-1111-4111-a111-111111111111",sessionExpiresAt:new Date(Date.now()+60000).toISOString()};
   const command={version:1,proposalOperationId:"proposal-001",operationId:"decision-001",decision:"ACCEPTED",reason:"accepted"};
   const signal=()=>new AbortController().signal;
-  const {identity}=merchantBrowserOrigins();
+  const identity = resolveIdentityBrowserOrigin(process.env.EXPO_PUBLIC_BTHWANI_BROWSER_IDENTITY_ORIGIN);
   const wlt=resolveWltBrowserOrigin(process.env.EXPO_PUBLIC_BTHWANI_BROWSER_WLT_ORIGIN);
   for(const origin of ["http://customer.bthwani.localhost:8081","http://captain.bthwani.localhost:8083","http://localhost:13000","http://merchant.bthwani.localhost:8082/path","http://merchant.bthwani.localhost:0","https://merchant.bthwani.localhost:8082","http://foreign.invalid:8082"]){
     Object.defineProperty(globalThis,"location",{configurable:true,value:{origin}});
@@ -173,7 +174,6 @@ test("merchant financial topology denial belongs to the canonical SDK before any
     await assert.rejects(owner.decide(storeId,command,signal(),()=>true),{outcome:"NOT_SENT"},foreign);
   }
   assert.equal(requests,0,"no Identity grant or financial owner request may be dispatched");
-  assert.equal(Object.hasOwn(merchantBrowserOrigins(),"surfaceAdmitted"),false);
   const {readFile}=await import("node:fs/promises");
   for(const file of ["../finance/commercial-agreement-transport.ts"]){
     const source=await readFile(new URL(file,import.meta.url),"utf8");
@@ -195,12 +195,11 @@ test("Merchant defaults and explicit empty/alternate browser origins retain the 
   const original = keys.map(key => [key, process.env[key]]);
   try {
     for (const key of keys) delete process.env[key];
-    assert.deepEqual([...Object.values(merchantBrowserOrigins()), resolveWltBrowserOrigin(process.env.EXPO_PUBLIC_BTHWANI_BROWSER_WLT_ORIGIN)], ["http://identity.bthwani.localhost:3211","http://dsh.bthwani.localhost:3212","http://wlt.bthwani.localhost:3213"]);
+    assert.deepEqual([resolveIdentityBrowserOrigin(process.env.EXPO_PUBLIC_BTHWANI_BROWSER_IDENTITY_ORIGIN), resolveDshBrowserOrigin(process.env.EXPO_PUBLIC_BTHWANI_BROWSER_DSH_ORIGIN), resolveWltBrowserOrigin(process.env.EXPO_PUBLIC_BTHWANI_BROWSER_WLT_ORIGIN)], ["http://identity.bthwani.localhost:3211","http://dsh.bthwani.localhost:3212","http://wlt.bthwani.localhost:3213"]);
     process.env.EXPO_PUBLIC_BTHWANI_BROWSER_IDENTITY_ORIGIN = "";
     process.env.EXPO_PUBLIC_BTHWANI_BROWSER_DSH_ORIGIN = "http://dsh.bthwani.localhost:4212";
-    assert.equal(Object.hasOwn(merchantBrowserOrigins(), "wlt"), false);
     process.env.EXPO_PUBLIC_BTHWANI_BROWSER_WLT_ORIGIN = "";
-    assert.deepEqual([...Object.values(merchantBrowserOrigins()), resolveWltBrowserOrigin(process.env.EXPO_PUBLIC_BTHWANI_BROWSER_WLT_ORIGIN)], ["", "http://dsh.bthwani.localhost:4212", ""]);
+    assert.deepEqual([resolveIdentityBrowserOrigin(process.env.EXPO_PUBLIC_BTHWANI_BROWSER_IDENTITY_ORIGIN), resolveDshBrowserOrigin(process.env.EXPO_PUBLIC_BTHWANI_BROWSER_DSH_ORIGIN), resolveWltBrowserOrigin(process.env.EXPO_PUBLIC_BTHWANI_BROWSER_WLT_ORIGIN)], ["", "http://dsh.bthwani.localhost:4212", ""]);
   } finally {
     for (const [key, value] of original) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
   }
@@ -264,7 +263,8 @@ test("public link proof cannot start private owner admission after the initiatin
     t.mock.timers.setTime(start-10000);
     return Response.json({id:"store-a",name:"Store",cityId:"sanaa",verticalId:"grocery",orderabilityStatus:"CLOSED_BY_SCHEDULE",orderingAvailable:false},{headers:{"Cache-Control":"no-store"}});
   });
-  const {identity,dsh}=merchantBrowserOrigins();
+  const identity = resolveIdentityBrowserOrigin(process.env.EXPO_PUBLIC_BTHWANI_BROWSER_IDENTITY_ORIGIN);
+  const dsh = resolveDshBrowserOrigin(process.env.EXPO_PUBLIC_BTHWANI_BROWSER_DSH_ORIGIN);
   const owner=createBrowserMerchantPublicLink(identity,dsh,requireMerchantBrowserSession(session.actorId,session));
   await assert.rejects(owner({actorId:session.actorId,storeId:"store-a",customerOrigin:"http://customer.bthwani.localhost:8081"},new AbortController().signal,()=>{
     requireMerchantBrowserSession(session.actorId,session);
@@ -276,7 +276,8 @@ test("Merchant Store standing preserves the shorter final Identity lifetime", as
   const prior = Object.getOwnPropertyDescriptor(globalThis, "location");
   Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: "http://merchant.bthwani.localhost:8082" } });
   t.after(() => prior ? Object.defineProperty(globalThis, "location", prior) : Reflect.deleteProperty(globalThis, "location"));
-  const { identity, dsh } = merchantBrowserOrigins();
+  const identity = resolveIdentityBrowserOrigin(process.env.EXPO_PUBLIC_BTHWANI_BROWSER_IDENTITY_ORIGIN);
+  const dsh = resolveDshBrowserOrigin(process.env.EXPO_PUBLIC_BTHWANI_BROWSER_DSH_ORIGIN);
   const actorId = "merchant-a", familyId = "11111111-1111-4111-a111-111111111111";
   const start = Date.now();
   const session = { actorId, role: "merchant", familyId, sessionExpiresAt: new Date(start + 60000).toISOString() };
@@ -305,7 +306,8 @@ test("Merchant standing cannot re-anchor an elapsed initiating receipt after a w
   const prior = Object.getOwnPropertyDescriptor(globalThis, "location");
   Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: "http://merchant.bthwani.localhost:8082" } });
   t.after(() => prior ? Object.defineProperty(globalThis, "location", prior) : Reflect.deleteProperty(globalThis, "location"));
-  const { identity, dsh } = merchantBrowserOrigins();
+  const identity = resolveIdentityBrowserOrigin(process.env.EXPO_PUBLIC_BTHWANI_BROWSER_IDENTITY_ORIGIN);
+  const dsh = resolveDshBrowserOrigin(process.env.EXPO_PUBLIC_BTHWANI_BROWSER_DSH_ORIGIN);
   const start = Date.parse("2026-12-06T12:00:00Z");
   let mono = 0;
   t.mock.timers.enable({ apis: ["Date"], now: start });
@@ -340,7 +342,8 @@ test("public link retains the exact private publication settlement lifetime", as
   const prior = Object.getOwnPropertyDescriptor(globalThis, "location");
   Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: "http://merchant.bthwani.localhost:8082" } });
   t.after(() => prior ? Object.defineProperty(globalThis, "location", prior) : Reflect.deleteProperty(globalThis, "location"));
-  const { identity, dsh } = merchantBrowserOrigins();
+  const identity = resolveIdentityBrowserOrigin(process.env.EXPO_PUBLIC_BTHWANI_BROWSER_IDENTITY_ORIGIN);
+  const dsh = resolveDshBrowserOrigin(process.env.EXPO_PUBLIC_BTHWANI_BROWSER_DSH_ORIGIN);
   const actorId = "merchant-a", storeId = "store-a", familyId = "11111111-1111-4111-a111-111111111111";
   const start = Date.now();
   const session = { actorId, role: "merchant", familyId, sessionExpiresAt: new Date(start + 60000).toISOString() };
@@ -364,4 +367,20 @@ test("public link retains the exact private publication settlement lifetime", as
     value: target.customerOrigin + "/storefront/store-a", expiresAt: Date.parse(shorter),
   });
   assert.equal(dispatched, true);
+});
+
+test("Merchant reads browser settings directly at the original owner interfaces", async () => {
+  const { readFile, access } = await import("node:fs/promises");
+  for (const [file, owners] of [
+    ["./admission-transport.ts", ["Identity", "Dsh"]],
+    ["./merchant-browser-admission.ts", ["Identity", "Dsh"]],
+    ["../finance/commercial-agreement-transport.ts", ["Identity", "Wlt"]],
+  ]) {
+    const source = await readFile(new URL(file, import.meta.url), "utf8");
+    for (const owner of owners) {
+      assert.ok(source.includes("resolve" + owner + "BrowserOrigin(process.env.EXPO_PUBLIC_BTHWANI_BROWSER_" + owner.toUpperCase() + "_ORIGIN)"));
+    }
+    assert.doesNotMatch(source, /browser-owner-configuration|merchantBrowserOrigins|surfaceAdmitted/);
+  }
+  await assert.rejects(access(new URL("./browser-owner-configuration.ts", import.meta.url)), { code: "ENOENT" });
 });

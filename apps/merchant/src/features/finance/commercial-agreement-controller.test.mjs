@@ -582,7 +582,7 @@ test("same-family replacement workspace visit conceals previous financial terms 
 
 test("agreement UI has no owner transport and the feature has exactly one read/write admission selector", () => {
   const ui = readFileSync(new URL("./commercial-agreement.tsx", import.meta.url), "utf8");
-  assert.doesNotMatch(ui, /createBrowserMerchantAgreement|withNativeMerchantSession|merchantBrowserOrigins|merchantOwnerConfiguration/);
+  assert.doesNotMatch(ui, /createBrowserMerchantAgreement|withNativeMerchantSession|resolveIdentityBrowserOrigin|resolveWltBrowserOrigin|merchantOwnerConfiguration/);
   const transport = readFileSync(new URL("./commercial-agreement-transport.ts", import.meta.url), "utf8");
   assert.equal([...transport.matchAll(/createBrowserMerchantAgreement\(/g)].length, 1);
   assert.equal([...transport.matchAll(/Platform\.OS === "web"/g)].length, 1);

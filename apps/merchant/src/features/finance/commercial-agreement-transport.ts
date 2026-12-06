@@ -1,9 +1,8 @@
 import { isPublicId } from "@bthwani/dsh";
-import { identitySessionClock, identitySessionExpiryMilliseconds } from "@bthwani/identity";
+import { identitySessionClock, identitySessionExpiryMilliseconds, resolveIdentityBrowserOrigin } from "@bthwani/identity";
 import { type CommercialAgreementReview, createBrowserMerchantAgreement, readOwnedMerchantCommercialAgreementReview, recordIsolatedMerchantAgreementDecision, resolveWltBrowserOrigin, WltDecisionError, WltReadError } from "@bthwani/wlt";
 import { Platform } from "react-native";
 import { withNativeMerchantSession } from "../access/admission-transport";
-import { merchantBrowserOrigins } from "../access/browser-owner-configuration";
 import { type MerchantSession, merchantSessionRemaining, requireMerchantBrowserSession } from "../access/entry-access";
 import { merchantOwnerConfiguration } from "../access/owner-configuration";
 import { merchantCommandStorage as port } from "../mutation-recovery/command-storage";
@@ -17,7 +16,7 @@ function admitAgreement(actorId: string, storeId: string, session?: MerchantSess
     ? identitySessionExpiryMilliseconds(session.sessionExpiresAt) : null;
   if (!session || expiresAt === null || merchantSessionRemaining(session) <= 0) throw new WltReadError(401);
   if (Platform.OS === "web") {
-    const { identity } = merchantBrowserOrigins();
+    const identity = resolveIdentityBrowserOrigin(process.env.EXPO_PUBLIC_BTHWANI_BROWSER_IDENTITY_ORIGIN);
     const wlt = resolveWltBrowserOrigin(process.env.EXPO_PUBLIC_BTHWANI_BROWSER_WLT_ORIGIN);
     const browser = createBrowserMerchantAgreement(identity, wlt, requireMerchantBrowserSession(actorId, session, () => new WltReadError(401)));
     return { session, expiresAt, browser };
