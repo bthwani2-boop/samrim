@@ -44,6 +44,8 @@ export function isIsolatedDshOrigin(value: unknown, audience: "ip-only" | "local
 
 /** Native isolated-development owner selection. The fixed loopback pair is
  * the same-port ADB reverse topology on a physical device or emulator.
+ * Device classification is immaterial for that exact pair; it never selects
+ * a different destination or grants authority.
  * The emulator host alias requires positive emulator evidence.
  * Selecting an endpoint never grants actor or operation authority.
  */
@@ -55,7 +57,7 @@ export function isolatedNativeDshOrigin(
   development: boolean,
 ): string | null {
   if (platform !== "android" || development !== true ||
-      (physical !== true && physical !== false)) return null;
+      (physical !== true && physical !== false && physical !== null && physical !== undefined)) return null;
   const identityOrigin = isolatedIdentityStorageOrigin(identity, "http");
   if (identityOrigin === null || !isIsolatedDshOrigin(owner)) return null;
   const identityAddress = new URL(identityOrigin);

@@ -1,21 +1,13 @@
 import type { CaptainStanding } from "@bthwani/dsh";
-import { decodeFundingHistoryCursor, isolatedNativeWltOrigin, readCurrentCaptainPersonalFunding, readCurrentCaptainPersonalFundingTransactions, WltReadError } from "@bthwani/wlt";
+import { decodeFundingHistoryCursor, readCurrentCaptainPersonalFunding, readCurrentCaptainPersonalFundingTransactions, WltReadError } from "@bthwani/wlt";
 import type { withVerifiedCaptainOwner } from "../access/admission-transport";
 import { type CaptainSessionView, captureCaptainSession } from "../access/captain-session.ts";
-
-type NativeConfig = Readonly<{
-  platform: string;
-  development: boolean;
-  identityOrigin: string | undefined;
-  wltOrigin: string | undefined;
-}>;
 
 /** Native WLT reads are bound to the initiating Captain view. Identity and
  * DSH still own credential and standing admission; WLT owns financial truth. */
 export function createNativeCaptainWalletReaders(session: CaptainSessionView, familyId: string | undefined,
-  config: NativeConfig, withOwner: typeof withVerifiedCaptainOwner) {
+  origin: string | undefined, withOwner: typeof withVerifiedCaptainOwner) {
   const initiating = captureCaptainSession(session)?.session ?? null;
-  const origin = isolatedNativeWltOrigin(config.platform, undefined, config.identityOrigin, config.wltOrigin, config.development);
   async function execute<T extends { actorId: string }>(expected: CaptainStanding, signal: AbortSignal,
     read: (origin: string, bearer: string, actor: string, lifetime: AbortSignal) => Promise<T>) {
     signal.throwIfAborted();

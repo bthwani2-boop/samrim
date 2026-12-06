@@ -87,23 +87,23 @@ test("session expiry and request deadline withdraw data and admit recovery", asy
   assert.equal(owner.getSnapshot().kind, "ready");
 });
 
-test("wallet transport rejects unsupported origins before entering the credential owner", async () => {
+test("wallet transport rejects absent admitted WLT origin before entering the credential owner", async () => {
   let calls = 0;
   const withOwner = async () => { calls++; throw new Error("must not enter"); };
-  const config = { platform: "android", development: true, identityOrigin: "http://127.0.0.1:3211", wltOrigin: "http://127.0.0.1:3213" };
-  for (const change of [{ development: false }, { platform: "ios" }, { wltOrigin: "http://127.0.0.1:3212" }, { wltOrigin: undefined }]) {
-    await assert.rejects(createNativeCaptainWalletReaders(nativeSession(), undefined, { ...config, ...change }, withOwner).read(standing, AbortSignal.timeout(1000)), { status: 503 });
-  }
+  const readers = createNativeCaptainWalletReaders(nativeSession(), undefined, undefined, withOwner);
+  const signal = AbortSignal.timeout(1000);
+  await assert.rejects(readers.read(standing, signal), { status: 503 });
+  await assert.rejects(readers.page(standing, fundingCursor, signal), { status: 503 });
   assert.equal(calls, 0);
 });
 
 test("wallet transport binds verified Captain context and only the configured WLT GET", async t => {
-  const config = { platform: "android", development: true, identityOrigin: "http://127.0.0.1:3211", wltOrigin: "http://127.0.0.1:3213" };
+  const wltOrigin = "http://127.0.0.1:3213";
   const credential = Buffer.alloc(32, 9).toString("base64url");
   const signal = AbortSignal.timeout(1000);
   const fetch = t.mock.method(globalThis, "fetch", async (url, init) => {
     const path = new URL(String(url)).pathname;
-    assert.equal(new URL(String(url)).origin, config.wltOrigin);
+    assert.equal(new URL(String(url)).origin, wltOrigin);
     assert.ok(["/v1/captains/me/personal-funding", "/v1/captains/me/personal-funding/transactions"].includes(path));
     assert.equal(init.method, "GET");
     assert.equal(init.headers.Authorization, `Bearer ${credential}`);
@@ -118,13 +118,13 @@ test("wallet transport binds verified Captain context and only the configured WL
     assert.equal(mutation, false);
     return { value: await read("http://127.0.0.1:3212", credential, standing.actorId, lifetime), expiresAt: Date.now() + 60_000 };
   };
-  const readers = createNativeCaptainWalletReaders(nativeSession(), undefined, config, withOwner);
+  const readers = createNativeCaptainWalletReaders(nativeSession(), undefined, wltOrigin, withOwner);
   const result = await readers.read(standing, signal);
   assert.deepEqual(result.value, wallet());
   assert.equal(fetch.mock.callCount(), 2);
   const cursor = Buffer.from("2026-12-03T00:00:00Z|funding-0001").toString("base64url");
   assert.deepEqual((await readers.page(standing, cursor, signal)).value, history());
-  assert.equal(String(fetch.mock.calls[2].arguments[0]), config.wltOrigin + "/v1/captains/me/personal-funding/transactions?cursor=" + cursor);
+  assert.equal(String(fetch.mock.calls[2].arguments[0]), wltOrigin + "/v1/captains/me/personal-funding/transactions?cursor=" + cursor);
   assert.equal(fetch.mock.callCount(), 3);
 });
 
@@ -277,10 +277,10 @@ test("Captain rejects a contradictory immutable funding fact on refresh", async 
 });
 
 test("Captain native continuation must be a canonical WLT cursor before credential admission",async()=>{
-  const config={platform:"android",development:true,identityOrigin:"http://127.0.0.1:3211",wltOrigin:"http://127.0.0.1:3213"};
+  const wltOrigin="http://127.0.0.1:3213";
   let calls=0;
   const withOwner=async()=>{calls++;throw Error("invalid cursor reached credential owner")};
-  for(const invalid of ["a".repeat(24),Buffer.from("2026-02-30T00:00:00Z|funding-001").toString("base64url")])await assert.rejects(createNativeCaptainWalletReaders(nativeSession(),undefined,config,withOwner).page(standing,invalid,AbortSignal.timeout(1000)),{status:400});
+  for(const invalid of ["a".repeat(24),Buffer.from("2026-02-30T00:00:00Z|funding-001").toString("base64url")])await assert.rejects(createNativeCaptainWalletReaders(nativeSession(),undefined,wltOrigin,withOwner).page(standing,invalid,AbortSignal.timeout(1000)),{status:400});
   assert.equal(calls,0);
 });
 

@@ -792,7 +792,7 @@ test("native Captain private operations reject stale or foreign initiating evide
   const expected = { actorId: session.actorId, status: "APPROVED", version: 2 };
   let storageReads = 0, dispatched = 0;
   const h = fixture({ installed: true, standing: () => expected, beforeStorageRead() { storageReads++; } });
-  const config = { platform: "android", development: true, identityOrigin: "http://127.0.0.1:3211", wltOrigin: "http://127.0.0.1:3213" };
+  const wltOrigin = "http://127.0.0.1:3213";
   const cursor = Buffer.from("2026-12-03T00:00:00Z|funding-0001").toString("base64url");
   const fetch = t.mock.method(globalThis, "fetch", () => { assert.fail("invalid evidence reached WLT"); });
   const action = async () => { dispatched++; return { actorId: session.actorId }; };
@@ -807,7 +807,7 @@ test("native Captain private operations reject stale or foreign initiating evide
       await assert.rejects(h.api.withVerifiedCaptainOwner(AbortSignal.timeout(1000), expected, initiating, family, mutation, action),
         { code: "CAPTAIN_CONTEXT_CHANGED" });
     }
-    const readers = createNativeCaptainWalletReaders(initiating, family, config, h.api.withVerifiedCaptainOwner);
+    const readers = createNativeCaptainWalletReaders(initiating, family, wltOrigin, h.api.withVerifiedCaptainOwner);
     await assert.rejects(readers.read(expected, AbortSignal.timeout(1000)), { code: "CAPTAIN_CONTEXT_CHANGED" });
     await assert.rejects(readers.page(expected, cursor, AbortSignal.timeout(1000)), { code: "CAPTAIN_CONTEXT_CHANGED" });
   }
@@ -824,12 +824,12 @@ test("native Captain owner cannot extend the initiating receipt or regain its au
   const expected = { actorId: session.actorId, status: "APPROVED", version: 2 };
   const h = fixture({ installed: true, standing: () => expected, beforeStorageRead() { storageReads++; } });
   const initiating = { ...session, sessionExpiresAt: new Date(epoch + 500).toISOString() };
-  const config = { platform: "android", development: true, identityOrigin: "http://127.0.0.1:3211", wltOrigin: "http://127.0.0.1:3213" };
+  const wltOrigin = "http://127.0.0.1:3213";
   const cursor = Buffer.from("2026-12-03T00:00:00Z|funding-0001").toString("base64url");
   const signal = AbortSignal.timeout(1000);
   const action = async () => ({ actorId: session.actorId });
   h.stored.set(bindingKey, JSON.stringify({ origin: "http://127.0.0.1:3201", actorId: session.actorId }));
-  const readers = createNativeCaptainWalletReaders(initiating, undefined, config, h.api.withVerifiedCaptainOwner);
+  const readers = createNativeCaptainWalletReaders(initiating, undefined, wltOrigin, h.api.withVerifiedCaptainOwner);
   assert.equal((await h.api.withVerifiedCaptainOwner(signal, expected, initiating, undefined, false, action)).expiresAt, epoch + 500);
   const before = storageReads;
   mono += 1000;
@@ -881,12 +881,12 @@ test("native owner reinitialization cannot regain a retired presentation receipt
   wall -= 10000;
   const expected = { actorId: session.actorId, status: "APPROVED", version: 2 };
   const h = fixture({ installed: true, standing: () => expected, beforeStorageRead() { storageReads++; } });
-  const config = { platform: "android", development: true, identityOrigin: "http://127.0.0.1:3211", wltOrigin: "http://127.0.0.1:3213" };
+  const wltOrigin = "http://127.0.0.1:3213";
   const cursor = Buffer.from("2026-12-03T00:00:00Z|funding-0001").toString("base64url");
   const signal = AbortSignal.timeout(1000);
   const action = async () => assert.fail("expired evidence dispatched a private operation");
   const fetch = t.mock.method(globalThis, "fetch", () => assert.fail("expired evidence reached WLT"));
-  const readers = createNativeCaptainWalletReaders(initiating.session, undefined, config, h.api.withVerifiedCaptainOwner);
+  const readers = createNativeCaptainWalletReaders(initiating.session, undefined, wltOrigin, h.api.withVerifiedCaptainOwner);
   for (const mutation of [false, true]) {
     await assert.rejects(h.api.withVerifiedCaptainOwner(signal, expected, initiating.session, undefined, mutation, action),
       { code: "CAPTAIN_CONTEXT_CHANGED" });

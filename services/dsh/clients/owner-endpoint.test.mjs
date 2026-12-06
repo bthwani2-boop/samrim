@@ -305,8 +305,8 @@ test("native development admits the assigned Android ADB owner pair only", () =>
     ["android", true, identity, owner + "/", true],
     ["android", true, identity, "http://192.168.1.2:3212", true],
     ["android", true, "https://127.0.0.1:3211", owner, true],
-    ["android", null, identity, owner, true],
-    ["android", undefined, identity, owner, true],
+    ["android", "false", identity, owner, true],
+    ["android", 0, identity, owner, true],
   ]) assert.equal(isolatedNativeDshOrigin(platform, physical, i, d, development), null);
 });
 
@@ -397,5 +397,19 @@ test("DSH cursor domains are exact, bounded and non-coercing", async () => {
   ]) {
     assert.equal(isDshSafeVersionCursor(value), safe, String(value));
     assert.equal(isDshInt64VersionCursor(value), int64, String(value));
+  }
+});
+
+test("fixed ADB reverse topology does not depend on device classification", () => {
+  const identity = "http://127.0.0.1:3211";
+  const dsh = "http://127.0.0.1:3212";
+  for (const device of [true, false, null, undefined]) {
+    assert.equal(isolatedNativeDshOrigin("android", device, identity, dsh, true), dsh);
+    assert.equal(isolatedNativeDshOrigin("android", device, identity, "https://foreign.example", true), null);
+    assert.equal(isolatedNativeDshOrigin("android", device, identity, "http://127.0.0.1:3213", true), null);
+    assert.equal(isolatedNativeDshOrigin("android", device, identity, dsh, false), null);
+  }
+  for (const device of [true, null, undefined, "false", 0]) {
+    assert.equal(isolatedNativeDshOrigin("android", device, "http://10.0.2.2:3211", "http://10.0.2.2:3212", true), null);
   }
 });

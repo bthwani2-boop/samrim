@@ -6,5 +6,5 @@ import { createNativeCaptainWalletReaders } from "./wallet-native-readers.ts";
 
 /** Native framework composition: only this platform installs native credentials. */
 export function createCaptainWalletReaders(session: CaptainSessionView, familyId: string | undefined) {
-  return createNativeCaptainWalletReaders(session, familyId, captainOwnerConfiguration(Platform.OS, __DEV__), withVerifiedCaptainOwner);
+  return createNativeCaptainWalletReaders(session, familyId, captainOwnerConfiguration(Platform.OS, __DEV__).wltOrigin, withVerifiedCaptainOwner);
 }
