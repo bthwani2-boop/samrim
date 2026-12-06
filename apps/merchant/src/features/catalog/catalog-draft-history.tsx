@@ -2,14 +2,14 @@ import type { MerchantCatalogDraftHistoryPage } from "@bthwani/dsh";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { useEffect, useState } from "react";
 import { ActivityIndicator, Pressable, Text, View } from "react-native";
+import type { MerchantStoreViewLifetime } from "../access/store-view-lifetime";
 import { readMerchantCatalogDraftHistory } from "./catalog-transport";
-import type { CatalogVisit } from "./catalog-visit";
 
 type PageRequest = { beforeVersion?: string };
 type Result = { scope: string; request: PageRequest; page?: MerchantCatalogDraftHistoryPage; error?: true };
 
 export default function CatalogDraftHistory({ visit, actorId, storeId, offerId }: Readonly<{
-  visit: CatalogVisit;
+  visit: MerchantStoreViewLifetime;
   actorId: string;
   storeId: string;
   offerId: string;

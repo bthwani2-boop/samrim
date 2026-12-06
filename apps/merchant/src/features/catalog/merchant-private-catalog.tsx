@@ -3,14 +3,14 @@ import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { useEffect, useRef, useState } from "react";
 import { ActivityIndicator, Pressable, Text, TextInput, View } from "react-native";
 import type { MerchantWorkspaceAccess } from "../access/entry-access";
+import MerchantStoreView from "../access/store-view";
+import type { MerchantStoreViewLifetime } from "../access/store-view-lifetime";
 import MerchantPublicLink from "../stores/merchant-public-link";
 import CatalogDraftHistory from "./catalog-draft-history";
 import CatalogExport from "./catalog-export";
 import CatalogImport from "./catalog-import";
 import { readVerifiedCatalogPage } from "./catalog-pages";
 import { readMerchantCatalogPage } from "./catalog-transport";
-import type { CatalogVisit } from "./catalog-visit";
-import CatalogVisitBoundary from "./catalog-visit-boundary";
 import InventorySummary from "./inventory-summary";
 import MerchantCatalogDraftForm from "./merchant-catalog-draft-form";
 
@@ -62,15 +62,15 @@ export default function MerchantPrivateCatalog({ access, actorId, stores, storeI
           <Text style={{ color: theme.color }}>{store.name}</Text>
         </Pressable>)}
       </View>}
-    {selected && actorId ? <CatalogVisitBoundary access={access} actorId={actorId} storeId={selected.id}>
+    {selected && actorId ? <MerchantStoreView access={access} actorId={actorId} storeId={selected.id}>
       {visit => <StoreCatalog access={access} visit={visit} actorId={actorId} selected={selected}
         inventoryOnly={inventoryOnly} initialStatus={initialStatus} />}
-    </CatalogVisitBoundary> : null}
+    </MerchantStoreView> : null}
   </View>;
 }
 
 function StoreCatalog({ access, visit, actorId, selected, inventoryOnly, initialStatus }: Readonly<{
-  access: MerchantWorkspaceAccess; visit: CatalogVisit; actorId: string;
+  access: MerchantWorkspaceAccess; visit: MerchantStoreViewLifetime; actorId: string;
   selected: MerchantDSHStanding["stores"][number]; inventoryOnly: boolean;
   initialStatus: MerchantCatalogStatus | undefined;
 }>) {

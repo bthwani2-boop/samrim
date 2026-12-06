@@ -4,8 +4,8 @@ import { createRadioGroup } from "@bthwani/tamagui-config/radio-group";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Platform, Pressable, Text, View } from "react-native";
 import type { MerchantWorkspaceAccess } from "../access/entry-access";
+import MerchantStoreView from "../access/store-view";
 import CatalogExport from "../catalog/catalog-export";
-import CatalogVisitBoundary from "../catalog/catalog-visit-boundary";
 import InventorySummary from "../catalog/inventory-summary";
 
 type Selection = Readonly<{ actorId: string; storeId: string; revision: number }>;
@@ -62,7 +62,7 @@ export default function InsightsScreen({ access, actorId, stores, storeId, onSel
         })}
       </View>
     </>}
-    {selected && selection ? <CatalogVisitBoundary access={access} actorId={actorId} storeId={selected.id}>{visit => <View key={JSON.stringify([actorId, selected.id])} style={{ gap: 12 }}>
+    {selected && selection ? <MerchantStoreView access={access} actorId={actorId} storeId={selected.id}>{visit => <View key={JSON.stringify([actorId, selected.id])} style={{ gap: 12 }}>
       <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
         <Text accessibilityRole="header" style={{ color: theme.color, fontWeight: "700" }}>{selected.name}</Text>
         <Pressable accessibilityRole="button" accessibilityLabel="تحديث تقرير المخزون" style={button}
@@ -76,6 +76,6 @@ export default function InsightsScreen({ access, actorId, stores, storeId, onSel
           if (visit.current() && activeSelection.current === selection) onOpenCatalog(selected.id, status);
         }} />
       <CatalogExport visit={visit} actorId={actorId} storeId={selected.id} />
-    </View>}</CatalogVisitBoundary> : null}
+    </View>}</MerchantStoreView> : null}
   </View>;
 }

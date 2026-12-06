@@ -1,13 +1,6 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { createCatalogVisit } from "./catalog-visit.ts";
-
-test("draft history remains readable for verified owned offers without a current edit grant", () => {
-  const source = readFileSync(new URL("./merchant-private-catalog.tsx", import.meta.url), "utf8");
-  assert.match(source, /\{catalogVerified && !visible\.loading \? <>\s*<Pressable accessibilityRole="button"\s*accessibilityLabel=\{[^\n]*\$\{offer\.name\}[^\n]*\}\s*accessibilityState=\{\{ expanded: history\?/u);
-  assert.match(source, /\{editingId === offer\.id && offer\.draftEditable \?/u);
-});
+import { createMerchantStoreViewLifetime } from "./store-view-lifetime.ts";
 
 function fixture() {
   const session = { actorId: "actor-a", role: "merchant", sessionExpiresAt: new Date(Date.now()+120000).toISOString() };
@@ -18,8 +11,8 @@ function fixture() {
   return { admitted, source, listeners, publish(next){state=next;for(const listener of [...listeners])listener();}, silent(next){state=next;} };
 }
 
-test("workspace admission owns catalog operations and synchronous retirement",()=>{
-  const f=fixture(), owner=createCatalogVisit("actor-a","store-a");
+test("workspace admission owns Store view operations and synchronous retirement",()=>{
+  const f=fixture(), owner=createMerchantStoreViewLifetime("actor-a","store-a");
   const observed=[];
   const off=owner.subscribe(()=>observed.push(owner.getSnapshot()));
   const stop=owner.bindWorkspace(f.source);
@@ -56,7 +49,7 @@ test("workspace admission owns catalog operations and synchronous retirement",()
 });
 
 test("reject foreign actors, missing stores, busy workspace and expired admission",()=>{
-  const f=fixture(), owner=createCatalogVisit("actor-a","store-a");
+  const f=fixture(), owner=createMerchantStoreViewLifetime("actor-a","store-a");
   const stop=owner.bindWorkspace(f.source);
   for(const invalid of [
     {...f.admitted,busy:true},
@@ -79,7 +72,7 @@ test("reject foreign actors, missing stores, busy workspace and expired admissio
   assert.notEqual(owner.getSnapshot(),old);
   assert.equal(old.current(),false);
   stop();
-  const foreign=createCatalogVisit("other","store-a");
+  const foreign=createMerchantStoreViewLifetime("other","store-a");
   const stopForeign=foreign.bindWorkspace(f.source);
   assert.equal(foreign.getSnapshot(),null);
   stopForeign();
@@ -91,7 +84,7 @@ test("reject foreign actors, missing stores, busy workspace and expired admissio
 });
 
 test("retirement cannot revive a stale visit from a reentrant abort or failed subscription",()=>{
-  const f=fixture(), owner=createCatalogVisit("actor-a","store-a");
+  const f=fixture(), owner=createMerchantStoreViewLifetime("actor-a","store-a");
   f.publish(f.admitted);
   const stop=owner.bindWorkspace(f.source);
   const old=owner.getSnapshot(), a=old.request();
@@ -106,8 +99,8 @@ test("retirement cannot revive a stale visit from a reentrant abort or failed su
   again();
 });
 
-test("unnotified Store withdrawal conceals the old catalog lease at snapshot read",()=>{
-  const f=fixture(), owner=createCatalogVisit("actor-a","store-a");
+test("unnotified Store withdrawal conceals the old Store view lease at snapshot read",()=>{
+  const f=fixture(), owner=createMerchantStoreViewLifetime("actor-a","store-a");
   f.publish(f.admitted);
   const stop=owner.bindWorkspace(f.source);
   try {

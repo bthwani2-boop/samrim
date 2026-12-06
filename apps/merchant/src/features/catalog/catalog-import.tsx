@@ -3,11 +3,11 @@ import { CryptoDigestAlgorithm, digest } from "expo-crypto";
 import { getDocumentAsync } from "expo-document-picker";
 import { useLayoutEffect, useRef, useState } from "react";
 import { Platform, Pressable, Text, View } from "react-native";
+import type { MerchantStoreViewLifetime } from "../access/store-view-lifetime";
 import { createCatalogImportSource, csvPreviewByteLimit, type previewCatalogCsv, readCatalogCsv, reviewCatalogImportRows } from "./catalog-import-data";
 import CatalogImportRun from "./catalog-import-run";
 import { runCatalogRead } from "./catalog-pages";
 import { readMerchantCatalogPage } from "./catalog-transport";
-import type { CatalogVisit } from "./catalog-visit";
 import MerchantCatalogDraftForm from "./merchant-catalog-draft-form";
 
 type Interaction = "review" | "run" | "draft";
@@ -17,7 +17,7 @@ type PreviewRow = ReturnType<typeof previewCatalogCsv>[number];
 type ReviewSource = ReturnType<typeof createCatalogImportSource>;
 type DraftSelection = { row: PreviewRow; lease: Lease };
 
-function CatalogImportPreview({ visit, actorId, storeId, onChanged }: Readonly<{ visit: CatalogVisit; actorId: string; storeId: string; onChanged?: (() => void) | undefined }>) {
+function CatalogImportPreview({ visit, actorId, storeId, onChanged }: Readonly<{ visit: MerchantStoreViewLifetime; actorId: string; storeId: string; onChanged?: (() => void) | undefined }>) {
   const { theme } = useMobileAppearance();
   const [rows, setRows] = useState<ReturnType<typeof previewCatalogCsv>>([]);
   const [page, setPage] = useState(0);
@@ -310,6 +310,6 @@ function CatalogImportPreview({ visit, actorId, storeId, onChanged }: Readonly<{
   </View>;
 }
 
-export default function CatalogImport({ visit, actorId, storeId, onChanged }: Readonly<{ visit: CatalogVisit; actorId: string; storeId: string; onChanged?: (() => void) | undefined }>) {
+export default function CatalogImport({ visit, actorId, storeId, onChanged }: Readonly<{ visit: MerchantStoreViewLifetime; actorId: string; storeId: string; onChanged?: (() => void) | undefined }>) {
   return <CatalogImportPreview visit={visit} key={JSON.stringify([actorId, storeId])} actorId={actorId} storeId={storeId} onChanged={onChanged} />;
 }

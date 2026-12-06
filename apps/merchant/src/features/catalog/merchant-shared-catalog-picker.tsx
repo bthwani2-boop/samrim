@@ -2,11 +2,11 @@ import { type MerchantSharedCatalogPage, type MerchantSharedCatalogVariant, type
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { useEffect, useState } from "react";
 import { ActivityIndicator, Pressable, Text, TextInput, View } from "react-native";
+import type { MerchantStoreViewLifetime } from "../access/store-view-lifetime";
 import { readMerchantSharedCatalog } from "./catalog-transport";
-import type { CatalogVisit } from "./catalog-visit";
 
 type Selection = Readonly<{ query: string; cursor?: string; status?: ReturnType<typeof prepareMerchantSharedCatalogPage>["status"] }>;
-type Read = Readonly<{ selection: Selection; visit: CatalogVisit; storeId: string; actorId: string; page?: MerchantSharedCatalogPage; failed?: true }>;
+type Read = Readonly<{ selection: Selection; visit: MerchantStoreViewLifetime; storeId: string; actorId: string; page?: MerchantSharedCatalogPage; failed?: true }>;
 
 const offerFilters = [
   { status: undefined, label: "جميع المتغيرات" },
@@ -15,7 +15,7 @@ const offerFilters = [
 ] as const;
 
 export default function MerchantSharedCatalogPicker({ visit, actorId, storeId, selectedId, onSelect, disabled }: Readonly<{
-  visit: CatalogVisit; actorId: string; storeId: string; selectedId?: string;
+  visit: MerchantStoreViewLifetime; actorId: string; storeId: string; selectedId?: string;
   onSelect: (variant: MerchantSharedCatalogVariant) => void; disabled: boolean;
 }>) {
   const { theme } = useMobileAppearance();

@@ -2,17 +2,17 @@ import { type MerchantCatalogImportResult, validMerchantCatalogImportChange } fr
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { useLayoutEffect, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
+import type { MerchantStoreViewLifetime } from "../access/store-view-lifetime";
 import { withMerchantCommandJournal } from "../mutation-recovery/command-journal";
 import { merchantCommandStorage } from "../mutation-recovery/command-storage";
 import { type ImportAttempt, parseImportAttempt } from "./catalog-command-recovery";
 import { buildImportManifest, type previewCatalogCsv } from "./catalog-import-data";
 import { requestCatalogImport } from "./catalog-transport";
-import type { CatalogVisit } from "./catalog-visit";
 
 type Rows=ReturnType<typeof previewCatalogCsv>;
 const reasons:Record<string,string>={UPDATED:"تم التعديل",UNSELECTED:"لم يُعتمد للتعديل",DUPLICATE:"مكرر",INVALID_VALUES:"قيم غير صالحة",AMBIGUOUS_OR_CHANGED:"مطابقة ملتبسة أو متغيرة",INELIGIBLE:"غير مؤهل",STALE_VERSION_OR_NAME:"تغيرت المسودة",OPERATION_CONFLICT:"تعارض العملية"};
 export default function CatalogImportRun({visit,actorId,storeId,rows,sourceSha256,onChanged,blocked,running,beginRun}:Readonly<{
-  visit:CatalogVisit;actorId:string;storeId:string;rows:Rows;sourceSha256:string;onChanged?:(()=>void)|undefined;blocked:boolean;running:boolean;beginRun:()=> (()=>void)|null;
+  visit:MerchantStoreViewLifetime;actorId:string;storeId:string;rows:Rows;sourceSha256:string;onChanged?:(()=>void)|undefined;blocked:boolean;running:boolean;beginRun:()=> (()=>void)|null;
 }>){
   const {theme}=useMobileAppearance();
   const [recovery,setRecovery]=useState<{key:string;attempt:ImportAttempt|null}|null>(null);
@@ -58,7 +58,7 @@ export default function CatalogImportRun({visit,actorId,storeId,rows,sourceSha25
     if(!release)return;
     const controller=visit.request();if(controller.signal.aborted){release();return;}active.current=controller;
     const signal=controller.signal;
-    const check=()=>{signal.throwIfAborted();if(!visit.current())throw new Error("CATALOG_VISIT_RETIRED");};
+    const check=()=>{signal.throwIfAborted();if(!visit.current())throw new Error("STORE_VIEW_RETIRED");};
     setMessage("");
     try{
       const attempt=recovery.attempt;

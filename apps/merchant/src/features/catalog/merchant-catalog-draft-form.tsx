@@ -2,18 +2,18 @@ import { type MerchantCatalogDraftChange, type MerchantCatalogDraftEditChange, t
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { useEffect, useRef, useState } from "react";
 import { Pressable, Text, TextInput, View } from "react-native";
+import type { MerchantStoreViewLifetime } from "../access/store-view-lifetime";
 import { withMerchantCommandJournal } from "../mutation-recovery/command-journal";
 import { merchantCommandStorage } from "../mutation-recovery/command-storage";
 import { canSettleDraftConflict, type DraftAttempt, type DraftMode, draftRecoveryPayload, draftRecoveryScope, parseDraftAttempt, sameDraftAttempt } from "./catalog-command-recovery";
 import { submitMerchantCatalogDraft, submitMerchantCatalogDraftEdit, submitMerchantSharedOffer } from "./catalog-transport";
-import type { CatalogVisit } from "./catalog-visit";
 import MerchantSharedCatalogPicker from "./merchant-shared-catalog-picker";
 
 // An uncertain write retains the ORIGINAL payload and operationId. Never
 // construct a fresh id until the previous outcome has been confirmed.
 const digits = (value: string) => value.replace(/[٠-٩۰-۹]/g, char => String(char.charCodeAt(0) & 15));
 export default function MerchantCatalogDraftForm({ visit, actorId, storeId, onCreated, draft, shared = false, priceStockOnly = false, initialPriceStock, onSaved }: Readonly<{
-  visit: CatalogVisit; actorId: string; storeId: string; onCreated: () => void;
+  visit: MerchantStoreViewLifetime; actorId: string; storeId: string; onCreated: () => void;
   draft?: MerchantCatalogOffer;
   shared?: boolean;
   priceStockOnly?: boolean;

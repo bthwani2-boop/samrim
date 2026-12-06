@@ -3,21 +3,21 @@ import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { randomUUID } from "expo-crypto";
 import { useLayoutEffect, useRef, useState } from "react";
 import { Platform, Pressable, Text, View } from "react-native";
+import type { MerchantStoreViewLifetime } from "../access/store-view-lifetime";
 import { collectCatalogExport } from "./catalog-export-data";
 import { runCatalogRead } from "./catalog-pages";
 import { readMerchantCatalogPage } from "./catalog-transport";
-import type { CatalogVisit } from "./catalog-visit";
 
 type ExportMode = "full" | "filtered" | "draft-edit";
 type ExportPhase = "idle" | "collecting" | "delivering";
 type ExportAttempt = { controller: AbortController; phase: "collecting" | "delivering" };
 type ExportScope = Readonly<{
-  visit: CatalogVisit; actorId: string; storeId: string; query?: string | undefined; status?: MerchantCatalogStatus | undefined;
+  visit: MerchantStoreViewLifetime; actorId: string; storeId: string; query?: string | undefined; status?: MerchantCatalogStatus | undefined;
 }>;
 
-async function deliverCsv(csv: string, signal: AbortSignal, visit: CatalogVisit): Promise<void> {
+async function deliverCsv(csv: string, signal: AbortSignal, visit: MerchantStoreViewLifetime): Promise<void> {
   signal.throwIfAborted();
-  if (!visit.current()) throw new Error("CATALOG_VISIT_RETIRED");
+  if (!visit.current()) throw new Error("STORE_VIEW_RETIRED");
   const filename = `bthwani-catalog-${randomUUID()}.csv`;
   if (Platform.OS === "web") {
     // Acquire the DOM element before allocating a browser-managed object URL.
@@ -28,7 +28,7 @@ async function deliverCsv(csv: string, signal: AbortSignal, visit: CatalogVisit)
       link.download = filename;
       document.body.appendChild(link);
       signal.throwIfAborted();
-      if (!visit.current()) throw new Error("CATALOG_VISIT_RETIRED");
+      if (!visit.current()) throw new Error("STORE_VIEW_RETIRED");
       link.click();
     } finally {
       // A failed DOM removal must not prevent release of the URL.
@@ -44,7 +44,7 @@ async function deliverCsv(csv: string, signal: AbortSignal, visit: CatalogVisit)
   const [fs, sharing] = await Promise.all([import("expo-file-system"), import("expo-sharing")]);
   if (!await sharing.isAvailableAsync()) throw new Error("CATALOG_SHARE_UNAVAILABLE");
   signal.throwIfAborted();
-  if (!visit.current()) throw new Error("CATALOG_VISIT_RETIRED");
+  if (!visit.current()) throw new Error("STORE_VIEW_RETIRED");
   const file = new fs.File(fs.Paths.cache, filename);
   // Never claim or overwrite a file that predates this attempt.
   if (file.exists) throw new Error("CATALOG_EXPORT_FILE_EXISTS");
@@ -52,7 +52,7 @@ async function deliverCsv(csv: string, signal: AbortSignal, visit: CatalogVisit)
     file.create();
     await file.write(csv);
     signal.throwIfAborted();
-    if (!visit.current()) throw new Error("CATALOG_VISIT_RETIRED");
+    if (!visit.current()) throw new Error("STORE_VIEW_RETIRED");
     await sharing.shareAsync(file.uri, { mimeType: "text/csv", dialogTitle: "تصدير كتالوج المتجر" });
   } finally {
     // The unique, previously absent path is ours even when creation throws
@@ -112,7 +112,7 @@ function CatalogExportAction({ visit, actorId, storeId, query, status }: ExportS
         mode === "draft-edit" ? "draft-edit" : "report",
       ));
       controller.signal.throwIfAborted();
-      if (!visit.current()) throw new Error("CATALOG_VISIT_RETIRED");
+      if (!visit.current()) throw new Error("STORE_VIEW_RETIRED");
       operation.phase = "delivering";
       // The read deadline does not govern the user's native share dialog.
       setPhase("delivering");

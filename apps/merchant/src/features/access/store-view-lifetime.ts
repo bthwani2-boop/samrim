@@ -1,6 +1,6 @@
-import { type MerchantSession, type MerchantWorkspaceAccess, merchantStoreVisit } from "../access/entry-access.ts";
+import { type MerchantSession, type MerchantWorkspaceAccess, merchantStoreVisit } from "./entry-access.ts";
 
-export type CatalogVisit = Readonly<{
+export type MerchantStoreViewLifetime = Readonly<{
   revision: number;
   session: MerchantSession;
   current: () => boolean;
@@ -9,9 +9,9 @@ export type CatalogVisit = Readonly<{
 
 // A presentation lease derived from the existing workspace owner. No new
 // Identity or Store authorization, credential, or platform event source.
-export function createCatalogVisit(actorId: string, storeId: string) {
+export function createMerchantStoreViewLifetime(actorId: string, storeId: string) {
   let binding: { source: MerchantWorkspaceAccess } | null = null;
-  let active: { visit: CatalogVisit; parentVisit: object; session: MerchantSession; requests: Set<AbortController> } | null = null;
+  let active: { visit: MerchantStoreViewLifetime; parentVisit: object; session: MerchantSession; requests: Set<AbortController> } | null = null;
   let revision = 0;
   const listeners = new Set<() => void>();
 
@@ -28,7 +28,7 @@ export function createCatalogVisit(actorId: string, storeId: string) {
     publish();
   }
   function bindWorkspace(source: MerchantWorkspaceAccess) {
-    if (binding) throw new Error("CATALOG_VISIT_ALREADY_BOUND");
+    if (binding) throw new Error("STORE_VIEW_ALREADY_BOUND");
     const owned = { source };
     binding = owned;
     let unsubscribe: (() => void) | undefined;
@@ -42,7 +42,7 @@ export function createCatalogVisit(actorId: string, storeId: string) {
       const session=fresh.session;
       const requests = new Set<AbortController>();
       const current = () => {const now=admitted(source);return binding === owned && active?.visit === visit && now?.visit === fresh.visit && now?.session === session;};
-      const visit: CatalogVisit = Object.freeze({
+      const visit: MerchantStoreViewLifetime = Object.freeze({
         revision: ++revision, session,
         current,
         request() {

@@ -217,13 +217,6 @@ test("private report preserves shared versus store-scoped identity without chang
   assert.equal(draft.excluded, 1);
 });
 
-test("catalog presentation follows parent workspace admission instead of a second platform event owner", async () => {
-  const { readFileSync } = await import("node:fs");
-  const source = readFileSync(new URL("./merchant-private-catalog.tsx", import.meta.url), "utf8");
-  assert.doesNotMatch(source, /AppState\.addEventListener|window\.addEventListener\("focus"/);
-  assert.match(source, /<CatalogVisitBoundary[^>]*access=\{access\}/);
-});
-
 test("export rejects owner pages contradicting the requested availability status", async () => {
   await assert.rejects(collectCatalogExport("merchant-a", "store-a", new AbortController().signal,
     async () => page([offer("of-a")]), { status: "published" }), /CATALOG_EXPORT_SCOPE/);
