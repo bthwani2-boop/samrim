@@ -1,3 +1,5 @@
+import { createHttpDeadline, type HttpDeadline } from "@bthwani/http-json";
+
 export type InboxItem<K extends string> = Readonly<{ id: string; kind: K; occurredAt: string; read: boolean }>;
 export type InboxPage<K extends string> = Readonly<{
   actorId: string; items: readonly InboxItem<K>[]; unreadCount: number; nextCursor?: string;
@@ -18,7 +20,7 @@ type Intent = Readonly<{ kind: "read"; after?: string | undefined }> |
   Readonly<{ kind: "acknowledge"; id: string; after?: string | undefined }>;
 type Entry = {
   controller: AbortController;
-  deadline: number;
+  deadline: HttpDeadline;
   phase: "pending" | "visible";
   timer?: ReturnType<typeof setTimeout>;
 };
@@ -75,7 +77,7 @@ export function createNotificationInbox<K extends string>(owner: Owner<K>, publi
     const duration = intent.kind === "acknowledge" ? 2 * ownerReadDeadlineMs : ownerReadDeadlineMs;
     const scope: Entry = {
       controller: new AbortController(),
-      deadline: performance.now() + duration,
+      deadline: createHttpDeadline(duration),
       phase: "pending",
     };
     const previous = entry;
@@ -87,7 +89,7 @@ export function createNotificationInbox<K extends string>(owner: Owner<K>, publi
 
     function admitPending() {
       if (!current(scope) || scope.phase !== "pending") return false;
-      if (performance.now() < scope.deadline) return true;
+      if (scope.deadline.remaining() > 0) return true;
       hide(failure());
       return false;
     }
@@ -96,7 +98,7 @@ export function createNotificationInbox<K extends string>(owner: Owner<K>, publi
       if (!admitPending()) return;
       scope.timer = setTimeout(() => {
         if (current(scope) && scope.phase === "pending") hide(failure());
-      }, Math.max(0, scope.deadline - performance.now()));
+      }, Math.ceil(scope.deadline.remaining()));
       update({ ...emptyNotificationInbox, busy: true });
       if (!admitPending()) return;
 

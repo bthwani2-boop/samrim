@@ -723,6 +723,9 @@ importers:
       '@bthwani/device-readiness':
         specifier: workspace:*
         version: link:../device-readiness
+      '@bthwani/http-json':
+        specifier: workspace:*
+        version: link:../http-json
       '@tamagui/config':
         specifier: 3.3.1
         version: 3.3.1(43d061b45bb669db667feb054bfbf3fc)

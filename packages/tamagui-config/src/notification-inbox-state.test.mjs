@@ -426,3 +426,34 @@ test("acknowledgement readback cannot renew an elapsed original receipt", async 
   assert.equal(g.state().view, null);
   assert.ok(g.state().message);
 });
+
+test("inbox never contacts the owner under a corrupt initial elapsed window", async t => {
+  let clock = -100;
+  t.mock.method(performance, "now", () => clock);
+  const f = fixture(t);
+  f.inbox.sync();
+  await turn();
+  assert.deepEqual(f.calls, []);
+  assert.equal(f.state().view, null);
+  assert.equal(f.state().busy, false);
+  assert.ok(f.state().message);
+  clock = 100;
+  await f.inbox.refresh();
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.state().view.page.actorId, actor);
+});
+
+test("a regressing pending window refuses the late receipt and permits a fresh read", async t => {
+  let clock = 100, release, reads = 0;
+  t.mock.method(performance, "now", () => clock);
+  const f = fixture(t, { read: () => ++reads === 1 ? new Promise(r => { release = r; }) : Promise.resolve(receipt()) });
+  f.inbox.sync();
+  clock = 99;
+  release(receipt());
+  await turn();
+  assert.equal(f.state().view, null);
+  assert.equal(f.state().busy, false);
+  await f.inbox.refresh();
+  assert.equal(reads, 2);
+  assert.equal(f.state().view.page.actorId, actor);
+});
