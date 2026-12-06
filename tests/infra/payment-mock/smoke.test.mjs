@@ -3,10 +3,10 @@ import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writ
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { pathToFileURL } from "node:url";
 import test from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
-import { paymentFixtureSpec, requestFunding, verifyPaymentFixture, verifyPaymentImage, verifyProvider } from "./smoke.mjs";
+import { pathToFileURL } from "node:url";
+import { capturePaymentProof as captureOriginalPaymentProof, paymentFixtureSpec, requestFunding, verifyPaymentFixture, verifyPaymentImage, verifyProvider } from "./smoke.mjs";
 
 test("native fixture admission binds ownership, platform, isolation and bounded lifetime", () => {
   const id = "a".repeat(64);
@@ -112,6 +112,7 @@ function serveFixtures(transform = response => response, missingHeaders = {}) {
 }
 
 test("one fixture proof binds module-relative executable inputs and saved fixture bytes", async t => {
+  const originalProof = captureOriginalPaymentProof();
   const repo = mkdtempSync(join(tmpdir(), "bthwani-payment-proof-"));
   t.after(() => rmSync(repo, { recursive: true, force: true }));
   const owner = join(repo, "tests", "infra", "payment-mock");
@@ -127,6 +128,8 @@ test("one fixture proof binds module-relative executable inputs and saved fixtur
   writeFileSync(nodeVersion, process.versions.node + "\n");
   const { capturePaymentProof } = await import(pathToFileURL(join(owner, "smoke.mjs")).href);
   const proof = capturePaymentProof();
+  assert.deepEqual(proof.cases, originalProof.cases);
+  assert.deepEqual(proof.mappings, originalProof.mappings);
   proof.verifyCurrent();
   writeFileSync(join(repo, "unrelated.txt"), "peer work\n");
   proof.verifyCurrent();
@@ -162,6 +165,7 @@ test("one fixture proof binds module-relative executable inputs and saved fixtur
   }
   writeFileSync(nodeVersion, "0.0.0\n");
   assert.throws(() => capturePaymentProof(), /PAYMENT_NODE_VERSION/);
+  originalProof.verifyCurrent();
 });
 
 test("direct loopback client distinguishes connected deadline, refusal, reset and partial response", async t => {
