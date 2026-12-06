@@ -249,3 +249,23 @@ test("wallet cannot regain expired financial evidence after a wall clock rollbac
   owner.refresh(original);
   assert.equal(requests.length, 1);
 });
+
+test("wallet presentation rejects a corrupt operation clock even with a supplied receipt clock", async t => {
+  for (const invalid of [90, -1, NaN]) {
+    await t.test(String(invalid), async child => {
+      let mono = 100;
+      child.mock.method(performance, "now", () => mono);
+      const requests = [];
+      const owner = createCaptainWalletAccess(standing, (_expected, signal) =>
+        new Promise(resolve => requests.push({ signal, resolve })), async () => assert.fail("unexpected page"), () => now);
+      const focus = owner.focus(true);
+      child.after(() => focus.dispose());
+      assert.equal(requests.length, 1);
+      mono = invalid;
+      requests[0].resolve({ value: wallet(), expiresAt: now + 60_000 });
+      await settle();
+      assert.equal(owner.getSnapshot().kind, "unavailable");
+      assert.equal(requests[0].signal.aborted, true);
+    });
+  }
+});

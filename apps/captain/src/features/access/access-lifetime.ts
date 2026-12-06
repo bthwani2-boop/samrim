@@ -1,8 +1,9 @@
+import { createHttpDeadline, type HttpDeadline } from "@bthwani/http-json";
 import { createIdentityExpiryClock } from "@bthwani/identity";
 
 type Visit = object;
 type Timer = ReturnType<typeof setTimeout>;
-type Request = { visit: Visit; controller: AbortController; deadline: number; timer: Timer };
+type Request = { visit: Visit; controller: AbortController; deadline: HttpDeadline; timer: Timer };
 type Operation<T> = {
   timeout: number;
   start: () => void;
@@ -81,13 +82,13 @@ export function createCaptainAccessLifetime(reset: () => void,
       finally { controller.abort(); }
     }
     const request: Request = {
-      visit: expected, controller, deadline: performance.now() + operation.timeout,
+      visit: expected, controller, deadline: createHttpDeadline(operation.timeout),
       timer: setTimeout(timedOut, operation.timeout),
     };
     current = request;
     function admit() {
       if (!owns(expected) || current !== request || controller.signal.aborted) return false;
-      if (Number.isFinite(now()) && performance.now() < request.deadline) return true;
+      if (Number.isFinite(now()) && request.deadline.remaining() > 0) return true;
       timedOut();
       return false;
     }
