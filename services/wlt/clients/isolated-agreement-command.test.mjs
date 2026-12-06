@@ -393,3 +393,33 @@ test("native agreement commands cancelled before the queued wire dispatch are NO
   }
   assert.equal(fetch.mock.callCount(), 0);
 });
+
+test("agreement recovery admits a detached exact fingerprint sequence before resolving persisted identity", () => {
+  const fingerprint = "a".repeat(64), alias = "b".repeat(64);
+  const id = "6408a285-10ac-4657-be4f-000000000001";
+  const saved = alias + ":" + id;
+  let invoked = 0, allocations = 0;
+  const create = () => { allocations++; return id; };
+  const sparse = [fingerprint, alias, alias];
+  delete sparse[1];
+  const accessor = [fingerprint, alias];
+  Object.defineProperty(accessor, "1", { enumerable: true, get() { invoked++; return alias; } });
+  const auxiliary = Object.assign([fingerprint, alias], { extra: true });
+  const custom = Object.assign([fingerprint, "not-a-fingerprint"], {
+    every() { invoked++; return true; },
+    includes() { invoked++; return true; },
+  });
+  const inherited = [fingerprint, alias];
+  delete inherited[1];
+  Object.setPrototypeOf(inherited, Object.assign(Object.create(Array.prototype), { 1: alias }));
+  for (const invalid of [sparse, accessor, auxiliary, custom, inherited, null, {}]) {
+    assert.equal(sdk.resolveAgreementRecovery(saved, invalid, create), null);
+    assert.equal(sdk.resolveAgreementRecovery(null, invalid, create), null);
+  }
+  assert.equal(invoked, 0);
+  assert.equal(allocations, 0);
+  assert.deepEqual(sdk.resolveAgreementRecovery(saved, Object.freeze([fingerprint, alias]), create), { operationId: id, record: null });
+  assert.equal(allocations, 0);
+  assert.deepEqual(sdk.resolveAgreementRecovery(null, Object.freeze([fingerprint, alias]), create), { operationId: id, record: fingerprint + ":" + id });
+  assert.equal(allocations, 1);
+});
