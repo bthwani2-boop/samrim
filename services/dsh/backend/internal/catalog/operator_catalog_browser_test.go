@@ -55,7 +55,7 @@ func catalogBrowserMux(identity identityaccess.Sessions, grants *Catalog) http.H
 	s := NewOperatorSharedCatalogHandler(catalogForIdentity(grants, identity))
 	mux.Handle("GET /v1/operators/verticals/{verticalID}/shared-products", s)
 	mux.Handle("POST /v1/operators/verticals/{verticalID}/shared-products", s)
-	return browseraccess.PrivateMux(mux, map[string]bool{"http://localhost:13000": true})
+	return browseraccess.PrivateMux(mux, map[string]bool{"http://localhost:13000": true}, http.NotFoundHandler())
 }
 func TestOperatorCatalogDirectGrantRoutes(t *testing.T) {
 	const root = "/v1/operators/verticals"

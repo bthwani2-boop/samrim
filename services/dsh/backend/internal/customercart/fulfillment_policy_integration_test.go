@@ -78,7 +78,7 @@ func verifyFulfillmentPolicyOnPostgres(t *testing.T, ctx context.Context, db *sq
 	if err != nil {
 		t.Fatal(err)
 	}
-	handler, err := policies.NewCityPolicyHandler(fulfillmentPolicySession{}, source, source)
+	handler, err := policies.MountCityPolicyRoutes(http.NewServeMux(), fulfillmentPolicySession{}, source, source)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -2,6 +2,7 @@ package policies
 
 import (
 	"errors"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -70,7 +71,7 @@ func TestRegistrationPolicyValidationAndOperatorAuthorization(t *testing.T) {
 		{"identity unavailable", unavailableIdentitySessionAdapter{}, "GET", "/v1/operators/cities/sanaa/store-registration-policy/MARKETPLACE", true, "", "", 503},
 	} {
 		t.Run(tc.label, func(t *testing.T) {
-			handler, err := NewStoreRegistrationPolicyHandler(tc.identity, &PostgresPolicySource{})
+			handler, err := MountStoreRegistrationPolicyRoutes(http.NewServeMux(), tc.identity, &PostgresPolicySource{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -91,7 +92,7 @@ func TestRegistrationPolicyValidationAndOperatorAuthorization(t *testing.T) {
 			}
 		})
 	}
-	if _, err := NewStoreRegistrationPolicyHandler(nil, nil); !errors.Is(err, storeaccess.ErrStoreOwnerUnavailable) {
+	if _, err := MountStoreRegistrationPolicyRoutes(http.NewServeMux(), nil, nil); !errors.Is(err, storeaccess.ErrStoreOwnerUnavailable) {
 		t.Fatalf("nil policy owner accepted: %v", err)
 	}
 }

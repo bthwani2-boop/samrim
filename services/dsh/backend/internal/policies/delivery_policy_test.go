@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
@@ -46,7 +47,7 @@ func TestDeliveryPolicyExactProjection(t *testing.T) {
 	valid := CityDeliveryPolicy{CityID: "sanaa", Version: 2, RadiusMetres: 18000, UpdatedAt: time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC), DistanceBands: []DistanceBand{{RatePerKmMinor: 300}}}
 	request := func(t *testing.T, policy CityDeliveryPolicy, method, target, body string, want int) {
 		t.Helper()
-		h, err := NewCityPolicyHandler(policyTestIdentity{actor: identityaccess.VerifiedActor{Subject: "operator-a", Role: identityaccess.OperatorRole}}, &deliveryProjectionOwner{policy: policy})
+		h, err := MountCityPolicyRoutes(http.NewServeMux(), policyTestIdentity{actor: identityaccess.VerifiedActor{Subject: "operator-a", Role: identityaccess.OperatorRole}}, &deliveryProjectionOwner{policy: policy})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -114,7 +115,7 @@ func TestDeliveryPolicyReadBoundary(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			reader := &deliveryPolicyTestReader{fail: tc.fail}
-			handler, err := NewCityPolicyHandler(tc.identity, reader)
+			handler, err := MountCityPolicyRoutes(http.NewServeMux(), tc.identity, reader)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -137,7 +138,7 @@ func TestDeliveryPolicyReadBoundary(t *testing.T) {
 func TestDeliveryPolicyRevokedDuringRead(t *testing.T) {
 	reader := &deliveryPolicyTestReader{}
 	identity := &cityPolicyAuditIdentity{policyTestIdentity: policyTestIdentity{actor: identityaccess.VerifiedActor{Subject: "operator-a", Role: identityaccess.OperatorRole}}, revokeAfterFirst: true}
-	h, err := NewCityPolicyHandler(identity, reader)
+	h, err := MountCityPolicyRoutes(http.NewServeMux(), identity, reader)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -163,7 +164,7 @@ func TestDeliveryPolicyPreviewBoundary(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			reader := &deliveryPolicyTestReader{}
-			h, err := NewCityPolicyHandler(tc.identity, reader)
+			h, err := MountCityPolicyRoutes(http.NewServeMux(), tc.identity, reader)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -214,7 +215,7 @@ func TestDeliveryPolicyVersionedWriteBoundary(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := &deliveryPolicyWriteFixture{}
-			h, e := NewCityPolicyHandler(policyTestIdentity{actor: identityaccess.VerifiedActor{Subject: "operator-a", Role: identityaccess.OperatorRole}, permissionDenied: tc.denied}, f)
+			h, e := MountCityPolicyRoutes(http.NewServeMux(), policyTestIdentity{actor: identityaccess.VerifiedActor{Subject: "operator-a", Role: identityaccess.OperatorRole}, permissionDenied: tc.denied}, f)
 			if e != nil {
 				t.Fatal(e)
 			}

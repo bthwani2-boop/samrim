@@ -61,13 +61,14 @@ func admitsOwnerMethod(next http.Handler, r *http.Request, method string) bool {
 	}
 }
 
-// PrivateMux preserves the native fallback's separate policy. Selection is
-// derived solely from the original mux; no second registry or owner relay.
-func PrivateMux(mux *http.ServeMux, origins map[string]bool) http.Handler {
+// PrivateMux uses one native route table for dispatch and browser admission.
+// A private namespace stays closed even for an unknown child. Other paths
+// use the separate public handler without acquiring private admission.
+func PrivateMux(mux *http.ServeMux, origins map[string]bool, fallback http.Handler, privatePrefixes ...string) http.Handler {
 	private := Private(mux, origins)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, pattern := mux.Handler(r)
-		if pattern != "" && pattern != "/" {
+		if pattern != "" {
 			private.ServeHTTP(w, r)
 			return
 		}
@@ -77,7 +78,13 @@ func PrivateMux(mux *http.ServeMux, origins map[string]bool) http.Handler {
 				return
 			}
 		}
-		mux.ServeHTTP(w, r)
+		for _, prefix := range privatePrefixes {
+			if strings.HasPrefix(r.URL.Path, prefix) {
+				private.ServeHTTP(w, r)
+				return
+			}
+		}
+		fallback.ServeHTTP(w, r)
 	})
 }
 

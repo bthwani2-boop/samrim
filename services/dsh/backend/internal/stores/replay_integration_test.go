@@ -42,7 +42,7 @@ func assertHistoricalHTTPReplay(t *testing.T, ctx context.Context, db *sql.DB, s
 	if err != nil {
 		t.Fatal(err)
 	}
-	handler, _ := NewAvailabilityHandler(svc)
+	handler, _ := MountAvailabilityRoutes(http.NewServeMux(), svc)
 	input := map[string]any{
 		"operationId": "historical-pause-001", "expectedVersion": 1,
 		"weekly":             []WeeklyWindow{{Weekday: time.Monday, Opens: 600, Closes: 1200}},

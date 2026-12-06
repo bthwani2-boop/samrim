@@ -158,7 +158,7 @@ func TestIsolatedRealIdentityAndDshAvailability(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mux, err := NewAvailabilityHandler(svc)
+	mux, err := MountAvailabilityRoutes(http.NewServeMux(), svc)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -170,7 +170,7 @@ func TestIsolatedRealIdentityAndDshAvailability(t *testing.T) {
 	})
 	dshServer := httptest.NewServer(mux)
 	defer dshServer.Close()
-	cityPolicyHandler, err := policies.NewCityPolicyHandler(identity, policySource, policySource)
+	cityPolicyHandler, err := policies.MountCityPolicyRoutes(http.NewServeMux(), identity, policySource, policySource)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -870,7 +870,7 @@ func verifyJoinedCityPolicies(t *testing.T, ctx context.Context, db *sql.DB, sch
 	if err != nil {
 		t.Fatal(err)
 	}
-	operatorHandler, err := policies.NewStoreRegistrationPolicyHandler(identity, policySource)
+	operatorHandler, err := policies.MountStoreRegistrationPolicyRoutes(http.NewServeMux(), identity, policySource)
 	if err != nil {
 		t.Fatal(err)
 	}

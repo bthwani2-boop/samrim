@@ -74,7 +74,7 @@ func TestCityPolicyHistoryAuthorizationAndCursor(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			fixture := &cityPolicyAuditFixture{}
 			identity := &cityPolicyAuditIdentity{policyTestIdentity: policyTestIdentity{actor: identityaccess.VerifiedActor{Subject: "operator-a", Role: tc.role}}, revokeAfterFirst: tc.revoke}
-			h, err := NewCityPolicyHandler(identity, fixture)
+			h, err := MountCityPolicyRoutes(http.NewServeMux(), identity, fixture)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -102,7 +102,7 @@ func TestCityPolicyHistoryRealPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	identity := &cityPolicyAuditIdentity{policyTestIdentity: policyTestIdentity{actor: identityaccess.VerifiedActor{Subject: "operator-a", Role: identityaccess.OperatorRole}}}
-	h, err := NewCityPolicyHandler(identity, source, source)
+	h, err := MountCityPolicyRoutes(http.NewServeMux(), identity, source, source)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -175,7 +175,7 @@ func TestCityPolicyHistoryRejectsReadContent(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			fixture := &cityPolicyAuditFixture{}
 			identity := &cityPolicyAuditIdentity{policyTestIdentity: policyTestIdentity{actor: identityaccess.VerifiedActor{Subject: "operator-a", Role: identityaccess.OperatorRole}}}
-			h, err := NewCityPolicyHandler(identity, fixture)
+			h, err := MountCityPolicyRoutes(http.NewServeMux(), identity, fixture)
 			if err != nil {
 				t.Fatal(err)
 			}

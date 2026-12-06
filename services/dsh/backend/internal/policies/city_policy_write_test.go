@@ -61,7 +61,7 @@ func TestCityPolicyWriterRequiresExactIdentityScopeAndCompleteChange(t *testing.
 		t.Run(tc.name, func(t *testing.T) {
 			writer := &recordingPolicyWriter{err: tc.writerError}
 			reader := &recordedCityPolicyReader{}
-			h, err := NewCityPolicyHandler(tc.identity, reader, writer)
+			h, err := MountCityPolicyRoutes(http.NewServeMux(), tc.identity, reader, writer)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -96,10 +96,10 @@ func TestCityPolicyWriterRequiresExactIdentityScopeAndCompleteChange(t *testing.
 func TestCityPolicyWriterCannotAdmitNilWriterOrAdditionalWriters(t *testing.T) {
 	id := policyTestIdentity{actor: identityaccess.VerifiedActor{Subject: "operator-one", Role: identityaccess.OperatorRole}}
 	reader := &recordedCityPolicyReader{}
-	if _, err := NewCityPolicyHandler(id, reader, (CityPolicyWriter)(nil)); !errors.Is(err, storeaccess.ErrPolicyUnavailable) {
+	if _, err := MountCityPolicyRoutes(http.NewServeMux(), id, reader, (CityPolicyWriter)(nil)); !errors.Is(err, storeaccess.ErrPolicyUnavailable) {
 		t.Fatalf("nil writer admitted %v", err)
 	}
-	if _, err := NewCityPolicyHandler(id, reader, &recordingPolicyWriter{}, &recordingPolicyWriter{}); !errors.Is(err, storeaccess.ErrPolicyUnavailable) {
+	if _, err := MountCityPolicyRoutes(http.NewServeMux(), id, reader, &recordingPolicyWriter{}, &recordingPolicyWriter{}); !errors.Is(err, storeaccess.ErrPolicyUnavailable) {
 		t.Fatalf("duplicate writers admitted %v", err)
 	}
 }
@@ -179,7 +179,7 @@ func TestFulfillmentPolicyTransportContract(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			identity, owner := tc.identity, tc.owner
-			handler, err := NewCityPolicyHandler(&identity, &owner, &recordingPolicyWriter{})
+			handler, err := MountCityPolicyRoutes(http.NewServeMux(), &identity, &owner, &recordingPolicyWriter{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -239,7 +239,7 @@ func TestFulfillmentPolicyExactProjection(t *testing.T) {
 		t.Helper()
 		identity := &testfixture.FulfillmentTransportIdentity{}
 		owner := &fulfillmentTransportOwner{projection: &p}
-		handler, err := NewCityPolicyHandler(identity, owner, &recordingPolicyWriter{})
+		handler, err := MountCityPolicyRoutes(http.NewServeMux(), identity, owner, &recordingPolicyWriter{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -336,7 +336,7 @@ func TestFulfillmentReasonWireAdmission(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			identity, owner := &testfixture.FulfillmentTransportIdentity{}, &fulfillmentTransportOwner{}
-			handler, err := NewCityPolicyHandler(identity, owner, &recordingPolicyWriter{})
+			handler, err := MountCityPolicyRoutes(http.NewServeMux(), identity, owner, &recordingPolicyWriter{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -390,7 +390,7 @@ func TestCityPolicyCommandPublication(t *testing.T) {
 					path = "/v1/operators/cities/sanaa/delivery-policy"
 					body = "{\"operationId\":\"delivery-001\",\"expectedVersion\":2,\"radiusMetres\":18000,\"distanceBands\":[{\"upToMeters\":null,\"ratePerKmMinor\":300}],\"reason\":\"Reviewed\"}"
 				}
-				handler, err := NewCityPolicyHandler(id, reader, writer)
+				handler, err := MountCityPolicyRoutes(http.NewServeMux(), id, reader, writer)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -431,7 +431,7 @@ func TestCityPolicyReadDecisionPublication(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			id := &testfixture.FulfillmentTransportIdentity{SecondPermissionErr: identityaccess.ErrForbidden}
-			h, err := NewCityPolicyHandler(id, tc.reader)
+			h, err := MountCityPolicyRoutes(http.NewServeMux(), id, tc.reader)
 			if err != nil {
 				t.Fatal(err)
 			}

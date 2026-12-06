@@ -6,6 +6,7 @@ import (
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/browseraccess"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -13,6 +14,7 @@ import (
 
 func TestPrivateOwnerCORSContract(t *testing.T) {
 	t.Setenv("DSH_LISTEN_ADDR", "127.0.0.1:18080")
+	t.Setenv("DSH_ENABLE_ISOLATED_MERCHANT_STANDING", "false")
 	t.Setenv("DSH_ENABLE_ISOLATED_STORE_AVAILABILITY", "true")
 	t.Setenv("BTHWANI_ISOLATED_TEST_MODE", "true")
 	t.Setenv("DSH_IDENTITY_VERIFIER_URL", "http://127.0.0.1:3302")
@@ -30,7 +32,7 @@ func TestPrivateOwnerCORSContract(t *testing.T) {
 	const captain = "/v1/captains/me/standing"
 	origins := map[string]bool{origin: true}
 	public := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTeapot) })
-	handler, err := isolatedStoreAvailabilityHandler(db, "dsh_test_cors", public, origins)
+	handler, err := isolatedStoreHandler(db, "dsh_test_cors", os.Getenv("DSH_LISTEN_ADDR"), public, origins)
 	if err != nil {
 		t.Fatal(err)
 	}

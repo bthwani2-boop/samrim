@@ -23,7 +23,7 @@ import (
 func TestHTTPRequiresVerifiedAuthAndRejectsUnknownInput(t *testing.T) {
 	count := 0
 	s, _ := NewAvailabilityService(fakeIdentity{actor: identityaccess.VerifiedActor{Subject: "merchant-a", Role: identityaccess.MerchantRole}}, fakeGrant{}, fakePolicy{}, fakeRepo{&count})
-	handler, err := NewAvailabilityHandler(s)
+	handler, err := MountAvailabilityRoutes(http.NewServeMux(), s)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,7 +124,7 @@ func TestHTTPResponseUsesStableNoSecretErrorCodes(t *testing.T) {
 	deny := fakeIdentity{actor: identityaccess.VerifiedActor{Subject: "merchant-a", Role: identityaccess.MerchantRole}}
 	count := 0
 	s, _ := NewAvailabilityService(deny, fakeGrant{denied: true}, fakePolicy{}, fakeRepo{&count})
-	handler, _ := NewAvailabilityHandler(s)
+	handler, _ := MountAvailabilityRoutes(http.NewServeMux(), s)
 	req := httptest.NewRequest("GET", "/v1/stores/not-owned/availability", nil)
 	req.Header.Set("Authorization", "Bearer "+testfixture.Bearer("sentinel"))
 	w := httptest.NewRecorder()
@@ -141,7 +141,7 @@ func TestHTTPResponseUsesStableNoSecretErrorCodes(t *testing.T) {
 	if bytes.Contains(w.Body.Bytes(), []byte("sentinel")) {
 		t.Fatal("secret leaked")
 	}
-	if _, err := NewAvailabilityHandler(nil); err == nil {
+	if _, err := MountAvailabilityRoutes(http.NewServeMux(), nil); err == nil {
 		t.Fatal("handler started without owner service")
 	}
 }
@@ -153,7 +153,7 @@ func TestHTTPStoreOwnerOutageIsRecoverableWithoutDisclosure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	handler, err := NewAvailabilityHandler(s)
+	handler, err := MountAvailabilityRoutes(http.NewServeMux(), s)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -185,7 +185,7 @@ func TestHTTPStoreOwnerOutageIsRecoverableWithoutDisclosure(t *testing.T) {
 func TestHTTPAcceptsOneScopedValidatedUpdate(t *testing.T) {
 	count := 0
 	s, _ := NewAvailabilityService(fakeIdentity{actor: identityaccess.VerifiedActor{Subject: "merchant-a", Role: identityaccess.MerchantRole}}, fakeGrant{}, fakePolicy{}, fakeRepo{&count})
-	handler, _ := NewAvailabilityHandler(s)
+	handler, _ := MountAvailabilityRoutes(http.NewServeMux(), s)
 	body := `{"operationId":"merchant-0001","expectedVersion":1,"weekly":[{"weekday":1,"opens":600,"closes":1200}],"preparationMinutes":25,"reason":"Schedule update"}`
 	for _, contentType := range []string{"application/json", "application/json; charset=utf-8"} {
 		req := httptest.NewRequest("PATCH", "/v1/stores/store-one/availability", strings.NewReader(body))
@@ -231,7 +231,7 @@ func TestHTTPRejectsImplicitReplacementDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	handler, err := NewAvailabilityHandler(s)
+	handler, err := MountAvailabilityRoutes(http.NewServeMux(), s)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -324,10 +324,10 @@ func TestRequiredCommandFieldsBeforeOwner(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	policy, _ := policies.NewStoreRegistrationPolicyHandler(fakeIdentity{actor: identityaccess.VerifiedActor{Subject: "operator-a", Role: identityaccess.OperatorRole}, permission: "platform_policies"}, policySource)
+	policy, _ := policies.MountStoreRegistrationPolicyRoutes(http.NewServeMux(), fakeIdentity{actor: identityaccess.VerifiedActor{Subject: "operator-a", Role: identityaccess.OperatorRole}, permission: "platform_policies"}, policySource)
 	count := 0
 	service, _ := NewAvailabilityService(fakeIdentity{actor: identityaccess.VerifiedActor{Subject: "merchant-a", Role: identityaccess.MerchantRole}}, fakeGrant{}, fakePolicy{}, fakeRepo{&count})
-	availability, _ := NewAvailabilityHandler(service)
+	availability, _ := MountAvailabilityRoutes(http.NewServeMux(), service)
 	mux := http.NewServeMux()
 	mux.Handle("/draft/{storeID}", draft)
 	mux.Handle("/edit/{storeID}/{offerID}", edit)
@@ -375,7 +375,7 @@ func TestHTTPNewPauseRejectsPrecisionLostBeforeGoParsing(t *testing.T) {
 	count := 0
 	service, _ := NewAvailabilityService(fakeIdentity{actor: identityaccess.VerifiedActor{Subject: "merchant-a", Role: identityaccess.MerchantRole}}, fakeGrant{}, fakePolicy{}, fakeRepo{&count})
 	service.now = func() time.Time { return moment(t, "2026-11-16T10:00:00Z") }
-	handler, _ := NewAvailabilityHandler(service)
+	handler, _ := MountAvailabilityRoutes(http.NewServeMux(), service)
 	for _, tc := range []struct {
 		stamp  string
 		status int
@@ -453,7 +453,7 @@ func TestAvailabilityBrowserGrantAdmissionAndSettlement(t *testing.T) {
 			count := 0
 			identity := &availabilityBrowserIdentity{fakeIdentity: fakeIdentity{actor: identityaccess.VerifiedActor{Subject: "merchant-a", Role: tc.role}}, operation: tc.operation, revokeAt: tc.revokeAt}
 			service, _ := NewAvailabilityService(identity, fakeGrant{denied: tc.denied}, fakePolicy{}, fakeRepo{&count})
-			handler, _ := NewAvailabilityHandler(service)
+			handler, _ := MountAvailabilityRoutes(http.NewServeMux(), service)
 			req := httptest.NewRequest(tc.method, path, strings.NewReader(tc.payload))
 			req.Header.Set("Origin", tc.requestOrigin)
 			req.Header.Set("Authorization", "Bearer "+tc.token)

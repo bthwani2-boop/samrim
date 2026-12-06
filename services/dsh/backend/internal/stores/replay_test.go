@@ -86,7 +86,7 @@ func TestHTTPReplaysExpiredPauseWithoutRepeatingMutation(t *testing.T) {
 	writes := 0
 	repo := &historicalReplayRepo{fakeRepo: fakeRepo{&writes}, found: true}
 	svc, _ := NewAvailabilityService(fakeIdentity{actor: identityaccess.VerifiedActor{Subject: "merchant-a", Role: identityaccess.MerchantRole}}, fakeGrant{}, fakePolicy{}, repo)
-	handler, _ := NewAvailabilityHandler(svc)
+	handler, _ := MountAvailabilityRoutes(http.NewServeMux(), svc)
 	body := `{"operationId":"merchant-0001","expectedVersion":1,"weekly":[],"preparationMinutes":25,"reason":"Previous commit","pausedUntil":"2020-01-01T00:00:00Z"}`
 	req := httptest.NewRequest("PATCH", "/v1/stores/store-one/availability", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")

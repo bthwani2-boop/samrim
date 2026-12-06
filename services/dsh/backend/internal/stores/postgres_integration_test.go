@@ -378,7 +378,7 @@ func TestRealPostgresVersionIdempotencyAuditAndReadback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	handler, err := NewAvailabilityHandler(service)
+	handler, err := MountAvailabilityRoutes(http.NewServeMux(), service)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -407,7 +407,7 @@ func TestRealPostgresVersionIdempotencyAuditAndReadback(t *testing.T) {
 		t.Fatalf("HTTP mutation audit must be once only: %d %v", afterAudits, err)
 	}
 	noGrantService, _ := NewAvailabilityService(fakeIdentity{actor: identityaccess.VerifiedActor{Subject: "synthetic-merchant-02", Role: identityaccess.MerchantRole}}, grants, policy, repo)
-	noGrantHandler, _ := NewAvailabilityHandler(noGrantService)
+	noGrantHandler, _ := MountAvailabilityRoutes(http.NewServeMux(), noGrantService)
 	deniedRequest := httptest.NewRequest(http.MethodGet, "/v1/stores/"+id+"/availability", nil)
 	deniedRequest.Header.Set("Authorization", "Bearer "+testfixture.Bearer("wrong-store-session"))
 	deniedResponse := httptest.NewRecorder()
@@ -416,7 +416,7 @@ func TestRealPostgresVersionIdempotencyAuditAndReadback(t *testing.T) {
 		t.Fatalf("wrong-Store GET returned %d", deniedResponse.Code)
 	}
 	revokedService, _ := NewAvailabilityService(fakeIdentity{denied: true}, grants, policy, repo)
-	revokedHandler, _ := NewAvailabilityHandler(revokedService)
+	revokedHandler, _ := MountAvailabilityRoutes(http.NewServeMux(), revokedService)
 	revokedRequest := httptest.NewRequest(http.MethodPatch, "/v1/stores/"+id+"/availability", strings.NewReader(patchBody))
 	revokedRequest.Header.Set("Authorization", "Bearer "+testfixture.Bearer("revoked-identity"))
 	revokedRequest.Header.Set("Content-Type", "application/json")

@@ -72,7 +72,7 @@ func TestStoreRegistrationPolicyHistoryReadEnforcesOperatorScope(t *testing.T) {
 		{"unauthorized extra query", policyTestIdentity{}, path + "?limit=2&actorId=other", true, 400},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			handler, err := NewStoreRegistrationPolicyHandler(tc.identity, &PostgresPolicySource{})
+			handler, err := MountStoreRegistrationPolicyRoutes(http.NewServeMux(), tc.identity, &PostgresPolicySource{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -104,7 +104,7 @@ func TestStoreRegistrationPolicyHistoryRejectsReadContent(t *testing.T) {
 		{"transfer encoding", path, "", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			handler, err := NewStoreRegistrationPolicyHandler(policyTestIdentity{actor: identityaccess.VerifiedActor{Subject: "merchant-a", Role: identityaccess.MerchantRole}}, &PostgresPolicySource{})
+			handler, err := MountStoreRegistrationPolicyRoutes(http.NewServeMux(), policyTestIdentity{actor: identityaccess.VerifiedActor{Subject: "merchant-a", Role: identityaccess.MerchantRole}}, &PostgresPolicySource{})
 			if err != nil {
 				t.Fatal(err)
 			}

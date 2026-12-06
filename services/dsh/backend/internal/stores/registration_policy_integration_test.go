@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -50,7 +51,7 @@ func TestStoreRegistrationPolicyRealPostgresAuthorizationAndReconciliation(t *te
 		t.Fatal(err)
 	}
 	endpoint := "/v1/operators/cities/sanaa/store-registration-policy/MARKETPLACE"
-	handler, err := policies.NewStoreRegistrationPolicyHandler(operatorIdentity, policySource)
+	handler, err := policies.MountStoreRegistrationPolicyRoutes(http.NewServeMux(), operatorIdentity, policySource)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,7 +89,7 @@ func TestStoreRegistrationPolicyRealPostgresAuthorizationAndReconciliation(t *te
 	}
 	// A replay may already be committed when the current grant disappears.
 	// Do not disclose its receipt or misclassify it as a rejected command.
-	withdrawnHandler, err := policies.NewStoreRegistrationPolicyHandler(&testfixture.PolicyPublicationIdentity{Withdrawal: "grant"}, policySource)
+	withdrawnHandler, err := policies.MountStoreRegistrationPolicyRoutes(http.NewServeMux(), &testfixture.PolicyPublicationIdentity{Withdrawal: "grant"}, policySource)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -276,7 +277,7 @@ func TestStoreRegistrationPolicyRealPostgresAuthorizationAndReconciliation(t *te
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			id := &testfixture.FulfillmentTransportIdentity{SecondActor: tc.secondActor, SecondResolveErr: tc.resolveErr, SecondPermissionErr: tc.permissionErr}
-			h, err := policies.NewStoreRegistrationPolicyHandler(id, policySource)
+			h, err := policies.MountStoreRegistrationPolicyRoutes(http.NewServeMux(), id, policySource)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -318,7 +319,7 @@ func TestStoreRegistrationPolicyRealPostgresAuthorizationAndReconciliation(t *te
 	if err != nil {
 		t.Fatal(err)
 	}
-	unavailableHandler, err := policies.NewStoreRegistrationPolicyHandler(operatorIdentity, unavailablePolicy)
+	unavailableHandler, err := policies.MountStoreRegistrationPolicyRoutes(http.NewServeMux(), operatorIdentity, unavailablePolicy)
 	if err != nil {
 		t.Fatal(err)
 	}

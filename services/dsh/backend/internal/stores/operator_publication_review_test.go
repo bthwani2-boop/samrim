@@ -289,7 +289,7 @@ func publicationBrowserRequest(identity identityaccess.Sessions, grants *Postgre
 		r.Header.Set("Cookie", "synthetic=1")
 	}
 	w := httptest.NewRecorder()
-	browseraccess.PrivateMux(mux, map[string]bool{"http://localhost:13000": true}).ServeHTTP(w, r)
+	browseraccess.PrivateMux(mux, map[string]bool{"http://localhost:13000": true}, http.NotFoundHandler()).ServeHTTP(w, r)
 	return w
 }
 

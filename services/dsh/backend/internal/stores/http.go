@@ -11,14 +11,13 @@ import (
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/storeaccess"
 )
 
-// NewAvailabilityHandler exposes owner-guarded availability reads and updates.
+// MountAvailabilityRoutes exposes owner-guarded availability reads and updates.
 // Mount it only after the canonical Store schema, current Identity verifier,
 // Store-grant checks and DSH operational policy source are actually wired.
-func NewAvailabilityHandler(service *AvailabilityService) (http.Handler, error) {
-	if service == nil {
+func MountAvailabilityRoutes(mux *http.ServeMux, service *AvailabilityService) (http.Handler, error) {
+	if mux == nil || service == nil {
 		return nil, identityaccess.ErrUnauthorized
 	}
-	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/stores/{storeID}/availability", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		if !browseraccess.NativeOrAdmitted(r) || len(r.Header.Values("Cookie")) != 0 {

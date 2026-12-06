@@ -23,70 +23,7 @@ import (
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/orders"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerschema"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/policies"
-	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/stores"
 )
-
-// isolatedStoreAvailabilityHandler keeps public discovery unchanged unless
-// the dedicated synthetic development service is explicitly enabled.
-// It never activates authenticated Store mutation on an unverified schema.
-func isolatedStoreAvailabilityHandler(db *sql.DB, schema string, public http.Handler, allowedOrigins map[string]bool) (http.Handler, error) {
-	if os.Getenv("DSH_ENABLE_ISOLATED_STORE_AVAILABILITY") != "true" {
-		return public, nil
-	}
-	if os.Getenv("BTHWANI_ISOLATED_TEST_MODE") != "true" ||
-		!ownerschema.Isolated(schema) {
-		return nil, fmt.Errorf("protected Store operations require a dedicated dsh_test_* database schema")
-	}
-	listen := os.Getenv("DSH_LISTEN_ADDR")
-	if !isolatedAvailabilityTransport(listen, os.Getenv) {
-		return nil, fmt.Errorf("isolated Store availability requires explicit loopback or the verified isolated container transport")
-	}
-	// An explicit container opt-in must also prove the real owner database and
-	// required tables. A similarly named namespace or a missing audit does not
-	// qualify, and no bootstrap/upgrade is run from the serving process.
-	if listen == "0.0.0.0:8080" {
-		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
-		defer cancel()
-		if err := verifyAvailabilityContainerDatabase(ctx, db, schema); err != nil {
-			return nil, err
-		}
-	}
-	identity, err := identityaccess.NewIdentitySessionHTTP(os.Getenv("DSH_IDENTITY_VERIFIER_URL"))
-	if err != nil {
-		return nil, fmt.Errorf("current Identity verifier is required: %w", err)
-	}
-	policySource, err := policies.NewPostgresPolicySource(db, schema)
-	if err != nil {
-		return nil, err
-	}
-	repository, err := stores.NewPostgresRepository(db, schema)
-	if err != nil {
-		return nil, err
-	}
-	service, err := stores.NewAvailabilityService(identity, repository, policySource, repository)
-	if err != nil {
-		return nil, err
-	}
-	private, err := stores.NewAvailabilityHandler(service)
-	if err != nil {
-		return nil, err
-	}
-	policyRead, err := policies.NewCityPolicyHandler(identity, policySource, policySource)
-	if err != nil {
-		return nil, err
-	}
-	mux := http.NewServeMux()
-	mux.Handle("/v1/stores/", browseraccess.Private(private, allowedOrigins))
-	if os.Getenv("DSH_ENABLE_ISOLATED_MERCHANT_STANDING") != "true" {
-		const directory = "/v1/stores/mine"
-		mux.Handle(directory, browseraccess.PrivateReadRoute(directory, stores.NewMerchantStandingHandler(identity, repository), allowedOrigins))
-	}
-	mux.Handle("/v1/operators/cities/", browseraccess.Private(policyRead, allowedOrigins))
-	const financialStandingPath = "/v1/operators/stores/{storeID}/financial-standing"
-	mux.Handle(financialStandingPath, browseraccess.PrivateReadRoute(financialStandingPath, stores.NewOperatorFinancialStandingHandler(identity, repository), allowedOrigins))
-	mux.Handle("/", public)
-	return mux, nil
-}
 
 // The draft Cart is an isolated, owner-backed DSH capability. It can be
 // exposed only on verified development loopback (including host-only Docker
@@ -347,17 +284,13 @@ func runDSH(ctx context.Context, mode, seedProfile string) error {
 			}
 			return nil
 		}
-		handler, err := isolatedStoreAvailabilityHandler(db, schema, public, origins)
+		handler, err := isolatedStoreHandler(db, schema, addr, public, origins)
 		if err != nil {
-			return fmt.Errorf("DSH protected Store availability cannot start: %w", err)
+			return fmt.Errorf("DSH protected Store capabilities cannot start: %w", err)
 		}
 		handler, err = isolatedCaptainStandingHandler(db, schema, handler, origins)
 		if err != nil {
 			return fmt.Errorf("DSH protected Captain standing cannot start: %w", err)
-		}
-		handler, err = isolatedMerchantStandingHandler(db, schema, addr, handler, origins)
-		if err != nil {
-			return fmt.Errorf("DSH protected Merchant standing cannot start: %w", err)
 		}
 		handler, err = isolatedCustomerCartHandler(db, schema, addr, handler, origins)
 		if err != nil {

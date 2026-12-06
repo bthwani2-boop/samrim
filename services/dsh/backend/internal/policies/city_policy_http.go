@@ -12,11 +12,11 @@ import (
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/storeaccess"
 )
 
-// NewCityPolicyHandler exposes DSH city policy read and, only when a DSH
+// MountCityPolicyRoutes exposes DSH city policy read and, only when a DSH
 // writer is supplied, a versioned full-replacement command. All private
 // policy surfaces require the current Identity Operator/platform_policies grant.
-func NewCityPolicyHandler(identity identityaccess.Sessions, policies CityPolicyReader, writers ...CityPolicyWriter) (http.Handler, error) {
-	if identity == nil {
+func MountCityPolicyRoutes(mux *http.ServeMux, identity identityaccess.Sessions, policies CityPolicyReader, writers ...CityPolicyWriter) (http.Handler, error) {
+	if mux == nil || identity == nil {
 		return nil, identityaccess.ErrUnauthorized
 	}
 	if policies == nil || len(writers) > 1 || (len(writers) == 1 && writers[0] == nil) {
@@ -26,7 +26,6 @@ func NewCityPolicyHandler(identity identityaccess.Sessions, policies CityPolicyR
 	if len(writers) == 1 {
 		writer = writers[0]
 	}
-	mux := http.NewServeMux()
 	const path = "/v1/operators/cities/{cityID}/store-availability-policy"
 	mux.HandleFunc("GET "+path, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")

@@ -73,7 +73,7 @@ func TestCityPolicyProjectionFailsClosed(t *testing.T) {
 	id := policyTestIdentity{actor: identityaccess.VerifiedActor{Subject: "operator-a", Role: identityaccess.OperatorRole}}
 	request := func(t *testing.T, o exactCityPolicyOwner, method, target string, want int) {
 		t.Helper()
-		h, err := NewCityPolicyHandler(id, o, o)
+		h, err := MountCityPolicyRoutes(http.NewServeMux(), id, o, o)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -170,7 +170,7 @@ func TestCityPolicyReadRequiresCurrentPlatformPoliciesPermission(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			repo := &recordedCityPolicyReader{value: CityPolicy{Version: 2, MaxPauseSeconds: 900, MaxPreparationMinutes: 40, ChangedByActor: "operator-a", ChangeReason: "Reviewed city limits", UpdatedAt: time.Date(2026, 11, 15, 12, 0, 0, 0, time.UTC)}, err: tc.sourceErr}
-			handler, err := NewCityPolicyHandler(tc.identity, repo)
+			handler, err := MountCityPolicyRoutes(http.NewServeMux(), tc.identity, repo)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -212,7 +212,7 @@ func (unavailableIdentitySessionAdapter) RequireOperatorPermission(context.Conte
 func TestCityPolicyReadDeniesUnsupportedMethods(t *testing.T) {
 	repo := &recordedCityPolicyReader{}
 	identity := policyTestIdentity{actor: identityaccess.VerifiedActor{Subject: "operator-a", Role: identityaccess.OperatorRole}}
-	handler, err := NewCityPolicyHandler(identity, repo)
+	handler, err := MountCityPolicyRoutes(http.NewServeMux(), identity, repo)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -225,10 +225,10 @@ func TestCityPolicyReadDeniesUnsupportedMethods(t *testing.T) {
 			t.Fatalf("%s status=%d reads=%d", method, result.Code, repo.reads)
 		}
 	}
-	if _, err = NewCityPolicyHandler(nil, repo); !errors.Is(err, identityaccess.ErrUnauthorized) {
+	if _, err = MountCityPolicyRoutes(http.NewServeMux(), nil, repo); !errors.Is(err, identityaccess.ErrUnauthorized) {
 		t.Fatal("nil Identity source accepted")
 	}
-	if _, err = NewCityPolicyHandler(identity, nil); !errors.Is(err, storeaccess.ErrPolicyUnavailable) {
+	if _, err = MountCityPolicyRoutes(http.NewServeMux(), identity, nil); !errors.Is(err, storeaccess.ErrPolicyUnavailable) {
 		t.Fatal("nil DSH source accepted")
 	}
 }
@@ -262,7 +262,7 @@ func TestOperationalPolicyCurrentOperatorLifecycle(t *testing.T) {
 				}
 				reader := &recordedCityPolicyReader{value: CityPolicy{Version: 1, ChangedByActor: "operator-a", ChangeReason: "Reviewed", UpdatedAt: time.Date(2026, 11, 15, 12, 0, 0, 0, time.UTC)}}
 				writer := &recordingPolicyWriter{}
-				h, err := NewCityPolicyHandler(id, reader, writer)
+				h, err := MountCityPolicyRoutes(http.NewServeMux(), id, reader, writer)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -293,7 +293,7 @@ func TestOperationalPolicyCurrentOperatorLifecycle(t *testing.T) {
 		t.Run("framing/"+tc.method+tc.suffix, func(t *testing.T) {
 			reader := &recordedCityPolicyReader{}
 			writer := &recordingPolicyWriter{}
-			h, err := NewCityPolicyHandler(policyTestIdentity{actor: identityaccess.VerifiedActor{Subject: "operator-a", Role: identityaccess.OperatorRole}}, reader, writer)
+			h, err := MountCityPolicyRoutes(http.NewServeMux(), policyTestIdentity{actor: identityaccess.VerifiedActor{Subject: "operator-a", Role: identityaccess.OperatorRole}}, reader, writer)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -333,7 +333,7 @@ func TestPolicyBrowserAuthorizationAndSettlement(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			identity := &policyBrowserTestIdentity{operation: tc.operation, revoke: tc.revoke, role: tc.role}
 			owner := exactCityPolicyOwner{value: valid}
-			h, err := NewCityPolicyHandler(identity, owner, owner)
+			h, err := MountCityPolicyRoutes(http.NewServeMux(), identity, owner, owner)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -387,11 +387,11 @@ func (i *policyBrowserTestIdentity) ResolveBrowserOwnerGrant(_ context.Context, 
 func TestPolicyEmptyRequestRepresentationAcrossOwners(t *testing.T) {
 	identity := policyTestIdentity{actor: identityaccess.VerifiedActor{Subject: "operator-a", Role: identityaccess.OperatorRole}}
 	owner := &PostgresPolicySource{}
-	city, err := NewCityPolicyHandler(identity, owner)
+	city, err := MountCityPolicyRoutes(http.NewServeMux(), identity, owner)
 	if err != nil {
 		t.Fatal(err)
 	}
-	registration, err := NewStoreRegistrationPolicyHandler(identity, owner)
+	registration, err := MountStoreRegistrationPolicyRoutes(http.NewServeMux(), identity, owner)
 	if err != nil {
 		t.Fatal(err)
 	}

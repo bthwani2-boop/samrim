@@ -246,11 +246,10 @@ func applyRegistrationPolicyTx(ctx context.Context, tx *sql.Tx, schema, actorID 
 	return StoreRegistrationPolicyResult{Policy: policy}, nil
 }
 
-func NewStoreRegistrationPolicyHandler(identity identityaccess.Sessions, s *PostgresPolicySource) (http.Handler, error) {
-	if identity == nil || s == nil {
+func MountStoreRegistrationPolicyRoutes(mux *http.ServeMux, identity identityaccess.Sessions, s *PostgresPolicySource) (http.Handler, error) {
+	if mux == nil || identity == nil || s == nil {
 		return nil, storeaccess.ErrStoreOwnerUnavailable
 	}
-	mux := http.NewServeMux()
 	const path = "/v1/operators/cities/{cityID}/store-registration-policy/{relation}"
 	mux.HandleFunc("GET "+path, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
