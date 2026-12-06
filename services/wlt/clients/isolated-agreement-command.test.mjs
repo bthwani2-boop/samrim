@@ -41,6 +41,30 @@ test("shared agreement recovery accepts only exact SHA256 and UUIDv4 records, ne
   assert.deepEqual(sdk.resolveAgreementRecovery(null, [fingerprint, previous], () => id), { operationId: id, record: `${fingerprint}:${id}` });
 });
 
+test("agreement claim requires readback and refuses replaced generations without changing historical records", async () => {
+  const fingerprint = "a".repeat(64), id = "6408a285-10ac-4657-be4f-000000000001";
+  const record = fingerprint + ":" + id;
+  let stored = null, writes = 0, admitted = true, silent = true, allocations = 0;
+  const claim = () => sdk.claimAgreementRecovery([fingerprint], () => { allocations++; return id; },
+    async () => stored, async value => { writes++; if (!silent) stored = value; }, () => admitted);
+  assert.deepEqual(await claim(), { outcome: "UNCONFIRMED" });
+  assert.equal(stored, null);
+  silent = false;
+  assert.deepEqual(await claim(), { outcome: "CONFIRMED", operationId: id });
+  assert.equal(stored, record);
+  const before = allocations;
+  assert.deepEqual(await claim(), { outcome: "CONFIRMED", operationId: id });
+  assert.equal(allocations, before);
+  assert.equal(writes, 2);
+  let reads = 0;
+  assert.deepEqual(await sdk.claimAgreementRecovery([fingerprint], () => assert.fail("allocated"),
+    async () => ++reads === 1 ? record : null, async () => assert.fail("overwrote"), () => true),
+    { outcome: "UNCONFIRMED" });
+  admitted = false;
+  assert.deepEqual(await claim(), { outcome: "NOT_ADMITTED" });
+  assert.equal(stored, record);
+});
+
 test("Merchant decision draft is detached, immutable and rejects noncanonical fields before recovery", () => {
   const { operationId, ...draft } = input;
   const frozen = sdk.prepareMerchantAgreementDecisionDraft(draft);

@@ -30,3 +30,24 @@ export function resolveAgreementRecovery(saved: string | null, fingerprints: rea
   const record = canonical + ":" + operationId;
   return recordPattern.exec(record)?.[0] === record ? { operationId, record } : null;
 }
+
+// Called under the surface's original lock. WLT owns the recovery format
+// and its admission; platform storage remains at the consuming surface.
+export async function claimAgreementRecovery(
+  fingerprints: readonly string[], createOperationId: () => string,
+  read: () => Promise<string | null>, write: (record: string) => Promise<void>,
+  admitted: () => boolean,
+): Promise<Readonly<{ outcome: "CONFIRMED"; operationId: string } | { outcome: "UNCONFIRMED" | "NOT_ADMITTED" }>> {
+  const saved = await read();
+  if (!admitted()) return { outcome: "NOT_ADMITTED" };
+  const recovery = resolveAgreementRecovery(saved, fingerprints, createOperationId);
+  if (!recovery) return { outcome: "UNCONFIRMED" };
+  const current = await read();
+  if (!admitted()) return { outcome: "NOT_ADMITTED" };
+  if (current !== saved) return { outcome: "UNCONFIRMED" };
+  if (recovery.record !== null) await write(recovery.record);
+  const persisted = await read();
+  if (!admitted()) return { outcome: "NOT_ADMITTED" };
+  if (persisted !== (recovery.record ?? saved)) return { outcome: "UNCONFIRMED" };
+  return { outcome: "CONFIRMED", operationId: recovery.operationId };
+}

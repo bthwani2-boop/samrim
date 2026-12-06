@@ -1,6 +1,6 @@
 "use client";
 import type { BrowserIdentitySession } from "@bthwani/identity";
-import { createBrowserFinanceAgreement, resolveAgreementRecovery, WltDecisionError, WltProposalError } from "@bthwani/wlt";
+import { claimAgreementRecovery, createBrowserFinanceAgreement, WltDecisionError, WltProposalError } from "@bthwani/wlt";
 import { Alert, Button } from "antd";
 import { type FormEvent, useEffect, useId, useRef, useState } from "react";
 import { operatorOwnerOrigins } from "../session/operator-topology";
@@ -42,16 +42,14 @@ export default function CommercialAgreementCommandForm({ session, ...scope }: Ag
       if (!navigator.locks) throw Error("MUTATION_RECOVERY_LOCK_UNAVAILABLE");
       const outcome = await navigator.locks.request(key, { signal }, async () => {
         signal.throwIfAborted();
-        const saved = window.localStorage.getItem(key);
-        const recovery = resolveAgreementRecovery(saved, fingerprints, () => crypto.randomUUID());
-        if (!recovery) return "uncertain";
-        const { operationId, record } = recovery;
-        signal.throwIfAborted();
-        if (record !== null) window.localStorage.setItem(key, record);
-        signal.throwIfAborted();
+        const admitted = () => !signal.aborted && active.current === controller;
+        const recovery = await claimAgreementRecovery(fingerprints, () => crypto.randomUUID(),
+          async () => window.localStorage.getItem(key),
+          async record => { window.localStorage.setItem(key, record); }, admitted);
+        if (recovery.outcome !== "CONFIRMED" || !admitted()) return "uncertain";
+        const { operationId } = recovery;
         const owner = createBrowserFinanceAgreement(operatorOwnerOrigins.identity, operatorOwnerOrigins.wlt, session);
         const command = { ...preview, operationId };
-        const admitted = () => !signal.aborted && active.current === controller;
         try {
           if ("decision" in command) await owner.decide(scope.storeId, command, signal, admitted);
           else await owner.propose(scope.storeId, command, signal, admitted);

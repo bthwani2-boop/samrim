@@ -152,21 +152,36 @@ test("recovery refuses invalid scope and revocation during digest, read and pers
   const draft = { version: 3, proposalOperationId: "agreement-3", decision: "ACCEPTED", reason: "exact terms" };
   for (const [actor, store, revokedAt] of [
     ["", storeId, 0], [actorId, "invalid/store", 0],
-    [actorId, storeId, 1], [actorId, storeId, 2], [actorId, storeId, 3], [actorId, storeId, 4],
+    [actorId, storeId, 1], [actorId, storeId, 2], [actorId, storeId, 3], [actorId, storeId, 4], [actorId, storeId, 5], [actorId, storeId, 6],
   ]) {
-    let checks = 0, writes = 0, sends = 0;
+    let checks = 0, writes = 0, sends = 0, stored = null;
     const port = {
-      read: async () => null,
-      write: async () => { writes++; },
+      read: async () => stored,
+      write: async (_key, record) => { writes++; stored = record; },
       lock: (_key, run) => run(),
       digest: async value => createHash("sha256").update(value).digest("hex"),
       randomUUID: () => "6408a285-10ac-4657-be4f-000000000001",
     };
     await assert.rejects(submitAgreementDecision(port, actor, store, draft, () => ++checks < revokedAt,
       async () => { sends++; }), { outcome: "NOT_SENT", status: 403 });
-    assert.equal(writes, revokedAt === 4 ? 1 : 0);
+    assert.equal(writes, revokedAt >= 5 ? 1 : 0);
     assert.equal(sends, 0);
   }
+});
+
+test("Merchant agreement does not dispatch from a silent storage acknowledgement", async () => {
+  let writes = 0;
+  const port = {
+    read: async () => null,
+    write: async () => { writes++; },
+    lock: (_key, run) => run(),
+    digest: async value => createHash("sha256").update(value).digest("hex"),
+    randomUUID: () => "6408a285-10ac-4657-be4f-000000000001",
+  };
+  await assert.rejects(submitAgreementDecision(port, actorId, storeId,
+    { version: 3, proposalOperationId: "agreement-3", decision: "ACCEPTED", reason: "exact terms" },
+    () => true, async () => assert.fail("unconfirmed command dispatched")), { outcome: "UNCONFIRMED" });
+  assert.equal(writes, 1);
 });
 
 test("recovery binds scope, fingerprint and dispatch to the same immutable draft across async storage", async () => {
