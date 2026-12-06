@@ -268,7 +268,7 @@ function StoreCatalog({ access, visit, actorId, selected, inventoryOnly, initial
         <MerchantCatalogDraftForm visit={visit} key={`${storeScope}:${offer.id}:${offer.draftVersion}:${priceStockOnly}`}
           actorId={actorId} storeId={storeId} draft={offer} priceStockOnly={priceStockOnly}
           onCreated={() => { setEditingId(null); setRetry(value => value + 1); }} /> : null}
-      {catalogVerified && !visible.loading && offer.draftEditable ? <>
+      {catalogVerified && !visible.loading ? <>
         <Pressable accessibilityRole="button"
           accessibilityLabel={`عرض سجل تعديلات ${offer.name}`}
           accessibilityState={{ expanded: history?.scope === historyScope && history.offerId === offer.id }}

@@ -1255,12 +1255,12 @@ func TestMerchantCatalogRealPostgresOwnerReadback(t *testing.T) {
 		Name: "مسودة نهائية", PriceYER: "3500", StockUnits: maxCatalogStockUnits,
 	}
 	terminal, err := registrar.EditCatalogDraft(ctx, "synthetic", "catalog-a", draftOfferID, terminalChange)
-	if err != nil || terminal.Replay || terminal.Offer.DraftVersion != jsonwire.MaxExactInteger || terminal.Offer.StockUnits != maxCatalogStockUnits {
+	if err != nil || terminal.Replay || terminal.Offer.DraftEditable || terminal.Offer.DraftVersion != jsonwire.MaxExactInteger || terminal.Offer.StockUnits != maxCatalogStockUnits {
 		t.Fatalf("terminal exact owner edit failed: %+v err=%v", terminal, err)
 	}
 	replayedTerminal, err := registrar.EditCatalogDraft(ctx, "synthetic", "catalog-a", draftOfferID, terminalChange)
 	if err != nil || !replayedTerminal.Replay || replayedTerminal.Offer.DraftVersion != jsonwire.MaxExactInteger ||
-		replayedTerminal.Offer.StockUnits != maxCatalogStockUnits {
+		replayedTerminal.Offer.StockUnits != maxCatalogStockUnits || replayedTerminal.Offer.DraftEditable {
 		t.Fatalf("terminal exact owner replay failed: %+v err=%v", replayedTerminal, err)
 	}
 	if _, err = registrar.EditCatalogDraft(ctx, "synthetic", "catalog-a", draftOfferID, MerchantCatalogDraftEditChange{
@@ -1276,7 +1276,7 @@ func TestMerchantCatalogRealPostgresOwnerReadback(t *testing.T) {
 	foundTerminal := false
 	for _, offer := range terminalPage.Items {
 		if offer.ID == draftOfferID {
-			foundTerminal = offer.DraftVersion == jsonwire.MaxExactInteger && offer.StockUnits == maxCatalogStockUnits
+			foundTerminal = offer.DraftVersion == jsonwire.MaxExactInteger && offer.StockUnits == maxCatalogStockUnits && !offer.DraftEditable
 		}
 	}
 	if !foundTerminal {
