@@ -1,3 +1,4 @@
+import { createHttpDeadline, type HttpDeadline } from "@bthwani/http-json";
 import { createIdentityExpiryClock } from "@bthwani/identity";
 import { type CustomerWalletBalance, type FundingHistory, mergeFundingHistory, reconcileFundingHistory } from "@bthwani/wlt";
 import { type CancelEvidenceExpiry, scheduleCustomerEvidenceExpiry } from "../access/presentation-expiry.ts";
@@ -18,7 +19,7 @@ type Readers = {
   readHistory: (signal: AbortSignal, cursor?: string, actor?: string, familyId?: string) => Promise<History>;
 };
 type Timer = ReturnType<typeof setTimeout>;
-type Work = { controller: AbortController; deadline: number; timer?: Timer };
+type Work = { controller: AbortController; deadline: HttpDeadline; timer?: Timer };
 
 export const emptyWalletView: WalletView = Object.freeze({
   balance: null, history: null, loadingMore: false, moreError: false,
@@ -85,9 +86,9 @@ export function createWalletLifecycle(readers: Readers, publish: (view: WalletVi
   function reserve(timeout: (work: Work) => void) {
     const previous = current;
     if (previous) retire(previous);
-    const work: Work = { controller: new AbortController(), deadline: performance.now() + readBudget };
+    const work: Work = { controller: new AbortController(), deadline: createHttpDeadline(readBudget) };
     current = work;
-    work.timer = setTimeout(() => timeout(work), readBudget);
+    work.timer = setTimeout(() => timeout(work), Math.ceil(work.deadline.remaining()));
     return { work, previous };
   }
   function isCurrent(work: Work) {
@@ -95,7 +96,7 @@ export function createWalletLifecycle(readers: Readers, publish: (view: WalletVi
   }
   function admit(work: Work, timeout: (work: Work) => void) {
     if (!isCurrent(work)) return false;
-    if (Number.isFinite(expiryNow()) && performance.now() < work.deadline) return true;
+    if (work.deadline.remaining() > 0 && Number.isFinite(expiryNow())) return true;
     timeout(work);
     return false;
   }

@@ -631,3 +631,13 @@ test("expired wallet presentation cannot reappear or request another page after 
   assert.equal(h.historyCalls.length,1);
   assert.equal(h.view().balance.kind,"signed-out");
 });
+
+test("wallet presentation refuses an invalid monotonic anchor before contacting either owner", async t => {
+  t.mock.method(performance, "now", () => -100);
+  const h = harness(t, [], []);
+  h.controller.sync();
+  await settle();
+  assert.equal(h.balanceCalls.length, 0);
+  assert.equal(h.historyCalls.length, 0);
+  assert.equal(h.view().balance.kind, "unavailable");
+});

@@ -1,3 +1,4 @@
+import { createHttpDeadline } from "@bthwani/http-json";
 import { createIdentityExpiryClock } from "@bthwani/identity";
 
 export type OwnerOperationClock = () => number;
@@ -14,7 +15,7 @@ export async function runCustomerOwnerOperation<T>(
   failure: (cause: unknown, interrupted: boolean, expired: boolean) => T,
   expiryOf: (value: T) => number | null = () => null,
 ): Promise<T> {
-  const start = performance.now();
+  const elapsedBudget = createHttpDeadline(budgetMs);
   const now = createIdentityExpiryClock();
   const deadline = new AbortController();
   const signal = AbortSignal.any([caller, deadline.signal]);
@@ -23,11 +24,11 @@ export async function runCustomerOwnerOperation<T>(
   let evidenceExpiry = Infinity;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const remaining = () => {
-    const elapsed = performance.now() - start;
+    if (retired) return 0;
+    const elapsedRemaining = elapsedBudget.remaining();
     const instant = now();
-    if (retired || !Number.isFinite(budgetMs) || !Number.isFinite(elapsed) ||
-        elapsed < 0 || !Number.isFinite(instant)) return 0;
-    return Math.min(budgetMs - elapsed, evidenceExpiry - instant);
+    if (!Number.isFinite(instant)) return 0;
+    return Math.min(elapsedRemaining, evidenceExpiry - instant);
   };
   const current = () => {
     if (remaining() <= 0) deadline.abort();

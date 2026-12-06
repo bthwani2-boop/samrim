@@ -115,3 +115,15 @@ test("the original lifetime admits final evidence itself, not an arbitrary proje
   }, fail, result => result.expiresAt);
   assert.equal(late.interrupted, true);
 });
+
+test("the shared HTTP budget refuses negative clock anchors and invalid timer budgets before dispatch", async t => {
+  let mono = -100;
+  t.mock.method(performance, "now", () => mono);
+  const result = await runCustomerOwnerOperation(live(), 1000, async () => assert.fail("negative clock admitted"), fail);
+  assert.equal(result.interrupted, true);
+  mono = 100;
+  for (const budget of [0, -1, 0.5, NaN, Infinity, 2147483648]) {
+    assert.equal((await runCustomerOwnerOperation(live(), budget,
+      async () => assert.fail("invalid budget admitted"), fail)).interrupted, true);
+  }
+});
