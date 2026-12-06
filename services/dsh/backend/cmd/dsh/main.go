@@ -18,6 +18,7 @@ import (
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/customercart"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/discovery"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerbootstrap"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerschema"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/policies"
 )
@@ -171,16 +172,15 @@ func runDSH(ctx context.Context, mode, seedProfile string) error {
 			return err
 		}
 	}
-	db, err := discovery.OpenFromEnvironment()
+	db, err := ownerschema.OpenFromEnvironment()
 	if err != nil {
 		return err
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(12)
 	db.SetConnMaxLifetime(5 * time.Minute)
-	owner, err := discovery.New(db, schema)
-	if err != nil {
-		return err
+	if !ownerschema.Valid(schema) {
+		return errors.New("invalid DSH schema identifier")
 	}
 	startup, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
@@ -190,24 +190,28 @@ func runDSH(ctx context.Context, mode, seedProfile string) error {
 
 	switch mode {
 	case "bootstrap":
-		if err := owner.BootstrapFresh(startup, "database/schema"); err != nil {
+		if err := ownerbootstrap.BootstrapFresh(startup, db, schema, "database/schema"); err != nil {
 			return fmt.Errorf("fresh DSH baseline denied: %w", err)
 		}
 		fmt.Println("DSH_FRESH_BASELINE_PASS schema=" + schema)
 	case "isolated-seed":
 		switch seedProfile {
 		case "discovery-demo":
-			err = owner.ImportSyntheticDemo(startup)
+			err = ownerbootstrap.ImportSyntheticDemo(startup, db, schema)
 		case "development-registration":
 			err = policies.SeedDevelopmentRegistration(startup, db, schema)
 		default:
-			err = owner.ImportSynthetic(startup)
+			err = ownerbootstrap.ImportSynthetic(startup, db, schema)
 		}
 		if err != nil {
 			return err
 		}
 		fmt.Println("DSH_ISOLATED_OWNER_IMPORT_PASS schema=" + schema)
 	case "verify-development-db", "serve":
+		owner, err := discovery.New(db, schema)
+		if err != nil {
+			return err
+		}
 		verifyOnly := mode == "verify-development-db"
 		requireDedicatedRuntime := verifyOnly || os.Getenv("BTHWANI_ISOLATED_CONTAINER_MODE") == "true" ||
 			os.Getenv("REF_POSTGRES_DB") == ownerschema.DevelopmentDatabase

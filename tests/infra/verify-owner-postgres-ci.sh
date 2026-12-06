@@ -2,13 +2,14 @@
 # Disposable owner-backed PostgreSQL acceptance on an isolated CI runner only.
 # No host ports, Docker networks, named volumes, retained schemas or real accounts.
 # Sourcing defines the same native gates without initiating Docker, SQL or Go.
-# The discovery stage runs every native top-level test in the package. The
+# The discovery stage runs every native top-level test in the discovery and ownerbootstrap packages. The
 # reviewed inventory is reconciled with an independent unfiltered Go listing
 # by the existing CI gate, and the runtime requires every name to pass.
 readonly discovery_pattern='^Test'
 # Both gates admit the reviewed ASCII subset of native Go test identifiers.
 readonly owner_test_name_pattern='^Test([A-Z0-9_][A-Za-z0-9_]*)?$'
-readonly discovery_expected='TestCityDirectoryRejectsOutOfContractQueriesBeforeOwnerRead,TestDiscoveryHealthFailsClosedWithoutOwner,TestDiscoveryQueriesIgnoreTemporaryRelationsOnPooledConnection,TestDiscoveryReadRejectsRepresentationMetadata,TestFreshBaselineDeniedWithoutIsolatedOwnerOrCanonicalDirectory,TestFreshBaselineRejectsModifiedSourceBeforeDatabase,TestOwnerBackedActiveCityDirectory,TestOwnerBackedCaptainStandingFreshBaseline,TestOwnerBackedConcurrentReadsAndSafeFailures,TestOwnerBackedDedicatedRuntimeHealth,TestOwnerBackedDiscoveryDemoSeed,TestOwnerBackedDiscoveryHealthRequiresInitializedSchema,TestOwnerBackedMarketplaceVisibility,TestOwnerBackedOfferEstimate,TestOwnerBackedOfferSearch,TestOwnerBackedOfferVisibilityAndCursorRecovery,TestOwnerBackedPersistentSyntheticRegistrationSeed,TestOwnerBackedPublicStoreOperationalStatus,TestOwnerBackedPublicVerticalDirectory,TestOwnerBackedStoreSearch,TestOwnerBackedSyntheticImportDeniesAlternateDatabase,TestOwnerBackedUnpublishedStoreRejectsOfferContinuation,TestOwnerBackedVerticalFilter,TestOwnerBootstrapFreshInstallsRealDSHAndRefusesReapply,TestOwnerBootstrapFreshRollsBackIncompleteSchema,TestPublicBrowserPreflightEnvelope,TestPublicCursorCanonicalAdmission,TestPublicCursorOwnerHTTP,TestPublicCursorParameterAdmission,TestPublicDirectorySearchAdmission,TestPublicSearchScopeAndCompatibility,TestRegressionFixtureDatabaseAdmission'
+readonly discovery_expected='TestCityDirectoryRejectsOutOfContractQueriesBeforeOwnerRead,TestDiscoveryHealthFailsClosedWithoutOwner,TestDiscoveryOwnerSchemaAdmission,TestDiscoveryQueriesIgnoreTemporaryRelationsOnPooledConnection,TestDiscoveryReadRejectsRepresentationMetadata,TestOwnerBackedActiveCityDirectory,TestOwnerBackedConcurrentReadsAndSafeFailures,TestOwnerBackedDedicatedRuntimeHealth,TestOwnerBackedDiscoveryDemoSeed,TestOwnerBackedDiscoveryHealthRequiresInitializedSchema,TestOwnerBackedMarketplaceVisibility,TestOwnerBackedOfferEstimate,TestOwnerBackedOfferSearch,TestOwnerBackedOfferVisibilityAndCursorRecovery,TestOwnerBackedPublicStoreOperationalStatus,TestOwnerBackedPublicVerticalDirectory,TestOwnerBackedStoreSearch,TestOwnerBackedUnpublishedStoreRejectsOfferContinuation,TestOwnerBackedVerticalFilter,TestPublicBrowserPreflightEnvelope,TestPublicCursorCanonicalAdmission,TestPublicCursorOwnerHTTP,TestPublicCursorParameterAdmission,TestPublicDirectorySearchAdmission,TestPublicSearchScopeAndCompatibility'
+readonly ownerbootstrap_expected='TestFreshBaselineDeniedWithoutIsolatedOwnerOrCanonicalDirectory,TestFreshBaselineRejectsModifiedSourceBeforeDatabase,TestOwnerBackedCaptainStandingFreshBaseline,TestOwnerBackedPersistentSyntheticRegistrationSeed,TestOwnerBackedSyntheticImportDeniesAlternateDatabase,TestOwnerBootstrapFreshInstallsRealDSHAndRefusesReapply,TestOwnerBootstrapFreshRollsBackIncompleteSchema,TestRegressionFixtureDatabaseAdmission'
 
 
 
@@ -63,10 +64,10 @@ stage_workspace() {
         services/identity/backend/internal/session)
       ;;
     discovery)
-      paths=(bin/dsh bin/dsh-discovery.test bin/dsh-customercart.test
+      paths=(bin/dsh bin/dsh-discovery.test bin/dsh-ownerbootstrap.test bin/dsh-customercart.test
         bin/dsh-employees.test bin/dsh-employee-mount.test
         services/dsh/database/schema services/dsh/database/access
-        services/dsh/backend/internal/discovery services/dsh/backend/internal/employees
+        services/dsh/backend/internal/discovery services/dsh/backend/internal/ownerbootstrap services/dsh/backend/internal/employees
         services/dsh/backend/cmd/dsh)
       ;;
     orderability)
@@ -810,6 +811,7 @@ ci_password=""
 # no host DB connection or external test-network grant is necessary.
 compile_owner_test identity ./internal/session identity-session.test
 compile_owner_test dsh ./internal/discovery dsh-discovery.test
+compile_owner_test dsh ./internal/ownerbootstrap dsh-ownerbootstrap.test
 compile_owner_test dsh ./internal/stores dsh-stores.test
 compile_owner_test dsh ./internal/policies dsh-policies.test
 compile_owner_test dsh ./internal/catalog dsh-catalog.test
@@ -821,7 +823,7 @@ compile_owner_test wlt ./cmd/wlt wlt-wallet.test
 (cd services/identity/backend && CGO_ENABLED=0 GOTOOLCHAIN=local go build -o "$scratch/identity" ./cmd/identity)
 (cd services/dsh/backend && CGO_ENABLED=0 GOTOOLCHAIN=local go build -o "$scratch/dsh" ./cmd/dsh)
 [[ -s "$scratch/wlt-wallet.test" ]] || { echo "Missing compiled WLT owner test" >&2; exit 1; }
-for executable in identity-session.test identity dsh-discovery.test dsh-stores.test dsh-policies.test dsh-catalog.test dsh-captainstanding.test dsh-customercart.test dsh-employees.test dsh-employee-mount.test dsh; do
+for executable in identity-session.test identity dsh-discovery.test dsh-ownerbootstrap.test dsh-stores.test dsh-policies.test dsh-catalog.test dsh-captainstanding.test dsh-customercart.test dsh-employees.test dsh-employee-mount.test dsh; do
   [[ -s "$scratch/$executable" ]] || { echo "Missing compiled owner: $executable" >&2; exit 1; }
 done
 
@@ -868,6 +870,12 @@ for boundary_db in bthwani_dsh_boundary_fixture bthwani_dsh_dev; do
 done
 run_test "$current" /agent02/services/dsh/backend/internal/discovery \
   /agent02/bin/dsh-discovery.test "$discovery_pattern" "$discovery_expected" \
+  -e BTHWANI_ISOLATED_TEST_MODE=true -e DSH_TEST_SEED_BOUNDARY=true \
+  -e REF_POSTGRES_USER=bthwani_dsh_regression_owner -e REF_POSTGRES_PASSWORD="$ci_password" \
+  -e REF_POSTGRES_DB=bthwani_dsh_regression_test \
+  -e DSH_DB_HOST=127.0.0.1 -e DSH_DB_SCHEMA=dsh_test_ci
+run_test "$current" /agent02/services/dsh/backend/internal/ownerbootstrap \
+  /agent02/bin/dsh-ownerbootstrap.test "$discovery_pattern" "$ownerbootstrap_expected" \
   -e BTHWANI_ISOLATED_TEST_MODE=true -e DSH_TEST_SEED_BOUNDARY=true \
   -e REF_POSTGRES_USER=bthwani_dsh_regression_owner -e REF_POSTGRES_PASSWORD="$ci_password" \
   -e REF_POSTGRES_DB=bthwani_dsh_regression_test \

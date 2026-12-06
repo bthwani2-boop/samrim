@@ -1,5 +1,5 @@
 // Package testfixture initializes only dedicated, disposable owner test schemas.
-// Production bootstrap remains owned by discovery.
+// Reviewed database bootstrap remains owned by ownerbootstrap.
 package testfixture
 
 import (

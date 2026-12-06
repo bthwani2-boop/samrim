@@ -314,9 +314,9 @@ test("disposable PostgreSQL stages receive only their required owner workspace",
       directories: ["services/identity/backend/internal/session"],
     },
     discovery: {
-      copies: ["bin/dsh", "bin/dsh-discovery.test", "bin/dsh-customercart.test", "bin/dsh-employees.test",
+      copies: ["bin/dsh", "bin/dsh-discovery.test", "bin/dsh-ownerbootstrap.test", "bin/dsh-customercart.test", "bin/dsh-employees.test",
         "bin/dsh-employee-mount.test", dsh, "services/dsh/database/access"],
-      directories: ["services/dsh/backend/internal/discovery", "services/dsh/backend/internal/employees", "services/dsh/backend/cmd/dsh"],
+      directories: ["services/dsh/backend/internal/discovery", "services/dsh/backend/internal/ownerbootstrap", "services/dsh/backend/internal/employees", "services/dsh/backend/cmd/dsh"],
     },
     orderability: {
       copies: ["bin/identity", "bin/dsh-stores.test", "bin/dsh-policies.test", "bin/dsh-catalog.test", "bin/dsh-customercart.test", identity, dsh],

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerbootstrap"
 	"github.com/lib/pq"
 )
 
@@ -437,7 +438,7 @@ func TestOwnerBackedOfferSearch(t *testing.T) {
 	if denied["error"] != "NOT_FOUND" {
 		t.Fatalf("withdrawn Store disclosed: %v", denied)
 	}
-	if err := owner.ImportSynthetic(t.Context()); err != nil {
+	if err := ownerbootstrap.ImportSynthetic(t.Context(), owner.DB, owner.Schema); err != nil {
 		t.Fatal(err)
 	}
 	denied = nil

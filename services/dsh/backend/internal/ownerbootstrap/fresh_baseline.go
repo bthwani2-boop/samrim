@@ -1,8 +1,9 @@
-package discovery
+package ownerbootstrap
 
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"errors"
 	"fmt"
 	"io"
@@ -38,8 +39,8 @@ type freshBaselineSource struct{ name, sql string }
 // but only into a verified, entirely absent, isolated dsh_test_* schema.
 // Existing schemas are never changed by this command.
 // baselineDirectory is the current owner's source-controlled database/schema dir.
-func (o *Owner) BootstrapFresh(ctx context.Context, baselineDirectory string) error {
-	if !o.isIsolatedTestOwner() {
+func BootstrapFresh(ctx context.Context, db *sql.DB, schema, baselineDirectory string) error {
+	if !isIsolatedTestOwner(db, schema) {
 		return errors.New("fresh DSH baseline requires an isolated owner")
 	}
 	dir, err := filepath.Abs(baselineDirectory)
@@ -118,14 +119,14 @@ func (o *Owner) BootstrapFresh(ctx context.Context, baselineDirectory string) er
 			(len(files) > 0 && count != 0) {
 			return errors.New("DSH baseline must create exactly one fresh namespace")
 		}
-		files = append(files, freshBaselineSource{name: name, sql: strings.ReplaceAll(source, "__SCHEMA__", o.Schema)})
+		files = append(files, freshBaselineSource{name: name, sql: strings.ReplaceAll(source, "__SCHEMA__", schema)})
 	}
-	return o.applyFreshBaseline(ctx, files)
+	return applyFreshBaseline(ctx, db, schema, files)
 }
 
 // Internal transaction primitive; only the reviewed loader calls this in production.
-func (o *Owner) applyFreshBaseline(ctx context.Context, files []freshBaselineSource) error {
-	tx, err := o.DB.BeginTx(ctx, nil)
+func applyFreshBaseline(ctx context.Context, db *sql.DB, schema string, files []freshBaselineSource) error {
+	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
@@ -136,7 +137,7 @@ func (o *Owner) applyFreshBaseline(ctx context.Context, files []freshBaselineSou
 	var alreadyExists bool
 	if err := tx.QueryRowContext(ctx,
 		"SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname = $1)",
-		o.Schema).Scan(&alreadyExists); err != nil {
+		schema).Scan(&alreadyExists); err != nil {
 		return fmt.Errorf("cannot verify empty DSH baseline target: %w", err)
 	}
 	if alreadyExists {
@@ -148,7 +149,7 @@ func (o *Owner) applyFreshBaseline(ctx context.Context, files []freshBaselineSou
 		}
 	}
 	if os.Getenv("DSH_BOOTSTRAP_SYNTHETIC_REGISTRATION") == "true" {
-		if err := policies.SeedFreshSyntheticRegistration(ctx, tx, o.Schema); err != nil {
+		if err := policies.SeedFreshSyntheticRegistration(ctx, tx, schema); err != nil {
 			return fmt.Errorf("fresh synthetic Store registration: %w", err)
 		}
 	}

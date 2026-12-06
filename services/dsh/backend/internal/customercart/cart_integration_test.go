@@ -19,6 +19,7 @@ import (
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/discovery"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerbootstrap"
 	"github.com/lib/pq"
 )
 
@@ -236,11 +237,7 @@ func TestRealCustomerCartPostgres(t *testing.T) {
 	if err := VerifyRuntime(ctx, db, schema); err == nil || strings.Count(err.Error(), "checkout_intents:missing") != 1 {
 		t.Fatalf("Customer Cart did not identify the missing baseline: %v", err)
 	}
-	owner, err := discovery.New(db, schema)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = owner.BootstrapFresh(ctx, root); err != nil {
+	if err = ownerbootstrap.BootstrapFresh(ctx, db, schema, root); err != nil {
 		t.Fatalf("reviewed DSH owner baseline: %v", err)
 	}
 	if err := VerifyRuntime(ctx, db, schema); err != nil {

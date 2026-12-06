@@ -1,4 +1,4 @@
-package discovery
+package ownerbootstrap
 
 import (
 	"context"
@@ -15,6 +15,7 @@ import (
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/policies"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/stores"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/testfixture"
 	"github.com/lib/pq"
 )
 
@@ -33,29 +34,16 @@ func TestFreshBaselineDeniedWithoutIsolatedOwnerOrCanonicalDirectory(t *testing.
 	} {
 		t.Run(tc.schema+"_"+tc.enabled, func(t *testing.T) {
 			t.Setenv("BTHWANI_ISOLATED_TEST_MODE", tc.enabled)
-			owner, err := New(db, tc.schema)
-			if tc.schema == "public" || tc.schema == "identity_test_fake" || tc.schema == "dsh_test_" {
-				if err == nil || owner != nil {
-					t.Fatal("foreign or malformed schema admitted")
-				}
-				return
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := owner.BootstrapFresh(context.Background(), filepath.Join("database", "schema")); err == nil ||
+			if err := BootstrapFresh(context.Background(), db, tc.schema, filepath.Join("database", "schema")); err == nil ||
 				!strings.Contains(err.Error(), "requires an isolated owner") {
 				t.Fatalf("unsafe fresh bootstrap was not rejected before SQL execution: %v", err)
 			}
 		})
 	}
 	t.Setenv("BTHWANI_ISOLATED_TEST_MODE", "true")
-	owner, err := New(db, "dsh_test_good")
-	if err != nil {
-		t.Fatal(err)
-	}
+	schema := "dsh_test_good"
 	for _, dir := range []string{"database/migrations", "database/other", "schema", ".", "/app/database/schema"} {
-		if err := owner.BootstrapFresh(context.Background(), dir); err == nil ||
+		if err := BootstrapFresh(context.Background(), db, schema, dir); err == nil ||
 			!strings.Contains(err.Error(), "owner database/schema") {
 			t.Fatalf("unsafe source directory %s was accepted: %v", dir, err)
 		}
@@ -69,10 +57,7 @@ func TestFreshBaselineRejectsModifiedSourceBeforeDatabase(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	owner, err := New(db, fmt.Sprintf("dsh_test_failed_%x", time.Now().UnixNano()))
-	if err != nil {
-		t.Fatal(err)
-	}
+	schema := fmt.Sprintf("dsh_test_failed_%x", time.Now().UnixNano())
 	source := filepath.Join("..", "..", "..", "database", "schema")
 	t.Run("reviewed source inventory", func(t *testing.T) {
 		entries, err := os.ReadDir(source)
@@ -114,51 +99,57 @@ func TestFreshBaselineRejectsModifiedSourceBeforeDatabase(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
-	if err := owner.BootstrapFresh(ctx, fixture); err == nil ||
+	if err := BootstrapFresh(ctx, db, schema, fixture); err == nil ||
 		!strings.Contains(err.Error(), "unreviewed DSH baseline bytes") {
 		t.Fatalf("modified source was not rejected before database access: %v", err)
 	}
 }
 
 func TestOwnerBootstrapFreshRollsBackIncompleteSchema(t *testing.T) {
-	owner := newDiscoveryTestOwner(t)
+	db, schema := testfixture.OpenRegressionOwner(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	files := []freshBaselineSource{
-		{name: "first.sql", sql: "CREATE SCHEMA " + owner.Schema},
+		{name: "first.sql", sql: "CREATE SCHEMA " + schema},
 		{name: "failing.sql", sql: "SELECT missing_column FROM nonexistent_dsh_table"},
 	}
-	if err := owner.applyFreshBaseline(ctx, files); err == nil || !strings.Contains(err.Error(), "failing.sql") {
+	if err := applyFreshBaseline(ctx, db, schema, files); err == nil || !strings.Contains(err.Error(), "failing.sql") {
 		t.Fatalf("expected transaction failure: %v", err)
 	}
 	var exists bool
-	if err := owner.DB.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname=$1)", owner.Schema).Scan(&exists); err != nil || exists {
+	if err := db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname=$1)", schema).Scan(&exists); err != nil || exists {
 		t.Fatalf("partial schema persisted: %t %v", exists, err)
 	}
 	// A failed transaction must not poison a subsequent genuine bootstrap.
-	if err := owner.BootstrapFresh(ctx, discoveryBaselineDirectory()); err != nil {
+	if err := BootstrapFresh(ctx, db, schema, testfixture.DSHBaselineDirectory()); err != nil {
 		t.Fatalf("fresh retry after rollback: %v", err)
 	}
 	var revision int64
-	if err := owner.DB.QueryRowContext(ctx, "SELECT revision FROM "+owner.Schema+".public_revision WHERE singleton").Scan(&revision); err != nil || revision != 0 {
+	if err := db.QueryRowContext(ctx, "SELECT revision FROM "+schema+".public_revision WHERE singleton").Scan(&revision); err != nil || revision != 0 {
 		t.Fatalf("recovery revision %d %v", revision, err)
 	}
 }
 
 func TestOwnerBootstrapFreshInstallsRealDSHAndRefusesReapply(t *testing.T) {
-	owner, _ := seededDiscoveryFixture(t)
+	db, schema := testfixture.OpenRegressionOwner(t)
 	ctx := t.Context()
+	if err := BootstrapFresh(ctx, db, schema, testfixture.DSHBaselineDirectory()); err != nil {
+		t.Fatal(err)
+	}
+	if err := ImportSynthetic(ctx, db, schema); err != nil {
+		t.Fatal(err)
+	}
 	check := func() {
 		t.Helper()
 		var count int
 		var revision int64
-		q := "SELECT (SELECT count(*) FROM " + owner.Schema + ".stores),(SELECT revision FROM " + owner.Schema + ".public_revision WHERE singleton)"
-		if err := owner.DB.QueryRowContext(ctx, q).Scan(&count, &revision); err != nil || count != 6 || revision != 1 {
+		q := "SELECT (SELECT count(*) FROM " + schema + ".stores),(SELECT revision FROM " + schema + ".public_revision WHERE singleton)"
+		if err := db.QueryRowContext(ctx, q).Scan(&count, &revision); err != nil || count != 6 || revision != 1 {
 			t.Fatalf("wrong retained data %d/%d %v", count, revision, err)
 		}
 	}
 	check()
-	if err := owner.BootstrapFresh(ctx, discoveryBaselineDirectory()); err == nil || !strings.Contains(err.Error(), "refuses an existing schema") {
+	if err := BootstrapFresh(ctx, db, schema, testfixture.DSHBaselineDirectory()); err == nil || !strings.Contains(err.Error(), "refuses an existing schema") {
 		t.Fatalf("existing owner accepted: %v", err)
 	}
 	check()
@@ -166,18 +157,18 @@ func TestOwnerBootstrapFreshInstallsRealDSHAndRefusesReapply(t *testing.T) {
 }
 
 func TestOwnerBackedCaptainStandingFreshBaseline(t *testing.T) {
-	owner := newDiscoveryTestOwner(t)
+	db, schema := testfixture.OpenRegressionOwner(t)
 	check := func(want bool) {
 		t.Helper()
 		for _, table := range []string{"captain_standing", "captain_standing_commands", "captain_standing_audit"} {
 			var exists bool
-			if err := owner.DB.QueryRowContext(t.Context(), "SELECT pg_catalog.to_regclass($1) IS NOT NULL", owner.Schema+"."+table).Scan(&exists); err != nil || exists != want {
+			if err := db.QueryRowContext(t.Context(), "SELECT pg_catalog.to_regclass($1) IS NOT NULL", schema+"."+table).Scan(&exists); err != nil || exists != want {
 				t.Fatalf("table %s exists=%t want=%t err=%v", table, exists, want, err)
 			}
 		}
 	}
 	check(false)
-	if err := owner.BootstrapFresh(t.Context(), discoveryBaselineDirectory()); err != nil {
+	if err := BootstrapFresh(t.Context(), db, schema, testfixture.DSHBaselineDirectory()); err != nil {
 		t.Fatal(err)
 	}
 	check(true)
@@ -190,7 +181,7 @@ func TestOwnerBackedCaptainStandingFreshBaseline(t *testing.T) {
 			"\ufeffactor", "a b", "e\u0301", "\u00e9", "system:dev-registration-bootstrap",
 		} {
 			var got bool
-			if err := owner.DB.QueryRowContext(ctx, "SELECT "+owner.Schema+".valid_actor_id($1)", value).Scan(&got); err != nil || got != identityaccess.ValidActorID(value) {
+			if err := db.QueryRowContext(ctx, "SELECT "+schema+".valid_actor_id($1)", value).Scan(&got); err != nil || got != identityaccess.ValidActorID(value) {
 				t.Errorf("SQL/Go actor domain %q: got %t err=%v", value, got, err)
 			}
 		}
@@ -216,7 +207,7 @@ func TestOwnerBackedCaptainStandingFreshBaseline(t *testing.T) {
 		for table, fields := range columns {
 			for _, field := range fields {
 				var checked bool
-				err := owner.DB.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_constraint c JOIN pg_catalog.pg_class r ON r.oid=c.conrelid JOIN pg_catalog.pg_namespace n ON n.oid=r.relnamespace JOIN pg_catalog.pg_attribute a ON a.attrelid=r.oid AND a.attname=$3 WHERE n.nspname=$1 AND r.relname=$2 AND c.contype='c' AND c.convalidated AND c.conkey=ARRAY[a.attnum] AND pg_catalog.pg_get_constraintdef(c.oid)=$4)", owner.Schema, table, field, "CHECK ("+owner.Schema+".valid_actor_id("+field+"))").Scan(&checked)
+				err := db.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_constraint c JOIN pg_catalog.pg_class r ON r.oid=c.conrelid JOIN pg_catalog.pg_namespace n ON n.oid=r.relnamespace JOIN pg_catalog.pg_attribute a ON a.attrelid=r.oid AND a.attname=$3 WHERE n.nspname=$1 AND r.relname=$2 AND c.contype='c' AND c.convalidated AND c.conkey=ARRAY[a.attnum] AND pg_catalog.pg_get_constraintdef(c.oid)=$4)", schema, table, field, "CHECK ("+schema+".valid_actor_id("+field+"))").Scan(&checked)
 				if err != nil || !checked {
 					t.Errorf("missing canonical actor domain %s.%s: %v", table, field, err)
 				}
@@ -246,12 +237,12 @@ func TestOwnerBackedCaptainStandingFreshBaseline(t *testing.T) {
 			expected[child] = true
 			a, b := strings.Split(child, "."), strings.Split(parent, ".")
 			var checked bool
-			err := owner.DB.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_constraint c JOIN pg_catalog.pg_class r ON r.oid=c.conrelid JOIN pg_catalog.pg_class p ON p.oid=c.confrelid JOIN pg_catalog.pg_namespace n ON n.oid=r.relnamespace JOIN pg_catalog.pg_attribute ca ON ca.attrelid=r.oid AND ca.attname=$3 JOIN pg_catalog.pg_attribute pa ON pa.attrelid=p.oid AND pa.attname=$5 WHERE n.nspname=$1 AND p.relnamespace=n.oid AND r.relname=$2 AND p.relname=$4 AND c.contype='f' AND c.convalidated AND c.confkey[array_position(c.conkey,ca.attnum)]=pa.attnum)", owner.Schema, a[0], a[1], b[0], b[1]).Scan(&checked)
+			err := db.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_constraint c JOIN pg_catalog.pg_class r ON r.oid=c.conrelid JOIN pg_catalog.pg_class p ON p.oid=c.confrelid JOIN pg_catalog.pg_namespace n ON n.oid=r.relnamespace JOIN pg_catalog.pg_attribute ca ON ca.attrelid=r.oid AND ca.attname=$3 JOIN pg_catalog.pg_attribute pa ON pa.attrelid=p.oid AND pa.attname=$5 WHERE n.nspname=$1 AND p.relnamespace=n.oid AND r.relname=$2 AND p.relname=$4 AND c.contype='f' AND c.convalidated AND c.confkey[array_position(c.conkey,ca.attnum)]=pa.attnum)", schema, a[0], a[1], b[0], b[1]).Scan(&checked)
 			if err != nil || !checked {
 				t.Errorf("missing actor FK %s -> %s: %v", child, parent, err)
 			}
 		}
-		rows, err := owner.DB.QueryContext(ctx, "SELECT r.relname||'.'||a.attname FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class r ON r.oid=a.attrelid JOIN pg_catalog.pg_namespace n ON n.oid=r.relnamespace WHERE n.nspname=$1 AND r.relkind='r' AND a.attnum>0 AND NOT a.attisdropped AND (a.attname LIKE '%actor%' OR a.attname='employer_id')", owner.Schema)
+		rows, err := db.QueryContext(ctx, "SELECT r.relname||'.'||a.attname FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class r ON r.oid=a.attrelid JOIN pg_catalog.pg_namespace n ON n.oid=r.relnamespace WHERE n.nspname=$1 AND r.relkind='r' AND a.attnum>0 AND NOT a.attisdropped AND (a.attname LIKE '%actor%' OR a.attname='employer_id')", schema)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -277,38 +268,37 @@ func TestOwnerBackedCaptainStandingFreshBaseline(t *testing.T) {
 		}
 
 		for _, value := range []string{strings.Repeat("\u0639", 65), "actor ", "a\u0085b"} {
-			_, err := owner.DB.ExecContext(ctx, "INSERT INTO "+owner.Schema+".captain_standing(actor_id,status,changed_by_actor,change_reason) VALUES ($1,'PENDING','operator-proof','synthetic test')", value)
+			_, err := db.ExecContext(ctx, "INSERT INTO "+schema+".captain_standing(actor_id,status,changed_by_actor,change_reason) VALUES ($1,'PENDING','operator-proof','synthetic test')", value)
 			var rejected *pq.Error
 			if !errors.As(err, &rejected) || rejected.Code != "23514" {
 				t.Errorf("invalid actor %q was not rejected by CHECK: %v", value, err)
 			}
 		}
 		for _, value := range []string{strings.Repeat("\u0639", 64), "\ufeffactor", "e\u0301", "\u00e9"} {
-			if _, err := owner.DB.ExecContext(ctx, "INSERT INTO "+owner.Schema+".captain_standing(actor_id,status,changed_by_actor,change_reason) VALUES ($1,'PENDING','operator-proof','synthetic test')", value); err != nil {
+			if _, err := db.ExecContext(ctx, "INSERT INTO "+schema+".captain_standing(actor_id,status,changed_by_actor,change_reason) VALUES ($1,'PENDING','operator-proof','synthetic test')", value); err != nil {
 				t.Fatalf("valid actor %q was rejected: %v", value, err)
 			}
 		}
 		var count int
-		if err := owner.DB.QueryRowContext(ctx, "SELECT count(*) FROM "+owner.Schema+".captain_standing").Scan(&count); err != nil || count != 4 {
+		if err := db.QueryRowContext(ctx, "SELECT count(*) FROM "+schema+".captain_standing").Scan(&count); err != nil || count != 4 {
 			t.Fatalf("actor durable readback count=%d err=%v", count, err)
 		}
 	})
 }
 
 func verifyFreshSyntheticRegistration(t *testing.T) {
-	owner := newDiscoveryTestOwner(t)
-	db := owner.DB
+	db, schema := testfixture.OpenRegressionOwner(t)
 	t.Setenv("DSH_BOOTSTRAP_SYNTHETIC_REGISTRATION", "true")
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
-	dir := discoveryBaselineDirectory()
-	if err := owner.BootstrapFresh(ctx, dir); err != nil {
+	dir := testfixture.DSHBaselineDirectory()
+	if err := BootstrapFresh(ctx, db, schema, dir); err != nil {
 		t.Fatal(err)
 	}
 	var policyCount, terms, audit, storeCount int
 	check := func() {
 		t.Helper()
-		q := "SELECT (SELECT count(*) FROM " + owner.Schema + ".store_registration_policies WHERE city_id='sanaa' AND enabled AND version=1 AND terms_version='dev-merchant-terms-v1'),(SELECT count(*) FROM " + owner.Schema + ".store_registration_terms),(SELECT count(*) FROM " + owner.Schema + ".store_registration_policy_commands WHERE actor_id='system:dev-registration-bootstrap'),(SELECT count(*) FROM " + owner.Schema + ".stores)"
+		q := "SELECT (SELECT count(*) FROM " + schema + ".store_registration_policies WHERE city_id='sanaa' AND enabled AND version=1 AND terms_version='dev-merchant-terms-v1'),(SELECT count(*) FROM " + schema + ".store_registration_terms),(SELECT count(*) FROM " + schema + ".store_registration_policy_commands WHERE actor_id='system:dev-registration-bootstrap'),(SELECT count(*) FROM " + schema + ".stores)"
 		if err := db.QueryRowContext(ctx, q).Scan(&policyCount, &terms, &audit, &storeCount); err != nil {
 			t.Fatal(err)
 		}
@@ -317,7 +307,7 @@ func verifyFreshSyntheticRegistration(t *testing.T) {
 		}
 	}
 	check()
-	grants, err := stores.NewPostgresRepository(db, owner.Schema)
+	grants, err := stores.NewPostgresRepository(db, schema)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -325,7 +315,7 @@ func verifyFreshSyntheticRegistration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	policySource, err := policies.NewPostgresPolicySource(db, owner.Schema)
+	policySource, err := policies.NewPostgresPolicySource(db, schema)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -361,7 +351,7 @@ func verifyFreshSyntheticRegistration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := owner.BootstrapFresh(ctx, dir); err == nil || !strings.Contains(err.Error(), "refuses an existing schema") {
+	if err := BootstrapFresh(ctx, db, schema, dir); err == nil || !strings.Contains(err.Error(), "refuses an existing schema") {
 		t.Fatalf("unsafe reapply: %v", err)
 	}
 	policy, err = policySource.ReadRegistrationPolicy(ctx, "sanaa", "DIRECT")
@@ -384,4 +374,26 @@ func (seedTestIdentity) ResolveCurrentSession(_ context.Context, token string) (
 }
 func (seedTestIdentity) RequireOperatorPermission(context.Context, string, string, string) error {
 	return identityaccess.ErrForbidden
+}
+
+func TestRegressionFixtureDatabaseAdmission(t *testing.T) {
+	for _, tc := range []struct {
+		database, role string
+		want           bool
+	}{
+		{"bthwani_dsh_regression_test", "bthwani_dsh_regression_owner", true},
+		{"bthwani_dsh_regression_test", "bthwani_ci", false},
+		{"bthwani_refoundation", "bthwani_ci", false},
+		{"bthwani_dsh_regression_test", "bthwani_wlt_dsh_fixture", false},
+		{"bthwani_dsh_dev", "bthwani_dsh_owner", false},
+		{"bthwani_dsh_boundary_fixture", "bthwani_dsh_regression_owner", false},
+		{"bthwani_identity_dev", "bthwani_dsh_regression_owner", false},
+		{"bthwani_wlt_dev", "bthwani_dsh_regression_owner", false},
+		{"postgres", "bthwani_dsh_regression_owner", false},
+		{"", "", false},
+	} {
+		if got := regressionFixturePrincipal(tc.database, tc.role); got != tc.want {
+			t.Errorf("regression admission %q/%q: got %t want %t", tc.database, tc.role, got, tc.want)
+		}
+	}
 }

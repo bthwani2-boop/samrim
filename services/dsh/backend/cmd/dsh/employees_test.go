@@ -11,8 +11,8 @@ import (
 	"regexp"
 	"testing"
 
-	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/discovery"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerbootstrap"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerschema"
 )
 
@@ -81,7 +81,7 @@ func TestEmployeeDirectoryMountPostgres(t *testing.T) {
 		os.Getenv("REF_POSTGRES_USER") != "bthwani_dsh_regression_owner" || !regexp.MustCompile("^[a-f0-9]{64}$").MatchString(os.Getenv("REF_POSTGRES_PASSWORD")) {
 		t.Fatal("requires isolated loopback DSH database")
 	}
-	db, err := discovery.OpenFromEnvironment()
+	db, err := ownerschema.OpenFromEnvironment()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,17 +102,13 @@ func TestEmployeeDirectoryMountPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	schema := "dsh_test_hr_mount_" + hex.EncodeToString(suffix)
-	owner, err := discovery.New(db, schema)
-	if err != nil {
-		t.Fatal(err)
-	}
 	fallback := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTeapot) })
 	t.Setenv("DSH_ENABLE_ISOLATED_EMPLOYEES", "true")
 	t.Setenv("DSH_IDENTITY_VERIFIER_URL", "http://127.0.0.1:3302")
 	if _, err := isolatedOwnerHandler(t.Context(), db, schema, "127.0.0.1:8080", fallback, nil); err == nil || err.Error() != "isolated employee directory migration unavailable" {
 		t.Fatalf("missing owner baseline accepted: %v", err)
 	}
-	if err := owner.BootstrapFresh(t.Context(), filepath.Join("..", "..", "..", "database", "schema")); err != nil {
+	if err := ownerbootstrap.BootstrapFresh(t.Context(), db, schema, filepath.Join("..", "..", "..", "database", "schema")); err != nil {
 		t.Fatal(err)
 	}
 	// A catalog entry for the table and its version column is not enough to

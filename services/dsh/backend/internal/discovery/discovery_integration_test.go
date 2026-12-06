@@ -2,64 +2,29 @@ package discovery
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
+	"database/sql"
 	"encoding/json"
-
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerbootstrap"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/testfixture"
 	"github.com/lib/pq"
 )
 
 func newDiscoveryTestOwner(t *testing.T) *Owner {
 	t.Helper()
-	if os.Getenv("BTHWANI_ISOLATED_TEST_MODE") != "true" {
-		t.Skip("requires explicitly isolated owner PostgreSQL")
-	}
-	if os.Getenv("REF_POSTGRES_DB") != "bthwani_dsh_regression_test" ||
-		os.Getenv("REF_POSTGRES_USER") != "bthwani_dsh_regression_owner" ||
-		os.Getenv("DSH_DB_HOST") != "127.0.0.1" ||
-		os.Getenv("DSH_BOOTSTRAP_SYNTHETIC_REGISTRATION") == "true" {
-		t.Fatal("refusing noncanonical disposable health fixture")
-	}
-	db, err := OpenFromEnvironment()
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { db.Close() })
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-	defer cancel()
-	var isolated bool
-	if err := db.QueryRowContext(ctx, `SELECT current_database()='bthwani_dsh_regression_test'
-		AND current_user='bthwani_dsh_regression_owner' AND session_user=current_user
-		AND pg_catalog.inet_server_addr()='127.0.0.1'::inet AND d.datdba=r.oid AND r.rolcanlogin
-		AND NOT (r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls)
-		AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m WHERE m.member=r.oid OR m.roleid=r.oid)
-		FROM pg_catalog.pg_roles r JOIN pg_catalog.pg_database d ON d.datname=current_database()
-		WHERE r.rolname=current_user`).Scan(&isolated); err != nil || !isolated {
-		t.Fatalf("disposable fixture principal not proven: %v", err)
-	}
-	var nonce [16]byte
-	if _, err := rand.Read(nonce[:]); err != nil {
-		t.Fatal(err)
-	}
-	owner, err := New(db, "dsh_test_discovery_"+hex.EncodeToString(nonce[:]))
+	db, schema := testfixture.OpenRegressionOwner(t)
+	owner, err := New(db, schema)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return owner
-}
-
-func discoveryBaselineDirectory() string {
-	return filepath.Join("..", "..", "..", "database", "schema")
 }
 
 func newDiscoveryTestServer(t *testing.T, owner *Owner) *httptest.Server {
@@ -74,10 +39,10 @@ func seededDiscoveryFixture(t *testing.T) (*Owner, *httptest.Server) {
 	owner := newDiscoveryTestOwner(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
-	if err := owner.BootstrapFresh(ctx, discoveryBaselineDirectory()); err != nil {
+	if err := ownerbootstrap.BootstrapFresh(ctx, owner.DB, owner.Schema, testfixture.DSHBaselineDirectory()); err != nil {
 		t.Fatal(err)
 	}
-	if err := owner.ImportSynthetic(ctx); err != nil {
+	if err := ownerbootstrap.ImportSynthetic(ctx, owner.DB, owner.Schema); err != nil {
 		t.Fatal(err)
 	}
 	return owner, newDiscoveryTestServer(t, owner)
@@ -275,7 +240,7 @@ func TestOwnerBackedOfferVisibilityAndCursorRecovery(t *testing.T) {
 			t.Fatalf("unexpected rejection: %v", body)
 		}
 	}
-	if err := owner.ImportSynthetic(t.Context()); err != nil {
+	if err := ownerbootstrap.ImportSynthetic(t.Context(), owner.DB, owner.Schema); err != nil {
 		t.Fatal(err)
 	}
 	if body := readDiscoveryPage(t, server, path+"?limit=1&cursor="+cursor, 409); body["error"] != "STALE_CURSOR" {
@@ -348,7 +313,7 @@ func TestOwnerBackedConcurrentReadsAndSafeFailures(t *testing.T) {
 	}
 	wg.Go(func() {
 		<-start
-		if err := owner.ImportSynthetic(t.Context()); err != nil {
+		if err := ownerbootstrap.ImportSynthetic(t.Context(), owner.DB, owner.Schema); err != nil {
 			t.Error(err)
 		}
 	})
@@ -440,7 +405,7 @@ func testPublicRevisionDomain(t *testing.T) {
 	results := make(chan error, 2)
 	var wg sync.WaitGroup
 	for range 2 {
-		wg.Go(func() { results <- owner.ImportSynthetic(ctx) })
+		wg.Go(func() { results <- ownerbootstrap.ImportSynthetic(ctx, owner.DB, owner.Schema) })
 	}
 	wg.Wait()
 	close(results)
@@ -463,7 +428,7 @@ func testPublicRevisionDomain(t *testing.T) {
 	}
 	const sentinel int64 = 77777
 	setPrice(sentinel)
-	if err := owner.ImportSynthetic(ctx); err == nil {
+	if err := ownerbootstrap.ImportSynthetic(ctx, owner.DB, owner.Schema); err == nil {
 		t.Fatal("terminal revision silently advanced")
 	}
 	readRevision(maxSafeRevision)
@@ -476,7 +441,7 @@ func testPublicRevisionDomain(t *testing.T) {
 	for _, bad := range []int64{-1, maxSafeRevision + 1} {
 		setRevision(bad)
 		rejectPages()
-		if err := owner.ImportSynthetic(ctx); err == nil {
+		if err := ownerbootstrap.ImportSynthetic(ctx, owner.DB, owner.Schema); err == nil {
 			t.Fatalf("invalid persisted revision %d admitted write", bad)
 		}
 		readRevision(bad)
@@ -486,7 +451,7 @@ func testPublicRevisionDomain(t *testing.T) {
 		t.Fatal(err)
 	}
 	rejectPages()
-	if err := owner.ImportSynthetic(ctx); err == nil {
+	if err := ownerbootstrap.ImportSynthetic(ctx, owner.DB, owner.Schema); err == nil {
 		t.Fatal("missing revision row admitted owner mutation")
 	}
 	readPrice(sentinel)
@@ -525,28 +490,6 @@ func TestDiscoveryQueriesIgnoreTemporaryRelationsOnPooledConnection(t *testing.T
 	}
 }
 
-func TestRegressionFixtureDatabaseAdmission(t *testing.T) {
-	for _, tc := range []struct {
-		database, role string
-		want           bool
-	}{
-		{"bthwani_dsh_regression_test", "bthwani_dsh_regression_owner", true},
-		{"bthwani_dsh_regression_test", "bthwani_ci", false},
-		{"bthwani_refoundation", "bthwani_ci", false},
-		{"bthwani_dsh_regression_test", "bthwani_wlt_dsh_fixture", false},
-		{"bthwani_dsh_dev", "bthwani_dsh_owner", false},
-		{"bthwani_dsh_boundary_fixture", "bthwani_dsh_regression_owner", false},
-		{"bthwani_identity_dev", "bthwani_dsh_regression_owner", false},
-		{"bthwani_wlt_dev", "bthwani_dsh_regression_owner", false},
-		{"postgres", "bthwani_dsh_regression_owner", false},
-		{"", "", false},
-	} {
-		if got := regressionFixturePrincipal(tc.database, tc.role); got != tc.want {
-			t.Errorf("regression admission %q/%q: got %t want %t", tc.database, tc.role, got, tc.want)
-		}
-	}
-}
-
 func TestOwnerBackedDiscoveryDemoSeed(t *testing.T) {
 	base := newDiscoveryTestOwner(t)
 	owner, err := New(base.DB, "dsh_test_demo_"+strings.TrimPrefix(base.Schema, "dsh_test_discovery_"))
@@ -554,16 +497,16 @@ func TestOwnerBackedDiscoveryDemoSeed(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := t.Context()
-	if err = owner.BootstrapFresh(ctx, discoveryBaselineDirectory()); err != nil {
+	if err = ownerbootstrap.BootstrapFresh(ctx, owner.DB, owner.Schema, testfixture.DSHBaselineDirectory()); err != nil {
 		t.Fatal(err)
 	}
-	if err = owner.ImportSynthetic(ctx); err == nil {
+	if err = ownerbootstrap.ImportSynthetic(ctx, owner.DB, owner.Schema); err == nil {
 		t.Fatal("regression seed admitted demo schema")
 	}
 	outcomes := make(chan error, 2)
 	var wg sync.WaitGroup
 	for range 2 {
-		wg.Go(func() { outcomes <- owner.ImportSyntheticDemo(ctx) })
+		wg.Go(func() { outcomes <- ownerbootstrap.ImportSyntheticDemo(ctx, owner.DB, owner.Schema) })
 	}
 	wg.Wait()
 	close(outcomes)
@@ -588,7 +531,7 @@ func TestOwnerBackedDiscoveryDemoSeed(t *testing.T) {
 		}
 	}
 	readback()
-	if err = owner.ImportSyntheticDemo(ctx); err == nil {
+	if err = ownerbootstrap.ImportSyntheticDemo(ctx, owner.DB, owner.Schema); err == nil {
 		t.Fatal("demo reimport admitted")
 	}
 	server := newDiscoveryTestServer(t, owner)
@@ -630,7 +573,28 @@ func TestOwnerBackedDiscoveryDemoSeed(t *testing.T) {
 		t.Fatalf("draft exposed: %v", body)
 	}
 	readback()
-	if err = base.ImportSyntheticDemo(ctx); err == nil {
+	if err = ownerbootstrap.ImportSyntheticDemo(ctx, base.DB, base.Schema); err == nil {
 		t.Fatal("ordinary schema accepted demo import")
+	}
+}
+
+func TestDiscoveryOwnerSchemaAdmission(t *testing.T) {
+	db, err := sql.Open("postgres", "host=127.0.0.1 port=1 user=unused dbname=unused sslmode=disable connect_timeout=1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for _, schema := range []string{"public", "identity_test_fake", "dsh_test_"} {
+		if owner, err := New(db, schema); err == nil || owner != nil {
+			t.Fatalf("foreign or malformed schema admitted: %s", schema)
+		}
+	}
+	for _, schema := range []string{"dsh", "dsh_test_new"} {
+		if owner, err := New(db, schema); err != nil || owner == nil {
+			t.Fatalf("valid schema rejected: %s: %v", schema, err)
+		}
+	}
+	if owner, err := New(nil, "dsh"); err == nil || owner != nil {
+		t.Fatal("nil database admitted")
 	}
 }

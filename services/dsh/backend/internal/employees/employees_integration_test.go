@@ -19,8 +19,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/discovery"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerbootstrap"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerschema"
 )
 
 // Deterministic synthetic credentials match Identity's wire format but grant no real authority.
@@ -37,7 +38,7 @@ func TestCompanyEmployeeDirectoryPostgres(t *testing.T) {
 		os.Getenv("REF_POSTGRES_USER") != "bthwani_dsh_regression_owner" || !regexp.MustCompile("^[a-f0-9]{64}$").MatchString(os.Getenv("REF_POSTGRES_PASSWORD")) {
 		t.Fatal("requires the isolated loopback DSH database")
 	}
-	db, err := discovery.OpenFromEnvironment()
+	db, err := ownerschema.OpenFromEnvironment()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,11 +59,7 @@ func TestCompanyEmployeeDirectoryPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	schema := "dsh_test_employees_" + hex.EncodeToString(suffix)
-	owner, err := discovery.New(db, schema)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := owner.BootstrapFresh(t.Context(), filepath.Join("..", "..", "..", "database", "schema")); err != nil {
+	if err := ownerbootstrap.BootstrapFresh(t.Context(), db, schema, filepath.Join("..", "..", "..", "database", "schema")); err != nil {
 		t.Fatal(err)
 	}
 	var revoked atomic.Bool
@@ -171,7 +168,7 @@ func TestCompanyEmployeeDirectoryPostgres(t *testing.T) {
 	expect("POST", root, "hr-current", strings.Replace(data, "منسق", "مشرف", 1), 409)
 
 	// Independent readback and two additional employer scopes in the disposable schema.
-	readback, err := discovery.OpenFromEnvironment()
+	readback, err := ownerschema.OpenFromEnvironment()
 	if err != nil {
 		t.Fatal(err)
 	}

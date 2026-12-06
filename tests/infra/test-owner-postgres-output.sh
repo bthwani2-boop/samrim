@@ -541,6 +541,8 @@ echo 'OWNER_TEST_INVENTORY_GATE_PASS positive=2 negative=11'
 listed="$(cd services/dsh/backend && GOTOOLCHAIN=local GOWORK=off go test ./internal/discovery -list '^Test')"
 accept_owner_inventory "$discovery_expected" <<< "$listed"
 [[ "$discovery_pattern" == '^Test' ]]
+listed="$(cd services/dsh/backend && GOTOOLCHAIN=local GOWORK=off go test ./internal/ownerbootstrap -list '^Test')"
+accept_owner_inventory "$ownerbootstrap_expected" <<< "$listed"
 echo 'DISCOVERY_OWNER_TEST_INVENTORY_PASS'
 case_output unexpected_after_complete fail $'=== RUN   TestFirst\n--- PASS: TestFirst (0.01s)\n=== RUN   TestSecond\n--- PASS: TestSecond (0.01s)\n=== RUN   TestThird\n--- PASS: TestThird (0.01s)\nPASS'
 
