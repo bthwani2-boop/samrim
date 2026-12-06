@@ -1,5 +1,5 @@
 import type { MerchantRegistrationChoice, MerchantRegistrationOptions, MerchantStoreRegistration } from "@bthwani/dsh";
-import { DshPublicError, type PendingRegistration, parseRegistrationAttempt, type RegistrationAttempt, sameRegistrationGeneration } from "@bthwani/dsh";
+import { DshPublicError, type PendingRegistration, prepareMerchantStoreRegistration, type RegistrationAttempt } from "@bthwani/dsh";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { createRadioGroup } from "@bthwani/tamagui-config/radio-group";
 import * as Crypto from "expo-crypto";
@@ -8,14 +8,21 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Platform, Pressable, Text, TextInput, View } from "react-native";
 import { type MerchantSession, type MerchantWorkspaceAccess, merchantWorkspaceAdmitted } from "../access/entry-access";
 import { withNativeMerchantCommand } from "../mutation-recovery/native-command-exclusion";
+import { claimStoreRegistration, currentStoreRegistration, openStoreRegistrationRecovery, type StoreRegistrationRecoveryPort, settleStoreRegistration } from "./store-registration-recovery";
 import { createMerchantStore, readMerchantStoreRegistrationOptions, readMerchantStoreRegistrationReceipt } from "./store-registration-transport";
 import StoreRelationChoice from "./store-relation-choice";
 
-async function lockCommand<T>(key: string, action: () => Promise<T>): Promise<T> {
-  if (Platform.OS !== "web") return withNativeMerchantCommand(Platform.OS, key, action);
-  if (!navigator.locks) throw Error("MUTATION_RECOVERY_LOCK_UNAVAILABLE");
-  return navigator.locks.request(key, action);
-}
+const registrationPort: StoreRegistrationRecoveryPort = {
+  read: async key => Platform.OS === "web" ? window.localStorage.getItem(key) : SecureStore.getItemAsync(key, { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY }),
+  write: async (key, value) => { await (Platform.OS === "web" ? window.localStorage.setItem(key, value) : SecureStore.setItemAsync(key, value, { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY })); },
+  lock: async <T,>(key: string, action: () => Promise<T>): Promise<T> => {
+    if (Platform.OS !== "web") return withNativeMerchantCommand(Platform.OS, key, action);
+    if (!navigator.locks) throw Error("MUTATION_RECOVERY_LOCK_UNAVAILABLE");
+    return navigator.locks.request(key, action);
+  },
+  digest: value => Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, value),
+  randomUUID: Crypto.randomUUID,
+};
 const optionKey = (choice: MerchantRegistrationChoice) => `${choice.cityId}:${choice.relation}`;
 
 // Normalize localized decimal input before computing the stable registration fingerprint.
@@ -30,31 +37,7 @@ function coordinateNumber(value: string, limit: number): number | null {
   return Number.isFinite(number) && Math.abs(number) <= limit ? number : null;
 }
 
-const attemptStoragePrefix = "bthwani.merchant.store-registration.pending.v1.";
-async function attemptStorageKey(actorId: string) {
-  const digest = await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, actorId);
-  return attemptStoragePrefix + digest;
-}
 type RegistrationScope = Readonly<{ actorId: string; revision: number; key: string; record: RegistrationAttempt | null }>;
-
-async function readStoredAttempt(key: string): Promise<RegistrationAttempt | null> {
-  return parseRegistrationAttempt(await (Platform.OS === "web" ? window.localStorage.getItem(key) : SecureStore.getItemAsync(key, { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY })));
-}
-
-async function writeStoredAttempt(key: string, record: RegistrationAttempt) {
-  await (Platform.OS === "web" ? window.localStorage.setItem(key, JSON.stringify(record)) : SecureStore.setItemAsync(key, JSON.stringify(record), { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY }));
-}
-
-async function settleStoredAttempt(key: string, pending: PendingRegistration): Promise<RegistrationAttempt> {
-  return lockCommand(key, async () => {
-    const current = await readStoredAttempt(key);
-    const settled = { ...pending, settled: true as const };
-    if (sameRegistrationGeneration(current, settled)) return settled;
-    if (!sameRegistrationGeneration(current, pending)) throw new Error("REGISTRATION_GENERATION_CHANGED");
-    await writeStoredAttempt(key, settled);
-    return settled;
-  });
-}
 
 export default function MerchantRegistrationEntry({ access, actorId, onCreated }: Readonly<{
   access: MerchantWorkspaceAccess;
@@ -96,8 +79,7 @@ function MerchantStoreRegistrationForm({ actorId, session, onCreated }: Readonly
     setRestored(false);
     setUnknown(false);
     void (async () => {
-      const key = await attemptStorageKey(actorId);
-      const previous = await readStoredAttempt(key);
+      const { key, record: previous } = await openStoreRegistrationRecovery(registrationPort, actorId);
       if (!current) return;
       attempt.current = { actorId, revision: reload, key, record: previous };
       if (previous && !previous.settled) {
@@ -166,7 +148,7 @@ function MerchantStoreRegistrationForm({ actorId, session, onCreated }: Readonly
   async function confirmRegistration(controller: AbortController, key: string, pending: PendingRegistration, replay: boolean) {
     let settlementFailed = false;
     try {
-      const settled = await settleStoredAttempt(key, pending);
+      const settled = await settleStoreRegistration(registrationPort, key, pending);
       if (!controller.signal.aborted) attempt.current = { actorId, revision: reload, key, record: settled };
     } catch {
       // A confirmed owner result must never erase another form's newer record.
@@ -196,6 +178,18 @@ function MerchantStoreRegistrationForm({ actorId, session, onCreated }: Readonly
       setMessage("أدخل إحداثيات موقع المتجر الصحيحة قبل التسجيل.");
       return;
     }
+    let draft: Readonly<MerchantStoreRegistration>;
+    try {
+      draft = prepareMerchantStoreRegistration({
+        operationId: "registration-preview", cityId: choice.cityId, verticalId, relation: choice.relation,
+        name: name.trim(), latitude: lat, longitude: lon, policyVersion: choice.policyVersion,
+        termsVersion: choice.termsVersion, acceptedTerms: true,
+      });
+    } catch {
+      setMessage("تحقق من بيانات التسجيل قبل المتابعة.");
+      return;
+    }
+    // Preserve historical fingerprints while the wire command uses owner capture.
     const signature = JSON.stringify([actorId, choiceKey, verticalId, name.trim(), lat, lon,
       choice.policyVersion, choice.termsVersion]);
     const controller = new AbortController();
@@ -207,24 +201,7 @@ function MerchantStoreRegistrationForm({ actorId, session, onCreated }: Readonly
       let claimed: PendingRegistration | null = null;
       const { key } = openedAttempt;
       try {
-        const fingerprint = await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, signature);
-        if (controller.signal.aborted) return;
-        const claim = await lockCommand(key, async () => {
-          controller.signal.throwIfAborted();
-          const current = await readStoredAttempt(key);
-          controller.signal.throwIfAborted();
-          if (!sameRegistrationGeneration(current, openedAttempt.record)) return { status: "changed" as const };
-          const previous = current && !current.settled ? current : null;
-          if (previous && previous.fingerprint !== fingerprint) return { status: "mismatch" as const };
-          const pending = previous ?? { fingerprint, operationId: Crypto.randomUUID() };
-          if (!previous) {
-            // Persist the new opaque generation before any owner dispatch.
-            parseRegistrationAttempt(JSON.stringify(pending));
-            await writeStoredAttempt(key, pending);
-          }
-          controller.signal.throwIfAborted();
-          return { status: "claimed" as const, pending };
-        });
+        const claim = await claimStoreRegistration(registrationPort, openedAttempt, signature, controller.signal);
         controller.signal.throwIfAborted();
         if (claim.status === "changed") {
           setAttemptReady(false);
@@ -238,12 +215,7 @@ function MerchantStoreRegistrationForm({ actorId, session, onCreated }: Readonly
         const pending = claim.pending;
         claimed = pending;
         attempt.current = { actorId, revision: reload, key, record: pending };
-        const input: MerchantStoreRegistration = {
-          operationId: pending.operationId, cityId: choice.cityId,
-          verticalId, relation: choice.relation, name: name.trim(), latitude: lat,
-          longitude: lon, policyVersion: choice.policyVersion, termsVersion: choice.termsVersion,
-          acceptedTerms: true,
-        };
+        const input = { ...draft, operationId: pending.operationId };
         dispatched = true;
         const result = await createMerchantStore(actorId, input, controller.signal, session);
         if (controller.signal.aborted) return;
@@ -259,6 +231,7 @@ function MerchantStoreRegistrationForm({ actorId, session, onCreated }: Readonly
       } catch (error) {
         if (controller.signal.aborted) return;
         if (!dispatched || !claimed) {
+          setAttemptReady(false);
           setMessage(error instanceof Error && error.message === "MUTATION_RECOVERY_LOCK_UNAVAILABLE"
             ? "تعذر تأمين الاسترداد بين تبويبات المتصفح. استخدم متصفحًا يدعم Web Locks."
             : "تعذّر حفظ معرّف طلب التسجيل بأمان. لم يُرسل الطلب إلى DSH.");
@@ -269,7 +242,7 @@ function MerchantStoreRegistrationForm({ actorId, session, onCreated }: Readonly
            (error.status === 403 && error.code === "STORE_REGISTRATION_CLOSED"))) {
           // A definitive owner policy rejection has no committed Store to replay.
           try {
-            const settled = await settleStoredAttempt(key, claimed);
+            const settled = await settleStoreRegistration(registrationPort, key, claimed);
             if (!controller.signal.aborted) attempt.current = { actorId, revision: reload, key, record: settled };
           } catch {
             if (controller.signal.aborted) return;
@@ -315,9 +288,7 @@ function MerchantStoreRegistrationForm({ actorId, session, onCreated }: Readonly
     setMessage("");
     void (async () => {
       try {
-        const current = await readStoredAttempt(key);
-        controller.signal.throwIfAborted();
-        if (!sameRegistrationGeneration(current, pending)) {
+        if (!await currentStoreRegistration(registrationPort, openedAttempt, controller.signal)) {
           setAttemptReady(false);
           setMessage("تغيّر سجل التسجيل في نموذج آخر. أعد قراءة سجل الاسترداد قبل المتابعة.");
           return;
