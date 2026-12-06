@@ -3,7 +3,6 @@ package employees
 import (
 	"context"
 	"database/sql"
-	json "encoding/json/v2"
 	"errors"
 	"net/http"
 	"net/url"
@@ -229,8 +228,7 @@ func (a employeeAccess) history(w http.ResponseWriter, r *http.Request) {
 func (a employeeAccess) changeProfile(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var input profileChange
-	body, ok := jsonwire.ReadCommand(w, r, registrationBodyLimit)
-	if !ok || !recordID.MatchString(id) || json.Unmarshal(body, &input, json.RejectUnknownMembers(true)) != nil || !input.valid() {
+	if !recordID.MatchString(id) || jsonwire.DecodeObject(w, r, registrationBodyLimit, &input) != nil || !input.valid() {
 		failure(w, profileInvalid)
 		return
 	}

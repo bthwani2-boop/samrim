@@ -50,3 +50,36 @@ func TestDecodeObjectBoundaries(t *testing.T) {
 		})
 	}
 }
+
+func TestDecodeObjectRequiredMembers(t *testing.T) {
+	type payload struct {
+		Enabled  bool    `json:"enabled"`
+		Version  int     `json:"version"`
+		Optional *string `json:"optional"`
+	}
+	for _, tc := range []struct {
+		name, body string
+		required   []string
+		want       bool
+	}{
+		{"explicit zero and false", `{"enabled":false,"version":0}`, []string{"enabled", "version"}, true},
+		{"missing boolean", `{"version":0}`, []string{"enabled", "version"}, false},
+		{"missing version", `{"enabled":false}`, []string{"enabled", "version"}, false},
+		{"null required", `{"enabled":null,"version":0}`, []string{"enabled", "version"}, false},
+		{"null optional", `{"enabled":false,"version":0,"optional":null}`, []string{"enabled", "version"}, false},
+		{"non-null optional", `{"enabled":false,"version":0,"optional":""}`, []string{"enabled", "version"}, true},
+		{"escaped member", `{"\u0065nabled":false,"version":0}`, []string{"enabled", "version"}, true},
+		{"duplicate escaped", `{"enabled":false,"\u0065nabled":true,"version":0}`, []string{"enabled", "version"}, false},
+		{"unknown member", `{"enabled":false,"version":0,"other":false}`, []string{"enabled", "version"}, false},
+		{"ordinary nullable contract", `{"optional":null}`, nil, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest("POST", "/command", strings.NewReader(tc.body))
+			req.Header.Set("Content-Type", "application/json")
+			var result payload
+			if got := DecodeObject(httptest.NewRecorder(), req, 1024, &result, tc.required...) == nil; got != tc.want {
+				t.Fatalf("admitted=%v want=%v", got, tc.want)
+			}
+		})
+	}
+}

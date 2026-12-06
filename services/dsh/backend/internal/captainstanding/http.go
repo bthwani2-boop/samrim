@@ -3,8 +3,6 @@ package captainstanding
 import (
 	"context"
 	"encoding/json"
-	"encoding/json/jsontext"
-	jsonv2 "encoding/json/v2"
 	"errors"
 	"net/http"
 	"strings"
@@ -52,34 +50,6 @@ func errorReply(w http.ResponseWriter, err error) {
 		code, status = "CAPTAIN_STANDING_VERSION_CONFLICT", http.StatusConflict
 	}
 	reply(w, status, map[string]string{"error": code})
-}
-
-// Decode the complete bounded command representation before any owner effect.
-// Native JSON v2 rejects duplicate names, malformed Unicode and case-mismatched
-// members. Presence and null are checked separately from Go zero values.
-func decodeCaptainCommand(w http.ResponseWriter, r *http.Request, limit int64, dst any, required ...string) error {
-	body, ok := jsonwire.ReadCommand(w, r, limit)
-	if !ok {
-		return ErrInvalidChange
-	}
-	var members map[string]jsontext.Value
-	if jsonv2.Unmarshal(body, &members) != nil || members == nil {
-		return ErrInvalidChange
-	}
-	for _, value := range members {
-		if strings.TrimSpace(string(value)) == "null" {
-			return ErrInvalidChange
-		}
-	}
-	for _, name := range required {
-		if _, ok := members[name]; !ok {
-			return ErrInvalidChange
-		}
-	}
-	if jsonv2.Unmarshal(body, dst, jsonv2.RejectUnknownMembers(true)) != nil {
-		return ErrInvalidChange
-	}
-	return nil
 }
 
 // standingRoute is the authoritative admission decision for both the HTTP
@@ -213,8 +183,8 @@ func (h *HTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			OperationID     string `json:"operationId"`
 			Reason          string `json:"reason"`
 		}
-		if err := decodeCaptainCommand(w, r, 2048, &input, "status", "expectedVersion", "operationId", "reason"); err != nil {
-			errorReply(w, err)
+		if jsonwire.DecodeObject(w, r, 2048, &input, "status", "expectedVersion", "operationId", "reason") != nil {
+			errorReply(w, ErrInvalidChange)
 			return
 		}
 		standing, err = h.service.change(ctx, bearer, Change{

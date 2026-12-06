@@ -185,9 +185,9 @@ func (h *interestHTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 		var in InterestSubmission
-		if err := decodeCaptainCommand(w, r, maxInterestSubmissionBytes, &in,
-			"name", "phone", "city", "district", "vehicleType", "phoneType", "experienced"); err != nil {
-			errorReply(w, err)
+		if jsonwire.DecodeObject(w, r, maxInterestSubmissionBytes, &in,
+			"name", "phone", "city", "district", "vehicleType", "phoneType", "experienced") != nil {
+			errorReply(w, ErrInvalidChange)
 			return
 		}
 		if err := h.service.Submit(ctx, in); err != nil {
@@ -239,7 +239,7 @@ func (h *interestHTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 	var change struct {
 		Contacted bool `json:"contacted"`
 	}
-	if err := decodeCaptainCommand(w, r, 64, &change, "contacted"); err != nil || !change.Contacted {
+	if jsonwire.DecodeObject(w, r, 64, &change, "contacted") != nil || !change.Contacted {
 		errorReply(w, ErrInvalidChange)
 		return
 	}

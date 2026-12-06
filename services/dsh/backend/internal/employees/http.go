@@ -248,8 +248,7 @@ func (a employeeAccess) completeRead(w http.ResponseWriter, r *http.Request, res
 // and the separate persisted request hash representation unchanged.
 func registrationInput(w http.ResponseWriter, r *http.Request) (registration, bool) {
 	var input registration
-	body, ok := jsonwire.ReadCommand(w, r, registrationBodyLimit)
-	if !ok || json.Unmarshal(body, &input, json.RejectUnknownMembers(true)) != nil || !input.valid() {
+	if jsonwire.DecodeObject(w, r, registrationBodyLimit, &input) != nil || !input.valid() {
 		return registration{}, false
 	}
 	return input, true
