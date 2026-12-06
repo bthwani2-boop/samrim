@@ -1,4 +1,5 @@
 import { type CatalogCategoryChange, type CatalogCategoryReceipt, type CatalogVerticalChange, type CatalogVerticalReceipt, createBrowserOperatorCatalog, DshPublicError, isPublicId, prepareCatalogCategoryChange, prepareCatalogVerticalChange } from "@bthwani/dsh";
+import { captureJsonRecord } from "@bthwani/http-json";
 import { type BrowserIdentitySession, IdentityClientError, isIdentityActorId } from "@bthwani/identity";
 import { useEffect, useRef, useState } from "react";
 import { createPendingCommandRecovery } from "../command-recovery/pending-command.ts";
@@ -13,15 +14,11 @@ function catalogCommands<C, R>(actor: string, key: string, prepare: (id: string,
   if (!isIdentityActorId(actor)) throw new Error("INVALID_CATALOG_SCOPE");
 
   function attemptFrom(value: unknown): Attempt<C> {
-    if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("INVALID_CATALOG_ATTEMPT");
-    const prototype = Object.getPrototypeOf(value);
-    const fields = Object.getOwnPropertyDescriptors(value);
-    if ((prototype !== null && prototype !== Object.prototype) || Reflect.ownKeys(fields).length !== 2 ||
-      !["id", "change"].every(key => Object.hasOwn(fields, key) && fields[key]?.enumerable &&
-        Object.hasOwn(fields[key], "value"))) throw new Error("INVALID_CATALOG_ATTEMPT");
-    const id: unknown = fields.id?.value;
+    const fields = captureJsonRecord(value, ["id", "change"]);
+    if (!fields) throw new Error("INVALID_CATALOG_ATTEMPT");
+    const id = fields.id;
     if (!isPublicId(id)) throw new Error("INVALID_CATALOG_ID");
-    const command = prepare(id, fields.change?.value);
+    const command = prepare(id, fields.change);
     if (!command) throw new Error("INVALID_CATALOG_COMMAND");
     return Object.freeze({ id, change: Object.freeze(command) });
   }

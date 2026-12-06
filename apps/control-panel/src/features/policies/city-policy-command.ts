@@ -1,4 +1,5 @@
 import { type CityStoreOperationalPolicy, type CityStoreOperationalPolicyChange, type CityStoreOperationalPolicyHistoryPage, createBrowserOperatorPolicies, isDshSafeVersionCursor, isPublicId, prepareCityStoreOperationalPolicyChange } from "@bthwani/dsh";
+import { captureJsonRecord } from "@bthwani/http-json";
 import type { BrowserIdentitySession } from "@bthwani/identity";
 import { isIdentityActorId } from "@bthwani/identity";
 import { createPendingCommandRecovery } from "../command-recovery/pending-command.ts";
@@ -20,16 +21,11 @@ function recoveryKey(actorId: string): string {
   return "bthwani:city-operational-policy:pending:" + encodeURIComponent(actorId);
 }
 function pendingSnapshot(value: unknown): PendingCityPolicy {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) throw new Error("INVALID_PENDING_POLICY");
-  const prototype = Object.getPrototypeOf(value);
-  if (prototype !== null && prototype !== Object.prototype) throw new Error("INVALID_PENDING_POLICY");
-  const descriptors = Object.getOwnPropertyDescriptors(value);
-  if (Reflect.ownKeys(descriptors).length !== 2 ||
-      !["cityId", "change"].every(key => Object.hasOwn(descriptors, key) && descriptors[key]?.enumerable &&
-        Object.hasOwn(descriptors[key], "value"))) throw new Error("INVALID_PENDING_POLICY");
-  const cityId: unknown = descriptors.cityId?.value;
+  const fields = captureJsonRecord(value, ["cityId", "change"]);
+  if (!fields) throw new Error("INVALID_PENDING_POLICY");
+  const cityId = fields.cityId;
   if (!isPublicId(cityId)) throw new Error("INVALID_PENDING_POLICY");
-  return Object.freeze({ cityId, change: prepareCityStoreOperationalPolicyChange(descriptors.change?.value) });
+  return Object.freeze({ cityId, change: prepareCityStoreOperationalPolicyChange(fields.change) });
 }
 export function cityPolicyRecovery(actorId: string) {
   return createPendingCommandRecovery(recoveryKey(actorId), pendingSnapshot);

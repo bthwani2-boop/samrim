@@ -159,3 +159,13 @@ test("a refusal beyond the catalog operation cutoff never settles the original c
   assert.deepEqual(await commands.reconcile(attempt, new AbortController().signal), {status:"unknown"});
   assert.deepEqual(commands.read(saved), attempt);
 });
+
+test("catalog recovery admits only the shared detached JSON envelope",()=>{
+  const commands=categoryCommands(bound,vertical),s=storage();
+  const hidden={...attempt};Object.defineProperty(hidden,"extra",{value:true});
+  for(const invalid of [hidden,Object.create(attempt),{...attempt,[Symbol("extra")]:true},new Proxy({}, {ownKeys(){throw Error("foreign descriptor failure")}})]){
+    assert.throws(()=>commands.retain(s,invalid),{message:"INVALID_CATALOG_ATTEMPT"});
+    assert.equal(commands.read(s),null);
+  }
+  assert.deepEqual(commands.retain(s,Object.assign(Object.create(null),attempt)),attempt);
+});

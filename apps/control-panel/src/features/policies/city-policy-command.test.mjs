@@ -270,3 +270,16 @@ test("operational reconciliation never confirms an abandoned or denied readback"
   assert.deepEqual(await reconcileCityPolicy("sanaa", bound, change, controller.signal), { status: "unknown" });
   assert.equal(fetch.mock.callCount(), 4);
 });
+
+test("operational recovery normalizes invalid record admission through the shared JSON owner",async()=>{
+  const {cityPolicyRecovery}=await import("./city-policy-command.ts");
+  const recovery=cityPolicyRecovery(actorId);let raw=null;
+  const storage={getItem:()=>raw,setItem:(_key,value)=>{raw=value},removeItem:()=>{raw=null}};
+  const pending={cityId:"sanaa",change};
+  const hidden={...pending};Object.defineProperty(hidden,"extra",{value:true});
+  for(const invalid of [hidden,Object.create(pending),{...pending,[Symbol("extra")]:true},new Proxy({}, {ownKeys(){throw Error("foreign descriptor failure")}})]){
+    assert.throws(()=>recovery.retain(storage,invalid),{message:"INVALID_PENDING_POLICY"});
+    assert.equal(raw,null);
+  }
+  assert.deepEqual(recovery.retain(storage,Object.assign(Object.create(null),pending)),pending);
+});

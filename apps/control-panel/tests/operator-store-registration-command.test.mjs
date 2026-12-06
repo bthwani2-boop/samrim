@@ -459,3 +459,16 @@ test("policy owner admits only unambiguous private response documents", async t 
     assert.equal(response.body.locked, false);
   }
 });
+
+test("registration recovery normalizes invalid record admission through the shared JSON owner",async()=>{
+  const {registrationPolicyRecovery}=await import("../src/features/policies/store-registration-command.ts");
+  const recovery=registrationPolicyRecovery(actor);let raw=null;
+  const storage={getItem:()=>raw,setItem:(_key,value)=>{raw=value},removeItem:()=>{raw=null}};
+  const pending={cityId:city,relation,change};
+  const hidden={...pending};Object.defineProperty(hidden,"extra",{value:true});
+  for(const invalid of [hidden,Object.create(pending),{...pending,[Symbol("extra")]:true},new Proxy({}, {ownKeys(){throw Error("foreign descriptor failure")}})]){
+    assert.throws(()=>recovery.retain(storage,invalid),{message:"Invalid pending registration policy"});
+    assert.equal(raw,null);
+  }
+  assert.deepEqual(recovery.retain(storage,Object.assign(Object.create(null),pending)),pending);
+});

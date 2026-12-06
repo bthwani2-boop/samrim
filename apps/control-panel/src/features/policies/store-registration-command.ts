@@ -1,4 +1,5 @@
 import { createBrowserOperatorPolicies, isDshInt64VersionCursor, isPublicId, type OperatorStoreRegistrationChange, type OperatorStoreRegistrationPolicy, type OperatorStoreRegistrationPolicyHistoryPage, prepareOperatorStoreRegistrationChange, type StoreRegistrationRelation } from "@bthwani/dsh";
+import { captureJsonRecord } from "@bthwani/http-json";
 import type { BrowserIdentitySession } from "@bthwani/identity";
 import { isIdentityActorId } from "@bthwani/identity";
 import { createPendingCommandRecovery } from "../command-recovery/pending-command.ts";
@@ -92,21 +93,13 @@ function recoveryKey(actorId: string): string {
   return "bthwani:store-registration-policy:pending:" + actorBinding(actorId);
 }
 function pendingSnapshot(value: unknown): PendingRegistrationPolicy {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) throw new Error("Invalid pending registration policy");
-  const prototype = Object.getPrototypeOf(value);
-  if (prototype !== null && prototype !== Object.prototype) throw new Error("Invalid pending registration policy");
-  const fields = Object.getOwnPropertyDescriptors(value);
-  const keys = ["cityId", "relation", "change"] as const;
-  if (Reflect.ownKeys(fields).length !== keys.length || !keys.every(key =>
-    Object.hasOwn(fields, key) && fields[key]?.enumerable && Object.hasOwn(fields[key], "value"))) {
-    throw new Error("Invalid pending registration policy");
-  }
-  const cityId: unknown = fields.cityId?.value;
-  const relation: unknown = fields.relation?.value;
+  const fields = captureJsonRecord(value, ["cityId", "relation", "change"]);
+  if (!fields) throw new Error("Invalid pending registration policy");
+  const { cityId, relation } = fields;
   if (!isPublicId(cityId) ||
     (relation !== "MARKETPLACE" && relation !== "DIRECT")) throw new Error("Invalid pending registration policy");
   try {
-    return Object.freeze({ cityId, relation, change: prepareOperatorStoreRegistrationChange(fields.change?.value) });
+    return Object.freeze({ cityId, relation, change: prepareOperatorStoreRegistrationChange(fields.change) });
   } catch { throw new Error("Invalid pending registration policy"); }
 }
 export function registrationPolicyRecovery(actorId: string) {
