@@ -652,3 +652,45 @@ test("service settings failure does not grant location or silently change system
   assert.equal(owner.getSnapshot().action, "service-settings");
   focus.dispose();
 });
+
+test("both device permission readers reject a corrupt initial clock before native dispatch", async t => {
+  let now = NaN;
+  t.mock.method(performance, "now", () => now);
+  for (const make of [harness, notificationHarness]) {
+    for (const invalid of [NaN, Infinity, -Infinity, -1]) {
+      now = invalid;
+      const h = make();
+      const focus = h.owner.focus(true);
+      try {
+        await settle();
+        assert.equal(h.owner.getSnapshot().kind, "unavailable");
+        assert.equal(h.calls.permission ?? h.calls.reads, 0);
+        now = 100;
+        await h.owner.refresh(h.owner.getSnapshot());
+        assert.equal(h.owner.getSnapshot().kind, "ready");
+        assert.equal(h.calls.permission ?? h.calls.reads, 1);
+      } finally { focus.dispose(); }
+    }
+  }
+});
+
+test("both device permission readers reject clock regression at receipt settlement", async t => {
+  let now = 100;
+  t.mock.method(performance, "now", () => now);
+  for (const make of [harness, notificationHarness]) {
+    for (const invalid of [99, NaN, Infinity, -Infinity]) {
+      now = 100;
+      const h = make();
+      const pending = deferred();
+      if ("getPermission" in h.port) h.port.getPermission = () => pending.promise;
+      else h.port.read = () => pending.promise;
+      const focus = h.owner.focus(true);
+      try {
+        now = invalid;
+        pending.resolve({ granted: true, canAskAgain: true });
+        await settle();
+        assert.equal(h.owner.getSnapshot().kind, "unavailable");
+      } finally { focus.dispose(); }
+    }
+  }
+});
