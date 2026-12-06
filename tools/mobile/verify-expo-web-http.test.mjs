@@ -264,7 +264,14 @@ test("native SPA export serves only the empty public shell and exact assets; no 
       assert.equal(r.headers.get("allow"), "GET, HEAD");
     }
     assert.equal((await requestSsr(address + "/_expo/static/missing.js")).status, 404);
-    assert.equal((await requestSsr(address + "/_expo/static/%00.js")).status, 400);
+    // Exercise every prohibited ASCII code point on the real HTTP boundary.
+    for (const code of [...Array.from({ length: 32 }, (_, index) => index), 0x7f, 0x5c]) {
+      const encoded = "%" + code.toString(16).padStart(2, "0");
+      assert.equal((await requestSsr(address + "/_expo/static/" + encoded + ".js")).status, 400, encoded);
+    }
+    for (const encoded of ["%20", "%21", "%7e", "%C3%A9"]) {
+      assert.equal((await requestSsr(address + "/_expo/static/" + encoded + ".js")).status, 404, encoded);
+    }
   });
   // Exercise the same complete host inventory and receipt logic as the CLI
   // for both operational surfaces, rather than a separate Captain harness.

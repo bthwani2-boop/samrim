@@ -2,7 +2,7 @@
 // Production-export acceptance for native Expo server and single-page output.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import path from "node:path";
@@ -170,7 +170,12 @@ export function spaApplication(client, name) {
     try {
       pathname = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
       decoded = decodeURIComponent(pathname);
-      if (/[\u0000-\u001f\u007f\\]/.test(decoded)) throw new Error("Malformed path");
+      // Reject the complete ASCII control range, DEL and backslash after
+      // URI decoding, without depending on regex control-character escapes.
+      for (const character of decoded) {
+        const code = character.codePointAt(0);
+        if (code <= 0x1f || code === 0x7f || code === 0x5c) throw new Error("Malformed path");
+      }
     } catch { res.writeHead(400); res.end(); return; }
     if (/^\/api(?:\/|$)/.test(decoded) || /^\/_expo\/server(?:\/|$)/.test(decoded)) {
       res.writeHead(404); res.end(); return;
