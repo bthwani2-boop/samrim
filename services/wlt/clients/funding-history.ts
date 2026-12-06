@@ -1,10 +1,11 @@
 import { captureJsonArray, captureJsonRecord } from "@bthwani/http-json";
 import { isIdentityActorId } from "@bthwani/identity";
 import { WltReadError } from "./errors.ts";
+import { fundingIdValid, int64YerValid, postgresFinancialInstant } from "./financial-domain.ts";
+import { decodeFundingHistoryCursor, encodeFundingHistoryCursor, type FundingKey, fundingKey } from "./funding-cursor.ts";
 import { wltOperations } from "./generated/wlt-operations.ts";
 import { readOwner } from "./transport.ts";
 import type { FundingHistory, FundingTransaction } from "./types.ts";
-import { decodeFundingHistoryCursor, encodeFundingHistoryCursor, type FundingKey, fundingIdValid, fundingKey, int64YerValid, postgresFinancialInstant } from "./validation.ts";
 
 function strictlyOlder(key: FundingKey, previous: FundingKey): boolean {
   return key.timestamp < previous.timestamp ||

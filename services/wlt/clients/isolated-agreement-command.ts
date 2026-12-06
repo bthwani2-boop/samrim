@@ -4,10 +4,10 @@ import type { BrowserIdentitySession } from "@bthwani/identity";
 import { type AgreementCollector, agreementInteger, agreementMember, agreementTermsFrom, type FulfillmentMode } from "./agreement-terms.ts";
 import { parseCommercialAgreementReview } from "./commercial-agreement.ts";
 import { WltReadError } from "./errors.ts";
+import { fundingIdValid } from "./financial-domain.ts";
 import { wltOperations } from "./generated/wlt-operations.ts";
 import { admitAgreementCommandConnection } from "./request-admission.ts";
 import { commonOwnerRejectionCode, createBrowserFinancialAccess, readBrowserOwner, requestIsolatedAgreementCommand } from "./transport.ts";
-import { fundingIdValid } from "./validation.ts";
 
 type MerchantDecision = "ACCEPTED" | "DECLINED";
 type FinanceDecision = "FINANCE_APPROVED" | "FINANCE_REJECTED";

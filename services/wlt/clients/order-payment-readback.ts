@@ -2,9 +2,9 @@ import { isPublicId } from "@bthwani/dsh";
 import { captureJsonRecord } from "@bthwani/http-json";
 import { isIdentityActorId } from "@bthwani/identity";
 import { WltReadError } from "./errors.ts";
+import { fundingIdValid, int64YerValid } from "./financial-domain.ts";
 import { wltOperations } from "./generated/wlt-operations.ts";
 import { readOwner } from "./transport.ts";
-import { fundingIdValid, int64YerValid } from "./validation.ts";
 
 export type OrderPaymentAllocation = {
   storeId: string;

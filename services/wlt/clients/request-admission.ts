@@ -2,8 +2,10 @@ import { isPublicId } from "@bthwani/dsh";
 import { parseExplicitHttpOrigin } from "@bthwani/http-json";
 import { type BrowserIdentitySession, isIdentityCredential, isIdentityOwnerGrant } from "@bthwani/identity";
 import { WltReadError } from "./errors.ts";
+import { fundingIdValid } from "./financial-domain.ts";
+import { decodeFundingHistoryCursor } from "./funding-cursor.ts";
 import { wltBrowserGrantRoles, wltOperations } from "./generated/wlt-operations.ts";
-import { decodeFundingHistoryCursor, fundingIdValid, isolatedWltAddress } from "./validation.ts";
+import { isolatedWltAddress } from "./native-connection.ts";
 
 /** Default direct browser origin for isolated development; SDK admission remains independent. */
 export const wltDevelopmentBrowserOrigin = "http://wlt.bthwani.localhost:3213";

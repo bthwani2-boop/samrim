@@ -2,9 +2,9 @@ import { isPublicId } from "@bthwani/dsh";
 import { captureJsonRecord } from "@bthwani/http-json";
 import { type AgreementTerms, agreementInteger, agreementMember, agreementTermsFrom } from "./agreement-terms.ts";
 import { WltReadError } from "./errors.ts";
+import { fundingIdValid } from "./financial-domain.ts";
 import { wltOperations } from "./generated/wlt-operations.ts";
 import { readOwner } from "./transport.ts";
-import { fundingIdValid } from "./validation.ts";
 
 const relations = ["MARKETPLACE", "DIRECT"] as const;
 const states = ["AWAITING_MERCHANT_CONSENT", "AWAITING_FINANCE_REVIEW", "DECLINED",

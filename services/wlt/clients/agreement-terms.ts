@@ -1,6 +1,6 @@
 import { captureJsonArray } from "@bthwani/http-json";
 import { WltReadError } from "./errors.ts";
-import { int64YerValid, postgresFinancialInstant } from "./validation.ts";
+import { int64YerValid, postgresFinancialInstant } from "./financial-domain.ts";
 
 const collectors = ["PLATFORM_MANAGED", "STORE_MANAGED"] as const;
 const modes = ["BTHWANI_CAPTAIN", "PARTNER_CAPTAIN", "CUSTOMER_PICKUP"] as const;

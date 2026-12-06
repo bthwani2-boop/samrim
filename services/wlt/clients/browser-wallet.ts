@@ -1,10 +1,11 @@
 import type { BrowserIdentitySession } from "@bthwani/identity";
 import { WltReadError } from "./errors.ts";
+import { fundingIdValid } from "./financial-domain.ts";
+import { decodeFundingHistoryCursor } from "./funding-cursor.ts";
 import { parseFundingHistory } from "./funding-history.ts";
 import { wltOperations } from "./generated/wlt-operations.ts";
 import { parseCustomerOrderPaymentReadback } from "./order-payment-readback.ts";
 import { createBrowserFinancialAccess, readBrowserOwner } from "./transport.ts";
-import { decodeFundingHistoryCursor, fundingIdValid } from "./validation.ts";
 import { parseCaptainPersonalFundingBalance, parseCustomerWalletBalance } from "./wallet-balance.ts";
 
 type FinanceRead = "getCurrentCustomerWalletBalance" | "listCurrentCustomerWalletTransactions" |

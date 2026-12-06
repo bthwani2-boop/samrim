@@ -1,10 +1,10 @@
 import { captureJsonRecord } from "@bthwani/http-json";
 import { isIdentityActorId } from "@bthwani/identity";
 import { WltReadError } from "./errors.ts";
+import { aggregateYerValid } from "./financial-domain.ts";
 import { wltOperations } from "./generated/wlt-operations.ts";
 import { readOwner } from "./transport.ts";
 import type { CaptainPersonalFundingBalance, CustomerWalletBalance } from "./types.ts";
-import { aggregateYerValid } from "./validation.ts";
 
 export function parseCustomerWalletBalance(value: unknown): CustomerWalletBalance {
   const fields = captureJsonRecord(value, ["actorId", "currency", "balanceYer", "availableYer"]);
