@@ -2867,6 +2867,25 @@ test("owner grant expiry clock cannot regain authority across wall correction or
   assert.equal(current(), Infinity);
 });
 
+test("Identity expiry retires permanently for invalid initial or later monotonic samples", t => {
+  let mono = 0;
+  const wall = 100000;
+  t.mock.method(Date, "now", () => wall);
+  t.mock.method(performance, "now", () => mono);
+  for (const invalid of [-1, NaN, Infinity, -Infinity]) {
+    mono = invalid;
+    const initial = createIdentityExpiryClock();
+    mono = 100;
+    assert.equal(initial(), Infinity, "invalid initial sample must permanently retire the clock");
+    const later = createIdentityExpiryClock();
+    assert.equal(later(), wall);
+    mono = invalid;
+    assert.equal(later(), Infinity);
+    mono = 200;
+    assert.equal(later(), Infinity);
+  }
+});
+
 test("Operator browser projections and grants cannot regain expired authority after a wall clock rollback", async t => {
   const previous = Object.getOwnPropertyDescriptor(globalThis, "location");
   Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: "http://localhost:13000" } });

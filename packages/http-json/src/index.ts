@@ -38,20 +38,26 @@ export type HttpDeadline = Readonly<{
   narrow(timeoutMs: number): HttpDeadline;
 }>;
 
-export function createHttpDeadline(timeoutMs: number, expiresAt?: number): HttpDeadline {
-  let latest = performance.now();
-  let trusted = Number.isFinite(latest) && latest >= 0;
-
-  function sample(): number | null {
-    if (!trusted) return null;
+/** A native monotonic sample stream. Invalid or backward samples permanently
+ * retire this observation; a new observation must explicitly create a clock. */
+export function createMonotonicClock(): () => number | null {
+  let latest = 0;
+  let retired = false;
+  return () => {
+    if (retired) return null;
     const now = performance.now();
     if (!Number.isFinite(now) || now < latest) {
-      trusted = false;
+      retired = true;
       return null;
     }
     latest = now;
     return now;
-  }
+  };
+}
+
+export function createHttpDeadline(timeoutMs: number, expiresAt?: number): HttpDeadline {
+  const sample = createMonotonicClock();
+  const initial = sample();
 
   function window(start: number | null, budget: number, upper: number, parentValid: boolean): HttpDeadline {
     const cutoff = start === null ? NaN : Math.min(start + budget, upper);
@@ -75,7 +81,7 @@ export function createHttpDeadline(timeoutMs: number, expiresAt?: number): HttpD
     });
   }
 
-  return window(trusted ? latest : null, timeoutMs, expiresAt ?? Infinity,
+  return window(initial, timeoutMs, expiresAt ?? Infinity,
     expiresAt === undefined || Number.isFinite(expiresAt));
 }
 

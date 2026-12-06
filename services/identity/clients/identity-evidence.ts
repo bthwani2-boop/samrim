@@ -1,4 +1,4 @@
-import { captureJsonRecord } from "@bthwani/http-json";
+import { captureJsonRecord, createMonotonicClock } from "@bthwani/http-json";
 import { IdentityClientError } from "./owner-response.ts";
 export type IdentityRole = "customer" | "merchant" | "captain" | "operator";
 export interface VerifiedIdentitySession {
@@ -45,16 +45,15 @@ export function sessionExpiryMilliseconds(value: unknown): number | null {
  * This is a client-side deadline, not a substitute for owner verification. */
 export function createIdentityExpiryClock(): () => number {
   let anchorWall = Date.now();
-  let anchorMonotonic = performance.now();
-  let latest = anchorMonotonic;
+  const sample = createMonotonicClock();
+  let anchorMonotonic = sample();
   return () => {
-    const wall = Date.now(), monotonic = performance.now();
-    if (!Number.isFinite(anchorWall) || !Number.isFinite(anchorMonotonic) ||
-        !Number.isFinite(wall) || !Number.isFinite(monotonic) || monotonic < latest) {
+    const wall = Date.now(), monotonic = sample();
+    if (!Number.isFinite(anchorWall) || anchorMonotonic === null ||
+        !Number.isFinite(wall) || monotonic === null) {
       anchorWall = Infinity;
       return Infinity;
     }
-    latest = monotonic;
     const estimated = anchorWall + (monotonic - anchorMonotonic);
     if (wall > estimated) {
       anchorWall = wall;
