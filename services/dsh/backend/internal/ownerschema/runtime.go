@@ -64,8 +64,25 @@ func VerifyDevelopmentRuntime(ctx context.Context, db *sql.DB, schema string) er
 // IsolatedCheckoutPrincipal admits only the exact database/principal pairs
 // used by the current development runtime and the two native checkout and
 // orderability test stages. A role from one stage has no authority in another.
-func IsolatedCheckoutPrincipal(database, role string) bool {
-	return (database == DevelopmentDatabase && role == DevelopmentRuntimeRole) ||
+func IsolatedCheckoutPrincipal(database, role string, sameLoginRole bool) bool {
+	return sameLoginRole && ((database == DevelopmentDatabase && role == DevelopmentRuntimeRole) ||
 		(database == RegressionDatabase && role == RegressionOwnerRole) ||
-		(database == OrderabilityDatabase && role == OrderabilityOwnerRole)
+		(database == OrderabilityDatabase && role == OrderabilityOwnerRole))
+}
+
+// VerifyCheckoutTransaction admits the actual connected principal for a
+// Customer or fulfillment transaction, not a role assumed with SET ROLE.
+// Keep database and session-role admission together at the schema owner.
+// Transaction isolation and business authority remain with the caller.
+func VerifyCheckoutTransaction(ctx context.Context, tx *sql.Tx) error {
+	if tx == nil {
+		return errors.New("DSH checkout requires an isolated owner transaction")
+	}
+	var database, role string
+	var sameLoginRole bool
+	if err := tx.QueryRowContext(ctx, "SELECT pg_catalog.current_database(),current_user,session_user=current_user").
+		Scan(&database, &role, &sameLoginRole); err != nil || !IsolatedCheckoutPrincipal(database, role, sameLoginRole) {
+		return errors.New("DSH checkout requires its exact isolated database and login role")
+	}
+	return nil
 }

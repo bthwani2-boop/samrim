@@ -61,8 +61,7 @@ func (source *PostgresPolicySource) beginFulfillmentPolicy(ctx context.Context, 
 	if err != nil {
 		return nil, storeaccess.ErrPolicyUnavailable
 	}
-	var database, principal string
-	if err := tx.QueryRowContext(ctx, "SELECT current_database(),current_user").Scan(&database, &principal); err != nil || !ownerschema.IsolatedCheckoutPrincipal(database, principal) {
+	if err := ownerschema.VerifyCheckoutTransaction(ctx, tx); err != nil {
 		_ = tx.Rollback()
 		return nil, storeaccess.ErrPolicyUnavailable
 	}

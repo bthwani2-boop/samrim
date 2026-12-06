@@ -44,7 +44,7 @@ func admitOrderTransaction(ctx context.Context, tx *sql.Tx, schema string, write
 	if err != nil {
 		return err
 	}
-	if !sameRole || !ownerschema.IsolatedCheckoutPrincipal(database, role) ||
+	if !ownerschema.IsolatedCheckoutPrincipal(database, role, sameRole) ||
 		(write && (readOnly || isolation != "read committed")) ||
 		(!write && (!readOnly || isolation != "repeatable read")) {
 		return ErrInvalidCommand

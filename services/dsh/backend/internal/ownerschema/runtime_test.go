@@ -44,7 +44,7 @@ func TestIsolatedCheckoutPrincipal(t *testing.T) {
 		{"bthwani_wlt_dev", DevelopmentRuntimeRole, false},
 		{"", "", false},
 	} {
-		if IsolatedCheckoutPrincipal(tc.db, tc.role) != tc.allowed {
+		if IsolatedCheckoutPrincipal(tc.db, tc.role, true) != tc.allowed || IsolatedCheckoutPrincipal(tc.db, tc.role, false) {
 			t.Errorf("incorrect admission for %q / %q", tc.db, tc.role)
 		}
 	}
@@ -143,6 +143,44 @@ func TestDedicatedDevelopmentRuntimePostgres(t *testing.T) {
 	_, err = db.ExecContext(ctx, "CREATE TEMP TABLE unauthorized_temp(id int)")
 	requireDenied(t, err)
 	admin, _ := fixtureDatabase(t, "bthwani_agent01_admin", DevelopmentDatabase)
+	// The actual owner login is valid; the same effective role obtained
+	// by a different PostgreSQL session is not. SET LOCAL confines the
+	// negative test to its disposable transaction.
+	t.Run("exact checkout login principal", func(t *testing.T) {
+		native, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer native.Rollback()
+		if err := VerifyCheckoutTransaction(ctx, native); err != nil {
+			t.Fatalf("real runtime login rejected: %v", err)
+		}
+		if err := native.Rollback(); err != nil {
+			t.Fatal(err)
+		}
+		switched, err := admin.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer switched.Rollback()
+		if _, err := switched.ExecContext(ctx, "SET LOCAL ROLE bthwani_dsh_runtime"); err != nil {
+			t.Fatal(err)
+		}
+		var database, role string
+		var same bool
+		if err := switched.QueryRowContext(ctx, "SELECT pg_catalog.current_database(),current_user,session_user=current_user").Scan(&database, &role, &same); err != nil || database != DevelopmentDatabase || role != DevelopmentRuntimeRole || same {
+			t.Fatalf("fixture did not establish mismatched login: %v", err)
+		}
+		if err := VerifyCheckoutTransaction(ctx, switched); err == nil {
+			t.Fatal("assumed role admitted")
+		}
+		if err := switched.Rollback(); err != nil {
+			t.Fatal(err)
+		}
+		if err := VerifyCheckoutTransaction(ctx, nil); err == nil {
+			t.Fatal("nil transaction admitted")
+		}
+	})
 	if err := VerifyDevelopmentRuntime(ctx, admin, schema); err == nil {
 		t.Fatal("administrator admitted")
 	}

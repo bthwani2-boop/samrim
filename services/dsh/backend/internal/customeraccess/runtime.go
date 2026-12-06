@@ -66,7 +66,7 @@ func VerifyRuntime(ctx context.Context, db *sql.DB, schema string) error {
 		}
 		return errors.New(unavailable)
 	}
-	if !sameRole || !ownerschema.IsolatedCheckoutPrincipal(database, role) {
+	if !ownerschema.IsolatedCheckoutPrincipal(database, role, sameRole) {
 		return errors.New(unavailable)
 	}
 	if missingRequirements != "" {

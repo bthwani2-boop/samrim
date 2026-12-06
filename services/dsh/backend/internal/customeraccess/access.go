@@ -96,9 +96,7 @@ func (h *Scope) BeginAt(ctx context.Context, write bool, level sql.IsolationLeve
 	}
 	// A test schema name and a process toggle do not prove database isolation.
 	// Never run Customer draft reads/writes against a protected or donor DB.
-	var databaseName, currentRole string
-	if err = tx.QueryRowContext(ctx, "SELECT pg_catalog.current_database(), current_user").Scan(&databaseName, &currentRole); err != nil ||
-		!ownerschema.IsolatedCheckoutPrincipal(databaseName, currentRole) {
+	if err = ownerschema.VerifyCheckoutTransaction(ctx, tx); err != nil {
 		_ = tx.Rollback()
 		return nil, errors.New("Customer access requires an isolated DSH database and role")
 	}
