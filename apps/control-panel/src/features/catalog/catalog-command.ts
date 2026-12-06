@@ -1,8 +1,8 @@
 import { type CatalogCategoryChange, type CatalogCategoryReceipt, type CatalogVerticalChange, type CatalogVerticalReceipt, createBrowserOperatorCatalog, dshDevelopmentBrowserOrigin, isPublicId, prepareCatalogCategoryChange, prepareCatalogVerticalChange } from "@bthwani/dsh";
-import { captureJsonRecord, createHttpDeadline } from "@bthwani/http-json";
+import { captureJsonRecord } from "@bthwani/http-json";
 import { type BrowserIdentitySession, identityDevelopmentBrowserOrigin, isIdentityActorId } from "@bthwani/identity";
 import { useEffect, useRef, useState } from "react";
-import { dshCommandRefusal } from "../command-recovery/dsh-command-refusal.ts";
+import { dshCommandLifetime } from "../command-recovery/dsh-command-settlement.ts";
 import { createPendingCommandRecovery } from "../command-recovery/pending-command.ts";
 
 type CatalogResource = "category" | "vertical";
@@ -10,10 +10,10 @@ type Attempt<C> = Readonly<{ id: string; change: Readonly<C> }>;
 type Refusal = "rejected" | "denied" | "conflict" | "unknown";
 type Outcome<R> = { status: "confirmed"; receipt: R } | { status: Refusal };
 
-function catalogCommands<C, R>(resource: CatalogResource, actor: string, key: string,
+function catalogCommands<C, R>(resource: CatalogResource, session: BrowserIdentitySession, key: string,
   prepare: (id: string, input: unknown) => C | undefined,
-  execute: (id: string, change: C, signal: AbortSignal) => Promise<{ value: R }>) {
-  if (!isIdentityActorId(actor)) throw new Error("INVALID_CATALOG_SCOPE");
+  execute: (id: string, change: C, signal: AbortSignal) => Promise<{ value: R; expiresAt: number }>) {
+  if (!isIdentityActorId(session.actorId)) throw new Error("INVALID_CATALOG_SCOPE");
 
   function attemptFrom(value: unknown): Attempt<C> {
     const fields = captureJsonRecord(value, ["id", "change"]);
@@ -26,34 +26,35 @@ function catalogCommands<C, R>(resource: CatalogResource, actor: string, key: st
   }
   const recovery = createPendingCommandRecovery(key, attemptFrom);
 
-  async function reconcile(input: Attempt<C>, signal: AbortSignal): Promise<Outcome<R>> {
-    const deadline = createHttpDeadline(10_000);
-    const lifetime = AbortSignal.any([signal, AbortSignal.timeout(10_000)]);
-    const current = () => !lifetime.aborted && deadline.remaining() > 0;
+  const scope = resource === "category" ? "catalog-category" : "catalog-vertical";
+  const begin = (signal: AbortSignal) => dshCommandLifetime(scope, session, signal);
+  async function reconcile(input: Attempt<C>, lifetime: ReturnType<typeof begin>): Promise<Outcome<R>> {
     try {
+      if (lifetime.scope !== scope || lifetime.session !== session) return { status: "unknown" };
       const attempt = attemptFrom(input);
-      if (!current()) return { status: "unknown" };
-      const result = await execute(attempt.id, attempt.change, lifetime);
-      return current() ? { status: "confirmed", receipt: result.value } : { status: "unknown" };
+      lifetime.requireCurrent();
+      const result = await execute(attempt.id, attempt.change, lifetime.signal);
+      lifetime.admit(result.expiresAt);
+      return { status: "confirmed", receipt: result.value };
     } catch (error) {
-      return { status: current() ? dshCommandRefusal(resource === "category" ? "catalog-category" : "catalog-vertical", error, lifetime).status : "unknown" };
+      return { status: lifetime.refusal(error).status };
     }
   }
-  return { ...recovery, reconcile };
+  return { ...recovery, begin, reconcile };
 }
 
 export function categoryCommands(session: BrowserIdentitySession, vertical: string) {
   if (!isPublicId(vertical)) throw new Error("INVALID_CATALOG_SCOPE");
   const actor = session.actorId;
   const execute = createBrowserOperatorCatalog(identityDevelopmentBrowserOrigin, dshDevelopmentBrowserOrigin, session);
-  return catalogCommands<CatalogCategoryChange, CatalogCategoryReceipt>("category", actor,
+  return catalogCommands<CatalogCategoryChange, CatalogCategoryReceipt>("category", session,
     "bthwani:catalog-category:pending:" + JSON.stringify([actor, vertical]),
     prepareCatalogCategoryChange, (id, change, signal) => execute.changeCategory(signal, vertical, id, change));
 }
 export function verticalCommands(session: BrowserIdentitySession) {
   const actor = session.actorId;
   const execute = createBrowserOperatorCatalog(identityDevelopmentBrowserOrigin, dshDevelopmentBrowserOrigin, session);
-  return catalogCommands<CatalogVerticalChange, CatalogVerticalReceipt>("vertical", actor,
+  return catalogCommands<CatalogVerticalChange, CatalogVerticalReceipt>("vertical", session,
     "bthwani:catalog-vertical:pending:" + JSON.stringify([actor]),
     prepareCatalogVerticalChange, (id, change, signal) => execute.changeVertical(signal, id, change));
 }
@@ -96,12 +97,13 @@ export function useCatalogCommand<C extends { operationId: string }, R>(commands
     setBusy(true); setPending(attempt); clearMessages();
     const current = () => active.current === controller && !controller.signal.aborted;
     try {
-      const result = await commands.reconcile(attempt, controller.signal);
+      const lifetime = commands.begin(controller.signal);
+      const result = await commands.reconcile(attempt, lifetime);
       if (!current()) return;
-      if (result.status === "confirmed") {
+      if (result.status === "confirmed" && lifetime.current()) {
         commands.clear(window.sessionStorage, attempt);
         setPending(null); setNeedsRead(true); setMessage(describe(result.receipt));
-      } else if (!recovering && result.status !== "unknown") {
+      } else if (!recovering && result.status !== "unknown" && result.status !== "confirmed" && lifetime.current()) {
         commands.clear(window.sessionStorage, attempt);
         setPending(null); setNeedsRead(true);
         setFailure(result.status === "denied" ? "لم تُثبت صلاحية التعديل." : "رفض DSH العملية أو تغيّر الإصدار؛ أعد القراءة.");

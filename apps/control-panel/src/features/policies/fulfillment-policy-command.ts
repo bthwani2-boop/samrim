@@ -1,8 +1,9 @@
 import { type CityFulfillmentPolicy, type CityFulfillmentPolicyChange, createBrowserOperatorPolicies, dshDevelopmentBrowserOrigin, isPublicId, isStoreRelation, prepareCityFulfillmentPolicyChange, type StoreRelation } from "@bthwani/dsh";
 import type { BrowserIdentitySession } from "@bthwani/identity";
 import { identityDevelopmentBrowserOrigin, isIdentityActorId } from "@bthwani/identity";
+import { dshCommandLifetime } from "../command-recovery/dsh-command-settlement.ts";
 import { createPendingCommandRecovery } from "../command-recovery/pending-command.ts";
-import { policyLifetime, reconcilePolicyReceipt } from "./policy-reconciliation.ts";
+import { reconcilePolicyReceipt } from "./policy-reconciliation.ts";
 
 type Outcome =
   | { status: "confirmed"; policy: CityFulfillmentPolicy; superseded: boolean }
@@ -27,7 +28,7 @@ export function fulfillmentPolicyRecovery(city: string, relation: StoreRelation,
 export async function readFulfillmentPolicy(city: string, relation: StoreRelation, session: BrowserIdentitySession,
   signal?: AbortSignal): Promise<CityFulfillmentPolicy> {
   assertScope(city, relation, session.actorId);
-  const lifetime = policyLifetime(signal);
+  const lifetime = dshCommandLifetime("store-policy", session, signal);
   lifetime.requireCurrent();
   const { value, expiresAt } = await createBrowserOperatorPolicies(identityDevelopmentBrowserOrigin, dshDevelopmentBrowserOrigin, session).fulfillment(city, relation, lifetime.signal);
   lifetime.admit(expiresAt);
@@ -35,9 +36,9 @@ export async function readFulfillmentPolicy(city: string, relation: StoreRelatio
 }
 
 export async function reconcileFulfillmentPolicy(city: string, relation: StoreRelation, session: BrowserIdentitySession,
-  change: CityFulfillmentPolicyChange, signal?: AbortSignal): Promise<Outcome> {
+  change: CityFulfillmentPolicyChange, lifetime: ReturnType<typeof dshCommandLifetime>): Promise<Outcome> {
+  if (lifetime.scope !== "store-policy" || lifetime.session !== session) return { status: "unknown" };
   const actor = session.actorId;
-  const lifetime = policyLifetime(signal);
   let submitted: CityFulfillmentPolicyChange;
   try { assertScope(city, relation, actor); submitted = prepareCityFulfillmentPolicyChange(change); }
   catch { return { status: "rejected" }; }

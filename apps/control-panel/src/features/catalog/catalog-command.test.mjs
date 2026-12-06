@@ -4,6 +4,7 @@ import { dshDevelopmentBrowserOrigin } from "@bthwani/dsh";
 import { mockDsh, session } from "../../../tests/operator-browser-fixture.mjs";
 import { categoryCommands, verticalCommands } from "./catalog-command.ts";
 
+const reconcile = (commands, input, signal) => commands.reconcile(input, commands.begin(signal));
 const actor = "operator-a";
 const vertical = "food";
 const attempt = { id: "root", change: { operationId: "category-op-1", expectedVersion: 0, parentId: null, name: "تصنيف", active: true, reason: "Reviewed" } };
@@ -39,7 +40,7 @@ test("only a matching owner receipt confirms a category attempt", async t => {
     assert.deepEqual(JSON.parse(options.body), attempt.change);
     return response();
   });
-  const run = signal => categoryCommands(bound, vertical).reconcile(attempt, signal ?? new AbortController().signal);
+  const run = signal => reconcile(categoryCommands(bound, vertical), attempt, signal ?? new AbortController().signal);
   assert.deepEqual(await run(), { status: "confirmed", receipt });
   response = () => new Response(JSON.stringify({ ...receipt, actorId: "other" }), { headers: { "content-type": "application/json", "cache-control": "no-store" } });
   assert.deepEqual(await run(), { status: "unknown" });
@@ -70,9 +71,9 @@ test("vertical recovery retains the exact command independently of category scop
     assert.deepEqual(JSON.parse(opts.body),input.change);
     return new Response(JSON.stringify(response),{headers:{"content-type":"application/json","cache-control":"no-store"}});
   });
-  assert.deepEqual(await commands.reconcile(input,new AbortController().signal),{status:"confirmed",receipt});
+  assert.deepEqual(await reconcile(commands, input, new AbortController().signal),{status:"confirmed",receipt});
   response={...receipt,vertical:{...receipt.vertical,version:3}};
-  assert.deepEqual(await commands.reconcile(input,new AbortController().signal),{status:"unknown"});
+  assert.deepEqual(await reconcile(commands, input, new AbortController().signal),{status:"unknown"});
   assert.deepEqual(commands.read(s),input);
   assert.equal(fetch.mock.callCount(),2);
   commands.clear(s,input);
@@ -87,7 +88,7 @@ test("catalog recovery rejects accessor-based pending envelopes without evaluati
   const input = { id: attempt.id, get change() { reads++; return attempt.change; } };
   const fetch = mockDsh(t, bound, () => assert.fail("invalid attempt dispatched"));
   assert.throws(() => commands.retain(s, input), /INVALID_CATALOG_ATTEMPT/);
-  assert.deepEqual(await commands.reconcile(input, new AbortController().signal), { status: "unknown" });
+  assert.deepEqual(await reconcile(commands, input, new AbortController().signal), { status: "unknown" });
   assert.equal(reads, 0);
   assert.equal(fetch.mock.callCount(), 0);
   assert.equal(commands.read(s), null);
@@ -111,7 +112,7 @@ test("catalog recovery never confirms an acknowledgement delivered past the mono
   // End the stream normally for old implementations that attempt body reading.
   // The correct implementation discards it before reading any body bytes.
   const controller = new AbortController();
-  const result = await commands.reconcile(attempt, controller.signal);
+  const result = await reconcile(commands, attempt, controller.signal);
   assert.deepEqual(result, { status: "unknown" });
   assert.equal(cancelled, 1);
 });
@@ -124,7 +125,7 @@ test("catalog recovery keeps pending command on unknown, ambiguous and interrupt
   assert.ok(Object.isFrozen(captured) && Object.isFrozen(captured.change));
   let response;
   const fetch = mockDsh(t, bound, async () => response);
-  const run = () => commands.reconcile(captured, new AbortController().signal);
+  const run = () => reconcile(commands, captured, new AbortController().signal);
   for (const [status, code, expected] of [
     [400, "INVALID_OPERATIONAL_CHANGE", "rejected"], [404, "STORE_NOT_FOUND", "rejected"],
     [401, "UNAUTHENTICATED", "denied"], [403, "STORE_OPERATION_FORBIDDEN", "denied"],
@@ -141,7 +142,7 @@ test("catalog recovery keeps pending command on unknown, ambiguous and interrupt
   let release;
   fetch.mock.mockImplementation(() => new Promise(resolve => { release = resolve; }));
   const controller = new AbortController();
-  const pending = commands.reconcile(captured, controller.signal);
+  const pending = reconcile(commands, captured, controller.signal);
   while (!release) await new Promise(resolve => setImmediate(resolve));
   controller.abort();
   assert.deepEqual(await pending, { status: "unknown" });
@@ -162,7 +163,7 @@ test("a refusal beyond the catalog operation cutoff never settles the original c
     now = 10000;
     return Response.json({code:"CATALOG_CATEGORY_CONFLICT"},{status:409,headers:{"Cache-Control":"no-store"}});
   });
-  assert.deepEqual(await commands.reconcile(attempt, new AbortController().signal), {status:"unknown"});
+  assert.deepEqual(await reconcile(commands, attempt, new AbortController().signal), {status:"unknown"});
   assert.deepEqual(commands.read(saved), attempt);
 });
 
@@ -187,7 +188,7 @@ test("both catalog resources retain a reused operation identity as unresolved, n
   verticalOwner.retain(saved, verticalAttempt);
   const fetch = mockDsh(t, bound, async () => Response.json({ code: "IDEMPOTENCY_KEY_REUSED" }, { status: 409, headers: { "Cache-Control": "no-store" } }));
   for (const [commands, original] of [[category, attempt], [verticalOwner, verticalAttempt]]) {
-    assert.deepEqual(await commands.reconcile(original, new AbortController().signal), { status: "unknown" });
+    assert.deepEqual(await reconcile(commands, original, new AbortController().signal), { status: "unknown" });
     assert.deepEqual(commands.read(saved), original);
   }
   assert.equal(fetch.mock.callCount(), 2);
@@ -205,8 +206,46 @@ test("catalog command admission refuses a corrupt initial deadline without conta
   commands.retain(saved, attempt);
   const fetch = mockDsh(t, bound, () => assert.fail("invalid deadline dispatched"));
   invalidNext = true;
-  assert.deepEqual(await commands.reconcile(attempt, new AbortController().signal), { status: "unknown" });
+  assert.deepEqual(await reconcile(commands, attempt, new AbortController().signal), { status: "unknown" });
   assert.deepEqual(fetch.events, []);
   assert.equal(fetch.mock.callCount(), 0);
   assert.deepEqual(commands.read(saved), attempt);
+});
+
+test("shared settlement retains the shortest actual catalog receipt until journal handoff", async t => {
+  const { browserLocation, currentSession, json } = await import("../../../tests/operator-browser-fixture.mjs");
+  const { identityDevelopmentBrowserOrigin: identity } = await import("@bthwani/identity");
+  browserLocation(t);
+  const start = Date.now();
+  let mono = performance.now(), dispatched = false;
+  const initial = mono;
+  t.mock.timers.enable({apis:["Date"], now:start});
+  t.mock.method(performance,"now",()=>mono);
+  const bound = session(actor,new Date(start+60000).toISOString());
+  const grant = Buffer.alloc(68,7).toString("base64url");
+  const receipt = {actorId:actor,operationId:attempt.change.operationId,category:{id:"root",verticalId:vertical,parentId:null,name:attempt.change.name,active:true,version:1},replay:false};
+  const commands=categoryCommands(bound,vertical), saved=storage();
+  commands.retain(saved,attempt);
+  let calls=0;
+  t.mock.method(globalThis,"fetch",async(raw,init)=>{
+    const url=String(raw);
+    if(url===identity+"/v1/browser/sessions/current")return json(currentSession({...bound,sessionExpiresAt:new Date(start+(dispatched?1000:60000)).toISOString()}));
+    if(url===identity+"/v1/browser/sessions/owner-grant")return json({grant,expiresAt:new Date(start+15000).toISOString()});
+    assert.equal(url,dshDevelopmentBrowserOrigin+"/v1/operators/verticals/food/categories/root");
+    assert.equal(init.method,"PUT");assert.deepEqual(JSON.parse(init.body),attempt.change);
+    calls++;dispatched=true;return json(receipt);
+  });
+  const signal=new AbortController().signal;
+  const other=verticalCommands(bound).begin(signal);
+  assert.deepEqual(await commands.reconcile(attempt,other),{status:"unknown"});
+  assert.equal(calls,0);
+  const lifetime=commands.begin(signal);
+  assert.deepEqual(await commands.reconcile(attempt,lifetime),{status:"confirmed",receipt});
+  assert.equal(lifetime.current(),true);
+  mono=initial+1001;
+  t.mock.timers.setTime(start-10000);
+  assert.equal(lifetime.current(),false);
+  assert.throws(()=>lifetime.requireCurrent(),/DSH_OPERATION_EXPIRED/);
+  assert.deepEqual(commands.read(saved),attempt);
+  assert.equal(calls,1);
 });

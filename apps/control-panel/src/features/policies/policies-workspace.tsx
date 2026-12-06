@@ -7,7 +7,7 @@ import { identityDevelopmentBrowserOrigin } from "@bthwani/identity";
 import { Alert, Button, Card, Checkbox, Form, Input, InputNumber, Select, Space } from "antd";
 import Link from "next/link";
 import { useLayoutEffect, useRef, useState } from "react";
-import { dshCommandRefusal } from "../command-recovery/dsh-command-refusal.ts";
+import { dshCommandLifetime } from "../command-recovery/dsh-command-settlement.ts";
 import { cityPolicyRecovery, type PendingCityPolicy, reconcileCityPolicy } from "./city-policy-command";
 import CityPolicyHistory from "./city-policy-history";
 import DeliveryPolicyPreview from "./delivery-policy-preview";
@@ -112,21 +112,26 @@ export default function PoliciesWorkspace({ session, directory }: Readonly<{
     setAdmission(null);
     setDelivery(null);
     try {
+      const lifetime = dshCommandLifetime("store-policy", session, controller.signal);
+      lifetime.requireCurrent();
       const owner = createBrowserOperatorPolicies(identityDevelopmentBrowserOrigin, dshDevelopmentBrowserOrigin, session);
       const [response, overview, radius] = await Promise.allSettled([
-        owner.operational(city, controller.signal),
-        pending ? Promise.resolve(null) : readRegistrationOverview(city, session, controller.signal),
-        pending ? Promise.resolve(null) : owner.delivery(city, controller.signal).then(result => result.value),
+        owner.operational(city, lifetime.signal),
+        pending ? Promise.resolve(null) : readRegistrationOverview(city, session, lifetime.signal),
+        pending ? Promise.resolve(null) : owner.delivery(city, lifetime.signal),
       ]);
       if (!isCurrent()) return;
-      if ((response.status === "rejected" && dshCommandRefusal("store-policy", response.reason, controller.signal).status === "denied") ||
-          (radius.status === "rejected" && dshCommandRefusal("store-policy", radius.reason, controller.signal).status === "denied")) {
+      if ((response.status === "rejected" && lifetime.refusal(response.reason).status === "denied") ||
+          (radius.status === "rejected" && lifetime.refusal(radius.reason).status === "denied")) {
         setRequiresRead(true);
         throw new Error("Identity لا يثبت صلاحية إدارة السياسات الحالية.");
       }
+      if (response.status === "fulfilled") lifetime.admit(response.value.expiresAt);
+      if (radius.status === "fulfilled" && radius.value) lifetime.admit(radius.value.expiresAt);
+      lifetime.requireCurrent();
       if (!pending) {
         if (overview.status === "fulfilled") setAdmission(overview.value);
-        setDelivery(radius.status === "fulfilled" ? radius.value : "unavailable");
+        setDelivery(radius.status === "fulfilled" && radius.value ? radius.value.value : "unavailable");
       }
       if (response.status === "rejected") throw new Error("تعذر التحقق من سياسة إتاحة المتاجر لدى DSH. أعد القراءة قبل التعديل.");
       const document = response.value.value;
@@ -191,8 +196,10 @@ export default function PoliciesWorkspace({ session, directory }: Readonly<{
     setBusy(true);
     resetCommand();
     try {
-      const result = await reconcileCityPolicy(city, session, attempt.change, controller.signal);
+      const lifetime = dshCommandLifetime("store-policy", session, controller.signal);
+      const result = await reconcileCityPolicy(city, session, attempt.change, lifetime);
       if (!isCurrent()) return;
+      lifetime.requireCurrent();
       if (result.status === "confirmed") {
         cityPolicyRecovery(actorId).clear(window.sessionStorage, attempt);
         setPolicy(result.current);

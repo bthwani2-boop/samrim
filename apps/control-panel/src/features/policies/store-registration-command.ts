@@ -2,8 +2,9 @@ import { createBrowserOperatorPolicies, dshDevelopmentBrowserOrigin, isDshInt64V
 import { captureJsonRecord } from "@bthwani/http-json";
 import type { BrowserIdentitySession } from "@bthwani/identity";
 import { identityDevelopmentBrowserOrigin, isIdentityActorId } from "@bthwani/identity";
+import { dshCommandLifetime } from "../command-recovery/dsh-command-settlement.ts";
 import { createPendingCommandRecovery } from "../command-recovery/pending-command.ts";
-import { policyLifetime, reconcilePolicyReceipt } from "./policy-reconciliation.ts";
+import { reconcilePolicyReceipt } from "./policy-reconciliation.ts";
 
 export type RegistrationPolicyResult =
   | { status: "confirmed"; current: OperatorStoreRegistrationPolicy; replay: boolean; superseded: boolean }
@@ -38,7 +39,7 @@ export async function readStoreRegistrationPolicy(
   cityId: string, relation: StoreRelation, session: BrowserIdentitySession, signal?: AbortSignal,
 ): Promise<OperatorStoreRegistrationPolicy> {
   assertScope(cityId, relation, session.actorId);
-  const lifetime = policyLifetime(signal);
+  const lifetime = dshCommandLifetime("store-policy", session, signal);
   lifetime.requireCurrent();
   const result = await createBrowserOperatorPolicies(identityDevelopmentBrowserOrigin, dshDevelopmentBrowserOrigin, session).registration(cityId, relation, lifetime.signal);
   lifetime.admit(result.expiresAt);
@@ -60,7 +61,7 @@ export async function readRegistrationHistory(
 ): Promise<OperatorStoreRegistrationPolicyHistoryPage> {
   if (beforeVersion !== undefined && !isDshInt64VersionCursor(beforeVersion)) throw new Error("Invalid DSH history scope");
   assertScope(cityId, relation, session.actorId);
-  const lifetime = policyLifetime(signal);
+  const lifetime = dshCommandLifetime("store-policy", session, signal);
   lifetime.requireCurrent();
   const result = await createBrowserOperatorPolicies(identityDevelopmentBrowserOrigin, dshDevelopmentBrowserOrigin, session).registrationHistory(cityId, relation, lifetime.signal, historyLimit, beforeVersion);
   lifetime.admit(result.expiresAt);
@@ -70,9 +71,9 @@ export async function readRegistrationHistory(
 /** A detached command is reconciled only against admitted receipts and current owner evidence. */
 export async function reconcileRegistrationPolicy(
   cityId: string, relation: StoreRelation,
-  session: BrowserIdentitySession, change: OperatorStoreRegistrationChange, signal?: AbortSignal,
+  session: BrowserIdentitySession, change: OperatorStoreRegistrationChange, lifetime: ReturnType<typeof dshCommandLifetime>,
 ): Promise<RegistrationPolicyResult> {
-  const lifetime = policyLifetime(signal);
+  if (lifetime.scope !== "store-policy" || lifetime.session !== session) return { status: "unknown" };
   let submitted: Readonly<OperatorStoreRegistrationChange>;
   try {
     assertScope(cityId, relation, session.actorId);

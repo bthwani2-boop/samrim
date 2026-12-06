@@ -1,5 +1,6 @@
 import { DshPublicError } from "@bthwani/dsh";
-import { isIdentityPermissionDenied, isIdentitySessionDenied } from "@bthwani/identity";
+import { createHttpDeadline } from "@bthwani/http-json";
+import { type BrowserIdentitySession, identitySessionClock, identitySessionExpiryMilliseconds, isIdentityPermissionDenied, isIdentitySessionDenied } from "@bthwani/identity";
 
 export type DshCommandScope = "store-policy" | "catalog-category" | "catalog-vertical" | "captain-standing";
 type Refusal =
@@ -10,8 +11,7 @@ type Refusal =
  * An Identity failure cannot establish a DSH resource outcome. Preserve
  * unknown operations, including reused identities and interrupted attempts.
  * The resource scope determines the meaning of admitted DSH refusals. */
-export function dshCommandRefusal(scope: DshCommandScope, error: unknown, signal?: AbortSignal): Refusal {
-  if (signal?.aborted) return { status: "unknown" };
+function classifyRefusal(scope: DshCommandScope, error: unknown): Refusal {
   if (isIdentitySessionDenied(error)) return { status: "denied", httpStatus: 401 };
   if (isIdentityPermissionDenied(error)) return { status: "denied", httpStatus: 403 };
   if (!(error instanceof DshPublicError)) return { status: "unknown" };
@@ -38,4 +38,38 @@ export function dshCommandRefusal(scope: DshCommandScope, error: unknown, signal
       break;
   }
   return { status: "unknown" };
+}
+
+/** One bounded client settlement, not an owner authorization engine.
+ * Preserve the initiating session clock and every shorter owner receipt.
+ * A fresh read cannot renew the evidence of an earlier command. */
+export function dshCommandLifetime(scope: DshCommandScope, session: BrowserIdentitySession, parent?: AbortSignal) {
+  const deadline = createHttpDeadline(10_000);
+  const now = identitySessionClock(session);
+  const signal = AbortSignal.any([AbortSignal.timeout(10_000), ...(parent ? [parent] : [])]);
+  let bound = identitySessionExpiryMilliseconds(session.sessionExpiresAt) ?? 0;
+  let retired = false;
+  function current() {
+    if (retired || signal.aborted || deadline.remaining() <= 0 || !(now() < bound)) {
+      retired = true;
+      return false;
+    }
+    return true;
+  }
+  function requireCurrent() {
+    if (!current()) throw new Error("DSH_OPERATION_EXPIRED");
+  }
+  function admit(expiresAt: number) {
+    if (!Number.isSafeInteger(expiresAt)) retired = true;
+    else bound = Math.min(bound, expiresAt);
+    requireCurrent();
+  }
+  function refusal(error: unknown): Refusal {
+    if (error instanceof DshPublicError && error.settledExpiresAt !== undefined) {
+      try { admit(error.settledExpiresAt); }
+      catch { return { status: "unknown" }; }
+    }
+    return current() ? classifyRefusal(scope, error) : { status: "unknown" };
+  }
+  return Object.freeze({ scope, session, signal, current, requireCurrent, admit, refusal });
 }

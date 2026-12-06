@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createBrowserCaptainReview, dshDevelopmentBrowserOrigin, operatorCaptainStandingFrom } from "@bthwani/dsh";
 import { identityDevelopmentBrowserOrigin } from "@bthwani/identity";
-import { captainProfilePath, captainStandingRecovery, submitCaptainStanding } from "./captain-standing-browser.ts";
+import { dshCommandLifetime } from "../command-recovery/dsh-command-settlement.ts";
+import { captainProfilePath, captainStandingRecovery, submitCaptainStanding as submitStanding } from "./captain-standing-browser.ts";
 
 const actor = "captain-1";
 
@@ -25,6 +26,7 @@ const listFixture = async (status, cursor, session, signal) =>
 const detailFixture = async (actor, session, signal) =>
   (await createBrowserCaptainReview(identityDevelopmentBrowserOrigin, dshDevelopmentBrowserOrigin, session).detail(signal, actor)).value;
 const read = bound => listFixture("PENDING", undefined, bound, signal());
+const submitCaptainStanding = (actorId, bound, change, signal) => submitStanding(actorId, bound, change, dshCommandLifetime("captain-standing", bound, signal));
 const submit = bound => submitCaptainStanding(actor, bound, change, signal());
 
 test("captain command recovery preserves original generation and refuses unverified persistence", () => {

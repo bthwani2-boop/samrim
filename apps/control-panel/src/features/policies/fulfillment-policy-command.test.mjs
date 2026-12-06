@@ -2,7 +2,10 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { dshDevelopmentBrowserOrigin } from "@bthwani/dsh";
 import { mockDsh, session } from "../../../tests/operator-browser-fixture.mjs";
-import { fulfillmentPolicyRecovery, readFulfillmentPolicy, reconcileFulfillmentPolicy } from "./fulfillment-policy-command.ts";
+import { dshCommandLifetime } from "../command-recovery/dsh-command-settlement.ts";
+import { fulfillmentPolicyRecovery, readFulfillmentPolicy, reconcileFulfillmentPolicy as reconcileOwnerPolicy } from "./fulfillment-policy-command.ts";
+
+const reconcileFulfillmentPolicy = (city, relation, bound, change, signal) => reconcileOwnerPolicy(city, relation, bound, change, dshCommandLifetime("store-policy", bound, signal));
 
 const city = "sanaa", relation = "DIRECT", actor = "operator-a";
 const endpoint = dshDevelopmentBrowserOrigin + "/v1/operators/cities/sanaa/fulfillment-policy/DIRECT";

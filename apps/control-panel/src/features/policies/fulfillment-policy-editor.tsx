@@ -8,6 +8,7 @@ import {
 import type { BrowserIdentitySession } from "@bthwani/identity";
 import { Alert, Button, Card, Checkbox, Input, Space, Typography } from "antd";
 import { useLayoutEffect, useRef, useState } from "react";
+import { dshCommandLifetime } from "../command-recovery/dsh-command-settlement";
 import { fulfillmentPolicyRecovery, readFulfillmentPolicy, reconcileFulfillmentPolicy } from "./fulfillment-policy-command";
 
 const options: ReadonlyArray<{ value: CityFulfillmentMode; label: string }> = [
@@ -119,8 +120,10 @@ export default function FulfillmentPolicyEditor({ session, city, relation, disab
     if (!controller) return;
     setPending(attempt);
     try {
-      const result = await reconcileFulfillmentPolicy(city, relation, session, attempt, controller.signal);
+      const lifetime = dshCommandLifetime("store-policy", session, controller.signal);
+      const result = await reconcileFulfillmentPolicy(city, relation, session, attempt, lifetime);
       if (!isCurrent(controller)) return;
+      lifetime.requireCurrent();
       if (result.status === "confirmed") {
         fulfillmentPolicyRecovery(city, relation, actorId).clear(window.sessionStorage, attempt);
         setPending(null);

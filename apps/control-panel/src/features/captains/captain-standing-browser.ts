@@ -1,7 +1,7 @@
 import { type CaptainStandingStatus,
   createBrowserCaptainReview, dshDevelopmentBrowserOrigin, isCaptainStandingActorId, type OperatorCaptainStanding, type OperatorCaptainStandingChange, operatorCaptainStandingChangeFrom } from "@bthwani/dsh";
 import { type BrowserIdentitySession, identityDevelopmentBrowserOrigin, isIdentityActorId } from "@bthwani/identity";
-import { dshCommandRefusal } from "../command-recovery/dsh-command-refusal.ts";
+import type { dshCommandLifetime } from "../command-recovery/dsh-command-settlement.ts";
 import { createPendingCommandRecovery } from "../command-recovery/pending-command.ts";
 
 export function captainStandingRecovery(operatorId: string, actorId: string) {
@@ -26,12 +26,15 @@ type CaptainReviewOutcome =
   | { status: "confirmed"; standing: OperatorCaptainStanding }
   | { status: "denied"; httpStatus: 401 | 403 }
   | { status: "conflict" | "rejected" | "unknown" };
-export async function submitCaptainStanding(actorId: string, session: BrowserIdentitySession, change: OperatorCaptainStandingChange, signal: AbortSignal): Promise<CaptainReviewOutcome> {
+export async function submitCaptainStanding(actorId: string, session: BrowserIdentitySession, change: OperatorCaptainStandingChange, lifetime: ReturnType<typeof dshCommandLifetime>): Promise<CaptainReviewOutcome> {
   try {
-    const receipt = await createBrowserCaptainReview(identityDevelopmentBrowserOrigin, dshDevelopmentBrowserOrigin, session).change(signal, actorId, change);
-    return signal.aborted ? { status: "unknown" } : { status: "confirmed", standing: receipt.value };
+    if (lifetime.scope !== "captain-standing" || lifetime.session !== session) return { status: "unknown" };
+    lifetime.requireCurrent();
+    const receipt = await createBrowserCaptainReview(identityDevelopmentBrowserOrigin, dshDevelopmentBrowserOrigin, session).change(lifetime.signal, actorId, change);
+    lifetime.admit(receipt.expiresAt);
+    return { status: "confirmed", standing: receipt.value };
   }
   catch (error) {
-    return dshCommandRefusal("captain-standing", error, signal);
+    return lifetime.refusal(error);
   }
 }

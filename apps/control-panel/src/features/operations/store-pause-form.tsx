@@ -1,12 +1,11 @@
 "use client";
 
 import { createBrowserStoreAvailability, deriveStorePauseChange, dshDevelopmentBrowserOrigin, type StoreOperationalAvailability, type StoreOperationalChange, storePauseActive, validStoreOperationalChange } from "@bthwani/dsh";
-import { createHttpDeadline } from "@bthwani/http-json";
 import type { BrowserIdentitySession } from "@bthwani/identity";
 import { identityDevelopmentBrowserOrigin } from "@bthwani/identity";
 import { Alert, Button, Form, Input, Space } from "antd";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
-import { dshCommandRefusal } from "../command-recovery/dsh-command-refusal";
+import { dshCommandLifetime } from "../command-recovery/dsh-command-settlement";
 import { storePauseRecovery } from "./store-pause-recovery";
 
 type Props = Readonly<{ snapshot: StoreOperationalAvailability; session: BrowserIdentitySession }>;
@@ -67,17 +66,18 @@ export default function StorePauseForm({ snapshot, session }: Props) {
       return;
     }
     const controller = new AbortController();
-    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]);
-    const deadline = createHttpDeadline(10000);
+    const lifetime = dshCommandLifetime("store-policy", session, controller.signal);
+    const signal = lifetime.signal;
     request.current = controller;
-    const current = () => request.current === controller && !signal.aborted && deadline.remaining() > 0;
+    const current = () => request.current === controller && lifetime.current();
     setPending(command);
     setBusy(true);
     setNotice("");
     try {
       if (!current()) throw new Error("OPERATION_RESULT_UNKNOWN");
       const owner = createBrowserStoreAvailability(identityDevelopmentBrowserOrigin, dshDevelopmentBrowserOrigin, session);
-      await owner.save(snapshot.storeId, command, signal);
+      const receipt = await owner.save(snapshot.storeId, command, signal);
+      lifetime.admit(receipt.expiresAt);
       if (!current()) throw new Error("OPERATION_RESULT_UNKNOWN");
       // The owner SDK admitted the exact command receipt; the subsequent
       // reload obtains the independent current Store projection.
@@ -87,7 +87,7 @@ export default function StorePauseForm({ snapshot, session }: Props) {
       window.location.reload();
     } catch (error) {
       if (request.current !== controller || controller.signal.aborted) return;
-      const refusal = current() ? dshCommandRefusal("store-policy", error, signal).status : "unknown";
+      const refusal = request.current === controller ? lifetime.refusal(error).status : "unknown";
       if (!recovering && refusal !== "unknown") {
         try { recovery.clear(window.sessionStorage, command); setPending(null); }
         catch { setNotice("تعذر تسوية الأمر المحفوظ. احتفظ بالأمر الأصلي."); return; }

@@ -2,8 +2,9 @@ import { type CityStoreOperationalPolicy, type CityStoreOperationalPolicyChange,
 import { captureJsonRecord } from "@bthwani/http-json";
 import type { BrowserIdentitySession } from "@bthwani/identity";
 import { identityDevelopmentBrowserOrigin, isIdentityActorId } from "@bthwani/identity";
+import { dshCommandLifetime } from "../command-recovery/dsh-command-settlement.ts";
 import { createPendingCommandRecovery } from "../command-recovery/pending-command.ts";
-import { policyLifetime, reconcilePolicyReceipt } from "./policy-reconciliation.ts";
+import { reconcilePolicyReceipt } from "./policy-reconciliation.ts";
 
 type CommandResult =
   | { status: "confirmed"; current: CityStoreOperationalPolicy; replay: boolean; superseded: boolean }
@@ -31,10 +32,10 @@ export function cityPolicyRecovery(actorId: string) {
 }
 
 export async function reconcileCityPolicy(
-  city: string, session: BrowserIdentitySession, change: CityStoreOperationalPolicyChange, signal?: AbortSignal,
+  city: string, session: BrowserIdentitySession, change: CityStoreOperationalPolicyChange, lifetime: ReturnType<typeof dshCommandLifetime>,
 ): Promise<CommandResult> {
+  if (lifetime.scope !== "store-policy" || lifetime.session !== session) return { status: "unknown" };
   if (!validScope(city, session.actorId)) return { status: "rejected" };
-  const lifetime = policyLifetime(signal);
   let submitted: Readonly<CityStoreOperationalPolicyChange>;
   try { submitted = prepareCityStoreOperationalPolicyChange(change); }
   catch { return { status: "rejected" }; }
@@ -55,7 +56,7 @@ export async function readCityPolicyHistory(
   if (!validScope(city, session.actorId) || (beforeVersion !== undefined && !isDshSafeVersionCursor(beforeVersion))) {
     throw new Error("INVALID_HISTORY_SCOPE");
   }
-  const lifetime = policyLifetime(signal);
+  const lifetime = dshCommandLifetime("store-policy", session, signal);
   lifetime.requireCurrent();
   const { value, expiresAt } = await createBrowserOperatorPolicies(identityDevelopmentBrowserOrigin, dshDevelopmentBrowserOrigin, session).operationalHistory(city, lifetime.signal, 10, beforeVersion);
   lifetime.admit(expiresAt);

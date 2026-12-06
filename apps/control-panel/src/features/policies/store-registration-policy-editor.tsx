@@ -5,6 +5,7 @@ import { isPublicId, isStoreRelation, type OperatorStoreRegistrationChange, type
 import type { BrowserIdentitySession } from "@bthwani/identity";
 import { Alert, Button, Card, Checkbox, Form, Input, Radio, Select, Space, Typography } from "antd";
 import { useLayoutEffect, useRef, useState } from "react";
+import { dshCommandLifetime } from "../command-recovery/dsh-command-settlement";
 import type { PolicyCityDirectory } from "./policy-city-directory";
 import { type RegistrationOverview, readRegistrationHistory, readRegistrationOverview, readStoreRegistrationPolicy, reconcileRegistrationPolicy, registrationPolicyRecovery } from "./store-registration-command";
 
@@ -205,8 +206,10 @@ export default function StoreRegistrationPolicyEditor({ session, directory = { c
       setOverview(null);
       setHistory(null);
       setHistoryError("");
-      const result = await reconcileRegistrationPolicy(recovery.cityId, recovery.relation, session, recovery.change, controller.signal);
+      const lifetime = dshCommandLifetime("store-policy", session, controller.signal);
+      const result = await reconcileRegistrationPolicy(recovery.cityId, recovery.relation, session, recovery.change, lifetime);
       if (!current(controller)) return;
+      lifetime.requireCurrent();
       if (result.status === "confirmed" || (!recovering && result.status !== "unknown")) {
         try {
           registrationPolicyRecovery(actorId).clear(window.sessionStorage, recovery);

@@ -1,11 +1,11 @@
 "use client";
 
 import { type OperatorCaptainStanding as CaptainStanding, captainStandingChangeVersionValid, createBrowserCaptainReview, dshDevelopmentBrowserOrigin, type OperatorCaptainStandingChange } from "@bthwani/dsh";
-import { createHttpDeadline } from "@bthwani/http-json";
 import type { BrowserIdentitySession } from "@bthwani/identity";
 import { identityDevelopmentBrowserOrigin } from "@bthwani/identity";
 import { Alert, Button, Card, Input, Popconfirm, Select, Space, Spin, Typography } from "antd";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { dshCommandLifetime } from "../command-recovery/dsh-command-settlement";
 import { captainStandingRecovery, captainStatusLabels, submitCaptainStanding } from "./captain-standing-browser";
 
 type ReviewTarget = "APPROVED" | "SUSPENDED" | "REVOKED";
@@ -119,14 +119,13 @@ export default function CaptainStandingDetail({ actorId, session }: Readonly<{ a
     const controller = new AbortController();
     writeRequest.current = controller;
     const operationId = command.operationId;
-    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]);
-    const deadline = createHttpDeadline(10000);
+    const lifetime = dshCommandLifetime("captain-standing", session, controller.signal);
     let confirmed = false;
     try {
-      if (signal.aborted || deadline.remaining() <= 0) throw Error("OPERATION_RESULT_UNKNOWN");
-      const result = await submitCaptainStanding(actorId, session, command, signal);
+      lifetime.requireCurrent();
+      const result = await submitCaptainStanding(actorId, session, command, lifetime);
       if (!mounted.current || writeRequest.current !== controller || controller.signal.aborted) return;
-      if (signal.aborted || deadline.remaining() <= 0) throw Error("OPERATION_RESULT_UNKNOWN");
+      lifetime.requireCurrent();
       if (result.status === "confirmed" || (!replay && result.status !== "unknown")) {
         recovery.clear(window.sessionStorage, command);
         setPending(null);

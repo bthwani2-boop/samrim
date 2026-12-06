@@ -6,8 +6,9 @@ import type { BrowserIdentitySession } from "@bthwani/identity";
 import { identityDevelopmentBrowserOrigin } from "@bthwani/identity";
 import { Alert, Button, Input, InputNumber, Space, Typography } from "antd";
 import { useLayoutEffect, useRef, useState } from "react";
+import { dshCommandLifetime } from "../command-recovery/dsh-command-settlement.ts";
 import { deliveryPolicyRecovery } from "./delivery-policy-command.ts";
-import { policyLifetime, reconcilePolicyReceipt } from "./policy-reconciliation.ts";
+import { reconcilePolicyReceipt } from "./policy-reconciliation.ts";
 
 type Band = { draftId: string; upToMeters: number | null; ratePerKmMinor: number | null };
 
@@ -62,7 +63,7 @@ export default function DeliveryPolicyPreview({ policy, session, disabled, onDen
     if (!valid || blocked || active.current) return;
     const controller = new AbortController();
     active.current = controller;
-    const lifetime = policyLifetime(controller.signal);
+    const lifetime = dshCommandLifetime("store-policy", session, controller.signal);
     const signal = lifetime.signal;
     setBusy(true); setResult(null); setError("");
     try {
@@ -73,7 +74,7 @@ export default function DeliveryPolicyPreview({ policy, session, disabled, onDen
       setResult(value);
     } catch (error) {
       if (controller.signal.aborted || active.current !== controller) return;
-      const refusal = lifetime.refusal(error);
+      const refusal = lifetime.refusal(error).status;
       if (refusal === "denied") { onDenied(); return; }
       if (refusal === "conflict") { setStale(true); setError("تغير إصدار السياسة. أعد قراءة السياسة الحالية."); return; }
       setError("تعذرت معاينة التعرفة من DSH.");
@@ -94,7 +95,7 @@ export default function DeliveryPolicyPreview({ policy, session, disabled, onDen
     }
     const controller = new AbortController();
     active.current = controller;
-    const lifetime = policyLifetime(controller.signal);
+    const lifetime = dshCommandLifetime("store-policy", session, controller.signal);
     const signal = lifetime.signal;
     setPending(candidate); onLockChange(true); setBusy(true); setError("");
     try {
