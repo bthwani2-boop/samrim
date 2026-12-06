@@ -17,7 +17,7 @@ function harness(t, initial = "hidden") {
   browserLocation(t);
   const window = new EventTarget(), document = new EventTarget();
   document.visibilityState = initial;
-  let focused = false, dispose, current = principal(), calls = 0, accessCalls = 0, blocked = null, offline = false, onAccess = null;
+  let focused = false, dispose, current = principal(), calls = 0, accessCalls = 0, blocked = null, offline = false, onAccess = null, denial = false;
   document.hasFocus = () => focused;
   const states = [];
   t.mock.method(globalThis, "fetch", async (raw, init) => {
@@ -34,6 +34,7 @@ function harness(t, initial = "hidden") {
     }
     assert.equal(url, operatorOwnerOrigins.identity + "/v1/browser/operators/me/access");
     accessCalls++;
+    if (denial) return json({error:"UNAUTHORIZED"},401);
     if (onAccess) { const effect = onAccess; onAccess = null; effect(); }
     if (!current || init.headers["X-Session-Context"] !== "operator:"+current.bound.actorId+":"+current.bound.familyId)
       return json({error:"SESSION_CONTEXT_CHANGED"},409);
@@ -47,7 +48,7 @@ function harness(t, initial = "hidden") {
   return {window,document,states,get calls(){return calls},get accessCalls(){return accessCalls},
     get status(){return states.at(-1)?.status},
     start(){dispose=observeOperatorWorkspace(value=>states.push(value))},
-    stop(){dispose?.()}, set(value){current=value}, offline(value){offline=value},
+    stop(){dispose?.()}, set(value){current=value}, offline(value){offline=value}, deny(value){denial=value},
     hold(){blocked=Promise.withResolvers();return blocked}, onAccess(fn){onAccess=fn},
     focus(){focused=true;window.dispatchEvent(new Event("focus"))},
     blur(){focused=false;window.dispatchEvent(new Event("blur"))},
@@ -60,6 +61,12 @@ async function settled() {
   await navigator.locks.request("bthwani.operator.session",()=>{});
   await new Promise(resolve=>setImmediate(resolve));
 }
+test("visible workspace expiry reobserves immediately without waiting for polling",async t=>{
+  t.mock.timers.enable({apis:["Date","setTimeout","setInterval"],now:Date.now()});
+  const h=harness(t,"visible");h.set(principal(session("operator-a",new Date(Date.now()+15000).toISOString())));h.start();await verified(h);
+  h.set(principal(session()));t.mock.timers.tick(15001);
+  await until(()=>h.calls===2&&h.status==="verified");assert.equal(h.accessCalls,2);
+});
 test("hidden entry verifies once and ordinary tab hiding preserves evidence", async t=>{
   const h=harness(t); h.start(); await verified(h); assert.equal(h.calls,1);assert.equal(h.accessCalls,1);
   h.visibility("visible");await until(()=>h.calls===2&&h.status==="verified");const before=h.states.slice();
@@ -119,4 +126,10 @@ test("the shared workspace comparison rejects changed authority independently of
   for (const changed of [{...a, session: {...a.session, actorId: "operator-b"}}, {...a, session: {...a.session, familyId: replacementFamilyId}}, {...a, grants: ["finance"]}, {...a, grants: ["operations", "catalog"]}, {...a, originalOperator: true}]) {
     assert.equal(sameOperatorWorkspaceAccess(a, changed), false);
   }
+});
+
+test("definitive access refusal retires the admitted document and cannot revive it",async t=>{
+  const h=harness(t);h.start();await verified(h);h.deny(true);h.focus();await until(()=>h.calls===2&&h.status!=="checking");
+  assert.equal(h.status,"invalidated");assert.equal(h.states.at(-1).access,null);
+  h.deny(false);h.blur();h.focus();await settled();assert.equal(h.calls,2);assert.equal(h.status,"invalidated");
 });

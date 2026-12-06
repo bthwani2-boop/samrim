@@ -311,3 +311,30 @@ test("Operator authority review and session settlement remain bound to the admit
     await page.close();
   });
 });
+
+test("Operator definitive session refusal removes the workspace until a fresh document", {timeout:120000},async()=>{
+  await withOperatorBrowser(async ui=>{
+    const actor=principal();
+    ui.setSession(actor,["operations"]);
+    let denied=false, refused=0;
+    ui.onIdentity(async(req,send)=>{
+      if(req.path!=="/v1/browser/operators/me/access"||!denied)return false;
+      assert.equal(req.headers["x-session-context"],"operator:"+actor.actorId+":"+actor.familyId);
+      refused++;await send({error:"UNAUTHORIZED"},401);return true;
+    });
+    const page=await ui.page();
+    await navigate(page,"/workspace");await page.locator("#operator-home-title").waitFor();
+    denied=true;
+    await page.evaluate(()=>{window.dispatchEvent(new Event("blur"));window.dispatchEvent(new Event("focus"));});
+    await eventually(()=>refused===1,"Identity denial was not observed");
+    await eventually(async()=>await page.locator("#operator-home-title").count()===0&&await page.locator("aside").count()===0,"denied workspace still mounted");
+    denied=false;
+    const before=ui.events.length;
+    await page.evaluate(()=>{window.dispatchEvent(new Event("blur"));window.dispatchEvent(new Event("focus"));});
+    await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+    assert.equal(ui.events.length,before,"terminal document restarted owner access");
+    assert.equal(await page.locator("#operator-home-title").count(),0);
+    await navigate(page,"/workspace");await page.locator("#operator-home-title").waitFor();
+    await page.close();
+  });
+});

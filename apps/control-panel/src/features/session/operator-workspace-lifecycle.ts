@@ -1,4 +1,4 @@
-import { type BrowserOperatorWorkspaceAccess, createIdentityExpiryClock, isIdentitySessionContextChanged, identitySessionExpiryMilliseconds } from "@bthwani/identity";
+import { type BrowserOperatorWorkspaceAccess, createIdentityExpiryClock, identitySessionExpiryMilliseconds, isIdentitySessionContextLost } from "@bthwani/identity";
 import { readOperatorBrowserAccess, subscribeOperatorSessionChanged } from "./operator-browser-session.ts";
 
 export type OperatorWorkspaceState =
@@ -12,84 +12,125 @@ export function sameOperatorWorkspaceAccess(a: BrowserOperatorWorkspaceAccess, b
     a.grants.every(grant => b.grants.includes(grant));
 }
 
-/** Presentation, not authorization. A document never installs a different
- * family on an already admitted workspace. Owner reads are bounded, and
- * activation/expiry/notification withdraw evidence independently. */
+/** One document-local presentation lifecycle, not an authorization engine.
+ * Never replace an admitted family or grant set. Definitive loss is terminal;
+ * an unavailable owner conceals the previous projection until fresh proof. */
 export function observeOperatorWorkspace(present: (state: OperatorWorkspaceState) => void): () => void {
   const now = createIdentityExpiryClock();
-  let disposed = false, terminal = false, suspended = false;
-  let generation = 0, activation = false;
+  let phase: "active" | "suspended" | "terminal" | "disposed" = "active";
+  let generation = 0;
+  let activation = false;
   let verified: BrowserOperatorWorkspaceAccess | null = null;
   let deadline = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let pending: AbortController | null = null;
-  const running = () => !disposed && !terminal;
-  function withdraw(status: "checking" | "unavailable" | "guest" | "invalidated") {
-    if (!running()) return;
-    if (status === "checking" || status === "unavailable") present({ status, access: verified });
-    else present({ status, access: null });
+  const running = () => phase === "active";
+  const foreground = () => document.visibilityState === "visible" || document.hasFocus();
+
+  function withdraw(status: "checking" | "unavailable") {
+    if (phase === "active" || phase === "suspended") present({ status, access: verified });
   }
-  function enforce() {
-    if (deadline && deadline <= now()) {
-      deadline = 0;
-      withdraw("checking");
-    }
+  function retire() {
+    if (!running()) return;
+    phase = "terminal";
+    generation++;
+    deadline = 0;
+    verified = null;
+    clearTimeout(timer);
+    clearInterval(interval);
+    pending?.abort();
+    present({ status: "invalidated", access: null });
+  }
+  function expire(): boolean {
+    if (!deadline || deadline > now()) return false;
+    deadline = 0;
+    withdraw("checking");
+    return true;
   }
   function schedule() {
     clearTimeout(timer);
-    if (!running() || suspended || !deadline) return;
-    timer = setTimeout(() => { enforce(); schedule(); }, Math.min(Math.max(0, deadline - now()), 2147483647));
+    if (!running() || !deadline) return;
+    timer = setTimeout(() => {
+      if (!running()) return;
+      // Conceal immediately at the deadline. A foreground document may renew
+      // through the same bounded observer; a background document waits for
+      // activation. Never create a second read while one is in flight.
+      if (expire() && foreground()) void check();
+      schedule();
+    }, Math.min(Math.max(0, deadline - now()), 2147483647));
   }
   async function check() {
-    if (!running() || suspended || pending) return;
-    enforce();
+    if (!running() || pending) return;
+    expire();
     const started = generation;
     const controller = new AbortController();
     pending = controller;
-    const current = () => running() && !suspended && started === generation && !controller.signal.aborted;
+    const current = () => running() && started === generation && !controller.signal.aborted;
     try {
       const next = await readOperatorBrowserAccess(AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]), verified?.session);
       if (!current()) return;
       if (verified && (!next || !sameOperatorWorkspaceAccess(verified, next))) {
-        withdraw("invalidated"); terminal = true; clearTimeout(timer); return;
+        retire(); return;
       }
-      if (!next) { deadline = 0; clearTimeout(timer); withdraw("guest"); return; }
+      if (!next) {
+        deadline = 0;
+        clearTimeout(timer);
+        present({ status: "guest", access: null });
+        return;
+      }
       const expiry = identitySessionExpiryMilliseconds(next.session.sessionExpiresAt);
       if (expiry === null || expiry <= now()) throw new Error("Expired Operator access");
       if (!verified || verified.session.sessionExpiresAt !== next.session.sessionExpiresAt) verified = next;
-      deadline = expiry; schedule();
+      deadline = expiry;
+      schedule();
       present({ status: "verified", access: verified });
     } catch (error) {
       if (current()) {
-        if (isIdentitySessionContextChanged(error)) {
-          withdraw("invalidated"); terminal = true; clearTimeout(timer);
-        } else { activation = false; withdraw("unavailable"); }
+        if (isIdentitySessionContextLost(error)) retire();
+        else { activation = false; withdraw("unavailable"); }
       }
     } finally {
       if (pending === controller) pending = null;
-      if (running() && !suspended && generation !== started) void check();
+      if (running() && generation !== started) void check();
     }
   }
   function invalidate() {
     if (!running()) return;
-    generation++; pending?.abort(); withdraw("checking"); void check();
+    generation++;
+    pending?.abort();
+    withdraw("checking");
+    void check();
   }
   function activate() {
-    if (!running() || suspended || activation) return;
-    activation = true; invalidate();
+    if (!running() || activation) return;
+    activation = true;
+    invalidate();
   }
-  function depart() { activation = false; enforce(); }
+  function depart() { activation = false; expire(); }
   function visibility() { if (document.visibilityState === "visible") activate(); else depart(); }
   function suspend() {
-    if (!running() || suspended) return;
-    suspended = true; activation = false; generation++; pending?.abort(); clearTimeout(timer); withdraw("checking");
+    if (!running()) return;
+    phase = "suspended";
+    activation = false;
+    generation++;
+    pending?.abort();
+    clearTimeout(timer);
+    withdraw("checking");
   }
-  function resume() { if (suspended) { suspended = false; activate(); } }
-  function pageShown(event: PageTransitionEvent) { if (suspended) resume(); else if (event.persisted) activate(); }
+  function resume() {
+    if (phase === "suspended") {
+      phase = "active";
+      activate();
+    }
+  }
+  function pageShown(event: PageTransitionEvent) {
+    if (phase === "suspended") resume();
+    else if (event.persisted) activate();
+  }
   const interval = setInterval(() => {
-    if (!running() || suspended) return;
-    enforce();
-    if (document.visibilityState === "visible" || document.hasFocus()) void check();
+    if (!running()) return;
+    expire();
+    if (foreground()) void check();
   }, 30000);
   const unsubscribe = subscribeOperatorSessionChanged(() => { activation = false; invalidate(); });
   window.addEventListener("focus", activate);
@@ -99,9 +140,14 @@ export function observeOperatorWorkspace(present: (state: OperatorWorkspaceState
   document.addEventListener("visibilitychange", visibility);
   document.addEventListener("freeze", suspend);
   document.addEventListener("resume", resume);
-  withdraw("checking"); void check();
+  withdraw("checking");
+  void check();
   return () => {
-    disposed = true; pending?.abort(); clearTimeout(timer); clearInterval(interval); unsubscribe();
+    phase = "disposed";
+    pending?.abort();
+    clearTimeout(timer);
+    clearInterval(interval);
+    unsubscribe();
     window.removeEventListener("focus", activate);
     window.removeEventListener("blur", depart);
     window.removeEventListener("pageshow", pageShown);
