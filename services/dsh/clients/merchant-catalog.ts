@@ -16,6 +16,7 @@ export type MerchantCatalogOffer = Readonly<{
   priceYer: string;
   stockUnits: number;
   draftVersion: number;
+  draftEditable: boolean;
   productActive: boolean;
   variantSellable: boolean;
   requiredAttributesValid: boolean;
@@ -44,7 +45,7 @@ function projectionText(value: unknown, maximum: number): value is string {
 function parseOffer(value: unknown, storeId: string): MerchantCatalogOffer | undefined {
   const v = captureJsonRecord(value);
   if (!v || !isPublicId(storeId) || !exactJsonKeys(v, [
-    "id", "storeId", "productId", "name", "variantId", "priceYer", "stockUnits", "draftVersion",
+    "id", "storeId", "productId", "name", "variantId", "priceYer", "stockUnits", "draftVersion", "draftEditable",
     "productActive", "variantSellable", "requiredAttributesValid", "published", "available",
     ...(v.productScope === undefined ? [] : ["productScope"]),
   ])) return;
@@ -55,7 +56,7 @@ function parseOffer(value: unknown, storeId: string): MerchantCatalogOffer | und
     typeof v.priceYer !== "string" || !money.test(v.priceYer) || BigInt(v.priceYer) > 9223372036854775807n ||
     typeof v.stockUnits !== "number" || !Number.isInteger(v.stockUnits) || v.stockUnits < 0 || v.stockUnits > 2147483647 ||
     typeof v.draftVersion !== "number" || !Number.isSafeInteger(v.draftVersion) || v.draftVersion < 1 ||
-    !["productActive", "variantSellable", "requiredAttributesValid", "published", "available"]
+    !["draftEditable", "productActive", "variantSellable", "requiredAttributesValid", "published", "available"]
       .every(k => typeof v[k] === "boolean")) return;
   return { ...v } as MerchantCatalogOffer;
 }
@@ -266,7 +267,7 @@ export function parseMerchantCatalogDraftResult(
   const command = captureDraft(input);
   if (!command || offer.productScope === "SHARED" || offer.name !== normalizeMerchantCatalogDraftName(command.name) ||
     offer.priceYer !== command.priceYer || offer.stockUnits !== command.stockUnits ||
-    offer.draftVersion !== 1 || offer.published || offer.available || offer.productActive ||
+    offer.draftVersion !== 1 || !offer.draftEditable || offer.published || offer.available || offer.productActive ||
     offer.variantSellable || offer.requiredAttributesValid) {
     throw new DshPublicError(502, "OPERATION_RESULT_UNKNOWN");
   }
@@ -317,6 +318,7 @@ export function parseMerchantCatalogDraftEditResult(
   const command = captureDraftEdit(input);
   if (!command || offer.productScope === "SHARED" || offer.id !== offerId ||
     offer.draftVersion !== command.expectedVersion + 1 ||
+    offer.draftEditable !== (offer.draftVersion < Number.MAX_SAFE_INTEGER) ||
     offer.name !== normalizeMerchantCatalogDraftName(command.name) ||
     offer.priceYer !== command.priceYer || offer.stockUnits !== command.stockUnits ||
     offer.published || offer.available || offer.productActive ||
@@ -493,7 +495,7 @@ export function parseMerchantSharedOfferResult(payload: unknown, storeId: string
   if (!command || !value || !exactJsonKeys(value, ["offer", "replay"]) || typeof value.replay !== "boolean" ||
     !offer || offer.productScope !== "SHARED" || !isPublicId(offer.productId) || offer.variantId !== command.variantId ||
     offer.name !== command.name || offer.priceYer !== command.priceYer || offer.stockUnits !== command.stockUnits ||
-    offer.draftVersion !== 1 || offer.published || offer.available ||
+    offer.draftVersion !== 1 || offer.draftEditable || offer.published || offer.available ||
     !offer.productActive || !offer.variantSellable || !offer.requiredAttributesValid) {
     throw new DshPublicError(502, "OPERATION_RESULT_UNKNOWN");
   }

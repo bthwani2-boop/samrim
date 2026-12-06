@@ -121,6 +121,7 @@ func (s *Catalog) editCatalogDraftTx(ctx context.Context, tx *sql.Tx, actor, sto
 		snapshot.RequiredAttributesValid = false
 		snapshot.Published = false
 		snapshot.Available = false
+		snapshot.DraftEditable = catalogDraftEditable(snapshot, true)
 		return MerchantCatalogDraftEditResult{Offer: snapshot, Replay: true}, nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
@@ -150,8 +151,7 @@ func (s *Catalog) editCatalogDraftTx(ctx context.Context, tx *sql.Tx, actor, sto
 	if !validCatalogDraftNumbers(offer.DraftVersion, offer.StockUnits) {
 		return MerchantCatalogDraftEditResult{}, storeaccess.ErrStoreOwnerUnavailable
 	}
-	if !draftExists || offer.ProductActive || offer.VariantSellable || offer.RequiredAttributesValid ||
-		offer.Published || offer.Available {
+	if !catalogDraftStateAllowsEdit(offer, draftExists) {
 		return MerchantCatalogDraftEditResult{}, identityaccess.ErrForbidden
 	}
 	if keepName && offer.Name != change.Name {
@@ -191,6 +191,7 @@ func (s *Catalog) editCatalogDraftTx(ctx context.Context, tx *sql.Tx, actor, sto
 	offer.PriceYER = change.PriceYER
 	offer.StockUnits = change.StockUnits
 	offer.DraftVersion = change.ExpectedVersion + 1
+	offer.DraftEditable = catalogDraftEditable(offer, draftExists)
 	return MerchantCatalogDraftEditResult{Offer: offer, Replay: false}, nil
 }
 func fmtPriceYER(value int64) string { return strconv.FormatInt(value, 10) }

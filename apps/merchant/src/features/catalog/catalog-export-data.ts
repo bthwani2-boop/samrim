@@ -1,5 +1,5 @@
 import { validMerchantCatalogDraftEdit } from "@bthwani/dsh";
-import { catalogImportNameKey, isEditableCatalogDraft, trimCatalogLookupName } from "./catalog-import-data.ts";
+import { catalogImportNameKey, trimCatalogLookupName } from "./catalog-import-data.ts";
 import { type CatalogReader, type CatalogSelectors, collectMerchantCatalogOffers } from "./catalog-pages.ts";
 
 // Treat spreadsheet formula prefixes as text; quoting alone does not prevent
@@ -29,7 +29,7 @@ export async function collectCatalogExport(
       const key = catalogImportNameKey(offer.name);
       names.set(key, (names.get(key) ?? 0) + 1);
     }
-    const drafts = offers.filter(offer => isEditableCatalogDraft(offer) &&
+    const drafts = offers.filter(offer => offer.draftEditable &&
       names.get(catalogImportNameKey(offer.name)) === 1 && offer.name === trimCatalogLookupName(offer.name) &&
       !formulaLike(offer.name) &&
       validMerchantCatalogDraftEdit({ operationId: "draft-export-0001", name: offer.name,

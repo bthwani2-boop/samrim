@@ -4,7 +4,7 @@ import { collectCatalogExport } from "./catalog-export-data.ts";
 
 const offer = (id, name = "قهوة يمنية") => ({
   id, storeId: "store-a", productId: "product-"+id, name, variantId: "variant-"+id,
-  priceYer: "9223372036854775807", stockUnits: 2, draftVersion: 3,
+  priceYer: "9223372036854775807", stockUnits: 2, draftVersion: 3, draftEditable: true,
   productActive: false, variantSellable: false, requiredAttributesValid: false,
   published: false, available: false,
 });
@@ -34,8 +34,8 @@ test("export reads fresh owner pages and preserves exact YER and draft status", 
 
 test("filtered export sends the same owner selectors on every page, never just loaded rows", async () => {
   const calls = [];
-  const items = Array.from({ length: 50 }, (_, i) => ({ ...offer("of-a" + String(i).padStart(2, "0")), published: true, stockUnits: 0 }));
-  const last = { ...offer("of-b"), published: true, stockUnits: 0 };
+  const items = Array.from({ length: 50 }, (_, i) => ({ ...offer("of-a" + String(i).padStart(2, "0")), published: true, stockUnits: 0, draftEditable: false }));
+  const last = { ...offer("of-b"), published: true, stockUnits: 0, draftEditable: false };
   const result = await collectCatalogExport("merchant-a", "store-a", new AbortController().signal,
     async (_store, _actor, _signal, options) => {
       calls.push(options);
@@ -94,11 +94,11 @@ test("draft-edit CSV round trips exact values and excludes ambiguous or unsafe o
   const { previewCatalogCsv, reviewCatalogImportRows, buildImportManifest } = await import("./catalog-import-data.ts");
   const items = [
     { ...offer("of-a", 'coffee, "Yemen"'), stockUnits: 0 },
-    offer("of-b", "Café"), { ...offer("of-c", "Cafe\u0301"), published: true },
+    offer("of-b", "Café"), { ...offer("of-c", "Cafe\u0301"), published: true, draftEditable: false },
     offer("of-d", " =1+2"), offer("of-e", "＋1"), offer("of-f", "قهوة\uFFFD\uFEFF"),
-    { ...offer("of-g", "active"), productActive: true },
+    { ...offer("of-g", "active"), productActive: true, draftEditable: false },
     { ...offer("of-h", "invalid amount"), priceYer: "0" },
-    { ...offer("of-i", "stale"), draftVersion: Number.MAX_SAFE_INTEGER },
+    { ...offer("of-i", "stale"), draftVersion: Number.MAX_SAFE_INTEGER, draftEditable: false },
     offer("of-j", " leading "), offer("of-k", "tea"),
   ];
   const calls = [];
@@ -118,6 +118,15 @@ test("draft-edit CSV round trips exact values and excludes ambiguous or unsafe o
   assert.deepEqual(manifest.rows.map(r=>[r.offerId,r.expectedVersion]),[["of-a",3],["of-f",3],["of-k",3]]);
   await assert.rejects(collectCatalogExport("merchant-a","store-a",signal,async()=>page(items.slice(1,10).filter(item=>item.id!=="of-f")),{},"draft-edit"),/CATALOG_IMPORT_TEMPLATE_EMPTY/);
   await assert.rejects(collectCatalogExport("merchant-a","store-a",signal,async()=>{throw Error("403");},{},"draft-edit"),/403/);
+});
+
+test("edit export excludes inactive offers that the owner has not admitted for editing", async () => {
+  const result = await collectCatalogExport("merchant-a", "store-a", new AbortController().signal,
+    async () => page([{ ...offer("of-a", "legacy"), draftEditable: false }, offer("of-b", "original")]), {}, "draft-edit");
+  assert.equal(result.count, 1);
+  assert.equal(result.excluded, 1);
+  assert.doesNotMatch(result.csv, /legacy/);
+  assert.match(result.csv, /original/);
 });
 
 test("export refuses a vanished advertised page but still accepts a true empty catalog and the exact maximum", async () => {
@@ -176,7 +185,7 @@ test("read deadline is retired after success, before the user may share the file
 });
 
 test("private report preserves shared versus store-scoped identity without changing draft-edit CSV", async () => {
-  const shared = { ...offer("of-a", "Shared"), productScope: "SHARED" };
+  const shared = { ...offer("of-a", "Shared"), productScope: "SHARED", draftEditable: false };
   const local = offer("of-b", "Local");
   const explicitLocal = { ...offer("of-c", "Explicit local"), productScope: "STORE_SCOPED" };
   const result = await run(async () => page([shared, local, explicitLocal]));

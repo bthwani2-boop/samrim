@@ -216,6 +216,7 @@ func (s *Catalog) createCatalogDraftTx(ctx context.Context, tx *sql.Tx, actorID,
 		offer.DraftVersion = 1
 		offer.ProductActive, offer.VariantSellable, offer.RequiredAttributesValid = false, false, false
 		offer.Published, offer.Available = false, false
+		offer.DraftEditable = catalogDraftEditable(offer, true)
 		return MerchantCatalogDraftResult{Offer: offer, Replay: true}, nil
 	}
 	id, err := catalogCreationSuffix()
@@ -240,12 +241,14 @@ func (s *Catalog) createCatalogDraftTx(ctx context.Context, tx *sql.Tx, actorID,
 	if err = s.recordCatalogCreation(ctx, tx, actorID, storeID, input.OperationID, fingerprint, offerID); err != nil {
 		return MerchantCatalogDraftResult{}, err
 	}
-	return MerchantCatalogDraftResult{Offer: MerchantCatalogOffer{
+	offer := MerchantCatalogOffer{
 		ID: offerID, StoreID: storeID, ProductID: productID, Name: input.Name,
 		VariantID: variantID, PriceYER: input.PriceYER, StockUnits: input.StockUnits, DraftVersion: 1,
 		ProductActive: false, VariantSellable: false, RequiredAttributesValid: false,
 		Published: false, Available: false,
-	}, Replay: false}, nil
+	}
+	offer.DraftEditable = catalogDraftEditable(offer, true)
+	return MerchantCatalogDraftResult{Offer: offer, Replay: false}, nil
 }
 
 type catalogCreationCommand func(context.Context, storeaccess.MerchantActorResolver, string) (MerchantCatalogDraftResult, error)

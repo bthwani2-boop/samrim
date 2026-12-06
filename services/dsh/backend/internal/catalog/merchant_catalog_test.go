@@ -231,6 +231,34 @@ func TestMerchantCatalogWriteConfirmsOriginalActor(t *testing.T) {
 	}
 }
 
+func TestCatalogDraftEditProjectionUsesDurableOwnerState(t *testing.T) {
+	base := MerchantCatalogOffer{DraftVersion: 1}
+	cases := []struct {
+		name    string
+		offer   MerchantCatalogOffer
+		created bool
+		want    bool
+	}{
+		{"original draft", base, true, true},
+		{"legacy inactive", base, false, false},
+		{"shared", MerchantCatalogOffer{DraftVersion: 1, ProductScope: "SHARED"}, true, false},
+		{"active", MerchantCatalogOffer{DraftVersion: 1, ProductActive: true}, true, false},
+		{"sellable", MerchantCatalogOffer{DraftVersion: 1, VariantSellable: true}, true, false},
+		{"valid attributes", MerchantCatalogOffer{DraftVersion: 1, RequiredAttributesValid: true}, true, false},
+		{"published", MerchantCatalogOffer{DraftVersion: 1, Published: true}, true, false},
+		{"available", MerchantCatalogOffer{DraftVersion: 1, Available: true}, true, false},
+		{"terminal", MerchantCatalogOffer{DraftVersion: jsonwire.MaxExactInteger}, true, false},
+		{"invalid version", MerchantCatalogOffer{}, true, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := catalogDraftEditable(tc.offer, tc.created); got != tc.want {
+				t.Fatalf("owner edit decision=%v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestMerchantCatalogRealPostgresOwnerReadback(t *testing.T) {
 	t.Run("SharedVariantAttachment", testMerchantSharedCatalogRealPostgres)
 	t.Run("OneOfferPerStoreVariant", func(t *testing.T) {
@@ -394,7 +422,7 @@ func TestMerchantCatalogRealPostgresOwnerReadback(t *testing.T) {
 	}
 	status, first := get(handler, "/v1/stores/catalog-a/catalog?limit=1")
 	if status != 200 || first.ActorID != "merchant-a" || len(first.Items) != 1 ||
-		first.Items[0].ID != "of-a" || first.Items[0].Published || first.Items[0].ProductActive ||
+		first.Items[0].ID != "of-a" || first.Items[0].Published || first.Items[0].ProductActive || first.Items[0].DraftEditable ||
 		first.NextCursor != "of-a" {
 		t.Fatalf("draft page not authorized: %d %+v", status, first)
 	}
@@ -545,7 +573,7 @@ func TestMerchantCatalogRealPostgresOwnerReadback(t *testing.T) {
 	created, replayed := 0, 0
 	for value := range responses {
 		if value.Offer.StoreID != "catalog-a" || value.Offer.Name != "مسودة جديدة" ||
-			value.Offer.PriceYER != "2300" || value.Offer.Published || value.Offer.Available ||
+			value.Offer.PriceYER != "2300" || value.Offer.Published || value.Offer.Available || !value.Offer.DraftEditable ||
 			value.Offer.ProductActive || value.Offer.VariantSellable || value.Offer.RequiredAttributesValid {
 			t.Fatalf("unsafe published draft: %+v", value)
 		}
@@ -558,6 +586,17 @@ func TestMerchantCatalogRealPostgresOwnerReadback(t *testing.T) {
 		} else {
 			created++
 		}
+	}
+	projection, e := readMerchantCatalog(ctx, db, schema, "merchant-a", "catalog-a", 50, "", "", "")
+	if e != nil {
+		t.Fatal(e)
+	}
+	decisions := map[string]bool{}
+	for _, item := range projection.Items {
+		decisions[item.ID] = item.DraftEditable
+	}
+	if len(decisions) != 3 || !decisions[draftOfferID] || decisions["of-a"] || decisions["of-b"] {
+		t.Fatalf("private catalog disagrees with original creation provenance: %+v", decisions)
 	}
 	if created != 1 || replayed != 11 {
 		t.Fatalf("expected one write, 11 replays; created=%d replay=%d", created, replayed)
@@ -668,7 +707,7 @@ func TestMerchantCatalogRealPostgresOwnerReadback(t *testing.T) {
 		switch {
 		case outcome.err == nil:
 			success++
-			if outcome.result.Offer.DraftVersion != 2 || outcome.result.Replay || outcome.result.Offer.Published {
+			if outcome.result.Offer.DraftVersion != 2 || outcome.result.Replay || outcome.result.Offer.Published || !outcome.result.Offer.DraftEditable {
 				t.Fatalf("first draft edit not one safe increment: %+v", outcome.result)
 			}
 			if outcome.result.Offer.Name == firstEdit.Name {

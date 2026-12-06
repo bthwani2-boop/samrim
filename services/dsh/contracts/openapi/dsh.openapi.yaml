@@ -330,7 +330,7 @@ components:
     MerchantCatalogOffer:
       type: object
       additionalProperties: false
-      required: [id, storeId, productId, name, variantId, priceYer, stockUnits, draftVersion, productActive, variantSellable, requiredAttributesValid, published, available]
+      required: [id, storeId, productId, name, variantId, priceYer, stockUnits, draftVersion, draftEditable, productActive, variantSellable, requiredAttributesValid, published, available]
       properties:
         id: { $ref: '#/components/schemas/PublicId' }
         storeId: { $ref: '#/components/schemas/PublicId' }
@@ -344,6 +344,9 @@ components:
         priceYer: { $ref: '#/components/schemas/NonnegativeInt64Yer' }
         stockUnits: { type: integer, minimum: 0, maximum: 2147483647 }
         draftVersion: { type: integer, minimum: 1, maximum: 9007199254740991 }
+        draftEditable:
+          type: boolean
+          description: DSH-owned edit eligibility at the represented snapshot, including original draft creation provenance and an incrementable version. Replayed command receipts describe the original result, not current authority. Every mutation rechecks current Store access, state and version.
         productActive: { type: boolean }
         variantSellable: { type: boolean }
         requiredAttributesValid: { type: boolean }

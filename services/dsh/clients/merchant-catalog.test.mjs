@@ -6,7 +6,7 @@ import { createMerchantCatalogDraft, listMerchantCatalog, parseMerchantCatalogDr
 const fixtureBearer = Buffer.alloc(32, 7).toString("base64url");
 const offer = {
   id: "of-a", storeId: "store-a", productId: "p-a", name: "مادة تجريبية",
-  variantId: "v-a", priceYer: "1200", stockUnits: 0, draftVersion: 1, productActive: false,
+  variantId: "v-a", priceYer: "1200", stockUnits: 0, draftVersion: 1, draftEditable: true, productActive: false,
   variantSellable: false, requiredAttributesValid: false, published: false, available: false,
 };
 const page = { actorId: "merchant-a", storeId: "store-a", items: [offer] };
@@ -340,7 +340,7 @@ test("draft history reads one scoped loopback owner and rejects foreign or non-d
 });
 
 test("catalog status projection distinguishes eligible, unpublished, unavailable and stockout rows", () => {
-  const available = { ...offer, published: true, available: true, productActive: true,
+  const available = { ...offer, published: true, available: true, productActive: true, draftEditable: false,
     variantSellable: true, requiredAttributesValid: true, stockUnits: 1 };
   for (const [row, status] of [[available, "available"], [available, "published"], [offer, "unpublished"],
     [{ ...available, available: false }, "unavailable"], [{ ...available, stockUnits: 0 }, "stockout"]]) {
@@ -470,8 +470,18 @@ test("catalog owner projection admits only exact database stock and revision dom
   ]) {
     assert.throws(() => parseMerchantCatalogPage({ ...page, items: [{ ...offer, ...invalid }] }, "merchant-a", "store-a"), { message: "OWNER_RESPONSE_INVALID" });
   }
-  const terminal = { ...offer, stockUnits: 2147483647, draftVersion: Number.MAX_SAFE_INTEGER };
+  const terminal = { ...offer, stockUnits: 2147483647, draftVersion: Number.MAX_SAFE_INTEGER, draftEditable: false };
   assert.deepEqual(parseMerchantCatalogPage({ ...page, items: [terminal] }, "merchant-a", "store-a").items, [terminal]);
+});
+
+test("catalog projection requires the original owner edit decision; inactive is not proof of creation", () => {
+  const denied = { ...offer, draftEditable: false };
+  assert.deepEqual(parseMerchantCatalogPage({ ...page, items: [denied] }, "merchant-a", "store-a").items, [denied]);
+  const { draftEditable, ...missing } = offer;
+  assert.equal(draftEditable, true);
+  for (const row of [missing, { ...offer, draftEditable: "true" }, { ...offer, draftEditable: null }]) {
+    assert.throws(() => parseMerchantCatalogPage({ ...page, items: [row] }, "merchant-a", "store-a"), { code: "OWNER_RESPONSE_INVALID" });
+  }
 });
 
 test("catalog history rejects sparse arrays instead of reporting incomplete owner history as valid", () => {
@@ -622,7 +632,7 @@ test("shared attachment accepts only the original owner receipt and exact status
   const {attachMerchantSharedVariant,parseMerchantSharedOfferResult,prepareMerchantSharedOffer}=await import("./merchant-catalog.ts");
   const command={operationId:"attach-variant-0001",variantId:"variant-a",name:"Rice",priceYer:"100",stockUnits:7};
   const item={...offer,productId:"shared-a",variantId:command.variantId,name:command.name,priceYer:command.priceYer,
-    stockUnits:command.stockUnits,productScope:"SHARED",productActive:true,variantSellable:true,requiredAttributesValid:true};
+    stockUnits:command.stockUnits,productScope:"SHARED",draftEditable:false,productActive:true,variantSellable:true,requiredAttributesValid:true};
   const body={offer:item,replay:false};
   const parse=(v)=>parseMerchantSharedOfferResult(v,"store-a",command);
   assert.deepEqual(parse(body),body);
@@ -690,7 +700,7 @@ test("All Merchant Catalog browser operations retain exact owner authority and r
   const draft={operationId:"create-draft-001",name:offer.name,priceYer:offer.priceYer,stockUnits:offer.stockUnits};
   const edit={...draft,operationId:"edit-draft-001",expectedVersion:1,stockUnits:1};
   const shared={operationId:"attach-variant-0001",variantId:"variant-a",name:"Rice",priceYer:"100",stockUnits:7};
-  const attached={...offer,productId:"shared-a",variantId:shared.variantId,name:shared.name,priceYer:shared.priceYer,stockUnits:shared.stockUnits,productScope:"SHARED",productActive:true,variantSellable:true,requiredAttributesValid:true};
+  const attached={...offer,productId:"shared-a",variantId:shared.variantId,name:shared.name,priceYer:shared.priceYer,stockUnits:shared.stockUnits,productScope:"SHARED",draftEditable:false,productActive:true,variantSellable:true,requiredAttributesValid:true};
   const sharedPage={actorId,storeId,items:[{productId:"shared-a",variantId:"variant-a",name:"Rice",offerId:null}]};
   const summary={actorId,storeId,totalOffers:1,publishedOffers:0,availableOffers:0,unavailableOffers:0,stockoutOffers:0};
   const history={actorId,storeId,offerId:offer.id,entries:[]};

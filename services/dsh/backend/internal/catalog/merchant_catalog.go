@@ -32,6 +32,7 @@ type MerchantCatalogOffer struct {
 	PriceYER                string `json:"priceYer"`
 	StockUnits              int64  `json:"stockUnits"`
 	DraftVersion            int64  `json:"draftVersion"`
+	DraftEditable           bool   `json:"draftEditable"`
 	ProductActive           bool   `json:"productActive"`
 	VariantSellable         bool   `json:"variantSellable"`
 	RequiredAttributesValid bool   `json:"requiredAttributesValid"`
@@ -49,6 +50,19 @@ type MerchantCatalogPage struct {
 const (
 	maxCatalogStockUnits int64 = 2147483647
 )
+
+// The Store-scoped draft state and durable creation provenance must agree in
+// both the private projection and the locked edit command. Version admission
+// is separate from state admission so a stale edit retains its conflict result.
+func catalogDraftStateAllowsEdit(offer MerchantCatalogOffer, created bool) bool {
+	return created && (offer.ProductScope == "" || offer.ProductScope == "STORE_SCOPED") &&
+		!offer.ProductActive && !offer.VariantSellable && !offer.RequiredAttributesValid &&
+		!offer.Published && !offer.Available
+}
+
+func catalogDraftEditable(offer MerchantCatalogOffer, created bool) bool {
+	return catalogDraftStateAllowsEdit(offer, created) && jsonwire.ValidExpectedVersion(offer.DraftVersion)
+}
 
 func validCatalogDraftNumbers(version, stockUnits int64) bool {
 	return jsonwire.ValidVersion(version) && stockUnits >= 0 && stockUnits <= maxCatalogStockUnits
@@ -249,7 +263,8 @@ func readMerchantCatalogProjection(ctx context.Context, db *sql.DB, schema, acto
 		SELECT o.id,o.product_id,o.product_scope,o.name,o.variant_id,
 			o.price_yer::text AS price_yer,o.stock_units,o.draft_version,
 			o.product_active,o.variant_sellable,o.required_attributes_valid,
-			o.published,o.available,o.offer_eligible AS eligible
+			o.published,o.available,o.offer_eligible AS eligible,
+			EXISTS(SELECT 1 FROM `+pq.QuoteIdentifier(schema)+`.catalog_draft_commands d WHERE d.store_id=o.store_id AND d.offer_id=o.id) AS draft_created
 		FROM `+pq.QuoteIdentifier(schema)+`.customer_offer_states o
 		WHERE o.store_id=$1
 	)
@@ -267,7 +282,7 @@ func readMerchantCatalogProjection(ctx context.Context, db *sql.DB, schema, acto
 			'priceYer', price_yer, 'stockUnits', stock_units, 'draftVersion', draft_version,
 			'productActive', product_active, 'variantSellable', variant_sellable,
 			'requiredAttributesValid', required_attributes_valid,
-			'published', published, 'available', available
+			'published', published, 'available', available, 'draftCreated', draft_created
 		) || CASE WHEN product_scope='SHARED' THEN jsonb_build_object('productScope',product_scope) ELSE '{}'::jsonb END
 		ORDER BY id COLLATE "C"), '[]'::jsonb)
 		FROM (
@@ -301,14 +316,21 @@ func readMerchantCatalog(ctx context.Context, db *sql.DB, schema, actorID, store
 		return MerchantCatalogPage{}, err
 	}
 	result := MerchantCatalogPage{ActorID: actorID, StoreID: storeID, Items: []MerchantCatalogOffer{}}
-	if err := json.Unmarshal(projection, &result.Items); err != nil || result.Items == nil {
+	var rows []struct {
+		MerchantCatalogOffer
+		DraftCreated *bool `json:"draftCreated"`
+	}
+	if err := json.Unmarshal(projection, &rows); err != nil || rows == nil {
 		return MerchantCatalogPage{}, storeaccess.ErrStoreOwnerUnavailable
 	}
-	for i := range result.Items {
-		if !validCatalogDraftNumbers(result.Items[i].DraftVersion, result.Items[i].StockUnits) {
+	for _, row := range rows {
+		if row.DraftCreated == nil || !validCatalogDraftNumbers(row.DraftVersion, row.StockUnits) {
 			return MerchantCatalogPage{}, storeaccess.ErrStoreOwnerUnavailable
 		}
-		result.Items[i].StoreID = storeID
+		offer := row.MerchantCatalogOffer
+		offer.StoreID = storeID
+		offer.DraftEditable = catalogDraftEditable(offer, *row.DraftCreated)
+		result.Items = append(result.Items, offer)
 	}
 	if len(result.Items) > limit {
 		result.Items = result.Items[:limit]

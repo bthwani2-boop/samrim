@@ -7,7 +7,6 @@ import MerchantPublicLink from "../stores/merchant-public-link";
 import CatalogDraftHistory from "./catalog-draft-history";
 import CatalogExport from "./catalog-export";
 import CatalogImport from "./catalog-import";
-import { isEditableCatalogDraft } from "./catalog-import-data";
 import { readMerchantCatalogPage } from "./catalog-transport";
 import type { CatalogVisit } from "./catalog-visit";
 import CatalogVisitBoundary from "./catalog-visit-boundary";
@@ -31,10 +30,6 @@ const statusFilters: ReadonlyArray<{ value: MerchantCatalogStatus | undefined; l
   { value: "unavailable", label: "غير المتاحة" },
   { value: "stockout", label: "نفد المخزون" },
 ];
-
-function canEditDraft(offer: MerchantCatalogOffer) {
-  return isEditableCatalogDraft(offer) && /^of-[a-f0-9]{32}$/.test(offer.id);
-}
 
 export default function MerchantPrivateCatalog({ access, actorId, stores, storeId, onSelectStore, inventoryOnly = false, initialStatus }: Readonly<{
   access: MerchantWorkspaceAccess;
@@ -261,7 +256,7 @@ function StoreCatalog({ access, visit, actorId, selected, inventoryOnly, initial
               actorId={actorId} storeId={storeId} published offer={offer} />
           ) : null}
         </> : null}
-      {canEditDraft(offer) ?
+      {offer.draftEditable ?
         <Pressable accessibilityRole="button"
           accessibilityLabel={priceStockOnly ? `تعديل سعر ومخزون ${offer.name}` : `تعديل ${offer.name}`}
           style={button} onPress={() => setEditingId(current => current === offer.id ? null : offer.id)}>
@@ -269,11 +264,11 @@ function StoreCatalog({ access, visit, actorId, selected, inventoryOnly, initial
             {editingId === offer.id ? "إغلاق تعديل المسودة" : priceStockOnly ? "تعديل السعر والمخزون" : "تعديل المسودة"}
           </Text>
         </Pressable> : null}
-      {editingId === offer.id && canEditDraft(offer) ?
+      {editingId === offer.id && offer.draftEditable ?
         <MerchantCatalogDraftForm visit={visit} key={`${storeScope}:${offer.id}:${offer.draftVersion}:${priceStockOnly}`}
           actorId={actorId} storeId={storeId} draft={offer} priceStockOnly={priceStockOnly}
           onCreated={() => { setEditingId(null); setRetry(value => value + 1); }} /> : null}
-      {catalogVerified && !visible.loading && canEditDraft(offer) ? <>
+      {catalogVerified && !visible.loading && offer.draftEditable ? <>
         <Pressable accessibilityRole="button"
           accessibilityLabel={`عرض سجل تعديلات ${offer.name}`}
           accessibilityState={{ expanded: history?.scope === historyScope && history.offerId === offer.id }}
