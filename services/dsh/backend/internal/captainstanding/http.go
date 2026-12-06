@@ -85,22 +85,23 @@ func decodeCaptainCommand(w http.ResponseWriter, r *http.Request, limit int64, d
 // standingRoute is the authoritative admission decision for both the HTTP
 // handler and its browser preflight. It never resolves Identity or accesses SQL.
 type standingRoute struct {
-	method, role, operatorID string
-	operatorList             bool
+	method, operatorID string
+	role               identityaccess.ActorRole
+	operatorList       bool
 }
 
 func resolveStandingRoute(path, method string) (standingRoute, bool) {
 	switch path {
 	case CaptainStandingPath:
-		return standingRoute{method: http.MethodGet, role: "captain"}, true
+		return standingRoute{method: http.MethodGet, role: identityaccess.CaptainRole}, true
 	case CaptainEligibilityPath:
-		return standingRoute{method: http.MethodGet, role: "customer"}, true
+		return standingRoute{method: http.MethodGet, role: identityaccess.CustomerRole}, true
 	case CaptainApplicationPath:
 		expected := http.MethodPost
 		if method == http.MethodGet {
 			expected = http.MethodGet
 		}
-		return standingRoute{method: expected, role: "customer"}, true
+		return standingRoute{method: expected, role: identityaccess.CustomerRole}, true
 	case OperatorCaptainsPath:
 		return standingRoute{method: http.MethodGet, operatorList: true}, true
 	default:

@@ -3,6 +3,7 @@ package captainstanding
 import (
 	"context"
 	"errors"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -15,7 +16,7 @@ import (
 // authenticated Customer, not a replay of a client-supplied actor ID.
 func TestCustomerCaptainApplicationOwnerReadbackAfterPOST(t *testing.T) {
 	repo := &fakeStandingRepository{}
-	identity := &fakeIdentity{actor: Actor{ID: "actor-17", Role: "customer"}}
+	identity := &fakeIdentity{actor: identityaccess.VerifiedActor{Subject: "actor-17", Role: identityaccess.CustomerRole}}
 	handler := NewHTTPHandler(NewService(identity, repo))
 	call := func(method, path string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(method, path, nil)
@@ -43,7 +44,7 @@ func TestCustomerCaptainApplicationOwnerReadbackAfterPOST(t *testing.T) {
 	if read.Code != http.StatusBadRequest {
 		t.Fatalf("query actor override admitted: %d", read.Code)
 	}
-	identity.actor.Role = "captain"
+	identity.actor.Role = identityaccess.CaptainRole
 	read = call(http.MethodGet, CaptainApplicationPath)
 	if read.Code != http.StatusForbidden {
 		t.Fatalf("Captain role bypassed Customer own readback: %d", read.Code)
@@ -70,7 +71,7 @@ func TestCustomerApplicationReadbackRejectsInactiveMissingCrossActorAndOwnerOuta
 		t.Run(tc.name, func(t *testing.T) {
 			repo := &fakeStandingRepository{standing: tc.standing, err: tc.err}
 			handler := NewHTTPHandler(NewService(&fakeIdentity{
-				actor: Actor{ID: "actor-17", Role: "customer"},
+				actor: identityaccess.VerifiedActor{Subject: "actor-17", Role: identityaccess.CustomerRole},
 			}, repo))
 			req := httptest.NewRequest(http.MethodGet, CaptainApplicationPath, nil)
 			req.Header.Set("Authorization", "Bearer "+testfixture.Bearer("verified-customer"))
@@ -89,7 +90,7 @@ func TestCustomerApplicationReadbackRejectsInactiveMissingCrossActorAndOwnerOuta
 
 func TestReadCurrentCustomerApplicationCannotReadForeignActor(t *testing.T) {
 	repo := &fakeStandingRepository{standing: Standing{ActorID: "other-actor", Status: Approved, Version: 5}}
-	svc := NewService(&fakeIdentity{actor: Actor{ID: "verified-customer", Role: "customer"}}, repo)
+	svc := NewService(&fakeIdentity{actor: identityaccess.VerifiedActor{Subject: "verified-customer", Role: identityaccess.CustomerRole}}, repo)
 	if _, err := svc.ReadSelfApplication(context.Background(), "real-bearer"); !errors.Is(err, ErrOwnerUnavailable) {
 		t.Fatalf("cross-actor read incorrectly succeeded: %v", err)
 	}

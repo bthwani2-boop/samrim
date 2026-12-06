@@ -53,7 +53,7 @@ func TestCaptainStandingRealPostgresOwnerLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	identity := &fakeIdentity{actor: Actor{ID: "captain-approved-s02", Role: "customer"}}
+	identity := &fakeIdentity{actor: identityaccess.VerifiedActor{Subject: "captain-approved-s02", Role: identityaccess.CustomerRole}}
 	svc := NewService(identity, repo)
 	pending, err := svc.Apply(ctx, "verified-customer-opaque")
 	if err != nil || pending.Status != Pending || pending.Version != 1 {
@@ -63,10 +63,10 @@ func TestCaptainStandingRealPostgresOwnerLifecycle(t *testing.T) {
 	if err != nil || again != pending {
 		t.Fatalf("application replay: %+v %v", again, err)
 	}
-	if _, err = svc.ReadSelf(ctx, "verified-customer-opaque", "customer"); !errors.Is(err, ErrNotEligible) {
+	if _, err = svc.ReadSelf(ctx, "verified-customer-opaque", identityaccess.CustomerRole); !errors.Is(err, ErrNotEligible) {
 		t.Fatalf("pending Captain got privilege: %v", err)
 	}
-	identity.actor = Actor{ID: "operations-reviewer-s02", Role: "operator"}
+	identity.actor = identityaccess.VerifiedActor{Subject: "operations-reviewer-s02", Role: identityaccess.OperatorRole}
 	approve := Change{ActorID: pending.ActorID, Status: Approved, ExpectedVersion: 1,
 		OperationID: "captain-approve-001", Reason: "synthetic reviewed onboarding"}
 	if _, err = svc.Change(ctx, "operator-opaque", approve); !errors.Is(err, ErrForbidden) {
@@ -96,8 +96,8 @@ func TestCaptainStandingRealPostgresOwnerLifecycle(t *testing.T) {
 	if err != nil || oldReplay != approved {
 		t.Fatalf("old replay returned newer status: %+v %v", oldReplay, err)
 	}
-	identity.actor = Actor{ID: pending.ActorID, Role: "captain"}
-	if _, err = svc.ReadSelf(ctx, "captain-role-opaque", "captain"); !errors.Is(err, ErrNotEligible) {
+	identity.actor = identityaccess.VerifiedActor{Subject: pending.ActorID, Role: identityaccess.CaptainRole}
+	if _, err = svc.ReadSelf(ctx, "captain-role-opaque", identityaccess.CaptainRole); !errors.Is(err, ErrNotEligible) {
 		t.Fatalf("suspended captain still had DSH operational access: %v", err)
 	}
 	independent, e := sql.Open("postgres", dsn)
@@ -128,7 +128,7 @@ func TestCaptainStandingRealPostgresOwnerLifecycle(t *testing.T) {
 		t.Fatal("retained Captain standing was deleted")
 	}
 
-	identity.actor = Actor{ID: "operations-reviewer-s02", Role: "operator"}
+	identity.actor = identityaccess.VerifiedActor{Subject: "operations-reviewer-s02", Role: identityaccess.OperatorRole}
 	restore := Change{ActorID: pending.ActorID, Status: Approved, ExpectedVersion: 3,
 		OperationID: "captain-restore-001", Reason: "synthetic suspension review completed"}
 	identity.allow = false
@@ -156,7 +156,7 @@ func TestCaptainStandingRealPostgresOwnerLifecycle(t *testing.T) {
 	err = independent.QueryRowContext(ctx, "SELECT previous_status,new_status,acting_actor_id,change_reason FROM "+
 		queryBase+"captain_standing_audit WHERE actor_id=$1 AND version=$2",
 		pending.ActorID, restored.Version).Scan(&previous, &next, &reviewer, &reason)
-	if err != nil || previous != Suspended || next != Approved || reviewer != identity.actor.ID || reason != restore.Reason {
+	if err != nil || previous != Suspended || next != Approved || reviewer != identity.actor.Subject || reason != restore.Reason {
 		t.Fatalf("invalid reinstatement audit: previous=%s next=%s reviewer=%s err=%v", previous, next, reviewer, err)
 	}
 	revoke := Change{ActorID: pending.ActorID, Status: Revoked, ExpectedVersion: 4,
@@ -288,7 +288,7 @@ func TestCaptainStandingRealPostgresOwnerLifecycle(t *testing.T) {
 		if i%2 == 1 {
 			status = Suspended
 		}
-		if _, err = repo.Change(ctx, Change{ActorID: paging.ActorID, Status: status, ExpectedVersion: int64(i + 1), OperationID: fmt.Sprintf("notify-page-%03d", i), Reason: "synthetic pagination", ActingActorID: identity.actor.ID}); err != nil {
+		if _, err = repo.Change(ctx, Change{ActorID: paging.ActorID, Status: status, ExpectedVersion: int64(i + 1), OperationID: fmt.Sprintf("notify-page-%03d", i), Reason: "synthetic pagination", ActingActorID: identity.actor.Subject}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -370,8 +370,8 @@ func TestCaptainStandingRealPostgresOwnerLifecycle(t *testing.T) {
 		cursor = page.NextCursor
 	}
 	t.Run("authority-loss-durable", func(t *testing.T) {
-		customer := Actor{ID: "authority-loss-s02", Role: "customer"}
-		operator := Actor{ID: "operations-reviewer-s02", Role: "operator"}
+		customer := identityaccess.VerifiedActor{Subject: "authority-loss-s02", Role: identityaccess.CustomerRole}
+		operator := identityaccess.VerifiedActor{Subject: "operations-reviewer-s02", Role: identityaccess.OperatorRole}
 		expectError := func(method, path, body string, authority *transitionAuthority, status int, code string) {
 			t.Helper()
 			res := interestCall(NewHTTPHandler(NewService(authority, repo)), method, path, body, "synthetic-authority")
@@ -380,15 +380,15 @@ func TestCaptainStandingRealPostgresOwnerLifecycle(t *testing.T) {
 				t.Fatalf("authority loss: %s %s status=%d body=%s resolutions=%d", method, path, res.Code, res.Body, authority.resolves)
 			}
 		}
-		expectError(http.MethodPost, CaptainApplicationPath, "", &transitionAuthority{initial: customer, nextError: ErrUnauthorized},
+		expectError(http.MethodPost, CaptainApplicationPath, "", &transitionAuthority{initial: customer, nextError: identityaccess.ErrUnauthorized},
 			http.StatusServiceUnavailable, "OPERATION_RESULT_UNKNOWN")
-		persisted, e := independentRepo.Read(ctx, customer.ID)
-		if e != nil || persisted.ActorID != customer.ID || persisted.Status != Pending || persisted.Version != 1 {
+		persisted, e := independentRepo.Read(ctx, customer.Subject)
+		if e != nil || persisted.ActorID != customer.Subject || persisted.Status != Pending || persisted.Version != 1 {
 			t.Fatalf("unknown application result lost durable state: %+v %v", persisted, e)
 		}
-		expectError(http.MethodGet, CaptainApplicationPath, "", &transitionAuthority{initial: customer, nextError: ErrUnauthorized},
+		expectError(http.MethodGet, CaptainApplicationPath, "", &transitionAuthority{initial: customer, nextError: identityaccess.ErrUnauthorized},
 			http.StatusUnauthorized, "UNAUTHORIZED")
-		path := OperatorCaptainsPath + "/" + customer.ID + "/standing"
+		path := OperatorCaptainsPath + "/" + customer.Subject + "/standing"
 		for _, readPath := range []string{OperatorCaptainsPath + "?status=PENDING", path} {
 			expectError(http.MethodGet, readPath, "", &transitionAuthority{initial: operator, next: operator, revokePermission: true},
 				http.StatusForbidden, "FORBIDDEN")
@@ -396,8 +396,8 @@ func TestCaptainStandingRealPostgresOwnerLifecycle(t *testing.T) {
 		body := `{"status":"APPROVED","expectedVersion":1,"operationId":"authority-decision-001","reason":"synthetic authority transition"}`
 		expectError(http.MethodPatch, path, body, &transitionAuthority{initial: operator, next: operator, revokePermission: true},
 			http.StatusServiceUnavailable, "OPERATION_RESULT_UNKNOWN")
-		persisted, e = independentRepo.Read(ctx, customer.ID)
-		if e != nil || persisted.ActorID != customer.ID || persisted.Status != Approved || persisted.Version != 2 {
+		persisted, e = independentRepo.Read(ctx, customer.Subject)
+		if e != nil || persisted.ActorID != customer.Subject || persisted.Status != Approved || persisted.Version != 2 {
 			t.Fatalf("unknown decision result lost durable state: %+v %v", persisted, e)
 		}
 		stable := NewHTTPHandler(NewService(&fakeIdentity{actor: operator, allow: true}, repo))
@@ -408,14 +408,14 @@ func TestCaptainStandingRealPostgresOwnerLifecycle(t *testing.T) {
 		}
 		for _, relation := range []string{"captain_standing_audit", "captain_standing_commands"} {
 			var count int
-			if e := independent.QueryRowContext(ctx, "SELECT count(*) FROM "+queryBase+relation+" WHERE actor_id=$1", customer.ID).Scan(&count); e != nil || count != 1 {
+			if e := independent.QueryRowContext(ctx, "SELECT count(*) FROM "+queryBase+relation+" WHERE actor_id=$1", customer.Subject).Scan(&count); e != nil || count != 1 {
 				t.Fatalf("recovery duplicated %s: %d %v", relation, count, e)
 			}
 		}
-		expectError(http.MethodGet, CaptainEligibilityPath, "", &transitionAuthority{initial: customer, nextError: ErrUnauthorized},
+		expectError(http.MethodGet, CaptainEligibilityPath, "", &transitionAuthority{initial: customer, nextError: identityaccess.ErrUnauthorized},
 			http.StatusUnauthorized, "UNAUTHORIZED")
-		captain := Actor{ID: customer.ID, Role: "captain"}
-		expectError(http.MethodGet, CaptainStandingPath, "", &transitionAuthority{initial: captain, nextError: ErrUnauthorized},
+		captain := identityaccess.VerifiedActor{Subject: customer.Subject, Role: identityaccess.CaptainRole}
+		expectError(http.MethodGet, CaptainStandingPath, "", &transitionAuthority{initial: captain, nextError: identityaccess.ErrUnauthorized},
 			http.StatusUnauthorized, "UNAUTHORIZED")
 	})
 }

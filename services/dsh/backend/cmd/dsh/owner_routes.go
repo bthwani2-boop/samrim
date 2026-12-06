@@ -101,11 +101,7 @@ func composeOwnerRoutes(ctx context.Context, db *sql.DB, schema string, identity
 		if err != nil {
 			return nil, err
 		}
-		actor, err := captainstanding.NewIdentityAdapter(identity)
-		if err != nil {
-			return nil, err
-		}
-		standing := captainstanding.NewHTTPHandler(captainstanding.NewService(actor, repo))
+		standing := captainstanding.NewHTTPHandler(captainstanding.NewService(identity, repo))
 		for _, path := range []string{captainstanding.CaptainStandingPath, captainstanding.CaptainEligibilityPath, captainstanding.CaptainApplicationPath, captainstanding.OperatorCaptainsPath, "/v1/operators/captains/"} {
 			routes.Handle(path, standing)
 		}
@@ -121,7 +117,7 @@ func composeOwnerRoutes(ctx context.Context, db *sql.DB, schema string, identity
 			if err != nil {
 				return nil, err
 			}
-			interest := captainstanding.NewInterestHTTPHandler(captainstanding.NewInterestService(actor, interestRepo))
+			interest := captainstanding.NewInterestHTTPHandler(captainstanding.NewInterestService(identity, interestRepo))
 			for _, path := range []string{captainstanding.CaptainInterestPath, captainstanding.OperatorCaptainInterestPath, captainstanding.OperatorCaptainInterestPath + "/"} {
 				routes.Handle(path, interest)
 			}

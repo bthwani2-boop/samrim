@@ -88,7 +88,7 @@ func (s *Service) listForOperator(ctx context.Context, bearer string, status Sta
 	if err != nil {
 		return StandingPage{}, err
 	}
-	actor, err := authorizeActor(ctx, s.identity, bearer, "operator", "", operation)
+	actor, err := authorizeActor(ctx, s.identity, bearer, identityaccess.OperatorRole, "", operation)
 	if err != nil {
 		return StandingPage{}, err
 	}
@@ -128,7 +128,7 @@ func (s *Service) readForOperator(ctx context.Context, bearer, actorID, operatio
 	if !reviewActorID(actorID) {
 		return Standing{}, ErrInvalidChange
 	}
-	actor, err := authorizeActor(ctx, s.identity, bearer, "operator", "", operation)
+	actor, err := authorizeActor(ctx, s.identity, bearer, identityaccess.OperatorRole, "", operation)
 	if err != nil {
 		return Standing{}, err
 	}

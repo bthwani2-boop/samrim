@@ -3,6 +3,7 @@ package captainstanding
 import (
 	"context"
 	"encoding/json"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -37,15 +38,15 @@ func (r *memoryInterestRepo) MarkContacted(_ context.Context, id int64, actorID 
 
 type interestIdentity struct{ allow bool }
 
-func (i interestIdentity) Resolve(_ context.Context, bearer string) (Actor, error) {
+func (i interestIdentity) ResolveCurrentSession(_ context.Context, bearer string) (identityaccess.VerifiedActor, error) {
 	if bearer != testfixture.Bearer("operator-test-token") {
-		return Actor{}, ErrUnauthorized
+		return identityaccess.VerifiedActor{}, identityaccess.ErrUnauthorized
 	}
-	return Actor{ID: "operator-1", Role: "operator"}, nil
+	return identityaccess.VerifiedActor{Subject: "operator-1", Role: identityaccess.OperatorRole}, nil
 }
-func (i interestIdentity) RequireOperations(_ context.Context, _ string, _ string) error {
+func (i interestIdentity) RequireOperatorPermission(_ context.Context, _ string, _ string, _ string) error {
 	if !i.allow {
-		return ErrForbidden
+		return identityaccess.ErrForbidden
 	}
 	return nil
 }
@@ -255,23 +256,23 @@ type interestBrowserIdentity struct {
 	calls, revokedAt, native int
 }
 
-func (i *interestBrowserIdentity) Resolve(context.Context, string) (Actor, error) {
+func (i *interestBrowserIdentity) ResolveCurrentSession(context.Context, string) (identityaccess.VerifiedActor, error) {
 	i.native++
-	return Actor{}, ErrUnauthorized
+	return identityaccess.VerifiedActor{}, identityaccess.ErrUnauthorized
 }
-func (i *interestBrowserIdentity) RequireOperations(context.Context, string, string) error {
+func (i *interestBrowserIdentity) RequireOperatorPermission(context.Context, string, string, string) error {
 	i.native++
-	return ErrForbidden
+	return identityaccess.ErrForbidden
 }
-func (i *interestBrowserIdentity) ResolveStandingGrant(_ context.Context, token, operation string) (Actor, error) {
+func (i *interestBrowserIdentity) ResolveBrowserOwnerGrant(_ context.Context, token, operation string) (identityaccess.VerifiedActor, error) {
 	i.calls++
 	if operation != i.operation || token != strings.Repeat("A", 91) {
-		return Actor{}, ErrUnauthorized
+		return identityaccess.VerifiedActor{}, identityaccess.ErrUnauthorized
 	}
 	if i.calls == i.revokedAt {
-		return Actor{}, ErrForbidden
+		return identityaccess.VerifiedActor{}, identityaccess.ErrForbidden
 	}
-	return Actor{ID: "operator-a", Role: i.role}, nil
+	return identityaccess.VerifiedActor{Subject: "operator-a", Role: identityaccess.ActorRole(strings.ToUpper(i.role))}, nil
 }
 func TestCaptainInterestBrowserReviewPrivacyAndMutationSettlement(t *testing.T) {
 	const origin = "http://localhost:13000"

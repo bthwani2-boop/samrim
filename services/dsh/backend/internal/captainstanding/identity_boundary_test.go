@@ -6,11 +6,12 @@ import (
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
 
-func TestIdentityAdapterDomainBoundary(t *testing.T) {
+func TestCaptainCanonicalIdentityDomainBoundary(t *testing.T) {
 	token := base64.RawURLEncoding.EncodeToString(make([]byte, 32))
 	const actorID = "actor-17"
 	type decision struct {
@@ -57,20 +58,19 @@ func TestIdentityAdapterDomainBoundary(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			adapter, err := NewIdentityAdapter(client)
-			if err != nil {
-				t.Fatal(err)
-			}
 			if tc.path == operations {
-				if got := adapter.RequireOperations(t.Context(), token, actorID); got != tc.want {
-					t.Fatalf("permission error=%v want=%v", got, tc.want)
+				if raw := client.RequireOperatorPermission(t.Context(), token, actorID, "operations"); tc.want == nil && raw != nil || tc.want != nil && ownerIdentityError(raw) != tc.want {
+					t.Fatalf("permission error=%v want=%v", raw, tc.want)
 				}
 				return
 			}
-			got, err := adapter.Resolve(t.Context(), token)
-			want := Actor{}
+			got, err := client.ResolveCurrentSession(t.Context(), token)
+			if err != nil {
+				err = ownerIdentityError(err)
+			}
+			want := identityaccess.VerifiedActor{}
 			if tc.want == nil {
-				want = Actor{ID: actorID, Role: tc.role}
+				want = identityaccess.VerifiedActor{Subject: actorID, Role: identityaccess.ActorRole(strings.ToUpper(tc.role))}
 			}
 			if got != want || err != tc.want {
 				t.Fatalf("actor=%+v error=%v want actor=%+v error=%v", got, err, want, tc.want)
@@ -79,16 +79,8 @@ func TestIdentityAdapterDomainBoundary(t *testing.T) {
 	}
 }
 
-func TestIdentityAdapterUnavailableDependency(t *testing.T) {
-	if adapter, err := NewIdentityAdapter(nil); adapter != nil || err != ErrOwnerUnavailable {
-		t.Fatalf("missing shared client admitted: %v %v", adapter, err)
-	}
-	for _, adapter := range []*IdentityAdapter{nil, {}} {
-		if actor, err := adapter.Resolve(t.Context(), ""); actor != (Actor{}) || err != ErrOwnerUnavailable {
-			t.Fatalf("unavailable dependency resolved: %+v %v", actor, err)
-		}
-		if err := adapter.RequireOperations(t.Context(), "", "actor-17"); err != ErrOwnerUnavailable {
-			t.Fatalf("unavailable dependency granted: %v", err)
-		}
+func TestCaptainCanonicalIdentityMissingDependency(t *testing.T) {
+	if actor, err := authorizeActor(t.Context(), nil, "synthetic", identityaccess.CaptainRole, "", ""); actor != (identityaccess.VerifiedActor{}) || err != ErrOwnerUnavailable {
+		t.Fatalf("missing authority admitted: %+v %v", actor, err)
 	}
 }

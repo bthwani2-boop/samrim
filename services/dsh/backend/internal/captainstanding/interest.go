@@ -4,6 +4,7 @@ package captainstanding
 // standing application and never creates an Identity actor, role or session.
 import (
 	"context"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 	"regexp"
 	"strconv"
 	"strings"
@@ -59,11 +60,11 @@ type InterestRepository interface {
 	MarkContacted(context.Context, int64, string) (Interest, error)
 }
 type InterestService struct {
-	identity Identity
+	identity identityaccess.Sessions
 	repo     InterestRepository
 }
 
-func NewInterestService(identity Identity, repo InterestRepository) *InterestService {
+func NewInterestService(identity identityaccess.Sessions, repo InterestRepository) *InterestService {
 	return &InterestService{identity: identity, repo: repo}
 }
 
@@ -129,11 +130,11 @@ func (s *InterestService) Submit(ctx context.Context, candidate InterestSubmissi
 	}
 	return nil
 }
-func (s *InterestService) authorizeOperator(ctx context.Context, bearer, operation string) (Actor, error) {
+func (s *InterestService) authorizeOperator(ctx context.Context, bearer, operation string) (identityaccess.VerifiedActor, error) {
 	if s == nil || s.repo == nil {
-		return Actor{}, ErrOwnerUnavailable
+		return identityaccess.VerifiedActor{}, ErrOwnerUnavailable
 	}
-	return authorizeActor(ctx, s.identity, bearer, "operator", "", operation)
+	return authorizeActor(ctx, s.identity, bearer, identityaccess.OperatorRole, "", operation)
 }
 
 func (filter InterestFilter) valid() bool {
@@ -192,7 +193,7 @@ func (s *InterestService) markContacted(ctx context.Context, bearer string, id i
 	if err != nil {
 		return Interest{}, err
 	}
-	row, err := s.repo.MarkContacted(ctx, id, actor.ID)
+	row, err := s.repo.MarkContacted(ctx, id, actor.Subject)
 	if authorityErr := confirmAuthority(ctx, s.identity, bearer, actor, true, operation); authorityErr != nil {
 		return Interest{}, authorityErr
 	}

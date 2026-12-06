@@ -15,7 +15,7 @@ import (
 
 func TestCaptainHTTPNeverReturnsApprovedStandingWithoutCurrentRoleAndDSHRead(t *testing.T) {
 	owner := &fakeStandingRepository{standing: Standing{ActorID: "captain-17", Status: Approved, Version: 3}}
-	identity := &fakeIdentity{actor: Actor{ID: "captain-17", Role: "captain"}}
+	identity := &fakeIdentity{actor: identityaccess.VerifiedActor{Subject: "captain-17", Role: identityaccess.CaptainRole}}
 	handler := NewHTTPHandler(NewService(identity, owner))
 	request := func(method, path, token string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(method, path, nil)
@@ -33,12 +33,12 @@ func TestCaptainHTTPNeverReturnsApprovedStandingWithoutCurrentRoleAndDSHRead(t *
 		!strings.Contains(ok.Body.String(), `"status":"APPROVED"`) {
 		t.Fatalf("authorized standing should be current DSH fact, got %d %s", ok.Code, ok.Body.String())
 	}
-	identity.actor.Role = "customer"
+	identity.actor.Role = identityaccess.CustomerRole
 	denied := request(http.MethodGet, "/v1/captains/me/standing", "valid-customer")
 	if denied.Code != http.StatusForbidden {
 		t.Fatalf("wrong role read Captain standing: %d", denied.Code)
 	}
-	identity.actor.Role = "captain"
+	identity.actor.Role = identityaccess.CaptainRole
 	owner.standing.Status = Suspended
 	denied = request(http.MethodGet, "/v1/captains/me/standing", "valid-session")
 	if denied.Code != http.StatusForbidden {
@@ -60,7 +60,7 @@ func TestCaptainHTTPNeverReturnsApprovedStandingWithoutCurrentRoleAndDSHRead(t *
 
 func TestCustomerCaptainApplicationHTTPIsPendingAndNotSelfApproved(t *testing.T) {
 	owner := &fakeStandingRepository{}
-	identity := &fakeIdentity{actor: Actor{ID: "captain-17", Role: "customer"}}
+	identity := &fakeIdentity{actor: identityaccess.VerifiedActor{Subject: "captain-17", Role: identityaccess.CustomerRole}}
 	handler := NewHTTPHandler(NewService(identity, owner))
 	post := httptest.NewRequest(http.MethodPost, "/v1/actors/me/captain-application", nil)
 	post.Header.Set("Authorization", "Bearer "+testfixture.Bearer("verified-customer-session"))
@@ -69,7 +69,7 @@ func TestCustomerCaptainApplicationHTTPIsPendingAndNotSelfApproved(t *testing.T)
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"status":"PENDING"`) {
 		t.Fatalf("applicant should remain pending: %d %s", w.Code, w.Body.String())
 	}
-	identity.actor.Role = "captain"
+	identity.actor.Role = identityaccess.CaptainRole
 	w = httptest.NewRecorder()
 	post = httptest.NewRequest(http.MethodPost, "/v1/actors/me/captain-application", nil)
 	post.Header.Set("Authorization", "Bearer "+testfixture.Bearer("captain-session"))
@@ -81,7 +81,7 @@ func TestCustomerCaptainApplicationHTTPIsPendingAndNotSelfApproved(t *testing.T)
 
 func TestCaptainReviewHTTPAndPreflightAgreeOnActorPath(t *testing.T) {
 	owner := &fakeStandingRepository{}
-	identity := &fakeIdentity{actor: Actor{ID: "operator-test", Role: "operator"}, allow: true}
+	identity := &fakeIdentity{actor: identityaccess.VerifiedActor{Subject: "operator-test", Role: identityaccess.OperatorRole}, allow: true}
 	handler := &HTTPHandler{service: NewService(identity, owner)}
 	for _, actor := range []string{"%00", "a%01b", "a%C2%85b", "%FF", "%5C", "%2F", ".", ".."} {
 		for _, method := range []string{http.MethodGet, http.MethodPatch} {
@@ -112,7 +112,7 @@ func TestCaptainReviewHTTPAndPreflightAgreeOnActorPath(t *testing.T) {
 
 func TestCaptainOperatorStandingPatchRejectsAmbiguousAndForgedInput(t *testing.T) {
 	owner := &fakeStandingRepository{standing: Standing{ActorID: "captain-17", Status: Pending, Version: 1}}
-	identity := &fakeIdentity{actor: Actor{ID: "operator-1", Role: "operator"}, allow: true}
+	identity := &fakeIdentity{actor: identityaccess.VerifiedActor{Subject: "operator-1", Role: identityaccess.OperatorRole}, allow: true}
 	handler := NewHTTPHandler(NewService(identity, owner))
 	patch := func(body string) int {
 		r := httptest.NewRequest(http.MethodPatch, "/v1/operators/captains/captain-17/standing", strings.NewReader(body))
@@ -151,7 +151,7 @@ func TestInactiveCaptainApplicationHTTPReturnsForbiddenInsteadOfInactiveStanding
 	for _, status := range []Status{Suspended, Revoked} {
 		t.Run(string(status), func(t *testing.T) {
 			owner := &fakeStandingRepository{standing: Standing{ActorID: "captain-17", Status: status, Version: 3}}
-			identity := &fakeIdentity{actor: Actor{ID: "captain-17", Role: "customer"}}
+			identity := &fakeIdentity{actor: identityaccess.VerifiedActor{Subject: "captain-17", Role: identityaccess.CustomerRole}}
 			handler := NewHTTPHandler(NewService(identity, owner))
 			request := httptest.NewRequest(http.MethodPost, "/v1/actors/me/captain-application", nil)
 			request.Header.Set("Authorization", "Bearer "+testfixture.Bearer("verified-customer"))
@@ -184,7 +184,7 @@ func TestCaptainPrivateTransportRejectsAmbiguousCredentialsAndBody(t *testing.T)
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			repo := &fakeStandingRepository{standing: Standing{ActorID: "captain-17", Status: Approved, Version: 3}}
-			h := NewHTTPHandler(NewService(&fakeIdentity{actor: Actor{ID: "captain-17", Role: "captain"}}, repo))
+			h := NewHTTPHandler(NewService(&fakeIdentity{actor: identityaccess.VerifiedActor{Subject: "captain-17", Role: identityaccess.CaptainRole}}, repo))
 			r := httptest.NewRequest(http.MethodGet, "/v1/captains/me/standing"+tc.suffix, strings.NewReader(tc.body))
 			for _, v := range tc.auth {
 				r.Header.Add("Authorization", v)
@@ -238,11 +238,7 @@ func TestBrowserCaptainStandingUsesOnlyMatchedGrantAndRechecksAuthority(t *testi
 			if err != nil {
 				t.Fatal(err)
 			}
-			adapter, err := NewIdentityAdapter(client)
-			if err != nil {
-				t.Fatal(err)
-			}
-			handler := NewHTTPHandler(NewService(adapter, &fakeStandingRepository{standing: Standing{ActorID: "captain-a", Status: Approved, Version: 1}}))
+			handler := NewHTTPHandler(NewService(client, &fakeStandingRepository{standing: Standing{ActorID: "captain-a", Status: Approved, Version: 1}}))
 			r := httptest.NewRequest("GET", tc.path, nil)
 			r.Header.Set("Authorization", "Bearer "+token)
 			// A hostile browser cannot select an alternate grant purpose.
@@ -293,12 +289,8 @@ func TestOperatorReviewBrowserGrantBoundToMatchedOperation(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			adapter, err := NewIdentityAdapter(client)
-			if err != nil {
-				t.Fatal(err)
-			}
 			repo := &fakeStandingRepository{standing: Standing{ActorID: "captain-a", Status: Pending, Version: 1}}
-			handler := NewHTTPHandler(NewService(adapter, repo))
+			handler := NewHTTPHandler(NewService(client, repo))
 			req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
 			req.Header.Set("Authorization", "Bearer "+token)
 			req.Header.Set("X-Bthwani-Owner-Operation", "getCurrentCaptainStanding")
@@ -323,7 +315,7 @@ func TestOperatorReviewBrowserGrantBoundToMatchedOperation(t *testing.T) {
 
 func TestCaptainEmptyRequestRepresentationAcrossStanding(t *testing.T) {
 	repo := &fakeStandingRepository{standing: Standing{ActorID: "captain-17", Status: Approved, Version: 3}}
-	h := NewHTTPHandler(NewService(&fakeIdentity{actor: Actor{ID: "captain-17", Role: "captain"}}, repo))
+	h := NewHTTPHandler(NewService(&fakeIdentity{actor: identityaccess.VerifiedActor{Subject: "captain-17", Role: identityaccess.CaptainRole}}, repo))
 	for _, route := range []struct{ method, path string }{
 		{"GET", CaptainStandingPath}, {"GET", CaptainEligibilityPath}, {"GET", CaptainApplicationPath}, {"POST", CaptainApplicationPath},
 		{"GET", OperatorCaptainsPath}, {"GET", "/v1/operators/captains/captain-17/standing"},
