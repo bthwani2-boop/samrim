@@ -65,7 +65,7 @@ Routine visible reads and successful actions converge automatically to current a
 
 ## DESIGN-04 — Affected presentation foundation and rendered acceptance
 
-Apply these rules to actual affected increments under progressive capability admission; no retired presentation-only phase, speculative modules, duplicate kits/renderers, commercial mocks or unrelated service/SQL/client changes. No blanket prohibition on real owner-backed authorized features.
+Apply these rules to actual affected increments under the current [capability admission decision](README.md#capability-admission--human-approved-stabilization-and-feature-freeze); no retired presentation-only phase, speculative modules, duplicate kits/renderers, commercial mocks or unrelated service/SQL/client changes. Only features admitted by the current capability admission decision may be implemented.
 
 Preserve one Operator AntdRegistry, one ConfigProvider and semantic projection; strict CSP requires actual dynamic per-request nonce propagation into SSR/portal/CSS-in-JS. Retain the approved exact-version Ant Design patch until tested removal succeeds. Prove hydration, initial theme, keyboard/focus, contrast, failure/recovery and actual identity/privacy boundaries; static headers and HTTP 200 are not CSP proof.
 

@@ -3,7 +3,7 @@
 ARTIFACT_CLASS: GOVERNANCE_INDEX
 SEMANTIC_OWNER: governance/README.md
 GOVERNANCE_CUTOVER: NOT_READY
-IMPLEMENTATION_ADMISSION: PROGRESSIVE
+IMPLEMENTATION_ADMISSION: STABILIZATION_ONLY
 IMPLEMENTATION_STATE_AUTHORITY: NONE
 
 ## What this directory means
@@ -38,9 +38,13 @@ The latest explicit human approval on the same subject supersedes conflicting ea
 
 Actual implementation claims require source, contracts, relevant data and runtime proof at their owners. A document, scaffold, mock or approved policy is not implementation or legal compliance.
 
-## Progressive capability admission — 2026-11-14 human approval
+## Capability admission — human-approved stabilization and feature freeze
 
-IMPLEMENTATION_ADMISSION: PROGRESSIVE authorizes analysis, design and implementation of existing and newly proposed capabilities through independently ready owner-backed increments. No preliminary per-capability ceremony or global governance cutover prerequisite. Resolve target meanings at their canonical owners, preserve source obligations and map increments to existing or admitted new Product IDs.
+**Human-approved 2026-12-06 — architecture and structural stabilization first; temporary project-wide feature freeze.** IMPLEMENTATION_ADMISSION: STABILIZATION_ONLY supersedes the expansion permission of 2026-11-14 for the duration of stabilization. All executors prioritize P0 whole-project architectural, structural and semantic defect discovery and remediation. Do not initiate or extend product capabilities, including independent feature expansion or completion of unrelated unimplemented capabilities, even when previously admitted. Preserve their requirements, rights, history and remaining work at their owners; defer implementation, not recognition of obligations.
+
+Admit independently ready, authorized stabilization increments only: complete DELETE / REFOUND / KEEP dispositions, necessary source/contracts/SDK changes and consumer transfer, restoration of existing required behavior, security and integrity corrections, operational recovery, applicable tests, evidence, and delivery. Necessary missing implementation is admitted only when demonstrated indispensable to correcting or proving an affected defective foundation, not as a pretext for scope expansion. Protect lawful rights and separately authorized effects. Continue disjoint stabilization work in parallel without waiting for unrelated remediation or administration.
+
+Resume feature expansion only after the whole-project architectural, structural and semantic scope is reconciled against the actual candidate: every authored responsibility, file, folder, name, internal organization, source of truth, writer, engine, path, intermediary, contract, configuration, dependency, consumer, tool, check and applicable governance is examined; all proven defects and their classes are resolved at their owners; superseded paths and references are removed; necessary sound distinctions are retained; applicable behavior, security, isolation, durable effects, recovery, runtime and recurrence prevention are proven; and completed remediation is delivered locally and remotely. Missing or invalid evidence leaves the affected scope open. Full implementation of unrelated deferred capabilities is not a release condition. Record the material scope reconciliation and evidence at existing engineering issue #34; only explicit human approval after this evidence may lift this temporary admission restriction at this owner. No extra scheduler, tracker state, checker, approval ritual or global governance-cutover prerequisite for stabilization.
 
 Apply the [capability acceptance law](engineering.md#capability-scoped-implementation-acceptance-before-global-cutover), [local data lifecycle](engineering.md#local-development-data-lifecycle), [runtime isolation](engineering.md#repository-checks-and-isolated-runtime-acceptance) and [safety](safety.md), with native tools and evidence routed by [AGENTS.md](../AGENTS.md). These owners distinguish authorized synthetic live exploration from independently isolated automated tests and protected or production effects. Accept each increment and journey only on its applicable criteria; keep unresolved scope open and continue independent authorized work. Protected effects, destructive actions, Git protection and external activation retain their own authority.
 
