@@ -78,7 +78,7 @@ jobs:
       - &source
         name: Verify exact candidate checkout
         shell: bash
-        run: bash tools/dev/verify-ci-candidate.sh "$CI_SOURCE_SHA"
+        run: git --no-replace-objects cat-file blob "$CI_SOURCE_SHA:tools/dev/verify-ci-candidate.sh" | bash -s -- "$CI_SOURCE_SHA"
       - &node
         name: Set up pinned Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0

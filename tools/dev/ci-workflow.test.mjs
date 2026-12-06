@@ -34,7 +34,7 @@ test("all candidate checkout consumers use one fail-closed admission before proc
   const candidate = "a".repeat(40);
   for (const [definition, shaKey] of [[workflow, "CI_SOURCE_SHA"], [codeql, "CODEQL_SOURCE_SHA"], [security, "SECURITY_SOURCE_SHA"]]) {
     assert.equal(definition.env[shaKey], expression("github.event.pull_request.head.sha || github.sha"));
-    const command = 'bash tools/dev/verify-ci-candidate.sh "$' + shaKey + '"';
+    const command = 'git --no-replace-objects cat-file blob "$' + shaKey + ':tools/dev/verify-ci-candidate.sh" | bash -s -- "$' + shaKey + '"';
     for (const job of Object.values(definition.jobs)) {
       const steps = job.steps ?? [];
       for (const [i, item] of steps.entries()) {
@@ -48,15 +48,20 @@ test("all candidate checkout consumers use one fail-closed admission before proc
         if (item.name === "Verify exact candidate checkout") assert.equal(item.run, command);
       }
     }
-    const fixture = (head = candidate, output = "", statusExit = 0, headExit = 0, expected = candidate) => run(
-      'git() { case "$1" in rev-parse) printf "%s" "$FIXTURE_HEAD"; return "$HEAD_EXIT";; status) printf "%s" "$FIXTURE_STATUS"; return "$STATUS_EXIT";; *) return 99;; esac; }; export -f git',
-      command, { env: { ...process.env, [shaKey]: expected, FIXTURE_HEAD: head, FIXTURE_STATUS: output, STATUS_EXIT: String(statusExit), HEAD_EXIT: String(headExit) } });
+    const fixture = (head = candidate, output = "", statusExit = 0, headExit = 0, expected = candidate, index = "H source.txt", indexExit = 0, blobExit = 0) => run(
+      'git() { while [[ "$1" == --no-replace-objects || "$1" == -c ]]; do if [[ "$1" == -c ]]; then shift 2; else shift; fi; done; case "$1" in cat-file) cat "$FIXTURE_SCRIPT"; return "$BLOB_EXIT";; rev-parse) printf "%s" "$FIXTURE_HEAD"; return "$HEAD_EXIT";; ls-files) printf "%s" "$FIXTURE_INDEX"; return "$INDEX_EXIT";; status) printf "%s" "$FIXTURE_STATUS"; return "$STATUS_EXIT";; *) return 99;; esac; }; export -f git',
+      command, { env: { ...process.env, [shaKey]: expected, FIXTURE_SCRIPT: fileURLToPath(new URL("./verify-ci-candidate.sh", import.meta.url)), FIXTURE_HEAD: head, FIXTURE_INDEX: index, FIXTURE_STATUS: output, STATUS_EXIT: String(statusExit), HEAD_EXIT: String(headExit), INDEX_EXIT: String(indexExit), BLOB_EXIT: String(blobExit) } });
     assert.equal(fixture().status, 0);
     assert.equal(fixture(candidate, "", 42).status, 42);
     assert.equal(fixture(candidate, "", 0, 43).status, 43);
+    assert.equal(fixture(candidate, "", 0, 0, candidate, "", 44).status, 44);
+    assert.equal(fixture(candidate, "", 0, 0, candidate, "H source.txt", 0, 45).status, 45);
     assert.notEqual(fixture(candidate, " M file").status, 0);
     assert.notEqual(fixture(candidate, "?? file").status, 0);
     assert.notEqual(fixture("b".repeat(40)).status, 0);
+    for (const hidden of ["h source.txt", "S source.txt", "H first.txt\ns second.txt"]) {
+      assert.notEqual(fixture(candidate, "", 0, 0, candidate, hidden).status, 0);
+    }
     for (const invalid of ["", "HEAD", "a".repeat(39), "A".repeat(40)]) {
       assert.notEqual(fixture(invalid, "", 0, 0, invalid).status, 0);
     }
@@ -75,13 +80,15 @@ test("candidate admission verifies real Git identity and rejects actual worktree
     };
     git("init", "--quiet");
     writeFileSync(join(repository, "source.txt"), "original\n");
-    git("add", "source.txt");
+    const verifier = "tools/dev/verify-ci-candidate.sh";
+    mkdirSync(join(repository, "tools", "dev"), { recursive: true });
+    writeFileSync(join(repository, verifier), readFileSync(new URL("./verify-ci-candidate.sh", import.meta.url)));
+    git("add", "source.txt", verifier);
     git("-c", "user.name=CI fixture", "-c", "user.email=ci-fixture@example.invalid", "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "fixture");
     const candidate = git("rev-parse", "HEAD");
-    const script = new URL("./verify-ci-candidate.sh", import.meta.url);
-    const command = 'bash "$FIXTURE_SCRIPT" "$FIXTURE_SHA"';
+    const command = step("workspace", "Verify exact candidate checkout");
     const verify = (sha = candidate, cwd = repository) => run("", command, {
-      cwd, env: { ...process.env, FIXTURE_SCRIPT: fileURLToPath(script), FIXTURE_SHA: sha },
+      cwd, env: { ...process.env, CI_SOURCE_SHA: sha },
     });
     assert.equal(verify().status, 0);
     assert.notEqual(verify("0".repeat(40)).status, 0);
@@ -93,6 +100,18 @@ test("candidate admission verifies real Git identity and rejects actual worktree
     writeFileSync(join(repository, "untracked.txt"), "untracked\n");
     assert.notEqual(verify().status, 0);
     rmSync(join(repository, "untracked.txt"));
+    assert.equal(verify().status, 0);
+    writeFileSync(join(repository, verifier), "exit 0\n");
+    assert.notEqual(verify().status, 0);
+    git("restore", "--worktree", verifier);
+    for (const flag of ["assume-unchanged", "skip-worktree"]) {
+      git("update-index", "--" + flag, "source.txt");
+      writeFileSync(join(repository, "source.txt"), "hidden change\n");
+      assert.equal(git("status", "--porcelain"), "");
+      assert.notEqual(verify().status, 0, flag);
+      git("update-index", "--no-" + flag, "source.txt");
+      git("restore", "--worktree", "source.txt");
+    }
     assert.equal(verify().status, 0);
     assert.notEqual(verify(candidate, directory).status, 0);
   } finally {
