@@ -3,7 +3,7 @@ import type { BrowserIdentitySession } from "@bthwani/identity";
 import { isIdentityActorId } from "@bthwani/identity";
 import { createPendingCommandRecovery } from "../command-recovery/pending-command.ts";
 import { operatorOwnerOrigins } from "../session/operator-topology.ts";
-import { confirmsPolicyReadback, policyLifetime, policyRefusal } from "./policy-reconciliation.ts";
+import { policyLifetime, reconcilePolicyReceipt } from "./policy-reconciliation.ts";
 
 type Outcome =
   | { status: "confirmed"; policy: CityFulfillmentPolicy; superseded: boolean }
@@ -43,11 +43,11 @@ export async function reconcileFulfillmentPolicy(city: string, relation: CityFul
   catch { return { status: "rejected" }; }
   try {
     const owner = createBrowserOperatorPolicies(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, session);
-    const receipt = await owner.replaceFulfillment(city, relation, submitted, lifetime).then(reply => reply.value, error => policyRefusal(error, lifetime));
-    if (typeof receipt === "string") return { status: receipt };
-    if (lifetime.aborted) return { status: "unknown" };
-    const policy = await readFulfillmentPolicy(city, relation, session, lifetime);
-    if (!confirmsPolicyReadback(receipt.policy, policy, lifetime)) return { status: "unknown" };
-    return { status: "confirmed", policy, superseded: policy.version > receipt.policy.version };
+    const result = await reconcilePolicyReceipt(lifetime,
+      async () => (await owner.replaceFulfillment(city, relation, submitted, lifetime)).value,
+      async () => (await owner.fulfillment(city, relation, lifetime)).value);
+    return result.status === "confirmed"
+      ? { status: "confirmed", policy: result.current, superseded: result.superseded }
+      : { status: result.status };
   } catch { return { status: "unknown" }; }
 }

@@ -4,7 +4,7 @@ import type { BrowserIdentitySession } from "@bthwani/identity";
 import { isIdentityActorId } from "@bthwani/identity";
 import { createPendingCommandRecovery } from "../command-recovery/pending-command.ts";
 import { operatorOwnerOrigins } from "../session/operator-topology.ts";
-import { confirmsPolicyReadback, policyLifetime, policyRefusal } from "./policy-reconciliation.ts";
+import { policyLifetime, reconcilePolicyReceipt } from "./policy-reconciliation.ts";
 
 type CommandResult =
   | { status: "confirmed"; current: CityStoreOperationalPolicy; replay: boolean; superseded: boolean }
@@ -41,14 +41,13 @@ export async function reconcileCityPolicy(
   catch { return { status: "rejected" }; }
   try {
     const owner = createBrowserOperatorPolicies(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, session);
-    const result = await owner.replaceOperational(city, submitted, lifetime).then(reply => reply.value, error => policyRefusal(error, lifetime));
-    if (typeof result === "string") return { status: result };
-    if (lifetime.aborted) return { status: "unknown" };
-    const committed = result.policy;
-    const { value: current } = await owner.operational(city, lifetime);
-    if (!("maxPauseSeconds" in current)) return { status: "unknown" };
-    if (!confirmsPolicyReadback(committed, current, lifetime)) return { status: "unknown" };
-    return { status: "confirmed", current, replay: result.replay, superseded: current.version > committed.version };
+    const result = await reconcilePolicyReceipt(lifetime,
+      async () => (await owner.replaceOperational(city, submitted, lifetime)).value,
+      async () => {
+        const { value } = await owner.operational(city, lifetime);
+        return "maxPauseSeconds" in value ? value : null;
+      });
+    return result.status === "confirmed" ? result : { status: result.status };
   } catch { return { status: "unknown" }; }
 }
 export async function readCityPolicyHistory(

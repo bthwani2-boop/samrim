@@ -4,7 +4,7 @@ import type { BrowserIdentitySession } from "@bthwani/identity";
 import { isIdentityActorId } from "@bthwani/identity";
 import { createPendingCommandRecovery } from "../command-recovery/pending-command.ts";
 import { operatorOwnerOrigins } from "../session/operator-topology.ts";
-import { confirmsPolicyReadback, policyLifetime, policyRefusal } from "./policy-reconciliation.ts";
+import { policyLifetime, reconcilePolicyReceipt } from "./policy-reconciliation.ts";
 
 export type RegistrationPolicyResult =
   | { status: "confirmed"; current: OperatorStoreRegistrationPolicy; replay: boolean; superseded: boolean }
@@ -79,13 +79,10 @@ export async function reconcileRegistrationPolicy(
   } catch { return { status: "rejected" }; }
   try {
     const owner = createBrowserOperatorPolicies(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, session);
-    const envelope = await owner.replaceRegistration(cityId, relation, submitted, lifetime).then(reply => reply.value, error => policyRefusal(error, lifetime));
-    if (typeof envelope === "string") return { status: envelope };
-    if (lifetime.aborted) return { status: "unknown" };
-    const committed = envelope.policy;
-    const current = await readStoreRegistrationPolicy(cityId, relation, session, lifetime);
-    if (!confirmsPolicyReadback(committed, current, lifetime)) return { status: "unknown" };
-    return { status: "confirmed", current, replay: envelope.replay, superseded: current.version > committed.version };
+    const result = await reconcilePolicyReceipt(lifetime,
+      async () => (await owner.replaceRegistration(cityId, relation, submitted, lifetime)).value,
+      async () => (await owner.registration(cityId, relation, lifetime)).value);
+    return result.status === "confirmed" ? result : { status: result.status };
   } catch { return { status: "unknown" }; }
 }
 function recoveryKey(actorId: string): string {

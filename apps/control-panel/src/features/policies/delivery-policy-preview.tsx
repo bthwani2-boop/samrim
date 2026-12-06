@@ -7,7 +7,7 @@ import { Alert, Button, Input, InputNumber, Space, Typography } from "antd";
 import { useLayoutEffect, useRef, useState } from "react";
 import { operatorOwnerOrigins } from "../session/operator-topology.ts";
 import { deliveryPolicyRecovery } from "./delivery-policy-command.ts";
-import { confirmsPolicyReadback, policyLifetime, policyRefusal } from "./policy-reconciliation.ts";
+import { policyLifetime, policyRefusal, reconcilePolicyReceipt } from "./policy-reconciliation.ts";
 
 type Band = { draftId: string; upToMeters: number | null; ratePerKmMinor: number | null };
 
@@ -94,20 +94,21 @@ export default function DeliveryPolicyPreview({ policy, session, disabled, onDen
     active.current = controller;
     const signal = policyLifetime(controller.signal);
     setPending(candidate); onLockChange(true); setBusy(true); setError("");
-    let receiptAdmitted = false;
     try {
       const owner = createBrowserOperatorPolicies(operatorOwnerOrigins.identity, operatorOwnerOrigins.dsh, session);
-      const { value: saved } = await owner.replaceDelivery(policy.cityId, candidate, signal);
-      receiptAdmitted = true;
+      const outcome = await reconcilePolicyReceipt<CityDeliveryPolicy>(signal,
+        async () => (await owner.replaceDelivery(policy.cityId, candidate, signal)).value,
+        async () => {
+          const { value } = await owner.delivery(policy.cityId, signal);
+          return value.radiusMetres === undefined ? null : value;
+        });
       if (controller.signal.aborted || active.current !== controller) return;
-      const { value: current } = await owner.delivery(policy.cityId, signal);
-      if (controller.signal.aborted || active.current !== controller) return;
-      if (current.radiusMetres === undefined || !confirmsPolicyReadback(saved.policy, current, signal)) throw new Error("unknown");
-      clearPending(candidate); onCommitted(current);
-    } catch (error) {
-      if (controller.signal.aborted || active.current !== controller) return;
-      const refusal = policyRefusal(error, signal);
-      if (!receiptAdmitted && !pending && refusal !== "unknown") {
+      if (outcome.status === "confirmed" && !signal.aborted) {
+        clearPending(candidate); onCommitted(outcome.current);
+        return;
+      }
+      const refusal = signal.aborted ? "unknown" : outcome.status === "confirmed" ? "unknown" : outcome.status;
+      if (!pending && refusal !== "unknown") {
         try { clearPending(candidate); } catch {
           setError("تعذر مسح العملية المرفوضة من جلسة المتصفح. أعد التحقق قبل المحاولة.");
           return;
@@ -116,8 +117,12 @@ export default function DeliveryPolicyPreview({ policy, session, disabled, onDen
         setStale(refusal === "conflict"); setError("رفض DSH التعديل أو تغير الإصدار. أعد قراءة السياسة قبل المحاولة.");
         return;
       }
-      if (refusal === "denied") { onLockChange(false); onDenied(); return; }
+      if (refusal === "denied" || (outcome.status === "unknown" && outcome.readDenied)) { onLockChange(false); onDenied(); return; }
       setError("لم تتأكد نتيجة الحفظ. أعد إرسال نفس العملية دون تغيير معرّفها أو قيمها.");
+    } catch {
+      if (active.current === controller && !controller.signal.aborted) {
+        setError("تعذر إثبات نتيجة العملية. احتفظ بالأمر الأصلي وأعد التحقق.");
+      }
     } finally {
       if (active.current === controller) { active.current = null; setBusy(false); }
     }
