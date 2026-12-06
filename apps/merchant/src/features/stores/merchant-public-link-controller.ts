@@ -15,7 +15,7 @@ export function createMerchantPublicLinkController(input: Scope, published: bool
   const link = merchantPublicUrl(scope);
   const target = scope.offer ? "العرض" : "المتجر";
   let view = hidden;
-  const lifetime = createMerchantStoreViewLifetime(scope.actorId, scope.storeId, reconcile);
+  const lifetime = createMerchantStoreViewLifetime(scope.actorId, scope.storeId, { changed: reconcile });
   let active: AbortController | null = null;
   let visibleVisit: MerchantStoreViewLifetime | null = null;
   // The platform owns a started handoff; it cannot be recalled on blur.

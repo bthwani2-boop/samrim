@@ -32,34 +32,15 @@ export function createStoreProfileController({ actorId, storeId, recoveryPort, r
   save: typeof saveStoreProfile;
 }) {
   let view = initial;
-  const lifetime = createMerchantStoreViewLifetime(actorId, storeId, reconcile);
-  let active: AbortController | null = null;
-  let visit: MerchantStoreViewLifetime | null = null;
+  const lifetime = createMerchantStoreViewLifetime(actorId, storeId, { read: { load, conceal: () => { if (view !== initial) publish(initial); } } });
   const listeners = new Set<() => void>();
 
   function publish(next: ProfileView) {
     view = Object.freeze(next);
     for (const listener of listeners) listener();
   }
-  function current(controller: AbortController) {
-    return active === controller && !controller.signal.aborted && visit?.current() === true;
-  }
-  function retire() {
-    const previous = active;
-    active = null;
-    visit = null;
-    previous?.abort();
-    if (!active && view !== initial) publish(initial);
-  }
-  async function load() {
-    const admitted = lifetime.getSnapshot();
-    if (!admitted) return;
-    const previous = active;
-    const controller = admitted.request();
-    active = controller;
-    visit = admitted;
-    previous?.abort();
-    if (!current(controller)) return;
+  const current = lifetime.currentRead;
+  async function load(admitted: MerchantStoreViewLifetime, controller: AbortController) {
     publish({ ...initial, visit: {}, foreground: true, loading: true });
     if (!current(controller)) return;
     try {
@@ -72,12 +53,9 @@ export function createStoreProfileController({ actorId, storeId, recoveryPort, r
       if (current(controller)) publish({ ...view, loading: false, message: readFailure });
     }
   }
-  function reconcile() {
-    if (active && !current(active)) retire();
-    if (!active && lifetime.getSnapshot()) void load();
-  }
+
   function editable(expected: ProfileView) {
-    return !!active && current(active) && expected.visit === view.visit && !!view.profile &&
+    return lifetime.getRead() !== null && expected.visit === view.visit && !!view.profile &&
       !view.loading && !view.saving && !!view.recovery &&
       (!view.profile.published || Boolean(view.recovery.record && !view.recovery.record.attempt.settled));
   }
@@ -99,12 +77,12 @@ export function createStoreProfileController({ actorId, storeId, recoveryPort, r
     if (editable(expected)) publish({ ...view, [field]: value, message: "" });
   }
   async function refresh(expected: ProfileView) {
-    if (expected === view && active && current(active) && !view.saving && !view.loading) await load();
+    if (expected === view && lifetime.getRead() && !view.saving && !view.loading) await lifetime.reload();
   }
   async function commit(expected: ProfileView, onUpdated?: () => void) {
-    const controller = active;
+    const controller = lifetime.getRead();
     const proposed = proposal(expected);
-    const admitted = visit?.session;
+    const admitted = lifetime.getSnapshot()?.session;
     if (!controller || !proposed || !admitted) return;
     publish({ ...view, saving: true, message: "" });
     let outcome: "saved" | "published" | "version" | null = null;
@@ -141,7 +119,7 @@ export function createStoreProfileController({ actorId, storeId, recoveryPort, r
   }
 
   return {
-    getSnapshot: () => active && current(active) ? view : initial, getServerSnapshot: () => initial,
+    getSnapshot: () => lifetime.getRead() ? view : initial, getServerSnapshot: () => initial,
     subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
     bindWorkspace: lifetime.bindWorkspace, editable, canSave, edit, refresh, commit,
   };

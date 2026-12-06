@@ -37,9 +37,7 @@ export function createStoreAvailabilityController({ actorId, storeId, port, read
   read: typeof readMerchantAvailability; save: typeof saveMerchantAvailability;
 }) {
   let view = initial;
-  const lifetime = createMerchantStoreViewLifetime(actorId, storeId, reconcile);
-  let active: AbortController | null = null;
-  let visit: MerchantStoreViewLifetime | null = null;
+  const lifetime = createMerchantStoreViewLifetime(actorId, storeId, { read: { load, conceal: () => { if (view !== initial) publish(initial); } } });
   const listeners = new Set<() => void>();
   function publish(next: View) {
     const schedule = next.schedule && next.schedule !== view.schedule
@@ -48,30 +46,14 @@ export function createStoreAvailabilityController({ actorId, storeId, port, read
     view = next === initial ? initial : Object.freeze({ ...next, schedule });
     for (const listener of listeners) listener();
   }
-  function current(controller: AbortController) {
-    return active === controller && !controller.signal.aborted && visit?.current() === true;
-  }
-  function retire() {
-    const request = active;
-    active = null;
-    visit = null;
-    try { if (view !== initial) publish(initial); } finally { request?.abort(); }
-  }
+  const current = lifetime.currentRead;
   function fromSnapshot(snapshot: StoreOperationalAvailability): ScheduleDraft {
     return { periods: (snapshot.weekly ?? []).map(period => ({ id: port.randomUUID(),
       weekday: period.weekday, opens: formatStoreScheduleMinute(period.opens), closes: formatStoreScheduleMinute(period.closes) })),
       preparation: snapshot.weekly === null ? "" : String(snapshot.preparationMinutes),
       closedWeek: snapshot.weekly?.length === 0 };
   }
-  async function load(notice = "") {
-    const admitted = lifetime.getSnapshot();
-    if (!admitted) return;
-    const old = active;
-    const request = admitted.request();
-    active = request;
-    visit = admitted;
-    old?.abort();
-    if (!current(request)) return;
+  async function load(admitted: MerchantStoreViewLifetime, request: AbortController, notice: string) {
     publish({ ...initial, visit: {}, foreground: true, loading: true, notice });
     if (!current(request)) return;
     try {
@@ -90,12 +72,9 @@ export function createStoreAvailabilityController({ actorId, storeId, port, read
         (error.status === 401 || error.status === 403) ? "DENIED" : "UNAVAILABLE" });
     }
   }
-  function reconcile() {
-    if (active && !current(active)) retire();
-    if (!active && lifetime.getSnapshot()) void load();
-  }
+
   function editable(expected: View) {
-    return !!active && current(active) && expected.visit === view.visit && !!view.snapshot &&
+    return lifetime.getRead() !== null && expected.visit === view.visit && !!view.snapshot &&
       !!view.recovery && !view.loading && !view.saving;
   }
   function edit(expected: View, change: (current: View) => Partial<Pick<View, "minutes" | "reason" | "schedule">>) {
@@ -130,10 +109,10 @@ export function createStoreAvailabilityController({ actorId, storeId, port, read
   }
   function canSave(expected: View, shownPaused: boolean | null) { return proposal(expected, shownPaused) !== null; }
   async function refresh(expected: View) {
-    if (expected === view && active && current(active) && !view.loading && !view.saving) await load();
+    if (expected === view && lifetime.getRead() && !view.loading && !view.saving) await lifetime.reload();
   }
   async function commit(expected: View, shownPaused: boolean | null) {
-    const request = active, proposed = proposal(expected, shownPaused);
+    const request = lifetime.getRead(), proposed = proposal(expected, shownPaused);
     if (!request || !proposed) {
       if (expected === view && editable(expected) && expected.snapshot && !pendingOf(expected) &&
           (shownPaused === null || storePauseActive(expected.snapshot.pausedUntil, Date.now()) !== shownPaused)) {
@@ -147,10 +126,10 @@ export function createStoreAvailabilityController({ actorId, storeId, port, read
       const outcome = await executeAvailabilityChange(port, proposed.recovery, proposed.draft, request.signal,
         command => {
           if (!current(request)) throw new DshPublicError(0, "OWNER_RESPONSE_STALE");
-          return save(storeId, actorId, command, request.signal, visit?.session);
+          return save(storeId, actorId, command, request.signal, lifetime.getSnapshot()?.session);
         });
       if (!current(request)) return;
-      await load(outcome === "saved" ? "أكد DSH نتيجة العملية الأصلية. لا يُعرض السجل إلا بعد قراءة الإتاحة الحالية."
+      await lifetime.reload(outcome === "saved" ? "أكد DSH نتيجة العملية الأصلية. لا يُعرض السجل إلا بعد قراءة الإتاحة الحالية."
         : outcome === "version" ? "تغيّر إصدار الإتاحة. راجع الإتاحة الحالية قبل إجراء تغيير جديد."
           : "رفض DSH التغيير. راجع الفترات والمدة والسبب وسياسة المدينة.");
     } catch (error) {
@@ -158,12 +137,12 @@ export function createStoreAvailabilityController({ actorId, storeId, port, read
       if (error instanceof Error && error.message === "AVAILABILITY_RECOVERY_MISMATCH") {
         publish({ ...view, saving: false, notice: "أدخل الجدول ومدة التجهيز والسبب الأصليين للعملية المعلقة." });
       } else {
-        await load("لم تتأكد نتيجة الحفظ. تحقّق من العملية الأصلية قبل إنشاء تغيير آخر.");
+        await lifetime.reload("لم تتأكد نتيجة الحفظ. تحقّق من العملية الأصلية قبل إنشاء تغيير آخر.");
       }
     }
   }
   return {
-    getSnapshot: () => active && current(active) ? view : initial, getServerSnapshot: () => initial,
+    getSnapshot: () => lifetime.getRead() ? view : initial, getServerSnapshot: () => initial,
     subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
     bindWorkspace: lifetime.bindWorkspace, edit, beginSchedule, cancelSchedule, canSave, refresh, commit,
   };

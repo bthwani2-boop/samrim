@@ -132,7 +132,7 @@ test("same-lease Store changes notify consumers and silent withdrawal is visible
 test("feature reconciliation belongs to the Store lifetime across binding, retirement and rebind", () => {
   const f = fixture();
   const observed = [];
-  const owner = createMerchantStoreViewLifetime("actor-a", "store-a", () => observed.push(owner.getSnapshot()));
+  const owner = createMerchantStoreViewLifetime("actor-a", "store-a", { changed: () => observed.push(owner.getSnapshot()) });
   f.publish(f.admitted);
   const stop = owner.bindWorkspace(f.source);
   const first = owner.getSnapshot();
@@ -153,4 +153,47 @@ test("feature reconciliation belongs to the Store lifetime across binding, retir
   assert.deepEqual(observed, [first, null, second, null, third]);
   again();
   assert.deepEqual(observed, [first, null, second, null, third, null]);
+});
+
+test("Store read lifetime owns replacement, reentrant retirement, and same-visit updates", async () => {
+  const f = fixture(), reads = [], concealed = [];
+  const owner = createMerchantStoreViewLifetime("actor-a", "store-a", {
+    read: {
+      async load(visit, request, notice) {
+        assert.equal(owner.currentRead(request), true);
+        reads.push({ visit, request, notice });
+      },
+      conceal() { concealed.push(owner.getRead()); },
+    },
+  });
+  const stop = owner.bindWorkspace(f.source);
+  try {
+    assert.equal(owner.getRead(), null);
+    f.publish(f.admitted);
+    const initial = reads[0];
+    assert.equal(owner.getRead(), initial.request);
+    f.publish({ ...f.admitted, standing: { ...f.admitted.standing, value: {
+      actorId: "actor-a", stores: [{ id: "store-a", published: true }],
+    } } });
+    assert.equal(reads.length, 1);
+    await owner.reload("refresh");
+    const refreshed = reads[1];
+    assert.equal(initial.request.signal.aborted, true);
+    assert.equal(refreshed.visit, initial.visit);
+    assert.equal(refreshed.notice, "refresh");
+    refreshed.request.signal.addEventListener("abort", () => f.publish({ ...f.admitted, visit: {} }));
+    await owner.reload("retired-reload");
+    assert.equal(reads.length, 3);
+    assert.notEqual(reads[2].visit, initial.visit);
+    assert.equal(reads[2].notice, "");
+    assert.equal(owner.getRead(), reads[2].request);
+    assert.equal(owner.currentRead(refreshed.request), false);
+    f.publish({ ...f.admitted, foreground: false });
+    assert.equal(reads[2].request.signal.aborted, true);
+    assert.equal(owner.getRead(), null);
+    assert.ok(concealed.length >= 1);
+    assert.ok(concealed.every(value => value === null));
+    await owner.reload();
+    assert.equal(reads.length, 3);
+  } finally { stop(); }
 });

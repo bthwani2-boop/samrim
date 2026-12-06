@@ -10,16 +10,44 @@ export type MerchantStoreViewLifetime = Readonly<{
 
 // A presentation lease derived from the existing workspace owner. No new
 // Identity or Store authorization, credential, or platform event source.
-export function createMerchantStoreViewLifetime(actorId: string, storeId: string, reconcileView?: () => void) {
+type ReadLifecycle = Readonly<{
+  load: (visit: MerchantStoreViewLifetime, request: AbortController, notice: string) => Promise<void>;
+  conceal: () => void;
+}>;
+type Lifecycle = Readonly<{ changed?: () => void; read?: ReadLifecycle }>;
+
+export function createMerchantStoreViewLifetime(actorId: string, storeId: string, lifecycle: Lifecycle = {}) {
   let binding: { source: MerchantWorkspaceAccess } | null = null;
-  let active: { visit: MerchantStoreViewLifetime; parentVisit: object; session: MerchantSession; store: MerchantStoreVisit["store"]; requests: Set<AbortController> } | null = null;
+  let active: { visit: MerchantStoreViewLifetime; parentVisit: object; session: MerchantSession; store: MerchantStoreVisit["store"]; requests: Set<AbortController>; reading: AbortController | null } | null = null;
   let revision = 0;
   const listeners = new Set<() => void>();
 
   // Reconciliation belongs to the bound Store lifetime, not to a second
   // consumer-managed subscription. External React subscribers remain independent.
+  function currentRead(request: AbortController): boolean {
+    return active?.reading === request && !request.signal.aborted && active.visit.current();
+  }
+  function getRead(): AbortController | null {
+    const request = active?.reading;
+    return request && currentRead(request) ? request : null;
+  }
+  async function reload(notice = "") {
+    const admitted = active;
+    if (!lifecycle.read || !admitted?.visit.current()) return;
+    const previous = admitted.reading;
+    const request = admitted.visit.request();
+    admitted.reading = request;
+    previous?.abort();
+    // An abort callback can synchronously replace the parent or the read.
+    if (!currentRead(request)) return;
+    await lifecycle.read.load(admitted.visit, request, notice);
+  }
   function publish() {
-    reconcileView?.();
+    if (lifecycle.read) {
+      if (!active?.visit.current()) lifecycle.read.conceal();
+      else if (!getRead()) void reload();
+    }
+    lifecycle.changed?.();
     for (const listener of listeners) listener();
   }
   function admitted(source: MerchantWorkspaceAccess) {
@@ -70,7 +98,7 @@ export function createMerchantStoreViewLifetime(actorId: string, storeId: string
           return controller;
         },
       });
-      active = { visit, parentVisit: fresh.visit, session, store: fresh.store, requests };
+      active = { visit, parentVisit: fresh.visit, session, store: fresh.store, requests, reading: null };
       publish();
     }
     function stop() {
@@ -89,6 +117,6 @@ export function createMerchantStoreViewLifetime(actorId: string, storeId: string
     getSnapshot: () => active?.visit.current() ? active.visit : null,
     getServerSnapshot: () => null,
     subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
-    bindWorkspace,
+    bindWorkspace, getRead, currentRead, reload,
   };
 }
