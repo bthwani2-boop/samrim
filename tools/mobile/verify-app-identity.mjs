@@ -231,6 +231,56 @@ function verifyMetro(source, name) {
 	);
 }
 
+// Admit the Operator's native configuration before any renderer is evaluated.
+// The application owns literal HTTP headers, not a second module resolver,
+// forwarding layer or executable configuration extension.
+function verifyOperatorNext(source) {
+  const message = "Operator must preserve native Next configuration";
+  let body;
+  try { body = statements(source); } catch (cause) { throw new Error(message, { cause }); }
+  const [declaration, exported] = body;
+  const variable = declaration?.declarations?.[0];
+  const config = variable?.init;
+  assert.ok(body.length === 2 && declaration?.type === "VariableDeclaration" && declaration.kind === "const" &&
+    declaration.declarations.length === 1 && variable.id.type === "Identifier" &&
+    exported?.type === "ExportDefaultDeclaration" && exported.declaration.type === "Identifier" &&
+    exported.declaration.name === variable.id.name && config?.type === "ObjectExpression", message);
+  const settings = new Map();
+  for (const property of config.properties) {
+    const key = property.type === "ObjectMethod" && !property.computed && property.key.type === "Identifier"
+      ? property.key.name : propertyName(property);
+    assert.ok(["poweredByHeader", "devIndicators", "agentRules", "headers"].includes(key) && !settings.has(key), message);
+    settings.set(key, property);
+  }
+  for (const key of ["poweredByHeader", "devIndicators", "agentRules"]) {
+    const value = settings.get(key)?.value;
+    assert.ok(value?.type === "BooleanLiteral" && value.value === false, message);
+  }
+  function fields(node, keys) {
+    assert.ok(node?.type === "ObjectExpression" && node.properties.length === keys.length, message);
+    const values = new Map();
+    for (const property of node.properties) {
+      const key = propertyName(property);
+      assert.ok(keys.includes(key) && !values.has(key), message);
+      values.set(key, property.value);
+    }
+    return values;
+  }
+  const headers = settings.get("headers");
+  const returned = headers?.body?.body?.[0];
+  assert.ok(headers?.type === "ObjectMethod" && headers.kind === "method" && headers.async && !headers.generator &&
+    headers.params.length === 0 && headers.body.directives.length === 0 && headers.body.body.length === 1 &&
+    returned?.type === "ReturnStatement" && returned.argument?.type === "ArrayExpression", message);
+  for (const route of returned.argument.elements) {
+    const value = fields(route, ["source", "headers"]);
+    assert.ok(value.get("source")?.type === "StringLiteral" && value.get("headers")?.type === "ArrayExpression", message);
+    for (const header of value.get("headers").elements) {
+      const pair = fields(header, ["key", "value"]);
+      assert.ok(pair.get("key")?.type === "StringLiteral" && pair.get("value")?.type === "StringLiteral", message);
+    }
+  }
+}
+
 function verifyAppearance(source, name) {
 	const body = statements(source);
 	const binding = namedImport(
@@ -553,6 +603,7 @@ export function verifyApplicationIdentities(selected = names, base = root) {
 	assert.equal(operator.name, "@bthwani/control-panel");
 	assert.equal(operator.private, true);
 	assert.ok(operator.dependencies.antd && operator.dependencies.next, "Operator renderer dependencies missing");
+	verifyOperatorNext(read.text("apps/control-panel/next.config.mjs"));
 	for (const name of selected) {
 		const manifest = read.json("apps/" + name + "/mobile.config.json");
 		const issues = [...resolvedConfigIssues(name, manifest, evaluatedConfig(name, base, packages.get(name)), base),

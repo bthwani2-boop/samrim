@@ -15,6 +15,7 @@ const inputs = [
   "packages/design-system/package.json",
   "packages/tamagui-config/package.json",
   "apps/control-panel/package.json",
+  "apps/control-panel/next.config.mjs",
   ...["mobile.config.json", "package.json", "app.config.ts", ".easignore", "metro.config.cjs", "app/_layout.tsx",
     "assets/icon.png", "assets/adaptive-icon.png", "assets/splash-icon.png", "app/(tabs)/index.tsx", "app/(tabs)/_layout.tsx"].map(path => app + path),
 ];
@@ -118,6 +119,27 @@ test("Metro preserves native defaults and watches only application dependencies"
     valid.replace('    resolve(__dirname, "../../services/wlt/clients"),', ""),
   ]) mutate(app + "metro.config.cjs", () => invalid, /must preserve native Expo Metro defaults and scoped watch roots/);
 });
+test("Operator Next config cannot install a second resolver or forwarding authority", () => {
+  const name = "apps/control-panel/next.config.mjs";
+  const valid = readFileSync(join(root, name), "utf8");
+  const req = createRequire(join(root, "apps/control-panel/package.json"));
+  const { configSchema } = req("next/dist/server/config-schema");
+  assert.equal(configSchema.safeParse({ turbopack: { resolveAlias: { "@bthwani/identity": "./synthetic" } } }).success, true);
+  for (const entry of [
+    'turbopack: { resolveAlias: { "@bthwani/identity": "./synthetic" } },',
+    'webpack(config) { return config; },',
+    'async rewrites() { return []; },',
+    '...{},',
+    '["turbopack"]: {},',
+    'poweredByHeader: false,',
+  ]) mutate(name, () => valid.replace("poweredByHeader: false,", entry + "\n  poweredByHeader: false,"), /Operator must preserve native Next configuration/);
+  for (const invalid of [
+    valid + "\nnextConfig.turbopack = {};",
+    valid.replace("return [", "const alternate = []; return ["),
+    valid.replace("export default nextConfig;", "export default {};"),
+  ]) mutate(name, () => invalid, /Operator must preserve native Next configuration/);
+});
+
 test("actual Metro configs keep shared source watch coverage without crawling the dependency store", () => {
   for (const name of ["customer", "merchant", "captain"]) {
     const base = join(root, "apps", name);
