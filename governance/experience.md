@@ -2,7 +2,6 @@
 
 ARTIFACT_CLASS: DOMAIN_GOVERNANCE_DRAFT
 SEMANTIC_OWNER: governance/experience.md
-STATUS: ACTIVE_FOR_PROGRESSIVE_DEVELOPMENT
 IMPLEMENTATION_STATE_AUTHORITY: NONE
 
 Experience is functional correctness: communicate the authorized outcome, context, next action and recovery. [Platform](platform.md) owns actor and registered surface identities; [Product](product.md) and domain owners own behavior; [architecture](architecture.md) owns mutable facts and policy; [repository structure](../REPOSITORY-STRUCTURE.md) owns placement; [engineering](engineering.md) owns development and acceptance. No renderer, navigation item, prototype or historical Stage-4 restriction creates Product authority or a development gate.

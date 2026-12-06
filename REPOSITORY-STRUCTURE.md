@@ -1,6 +1,5 @@
 # BThwani — Repository Placement and Ownership
 
-STATUS: ACTIVE_FOR_PROGRESSIVE_DEVELOPMENT
 SEMANTIC_SCOPE: canonical repository tree, module/feature/file organization, naming, dependency boundaries and consumer cutover.
 
 This file owns the target repository structure and physical placement, not business policy, execution permission or acceptance. Follow [AGENTS.md](AGENTS.md) for execution, the [governance index](governance/README.md) for decision owners, [architecture](governance/architecture.md) for service ownership and [engineering](governance/engineering.md) for lifecycle and acceptance.

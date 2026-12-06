@@ -2,7 +2,6 @@
 
 ARTIFACT_CLASS: DOMAIN_GOVERNANCE_DRAFT
 SEMANTIC_OWNER: governance/platform.md
-STATUS: ACTIVE_FOR_PROGRESSIVE_DEVELOPMENT
 IMPLEMENTATION_STATE_AUTHORITY: NONE
 
 This owner defines actor and surface terminology, distinct resource identities and protected external application identities. Business capabilities belong to [Product](product.md) and their domain owners; [architecture](architecture.md) owns data/writer boundaries, [repository structure](../REPOSITORY-STRUCTURE.md) owns source placement, and [experience](experience.md) owns rendering and interaction.

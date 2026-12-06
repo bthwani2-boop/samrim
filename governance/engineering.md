@@ -2,7 +2,6 @@
 
 ARTIFACT_CLASS: DOMAIN_GOVERNANCE_DRAFT
 SEMANTIC_OWNER: governance/engineering.md
-STATUS: ACTIVE_FOR_PROGRESSIVE_DEVELOPMENT
 IMPLEMENTATION_STATE_AUTHORITY: NONE
 
 This owner defines engineering obligations and acceptance, not business rules, tool implementation, Git procedures or runtime status. The [governance index](README.md) owns authority routing, progressive development admission and historical cutover; [architecture](architecture.md) owns mutable facts, policy semantics and cross-owner boundaries; [safety](safety.md) owns protected effects and risk assurance; [repository structure](../REPOSITORY-STRUCTURE.md) owns placement; [AGENTS.md](../AGENTS.md) routes execution, tool applicability and delivery. Use the [canonical engineering reference catalog](../docs/reference/engineering-references.md) and relevant original, version-appropriate publications; distinguish external standards, guidance, project policy and actual implementation evidence.
