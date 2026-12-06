@@ -418,6 +418,9 @@ importers:
       '@bthwani/identity':
         specifier: workspace:*
         version: link:../../services/identity
+      '@bthwani/mutation-recovery':
+        specifier: workspace:*
+        version: link:../../packages/mutation-recovery
       '@bthwani/tamagui-config':
         specifier: workspace:*
         version: link:../../packages/tamagui-config
@@ -560,6 +563,9 @@ importers:
       '@bthwani/identity':
         specifier: workspace:*
         version: link:../../services/identity
+      '@bthwani/mutation-recovery':
+        specifier: workspace:*
+        version: link:../../packages/mutation-recovery
       '@bthwani/tamagui-config':
         specifier: workspace:*
         version: link:../../packages/tamagui-config
@@ -707,6 +713,12 @@ importers:
         version: 7.0.2
 
   packages/http-json:
+    devDependencies:
+      typescript:
+        specifier: 7.0.2
+        version: 7.0.2
+
+  packages/mutation-recovery:
     devDependencies:
       typescript:
         specifier: 7.0.2

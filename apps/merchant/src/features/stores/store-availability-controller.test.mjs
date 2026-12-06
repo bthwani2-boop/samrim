@@ -3,7 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { DshPublicError } from "@bthwani/dsh";
-import { withMutationRecoveryLock } from "../mutation-recovery/recovery-lock.ts";
+import { withMutationRecoveryLock } from "@bthwani/mutation-recovery";
 import { createStoreAvailabilityController } from "./store-availability-controller.ts";
 import { executeAvailabilityChange, openAvailabilityRecovery } from "./store-command-recovery.ts";
 

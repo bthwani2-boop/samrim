@@ -1,17 +1,12 @@
 import { isPublicId } from "@bthwani/dsh";
 import { isIdentityActorId } from "@bthwani/identity";
+import type { RecoveryStorage } from "@bthwani/mutation-recovery";
 import { type AgreementDecisionInput, isAgreementRecoveryFingerprint, prepareMerchantAgreementDecision, prepareMerchantAgreementDecisionDraft, resolveAgreementRecovery, WltDecisionError } from "@bthwani/wlt";
 
 export type MerchantDecision = AgreementDecisionInput<"ACCEPTED" | "DECLINED">;
 export type DecisionDraft = Omit<MerchantDecision, "operationId">;
 
-type RecoveryPort = Readonly<{
-  read: (key: string) => Promise<string | null>;
-  write: (key: string, value: string) => Promise<void>;
-  lock: <T>(key: string, run: () => Promise<T>) => Promise<T>;
-  digest: (value: string) => Promise<string>;
-  randomUUID: () => string;
-}>;
+type RecoveryPort = Pick<RecoveryStorage, "read" | "write" | "lock" | "digest" | "randomUUID">;
 
 export async function submitAgreementDecision(port: RecoveryPort, actorId: string, storeId: string, draft: DecisionDraft,
   admitted: () => boolean, send: (command: MerchantDecision) => Promise<void>) {

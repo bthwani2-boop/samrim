@@ -1,10 +1,8 @@
-export type MutationRecoveryPort = {
-  read: (key: string) => Promise<string | null>;
-  write: (key: string, value: string) => Promise<void>;
-  remove: (key: string) => Promise<void>;
+import type { RecoveryStorage } from "@bthwani/mutation-recovery";
+
+// Customer commands require the cancellable form of the shared storage lock.
+export type MutationRecoveryPort = Omit<RecoveryStorage, "lock"> & {
   lock: <T>(key: string, signal: AbortSignal, action: () => Promise<T>) => Promise<T>;
-  digest: (value: string) => Promise<string>;
-  randomUUID: () => string;
 };
 
 export async function recoveryHash(port: MutationRecoveryPort, value: string) {

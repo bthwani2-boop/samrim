@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { test } from "node:test";
 import { DshPublicError } from "@bthwani/dsh";
-import { withMutationRecoveryLock } from "../mutation-recovery/recovery-lock.ts";
+import { withMutationRecoveryLock } from "@bthwani/mutation-recovery";
 import { claimProfileChange, executeAvailabilityChange, openAvailabilityRecovery, openProfileRecovery, profileRejection, settleProfileChange } from "./store-command-recovery.ts";
 
 test("classify terminal stale-version and nonterminal publication decisions without trusting generic denial", () => {

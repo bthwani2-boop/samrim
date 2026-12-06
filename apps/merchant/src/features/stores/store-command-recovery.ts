@@ -1,8 +1,8 @@
 import { DshPublicError, isDateTime, isPublicId, type MerchantStoreProfileChange, parseRegistrationAttempt, prepareMerchantStoreProfileChange, prepareStoreOperationalChange, type RegistrationAttempt, type StoreOperationalChange, sameRegistrationGeneration } from "@bthwani/dsh";
 import { isIdentityActorId } from "@bthwani/identity";
-import type { MutationRecoveryStorage } from "../mutation-recovery/recovery-storage";
+import type { RecoveryStorage } from "@bthwani/mutation-recovery";
 
-export type StoreRecoveryPort = Pick<MutationRecoveryStorage, "read" | "write" | "lock" | "digest" | "randomUUID">;
+export type StoreRecoveryPort = Pick<RecoveryStorage, "read" | "write" | "lock" | "digest" | "randomUUID">;
 
 type Kind = "profile" | "availability";
 type ProfileRecord = Readonly<{ expectedVersion: number; attempt: RegistrationAttempt }>;

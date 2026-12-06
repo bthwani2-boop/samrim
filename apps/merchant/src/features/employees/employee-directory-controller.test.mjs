@@ -3,7 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { test } from "node:test";
 import { DshPublicError } from "@bthwani/dsh";
 import { IdentityClientError } from "@bthwani/identity";
-import { withMutationRecoveryLock } from "../mutation-recovery/recovery-lock.ts";
+import { withMutationRecoveryLock } from "@bthwani/mutation-recovery";
 import { createEmployeeDirectoryController } from "./employee-directory-controller.ts";
 
 const actor = "fixture-merchant-a";
