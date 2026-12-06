@@ -149,7 +149,7 @@ func discoveryItems(t *testing.T, body map[string]any) []any {
 }
 
 func TestOwnerBackedPublicStoreOperationalStatus(t *testing.T) {
-	owner, _ := seededDiscoveryFixture(t)
+	owner, unscheduled := seededDiscoveryFixture(t)
 	ctx := t.Context()
 	tx, err := owner.DB.BeginTx(ctx, nil)
 	if err != nil {
@@ -183,6 +183,15 @@ func TestOwnerBackedPublicStoreOperationalStatus(t *testing.T) {
 	t.Cleanup(server.Close)
 	for _, tc := range []struct{ id, status string }{{"market-sanaa", "PAUSED"}, {"direct-sanaa", "CLOSED_BY_SCHEDULE"}, {"market-aden", "OPERATIONALLY_UNAVAILABLE"}, {"market-sanaa-paused", "OPERATIONALLY_UNAVAILABLE"}} {
 		body := readDiscoveryPage(t, server, "/v1/public/stores/"+tc.id, 200)
+		plain := readDiscoveryPage(t, unscheduled, "/v1/public/stores/"+tc.id, 200)
+		if plain["orderabilityStatus"] != "OPERATIONALLY_UNAVAILABLE" || len(plain) != len(body) {
+			t.Fatalf("disabled schedule projection changed: %v", plain)
+		}
+		for _, field := range []string{"id", "name", "cityId", "verticalId", "orderingAvailable"} {
+			if plain[field] != body[field] {
+				t.Fatalf("Store visibility diverged for %s/%s: %v vs %v", tc.id, field, plain[field], body[field])
+			}
+		}
 		if len(body) != 6 || body["id"] != tc.id || body["orderingAvailable"] != false || body["orderabilityStatus"] != tc.status {
 			t.Fatalf("wrong operational projection: %v", body)
 		}
@@ -192,6 +201,14 @@ func TestOwnerBackedPublicStoreOperationalStatus(t *testing.T) {
 	readDiscoveryJSON(t, server, path+"&limit=1", 200, &first)
 	if len(first.Items) != 1 || first.Items[0].ID != "market-sanaa" || first.Items[0].OrderabilityStatus != "PAUSED" || first.Items[0].OrderingAvailable || first.NextCursor == "" {
 		t.Fatalf("wrong first page: %+v", first)
+	}
+	var plainFirst, plainSecond page[publicStore]
+	readDiscoveryJSON(t, unscheduled, path+"&limit=1", 200, &plainFirst)
+	readDiscoveryJSON(t, unscheduled, path+"&limit=1&cursor="+url.QueryEscape(plainFirst.NextCursor), 200, &plainSecond)
+	if len(plainFirst.Items) != 1 || len(plainSecond.Items) != 1 ||
+		plainFirst.Items[0].ID != first.Items[0].ID || plainFirst.NextCursor != first.NextCursor ||
+		plainSecond.Items[0].ID != "market-sanaa-paused" || plainSecond.NextCursor != "" {
+		t.Fatalf("schedule capability changed marketplace membership or cursor: %+v %+v", plainFirst, plainSecond)
 	}
 	readDiscoveryJSON(t, server, path+"&limit=1&cursor="+url.QueryEscape(first.NextCursor), 200, &second)
 	if len(second.Items) != 1 || second.Items[0].ID != "market-sanaa-paused" || second.Items[0].OrderingAvailable || second.NextCursor != "" {

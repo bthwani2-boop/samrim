@@ -10,22 +10,27 @@ import (
 	"github.com/lib/pq"
 )
 
-// PublicStoresWithScheduleSQL is the single static owner projection used by
-// Store discovery and checkout. Only the quoted owner schema is interpolated.
-// A schedule that is open does not authorize fulfillment or payment.
-func PublicStoresWithScheduleSQL(schema string) string {
-	return `SELECT s.id,s.name,s.city_id,s.vertical_id,
- (SELECT CASE
+// PublicStoresSQL is the owner projection shared by public discovery and
+// checkout. Visibility, selection and ordering are identical in both modes.
+// Disabled schedules never reference the optional operational relations.
+// An open schedule does not authorize fulfillment or payment.
+func PublicStoresSQL(schema string, includeSchedule bool) string {
+	quoted := pq.QuoteIdentifier(schema)
+	schedule := "NULL::jsonb"
+	if includeSchedule {
+		schedule = `(SELECT CASE
  WHEN a.paused_until > transaction_timestamp() THEN jsonb_build_object('version',a.version,'pausedUntil',a.paused_until)
  WHEN a.preparation_minutes IS NOT NULL AND a.store_timezone=c.timezone_name THEN
  jsonb_build_object('version',a.version,'timezone',a.store_timezone,'weekly',COALESCE(
  (SELECT jsonb_agg(jsonb_build_object('weekday',h.weekday,'opens',h.opens_minute,'closes',h.closes_minute))
- FROM ` + pq.QuoteIdentifier(schema) + `.store_operational_weekly_hours h WHERE h.store_id=a.store_id),'[]'::jsonb))
- END FROM ` + pq.QuoteIdentifier(schema) + `.store_operational_availability a WHERE a.store_id=s.id),
+ FROM ` + quoted + `.store_operational_weekly_hours h WHERE h.store_id=a.store_id),'[]'::jsonb))
+ END FROM ` + quoted + `.store_operational_availability a WHERE a.store_id=s.id)`
+	}
+	return `SELECT s.id,s.name,s.city_id,s.vertical_id,` + schedule + `,
  transaction_timestamp()
- FROM ` + pq.QuoteIdentifier(schema) + `.stores s
- JOIN ` + pq.QuoteIdentifier(schema) + `.service_cities c ON c.id=s.city_id
- JOIN ` + pq.QuoteIdentifier(schema) + `.verticals v ON v.id=s.vertical_id
+ FROM ` + quoted + `.stores s
+ JOIN ` + quoted + `.service_cities c ON c.id=s.city_id
+ JOIN ` + quoted + `.verticals v ON v.id=s.vertical_id
  WHERE s.published AND c.active AND v.active
    AND (($1::text<>'' AND s.id=$1) OR ($1='' AND s.relation='MARKETPLACE'
      AND s.city_id=$2 AND s.id>$3
@@ -42,7 +47,7 @@ func ReadCustomerSchedule(ctx context.Context, tx *sql.Tx, schema, storeID strin
 	var raw []byte
 	var now time.Time
 	// Exact Store lookup does not use the marketplace search selectors.
-	err := tx.QueryRowContext(ctx, PublicStoresWithScheduleSQL(schema), storeID, "", "", "", "", 1, "", "").
+	err := tx.QueryRowContext(ctx, PublicStoresSQL(schema, true), storeID, "", "", "", "", 1, "", "").
 		Scan(&id, &name, &cityID, &verticalID, &raw, &now)
 	if err != nil {
 		return CustomerScheduleEvidence{}, err

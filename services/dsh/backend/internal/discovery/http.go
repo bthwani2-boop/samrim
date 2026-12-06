@@ -15,7 +15,6 @@ import (
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerschema"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/stores"
-	"github.com/lib/pq"
 )
 
 type Server struct {
@@ -45,21 +44,7 @@ type publicStoreSelection struct {
 func (s *Server) queryPublicStores(ctx context.Context, query func(context.Context, string, ...any) (*sql.Rows, error), selection publicStoreSelection) (*sql.Rows, error) {
 	args := []any{selection.id, selection.city, selection.after, selection.search, selection.vertical, selection.limit,
 		searchArabicVariants, searchArabicReplacements}
-	if s.StoreAvailabilityEnabled {
-		return query(ctx, stores.PublicStoresWithScheduleSQL(s.Owner.Schema), args...)
-	}
-	return query(ctx, `SELECT s.id,s.name,s.city_id,s.vertical_id,
-		NULL::jsonb, transaction_timestamp()
-		FROM `+pq.QuoteIdentifier(s.Owner.Schema)+`.stores s
-		JOIN `+pq.QuoteIdentifier(s.Owner.Schema)+`.service_cities c ON c.id=s.city_id
-		JOIN `+pq.QuoteIdentifier(s.Owner.Schema)+`.verticals v ON v.id=s.vertical_id
-		WHERE s.published AND c.active AND v.active
-		  AND (($1::text<>'' AND s.id=$1) OR ($1='' AND s.relation='MARKETPLACE'
-			AND s.city_id=$2 AND s.id>$3
-			AND ($4='' OR strpos(translate(lower(normalize(s.name)), $7, $8),
-				NULLIF(translate(lower(normalize($4)), $7, $8), ''))>0)
-			AND ($5='' OR s.vertical_id=$5)))
-		ORDER BY s.id LIMIT $6`, args...)
+	return query(ctx, stores.PublicStoresSQL(s.Owner.Schema, s.StoreAvailabilityEnabled), args...)
 }
 
 func scanPublicStore(scan func(...any) error) (publicStore, error) {
