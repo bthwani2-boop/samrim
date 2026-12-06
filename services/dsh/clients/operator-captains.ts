@@ -1,9 +1,9 @@
-import { isIdentityActorId } from "@bthwani/identity";
+import { type BrowserIdentitySession, isIdentityActorId } from "@bthwani/identity";
 import { captainStandingVersionValid } from "./captain-standing.ts";
 import { DshPublicError } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { exactOwnerKeys, ownerList, ownerRecord } from "./owner-data.ts";
-import { privateOwnerRequest } from "./private-owner-request.ts";
+import { createBrowserDshAccess, privateOwnerRequest } from "./private-owner-request.ts";
 
 /** DSH owns the exact private Operator Captain review projection. */
 export const captainStandingStatuses = ["PENDING", "APPROVED", "SUSPENDED", "REVOKED"] as const;
@@ -111,54 +111,83 @@ export function operatorCaptainStandingChangeFrom(value: unknown): OperatorCapta
   return { status: v.status, expectedVersion: v.expectedVersion, operationId: v.operationId, reason: v.reason };
 }
 
-export async function listOperatorCaptainStandings(
-  baseUrl: string, bearer: string,
-  options: { status?: CaptainStandingStatus; cursor?: string; limit?: number; signal?: AbortSignal } = {},
-): Promise<OperatorCaptainStandingPage> {
-  const { status: requestedStatus, limit: requestedLimit, cursor, signal } = options;
+
+type ReviewOptions = { status?: CaptainStandingStatus; cursor?: string; limit?: number; signal?: AbortSignal };
+function preparePage(options: ReviewOptions) {
+  const { status: requestedStatus, limit: requestedLimit, cursor } = options;
   const status = requestedStatus ?? "PENDING";
   const limit = requestedLimit ?? 20;
   if (!captainStandingStatuses.includes(status) || !Number.isSafeInteger(limit) || limit < 1 || limit > 50 ||
-    (cursor !== undefined && !isOperatorCaptainCursor(cursor, status))) {
-    throw new DshPublicError(400, "INVALID_REQUEST");
-  }
-  if (signal?.aborted) throw new DshPublicError(0, "OWNER_RESPONSE_STALE");
+    (cursor !== undefined && !isOperatorCaptainCursor(cursor, status))) throw new DshPublicError(400, "INVALID_REQUEST");
   const params = new URLSearchParams({ status });
   if (requestedLimit !== undefined) params.set("limit", String(limit));
   if (cursor !== undefined) params.set("cursor", cursor);
-  const body = await privateOwnerRequest(baseUrl, `${dshOperations.listOperatorCaptainStandings.path}?${params}`, bearer, "GET", undefined, signal);
-  const page = operatorCaptainStandingPageFrom(body, status, limit, cursor);
-  if (!page) throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
-  if (signal?.aborted) throw new DshPublicError(0, "OWNER_RESPONSE_STALE");
-  return page;
+  return { path: `${dshOperations.listOperatorCaptainStandings.path}?${params}`, parse(body: unknown) {
+    const page = operatorCaptainStandingPageFrom(body, status, limit, cursor);
+    if (!page) throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
+    return page;
+  } };
 }
-export async function changeOperatorCaptainStanding(
-  baseUrl: string, actorId: string, bearer: string,
-  change: OperatorCaptainStandingChange, signal?: AbortSignal,
-): Promise<OperatorCaptainStanding> {
-  const submitted = operatorCaptainStandingChangeFrom(change);
-  if (!isCaptainStandingActorId(actorId) || !submitted) {
-    throw new DshPublicError(400, "INVALID_REQUEST");
-  }
-  const body = await privateOwnerRequest(baseUrl,
-    dshOperations.changeCaptainStandingByAuthorizedOperator.path.replace("{actorId}", encodeURIComponent(actorId)), bearer, "PATCH", submitted, signal);
+function detailPath(actorId: string) {
+  if (!isCaptainStandingActorId(actorId)) throw new DshPublicError(400, "INVALID_REQUEST");
+  return dshOperations.getOperatorCaptainStanding.path.replace("{actorId}", encodeURIComponent(actorId));
+}
+function parseDetail(body: unknown, actorId: string) {
   const result = operatorCaptainStandingFrom(body);
-  if (!result || result.actorId !== actorId ||
-    result.status !== submitted.status || result.version !== submitted.expectedVersion + 1) {
-    throw new DshPublicError(502, "OPERATION_RESULT_UNKNOWN");
-  }
+  if (!result || result.actorId !== actorId) throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
+  return result;
+}
+function prepareChange(actorId: string, change: OperatorCaptainStandingChange) {
+  const submitted = operatorCaptainStandingChangeFrom(change);
+  if (!isCaptainStandingActorId(actorId) || !submitted) throw new DshPublicError(400, "INVALID_REQUEST");
+  return { submitted, path: dshOperations.changeCaptainStandingByAuthorizedOperator.path.replace("{actorId}", encodeURIComponent(actorId)),
+    parse(body: unknown) {
+      const result = operatorCaptainStandingFrom(body);
+      if (!result || result.actorId !== actorId || result.status !== submitted.status ||
+        result.version !== submitted.expectedVersion + 1) throw new DshPublicError(502, "OPERATION_RESULT_UNKNOWN");
+      return result;
+    } };
+}
+function requireCurrentRead(signal?: AbortSignal) {
+  if (signal?.aborted) throw new DshPublicError(0, "OWNER_RESPONSE_STALE");
+}
+
+export async function listOperatorCaptainStandings(baseUrl: string, bearer: string, options: ReviewOptions = {}): Promise<OperatorCaptainStandingPage> {
+  const request = preparePage(options);
+  requireCurrentRead(options.signal);
+  const result = request.parse(await privateOwnerRequest(baseUrl, request.path, bearer, "GET", undefined, options.signal));
+  requireCurrentRead(options.signal);
+  return result;
+}
+export async function changeOperatorCaptainStanding(baseUrl: string, actorId: string, bearer: string,
+  change: OperatorCaptainStandingChange, signal?: AbortSignal): Promise<OperatorCaptainStanding> {
+  const request = prepareChange(actorId, change);
+  const result = request.parse(await privateOwnerRequest(baseUrl, request.path, bearer, "PATCH", request.submitted, signal));
   if (signal?.aborted) throw new DshPublicError(0, "OPERATION_RESULT_UNKNOWN");
   return result;
 }
-export async function getOperatorCaptainStanding(
-  baseUrl: string, actorId: string, bearer: string, signal?: AbortSignal,
-): Promise<OperatorCaptainStanding> {
-  if (!isCaptainStandingActorId(actorId)) throw new DshPublicError(400, "INVALID_REQUEST");
-  if (signal?.aborted) throw new DshPublicError(0, "OWNER_RESPONSE_STALE");
-  const body = await privateOwnerRequest(baseUrl,
-    dshOperations.getOperatorCaptainStanding.path.replace("{actorId}", encodeURIComponent(actorId)), bearer, "GET", undefined, signal);
-  const result = operatorCaptainStandingFrom(body);
-  if (!result || result.actorId !== actorId) throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
-  if (signal?.aborted) throw new DshPublicError(0, "OWNER_RESPONSE_STALE");
+export async function getOperatorCaptainStanding(baseUrl: string, actorId: string, bearer: string, signal?: AbortSignal): Promise<OperatorCaptainStanding> {
+  const path = detailPath(actorId);
+  requireCurrentRead(signal);
+  const result = parseDetail(await privateOwnerRequest(baseUrl, path, bearer, "GET", undefined, signal), actorId);
+  requireCurrentRead(signal);
   return result;
+}
+
+/** Both transports share the exact DSH review command and receipt admission. */
+export function createBrowserCaptainReview(identityOrigin: string, origin: string, session: BrowserIdentitySession) {
+  const execute = createBrowserDshAccess(identityOrigin, origin, session, "operator");
+  return {
+    list(signal: AbortSignal, options: Omit<ReviewOptions, "signal"> = {}) {
+      const request = preparePage(options);
+      return execute(signal, "listOperatorCaptainStandings", request.path, undefined, request.parse);
+    },
+    detail(signal: AbortSignal, actorId: string) {
+      return execute(signal, "getOperatorCaptainStanding", detailPath(actorId), undefined, body => parseDetail(body, actorId));
+    },
+    change(signal: AbortSignal, actorId: string, change: OperatorCaptainStandingChange) {
+      const request = prepareChange(actorId, change);
+      return execute(signal, "changeCaptainStandingByAuthorizedOperator", request.path, request.submitted, request.parse);
+    },
+  };
 }

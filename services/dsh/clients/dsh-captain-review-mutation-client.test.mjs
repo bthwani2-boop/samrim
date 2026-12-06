@@ -135,3 +135,41 @@ test("Captain standing preserves the final exact suspension and revocation revis
   assert.equal(sdk.operatorCaptainStandingFrom({ actorId, status: "SUSPENDED", version: max }), undefined);
   assert.deepEqual(sdk.operatorCaptainStandingFrom({ actorId, status: "REVOKED", version: max }), { actorId, status: "REVOKED", version: max });
 });
+
+test("browser review binds each owner operation and conceals replaced-family mutation receipts", async t => {
+  const old = Object.getOwnPropertyDescriptor(globalThis,"location");
+  Object.defineProperty(globalThis,"location",{configurable:true,value:{origin:"http://localhost:13000"}});
+  t.after(()=>old?Object.defineProperty(globalThis,"location",old):Reflect.deleteProperty(globalThis,"location"));
+  const identity="http://identity.bthwani.localhost:3211", dsh="http://dsh.bthwani.localhost:3212";
+  const familyId="12345678-1234-4234-8234-123456789abc";
+  const session={actorId:"operator-a",role:"operator",familyId,sessionExpiresAt:new Date(Date.now()+60000).toISOString()};
+  const grant=Buffer.alloc(68,7).toString("base64url"), signal=()=>new AbortController().signal;
+  const review=sdk.createBrowserCaptainReview(identity,dsh,session);
+  const item={actorId,status:"PENDING",version:2};
+  const rows=[
+    ["listOperatorCaptainStandings","GET","/v1/operators/captains?status=PENDING",undefined,{items:[item]},()=>review.list(signal())],
+    ["getOperatorCaptainStanding","GET","/v1/operators/captains/"+actorId+"/standing",undefined,item,()=>review.detail(signal(),actorId)],
+    ["changeCaptainStandingByAuthorizedOperator","PATCH","/v1/operators/captains/"+actorId+"/standing",change,standing,()=>review.change(signal(),actorId,change)],
+  ];
+  let row=rows[0], current=familyId, calls=0, mode="ok";
+  t.mock.method(globalThis,"fetch",async(url,init)=>{
+    if(url===identity+"/v1/browser/sessions/current")return ownerJSON({enabled:true,renewalRequired:false,session:{actorId:session.actorId,role:session.role,sessionExpiresAt:session.sessionExpiresAt},familyId:current});
+    if(url===identity+"/v1/browser/sessions/owner-grant"){
+      assert.equal(init.headers["X-Bthwani-Owner-Operation"],row[0]);
+      assert.equal(init.headers["X-Session-Context"],"operator:"+session.actorId+":"+familyId);
+      return mode==="deny"?ownerJSON({error:"FORBIDDEN"},{status:403}):ownerJSON({grant,expiresAt:new Date(Date.now()+15000).toISOString()});
+    }
+    assert.equal(url,dsh+row[2]);assert.equal(init.method,row[1]);assert.equal(init.credentials,"omit");
+    assert.equal(init.headers.Authorization,"Bearer "+grant);
+    assert.deepEqual(init.body===undefined?undefined:JSON.parse(init.body),row[3]);calls++;
+    if(mode==="lost")throw Error("connection lost");
+    if(mode==="replace")current="12345678-1234-4234-8234-123456789abd";
+    return ownerJSON(row[4]);
+  });
+  for(row of rows) assert.deepEqual((await row[5]()).value,row[4]);
+  row=rows[2];mode="lost";
+  await assert.rejects(row[5](),{code:"OPERATION_RESULT_UNKNOWN"});
+  mode="deny";const previous=calls;await assert.rejects(row[5]());assert.equal(calls,previous);
+  mode="replace";await assert.rejects(row[5](),{code:"OPERATION_RESULT_UNKNOWN"});
+  assert.equal(calls,5);
+});

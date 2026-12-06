@@ -111,15 +111,22 @@ func authorizeActor(ctx context.Context, identity Identity, bearer, role, expect
 		actor, err = identity.Resolve(ctx, bearer)
 	} else {
 		resolver, ok := identity.(interface {
-			ResolveStandingGrant(context.Context, string) (Actor, error)
+			ResolveStandingGrant(context.Context, string, string) (Actor, error)
 		})
-		if !ok || operation != "getCurrentCaptainStanding" || role != "captain" {
+		allowed := operation == "getCurrentCaptainStanding" && role == "captain"
+		if role == "operator" {
+			switch operation {
+			case "listOperatorCaptainStandings", "getOperatorCaptainStanding", "changeCaptainStandingByAuthorizedOperator":
+				allowed = true
+			}
+		}
+		if !ok || !allowed {
 			return Actor{}, ErrUnauthorized
 		}
-		actor, err = resolver.ResolveStandingGrant(ctx, bearer)
+		actor, err = resolver.ResolveStandingGrant(ctx, bearer, operation)
 	}
-	if errors.Is(err, ErrUnauthorized) {
-		return Actor{}, ErrUnauthorized
+	if errors.Is(err, ErrUnauthorized) || errors.Is(err, ErrForbidden) {
+		return Actor{}, err
 	}
 	if err != nil || !identityaccess.ValidActorID(actor.ID) {
 		return Actor{}, ErrOwnerUnavailable
@@ -127,7 +134,7 @@ func authorizeActor(ctx context.Context, identity Identity, bearer, role, expect
 	if actor.Role != role || (expectedID != "" && actor.ID != expectedID) {
 		return Actor{}, ErrForbidden
 	}
-	if role == "operator" {
+	if role == "operator" && operation == "" {
 		if err = identity.RequireOperations(ctx, bearer, actor.ID); err != nil {
 			if errors.Is(err, ErrUnauthorized) || errors.Is(err, ErrForbidden) {
 				return Actor{}, err
@@ -251,6 +258,13 @@ var operationID = regexp.MustCompile(`^[A-Za-z0-9._-]{8,128}$`)
 // Change requires current Operations authority and a distinct approving actor.
 // The repository owns the immutable decision, replay record and audit.
 func (s *Service) Change(ctx context.Context, bearer string, cmd Change) (Standing, error) {
+	return s.change(ctx, bearer, cmd, "")
+}
+
+func (s *Service) change(ctx context.Context, bearer string, cmd Change, operation string) (Standing, error) {
+	if s == nil || s.repo == nil {
+		return Standing{}, ErrOwnerUnavailable
+	}
 	if !reviewActorID(cmd.ActorID) || !validChangeVersion(cmd.Status, cmd.ExpectedVersion) ||
 		(cmd.Status != Approved && cmd.Status != Suspended && cmd.Status != Revoked) ||
 		!operationID.MatchString(cmd.OperationID) ||
@@ -258,7 +272,7 @@ func (s *Service) Change(ctx context.Context, bearer string, cmd Change) (Standi
 		cmd.ActingActorID != "" {
 		return Standing{}, ErrInvalidChange
 	}
-	actor, err := s.authorize(ctx, bearer, "operator")
+	actor, err := authorizeActor(ctx, s.identity, bearer, "operator", "", operation)
 	if err != nil {
 		return Standing{}, err
 	}
@@ -267,7 +281,7 @@ func (s *Service) Change(ctx context.Context, bearer string, cmd Change) (Standi
 	}
 	cmd.ActingActorID = actor.ID
 	standing, err := s.repo.Change(ctx, cmd)
-	if authorityErr := confirmAuthority(ctx, s.identity, bearer, actor, true, ""); authorityErr != nil {
+	if authorityErr := confirmAuthority(ctx, s.identity, bearer, actor, true, operation); authorityErr != nil {
 		return Standing{}, authorityErr
 	}
 	if err != nil {

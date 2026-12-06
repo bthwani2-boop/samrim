@@ -350,11 +350,26 @@ export function browserOwnerRequest(origin: string, path: string, grant: string,
     ((url.pathname === dshOperations.listCurrentCustomerOrders.path &&
       (url.search === "" || /^\?after=order-[a-f0-9]{32}$/.test(url.search))) ||
       (/^\/v1\/stores\/[a-z0-9-]+\/orders\/order-[a-f0-9]{32}\/preparation$/.test(url.pathname) && url.search === ""));
+  const reviewSegment = /^\/v1\/operators\/captains\/([^/]+)\/standing$/.exec(url.pathname)?.[1];
+  let validReviewActor = false;
+  try {
+    if (reviewSegment !== undefined) {
+      const actor = decodeURIComponent(reviewSegment);
+      validReviewActor = isIdentityActorId(actor) && actor !== "." && actor !== ".." &&
+        !/[/\\]/.test(actor) && encodeURIComponent(actor) === reviewSegment;
+    }
+  } catch { /* malformed encoding is never admitted */ }
+  const captainReview = here === "http://localhost:13000" && (
+    (url.pathname === dshOperations.listOperatorCaptainStandings.path && method === "GET" &&
+      change === undefined && catalogQuery(["status", "limit", "cursor"])) ||
+    (validReviewActor && url.search === "" &&
+      ((method === "GET" && change === undefined) || (method === "PATCH" && change !== undefined)))
+  );
   const store = url.pathname.split("/")[4];
   const financeStanding = here === "http://localhost:13000" && method === "GET" &&
     isPublicId(store) && url.pathname === dshOperations.getOperatorStoreFinancialStanding.path.replace("{storeID}", store) &&
     url.search === "" && change === undefined;
-  if (url.origin !== origin || (!cart && !customerCommerce && !standing && !merchant && !merchantCatalog && !employees && !inbox && !acknowledgement && !orderRead && !financeStanding) ||
+  if (url.origin !== origin || (!cart && !customerCommerce && !standing && !merchant && !merchantCatalog && !employees && !inbox && !acknowledgement && !orderRead && !financeStanding && !captainReview) ||
       !/^[A-Za-z0-9_-]{90}[AEIMQUYcgkosw048]$/.test(grant)) {
     throw new DshPublicError(0, "DSH_ENDPOINT_UNSAFE");
   }

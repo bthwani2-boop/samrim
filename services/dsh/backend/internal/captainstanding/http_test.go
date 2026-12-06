@@ -212,7 +212,6 @@ func TestBrowserCaptainStandingUsesOnlyMatchedGrantAndRechecksAuthority(t *testi
 		{"wrong role", "customer", CaptainStandingPath, false, 503, 1},
 		{"customer eligibility", "captain", CaptainEligibilityPath, false, 401, 0},
 		{"customer application", "captain", CaptainApplicationPath, false, 401, 0},
-		{"operator listing", "captain", OperatorCaptainsPath, false, 401, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			calls := 0
@@ -250,6 +249,64 @@ func TestBrowserCaptainStandingUsesOnlyMatchedGrantAndRechecksAuthority(t *testi
 			}
 			if tc.status != 200 && strings.Contains(w.Body.String(), "captain-a") {
 				t.Fatal("private actor escaped")
+			}
+		})
+	}
+}
+
+func TestOperatorReviewBrowserGrantBoundToMatchedOperation(t *testing.T) {
+	token := base64.RawURLEncoding.EncodeToString(make([]byte, 68))
+	for _, tc := range []struct {
+		method, path, operation, body string
+		denyAt, want, changes         int
+	}{
+		{"GET", OperatorCaptainsPath, "listOperatorCaptainStandings", "", 0, 200, 0},
+		{"GET", operatorCaptainPrefix + "captain-a/standing", "getOperatorCaptainStanding", "", 0, 200, 0},
+		{"PATCH", operatorCaptainPrefix + "captain-a/standing", "changeCaptainStandingByAuthorizedOperator", `{"status":"APPROVED","expectedVersion":1,"operationId":"operation-123","reason":"review"}`, 0, 200, 1},
+		{"GET", OperatorCaptainsPath, "listOperatorCaptainStandings", "", 1, 403, 0},
+		{"GET", operatorCaptainPrefix + "captain-a/standing", "getOperatorCaptainStanding", "", 2, 403, 0},
+		{"PATCH", operatorCaptainPrefix + "captain-a/standing", "changeCaptainStandingByAuthorizedOperator", `{"status":"APPROVED","expectedVersion":1,"operationId":"operation-123","reason":"review"}`, 2, 503, 1},
+	} {
+		t.Run(fmt.Sprintf("%s/%s/%d", tc.method, tc.operation, tc.denyAt), func(t *testing.T) {
+			calls := 0
+			owner := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				if r.URL.Path != "/v1/internal/browser/owner-session" || r.Header.Get("X-Bthwani-Owner-Operation") != tc.operation || r.Header.Get("Authorization") != "Bearer "+token {
+					t.Error("wrong grant boundary")
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("Cache-Control", "no-store")
+				if calls == tc.denyAt {
+					w.WriteHeader(403)
+					fmt.Fprint(w, `{"error":"FORBIDDEN"}`)
+					return
+				}
+				fmt.Fprintf(w, `{"actorId":"operator-a","role":"operator","sessionExpiresAt":%q}`, time.Now().Add(time.Minute).UTC().Format(time.RFC3339Nano))
+			}))
+			defer owner.Close()
+			adapter, err := NewIdentityAdapter(owner.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			repo := &fakeStandingRepository{standing: Standing{ActorID: "captain-a", Status: Pending, Version: 1}}
+			handler := NewHTTPHandler(NewService(adapter, repo))
+			req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
+			req.Header.Set("Authorization", "Bearer "+token)
+			req.Header.Set("X-Bthwani-Owner-Operation", "getCurrentCaptainStanding")
+			if tc.body != "" {
+				req.Header.Set("Content-Type", "application/json")
+			}
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, req)
+			wantCalls := 2
+			if tc.denyAt == 1 {
+				wantCalls = 1
+			}
+			if w.Code != tc.want || repo.changes != tc.changes || calls != wantCalls {
+				t.Fatalf("status=%d calls=%d changes=%d body=%s", w.Code, calls, repo.changes, w.Body)
+			}
+			if tc.want != 200 && strings.Contains(w.Body.String(), "captain-a") {
+				t.Fatal("private receipt escaped")
 			}
 		})
 	}

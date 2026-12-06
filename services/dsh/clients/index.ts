@@ -48,7 +48,7 @@ export type {
   OperatorCaptainStandingPage,
 } from "./operator-captains.ts";
 export {
-  captainStandingChangeVersionValid, captainStandingStatuses, changeOperatorCaptainStanding, getOperatorCaptainStanding,
+  captainStandingChangeVersionValid, captainStandingStatuses, changeOperatorCaptainStanding, createBrowserCaptainReview, getOperatorCaptainStanding,
   isCaptainStandingActorId, isOperatorCaptainCursor,
   listOperatorCaptainStandings, operatorCaptainStandingChangeFrom, operatorCaptainStandingFrom, operatorCaptainStandingPageFrom,
 } from "./operator-captains.ts";

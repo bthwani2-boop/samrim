@@ -80,6 +80,7 @@ paths:
       description: Requires a current Identity Operator and effective operations permission on every page. DSH returns only actorId, status and version, never phone, credentials, audit reasons or delivery data. The opaque keyset cursor is bound to the selected status. Actor identifiers are strictly ordered by UTF-8 bytes after the cursor. A continuation is returned only for a full page when another row exists. Each page is a current read, not a frozen export. Unknown or duplicate query fields, invalid Unicode and noncanonical integer limits are rejected.
       security:
         - OpaqueSession: []
+        - BrowserOwnerGrant: []
       parameters:
         - name: status
           in: query
@@ -108,6 +109,7 @@ paths:
       description: Requires a current Identity Operator and effective operations permission. Actor IDs are opaque valid UTF-8, bounded to 128 bytes, without leading or trailing Unicode whitespace or Unicode control characters. Path actors additionally exclude slash, backslash and dot segments. Reading never approves a Captain, creates an Identity role or changes DSH standing.
       security:
         - OpaqueSession: []
+        - BrowserOwnerGrant: []
       parameters:
         - name: actorId
           in: path
@@ -132,6 +134,7 @@ paths:
       description: Requires a live Identity Operator session with effective operations permission. Setting APPROVED admits a pending applicant or reinstates a suspended Captain through an explicit decision. DSH locks and versions the standing, records stable operation IDs and immutable review audit, and forbids self-grant, stale updates, or reinstatement of revoked standing. The actor path uses the same UTF-8 byte, whitespace, control and path restrictions as GET.
       security:
         - OpaqueSession: []
+        - BrowserOwnerGrant: []
       parameters:
         - name: actorId
           in: path

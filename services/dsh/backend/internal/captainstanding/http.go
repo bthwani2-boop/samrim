@@ -161,10 +161,20 @@ func (h *HTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	bearer, ok := identityaccess.Bearer(r.Header)
 	operation := ""
-	if !ok && r.URL.Path == CaptainStandingPath && expectedMethod == http.MethodGet {
-		bearer, ok = identityaccess.BrowserOwnerGrant(r.Header)
-		if ok {
+	if !ok {
+		// Only the matched route and method choose the sealed purpose.
+		switch {
+		case r.URL.Path == CaptainStandingPath && expectedMethod == http.MethodGet:
 			operation = "getCurrentCaptainStanding"
+		case operatorList:
+			operation = "listOperatorCaptainStandings"
+		case operatorID != "" && expectedMethod == http.MethodGet:
+			operation = "getOperatorCaptainStanding"
+		case operatorID != "" && expectedMethod == http.MethodPatch:
+			operation = "changeCaptainStandingByAuthorizedOperator"
+		}
+		if operation != "" {
+			bearer, ok = identityaccess.BrowserOwnerGrant(r.Header)
 		}
 	}
 	if !ok {
@@ -179,7 +189,7 @@ func (h *HTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			errorReply(w, err)
 			return
 		}
-		page, err := h.service.ListForOperator(ctx, bearer, status, limit, cursor)
+		page, err := h.service.listForOperator(ctx, bearer, status, limit, cursor, operation)
 		if err != nil {
 			errorReply(w, err)
 			return
@@ -194,7 +204,7 @@ func (h *HTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == CaptainApplicationPath {
 			standing, err = h.service.ReadSelfApplication(ctx, bearer)
 		} else if operatorID != "" {
-			standing, err = h.service.ReadForOperator(ctx, bearer, operatorID)
+			standing, err = h.service.readForOperator(ctx, bearer, operatorID, operation)
 		} else {
 			standing, err = h.service.readSelf(ctx, bearer, role, operation)
 		}
@@ -211,10 +221,10 @@ func (h *HTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			errorReply(w, err)
 			return
 		}
-		standing, err = h.service.Change(ctx, bearer, Change{
+		standing, err = h.service.change(ctx, bearer, Change{
 			ActorID: operatorID, Status: input.Status, ExpectedVersion: input.ExpectedVersion,
 			OperationID: input.OperationID, Reason: input.Reason,
-		})
+		}, operation)
 	}
 	if err != nil {
 		errorReply(w, err)
