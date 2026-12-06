@@ -65,15 +65,16 @@ async function submit(operation: CommandOperation, connection: CommandConnection
     if (lifetime.aborted) throw new ErrorType("NOT_SENT", 503);
     let sent = false;
     try {
-      const { status, value } = await requestIsolatedAgreementCommand(
-        connection.origin, bearer, path, body, lifetime,
-        "role" in connection ? connection.role : undefined, () => {
+      return await requestIsolatedAgreementCommand(
+        connection.origin, bearer, path, body, lifetime, (status, value) => {
+          if (status === 200) return confirmReceipt(value, expected);
+          const code = status === 409 ? conflict : commonOwnerRejectionCode(status);
+          if (code && captureJsonRecord(value, ["error"])?.error === code) throw new ErrorType("REJECTED", status);
+          throw new WltReadError(502);
+        }, "role" in connection ? connection.role : undefined, () => {
           dispatch?.();
           sent = true;
         });
-      if (status === 200) return confirmReceipt(value, expected);
-      const code = status === 409 ? conflict : commonOwnerRejectionCode(status);
-      if (code && captureJsonRecord(value, ["error"])?.error === code) throw new ErrorType("REJECTED", status);
     } catch (error) {
       if (error instanceof ErrorType) throw error;
       if (!sent && error instanceof WltReadError) throw new ErrorType("NOT_SENT", error.status);

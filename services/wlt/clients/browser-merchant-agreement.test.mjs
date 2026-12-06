@@ -98,9 +98,9 @@ test("Merchant browser uses exact grants, same immutable decision and current fa
 test("Merchant browser rejects unauthorized route and native token before financial dispatch", async t => {
   setup(t);
   t.mock.method(globalThis, "fetch", async () => assert.fail("invalid financial request dispatched"));
-  await assert.rejects(requestIsolatedAgreementCommand(wlt, native, path + "/decisions", JSON.stringify(command), signal(), "merchant"), { status: 401 });
-  await assert.rejects(requestIsolatedAgreementCommand(wlt, grant, "/v1/operators/stores/store-a/commercial-agreement/decisions", JSON.stringify(command), signal(), "merchant"), { status: 403 });
-  await assert.rejects(readBrowserOwner(wlt, grant, "merchant", "/v1/wallets/me", signal()), { status: 403 });
+  await assert.rejects(requestIsolatedAgreementCommand(wlt, native, path + "/decisions", JSON.stringify(command), signal(), (status, value) => ({ status, value }), "merchant"), { status: 401 });
+  await assert.rejects(requestIsolatedAgreementCommand(wlt, grant, "/v1/operators/stores/store-a/commercial-agreement/decisions", JSON.stringify(command), signal(), (status, value) => ({ status, value }), "merchant"), { status: 403 });
+  await assert.rejects(readBrowserOwner(wlt, grant, "merchant", "/v1/wallets/me", signal(), value => value), { status: 403 });
   await assert.rejects(createBrowserMerchantAgreement(identity, "http://127.0.0.1:3213", setup(t)).decide(storeId, command, signal(), () => true), { outcome: "NOT_SENT" });
 });
 
@@ -202,9 +202,9 @@ test("Finance browser rejects unrelated routes, wrong roles and native credentia
   const session = setup(t, "operator");
   t.mock.method(globalThis, "fetch", async () => assert.fail("invalid Finance request dispatched"));
   const route = "/v1/operators/stores/store-a/commercial-agreement";
-  await assert.rejects(requestIsolatedAgreementCommand(wlt, native, route + "/decisions", JSON.stringify(command), signal(), "operator"), { status: 401 });
-  await assert.rejects(requestIsolatedAgreementCommand(wlt, grant, path + "/decisions", JSON.stringify(command), signal(), "operator"), { status: 403 });
-  await assert.rejects(readBrowserOwner(wlt, grant, "operator", "/v1/wallets/me", signal()), { status: 403 });
+  await assert.rejects(requestIsolatedAgreementCommand(wlt, native, route + "/decisions", JSON.stringify(command), signal(), (status, value) => ({ status, value }), "operator"), { status: 401 });
+  await assert.rejects(requestIsolatedAgreementCommand(wlt, grant, path + "/decisions", JSON.stringify(command), signal(), (status, value) => ({ status, value }), "operator"), { status: 403 });
+  await assert.rejects(readBrowserOwner(wlt, grant, "operator", "/v1/wallets/me", signal(), value => value), { status: 403 });
   assert.throws(() => createBrowserFinanceAgreement(identity, wlt, {...session, role: "merchant"}), { status: 401 });
   await assert.rejects(createBrowserFinanceAgreement(identity, wlt, session).decide(storeId, command, signal(), () => true), { outcome: "NOT_SENT", status: 400 });
   globalThis.location.origin = "http://localhost:13001";

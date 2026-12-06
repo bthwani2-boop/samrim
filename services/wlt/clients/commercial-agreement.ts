@@ -61,10 +61,10 @@ export async function readAgreement(operation: AgreementOperation, connection: N
   const { method, path: template } = wltOperations[operation];
   const path = template.replace("{storeID}", storeId);
   if ("bearer" in connection) {
-    return parseCommercialAgreementReview(await readOwner(connection.origin, connection.bearer, method, path, signal), storeId);
+    return readOwner(connection.origin, connection.bearer, method, path, signal, value => parseCommercialAgreementReview(value, storeId));
   }
-  return connection.execute(operation, signal, async (grant, lifetime, dispatch) =>
-    parseCommercialAgreementReview(await readBrowserOwner(connection.origin, grant, connection.role, path, lifetime, undefined, dispatch), storeId));
+  return connection.execute(operation, signal, (grant, lifetime, dispatch) =>
+    readBrowserOwner(connection.origin, grant, connection.role, path, lifetime, value => parseCommercialAgreementReview(value, storeId), undefined, dispatch));
 }
 
 export function readOperatorCommercialAgreementReview(origin: string, bearer: string,

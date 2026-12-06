@@ -161,10 +161,10 @@ test("WLT refuses non-owner paths and accepts the valid default loopback port", 
   let calls=0;
   t.mock.method(globalThis,"fetch",async()=>{calls++;return Response.json(agreement,opts);});
   for(const path of ["//elsewhere.test/a","https://elsewhere.test/a","/\\elsewhere.test/a"]) {
-    await assert.rejects(()=>readOwner(origin,token,"GET",path,signal),{status:503});
+    await assert.rejects(()=>readOwner(origin,token,"GET",path,signal, value => value),{status:503});
   }
   assert.equal(calls,0);
-  assert.deepEqual(await readOwner("http://127.0.0.1:80",token,"GET","/v1/wallets/me",signal),agreement);
+  assert.deepEqual(await readOwner("http://127.0.0.1:80",token,"GET","/v1/wallets/me",signal, value => value),agreement);
   assert.equal(calls,1);
 });
 
@@ -226,7 +226,7 @@ test("WLT never dispatches an invalid credential or a synchronously abandoned re
   const {readOwner}=await import("./transport.ts");
   let calls=0;
   t.mock.method(globalThis,"fetch",async()=>{calls++;return Response.json(agreement,opts);});
-  await assert.rejects(()=>readOwner(origin,"invalid","GET","/v1/wallets/me",new AbortController().signal),{status:401});
+  await assert.rejects(()=>readOwner(origin,"invalid","GET","/v1/wallets/me",new AbortController().signal, value => value),{status:401});
   const caller=new AbortController();
   const pending=readAgreement(caller.signal);
   caller.abort();
@@ -256,18 +256,18 @@ test("private WLT transport dispatches only contracted read paths and cursor ope
     "/v1/wallets/me/order-payment-allocations/%2e%2e",
     "/v1/merchants/stores/INVALID/commercial-agreement",
     "/v1/operators/stores/store-a/commercial-agreement/"]) {
-    await assert.rejects(() => readOwner(origin, token, "GET", path, signal), {status:503});
+    await assert.rejects(() => readOwner(origin, token, "GET", path, signal, value => value), {status:503});
   }
-  await assert.rejects(() => readOwner(origin, token, "POST", "/v1/wallets/me", signal), {status:503});
+  await assert.rejects(() => readOwner(origin, token, "POST", "/v1/wallets/me", signal, value => value), {status:503});
   const cursor = Buffer.from("2026-11-20T00:00:00Z|funding-page-00").toString("base64url");
-  await assert.rejects(() => readOwner(origin, token, "GET", "/v1/wallets/me", signal, cursor), {status:400});
+  await assert.rejects(() => readOwner(origin, token, "GET", "/v1/wallets/me", signal, value => value, cursor), {status:400});
   assert.deepEqual(sent, []);
   const paths = ["/v1/wallets/me", "/v1/wallets/me/transactions",
     "/v1/wallets/me/order-payment-allocations/checkout-0001",
     "/v1/merchants/stores/store-a/commercial-agreement",
     "/v1/operators/stores/store-a/commercial-agreement"];
-  for (const path of paths) await readOwner(origin, token, "GET", path, signal);
-  await readOwner(origin, token, "GET", paths[1], signal, cursor);
+  for (const path of paths) await readOwner(origin, token, "GET", path, signal, value => value);
+  await readOwner(origin, token, "GET", paths[1], signal, value => value, cursor);
   assert.deepEqual(sent, [...paths.map(path => [path, "", "GET"]), [paths[1], "?cursor=" + cursor, "GET"]]);
 });
 
@@ -312,10 +312,10 @@ test("WLT invalid origins, malformed cursor and broken header bridge never admit
     return { status: 200, get headers() { throw new Error("bridge headers"); }, body: null };
   });
   for (const source of ["https://127.0.0.1:3203", "http://127.0.0.1:65536", "http://127.0.0.1:0"]) {
-    await assert.rejects(() => readOwner(source, token, "GET", "/v1/wallets/me", signal), {status:503});
+    await assert.rejects(() => readOwner(source, token, "GET", "/v1/wallets/me", signal, value => value), {status:503});
   }
   for (const cursor of [null, "short", "a".repeat(241)]) {
-    await assert.rejects(() => readOwner(origin, token, "GET", "/v1/wallets/me/transactions", signal, cursor), {status:400});
+    await assert.rejects(() => readOwner(origin, token, "GET", "/v1/wallets/me/transactions", signal, value => value, cursor), {status:400});
   }
   assert.equal(calls, 0);
   await assert.rejects(() => readAgreement(signal), {status:502});
@@ -421,14 +421,14 @@ test("every WLT owner read rejects ambiguous JSON documents across whole and fra
     for (const isNative of [false, true]) {
       native = isNative;
       for (raw of bad) {
-        await assert.rejects(() => readOwner(origin, token, "GET", path, signal), { status: 502 }, raw);
+        await assert.rejects(() => readOwner(origin, token, "GET", path, signal, value => value), { status: 502 }, raw);
         assert.equal(last.body.locked, false);
         assert.equal(getEventListeners(signal, "abort").length, 0);
       }
       raw = JSON.stringify(good);
-      assert.deepEqual(await readOwner(origin, token, "GET", path, signal), good);
+      assert.deepEqual(await readOwner(origin, token, "GET", path, signal, value => value), good);
       raw = '{"version":20e-1,"fee":0e-9999,"period":30.00,"max":9007199254740991,"literal":"2.00000000000000001","amount":"9007199254740993"}';
-      assert.deepEqual(await readOwner(origin, token, "GET", path, signal), {
+      assert.deepEqual(await readOwner(origin, token, "GET", path, signal, value => value), {
         version: 2, fee: 0, period: 30, max: Number.MAX_SAFE_INTEGER,
         literal: "2.00000000000000001", amount: "9007199254740993",
       });
@@ -485,15 +485,15 @@ test("all WLT reads require primitive connection fields without coercion or disp
     }
   }
   for (const path of [null, ["/v1/wallets/me"], new String("/v1/wallets/me")]) {
-    await assert.rejects(() => readOwner(origin, token, "GET", path, signal), { status: 503 });
+    await assert.rejects(() => readOwner(origin, token, "GET", path, signal, value => value), { status: 503 });
   }
   const { wltOperations } = await import("./generated/wlt-operations.ts");
   const command = wltOperations.recordIsolatedFinanceAgreementProposal.path;
   const target = command.replace("{storeID}", "store-a");
-  await assert.rejects(() => readOwner(origin, token, "POST", target, signal), { status: 503 });
-  await assert.rejects(() => requestIsolatedAgreementCommand(object, token, target, "{}", signal), { status: 503 });
-  await assert.rejects(() => requestIsolatedAgreementCommand(origin, credential, target, "{}", signal), { status: 401 });
-  await assert.rejects(() => requestIsolatedAgreementCommand(origin, token, target, [], signal), { status: 400 });
+  await assert.rejects(() => readOwner(origin, token, "POST", target, signal, value => value), { status: 503 });
+  await assert.rejects(() => requestIsolatedAgreementCommand(object, token, target, "{}", signal, (status, value) => ({ status, value })), { status: 503 });
+  await assert.rejects(() => requestIsolatedAgreementCommand(origin, credential, target, "{}", signal, (status, value) => ({ status, value })), { status: 401 });
+  await assert.rejects(() => requestIsolatedAgreementCommand(origin, token, target, [], signal, (status, value) => ({ status, value })), { status: 400 });
   assert.equal(coercions, 0);
   assert.equal(fetch.mock.callCount(), 0);
 });
@@ -822,7 +822,7 @@ test("WLT never admits a response or a dispatch callback after monotonic regress
     return new Response(new ReadableStream({ cancel() { cancelled++; } }), opts);
   });
   const caller = new AbortController();
-  await assert.rejects(readOwner(origin, token, "GET", "/v1/wallets/me", caller.signal), { status: 503 });
+  await assert.rejects(readOwner(origin, token, "GET", "/v1/wallets/me", caller.signal, value => value), { status: 503 });
   assert.equal(ownerSignal.aborted, true);
   assert.equal(caller.signal.aborted, false);
   assert.equal(cancelled, 1);
@@ -831,7 +831,89 @@ test("WLT never admits a response or a dispatch callback after monotonic regress
   Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: "http://customer.bthwani.localhost:8081" } });
   t.after(() => previous ? Object.defineProperty(globalThis, "location", previous) : Reflect.deleteProperty(globalThis, "location"));
   const grant = Buffer.alloc(68, 7).toString("base64url");
-  await assert.rejects(readBrowserOwner("http://wlt.bthwani.localhost:3213", grant, "customer", "/v1/wallets/me", caller.signal,
+  await assert.rejects(readBrowserOwner("http://wlt.bthwani.localhost:3213", grant, "customer", "/v1/wallets/me", caller.signal, value => value,
     undefined, () => { now = 90; }), { status: 503 });
   assert.equal(calls, 1);
+});
+
+test("all WLT native operations settle domain evidence within the original exchange lifetime", async t => {
+  const sdk = await import("./index.ts");
+  const actor = "wallet-one";
+  const balance = {actorId:actor,currency:"YER",balanceYer:"12",availableYer:"12"};
+  const personal = {actorId:actor,currency:"YER",postedPersonalFundingYer:"12"};
+  const history = {actorId:actor,currency:"YER",items:[],hasMore:false,nextCursor:null};
+  const decision = {version:1,proposalOperationId:"proposal-0001",operationId:"decision-0001",decision:"ACCEPTED",reason:"consent"};
+  const proposal = {expectedVersion:0,operationId:"proposal-0001",feeModel:"COMMISSION",collector:"STORE_MANAGED",commissionBasisPoints:0,fulfillmentModes:["CUSTOMER_PICKUP"],proposedEffectiveAt:"2027-01-01T00:00:00Z",reason:"proposal"};
+  const decisionReceipt = {storeId:"store-a",version:1,proposalOperationId:decision.proposalOperationId,operationId:decision.operationId,state:"RECORDED"};
+  const proposalReceipt = {storeId:"store-a",version:1,operationId:proposal.operationId,state:"RECORDED"};
+  const cases = [
+    ["customer balance",s=>sdk.readCurrentCustomerWallet(origin,token,actor,s),balance],
+    ["captain balance",s=>sdk.readCurrentCaptainPersonalFunding(origin,token,actor,s),personal],
+    ["customer history",s=>sdk.readCurrentCustomerWalletTransactions(origin,token,actor,s),history],
+    ["captain history",s=>sdk.readCurrentCaptainPersonalFundingTransactions(origin,token,actor,s),history],
+    ["allocation",s=>sdk.readCurrentCustomerOrderPaymentAllocation(origin,token,actor,"checkout-0001",s),allocation],
+    ["merchant review",s=>sdk.readOwnedMerchantCommercialAgreementReview(origin,token,"store-a",s),agreement],
+    ["operator review",s=>sdk.readOperatorCommercialAgreementReview(origin,token,"store-a",s),agreement],
+    ["merchant decision",s=>sdk.recordIsolatedMerchantAgreementDecision(origin,token,"store-a",decision,s),decisionReceipt,true],
+    ["finance decision",s=>sdk.recordIsolatedFinanceAgreementDecision(origin,token,"store-a",{...decision,decision:"FINANCE_APPROVED"},s),decisionReceipt,true],
+    ["finance proposal",s=>sdk.recordIsolatedFinanceAgreementProposal(origin,token,"store-a",proposal,s),proposalReceipt,true],
+  ];
+  for (const [name, invoke, reply, command] of cases) {
+    await t.test(name, async t => {
+      let elapsed = 0, phase = "current", settlements = 0, requests = 0;
+      let caller = new AbortController();
+      const freeze = Object.freeze;
+      t.mock.method(performance,"now",()=>elapsed);
+      t.mock.method(Object,"freeze", value => {
+        if (value && typeof value === "object" &&
+            (value.actorId === actor || value.storeId === "store-a" && (Object.hasOwn(value,"proposal") || Object.hasOwn(value,"state")))) {
+          settlements++;
+          if (phase === "deadline") elapsed = 12000;
+          if (phase === "cancel") caller.abort();
+        }
+        return freeze(value);
+      });
+      t.mock.method(globalThis,"fetch",async()=>{requests++;return Response.json(reply,opts);});
+      assert.deepEqual(await invoke(caller.signal),reply);
+      assert.equal(settlements,1);
+      for (phase of ["deadline","cancel"]) {
+        elapsed = 0;
+        caller = new AbortController();
+        await assert.rejects(()=>invoke(caller.signal),command ? {status:503,outcome:"UNCONFIRMED"} : {status:503});
+        assert.equal(getEventListeners(caller.signal,"abort").length,0);
+      }
+      assert.equal(settlements,3);
+      assert.equal(requests,3);
+
+      // Rejection evidence is private too: a definitive rejection cannot
+      // escape after the original lifetime has been withdrawn.
+      const descriptors = Object.getOwnPropertyDescriptors;
+      let denials = 0;
+      t.mock.method(Object, "getOwnPropertyDescriptors", value => {
+        const fields = descriptors(value);
+        if (fields.error?.value === "UNAUTHORIZED") {
+          denials++;
+          if (phase === "deadline") elapsed = 12000;
+          if (phase === "cancel") caller.abort();
+        }
+        return fields;
+      });
+      globalThis.fetch.mock.mockImplementation(async () => {
+        requests++;
+        return Response.json({error:"UNAUTHORIZED"}, {status:401,headers:{...opts.headers,"WWW-Authenticate":'Bearer realm="wlt"'}});
+      });
+      phase = "current";
+      elapsed = 0;
+      caller = new AbortController();
+      await assert.rejects(()=>invoke(caller.signal), command ? {status:401,outcome:"REJECTED"} : {status:401});
+      for (phase of ["deadline","cancel"]) {
+        elapsed = 0;
+        caller = new AbortController();
+        await assert.rejects(()=>invoke(caller.signal),command ? {status:503,outcome:"UNCONFIRMED"} : {status:503});
+        assert.equal(getEventListeners(caller.signal,"abort").length,0);
+      }
+      assert.equal(denials,3);
+      assert.equal(requests,6);
+    });
+  }
 });

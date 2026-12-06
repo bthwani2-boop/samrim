@@ -51,7 +51,7 @@ function prepareRead<K extends WalletOperation>(operation: K, actor: string, res
 async function readNative<K extends WalletOperation>(operation: K, origin: string, bearer: string, actor: string,
   signal: AbortSignal, resource?: string): Promise<WalletResult[K]> {
   const { method, path, cursor, parse } = prepareRead(operation, actor, resource);
-  return parse(await readOwner(origin, bearer, method, path, signal, cursor));
+  return readOwner(origin, bearer, method, path, signal, parse, cursor);
 }
 
 export function readCurrentCustomerWallet(origin: string, bearer: string, actor: string, signal: AbortSignal) {
@@ -80,8 +80,8 @@ export function createBrowserWallet(identityOrigin: string, wltOrigin: string, s
   function read<K extends WalletOperation>(operation: K, signal: AbortSignal, resource?: string) {
     if (!financialRoleAdmitted(operation, role)) throw new WltReadError(403);
     const { path, cursor, parse } = prepareRead(operation, actorId, resource);
-    return execute(operation, signal, async (grant, lifetime, dispatch) =>
-      parse(await readBrowserOwner(wltOrigin, grant, role, path, lifetime, cursor, dispatch)));
+    return execute(operation, signal, (grant, lifetime, dispatch) =>
+      readBrowserOwner(wltOrigin, grant, role, path, lifetime, parse, cursor, dispatch));
   }
   return {
     customerBalance: (signal: AbortSignal) => read("getCurrentCustomerWalletBalance", signal),

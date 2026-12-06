@@ -29,7 +29,7 @@ function admitDocument(text: string): unknown {
 }
 
 // The one request lifetime includes dispatch, metadata, reader acquisition,
-// every read and decoding. A queued timer alone cannot establish freshness.
+// every read, decoding and domain settlement. A queued timer alone cannot establish freshness.
 type ExchangeLifetime = {
   signal: AbortSignal;
   deadline: HttpDeadline;
@@ -70,41 +70,45 @@ async function consumeResponse(response: Response, limit: number, lifetime: Exch
   }
 }
 
-export async function readOwner(origin: string, bearer: string, method: "GET", path: string,
-  signal: AbortSignal, cursor?: string): Promise<unknown> {
+export async function readOwner<T>(origin: string, bearer: string, method: "GET", path: string,
+  signal: AbortSignal, project: (value: unknown) => T, cursor?: string): Promise<T> {
   if (method !== "GET") throw new WltReadError(503);
-  return readAdmittedOwner(admitRequest(origin, bearer, "GET", path, cursor), signal);
+  return readAdmittedOwner(admitRequest(origin, bearer, "GET", path, cursor), signal, project);
 }
 
-export async function readBrowserOwner(origin: string, grant: string, role: "customer" | "captain" | "merchant" | "operator",
-  path: string, signal: AbortSignal, cursor?: string, dispatch?: () => void): Promise<unknown> {
-  return readAdmittedOwner(admitRequest(origin, grant, "GET", path, cursor, undefined, role), signal, dispatch);
+export async function readBrowserOwner<T>(origin: string, grant: string, role: "customer" | "captain" | "merchant" | "operator",
+  path: string, signal: AbortSignal, project: (value: unknown) => T, cursor?: string, dispatch?: () => void): Promise<T> {
+  return readAdmittedOwner(admitRequest(origin, grant, "GET", path, cursor, undefined, role), signal, project, dispatch);
 }
 
-async function readAdmittedOwner({ url, token, maxBytes }: ReturnType<typeof admitRequest>, signal: AbortSignal, dispatch?: () => void): Promise<unknown> {
-  const { status, value } = await exchangeOwner(url, token, "GET", signal, maxBytes, readStatuses, undefined, dispatch);
-  if (status === 200) return value;
+async function readAdmittedOwner<T>({ url, token, maxBytes }: ReturnType<typeof admitRequest>, signal: AbortSignal,
+  project: (value: unknown) => T, dispatch?: () => void): Promise<T> {
+  return exchangeOwner(url, token, "GET", signal, maxBytes, readStatuses, (status, value) => {
+    if (status === 200) return project(value);
 
-  // All responses, including denials, pass the same bounded private JSON
-  // admission. Only an exact owner envelope matching its HTTP status can
-  // establish invalid input or revoked access; other replies stay unavailable.
-  const code = commonOwnerRejectionCode(status);
-  if (code !== undefined && captureJsonRecord(value, ["error"])?.error === code) {
-    throw new WltReadError(status);
-  }
-  throw new WltReadError(502);
+    // Only an exact owner envelope matching its HTTP status establishes
+    // invalid input or revoked access, within the original lifetime.
+    const code = commonOwnerRejectionCode(status);
+    if (code !== undefined && captureJsonRecord(value, ["error"])?.error === code) {
+      throw new WltReadError(status);
+    }
+    throw new WltReadError(502);
+  }, undefined, dispatch);
 }
 
 // Only generated authenticated development agreement commands are admitted.
-// No command is retried by the transport; no activation is implied.
-export async function requestIsolatedAgreementCommand(origin: string, bearer: string, path: string,
-  body: string, signal: AbortSignal, browserRole?: "merchant" | "operator", dispatch?: () => void): Promise<{ status: number; value: unknown }> {
+// The command owner settles exact receipts and denials before the exchange
+// retires. No command is retried by transport; no activation is implied.
+export async function requestIsolatedAgreementCommand<T>(origin: string, bearer: string, path: string,
+  body: string, signal: AbortSignal, settle: (status: number, value: unknown) => T,
+  browserRole?: "merchant" | "operator", dispatch?: () => void): Promise<T> {
   const { url, token, maxBytes } = admitRequest(origin, bearer, "POST", path, undefined, body, browserRole);
-  return exchangeOwner(url, token, "POST", signal, maxBytes, commandStatuses, body, dispatch);
+  return exchangeOwner(url, token, "POST", signal, maxBytes, commandStatuses, settle, body, dispatch);
 }
 
-async function exchangeOwner(url: URL, bearer: string, method: "GET" | "POST", signal: AbortSignal,
-  maxBytes: number, statuses: readonly number[], body?: string, dispatch?: () => void): Promise<{ status: number; value: unknown }> {
+async function exchangeOwner<T>(url: URL, bearer: string, method: "GET" | "POST", signal: AbortSignal,
+  maxBytes: number, statuses: readonly number[], settle: (status: number, value: unknown) => T,
+  body?: string, dispatch?: () => void): Promise<T> {
   if (signal.aborted) throw new WltReadError(503);
   const clock = createHttpDeadline(financialExchangeBudgetMs);
   const controller = new AbortController();
@@ -123,6 +127,7 @@ async function exchangeOwner(url: URL, bearer: string, method: "GET" | "POST", s
   signal.addEventListener("abort", stop, { once: true });
   const deadline = setTimeout(stop, financialExchangeBudgetMs);
 
+  let outcome: { ok: true; value: T } | { ok: false; error: unknown };
   try {
     let response: Response;
     try {
@@ -147,12 +152,20 @@ async function exchangeOwner(url: URL, bearer: string, method: "GET" | "POST", s
     }
     const admitted = await consumeResponse(response, maxBytes, lifetime, statuses);
     assertCurrent();
-    return admitted;
+    // Domain projection and rejection classification belong to this exchange.
+    outcome = { ok: true, value: settle(admitted.status, admitted.value) };
+  } catch (error) {
+    outcome = { ok: false, error };
   } finally {
     clearTimeout(deadline);
     signal.removeEventListener("abort", stop);
-    // Once elapsed or cancelled, stop the original native request even when
-    // a ready microtask observed the deadline before the queued timer.
-    if (!current() && !controller.signal.aborted) controller.abort();
   }
+  // The final sample governs both a receipt and a rejection. A queued
+  // timer cannot establish freshness, nor may cleanup extend the deadline.
+  if (!current()) {
+    if (!controller.signal.aborted) controller.abort();
+    throw new WltReadError(503);
+  }
+  if (!outcome.ok) throw outcome.error;
+  return outcome.value;
 }

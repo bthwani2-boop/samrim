@@ -99,10 +99,10 @@ test("financial browser transport rejects native bearer, foreign destination and
   Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: "http://customer.bthwani.localhost:8081" } });
   t.after(() => old ? Object.defineProperty(globalThis, "location", old) : Reflect.deleteProperty(globalThis, "location"));
   t.mock.method(globalThis, "fetch", async () => assert.fail("invalid transport dispatched"));
-  await assert.rejects(readBrowserOwner(wallet, native, "customer", "/v1/wallets/me", signal()), {status:401});
-  await assert.rejects(readBrowserOwner("http://127.0.0.1:3213", grant, "customer", "/v1/wallets/me", signal()), {status:503});
-  await assert.rejects(readBrowserOwner(wallet, grant, "customer", "/v1/captains/me/personal-funding", signal()), {status:403});
-  await assert.rejects(readBrowserOwner(wallet, grant, "customer", "/v1/operators/stores/store-a/commercial-agreement", signal()), {status:403});
+  await assert.rejects(readBrowserOwner(wallet, native, "customer", "/v1/wallets/me", signal(), value => value), {status:401});
+  await assert.rejects(readBrowserOwner("http://127.0.0.1:3213", grant, "customer", "/v1/wallets/me", signal(), value => value), {status:503});
+  await assert.rejects(readBrowserOwner(wallet, grant, "customer", "/v1/captains/me/personal-funding", signal(), value => value), {status:403});
+  await assert.rejects(readBrowserOwner(wallet, grant, "customer", "/v1/operators/stores/store-a/commercial-agreement", signal(), value => value), {status:403});
 });
 
 test("all WLT browser operations require one detached Identity family receipt", t => {
