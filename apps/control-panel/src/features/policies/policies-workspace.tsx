@@ -7,7 +7,7 @@ import { identityDevelopmentBrowserOrigin } from "@bthwani/identity";
 import { Alert, Button, Card, Checkbox, Form, Input, InputNumber, Select, Space } from "antd";
 import Link from "next/link";
 import { useLayoutEffect, useRef, useState } from "react";
-import { storeCommandRefusal } from "../command-recovery/store-command-refusal.ts";
+import { dshCommandRefusal } from "../command-recovery/dsh-command-refusal.ts";
 import { cityPolicyRecovery, type PendingCityPolicy, reconcileCityPolicy } from "./city-policy-command";
 import CityPolicyHistory from "./city-policy-history";
 import DeliveryPolicyPreview from "./delivery-policy-preview";
@@ -119,8 +119,8 @@ export default function PoliciesWorkspace({ session, directory }: Readonly<{
         pending ? Promise.resolve(null) : owner.delivery(city, controller.signal).then(result => result.value),
       ]);
       if (!isCurrent()) return;
-      if ((response.status === "rejected" && storeCommandRefusal(response.reason, controller.signal) === "denied") ||
-          (radius.status === "rejected" && storeCommandRefusal(radius.reason, controller.signal) === "denied")) {
+      if ((response.status === "rejected" && dshCommandRefusal("store-policy", response.reason, controller.signal).status === "denied") ||
+          (radius.status === "rejected" && dshCommandRefusal("store-policy", radius.reason, controller.signal).status === "denied")) {
         setRequiresRead(true);
         throw new Error("Identity لا يثبت صلاحية إدارة السياسات الحالية.");
       }

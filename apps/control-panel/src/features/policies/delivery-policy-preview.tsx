@@ -6,7 +6,7 @@ import type { BrowserIdentitySession } from "@bthwani/identity";
 import { identityDevelopmentBrowserOrigin } from "@bthwani/identity";
 import { Alert, Button, Input, InputNumber, Space, Typography } from "antd";
 import { useLayoutEffect, useRef, useState } from "react";
-import { storeCommandRefusal } from "../command-recovery/store-command-refusal.ts";
+import { dshCommandRefusal } from "../command-recovery/dsh-command-refusal.ts";
 import { deliveryPolicyRecovery } from "./delivery-policy-command.ts";
 import { policyLifetime, reconcilePolicyReceipt } from "./policy-reconciliation.ts";
 
@@ -74,7 +74,7 @@ export default function DeliveryPolicyPreview({ policy, session, disabled, onDen
       setResult(value);
     } catch (error) {
       if (controller.signal.aborted || active.current !== controller) return;
-      const refusal = lifetime.current() ? storeCommandRefusal(error, signal) : "unknown";
+      const refusal = lifetime.current() ? dshCommandRefusal("store-policy", error, signal).status : "unknown";
       if (refusal === "denied") { onDenied(); return; }
       if (refusal === "conflict") { setStale(true); setError("تغير إصدار السياسة. أعد قراءة السياسة الحالية."); return; }
       setError("تعذرت معاينة التعرفة من DSH.");

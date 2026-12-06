@@ -1,5 +1,5 @@
 import { createHttpDeadline } from "@bthwani/http-json";
-import { storeCommandRefusal } from "../command-recovery/store-command-refusal.ts";
+import { dshCommandRefusal } from "../command-recovery/dsh-command-refusal.ts";
 
 export function policyLifetime(parent?: AbortSignal) {
   const deadline = createHttpDeadline(10_000);
@@ -42,7 +42,7 @@ export async function reconcilePolicyReceipt<T extends {version: number}>(
     lifetime.requireCurrent();
     receipt = await write();
   } catch (error) {
-    return { status: lifetime.current() ? storeCommandRefusal(error, lifetime.signal) : "unknown" };
+    return { status: lifetime.current() ? dshCommandRefusal("store-policy", error, lifetime.signal).status : "unknown" };
   }
   if (!lifetime.current()) return { status: "unknown" };
   try {
@@ -50,7 +50,7 @@ export async function reconcilePolicyReceipt<T extends {version: number}>(
     if (!lifetime.current() || !current || !confirmsPolicyReadback(receipt.policy, current)) return { status: "unknown" };
     return { status: "confirmed", current, replay: receipt.replay, superseded: current.version > receipt.policy.version };
   } catch (error) {
-    return lifetime.current() && storeCommandRefusal(error, lifetime.signal) === "denied"
+    return lifetime.current() && dshCommandRefusal("store-policy", error, lifetime.signal).status === "denied"
       ? { status: "unknown", readDenied: true } : { status: "unknown" };
   }
 }

@@ -1,6 +1,7 @@
 import { type CaptainStandingStatus,
-  createBrowserCaptainReview, DshPublicError, dshDevelopmentBrowserOrigin, isCaptainStandingActorId, type OperatorCaptainStanding, type OperatorCaptainStandingChange, operatorCaptainStandingChangeFrom } from "@bthwani/dsh";
-import { type BrowserIdentitySession, IdentityClientError, identityDevelopmentBrowserOrigin, isIdentityActorId } from "@bthwani/identity";
+  createBrowserCaptainReview, dshDevelopmentBrowserOrigin, isCaptainStandingActorId, type OperatorCaptainStanding, type OperatorCaptainStandingChange, operatorCaptainStandingChangeFrom } from "@bthwani/dsh";
+import { type BrowserIdentitySession, identityDevelopmentBrowserOrigin, isIdentityActorId } from "@bthwani/identity";
+import { dshCommandRefusal } from "../command-recovery/dsh-command-refusal.ts";
 import { createPendingCommandRecovery } from "../command-recovery/pending-command.ts";
 
 export function captainStandingRecovery(operatorId: string, actorId: string) {
@@ -31,11 +32,6 @@ export async function submitCaptainStanding(actorId: string, session: BrowserIde
     return signal.aborted ? { status: "unknown" } : { status: "confirmed", standing: receipt.value };
   }
   catch (error) {
-    if (error instanceof DshPublicError || error instanceof IdentityClientError) {
-      if ((error.status === 401 && ["UNAUTHORIZED", "UNAUTHENTICATED"].includes(error.code)) || (error.status === 403 && error.code === "FORBIDDEN")) return { status: "denied", httpStatus: error.status };
-      if (error.status === 400 && error.code === "INVALID_REQUEST") return { status: "rejected" };
-      if (error.status === 409 && error.code === "CAPTAIN_STANDING_VERSION_CONFLICT") return { status: "conflict" };
-    }
-    return { status: "unknown" };
+    return dshCommandRefusal("captain-standing", error, signal);
   }
 }

@@ -6,7 +6,7 @@ import type { BrowserIdentitySession } from "@bthwani/identity";
 import { identityDevelopmentBrowserOrigin } from "@bthwani/identity";
 import { Alert, Button, Form, Input, Space } from "antd";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
-import { storeCommandRefusal } from "../command-recovery/store-command-refusal";
+import { dshCommandRefusal } from "../command-recovery/dsh-command-refusal";
 import { storePauseRecovery } from "./store-pause-recovery";
 
 type Props = Readonly<{ snapshot: StoreOperationalAvailability; session: BrowserIdentitySession }>;
@@ -85,7 +85,7 @@ export default function StorePauseForm({ snapshot, session }: Props) {
       window.location.reload();
     } catch (error) {
       if (request.current !== controller || controller.signal.aborted) return;
-      const refusal = current() ? storeCommandRefusal(error, signal) : "unknown";
+      const refusal = current() ? dshCommandRefusal("store-policy", error, signal).status : "unknown";
       if (!recovering && refusal !== "unknown") {
         try { recovery.clear(window.sessionStorage, command); setPending(null); }
         catch { setNotice("تعذر تسوية الأمر المحفوظ. احتفظ بالأمر الأصلي."); return; }
