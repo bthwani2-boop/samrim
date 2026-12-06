@@ -10,6 +10,7 @@ import (
 	jsonv2 "encoding/json/v2"
 	"errors"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/browseraccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerschema"
 	"io"
 	"net/http"
 	"net/url"
@@ -167,10 +168,10 @@ func catalogImportRowOperation(actor, store, run string, row int) string {
 	return "bulk-edit-v1-" + hex.EncodeToString(sum[:])
 }
 
-func (s *MerchantStoreRegistrar) CatalogImport(ctx context.Context, token, storeID, runID string, start *MerchantCatalogImportChange, process bool, offset int) (MerchantCatalogImportResult, error) {
-	return s.catalogImport(ctx, s.nativeActor(token), storeID, runID, start, process, offset)
+func (s *CatalogCommands) CatalogImport(ctx context.Context, token, storeID, runID string, start *MerchantCatalogImportChange, process bool, offset int) (MerchantCatalogImportResult, error) {
+	return s.catalogImport(ctx, nativeMerchantActor(s.identity, token), storeID, runID, start, process, offset)
 }
-func (s *MerchantStoreRegistrar) catalogImport(ctx context.Context, resolve merchantActorResolver, storeID, runID string, start *MerchantCatalogImportChange, process bool, offset int) (MerchantCatalogImportResult, error) {
+func (s *CatalogCommands) catalogImport(ctx context.Context, resolve merchantActorResolver, storeID, runID string, start *MerchantCatalogImportChange, process bool, offset int) (MerchantCatalogImportResult, error) {
 	actor, err := resolve(ctx)
 	if err != nil {
 		return MerchantCatalogImportResult{}, err
@@ -193,13 +194,13 @@ func (s *MerchantStoreRegistrar) catalogImport(ctx context.Context, resolve merc
 	defer tx.Rollback()
 	var storedStore, storedDigest string
 	var storedManifest []byte
-	err = tx.QueryRowContext(ctx, `SELECT store_id,request_hash,manifest FROM `+pq.QuoteIdentifier(s.grants.schema)+`.catalog_import_runs
+	err = tx.QueryRowContext(ctx, `SELECT store_id,request_hash,manifest FROM `+pq.QuoteIdentifier(s.schema)+`.catalog_import_runs
 		WHERE actor_id=$1 AND run_id=$2`, actor, runID).Scan(&storedStore, &storedDigest, &storedManifest)
 	if errors.Is(err, sql.ErrNoRows) {
 		if start == nil {
 			return MerchantCatalogImportResult{}, ErrStoreMissing
 		}
-		if _, err = tx.ExecContext(ctx, `INSERT INTO `+pq.QuoteIdentifier(s.grants.schema)+`.catalog_import_runs(actor_id,run_id,store_id,request_hash,manifest)
+		if _, err = tx.ExecContext(ctx, `INSERT INTO `+pq.QuoteIdentifier(s.schema)+`.catalog_import_runs(actor_id,run_id,store_id,request_hash,manifest)
 			VALUES($1,$2,$3,$4,$5::jsonb)`, actor, runID, storeID, digest, string(manifest)); err != nil {
 			return MerchantCatalogImportResult{}, ErrUnknownResult
 		}
@@ -216,7 +217,7 @@ func (s *MerchantStoreRegistrar) catalogImport(ctx context.Context, resolve merc
 	}
 	result := MerchantCatalogImportResult{ActorID: actor, RunID: runID, StoreID: storeID, SourceSHA256: change.SourceSHA256, Total: len(change.Rows), Outcomes: make([]MerchantCatalogImportOutcome, 0)}
 	rows, err := tx.QueryContext(ctx, `SELECT row_number,status,reason,coalesce(offer_id,''),coalesce(result_version,0)
-		FROM `+pq.QuoteIdentifier(s.grants.schema)+`.catalog_import_outcomes WHERE actor_id=$1 AND run_id=$2 AND store_id=$3 ORDER BY row_number`, actor, runID, storeID)
+		FROM `+pq.QuoteIdentifier(s.schema)+`.catalog_import_outcomes WHERE actor_id=$1 AND run_id=$2 AND store_id=$3 ORDER BY row_number`, actor, runID, storeID)
 	if err != nil {
 		return MerchantCatalogImportResult{}, ErrStoreOwnerUnavailable
 	}
@@ -271,7 +272,7 @@ func (s *MerchantStoreRegistrar) catalogImport(ctx context.Context, resolve merc
 			if e != nil {
 				return MerchantCatalogImportResult{}, e
 			}
-			if _, e = tx.ExecContext(ctx, `INSERT INTO `+pq.QuoteIdentifier(s.grants.schema)+`.catalog_import_outcomes(actor_id,run_id,store_id,row_number,status,reason,offer_id,result_version)
+			if _, e = tx.ExecContext(ctx, `INSERT INTO `+pq.QuoteIdentifier(s.schema)+`.catalog_import_outcomes(actor_id,run_id,store_id,row_number,status,reason,offer_id,result_version)
 				VALUES($1,$2,$3,$4,$5,$6,NULLIF($7,''),NULLIF($8::bigint,0))`, actor, runID, storeID, out.Row, out.Status, out.Reason, out.OfferID, out.ResultVersion); e != nil {
 				return MerchantCatalogImportResult{}, ErrUnknownResult
 			}
@@ -329,7 +330,7 @@ func validCatalogImportOutcome(outcome MerchantCatalogImportOutcome, row Merchan
 	}
 }
 
-func (s *MerchantStoreRegistrar) processCatalogImportRow(ctx context.Context, tx *sql.Tx, actor, store, run string, row MerchantCatalogImportRow, duplicate bool) (MerchantCatalogImportOutcome, error) {
+func (s *CatalogCommands) processCatalogImportRow(ctx context.Context, tx *sql.Tx, actor, store, run string, row MerchantCatalogImportRow, duplicate bool) (MerchantCatalogImportOutcome, error) {
 	out := MerchantCatalogImportOutcome{Row: row.Row, Status: "HELD", Reason: "UNSELECTED"}
 	if row.SourceIssue == "INVALID_ROW" {
 		out.Reason = "INVALID_VALUES"
@@ -356,7 +357,7 @@ func (s *MerchantStoreRegistrar) processCatalogImportRow(ctx context.Context, tx
 	change := MerchantCatalogDraftEditChange{OperationID: input.OperationID, ExpectedVersion: row.ExpectedVersion, Name: input.Name, PriceYER: input.PriceYER, StockUnits: units}
 	var count int
 	var matchingID, matchingName string
-	err = tx.QueryRowContext(ctx, `SELECT count(*),coalesce(min(o.id),''),coalesce(min(o.name),'') FROM `+pq.QuoteIdentifier(s.grants.schema)+`.customer_offer_states o
+	err = tx.QueryRowContext(ctx, `SELECT count(*),coalesce(min(o.id),''),coalesce(min(o.name),'') FROM `+pq.QuoteIdentifier(s.schema)+`.customer_offer_states o
 		WHERE o.store_id=$1 AND lower(normalize(btrim(o.name),NFC))=lower(normalize(btrim($2),NFC))`, store, row.Name).Scan(&count, &matchingID, &matchingName)
 	if err != nil {
 		return out, ErrStoreOwnerUnavailable
@@ -390,8 +391,8 @@ func (s *MerchantStoreRegistrar) processCatalogImportRow(ctx context.Context, tx
 	return out, nil
 }
 
-func NewMerchantCatalogImportHandler(service *MerchantStoreRegistrar) (http.Handler, error) {
-	if service == nil || service.identity == nil || service.grants == nil || service.grants.db == nil {
+func NewMerchantCatalogImportHandler(service *CatalogCommands) (http.Handler, error) {
+	if service == nil || service.identity == nil || service.db == nil || !ownerschema.Valid(service.schema) {
 		return nil, ErrStoreOwnerUnavailable
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

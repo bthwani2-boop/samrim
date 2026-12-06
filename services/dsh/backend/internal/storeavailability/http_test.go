@@ -309,11 +309,11 @@ func TestRequiredCommandFieldsBeforeOwner(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	registrar := &MerchantStoreRegistrar{identity: fakeIdentity{actor: VerifiedActor{Subject: "merchant-a", Role: MerchantRole}}, grants: &PostgresStoreGrants{db: db, schema: "dsh_test_presence"}}
-	draft, _ := NewMerchantCatalogDraftHandler(registrar)
-	edit, _ := NewMerchantCatalogEditHandler(registrar)
-	imports, _ := NewMerchantCatalogImportHandler(registrar)
-	policy, _ := NewStoreRegistrationPolicyHandler(&MerchantStoreRegistrar{identity: fakeIdentity{actor: VerifiedActor{Subject: "operator-a", Role: OperatorRole}, permission: "platform_policies"}, grants: registrar.grants})
+	catalog := &CatalogCommands{identity: fakeIdentity{actor: VerifiedActor{Subject: "merchant-a", Role: MerchantRole}}, db: db, schema: "dsh_test_presence"}
+	draft, _ := NewMerchantCatalogDraftHandler(catalog)
+	edit, _ := NewMerchantCatalogEditHandler(catalog)
+	imports, _ := NewMerchantCatalogImportHandler(catalog)
+	policy, _ := NewStoreRegistrationPolicyHandler(&MerchantStoreRegistrar{identity: fakeIdentity{actor: VerifiedActor{Subject: "operator-a", Role: OperatorRole}, permission: "platform_policies"}, grants: &PostgresStoreGrants{db: db, schema: "dsh_test_presence"}})
 	count := 0
 	service, _ := NewService(fakeIdentity{actor: VerifiedActor{Subject: "merchant-a", Role: MerchantRole}}, fakeGrant{}, fakePolicy{}, fakeRepo{&count})
 	availability, _ := NewHandler(service)

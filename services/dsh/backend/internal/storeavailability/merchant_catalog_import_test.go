@@ -72,7 +72,7 @@ func TestCatalogImportMalformedSourceRowIsHeldWithoutWriter(t *testing.T) {
 	if err := validateCatalogImport("import-0001", change); err != nil {
 		t.Fatal(err)
 	}
-	service := &MerchantStoreRegistrar{}
+	service := &CatalogCommands{}
 	out, err := service.processCatalogImportRow(t.Context(), nil, "merchant-a", "store-a", "import-0001", row, false)
 	if err != nil || out.Status != "HELD" || out.Reason != "INVALID_VALUES" || out.OfferID != "" || out.ResultVersion != 0 {
 		t.Fatalf("malformed source row must be held: %+v %v", out, err)
@@ -85,7 +85,7 @@ func TestCatalogImportHandlerDeniesAnonymousAndMalformed(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	service := &MerchantStoreRegistrar{identity: catalogTestIdentity{actor: VerifiedActor{Subject: "merchant-a", Role: MerchantRole}}, grants: &PostgresStoreGrants{db: db, schema: "dsh_test_import"}}
+	service := &CatalogCommands{identity: catalogTestIdentity{actor: VerifiedActor{Subject: "merchant-a", Role: MerchantRole}}, db: db, schema: "dsh_test_import"}
 	h, err := NewMerchantCatalogImportHandler(service)
 	if err != nil {
 		t.Fatal(err)
@@ -128,8 +128,8 @@ func TestMerchantCatalogImportRealPostgresOwnerReadback(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	service := &MerchantStoreRegistrar{identity: catalogTestIdentity{actor: VerifiedActor{Subject: "merchant-a", Role: MerchantRole}}, grants: &PostgresStoreGrants{db: db, schema: schema}}
-	other := &MerchantStoreRegistrar{identity: catalogTestIdentity{actor: VerifiedActor{Subject: "merchant-b", Role: MerchantRole}}, grants: &PostgresStoreGrants{db: db, schema: schema}}
+	service := &CatalogCommands{identity: catalogTestIdentity{actor: VerifiedActor{Subject: "merchant-a", Role: MerchantRole}}, db: db, schema: schema}
+	other := &CatalogCommands{identity: catalogTestIdentity{actor: VerifiedActor{Subject: "merchant-b", Role: MerchantRole}}, db: db, schema: schema}
 	offer := func(name, id string) MerchantCatalogOffer {
 		r, e := service.CreateCatalogDraft(ctx, "synthetic", "import-a", MerchantCatalogDraftChange{OperationID: id, Name: name, PriceYER: "100", StockUnits: 1})
 		if e != nil {
@@ -198,7 +198,7 @@ func TestMerchantCatalogImportRealPostgresOwnerReadback(t *testing.T) {
 	}
 	// Revocation after the actor was resolved must roll back both row
 	// receipts and edits, not only suppress the HTTP acknowledgement.
-	revoked := &MerchantStoreRegistrar{identity: &changingMerchantIdentity{}, grants: service.grants}
+	revoked := &CatalogCommands{identity: &changingMerchantIdentity{}, db: service.db, schema: service.schema}
 	if _, e := revoked.CatalogImport(ctx, "synthetic", "import-a", "import-0001", nil, true, 0); !errors.Is(e, ErrUnknownResult) {
 		t.Fatalf("revoked transaction returned %v", e)
 	}

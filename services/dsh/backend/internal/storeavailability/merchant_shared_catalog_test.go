@@ -64,7 +64,7 @@ func TestMerchantSharedOfferHTTPAdmission(t *testing.T) {
 		{"database unavailable", base, "test", valid, "", merchant, 503},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h, err := NewMerchantSharedOfferHandler(&MerchantStoreRegistrar{identity: tc.identity, grants: &PostgresStoreGrants{db: db, schema: "dsh_test_shared_http"}})
+			h, err := NewMerchantSharedOfferHandler(&CatalogCommands{identity: tc.identity, db: db, schema: "dsh_test_shared_http"})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -227,7 +227,7 @@ func testMerchantSharedCatalogRealPostgres(t *testing.T) {
 		t.Fatalf("inactive vertical %+v", inactive)
 	}
 	get(&changingMerchantIdentity{}, base, 401)
-	registrar := &MerchantStoreRegistrar{identity: merchant, grants: &PostgresStoreGrants{db: db, schema: schema}}
+	registrar := &CatalogCommands{identity: merchant, db: db, schema: schema}
 	command := MerchantSharedOfferChange{OperationID: "shared-offer-0001", VariantID: "variant-b", Name: "Rice 2kg", PriceYER: "125", StockUnits: 7}
 	for _, tc := range []struct {
 		store, variant, name string
@@ -267,7 +267,7 @@ func testMerchantSharedCatalogRealPostgres(t *testing.T) {
 		if _, err = writer.ExecContext(ctx, "UPDATE "+schema+".products SET name=$1 WHERE id=$2", "Retired display name", "shared-b"); err != nil {
 			t.Fatal(err)
 		}
-		contender := &MerchantStoreRegistrar{identity: merchant, grants: &PostgresStoreGrants{db: pool, schema: schema}}
+		contender := &CatalogCommands{identity: merchant, db: pool, schema: schema}
 		attempt := command
 		attempt.OperationID = "shared-offer-lock"
 		waiting := make(chan error, 1)
@@ -301,7 +301,7 @@ func testMerchantSharedCatalogRealPostgres(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
-	revoked := &MerchantStoreRegistrar{identity: &changingMerchantIdentity{}, grants: registrar.grants}
+	revoked := &CatalogCommands{identity: &changingMerchantIdentity{}, db: registrar.db, schema: registrar.schema}
 	if _, err := revoked.AttachSharedCatalogVariant(ctx, "test", "store-a", command); !errors.Is(err, ErrUnknownResult) {
 		t.Fatalf("revoked attachment: %v", err)
 	}

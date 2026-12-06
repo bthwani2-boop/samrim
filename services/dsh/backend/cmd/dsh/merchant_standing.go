@@ -36,6 +36,10 @@ func isolatedMerchantStandingHandler(db *sql.DB, schema, listen string, existing
 	if err != nil {
 		return nil, err
 	}
+	catalogCommands, err := storeavailability.NewCatalogCommands(identity, db, schema)
+	if err != nil {
+		return nil, err
+	}
 	routes := http.NewServeMux()
 	// Identity verifies the Merchant, and DSH is the only Store writer.
 	// Every registration still checks an explicitly enabled city/relation policy
@@ -54,7 +58,7 @@ func isolatedMerchantStandingHandler(db *sql.DB, schema, listen string, existing
 		return nil, err
 	}
 	routes.Handle("GET /v1/stores/{storeID}/catalog/shared-variants", sharedVariants)
-	sharedOffer, err := storeavailability.NewMerchantSharedOfferHandler(registrar)
+	sharedOffer, err := storeavailability.NewMerchantSharedOfferHandler(catalogCommands)
 	if err != nil {
 		return nil, err
 	}
@@ -69,17 +73,17 @@ func isolatedMerchantStandingHandler(db *sql.DB, schema, listen string, existing
 		return nil, err
 	}
 	routes.Handle("GET /v1/stores/{storeID}/catalog/{offerID}/draft-history", history)
-	draft, err := storeavailability.NewMerchantCatalogDraftHandler(registrar)
+	draft, err := storeavailability.NewMerchantCatalogDraftHandler(catalogCommands)
 	if err != nil {
 		return nil, err
 	}
 	routes.Handle("POST /v1/stores/{storeID}/catalog", draft)
-	edit, err := storeavailability.NewMerchantCatalogEditHandler(registrar)
+	edit, err := storeavailability.NewMerchantCatalogEditHandler(catalogCommands)
 	if err != nil {
 		return nil, err
 	}
 	routes.Handle("PATCH /v1/stores/{storeID}/catalog/{offerID}", edit)
-	importer, err := storeavailability.NewMerchantCatalogImportHandler(registrar)
+	importer, err := storeavailability.NewMerchantCatalogImportHandler(catalogCommands)
 	if err != nil {
 		return nil, err
 	}

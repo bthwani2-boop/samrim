@@ -55,13 +55,13 @@ func validateMerchantCatalogDraft(input MerchantCatalogDraftChange) (MerchantCat
 	return input, price, nil
 }
 
-func (s *MerchantStoreRegistrar) catalogDraftSnapshot(ctx context.Context, tx *sql.Tx, storeID, offerID, scope string) (MerchantCatalogOffer, error) {
+func (s *CatalogCommands) catalogDraftSnapshot(ctx context.Context, tx *sql.Tx, storeID, offerID, scope string) (MerchantCatalogOffer, error) {
 	var item MerchantCatalogOffer
 	item.StoreID = storeID
 	err := tx.QueryRowContext(ctx, `SELECT o.id,p.id,p.name,v.id,o.price_yer::text,
   o.stock_units,o.draft_version,p.active,v.sellable,v.required_attributes_valid,o.published,o.available
-  FROM `+pq.QuoteIdentifier(s.grants.schema)+`.offers o JOIN `+pq.QuoteIdentifier(s.grants.schema)+`.products p ON p.id=o.product_id AND p.scope=o.product_scope AND p.scope_id=o.product_scope_id
-  JOIN `+pq.QuoteIdentifier(s.grants.schema)+`.variants v ON v.id=o.variant_id AND v.product_id=p.id
+  FROM `+pq.QuoteIdentifier(s.schema)+`.offers o JOIN `+pq.QuoteIdentifier(s.schema)+`.products p ON p.id=o.product_id AND p.scope=o.product_scope AND p.scope_id=o.product_scope_id
+  JOIN `+pq.QuoteIdentifier(s.schema)+`.variants v ON v.id=o.variant_id AND v.product_id=p.id
   WHERE o.store_id=$1 AND o.id=$2 AND o.product_scope=$3`, storeID, offerID, scope).
 		Scan(&item.ID, &item.ProductID, &item.Name, &item.VariantID, &item.PriceYER,
 			&item.StockUnits, &item.DraftVersion, &item.ProductActive, &item.VariantSellable,
@@ -76,16 +76,16 @@ func (s *MerchantStoreRegistrar) catalogDraftSnapshot(ctx context.Context, tx *s
 }
 
 // Keep the original actor bound to every confirmation, including replays.
-func (s *MerchantStoreRegistrar) confirmCatalogActor(ctx context.Context, token, expectedActor string) error {
-	if err := s.nativeActor(token).confirm(ctx, expectedActor); err != nil {
+func confirmMerchantCatalogActor(ctx context.Context, resolve merchantActorResolver, expectedActor string) error {
+	if err := resolve.confirm(ctx, expectedActor); err != nil {
 		return ErrUnknownResult
 	}
 	return nil
 }
 
 // All draft commands share one relation-bound transaction and actor lock.
-func (s *MerchantStoreRegistrar) beginCatalogCommand(ctx context.Context, actor, storeID string) (*sql.Tx, error) {
-	tx, err := s.grants.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+func (s *CatalogCommands) beginCatalogCommand(ctx context.Context, actor, storeID string) (*sql.Tx, error) {
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return nil, ErrStoreOwnerUnavailable
 	}
@@ -93,7 +93,7 @@ func (s *MerchantStoreRegistrar) beginCatalogCommand(ctx context.Context, actor,
 		_ = tx.Rollback()
 		return nil, ErrStoreOwnerUnavailable
 	}
-	if err = requireMerchantCatalogStore(ctx, tx, s.grants.schema, actor, storeID); err != nil {
+	if err = requireMerchantCatalogStore(ctx, tx, s.schema, actor, storeID); err != nil {
 		_ = tx.Rollback()
 		return nil, err
 	}
@@ -102,25 +102,25 @@ func (s *MerchantStoreRegistrar) beginCatalogCommand(ctx context.Context, actor,
 
 // Never report success until the original actor is confirmed on both sides
 // of commit. A failed commit or lost confirmation has an unknown outcome.
-func (s *MerchantStoreRegistrar) commitCatalogCommand(ctx context.Context, tx *sql.Tx, resolve merchantActorResolver, actor string) error {
-	if err := resolve.confirm(ctx, actor); err != nil {
-		return ErrUnknownResult
+func (s *CatalogCommands) commitCatalogCommand(ctx context.Context, tx *sql.Tx, resolve merchantActorResolver, actor string) error {
+	if err := confirmMerchantCatalogActor(ctx, resolve, actor); err != nil {
+		return err
 	}
 	if err := tx.Commit(); err != nil {
 		return ErrUnknownResult
 	}
-	if err := resolve.confirm(ctx, actor); err != nil {
-		return ErrUnknownResult
+	if err := confirmMerchantCatalogActor(ctx, resolve, actor); err != nil {
+		return err
 	}
 	return nil
 }
 
-func (s *MerchantStoreRegistrar) CreateCatalogDraft(
+func (s *CatalogCommands) CreateCatalogDraft(
 	ctx context.Context, token, storeID string, input MerchantCatalogDraftChange,
 ) (MerchantCatalogDraftResult, error) {
-	return s.createCatalogDraft(ctx, s.nativeActor(token), storeID, input)
+	return s.createCatalogDraft(ctx, nativeMerchantActor(s.identity, token), storeID, input)
 }
-func (s *MerchantStoreRegistrar) createCatalogDraft(ctx context.Context, resolve merchantActorResolver, storeID string, input MerchantCatalogDraftChange) (MerchantCatalogDraftResult, error) {
+func (s *CatalogCommands) createCatalogDraft(ctx context.Context, resolve merchantActorResolver, storeID string, input MerchantCatalogDraftChange) (MerchantCatalogDraftResult, error) {
 	actorID, err := resolve(ctx)
 	if err != nil {
 		return MerchantCatalogDraftResult{}, err
@@ -157,7 +157,7 @@ func (s *MerchantStoreRegistrar) createCatalogDraft(ctx context.Context, resolve
 }
 
 // Creation of either Product scope uses one immutable operation namespace.
-func (s *MerchantStoreRegistrar) findCatalogCreation(ctx context.Context, tx *sql.Tx, actorID, storeID, operationID, fingerprint string) (string, bool, error) {
+func (s *CatalogCommands) findCatalogCreation(ctx context.Context, tx *sql.Tx, actorID, storeID, operationID, fingerprint string) (string, bool, error) {
 	var oldHash, oldStore, offerID string
 	err := tx.QueryRowContext(ctx, `SELECT request_hash,store_id,offer_id FROM catalog_draft_commands
   WHERE actor_id=$1 AND operation_id=$2`, actorID, operationID).Scan(&oldHash, &oldStore, &offerID)
@@ -176,7 +176,7 @@ func (s *MerchantStoreRegistrar) findCatalogCreation(ctx context.Context, tx *sq
 	return offerID, true, nil
 }
 
-func (s *MerchantStoreRegistrar) recordCatalogCreation(ctx context.Context, tx *sql.Tx, actorID, storeID, operationID, fingerprint, offerID string) error {
+func (s *CatalogCommands) recordCatalogCreation(ctx context.Context, tx *sql.Tx, actorID, storeID, operationID, fingerprint, offerID string) error {
 	if _, err := tx.ExecContext(ctx, `INSERT INTO catalog_draft_commands
   (actor_id,operation_id,request_hash,store_id,offer_id) VALUES ($1,$2,$3,$4,$5)`,
 		actorID, operationID, fingerprint, storeID, offerID); err != nil {
@@ -193,8 +193,8 @@ func catalogCreationSuffix() (string, error) {
 	return hex.EncodeToString(random[:]), nil
 }
 
-func (s *MerchantStoreRegistrar) createCatalogDraftTx(ctx context.Context, tx *sql.Tx, actorID, storeID string, input MerchantCatalogDraftChange, price int64, fingerprint string) (MerchantCatalogDraftResult, error) {
-	if err := ownerschema.BindTransaction(ctx, tx, s.grants.schema); err != nil {
+func (s *CatalogCommands) createCatalogDraftTx(ctx context.Context, tx *sql.Tx, actorID, storeID string, input MerchantCatalogDraftChange, price int64, fingerprint string) (MerchantCatalogDraftResult, error) {
+	if err := ownerschema.BindTransaction(ctx, tx, s.schema); err != nil {
 		return MerchantCatalogDraftResult{}, ErrStoreOwnerUnavailable
 	}
 	offerID, replay, err := s.findCatalogCreation(ctx, tx, actorID, storeID, input.OperationID, fingerprint)
@@ -222,15 +222,15 @@ func (s *MerchantStoreRegistrar) createCatalogDraftTx(ctx context.Context, tx *s
 	}
 	productID, variantID := "p-"+id, "v-"+id
 	offerID = "of-" + id
-	if _, err = tx.ExecContext(ctx, `INSERT INTO `+pq.QuoteIdentifier(s.grants.schema)+`.products(id,store_id,name,active) VALUES ($1,$2,$3,false)`,
+	if _, err = tx.ExecContext(ctx, `INSERT INTO `+pq.QuoteIdentifier(s.schema)+`.products(id,store_id,name,active) VALUES ($1,$2,$3,false)`,
 		productID, storeID, input.Name); err != nil {
 		return MerchantCatalogDraftResult{}, ErrUnknownResult
 	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO `+pq.QuoteIdentifier(s.grants.schema)+`.variants(id,product_id,sellable,required_attributes_valid) VALUES ($1,$2,false,false)`,
+	if _, err = tx.ExecContext(ctx, `INSERT INTO `+pq.QuoteIdentifier(s.schema)+`.variants(id,product_id,sellable,required_attributes_valid) VALUES ($1,$2,false,false)`,
 		variantID, productID); err != nil {
 		return MerchantCatalogDraftResult{}, ErrUnknownResult
 	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO `+pq.QuoteIdentifier(s.grants.schema)+`.offers(id,store_id,product_id,variant_id,published,available,price_yer,stock_units)
+	if _, err = tx.ExecContext(ctx, `INSERT INTO `+pq.QuoteIdentifier(s.schema)+`.offers(id,store_id,product_id,variant_id,published,available,price_yer,stock_units)
   VALUES ($1,$2,$3,$4,false,false,$5,$6)`,
 		offerID, storeID, productID, variantID, price, input.StockUnits); err != nil {
 		return MerchantCatalogDraftResult{}, ErrUnknownResult
@@ -249,8 +249,8 @@ func (s *MerchantStoreRegistrar) createCatalogDraftTx(ctx context.Context, tx *s
 type catalogCreationCommand func(context.Context, merchantActorResolver, string) (MerchantCatalogDraftResult, error)
 type catalogCreationDecoder func(http.ResponseWriter, *http.Request) (catalogCreationCommand, error)
 
-func NewMerchantCatalogDraftHandler(registrar *MerchantStoreRegistrar) (http.Handler, error) {
-	return newMerchantCatalogCreationHandler(registrar, "createCurrentMerchantCatalogDraft", func(w http.ResponseWriter, r *http.Request) (catalogCreationCommand, error) {
+func NewMerchantCatalogDraftHandler(service *CatalogCommands) (http.Handler, error) {
+	return newMerchantCatalogCreationHandler(service, "createCurrentMerchantCatalogDraft", func(w http.ResponseWriter, r *http.Request) (catalogCreationCommand, error) {
 		var wire struct {
 			OperationID string `json:"operationId"`
 			Name        string `json:"name"`
@@ -262,13 +262,13 @@ func NewMerchantCatalogDraftHandler(registrar *MerchantStoreRegistrar) (http.Han
 		}
 		command := MerchantCatalogDraftChange{OperationID: wire.OperationID, Name: wire.Name, PriceYER: wire.PriceYER, StockUnits: *wire.StockUnits}
 		return func(ctx context.Context, resolve merchantActorResolver, store string) (MerchantCatalogDraftResult, error) {
-			return registrar.createCatalogDraft(ctx, resolve, store, command)
+			return service.createCatalogDraft(ctx, resolve, store, command)
 		}, nil
 	})
 }
 
-func NewMerchantSharedOfferHandler(registrar *MerchantStoreRegistrar) (http.Handler, error) {
-	return newMerchantCatalogCreationHandler(registrar, "attachCurrentMerchantSharedVariant", func(w http.ResponseWriter, r *http.Request) (catalogCreationCommand, error) {
+func NewMerchantSharedOfferHandler(service *CatalogCommands) (http.Handler, error) {
+	return newMerchantCatalogCreationHandler(service, "attachCurrentMerchantSharedVariant", func(w http.ResponseWriter, r *http.Request) (catalogCreationCommand, error) {
 		var wire struct {
 			OperationID string `json:"operationId"`
 			VariantID   string `json:"variantId"`
@@ -281,15 +281,15 @@ func NewMerchantSharedOfferHandler(registrar *MerchantStoreRegistrar) (http.Hand
 		}
 		command := MerchantSharedOfferChange{OperationID: wire.OperationID, VariantID: wire.VariantID, Name: wire.Name, PriceYER: wire.PriceYER, StockUnits: *wire.StockUnits}
 		return func(ctx context.Context, resolve merchantActorResolver, store string) (MerchantCatalogDraftResult, error) {
-			return registrar.attachSharedCatalogVariant(ctx, resolve, store, command)
+			return service.attachSharedCatalogVariant(ctx, resolve, store, command)
 		}, nil
 	})
 }
 
 // One HTTP mutation boundary for both creation commands: identical current
 // bearer, origin, bounded decode, deadline, and creation/replay semantics.
-func newMerchantCatalogCreationHandler(registrar *MerchantStoreRegistrar, operation string, decode catalogCreationDecoder) (http.Handler, error) {
-	if registrar == nil || registrar.identity == nil || registrar.grants == nil || registrar.grants.db == nil {
+func newMerchantCatalogCreationHandler(service *CatalogCommands, operation string, decode catalogCreationDecoder) (http.Handler, error) {
+	if service == nil || service.identity == nil || service.db == nil || !ownerschema.Valid(service.schema) {
 		return nil, ErrStoreOwnerUnavailable
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -305,7 +305,7 @@ func newMerchantCatalogCreationHandler(registrar *MerchantStoreRegistrar, operat
 			writeRegistrationFailure(w, ErrRegistrationInvalid)
 			return
 		}
-		resolve, err := requestMerchantActor(registrar.identity, r, operation)
+		resolve, err := requestMerchantActor(service.identity, r, operation)
 		if err != nil {
 			writeRegistrationFailure(w, err)
 			return

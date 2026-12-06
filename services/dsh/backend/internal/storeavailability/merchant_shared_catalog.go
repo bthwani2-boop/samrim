@@ -151,10 +151,10 @@ func validateSharedOffer(input MerchantSharedOfferChange) (int64, error) {
 
 // AttachSharedCatalogVariant creates an unpublished Offer only. It never
 // writes Product or Variant metadata, modifies other Stores, or reserves stock.
-func (s *MerchantStoreRegistrar) AttachSharedCatalogVariant(ctx context.Context, token, storeID string, input MerchantSharedOfferChange) (MerchantCatalogDraftResult, error) {
-	return s.attachSharedCatalogVariant(ctx, s.nativeActor(token), storeID, input)
+func (s *CatalogCommands) AttachSharedCatalogVariant(ctx context.Context, token, storeID string, input MerchantSharedOfferChange) (MerchantCatalogDraftResult, error) {
+	return s.attachSharedCatalogVariant(ctx, nativeMerchantActor(s.identity, token), storeID, input)
 }
-func (s *MerchantStoreRegistrar) attachSharedCatalogVariant(ctx context.Context, resolve merchantActorResolver, storeID string, input MerchantSharedOfferChange) (MerchantCatalogDraftResult, error) {
+func (s *CatalogCommands) attachSharedCatalogVariant(ctx context.Context, resolve merchantActorResolver, storeID string, input MerchantSharedOfferChange) (MerchantCatalogDraftResult, error) {
 	actor, err := resolve(ctx)
 	if err != nil {
 		return MerchantCatalogDraftResult{}, err
@@ -190,8 +190,8 @@ func (s *MerchantStoreRegistrar) attachSharedCatalogVariant(ctx context.Context,
 	return result, nil
 }
 
-func (s *MerchantStoreRegistrar) attachSharedCatalogTx(ctx context.Context, tx *sql.Tx, actor, storeID string, input MerchantSharedOfferChange, price int64, fingerprint string) (MerchantCatalogDraftResult, error) {
-	if err := ownerschema.BindTransaction(ctx, tx, s.grants.schema); err != nil {
+func (s *CatalogCommands) attachSharedCatalogTx(ctx context.Context, tx *sql.Tx, actor, storeID string, input MerchantSharedOfferChange, price int64, fingerprint string) (MerchantCatalogDraftResult, error) {
+	if err := ownerschema.BindTransaction(ctx, tx, s.schema); err != nil {
 		return MerchantCatalogDraftResult{}, ErrStoreOwnerUnavailable
 	}
 	offerID, replay, err := s.findCatalogCreation(ctx, tx, actor, storeID, input.OperationID, fingerprint)

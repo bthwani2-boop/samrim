@@ -235,8 +235,7 @@ func TestMerchantCatalogWriteConfirmsOriginalActor(t *testing.T) {
 		{"changed role", catalogTestIdentity{actor: VerifiedActor{Subject: "merchant-a", Role: "customer"}}, ErrUnknownResult},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			service := &MerchantStoreRegistrar{identity: tc.identity}
-			if err := service.confirmCatalogActor(t.Context(), "synthetic", "merchant-a"); !errors.Is(err, tc.want) {
+			if err := confirmMerchantCatalogActor(t.Context(), nativeMerchantActor(tc.identity, "synthetic"), "merchant-a"); !errors.Is(err, tc.want) {
 				t.Fatalf("actor confirmation: got %v, want %v", err, tc.want)
 			}
 		})
@@ -365,7 +364,7 @@ func TestMerchantCatalogRealPostgresOwnerReadback(t *testing.T) {
 	if _, err := shadow.ExecContext(ctx, "CREATE TEMP TABLE catalog_draft_commands AS SELECT * FROM "+schema+".catalog_draft_commands"); err != nil {
 		t.Fatal(err)
 	}
-	shadowRegistrar := &MerchantStoreRegistrar{identity: merchant, grants: &PostgresStoreGrants{db: shadow, schema: schema + "_missing"}}
+	shadowRegistrar := &CatalogCommands{identity: merchant, db: shadow, schema: schema + "_missing"}
 	shadowCommand := MerchantCatalogDraftChange{OperationID: "shadow-create-0001", Name: "Shadow draft", PriceYER: "100", StockUnits: 1}
 	if _, err := shadowRegistrar.CreateCatalogDraft(ctx, "synthetic", "catalog-a", shadowCommand); !errors.Is(err, ErrStoreOwnerUnavailable) {
 		t.Fatalf("missing owner catalog command must fail closed: %v", err)
@@ -528,7 +527,7 @@ func TestMerchantCatalogRealPostgresOwnerReadback(t *testing.T) {
 		t.Fatalf("owner data unexpectedly changed: count=%d err=%v", rows, err)
 	}
 
-	registrar := &MerchantStoreRegistrar{identity: merchant, grants: &PostgresStoreGrants{db: db, schema: schema}}
+	registrar := &CatalogCommands{identity: merchant, db: db, schema: schema}
 	command := MerchantCatalogDraftChange{
 		OperationID: "create-draft-0001", Name: "  مسودة جديدة  ", PriceYER: "2300", StockUnits: 4,
 	}
@@ -582,8 +581,8 @@ func TestMerchantCatalogRealPostgresOwnerReadback(t *testing.T) {
 	if _, e := registrar.CreateCatalogDraft(ctx, "synthetic", "catalog-b", command); !errors.Is(e, ErrForbidden) {
 		t.Fatalf("another Store created draft: %v", e)
 	}
-	otherRegistrar := &MerchantStoreRegistrar{identity: catalogTestIdentity{actor: VerifiedActor{Subject: "merchant-b", Role: MerchantRole}},
-		grants: &PostgresStoreGrants{db: db, schema: schema}}
+	otherRegistrar := &CatalogCommands{identity: catalogTestIdentity{actor: VerifiedActor{Subject: "merchant-b", Role: MerchantRole}},
+		db: db, schema: schema}
 	if _, e := otherRegistrar.CreateCatalogDraft(ctx, "synthetic", "catalog-a", command); !errors.Is(e, ErrForbidden) {
 		t.Fatalf("another Merchant created draft: %v", e)
 	}
@@ -1103,7 +1102,7 @@ func TestMerchantCatalogRealPostgresOwnerReadback(t *testing.T) {
 		read := func(identity *categoryIdentity, path, body string, auth bool, want int) sharedCatalogProductPage {
 			t.Helper()
 			mux := http.NewServeMux()
-			mux.Handle("GET /v1/operators/verticals/{verticalID}/shared-products", NewOperatorSharedCatalogHandler(identity, registrar.grants))
+			mux.Handle("GET /v1/operators/verticals/{verticalID}/shared-products", NewOperatorSharedCatalogHandler(identity, &PostgresStoreGrants{db: registrar.db, schema: registrar.schema}))
 			w := categoryRequest(mux, "GET", path, body, auth)
 			if w.Code != want || w.Header().Get("Cache-Control") != "no-store" {
 				t.Fatalf("registry %s: got %d, want %d: %s", path, w.Code, want, w.Body.String())
@@ -1141,7 +1140,7 @@ func TestMerchantCatalogRealPostgresOwnerReadback(t *testing.T) {
 		postRaw := func(identity *categoryIdentity, body string, want int) sharedCatalogDraftReceipt {
 			t.Helper()
 			mux := http.NewServeMux()
-			mux.Handle("POST /v1/operators/verticals/{verticalID}/shared-products", NewOperatorSharedCatalogHandler(identity, registrar.grants))
+			mux.Handle("POST /v1/operators/verticals/{verticalID}/shared-products", NewOperatorSharedCatalogHandler(identity, &PostgresStoreGrants{db: registrar.db, schema: registrar.schema}))
 			w := categoryRequest(mux, "POST", "grocery/shared-products", body, true)
 			if w.Code != want || w.Header().Get("Cache-Control") != "no-store" {
 				t.Fatalf("shared draft: got %d, want %d: %s", w.Code, want, w.Body.String())

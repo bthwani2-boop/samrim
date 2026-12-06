@@ -52,14 +52,14 @@ func TestMerchantStoreRegistrationInputAndAuthorization(t *testing.T) {
 		}
 	}
 	customer := &MerchantStoreRegistrar{identity: fakeIdentity{actor: VerifiedActor{Subject: "customer", Role: "CUSTOMER"}}}
-	if _, err := customer.actor(context.Background(), "token"); !errors.Is(err, ErrForbidden) {
+	if _, err := resolveNativeMerchantActor(context.Background(), customer.identity, "token"); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("Customer role could register Store: %v", err)
 	}
 	merchant := &MerchantStoreRegistrar{identity: fakeIdentity{actor: VerifiedActor{Subject: "merchant-a", Role: MerchantRole}}}
-	if _, err := merchant.actor(context.Background(), "token"); err != nil {
+	if _, err := resolveNativeMerchantActor(context.Background(), merchant.identity, "token"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := merchant.actor(context.Background(), ""); !errors.Is(err, ErrUnauthorized) {
+	if _, err := resolveNativeMerchantActor(context.Background(), merchant.identity, ""); !errors.Is(err, ErrUnauthorized) {
 		t.Fatalf("missing bearer: %v", err)
 	}
 }
