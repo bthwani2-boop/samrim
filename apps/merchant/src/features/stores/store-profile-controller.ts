@@ -110,12 +110,11 @@ export function createStoreProfileController({ actorId, storeId, recoveryPort, r
     if (expected !== view || !profile || !recovery || !editable(expected)) return null;
     const pending = recovery.record && !recovery.record.attempt.settled ? recovery.record : null;
     const change = {
-      operationId: "profile-draft",
       expectedVersion: pending?.expectedVersion ?? profile.version,
       name: trimmed(expected.name), description: trimmed(expected.description),
     };
     if (!pending && change.name === profile.name && change.description === profile.description) return null;
-    return validMerchantStoreProfileChange(change) ? { change, recovery } : null;
+    return validMerchantStoreProfileChange({ operationId: "profile-draft", ...change }) ? { change, recovery } : null;
   }
   function canSave(expected: ProfileView) {
     return proposal(expected) !== null;

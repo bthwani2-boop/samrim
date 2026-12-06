@@ -242,3 +242,35 @@ test("availability settlement failure retains the original command and never rep
     availabilityDraft, signal(), async command => { sent.push(command); }), "saved");
   assert.deepEqual(sent[1], sent[0]);
 });
+
+test("Store recovery admits detached scope, generation and draft before the lock callback", async () => {
+  for (const operation of operations) {
+    const { port, storage } = fixture();
+    const original = await operation.open(port);
+    const mutable = { ...original };
+    const selected = operation.name === "profile" ? { ...draft } : { ...availabilityDraft, weekly: availabilityDraft.weekly.map(row => ({ ...row })) };
+    let release;
+    const lock = port.lock;
+    port.lock = (key, action) => new Promise(resolve => { release = () => resolve(lock(key, action)); });
+    let sent;
+    const work = operation.name === "profile"
+      ? claimProfileChange(port, mutable, selected, signal())
+      : executeAvailabilityChange(port, mutable, selected, signal(), async command => { sent = command; });
+    mutable.key = original.key.replace(/[a-f0-9]$/, original.key.endsWith("a") ? "b" : "a");
+    mutable.record = { unexpected: true };
+    if (operation.name === "profile") selected.name = "Changed after lock";
+    else { selected.reason = "Changed after lock"; selected.weekly[0].opens = 500; }
+    release();
+    const result = await work;
+    const command = operation.name === "profile" ? result.command : sent;
+    assert.equal(storage.has(original.key), true);
+    assert.equal(storage.has(mutable.key), false);
+    assert.equal(command.name ?? command.reason, operation.name === "profile" ? draft.name : availabilityDraft.reason);
+    if (operation.name === "availability") assert.deepEqual(command.weekly, availabilityDraft.weekly);
+    port.lock = lock;
+    let getters = 0;
+    const bad = { ...original, get key() { getters++; return original.key; } };
+    await assert.rejects(operation.claim(port, bad, async () => assert.fail("unexpected dispatch")), /INVALID/);
+    assert.equal(getters, 0);
+  }
+});

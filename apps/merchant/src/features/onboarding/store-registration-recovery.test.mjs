@@ -98,3 +98,30 @@ test("bad actor, digest, stored metadata and pre-aborted claim fail closed", asy
   storage.set(opened.key, "{}");
   await assert.rejects(open(), /recovery/i);
 });
+
+test("registration locks the initiating generation before hashing and never invokes accessors", async () => {
+  const { storage, port, open } = fixture();
+  const a = await open(), b = await openStoreRegistrationRecovery(port, "merchant-b");
+  const mutable = { ...a };
+  const digest = port.digest;
+  let release;
+  port.digest = () => new Promise(resolve => { release = resolve; });
+  const work = claimStoreRegistration(port, mutable, signature, signal());
+  mutable.key = b.key;
+  release(await digest(signature));
+  const result = await work;
+  assert.equal(result.status, "claimed");
+  assert.ok(Object.isFrozen(result.pending));
+  assert.equal(storage.has(a.key), true);
+  assert.equal(storage.has(b.key), false);
+  port.digest = digest;
+  let getters = 0;
+  const bad = { ...b, get key() { getters++; return b.key; } };
+  await assert.rejects(claimStoreRegistration(port, bad, signature, signal()), /INVALID/);
+  await assert.rejects(currentStoreRegistration(port, bad, signal()), /INVALID/);
+  assert.equal(getters, 0);
+  const forged = { ...result.pending, get fingerprint() { getters++; return result.pending.fingerprint; } };
+  await assert.rejects(settleStoreRegistration(port, a.key, forged), /metadata/);
+  assert.equal(getters, 0);
+  assert.equal(JSON.parse(storage.get(a.key)).settled, undefined);
+});

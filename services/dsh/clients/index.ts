@@ -75,7 +75,7 @@ export {
   isPublicOfferPriceYer, listMarketplaceOffers, listPublicCities, listPublicOffers, listPublicStores, listPublicVerticals, normalizePublicSearch, parseOfferEstimateQuantity, publicSearchInputPattern, publicSearchScalarLimit, publicStorefrontOfferUrl, publicStorefrontPath, publicStorefrontUrl,
 } from "./public-discovery.ts";
 export type { PendingRegistration, RegistrationAttempt } from "./registration-attempt.ts";
-export { parseRegistrationAttempt, sameRegistrationGeneration } from "./registration-attempt.ts";
+export { captureRegistrationAttempt, parseRegistrationAttempt, sameRegistrationGeneration } from "./registration-attempt.ts";
 export type {
   StoreOperationalAvailability, StoreOperationalChange, StoreOperationalResult, StoreWeeklyWindow,
 } from "./store-availability.ts";
