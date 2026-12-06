@@ -187,3 +187,50 @@ test("native Identity sequencing preserves failure, order and lane isolation", a
   await assert.rejects(observation.run(() => { throw Error("sync failed"); }), /sync failed/);
   assert.equal(await observation.run(async () => 23), 23);
 });
+
+test("reparsed Identity receipts retain both the original and the enclosing visit observation", async t => {
+  const { createIdentityExpiryClock, identitySessionClock, parseBrowserIdentitySession } = await import("./index.ts");
+  const epoch = Date.parse("2026-12-06T12:00:00Z");
+  let wall = epoch, elapsed = 100;
+  t.mock.method(Date, "now", () => wall);
+  t.mock.method(performance, "now", () => elapsed);
+  for (const [make, parse, code] of [
+    [verified, parseVerifiedIdentitySession, "OWNER_RESPONSE_INVALID"],
+    [issued, parseIssuedIdentitySession, "OPERATION_RESULT_UNKNOWN"],
+    [() => ({...verified(), familyId:"12345678-1234-4234-8234-123456789abc"}), parseBrowserIdentitySession, "OWNER_RESPONSE_INVALID"],
+  ]) {
+    wall = epoch; elapsed += 100;
+    const original = parse({...make(),sessionExpiresAt:new Date(epoch+15000).toISOString()});
+    const enclosing = createIdentityExpiryClock();
+    wall = epoch+10000;
+    assert.equal(enclosing(), epoch+10000);
+    wall = epoch;
+    const projected = parse(original,enclosing);
+    assert.equal(identitySessionClock(projected)(),epoch+10000);
+    assert.equal(identitySessionClock(original)(),epoch);
+    elapsed += 5001;
+    assert.throws(()=>parse(projected),{code});
+    assert.throws(()=>parse(original,enclosing),{code});
+    assert.doesNotThrow(()=>parse(original));
+    // Malformed independent evidence cannot be masked by a still-live source.
+    for(const invalid of [NaN,Infinity,-1])assert.throws(()=>parse(original,()=>invalid),{code});
+  }
+});
+
+test("native settlement carries its enclosing visit observation into the delivered receipt", async t => {
+  const { createIdentityExpiryClock, createNativeIdentitySettlement, identitySessionClock } = await import("./index.ts");
+  const epoch = Date.parse("2026-12-06T12:00:00Z");
+  let wall=epoch, elapsed=100;
+  t.mock.method(Date,"now",()=>wall);
+  t.mock.method(performance,"now",()=>elapsed);
+  const source = parseVerifiedIdentitySession({...verified(),sessionExpiresAt:new Date(epoch+15000).toISOString()});
+  const visit = createIdentityExpiryClock();
+  wall=epoch+10000;
+  visit();
+  wall=epoch;
+  const settlement=createNativeIdentitySettlement(source,new AbortController().signal,visit,async()=>{},async()=>source);
+  const result=await settlement.confirm();
+  assert.equal(identitySessionClock(result.session)(),epoch+10000);
+  elapsed+=5001;
+  assert.throws(()=>parseVerifiedIdentitySession(result.session),{code:"OWNER_RESPONSE_INVALID"});
+});

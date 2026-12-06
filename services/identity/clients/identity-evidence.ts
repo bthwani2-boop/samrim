@@ -77,6 +77,35 @@ export function identitySessionClock(session: object, admittedNow?: () => number
   return now;
 }
 
+// A derived receipt keeps every contributing observation, without mutating
+// the clock of a prior independent consumer. Flatten repeated compositions
+// so re-admission of the same evidence never builds a recursive clock chain.
+const clockSources = new WeakMap<() => number, readonly (() => number)[]>();
+function combineExpiryClocks(first: () => number, second: () => number): () => number {
+  if (first === second) return first;
+  const left = clockSources.get(first) ?? [first];
+  const right = clockSources.get(second) ?? [second];
+  const sources = [...new Set([...left, ...right])];
+  if (sources.length === left.length) return first;
+  if (sources.length === right.length) return second;
+  const now = () => {
+    let latest = 0;
+    for (const source of sources) {
+      const value = source();
+      if (!Number.isFinite(value) || value < 0) return Infinity;
+      latest = Math.max(latest, value);
+    }
+    return latest;
+  };
+  clockSources.set(now, sources);
+  return now;
+}
+
+export function identityReceiptClock(receipt: object, admittedNow?: () => number): () => number {
+  const original = identitySessionClock(receipt, admittedNow);
+  return admittedNow === undefined ? original : combineExpiryClocks(original, admittedNow);
+}
+
 export function validSessionExpiry(value: unknown, now: number): value is string {
   const expiry = sessionExpiryMilliseconds(value);
   return expiry !== null && Number.isFinite(now) && now >= 0 && expiry > now;
@@ -104,7 +133,7 @@ export function sessionFrom(value: unknown, admittedNow?: () => number): Verifie
       !["customer", "merchant", "captain", "operator"].includes(session.role)) {
     throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
   }
-  const now = identitySessionClock(value as object, admittedNow);
+  const now = identityReceiptClock(value as object, admittedNow);
   if (!validSessionExpiry(session.sessionExpiresAt, now())) throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
   const admitted = Object.freeze({ actorId: session.actorId, role: session.role as VerifiedIdentitySession["role"], sessionExpiresAt: session.sessionExpiresAt });
   identitySessionClock(admitted, now);
@@ -114,7 +143,7 @@ export function sessionFrom(value: unknown, admittedNow?: () => number): Verifie
 export function issuedSessionFrom(value: unknown, admittedNow?: () => number): IssuedRoleSession {
   const session = captureJsonRecord(value, ["accessToken", "sessionExpiresAt"]);
   if (!session || !isIdentityCredential(session.accessToken)) throw new IdentityClientError(502, "OPERATION_RESULT_UNKNOWN");
-  const now = identitySessionClock(value as object, admittedNow);
+  const now = identityReceiptClock(value as object, admittedNow);
   if (!validSessionExpiry(session.sessionExpiresAt, now())) throw new IdentityClientError(502, "OPERATION_RESULT_UNKNOWN");
   const admitted = Object.freeze({ accessToken: session.accessToken, sessionExpiresAt: session.sessionExpiresAt });
   identitySessionClock(admitted, now);
@@ -131,10 +160,7 @@ export function constrainIdentitySessionLifetime(session: VerifiedIdentitySessio
   const boundExpiry: unknown = field.value;
   const boundNow = identitySessionClock(bound);
   const principalNow = identitySessionClock(principal);
-  const now = () => {
-    const a = principalNow(), b = boundNow();
-    return Number.isFinite(a) && a >= 0 && Number.isFinite(b) && b >= 0 ? Math.max(a, b) : Infinity;
-  };
+  const now = combineExpiryClocks(principalNow, boundNow);
   const observed = now();
   if (!validSessionExpiry(boundExpiry, observed)) throw new IdentityClientError(502, boundFailure);
   if (!validSessionExpiry(principal.sessionExpiresAt, observed)) throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");

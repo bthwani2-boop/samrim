@@ -1,6 +1,6 @@
 import { captureJsonArray, captureJsonRecord } from "@bthwani/http-json";
 import type { IdentityRole, VerifiedIdentitySession } from "./identity-evidence.ts";
-import { createIdentityExpiryClock, identitySessionClock, isIdentityCredential, isIdentityOwnerGrant, isOperatorActorId, sessionExpiryMilliseconds, sessionFrom } from "./identity-evidence.ts";
+import { createIdentityExpiryClock, identityReceiptClock, identitySessionClock, isIdentityCredential, isIdentityOwnerGrant, isOperatorActorId, sessionExpiryMilliseconds, sessionFrom } from "./identity-evidence.ts";
 import { parseInitialOperatorOptions, parsePasskeyOptions, validAssertion, validInitialOperatorPayload } from "./operator-passkeys.ts";
 import { canonicalOperatorPermissionCommand, type IdentityOperatorPermission, identityOperatorPermissions, type OperatorPermissionChange, type OperatorPermissionRevision, parseOperatorPermissionChange, parseOperatorPermissionReview } from "./operator-permission-evidence.ts";
 import { type BrowserOwnerOperation, browserOwnerOperationAdmits, browserRoleOrigin } from "./owner-endpoint.ts";
@@ -37,7 +37,7 @@ export function parseBrowserIdentitySession(value: unknown, admittedNow?: () => 
   const receipt = captureJsonRecord(value, ["actorId", "role", "sessionExpiresAt", "familyId"]);
   if (!receipt || !isIdentityFamilyId(receipt.familyId)) throw invalidReply();
   const { actorId, role, sessionExpiresAt, familyId } = receipt;
-  const now = identitySessionClock(value as object, admittedNow);
+  const now = identityReceiptClock(value as object, admittedNow);
   const admitted = Object.freeze({ ...sessionFrom({ actorId, role, sessionExpiresAt }, now), familyId });
   identitySessionClock(admitted, now);
   return admitted;

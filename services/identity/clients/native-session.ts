@@ -42,8 +42,7 @@ export function createNativeIdentitySettlement(
   const initial = admit(receipt);
   const firstExpiry = identitySessionExpiryMilliseconds(initial.sessionExpiresAt);
   function requireLifetime(expiresAt: number | null, evidence = initial): number {
-    const local = now(), original = identitySessionClock(evidence)();
-    const observed = Number.isFinite(local) && local >= 0 && Number.isFinite(original) && original >= 0 ? Math.max(local, original) : Infinity;
+    const observed = identitySessionClock(evidence)();
     if (signal.aborted || !Number.isFinite(observed) || observed < 0 || expiresAt === null || expiresAt <= observed) throw stale();
     return expiresAt;
   }
