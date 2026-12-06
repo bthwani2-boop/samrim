@@ -307,7 +307,7 @@ test("DSH rejects header delivery at or beyond the elapsed deadline before its t
 // callback is not authority: it may synchronously invalidate the visit,
 // grant, session or origin. No private request may leave after that change.
 test("browser DSH dispatch rechecks exact admission after presentation callback", async t => {
-  for (const invalidation of ["grant-wall", "grant-monotonic", "session-wall", "origin", "abort"]) {
+  for (const invalidation of ["grant-wall", "grant-monotonic", "grant-during-issue", "session-wall", "origin", "abort"]) {
     await t.test(invalidation, async t => {
       const identity = "http://identity.bthwani.localhost:3211";
       const dsh = "http://dsh.bthwani.localhost:3212";
@@ -329,8 +329,11 @@ test("browser DSH dispatch rechecks exact admission after presentation callback"
         const url = String(input);
         if (url === identity + "/v1/browser/sessions/current")
           return json({ enabled: true, renewalRequired: false, session, familyId });
-        if (url === identity + "/v1/browser/sessions/owner-grant")
-          return json({ grant, expiresAt: new Date(wall + 15000).toISOString() });
+        if (url === identity + "/v1/browser/sessions/owner-grant") {
+          const expiresAt = new Date(wall + (invalidation === "grant-during-issue" ? 1000 : 15000)).toISOString();
+          if (invalidation === "grant-during-issue") { elapsed = 1000; wall -= 1000; }
+          return json({ grant, expiresAt });
+        }
         assert.equal(url, dsh + "/v1/operators/verticals/food");
         ownerCalls++;
         return json({ actorId, operationId: body.operationId, vertical: { id: "food", active: true, version: 1 }, replay: false });
@@ -345,7 +348,7 @@ test("browser DSH dispatch rechecks exact admission after presentation callback"
           if (invalidation === "origin") location.origin = "http://foreign.localhost:13000";
           if (invalidation === "abort") controller.abort();
         }));
-      assert.equal(callbackCalls, 1);
+      assert.equal(callbackCalls, invalidation === "grant-during-issue" ? 0 : 1);
       assert.equal(ownerCalls, 0, "stale authorization escaped to DSH");
     });
   }

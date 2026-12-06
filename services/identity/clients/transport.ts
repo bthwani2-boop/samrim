@@ -292,6 +292,33 @@ export function sessionExpiryMilliseconds(value: unknown): number | null {
   return instant + Number(fraction.padEnd(3, "0").slice(0, 3));
 }
 
+/** A browser visit must not regain expired Identity authority when the
+ * wall clock moves backwards. Project elapsed monotonic time onto the most
+ * recent nondecreasing wall-time anchor. A forward wall correction tightens
+ * the bound; an invalid monotonic clock fails closed for this visit.
+ * This is a client-side deadline, not a substitute for owner verification. */
+export function createIdentityExpiryClock(): () => number {
+  let anchorWall = Date.now();
+  let anchorMonotonic = performance.now();
+  let latest = anchorMonotonic;
+  return () => {
+    const wall = Date.now(), monotonic = performance.now();
+    if (!Number.isFinite(anchorWall) || !Number.isFinite(anchorMonotonic) ||
+        !Number.isFinite(wall) || !Number.isFinite(monotonic) || monotonic < latest) {
+      anchorWall = Infinity;
+      return Infinity;
+    }
+    latest = monotonic;
+    const estimated = anchorWall + (monotonic - anchorMonotonic);
+    if (wall > estimated) {
+      anchorWall = wall;
+      anchorMonotonic = monotonic;
+      return wall;
+    }
+    return estimated;
+  };
+}
+
 export function validSessionExpiry(value: unknown): value is string {
   const expiry = sessionExpiryMilliseconds(value);
   return expiry !== null && expiry > Date.now();

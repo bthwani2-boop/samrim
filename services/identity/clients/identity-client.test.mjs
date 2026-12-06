@@ -6,6 +6,7 @@ import {
   changeOriginalOperatorPermission,
   confirmIdentityRevocation,
   createBrowserIdentitySession,
+  createIdentityExpiryClock,
   establishPersistentIdentitySession,
   IdentityClientError,
   isIdentitySessionDenied,
@@ -2779,4 +2780,22 @@ test("direct Operator enrollment distinguishes exact refusal from malformed or u
     await withFetch(async () => response({ ...guest, renewalRequired: true }),
       () => rejectsAs(finish, 409, "SIGN_OUT_REQUIRED"));
   }
+});
+
+test("owner grant expiry clock cannot regain authority across wall correction or clock discontinuity", t => {
+  let wall = 100000, mono = 100;
+  t.mock.method(Date, "now", () => wall);
+  t.mock.method(performance, "now", () => mono);
+  const current = createIdentityExpiryClock();
+  assert.equal(current(), 100000);
+  wall = 99000; mono = 1100;
+  assert.equal(current(), 101000);
+  wall = 120000; mono = 1200;
+  assert.equal(current(), 120000);
+  wall = 100000; mono = 2200;
+  assert.equal(current(), 121000);
+  mono = 2100;
+  assert.equal(current(), Infinity);
+  mono = 2300;
+  assert.equal(current(), Infinity);
 });

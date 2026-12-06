@@ -1,6 +1,6 @@
 import { isPublicId } from "@bthwani/dsh";
 import { decodeHTTPText, discardResponse, HttpBodyError, parseJSONDocument, readBoundedBody } from "@bthwani/http-json";
-import { type BrowserIdentitySession, createBrowserIdentitySession, IdentityClientError, identitySessionExpiryMilliseconds, isIdentityActorId, isIdentityCredential } from "@bthwani/identity";
+import { type BrowserIdentitySession, createBrowserIdentitySession, createIdentityExpiryClock, IdentityClientError, identitySessionExpiryMilliseconds, isIdentityActorId, isIdentityCredential } from "@bthwani/identity";
 import { WltReadError } from "./errors.ts";
 import { wltOperations } from "./generated/wlt-operations.ts";
 import { exactRecord, fundingIdValid, isolatedWltAddress } from "./validation.ts";
@@ -85,6 +85,7 @@ export function createBrowserFinancialAccess(identityOrigin: string, origin: str
   if (!isIdentityActorId(actorId) || session.role !== role) throw new WltReadError(401);
   const family = Object.freeze({ actorId, familyId });
   const expiry = identitySessionExpiryMilliseconds(sessionExpiresAt);
+  const expiryNow = createIdentityExpiryClock();
   const identity = createBrowserIdentitySession(identityOrigin, role);
 
   return async function execute<T>(operation: FinancialOperation, caller: AbortSignal,
@@ -97,7 +98,7 @@ export function createBrowserFinancialAccess(identityOrigin: string, origin: str
     function current(grantExpiry?: number, observedExpiry?: number): number {
       if (performance.now() >= cutoff) deadline.abort();
       signal.throwIfAborted();
-      const now = Date.now();
+      const now = expiryNow();
       if (expiry === null || expiry <= now || (observedExpiry !== undefined && observedExpiry <= now)) {
         throw new IdentityClientError(401, "UNAUTHORIZED");
       }

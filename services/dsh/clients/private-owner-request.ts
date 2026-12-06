@@ -1,4 +1,4 @@
-import { type BrowserIdentitySession, createBrowserIdentitySession, IdentityClientError, identitySessionExpiryMilliseconds, isIdentityActorId, isIdentityCredential } from "@bthwani/identity";
+import { type BrowserIdentitySession, createBrowserIdentitySession, createIdentityExpiryClock, IdentityClientError, identitySessionExpiryMilliseconds, isIdentityActorId, isIdentityCredential } from "@bthwani/identity";
 /** Shared authenticated DSH transport for fixed owner-authored routes. */
 import { consumeOwnerResponse, DshPublicError, endpoint, fetchOwnerHeaders, isPublicId, readBoundedOwnerJSON } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
@@ -201,7 +201,7 @@ export function createBrowserDshAccess(identityOrigin: string, origin: string, s
   if (!isIdentityActorId(actorId) || role !== expectedRole) throw denied();
   const family = Object.freeze({ actorId, familyId });
   const initialExpiry = identitySessionExpiryMilliseconds(sessionExpiresAt);
-  const initialDeadline = initialExpiry === null ? -Infinity : performance.now() + (initialExpiry - Date.now());
+  const expiryNow = createIdentityExpiryClock();
   const identity = createBrowserIdentitySession(identityOrigin, expectedRole);
 
   return async function execute<T>(signal: AbortSignal, operation: BrowserOperation, path: string, change: unknown,
@@ -211,21 +211,18 @@ export function createBrowserDshAccess(identityOrigin: string, origin: string, s
     if (method !== "GET" && method !== "PUT" && method !== "POST" && method !== "PATCH") throw new DshPublicError(400, "INVALID_REQUEST");
     const mutation = method !== "GET" && !policy.readOnlyPost;
     let grantExpiry: number | undefined;
-    let grantDeadline: number | undefined;
     function current(observedExpiry?: number): number {
       signal.throwIfAborted();
-      const wall = Date.now();
-      const monotonic = performance.now();
-      if (initialExpiry === null || initialExpiry <= wall || initialDeadline <= monotonic) throw denied();
-      if (observedExpiry !== undefined && observedExpiry <= wall) throw new IdentityClientError(401, "UNAUTHORIZED");
+      const now = expiryNow();
+      if (initialExpiry === null || initialExpiry <= now) throw denied();
+      if (observedExpiry !== undefined && observedExpiry <= now) throw new IdentityClientError(401, "UNAUTHORIZED");
       if (!identity.configured() || !browserDshOriginAdmitted(origin)) throw unavailable();
-      if (grantExpiry !== undefined && (grantExpiry <= wall || grantDeadline === undefined || grantDeadline <= monotonic)) throw unavailable();
+      if (grantExpiry !== undefined && grantExpiry <= now) throw unavailable();
       return observedExpiry === undefined ? initialExpiry : Math.min(initialExpiry, observedExpiry);
     }
     current();
     const authorization = await identity.authorizeOwner(signal, family, operation);
     grantExpiry = authorization.expiresAt;
-    grantDeadline = performance.now() + (grantExpiry - Date.now());
     current();
     let sent = false;
     let result: { ok: true; value: T } | { ok: false; error: unknown };

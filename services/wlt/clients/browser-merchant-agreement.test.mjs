@@ -255,7 +255,6 @@ test("financial settlement never confirms after synchronous cancellation or expi
     writes++;
     return json(receipt);
   });
-  const owner = createBrowserMerchantAgreement(identity, wlt, session);
   for (const invalidate of [
     controller => controller.abort(),
     () => { clock = 12001; },
@@ -264,6 +263,8 @@ test("financial settlement never confirms after synchronous cancellation or expi
   ]) {
     clock = 0;
     wall = originalNow;
+    // Each case is a fresh browser visit, not a reset of a real monotonic clock.
+    const owner = createBrowserMerchantAgreement(identity, wlt, session);
     const controller = new AbortController();
     let checks = 0;
     await assert.rejects(owner.decide(storeId, command, controller.signal, () => {
@@ -274,4 +275,44 @@ test("financial settlement never confirms after synchronous cancellation or expi
   }
   assert.equal(writes, 4);
   assert.equal(grants, 4);
+});
+test("financial authority cannot be extended by a backwards wall clock", async t => {
+  for (const phase of ["grant-before-send", "grant-after-send", "grant-during-issue", "initial-session", "observed-session"]) {
+    await t.test(phase, async t => {
+      const setupSession = setup(t);
+      const start = Date.now();
+      let wall = start, elapsed = 0, writes = 0, checks = 0, observations = 0;
+      t.mock.method(Date, "now", () => wall);
+      t.mock.method(performance, "now", () => elapsed);
+      const session = { ...setupSession, sessionExpiresAt: new Date(start + (phase === "initial-session" ? 2000 : 60000)).toISOString() };
+      const grantExpiry = new Date(start + (phase.startsWith("grant-") ? 1000 : phase === "initial-session" ? 2000 : 10000)).toISOString();
+      t.mock.method(globalThis, "fetch", async raw => {
+        const url = String(raw);
+        if (url === identity + "/v1/browser/sessions/current") {
+          observations++;
+          const observed = phase === "observed-session" && writes > 0 ? { ...session, sessionExpiresAt: new Date(start + 1000).toISOString() } : session;
+          const { familyId: id, ...projection } = observed;
+          return json({ enabled:true, renewalRequired:false, session:projection, familyId:id });
+        }
+        if (url === identity + "/v1/browser/sessions/owner-grant") {
+          if (phase === "grant-during-issue") { elapsed = 1000; wall = start - 1000; }
+          return json({grant, expiresAt:grantExpiry});
+        }
+        assert.equal(url,wlt+path+"/decisions");
+        writes++;
+        return json(receipt);
+      });
+      const owner = createBrowserMerchantAgreement(identity,wlt,session);
+      const before = phase === "grant-before-send" || phase === "grant-during-issue" || phase === "initial-session";
+      await assert.rejects(owner.decide(storeId,command,signal(),()=>{
+        if (++checks === (before?3:4)) {
+          elapsed = phase === "initial-session" ? 2000 : 1000;
+          wall = start - 1000;
+        }
+        return true;
+      }),{outcome:before?"NOT_SENT":"UNCONFIRMED"});
+      assert.equal(writes,before?0:1);
+      assert.ok(observations>=1);
+    });
+  }
 });
