@@ -9,7 +9,11 @@ export type PrivatePresentationScope = Readonly<{
 // Foreground entries own their reads and earliest admitted evidence deadline.
 // Identity supplies the time authority for entry, settlement and renewal.
 // An invalid clock retires the presentation rather than restarting reads.
-export function createPrivatePresentationScope(visible: () => boolean, start: (scope: PrivatePresentationScope) => () => void) {
+export function createPrivatePresentationScope(
+  visible: () => boolean,
+  start: (scope: PrivatePresentationScope) => () => void,
+  options: Readonly<{ onExpired?: () => void }> = {},
+) {
   const now = createIdentityExpiryClock();
   let current: { stop: () => void } | null = null;
   let disposed = false;
@@ -54,7 +58,11 @@ export function createPrivatePresentationScope(visible: () => boolean, start: (s
       cancelExpiry = scheduleCustomerEvidenceExpiry(now, limit, () => {
         if (current === entry) {
           hide();
-          sync();
+          if (current || disposed || !visible()) return;
+          // A consumer that requires explicit refresh may report retirement
+          // instead of automatically opening another owner read.
+          if (options.onExpired) options.onExpired();
+          else sync();
         }
       });
       return isCurrent();

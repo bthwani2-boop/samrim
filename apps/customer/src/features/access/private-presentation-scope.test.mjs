@@ -134,3 +134,52 @@ test("an invalidated Identity clock retires evidence without starting another ow
     assert.equal(entries.length, 1);
   } finally { scope.dispose(); }
 });
+
+
+test("explicit-refresh policy retires exactly once and leaves renewal to the consumer", t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000 });
+  t.mock.method(performance, "now", () => Date.now() - 1000);
+  const entries = [], events = [];
+  let visible = true;
+  const lifetime = createPrivatePresentationScope(() => visible, scope => {
+    entries.push(scope);
+    return () => events.push("retired");
+  }, { onExpired: () => events.push("expired") });
+  try {
+    lifetime.sync();
+    assert.equal(entries[0].admitExpiry(1500), true);
+    t.mock.timers.tick(500);
+    assert.deepEqual(events, ["retired", "expired"]);
+    assert.equal(entries.length, 1);
+    assert.equal(entries[0].isCurrent(), false);
+    assert.equal(entries[0].admitExpiry(9000), false);
+    t.mock.timers.tick(100);
+    assert.equal(entries.length, 1);
+    lifetime.sync();
+    assert.equal(entries.length, 2);
+    assert.equal(entries[1].admitExpiry(2000), true);
+    visible = false;
+    lifetime.sync();
+    t.mock.timers.tick(500);
+    assert.deepEqual(events, ["retired", "expired", "retired"]);
+  } finally { lifetime.dispose(); }
+});
+
+test("expiry notification cannot replace a successor opened by cleanup", t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000 });
+  t.mock.method(performance, "now", () => Date.now() - 1000);
+  const entries = [];
+  let expired = 0;
+  const lifetime = createPrivatePresentationScope(() => true, scope => {
+    entries.push(scope);
+    return () => { if (entries.length === 1) lifetime.sync(); };
+  }, { onExpired: () => expired++ });
+  try {
+    lifetime.sync();
+    assert.equal(entries[0].admitExpiry(1500), true);
+    t.mock.timers.tick(500);
+    assert.equal(entries.length, 2);
+    assert.equal(entries[1].isCurrent(), true);
+    assert.equal(expired, 0);
+  } finally { lifetime.dispose(); }
+});

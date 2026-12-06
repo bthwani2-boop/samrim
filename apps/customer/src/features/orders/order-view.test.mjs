@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { createOrderView, hiddenOrderView, readOrderDetailTarget } from "./order-view.ts";
+
+test("order feature consumes the canonical presentation owner without a private deadline engine", () => {
+  const source = readFileSync(new URL("./order-view.ts", import.meta.url), "utf8");
+  assert.match(source, /createPrivatePresentationScope\(/);
+  assert.doesNotMatch(source, /createIdentityExpiryClock|scheduleCustomerEvidenceExpiry|CancelEvidenceExpiry/);
+});
 
 const now = Date.parse("2026-12-03T00:00:00Z");
 const actor = "customer-a";
@@ -441,4 +448,26 @@ test("expired order evidence cannot reappear or authorize navigation and paginat
   h.view.more(original);
   await settle();
   assert.equal(h.calls.length, 1);
+});
+
+
+test("order expiry conceals without automatic reread until explicit refresh", async t => {
+  const h = harness(t);
+  h.queue.push(receipt([row(2)], id(2), actor, now + 500));
+  h.focus(true);
+  await settle();
+  const old = h.state();
+  h.tick(500);
+  await settle();
+  assert.deepEqual(h.state(), { kind: "unavailable" });
+  assert.equal(h.view.visible(old), hiddenOrderView);
+  h.view.sync();
+  h.tick(1000);
+  await settle();
+  assert.equal(h.calls.length, 1);
+  h.queue.push(receipt([row(1)], undefined, actor, now + 60000));
+  h.view.refresh();
+  await settle();
+  assert.equal(h.calls.length, 2);
+  assert.deepEqual(h.state().content.page.orders, [row(1)]);
 });
