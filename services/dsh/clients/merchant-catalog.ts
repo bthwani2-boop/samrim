@@ -5,7 +5,7 @@ import { dshOperations } from "./generated/dsh-operations.ts";
 /** Private DSH catalog projection. A Merchant role is not a Store grant. */
 import { DshPublicError } from "./owner-error.ts";
 import { createBrowserDshAccess, privateOwnerRequest } from "./private-owner-request.ts";
-import { isDshOperationId, isDshSafeVersionCursor, isPublicId } from "./wire-values.ts";
+import { isDshInt64Yer, isDshOperationId, isDshSafeVersionCursor, isPublicId } from "./wire-values.ts";
 
 export type MerchantCatalogOffer = Readonly<{
   id: string;
@@ -31,7 +31,7 @@ export type MerchantCatalogPage = Readonly<{
   nextCursor?: string;
 }>;
 
-const money = /^(0|[1-9][0-9]{0,18})$/;
+
 
 // The private projection retains legacy Product/Variant text identities, not
 // just new ASCII PublicIds. OpenAPI bounds Unicode characters; PostgreSQL
@@ -54,7 +54,7 @@ function parseOffer(value: unknown, storeId: string): MerchantCatalogOffer | und
     (v.productScope !== undefined && v.productScope !== "SHARED" && v.productScope !== "STORE_SCOPED") ||
     !projectionText(v.productId, 128) || !projectionText(v.variantId, 128) ||
     !projectionText(v.name, 160) || normalizeMerchantCatalogDraftName(v.name).length === 0 ||
-    typeof v.priceYer !== "string" || !money.test(v.priceYer) || BigInt(v.priceYer) > 9223372036854775807n ||
+    !isDshInt64Yer(v.priceYer, true) ||
     typeof v.stockUnits !== "number" || !Number.isInteger(v.stockUnits) || v.stockUnits < 0 || v.stockUnits > 2147483647 ||
     typeof v.draftVersion !== "number" || !Number.isSafeInteger(v.draftVersion) || v.draftVersion < 1 ||
     !["draftEditable", "productActive", "variantSellable", "requiredAttributesValid", "published", "available"]
@@ -238,8 +238,7 @@ function draftFields(value: Record<string, unknown>): MerchantCatalogDraftChange
   const normalized = normalizeMerchantCatalogDraftName(name);
   if (!isDshOperationId(operationId) || normalized.length === 0 || [...normalized].length > 160 ||
     /[\p{Cc}\p{Cs}]/u.test(normalized) ||
-    typeof priceYer !== "string" || !/^[1-9][0-9]{0,18}$/.test(priceYer) ||
-    BigInt(priceYer) > 9223372036854775807n ||
+    !isDshInt64Yer(priceYer) ||
     typeof stockUnits !== "number" || !Number.isInteger(stockUnits) ||
     stockUnits < 0 || stockUnits > 2147483647) return;
   return { operationId, name, priceYer, stockUnits };
@@ -400,10 +399,7 @@ export type MerchantCatalogDraftHistoryPage = Readonly<{
   nextBeforeVersion?: string;
 }>;
 
-function validHistoryMoney(value: unknown, positive: boolean): boolean {
-  return typeof value === "string" && money.test(value) && BigInt(value) <= 9223372036854775807n &&
-    (!positive || value !== "0");
-}
+
 function validHistoryStock(value: unknown): boolean {
   return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 2147483647;
 }
@@ -416,7 +412,7 @@ function parseHistoryEntry(value: unknown): MerchantCatalogDraftHistoryEntry | u
   const v = captureJsonRecord(value);
   if (!v || !exactJsonKeys(v, ["version", "previousPriceYer", "priceYer", "previousStockUnits", "stockUnits", "committedAt"]) ||
     typeof v.version !== "number" || !Number.isSafeInteger(v.version) || v.version < 2 ||
-    !validHistoryMoney(v.previousPriceYer, false) || !validHistoryMoney(v.priceYer, true) ||
+    !isDshInt64Yer(v.previousPriceYer, true) || !isDshInt64Yer(v.priceYer) ||
     !validHistoryStock(v.previousStockUnits) || !validHistoryStock(v.stockUnits) || !validHistoryTime(v.committedAt)) return;
   return { ...v } as MerchantCatalogDraftHistoryEntry;
 }

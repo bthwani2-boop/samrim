@@ -7,7 +7,7 @@ import { dshOperations } from "./generated/dsh-operations.ts";
 import { configuredOrigin, endpoint } from "./owner-endpoint.ts";
 import { DshPublicError } from "./owner-error.ts";
 import { consumeOwnerResponse, fetchOwnerHeaders, readBoundedOwnerJSON } from "./owner-response.ts";
-import { isDshOpaqueCursor, isPublicId, trimOwnerWhitespace } from "./wire-values.ts";
+import { isDshInt64Yer, isDshOpaqueCursor, isPublicId, trimOwnerWhitespace } from "./wire-values.ts";
 
 const orderabilityStates = ["OPEN_FOR_ORDERS", "CLOSED_BY_SCHEDULE", "PAUSED", "OPERATIONALLY_UNAVAILABLE"] as const;
 export interface PublicVertical {
@@ -55,7 +55,7 @@ type Paging = { cursor?: string; limit?: number; signal?: AbortSignal };
 type SearchPaging = Paging & { query?: string };
 
 const maxSafePriceYer = BigInt(Number.MAX_SAFE_INTEGER);
-const maxPriceYer = 9223372036854775807n;
+
 
 function invalidReceipt(): DshPublicError {
   return new DshPublicError(502, "OWNER_RESPONSE_INVALID");
@@ -116,15 +116,10 @@ function isPublicName(value: unknown, maximum: number): value is string {
 function isOrderability(value: unknown): value is PublicStore["orderabilityStatus"] {
   return typeof value === "string" && orderabilityStates.some(state => state === value);
 }
-function parsePositiveInt64(value: unknown): bigint | null {
-  if (typeof value !== "string" || !/^[1-9][0-9]{0,18}$/.test(value)) return null;
-  const amount = BigInt(value);
-  return amount <= maxPriceYer ? amount : null;
-}
+
 export function isPublicOfferPriceYer(value: unknown): value is PublicOffer["priceYer"] {
   if (typeof value === "number") return Number.isSafeInteger(value) && value > 0;
-  const amount = parsePositiveInt64(value);
-  return amount !== null && amount > maxSafePriceYer;
+  return isDshInt64Yer(value) && BigInt(value) > maxSafePriceYer;
 }
 
 const publicResponseByteLimit = 65536;
@@ -394,9 +389,8 @@ export async function estimatePublicOffer(
   const v = captureJsonRecord(await ownerRead(url, "estimate", signal), ["storeId", "offerId", "variantId", "quantity", "unitYer", "subtotalYer"]);
   if (!v ||
     v.storeId !== storeId || v.offerId !== offerId || !isPublicId(v.variantId) || v.quantity !== quantity ||
-    typeof v.unitYer !== "string" || typeof v.subtotalYer !== "string" ||
+    !isDshInt64Yer(v.unitYer) || typeof v.subtotalYer !== "string" ||
     !/^[1-9][0-9]{0,28}$/.test(v.subtotalYer)) throw invalidReceipt();
-  const unit = parsePositiveInt64(v.unitYer);
-  if (unit === null || unit * BigInt(quantity) !== BigInt(v.subtotalYer)) throw invalidReceipt();
+  if (BigInt(v.unitYer) * BigInt(quantity) !== BigInt(v.subtotalYer)) throw invalidReceipt();
   return { storeId, offerId, variantId: v.variantId, quantity, unitYer: v.unitYer, subtotalYer: v.subtotalYer };
 }

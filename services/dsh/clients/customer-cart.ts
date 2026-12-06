@@ -5,7 +5,7 @@ import { isIsolatedDshOrigin } from "./owner-endpoint.ts";
 /** DSH owns Customer Cart drafts; neither the SDK nor UI can author price or Order truth. */
 import { DshPublicError } from "./owner-error.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
-import { isDshOperationId, isPublicId } from "./wire-values.ts";
+import { isDshInt64Yer, isDshOperationId, isPublicId, maxDshInt64Yer } from "./wire-values.ts";
 
 export interface CustomerCartLine {
   offerId: string;
@@ -62,8 +62,7 @@ export function isDefinitiveCustomerCartRejection(error: unknown): error is DshC
 }
 // Cart draft, receipt and estimate share this bounded owner response domain.
 export const customerCartResponseMaxBytes = 64 * 1024;
-const yerRule = /^(0|[1-9][0-9]{0,18})$/;
-const maxOwnerYER = 9223372036854775807n;
+
 const ownerError = () => new DshCartError(502, "OWNER_RESPONSE_INVALID");
 
 export function parseCustomerCart(value: unknown, expectedStore: string, expectedActor: string): CustomerCart {
@@ -86,8 +85,7 @@ export function parseCustomerCart(value: unknown, expectedStore: string, expecte
       Array.from(line.name).length > 160 ||
       !Number.isSafeInteger(line.quantity) || (line.quantity as number) < 1 ||
       (line.quantity as number) > 2147483647 ||
-      typeof line.previewUnitYer !== "string" || !yerRule.test(line.previewUnitYer) ||
-      BigInt(line.previewUnitYer) > maxOwnerYER ||
+      !isDshInt64Yer(line.previewUnitYer, true) ||
       typeof line.previewAvailable !== "boolean" || (line.previewAvailable && line.previewUnitYer === "0") || ids.has(line.offerId)) throw ownerError();
     ids.add(line.offerId);
     lines.push({ offerId: line.offerId, variantId: line.variantId, name: line.name,
@@ -105,12 +103,12 @@ export function parseCustomerCartMerchandiseEstimate(value: unknown, expectedSto
     estimate.actorId !== expectedActor || !isIdentityActorId(expectedActor) || estimate.storeId !== expectedStore || !isPublicId(expectedStore) ||
     !Number.isSafeInteger(expectedVersion) || expectedVersion < 1 || estimate.cartVersion !== expectedVersion ||
     estimate.checkoutReady !== false || !rawLines || rawLines.length < 1 ||
-    typeof estimate.merchandiseSubtotalYer !== "string" || !/^[1-9][0-9]{0,18}$/.test(estimate.merchandiseSubtotalYer)) {
+    !isDshInt64Yer(estimate.merchandiseSubtotalYer)) {
     throw ownerError();
   }
   const seen = new Set<string>();
   let sum = 0n;
-  const max = maxOwnerYER;
+
   const lines: CustomerCartMerchandiseEstimateLine[] = [];
   for (const raw of rawLines) {
     const line = captureJsonRecord(raw);
@@ -120,15 +118,14 @@ export function parseCustomerCartMerchandiseEstimate(value: unknown, expectedSto
       !isPublicId(line.variantId) ||
       !Number.isSafeInteger(line.quantity) || (line.quantity as number) < 1 ||
       (line.quantity as number) > 2147483647 ||
-      typeof line.unitYer !== "string" || !/^[1-9][0-9]{0,18}$/.test(line.unitYer) ||
-      typeof line.lineTotalYer !== "string" || !/^[1-9][0-9]{0,18}$/.test(line.lineTotalYer)) {
+      !isDshInt64Yer(line.unitYer) || !isDshInt64Yer(line.lineTotalYer)) {
       throw ownerError();
     }
     const unit = BigInt(line.unitYer);
     const subtotal = BigInt(line.lineTotalYer);
-    if (unit > max || subtotal > max || unit * BigInt(line.quantity as number) !== subtotal) throw ownerError();
+    if (unit * BigInt(line.quantity as number) !== subtotal) throw ownerError();
     sum += subtotal;
-    if (sum > max) throw ownerError();
+    if (sum > maxDshInt64Yer) throw ownerError();
     seen.add(line.offerId);
     lines.push({ offerId: line.offerId, variantId: line.variantId, quantity: line.quantity as number,
       unitYer: line.unitYer, lineTotalYer: line.lineTotalYer });

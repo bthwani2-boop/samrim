@@ -47,6 +47,16 @@ export function isDshOpaqueCursor(value: unknown): value is string {
   return typeof value === "string" && value.length >= 1 && value.length <= 512 && !/[^A-Za-z0-9_-]/.test(value);
 }
 
+/** Exact whole-YER string domain of PositiveInt64Yer/NonnegativeInt64Yer.
+ * Not a payable quote or a wider advisory subtotal. */
+export const maxDshInt64Yer = 9223372036854775807n;
+export function isDshInt64Yer(value: unknown, allowZero = false): value is string {
+  return typeof value === "string" && value.length >= 1 && value.length <= 19 &&
+    !/[^0-9]/.test(value) &&
+    (value[0] !== "0" || (allowZero && value === "0")) &&
+    BigInt(value) <= maxDshInt64Yer;
+}
+
 /** Exclusive positive version cursor in the owner's signed bigint domain. */
 export function isDshInt64VersionCursor(value: unknown): value is string {
   return typeof value === "string" && value.length >= 1 && value.length <= 19 &&
