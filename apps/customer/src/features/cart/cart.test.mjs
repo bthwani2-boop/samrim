@@ -13,7 +13,7 @@ const unknown = () => new DshCartError(0, "OPERATION_RESULT_UNKNOWN");
 const unexpectedSend = async () => assert.fail("inadmissible command dispatched");
 const signal = () => new AbortController().signal;
 const readPending = (recovery, actor, store) => recovery.read(actor, store, signal(), async pending => pending);
-const sendPending = (recovery, actor, store, change, exchange) => recovery.send(actor, store, change, signal(), exchange);
+const sendPending = (recovery, actor, store, change, exchange) => recovery.prepareSend(change)(actor, store, signal(), exchange);
 
 test("unknown result preserves immutable operation for exactly one Customer and Store", async () => {
   const { port } = cartRecoveryFixture();
@@ -233,4 +233,25 @@ test("expired or hidden receipts cannot publish a cart snapshot", t => {
   assert.equal(scopes[2].admitExpiry(NaN), false);
   assert.equal(stopped, 3);
   lifetime.dispose();
+});
+
+test("cart recovery snapshots the complete submitted command before waiting for hashing or the journal", async () => {
+  const { port } = cartRecoveryFixture();
+  const input = command(), original = structuredClone(input);
+  const recovery = createCartRecovery(port);
+  const before = Promise.withResolvers(), release = Promise.withResolvers();
+  const hash = port.digest;
+  port.digest = async value => { before.resolve(); await release.promise; return hash(value); };
+  const result = sendPending(recovery, "customer-a", "store-a", input, async (payload, dispatch) => {
+    dispatch();
+    assert.deepEqual(payload, original);
+    throw unknown();
+  });
+  const rejected = assert.rejects(result, {code: "OPERATION_RESULT_UNKNOWN"});
+  await before.promise;
+  input.operationId = "cart-mutated-001";
+  input.lines[0].quantity = 77;
+  release.resolve();
+  await rejected;
+  assert.deepEqual(await readPending(recovery, "customer-a", "store-a"), original);
 });

@@ -136,9 +136,10 @@ export function createCartTransport(boundary: Boundary, port: MutationRecoveryPo
   }
   async function replaceVerifiedCart(store: string, input: CustomerCartChange, actor: string, caller: AbortSignal, familyId: string | undefined): Promise<VerifiedCartResult> {
     if (!isPublicId(store)) throw invalid();
+    const sendPrepared = recovery.prepareSend(input);
     return run(caller, true, async (signal, dispatch) => {
       const before = await current(boundary.admit, signal, Object.freeze({ actorId: actor, familyId }), true);
-      return recovery.send(actor, store, input, signal, async (admitted, markDispatched) => {
+      return sendPrepared(actor, store, signal, async (admitted, markDispatched) => {
         // Admission can expire while waiting for another tab or the platform
         // store. The owner adapter independently revalidates before sending.
         if (expiry(before) <= Date.now()) throw denied();

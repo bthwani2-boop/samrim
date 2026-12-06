@@ -337,3 +337,25 @@ test("Customer defaults and explicit empty/alternate browser origins retain the 
     for (const [key, value] of original) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
   }
 });
+
+test("cart transport freezes the caller command before asynchronous Identity admission", async () => {
+  const { port } = cartRecoveryFixture();
+  const input = structuredClone(change), original = structuredClone(change);
+  const entered = Promise.withResolvers(), release = Promise.withResolvers();
+  const transport = createCartTransport({
+    admit: async () => { entered.resolve(); await release.promise; return {enabled: true, session: session()}; },
+    cart: unexpected, estimate: unexpected,
+    replace: async (_store, _actor, payload, _signal, dispatch) => {
+      dispatch();
+      assert.deepEqual(payload, original);
+      return ownerReceipt(receipt);
+    },
+  }, port);
+  const result = transport.replaceVerifiedCart(storeId, input, actorId, signal());
+  await entered.promise;
+  input.operationId = "cart-mutated-001";
+  input.expectedVersion++;
+  input.lines[0].quantity++;
+  release.resolve();
+  assert.deepEqual((await result).cart, receipt.cart);
+});
