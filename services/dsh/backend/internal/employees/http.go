@@ -93,10 +93,26 @@ func MountRoutes(mux *http.ServeMux, ctx context.Context, db *sql.DB, schema str
 	if err := VerifyRuntime(ctx, db, schema); err != nil {
 		return nil, err
 	}
-	authorize := func(merchant bool, operation string, handle func(employeeAccess, http.ResponseWriter, *http.Request)) http.HandlerFunc {
+	mountEmployeeRoutes(mux, db, schema, identity)
+	return mux, nil
+}
+
+func mountEmployeeRoutes(mux *http.ServeMux, db *sql.DB, schema string, identity identityaccess.Sessions) {
+	authorize := func(method, allowed string, merchant bool, operation string, handle func(employeeAccess, http.ResponseWriter, *http.Request)) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Cache-Control", "no-store")
 			w.Header().Set("X-Content-Type-Options", "nosniff")
+			if r.Method != method {
+				w.Header().Set("Allow", allowed)
+				jsonwire.WriteJSON(w, http.StatusMethodNotAllowed, map[string]string{"code": "METHOD_NOT_ALLOWED"}, jsonwire.EmployeeResponse)
+				return
+			}
+			// Employee record IDs and Store IDs are restricted ASCII. Reject
+			// encoded aliases before resolving any employee authority.
+			if r.URL.RawPath != "" {
+				failure(w, queryInvalid)
+				return
+			}
 			if !browseraccess.NativeOrAdmitted(r) || len(r.Header.Values("Cookie")) != 0 {
 				failure(w, scopeForbidden)
 				return
@@ -145,14 +161,29 @@ func MountRoutes(mux *http.ServeMux, ctx context.Context, db *sql.DB, schema str
 		{"/v1/operators/employees", false, "listCompanyEmployees", "getCompanyEmployee", "getCompanyEmployeeRegistrationAudit", "listCompanyEmployeeProfileChanges", "changeCompanyEmployeeProfile", "registerCompanyEmployee"},
 		{"/v1/stores/{storeID}/employees", true, "listMerchantEmployees", "getMerchantEmployee", "getMerchantEmployeeRegistrationAudit", "listMerchantEmployeeProfileChanges", "changeMerchantEmployeeProfile", "registerMerchantEmployee"},
 	} {
-		mux.HandleFunc("GET "+route.root, authorize(route.merchant, route.list, employeeAccess.list))
-		mux.HandleFunc("GET "+route.root+"/{id}", authorize(route.merchant, route.detail, employeeAccess.detail))
-		mux.HandleFunc("GET "+route.root+"/{id}/registration-audit", authorize(route.merchant, route.audit, employeeAccess.audit))
-		mux.HandleFunc("GET "+route.root+"/{id}/profile-changes", authorize(route.merchant, route.history, employeeAccess.history))
-		mux.HandleFunc("PATCH "+route.root+"/{id}", authorize(route.merchant, route.correct, employeeAccess.changeProfile))
-		mux.HandleFunc("POST "+route.root, authorize(route.merchant, route.register, employeeAccess.register))
+		for _, endpoint := range []struct {
+			method, suffix, operation string
+			handle                    func(employeeAccess, http.ResponseWriter, *http.Request)
+		}{
+			{http.MethodGet, "", route.list, employeeAccess.list},
+			{http.MethodGet, "/{id}", route.detail, employeeAccess.detail},
+			{http.MethodGet, "/{id}/registration-audit", route.audit, employeeAccess.audit},
+			{http.MethodGet, "/{id}/profile-changes", route.history, employeeAccess.history},
+			{http.MethodPatch, "/{id}", route.correct, employeeAccess.changeProfile},
+			{http.MethodPost, "", route.register, employeeAccess.register},
+		} {
+			// Each exact path advertises its contracted method set, never
+			// the implicit HEAD added by the native HTTP router.
+			allowed := http.MethodGet
+			switch endpoint.suffix {
+			case "":
+				allowed = "GET, POST"
+			case "/{id}":
+				allowed = "GET, PATCH"
+			}
+			mux.HandleFunc(endpoint.method+" "+route.root+endpoint.suffix, authorize(endpoint.method, allowed, route.merchant, endpoint.operation, endpoint.handle))
+		}
 	}
-	return mux, nil
 }
 
 // All directory reads reject content. Only list admits query selectors.
