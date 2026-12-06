@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
 	"net/http"
 	"net/url"
 	"time"
@@ -35,7 +36,7 @@ func (h *Handler) deliveryServiceability(w http.ResponseWriter, r *http.Request)
 	params, err := url.ParseQuery(r.URL.RawQuery)
 	address := params.Get("addressId")
 	if err != nil || len(params) != 1 || len(params["addressId"]) != 1 || !publicid.Valid(store) || !addressIDRule.MatchString(address) {
-		fail(w, 400, "INVALID_REQUEST")
+		jsonwire.WriteJSON(w, 400, map[string]string{"error": "INVALID_REQUEST"}, jsonwire.PlainErrorResponse)
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
@@ -43,12 +44,12 @@ func (h *Handler) deliveryServiceability(w http.ResponseWriter, r *http.Request)
 	token := customerCredential(r)
 	actor, status := h.actor(ctx, token)
 	if status != 200 {
-		fail(w, status, "UNAUTHORIZED_OR_OWNER_UNAVAILABLE")
+		jsonwire.WriteJSON(w, status, map[string]string{"error": "UNAUTHORIZED_OR_OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
 	}
 	tx, err := h.begin(ctx, false)
 	if err != nil {
-		fail(w, 503, "OWNER_UNAVAILABLE")
+		jsonwire.WriteJSON(w, 503, map[string]string{"error": "OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
 	}
 	defer tx.Rollback()
@@ -57,18 +58,18 @@ func (h *Handler) deliveryServiceability(w http.ResponseWriter, r *http.Request)
 		result.DistanceFee, err = h.readDistanceFeeEstimate(ctx, tx, result)
 	}
 	if err != nil {
-		fail(w, 503, "OWNER_UNAVAILABLE")
+		jsonwire.WriteJSON(w, 503, map[string]string{"error": "OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
 	}
 	if tx.Commit() != nil {
-		fail(w, 503, "OWNER_UNAVAILABLE")
+		jsonwire.WriteJSON(w, 503, map[string]string{"error": "OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
 	}
 	if status = h.stillCurrent(ctx, token, actor); status != 200 {
-		fail(w, status, "UNAUTHORIZED_OR_OWNER_UNAVAILABLE")
+		jsonwire.WriteJSON(w, status, map[string]string{"error": "UNAUTHORIZED_OR_OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
 	}
-	reply(w, result)
+	jsonwire.WriteJSON(w, http.StatusOK, result, jsonwire.PlainErrorResponse)
 }
 
 // The serviceability endpoint and checkout review consume the same owner

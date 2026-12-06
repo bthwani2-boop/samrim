@@ -135,7 +135,7 @@ func decodeCheckoutReview(w http.ResponseWriter, r *http.Request) (checkoutRevie
 func (h *Handler) checkoutReview(w http.ResponseWriter, r *http.Request) {
 	input, valid := decodeCheckoutReview(w, r)
 	if !valid {
-		fail(w, 400, "INVALID_REQUEST")
+		jsonwire.WriteJSON(w, 400, map[string]string{"error": "INVALID_REQUEST"}, jsonwire.PlainErrorResponse)
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
@@ -143,18 +143,18 @@ func (h *Handler) checkoutReview(w http.ResponseWriter, r *http.Request) {
 	token := customerCredential(r)
 	actor, status := h.actor(ctx, token)
 	if status != 200 {
-		fail(w, status, "UNAUTHORIZED_OR_OWNER_UNAVAILABLE")
+		jsonwire.WriteJSON(w, status, map[string]string{"error": "UNAUTHORIZED_OR_OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
 	}
 	tx, err := h.begin(ctx, false)
 	if err != nil {
-		fail(w, 503, "OWNER_UNAVAILABLE")
+		jsonwire.WriteJSON(w, 503, map[string]string{"error": "OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
 	}
 	defer tx.Rollback()
 	result, code, err := h.readCheckoutReview(ctx, tx, actor, r.PathValue("storeID"), input)
 	if err != nil {
-		fail(w, 503, "OWNER_UNAVAILABLE")
+		jsonwire.WriteJSON(w, 503, map[string]string{"error": "OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
 	}
 	if code != "" {
@@ -162,14 +162,14 @@ func (h *Handler) checkoutReview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if tx.Commit() != nil {
-		fail(w, 503, "OWNER_UNAVAILABLE")
+		jsonwire.WriteJSON(w, 503, map[string]string{"error": "OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
 	}
 	if status = h.stillCurrent(ctx, token, actor); status != 200 {
-		fail(w, status, "UNAUTHORIZED_OR_OWNER_UNAVAILABLE")
+		jsonwire.WriteJSON(w, status, map[string]string{"error": "UNAUTHORIZED_OR_OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
 	}
-	reply(w, result)
+	jsonwire.WriteJSON(w, http.StatusOK, result, jsonwire.PlainErrorResponse)
 }
 
 // One canonical read path for the non-payable review and pre-quote intent

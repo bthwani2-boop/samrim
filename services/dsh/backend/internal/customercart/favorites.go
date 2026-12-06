@@ -47,12 +47,12 @@ func (h *Handler) favorites(w http.ResponseWriter, r *http.Request) {
 	if list && !write {
 		query, err := url.ParseQuery(r.URL.RawQuery)
 		if err != nil || len(query) > 1 || (len(query) > 0 && (len(query["after"]) != 1 || !publicid.Valid(query.Get("after")))) {
-			fail(w, 400, "INVALID_REQUEST")
+			jsonwire.WriteJSON(w, 400, map[string]string{"error": "INVALID_REQUEST"}, jsonwire.PlainErrorResponse)
 			return
 		}
 		after = query.Get("after")
 	} else if !publicid.Valid(store) || r.URL.RawQuery != "" {
-		fail(w, 400, "INVALID_REQUEST")
+		jsonwire.WriteJSON(w, 400, map[string]string{"error": "INVALID_REQUEST"}, jsonwire.PlainErrorResponse)
 		return
 	}
 	var desired bool
@@ -60,7 +60,7 @@ func (h *Handler) favorites(w http.ResponseWriter, r *http.Request) {
 		var ok bool
 		desired, ok = decodeFavorite(w, r)
 		if !ok {
-			fail(w, 400, "INVALID_REQUEST")
+			jsonwire.WriteJSON(w, 400, map[string]string{"error": "INVALID_REQUEST"}, jsonwire.PlainErrorResponse)
 			return
 		}
 	}
@@ -69,12 +69,12 @@ func (h *Handler) favorites(w http.ResponseWriter, r *http.Request) {
 	token := customerCredential(r)
 	actor, status := h.actor(ctx, token)
 	if status != 200 {
-		fail(w, status, "UNAUTHORIZED_OR_OWNER_UNAVAILABLE")
+		jsonwire.WriteJSON(w, status, map[string]string{"error": "UNAUTHORIZED_OR_OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
 	}
 	tx, err := h.begin(ctx, write)
 	if err != nil {
-		fail(w, 503, "OWNER_UNAVAILABLE")
+		jsonwire.WriteJSON(w, 503, map[string]string{"error": "OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
 	}
 	defer tx.Rollback()
@@ -85,7 +85,7 @@ func (h *Handler) favorites(w http.ResponseWriter, r *http.Request) {
 		page := favoritePage{ActorID: actor, StoreIDs: []string{}}
 		rows, e := tx.QueryContext(ctx, "SELECT f.store_id FROM "+pq.QuoteIdentifier(h.schema)+".customer_favorite_stores f JOIN "+pq.QuoteIdentifier(h.schema)+".stores s ON s.id=f.store_id JOIN "+pq.QuoteIdentifier(h.schema)+".service_cities c ON c.id=s.city_id JOIN "+pq.QuoteIdentifier(h.schema)+".verticals v ON v.id=s.vertical_id WHERE f.actor_id=$1 AND f.store_id COLLATE \"C\">$2 AND s.published AND c.active AND v.active ORDER BY f.store_id COLLATE \"C\" LIMIT $3", actor, after, favoritePageLimit+1)
 		if e != nil {
-			fail(w, 503, "OWNER_UNAVAILABLE")
+			jsonwire.WriteJSON(w, 503, map[string]string{"error": "OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 			return
 		}
 		for rows.Next() {
@@ -100,7 +100,7 @@ func (h *Handler) favorites(w http.ResponseWriter, r *http.Request) {
 		}
 		rows.Close()
 		if err != nil {
-			fail(w, 503, "OWNER_UNAVAILABLE")
+			jsonwire.WriteJSON(w, 503, map[string]string{"error": "OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 			return
 		}
 		if len(page.StoreIDs) > favoritePageLimit {
@@ -126,7 +126,7 @@ func (h *Handler) favorites(w http.ResponseWriter, r *http.Request) {
 			_, err = tx.ExecContext(ctx, "DELETE FROM "+pq.QuoteIdentifier(h.schema)+".customer_favorite_stores WHERE actor_id=$1 AND store_id=$2", actor, store)
 		}
 		if err != nil {
-			fail(w, 503, "OWNER_UNAVAILABLE")
+			jsonwire.WriteJSON(w, 503, map[string]string{"error": "OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 			return
 		}
 		result = favoriteState{actor, store, desired}
@@ -134,26 +134,26 @@ func (h *Handler) favorites(w http.ResponseWriter, r *http.Request) {
 		var favorite bool
 		err = tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM "+pq.QuoteIdentifier(h.schema)+".customer_favorite_stores f JOIN "+pq.QuoteIdentifier(h.schema)+".stores s ON s.id=f.store_id JOIN "+pq.QuoteIdentifier(h.schema)+".service_cities c ON c.id=s.city_id JOIN "+pq.QuoteIdentifier(h.schema)+".verticals v ON v.id=s.vertical_id WHERE f.actor_id=$1 AND f.store_id=$2 AND s.published AND c.active AND v.active)", actor, store).Scan(&favorite)
 		if err != nil {
-			fail(w, 503, "OWNER_UNAVAILABLE")
+			jsonwire.WriteJSON(w, 503, map[string]string{"error": "OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 			return
 		}
 		result = favoriteState{actor, store, favorite}
 	}
 	if status = h.stillCurrent(ctx, token, actor); status != 200 {
-		fail(w, status, "UNAUTHORIZED_OR_OWNER_UNAVAILABLE")
+		jsonwire.WriteJSON(w, status, map[string]string{"error": "UNAUTHORIZED_OR_OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
 	}
 	if err = tx.Commit(); err != nil {
-		fail(w, 503, "OWNER_UNAVAILABLE")
+		jsonwire.WriteJSON(w, 503, map[string]string{"error": "OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
 	}
 	if status = h.stillCurrent(ctx, token, actor); status != 200 {
 		if write {
-			fail(w, 503, "OPERATION_RESULT_UNKNOWN")
+			jsonwire.WriteJSON(w, 503, map[string]string{"error": "OPERATION_RESULT_UNKNOWN"}, jsonwire.PlainErrorResponse)
 		} else {
-			fail(w, status, "UNAUTHORIZED_OR_OWNER_UNAVAILABLE")
+			jsonwire.WriteJSON(w, status, map[string]string{"error": "UNAUTHORIZED_OR_OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		}
 		return
 	}
-	reply(w, result)
+	jsonwire.WriteJSON(w, http.StatusOK, result, jsonwire.PlainErrorResponse)
 }

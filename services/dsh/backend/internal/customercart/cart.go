@@ -103,32 +103,6 @@ func MountRoutes(mux *http.ServeMux, db *sql.DB, schema string, identity Identit
 	}
 	return mux, nil
 }
-func fail(w http.ResponseWriter, status int, code string) {
-	writeResponse(w, status, map[string]string{"error": code})
-}
-
-func reply(w http.ResponseWriter, value any) {
-	writeResponse(w, http.StatusOK, value)
-}
-
-// Every private Customer representation is fully encoded before committing
-// its HTTP status. An encoding failure never becomes an empty success.
-func writeResponse(w http.ResponseWriter, status int, value any) {
-	data, err := json.Marshal(value)
-	if err != nil {
-		status = http.StatusServiceUnavailable
-		data = []byte("{\"error\":\"OWNER_UNAVAILABLE\"}")
-	}
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	if status == http.StatusUnauthorized {
-		w.Header().Set("WWW-Authenticate", "Bearer realm=\"dsh\"")
-	}
-	w.WriteHeader(status)
-	_, _ = w.Write(append(data, '\n'))
-}
-
 func (h *Handler) actor(ctx context.Context, token string) (string, int) {
 	if token == "" {
 		return "", http.StatusUnauthorized
@@ -174,10 +148,10 @@ func (h *Handler) stillCurrent(ctx context.Context, token, actor string) int {
 // switched session. A rejected operation has not attempted a commit.
 func (h *Handler) rejectDecision(w http.ResponseWriter, ctx context.Context, token, actor string, status int, code string) {
 	if current := h.stillCurrent(ctx, token, actor); current != http.StatusOK {
-		fail(w, current, "UNAUTHORIZED_OR_OWNER_UNAVAILABLE")
+		jsonwire.WriteJSON(w, current, map[string]string{"error": "UNAUTHORIZED_OR_OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
 	}
-	fail(w, status, code)
+	jsonwire.WriteJSON(w, status, map[string]string{"error": code}, jsonwire.PlainErrorResponse)
 }
 
 func (h *Handler) begin(ctx context.Context, write bool) (*sql.Tx, error) {
@@ -243,7 +217,7 @@ func (h *Handler) snapshot(ctx context.Context, tx *sql.Tx, actor, store string)
 }
 func (h *Handler) get(w http.ResponseWriter, r *http.Request) {
 	if !publicid.Valid(r.PathValue("storeID")) || r.URL.RawQuery != "" {
-		fail(w, 400, "INVALID_REQUEST")
+		jsonwire.WriteJSON(w, 400, map[string]string{"error": "INVALID_REQUEST"}, jsonwire.PlainErrorResponse)
 		return
 	}
 	token := customerCredential(r)
@@ -251,29 +225,29 @@ func (h *Handler) get(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	actor, status := h.actor(ctx, token)
 	if status != 200 {
-		fail(w, status, "UNAUTHORIZED_OR_OWNER_UNAVAILABLE")
+		jsonwire.WriteJSON(w, status, map[string]string{"error": "UNAUTHORIZED_OR_OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
 	}
 	tx, err := h.begin(ctx, false)
 	if err != nil {
-		fail(w, 503, "OWNER_UNAVAILABLE")
+		jsonwire.WriteJSON(w, 503, map[string]string{"error": "OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
 	}
 	defer tx.Rollback()
 	value, err := h.snapshot(ctx, tx, actor, r.PathValue("storeID"))
 	if err != nil {
-		fail(w, 503, "OWNER_UNAVAILABLE")
+		jsonwire.WriteJSON(w, 503, map[string]string{"error": "OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
 	}
 	if err = tx.Commit(); err != nil {
-		fail(w, 503, "OWNER_UNAVAILABLE")
+		jsonwire.WriteJSON(w, 503, map[string]string{"error": "OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
 	}
 	if status = h.stillCurrent(ctx, token, actor); status != 200 {
-		fail(w, status, "UNAUTHORIZED_OR_OWNER_UNAVAILABLE")
+		jsonwire.WriteJSON(w, status, map[string]string{"error": "UNAUTHORIZED_OR_OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
 	}
-	reply(w, value)
+	jsonwire.WriteJSON(w, http.StatusOK, value, jsonwire.PlainErrorResponse)
 }
 func validChange(change Change) bool {
 	if !publicid.ValidOperation(change.OperationID) || change.ExpectedVersion == nil || !jsonwire.ValidExpectedCounter(*change.ExpectedVersion) ||
@@ -293,7 +267,7 @@ func (h *Handler) put(w http.ResponseWriter, r *http.Request) {
 	store := r.PathValue("storeID")
 	var change Change
 	if !publicid.Valid(store) || !browseraccess.NativeOrAdmitted(r) || jsonwire.DecodeObject(w, r, cartCommandMaxBytes, &change) != nil || !validChange(change) {
-		fail(w, 400, "INVALID_REQUEST")
+		jsonwire.WriteJSON(w, 400, map[string]string{"error": "INVALID_REQUEST"}, jsonwire.PlainErrorResponse)
 		return
 	}
 	token := customerCredential(r)
@@ -301,7 +275,7 @@ func (h *Handler) put(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	actor, status := h.actor(ctx, token)
 	if status != 200 {
-		fail(w, status, "UNAUTHORIZED_OR_OWNER_UNAVAILABLE")
+		jsonwire.WriteJSON(w, status, map[string]string{"error": "UNAUTHORIZED_OR_OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
 	}
 	// Canonicalize line order for stable replay identity. This is a DSH
@@ -317,13 +291,13 @@ func (h *Handler) put(w http.ResponseWriter, r *http.Request) {
 		case http.StatusNotFound:
 			h.rejectDecision(w, ctx, token, actor, status, "STORE_OR_OFFER_NOT_AVAILABLE")
 		case http.StatusUnauthorized, http.StatusForbidden:
-			fail(w, status, "UNAUTHORIZED")
+			jsonwire.WriteJSON(w, status, map[string]string{"error": "UNAUTHORIZED"}, jsonwire.PlainErrorResponse)
 		default:
-			fail(w, status, "OPERATION_RESULT_UNKNOWN")
+			jsonwire.WriteJSON(w, status, map[string]string{"error": "OPERATION_RESULT_UNKNOWN"}, jsonwire.PlainErrorResponse)
 		}
 		return
 	}
-	reply(w, result)
+	jsonwire.WriteJSON(w, http.StatusOK, result, jsonwire.PlainErrorResponse)
 }
 func (h *Handler) change(ctx context.Context, actor, store, token string, change Change, digest []byte) (ChangeResult, int) {
 	tx, err := h.begin(ctx, true)

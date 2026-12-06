@@ -33,13 +33,13 @@ func customerRequest(method, allowed string, operation browserCustomerOperation,
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != method {
 			w.Header().Set("Allow", allowed)
-			fail(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED")
+			jsonwire.WriteJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "METHOD_NOT_ALLOWED"}, jsonwire.PlainErrorResponse)
 			return
 		}
 		// Public IDs and operation IDs use unreserved ASCII. Reject encoded
 		// aliases before resolving an actor or entering any owner transaction.
 		if r.URL.RawPath != "" || (method == http.MethodGet && !jsonwire.ReadEmpty(r)) {
-			fail(w, http.StatusBadRequest, "INVALID_REQUEST")
+			jsonwire.WriteJSON(w, http.StatusBadRequest, map[string]string{"error": "INVALID_REQUEST"}, jsonwire.PlainErrorResponse)
 			return
 		}
 		if token, ok := identityaccess.BrowserOwnerGrant(r.Header); ok {

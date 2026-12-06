@@ -96,7 +96,7 @@ func validExpectedVersion(r *http.Request) (int64, bool) {
 func (h *Handler) merchandiseEstimate(w http.ResponseWriter, r *http.Request) {
 	expectedVersion, valid := validExpectedVersion(r)
 	if !valid {
-		fail(w, http.StatusBadRequest, "INVALID_REQUEST")
+		jsonwire.WriteJSON(w, http.StatusBadRequest, map[string]string{"error": "INVALID_REQUEST"}, jsonwire.PlainErrorResponse)
 		return
 	}
 	token := customerCredential(r)
@@ -104,18 +104,18 @@ func (h *Handler) merchandiseEstimate(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	actor, status := h.actor(ctx, token)
 	if status != http.StatusOK {
-		fail(w, status, "UNAUTHORIZED_OR_OWNER_UNAVAILABLE")
+		jsonwire.WriteJSON(w, status, map[string]string{"error": "UNAUTHORIZED_OR_OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
 	}
 	tx, err := h.begin(ctx, false)
 	if err != nil {
-		fail(w, http.StatusServiceUnavailable, "OWNER_UNAVAILABLE")
+		jsonwire.WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
 	}
 	defer tx.Rollback()
 	cart, err := h.snapshot(ctx, tx, actor, r.PathValue("storeID"))
 	if err != nil {
-		fail(w, http.StatusServiceUnavailable, "OWNER_UNAVAILABLE")
+		jsonwire.WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
 	}
 	if cart.Version != expectedVersion {
@@ -128,12 +128,12 @@ func (h *Handler) merchandiseEstimate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err = tx.Commit(); err != nil {
-		fail(w, http.StatusServiceUnavailable, "OWNER_UNAVAILABLE")
+		jsonwire.WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
 	}
 	if status = h.stillCurrent(ctx, token, actor); status != http.StatusOK {
-		fail(w, status, "UNAUTHORIZED_OR_OWNER_UNAVAILABLE")
+		jsonwire.WriteJSON(w, status, map[string]string{"error": "UNAUTHORIZED_OR_OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
 	}
-	reply(w, estimate)
+	jsonwire.WriteJSON(w, http.StatusOK, estimate, jsonwire.PlainErrorResponse)
 }

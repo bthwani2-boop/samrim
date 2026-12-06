@@ -29,7 +29,7 @@ type cartDirectoryPage struct {
 func (h *Handler) listCarts(w http.ResponseWriter, r *http.Request) {
 	query, err := url.ParseQuery(r.URL.RawQuery)
 	if err != nil || len(query) > 1 || (len(query) > 0 && (len(query["after"]) != 1 || !publicid.Valid(query.Get("after")))) {
-		fail(w, 400, "INVALID_REQUEST")
+		jsonwire.WriteJSON(w, 400, map[string]string{"error": "INVALID_REQUEST"}, jsonwire.PlainErrorResponse)
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
@@ -37,12 +37,12 @@ func (h *Handler) listCarts(w http.ResponseWriter, r *http.Request) {
 	token := customerCredential(r)
 	actor, status := h.actor(ctx, token)
 	if status != 200 {
-		fail(w, status, "UNAUTHORIZED_OR_OWNER_UNAVAILABLE")
+		jsonwire.WriteJSON(w, status, map[string]string{"error": "UNAUTHORIZED_OR_OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
 	}
 	tx, err := h.begin(ctx, false)
 	if err != nil {
-		fail(w, 503, "OWNER_UNAVAILABLE")
+		jsonwire.WriteJSON(w, 503, map[string]string{"error": "OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
 	}
 	defer tx.Rollback()
@@ -59,7 +59,7 @@ func (h *Handler) listCarts(w http.ResponseWriter, r *http.Request) {
  WHERE c.actor_id=$1 AND c.store_id COLLATE "C">$2
  ORDER BY c.store_id COLLATE "C" LIMIT $3`, actor, query.Get("after"), cartDirectoryLimit+1)
 	if err != nil {
-		fail(w, 503, "OWNER_UNAVAILABLE")
+		jsonwire.WriteJSON(w, 503, map[string]string{"error": "OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
 	}
 	page := cartDirectoryPage{ActorID: actor, Carts: []cartDirectoryEntry{}}
@@ -70,7 +70,7 @@ func (h *Handler) listCarts(w http.ResponseWriter, r *http.Request) {
 		}
 		if !jsonwire.ValidVersion(entry.Version) || entry.LineCount < 1 || entry.LineCount > 20 {
 			rows.Close()
-			fail(w, 503, "OWNER_UNAVAILABLE")
+			jsonwire.WriteJSON(w, 503, map[string]string{"error": "OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 			return
 		}
 		page.Carts = append(page.Carts, entry)
@@ -80,7 +80,7 @@ func (h *Handler) listCarts(w http.ResponseWriter, r *http.Request) {
 	}
 	rows.Close()
 	if err != nil {
-		fail(w, 503, "OWNER_UNAVAILABLE")
+		jsonwire.WriteJSON(w, 503, map[string]string{"error": "OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
 	}
 	if len(page.Carts) > cartDirectoryLimit {
@@ -88,16 +88,16 @@ func (h *Handler) listCarts(w http.ResponseWriter, r *http.Request) {
 		page.NextCursor = page.Carts[cartDirectoryLimit-1].StoreID
 	}
 	if status = h.stillCurrent(ctx, token, actor); status != 200 {
-		fail(w, status, "UNAUTHORIZED_OR_OWNER_UNAVAILABLE")
+		jsonwire.WriteJSON(w, status, map[string]string{"error": "UNAUTHORIZED_OR_OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
 	}
 	if err = tx.Commit(); err != nil {
-		fail(w, 503, "OWNER_UNAVAILABLE")
+		jsonwire.WriteJSON(w, 503, map[string]string{"error": "OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
 	}
 	if status = h.stillCurrent(ctx, token, actor); status != 200 {
-		fail(w, status, "UNAUTHORIZED_OR_OWNER_UNAVAILABLE")
+		jsonwire.WriteJSON(w, status, map[string]string{"error": "UNAUTHORIZED_OR_OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
 	}
-	reply(w, page)
+	jsonwire.WriteJSON(w, http.StatusOK, page, jsonwire.PlainErrorResponse)
 }

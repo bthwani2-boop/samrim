@@ -96,7 +96,7 @@ func (h *Handler) listAddresses(w http.ResponseWriter, r *http.Request) {
 	after := params.Get("after")
 	if err != nil ||
 		(len(params) != 0 && (len(params) != 1 || len(params["after"]) != 1 || !addressIDRule.MatchString(after))) {
-		fail(w, 400, "INVALID_REQUEST")
+		jsonwire.WriteJSON(w, 400, map[string]string{"error": "INVALID_REQUEST"}, jsonwire.PlainErrorResponse)
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
@@ -104,18 +104,18 @@ func (h *Handler) listAddresses(w http.ResponseWriter, r *http.Request) {
 	token := customerCredential(r)
 	actor, status := h.actor(ctx, token)
 	if status != 200 {
-		fail(w, status, "UNAUTHORIZED_OR_OWNER_UNAVAILABLE")
+		jsonwire.WriteJSON(w, status, map[string]string{"error": "UNAUTHORIZED_OR_OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
 	}
 	tx, err := h.begin(ctx, false)
 	if err != nil {
-		fail(w, 503, "OWNER_UNAVAILABLE")
+		jsonwire.WriteJSON(w, 503, map[string]string{"error": "OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
 	}
 	defer tx.Rollback()
 	rows, err := tx.QueryContext(ctx, "SELECT id,city_id,label,details,latitude,longitude,version FROM "+pq.QuoteIdentifier(h.schema)+".customer_addresses WHERE actor_id=$1 AND id COLLATE \"C\" > $2 ORDER BY id COLLATE \"C\" LIMIT $3", actor, after, addressPageLimit+1)
 	if err != nil {
-		fail(w, 503, "OWNER_UNAVAILABLE")
+		jsonwire.WriteJSON(w, 503, map[string]string{"error": "OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
 	}
 	defer rows.Close()
@@ -123,7 +123,7 @@ func (h *Handler) listAddresses(w http.ResponseWriter, r *http.Request) {
 	for rows.Next() {
 		a, e := scanAddress(rows)
 		if e != nil {
-			fail(w, 503, "OWNER_UNAVAILABLE")
+			jsonwire.WriteJSON(w, 503, map[string]string{"error": "OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 			return
 		}
 		if len(result.Items) == addressPageLimit {
@@ -133,20 +133,20 @@ func (h *Handler) listAddresses(w http.ResponseWriter, r *http.Request) {
 		result.Items = append(result.Items, a)
 	}
 	if rows.Err() != nil || rows.Close() != nil || tx.Commit() != nil {
-		fail(w, 503, "OWNER_UNAVAILABLE")
+		jsonwire.WriteJSON(w, 503, map[string]string{"error": "OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
 	}
 	if status = h.stillCurrent(ctx, token, actor); status != 200 {
-		fail(w, status, "UNAUTHORIZED_OR_OWNER_UNAVAILABLE")
+		jsonwire.WriteJSON(w, status, map[string]string{"error": "UNAUTHORIZED_OR_OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
 	}
-	reply(w, result)
+	jsonwire.WriteJSON(w, http.StatusOK, result, jsonwire.PlainErrorResponse)
 }
 
 func (h *Handler) getAddress(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("addressID")
 	if !addressIDRule.MatchString(id) || r.URL.RawQuery != "" {
-		fail(w, 400, "INVALID_REQUEST")
+		jsonwire.WriteJSON(w, 400, map[string]string{"error": "INVALID_REQUEST"}, jsonwire.PlainErrorResponse)
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
@@ -154,37 +154,37 @@ func (h *Handler) getAddress(w http.ResponseWriter, r *http.Request) {
 	token := customerCredential(r)
 	actor, status := h.actor(ctx, token)
 	if status != 200 {
-		fail(w, status, "UNAUTHORIZED_OR_OWNER_UNAVAILABLE")
+		jsonwire.WriteJSON(w, status, map[string]string{"error": "UNAUTHORIZED_OR_OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
 	}
 	tx, err := h.begin(ctx, false)
 	if err != nil {
-		fail(w, 503, "OWNER_UNAVAILABLE")
+		jsonwire.WriteJSON(w, 503, map[string]string{"error": "OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
 	}
 	defer tx.Rollback()
 	address, err := scanAddress(tx.QueryRowContext(ctx, "SELECT id,city_id,label,details,latitude,longitude,version FROM "+pq.QuoteIdentifier(h.schema)+".customer_addresses WHERE actor_id=$1 AND id=$2", actor, id))
 	missing := errors.Is(err, sql.ErrNoRows)
 	if (err != nil && !missing) || tx.Commit() != nil {
-		fail(w, 503, "OWNER_UNAVAILABLE")
+		jsonwire.WriteJSON(w, 503, map[string]string{"error": "OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
 	}
 	if status = h.stillCurrent(ctx, token, actor); status != 200 {
-		fail(w, status, "UNAUTHORIZED_OR_OWNER_UNAVAILABLE")
+		jsonwire.WriteJSON(w, status, map[string]string{"error": "UNAUTHORIZED_OR_OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
 	}
 	if missing {
-		fail(w, 404, "ADDRESS_NOT_FOUND")
+		jsonwire.WriteJSON(w, 404, map[string]string{"error": "ADDRESS_NOT_FOUND"}, jsonwire.PlainErrorResponse)
 		return
 	}
-	reply(w, addressRead{ActorID: actor, Address: address})
+	jsonwire.WriteJSON(w, http.StatusOK, addressRead{ActorID: actor, Address: address}, jsonwire.PlainErrorResponse)
 }
 
 func (h *Handler) saveAddress(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("addressID")
 	if !addressIDRule.MatchString(id) || r.URL.RawQuery != "" || r.URL.ForceQuery ||
 		!browseraccess.NativeOrAdmitted(r) {
-		fail(w, 400, "INVALID_REQUEST")
+		jsonwire.WriteJSON(w, 400, map[string]string{"error": "INVALID_REQUEST"}, jsonwire.PlainErrorResponse)
 		return
 	}
 	token := customerCredential(r)
@@ -192,31 +192,31 @@ func (h *Handler) saveAddress(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	actor, status := h.actor(ctx, token)
 	if status != 200 {
-		fail(w, status, "UNAUTHORIZED_OR_OWNER_UNAVAILABLE")
+		jsonwire.WriteJSON(w, status, map[string]string{"error": "UNAUTHORIZED_OR_OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
 	}
 	change, ok := decodeAddressChange(w, r)
 	if !ok {
-		fail(w, 400, "INVALID_REQUEST")
+		jsonwire.WriteJSON(w, 400, map[string]string{"error": "INVALID_REQUEST"}, jsonwire.PlainErrorResponse)
 		return
 	}
 	result, status := h.writeAddress(ctx, actor, token, id, change)
 	if status != 200 {
 		switch status {
 		case http.StatusBadRequest:
-			fail(w, status, "INVALID_REQUEST")
+			jsonwire.WriteJSON(w, status, map[string]string{"error": "INVALID_REQUEST"}, jsonwire.PlainErrorResponse)
 		case http.StatusConflict:
 			h.rejectDecision(w, ctx, token, actor, status, "ADDRESS_VERSION_CONFLICT")
 		case http.StatusNotFound:
 			h.rejectDecision(w, ctx, token, actor, status, "CITY_UNAVAILABLE")
 		case http.StatusUnauthorized, http.StatusForbidden:
-			fail(w, status, "UNAUTHORIZED")
+			jsonwire.WriteJSON(w, status, map[string]string{"error": "UNAUTHORIZED"}, jsonwire.PlainErrorResponse)
 		default:
-			fail(w, status, "OPERATION_RESULT_UNKNOWN")
+			jsonwire.WriteJSON(w, status, map[string]string{"error": "OPERATION_RESULT_UNKNOWN"}, jsonwire.PlainErrorResponse)
 		}
 		return
 	}
-	reply(w, result)
+	jsonwire.WriteJSON(w, http.StatusOK, result, jsonwire.PlainErrorResponse)
 }
 
 func (h *Handler) writeAddress(ctx context.Context, actor, token, id string, c AddressChange) (AddressResult, int) {

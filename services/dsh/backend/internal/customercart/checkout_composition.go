@@ -124,7 +124,7 @@ func validCompositionSelector(r *http.Request) bool {
 
 func (h *Handler) getCheckoutComposition(w http.ResponseWriter, r *http.Request) {
 	if !validCompositionSelector(r) {
-		fail(w, 400, "INVALID_REQUEST")
+		jsonwire.WriteJSON(w, 400, map[string]string{"error": "INVALID_REQUEST"}, jsonwire.PlainErrorResponse)
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
@@ -132,12 +132,12 @@ func (h *Handler) getCheckoutComposition(w http.ResponseWriter, r *http.Request)
 	token := customerCredential(r)
 	actor, status := h.actor(ctx, token)
 	if status != 200 {
-		fail(w, status, "UNAUTHORIZED_OR_OWNER_UNAVAILABLE")
+		jsonwire.WriteJSON(w, status, map[string]string{"error": "UNAUTHORIZED_OR_OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
 	}
 	tx, err := h.beginCheckoutIntent(ctx, false)
 	if err != nil {
-		fail(w, 503, "OWNER_UNAVAILABLE")
+		jsonwire.WriteJSON(w, 503, map[string]string{"error": "OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
 	}
 	defer tx.Rollback()
@@ -147,14 +147,14 @@ func (h *Handler) getCheckoutComposition(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if err != nil || tx.Commit() != nil {
-		fail(w, 503, "OWNER_UNAVAILABLE")
+		jsonwire.WriteJSON(w, 503, map[string]string{"error": "OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
 	}
 	if status = h.stillCurrent(ctx, token, actor); status != 200 {
-		fail(w, status, "UNAUTHORIZED_OR_OWNER_UNAVAILABLE")
+		jsonwire.WriteJSON(w, status, map[string]string{"error": "UNAUTHORIZED_OR_OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
 	}
-	reply(w, receipt)
+	jsonwire.WriteJSON(w, http.StatusOK, receipt, jsonwire.PlainErrorResponse)
 }
 
 // Parent records only immutable composition of existing single-Store intents.
@@ -163,7 +163,7 @@ func (h *Handler) createCheckoutComposition(w http.ResponseWriter, r *http.Reque
 	var input compositionInput
 	// 20 pairs of escaped ASCII selectors and keys fit inside 32 KiB.
 	if !validCompositionSelector(r) || !browseraccess.NativeOrAdmitted(r) || jsonwire.DecodeObject(w, r, 32*1024, &input) != nil || !canonicalComposition(input.Children) {
-		fail(w, 400, "INVALID_REQUEST")
+		jsonwire.WriteJSON(w, 400, map[string]string{"error": "INVALID_REQUEST"}, jsonwire.PlainErrorResponse)
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 6*time.Second)
@@ -171,13 +171,13 @@ func (h *Handler) createCheckoutComposition(w http.ResponseWriter, r *http.Reque
 	token := customerCredential(r)
 	actor, status := h.actor(ctx, token)
 	if status != 200 {
-		fail(w, status, "UNAUTHORIZED_OR_OWNER_UNAVAILABLE")
+		jsonwire.WriteJSON(w, status, map[string]string{"error": "UNAUTHORIZED_OR_OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
 	}
 	operation := r.PathValue("operationID")
 	tx, err := h.beginCheckoutIntent(ctx, true)
 	if err != nil {
-		fail(w, 503, "OPERATION_RESULT_UNKNOWN")
+		jsonwire.WriteJSON(w, 503, map[string]string{"error": "OPERATION_RESULT_UNKNOWN"}, jsonwire.PlainErrorResponse)
 		return
 	}
 	defer tx.Rollback()
@@ -199,12 +199,12 @@ func (h *Handler) createCheckoutComposition(w http.ResponseWriter, r *http.Reque
 				return
 			}
 			if readErr != nil {
-				fail(w, 503, "OWNER_UNAVAILABLE")
+				jsonwire.WriteJSON(w, 503, map[string]string{"error": "OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 				return
 			}
 			var used bool
 			if err = tx.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM "+children+" WHERE actor_id=$1 AND child_operation_id=$2)", actor, ref.OperationID).Scan(&used); err != nil {
-				fail(w, 503, "OWNER_UNAVAILABLE")
+				jsonwire.WriteJSON(w, 503, map[string]string{"error": "OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 				return
 			}
 			if used {
@@ -214,37 +214,37 @@ func (h *Handler) createCheckoutComposition(w http.ResponseWriter, r *http.Reque
 		}
 		var random [16]byte
 		if _, err = rand.Read(random[:]); err != nil {
-			fail(w, 503, "OWNER_UNAVAILABLE")
+			jsonwire.WriteJSON(w, 503, map[string]string{"error": "OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 			return
 		}
 		parent := "multi-checkout-" + hex.EncodeToString(random[:])
 		count := len(input.Children)
 		if _, err = tx.ExecContext(ctx, "INSERT INTO "+parents+"(parent_checkout_id,actor_id,operation_id,child_count) VALUES($1,$2,$3,$4)", parent, actor, operation, count); err != nil {
-			fail(w, 503, "OPERATION_RESULT_UNKNOWN")
+			jsonwire.WriteJSON(w, 503, map[string]string{"error": "OPERATION_RESULT_UNKNOWN"}, jsonwire.PlainErrorResponse)
 			return
 		}
 		for i, ref := range input.Children {
 			if _, err = tx.ExecContext(ctx, "INSERT INTO "+children+"(parent_checkout_id,actor_id,child_count,position,store_id,child_operation_id) VALUES($1,$2,$3,$4,$5,$6)", parent, actor, count, i+1, ref.StoreID, ref.OperationID); err != nil {
-				fail(w, 503, "OPERATION_RESULT_UNKNOWN")
+				jsonwire.WriteJSON(w, 503, map[string]string{"error": "OPERATION_RESULT_UNKNOWN"}, jsonwire.PlainErrorResponse)
 				return
 			}
 		}
 		receipt, err = h.readComposition(ctx, tx, actor, operation)
 		if err != nil || receipt.ParentCheckoutID != parent || !compositionMatches(receipt, input.Children) {
-			fail(w, 503, "OPERATION_RESULT_UNKNOWN")
+			jsonwire.WriteJSON(w, 503, map[string]string{"error": "OPERATION_RESULT_UNKNOWN"}, jsonwire.PlainErrorResponse)
 			return
 		}
 	default:
-		fail(w, 503, "OPERATION_RESULT_UNKNOWN")
+		jsonwire.WriteJSON(w, 503, map[string]string{"error": "OPERATION_RESULT_UNKNOWN"}, jsonwire.PlainErrorResponse)
 		return
 	}
 	if status = h.stillCurrent(ctx, token, actor); status != 200 {
-		fail(w, status, "UNAUTHORIZED_OR_OWNER_UNAVAILABLE")
+		jsonwire.WriteJSON(w, status, map[string]string{"error": "UNAUTHORIZED_OR_OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
 	}
 	if tx.Commit() != nil || h.stillCurrent(ctx, token, actor) != 200 {
-		fail(w, 503, "OPERATION_RESULT_UNKNOWN")
+		jsonwire.WriteJSON(w, 503, map[string]string{"error": "OPERATION_RESULT_UNKNOWN"}, jsonwire.PlainErrorResponse)
 		return
 	}
-	reply(w, receipt)
+	jsonwire.WriteJSON(w, http.StatusOK, receipt, jsonwire.PlainErrorResponse)
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -197,7 +198,7 @@ func TestCustomerPrivateResponseContract(t *testing.T) {
 		})
 	}
 	w := httptest.NewRecorder()
-	reply(w, make(chan int))
+	jsonwire.WriteJSON(w, http.StatusOK, make(chan int), jsonwire.PlainErrorResponse)
 	if w.Code != 503 || w.Body.String() != "{\"error\":\"OWNER_UNAVAILABLE\"}\n" ||
 		w.Header().Get("WWW-Authenticate") != "" || w.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("encoding failure=%d %v %s", w.Code, w.Header(), w.Body)
@@ -224,7 +225,7 @@ func TestCustomerResponsePreservesWireSemantics(t *testing.T) {
 	} {
 		t.Run(tc.code, func(t *testing.T) {
 			w := httptest.NewRecorder()
-			fail(w, tc.status, tc.code)
+			jsonwire.WriteJSON(w, tc.status, map[string]string{"error": tc.code}, jsonwire.PlainErrorResponse)
 			challenge := ""
 			if tc.status == 401 {
 				challenge = "Bearer realm=\"dsh\""
@@ -237,7 +238,7 @@ func TestCustomerResponsePreservesWireSemantics(t *testing.T) {
 		})
 	}
 	w := httptest.NewRecorder()
-	reply(w, Snapshot{ActorID: "customer-a", StoreID: "store-a", Lines: []Line{}})
+	jsonwire.WriteJSON(w, http.StatusOK, Snapshot{ActorID: "customer-a", StoreID: "store-a", Lines: []Line{}}, jsonwire.PlainErrorResponse)
 	if w.Code != 200 || w.Body.String() != "{\"actorId\":\"customer-a\",\"storeId\":\"store-a\",\"version\":0,\"lines\":[]}\n" ||
 		w.Header().Get("WWW-Authenticate") != "" || w.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("success=%d %v %s", w.Code, w.Header(), w.Body)
