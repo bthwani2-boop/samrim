@@ -2,7 +2,7 @@ import type { SVGProps } from "react";
 
 export type OperatorIconName =
   | "home" | "operations" | "captain" | "store" | "catalog" | "marketing"
-  | "studio" | "finance" | "people" | "shield" | "bell" | "policy"
+  | "finance" | "people" | "shield" | "policy"
   | "search" | "chevron" | "menu" | "close" | "arrow"
   | "activity" | "chart" | "check" | "clock" | "layers";
 
@@ -14,12 +14,9 @@ export const workspaceEntryIcons: Readonly<Record<string, OperatorIconName>> = O
   "/merchants": "store",
   "/catalog": "catalog",
   "/marketing": "marketing",
-  "/studio": "studio",
-  "/customers": "people",
   "/finance": "finance",
   "/hr": "people",
   "/access": "shield",
-  "/notifications": "bell",
   "/policies": "policy",
 });
 
@@ -31,11 +28,9 @@ export function OperatorIcon({ name, ...props }: SVGProps<SVGSVGElement> & { nam
     store: <><path d="M3 10 5 4h14l2 6v3H3v-3Z"/><path d="M5 13v7h14v-7M9 20v-5h6v5M3 10c0 3 4 3 4 0m0 0c0 3 4 3 4 0m0 0c0 3 4 3 4 0m0 0c0 3 4 3 4 0"/></>,
     catalog: <><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v7c0 4 16 4 16 0V5M4 12v7c0 4 16 4 16 0v-7"/></>,
     marketing: <><path d="m3 11 12-5v12L3 13v-2ZM15 9h3a3 3 0 0 1 0 6h-3M6 15l2 6h4l-2-5"/></>,
-    studio: <><path d="m4 19 3-8 10-8 4 4-8 10-9 2ZM14 6l4 4M7 16l2 2"/></>,
     finance: <><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M3 10h18M7 15h4"/></>,
     people: <><circle cx="9" cy="8" r="3"/><path d="M3 20v-3a6 6 0 0 1 12 0v3M17 5a3 3 0 0 1 0 6m0 3a5 5 0 0 1 4 5v1"/></>,
     shield: <><path d="m12 2 9 4v6c0 6-4 9-9 10-5-1-9-4-9-10V6l9-4Z"/><path d="m8 12 3 3 5-6"/></>,
-    bell: <><path d="M18 8a6 6 0 0 0-12 0c0 7-3 8-3 9h18c0-1-3-2-3-9ZM10 21h4"/></>,
     policy: <><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h5"/></>,
     search: <><circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 5 5"/></>,
     chevron: <path d="m7 10 5 5 5-5"/>,

@@ -145,8 +145,8 @@ test("Operator workspace and catalog admit only current owner projections and re
     assert.equal(await page.locator(dashboard+' a[href="/finance"]').count(),0);
     ui.setSession(actor,["operations","merchant","marketing","hr"]);
     await open("/workspace",dashboard);
-    for(const href of ["/operations","/captains","/merchants","/marketing","/studio","/hr"])assert.equal(await page.locator(dashboard+' a[href="'+href+'"]').count(),1,href);
-    for(const href of ["/finance","/access","/policies"])assert.equal(await page.locator(dashboard+' a[href="'+href+'"]').count(),0,href);
+    for(const href of ["/operations","/captains","/merchants","/marketing","/hr"])assert.equal(await page.locator(dashboard+' a[href="'+href+'"]').count(),1,href);
+    for(const href of ["/finance","/access","/policies","/studio","/customers","/notifications"])assert.equal(await page.locator(dashboard+' a[href="'+href+'"]').count(),0,href);
     await open(market,total);assert.equal(await page.locator(total).innerText(),"12");await counts();
     assert.ok(await page.getByText(marketStores[0].name,{exact:true}).isVisible());
     verticalPageIncomplete=true;

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { workspaceRegistry } from "../../apps/control-panel/src/features/navigation/workspace-registry.ts";
 import { assertOperatorPolicy, freePort, operatorInvocation, withOperatorHost } from "../../tools/dev/verify-operator-http.mjs";
-import { navigate, operatorOrigin, withOperatorBrowser } from "./operator-browser-fixture.mjs";
+import { navigate, operatorOrigin, principal, withOperatorBrowser } from "./operator-browser-fixture.mjs";
 
 const routes = [...new Set([
   ...workspaceRegistry.map(entry => entry.href),
@@ -14,7 +14,6 @@ const routes = [...new Set([
   "/finance/merchant-commission-receivables",
   "/finance/partner-store-commissions",
   "/finance/partner-commission-receivables",
-  "/policies/stage-sla",
   "/hr/employees",
   "/captains/registrations",
 ])];
@@ -22,6 +21,25 @@ const routes = [...new Set([
 // Check the historical HTTP surface, not the browser route interception.
 // All requests are anonymous, isolated and use no real credential or record.
 const retired = [
+  ["GET", "/catalog/import"],
+  ["GET", "/catalog/proposals"],
+  ["GET", "/catalog/trash"],
+  ["GET", "/customers/synthetic-actor"],
+  ["GET", "/customers"],
+  ["GET", "/finance/beneficiary-settlement/captain"],
+  ["GET", "/finance/cash-custody"],
+  ["GET", "/finance/customer-withdrawals"],
+  ["GET", "/marketing/content"],
+  ["GET", "/marketing/customers/synthetic-actor"],
+  ["GET", "/marketing/customers"],
+  ["GET", "/marketing/promotions"],
+  ["GET", "/merchants/synthetic-case"],
+  ["GET", "/merchants/actors/synthetic-actor"],
+  ["GET", "/merchants/new"],
+  ["GET", "/merchants/store-access"],
+  ["GET", "/notifications"],
+  ["GET", "/policies/stage-sla"],
+  ["GET", "/studio"],
   ["GET", "/api/auth/session"], ["POST", "/api/auth/session"],
   ["POST", "/api/auth/passkey/options"], ["POST", "/api/auth/passkey/authentication"],
   ["POST", "/api/auth/passkey/bootstrap/options"], ["POST", "/api/auth/passkey/bootstrap"],
@@ -85,6 +103,19 @@ test("Guest Operator documents expose no privileged navigation or owner projecti
       assert.equal(response.headers.get("set-cookie"),null);
       await response.body?.cancel();
     }
+    // The retired withdrawal destination now falls through to the native
+    // order-ID route. Next streams a notFound response after the layout,
+    // so verify the actual refusal, not an invented transport status.
+    const formerWithdrawal = "/operations/customer-withdrawals";
+    const denied = await fetch(origin+formerWithdrawal,{redirect:"manual",signal:AbortSignal.timeout(15000)});
+    assert.ok([200,404].includes(denied.status));
+    assert.match(denied.headers.get("cache-control")??"",/no-store/);
+    assert.equal(denied.headers.get("set-cookie"),null);
+    assert.match(await denied.text(),/not-found-title/);
+    ui.setSession(principal("operator-retired-route"),["operations"]);
+    await page.goto(origin+formerWithdrawal,{waitUntil:"domcontentloaded"});
+    await page.locator("#not-found-title").waitFor();
+    assert.equal(await page.locator('[data-owner-readback="ready"]').count(),0);
     assert.deepEqual(owner(),[]);
     await page.close();
   }, { bootstrap: true });
@@ -106,6 +137,11 @@ test("Production Operator documents retain the private SSR policy and no retired
       assert.doesNotMatch(html,/data-owner-readback="ready"|href="\/health"/);
       for(const {href} of workspaceRegistry)assert.ok(!html.includes('href="'+href+'"'),route+" exposed "+href);
     }
+    const withdrawn=await fetch(origin+"/operations/customer-withdrawals",{redirect:"manual",signal:AbortSignal.timeout(15000)});
+    assert.ok([200,404].includes(withdrawn.status));
+    assert.match(withdrawn.headers.get("cache-control")??"",/no-store/);
+    assert.equal(withdrawn.headers.get("set-cookie"),null);
+    assert.match(await withdrawn.text(),/not-found-title/);
     const missing=await fetch(origin+"/health",{signal:AbortSignal.timeout(15000)});
     assert.equal(missing.status,404);await missing.body?.cancel();
     for(const [method,route] of retired){

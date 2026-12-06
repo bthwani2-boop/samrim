@@ -14,13 +14,13 @@ const routesByGrant = {
   operations: ["/operations", "/captains"],
   merchant: ["/merchants"],
   catalog: ["/catalog"],
-  marketing: ["/marketing", "/studio"],
+  marketing: ["/marketing"],
   finance: ["/finance"],
   hr: ["/hr"],
   platform_policies: ["/policies"],
 };
 const grants = Object.keys(routesByGrant);
-const deniedRoutes = ["/customers", "/notifications", "/unknown", "/operations-other", "/"];
+const deniedRoutes = ["/customers", "/notifications", "/studio", "/unknown", "/operations-other", "/"];
 
 test("permission names and labels project the Identity owner without invented grants", () => {
   assert.deepEqual([...identityOperatorPermissions], grants);
@@ -78,7 +78,7 @@ test("registry matches independent grant projection and route boundaries", () =>
     }
   }
   for (const path of ["", "/", "/unknown", "/operations-other"]) assert.equal(findWorkspaceEntry(path), null);
-  assert.deepEqual(visibleWorkspaceEntries(["marketing"]).map(entry => entry.href), ["/workspace", "/marketing", "/studio"]);
+  assert.deepEqual(visibleWorkspaceEntries(["marketing"]).map(entry => entry.href), ["/workspace", "/marketing"]);
   assert.deepEqual(visibleWorkspaceEntries(["operations"]).map(entry => entry.href), ["/workspace", "/operations", "/captains"]);
 });
 
@@ -99,7 +99,7 @@ test("canonical merchant and store labels remain without changing grants", () =>
   assert.equal(findWorkspaceEntry("/merchants")?.label, "التجار والمتاجر");
   assert.equal(findWorkspaceEntry("/merchants")?.permission, "merchant");
   assert.deepEqual(workspaceSubsections.filter(entry => entry.parent === "/merchants").slice(0, 2).map(entry => entry.label), [
-    "مراجعة المتاجر غير المنشورة", "إضافة تاجر",
+    "مراجعة المتاجر غير المنشورة", "متاجر السوق",
   ]);
   for (const [relative, label] of [
     ["app/(workspace)/merchants/page.tsx", "إدارة التجار والمتاجر"],
@@ -113,6 +113,19 @@ test("canonical merchant and store labels remain without changing grants", () =>
     assert.ok(source.includes(label), relative);
     assert.doesNotMatch(source, /الشركاء|شريك/, relative);
   }
+});
+
+test("retired nonfunctional destinations are absent from the route tree and navigation", () => {
+  const retired = ["/catalog/import","/catalog/proposals","/catalog/trash","/customers/[actorId]","/customers","/finance/beneficiary-settlement/[actorType]","/finance/cash-custody","/finance/customer-withdrawals","/marketing/content","/marketing/customers/[actorId]","/marketing/customers","/marketing/promotions","/merchants/[caseId]","/merchants/actors/[actorId]","/merchants/new","/merchants/store-access","/notifications","/operations/customer-withdrawals","/policies/stage-sla","/studio"];
+  for (const href of retired) {
+    assert.equal(existsSync(new URL(`../../../app/(workspace)${href}/page.tsx`, import.meta.url)), false, href);
+    assert.equal(workspaceRegistry.some(entry => entry.href === href), false, href);
+    assert.equal(workspaceSubsections.some(entry => entry.href === href), false, href);
+  }
+  // Issued financial links retain a protected unavailable response, not a new action.
+  assert.equal(workspaceSubsections.some(entry => entry.href === "/finance/merchant-commission-receivables"), false);
+  assert.equal(canEnterOperatorWorkspace(["finance"], "/finance/merchant-commission-receivables"), true);
+  assert.equal(canEnterOperatorWorkspace(["marketing"], "/finance/merchant-commission-receivables"), false);
 });
 
 test("finance entry exposes the admitted agreement workflow instead of an unavailable placeholder", () => {

@@ -14,7 +14,7 @@ export const workspaceGroupLabels: Readonly<Record<WorkspaceGroup, string>> = {
   operations: "العمليات",
   stores: "المتاجر",
   catalog: "الكتالوج",
-  marketing: "التسويق والتصميم",
+  marketing: "التسويق",
   finance: "المالية",
   administration: "الإدارة والموظفون",
   policies: "السياسات",
@@ -29,12 +29,9 @@ export const workspaceRegistry: readonly WorkspaceEntry[] = [
   { href: "/merchants", label: "التجار والمتاجر", group: "stores", permission: "merchant", owner: "DSH" },
   { href: "/catalog", label: "الكتالوج", group: "catalog", permission: "catalog", owner: "DSH" },
   { href: "/marketing", label: "التسويق", group: "marketing", permission: "marketing", owner: "DSH" },
-  { href: "/studio", label: "استوديو التصميم", group: "marketing", permission: "marketing", owner: "DSH" },
-  { href: "/customers", label: "العملاء", group: "marketing", permission: null, owner: "Identity" },
   { href: "/finance", label: "المالية", group: "finance", permission: "finance", owner: "WLT" },
   { href: "/hr", label: "الموظفون", group: "administration", permission: "hr", owner: "DSH" },
   { href: "/access", label: "الوصول والصلاحيات", group: "administration", permission: null, owner: "Identity" },
-  { href: "/notifications", label: "الإشعارات", group: "administration", permission: null, owner: "multiple" },
   { href: "/policies", label: "السياسات", group: "policies", permission: "platform_policies", owner: "multiple" },
 ] as const;
 
@@ -44,25 +41,13 @@ export type WorkspaceSubsection = Readonly<{ parent: string; href: string; label
 // this is navigation metadata and never grants authorization by itself.
 export const workspaceSubsections: readonly WorkspaceSubsection[] = [
   { parent: "/merchants", href: "/merchants/joining", label: "مراجعة المتاجر غير المنشورة" },
-  { parent: "/merchants", href: "/merchants/new", label: "إضافة تاجر" },
-  { parent: "/merchants", href: "/merchants/store-access", label: "صلاحيات المتاجر" },
   { parent: "/merchants", href: "/merchants/public-stores", label: "متاجر السوق" },
   { parent: "/catalog", href: "/catalog/shared-products", label: "المنتجات المشتركة" },
   { parent: "/catalog", href: "/catalog/products", label: "عروض المتاجر" },
   { parent: "/catalog", href: "/catalog/categories", label: "الفئات" },
-  { parent: "/catalog", href: "/catalog/proposals", label: "المقترحات" },
-  { parent: "/catalog", href: "/catalog/import", label: "استيراد الكتالوج" },
-  { parent: "/catalog", href: "/catalog/trash", label: "المحذوفات" },
-  { parent: "/marketing", href: "/marketing/content", label: "المحتوى" },
-  { parent: "/marketing", href: "/marketing/promotions", label: "العروض الترويجية" },
-  { parent: "/marketing", href: "/marketing/customers", label: "جمهور العملاء" },
-  { parent: "/finance", href: "/finance/cash-custody", label: "العهد النقدية" },
-  { parent: "/finance", href: "/finance/customer-withdrawals", label: "سحوبات العملاء" },
   { parent: "/finance", href: "/finance/merchant-store-commissions", label: "عمولات المتاجر" },
-  { parent: "/finance", href: "/finance/merchant-commission-receivables", label: "مستحقات العمولات" },
   { parent: "/hr", href: "/hr/employees", label: "الموظفون" },
   { parent: "/policies", href: "/policies/store-registration", label: "قبول المتاجر الجديدة" },
-  { parent: "/policies", href: "/policies/stage-sla", label: "أزمنة المراحل" },
 ];
 
 export function findWorkspaceEntry(pathname: string): WorkspaceEntry | null {

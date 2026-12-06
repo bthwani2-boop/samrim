@@ -97,7 +97,7 @@ test("Operator policy controls read and reconcile versioned DSH owner commands w
     ui.setSession(actor,["platform_policies"]);
     await open("/policies","#policies-title");
     assert.equal(await page.locator('a[href="/finance"]').count(),0);
-    assert.equal(await page.locator('a[href="/policies/stage-sla"]').count()>0,true);
+    assert.equal(await page.locator('a[href="/policies/stage-sla"]').count(),0);
     const area=()=>page.locator("#city-availability-policy");
     const cityForm=()=>area().locator("form").first();
     const edit=()=>area().locator("form").nth(1);

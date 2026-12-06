@@ -10,9 +10,7 @@ const descriptions: Readonly<Record<string, string>> = {
   "/captains": "متابعة الكباتن وطلبات الانضمام",
   "/merchants": "مراجعة التجار والمتاجر وحالة النشر",
   "/catalog": "استعراض المنتجات والفئات والعروض",
-  "/marketing": "مراجعة المحتوى والتسويق",
-  "/studio": "مساحة التصميم والنشر",
-  "/customers": "مراجعة بيانات العملاء المصرح بها",
+  "/marketing": "استعراض منشورات السوق",
   "/finance": "مراجعة الاتفاقيات والالتزامات المالية",
   "/hr": "إدارة الموظفين ونطاق العمل",
   "/access": "مراجعة الوصول والصلاحيات",
@@ -24,7 +22,7 @@ export default function HomeDashboard({ grants, originalOperator = false, market
   originalOperator?: boolean;
   marketOverview?: ReactNode;
 }>) {
-  const entries = visibleWorkspaceEntries(grants, originalOperator).filter(entry => entry.href !== "/workspace" && entry.href !== "/notifications");
+  const entries = visibleWorkspaceEntries(grants, originalOperator).filter(entry => entry.href !== "/workspace");
   const priority = entries.filter(entry => ["/operations", "/captains", "/merchants", "/finance", "/policies"].includes(entry.href));
   const orderedEntries = [...priority, ...entries.filter(entry => !priority.includes(entry))];
   const date = new Intl.DateTimeFormat("ar-YE", {

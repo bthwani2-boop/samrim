@@ -410,7 +410,6 @@ export default function PoliciesWorkspace({ session, directory }: Readonly<{
               <li>
                 <strong>أزمنة مراحل الطلبات</strong>
                 <p>لم تتوفر إدارة أزمنة المراحل بعد.</p>
-                <Link href="/policies/stage-sla">عرض حالة التوفر</Link>
               </li>
               <li>
                 <strong>المالية والاتفاقيات</strong>
