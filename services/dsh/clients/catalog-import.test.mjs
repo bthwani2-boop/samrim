@@ -319,3 +319,45 @@ test("manifest admission includes the owner Go JSON escape byte budget", async t
   }
   assert.equal(fetch.mock.callCount(), 0);
 });
+
+test("import admission refuses progress outside a committed chunk for all methods", async t => {
+  const manifest = { sourceSha256, rows: Array.from({ length: 26 }, (_, i) => ({ row: i + 2, name: "Item " + i, priceYer: "1", stockUnits: "1" })) };
+  const result = { ...initial, total: 26, processed: 1, held: 1, outcomes: [{ row: 2, status: "HELD", reason: "UNSELECTED" }] };
+  assert.throws(() => parseMerchantCatalogImportResult(result, actor, store, run), { code: "OWNER_RESPONSE_INVALID" });
+  t.mock.method(globalThis, "fetch", async () => Response.json(result, { headers: { "Cache-Control": "no-store" } }));
+  for (const method of ["GET", "PUT", "PATCH"]) {
+    await assert.rejects(merchantCatalogImport("http://127.0.0.1:3202", actor, store, run, fixtureBearer, method,
+      new AbortController().signal, method === "PUT" ? manifest : undefined),
+    { code: method === "GET" ? "OWNER_RESPONSE_INVALID" : "OPERATION_RESULT_UNKNOWN" });
+  }
+});
+
+test("import replay cannot accept an offer selected twice even across chunks", async t => {
+  const rows = Array.from({ length: 26 }, (_, i) => ({ row: i + 2, name: "Item " + i, priceYer: "1", stockUnits: "1" }));
+  rows[0] = { ...rows[0], offerId: "of-a", expectedVersion: 1 };
+  rows[25] = { ...rows[25], offerId: "of-a", expectedVersion: 2 };
+  const outcomes = rows.slice(0,25).map(row => ({ row:row.row, status:"HELD", reason:"UNSELECTED" }));
+  outcomes[0] = { row:2, status:"ACCEPTED", reason:"UPDATED", offerId:"of-a", resultVersion:2 };
+  const result = { ...initial, total:26, processed:25, accepted:1, held:24, outcomes };
+  let reply = result;
+  t.mock.method(globalThis,"fetch",async()=>Response.json(reply,{headers:{"Cache-Control":"no-store"}}));
+  const replay = () => merchantCatalogImport("http://127.0.0.1:3202",actor,store,run,fixtureBearer,"PUT",new AbortController().signal,{sourceSha256,rows});
+  await assert.rejects(replay(),{code:"OPERATION_RESULT_UNKNOWN"});
+  for (const reason of ["DUPLICATE", "INVALID_VALUES"]) {
+    reply = { ...result, accepted:0, held:25, outcomes:[{row:2,status:"HELD",reason}, ...outcomes.slice(1)] };
+    assert.deepEqual(await replay(), reply);
+  }
+  reply = { ...result, accepted:0, held:24, failed:1, outcomes:[{row:2,status:"FAILED",reason:"OPERATION_CONFLICT"}, ...outcomes.slice(1)] };
+  await assert.rejects(replay(),{code:"OPERATION_RESULT_UNKNOWN"});
+});
+
+test("import readback rejects two accepted rows for the same offer within any visible page", () => {
+  const outcomes = [
+    {row:2,status:"ACCEPTED",reason:"UPDATED",offerId:"of-a",resultVersion:2},
+    {row:3,status:"ACCEPTED",reason:"UPDATED",offerId:"of-a",resultVersion:3},
+  ];
+  const result = { ...initial, processed:2, accepted:2, outcomes };
+  assert.throws(() => parseMerchantCatalogImportResult(result,actor,store,run),{code:"OWNER_RESPONSE_INVALID"});
+  const valid = { ...result, outcomes:[outcomes[0], {...outcomes[1],offerId:"of-b"}] };
+  assert.deepEqual(parseMerchantCatalogImportResult(valid,actor,store,run),valid);
+});

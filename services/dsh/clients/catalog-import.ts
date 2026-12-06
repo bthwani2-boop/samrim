@@ -102,9 +102,19 @@ function outcomeFrom(raw: unknown, expectedRow: number): MerchantCatalogImportOu
 
 // Replayed PUT receipts bind each visible outcome to the actual immutable
 // manifest. GET/PATCH have no manifest; the DSH backend proves that relation.
-function matchesManifestOutcome(outcome: MerchantCatalogImportOutcome, row: MerchantCatalogImportRow): boolean {
+function selectedOfferCounts(rows: readonly MerchantCatalogImportRow[]): ReadonlyMap<string, number> {
+  const counts = new Map<string, number>();
+  for (const row of rows) {
+    if (row.offerId !== undefined) counts.set(row.offerId, (counts.get(row.offerId) ?? 0) + 1);
+  }
+  return counts;
+}
+
+function matchesManifestOutcome(outcome: MerchantCatalogImportOutcome, row: MerchantCatalogImportRow, counts: ReadonlyMap<string, number>): boolean {
   if (row.sourceIssue === "INVALID_ROW") return outcome.status === "HELD" && outcome.reason === "INVALID_VALUES";
   const selected = row.offerId !== undefined;
+  if (row.offerId !== undefined && (counts.get(row.offerId) ?? 0) > 1)
+    return outcome.status === "HELD" && (outcome.reason === "DUPLICATE" || outcome.reason === "INVALID_VALUES");
   switch (outcome.status) {
     case "ACCEPTED":
       return selected && outcome.offerId === row.offerId && row.expectedVersion !== undefined && outcome.resultVersion === row.expectedVersion + 1;
@@ -130,13 +140,20 @@ export function parseMerchantCatalogImportResult(raw: unknown, actorId: string, 
   if (!validImportScope(actorId, storeId, runId) || payload.actorId !== actorId || payload.storeId !== storeId || payload.runId !== runId ||
     typeof sourceSha256 !== "string" || !digest.test(sourceSha256) ||
     !integer(total, 1, maxRows) || !integer(processed, 0, total) || !integer(accepted, 0, processed) || !integer(held, 0, processed) || !integer(failed, 0, processed) ||
-    accepted + held + failed !== processed || !integer(offset, 0, processed)) invalidReceipt();
+    (processed !== total && processed % pageSize !== 0) || accepted + held + failed !== processed || !integer(offset, 0, processed)) invalidReceipt();
   const length = Math.min(pageSize, processed - offset);
   const outcomes = captureJsonArray(payload.outcomes, length);
   if (!outcomes || outcomes.length !== length) invalidReceipt();
   const captured = outcomes.map((row, i) => outcomeFrom(row, offset + i + 2));
   const counts = { ACCEPTED: 0, HELD: 0, FAILED: 0 };
-  for (const outcome of captured) counts[outcome.status]++;
+  const acceptedOffers = new Set<string>();
+  for (const outcome of captured) {
+    counts[outcome.status]++;
+    if (outcome.status === "ACCEPTED") {
+      if (acceptedOffers.has(outcome.offerId)) invalidReceipt();
+      acceptedOffers.add(outcome.offerId);
+    }
+  }
   if (counts.ACCEPTED > accepted || counts.HELD > held || counts.FAILED > failed) invalidReceipt();
   return Object.freeze({ actorId, storeId, runId, sourceSha256, total, processed, accepted, held, failed, offset, outcomes: Object.freeze(captured) });
 }
@@ -146,20 +163,21 @@ export function prepareMerchantCatalogImport(actorId: string, storeId: string, r
   if (!validImportScope(actorId, storeId, runId) || (method !== "GET" && method !== "PUT" && method !== "PATCH") ||
     !integer(offset, 0, maxRows) || (method !== "GET" && offset !== 0) ||
     (method === "PUT" ? !captured : change !== undefined)) throw new DshPublicError(400, "INVALID_REQUEST");
+  const counts = captured ? selectedOfferCounts(captured.rows) : new Map<string, number>();
   const acceptResult = (payload: unknown): MerchantCatalogImportResult => {
     try {
       const result = parseMerchantCatalogImportResult(payload, actorId, storeId, runId);
       if (method === "PATCH") {
         const completed = result.processed === result.total;
         const lastChunk = Math.floor((result.processed - 1) / pageSize) * pageSize;
-        if (result.processed === 0 || (!completed && result.processed % pageSize !== 0) ||
+        if (result.processed === 0 ||
           (result.offset !== lastChunk && !(completed && result.offset === result.processed))) invalidReceipt();
       } else if (result.offset !== Math.min(offset, result.processed)) invalidReceipt();
       if (captured) {
         if (result.sourceSha256 !== captured.sourceSha256 || result.total !== captured.rows.length) invalidReceipt();
         for (const outcome of result.outcomes) {
           const submitted = captured.rows[outcome.row - 2];
-          if (!submitted || !matchesManifestOutcome(outcome, submitted)) invalidReceipt();
+          if (!submitted || !matchesManifestOutcome(outcome, submitted, counts)) invalidReceipt();
         }
       }
       return result;

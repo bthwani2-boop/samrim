@@ -247,34 +247,23 @@ func (s *Catalog) catalogImport(ctx context.Context, resolve storeaccess.Merchan
 	if err != nil {
 		return MerchantCatalogImportResult{}, storeaccess.ErrStoreOwnerUnavailable
 	}
+	// Use the same complete manifest duplicate decision for reading durable
+	// outcomes and for processing the next chunk. Never infer name equality
+	// outside PostgreSQL's existing normalization and collation.
+	var duplicates map[int]bool
+	if process || len(result.Outcomes) > 0 {
+		duplicates, err = catalogImportDuplicateRows(ctx, tx, storedManifest)
+		if err != nil {
+			return MerchantCatalogImportResult{}, err
+		}
+	}
 	if process {
-		offset = len(result.Outcomes)
+		if err = result.admitProgress(change.Rows, duplicates); err != nil {
+			return MerchantCatalogImportResult{}, err
+		}
+		offset = result.Processed
 	}
 	if process && len(result.Outcomes) < result.Total {
-		// PostgreSQL's same normalization is used for the manifest and the
-		// current store catalog. Duplicate rows are held, never silently merged.
-		duplicates := make(map[int]bool)
-		d, e := tx.QueryContext(ctx, `SELECT (value->>'row')::int FROM
-			(SELECT value,count(*) OVER (PARTITION BY lower(normalize(btrim(value->>'name'),NFC))) AS names,
-			count(*) OVER (PARTITION BY value->>'offerId') AS offers
-			FROM jsonb_array_elements($1::jsonb->'rows')) AS source
-			WHERE names>1 OR (coalesce(value->>'offerId','')<>'' AND offers>1)`, string(storedManifest))
-		if e != nil {
-			return MerchantCatalogImportResult{}, storeaccess.ErrStoreOwnerUnavailable
-		}
-		for d.Next() {
-			var n int
-			if e = d.Scan(&n); e != nil {
-				d.Close()
-				return MerchantCatalogImportResult{}, storeaccess.ErrStoreOwnerUnavailable
-			}
-			duplicates[n] = true
-		}
-		e = d.Err()
-		d.Close()
-		if e != nil {
-			return MerchantCatalogImportResult{}, storeaccess.ErrStoreOwnerUnavailable
-		}
 		end := min(len(result.Outcomes)+catalogImportChunk, result.Total)
 		for _, row := range change.Rows[len(result.Outcomes):end] {
 			out, e := s.processCatalogImportRow(ctx, tx, actor, storeID, runID, row, duplicates[row.Row])
@@ -288,7 +277,7 @@ func (s *Catalog) catalogImport(ctx context.Context, resolve storeaccess.Merchan
 			result.Outcomes = append(result.Outcomes, out)
 		}
 	}
-	if err = result.projectPage(offset, change.Rows); err != nil {
+	if err = result.projectPage(offset, change.Rows, duplicates); err != nil {
 		return MerchantCatalogImportResult{}, err
 	}
 	if err = s.commitCatalogCommand(ctx, tx, resolve, actor); err != nil {
@@ -297,27 +286,66 @@ func (s *Catalog) catalogImport(ctx context.Context, resolve storeaccess.Merchan
 	return result, nil
 }
 
-// projectPage derives whole-run counters before pagination.
-func (result *MerchantCatalogImportResult) projectPage(offset int, rows []MerchantCatalogImportRow) error {
-	if offset < 0 || len(result.Outcomes) > result.Total || len(rows) != result.Total {
+func catalogImportDuplicateRows(ctx context.Context, tx *sql.Tx, manifest []byte) (map[int]bool, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT (value->>'row')::int FROM
+		(SELECT value,count(*) OVER (PARTITION BY lower(normalize(btrim(value->>'name'),NFC))) AS names,
+		count(*) OVER (PARTITION BY value->>'offerId') AS offers
+		FROM jsonb_array_elements($1::jsonb->'rows')) AS source
+		WHERE names>1 OR (coalesce(value->>'offerId','')<>'' AND offers>1)`, string(manifest))
+	if err != nil {
+		return nil, storeaccess.ErrStoreOwnerUnavailable
+	}
+	defer rows.Close()
+	duplicates := make(map[int]bool)
+	for rows.Next() {
+		var row int
+		if err = rows.Scan(&row); err != nil {
+			return nil, storeaccess.ErrStoreOwnerUnavailable
+		}
+		duplicates[row] = true
+	}
+	if rows.Err() != nil || rows.Close() != nil {
+		return nil, storeaccess.ErrStoreOwnerUnavailable
+	}
+	return duplicates, nil
+}
+
+// Every advance commits one complete chunk or the final remainder. A torn
+// prefix cannot authorize another advance, even when individual rows look valid.
+func (result *MerchantCatalogImportResult) admitProgress(rows []MerchantCatalogImportRow, duplicates map[int]bool) error {
+	processed := len(result.Outcomes)
+	if result.Total < 1 || result.Total > catalogImportMaxRows || len(rows) != result.Total ||
+		processed > result.Total || (processed != result.Total && processed%catalogImportChunk != 0) {
 		return storeaccess.ErrStoreOwnerUnavailable
 	}
-	result.Processed = len(result.Outcomes)
-	result.Accepted, result.Held, result.Failed = 0, 0, 0
+	accepted, held, failed := 0, 0, 0
 	for i, outcome := range result.Outcomes {
-		if outcome.Row != i+2 || rows[i].Row != i+2 || !validCatalogImportOutcome(outcome, rows[i]) {
+		if outcome.Row != i+2 || rows[i].Row != i+2 || !validCatalogImportOutcome(outcome, rows[i]) ||
+			(outcome.Reason == importDuplicate && !duplicates[outcome.Row]) ||
+			(duplicates[outcome.Row] && (outcome.Status != "HELD" ||
+				(outcome.Reason != importDuplicate && outcome.Reason != importInvalidValues))) {
 			return storeaccess.ErrStoreOwnerUnavailable
 		}
 		switch outcome.Status {
 		case "ACCEPTED":
-			result.Accepted++
+			accepted++
 		case "HELD":
-			result.Held++
+			held++
 		case "FAILED":
-			result.Failed++
-		default:
-			return storeaccess.ErrStoreOwnerUnavailable
+			failed++
 		}
+	}
+	result.Processed, result.Accepted, result.Held, result.Failed = processed, accepted, held, failed
+	return nil
+}
+
+// Project only the admitted durable prefix; counters are independent of pages.
+func (result *MerchantCatalogImportResult) projectPage(offset int, rows []MerchantCatalogImportRow, duplicates map[int]bool) error {
+	if offset < 0 {
+		return storeaccess.ErrStoreOwnerUnavailable
+	}
+	if err := result.admitProgress(rows, duplicates); err != nil {
+		return err
 	}
 	result.Offset = min(offset, result.Processed)
 	result.Outcomes = result.Outcomes[result.Offset:min(result.Offset+catalogImportChunk, result.Processed)]

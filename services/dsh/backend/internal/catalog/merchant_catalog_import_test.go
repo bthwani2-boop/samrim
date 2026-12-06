@@ -332,7 +332,7 @@ func TestCatalogImportOutcomeAdmissionRejectsImpossibleFacts(t *testing.T) {
 		{unselected, "HELD", "DUPLICATE", true},
 	} {
 		result := MerchantCatalogImportResult{Total: 1, Outcomes: []MerchantCatalogImportOutcome{{Row: 2, Status: tc.status, Reason: tc.reason}}}
-		err := result.projectPage(0, []MerchantCatalogImportRow{tc.row})
+		err := result.projectPage(0, []MerchantCatalogImportRow{tc.row}, map[int]bool{2: tc.reason == importDuplicate})
 		if tc.valid && err != nil || !tc.valid && !errors.Is(err, storeaccess.ErrStoreOwnerUnavailable) {
 			t.Errorf("row %+v status %s reason %q: got %v want valid=%v", tc.row, tc.status, tc.reason, err, tc.valid)
 		}
@@ -341,7 +341,7 @@ func TestCatalogImportOutcomeAdmissionRejectsImpossibleFacts(t *testing.T) {
 
 func TestCatalogImportWholeRunProjection(t *testing.T) {
 	outcomes := make([]MerchantCatalogImportOutcome, 27)
-	rows := make([]MerchantCatalogImportRow, 28)
+	rows := make([]MerchantCatalogImportRow, 27)
 	for i := range rows {
 		rows[i].Row = i + 2
 	}
@@ -355,8 +355,8 @@ func TestCatalogImportWholeRunProjection(t *testing.T) {
 	rows[26].ExpectedVersion = 1
 	outcomes[26] = MerchantCatalogImportOutcome{Row: 28, Status: "FAILED", Reason: "OPERATION_CONFLICT"}
 	for _, offset := range []int{0, 25, 27, 5000} {
-		result := MerchantCatalogImportResult{Total: 28, Outcomes: outcomes}
-		if err := result.projectPage(offset, rows); err != nil {
+		result := MerchantCatalogImportResult{Total: 27, Outcomes: outcomes}
+		if err := result.projectPage(offset, rows, nil); err != nil {
 			t.Fatal(err)
 		}
 		if result.Processed != 27 || result.Accepted != 1 || result.Held != 25 || result.Failed != 1 ||
@@ -368,7 +368,7 @@ func TestCatalogImportWholeRunProjection(t *testing.T) {
 		Row: 2, Status: "ACCEPTED", Reason: "UPDATED", OfferID: "of-a", ResultVersion: jsonwire.MaxExactInteger,
 	}}}
 	terminalRows := []MerchantCatalogImportRow{{Row: 2, OfferID: "of-a", ExpectedVersion: jsonwire.MaxExactInteger - 1}}
-	if err := terminal.projectPage(0, terminalRows); err != nil || terminal.Accepted != 1 || terminal.Outcomes[0].ResultVersion != jsonwire.MaxExactInteger {
+	if err := terminal.projectPage(0, terminalRows, nil); err != nil || terminal.Accepted != 1 || terminal.Outcomes[0].ResultVersion != jsonwire.MaxExactInteger {
 		t.Fatalf("maximum safe import result version rejected: %+v, %v", terminal, err)
 	}
 	for _, bad := range []MerchantCatalogImportResult{
@@ -385,7 +385,7 @@ func TestCatalogImportWholeRunProjection(t *testing.T) {
 		if bad.Total == 1 && len(bad.Outcomes) == 1 && bad.Outcomes[0].Status == "ACCEPTED" {
 			badRows[0] = MerchantCatalogImportRow{Row: 2, OfferID: "of-a", ExpectedVersion: 1}
 		}
-		if err := bad.projectPage(0, badRows); !errors.Is(err, storeaccess.ErrStoreOwnerUnavailable) {
+		if err := bad.projectPage(0, badRows, nil); !errors.Is(err, storeaccess.ErrStoreOwnerUnavailable) {
 			t.Fatalf("invalid durable receipt admitted: %+v, %v", bad, err)
 		}
 	}
@@ -417,5 +417,46 @@ func TestCatalogImportOwnerJSONEscapeBudget(t *testing.T) {
 				t.Fatalf("oversized owner representation: bytes=%d err=%v", len(raw), err)
 			}
 		}
+	}
+}
+
+func TestCatalogImportRejectsUncommittableProgressAndDuplicateSelectedTargets(t *testing.T) {
+	rows := make([]MerchantCatalogImportRow, 26)
+	outcomes := make([]MerchantCatalogImportOutcome, 26)
+	for i := range rows {
+		rows[i].Row = i + 2
+		outcomes[i] = MerchantCatalogImportOutcome{Row: i + 2, Status: "HELD", Reason: importUnselected}
+	}
+	for _, count := range []int{0, 1, 24, 25, 26} {
+		result := MerchantCatalogImportResult{Total: 26, Outcomes: append([]MerchantCatalogImportOutcome{}, outcomes[:count]...)}
+		err := result.projectPage(0, rows, nil)
+		valid := count == 0 || count == 25 || count == 26
+		if (err == nil) != valid {
+			t.Errorf("processed %d: expected valid=%t, got %v", count, valid, err)
+		}
+	}
+	rows[0].OfferID, rows[0].ExpectedVersion = "of-a", 1
+	rows[25].OfferID, rows[25].ExpectedVersion = "of-a", 2
+	outcomes[0] = MerchantCatalogImportOutcome{Row: 2, Status: "ACCEPTED", Reason: importUpdated, OfferID: "of-a", ResultVersion: 2}
+	result := MerchantCatalogImportResult{Total: 26, Outcomes: outcomes[:25]}
+	if err := result.projectPage(0, rows, map[int]bool{2: true, 27: true}); !errors.Is(err, storeaccess.ErrStoreOwnerUnavailable) {
+		t.Errorf("accepted duplicated selection across chunks: %v", err)
+	}
+}
+
+func TestCatalogImportDurableDuplicateDecision(t *testing.T) {
+	rows := []MerchantCatalogImportRow{{Row: 2, OfferID: "of-a", ExpectedVersion: 1}, {Row: 3, OfferID: "of-a", ExpectedVersion: 1}}
+	for _, reason := range []string{importDuplicate, importInvalidValues, importIneligible} {
+		result := MerchantCatalogImportResult{Total: 2, Outcomes: []MerchantCatalogImportOutcome{
+			{Row: 2, Status: "HELD", Reason: reason}, {Row: 3, Status: "HELD", Reason: importDuplicate},
+		}}
+		err := result.projectPage(0, rows, map[int]bool{2: true, 3: true})
+		if (err == nil) != (reason != importIneligible) {
+			t.Fatalf("duplicate reason %s: %v", reason, err)
+		}
+	}
+	result := MerchantCatalogImportResult{Total: 1, Outcomes: []MerchantCatalogImportOutcome{{Row: 2, Status: "HELD", Reason: importDuplicate}}}
+	if err := result.projectPage(0, rows[:1], nil); !errors.Is(err, storeaccess.ErrStoreOwnerUnavailable) {
+		t.Fatalf("unproved duplicate: %v", err)
 	}
 }
