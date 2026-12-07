@@ -185,7 +185,7 @@ adb reverse --no-rebind tcp:8082 tcp:8082
 adb reverse --list
 ```
 
-The daily command selects one authorized connected device (or the explicit `ANDROID_SERIAL`), retains that selection during reconnect, and reconciles only missing same-port mappings using ADB's `--no-rebind`. Open only the requested installed development client, using the actual app identity and the native Expo Android action ([CLI open endpoint](https://docs.expo.dev/more/expo-cli/#open-endpoint)) or device UI. Inspect the exact selected device and app before interaction; do not replay an uncertain launch or infer a foreground need from a missing Inspector. All Web surfaces use the single Windows user-logon task `BThwani-Chrome-Development`, which runs native Chrome with `--remote-debugging-port=9222`, `--user-data-dir="<LOCALAPPDATA>\BThwani\Chrome-Development"`, `--no-first-run`, `--no-default-browser-check` and the Operator URL from the app manifest. Provision this task once explicitly in Windows Task Scheduler: run interactively as the current Windows user with limited privileges, no execution time limit and `IgnoreNew`. The daily integration observes the exact task and local Chrome listener ownership. If Chrome is required and absent, invoke the existing admitted task with native Task Scheduler. Open only required pages from the executor’s own browser context using native Playwright or the approved browser; do not auto-open every application. The task’s existing initial Operator URL is not evidence that Operator is running. A native Metro status or HTTP 200 without HTML is not Web readiness. Use the exact [direct browser origins](#direct-browser-owner-topology) when exercising direct owner operations; the underlying application listeners remain 8081, 8082, 8083 and 13000. Use one Metro per Expo application for Web and Android; if its running configuration lacks Web support, reconcile the actual owner without interrupting peer work. Use `http://127.0.0.1:9222` for Playwright CLI and Chrome DevTools MCP; never expose CDP on the LAN or use it for personal/production profiles. Preserve the designated development profile and valid authentication state; no account or credentials enter Git. For parallel execution, follow the [owned browser attachment and context procedure](#browser-attachment-exploration-and-evidence); CDP itself is not an authorization boundary. Use distinct synthetic actor/resource ownership for conflicting writes. Keep the USB phone available; do not concurrently control its single foreground. Web and native tool selection and affected-platform acceptance follow the engineering owner. Missing, conflicting or unverified task/endpoint is reported without opening another browser. Transport recovery never foregrounds or reloads applications. Missing or conflicting mappings are not treated as readiness. Authentication sessions remain with Identity and the installed clients; do not clear app data, extend authorization or treat transport health as authenticated journey acceptance. Verify actual device access to Metro `/status` and owner `/health`, routes, reconnect and Fast Refresh. Native Windows reconnect checks belong to the existing Windows test suite.
+The daily command selects one authorized connected device (or the explicit `ANDROID_SERIAL`), retains that selection during reconnect, and reconciles only missing same-port mappings using ADB's `--no-rebind`. Open only the requested installed development client, using the actual app identity and the native Expo Android action ([CLI open endpoint](https://docs.expo.dev/more/expo-cli/#open-endpoint)) or device UI. Inspect the exact selected device and app before interaction; do not replay an uncertain launch or infer a foreground need from a missing Inspector. All Web surfaces use the single Windows user-logon task `BThwani-Chrome-Development`, which runs native Chrome with `--remote-debugging-port=9222`, `--user-data-dir="<LOCALAPPDATA>\BThwani\Chrome-Development"`, `--no-first-run`, `--no-default-browser-check` and the Operator URL from the app manifest. Provision this task once explicitly in Windows Task Scheduler: run interactively as the current Windows user with limited privileges, no execution time limit and `IgnoreNew`. The daily integration observes the exact task and local Chrome listener ownership. If Chrome is required and absent, invoke the existing admitted task with native Task Scheduler. Open only required owned pages in the context admitted by the browser procedure below; do not auto-open every application. The task’s existing initial Operator URL is not evidence that Operator is running. A native Metro status or HTTP 200 without HTML is not Web readiness. Use the exact [direct browser origins](#direct-browser-owner-topology) when exercising direct owner operations; the underlying application listeners remain 8081, 8082, 8083 and 13000. Use one Metro per Expo application for Web and Android; if its running configuration lacks Web support, reconcile the actual owner without interrupting peer work. Use `http://127.0.0.1:9222` for Playwright CLI and Chrome DevTools MCP; never expose CDP on the LAN or use it for personal/production profiles. Preserve the designated development profile and valid authentication state; no account or credentials enter Git. For parallel execution, follow the [owned browser attachment and context procedure](#browser-attachment-exploration-and-evidence); CDP itself is not an authorization boundary. Use distinct synthetic actor/resource ownership for conflicting writes. Keep the USB phone available; do not concurrently control its single foreground. Web and native tool selection and affected-platform acceptance follow the engineering owner. Missing, conflicting or unverified task/endpoint is reported without opening another browser. Transport recovery never foregrounds or reloads applications. Missing or conflicting mappings are not treated as readiness. Authentication sessions remain with Identity and the installed clients; do not clear app data, extend authorization or treat transport health as authenticated journey acceptance. Verify actual device access to Metro `/status` and owner `/health`, routes, reconnect and Fast Refresh. Native Windows reconnect checks belong to the existing Windows test suite.
 
 ### Browser attachment, exploration and evidence
 
@@ -208,18 +208,25 @@ browser, verify the installed version supports
 [`noDefaults`](https://playwright.dev/docs/api/class-browsertype#browser-type-connect-over-cdp-option-no-defaults)
 and use `chromium.connectOverCDP("http://127.0.0.1:9222", { noDefaults: true })`
 to avoid Playwright's default overrides of the existing browser context.
-Do not manipulate that default context. Create an independent
-`browser.newContext()` per work session and an owned `context.newPage()` only
-for each needed application. Honor any Chrome permission prompt; do not
-automate approval, repeat a denied request or expose CDP externally.
-If the current interface cannot preserve the shared context or is unavailable,
-use an independently authorized native alternative or report the scoped
-blocker, without recreating the shared browser or bypassing a denial. Launch
-a separate browser only for a distinct authorized isolated test requirement.
-Keep usable shared connections alive for their actual consumers; close only
-owned pages and contexts no longer needed, and detach an owned external
-attachment only after establishing that no other executor needs it. Never
-close the shared Chrome process or modify another executor's pages. Do not use
+Choose the context by purpose:
+- **Authenticated live exploration:** verify the existing default context of the
+  admitted development profile and open only an owned `context.newPage()`
+  within it. This reuses the development session without exporting its storage.
+  Never change shared context settings, clear storage, close the default
+  context or modify another executor's tabs. If admission or attachment cannot
+  be verified, report the live blocker instead of creating a substitute
+  context, profile or browser. Keep independent work moving.
+- **Isolated automated verification:** use a fresh `browser.newContext()`,
+  owned pages and authorized synthetic accounts, data and owner fixtures.
+  A separate browser is allowed only for a distinct authorized isolated test.
+  Never copy the live session into an isolated context or present isolated
+  results as authenticated live acceptance.
+
+Honor Chrome permission prompts; never automate approval, retry a denied
+connection or expose CDP externally. Close only your owned pages and disposable
+contexts when no longer needed. Keep the shared Chrome process and existing
+attachments alive for their consumers; detach only an attachment you own and
+only after establishing that no other executor depends on it. Do not use
 keepalive, reconnect loops, shared-tab assumptions or a custom browser
 allocator to conceal lifecycle defects.
 

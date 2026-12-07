@@ -262,7 +262,7 @@ function Get-DevelopmentChromeObservation($Config, $Processes, $Listeners, [int]
     if ($version.Browser -notmatch '^Chrome/' -or $version.webSocketDebuggerUrl -notmatch '^ws://127\.0\.0\.1:9222/devtools/browser/') {
         return 'CDP identity not confirmed'
     }
-    return 'CDP ready; open owned contexts on demand'
+    return 'CDP ready; open owned pages on demand'
 }
 
 function Get-ComposeArguments {
