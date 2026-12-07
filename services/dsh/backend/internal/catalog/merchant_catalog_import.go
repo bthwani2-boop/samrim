@@ -224,31 +224,26 @@ func (s *Catalog) catalogImport(ctx context.Context, resolve storeaccess.Merchan
 		return MerchantCatalogImportResult{}, err
 	}
 	result := MerchantCatalogImportResult{ActorID: actor, RunID: runID, StoreID: storeID, SourceSHA256: change.SourceSHA256, Total: len(change.Rows), Outcomes: make([]MerchantCatalogImportOutcome, 0)}
-	// Admit the complete durable prefix against its immutable edit commands
-	// before exposing progress or dispatching any further mutation.
-	if err = result.readCatalogImportOutcomes(ctx, tx, storedManifest, change.Rows); err != nil {
+	// Derive the immutable row decisions once using the owner's PostgreSQL
+	// equality, then use those same decisions for readback and every write.
+	duplicates, err := catalogImportDuplicateRows(ctx, tx, storedManifest)
+	if err != nil {
 		return MerchantCatalogImportResult{}, err
 	}
-	// Use the same complete manifest duplicate decision for reading durable
-	// outcomes and for processing the next chunk. Never infer name equality
-	// outside PostgreSQL's existing normalization and collation.
-	var duplicates map[int]bool
-	if process || len(result.Outcomes) > 0 {
-		duplicates, err = catalogImportDuplicateRows(ctx, tx, storedManifest)
-		if err != nil {
-			return MerchantCatalogImportResult{}, err
-		}
+	decisions := result.prepareRows(change.Rows, duplicates)
+	if err = result.readCatalogImportOutcomes(ctx, tx, storedManifest, decisions); err != nil {
+		return MerchantCatalogImportResult{}, err
 	}
 	if process {
-		if err = result.admitProgress(change.Rows, duplicates); err != nil {
+		if err = result.admitProgress(decisions); err != nil {
 			return MerchantCatalogImportResult{}, err
 		}
 		offset = result.Processed
 	}
 	if process && len(result.Outcomes) < result.Total {
 		end := min(len(result.Outcomes)+catalogImportChunk, result.Total)
-		for _, row := range change.Rows[len(result.Outcomes):end] {
-			out, e := s.processCatalogImportRow(ctx, tx, actor, storeID, runID, row, duplicates[row.Row])
+		for _, decision := range decisions[len(result.Outcomes):end] {
+			out, e := s.processCatalogImportRow(ctx, tx, actor, storeID, decision)
 			if e != nil {
 				return MerchantCatalogImportResult{}, e
 			}
@@ -259,11 +254,11 @@ func (s *Catalog) catalogImport(ctx context.Context, resolve storeaccess.Merchan
 		}
 		// Re-read only the new suffix through the same receipt admission;
 		// in-memory writer results cannot certify durable outcome facts.
-		if err = result.readCatalogImportOutcomes(ctx, tx, storedManifest, change.Rows); err != nil || len(result.Outcomes) != end {
+		if err = result.readCatalogImportOutcomes(ctx, tx, storedManifest, decisions); err != nil || len(result.Outcomes) != end {
 			return MerchantCatalogImportResult{}, storeaccess.ErrStoreOwnerUnavailable
 		}
 	}
-	if err = result.projectPage(offset, change.Rows, duplicates); err != nil {
+	if err = result.projectPage(offset, decisions); err != nil {
 		return MerchantCatalogImportResult{}, err
 	}
 	if err = s.commitCatalogCommand(ctx, tx, resolve, actor); err != nil {
@@ -282,13 +277,13 @@ type catalogImportEditReceipt struct {
 	unchangedMatchingName        sql.NullBool
 }
 
-func (receipt catalogImportEditReceipt) admits(result *MerchantCatalogImportResult, outcome MerchantCatalogImportOutcome, row MerchantCatalogImportRow) bool {
+func (receipt catalogImportEditReceipt) admits(result *MerchantCatalogImportResult, outcome MerchantCatalogImportOutcome, decision catalogImportRowDecision) bool {
 	if outcome.Status != "ACCEPTED" {
 		return !receipt.operation.Valid && !receipt.hash.Valid && !receipt.name.Valid &&
 			!receipt.price.Valid && !receipt.expectedVersion.Valid && !receipt.stock.Valid && !receipt.unchangedMatchingName.Valid
 	}
-	input, err := catalogImportDraftInput(result.ActorID, result.StoreID, result.RunID, row)
-	if err != nil || !receipt.operation.Valid || receipt.operation.String != input.OperationID ||
+	row, input := decision.row, decision.input
+	if decision.heldReason != "" || !receipt.operation.Valid || receipt.operation.String != input.OperationID ||
 		!receipt.hash.Valid || !receipt.name.Valid || !receipt.price.Valid || receipt.price.String != input.PriceYER ||
 		!receipt.expectedVersion.Valid || receipt.expectedVersion.Int64 != row.ExpectedVersion ||
 		!receipt.stock.Valid || receipt.stock.Int64 != input.StockUnits ||
@@ -311,7 +306,7 @@ func (receipt catalogImportEditReceipt) admits(result *MerchantCatalogImportResu
 // admission. The accepted row must match both its manifest and the actual edit
 // receipt. The SQL composite FK remains the canonical relationship; do not
 // duplicate the immutable edit payload in a second journal.
-func (result *MerchantCatalogImportResult) readCatalogImportOutcomes(ctx context.Context, tx *sql.Tx, manifest []byte, source []MerchantCatalogImportRow) error {
+func (result *MerchantCatalogImportResult) readCatalogImportOutcomes(ctx context.Context, tx *sql.Tx, manifest []byte, source []catalogImportRowDecision) error {
 	if result.Total != len(source) || len(result.Outcomes) > result.Total {
 		return storeaccess.ErrStoreOwnerUnavailable
 	}
@@ -335,7 +330,7 @@ func (result *MerchantCatalogImportResult) readCatalogImportOutcomes(ctx context
 		if err = rows.Scan(&outcome.Row, &outcome.Status, &outcome.Reason, &outcome.OfferID, &outcome.ResultVersion,
 			&receipt.operation, &receipt.hash, &receipt.name, &receipt.price, &receipt.expectedVersion, &receipt.stock,
 			&receipt.unchangedMatchingName); err != nil || i >= result.Total || outcome.Row != i+2 ||
-			source[i].Row != outcome.Row || !validCatalogImportOutcome(outcome, source[i]) || !receipt.admits(result, outcome, source[i]) {
+			source[i].row.Row != outcome.Row || !receipt.admits(result, outcome, source[i]) {
 			return storeaccess.ErrStoreOwnerUnavailable
 		}
 		result.Outcomes = append(result.Outcomes, outcome)
@@ -372,7 +367,7 @@ func catalogImportDuplicateRows(ctx context.Context, tx *sql.Tx, manifest []byte
 
 // Every advance commits one complete chunk or the final remainder. A torn
 // prefix cannot authorize another advance, even when individual rows look valid.
-func (result *MerchantCatalogImportResult) admitProgress(rows []MerchantCatalogImportRow, duplicates map[int]bool) error {
+func (result *MerchantCatalogImportResult) admitProgress(rows []catalogImportRowDecision) error {
 	processed := len(result.Outcomes)
 	if result.Total < 1 || result.Total > catalogImportMaxRows || len(rows) != result.Total ||
 		processed > result.Total || (processed != result.Total && processed%catalogImportChunk != 0) {
@@ -380,10 +375,7 @@ func (result *MerchantCatalogImportResult) admitProgress(rows []MerchantCatalogI
 	}
 	accepted, held, failed := 0, 0, 0
 	for i, outcome := range result.Outcomes {
-		if outcome.Row != i+2 || rows[i].Row != i+2 || !validCatalogImportOutcome(outcome, rows[i]) ||
-			(outcome.Reason == importDuplicate && !duplicates[outcome.Row]) ||
-			(duplicates[outcome.Row] && (outcome.Status != "HELD" ||
-				(outcome.Reason != importDuplicate && outcome.Reason != importInvalidValues))) {
+		if outcome.Row != i+2 || rows[i].row.Row != i+2 || !rows[i].admits(outcome) {
 			return storeaccess.ErrStoreOwnerUnavailable
 		}
 		switch outcome.Status {
@@ -400,11 +392,11 @@ func (result *MerchantCatalogImportResult) admitProgress(rows []MerchantCatalogI
 }
 
 // Project only the admitted durable prefix; counters are independent of pages.
-func (result *MerchantCatalogImportResult) projectPage(offset int, rows []MerchantCatalogImportRow, duplicates map[int]bool) error {
+func (result *MerchantCatalogImportResult) projectPage(offset int, rows []catalogImportRowDecision) error {
 	if offset < 0 {
 		return storeaccess.ErrStoreOwnerUnavailable
 	}
-	if err := result.admitProgress(rows, duplicates); err != nil {
+	if err := result.admitProgress(rows); err != nil {
 		return err
 	}
 	result.Offset = min(offset, result.Processed)
@@ -412,31 +404,66 @@ func (result *MerchantCatalogImportResult) projectPage(offset int, rows []Mercha
 	return nil
 }
 
-// The durable result must agree with both the declared outcome vocabulary and
-// the immutable manifest row. A rejected row never gains an edit identity.
-func validCatalogImportOutcome(outcome MerchantCatalogImportOutcome, row MerchantCatalogImportRow) bool {
-	selected := row.OfferID != ""
-	if row.SourceIssue == "INVALID_ROW" && (outcome.Status != "HELD" || outcome.Reason != importInvalidValues) {
+// A manifest row has exactly one immutable pre-write decision. Invalid
+// values take precedence over duplicates, and duplicates over selection.
+// Only an explicitly selected, valid, unique row can consult mutable state.
+// The prepared draft is the same value used by the writer and receipt reader.
+type catalogImportRowDecision struct {
+	row        MerchantCatalogImportRow
+	input      MerchantCatalogDraftChange
+	heldReason string
+}
+
+func classifyCatalogImportRow(actor, store, run string, row MerchantCatalogImportRow, duplicate bool) catalogImportRowDecision {
+	decision := catalogImportRowDecision{row: row}
+	input, err := catalogImportDraftInput(actor, store, run, row)
+	switch {
+	case err != nil:
+		decision.heldReason = importInvalidValues
+	case duplicate:
+		decision.heldReason = importDuplicate
+	case row.OfferID == "":
+		decision.heldReason = importUnselected
+	default:
+		decision.input = input
+	}
+	return decision
+}
+
+func (result *MerchantCatalogImportResult) prepareRows(rows []MerchantCatalogImportRow, duplicates map[int]bool) []catalogImportRowDecision {
+	decisions := make([]catalogImportRowDecision, len(rows))
+	for i, row := range rows {
+		decisions[i] = classifyCatalogImportRow(result.ActorID, result.StoreID, result.RunID, row, duplicates[row.Row])
+	}
+	return decisions
+}
+
+// Readback cannot recompute a historical mutable Store decision. It can
+// prove every immutable disposition exactly, the selected-row outcome
+// vocabulary, and the durable edit command for an accepted result.
+func (decision catalogImportRowDecision) admits(outcome MerchantCatalogImportOutcome) bool {
+	row := decision.row
+	if outcome.Row != row.Row {
+		return false
+	}
+	if decision.heldReason != "" {
+		return outcome.Status == "HELD" && outcome.Reason == decision.heldReason &&
+			outcome.OfferID == "" && outcome.ResultVersion == 0
+	}
+	if outcome.Status == "ACCEPTED" {
+		return outcome.Reason == importUpdated && outcome.OfferID == row.OfferID &&
+			jsonwire.ValidExpectedVersion(row.ExpectedVersion) && outcome.ResultVersion == row.ExpectedVersion+1
+	}
+	if outcome.OfferID != "" || outcome.ResultVersion != 0 {
 		return false
 	}
 	switch outcome.Status {
-	case "ACCEPTED":
-		return outcome.Reason == importUpdated && selected && outcome.OfferID == row.OfferID &&
-			jsonwire.ValidExpectedVersion(row.ExpectedVersion) && outcome.ResultVersion == row.ExpectedVersion+1 &&
-			outcome.ResultVersion >= 2 && outcome.ResultVersion <= jsonwire.MaxExactInteger
 	case "FAILED":
-		return selected && outcome.Reason == importOperationConflict && outcome.OfferID == "" && outcome.ResultVersion == 0
+		return outcome.Reason == importOperationConflict
 	case "HELD":
-		if outcome.OfferID != "" || outcome.ResultVersion != 0 {
-			return false
-		}
 		switch outcome.Reason {
-		case importInvalidValues, importDuplicate:
-			return true
-		case importUnselected:
-			return !selected
 		case importAmbiguousOrChanged, importIneligible, importStaleVersionOrName:
-			return selected
+			return true
 		}
 	}
 	return false
@@ -458,24 +485,16 @@ func catalogImportDraftInput(actor, store, run string, row MerchantCatalogImport
 	return canonical, err
 }
 
-func (s *Catalog) processCatalogImportRow(ctx context.Context, tx *sql.Tx, actor, store, run string, row MerchantCatalogImportRow, duplicate bool) (MerchantCatalogImportOutcome, error) {
-	out := MerchantCatalogImportOutcome{Row: row.Row, Status: "HELD", Reason: importUnselected}
-	input, err := catalogImportDraftInput(actor, store, run, row)
-	if err != nil {
-		out.Reason = importInvalidValues
-		return out, nil
-	}
-	if duplicate {
-		out.Reason = importDuplicate
-		return out, nil
-	}
-	if row.OfferID == "" {
+func (s *Catalog) processCatalogImportRow(ctx context.Context, tx *sql.Tx, actor, store string, decision catalogImportRowDecision) (MerchantCatalogImportOutcome, error) {
+	row, input := decision.row, decision.input
+	out := MerchantCatalogImportOutcome{Row: row.Row, Status: "HELD", Reason: decision.heldReason}
+	if decision.heldReason != "" {
 		return out, nil
 	}
 	change := MerchantCatalogDraftEditChange{OperationID: input.OperationID, ExpectedVersion: row.ExpectedVersion, Name: input.Name, PriceYER: input.PriceYER, StockUnits: input.StockUnits}
 	var count int
 	var matchingID, matchingName string
-	err = tx.QueryRowContext(ctx, `SELECT count(*),coalesce(min(o.id),''),coalesce(min(o.name),'') FROM customer_offer_states o
+	err := tx.QueryRowContext(ctx, `SELECT count(*),coalesce(min(o.id),''),coalesce(min(o.name),'') FROM customer_offer_states o
 		WHERE o.store_id=$1 AND lower(normalize(btrim(o.name),NFC))=lower(normalize(btrim($2),NFC))`, store, row.Name).Scan(&count, &matchingID, &matchingName)
 	if err != nil {
 		return out, storeaccess.ErrStoreOwnerUnavailable
@@ -494,7 +513,9 @@ func (s *Catalog) processCatalogImportRow(ctx context.Context, tx *sql.Tx, actor
 	case errors.Is(err, ErrCatalogDraftVersionConflict):
 		out.Reason = importStaleVersionOrName
 	case errors.Is(err, ErrInvalidCatalogChange):
-		out.Reason = importInvalidValues
+		// The immutable source already passed the canonical value admission.
+		// An invalid matching owner value is not a source-row rejection.
+		return out, storeaccess.ErrStoreOwnerUnavailable
 	case errors.Is(err, storeaccess.ErrOperationConflict):
 		out.Status = "FAILED"
 		out.Reason = importOperationConflict
