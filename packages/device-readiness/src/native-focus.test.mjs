@@ -245,3 +245,32 @@ test("native permission receipt cannot publish after actual foreground loss", as
     assert.equal(owner.getSnapshot().kind, "checking");
   } finally { stop(); }
 });
+
+test("observed native loss prevents stale permission facts and commands after a fast return", async () => {
+  for (const platform of ["android", "ios"]) {
+    const { owner, calls, setPermission } = notificationHarness(platform, { granted: false, ios: { status: 1 } });
+    const listeners = new Map();
+    const native = { currentState: "active", addEventListener(name, handler) {
+      listeners.set(name, handler);
+      return { remove() { listeners.delete(name); } };
+    } };
+    const stop = bindNativeDeviceFocus(platform, native, owner);
+    try {
+      await settle();
+      const old = owner.getSnapshot();
+      assert.equal(old.permission, "denied");
+      native.currentState = "background";
+      assert.equal(owner.getSnapshot().kind, "checking");
+      native.currentState = "active";
+      assert.equal(owner.getSnapshot().kind, "checking");
+      await owner.command(old);
+      assert.equal(calls.opens, 0);
+      setPermission({ granted: true, ios: { status: 2 } });
+      listeners.get("change")("active");
+      await settle();
+      assert.equal(owner.getSnapshot().permission, "granted");
+      assert.notEqual(owner.getSnapshot(), old);
+      assert.equal(calls.reads, 2);
+    } finally { stop(); }
+  }
+});

@@ -306,3 +306,127 @@ test("events received during admission cannot be erased by the initial platform 
     dispose();
   } finally { delete globalThis.window; delete globalThis.document; }
 });
+
+test("observed native loss cannot revive a retired generation before reconciliation", () => {
+  for (const platform of ["android", "ios"]) {
+    const native = nativeState();
+    const log = record();
+    const stop = bindRouteForeground(platform, native, log.open);
+    try {
+      native.currentState = platform === "ios" ? "inactive" : "background";
+      assert.equal(log.active(), false);
+      native.currentState = "active";
+      assert.equal(log.active(), false, "old admission must not revive");
+      assert.deepEqual(log.events, ["sync"]);
+      native.emit("change", "active");
+      assert.equal(log.active(), true);
+      assert.deepEqual(log.events, ["sync", "hide", "sync"]);
+    } finally { stop(); }
+  }
+});
+
+test("observed Web visibility or focus loss cannot revive the previous generation", () => {
+  for (const loss of ["visibility", "focus"]) {
+    const win = new EventTarget(), doc = new EventTarget();
+    doc.visibilityState = "visible";
+    let focused = true;
+    doc.hasFocus = () => focused;
+    globalThis.window = win;
+    globalThis.document = doc;
+    const log = record();
+    const stop = bindRouteForeground("web", nativeState(), log.open);
+    try {
+      if (loss === "visibility") doc.visibilityState = "hidden";
+      else focused = false;
+      assert.equal(log.active(), false);
+      doc.visibilityState = "visible";
+      focused = true;
+      assert.equal(log.active(), false);
+      if (loss === "visibility") doc.dispatchEvent(new Event("visibilitychange"));
+      else win.dispatchEvent(new Event("focus"));
+      assert.deepEqual(log.events, ["sync", "hide", "sync"]);
+      assert.equal(log.active(), true);
+    } finally {
+      stop();
+      delete globalThis.window;
+      delete globalThis.document;
+    }
+  }
+});
+
+test("reentrant foreground event cannot reopen authority during retirement", () => {
+  const native = nativeState();
+  const events = [];
+  let reentered = false;
+  const stop = bindRouteForeground("android", native, active => ({
+    sync() { assert.equal(active(), true); events.push("sync"); },
+    hide() {
+      assert.equal(active(), false);
+      events.push("hide");
+      if (!reentered) {
+        reentered = true;
+        native.emit("change", "active");
+        assert.equal(active(), false, "cleanup has not finished");
+      }
+    },
+    stop() { assert.equal(active(), false); },
+  }));
+  try {
+    native.emit("change", "background");
+    assert.equal(events.at(-1), "sync");
+    assert.deepEqual(events, ["sync", "hide", "sync"]);
+  } finally { stop(); }
+});
+
+test("loss and recovery during sync require retirement before the successor sync", () => {
+  const native = nativeState();
+  const events = [];
+  const stop = bindRouteForeground("android", native, active => ({
+    sync() {
+      assert.equal(active(), true);
+      events.push("sync");
+      if (events.length === 1) {
+        native.emit("change", "background");
+        native.emit("change", "active");
+        assert.equal(active(), false);
+      }
+    },
+    hide() { assert.equal(active(), false); events.push("hide"); },
+    stop() { assert.equal(active(), false); },
+  }));
+  try { assert.deepEqual(events, ["sync", "hide", "sync"]); }
+  finally { stop(); }
+});
+
+test("a new observed denial during retirement cannot be erased by an active sample", () => {
+  const native = nativeState();
+  const events = [];
+  let check;
+  let interrupted = false;
+  const stop = bindRouteForeground("android", native, active => {
+    check = active;
+    return {
+      sync() { assert.equal(active(), true); events.push("sync"); },
+      hide() {
+        events.push("hide");
+        if (!interrupted) {
+          interrupted = true;
+          native.currentState = "background";
+          assert.equal(active(), false);
+          native.currentState = "active";
+        }
+      },
+      stop() {},
+    };
+  });
+  try {
+    native.currentState = "background";
+    assert.equal(check(), false);
+    native.emit("change", "active");
+    assert.equal(check(), false);
+    assert.deepEqual(events, ["sync", "hide"]);
+    native.emit("change", "active");
+    assert.equal(check(), true);
+    assert.deepEqual(events, ["sync", "hide", "sync"]);
+  } finally { stop(); }
+});
