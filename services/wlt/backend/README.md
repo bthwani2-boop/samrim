@@ -247,6 +247,10 @@ The isolated provider response must use the same exact uncached JSON profile
 as other owner evidence, including a single Cache-Control: no-store header.
 A missing, cacheable, duplicated or contradictory policy is unconfirmed
 evidence and cannot authorize a funding credit.
+The direct owner transport binds headers, body, strict JSON decoding and
+success/denial classification to the original HTTP observation budget or
+an earlier caller deadline. A late complete document is unconfirmed;
+receipt of headers or EOF does not renew authority or the transport budget.
 That integration proof is scoped to the tested funding path, not a live payment rail. The same Payment Mock now supplies test-only read-only transfer/payout, exceptional refund receipt outcomes and CSV statement artifacts as described in [infra](../../../infra/README.md#local-external-provider-simulation). These fixture shapes are not a real provider contract; the fixture probe does not establish WLT payout, refund or reconciliation behavior. Prove those operations through the actual owner commands, authority, durable ledger and independent reconciliation in accordance with [finance](../../../governance/finance.md) and [engineering](../../../governance/engineering.md#external-financial-rails-by-environment).
 Restoration compares all required owner relations,
 checks source preservation and re-proves financial and permission
