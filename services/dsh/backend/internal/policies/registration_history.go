@@ -37,7 +37,7 @@ func (s *PostgresPolicySource) ReadRegistrationPolicyHistory(
 		limit < 1 || limit > 50 || before < 0 {
 		return StoreRegistrationPolicyHistoryPage{}, storeaccess.ErrRegistrationInvalid
 	}
-	tx, err := s.beginRegistrationPolicy(ctx, false)
+	tx, err := s.beginPolicyTransaction(ctx, false)
 	if err != nil {
 		return StoreRegistrationPolicyHistoryPage{}, err
 	}

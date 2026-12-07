@@ -39,7 +39,7 @@ func (s *Server) listVerticals(ctx context.Context, w http.ResponseWriter, r *ht
 		cursorError(w, err)
 		return
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT v.id, COUNT(s.id) FROM `+stores.CustomerStoreRelationsSQL(s.Owner.Schema)+`
+	rows, err := tx.QueryContext(ctx, `SELECT v.id, COUNT(s.id) FROM `+stores.CustomerStoreRelationsSQL+`
 		WHERE s.city_id=$1 AND `+stores.CustomerStoreVisibleSQL+`
 		  AND s.relation='MARKETPLACE' AND v.id>$2
 		GROUP BY v.id ORDER BY v.id LIMIT $3`, city, after, limit+1)

@@ -10,7 +10,6 @@ import (
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerschema"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/storeaccess"
-	"github.com/lib/pq"
 )
 
 // PostgresPolicySource reads DSH's current city-scoped Store-availability
@@ -29,18 +28,41 @@ func NewPostgresPolicySource(db *sql.DB, schema string) (*PostgresPolicySource, 
 	return &PostgresPolicySource{db: db, schema: schema}, nil
 }
 
+// Policy reads and writes bind the DSH namespace once, on the
+// same transaction that owns the statement. A missing or contaminated owner
+// cannot be interpreted as a valid empty policy or history.
+func (s *PostgresPolicySource) beginPolicyTransaction(ctx context.Context, write bool) (*sql.Tx, error) {
+	if s == nil || s.db == nil {
+		return nil, storeaccess.ErrStoreOwnerUnavailable
+	}
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted, ReadOnly: !write})
+	if err != nil {
+		return nil, storeaccess.ErrStoreOwnerUnavailable
+	}
+	if err = ownerschema.BindTransaction(ctx, tx, s.schema); err != nil {
+		_ = tx.Rollback()
+		return nil, storeaccess.ErrStoreOwnerUnavailable
+	}
+	return tx, nil
+}
+
 func (source *PostgresPolicySource) CurrentLimits(ctx context.Context, storeID string) (Limits, error) {
 	if source == nil || source.db == nil || storeID == "" {
 		return Limits{}, storeaccess.ErrPolicyUnavailable
 	}
 
-	policy, err := scanCityPolicyRow(source.db.QueryRowContext(ctx, `SELECT p.city_id,p.version,p.max_pause_seconds,p.max_preparation_minutes,
-        p.changed_by_actor,p.change_reason,p.updated_at
-        FROM `+pq.QuoteIdentifier(source.schema)+`.stores s
-        JOIN `+pq.QuoteIdentifier(source.schema)+`.service_cities city ON city.id = s.city_id
-        JOIN `+pq.QuoteIdentifier(source.schema)+`.store_operational_limits p ON p.city_id = city.id
-        WHERE s.id=$1 AND city.active`, storeID))
+	tx, err := source.beginPolicyTransaction(ctx, false)
 	if err != nil {
+		return Limits{}, storeaccess.ErrPolicyUnavailable
+	}
+	defer tx.Rollback()
+	policy, err := scanCityPolicyRow(tx.QueryRowContext(ctx, `SELECT p.city_id,p.version,p.max_pause_seconds,p.max_preparation_minutes,
+        p.changed_by_actor,p.change_reason,p.updated_at
+        FROM stores s
+        JOIN service_cities city ON city.id = s.city_id
+        JOIN store_operational_limits p ON p.city_id = city.id
+        WHERE s.id=$1 AND city.active`, storeID))
+	if err != nil || tx.Commit() != nil {
 		return Limits{}, storeaccess.ErrPolicyUnavailable
 	}
 	return Limits{MaxPause: time.Duration(policy.MaxPauseSeconds) * time.Second,
@@ -72,16 +94,21 @@ func (source *PostgresPolicySource) ReadCityPolicy(ctx context.Context, cityID s
 	if !publicid.Valid(cityID) {
 		return CityPolicy{}, storeaccess.ErrInvalidChange
 	}
+	tx, err := source.beginPolicyTransaction(ctx, false)
+	if err != nil {
+		return CityPolicy{}, storeaccess.ErrPolicyUnavailable
+	}
+	defer tx.Rollback()
 	var current CityPolicy
 	var version, pause, preparation sql.NullInt64
 	var actor, reason sql.NullString
 	var updated sql.NullTime
-	err := source.db.QueryRowContext(ctx, `SELECT city.id, p.version, p.max_pause_seconds,
+	err = tx.QueryRowContext(ctx, `SELECT city.id, p.version, p.max_pause_seconds,
 		p.max_preparation_minutes, p.changed_by_actor, p.change_reason, p.updated_at
-		FROM `+pq.QuoteIdentifier(source.schema)+`.service_cities AS city
-		LEFT JOIN `+pq.QuoteIdentifier(source.schema)+`.store_operational_limits AS p ON p.city_id=city.id
+		FROM service_cities AS city
+		LEFT JOIN store_operational_limits AS p ON p.city_id=city.id
 		WHERE city.id=$1 AND city.active`, cityID).Scan(&current.CityID, &version, &pause, &preparation, &actor, &reason, &updated)
-	if err != nil || current.CityID != cityID {
+	if err != nil || current.CityID != cityID || tx.Commit() != nil {
 		return CityPolicy{}, storeaccess.ErrPolicyUnavailable
 	}
 	if !version.Valid {

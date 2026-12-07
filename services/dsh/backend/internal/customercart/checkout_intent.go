@@ -15,7 +15,6 @@ import (
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/customeraccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
-	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerschema"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 )
 
@@ -54,15 +53,7 @@ func intentDigest(input checkoutReviewInput) ([32]byte, error) {
 }
 
 func (h *Handler) beginCheckoutIntent(ctx context.Context, write bool) (*sql.Tx, error) {
-	tx, err := h.BeginAt(ctx, write, sql.LevelRepeatableRead)
-	if err != nil {
-		return nil, err
-	}
-	if err = ownerschema.BindTransaction(ctx, tx, h.Schema()); err != nil {
-		_ = tx.Rollback()
-		return nil, err
-	}
-	return tx, nil
+	return h.BeginAt(ctx, write, sql.LevelRepeatableRead)
 }
 
 const intentColumns = "checkout_id,operation_id,actor_id,store_id,cart_version,sales_channel,recipient_purpose,fulfillment_mode,request_hash"

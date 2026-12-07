@@ -62,6 +62,10 @@ func (source *PostgresPolicySource) beginFulfillmentPolicy(ctx context.Context, 
 		_ = tx.Rollback()
 		return nil, storeaccess.ErrPolicyUnavailable
 	}
+	if err := ownerschema.BindTransaction(ctx, tx, source.schema); err != nil {
+		_ = tx.Rollback()
+		return nil, storeaccess.ErrPolicyUnavailable
+	}
 	return tx, nil
 }
 
@@ -122,9 +126,9 @@ func scanFulfillmentPolicy(row *sql.Row, city, relation string) (CityFulfillment
 	return policy, nil
 }
 
-func currentFulfillmentPolicy(ctx context.Context, tx *sql.Tx, schema, city, relation string) (CityFulfillmentPolicy, error) {
+func currentFulfillmentPolicy(ctx context.Context, tx *sql.Tx, city, relation string) (CityFulfillmentPolicy, error) {
 	row := tx.QueryRowContext(ctx, `SELECT city_id,relation,version,allowed_modes,acting_actor_id,reason,recorded_at
-		FROM `+pq.QuoteIdentifier(schema)+`.city_fulfillment_policy_versions WHERE city_id=$1 AND relation=$2 ORDER BY version DESC LIMIT 1`, city, relation)
+		FROM city_fulfillment_policy_versions WHERE city_id=$1 AND relation=$2 ORDER BY version DESC LIMIT 1`, city, relation)
 	policy, err := scanFulfillmentPolicy(row, city, relation)
 	if errors.Is(err, sql.ErrNoRows) {
 		return CityFulfillmentPolicy{CityID: city, Relation: relation, AllowedModes: []string{}}, nil
@@ -140,8 +144,8 @@ type CityFulfillmentEvidence struct {
 
 // ReadCityFulfillmentEvidence projects the ceiling for the selected mode in
 // the caller's admitted DSH snapshot.
-func ReadCityFulfillmentEvidence(ctx context.Context, tx *sql.Tx, schema, city, relation, mode string) (CityFulfillmentEvidence, error) {
-	policy, err := currentFulfillmentPolicy(ctx, tx, schema, city, relation)
+func ReadCityFulfillmentEvidence(ctx context.Context, tx *sql.Tx, city, relation, mode string) (CityFulfillmentEvidence, error) {
+	policy, err := currentFulfillmentPolicy(ctx, tx, city, relation)
 	if err != nil {
 		return CityFulfillmentEvidence{}, err
 	}
@@ -165,10 +169,10 @@ func (source *PostgresPolicySource) ReadCityFulfillmentPolicy(ctx context.Contex
 	}
 	defer tx.Rollback()
 	var active bool
-	if err := tx.QueryRowContext(ctx, "SELECT active FROM "+pq.QuoteIdentifier(source.schema)+".service_cities WHERE id=$1", city).Scan(&active); err != nil || !active {
+	if err := tx.QueryRowContext(ctx, "SELECT active FROM service_cities WHERE id=$1", city).Scan(&active); err != nil || !active {
 		return CityFulfillmentPolicy{}, storeaccess.ErrPolicyUnavailable
 	}
-	policy, err := currentFulfillmentPolicy(ctx, tx, source.schema, city, relation)
+	policy, err := currentFulfillmentPolicy(ctx, tx, city, relation)
 	if err != nil || tx.Commit() != nil {
 		return CityFulfillmentPolicy{}, storeaccess.ErrPolicyUnavailable
 	}
@@ -189,11 +193,11 @@ func (source *PostgresPolicySource) ApplyCityFulfillmentPolicy(ctx context.Conte
 	defer tx.Rollback()
 
 	var active bool
-	if err := tx.QueryRowContext(ctx, "SELECT active FROM "+pq.QuoteIdentifier(source.schema)+".service_cities WHERE id=$1 FOR UPDATE", city).Scan(&active); err != nil || !active {
+	if err := tx.QueryRowContext(ctx, "SELECT active FROM service_cities WHERE id=$1 FOR UPDATE", city).Scan(&active); err != nil || !active {
 		return CityFulfillmentPolicy{}, false, storeaccess.ErrPolicyUnavailable
 	}
 	prior, err := scanFulfillmentPolicy(tx.QueryRowContext(ctx, `SELECT city_id,relation,version,allowed_modes,acting_actor_id,reason,recorded_at
-		FROM `+pq.QuoteIdentifier(source.schema)+`.city_fulfillment_policy_versions WHERE city_id=$1 AND relation=$2 AND operation_id=$3`,
+		FROM city_fulfillment_policy_versions WHERE city_id=$1 AND relation=$2 AND operation_id=$3`,
 		city, relation, operation), city, relation)
 	switch {
 	case err == nil:
@@ -208,14 +212,14 @@ func (source *PostgresPolicySource) ApplyCityFulfillmentPolicy(ctx context.Conte
 		return CityFulfillmentPolicy{}, false, storeaccess.ErrPolicyUnavailable
 	}
 
-	current, err := currentFulfillmentPolicy(ctx, tx, source.schema, city, relation)
+	current, err := currentFulfillmentPolicy(ctx, tx, city, relation)
 	if err != nil {
 		return CityFulfillmentPolicy{}, false, storeaccess.ErrPolicyUnavailable
 	}
 	if current.Version != expected {
 		return CityFulfillmentPolicy{}, false, storeaccess.ErrPolicyVersionConflict
 	}
-	policy, err := scanFulfillmentPolicy(tx.QueryRowContext(ctx, `INSERT INTO `+pq.QuoteIdentifier(source.schema)+`.city_fulfillment_policy_versions
+	policy, err := scanFulfillmentPolicy(tx.QueryRowContext(ctx, `INSERT INTO city_fulfillment_policy_versions
 		(city_id,relation,version,operation_id,allowed_modes,acting_actor_id,reason)
 		VALUES($1,$2,$3,$4,$5,$6,$7)
 		RETURNING city_id,relation,version,allowed_modes,acting_actor_id,reason,recorded_at`,

@@ -6,9 +6,9 @@ import (
 )
 
 func TestPublicStoreProjectionSharesVisibilityAcrossScheduleModes(t *testing.T) {
-	plain, scheduled := PublicStoresSQL("dsh_test_owner", false), PublicStoresSQL("dsh_test_owner", true)
+	plain, scheduled := PublicStoresWithoutScheduleSQL, PublicStoresWithScheduleSQL
 	const tail = `transaction_timestamp()
- FROM "dsh_test_owner".stores s`
+ FROM stores s`
 	_, plainTail, plainOK := strings.Cut(plain, tail)
 	_, scheduledTail, scheduledOK := strings.Cut(scheduled, tail)
 	if !plainOK || !scheduledOK || plainTail != scheduledTail {
@@ -25,22 +25,18 @@ func TestPublicStoreProjectionSharesVisibilityAcrossScheduleModes(t *testing.T) 
 	}
 }
 
-func TestCustomerStoreProjectionUsesQuotedOwnerRelations(t *testing.T) {
-	schema := `dsh"owner`
-	const quoted = `"dsh""owner"`
-	relations := CustomerStoreRelationsSQL(schema)
+func TestCustomerStoreProjectionUsesBoundOwnerRelations(t *testing.T) {
 	for _, name := range []string{"stores s", "service_cities c", "verticals v"} {
-		if !strings.Contains(relations, quoted+"."+name) {
-			t.Fatalf("owner relation not quoted: %s", name)
+		if !strings.Contains(CustomerStoreRelationsSQL, name) {
+			t.Fatalf("owner relation lost: %s", name)
 		}
 	}
-	for _, mode := range []bool{false, true} {
-		query := PublicStoresSQL(schema, mode)
-		if strings.Count(query, relations) != 1 || strings.Count(query, CustomerStoreVisibleSQL) != 1 {
-			t.Fatalf("projection duplicated or bypassed owner source: %t", mode)
+	for _, query := range []string{PublicStoresWithoutScheduleSQL, PublicStoresWithScheduleSQL} {
+		if strings.Count(query, CustomerStoreRelationsSQL) != 1 || strings.Count(query, CustomerStoreVisibleSQL) != 1 {
+			t.Fatal("projection duplicated or bypassed owner source")
 		}
-		if strings.Contains(query, `dsh"owner.`) {
-			t.Fatal("unquoted owner identifier")
+		if strings.Contains(query, "dsh_test_") || strings.Contains(query, "__SCHEMA__") {
+			t.Fatal("runtime namespace interpolated into constant owner statement")
 		}
 	}
 }

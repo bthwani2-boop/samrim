@@ -16,7 +16,6 @@ import (
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/browseraccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
-	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerschema"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/storeaccess"
 )
@@ -106,31 +105,13 @@ func matchesRegistrationPolicyChange(policy StoreRegistrationPolicy, actor strin
 		policy.ChangeReason == strings.TrimSpace(change.Reason)
 }
 
-// Registration policy reads and writes bind the DSH namespace once, on the
-// same transaction that owns the statement. A missing or contaminated owner
-// cannot be interpreted as a valid empty policy or history.
-func (s *PostgresPolicySource) beginRegistrationPolicy(ctx context.Context, write bool) (*sql.Tx, error) {
-	if s == nil || s.db == nil {
-		return nil, storeaccess.ErrStoreOwnerUnavailable
-	}
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted, ReadOnly: !write})
-	if err != nil {
-		return nil, storeaccess.ErrStoreOwnerUnavailable
-	}
-	if err = ownerschema.BindTransaction(ctx, tx, s.schema); err != nil {
-		_ = tx.Rollback()
-		return nil, storeaccess.ErrStoreOwnerUnavailable
-	}
-	return tx, nil
-}
-
 func (s *PostgresPolicySource) ReadRegistrationPolicy(
 	ctx context.Context, cityID, relation string,
 ) (StoreRegistrationPolicy, error) {
 	if !publicid.Valid(cityID) || !storeaccess.ValidRelation(relation) {
 		return StoreRegistrationPolicy{}, storeaccess.ErrRegistrationInvalid
 	}
-	tx, err := s.beginRegistrationPolicy(ctx, false)
+	tx, err := s.beginPolicyTransaction(ctx, false)
 	if err != nil {
 		return StoreRegistrationPolicy{}, err
 	}
@@ -169,7 +150,7 @@ func (s *PostgresPolicySource) ApplyRegistrationPolicy(
 	if !identityaccess.ValidActorID(actorID) || !validStoreRegistrationPolicyChange(change) {
 		return StoreRegistrationPolicyResult{}, storeaccess.ErrRegistrationInvalid
 	}
-	tx, err := s.beginRegistrationPolicy(ctx, true)
+	tx, err := s.beginPolicyTransaction(ctx, true)
 	if err != nil {
 		return StoreRegistrationPolicyResult{}, storeaccess.ErrStoreOwnerUnavailable
 	}

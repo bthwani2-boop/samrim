@@ -48,9 +48,9 @@ func (s *Server) estimateOffer(ctx context.Context, w http.ResponseWriter, r *ht
 	result := offerEstimate{StoreID: storeID, OfferID: offerID, Quantity: quantity}
 	var available bool
 	// The estimate shares the same Store, product and Offer eligibility as listing.
-	query := `SELECT o.variant_id, o.price_yer::text,
+	const query = `SELECT o.variant_id, o.price_yer::text,
 		(o.price_yer::numeric * $3::integer)::text, o.stock_units >= $3::integer` +
-		s.visibleOffersFromSQL() + " AND o.store_id=$1 AND o.id=$2"
+		visibleOffersFromSQL + " AND o.store_id=$1 AND o.id=$2"
 	if err := tx.QueryRowContext(ctx, query, storeID, offerID, quantity).
 		Scan(&result.VariantID, &result.UnitYER, &result.SubtotalYER, &available); err != nil {
 		publicOfferReadError(w, err)

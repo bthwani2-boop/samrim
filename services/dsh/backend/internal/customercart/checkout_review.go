@@ -188,7 +188,7 @@ func (h *Handler) readCheckoutReview(ctx context.Context, tx *sql.Tx, actor, sto
 		return checkoutReviewResult{}, code, nil
 	}
 	var city, relation string
-	err = tx.QueryRowContext(ctx, `SELECT s.city_id,s.relation FROM `+stores.CustomerStoreRelationsSQL(h.Schema())+`
+	err = tx.QueryRowContext(ctx, `SELECT s.city_id,s.relation FROM `+stores.CustomerStoreRelationsSQL+`
 		WHERE s.id=$1 AND `+stores.CustomerStoreVisibleSQL+`
 		AND (($2='DIRECT' AND s.relation IN ('DIRECT','MARKETPLACE'))
 		  OR ($2='MARKETPLACE' AND s.relation='MARKETPLACE'))`, store, input.SalesChannel).Scan(&city, &relation)
@@ -201,11 +201,11 @@ func (h *Handler) readCheckoutReview(ctx context.Context, tx *sql.Tx, actor, sto
 	result := checkoutReviewResult{ActorID: actor, StoreID: store, CartVersion: cart.Version, SalesChannel: input.SalesChannel,
 		RecipientPurpose: input.RecipientPurpose, FulfillmentMode: input.FulfillmentMode, Merchandise: amount,
 		CheckoutReady: false, Blockers: []string{"FULFILLMENT_MODE_NOT_ADMITTED", "PAYABLE_QUOTE_NOT_AVAILABLE", "PAYMENT_ALLOCATION_NOT_AVAILABLE"}}
-	result.StoreSchedule, err = stores.ReadCustomerSchedule(ctx, tx, h.Schema(), store)
+	result.StoreSchedule, err = stores.ReadCustomerSchedule(ctx, tx, store)
 	if err != nil {
 		return checkoutReviewResult{}, "", err
 	}
-	result.CityFulfillment, err = policies.ReadCityFulfillmentEvidence(ctx, tx, h.Schema(), city, relation, input.FulfillmentMode)
+	result.CityFulfillment, err = policies.ReadCityFulfillmentEvidence(ctx, tx, city, relation, input.FulfillmentMode)
 	if err != nil {
 		return checkoutReviewResult{}, "", err
 	}

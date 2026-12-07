@@ -29,7 +29,6 @@ func New(db *sql.DB, schema string, identity Identity) (*Scope, error) {
 	}
 	return &Scope{db: db, schema: schema, identity: identity}, nil
 }
-func (h *Scope) Schema() string { return h.schema }
 func (h *Scope) Actor(ctx context.Context, token string) (string, int) {
 	if token == "" {
 		return "", http.StatusUnauthorized
@@ -114,6 +113,10 @@ func (h *Scope) BeginAt(ctx context.Context, write bool, level sql.IsolationLeve
 	if err = ownerschema.VerifyCheckoutTransaction(ctx, tx); err != nil {
 		_ = tx.Rollback()
 		return nil, errors.New("Customer access requires an isolated DSH database and role")
+	}
+	if err = ownerschema.BindTransaction(ctx, tx, h.schema); err != nil {
+		_ = tx.Rollback()
+		return nil, err
 	}
 	return tx, nil
 }

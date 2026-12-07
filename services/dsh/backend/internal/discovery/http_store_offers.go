@@ -7,7 +7,6 @@ import (
 	"net/http"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
-	"github.com/lib/pq"
 )
 
 func (s *Server) visibleStore(ctx context.Context, query func(context.Context, string, ...any) (*sql.Rows, error), id string) (publicStore, error) {
@@ -50,7 +49,7 @@ func (s *Server) storeDetail(ctx context.Context, w http.ResponseWriter, id stri
 	if includeProfile {
 		// The description and publication decision share the same owner
 		// snapshot. Directory and older detail clients keep the base projection.
-		err = tx.QueryRowContext(ctx, "SELECT description FROM "+pq.QuoteIdentifier(s.Owner.Schema)+".stores WHERE id=$1", id).
+		err = tx.QueryRowContext(ctx, "SELECT description FROM stores WHERE id=$1", id).
 			Scan(&detail.Description)
 		if err != nil {
 			errorJSON(w, 503, "OWNER_UNAVAILABLE")
@@ -64,24 +63,18 @@ func (s *Server) storeDetail(ctx context.Context, w http.ResponseWriter, id stri
 	jsonwire.WriteJSON(w, 200, detail, jsonwire.ErrorResponse)
 }
 
-func (s *Server) visibleOffersFromSQL() string {
-	return ` FROM ` + pq.QuoteIdentifier(s.Owner.Schema) + `.customer_offer_states o WHERE o.eligible`
-}
+const visibleOffersFromSQL = ` FROM customer_offer_states o WHERE o.eligible`
 
-func (s *Server) publicOfferProjectionSQL() string {
-	return `SELECT o.id,o.store_id,o.name,o.variant_id,o.price_yer` + s.visibleOffersFromSQL() + " AND o.store_id=$1"
-}
+const publicOfferProjectionSQL = `SELECT o.id,o.store_id,o.name,o.variant_id,o.price_yer` + visibleOffersFromSQL + " AND o.store_id=$1"
 
 // The list projection also supplies the zero-row readiness probe.
-func (s *Server) publicOffersSQL() string {
-	return `SELECT o.id,o.store_id,o.name,o.variant_id,o.price_yer,o.store_name,o.city_id,o.vertical_id` + s.visibleOffersFromSQL() + `
+const publicOffersSQL = `SELECT o.id,o.store_id,o.name,o.variant_id,o.price_yer,o.store_name,o.city_id,o.vertical_id` + visibleOffersFromSQL + `
             AND (($1<>'' AND o.store_id=$1) OR ($1='' AND o.relation='MARKETPLACE'
                 AND o.city_id=$7 AND ($8='' OR o.vertical_id=$8)))
             AND o.id>$2
 			AND ($4='' OR strpos(translate(lower(normalize(o.name)), $5, $6),
 				NULLIF(translate(lower(normalize($4)), $5, $6), ''))>0)
 		ORDER BY o.id LIMIT $3`
-}
 
 func scanPublicOffer(scan func(...any) error, extra ...any) (publicOffer, error) {
 	var offer publicOffer
@@ -101,7 +94,7 @@ func (s *Server) offerDetail(ctx context.Context, w http.ResponseWriter, storeID
 		publicOfferReadError(w, err)
 		return
 	}
-	offer, err := scanPublicOffer(tx.QueryRowContext(ctx, s.publicOfferProjectionSQL()+" AND o.id=$2", storeID, offerID).Scan)
+	offer, err := scanPublicOffer(tx.QueryRowContext(ctx, publicOfferProjectionSQL+" AND o.id=$2", storeID, offerID).Scan)
 	if err != nil {
 		publicOfferReadError(w, err)
 		return
@@ -164,7 +157,7 @@ func (s *Server) listOffers(ctx context.Context, w http.ResponseWriter, r *http.
 // Search, cursor and paging are bound values. All rows are read and closed
 // before the snapshot commits; partial pages never leave the owner.
 func (s *Server) readOfferPage(ctx context.Context, tx *sql.Tx, id, after string, sel publicListSelection) ([]marketplaceOffer, error) {
-	rows, err := tx.QueryContext(ctx, s.publicOffersSQL(), id, after, sel.limit+1, sel.search, searchArabicVariants, searchArabicReplacements, sel.city, sel.vertical)
+	rows, err := tx.QueryContext(ctx, publicOffersSQL, id, after, sel.limit+1, sel.search, searchArabicVariants, searchArabicReplacements, sel.city, sel.vertical)
 	if err != nil {
 		return nil, err
 	}

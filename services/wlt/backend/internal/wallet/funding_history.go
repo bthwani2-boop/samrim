@@ -11,14 +11,6 @@ import (
 
 const historyPageSize = 10
 
-const historySelect = `SELECT funding_id, amount_yer::text, posted_at, reverses_funding_id FROM `
-const historyPageSQL = ` WHERE actor_id = $1 AND ($2::timestamptz IS NULL OR
-        (posted_at, funding_id COLLATE "C") < ($2::timestamptz, $3::text COLLATE "C"))
-    ORDER BY posted_at DESC, funding_id COLLATE "C" DESC LIMIT 11`
-
-const customerHistorySQL = historySelect + "wlt.customer_funding_history" + historyPageSQL
-const captainHistorySQL = historySelect + "wlt.captain_funding_history" + historyPageSQL
-
 type fundingTransaction struct {
 	FundingID         string    `json:"fundingId"`
 	AmountYER         string    `json:"amountYer"`
@@ -147,18 +139,22 @@ func readFundingHistory(ctx context.Context, db *sql.Tx, actor, role string, bou
 	if boundary != nil {
 		dateArg, idArg = boundary.postedAt, boundary.fundingID
 	}
-	// Select a complete constant statement at the verified role boundary.
-	// No role, identifier or value is interpolated into SQL at runtime.
-	var rows *sql.Rows
-	var err error
-	switch role {
-	case "customer":
-		rows, err = db.QueryContext(ctx, customerHistorySQL, actor, dateArg, idArg)
-	case "captain":
-		rows, err = db.QueryContext(ctx, captainHistorySQL, actor, dateArg, idArg)
-	default:
+	// The admitted role selects only its owner projection. Both branches bind
+	// the same actor and the database applies the same cursor and limit.
+	if role != "customer" && role != "captain" {
 		return page, errors.New("invalid funding history role")
 	}
+	rows, err := db.QueryContext(ctx, `SELECT funding_id, amount_yer::text, posted_at, reverses_funding_id
+FROM (
+    SELECT funding_id, amount_yer, posted_at, reverses_funding_id
+    FROM wlt.customer_funding_history WHERE $4::text='customer' AND actor_id=$1
+    UNION ALL
+    SELECT funding_id, amount_yer, posted_at, reverses_funding_id
+    FROM wlt.captain_funding_history WHERE $4::text='captain' AND actor_id=$1
+) AS history
+WHERE ($2::timestamptz IS NULL OR
+    (posted_at, funding_id COLLATE "C") < ($2::timestamptz, $3::text COLLATE "C"))
+ORDER BY posted_at DESC, funding_id COLLATE "C" DESC LIMIT 11`, actor, dateArg, idArg, role)
 	if err != nil {
 		return page, err
 	}

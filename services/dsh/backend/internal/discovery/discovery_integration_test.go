@@ -474,7 +474,7 @@ func testPublicRevisionDomain(t *testing.T) {
 	readPrice(sentinel)
 }
 
-func TestDiscoveryQueriesIgnoreTemporaryRelationsOnPooledConnection(t *testing.T) {
+func TestDiscoveryQueriesRejectTemporaryRelationsOnPooledConnection(t *testing.T) {
 	owner, server := seededDiscoveryFixture(t)
 	owner.DB.SetMaxOpenConns(1)
 	ctx := t.Context()
@@ -492,18 +492,29 @@ func TestDiscoveryQueriesIgnoreTemporaryRelationsOnPooledConnection(t *testing.T
 		}
 	}
 	missing := newDiscoveryTestServer(t, other)
-	for _, path := range []string{"/health", "/v1/public/cities", "/v1/public/verticals?city_id=sanaa", "/v1/public/stores?city_id=sanaa", "/v1/public/stores/market-sanaa", "/v1/public/stores/market-sanaa/offers", "/v1/public/stores/market-sanaa/offers/of-flour/estimate?quantity=1"} {
+	paths := []string{"/health", "/v1/public/cities", "/v1/public/verticals?city_id=sanaa", "/v1/public/stores?city_id=sanaa", "/v1/public/stores/market-sanaa", "/v1/public/stores/market-sanaa/offers", "/v1/public/stores/market-sanaa/offers/of-flour/estimate?quantity=1"}
+	for _, path := range paths {
 		body := readDiscoveryPage(t, missing, path, 503)
 		if len(body) != 1 || body["error"] != "OWNER_UNAVAILABLE" {
 			t.Fatalf("temporary relation substituted for absent owner: %v", body)
 		}
 	}
-	if body := readDiscoveryPage(t, server, "/v1/public/stores/market-sanaa", 200); body["id"] != "market-sanaa" {
-		t.Fatalf("valid owner not restored: %v", body)
+	for _, path := range paths {
+		body := readDiscoveryPage(t, server, path, 503)
+		if len(body) != 1 || body["error"] != "OWNER_UNAVAILABLE" {
+			t.Fatalf("contaminated connection admitted: %v", body)
+		}
 	}
 	var after string
 	if err := owner.DB.QueryRowContext(ctx, "SHOW search_path").Scan(&after); err != nil || after != before {
 		t.Fatalf("pooled session search_path changed: %q -> %q: %v", before, after, err)
+	}
+	// Only the test closes its disposable contaminated idle connection.
+	// Production never deletes session state or silently retries.
+	owner.DB.SetMaxIdleConns(0)
+	owner.DB.SetMaxIdleConns(1)
+	if body := readDiscoveryPage(t, server, "/v1/public/stores/market-sanaa", 200); body["id"] != "market-sanaa" {
+		t.Fatalf("valid owner not restored on a clean connection: %v", body)
 	}
 }
 

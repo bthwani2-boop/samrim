@@ -15,7 +15,6 @@ import (
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/customeraccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
-	"github.com/lib/pq"
 )
 
 const maxCompositionChildren = 20
@@ -69,16 +68,10 @@ func compositionMatches(result checkoutComposition, children []compositionChild)
 	return true
 }
 
-func (h *Handler) compositionTables() (string, string) {
-	schema := pq.QuoteIdentifier(h.Schema())
-	return schema + ".checkout_compositions", schema + ".checkout_composition_children"
-}
-
 func (h *Handler) readComposition(ctx context.Context, tx *sql.Tx, actor, operation string) (checkoutComposition, error) {
-	parents, children := h.compositionTables()
 	result := checkoutComposition{ActorID: actor, OperationID: operation, Status: "COMPOSITION_RECORDED"}
 	var count int
-	err := tx.QueryRowContext(ctx, "SELECT parent_checkout_id,child_count FROM "+parents+" WHERE actor_id=$1 AND operation_id=$2", actor, operation).Scan(&result.ParentCheckoutID, &count)
+	err := tx.QueryRowContext(ctx, "SELECT parent_checkout_id,child_count FROM checkout_compositions WHERE actor_id=$1 AND operation_id=$2", actor, operation).Scan(&result.ParentCheckoutID, &count)
 	if err != nil {
 		return checkoutComposition{}, err
 	}
@@ -86,7 +79,7 @@ func (h *Handler) readComposition(ctx context.Context, tx *sql.Tx, actor, operat
 	if !parentCheckoutIDRule.MatchString(result.ParentCheckoutID) || count < 2 || count > maxCompositionChildren {
 		return checkoutComposition{}, invalid
 	}
-	rows, err := tx.QueryContext(ctx, "SELECT store_id,child_operation_id FROM "+children+" WHERE parent_checkout_id=$1 AND actor_id=$2 ORDER BY store_id COLLATE \"C\" LIMIT $3", result.ParentCheckoutID, actor, maxCompositionChildren+1)
+	rows, err := tx.QueryContext(ctx, "SELECT store_id,child_operation_id FROM checkout_composition_children WHERE parent_checkout_id=$1 AND actor_id=$2 ORDER BY store_id COLLATE \"C\" LIMIT $3", result.ParentCheckoutID, actor, maxCompositionChildren+1)
 	if err != nil {
 		return checkoutComposition{}, err
 	}
@@ -190,7 +183,6 @@ func (h *Handler) createCheckoutComposition(w http.ResponseWriter, r *http.Reque
 			return
 		}
 	case errors.Is(err, sql.ErrNoRows):
-		parents, children := h.compositionTables()
 		// Read all original children and membership before attempting any write.
 		// Unique constraints independently enforce exclusivity under concurrent writers.
 		for _, ref := range input.Children {
@@ -204,7 +196,7 @@ func (h *Handler) createCheckoutComposition(w http.ResponseWriter, r *http.Reque
 				return
 			}
 			var used bool
-			if err = tx.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM "+children+" WHERE actor_id=$1 AND child_operation_id=$2)", actor, ref.OperationID).Scan(&used); err != nil {
+			if err = tx.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM checkout_composition_children WHERE actor_id=$1 AND child_operation_id=$2)", actor, ref.OperationID).Scan(&used); err != nil {
 				jsonwire.WriteJSON(w, 503, map[string]string{"error": "OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 				return
 			}
@@ -220,12 +212,12 @@ func (h *Handler) createCheckoutComposition(w http.ResponseWriter, r *http.Reque
 		}
 		parent := "multi-checkout-" + hex.EncodeToString(random[:])
 		count := len(input.Children)
-		if _, err = tx.ExecContext(ctx, "INSERT INTO "+parents+"(parent_checkout_id,actor_id,operation_id,child_count) VALUES($1,$2,$3,$4)", parent, actor, operation, count); err != nil {
+		if _, err = tx.ExecContext(ctx, "INSERT INTO checkout_compositions(parent_checkout_id,actor_id,operation_id,child_count) VALUES($1,$2,$3,$4)", parent, actor, operation, count); err != nil {
 			jsonwire.WriteJSON(w, 503, map[string]string{"error": "OPERATION_RESULT_UNKNOWN"}, jsonwire.PlainErrorResponse)
 			return
 		}
 		for i, ref := range input.Children {
-			if _, err = tx.ExecContext(ctx, "INSERT INTO "+children+"(parent_checkout_id,actor_id,child_count,position,store_id,child_operation_id) VALUES($1,$2,$3,$4,$5,$6)", parent, actor, count, i+1, ref.StoreID, ref.OperationID); err != nil {
+			if _, err = tx.ExecContext(ctx, "INSERT INTO checkout_composition_children(parent_checkout_id,actor_id,child_count,position,store_id,child_operation_id) VALUES($1,$2,$3,$4,$5,$6)", parent, actor, count, i+1, ref.StoreID, ref.OperationID); err != nil {
 				jsonwire.WriteJSON(w, 503, map[string]string{"error": "OPERATION_RESULT_UNKNOWN"}, jsonwire.PlainErrorResponse)
 				return
 			}

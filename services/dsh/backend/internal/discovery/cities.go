@@ -5,8 +5,6 @@ import (
 	"database/sql"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
 	"net/http"
-
-	"github.com/lib/pq"
 )
 
 func (s *Server) listCities(ctx context.Context, w http.ResponseWriter, r *http.Request) {
@@ -50,7 +48,7 @@ func (s *Server) listCities(ctx context.Context, w http.ResponseWriter, r *http.
 }
 
 func (s *Server) readActiveCities(ctx context.Context, tx *sql.Tx, after string, limit int) ([]string, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT id FROM `+pq.QuoteIdentifier(s.Owner.Schema)+`.service_cities WHERE active AND id>$1 ORDER BY id LIMIT $2`, after, limit)
+	rows, err := tx.QueryContext(ctx, `SELECT id FROM service_cities WHERE active AND id>$1 ORDER BY id LIMIT $2`, after, limit)
 	if err != nil {
 		return nil, err
 	}

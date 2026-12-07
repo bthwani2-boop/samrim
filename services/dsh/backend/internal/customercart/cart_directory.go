@@ -9,7 +9,6 @@ import (
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/stores"
-	"github.com/lib/pq"
 )
 
 const cartDirectoryLimit = 20
@@ -51,9 +50,9 @@ func (h *Handler) listCarts(w http.ResponseWriter, r *http.Request) {
 	rows, err := tx.QueryContext(ctx, `SELECT cart.store_id,
    CASE WHEN `+stores.CustomerStoreVisibleSQL+` THEN trim(s.name) ELSE '' END,
    cart.version, lines.count
- FROM `+stores.CustomerStoreRelationsSQL(h.Schema())+`
- JOIN `+pq.QuoteIdentifier(h.Schema())+`.customer_carts cart ON cart.store_id=s.id
- JOIN LATERAL (SELECT count(*) AS count FROM `+pq.QuoteIdentifier(h.Schema())+`.customer_cart_lines l
+ FROM `+stores.CustomerStoreRelationsSQL+`
+ JOIN customer_carts cart ON cart.store_id=s.id
+ JOIN LATERAL (SELECT count(*) AS count FROM customer_cart_lines l
    WHERE l.actor_id=cart.actor_id AND l.store_id=cart.store_id) lines ON lines.count>0
  WHERE cart.actor_id=$1 AND cart.store_id COLLATE "C">$2
  ORDER BY cart.store_id COLLATE "C" LIMIT $3`, actor, after, cartDirectoryLimit+1)

@@ -7,7 +7,6 @@ import (
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerschema"
-	"github.com/lib/pq"
 )
 
 // Store, publication, city and Offer remain DSH facts. No client-side fallback or duplicate writer.
@@ -27,7 +26,7 @@ func New(db *sql.DB, schema string) (*Owner, error) {
 // The same closed domain is enforced at the fresh SQL owner.
 func (o *Owner) revision(ctx context.Context, tx *sql.Tx) (int64, error) {
 	var revision int64
-	if err := tx.QueryRowContext(ctx, "SELECT revision FROM "+pq.QuoteIdentifier(o.Schema)+".public_revision WHERE singleton").Scan(&revision); err != nil {
+	if err := tx.QueryRowContext(ctx, "SELECT revision FROM public_revision WHERE singleton").Scan(&revision); err != nil {
 		return 0, err
 	}
 	if !jsonwire.ValidCounter(revision) {

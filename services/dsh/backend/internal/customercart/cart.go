@@ -70,18 +70,15 @@ func Routes(scope *customeraccess.Scope) []customeraccess.Route {
 	}
 }
 
-func (h *Handler) cartLinesSQL() string {
-	schema := pq.QuoteIdentifier(h.Schema())
-	return `SELECT l.offer_id,o.variant_id,o.name,l.quantity,o.price_yer::text,
+const cartLinesSQL = `SELECT l.offer_id,o.variant_id,o.name,l.quantity,o.price_yer::text,
     (o.eligible AND o.stock_units >= l.quantity)
-    FROM ` + schema + `.customer_cart_lines l
-    JOIN ` + schema + `.customer_offer_states o ON o.id=l.offer_id AND o.store_id=l.store_id
+    FROM customer_cart_lines l
+    JOIN customer_offer_states o ON o.id=l.offer_id AND o.store_id=l.store_id
     WHERE l.actor_id=$1 AND l.store_id=$2 ORDER BY l.offer_id`
-}
 
 func (h *Handler) snapshot(ctx context.Context, tx *sql.Tx, actor, store string) (Snapshot, error) {
 	result := Snapshot{ActorID: actor, StoreID: store, Lines: []Line{}}
-	err := tx.QueryRowContext(ctx, `SELECT version FROM `+pq.QuoteIdentifier(h.Schema())+`.customer_carts WHERE actor_id=$1 AND store_id=$2`, actor, store).Scan(&result.Version)
+	err := tx.QueryRowContext(ctx, `SELECT version FROM customer_carts WHERE actor_id=$1 AND store_id=$2`, actor, store).Scan(&result.Version)
 	if errors.Is(err, sql.ErrNoRows) {
 		return result, nil
 	}
@@ -93,7 +90,7 @@ func (h *Handler) snapshot(ctx context.Context, tx *sql.Tx, actor, store string)
 	if !jsonwire.ValidCounter(result.Version) {
 		return Snapshot{}, errors.New("invalid stored Customer Cart revision")
 	}
-	rows, err := tx.QueryContext(ctx, h.cartLinesSQL(), actor, store)
+	rows, err := tx.QueryContext(ctx, cartLinesSQL, actor, store)
 	if err != nil {
 		return result, err
 	}
@@ -200,15 +197,14 @@ func (h *Handler) change(ctx context.Context, actor, store, token string, change
 	// Admit a draft only against a real Store. Keep the Store key stable
 	// through commit and serialize mutations using the existing cart key.
 	// A Store that does not exist cannot create a draft or command.
-	schema := pq.QuoteIdentifier(h.Schema())
-	_, err = tx.ExecContext(ctx, `INSERT INTO `+schema+`.customer_carts(actor_id,store_id,version)
-        SELECT $1,s.id,0 FROM `+schema+`.stores s WHERE s.id=$2 FOR KEY SHARE OF s
+	_, err = tx.ExecContext(ctx, `INSERT INTO customer_carts(actor_id,store_id,version)
+        SELECT $1,s.id,0 FROM stores s WHERE s.id=$2 FOR KEY SHARE OF s
         ON CONFLICT (actor_id,store_id) DO NOTHING`, actor, store)
 	if err != nil {
 		return ChangeResult{}, http.StatusServiceUnavailable
 	}
 	var current int64
-	err = tx.QueryRowContext(ctx, `SELECT version FROM `+schema+`.customer_carts
+	err = tx.QueryRowContext(ctx, `SELECT version FROM customer_carts
         WHERE actor_id=$1 AND store_id=$2 FOR UPDATE`, actor, store).Scan(&current)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ChangeResult{}, http.StatusNotFound
@@ -223,7 +219,7 @@ func (h *Handler) change(ctx context.Context, actor, store, token string, change
 	}
 	var previousDigest []byte
 	var previousVersion int64
-	err = tx.QueryRowContext(ctx, `SELECT payload_hash,version FROM `+pq.QuoteIdentifier(h.Schema())+`.customer_cart_commands
+	err = tx.QueryRowContext(ctx, `SELECT payload_hash,version FROM customer_cart_commands
         WHERE actor_id=$1 AND store_id=$2 AND operation_id=$3`, actor, store, change.OperationID).
 		Scan(&previousDigest, &previousVersion)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -253,20 +249,20 @@ func (h *Handler) change(ctx context.Context, actor, store, token string, change
 	if !allowed {
 		return ChangeResult{}, http.StatusNotFound
 	}
-	if _, err = tx.ExecContext(ctx, `DELETE FROM `+pq.QuoteIdentifier(h.Schema())+`.customer_cart_lines WHERE actor_id=$1 AND store_id=$2`, actor, store); err != nil {
+	if _, err = tx.ExecContext(ctx, `DELETE FROM customer_cart_lines WHERE actor_id=$1 AND store_id=$2`, actor, store); err != nil {
 		return ChangeResult{}, 503
 	}
 	for _, line := range change.Lines {
-		if _, err = tx.ExecContext(ctx, `INSERT INTO `+pq.QuoteIdentifier(h.Schema())+`.customer_cart_lines(actor_id,store_id,offer_id,quantity)
+		if _, err = tx.ExecContext(ctx, `INSERT INTO customer_cart_lines(actor_id,store_id,offer_id,quantity)
             VALUES ($1,$2,$3,$4)`, actor, store, line.OfferID, line.Quantity); err != nil {
 			return ChangeResult{}, 503
 		}
 	}
-	if _, err = tx.ExecContext(ctx, `UPDATE `+pq.QuoteIdentifier(h.Schema())+`.customer_carts SET version=$3,updated_at=transaction_timestamp()
+	if _, err = tx.ExecContext(ctx, `UPDATE customer_carts SET version=$3,updated_at=transaction_timestamp()
         WHERE actor_id=$1 AND store_id=$2`, actor, store, nextVersion); err != nil {
 		return ChangeResult{}, 503
 	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO `+pq.QuoteIdentifier(h.Schema())+`.customer_cart_commands(actor_id,store_id,operation_id,payload_hash,version)
+	if _, err = tx.ExecContext(ctx, `INSERT INTO customer_cart_commands(actor_id,store_id,operation_id,payload_hash,version)
         VALUES ($1,$2,$3,$4,$5)`, actor, store, change.OperationID, digest, nextVersion); err != nil {
 		return ChangeResult{}, 503
 	}
@@ -279,8 +275,7 @@ func (h *Handler) change(ctx context.Context, actor, store, token string, change
 
 // admitCartLines checks only a new mutation under the locked actor/Store
 // cart. Retaining or reducing existing quantities does not reserve inventory.
-// Only the constructor-admitted schema is interpolated, using native quoting;
-// the actor, Store, IDs and quantities are all bound parameters.
+// The owner transaction is bound once; every selector is a bound parameter.
 func (h *Handler) admitCartLines(ctx context.Context, tx *sql.Tx, actor, store string, change Change) (bool, error) {
 	if len(change.Lines) == 0 {
 		return true, nil
@@ -292,18 +287,17 @@ func (h *Handler) admitCartLines(ctx context.Context, tx *sql.Tx, actor, store s
 		quantities = append(quantities, line.Quantity)
 	}
 	var allowed bool
-	schema := pq.QuoteIdentifier(h.Schema())
 	err := tx.QueryRowContext(ctx, `
 SELECT EXISTS (
-    SELECT 1 FROM `+stores.CustomerStoreRelationsSQL(h.Schema())+`
+    SELECT 1 FROM `+stores.CustomerStoreRelationsSQL+`
     WHERE s.id=$2 AND `+stores.CustomerStoreVisibleSQL+`
 ) AND NOT EXISTS (
     SELECT 1 FROM unnest($3::text[], $4::bigint[]) AS desired(offer_id, quantity)
-    LEFT JOIN `+schema+`.customer_cart_lines previous
+    LEFT JOIN customer_cart_lines previous
       ON previous.actor_id=$1 AND previous.store_id=$2 AND previous.offer_id=desired.offer_id
     WHERE desired.quantity > COALESCE(previous.quantity, 0)
       AND NOT EXISTS (
-        SELECT 1 FROM `+schema+`.customer_offer_states o
+        SELECT 1 FROM customer_offer_states o
         WHERE o.id=desired.offer_id AND o.store_id=$2 AND o.eligible AND o.stock_units>=desired.quantity
       )
 )`, actor, store, pq.Array(offerIDs), pq.Array(quantities)).Scan(&allowed)

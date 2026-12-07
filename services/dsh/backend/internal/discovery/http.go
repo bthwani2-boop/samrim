@@ -44,7 +44,10 @@ type publicStoreSelection struct {
 func (s *Server) queryPublicStores(ctx context.Context, query func(context.Context, string, ...any) (*sql.Rows, error), selection publicStoreSelection) (*sql.Rows, error) {
 	args := []any{selection.id, selection.city, selection.after, selection.search, selection.vertical, selection.limit,
 		searchArabicVariants, searchArabicReplacements}
-	return query(ctx, stores.PublicStoresSQL(s.Owner.Schema, s.StoreAvailabilityEnabled), args...)
+	if s.StoreAvailabilityEnabled {
+		return query(ctx, stores.PublicStoresWithScheduleSQL, args...)
+	}
+	return query(ctx, stores.PublicStoresWithoutScheduleSQL, args...)
 }
 
 func scanPublicStore(scan func(...any) error) (publicStore, error) {
@@ -293,7 +296,7 @@ func (s *Server) VerifyPublicReadiness(ctx context.Context, requireDedicatedRunt
 	if err := stores.Err(); err != nil {
 		return err
 	}
-	offers, err := tx.QueryContext(ctx, s.publicOffersSQL(), "", "", 0, "", searchArabicVariants, searchArabicReplacements, "", "")
+	offers, err := tx.QueryContext(ctx, publicOffersSQL, "", "", 0, "", searchArabicVariants, searchArabicReplacements, "", "")
 	if err != nil {
 		return err
 	}
@@ -334,5 +337,13 @@ func (o *Owner) viewTx(ctx context.Context) (*sql.Tx, error) {
 	if o == nil || o.DB == nil {
 		return nil, errors.New("DSH owner unavailable")
 	}
-	return o.DB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
+	tx, err := o.DB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
+	if err != nil {
+		return nil, err
+	}
+	if err = ownerschema.BindTransaction(ctx, tx, o.Schema); err != nil {
+		_ = tx.Rollback()
+		return nil, errors.New("DSH owner namespace unavailable")
+	}
+	return tx, nil
 }
