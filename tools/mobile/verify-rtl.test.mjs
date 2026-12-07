@@ -214,7 +214,7 @@ test("every authored SPA shell rejects competing root, direction and executable 
       assert.ok(verifyRtl(root).issues.some(issue=>issue.includes(file)),value);
     }
     put(file,template.replace('</head>','<link rel="manifest" href="/manifest.json"><link rel="icon" href="/favicon.ico"></head>')
-      .replace('<body>', '<body><noscript>JavaScript required</noscript>'));
+      .replace('<body>', '<body><noscript> يجب تفعيل JavaScript لتشغيل التطبيق. </noscript>'));
     assert.deepEqual(verifyRtl(root).issues,[]);
   }
 });

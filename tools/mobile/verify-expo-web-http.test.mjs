@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { createServer as createTcpServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -11,7 +11,8 @@ import { fileURLToPath } from "node:url";
 import React from "react";
 import { renderToPipeableStream } from "react-dom/server";
 import { assertHtmlDocument, assertIsolatedSsrEnvironment, assertNoSsrEnvironmentFiles, elements, htmlElement, isExecutableScriptEntry, isolatedSsrEnvironment, javascriptMimes, mimeEssence, parseDocument, requestSsr } from "../dev/ssr-document.mjs";
-import { assertAssetResponse, assertSpaDocument, documentAssets, spaApplication, verifySpaExport, withLoopback } from "./verify-expo-web-http.mjs";
+import { assertAssetResponse, spaApplication, verifySpaExport, withLoopback } from "./verify-expo-web-http.mjs";
+import { assertExpoSpaDocument, documentAssets, expoCliRequire } from "./expo-spa-document.mjs";
 
 const page = { route: "merchant/", title: "بثواني — التاجر", body: "تسجيل الدخول أو الانضمام" };
 const document = (body, title = page.title, attrs = 'lang="ar" dir="rtl"') =>
@@ -194,9 +195,9 @@ test("SPA shell admits only the native empty mount, static fallback and external
   const root = '<div id="root"></div>';
   const entry = '<script src="' + script + '" defer></script>';
   const fallback = '<noscript> يجب تفعيل JavaScript لتشغيل التطبيق. </noscript>';
-  const shell = content => document(content + entry);
-  assert.doesNotThrow(() => assertSpaDocument(shell(root)));
-  assert.doesNotThrow(() => assertSpaDocument(shell(fallback + root)));
+  const shell = content => "<!doctype html>" + document(content + entry);
+  assert.doesNotThrow(() => assertExpoSpaDocument(shell(root), { name: "merchant", stage: "export" }));
+  assert.doesNotThrow(() => assertExpoSpaDocument(shell(fallback + root), { name: "merchant", stage: "export" }));
   for (const markup of [
     root + '<input type="hidden" value="synthetic-private">',
     root + '<div hidden>synthetic-private</div>',
@@ -208,24 +209,67 @@ test("SPA shell admits only the native empty mount, static fallback and external
     '<div id="root" data-private="synthetic-private"></div>',
     root + '<script>globalThis.syntheticPrivate = "fixture"</script>',
     root + '<script type="application/json">{"syntheticPrivate":true}</script>',
-  ]) assert.throws(() => assertSpaDocument(shell(markup)), /SPA/, markup);
+  ]) assert.throws(() => assertExpoSpaDocument(shell(markup), { name: "merchant", stage: "export" }), /SPA/, markup);
+});
+
+test("the same Expo document owner admits native generated output and rejects competing shell authority in both stages", () => {
+  for (const name of ["customer", "merchant", "captain"]) {
+    const app = fileURLToPath(new URL("../../apps/" + name + "/", import.meta.url));
+    const source = readFileSync(join(app, "public", "index.html"), "utf8");
+    const cli = expoCliRequire(app);
+    const { injectAssetsIntoHtml } = cli("@expo/router-server/build/utils/html");
+    const css = "/_expo/static/css/web/fixture.css";
+    const emit = template => injectAssetsIntoHtml(template, {
+      assets: { js: [script], css: [{ type: "css", href: css }], favicon: "/favicon.ico" },
+      hydrate: false,
+    });
+    assert.doesNotThrow(() => assertExpoSpaDocument(source, { name, stage: "source" }));
+    const output = emit(source);
+    assert.doesNotThrow(() => assertExpoSpaDocument(output, { name, stage: "export" }));
+    assert.deepEqual(documentAssets(output, origin).map(asset => asset.url).sort(), [css, script].sort());
+    assert.throws(() => assertExpoSpaDocument(output, { name, stage: "source" }), /SPA/);
+    assert.throws(() => assertExpoSpaDocument(source, { name, stage: "export" }), /SPA/);
+    const corrupt = [
+      source.replace('dir="rtl"', 'dir="rtl" style="direction:ltr"'),
+      source.replace('dir="rtl"', 'dir="rtl" dir="ltr"'),
+      source.replace('id="root"', 'id="root" dir="ltr"'),
+      source.replace('id="root"', 'id="root" lang="en"'),
+      source.replace('id="root"', 'id="root" style="direction:ltr"'),
+      source.replace('<body>', '<body onload="document.dir=\'ltr\'">'),
+      source.replace('</head>', '<script>document.dir="ltr"</script></head>'),
+      source.replace('</head>', '<script type="application/json">{"synthetic":"fixture"}</script></head>'),
+      source.replace('</head>', '<style>html{direction:ltr}</style></head>'),
+      source.replace('</style>', '#root{direction:ltr}</style>'),
+      source.replace('</head>', '<link rel="stylesheet" href="/unowned.css"></head>'),
+      source.replace('</head>', '<meta http-equiv="refresh" content="0;url=/other"></head>'),
+      source.replace('<div id="root"></div>', '<div id="root"></div><div id="root"></div>'),
+      source.replace('يجب تفعيل JavaScript لتشغيل التطبيق.', 'synthetic-private'),
+      source.replace('<noscript>', '<noscript><div id="root"></div>'),
+      source.replace('<!doctype html>', ''),
+    ];
+    for (const bad of corrupt) {
+      assert.notEqual(bad, source);
+      assert.throws(() => assertExpoSpaDocument(bad, { name, stage: "source" }), /SPA/, name);
+      assert.throws(() => assertExpoSpaDocument(emit(bad), { name, stage: "export" }), /SPA/, name);
+    }
+  }
 });
 
 test("native SPA export serves only the empty public shell and exact assets; no application mutation routes", async t => {
   const base = mkdtempSync(join(tmpdir(), "bthwani-spa-export-"));
   t.after(() => rmSync(base, { recursive: true, force: true }));
-  const index = document('<div id="root"></div><script src="' + script + '" defer></script>');
+  const index = '<!doctype html>' + document('<div id="root"></div><script src="' + script + '" defer></script>');
   const asset = join(base, ...script.slice(1).split("/"));
   mkdirSync(join(base, "_expo", "static", "js", "web"), { recursive: true });
   writeFileSync(join(base, "index.html"), index);
   writeFileSync(asset, "console.log('native export fixture');");
-  assert.doesNotThrow(() => assertSpaDocument(index));
+  assert.doesNotThrow(() => assertExpoSpaDocument(index, { name: "merchant", stage: "export" }));
   for (const bad of [
     index.replace('dir="rtl"', 'dir="ltr"'),
     index.replace('<div id="root"></div>', '<div id="root">private</div>'),
     index.replace('<div id="root"></div>', '<div id="root"></div><main>private</main>'),
     index.replace('<div id="root"></div>', '<div id="root"></div><div id="root"></div>'),
-  ]) assert.throws(() => assertSpaDocument(bad), /SPA/);
+  ]) assert.throws(() => assertExpoSpaDocument(bad, { name: "merchant", stage: "export" }), /SPA/);
   await withLoopback(spaApplication(base, "merchant"), async address => {
     for (const route of ["/", "/orders", "/activate", "/retired"]) {
       const r = await requestSsr(address + route);
@@ -267,7 +311,7 @@ test("native SPA export serves only the empty public shell and exact assets; no 
   writeFileSync(join(base, "index.html"), customerIndex);
   const customer = await verifySpaExport("customer", base);
   assert.deepEqual(customer, { routes: 249, assets: 1 });
-  for (const bad of [customerIndex.replace("noindex, nofollow", "index, follow"), customerIndex.replace("</head>", '<meta name="robots" content="index" /></head>')]) assert.throws(() => assertSpaDocument(bad, "customer"), /pre-release indexing refusal/);
+  for (const bad of [customerIndex.replace("noindex, nofollow", "index, follow"), customerIndex.replace("</head>", '<meta name="robots" content="index" /></head>')]) assert.throws(() => assertExpoSpaDocument(bad, { name: "customer", stage: "export" }), /pre-release indexing refusal/);
   writeFileSync(join(base, "index.html"), index);
   mkdirSync(join(base, "server"));
   assert.throws(() => spaApplication(base, "merchant"), /no server artifacts/);
