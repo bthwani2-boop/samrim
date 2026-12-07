@@ -68,35 +68,43 @@ func setProviderDelay(t *testing.T, ctx context.Context, delay int) {
 	providerFixtureRequest(t, ctx, http.MethodPost, "/__admin/settings", map[string]int{"fixedDelay": delay}, http.StatusOK)
 }
 
-// Model changes to the existing provider evidence with native WireMock state,
-// not a second provider implementation. Inquiry never advances that state.
-func configureProviderTransition(t *testing.T, ctx context.Context, reference, terminal string) func() {
+// Model the admitted provider evidence with native WireMock scenarios. A
+// separate synthetic reference derives its exact payload from a canonical
+// fixture, never changes that fixture, and must not already exist. Inquiry
+// never advances a payment; only this isolated test controls the transition.
+func configureProviderTransition(t *testing.T, ctx context.Context, source, reference, terminal string) func() {
 	t.Helper()
-	path := "/sandbox/v1/funding/" + reference
+	const fundingPath = "/sandbox/v1/funding/"
+	path := fundingPath + reference
 	scenario := "owner-funding-" + reference
 	var evidence map[string]string
-	if err := json.Unmarshal(providerFixtureRequest(t, ctx, http.MethodGet, path, nil, http.StatusOK), &evidence); err != nil ||
-		evidence["reference"] != reference || evidence["status"] != terminal {
-		t.Fatalf("invalid original provider fixture: %s %v", reference, err)
+	if err := json.Unmarshal(providerFixtureRequest(t, ctx, http.MethodGet, fundingPath+source, nil, http.StatusOK), &evidence); err != nil ||
+		evidence["reference"] != source || evidence["status"] != terminal ||
+		(terminal != "SUCCEEDED" && terminal != "FAILED") {
+		t.Fatalf("invalid original provider fixture: %s %v", source, err)
 	}
-	assertState := func(want string) {
+	assertEvidence := func(ref, want string) {
 		t.Helper()
 		var current map[string]string
-		if err := json.Unmarshal(providerFixtureRequest(t, ctx, http.MethodGet, path, nil, http.StatusOK), &current); err != nil ||
-			len(current) != len(evidence) || current["status"] != want {
-			t.Fatalf("invalid provider state %s: want=%s err=%v", reference, want, err)
+		if err := json.Unmarshal(providerFixtureRequest(t, ctx, http.MethodGet, fundingPath+ref, nil, http.StatusOK), &current); err != nil ||
+			len(current) != len(evidence) || current["reference"] != ref || current["status"] != want {
+			t.Fatalf("invalid provider state %s: want=%s err=%v", ref, want, err)
 		}
 		for field, value := range evidence {
-			if field != "status" && current[field] != value {
-				t.Fatalf("provider changed %s under reference %s", field, reference)
+			if field != "status" && field != "reference" && current[field] != value {
+				t.Fatalf("provider changed %s under reference %s", field, ref)
 			}
 		}
+	}
+	if source != reference {
+		providerFixtureRequest(t, ctx, http.MethodGet, path, nil, http.StatusNotFound)
 	}
 	for _, state := range []string{"Started", terminal} {
 		body := make(map[string]string, len(evidence))
 		for key, value := range evidence {
 			body[key] = value
 		}
+		body["reference"] = reference
 		if state == "Started" {
 			body["status"] = "PENDING"
 		}
@@ -109,6 +117,13 @@ func configureProviderTransition(t *testing.T, ctx context.Context, reference, t
 				"headers": map[string]string{"Content-Type": "application/json", "Cache-Control": "no-store"},
 			},
 		}, http.StatusCreated)
+	}
+	assertState := func(want string) {
+		t.Helper()
+		assertEvidence(reference, want)
+		if source != reference {
+			assertEvidence(source, terminal)
+		}
 	}
 	assertState("PENDING")
 	return func() {
@@ -235,8 +250,8 @@ func testVerifiedSandboxProviderFunding(t *testing.T, ctx context.Context, owner
 
 	// Repeated inquiries on the same payment must not advance or credit it.
 	// The independent failed payment must not affect the journal or balance.
-	confirm := configureProviderTransition(t, ctx, reference, "SUCCEEDED")
-	fail := configureProviderTransition(t, ctx, "cash-in-failed-01", "FAILED")
+	confirm := configureProviderTransition(t, ctx, reference, reference, "SUCCEEDED")
+	fail := configureProviderTransition(t, ctx, "cash-in-failed-01", "cash-in-failed-01", "FAILED")
 	denyUnconfirmed := func(ref, amount string) {
 		t.Helper()
 		var output strings.Builder
