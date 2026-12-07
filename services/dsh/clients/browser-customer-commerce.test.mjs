@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createBrowserCustomerCommerce } from "./browser-customer-commerce.ts";
-import { browserOwnerRequest } from "./private-owner-request.ts";
+import * as cartOwner from "./customer-cart.ts";
 import * as checkout from "./customer-checkout-review.ts";
+import { browserOwnerRequest } from "./private-owner-request.ts";
 
 const identity = "http://identity.bthwani.localhost:3211";
 const dsh = "http://dsh.bthwani.localhost:3212";
@@ -321,4 +322,104 @@ test("checkout review admits a full owner projection with escaped actor and maxi
   assert.deepEqual(await checkout.reviewCurrentCustomerCheckout("http://127.0.0.1:3202",
     Buffer.alloc(32, 14).toString("base64url"), longActor, longStore, command), value);
   assert.deepEqual((await sdk.review(signal(), longStore, command)).value, value);
+});
+
+// Owner evidence must remain exact after admission, including every nested
+// row, list and command identity. A caller may edit a draft, not its receipt.
+test("cart and checkout owner evidence is deeply immutable on native and browser paths", async t => {
+  const session = setup(t);
+  const sdk = createBrowserCustomerCommerce(identity, dsh, session);
+  const native = "http://127.0.0.1:3202";
+  const bearer = Buffer.alloc(32, 8).toString("base64url");
+  let response;
+  t.mock.method(globalThis, "fetch", async url => {
+    if (url === identity + "/v1/browser/sessions/current") {
+      return json({ enabled: true, renewalRequired: false, session: { actorId: actor, role: "customer", sessionExpiresAt: session.sessionExpiresAt }, familyId });
+    }
+    if (url === identity + "/v1/browser/sessions/owner-grant") return json({ grant, expiresAt: new Date(Date.now() + 15000).toISOString() });
+    return json(response);
+  });
+  function assertImmutable(value, expected, label) {
+    assert.deepEqual(value, expected, label);
+    function inspect(node, path) {
+      if (node === null || typeof node !== "object") return;
+      assert.equal(Object.isFrozen(node), true, path);
+      for (const key of Object.keys(node)) {
+        assert.equal(Reflect.set(node, key, null), false, path + "." + key);
+        assert.equal(Reflect.deleteProperty(node, key), false, path + "." + key);
+        inspect(node[key], path + "." + key);
+      }
+      assert.equal(Reflect.set(node, "unexpected", true), false, path);
+    }
+    inspect(value, label);
+    assert.deepEqual(value, expected, label);
+  }
+  async function exercise(label, raw, parse, nativeRead, browserRead) {
+    const original = structuredClone(raw);
+    response = raw;
+    assertImmutable(parse(raw), original, label + " parser");
+    assertImmutable(await nativeRead(), original, label + " native");
+    assertImmutable((await browserRead()).value, original, label + " browser");
+    assert.deepEqual(raw, original, label + " source");
+  }
+  for (const value of [cart, {...cart, version: 0, lines: []}]) await t.test("cart version " + value.version, () => exercise("cart", value,
+    raw => cartOwner.parseCustomerCart(raw, store, actor),
+    () => cartOwner.readCurrentCustomerCart(native, bearer, store, actor, signal()),
+    () => sdk.readCart(signal(), store)));
+  await t.test("estimate", () => exercise("estimate", review.merchandise,
+    raw => cartOwner.parseCustomerCartMerchandiseEstimate(raw, store, actor, 4),
+    () => cartOwner.readCurrentCustomerCartMerchandiseEstimate(native, bearer, store, actor, 4, signal()),
+    () => sdk.estimateCart(signal(), store, 4)));
+  for (const replay of [false, true]) await t.test("cart mutation replay " + replay, () => exercise("cart receipt", {...cartReceipt, replay},
+    raw => cartOwner.parseCustomerCartResult(raw, store, actor, cartChange),
+    () => cartOwner.replaceCurrentCustomerCart(native, bearer, store, actor, cartChange, signal()),
+    () => sdk.replaceCart(signal(), store, cartChange, () => {})));
+  for (const storeSchedule of [{status:"UNAVAILABLE"}, review.storeSchedule, {status:"CLOSED_BY_SCHEDULE",version:3}, {status:"PAUSED",version:3}, {status:"PAUSED",version:3,pausedUntil:"2026-12-08T00:00:00Z"}]) {
+    await t.test("review " + JSON.stringify(storeSchedule), () => exercise("review", {...review, storeSchedule},
+      raw => checkout.parseCustomerCheckoutReview(raw, store, actor, input),
+      () => checkout.reviewCurrentCustomerCheckout(native, bearer, actor, store, input, signal()),
+      () => sdk.review(signal(), store, input)));
+  }
+  for (const status of ["SERVICEABLE", "UNSERVICEABLE"]) {
+    const deliveryInput = {...input, fulfillmentMode:"BTHWANI_CAPTAIN", addressId:id, expectedAddressVersion:2};
+    const serviceable = status === "SERVICEABLE";
+    const value = {...review, fulfillmentMode:deliveryInput.fulfillmentMode,
+      cityFulfillmentPolicy:{storeRelation:"DIRECT",status:serviceable?"ALLOWED_BY_CITY_POLICY":"DENIED_BY_CITY_POLICY",version:2},
+      delivery:{actorId:actor,storeId:store,addressId:id,status,evidence:{storeCityId:"sanaa",addressCityId:serviceable?"sanaa":"aden",addressVersion:2,policyVersion:7,radiusMetres:30000,distanceMetres:serviceable?0:40000}},
+      ...(serviceable?{distanceFeeEstimate:{policyVersion:7,distanceMetres:0,feeYer:"0"}}:{blockers:[...review.blockers,"ADDRESS_UNSERVICEABLE"]})};
+    await t.test("delivery " + status, () => exercise("delivery review", value,
+      raw => checkout.parseCustomerCheckoutReview(raw, store, actor, deliveryInput),
+      () => checkout.reviewCurrentCustomerCheckout(native, bearer, actor, store, deliveryInput, signal()),
+      () => sdk.review(signal(), store, deliveryInput)));
+  }
+  await t.test("read intent", () => exercise("intent", child,
+    raw => checkout.parseCustomerCheckoutIntentReceipt(raw, actor, store, child.operationId),
+    () => checkout.readCurrentCustomerCheckoutIntent(native, bearer, actor, store, child.operationId, signal()),
+    () => sdk.readIntent(signal(), store, child.operationId)));
+  await t.test("record intent", () => exercise("intent receipt", child,
+    raw => checkout.parseCustomerCheckoutIntentReceipt(raw, actor, store, child.operationId, input),
+    () => checkout.recordCurrentCustomerCheckoutIntent(native, bearer, actor, store, child.operationId, input, signal()),
+    () => sdk.recordIntent(signal(), store, child.operationId, input, () => {})));
+  const entries = Array.from({length:20}, (_,i) => ({...child, checkoutId:"checkout-"+i.toString(16).padStart(32,"0"),operationId:"operation-"+String(i).padStart(2,"0")}));
+  for (const [after, intents, nextCursor] of [[undefined,[],undefined],[undefined,[child],undefined],[undefined,entries,entries.at(-1).operationId],[entries.at(-1).operationId,[],undefined]]) {
+    const value = {actorId:actor,storeId:store,intents,...(nextCursor?{nextCursor}:{})};
+    await t.test("intent page " + intents.length + " " + (after??"first"), () => exercise("intent page", value,
+      raw => checkout.parseCustomerCheckoutIntentPage(raw, actor, store, after),
+      () => checkout.listCurrentCustomerCheckoutIntents(native, bearer, actor, store, after, signal()),
+      () => sdk.listIntents(signal(), store, after)));
+  }
+  await t.test("composition selection", () => {
+    const draft = structuredClone(selection).reverse();
+    const admitted = checkout.captureCheckoutCompositionChildren(draft);
+    draft[0].storeId = "other-store";
+    assertImmutable(admitted, selection, "selection");
+  });
+  await t.test("read composition", () => exercise("composition", composition,
+    raw => checkout.parseCustomerCheckoutComposition(raw, actor, parent),
+    () => checkout.readCurrentCustomerCheckoutComposition(native, bearer, actor, parent, signal()),
+    () => sdk.readComposition(signal(), parent)));
+  await t.test("record composition", () => exercise("composition receipt", composition,
+    raw => checkout.parseCustomerCheckoutComposition(raw, actor, parent, selection),
+    () => checkout.recordCurrentCustomerCheckoutComposition(native, bearer, actor, parent, selection, signal()),
+    () => sdk.recordComposition(signal(), parent, selection, () => {})));
 });

@@ -8,43 +8,43 @@ import { privateOwnerRequest } from "./private-owner-request.ts";
 import { isDshInt64Yer, isDshOperationId, isPublicId, maxDshInt64Yer } from "./wire-values.ts";
 
 export interface CustomerCartLine {
-  offerId: string;
-  variantId: string;
-  name: string;
-  quantity: number;
-  previewUnitYer: string;
-  previewAvailable: boolean;
+  readonly offerId: string;
+  readonly variantId: string;
+  readonly name: string;
+  readonly quantity: number;
+  readonly previewUnitYer: string;
+  readonly previewAvailable: boolean;
 }
 export interface CustomerCart {
-  actorId: string;
-  storeId: string;
-  version: number;
-  lines: CustomerCartLine[];
+  readonly actorId: string;
+  readonly storeId: string;
+  readonly version: number;
+  readonly lines: readonly CustomerCartLine[];
 }
 export interface CustomerCartChange {
-  operationId: string;
-  expectedVersion: number;
-  lines: { offerId: string; quantity: number }[];
+  readonly operationId: string;
+  readonly expectedVersion: number;
+  readonly lines: readonly Readonly<{ offerId: string; quantity: number }>[];
 }
 export interface CustomerCartResult {
-  cart: CustomerCart;
-  replay: boolean;
+  readonly cart: CustomerCart;
+  readonly replay: boolean;
 }
 /** DSH-priced read-only merchandise subtotal. No delivery fees, order or WLT authorization. */
 export interface CustomerCartMerchandiseEstimateLine {
-  offerId: string;
-  variantId: string;
-  quantity: number;
-  unitYer: string;
-  lineTotalYer: string;
+  readonly offerId: string;
+  readonly variantId: string;
+  readonly quantity: number;
+  readonly unitYer: string;
+  readonly lineTotalYer: string;
 }
 export interface CustomerCartMerchandiseEstimate {
-  actorId: string;
-  storeId: string;
-  cartVersion: number;
-  lines: CustomerCartMerchandiseEstimateLine[];
-  merchandiseSubtotalYer: string;
-  checkoutReady: false;
+  readonly actorId: string;
+  readonly storeId: string;
+  readonly cartVersion: number;
+  readonly lines: readonly CustomerCartMerchandiseEstimateLine[];
+  readonly merchandiseSubtotalYer: string;
+  readonly checkoutReady: false;
 }
 export class DshCartError extends DshPublicError {
   constructor(status: number, code: string, settledExpiresAt?: number) {
@@ -88,10 +88,10 @@ export function parseCustomerCart(value: unknown, expectedStore: string, expecte
       !isDshInt64Yer(line.previewUnitYer, true) ||
       typeof line.previewAvailable !== "boolean" || (line.previewAvailable && line.previewUnitYer === "0") || ids.has(line.offerId)) throw ownerError();
     ids.add(line.offerId);
-    lines.push({ offerId: line.offerId, variantId: line.variantId, name: line.name,
-      quantity: line.quantity as number, previewUnitYer: line.previewUnitYer, previewAvailable: line.previewAvailable });
+    lines.push(Object.freeze({ offerId: line.offerId, variantId: line.variantId, name: line.name,
+      quantity: line.quantity as number, previewUnitYer: line.previewUnitYer, previewAvailable: line.previewAvailable }));
   }
-  return { actorId: expectedActor, storeId: expectedStore, version: cart.version as number, lines };
+  return Object.freeze({ actorId: expectedActor, storeId: expectedStore, version: cart.version as number, lines: Object.freeze(lines) });
 }
 /** Read DSH-priced merchandise amounts; not a final payable quote. */
 export function parseCustomerCartMerchandiseEstimate(value: unknown, expectedStore: string, expectedActor: string,
@@ -127,12 +127,12 @@ export function parseCustomerCartMerchandiseEstimate(value: unknown, expectedSto
     sum += subtotal;
     if (sum > maxDshInt64Yer) throw ownerError();
     seen.add(line.offerId);
-    lines.push({ offerId: line.offerId, variantId: line.variantId, quantity: line.quantity as number,
-      unitYer: line.unitYer, lineTotalYer: line.lineTotalYer });
+    lines.push(Object.freeze({ offerId: line.offerId, variantId: line.variantId, quantity: line.quantity as number,
+      unitYer: line.unitYer, lineTotalYer: line.lineTotalYer }));
   }
   if (sum !== BigInt(estimate.merchandiseSubtotalYer)) throw ownerError();
-  return { actorId: expectedActor, storeId: expectedStore, cartVersion: expectedVersion,
-    lines, merchandiseSubtotalYer: estimate.merchandiseSubtotalYer, checkoutReady: false };
+  return Object.freeze({ actorId: expectedActor, storeId: expectedStore, cartVersion: expectedVersion,
+    lines: Object.freeze(lines), merchandiseSubtotalYer: estimate.merchandiseSubtotalYer, checkoutReady: false });
 }
 
 /** Capture one exact, detached command before any asynchronous work. */
@@ -148,7 +148,7 @@ export function prepareCustomerCartChange(value: unknown): CustomerCartChange {
     expectedVersion < 0 || expectedVersion >= Number.MAX_SAFE_INTEGER ||
     !input) return reject();
   const seen = new Set<string>();
-  const lines: CustomerCartChange["lines"] = [];
+  const lines: CustomerCartChange["lines"][number][] = [];
   for (const raw of input) {
     const item = captureJsonRecord(raw);
     if (!item || !exactJsonKeys(item, ["offerId", "quantity"])) return reject();
@@ -172,7 +172,7 @@ function receiptFrom(value: unknown, storeId: string, actorId: string,
   const quantities = new Map(command.lines.map(line => [line.offerId, line.quantity]));
   if (cart.version !== command.expectedVersion + 1 || cart.lines.length !== quantities.size ||
     cart.lines.some(line => quantities.get(line.offerId) !== line.quantity)) throw ownerError();
-  return { cart, replay: envelope.replay };
+  return Object.freeze({ cart, replay: envelope.replay });
 }
 
 function pathForCart(origin: string, storeId: string, method: "GET" | "PUT" | "ESTIMATE",

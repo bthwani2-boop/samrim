@@ -35,7 +35,7 @@ export type CustomerCheckoutReview = Readonly<{
   recipientPurpose: CheckoutRecipientPurpose; fulfillmentMode: CheckoutFulfillmentMode;
   merchandise: CustomerCartMerchandiseEstimate; delivery?: DeliveryServiceability;
   distanceFeeEstimate?: DistanceFeeEstimate;
-  checkoutReady: false; blockers: CustomerCheckoutBlocker[];
+  checkoutReady: false; blockers: readonly CustomerCheckoutBlocker[];
   storeSchedule: Readonly<
     {status: "UNAVAILABLE"} |
     {status: "OPEN_BY_SCHEDULE" | "CLOSED_BY_SCHEDULE"; version: number} |
@@ -100,17 +100,17 @@ function scheduleFrom(raw: unknown): CustomerCheckoutReview["storeSchedule"] {
   const value = captureJsonRecord(raw);
   if (!value) invalid();
   const { status, version: scheduleVersion } = value;
-  if (status === "UNAVAILABLE" && exactJsonKeys(value, ["status"])) return { status };
+  if (status === "UNAVAILABLE" && exactJsonKeys(value, ["status"])) return Object.freeze({ status });
   if (!version(scheduleVersion)) invalid();
   if ((status === "OPEN_BY_SCHEDULE" || status === "CLOSED_BY_SCHEDULE" || status === "PAUSED") &&
-    exactJsonKeys(value, ["status", "version"])) return { status, version: scheduleVersion };
+    exactJsonKeys(value, ["status", "version"])) return Object.freeze({ status, version: scheduleVersion });
   if (status === "PAUSED" && exactJsonKeys(value, ["status", "version", "pausedUntil"])) {
     const { pausedUntil } = value;
     // This is current persisted Store evidence, not a historical command
     // receipt. Preserve UTC and bounded wire precision without rounding.
     if (isDateTime(pausedUntil) && pausedUntil.endsWith("Z") &&
       !pausedUntil.startsWith("0000-") && pausedUntil.length <= 30 &&
-      ownerTimestampFitsStorage(pausedUntil)) return { status, version: scheduleVersion, pausedUntil };
+      ownerTimestampFitsStorage(pausedUntil)) return Object.freeze({ status, version: scheduleVersion, pausedUntil });
   }
   return invalid();
 }
@@ -121,10 +121,10 @@ function cityFulfillmentFrom(raw: unknown, channel: CheckoutSalesChannel): CityF
   const { storeRelation, status } = value;
   if (!isStoreRelation(storeRelation) ||
     (channel === "MARKETPLACE" && storeRelation !== "MARKETPLACE")) invalid();
-  if (status === "UNCONFIGURED" && exactJsonKeys(value, ["storeRelation", "status"])) return { storeRelation, status };
+  if (status === "UNCONFIGURED" && exactJsonKeys(value, ["storeRelation", "status"])) return Object.freeze({ storeRelation, status });
   if ((status === "ALLOWED_BY_CITY_POLICY" || status === "DENIED_BY_CITY_POLICY") &&
     exactJsonKeys(value, ["storeRelation", "status", "version"]) && version(value.version)) {
-    return { storeRelation, status, version: value.version };
+    return Object.freeze({ storeRelation, status, version: value.version });
   }
   return invalid();
 }
@@ -163,10 +163,10 @@ function reviewFrom(value: unknown, storeId: string, actorId: string, input: Cus
   const returned = captureJsonArray(raw.blockers, blockers.length);
   if (!returned || returned.length !== blockers.length ||
     blockers.some((blocker, index) => returned[index] !== blocker)) invalid();
-  return { actorId, storeId, cartVersion: input.expectedCartVersion, salesChannel: input.salesChannel,
+  return Object.freeze({ actorId, storeId, cartVersion: input.expectedCartVersion, salesChannel: input.salesChannel,
     recipientPurpose: input.recipientPurpose, fulfillmentMode: input.fulfillmentMode, merchandise,
     ...(delivery ? { delivery } : {}), ...(distanceFeeEstimate ? { distanceFeeEstimate } : {}),
-    checkoutReady: false, blockers, storeSchedule, cityFulfillmentPolicy };
+    checkoutReady: false, blockers: Object.freeze(blockers), storeSchedule, cityFulfillmentPolicy });
 }
 
 export function parseCustomerCheckoutReview(raw: unknown, storeId: string, actorId: string,
@@ -210,7 +210,7 @@ function intentReceipt(raw: unknown, actorId: string, storeId: string, operation
     (recipientPurpose !== "SELF" && recipientPurpose !== "OTHER") ||
     (fulfillmentMode !== "CUSTOMER_PICKUP" && fulfillmentMode !== "PARTNER_CAPTAIN" && fulfillmentMode !== "BTHWANI_CAPTAIN") ||
     status !== "INTENT_RECORDED") invalid();
-  return { checkoutId, operationId, actorId, storeId, cartVersion, salesChannel, recipientPurpose, fulfillmentMode, status };
+  return Object.freeze({ checkoutId, operationId, actorId, storeId, cartVersion, salesChannel, recipientPurpose, fulfillmentMode, status });
 }
 
 export function parseCustomerCheckoutIntentReceipt(raw: unknown, actorId: string, storeId: string, operationId: string,
@@ -253,7 +253,7 @@ export async function readCurrentCustomerCheckoutIntent(origin: string, bearer: 
 }
 
 export type CustomerCheckoutIntentPage = Readonly<{
-  actorId: string; storeId: string; intents: CustomerCheckoutIntentReceipt[]; nextCursor?: string;
+  actorId: string; storeId: string; intents: readonly CustomerCheckoutIntentReceipt[]; nextCursor?: string;
 }>;
 const intentPageLimit = 20;
 export const customerCheckoutIntentPageMaxBytes = 64 * 1024;
@@ -278,9 +278,9 @@ export function parseCustomerCheckoutIntentPage(raw: unknown, actorId: string, s
     intents.push(receipt);
     previous = receipt.operationId;
   }
-  if (!hasCursor) return { actorId, storeId, intents };
-  if (intents.length !== intentPageLimit || page.nextCursor !== previous) invalid();
-  return { actorId, storeId, intents, nextCursor: previous };
+  if (hasCursor && (intents.length !== intentPageLimit || page.nextCursor !== previous)) invalid();
+
+  return Object.freeze({ actorId, storeId, intents: Object.freeze(intents), ...(hasCursor ? { nextCursor: previous } : {}) });
 }
 
 export async function listCurrentCustomerCheckoutIntents(origin: string, bearer: string, actorId: string,
@@ -298,13 +298,13 @@ export async function listCurrentCustomerCheckoutIntents(origin: string, bearer:
 export type CheckoutCompositionChild = Readonly<{ storeId: string; operationId: string }>;
 export type CustomerCheckoutComposition = Readonly<{
   parentCheckoutId: string; actorId: string; operationId: string;
-  children: CustomerCheckoutIntentReceipt[]; status: "COMPOSITION_RECORDED";
+  children: readonly CustomerCheckoutIntentReceipt[]; status: "COMPOSITION_RECORDED";
 }>;
 
 export const checkoutCompositionMaxChildren = 20;
 export const checkoutCompositionMaxBytes = 64 * 1024;
 
-export function captureCheckoutCompositionChildren(raw: unknown): CheckoutCompositionChild[] | undefined {
+export function captureCheckoutCompositionChildren(raw: unknown): readonly CheckoutCompositionChild[] | undefined {
   const list = captureJsonArray(raw, checkoutCompositionMaxChildren);
   if (!list || list.length < 2) return undefined;
   const operations = new Set<string>(), stores = new Set<string>();
@@ -316,9 +316,9 @@ export function captureCheckoutCompositionChildren(raw: unknown): CheckoutCompos
         stores.has(child.storeId) || operations.has(child.operationId)) return undefined;
     stores.add(child.storeId);
     operations.add(child.operationId);
-    children.push({ storeId: child.storeId, operationId: child.operationId });
+    children.push(Object.freeze({ storeId: child.storeId, operationId: child.operationId }));
   }
-  return children.sort((a, b) => a.storeId < b.storeId ? -1 : a.storeId > b.storeId ? 1 : 0);
+  return Object.freeze(children.sort((a, b) => a.storeId < b.storeId ? -1 : a.storeId > b.storeId ? 1 : 0));
 }
 
 /** Read a composition or bind a mutation receipt to the exact submitted selection. */
@@ -350,7 +350,7 @@ export function parseCustomerCheckoutComposition(raw: unknown, actorId: string, 
     checkouts.add(receipt.checkoutId);
     previous = receipt.storeId;
   }
-  return { parentCheckoutId: value.parentCheckoutId, actorId, operationId, children, status: "COMPOSITION_RECORDED" };
+  return Object.freeze({ parentCheckoutId: value.parentCheckoutId, actorId, operationId, children: Object.freeze(children), status: "COMPOSITION_RECORDED" });
 }
 
 export async function recordCurrentCustomerCheckoutComposition(origin: string, bearer: string, actorId: string,
