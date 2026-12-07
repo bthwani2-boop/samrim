@@ -4,12 +4,12 @@ import { createRadioGroup } from "./radio-group.ts";
 
 function fixture(values, selected, { web = true, disabled = false, canSelect } = {}) {
   const calls = [];
-  let focused;
+  const document = { activeElement: null };
   const radio = createRadioGroup({
     values, selected, web, disabled, ...(canSelect ? { canSelect } : {}),
     onSelect: (...args) => calls.push(args),
   });
-  const hosts = values.map(() => ({ focus() { focused = this; } }));
+  const hosts = values.map(() => ({ ownerDocument: document, focus() { document.activeElement = this; } }));
   const options = values.map((value, i) => {
     const props = radio(value);
     props.ref?.(hosts[i]);
@@ -17,10 +17,12 @@ function fixture(values, selected, { web = true, disabled = false, canSelect } =
   });
   function key(props, name) {
     let prevented = false;
+    const index = options.indexOf(props);
+    if (index >= 0 && !props.disabled) hosts[index].focus();
     props.onKeyDown?.({ nativeEvent: { key: name }, preventDefault() { prevented = true; } });
     return prevented;
   }
-  return { radio, options, hosts, calls, key, focused: () => focused };
+  return { radio, options, hosts, calls, key, focused: () => document.activeElement ?? undefined };
 }
 
 test("Web has exactly one selected radio and one tab stop", () => {
@@ -164,6 +166,7 @@ test("failure recovery uses the current rendered selection and never the previou
     return { radio, options };
   }
   const initial = render("system");
+  hosts[0].focus();
   initial.options[0].onKeyDown({ nativeEvent: { key: "ArrowDown" }, preventDefault() {} });
   const target = intents[0].target;
   assert.equal(doc.activeElement, hosts[1]);
@@ -220,7 +223,9 @@ test("keyboard selection rechecks source, destination and owner after focus", ()
   for (const invalidate of ["source", "destination", "owner", "replacement"]) {
     let allowed = true;
     const f = fixture(["a", "b"], "a", { canSelect: () => allowed });
-    const target = { focus() {
+    const document = f.hosts[0].ownerDocument;
+    const target = { ownerDocument: document, focus() {
+      document.activeElement = this;
       if (invalidate === "source") f.options[0].ref(null);
       if (invalidate === "destination") f.options[1].ref(null);
       if (invalidate === "owner") allowed = false;
@@ -270,5 +275,81 @@ test("undeclared options cannot expose an enabled native or Web radio", () => {
     assert.deepEqual(f.options.map(p => p["aria-checked"]), [false, true]);
     f.options[0].onPress();
     assert.deepEqual(f.calls, [["a"]]);
+  }
+});
+
+test("keyboard dispatch requires actual destination focus, not merely a mounted binding", () => {
+  for (const outcome of ["focused", "unchanged", "redirected", "missing-document"]) {
+    const document = { activeElement: null };
+    const source = { ownerDocument: document, focus() { document.activeElement = this; } };
+    const outside = {};
+    const destination = {
+      ownerDocument: outcome === "missing-document" ? undefined : document,
+      focus() {
+        if (outcome === "focused") document.activeElement = this;
+        if (outcome === "redirected") document.activeElement = outside;
+      },
+    };
+    const calls = [];
+    const radio = createRadioGroup({ values: ["a", "b"], selected: "a", web: true,
+      onSelect: (...args) => calls.push(args) });
+    const first = radio("a"), second = radio("b");
+    first.ref(source);
+    second.ref(destination);
+    source.focus();
+    first.onKeyDown({ nativeEvent: { key: "ArrowRight" }, preventDefault() {} });
+    assert.deepEqual(calls, outcome === "focused" ? [["b", { target: destination }]] : [], outcome);
+  }
+});
+
+test("owner admission cannot dispatch through a binding retired during its callback", () => {
+  for (const web of [true, false]) {
+    for (const outcome of ["detach", "replace", "reattach", "same-host-rebind"]) {
+      const calls = [];
+      let option, radio;
+      const host = { focus() {} }, successor = { focus() {} };
+      radio = createRadioGroup({ values: ["a"], selected: "a", web,
+        canSelect() {
+          if (outcome === "detach") option.ref(null);
+          if (outcome === "replace") radio("a").ref(successor);
+          if (outcome === "reattach") option.ref(successor);
+          if (outcome === "same-host-rebind") { option.ref(null); option.ref(host); }
+          return true;
+        },
+        onSelect: value => calls.push(value),
+      });
+      option = radio("a");
+      option.ref(host);
+      option.onPress();
+      assert.deepEqual(calls, [], outcome);
+    }
+  }
+});
+
+test("keyboard selection refuses a different document, missing source focus and rebound destination", () => {
+  for (const mode of ["foreign-document", "source-unfocused", "rebound", "replaced-and-restored"]) {
+    const calls = [];
+    const document = { activeElement: null };
+    const source = { ownerDocument: document, focus() { document.activeElement = this; } };
+    let next, radio;
+    const destination = {
+      ownerDocument: mode === "foreign-document" ? { activeElement: null } : document,
+      focus() {
+        document.activeElement = this;
+        if (mode === "rebound") { next.ref(null); next.ref(this); }
+        if (mode === "replaced-and-restored") {
+          radio("b").ref(this);
+          next.ref(this);
+        }
+      },
+    };
+    radio = createRadioGroup({ values: ["a", "b"], selected: "a", web: true, onSelect: v => calls.push(v) });
+    const first = radio("a");
+    next = radio("b");
+    first.ref(source);
+    next.ref(destination);
+    if (mode !== "source-unfocused") source.focus();
+    first.onKeyDown({ nativeEvent: { key: "ArrowRight" }, preventDefault() {} });
+    assert.deepEqual(calls, [], mode);
   }
 });
