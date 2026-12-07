@@ -951,6 +951,9 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 		verifyCaptainFinancialRelationship(t, ctx, owner, reader, dshDB, sandboxDSN, origin, dshOrigin, server.URL, captain, two,
 			session("relationship-proposer", "operator", 31), session("relationship-reviewer", "operator", 32), session("relationship-denied", "operator", 33))
 	})
+	t.Run("historical funding status FR8", func(t *testing.T) {
+		verifyHistoricalFundingStatus(t, ctx, owner, reader, identity, sandboxDSN, origin, two, captain, session)
+	})
 	if !t.Failed() {
 		t.Log("WLT durable wallet readback, in-flight revocation, balanced journal, duplicate rejection and least privilege verified")
 	}
