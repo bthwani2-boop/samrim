@@ -6,7 +6,7 @@ import { privateOwnerRequest } from "./private-owner-request.ts";
 import { isPublicId } from "./wire-values.ts";
 
 export type FavoriteStoreState = Readonly<{ actorId: string; storeId: string; favorite: boolean }>;
-export type FavoriteStorePage = Readonly<{ actorId: string; storeIds: string[]; nextCursor?: string }>;
+export type FavoriteStorePage = Readonly<{ actorId: string; storeIds: readonly string[]; nextCursor?: string }>;
 
 const pageLimit = 20;
 
@@ -27,7 +27,7 @@ export function parseFavoriteStoreState(raw: unknown, actor: string, id: string,
       !exactJsonKeys(value, ["actorId", "storeId", "favorite"]) || value.actorId !== actor ||
       value.storeId !== id || typeof value.favorite !== "boolean" ||
       (expected !== undefined && value.favorite !== expected)) return invalid();
-  return { actorId: actor, storeId: id, favorite: value.favorite };
+  return Object.freeze({ actorId: actor, storeId: id, favorite: value.favorite });
 }
 
 export function parseFavoriteStorePage(raw: unknown, actor: string, after = ""): FavoriteStorePage {
@@ -44,9 +44,10 @@ export function parseFavoriteStorePage(raw: unknown, actor: string, after = ""):
     storeIds.push(id);
     previous = id;
   }
-  if (!hasCursor) return { actorId: actor, storeIds };
-  if (storeIds.length !== pageLimit || value.nextCursor !== previous) return invalid();
-  return { actorId: actor, storeIds, nextCursor: previous };
+  if (hasCursor && (storeIds.length !== pageLimit || value.nextCursor !== previous)) return invalid();
+  return Object.freeze({
+    actorId: actor, storeIds: Object.freeze(storeIds), ...(hasCursor ? { nextCursor: previous } : {}),
+  });
 }
 
 export async function listCustomerFavoriteStores(
