@@ -38,31 +38,34 @@ export type HttpDeadline = Readonly<{
   narrow(timeoutMs: number): HttpDeadline;
 }>;
 
-/** A native monotonic sample stream. Invalid or backward samples permanently
- * retire this observation; a new observation must explicitly create a clock. */
+/** One native monotonic observation. An unavailable, regressed or
+ * unrepresentable sample retires the source for every dependent phase.
+ * Recovery requires an explicitly new observation, never a repaired clock. */
 export function createMonotonicClock(): () => number | null {
   let latest = 0;
   let retired = false;
   return () => {
-    if (retired) return null;
-    const now = performance.now();
-    if (!Number.isFinite(now) || now < latest) {
+    if (!retired) {
+      try {
+        const now = performance.now();
+        if (Number.isFinite(now) && now >= latest && now <= Number.MAX_SAFE_INTEGER) {
+          latest = now;
+          return now;
+        }
+      } catch { /* Unavailable native time cannot authorize an outcome. */ }
       retired = true;
-      return null;
     }
-    latest = now;
-    return now;
+    return null;
   };
 }
 
 export function createHttpDeadline(timeoutMs: number, expiresAt?: number): HttpDeadline {
   const sample = createMonotonicClock();
-  const initial = sample();
 
   function window(start: number | null, budget: number, upper: number, parentValid: boolean): HttpDeadline {
     const cutoff = start === null ? Number.NaN : Math.min(start + budget, upper);
     const valid = parentValid && start !== null && Number.isSafeInteger(budget) &&
-      budget > 0 && budget <= 2147483647 && Number.isFinite(cutoff);
+      budget > 0 && budget <= 2147483647 && Number.isFinite(cutoff) && cutoff <= Number.MAX_SAFE_INTEGER;
     let retired = !valid;
     return Object.freeze({
       valid,
@@ -81,7 +84,7 @@ export function createHttpDeadline(timeoutMs: number, expiresAt?: number): HttpD
     });
   }
 
-  return window(initial, timeoutMs, expiresAt ?? Infinity,
+  return window(sample(), timeoutMs, expiresAt ?? Infinity,
     expiresAt === undefined || Number.isFinite(expiresAt));
 }
 

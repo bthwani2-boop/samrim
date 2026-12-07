@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { captureJsonArray, captureJsonRecord, createHttpDeadline, decodeHTTPText, discardResponse, parseExplicitHttpOrigin, parseJSONDocument, readBoundedBody } from "./index.ts";
+import { captureJsonArray, captureJsonRecord, createHttpDeadline, createMonotonicClock, decodeHTTPText, discardResponse, parseExplicitHttpOrigin, parseJSONDocument, readBoundedBody } from "./index.ts";
 
 const headers = new Headers({"Content-Type":"application/json"});
 const encoder = new TextEncoder();
@@ -800,5 +800,63 @@ test("bounded body does not publish a projection invalidated during reader clean
       await assert.rejects(read(body, caller.signal), { kind: invalidation === "cancelled" ? "cancelled" : "deadline" });
       assert.equal(body.locked, false);
     });
+  }
+});
+
+test("an unavailable or unrepresentable native clock retires every dependent observation", async t => {
+  let now = 100;
+  let throwing = false;
+  t.mock.method(performance, "now", () => {
+    if (throwing) throw new Error("native time unavailable");
+    return now;
+  });
+  for (const fault of ["exception", Number.MAX_SAFE_INTEGER + 1, NaN, -1, 99]) {
+    now = 100;
+    throwing = false;
+    const clock = createMonotonicClock();
+    const parent = createHttpDeadline(1000);
+    const first = parent.narrow(500);
+    const second = parent.narrow(750);
+    assert.equal(clock(), 100);
+    assert.equal(first.remaining(), 500);
+    throwing = fault === "exception";
+    if (!throwing) now = fault;
+    assert.equal(clock(), null);
+    assert.equal(first.remaining(), 0);
+    throwing = false;
+    now = 200;
+    assert.equal(clock(), null);
+    assert.equal(second.remaining(), 0);
+    assert.equal(parent.remaining(), 0);
+    assert.equal(parent.narrow(1000).remaining(), 0);
+    assert.equal(createHttpDeadline(1000).remaining(), 1000);
+  }
+  now = Number.MAX_SAFE_INTEGER - 1;
+  assert.equal(createHttpDeadline(3).valid, false);
+  now = Number.MAX_SAFE_INTEGER + 1;
+  assert.equal(createHttpDeadline(3).valid, false);
+  now = 100;
+  throwing = true;
+  let cancels = 0;
+  const body = new ReadableStream({ cancel() { cancels++; } });
+  await assert.rejects(readBoundedBody({ headers, body }, { mode: "json", maxBytes: 32, timeoutMs: 1000 },
+    () => assert.fail("unavailable initial clock must never project")), { kind: "bounds" });
+  assert.equal(cancels, 1);
+  assert.equal(body.locked, false);
+  throwing = false;
+  for (const phase of ["metadata", "projection"]) {
+    const parent = createHttpDeadline(1000);
+    const message = new Response("{}", { headers });
+    await assert.rejects(readBoundedBody(message, {
+      mode: "json", maxBytes: 32, timeoutMs: 500, deadline: parent,
+      admitHeaders() { if (phase === "metadata") throwing = true; },
+    }, bytes => {
+      if (phase === "projection") throwing = true;
+      else assert.fail("metadata fault must prevent projection");
+      return decodeHTTPText(bytes);
+    }), { kind: "deadline" });
+    throwing = false;
+    assert.equal(parent.remaining(), 0);
+    assert.equal(message.body.locked, false);
   }
 });
