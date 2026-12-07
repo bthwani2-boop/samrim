@@ -1,6 +1,6 @@
 import { DshPublicError, type MerchantDSHStanding, MerchantStandingError, standingFrom } from "@bthwani/dsh";
 import { createHttpDeadline, type HttpDeadline } from "@bthwani/http-json";
-import { type BrowserIdentitySession, createIdentityExpiryClock, IdentityClientError, identitySessionClock, identitySessionExpiryMilliseconds, isIdentityPhoneCode, normalizeYemeniMobile, parseBrowserIdentitySession, parseVerifiedIdentitySession, type VerifiedIdentitySession } from "@bthwani/identity";
+import { type BrowserIdentitySession, constrainIdentitySessionLifetime, createIdentityExpiryClock, IdentityClientError, identitySessionClock, identitySessionExpiryMilliseconds, isIdentityPhoneCode, normalizeYemeniMobile, parseBrowserIdentitySession, parseVerifiedIdentitySession, type VerifiedIdentitySession } from "@bthwani/identity";
 import type { readAdmission, readMerchantStanding, requestAdmissionCode, signOutOfAdmission, submitAdmissionCode } from "./admission-transport";
 
 type Port = Readonly<{
@@ -39,7 +39,8 @@ function expiry(session: VerifiedIdentitySession) {
   return identitySessionExpiryMilliseconds(session.sessionExpiresAt) ?? 0;
 }
 export function merchantSessionRemaining(session: VerifiedIdentitySession): number {
-  return expiry(session) - identitySessionClock(session)();
+  const now = identitySessionClock(session)();
+  return Number.isFinite(now) && now >= 0 ? expiry(session) - now : -Infinity;
 }
 export function merchantWorkspaceAdmitted(view: Entry) {
   const session = view.session, standing = view.standing;
@@ -81,13 +82,29 @@ export function sameMerchantStoreVisit(original: MerchantStoreVisit | null, curr
     sameMerchantActorVisit(original, current);
 }
 
+// Merchant owns only the presentation projection and its family binding.
+// Identity owns all deadline intersection and observation-clock semantics.
+function settlePresentation(session: MerchantSession, bound: Pick<VerifiedIdentitySession, "sessionExpiresAt">): MerchantSession {
+  try {
+    const { actorId, role, sessionExpiresAt, familyId } = session;
+    const principal = familyId === undefined ? session : parseVerifiedIdentitySession({ actorId, role, sessionExpiresAt }, identitySessionClock(session));
+    const settled = constrainIdentitySessionLifetime(principal, bound);
+    return familyId === undefined ? settled : parseBrowserIdentitySession({ ...settled, familyId }, identitySessionClock(settled));
+  } catch {
+    throw new IdentityClientError(0, "OWNER_RESPONSE_STALE");
+  }
+}
+function observedBound(sessionExpiresAt: string, now: () => number) {
+  const bound = Object.freeze({ sessionExpiresAt });
+  identitySessionClock(bound, now);
+  return bound;
+}
 function verified(value: unknown, now = createIdentityExpiryClock()): MerchantSession {
   const session = value && typeof value === "object" && "familyId" in value
     ? parseBrowserIdentitySession(value, now)
     : parseVerifiedIdentitySession(value, now);
-  if (expiry(session) <= now()) throw new IdentityClientError(0, "OWNER_RESPONSE_STALE");
   requireCurrent(session);
-  return Object.freeze(session);
+  return settlePresentation(session, observedBound(session.sessionExpiresAt, now));
 }
 function denied(error: unknown) {
   return error instanceof IdentityClientError && (error.status === 401 || error.status === 403);
@@ -266,11 +283,10 @@ export function createMerchantEntryAccess(port: Port) {
         check();
         const standing = standingFrom(receipt.value);
         if (standing.actorId !== session.actorId) throw new MerchantStandingError(502, "OWNER_RESPONSE_INVALID");
-        if (!Number.isSafeInteger(receipt.expiresAt) || receipt.expiresAt <= now()) throw new IdentityClientError(0, "OWNER_RESPONSE_STALE");
-        // The final owner observation may shorten the admitted session.
-        // Reuse its original clock and family, never extend the first receipt.
-        const bound = Math.min(expiry(session), receipt.expiresAt);
-        const confirmed = bound === expiry(session) ? session : verified({ ...session, sessionExpiresAt: new Date(bound).toISOString() }, now);
+        if (!Number.isSafeInteger(receipt.expiresAt) || receipt.expiresAt <= 0) throw new IdentityClientError(0, "OWNER_RESPONSE_STALE");
+        const deadline = Math.min(expiry(session), receipt.expiresAt);
+        const bound = observedBound(deadline === expiry(session) ? session.sessionExpiresAt : new Date(deadline).toISOString(), now);
+        const confirmed = settlePresentation(session, bound);
         requireCurrent(confirmed);
         return { enabled: true, session: confirmed, standing: { session: confirmed, value: standing }, entryState: "confirmed", standingError: false, ...emptyProof };
       } catch (error) {
@@ -296,7 +312,7 @@ export function createMerchantEntryAccess(port: Port) {
         const latest = verified(observed.session, now);
         if (!sameMerchantFamily(latest, session)) throw new IdentityClientError(409, "MERCHANT_CONTEXT_CHANGED");
         // A later proof cannot extend the lifetime of the original read.
-        const confirmed = expiry(latest) < expiry(session) ? latest : session;
+        const confirmed = settlePresentation(session, latest);
         return { enabled: true, session: confirmed, entryState: "confirmed", standingError: true, ...emptyProof };
       }
     }, silent);

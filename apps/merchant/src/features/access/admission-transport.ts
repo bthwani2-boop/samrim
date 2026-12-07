@@ -1,5 +1,5 @@
 import { DshPublicError, MerchantStandingError, readMerchantDSHStanding, resolveDshBrowserOrigin } from "@bthwani/dsh";
-import { type BrowserIdentitySession, bindIsolatedIdentityStorage, createBrowserIdentitySession, identitySessionClock, resolveIdentityBrowserOrigin } from "@bthwani/identity";
+import { type BrowserIdentitySession, bindIsolatedIdentityStorage, createBrowserIdentitySession, identitySessionClock, identitySessionExpiryMilliseconds, resolveIdentityBrowserOrigin } from "@bthwani/identity";
 import * as SecureStore from "expo-secure-store";
 import { Platform } from "react-native";
 import { type MerchantSession, merchantSessionRemaining, requireMerchantBrowserSession } from "./entry-access";
@@ -83,7 +83,7 @@ export async function executeMerchantDshOperation<Client, Value>(
   }
   // A settled command is evidence of an owner effect, not a new permission
   // to act. Do not turn an acknowledged effect into a false rejection.
-  const expiresAt = Math.min(Date.parse(original.sessionExpiresAt), result.expiresAt);
+  const expiresAt = Math.min(identitySessionExpiryMilliseconds(original.sessionExpiresAt) ?? 0, result.expiresAt);
   if (!writing) current(expiresAt);
   return Object.freeze({ value: result.value, expiresAt });
 }

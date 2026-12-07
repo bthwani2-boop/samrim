@@ -729,3 +729,53 @@ test("forward wall expiry observed by Merchant browser admission cannot be undon
   wall = start;
   assert.throws(() => requireMerchantBrowserSession("merchant-a", receipt));
 });
+
+// A presentation must preserve the original Identity observation when its
+// joined owner receipt or subsequent readback shortens the session.
+for (const browser of [false, true]) for (const ambiguous of [false, true]) {
+  test(`Merchant retains initiating receipt clock: browser=${browser}, ambiguous=${ambiguous}`, async t => {
+    const { identitySessionClock } = await import("@bthwani/identity");
+    const h = harness(t);
+    let observed = start;
+    const family = browser ? { familyId: "01234567-89ab-4def-8123-456789abcdef" } : {};
+    const original = { ...session("merchant-a", 100000), ...family };
+    identitySessionClock(original, () => observed);
+    await h.answer({ enabled: true, session: original });
+    assert.equal(h.standings.length, 1);
+    if (ambiguous) {
+      h.standings.at(-1).reject(new MerchantStandingError(503, "OWNER_UNAVAILABLE"));
+      await settle();
+      assert.equal(h.reads.length, 2);
+      observed = start + 100001;
+      await h.answer({ enabled: true, session: { ...session("merchant-a", 30000), ...family } });
+    } else {
+      observed = start + 40000;
+      await h.stand(standing("merchant-a"), start + 30000);
+    }
+    assert.equal(h.state().session, null);
+    assert.equal(h.state().standing, null);
+    assert.equal(h.state().error?.cause?.code, "OWNER_RESPONSE_STALE");
+  });
+}
+
+test("shortened Merchant receipts keep the original clock after publication", async t => {
+  const { identitySessionClock } = await import("@bthwani/identity");
+  const { merchantWorkspaceAdmitted } = await import("./entry-access.ts");
+  for (const browser of [false, true]) await t.test(String(browser), async child => {
+    const h = harness(child);
+    let observed = start;
+    const family = browser ? { familyId: "01234567-89ab-4def-8123-456789abcdef" } : {};
+    const original = { ...session("merchant-a", 100000), ...family };
+    identitySessionClock(original, () => observed);
+    await h.answer({ enabled: true, session: original });
+    await h.stand(standing("merchant-a"), start + 30000);
+    const view = h.state();
+    assert.ok(visible(view));
+    assert.equal(view.session.familyId, family.familyId);
+    observed = start + 30001;
+    assert.equal(merchantWorkspaceAdmitted(view), false);
+    h.owner.signOut(view);
+    assert.equal(h.leaves.length, 0);
+    assert.equal(h.state().session, null);
+  });
+});
