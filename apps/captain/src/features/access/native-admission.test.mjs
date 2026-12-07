@@ -44,6 +44,7 @@ function fixture(options = {}) {
       async revokeVerifiedIdentitySession(_origin, token, signal) {
         assert.ok(!signal.aborted);
         calls.push("revoke:" + token);
+        if (token === customer) options.afterCustomerRevocation?.(stored);
       },
       async revokePersistentIdentitySession() { calls.push("revoke-refresh"); options.afterRefreshRevocation?.(stored); },
       async readPersistentIdentityRole(_origin, previous, _refresh, role, _signal, prepare, commit) {
@@ -1079,6 +1080,58 @@ test("Captain initial handoff refuses a refresh grant expired before release", a
   assert.equal(h.stored.size, 0);
 });
 
+test("Captain never presents an acknowledged family after temporary Customer cleanup invalidates its receipt", async t => {
+  for (const scenario of ["abort", "session-expiry", "refresh-expiry", "replacement"]) {
+    await t.test(scenario, async t => {
+      const start = Date.now();
+      let wall = start;
+      t.mock.method(Date, "now", () => wall);
+      const controller = new AbortController();
+      const h = fixture({
+        issuedExpiry: scenario === "session-expiry" ? new Date(start + 500).toISOString() : undefined,
+        refreshExpiry: scenario === "refresh-expiry" ? new Date(start + 500).toISOString() : undefined,
+        afterCustomerRevocation(stored) {
+          if (scenario === "abort") controller.abort();
+          else if (scenario === "replacement") stored.set(refreshKey, "replacement-refresh");
+          else wall = start + 1000;
+        },
+      });
+      await assert.rejects(h.api.verifyCaptainCode("fixture-ticket", "123456", controller.signal),
+        { code: "OPERATION_RESULT_UNKNOWN" });
+      assert.equal(h.count("phone"), 1);
+      assert.equal(h.count("revoke:" + customer), 1);
+      assert.equal(h.count("revoke:" + bearer), 0);
+      assert.equal(h.count("revoke-refresh"), 0);
+      assert.equal(h.stored.get(accessKey), bearer);
+      assert.equal(h.stored.get(refreshKey), scenario === "replacement" ? "replacement-refresh" : refresh);
+      assert.equal(h.stored.has(pendingKey), false);
+    });
+  }
+});
+
+test("temporary Customer cleanup cannot deliver a pending application or definitive refusal into a cancelled visit", async t => {
+  for (const kind of ["pending", "refusal"]) {
+    await t.test(kind, async () => {
+      const controller = new AbortController();
+      const h = fixture({
+        standing() { throw new dsh.CaptainStandingError(403, "CAPTAIN_NOT_ELIGIBLE"); },
+        requestApplication() {
+          if (kind === "pending") return "PENDING";
+          throw new dsh.CaptainStandingError(403, "CAPTAIN_NOT_ELIGIBLE");
+        },
+        afterCustomerRevocation() { controller.abort(); },
+      });
+      await assert.rejects(h.api.verifyCaptainCode("fixture-ticket", "123456", controller.signal),
+        { code: "OPERATION_RESULT_UNKNOWN" });
+      assert.equal(h.count("phone"), 1);
+      assert.equal(h.count("request-application"), 1);
+      assert.equal(h.count("revoke:" + customer), 1);
+      assert.equal(h.count("admit"), 0);
+      assert.equal(h.stored.size, 0);
+    });
+  }
+});
+
 test("Captain expired presentation after acknowledged release does not revoke the installed family", async t => {
   const start = Date.now();
   let wall = start;
@@ -1087,7 +1140,7 @@ test("Captain expired presentation after acknowledged release does not revoke th
     issuedExpiry: new Date(start + 500).toISOString(),
     afterStorageRemove(name) { if (name === pendingKey) wall = start + 1000; },
   });
-  await assert.rejects(h.verify());
+  await assert.rejects(h.verify(), { code: "OPERATION_RESULT_UNKNOWN" });
   assert.equal(h.count("revoke-refresh"), 0);
   assert.equal(h.count("revoke:" + bearer), 0);
   assert.equal(h.stored.get(pendingKey), undefined);

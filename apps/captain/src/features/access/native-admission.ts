@@ -1,7 +1,7 @@
 import type * as DshSdk from "@bthwani/dsh";
 import { type CaptainStanding, CaptainStandingError, captainStandingFrom } from "@bthwani/dsh";
 import type * as IdentitySdk from "@bthwani/identity";
-import { constrainIdentitySessionLifetime, createIdentityExpiryClock, createNativeCredentialStorage, createNativeIdentityQueue, createNativeIdentitySettlement, IdentityClientError, isIdentityActorId, isIdentitySessionDenied, type NativeCredentialSnapshot, parseNativeIdentityBinding, requireLivePersistentGrant, sameNativeCredentialSnapshot } from "@bthwani/identity";
+import { constrainIdentitySessionLifetime, createIdentityExpiryClock, createNativeCredentialStorage, createNativeIdentityQueue, createNativeIdentitySettlement, IdentityClientError, isIdentityActorId, isIdentitySessionDenied, type NativeCredentialSnapshot, parseNativeIdentityBinding, parseVerifiedIdentitySession, requireLivePersistentGrant, sameNativeCredentialSnapshot } from "@bthwani/identity";
 import { type CaptainAdmissionState, type CaptainFamily, type CaptainVerifiedResult, captainAdmission, captainEligibilityDenied, captainStandingDenied } from "./admission-contract.ts";
 import { type CaptainSessionView, captureCaptainSession } from "./captain-session.ts";
 
@@ -205,7 +205,7 @@ export function createCaptainAdmission(binding: Binding) {
   }
 
   async function commitAdmission(bearer: string, grant: IdentitySdk.PersistentIdentityGrant, receipt: IdentitySdk.VerifiedIdentitySession,
-    signal: AbortSignal, acknowledge: () => void): Promise<IdentitySdk.VerifiedIdentitySession> {
+    signal: AbortSignal, acknowledge: () => void) {
     return storage.run(async () => {
       checkActive(signal);
       let expected = await installed();
@@ -242,8 +242,9 @@ export function createCaptainAdmission(binding: Binding) {
       requireLivePersistentGrant(grant);
       // The release acknowledgement is also asynchronous. A shorter
       // confirmed lifetime and the exact installed generation must survive it.
-      await createNativeIdentitySettlement(confirmed.session, signal, expiryNow, requireInstalled, verify).requireCurrent();
-      return confirmed.session;
+      const delivery = createNativeIdentitySettlement(confirmed.session, signal, expiryNow, requireInstalled, verify);
+      await delivery.requireCurrent();
+      return Object.freeze({ session: confirmed.session, grant, requireCurrent: delivery.requireCurrent });
     });
   }
 
@@ -280,34 +281,62 @@ export function createCaptainAdmission(binding: Binding) {
       let captainBearer: string | null = null;
       let refresh: string | null = null;
       let actorId: string | null = null;
+      let acknowledged = false;
+      type Outcome = { kind: "pending"; customer: IdentitySdk.VerifiedIdentitySession } |
+        { kind: "approved"; receipt: Awaited<ReturnType<typeof commitAdmission>> } |
+        { kind: "failure"; error: unknown };
+      let outcome: Outcome;
       try {
         const customer = constrainIdentitySessionLifetime(await readVerifiedIdentitySession(identityOrigin, customerIssued.accessToken, signal), customerIssued);
         if (customer.role !== "customer") throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
-        if (await currentApplication(customerIssued.accessToken, customer.actorId, signal) === "PENDING") return { state: "pending" };
-        checkActive(signal);
-        const issued = await issueCaptain(customerIssued.accessToken, signal);
-        captainBearer = issued.accessToken;
-        const captain = constrainIdentitySessionLifetime(await readVerifiedIdentitySession(identityOrigin, captainBearer, signal), issued);
-        if (captain.role !== "captain" || captain.actorId !== customer.actorId) {
-          throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
+        if (await currentApplication(customerIssued.accessToken, customer.actorId, signal) === "PENDING") {
+          outcome = { kind: "pending", customer };
+        } else {
+          checkActive(signal);
+          const issued = await issueCaptain(customerIssued.accessToken, signal);
+          captainBearer = issued.accessToken;
+          const captain = constrainIdentitySessionLifetime(await readVerifiedIdentitySession(identityOrigin, captainBearer, signal), issued);
+          if (captain.role !== "captain" || captain.actorId !== customer.actorId) {
+            throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
+          }
+          actorId = captain.actorId;
+          await readApprovedCaptainStanding(dshOrigin, captainBearer, "captain", captain.actorId, signal);
+          checkActive(signal);
+          const grant = await establishPersistentIdentitySession(identityOrigin, captainBearer, signal);
+          refresh = grant.refreshToken;
+          requireLivePersistentGrant(grant);
+          const receipt = await commitAdmission(captainBearer, grant, captain, signal, () => { acknowledged = true; captainBearer = null; });
+          outcome = { kind: "approved", receipt };
         }
-        actorId = captain.actorId;
-        await readApprovedCaptainStanding(dshOrigin, captainBearer, "captain", captain.actorId, signal);
-        checkActive(signal);
-        const grant = await establishPersistentIdentitySession(identityOrigin, captainBearer, signal);
-        refresh = grant.refreshToken;
-        requireLivePersistentGrant(grant);
-        const confirmed = await commitAdmission(captainBearer, grant, captain, signal, () => { captainBearer = null; });
-        return { state: "approved", session: confirmed };
       } catch (error) {
         if (captainBearer) await abandonCaptain(captainBearer, refresh, actorId);
-        if (signal.aborted ||
+        const known = signal.aborted ||
           (error instanceof IdentityClientError && error.code === "OPERATION_RESULT_UNKNOWN") ||
           captainEligibilityDenied(error) ||
-          (error instanceof CaptainStandingError && error.code === "OPERATION_RESULT_UNKNOWN")) throw error;
-        throw new IdentityClientError(0, "PHONE_CHALLENGE_CONSUMED");
+          (error instanceof CaptainStandingError && error.code === "OPERATION_RESULT_UNKNOWN");
+        outcome = { kind: "failure", error: acknowledged ? unknown() : known ? error : new IdentityClientError(0, "PHONE_CHALLENGE_CONSUMED") };
       } finally {
         await boundedCleanup(cleanup => revokeVerifiedIdentitySession(identityOrigin, customerIssued.accessToken, cleanup));
+      }
+      // Retire the temporary Customer credential before admitting any result.
+      // Acknowledged Captain credentials belong to recovery, not compensation:
+      // a lost presentation receipt must never revoke or replay that family.
+      checkActive(signal);
+      if (outcome.kind === "failure") throw outcome.error;
+      try {
+        if (outcome.kind === "pending") {
+          parseVerifiedIdentitySession(outcome.customer, expiryNow);
+          checkActive(signal);
+          return { state: "pending" };
+        }
+        const { receipt } = outcome;
+        await storage.run(receipt.requireCurrent);
+        requireLivePersistentGrant(receipt.grant);
+        const session = parseVerifiedIdentitySession(receipt.session, expiryNow);
+        checkActive(signal);
+        return { state: "approved", session };
+      } catch {
+        throw unknown();
       }
     } finally {
       admissionBusy = false;
