@@ -102,6 +102,31 @@ func TestPersistentIdentityPostgres(t *testing.T) {
 	if e = db.QueryRowContext(ctx, "SELECT id::text FROM "+schema+".auth_session_families WHERE first_access_digest=$1", initial[:]).Scan(&exactFamily); e != nil {
 		t.Fatal(e)
 	}
+	// Context is a narrowing condition, not a credential-state observation.
+	// A denied foreign credential must never settle the requested family.
+	assertForeignContext := func(state string) {
+		t.Helper()
+		for _, constraint := range []string{
+			"customer:persistent-customer:" + peerFamily,
+			"customer:persistent-other",
+			"merchant:persistent-customer",
+		} {
+			for _, method := range []string{http.MethodPost, http.MethodDelete} {
+				req := httptest.NewRequest(method, PersistentRefreshPath, nil)
+				req.Header.Set("Authorization", "Bearer "+first.RefreshToken)
+				req.Header.Set("X-Session-Context", constraint)
+				w := httptest.NewRecorder()
+				NewPersistentSessionHandler(owner).ServeHTTP(w, req)
+				if w.Code != http.StatusConflict || w.Body.String() != "{\"error\":\"SESSION_CONTEXT_CHANGED\"}\n" {
+					t.Errorf("%s %s foreign context %s: status=%d body=%s", state, method, constraint, w.Code, w.Body.String())
+				}
+			}
+		}
+		if _, err := owner.Lookup(ctx, peerAccess); err != nil {
+			t.Fatalf("%s foreign context changed independent family: %v", state, err)
+		}
+	}
+	assertForeignContext("current")
 	// A mismatched installed context must not consume the token, retire access,
 	// or issue a replacement family credential. A valid rotation still succeeds.
 	for _, expected := range []SessionContext{{ActorID: "persistent-other", Role: "customer"}, {ActorID: "persistent-customer", Role: "merchant"}} {
@@ -149,6 +174,7 @@ func TestPersistentIdentityPostgres(t *testing.T) {
 	if e = oldLookupErr(rotatedAccess); e != nil {
 		t.Fatalf("duplicate cancelled the winner: %v", e)
 	}
+	assertForeignContext("recently consumed")
 	// A regressed database clock is not evidence of confirmed replay or
 	// authoritative denial. Exercise the real native HTTP owner for both
 	// actions; the winning family and independent same-actor family survive.
@@ -157,6 +183,7 @@ func TestPersistentIdentityPostgres(t *testing.T) {
 		t.Fatal(e)
 	}
 	exec("UPDATE "+schema+".auth_refresh_tokens SET consumed_at=clock_timestamp()+interval '2 minutes' WHERE token_digest=$1", grantDigest[:])
+	assertForeignContext("uncertain chronology")
 	for _, method := range []string{http.MethodDelete, http.MethodPost} {
 		req := httptest.NewRequest(method, PersistentRefreshPath, nil)
 		req.Header.Set("Authorization", "Bearer "+first.RefreshToken)
@@ -180,6 +207,7 @@ func TestPersistentIdentityPostgres(t *testing.T) {
 	// Age both fixture timestamps together so the database invariant
 	// consumed_at >= issued_at remains intact while exercising late replay.
 	exec("UPDATE "+schema+".auth_refresh_tokens SET issued_at=issued_at-interval '2 minutes', consumed_at=consumed_at-interval '2 minutes' WHERE token_digest=$1", grantDigest[:])
+	assertForeignContext("late consumed")
 	if e = owner.EndPersistent(ctx, grantDigest, nil); !errors.Is(e, ErrUnauthorized) {
 		t.Fatalf("old consumed credential could sign out the active family: %v", e)
 	}
@@ -198,6 +226,7 @@ func TestPersistentIdentityPostgres(t *testing.T) {
 	if !errors.Is(oldLookupErr(rotatedAccess), ErrUnauthorized) {
 		t.Fatal("old replay failed to revoke new access")
 	}
+	assertForeignContext("revoked family")
 	// Expiry of an access credential must not prevent context-bound family
 	// revocation, nor let a stale UI select a different actor or role.
 	_, expiredAccess := issue("persistent-expired-customer", "customer")

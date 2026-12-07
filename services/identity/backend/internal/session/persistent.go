@@ -164,6 +164,65 @@ func createSessionFamilyTx(ctx context.Context, tx *sql.Tx, scope *browserSessio
 	return PersistentGrant{token, refreshExpiry}, nil
 }
 
+type lockedRefreshFamily struct {
+	id, actor, role            string
+	actorVersion, roleVersion  int64
+	access                     []byte
+	idleExpiry, absoluteExpiry time.Time
+	revoked, consumed          sql.NullTime
+}
+
+// All refresh mutations share the same lock order and context admission.
+// A known foreign family is a context conflict even when its credential is
+// consumed, expired or revoked. Denial of that credential cannot settle the
+// caller's expected family. The opaque credential still supplies authority.
+func lockRefreshFamilyTx(ctx context.Context, tx *sql.Tx, digest [32]byte, expected *SessionContext, scope *browserSessionScope) (lockedRefreshFamily, error) {
+	var family lockedRefreshFamily
+	if err := lockRefreshActorTx(ctx, tx, digest); err != nil {
+		return family, err
+	}
+	// Actor fence, then current access, then family and refresh token. The
+	// access revoke trigger takes the family lock in this same order.
+	var observedAccess []byte
+	err := tx.QueryRowContext(ctx, `SELECT f.current_access_digest
+      FROM auth_refresh_tokens t JOIN auth_session_families f ON f.id=t.family_id
+      WHERE t.token_digest=$1`, digest[:]).Scan(&observedAccess)
+	if errors.Is(err, sql.ErrNoRows) {
+		return family, ErrUnauthorized
+	}
+	if err != nil {
+		return family, err
+	}
+	var lockedAccess []byte
+	err = tx.QueryRowContext(ctx, `SELECT token_digest FROM auth_sessions
+      WHERE token_digest=$1 FOR UPDATE`, observedAccess).Scan(&lockedAccess)
+	if errors.Is(err, sql.ErrNoRows) {
+		return family, ErrUnauthorized
+	}
+	if err != nil {
+		return family, err
+	}
+	err = tx.QueryRowContext(ctx, `SELECT f.id::text,f.actor_id,f.role,f.actor_version,f.role_version,
+      f.current_access_digest,f.idle_expires_at,f.absolute_expires_at,f.revoked_at,t.consumed_at
+      FROM auth_refresh_tokens t JOIN auth_session_families f ON f.id=t.family_id
+      WHERE t.token_digest=$1 FOR UPDATE OF f,t`, digest[:]).Scan(
+		&family.id, &family.actor, &family.role, &family.actorVersion, &family.roleVersion,
+		&family.access, &family.idleExpiry, &family.absoluteExpiry, &family.revoked, &family.consumed)
+	if errors.Is(err, sql.ErrNoRows) {
+		return family, ErrUnauthorized
+	}
+	if err != nil {
+		return family, err
+	}
+	if !expected.matches(family.actor, family.role, family.id) || (scope != nil && scope.role != family.role) {
+		return family, ErrPersistentContextChanged
+	}
+	if !bytes.Equal(family.access, lockedAccess) {
+		return family, ErrUnauthorized
+	}
+	return family, nil
+}
+
 func (r *PostgresReader) RotatePersistent(ctx context.Context, digest [32]byte, expected *SessionContext) (PersistentRotation, error) {
 	return r.rotatePersistent(ctx, digest, expected, nil, nil)
 }
@@ -177,82 +236,36 @@ func (r *PostgresReader) rotatePersistent(ctx context.Context, digest [32]byte, 
 		return PersistentRotation{}, err
 	}
 	defer tx.Rollback()
-	if err = lockRefreshActorTx(ctx, tx, digest); err != nil {
-		return PersistentRotation{}, err
-	}
-	// After the actor fence, lock the current access before the family. Canonical logout and permission
-	// revocation lock auth_sessions first and the revoke trigger locks families
-	// second; reversing that order here would deadlock.
-	var observedAccess []byte
-	err = tx.QueryRowContext(ctx, `SELECT f.current_access_digest
-      FROM auth_refresh_tokens t JOIN auth_session_families f ON f.id=t.family_id
-      WHERE t.token_digest=$1`, digest[:]).Scan(&observedAccess)
-	if errors.Is(err, sql.ErrNoRows) {
-		return PersistentRotation{}, ErrUnauthorized
-	}
+	family, err := lockRefreshFamilyTx(ctx, tx, digest, expected, scope)
 	if err != nil {
 		return PersistentRotation{}, err
 	}
-	var lockedAccess []byte
-	err = tx.QueryRowContext(ctx, `SELECT token_digest FROM auth_sessions
-      WHERE token_digest=$1 FOR UPDATE`, observedAccess).Scan(&lockedAccess)
-	if errors.Is(err, sql.ErrNoRows) {
+	if scope != nil && access != nil && !bytes.Equal(access[:], family.access) {
+		return PersistentRotation{}, ErrPersistentContextChanged
+	}
+	if family.revoked.Valid {
 		return PersistentRotation{}, ErrUnauthorized
 	}
-	if err != nil {
-		return PersistentRotation{}, err
-	}
-	var familyID string
-	var actor, role, actorStatus, roleStatus string
+	var actorStatus, roleStatus string
+	var currentActorVersion, currentRoleVersion int64
 	var original bool
-	var currentAccess []byte
-	var actorVersion, roleVersion, currentActorVersion, currentRoleVersion int64
-	var idleExpiry, absoluteExpiry, now time.Time
-	var familyRevoked, consumed sql.NullTime
-	err = tx.QueryRowContext(ctx, `SELECT f.id::text,f.actor_id,f.role,f.actor_version,f.role_version,
-      f.current_access_digest,f.idle_expires_at,f.absolute_expires_at,f.revoked_at,t.consumed_at
-      FROM auth_refresh_tokens t JOIN auth_session_families f ON f.id=t.family_id
-      WHERE t.token_digest=$1 FOR UPDATE OF f,t`, digest[:]).
-		Scan(&familyID, &actor, &role, &actorVersion, &roleVersion, &currentAccess,
-			&idleExpiry, &absoluteExpiry, &familyRevoked, &consumed)
-	if errors.Is(err, sql.ErrNoRows) {
-		return PersistentRotation{}, ErrUnauthorized
-	}
-	if err != nil {
-		return PersistentRotation{}, err
-	}
+	var now time.Time
 	if err = tx.QueryRowContext(ctx, "SELECT clock_timestamp()").Scan(&now); err != nil {
 		return PersistentRotation{}, err
 	}
-	// Defensively reject an unexpected family change; the actor fence serializes
-	// issuance and rotation, while current-session logout can retire the family.
-	if !bytes.Equal(currentAccess, observedAccess) && !consumed.Valid {
-		return PersistentRotation{}, ErrUnauthorized
-	}
-	if scope != nil && (role != scope.role || (access != nil && !bytes.Equal(access[:], currentAccess))) {
-		return PersistentRotation{}, ErrPersistentContextChanged
-	}
-	// Check the caller's narrowing condition before consumption, issuance,
-	// or replay-driven revocation. The credential itself remains authority.
-	if !familyRevoked.Valid && !expected.matches(actor, role, familyID) {
-		return PersistentRotation{}, ErrPersistentContextChanged
-	}
-	if familyRevoked.Valid {
-		return PersistentRotation{}, ErrUnauthorized
-	}
 	// Only a chronologically established late reuse compromises the family.
 	// A racing duplicate or an unavailable clock must preserve the winner.
-	switch classifyRefreshUse(consumed, now) {
+	switch classifyRefreshUse(family.consumed, now) {
 	case refreshChronologyUncertain:
 		return PersistentRotation{}, errRefreshChronologyUncertain
 	case refreshSettlement:
 		return PersistentRotation{}, ErrRecentRefreshConflict
 	case refreshReplay:
 		if _, err = tx.ExecContext(ctx, `UPDATE auth_session_families SET revoked_at=clock_timestamp()
-        WHERE id=$1::uuid AND revoked_at IS NULL`, familyID); err != nil {
+        WHERE id=$1::uuid AND revoked_at IS NULL`, family.id); err != nil {
 			return PersistentRotation{}, err
 		}
-		if err = retireAccessTx(ctx, tx, currentAccess); err != nil {
+		if err = retireAccessTx(ctx, tx, family.access); err != nil {
 			return PersistentRotation{}, err
 		}
 		if err = tx.Commit(); err != nil {
@@ -260,13 +273,13 @@ func (r *PostgresReader) rotatePersistent(ctx context.Context, digest [32]byte, 
 		}
 		return PersistentRotation{}, ErrUnauthorized
 	}
-	if !now.Before(idleExpiry) || !now.Before(absoluteExpiry) {
+	if !now.Before(family.idleExpiry) || !now.Before(family.absoluteExpiry) {
 		return PersistentRotation{}, ErrUnauthorized
 	}
 	err = tx.QueryRowContext(ctx, `SELECT a.status,ar.status,a.auth_version,ar.version,
       ($2='operator' AND EXISTS (SELECT 1 FROM operator_bootstrap b WHERE b.singleton AND b.actor_id=a.id))
       FROM actors a JOIN actor_roles ar ON ar.actor_id=a.id AND ar.role=$2
-      WHERE a.id=$1`, actor, role).
+      WHERE a.id=$1`, family.actor, family.role).
 		Scan(&actorStatus, &roleStatus, &currentActorVersion, &currentRoleVersion, &original)
 	if errors.Is(err, sql.ErrNoRows) {
 		return PersistentRotation{}, ErrUnauthorized
@@ -275,7 +288,7 @@ func (r *PostgresReader) rotatePersistent(ctx context.Context, digest [32]byte, 
 		return PersistentRotation{}, err
 	}
 	if actorStatus != "ACTIVE" || roleStatus != "ACTIVE" ||
-		currentActorVersion != actorVersion || currentRoleVersion != roleVersion {
+		currentActorVersion != family.actorVersion || currentRoleVersion != family.roleVersion {
 		return PersistentRotation{}, ErrUnauthorized
 	}
 	accessToken, accessDigest, err := mintSessionToken(scope, browserAccessPurpose)
@@ -286,7 +299,7 @@ func (r *PostgresReader) rotatePersistent(ctx context.Context, digest [32]byte, 
 	if err != nil {
 		return PersistentRotation{}, err
 	}
-	idleMinutes, _ := persistentLifetime(role, original && IsIsolatedTestSchema(r.schema))
+	idleMinutes, _ := persistentLifetime(family.role, original && IsIsolatedTestSchema(r.schema))
 	if idleMinutes <= 0 {
 		return PersistentRotation{}, ErrUnauthorized
 	}
@@ -294,7 +307,7 @@ func (r *PostgresReader) rotatePersistent(ctx context.Context, digest [32]byte, 
 	err = tx.QueryRowContext(ctx, `INSERT INTO auth_sessions
       (token_digest,actor_id,role,actor_version,role_version,issued_at,expires_at)
       VALUES($1,$2,$3,$4,$5,clock_timestamp(),LEAST($6,clock_timestamp()+CASE WHEN $3='operator' THEN interval '5 minutes' ELSE interval '15 minutes' END))
-      RETURNING expires_at`, accessDigest[:], actor, role, actorVersion, roleVersion, absoluteExpiry).Scan(&accessExpiry)
+      RETURNING expires_at`, accessDigest[:], family.actor, family.role, family.actorVersion, family.roleVersion, family.absoluteExpiry).Scan(&accessExpiry)
 	if err != nil {
 		return PersistentRotation{}, err
 	}
@@ -302,7 +315,7 @@ func (r *PostgresReader) rotatePersistent(ctx context.Context, digest [32]byte, 
       SET current_access_digest=$2,
           idle_expires_at=LEAST(absolute_expires_at,clock_timestamp()+make_interval(mins=>$3))
       WHERE id=$1::uuid AND revoked_at IS NULL
-      RETURNING LEAST(idle_expires_at,absolute_expires_at)`, familyID, accessDigest[:], idleMinutes).Scan(&refreshExpiry)
+      RETURNING LEAST(idle_expires_at,absolute_expires_at)`, family.id, accessDigest[:], idleMinutes).Scan(&refreshExpiry)
 	if err != nil {
 		return PersistentRotation{}, err
 	}
@@ -311,12 +324,12 @@ func (r *PostgresReader) rotatePersistent(ctx context.Context, digest [32]byte, 
 		return PersistentRotation{}, err
 	}
 	if _, err = tx.ExecContext(ctx, `INSERT INTO auth_refresh_tokens(token_digest,family_id)
-      VALUES($1,$2::uuid)`, refreshDigest[:], familyID); err != nil {
+      VALUES($1,$2::uuid)`, refreshDigest[:], family.id); err != nil {
 		return PersistentRotation{}, err
 	}
 	// The baseline revoke trigger will not retire this family: it points at
 	// the newly issued access digest in this same atomic transaction.
-	if err = retireAccessTx(ctx, tx, currentAccess); err != nil {
+	if err = retireAccessTx(ctx, tx, family.access); err != nil {
 		return PersistentRotation{}, err
 	}
 	if err = tx.Commit(); err != nil {
@@ -338,53 +351,22 @@ func (r *PostgresReader) endPersistent(ctx context.Context, digest [32]byte, exp
 		return err
 	}
 	defer tx.Rollback()
-	if err = lockRefreshActorTx(ctx, tx, digest); err != nil {
-		return err
-	}
-	// After the actor fence, use canonical Revoke order: access then family.
-	var observedAccess []byte
-	err = tx.QueryRowContext(ctx, `SELECT f.current_access_digest
-      FROM auth_refresh_tokens t JOIN auth_session_families f ON f.id=t.family_id
-      WHERE t.token_digest=$1`, digest[:]).Scan(&observedAccess)
-	if errors.Is(err, sql.ErrNoRows) {
-		return ErrUnauthorized
-	}
+	family, err := lockRefreshFamilyTx(ctx, tx, digest, expected, scope)
 	if err != nil {
 		return err
 	}
-	var lockedAccess []byte
-	err = tx.QueryRowContext(ctx, `SELECT token_digest FROM auth_sessions
-      WHERE token_digest=$1 FOR UPDATE`, observedAccess).Scan(&lockedAccess)
-	if errors.Is(err, sql.ErrNoRows) {
-		return ErrUnauthorized
-	}
-	if err != nil {
-		return err
-	}
-	var familyID, actor, role string
-	var currentAccess []byte
-	var revoked, consumed sql.NullTime
-	err = tx.QueryRowContext(ctx, `SELECT f.id::text,f.actor_id,f.role,f.current_access_digest,f.revoked_at,t.consumed_at
-      FROM auth_refresh_tokens t JOIN auth_session_families f ON f.id=t.family_id
-      WHERE t.token_digest=$1 FOR UPDATE OF f,t`, digest[:]).Scan(&familyID, &actor, &role, &currentAccess, &revoked, &consumed)
-	if errors.Is(err, sql.ErrNoRows) {
-		return ErrUnauthorized
-	}
-	if err != nil {
-		return err
-	}
-	if revoked.Valid || !bytes.Equal(currentAccess, observedAccess) {
+	if family.revoked.Valid {
 		return ErrUnauthorized
 	}
 	// Current refresh credentials may retire their own family regardless of
 	// expiry. A consumed credential may settle only within a proven window;
 	// clock uncertainty is not an authoritative refusal or completed logout.
-	if consumed.Valid {
+	if family.consumed.Valid {
 		var now time.Time
 		if err = tx.QueryRowContext(ctx, "SELECT clock_timestamp()").Scan(&now); err != nil {
 			return err
 		}
-		switch classifyRefreshUse(consumed, now) {
+		switch classifyRefreshUse(family.consumed, now) {
 		case refreshChronologyUncertain:
 			return errRefreshChronologyUncertain
 		case refreshReplay:
@@ -392,15 +374,12 @@ func (r *PostgresReader) endPersistent(ctx context.Context, digest [32]byte, exp
 		}
 	}
 	if scope != nil {
-		if role != scope.role {
-			return ErrPersistentContextChanged
-		}
-		if access != nil && !bytes.Equal(access[:], currentAccess) {
+		if access != nil && !bytes.Equal(access[:], family.access) {
 			// If a rotation committed but its response was lost, the browser
 			// can still present both old cookies. Recover through its consumed
 			// refresh record only while it is inside the settlement window and
 			// the accompanying access credential is independently denied.
-			if !consumed.Valid {
+			if !family.consumed.Valid {
 				return ErrPersistentContextChanged
 			}
 			if _, err := lookupPrincipal(ctx, tx, *access); !errors.Is(err, ErrUnauthorized) {
@@ -411,16 +390,14 @@ func (r *PostgresReader) endPersistent(ctx context.Context, digest [32]byte, exp
 			}
 		}
 	}
-	if !expected.matches(actor, role, familyID) {
-		return ErrPersistentContextChanged
-	}
+
 	// A caller holding the just-consumed refresh token can still explicitly
 	// sign out the family after a response was lost during rotation.
 	if _, err = tx.ExecContext(ctx, `UPDATE auth_session_families SET revoked_at=clock_timestamp()
-      WHERE id=$1::uuid AND revoked_at IS NULL`, familyID); err != nil {
+      WHERE id=$1::uuid AND revoked_at IS NULL`, family.id); err != nil {
 		return err
 	}
-	if err = retireAccessTx(ctx, tx, currentAccess); err != nil {
+	if err = retireAccessTx(ctx, tx, family.access); err != nil {
 		return err
 	}
 	return tx.Commit()

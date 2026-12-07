@@ -508,6 +508,17 @@ func testBrowserOwnerPostgres(t *testing.T) {
 		t.Fatal("rotation for lost-response recovery failed", next.Code)
 	}
 	secondContext := "customer:" + secondState.Session.ActorID + ":" + *secondState.FamilyID
+	assertBrowserForeign := func(state, expectation string, cookies []*http.Cookie) {
+		t.Helper()
+		for _, operation := range []struct{ method, path string }{{"DELETE", BrowserSessionPath}, {"POST", BrowserRefreshPath}} {
+			w := request(operation.method, operation.path, expectation, cookies)
+			if w.Code != 409 || len(w.Result().Cookies()) != 0 || !strings.Contains(w.Body.String(), "SESSION_CONTEXT_CHANGED") {
+				t.Errorf("%s %s foreign browser family: status=%d cookies=%d", state, operation.method, w.Code, len(w.Result().Cookies()))
+			}
+		}
+	}
+	assertBrowserForeign("revoked family", secondContext, rotated[1:])
+	assertBrowserForeign("recently consumed", staleFamily, second[1:])
 	// A refresh-only retry after a clock regression must not turn an uncertain
 	// chronology into replay revocation or clear the browser's installed pair.
 	browserScope := browserSessionScope{origin: browserTestOrigin, owner: browserTestOwner, role: "customer"}
@@ -522,6 +533,7 @@ func testBrowserOwnerPostgres(t *testing.T) {
 	if _, err = db.ExecContext(ctx, "UPDATE "+schema+".auth_refresh_tokens SET consumed_at=clock_timestamp()+interval '2 minutes' WHERE token_digest=$1", oldRefresh[:]); err != nil {
 		t.Fatal(err)
 	}
+	assertBrowserForeign("uncertain chronology", staleFamily, second[1:])
 	for _, operation := range []struct{ method, path string }{{"DELETE", BrowserSessionPath}, {"POST", BrowserRefreshPath}} {
 		w := request(operation.method, operation.path, secondContext, second[1:])
 		if w.Code != 503 || len(w.Result().Cookies()) != 0 || !strings.Contains(w.Body.String(), "OWNER_UNAVAILABLE") {
