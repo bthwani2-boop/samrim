@@ -76,34 +76,49 @@ export function createCaptainAccessLifetime(reset: () => void,
   async function run<T>(expected: Visit, operation: Operation<T>) {
     if (!owns(expected) || current) return;
     const controller = new AbortController();
-    function timedOut() {
-      if (!owns(expected) || !retire(request)) return;
-      try { operation.timeoutReached(); }
-      finally { controller.abort(); }
-    }
     const request: Request = {
       visit: expected, controller, deadline: createHttpDeadline(operation.timeout),
       timer: setTimeout(timedOut, operation.timeout),
     };
     current = request;
-    function admit() {
-      if (!owns(expected) || current !== request || controller.signal.aborted) return false;
-      if (Number.isFinite(now()) && request.deadline.remaining() > 0) return true;
-      timedOut();
-      return false;
+    const pending = () => owns(expected) && current === request && !controller.signal.aborted;
+    const live = () => Number.isFinite(now()) && request.deadline.remaining() > 0;
+    const deliveryScope = () => owns(expected) && current === undefined && !controller.signal.aborted;
+
+    // Release the request before notification, but keep its original deadline.
+    // Neither a timer nor a sample taken before cleanup authorizes delivery.
+    function expireRetired() {
+      try {
+        if (deliveryScope()) operation.timeoutReached();
+      } finally { controller.abort(); }
     }
+    function timedOut() {
+      if (!pending() || !retire(request)) return;
+      expireRetired();
+    }
+
+    let outcome: { ok: true; value: T } | { ok: false; error: unknown };
     try {
       operation.start();
-      if (!admit()) return;
-      const value = await operation.task(controller.signal);
-      if (!admit()) return;
-      retire(request);
-      operation.success(value);
+      if (!pending()) return;
+      if (!live()) { timedOut(); return; }
+      if (!pending()) return;
+      outcome = { ok: true, value: await operation.task(controller.signal) };
     } catch (error) {
-      if (!admit()) return;
-      retire(request);
-      operation.failure(error);
+      outcome = { ok: false, error };
     }
+
+    if (!pending()) return;
+    if (!live()) { timedOut(); return; }
+    if (!pending() || !retire(request)) return;
+    if (!deliveryScope() || !live() || !deliveryScope()) {
+      expireRetired();
+      return;
+    }
+    // Delivery callbacks may synchronously reserve a successor. They are not
+    // part of the owner's asynchronous task or its failure classification.
+    if (outcome.ok) operation.success(outcome.value);
+    else operation.failure(outcome.error);
   }
   return {
     capture: () => visit,
