@@ -429,7 +429,7 @@ func verifyNotificationNamespace(t *testing.T, ctx context.Context, db *sql.DB, 
 	if page, err := inbox.List(ctx, actor, "", true); !errors.Is(err, notifications.ErrUnavailable) || !reflect.DeepEqual(page, notifications.Page{}) {
 		t.Errorf("temporary namespace admitted notification read: %+v %v", page, err)
 	}
-	if receipt, err := inbox.MarkRead(ctx, actor, event); !errors.Is(err, notifications.ErrUnavailable) || receipt != (notifications.Receipt{}) {
+	if receipt, err := inbox.MarkRead(ctx, actor, event, context.Context.Err); !errors.Is(err, notifications.ErrUnavailable) || receipt != (notifications.Receipt{}) {
 		t.Errorf("temporary namespace admitted notification acknowledgement: %+v %v", receipt, err)
 	}
 	var unread bool
@@ -722,12 +722,12 @@ func verifyOrderPreparationPersistence(t *testing.T, ctx context.Context, db *sq
 				}
 				denySQL(t, "23514", transitionInsert, orderID, 4, "wrong-ready-mode", "MARK_READY", wrongStage)
 				checkRead(customer, orders.Progress{Mode: tc.mode, Stage: orders.Preparing, Version: 3})
-				if _, err := inbox.MarkRead(ctx, customer, event); !errors.Is(err, notifications.ErrNotFound) {
+				if _, err := inbox.MarkRead(ctx, customer, event, context.Context.Err); !errors.Is(err, notifications.ErrNotFound) {
 					t.Fatalf("wrong-mode readiness leaked into inbox: %v", err)
 				}
 			}
 			check(command(merchant, "store-a", "ready-proof", 3, orders.MarkReady, orders.AdjustmentsResolved, false, sql.LevelReadCommitted), 4, tc.ready, false)
-			if _, err := inbox.MarkRead(ctx, customer, event); !errors.Is(err, notifications.ErrNotFound) {
+			if _, err := inbox.MarkRead(ctx, customer, event, context.Context.Err); !errors.Is(err, notifications.ErrNotFound) {
 				t.Fatalf("rolled back readiness leaked into inbox: %v", err)
 			}
 			check(run("ready-proof", 3, orders.MarkReady, orders.AdjustmentsResolved), 4, tc.ready, false)
@@ -769,7 +769,7 @@ func verifyOrderPreparationPersistence(t *testing.T, ctx context.Context, db *sq
 				if _, err = inbox.List(ctx, denied, event, true); !errors.Is(err, notifications.ErrInvalid) {
 					t.Fatalf("foreign inbox admitted readiness cursor: %v", err)
 				}
-				if _, err = inbox.MarkRead(ctx, denied, event); !errors.Is(err, notifications.ErrNotFound) {
+				if _, err = inbox.MarkRead(ctx, denied, event, context.Context.Err); !errors.Is(err, notifications.ErrNotFound) {
 					t.Fatalf("foreign inbox admitted readiness acknowledgement: %v", err)
 				}
 			}
@@ -784,7 +784,7 @@ func verifyOrderPreparationPersistence(t *testing.T, ctx context.Context, db *sq
 			for range 2 {
 				go func() {
 					<-start
-					receipt, err := inbox.MarkRead(ctx, customer, event)
+					receipt, err := inbox.MarkRead(ctx, customer, event, context.Context.Err)
 					acks <- acknowledgement{receipt, err}
 				}()
 			}
@@ -802,7 +802,7 @@ func verifyOrderPreparationPersistence(t *testing.T, ctx context.Context, db *sq
 			if err = db.QueryRowContext(ctx, query, customer.Subject, event).Scan(&first); err != nil || !first.Valid {
 				t.Fatalf("missing durable acknowledgement: %v", err)
 			}
-			if got, err := inbox.MarkRead(ctx, customer, event); err != nil || got != wantAck {
+			if got, err := inbox.MarkRead(ctx, customer, event, context.Context.Err); err != nil || got != wantAck {
 				t.Fatalf("readiness acknowledgement replay: %+v %v", got, err)
 			}
 			if err = db.QueryRowContext(ctx, query, customer.Subject, event).Scan(&repeated); err != nil || !repeated.Valid || !first.Time.Equal(repeated.Time) {

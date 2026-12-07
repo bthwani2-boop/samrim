@@ -233,7 +233,7 @@ func TestCaptainStandingRealPostgresOwnerLifecycle(t *testing.T) {
 	if len(expected) != 0 {
 		t.Fatal("missing event")
 	}
-	if _, err = inbox.MarkRead(ctx, outsider, "captain-standing-2"); !errors.Is(err, notifications.ErrNotFound) {
+	if _, err = inbox.MarkRead(ctx, outsider, "captain-standing-2", context.Context.Err); !errors.Is(err, notifications.ErrNotFound) {
 		t.Fatalf("foreign ack %v", err)
 	}
 	if _, err = inbox.List(ctx, outsider, "captain-standing-2", false); !errors.Is(err, notifications.ErrInvalid) {
@@ -245,7 +245,7 @@ func TestCaptainStandingRealPostgresOwnerLifecycle(t *testing.T) {
 		ackWG.Add(1)
 		go func(i int) {
 			defer ackWG.Done()
-			receipt, e := inbox.MarkRead(ctx, recipient, "captain-standing-2")
+			receipt, e := inbox.MarkRead(ctx, recipient, "captain-standing-2", context.Context.Err)
 			if e == nil && (!receipt.Read || receipt.ActorID != pending.ActorID || receipt.ID != "captain-standing-2") {
 				e = fmt.Errorf("invalid receipt %+v", receipt)
 			}
@@ -267,7 +267,7 @@ func TestCaptainStandingRealPostgresOwnerLifecycle(t *testing.T) {
 	if err = independent.QueryRowContext(ctx, query, pending.ActorID).Scan(&first); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = inbox.MarkRead(ctx, recipient, "captain-standing-2"); err != nil {
+	if _, err = inbox.MarkRead(ctx, recipient, "captain-standing-2", context.Context.Err); err != nil {
 		t.Fatal(err)
 	}
 	if err = independent.QueryRowContext(ctx, query, pending.ActorID).Scan(&second); err != nil || !second.Equal(first) {

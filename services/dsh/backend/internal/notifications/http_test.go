@@ -28,9 +28,9 @@ func (i *testIdentity) ResolveCurrentSession(_ context.Context, _ string) (ident
 }
 
 type testStore struct {
-	actor, id string
-	calls     int
-	err       error
+	actor, id      string
+	calls, commits int
+	err            error
 }
 
 func (s *testStore) List(_ context.Context, a identityaccess.VerifiedActor, id string, _ bool) (Page, error) {
@@ -38,10 +38,17 @@ func (s *testStore) List(_ context.Context, a identityaccess.VerifiedActor, id s
 	s.actor, s.id = a.Subject, id
 	return Page{ActorID: a.Subject, Items: []Item{}}, s.err
 }
-func (s *testStore) MarkRead(_ context.Context, a identityaccess.VerifiedActor, id string) (Receipt, error) {
+func (s *testStore) MarkRead(ctx context.Context, a identityaccess.VerifiedActor, id string, confirm func(context.Context) error) (Receipt, error) {
 	s.calls++
 	s.actor, s.id = a.Subject, id
-	return Receipt{ActorID: a.Subject, ID: id, Read: true}, s.err
+	if s.err != nil {
+		return Receipt{}, s.err
+	}
+	if err := confirm(ctx); err != nil {
+		return Receipt{}, &recipientAuthorityError{cause: err}
+	}
+	s.commits++
+	return Receipt{ActorID: a.Subject, ID: id, Read: true}, nil
 }
 func TestInboxBoundary(t *testing.T) {
 	a := identityaccess.VerifiedActor{Subject: "recipient-a", Role: identityaccess.CustomerRole}
@@ -56,13 +63,15 @@ func TestInboxBoundary(t *testing.T) {
 	}{
 		{"read", "GET", InboxPath, "", "Bearer " + testfixture.Bearer("valid"), []identityaccess.VerifiedActor{a, a}, nil, 200, 1, "recipient-a"},
 		{"captain", "GET", InboxPath + "?after=captain-standing-2", "", "Bearer " + testfixture.Bearer("valid"), []identityaccess.VerifiedActor{b, b}, nil, 200, 1, "recipient-b"},
-		{"ack", "POST", InboxPath + "/captain-standing-2/read", "", "Bearer " + testfixture.Bearer("valid"), []identityaccess.VerifiedActor{a, a}, nil, 200, 1, "\"read\":true"},
+		{"ack", "POST", InboxPath + "/captain-standing-2/read", "", "Bearer " + testfixture.Bearer("valid"), []identityaccess.VerifiedActor{a, a, a}, nil, 200, 1, "\"read\":true"},
 		{"noncanonical token", "GET", InboxPath, "", "Bearer " + strings.Repeat("A", 42) + "B", []identityaccess.VerifiedActor{a, a}, nil, 401, 0, "UNAUTHORIZED"},
 		{"no bearer", "GET", InboxPath, "", "", nil, nil, 401, 0, "UNAUTHORIZED"},
 		{"operator", "GET", InboxPath, "", "Bearer " + testfixture.Bearer("valid"), []identityaccess.VerifiedActor{operator}, nil, 403, 0, "FORBIDDEN"},
 		{"changed actor", "GET", InboxPath, "", "Bearer " + testfixture.Bearer("valid"), []identityaccess.VerifiedActor{a, b}, nil, 403, 1, "FORBIDDEN"},
 		{"expired read", "GET", InboxPath, "", "Bearer " + testfixture.Bearer("valid"), []identityaccess.VerifiedActor{a}, nil, 401, 1, "UNAUTHORIZED"},
-		{"unknown ack", "POST", InboxPath + "/captain-standing-2/read", "", "Bearer " + testfixture.Bearer("valid"), []identityaccess.VerifiedActor{a}, nil, 503, 1, "OPERATION_RESULT_UNKNOWN"},
+		{"revoked before ack commit", "POST", InboxPath + "/captain-standing-2/read", "", "Bearer " + testfixture.Bearer("valid"), []identityaccess.VerifiedActor{a}, nil, 401, 1, "UNAUTHORIZED"},
+		{"changed before ack commit", "POST", InboxPath + "/captain-standing-2/read", "", "Bearer " + testfixture.Bearer("valid"), []identityaccess.VerifiedActor{a, b}, nil, 403, 1, "FORBIDDEN"},
+		{"unknown ack", "POST", InboxPath + "/captain-standing-2/read", "", "Bearer " + testfixture.Bearer("valid"), []identityaccess.VerifiedActor{a, a}, nil, 503, 1, "OPERATION_RESULT_UNKNOWN"},
 		{"foreign ack", "POST", InboxPath + "/captain-standing-2/read", "", "Bearer " + testfixture.Bearer("valid"), []identityaccess.VerifiedActor{a, a}, ErrNotFound, 404, 1, "NOT_FOUND"},
 		{"foreign cursor", "GET", InboxPath + "?after=captain-standing-2", "", "Bearer " + testfixture.Bearer("valid"), []identityaccess.VerifiedActor{a, a}, ErrInvalid, 400, 1, "INVALID_REQUEST"},
 		{"query empty", "GET", InboxPath + "?", "", "Bearer " + testfixture.Bearer("valid"), nil, nil, 400, 0, "INVALID_REQUEST"},
@@ -161,7 +170,11 @@ func (i *cancellingIdentity) ResolveCurrentSession(context.Context, string) (ide
 
 func TestInboxCancellationDuringIdentity(t *testing.T) {
 	for _, method := range []string{http.MethodGet, http.MethodPost} {
-		for _, at := range []int{1, 2} {
+		last := 2
+		if method == http.MethodPost {
+			last = 3
+		}
+		for at := 1; at <= last; at++ {
 			t.Run(fmt.Sprintf("%s/%d", method, at), func(t *testing.T) {
 				ctx, cancel := context.WithCancel(context.Background())
 				defer cancel()
@@ -176,10 +189,17 @@ func TestInboxCancellationDuringIdentity(t *testing.T) {
 				w := httptest.NewRecorder()
 				NewHandler(identity, store).ServeHTTP(w, req)
 				want := "OWNER_UNAVAILABLE"
-				if method == http.MethodPost && at == 2 {
+				if method == http.MethodPost && at == 3 {
 					want = "OPERATION_RESULT_UNKNOWN"
 				}
-				if w.Code != 503 || identity.calls != at || store.calls != at-1 || !strings.Contains(w.Body.String(), want) {
+				wantStore, wantCommits := 0, 0
+				if at > 1 {
+					wantStore = 1
+				}
+				if method == http.MethodPost && at == 3 {
+					wantCommits = 1
+				}
+				if w.Code != 503 || identity.calls != at || store.calls != wantStore || store.commits != wantCommits || !strings.Contains(w.Body.String(), want) {
 					t.Fatalf("status=%d identity=%d store=%d body=%s", w.Code, identity.calls, store.calls, w.Body.String())
 				}
 			})
@@ -208,18 +228,34 @@ func TestBrowserInboxGrantsBoundToRouteAndRechecked(t *testing.T) {
 			{"POST", InboxPath + "/captain-standing-2/read", "markCurrentActorNotificationRead"},
 		} {
 			a := identityaccess.VerifiedActor{Subject: "recipient-a", Role: role}
-			for _, mode := range []string{"ok", "wrong-operation", "revoked-after"} {
+			modes := []string{"ok", "wrong-operation", "revoked-after"}
+			if tc.method == http.MethodPost {
+				modes = append(modes, "revoked-before-commit", "changed-before-commit")
+			}
+			for _, mode := range modes {
 				t.Run(string(role)+"/"+tc.method+"/"+mode, func(t *testing.T) {
-					identity := &grantIdentity{testIdentity: testIdentity{actors: []identityaccess.VerifiedActor{a, a}}, operation: tc.operation}
-					want, calls, checks := 200, 1, 2
-					if mode == "wrong-operation" {
-						identity.operation = "getCurrentCaptainStanding"
-						want, calls, checks = 401, 0, 1
+					actors := []identityaccess.VerifiedActor{a, a}
+					want, calls, checks, commits := 200, 1, 2, 0
+					if tc.method == http.MethodPost {
+						actors = append(actors, a)
+						checks = 3
+						commits = 1
 					}
-					if mode == "revoked-after" {
+					identity := &grantIdentity{testIdentity: testIdentity{actors: actors}, operation: tc.operation}
+					switch mode {
+					case "wrong-operation":
+						identity.operation = "getCurrentCaptainStanding"
+						want, calls, checks, commits = 401, 0, 1, 0
+					case "revoked-before-commit":
 						identity.actors = identity.actors[:1]
+						want, checks, commits = 401, 2, 0
+					case "changed-before-commit":
+						identity.actors[1].Subject = "other-recipient"
+						want, checks, commits = 403, 2, 0
+					case "revoked-after":
+						identity.actors = identity.actors[:checks-1]
 						want = 401
-						if tc.method == "POST" {
+						if tc.method == http.MethodPost {
 							want = 503
 						}
 					}
@@ -229,7 +265,7 @@ func TestBrowserInboxGrantsBoundToRouteAndRechecked(t *testing.T) {
 					request.Header.Set("X-Bthwani-Owner-Operation", "getCurrentCaptainStanding")
 					w := httptest.NewRecorder()
 					NewHandler(identity, store).ServeHTTP(w, request)
-					if w.Code != want || store.calls != calls || len(identity.selected) != checks {
+					if w.Code != want || store.calls != calls || store.commits != commits || len(identity.selected) != checks {
 						t.Fatalf("status=%d store=%d selected=%v response=%s", w.Code, store.calls, identity.selected, w.Body.String())
 					}
 					for _, operation := range identity.selected {

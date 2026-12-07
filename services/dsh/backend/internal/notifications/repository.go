@@ -192,8 +192,15 @@ func (r *Repository) List(ctx context.Context, actor identityaccess.VerifiedActo
 	return p, nil
 }
 
-func (r *Repository) MarkRead(ctx context.Context, actor identityaccess.VerifiedActor, id string) (Receipt, error) {
-	if r == nil || r.db == nil || !inboxActor(actor) || !validID(id) {
+// recipientAuthorityError records a known rejection before any commit
+// attempt. Only this transaction owner may classify that boundary.
+type recipientAuthorityError struct{ cause error }
+
+func (e *recipientAuthorityError) Error() string { return "recipient authority rejected before commit" }
+func (e *recipientAuthorityError) Unwrap() error { return e.cause }
+
+func (r *Repository) MarkRead(ctx context.Context, actor identityaccess.VerifiedActor, id string, confirmRecipient func(context.Context) error) (Receipt, error) {
+	if r == nil || r.db == nil || !inboxActor(actor) || !validID(id) || confirmRecipient == nil {
 		return Receipt{}, ErrInvalid
 	}
 	if actor.Role != identityaccess.CustomerRole && strings.HasPrefix(id, "order-ready-") {
@@ -226,6 +233,19 @@ func (r *Repository) MarkRead(ctx context.Context, actor identityaccess.Verified
 	if err != nil || receipt.ActorID != actor.Subject || receipt.ID != id || !receipt.Read {
 		return Receipt{}, ErrUnavailable
 	}
+	// Keep the tentative receipt in this transaction until Identity
+	// confirms the same recipient and role. A refusal rolls back the
+	// first acknowledgement; even an idempotent replay must be current.
+	if err = ctx.Err(); err == nil {
+		err = confirmRecipient(ctx)
+	}
+	if err == nil {
+		err = ctx.Err()
+	}
+	if err != nil {
+		return Receipt{}, &recipientAuthorityError{cause: err}
+	}
+	// After a commit attempt, failure is deliberately not a rollback claim.
 	if tx.Commit() != nil {
 		return Receipt{}, ErrUnavailable
 	}

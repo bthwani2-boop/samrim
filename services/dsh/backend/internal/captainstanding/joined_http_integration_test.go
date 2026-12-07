@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"os/exec"
@@ -18,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/notifications"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/testfixture"
 	_ "github.com/lib/pq"
@@ -398,6 +400,80 @@ func TestCaptainJoinedRealHTTPAndPostgres(t *testing.T) {
 		page.Items[0].ID != "captain-standing-2" || page.Items[0].Kind != "CAPTAIN_STANDING_APPROVED" || page.Items[0].Read {
 		t.Fatal("actual committed approval notification missing")
 	}
+
+	// Revoke an independent synthetic session exactly at the authority
+	// observation preceding or following the durable acknowledgement. The
+	// genuine Identity endpoint supplies the rejection and PostgreSQL
+	// supplies the independent readback. Existing sessions must survive.
+	if !t.Run("NotificationCommitAuthority", func(t *testing.T) {
+		owner, err := identityaccess.NewIdentitySessionHTTP(identityURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		inbox, err := notifications.NewRepository(db, dshSchema)
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := notifications.InboxPath + "/captain-standing-2/read"
+		var first sql.NullTime
+		for _, tc := range []struct {
+			name       string
+			at, status int
+			code       string
+			read       bool
+		}{
+			{"revoked-before-commit", 2, http.StatusUnauthorized, "UNAUTHORIZED", false},
+			{"revoked-after-commit", 3, http.StatusServiceUnavailable, "OPERATION_RESULT_UNKNOWN", true},
+		} {
+			if !t.Run(tc.name, func(t *testing.T) {
+				token := createBearer(customer, "customer")
+				var logoutErr error
+				identity := &notificationObservation{IdentitySessionHTTP: owner, at: tc.at, before: func(c context.Context) error {
+					req, e := http.NewRequestWithContext(c, http.MethodDelete, identityURL+"/v1/sessions/current", nil)
+					if e != nil {
+						return e
+					}
+					req.Header.Set("Authorization", "Bearer "+token)
+					res, e := httpClient.Do(req)
+					if e != nil {
+						return e
+					}
+					defer res.Body.Close()
+					if res.StatusCode != http.StatusNoContent {
+						return fmt.Errorf("logout status=%d", res.StatusCode)
+					}
+					return nil
+				}}
+				req := httptest.NewRequestWithContext(ctx, http.MethodPost, path, nil)
+				req.Header.Set("Authorization", "Bearer "+token)
+				w := httptest.NewRecorder()
+				notifications.NewHandler(identity, inbox).ServeHTTP(w, req)
+				logoutErr = identity.failure
+				var body map[string]string
+				if logoutErr != nil || identity.calls != tc.at || w.Code != tc.status ||
+					json.Unmarshal(w.Body.Bytes(), &body) != nil || len(body) != 1 || body["error"] != tc.code ||
+					w.Header().Get("Cache-Control") != "no-store" {
+					t.Errorf("ack status=%d calls=%d want=%d/%d logout=%v body=%s", w.Code, identity.calls, tc.status, tc.at, logoutErr, w.Body.String())
+				}
+				if err := db.QueryRowContext(ctx, "SELECT read_at FROM "+dshSchema+".actor_notifications WHERE recipient_actor_id=$1 AND event_id='captain-standing-2'", customer).Scan(&first); err != nil || first.Valid != tc.read {
+					t.Errorf("durable acknowledgement=%v want=%v err=%v", first.Valid, tc.read, err)
+				}
+			}) {
+				t.FailNow()
+			}
+		}
+		got := send("POST", ackPath, secondDeviceBearer, "", 200)
+		if got.ActorID != customer || !got.Read || got.ID != "captain-standing-2" {
+			t.Fatal("successor receipt not recovered")
+		}
+		var recovered sql.NullTime
+		if err := db.QueryRowContext(ctx, "SELECT read_at FROM "+dshSchema+".actor_notifications WHERE recipient_actor_id=$1 AND event_id='captain-standing-2'", customer).Scan(&recovered); err != nil || !recovered.Valid || !recovered.Time.Equal(first.Time) {
+			t.Fatalf("successor rewrote original acknowledgement: %v", err)
+		}
+		t.Log("NOTIFICATION_COMMIT_AUTHORITY_PASS precommit=0 postcommit=1 identity_logout=true exact_recovery=true")
+	}) {
+		t.FailNow()
+	}
 	for _, token := range []string{customerBearer, secondDeviceBearer} {
 		if ack := send("POST", ackPath, token, "", 200); ack.ActorID != customer || ack.ID != "captain-standing-2" || !ack.Read {
 			t.Fatal("same recipient acknowledgement did not recover confirmed result")
@@ -560,4 +636,24 @@ func TestCaptainJoinedRealHTTPAndPostgres(t *testing.T) {
 		t.Fatal("revoked Operator session not durable")
 	}
 	t.Logf("PASS real Identity HTTP + real DSH HTTP + PostgreSQL owner readback: Captain actor=%s, current DSH standing=%s version=%d, audit=%d, Identity role=%d sessions=%d; synthetic only", customer, finalStatus, finalVersion, auditCount, roleCount, sessionsCount)
+}
+
+// Interpose only the timing of a real Identity observation; no synthetic
+// authorization decision, stored event or acknowledgement is fabricated.
+type notificationObservation struct {
+	*identityaccess.IdentitySessionHTTP
+	at, calls int
+	before    func(context.Context) error
+	failure   error
+}
+
+func (i *notificationObservation) ResolveCurrentSession(ctx context.Context, token string) (identityaccess.VerifiedActor, error) {
+	i.calls++
+	if i.calls == i.at {
+		i.failure = i.before(ctx)
+		if i.failure != nil {
+			return identityaccess.VerifiedActor{}, identityaccess.ErrIdentityUnavailable
+		}
+	}
+	return i.IdentitySessionHTTP.ResolveCurrentSession(ctx, token)
 }
