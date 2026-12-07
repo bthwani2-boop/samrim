@@ -4,8 +4,9 @@ import { getDocumentAsync } from "expo-document-picker";
 import { useLayoutEffect, useRef, useState } from "react";
 import { Platform, Pressable, Text, View } from "react-native";
 import type { MerchantStoreViewLifetime } from "../access/store-view-lifetime";
-import { createCatalogImportSource, csvPreviewByteLimit, type previewCatalogCsv, readCatalogCsv, reviewCatalogImportRows } from "./catalog-import-data";
+import { catalogImportByteLimit, createCatalogImportSourceFromRows, decodeCatalogCsvBytes, previewCatalogCsv, readCatalogFileBytes, reviewCatalogImportRows } from "./catalog-import-data";
 import CatalogImportRun from "./catalog-import-run";
+import { previewCatalogXlsx } from "./catalog-import-xlsx";
 import { runCatalogRead } from "./catalog-read";
 import { readMerchantCatalogPage } from "./catalog-transport";
 import MerchantCatalogDraftForm from "./merchant-catalog-draft-form";
@@ -14,7 +15,7 @@ type Interaction = "review" | "run" | "draft";
 type Lease = { isCurrent: () => boolean; release: () => void };
 type ReviewAttempt = { controller: AbortController; lease: Lease };
 type PreviewRow = ReturnType<typeof previewCatalogCsv>[number];
-type ReviewSource = ReturnType<typeof createCatalogImportSource>;
+type ReviewSource = ReturnType<typeof createCatalogImportSourceFromRows>;
 type DraftSelection = { row: PreviewRow; lease: Lease };
 
 function CatalogImportPreview({ visit, actorId, storeId, onChanged }: Readonly<{ visit: MerchantStoreViewLifetime; actorId: string; storeId: string; onChanged?: (() => void) | undefined }>) {
@@ -129,9 +130,9 @@ function CatalogImportPreview({ visit, actorId, storeId, onChanged }: Readonly<{
       return;
     }
     const code = cause instanceof Error ? cause.message : "";
-    setError(code === "CSV_LIMIT" ? "يتجاوز الملف حد المعاينة المحلية: 8 ميغابايت أو 5000 سجل، أو تعذّر التحقق من حجمه."
+    setError(code === "CSV_LIMIT" || code === "XLSX_LIMIT" ? "يتجاوز الملف حد المعاينة المحلية: 8 ميغابايت أو 5000 سجل، أو تعذّر التحقق من حجمه."
       : code === "CATALOG_EXPORT_LIMIT" ? "تعذّرت مطابقة جميع عروض المتجر ضمن حد القراءة؛ لم تُعرض نتائج جزئية."
-      : code.startsWith("CSV_") ? "ملف CSV غير صالح. استخدم الأعمدة المحددة بترميز UTF-8."
+      : code.startsWith("CSV_") || code.startsWith("XLSX_") ? "ملف CSV أو XLSX غير صالح أو يحتوي بنية غير مدعومة. استخدم ورقة واحدة والأعمدة المحددة من دون صيغ أو روابط خارجية."
       : "تعذّرت قراءة الملف أو التحقق من صلاحية المتجر لدى DSH.");
   }
 
@@ -153,15 +154,16 @@ function CatalogImportPreview({ visit, actorId, storeId, onChanged }: Readonly<{
       // Start the picker directly from the user gesture (required by Web).
       // No native cache copy or upload: only the chosen document is read.
       const picked = await getDocumentAsync({
-        type: ["text/csv", "text/comma-separated-values", "application/vnd.ms-excel"],
+        type: ["text/csv", "text/comma-separated-values", "application/vnd.ms-excel", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"],
         multiple: false, base64: false, copyToCacheDirectory: false,
       });
       if (picked.canceled) return;
       const asset = picked.assets[0];
       if (Platform.OS === "web" && asset?.uri.startsWith("blob:")) webUri = asset.uri;
       signal.throwIfAborted();
-      if (!asset || picked.assets.length !== 1 || !/\.csv$/i.test(asset.name)) throw new Error("CSV_FORMAT");
-      if (asset.size !== undefined && asset.size > csvPreviewByteLimit) throw new Error("CSV_LIMIT");
+      const kind = asset?.name.toLowerCase().endsWith(".xlsx") ? "xlsx" : "csv";
+      if (!asset || picked.assets.length !== 1 || !/\.(csv|xlsx)$/i.test(asset.name)) throw new Error("CSV_FORMAT");
+      if (asset.size !== undefined && asset.size > catalogImportByteLimit) throw new Error("CSV_LIMIT");
       setReviewController(attempt.controller);
       const result = await runCatalogRead(attempt.controller, (...args) => readMerchantCatalogPage(...args, visit.session), async ({ read, check }) => {
         // Verify the current Store grant before accessing selected file content.
@@ -170,11 +172,15 @@ function CatalogImportPreview({ visit, actorId, storeId, onChanged }: Readonly<{
         check();
         const file = fs ? new fs.File(asset.uri) : asset.file;
         if (!file) throw new Error("CSV_FORMAT");
-        const { source: inputText, bytes } = await readCatalogCsv(file, signal, check);
+        const { bytes } = await readCatalogFileBytes(file, signal, check);
         check();
         const sourceDigest = Array.from(new Uint8Array(await digest(CryptoDigestAlgorithm.SHA256, bytes)), b => b.toString(16).padStart(2, "0")).join("");
         check();
-        const input = createCatalogImportSource(inputText, sourceDigest);
+        const rows = kind === "xlsx"
+          ? await previewCatalogXlsx(bytes, signal, check)
+          : previewCatalogCsv(decodeCatalogCsvBytes(bytes));
+        check();
+        const input = createCatalogImportSourceFromRows(rows, sourceDigest);
         check();
         if (active.current !== attempt || !attempt.lease.isCurrent()) return null;
         retainSource(input);
@@ -223,13 +229,14 @@ function CatalogImportPreview({ visit, actorId, storeId, onChanged }: Readonly<{
   return <View style={{ gap: 8 }}>
     <Text style={{ color: theme.color, fontWeight: "700" }}>فحص ملف المنتجات قبل الاستيراد</Text>
     <Text style={{ color: theme.colorSecondary }}>
-      اختر CSV بترميز UTF-8 وعناوين الأعمدة name,price_yer,stock_units بهذا الترتيب.
+      اختر CSV بترميز UTF-8 أو XLSX بورقة واحدة وعناوين الأعمدة name,price_yer,stock_units بهذا الترتيب.
+      ترفض المعاينة الصيغ والروابط الخارجية والماكرو والملفات أو البنى التي تتجاوز الحدود المعتمدة.
       تُطابق الأسماء مع عروض المتجر المقروءة من DSH؛ عدم العثور على اسم لا يثبت أهلية إنشاء منتج جديد.
       المعاينة محلية. يمكنك اختيار تعديل مسودة مطابقة أو إنشاء مسودة متجر غير منشورة من صف غير مطابق؛ يعيد DSH فحص الاسم قبل الإنشاء. لا ينشر هذا المسار أي عرض أو يتيح الطلب.
     </Text>
-    <Pressable accessibilityRole="button" accessibilityLabel="معاينة ملف المنتجات CSV"
+    <Pressable accessibilityRole="button" accessibilityLabel="معاينة ملف المنتجات CSV أو XLSX"
       accessibilityState={{ busy, disabled: activity !== null }} disabled={activity !== null} onPress={() => void choose()} style={button}>
-      <Text style={{ color: theme.interactiveText }}>{busy ? "جارٍ فحص الملف…" : "اختيار ملف CSV وفحصه"}</Text>
+      <Text style={{ color: theme.interactiveText }}>{busy ? "جارٍ فحص الملف…" : "اختيار ملف CSV أو XLSX وفحصه"}</Text>
     </Pressable>
     {source ? <Pressable accessibilityRole="button" accessibilityLabel="إعادة التحقق من الملف نفسه لدى DSH"
       accessibilityState={{ disabled: activity !== null }} disabled={activity !== null}

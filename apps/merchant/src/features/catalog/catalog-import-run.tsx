@@ -160,7 +160,7 @@ export default function CatalogImportRun({visit,actorId,storeId,rows,sourceSha25
         <Pressable accessibilityRole="button" disabled={disabled||selectionPage===0} onPress={()=>setSelectionPage(p=>Math.max(0,p-1))} style={button}><Text style={{color:theme.interactiveText}}>المسودات السابقة</Text></Pressable>
         <Pressable accessibilityRole="button" disabled={disabled||(selectionPage+1)*25>=eligible.length} onPress={()=>setSelectionPage(p=>p+1)} style={button}><Text style={{color:theme.interactiveText}}>المسودات التالية</Text></Pressable>
       </View>:null}
-      {!manifestAdmitted?<Text accessibilityRole="alert" style={{color:theme.warningText}}>بيان هذه الدفعة يتجاوز حدود DSH أو لا يطابق عقد الاستيراد. قلّل الاختيارات أو قسّم ملف CSV إلى دفعات أصغر. يمكنك تعديل المسودات فرديًا من المعاينة.</Text>:null}
+      {!manifestAdmitted?<Text accessibilityRole="alert" style={{color:theme.warningText}}>بيان هذه الدفعة يتجاوز حدود DSH أو لا يطابق عقد الاستيراد. قلّل الاختيارات أو قسّم ملف CSV أو XLSX إلى دفعات أصغر. يمكنك تعديل المسودات فرديًا من المعاينة.</Text>:null}
       <Pressable accessibilityRole="button" disabled={disabled||!recovery||!canStart} style={button} onPress={()=>void execute("start")}><Text style={{color:theme.interactiveText}}>اعتماد وتسجيل الدفعة المحددة</Text></Pressable>
     </View>:null}
     {recovery?.attempt?<View style={{gap:6}}>

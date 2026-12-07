@@ -41,8 +41,9 @@ const (
 
 var importSourceDigest = regexp.MustCompile("^[a-f0-9]{64}$")
 
-// A run stores one confirmed CSV manifest. Existing drafts require an explicit
-// OfferID and version; a new Store-scoped draft requires explicit CreateDraft.
+// A run stores one confirmed row manifest independent of the local CSV/XLSX
+// source format. Existing drafts require an explicit OfferID and version; a
+// new Store-scoped draft requires explicit CreateDraft.
 type MerchantCatalogImportRow struct {
 	Row             int    `json:"row"`
 	Name            string `json:"name"`
