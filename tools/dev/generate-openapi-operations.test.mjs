@@ -914,19 +914,55 @@ test("Identity browser transport cannot replace native authority or broaden cook
   assert.throws(() => operationRows("identity", base), /Invalid browser cookie scheme/);
 });
 
-test("one grant contract rejects ambiguous groups and destination drift", t => {
-  const {base,contract} = fixture(t,"identity");
-  const file = path.join(contract,"identity.openapi.yaml");
-  const original = readFileSync(file,"utf8");
-  for (const [mutate, expected] of [
-    [groups => groups[1].enum.push(groups[0].enum[0]), /Duplicate or invalid grant operation/],
-    [groups => groups[0]["x-bthwani-destination"] = "wlt", /Grant destinations differ/],
-    [groups => groups[0]["x-bthwani-roles"].push("operator"), /Invalid grant group/],
-    [groups => groups.find(group => group["x-bthwani-roles"].includes("operator"))["x-bthwani-operator-permissions"] = [], /Invalid grant group/],
-  ]) {
-    const doc = YAML.parse(original);
-    mutate(doc.components.parameters.BrowserOwnerOperation.schema.oneOf);
-    writeFileSync(file,YAML.stringify(doc));
-    assert.throws(()=>generatedOperationSource("identity",base),expected);
+test("one grant contract rejects ambiguous groups and destination drift", async t => {
+  const { base } = fixture(t, "dsh");
+  const identityFolder = path.join(base, "services", "identity", "contracts", "openapi");
+  cpSync(path.join(root, "services", "wlt", "contracts", "openapi"),
+    path.join(base, "services", "wlt", "contracts", "openapi"), { recursive: true });
+  const file = path.join(identityFolder, "identity.openapi.yaml");
+  const original = readFileSync(file, "utf8");
+  const permissionKey = "x-bthwani-operator-permissions";
+  const roleKey = "x-bthwani-roles";
+  const compound = groups => groups.find(group => group[permissionKey].length > 1);
+  const participant = groups => groups.find(group => !group[roleKey].includes("operator"));
+  const consumers = ["identity", "dsh", "wlt"];
+
+  // Each malformed authority declaration must fail closed in every owner's
+  // generated projection, not merely in Identity's own TypeScript output.
+  const invalid = [
+    ["duplicate operation", groups => groups[1].enum.push(groups[0].enum[0]), /Duplicate or invalid grant operation/],
+    ["destination drift", groups => groups[0]["x-bthwani-destination"] = "wlt", /Grant destinations differ/],
+    ["operator without scope", groups => participant(groups)[roleKey].push("operator"), /Invalid grant group/],
+    ["missing scope set", groups => delete compound(groups)[permissionKey], /Invalid grant group/],
+    ["empty scope set", groups => compound(groups)[permissionKey] = [], /Invalid grant group/],
+    ["null scope set", groups => compound(groups)[permissionKey] = null, /Invalid grant group/],
+    ["scalar scope set", groups => compound(groups)[permissionKey] = "platform_policies", /Invalid grant group/],
+    ["legacy scalar alongside set", groups => compound(groups)["x-bthwani-operator-permission"] = "platform_policies", /Invalid grant group/],
+    ["legacy scalar replacing set", groups => {
+      const group = compound(groups);
+      delete group[permissionKey];
+      group["x-bthwani-operator-permission"] = "platform_policies";
+    }, /Invalid grant group/],
+    ["duplicate scope", groups => compound(groups)[permissionKey].push(compound(groups)[permissionKey][0]), /Invalid grant group/],
+    ["unknown scope", groups => compound(groups)[permissionKey].push("not_a_platform_scope"), /Invalid grant group/],
+    ["non-string scope", groups => compound(groups)[permissionKey].push(1), /Invalid grant group/],
+    ["participant with operator scope", groups => participant(groups)[permissionKey] = ["operations"], /Invalid grant group/],
+    ["duplicate role", groups => compound(groups)[roleKey].push("operator"), /Invalid grant group/],
+    ["unknown role", groups => compound(groups)[roleKey].push("unknown_role"), /Invalid grant group/],
+  ];
+  for (const [name, mutate, expected] of invalid) {
+    await t.test(name, () => {
+      const doc = YAML.parse(original);
+      mutate(doc.components.parameters.BrowserOwnerOperation.schema.oneOf);
+      writeFileSync(file, YAML.stringify(doc));
+      for (const owner of consumers) {
+        assert.throws(() => generatedOperationSource(owner, base), expected, owner);
+      }
+    });
+  }
+  // The real unchanged declaration must still generate all three projections.
+  writeFileSync(file, original);
+  for (const owner of consumers) {
+    assert.equal(generatedOperationSource(owner, base), generatedOperationSource(owner, root), owner);
   }
 });
