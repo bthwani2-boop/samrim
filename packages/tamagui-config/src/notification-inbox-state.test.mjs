@@ -457,3 +457,79 @@ test("a regressing pending window refuses the late receipt and permits a fresh r
   assert.equal(reads, 2);
   assert.equal(f.state().view.page.actorId, actor);
 });
+
+test("the pending observation must survive retirement and visible timer installation before publishing", async t => {
+  for (const phase of ["clear", "install", "expiry", "foreground", "retire"]) {
+    await t.test(phase, async t => {
+      let mono = 100, wall = 1000, active = true, settle = false;
+      let reads = 0, state = emptyNotificationInbox;
+      const originalClear = globalThis.clearTimeout, originalSet = globalThis.setTimeout;
+      t.mock.method(performance, "now", () => mono);
+      let inbox;
+      function disrupt() {
+        settle = false;
+        if (phase === "expiry") wall = 60000;
+        else if (phase === "foreground") active = false;
+        else if (phase === "retire") inbox.hide();
+        else mono = 20100;
+      }
+      t.mock.method(globalThis, "clearTimeout", timer => {
+        originalClear(timer);
+        if (settle && phase !== "install") disrupt();
+      });
+      t.mock.method(globalThis, "setTimeout", (callback, delay, ...args) => {
+        if (settle && phase === "install") disrupt();
+        return originalSet(callback, delay, ...args);
+      });
+      const history = [];
+      inbox = createNotificationInbox({
+        actorId: actor, active: () => active, expiryNow: () => wall,
+        read: async () => { if (++reads === 1) settle = true; return { expiresAt: 60000, value: receipt().value }; },
+        acknowledge: async () => assert.fail("unexpected command"),
+      }, next => { history.push(next); state = next; });
+      t.after(() => inbox.stop());
+      await inbox.refresh();
+      assert.equal(state.view, null);
+      assert.equal(state.busy, false);
+      assert.equal(history.some(next => next.view !== null), false);
+      active = true; wall = 1000; mono = 30100;
+      await inbox.refresh();
+      assert.equal(inbox.isCurrent(state.view), true);
+      assert.equal(reads, 2);
+    });
+  }
+});
+
+test("confirmed acknowledgement survives expiration during readback retirement and refuses contradiction", async t => {
+  let mono = 100, reads = 0, writes = 0, retire = false;
+  let state = emptyNotificationInbox;
+  const originalClear = globalThis.clearTimeout;
+  t.mock.method(performance, "now", () => mono);
+  t.mock.method(globalThis, "clearTimeout", timer => {
+    originalClear(timer);
+    if (retire) { retire = false; mono = 40100; }
+  });
+  const inbox = createNotificationInbox({
+    actorId: actor, active: () => true, expiryNow: () => 1000,
+    read: async () => {
+      reads++;
+      if (reads === 2) retire = true;
+      return { expiresAt: 90000, value: receipt(reads === 2 || reads === 4).value };
+    },
+    acknowledge: async () => { writes++; return { expiresAt: 90000, value: { actorId: actor, id, read: true } }; },
+  }, next => { state = next; });
+  t.after(() => inbox.stop());
+  await inbox.refresh();
+  await inbox.mark(state.view, id);
+  assert.equal(state.view, null);
+  assert.ok(state.message);
+  await inbox.refresh();
+  assert.equal(state.view, null);
+  assert.ok(state.message);
+  await inbox.refresh();
+  assert.equal(state.view.page.items[0].read, true);
+  assert.equal(writes, 1);
+  assert.equal(reads, 4);
+  assert.equal(Reflect.set(state, "busy", true), false);
+  assert.equal(Reflect.set(state.view, "expiresAt", Infinity), false);
+});

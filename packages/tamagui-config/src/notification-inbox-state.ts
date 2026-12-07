@@ -10,7 +10,6 @@ type View<K extends string> = Readonly<{ page: InboxPage<K>; expiresAt: number; 
 export type InboxState<K extends string> = Readonly<{ view: View<K> | null; busy: boolean; message: string }>;
 type Owner<K extends string> = Readonly<{
   active: () => boolean;
-  // The initiating owner supplies the canonical, nondecreasing evidence clock.
   expiryNow: () => number;
   actorId?: string;
   read: (signal: AbortSignal, expected?: string, after?: string) => Promise<Verified<InboxPage<K>>>;
@@ -18,139 +17,194 @@ type Owner<K extends string> = Readonly<{
 }>;
 type Intent = Readonly<{ kind: "read"; after?: string | undefined }> |
   Readonly<{ kind: "acknowledge"; id: string; after?: string | undefined }>;
-type Entry = {
-  controller: AbortController;
-  deadline: HttpDeadline;
-  phase: "pending" | "visible";
-  timer?: ReturnType<typeof setTimeout>;
-};
+type Timer = ReturnType<typeof setTimeout>;
+type Pending = { kind: "pending"; controller: AbortController; deadline: HttpDeadline; timer?: Timer | undefined };
+type Visible<K extends string> = { kind: "visible"; view: View<K>; timer?: Timer | undefined };
 type Confirmation = Readonly<{ actorId: string; id: string; after?: string | undefined }>;
-export const emptyNotificationInbox = { view: null, busy: false, message: "" } as const;
-const ownerReadDeadlineMs = 20000;
+
+export const emptyNotificationInbox = Object.freeze({ view: null, busy: false, message: "" } as const);
+const ownerReadDeadlineMs = 20_000;
 const readFailure = "تعذّر التحقق من الإشعارات. أعد القراءة بعد التحقق من حسابك.";
 const unknownAcknowledgement = "لم تتأكد نتيجة تحديد الإشعار كمقروء. أعد قراءة الإشعارات قبل المحاولة.";
 const inconsistentReadback = "تأكد إقرار القراءة، ولم يتأكد اتساق أحدث حالة الإشعارات. أعد القراءة.";
 
-// One recipient-scoped presentation lifecycle. Only DSH writes notification
-// facts. A confirmed receipt constrains its outstanding readback, not a local
-// inbox or a second acknowledgement engine.
+// One recipient-scoped presentation lifecycle. DSH owns the notification
+// and its acknowledgement. A pending observation owns the complete operation
+// until the final settlement, including timer cleanup and view installation.
 export function createNotificationInbox<K extends string>(owner: Owner<K>, publish: (state: InboxState<K>) => void) {
+  type Scope = Pending | Visible<K>;
+  let scope: Scope | undefined;
   let state: InboxState<K> = emptyNotificationInbox;
-  let entry: Entry | undefined;
   let stopped = false;
   let recipient = owner.actorId;
   let confirmation: Confirmation | undefined;
 
-  function live(expiresAt: number, now = owner.expiryNow()) {
+  const owns = (candidate: Scope) => !stopped && scope === candidate;
+  function active() {
+    try { return owner.active(); } catch { return false; }
+  }
+  function expiryNow() {
+    try { return owner.expiryNow(); } catch { return Infinity; }
+  }
+  function live(expiresAt: number, now = expiryNow()) {
     return Number.isFinite(expiresAt) && Number.isFinite(now) && expiresAt > now;
   }
+  function clearTimer(candidate: Scope) {
+    const timer = candidate.timer;
+    candidate.timer = undefined;
+    clearTimeout(timer);
+  }
+  function retire(candidate: Scope | undefined) {
+    if (!candidate) return;
+    try { clearTimer(candidate); }
+    finally { if (candidate.kind === "pending") candidate.controller.abort(); }
+  }
 
-  function update(next: InboxState<K>) {
-    state = next;
-    publish(next);
-  }
-  function retire(previous: Entry | undefined) {
-    if (!previous) return;
-    clearTimeout(previous.timer);
-    previous.controller.abort();
-  }
+  // Remove authority before any cleanup callback can reenter. Publish only
+  // if the same hidden state still owns the view after cleanup.
   function hide(message = "") {
-    const previous = entry;
-    entry = undefined;
-    retire(previous);
-    if (!entry) update({ ...emptyNotificationInbox, message });
+    const previous = scope;
+    scope = undefined;
+    const hidden = Object.freeze({ ...emptyNotificationInbox, message });
+    state = hidden;
+    try { retire(previous); }
+    finally { if (state === hidden) publish(hidden); }
   }
-  function current(scope: Entry) {
-    return entry === scope && !stopped && !scope.controller.signal.aborted && owner.active();
+  function visible(view: View<K> | null): Visible<K> | undefined {
+    const candidate = scope;
+    if (candidate?.kind !== "visible" || candidate.view !== view || !owns(candidate)) return;
+    if (view.page.actorId !== recipient || !active() || !live(view.expiresAt) || !owns(candidate)) return;
+    return candidate;
   }
   function isCurrent(view: View<K> | null): view is View<K> {
-    return entry?.phase === "visible" && current(entry) && view !== null &&
-      state.view === view && view.page.actorId === recipient && live(view.expiresAt);
+    return visible(view) !== undefined;
   }
 
-  async function load(intent: Intent) {
-    if (stopped || !owner.active() || (confirmation && intent.kind === "acknowledge")) return;
+  async function load(intent: Intent, initiating?: Visible<K>) {
+    const previous = scope;
+    if (stopped || previous?.kind === "pending" || (initiating && previous !== initiating) ||
+        (confirmation && intent.kind === "acknowledge") || !active() || stopped || scope !== previous) return;
     const expected = recipient;
-    // Recovery rereads the original page. Newly arrived events may displace the
-    // acknowledged item; the page must never contradict its immutable receipt.
+    // Read the original cursor when reconciling an acknowledged event.
     const after = confirmation ? confirmation.after : intent.after;
     const duration = intent.kind === "acknowledge" ? 2 * ownerReadDeadlineMs : ownerReadDeadlineMs;
-    const scope: Entry = {
-      controller: new AbortController(),
-      deadline: createHttpDeadline(duration),
-      phase: "pending",
+    const candidate: Pending = {
+      kind: "pending", controller: new AbortController(), deadline: createHttpDeadline(duration),
     };
-    const previous = entry;
-    entry = scope;
-    retire(previous);
-    const signal = scope.controller.signal;
+    if (stopped || scope !== previous) return;
+    const busy = Object.freeze({ ...emptyNotificationInbox, busy: true });
+    scope = candidate;
+    state = busy;
+    const signal = candidate.controller.signal;
     const failure = () => confirmation ? inconsistentReadback
       : intent.kind === "acknowledge" ? unknownAcknowledgement : readFailure;
 
-    function admitPending() {
-      if (!current(scope) || scope.phase !== "pending") return false;
-      if (scope.deadline.remaining() > 0) return true;
-      hide(failure());
-      return false;
+    // Every dispatch and settlement uses the same original deadline.
+    // Read the elapsed clock last, then verify ownership again, so a
+    // reentrant activity/clock observation cannot admit a retired request.
+    function admit(expiresAt?: number) {
+      if (!owns(candidate) || signal.aborted) return false;
+      const foreground = active();
+      const currentExpiry = expiresAt === undefined || live(expiresAt);
+      const remaining = candidate.deadline.remaining();
+      if (!owns(candidate) || signal.aborted) return false;
+      if (!foreground || !currentExpiry || remaining <= 0) {
+        hide(foreground ? failure() : "");
+        return false;
+      }
+      return true;
+    }
+    function installTimer(callback: () => void, delay: number) {
+      const timer = setTimeout(callback, delay);
+      if (!owns(candidate)) { clearTimeout(timer); return false; }
+      candidate.timer = timer;
+      return true;
     }
 
     try {
-      if (!admitPending()) return;
-      scope.timer = setTimeout(() => {
-        if (current(scope) && scope.phase === "pending") hide(failure());
-      }, Math.ceil(scope.deadline.remaining()));
-      update({ ...emptyNotificationInbox, busy: true });
-      if (!admitPending()) return;
+      retire(previous);
+      if (!admit()) return;
+      if (!installTimer(() => {
+        if (owns(candidate)) hide(failure());
+      }, Math.ceil(candidate.deadline.remaining()))) return;
+      if (!admit()) return;
+      publish(busy);
+      if (!admit()) return;
 
-      let receiptExpiry = Number.POSITIVE_INFINITY;
+      let receiptExpiry: number | undefined;
       if (intent.kind === "acknowledge") {
         if (!expected) throw new Error("INVALID_RECEIPT");
         const receipt = await owner.acknowledge(signal, expected, intent.id);
-        if (!admitPending()) return;
+        if (!admit()) return;
         if (receipt.value.actorId !== expected || receipt.value.id !== intent.id ||
             receipt.value.read !== true || !live(receipt.expiresAt)) throw new Error("INVALID_RECEIPT");
+        if (!admit(receipt.expiresAt)) return;
         receiptExpiry = receipt.expiresAt;
-        // The receipt's fact is durable even if the subsequent presentation
-        // read fails, expires, or the device loses focus. Never replay here.
+        // This confirmed durable fact survives a failed, expired or
+        // interrupted readback; it cannot be cleared by timer retirement.
         confirmation = Object.freeze({ actorId: expected, id: intent.id, after });
+        if (!admit(receiptExpiry)) return;
       }
 
       const result = await owner.read(signal, expected, after);
-      if (!admitPending()) return;
-      const expiresAt = Math.min(receiptExpiry, result.expiresAt);
+      if (!admit()) return;
+      const expiresAt = Math.min(receiptExpiry ?? Infinity, result.expiresAt);
       const page = result.value;
-      const admittedAt = owner.expiryNow();
-      if (!live(expiresAt, admittedAt) || typeof page.actorId !== "string" || page.actorId.length === 0 ||
+      if (typeof page.actorId !== "string" || !page.actorId ||
           (expected !== undefined && page.actorId !== expected)) throw new Error("INVALID_RECEIPT");
       if (confirmation && (page.actorId !== confirmation.actorId ||
           page.items.some(item => item.id === confirmation?.id && !item.read))) {
         throw new Error("INCONSISTENT_NOTIFICATION_READBACK");
       }
+
+      const view = Object.freeze({ page, expiresAt, after });
+      const next = Object.freeze({ view, busy: false, message: "" });
+      const admitted: Visible<K> = { kind: "visible", view };
+      // Disarm the operation timer while it still owns the pending scope.
+      // A new visible timer is provisional until all original authority
+      // (recipient, foreground, expiry and elapsed window) is rechecked.
+      clearTimer(candidate);
+      if (!admit(expiresAt)) return;
+      const delay = Math.min(15_000, Math.max(0, expiresAt - expiryNow()));
+      if (!installTimer(() => {
+        if (!owns(admitted)) return;
+        if (!active()) { if (owns(admitted)) hide(); return; }
+        if (owns(admitted)) void load({ kind: "read", after }, admitted);
+      }, delay)) return;
+      if (!admit(expiresAt)) return;
+
+      admitted.timer = candidate.timer;
+      candidate.timer = undefined;
+      scope = admitted;
       recipient = page.actorId;
       confirmation = undefined;
-
-      clearTimeout(scope.timer);
-      scope.phase = "visible";
-      scope.timer = setTimeout(() => {
-        if (current(scope)) void load({ kind: "read", after });
-      }, Math.min(15000, Math.max(0, expiresAt - admittedAt)));
-      update({ view: { page, expiresAt, after }, busy: false, message: "" });
+      state = next;
+      publish(next);
     } catch {
-      if (current(scope)) hide(failure());
+      if (owns(candidate)) hide(failure());
     }
   }
 
   return {
     isCurrent,
-    sync() { if (!owner.active()) hide(); else if (!entry && !stopped) void load({ kind: "read" }); },
-    refresh() { if (!state.busy) return load({ kind: "read" }); },
-    more(view: View<K>) {
-      if (isCurrent(view) && view.page.nextCursor) return load({ kind: "read", after: view.page.nextCursor });
+    sync() {
+      if (stopped) return;
+      if (!active()) hide();
+      else if (!scope) void load({ kind: "read" });
     },
-    latest(view: View<K>) { if (isCurrent(view)) return load({ kind: "read" }); },
+    refresh() { return load({ kind: "read" }); },
+    more(view: View<K>) {
+      const initiating = visible(view);
+      if (initiating && view.page.nextCursor) return load({ kind: "read", after: view.page.nextCursor }, initiating);
+    },
+    latest(view: View<K>) {
+      const initiating = visible(view);
+      if (initiating) return load({ kind: "read" }, initiating);
+    },
     mark(view: View<K>, id: string) {
-      if (isCurrent(view) && view.page.items.some(item => item.id === id && !item.read)) {
-        return load({ kind: "acknowledge", after: view.after, id });
+      const initiating = visible(view);
+      if (initiating && view.page.items.some(item => item.id === id && !item.read)) {
+        return load({ kind: "acknowledge", after: view.after, id }, initiating);
       }
     },
     hide: () => hide(),
