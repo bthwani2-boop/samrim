@@ -59,7 +59,7 @@ test("lookup distinguishes the owner's scoped miss from outage and conceals revo
   f.publish(admitted);
   calls[0].resolve(page()); await settle();
   owner.lookup(owner.getSnapshot(), other);
-  calls[1].reject(new DshPublicError(404, "NOT_FOUND")); await settle();
+  calls[1].reject(new DshPublicError(404, "NOT_FOUND", Date.parse(f.admitted.session.sessionExpiresAt))); await settle();
   assert.deepEqual(owner.getSnapshot(), { kind: "unavailable", target: { kind: "detail", orderId: other, returnTo: firstTarget }, notFound: true });
   owner.back(owner.getSnapshot());
   calls[2].resolve(page()); await settle();
@@ -71,7 +71,7 @@ test("lookup distinguishes the owner's scoped miss from outage and conceals revo
   assert.deepEqual(calls[4].target, { kind: "detail", orderId: other, returnTo: firstTarget });
   f.publish({ ...admitted, foreground: false });
   assert.equal(calls[4].signal.aborted, true);
-  calls[4].reject(new DshPublicError(404, "NOT_FOUND")); await settle();
+  calls[4].reject(new DshPublicError(404, "NOT_FOUND", Date.parse(f.admitted.session.sessionExpiresAt))); await settle();
   assert.deepEqual(owner.getSnapshot(), { kind: "hidden" });
 });
 
@@ -464,7 +464,7 @@ test("order settlement rechecks original elapsed lifetime after transport retire
         call.signal.addEventListener("abort", () => {
           mono = invalidation === "elapsed" ? 20100 : invalidation === "rollback" ? 99 : NaN;
         });
-        if (outcome === "miss") call.reject(new DshPublicError(404, "NOT_FOUND"));
+        if (outcome === "miss") call.reject(new DshPublicError(404, "NOT_FOUND", Date.parse(f.admitted.session.sessionExpiresAt)));
         else call.resolve(outcome === "page" ? page() : detail(other));
         await settle();
         const result = f.owner.getSnapshot();
@@ -502,7 +502,7 @@ test("order receipt and scoped absence survive neither shortening nor a changed 
       if (kind === "absence-expired") {
         f.calls[0].resolve(page()); await settle();
         f.owner.lookup(f.owner.getSnapshot(), other);
-        f.calls[1].reject(new DshPublicError(404, "NOT_FOUND")); await settle();
+        f.calls[1].reject(new DshPublicError(404, "NOT_FOUND", Date.parse(f.admitted.session.sessionExpiresAt))); await settle();
         assert.equal(f.owner.getSnapshot().notFound, true);
         const session = { ...f.admitted.session, sessionExpiresAt: new Date(start + 1000).toISOString() };
         f.publish({ ...f.admitted, session, standing: { ...f.admitted.standing, session } });
@@ -527,6 +527,29 @@ test("order receipt and scoped absence survive neither shortening nor a changed 
         f.calls[1].resolve(page([], null)); await settle();
         assert.equal(f.owner.getSnapshot().content.page.orders.length, 0);
       }
+    });
+  }
+});
+
+
+test("only a settled scoped miss can survive, and only for its original shorter receipt", async t => {
+  for (const bound of ["unsettled", "short", "expired", "invalid"]) {
+    await t.test(bound, async t => {
+      let mono = 100;
+      const start = Date.parse("2026-12-07T00:00:00Z");
+      t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: start });
+      t.mock.method(performance, "now", () => mono);
+      const f = fixture(); t.after(f.close);
+      f.publish(f.admitted);
+      f.calls[0].resolve(page()); await settle();
+      f.owner.lookup(f.owner.getSnapshot(), other);
+      f.calls[1].reject(new DshPublicError(404, "NOT_FOUND", bound === "unsettled" ? undefined : bound === "short" ? start + 1000 : bound === "expired" ? start : NaN));
+      await settle();
+      if (bound === "short") {
+        assert.equal(f.owner.getSnapshot().notFound, true);
+        mono += 1001;
+        assert.equal(f.owner.getSnapshot().kind, "hidden");
+      } else assert.equal(f.owner.getSnapshot().notFound, undefined);
     });
   }
 });

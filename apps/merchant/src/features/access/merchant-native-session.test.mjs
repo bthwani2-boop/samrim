@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { test } from "node:test";
-import { isIsolatedDshOrigin, dshOperations as ops, readMerchantDSHStanding } from "@bthwani/dsh";
+import { DshPublicError, isIsolatedDshOrigin, dshOperations as ops, readMerchantDSHStanding, readOrderPreparation } from "@bthwani/dsh";
 import { identityOperations as ids, isolatedIdentityStorageOrigin, revokePersistentIdentitySession, verifyMerchantAdmission } from "@bthwani/identity";
 import { isolatedNativeWltOrigin } from "@bthwani/wlt";
 import { createMerchantNativeSession } from "./merchant-native-session.ts";
@@ -91,6 +91,7 @@ async function fixture(t, activeActor = actor) {
     if (revokeAfter) live = null;
     if (denyCommerce) return json(res, 403, { code: "STORE_OPERATION_FORBIDDEN" });
     if (req.url === ops.listCurrentMerchantStores.path) return json(res, 200, { actorId: activeActor, stores: [] });
+    if (req.url === ops.readOrderPreparation.path.replace("{storeID}", "store-a").replace("{orderID}", "order-" + "a".repeat(32))) return json(res, 404, { error: "NOT_FOUND" });
     return json(res, 404, { code: "NOT_FOUND" });
   });
   return { origin, dsh, calls, commerce, grantSeconds: n => { grantSeconds = n; }, onVerified: fn => { onVerified = fn; }, onCustomerRevoke: fn => { onCustomerRevoke = fn; }, issuedMerchantSeconds: value => { issuedMerchantSeconds = value; }, admission: v => { admission = v; },
@@ -892,4 +893,28 @@ test("Merchant initial handoff refuses a refresh grant expired during storage be
   assert.equal(released, false);
   assert.equal(f.family(), null);
   assert.equal(saved.values.size, 0);
+});
+
+
+test("native DSH wire refusal retains the shorter settled Identity evidence, not local errors", async t => {
+  const f = await fixture(t);
+  const saved = storage([[key, access], [key + ".refresh.v1", refresh],
+    [key + ".binding.v1", JSON.stringify({ origin: f.origin, actorId: actor })]]);
+  const native = createMerchantNativeSession(saved, f.origin);
+  const before = Date.now();
+  await assert.rejects(native.withSession("dsh", signal(), f.dsh, async (bearer, origin) => {
+    try { await readOrderPreparation(origin, bearer, "store-a", "order-" + "a".repeat(32), signal()); }
+    catch (error) { f.short(); throw error; }
+  }, actor), error => {
+    assert.equal(error.code, "NOT_FOUND");
+    assert.equal(error.status, 404);
+    assert.ok(error.settledExpiresAt >= before + 60000 && error.settledExpiresAt < before + 120000);
+    return true;
+  });
+  const local = new DshPublicError(404, "NOT_FOUND");
+  await assert.rejects(native.withSession("dsh", signal(), f.dsh, async () => { throw local; }, actor), error => {
+    assert.equal(error, local);
+    assert.equal(error.settledExpiresAt, undefined);
+    return true;
+  });
 });

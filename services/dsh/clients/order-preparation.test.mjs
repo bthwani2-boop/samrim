@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createBrowserCustomerOrders, createBrowserOperatorOrderPreparation, listCurrentCustomerOrders, listCurrentMerchantStoreOrders, orderDirectoryEntryPrecedes, readOrderPreparation } from "./index.ts";
+import { createBrowserCustomerOrders, createBrowserOperatorOrderPreparation, listCurrentCustomerOrders, listCurrentMerchantStoreOrders, orderDirectoryEntryPrecedes, readOrderPreparation, settleDshOwnerRefusal } from "./index.ts";
 
 const origin = "http://127.0.0.1:3212";
 const bearer = Buffer.alloc(32).toString("base64url");
@@ -286,4 +286,41 @@ test("Operator preparation uses the same scoped projection and exact Operations 
   mode="absent";await assert.rejects(read(signal,store,order),{status:404,code:"NOT_FOUND"});
   mode="replace";await assert.rejects(read(signal,store,order),{code:"SESSION_CONTEXT_CHANGED"});
   await assert.rejects(read(signal,store,order),{code:"SESSION_CONTEXT_CHANGED"});assert.equal(calls,3);
+});
+
+
+test("DSH refusal evidence preserves admitted wire facts and only narrows its settled bound", async t => {
+  const bound = Date.now() + 60000;
+  let payload = { error: "NOT_FOUND" };
+  let status = 404;
+  t.mock.method(globalThis, "fetch", async () => Response.json(payload, { status, headers: { "Cache-Control": "no-store" } }));
+  await assert.rejects(readOrderPreparation(origin, bearer, store, order), raw => {
+    assert.equal(raw.settledExpiresAt, undefined);
+    assert.equal(settleDshOwnerRefusal(raw, NaN), undefined);
+    assert.equal(settleDshOwnerRefusal(raw, -1), undefined);
+    raw.status = 403;
+    raw.code = "FORBIDDEN";
+    const settled = settleDshOwnerRefusal(raw, bound);
+    assert.equal(settled.status, 404);
+    assert.equal(settled.code, "NOT_FOUND");
+    assert.equal(settled.settledExpiresAt, bound);
+    assert.equal(settleDshOwnerRefusal(settled, bound + 1000).settledExpiresAt, bound);
+    assert.equal(settleDshOwnerRefusal(settled, bound - 1000).settledExpiresAt, bound - 1000);
+    assert.throws(() => { settled.settledExpiresAt = bound + 1000; }, TypeError);
+    return true;
+  });
+  await assert.rejects(readOrderPreparation(origin, bearer, "foreign/store", order), raw => {
+    assert.equal(settleDshOwnerRefusal(raw, bound), undefined);
+    return true;
+  });
+  payload = { error: "NOT_FOUND", extra: true };
+  await assert.rejects(readOrderPreparation(origin, bearer, store, order), raw => {
+    assert.equal(settleDshOwnerRefusal(raw, bound), undefined);
+    return true;
+  });
+  status = 503; payload = { error: "OWNER_UNAVAILABLE" };
+  await assert.rejects(readOrderPreparation(origin, bearer, store, order), raw => {
+    assert.equal(settleDshOwnerRefusal(raw, bound), undefined);
+    return true;
+  });
 });

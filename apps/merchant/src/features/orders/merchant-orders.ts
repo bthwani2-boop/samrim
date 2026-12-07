@@ -78,11 +78,11 @@ export function createMerchantOrders(actorId: string, storeId: string, read: Mer
     // One read owns one generation, receipt and original budget. Retirement
     // may synchronously change the workspace or advance either clock.
     const settle = (outcome: { kind: "receipt"; content: OrderContent; expiresAt: number } |
-      { kind: "failure"; notFound: boolean }) => {
+      { kind: "missing"; expiresAt: number } | { kind: "failure" }) => {
       if (request !== controller) return;
       const before = current();
       const bound = Math.min(owner.expiry, before?.expiry ?? 0,
-        outcome.kind === "receipt" ? outcome.expiresAt : Infinity);
+        outcome.kind === "failure" ? Infinity : outcome.expiresAt);
       const eligible = !controller.signal.aborted && before !== undefined &&
         sameMerchantStoreVisit(owner, before) && deadline.remaining() > 0 && bound > now();
       if (!retire()) return;
@@ -97,14 +97,14 @@ export function createMerchantOrders(actorId: string, storeId: string, read: Mer
         armExpiry(expiry, now);
         publish({ kind: "ready", target, content: outcome.content });
       } else {
-        const notFound = admitted && outcome.kind === "failure" && outcome.notFound;
+        const notFound = admitted && outcome.kind === "missing";
         if (notFound) armExpiry(expiry, now);
         publish({ kind: "unavailable", target, ...(notFound ? { notFound: true } : {}) });
       }
     };
 
     timer = setTimeout(() => {
-      settle({ kind: "failure", notFound: false });
+      settle({ kind: "failure" });
     }, Math.ceil(deadline.remaining()));
     publish({ kind: "loading" });
     void (async () => {
@@ -124,8 +124,10 @@ export function createMerchantOrders(actorId: string, storeId: string, read: Mer
           content.preparation.orderId !== target.orderId) throw new Error("ORDER_SCOPE_CHANGED");
         outcome = { kind: "receipt", content, expiresAt: receipt.expiresAt };
       } catch (error) {
-        outcome = { kind: "failure", notFound: target.kind === "detail" &&
-          error instanceof DshPublicError && error.status === 404 && error.code === "NOT_FOUND" };
+        const missingUntil = target.kind === "detail" && error instanceof DshPublicError &&
+          error.status === 404 && error.code === "NOT_FOUND" && Number.isSafeInteger(error.settledExpiresAt)
+          ? error.settledExpiresAt : undefined;
+        outcome = missingUntil === undefined ? { kind: "failure" } : { kind: "missing", expiresAt: missingUntil };
       }
       settle(outcome);
     })();

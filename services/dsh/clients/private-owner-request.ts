@@ -3,7 +3,7 @@ import { type BrowserIdentitySession, createBrowserIdentitySession, IdentityClie
 import { dshBrowserGrantRoles, dshOperations } from "./generated/dsh-operations.ts";
 /** Shared authenticated DSH transport for fixed owner-authored routes. */
 import { browserDshOriginAdmitted, endpoint } from "./owner-endpoint.ts";
-import { DshPublicError } from "./owner-error.ts";
+import { DshPublicError, settleDshOwnerRefusal, wireDshOwnerRefusal } from "./owner-error.ts";
 import { consumeOwnerResponse, fetchOwnerHeaders, readBoundedOwnerJSON } from "./owner-response.ts";
 import { isDshOperationId, isPublicId } from "./wire-values.ts";
 
@@ -271,11 +271,9 @@ export function createBrowserDshAccess(identityOrigin: string, origin: string, i
     }
     if (!result.ok) {
       const failure = result.error;
-      const definitive = failure instanceof DshPublicError && [400, 401, 403, 404, 409].includes(failure.status);
-      if (mutation && !definitive) throw unknown();
-      // Preserve the exact settled refusal with the same expiry as a success.
-      // No caller can extend this evidence by observing a later session.
-      if (definitive) throw new DshPublicError(failure.status, failure.code, expiresAt);
+      const refusal = settleDshOwnerRefusal(failure, expiresAt);
+      if (refusal) throw refusal;
+      if (mutation) throw unknown();
       throw failure;
     }
     return { value: result.value, expiresAt };
@@ -481,7 +479,7 @@ async function exchangePrivateOwner(
       const code = await readFailure(response, policy, signal);
       stale();
       if (mutating && response.status >= 500) throw new DshPublicError(response.status, "OPERATION_RESULT_UNKNOWN");
-      if (code !== undefined) throw new DshPublicError(response.status, code);
+      if (code !== undefined) throw wireDshOwnerRefusal(response.status, code);
       if (response.status >= 500) throw new DshPublicError(503, "OWNER_UNAVAILABLE");
       if (!mutating && policy.readUnavailable) throw new DshPublicError(response.status, "OWNER_UNAVAILABLE");
       throw invalid();
