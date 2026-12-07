@@ -148,6 +148,7 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 		t.Fatal("optional reversal command must not prevent core runtime admission", err)
 	}
 	apply("sandbox", "20_test_reversal.sql")
+	verifyFinancialRoutineDefinitions(t, ctx, owner, reader, true)
 	if err := wallet.VerifyRuntimeAdmission(ctx, reader); err != nil {
 		t.Fatal(err)
 	}
@@ -1230,6 +1231,82 @@ func readWallet(t *testing.T, ctx context.Context, origin, token, route string, 
 	return body
 }
 
+// Use the actual installed owner inventory, independently of the admission
+// fingerprints. Replace each body while retaining signature, properties and ACLs.
+func verifyFinancialRoutineDefinitions(t *testing.T, ctx context.Context, owner, reader *sql.DB, sandbox bool) {
+	t.Helper()
+	rows, err := owner.QueryContext(ctx, `SELECT p.oid::regprocedure::text, pg_catalog.pg_get_functiondef(p.oid),
+		l.lanname, pg_catalog.pg_get_function_result(p.oid) FROM pg_catalog.pg_proc p
+		JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace JOIN pg_catalog.pg_language l ON l.oid=p.prolang
+		WHERE n.nspname='wlt' ORDER BY p.oid::regprocedure::text COLLATE "C"`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type routine struct{ signature, definition, language, result string }
+	var routines []routine
+	for rows.Next() {
+		var r routine
+		if err := rows.Scan(&r.signature, &r.definition, &r.language, &r.result); err != nil {
+			rows.Close()
+			t.Fatal(err)
+		}
+		isSandbox := strings.Contains(r.signature, ".apply_sandbox_") || strings.Contains(r.signature, ".read_sandbox_") || strings.Contains(r.signature, ".record_sandbox_") || strings.Contains(r.signature, ".reverse_sandbox_")
+		if isSandbox == sandbox {
+			routines = append(routines, r)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		t.Fatal(err)
+	}
+	rows.Close()
+	if len(routines) == 0 {
+		t.Fatal("empty financial routine inventory")
+	}
+	for _, r := range routines {
+		t.Run(r.signature+" altered body", func(t *testing.T) {
+			start := strings.Index(r.definition, "AS $")
+			if start < 0 {
+				t.Fatal("missing native routine body")
+			}
+			start += len("AS ")
+			end := strings.Index(r.definition[start+1:], "$")
+			if end < 0 {
+				t.Fatal("missing native routine delimiter")
+			}
+			delimiter := r.definition[start : start+end+2]
+			var body string
+			switch r.language {
+			case "plpgsql":
+				if r.result == "trigger" {
+					body = " BEGIN RETURN NULL; END; "
+				} else {
+					body = " BEGIN RAISE EXCEPTION 'fixture semantic drift'; END; "
+				}
+			case "sql":
+				switch r.result {
+				case "boolean":
+					body = " SELECT true; "
+				case "numeric":
+					body = " SELECT 0::numeric; "
+				default:
+					t.Fatal("unexpected SQL routine result", r.result)
+				}
+			default:
+				t.Fatal("unexpected owner routine language", r.language)
+			}
+			executeFixture(t, ctx, owner, r.definition[:start]+delimiter+body+delimiter)
+			defer executeFixture(t, ctx, owner, r.definition)
+			if err := wallet.VerifyRuntimeAdmission(ctx, reader); err == nil {
+				t.Fatal("reader admitted altered financial routine")
+			}
+		})
+		if err := wallet.VerifyRuntimeAdmission(ctx, reader); err != nil {
+			t.Fatal("restored financial routine refused", r.signature, err)
+		}
+	}
+}
+
 func verifyCoreJournalAdmission(t *testing.T, ctx context.Context, owner, reader *sql.DB) {
 	t.Helper()
 	var absent bool
@@ -1464,36 +1541,7 @@ func verifyCoreJournalAdmission(t *testing.T, ctx context.Context, owner, reader
 	if err := wallet.VerifyRuntimeAdmission(ctx, reader); err != nil {
 		t.Fatal("restored financial fee expression refused", err)
 	}
-	for _, predicate := range []string{"valid_actor_id", "valid_agreement_reason"} {
-		t.Run(predicate+" altered body", func(t *testing.T) {
-			var definition string
-			if err := owner.QueryRowContext(ctx, "SELECT pg_catalog.pg_get_functiondef(pg_catalog.to_regprocedure($1))", "wlt."+predicate+"(text)").Scan(&definition); err != nil {
-				t.Fatal(err)
-			}
-			// Keep the identity, language, return type, volatility, strictness
-			// and search path of the original owner function, changing only the
-			// predicate semantics. Its dependent CHECKs remain unchanged.
-			bodyStart := strings.Index(definition, "AS $")
-			if bodyStart < 0 {
-				t.Fatal("missing native predicate body")
-			}
-			delimiterStart := bodyStart + len("AS ")
-			delimiterEnd := strings.Index(definition[delimiterStart+1:], "$")
-			if delimiterEnd < 0 {
-				t.Fatal("missing native predicate delimiter")
-			}
-			delimiter := definition[delimiterStart : delimiterStart+delimiterEnd+2]
-			altered := definition[:delimiterStart] + delimiter + " SELECT true; " + delimiter
-			executeFixture(t, ctx, owner, altered)
-			defer executeFixture(t, ctx, owner, definition)
-			if err := wallet.VerifyRuntimeAdmission(ctx, reader); err == nil {
-				t.Fatal("reader admitted changed financial domain predicate")
-			}
-		})
-		if err := wallet.VerifyRuntimeAdmission(ctx, reader); err != nil {
-			t.Fatal("restored financial domain predicate refused", err)
-		}
-	}
+	verifyFinancialRoutineDefinitions(t, ctx, owner, reader, false)
 	t.Run("financial unique key requires the actual columns", func(t *testing.T) {
 		const table = "wlt.wallet_funding_journal"
 		const key = "wallet_funding_journal_provider_id_provider_reference_key"

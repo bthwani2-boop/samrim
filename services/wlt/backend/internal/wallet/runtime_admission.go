@@ -24,14 +24,10 @@ func VerifyRuntimeAdmission(ctx context.Context, queryer runtimeAdmissionQueryer
 	return nil
 }
 
-// Native PostgreSQL 18 deparse fingerprint of the 56 CHECK constraints and
-// both owner domain predicates installed from database/schema. This is
-// derived evidence, not authored financial policy: any intentional baseline
-// change must rederive it from the fresh isolated owner fixture. The
-// TestWalletOwnerPostgresAndIdentity proof admits the fresh baseline and
-// independently replaces its constraints and domain functions adversarially.
-// Noncanonical deparse/session settings fail closed rather than weakening a check.
-const ownerCheckCatalogFingerprint = "bb05ec9a09cfcb8e2922cbc1aacf12bde0072d004cb750febce12ddcede56ad5"
+// Native PostgreSQL 18 deparse fingerprints are derived evidence, not authored
+// financial policy. Rederive from the fresh owner baseline after an intentional
+// schema change. Noncanonical deparse settings fail closed.
+const ownerCheckCatalogFingerprint = "400140d870b7d1cd114ac80f584a20c45d4827300849d3a520ffe88c1a035427"
 
 // The serving and synthetic command principals share one owner catalog
 // contract. Their identities and admitted command sets remain distinct.
@@ -66,17 +62,33 @@ WITH
       ('order_payment_allocations','r',false),
       ('order_payment_releases','r',false)
   ),
-  required_commands(signature, executable) AS (
+  -- Native definition fingerprints are derived from the pinned PostgreSQL
+  -- owner baseline; this is the sole routine identity and grant inventory.
+  routine_contract(signature, executable, sandbox, fingerprint) AS (
     VALUES
-      ('wlt.append_commercial_agreement_proposal(text,bigint,text,text,text,text,integer,bigint,integer,text[],timestamptz,text,text)',true),
-      ('wlt.record_commercial_agreement_decision(text,bigint,text,text,text,text,text)',true),
-      ('wlt.verify_captain_financial_relationship_event()',false),
-      ('wlt.verify_captain_provider_intent()',false),
-      ('wlt.allocate_order_payment(text,text,text,text,text,bigint,bigint)',false),
-      ('wlt.release_order_payment(text,text,text,text)',false),
-      ('wlt.available_order_wallet_yer(text)',false),
-      ('wlt.valid_actor_id(text)',false),
-      ('wlt.valid_agreement_reason(text)',false)
+      ('wlt.allocate_order_payment(text,text,text,text,text,bigint,bigint)',false,false,'4f3d45bb17bf787532ee02d2728a5485e27f9118a89b9551fb6ca4f50c6bcff4'),
+      ('wlt.append_commercial_agreement_proposal(text,bigint,text,text,text,text,integer,bigint,integer,text[],timestamptz,text,text)',true,false,'ebf3ecde6fa8073449f5e1cd588caa6bbb6b87258ff160861ef0dc40a7217df9'),
+      ('wlt.available_order_wallet_yer(text)',false,false,'c78dc64ca2565c7941df08841dea13ff7119f15415c7eb8025a77cddb37657b3'),
+      ('wlt.current_captain_financial_relationship(text)',false,false,'41973a82f9bf5c24aae896b3028d8ae2d8a150b543bd6fa4f33ec68582a60067'),
+      ('wlt.guard_reserved_funding_reversal()',false,false,'1ebe2d76584c27cb4a672bba1215204839cc13418b6a3c6d6c5ebbd2a155ed59'),
+      ('wlt.lock_captain_financial_relationship(text)',false,false,'fb53e9dde10957048a5618319c7312af2eb813f56b35808250c5eddcf240d235'),
+      ('wlt.record_commercial_agreement_decision(text,bigint,text,text,text,text,text)',true,false,'df1686fcff1bee96cd21fc8ec7b98589aad0a08231918ede077d25ed48accaee'),
+      ('wlt.reject_commercial_proposal_rewrite()',false,false,'aa3ea790fe618ca4c8a0152c91398f7467e0ff4c80dfdcea0b1c5b4a48f11ef6'),
+      ('wlt.reject_funding_rewrite()',false,false,'abb731c10f9d005da7ffbd06b339acf89daef828aca4f4d6c4a8ebb55d6b9e3b'),
+      ('wlt.release_order_payment(text,text,text,text)',false,false,'411c25a2e6b5e5ae6cf71546c2268395edecafa8761174ebbd309582a4e9616c'),
+      ('wlt.valid_actor_id(text)',false,false,'ad02dac9c09234f2a54fb09e19d60a795cdf732516dacff6276b9fece038c763'),
+      ('wlt.valid_agreement_reason(text)',false,false,'50f891895e95a1630d7b7d74a9def05193cc5c103cd2fdadb7349f4e5f530974'),
+      ('wlt.verify_captain_financial_relationship_event()',false,false,'810d995b122bcf4321a53561eff3453b494c23ff663cca8737f2079c9b0e4b5a'),
+      ('wlt.verify_captain_provider_intent()',false,false,'43bd3295f7526ed63a1c0447cc8c0444b69c02ab8e27de97ebb24509ac886108'),
+      ('wlt.verify_funding_intent()',false,false,'25e3286b622b3468b03fa457b8edbfe7b38e07d28183cacbc9d22bbc46519459'),
+      ('wlt.verify_funding_reversal()',false,false,'1041bd5b0da88beb028af28de59f347ef37b970d5ec55b8d105a6f90156708fb'),
+      ('wlt.apply_sandbox_wallet_funding(text,text,bigint,bigint,text,text,bigint)',false,true,'c386c72fde4a0ea0459886f3728a27fefeacce91e9e12ee39907b517921db58d'),
+      ('wlt.read_sandbox_funding_status(text,text,bigint,text,text)',false,true,'efa067670257b78b7486908f06415fc472d57bc03374523f1ce629c5630efd22'),
+      ('wlt.record_sandbox_captain_financial_relationship(text,bigint,text,text,text,text,bigint)',false,true,'2ad0e600905378b55e42a3072e4e939ae66cd0ab5bbb4eb6074cdfbac488602d'),
+      ('wlt.reverse_sandbox_wallet_funding(text,text,text)',false,true,'912d2a32640b7972e06be595f02c1f8f941bfbee1c03cc45e3d849f396ad6c5f')
+  ),
+  required_commands AS (
+    SELECT signature, executable FROM routine_contract WHERE NOT sandbox
   ),
   principals AS (
     SELECT owner.oid AS owner_id, runtime.oid AS runtime_id, sandbox.oid AS sandbox_id
@@ -90,12 +102,8 @@ WITH
     FROM pg_catalog.pg_proc p JOIN owner_schema s ON s.oid = p.pronamespace
   ),
   sandbox_commands AS (
-    SELECT p.oid FROM owner_routines p WHERE p.oid IN (
-      to_regprocedure('wlt.apply_sandbox_wallet_funding(text,text,bigint,bigint,text,text,bigint)'),
-      to_regprocedure('wlt.record_sandbox_captain_financial_relationship(text,bigint,text,text,text,text,bigint)'),
-      to_regprocedure('wlt.reverse_sandbox_wallet_funding(text,text,text)'),
-      to_regprocedure('wlt.read_sandbox_funding_status(text,text,bigint,text,text)')
-    )
+    SELECT p.oid FROM routine_contract r JOIN owner_routines p ON p.oid=to_regprocedure(r.signature)
+    WHERE r.sandbox
   ),
   -- Compare ACL rows independently of effective checks. Only the owner can
   -- grant these rights, and an additional recipient or column grant is drift.
@@ -271,24 +279,22 @@ SELECT
           ELSE t.tgqual IS NOT NULL AND strpos(pg_get_triggerdef(t.oid,false),r.when_clause)>0 END
     )
   )
-  -- Exact CHECK semantics, not a second list of constraint names. A
-  -- same-name, enforced and validated CHECK (true), or a replaced domain
-  -- predicate function, is not the installed financial baseline.
+  -- Native definitions, not just the expected names and enabled status.
   AND pg_catalog.current_setting('server_version_num')::integer / 10000 = 18
   AND (
     SELECT pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(
-      pg_catalog.jsonb_build_array(
-        (SELECT pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(r.relname,c.conname,pg_catalog.pg_get_constraintdef(c.oid,false))
-            ORDER BY r.relname COLLATE "C",c.conname COLLATE "C")
-         FROM pg_catalog.pg_constraint c JOIN pg_catalog.pg_class r ON r.oid=c.conrelid
-         JOIN owner_schema n ON n.oid=r.relnamespace WHERE c.contype='c'),
-        (SELECT pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(p.proname,
-            pg_catalog.replace(pg_catalog.pg_get_functiondef(p.oid),E'\r\n',E'\n'))
-            ORDER BY p.proname COLLATE "C")
-         FROM pg_catalog.pg_proc p JOIN owner_schema n ON n.oid=p.pronamespace
-         WHERE p.proname IN ('valid_actor_id','valid_agreement_reason'))
-      )::text,'UTF8')),'hex')
+      pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(r.relname,c.conname,pg_catalog.pg_get_constraintdef(c.oid,false))
+        ORDER BY r.relname COLLATE "C",c.conname COLLATE "C")::text,'UTF8')),'hex')
+    FROM pg_catalog.pg_constraint c JOIN pg_catalog.pg_class r ON r.oid=c.conrelid
+    JOIN owner_schema n ON n.oid=r.relnamespace WHERE c.contype='c'
   ) = '` + ownerCheckCatalogFingerprint + `'
+  AND NOT EXISTS (
+    SELECT 1 FROM routine_contract r
+    LEFT JOIN owner_routines p ON p.oid=to_regprocedure(r.signature)
+    WHERE (p.oid IS NULL AND NOT r.sandbox)
+       OR (p.oid IS NOT NULL AND pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(
+           pg_catalog.replace(pg_catalog.pg_get_functiondef(p.oid),E'\r\n',E'\n'),'UTF8')),'hex') IS DISTINCT FROM r.fingerprint)
+  )
   AND NOT EXISTS (
     SELECT 1 FROM required_not_null r CROSS JOIN LATERAL unnest(r.column_names) required(name)
     WHERE NOT EXISTS (
