@@ -785,7 +785,7 @@ test("UTF-8 wire bounds equal native byte length across Unicode encoding boundar
 
 test("Captain actor representations match the DSH owner without TextEncoder", async t => {
   const { isIdentityActorId } = await import("@bthwani/identity");
-  const { isCaptainStandingActorId } = await import("./operator-captains.ts");
+  const { isCaptainStandingActorId } = await import("./wire-values.ts");
   const rejected = ["a ", " a", "a\u0001b", "\u0085a", "\u0639".repeat(65), "\u{1f600}".repeat(33), "\ud800"];
   const admitted = ["actor-a", "\uFEFFa", "\u0639".repeat(64), "\u{1f600}".repeat(32), "\uFFFD"];
   let dispatched = 0;

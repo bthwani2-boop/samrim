@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { dshBrowserGrantRoles, dshBrowserRequestShapes, dshOperations } from "./generated/dsh-operations.ts";
 import { DshPublicError } from "./owner-error.ts";
 import { browserOwnerRequest, createBrowserDshAccess, privateOwnerRequest } from "./private-owner-request.ts";
 
@@ -568,4 +569,78 @@ test("DSH retains the time observed by Identity throughout the same browser gran
       ()=>{if(phase==="dispatch")elapsed+=5001;}),phase==="settlement"?{code:"OPERATION_RESULT_UNKNOWN"}:{code:"OWNER_UNAVAILABLE"});
     assert.equal(writes,phase==="dispatch"?0:1);
   });
+});
+
+test("every generated browser operation admits its own method, role, query and body before Identity", async t => {
+  const identity = "http://identity.bthwani.localhost:3211", dsh = "http://dsh.bthwani.localhost:3212";
+  const grant = Buffer.alloc(68, 7).toString("base64url");
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "location");
+  const location = { origin: "" };
+  Object.defineProperty(globalThis, "location", { configurable: true, value: location });
+  t.after(() => previous ? Object.defineProperty(globalThis, "location", previous) : Reflect.deleteProperty(globalThis, "location"));
+  const origins = { customer: "http://customer.bthwani.localhost:8081", merchant: "http://merchant.bthwani.localhost:8082", captain: "http://captain.bthwani.localhost:8083", operator: "http://localhost:13000" };
+  const selectors = { storeID: "store-a", cityID: "sanaa", verticalID: "vertical-a", categoryID: "category-a", offerID: "offer-a", runID: "run-1234", operationID: "operation-1234", addressID: "addr-"+"1".repeat(32), orderID: "order-"+"1".repeat(32), relation: "DIRECT", actorId: "captain-a", eventId: "captain-standing-2", id: "00000000-0000-0000-0000-000000000001" };
+  let ownerCalls = 0;
+  let identityCalls = 0;
+  t.mock.method(globalThis, "fetch", async url => {
+    if (String(url).startsWith(identity)) { identityCalls++; assert.fail("invalid request reached Identity"); }
+    ownerCalls++;
+    return json({ replay: true });
+  });
+  assert.deepEqual(Object.keys(dshBrowserRequestShapes), Object.keys(dshBrowserGrantRoles));
+  for (const [name, shape] of Object.entries(dshBrowserRequestShapes)) {
+    const { method, path } = dshOperations[name];
+    const route = path.replace(/\{([^}]+)\}/g, (_, key) => {
+      assert.ok(Object.hasOwn(selectors, key), key);
+      return key === "id" && name === "markOperatorCaptainInterestContacted" ? "1" : selectors[key];
+    });
+    const query = new URLSearchParams(shape.requiredQuery.map(key => [key, key === "addressId" ? selectors.addressID : "1"]));
+    const target = route + (query.size ? "?" + query : "");
+    const body = shape.body ? {} : undefined;
+    for (const [role, here] of Object.entries(origins)) {
+      location.origin = here;
+      const session = { actorId: role+"-boundary", role, familyId: "12345678-1234-4234-8234-123456789abc", sessionExpiresAt: new Date(Date.now()+60000).toISOString() };
+      const { execute } = createBrowserDshAccess(identity, dsh, session, [role]);
+      const raw = (url, payload) => browserOwnerRequest(dsh, url, grant, method, payload, undefined, 4096);
+      const before = ownerCalls;
+      if (!dshBrowserGrantRoles[name].includes(role)) {
+        assert.throws(() => raw(target, body), { code: "DSH_ENDPOINT_UNSAFE" }, name);
+        await errorCode(() => execute(new AbortController().signal, name, target, body, value => value), 0, "DSH_ENDPOINT_UNSAFE");
+        assert.equal(ownerCalls, before);
+        continue;
+      }
+      const unexpected = target + (query.size ? "&" : "?") + "actorId=foreign";
+      for (const [invalid, payload] of [[unexpected, body], [target, shape.body ? undefined : {}], ...(query.size ? [[route, body]] : [])]) {
+        assert.throws(() => raw(invalid, payload), { code: "DSH_ENDPOINT_UNSAFE" }, name);
+        await errorCode(() => execute(new AbortController().signal, name, invalid, payload, value => value), 0, "DSH_ENDPOINT_UNSAFE");
+      }
+      assert.equal(ownerCalls, before);
+      assert.deepEqual(await raw(target, body), { replay: true }, name);
+      assert.equal(ownerCalls, before+1);
+    }
+  }
+  assert.equal(identityCalls, 0);
+});
+
+test("notification query and selector scope reject aliases, duplicates and captain order readiness before transport", async t => {
+  const dsh = "http://dsh.bthwani.localhost:3212", grant = Buffer.alloc(68, 7).toString("base64url");
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "location");
+  const location = { origin: "http://customer.bthwani.localhost:8081" };
+  Object.defineProperty(globalThis, "location", { configurable: true, value: location });
+  t.after(() => previous ? Object.defineProperty(globalThis, "location", previous) : Reflect.deleteProperty(globalThis, "location"));
+  const calls = [];
+  t.mock.method(globalThis,"fetch", async url => { calls.push(String(url)); return json({}); });
+  const route = "/v1/actors/me/notifications";
+  const read = p => browserOwnerRequest(dsh, p, grant, "GET", undefined, undefined, 4096);
+  for (const suffix of ["?actorId=foreign","?after=captain-standing-1","?after=captain-standing-2&after=captain-standing-3","?%61fter=captain-standing-2","?includeOrderReadiness=0","?includeOrderReadiness=1&","?after=captain-standing-9223372036854775808"]) {
+    assert.throws(() => read(route+suffix), {code:"DSH_ENDPOINT_UNSAFE"});
+  }
+  const order = "order-ready-"+"1".repeat(32);
+  await read(route+"?after="+order+"&includeOrderReadiness=1");
+  location.origin = "http://captain.bthwani.localhost:8083";
+  assert.throws(() => read(route+"?includeOrderReadiness=1"), {code:"DSH_ENDPOINT_UNSAFE"});
+  assert.throws(() => read(route+"?after="+order), {code:"DSH_ENDPOINT_UNSAFE"});
+  assert.throws(() => browserOwnerRequest(dsh, route+"/"+order+"/read",grant,"POST",undefined,undefined,4096), {code:"DSH_ENDPOINT_UNSAFE"});
+  await read(route+"?after=captain-standing-2");
+  assert.equal(calls.length,2);
 });

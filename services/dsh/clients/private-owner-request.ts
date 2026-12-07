@@ -1,11 +1,12 @@
-import { captureJsonRecord } from "@bthwani/http-json";
-import { type BrowserIdentitySession, createBrowserIdentitySession, IdentityClientError, identitySessionClock, identitySessionExpiryMilliseconds, isIdentityActorId, isIdentityCredential, isIdentityOwnerGrant, parseBrowserIdentitySession } from "@bthwani/identity";
-import { dshBrowserGrantRoles, dshOperations } from "./generated/dsh-operations.ts";
+import { captureJsonRecord, parseExplicitHttpOrigin } from "@bthwani/http-json";
+import { type BrowserIdentitySession, createBrowserIdentitySession, IdentityClientError, identitySessionClock, identitySessionExpiryMilliseconds, isIdentityCredential, isIdentityOwnerGrant, parseBrowserIdentitySession } from "@bthwani/identity";
+import { dshBrowserGrantRoles, dshBrowserRequestShapes, dshOperations } from "./generated/dsh-operations.ts";
 /** Shared authenticated DSH transport for fixed owner-authored routes. */
 import { browserDshOriginAdmitted, endpoint } from "./owner-endpoint.ts";
 import { DshPublicError, settleDshOwnerRefusal, wireDshOwnerRefusal } from "./owner-error.ts";
 import { consumeOwnerResponse, fetchOwnerHeaders, readBoundedOwnerJSON } from "./owner-response.ts";
-import { isDshOperationId, isPublicId } from "./wire-values.ts";
+import { isStoreRelation } from "./store-relation.ts";
+import { isCaptainStandingActorId, isCompanyEmployeeId, isCustomerAddressId, isDshOperationId, isNotificationId, isOrderId, isPublicId, publicationReviewCursorStoreId } from "./wire-values.ts";
 
 const defaultTextLimit = 32 * 1024;
 type OwnerMethod = "GET" | "PATCH" | "POST" | "PUT";
@@ -229,11 +230,8 @@ export function createBrowserDshAccess(identityOrigin: string, origin: string, i
       return observedExpiry === undefined ? initialExpiry : Math.min(initialExpiry, observedExpiry);
     }
     current();
-    const requested = new URL(path, origin);
-    if (requested.origin !== origin || path !== requested.pathname + requested.search ||
-      admitPrivateOperation(requested, method).name !== operation ||
-      !Object.hasOwn(dshBrowserGrantRoles, operation) ||
-      !(dshBrowserGrantRoles[operation as keyof typeof dshBrowserGrantRoles] as readonly string[]).includes(expectedRole)) {
+    const requested = admitBrowserRequest(origin, path, method, change);
+    if (requested.name !== operation || requested.role !== expectedRole) {
       throw new DshPublicError(0, "DSH_ENDPOINT_UNSAFE");
     }
     const authorization = await identity.authorizeOwner(signal, family, operation);
@@ -276,167 +274,110 @@ export function createBrowserDshAccess(identityOrigin: string, origin: string, i
       if (mutation) throw unknown();
       throw failure;
     }
-    return { value: result.value, expiresAt };
+    return Object.freeze({ value: result.value, expiresAt });
   }
   return Object.freeze({ session, execute });
 }
 
+// Route and role are owned by the generated operation and grant registries.
+// This boundary checks the wire selector representation, not resource rights.
+function browserRole(): BrowserRole | null {
+  const here = parseExplicitHttpOrigin(globalThis.location?.origin);
+  if (here?.origin === "http://localhost:13000") return "operator";
+  for (const role of ["customer", "merchant", "captain"] as const) {
+    if (here?.hostname === role + ".bthwani.localhost") return role;
+  }
+  return null;
+}
+
+function canonicalActorSegment(segment: string): boolean {
+  try {
+    const actor = decodeURIComponent(segment);
+    return isCaptainStandingActorId(actor) && encodeURIComponent(actor) === segment;
+  } catch { return false; }
+}
+
+function validPathSegment(parameter: string, value: string, operation: Operation): boolean {
+  switch (parameter) {
+    case "{storeID}": case "{cityID}": case "{verticalID}": case "{categoryID}": case "{offerID}":
+      return isPublicId(value);
+    case "{operationID}": case "{runID}": return isDshOperationId(value);
+    case "{addressID}": return isCustomerAddressId(value);
+    case "{orderID}": return isOrderId(value);
+    case "{relation}": return isStoreRelation(value);
+    case "{actorId}": return canonicalActorSegment(value);
+    case "{eventId}": return isNotificationId(value);
+    case "{id}": return operation === "markOperatorCaptainInterestContacted"
+      ? /^[1-9][0-9]{0,15}$/.test(value) && Number.isSafeInteger(Number(value))
+      : isCompanyEmployeeId(value);
+    default: return false;
+  }
+}
+
+function validBrowserQuery(url: URL, name: Operation, role: BrowserRole): boolean {
+  const shape = dshBrowserRequestShapes[name as keyof typeof dshBrowserRequestShapes];
+  if (!shape) return false;
+  const seen = new Set<string>();
+  // Do not accept encoded field names or separator aliases. Preserve encoded
+  // user search values, whose content validation belongs to their owner.
+  for (const part of url.search.slice(1).split("&")) {
+    if (url.search === "") break;
+    const separator = part.indexOf("=");
+    if (separator < 1) return false;
+    const key = part.slice(0, separator);
+    if (!(shape.query as readonly string[]).includes(key) || seen.has(key)) return false;
+    seen.add(key);
+    const raw = part.slice(separator + 1);
+    const value = url.searchParams.get(key);
+    if (value === null || (value === "" && key !== "q")) return false;
+    if (key === "addressId" && (!isCustomerAddressId(raw))) return false;
+    if (key === "expectedVersion" && !/^(?:0|[1-9][0-9]*)$/.test(raw)) return false;
+    if (key === "includeOrderReadiness" && (role !== "customer" || raw !== "1")) return false;
+    if (key === "after") {
+      switch (name) {
+        case "listCurrentCustomerAddresses": if (!isCustomerAddressId(raw)) return false; break;
+        case "listCurrentCustomerOrders": if (!isOrderId(raw)) return false; break;
+        case "listCurrentCustomerCheckoutIntents": if (!isDshOperationId(raw)) return false; break;
+        case "listCurrentActorNotifications":
+          if (!isNotificationId(raw) || (role === "captain" && raw.startsWith("order-ready-"))) return false;
+          break;
+        case "listOperatorStorePublicationReview": {
+          const segments = url.pathname.split("/");
+          const city = segments[4], relation = segments[6];
+          if (!city || !isStoreRelation(relation) || !publicationReviewCursorStoreId(raw, city, relation)) return false;
+          break;
+        }
+        default: if (!isPublicId(raw)) return false;
+      }
+    }
+  }
+  return shape.requiredQuery.every(key => seen.has(key));
+}
+
+function admitBrowserRequest(origin: string, path: string, method: OwnerMethod, change: unknown) {
+  const unsafe = () => new DshPublicError(0, "DSH_ENDPOINT_UNSAFE");
+  const role = browserRole();
+  if (!role || !browserDshOriginAdmitted(origin) || typeof path !== "string") throw unsafe();
+  let url: URL;
+  try { url = new URL(path, origin); } catch { throw unsafe(); }
+  if (path !== url.pathname + url.search || url.origin !== origin || url.hash) throw unsafe();
+  const { name, policy } = admitPrivateOperation(url, method);
+  const grantRoles = dshBrowserGrantRoles[name as keyof typeof dshBrowserGrantRoles];
+  const shape = dshBrowserRequestShapes[name as keyof typeof dshBrowserRequestShapes];
+  if (!grantRoles || !(grantRoles as readonly BrowserRole[]).includes(role) ||
+      !shape || shape.body !== (change !== undefined) || !validBrowserQuery(url, name, role)) throw unsafe();
+  const segments = url.pathname.split("/");
+  const template = dshOperations[name].path.split("/");
+  if (!template.every((part, index) => !part.startsWith("{") || validPathSegment(part, segments[index] ?? "", name))) throw unsafe();
+  if (name === "markCurrentActorNotificationRead" && role === "captain" && segments[template.indexOf("{eventId}")]?.startsWith("order-ready-")) throw unsafe();
+  return { name, policy, role, url };
+}
+
 export function browserOwnerRequest(origin: string, path: string, grant: string, method: OwnerMethod,
   change: unknown, signal: AbortSignal | undefined, responseByteLimit: number | undefined, dispatch?: () => void): Promise<unknown> {
-  const here = globalThis.location?.origin;
-  if ((here !== "http://localhost:13000" &&
-      !/^http:\/\/(customer|captain|merchant)\.bthwani\.localhost:[1-9][0-9]{0,4}$/.test(here ?? "")) ||
-      !browserDshOriginAdmitted(origin)) {
-    throw new DshPublicError(0, "DSH_ENDPOINT_UNSAFE");
-  }
-  const url = new URL(path, origin);
-  if (path !== url.pathname + url.search || url.origin !== origin || url.hash) throw new DshPublicError(0, "DSH_ENDPOINT_UNSAFE");
-  const operationTail = isDshOperationId(url.pathname.split("/").at(-1));
-  const cart = /^http:\/\/customer\.bthwani\.localhost:/.test(here ?? "") && (
-    (url.pathname === dshOperations.listCurrentCustomerCarts.path && method === "GET" && change === undefined &&
-      (url.search === "" || /^\?after=[a-z0-9-]+$/.test(url.search))) ||
-    (/^\/v1\/carts\/[a-z0-9-]+$/.test(url.pathname) && url.search === "" &&
-      ((method === "GET" && change === undefined) || (method === "PUT" && change !== undefined))) ||
-    (/^\/v1\/carts\/[a-z0-9-]+\/merchandise-estimate$/.test(url.pathname) &&
-      method === "GET" && change === undefined && /^\?expectedVersion=(?:0|[1-9][0-9]*)$/.test(url.search)) ||
-    (/^\/v1\/carts\/[a-z0-9-]+\/checkout-intents$/.test(url.pathname) && method === "GET" && change === undefined &&
-      (url.search === "" || (url.search.startsWith("?after=") && isDshOperationId(url.search.slice(7))))) ||
-    ((operationTail && /^\/v1\/carts\/[a-z0-9-]+\/checkout-intents\/[^/]+$/.test(url.pathname)) && url.search === "" &&
-      ((method === "GET" && change === undefined) || (method === "POST" && change !== undefined)))
-  );
-  const customerCommerce = /^http:\/\/customer\.bthwani\.localhost:/.test(here ?? "") && (
-    (url.pathname === "/v1/addresses" && method === "GET" && change === undefined && (url.search === "" || /^\?after=addr-[a-f0-9]{32}$/.test(url.search))) ||
-    (/^\/v1\/addresses\/addr-[a-f0-9]{32}$/.test(url.pathname) && url.search === "" && ((method === "GET" && change === undefined) || (method === "PUT" && change !== undefined))) ||
-    (/^\/v1\/carts\/[a-z0-9-]+\/serviceability$/.test(url.pathname) && method === "GET" && change === undefined && /^\?addressId=addr-[a-f0-9]{32}$/.test(url.search)) ||
-    (/^\/v1\/carts\/[a-z0-9-]+\/checkout-review$/.test(url.pathname) && method === "POST" && change !== undefined && url.search === "") ||
-    ((operationTail && /^\/v1\/customers\/me\/multi-store-checkouts\/[^/]+$/.test(url.pathname)) && url.search === "" && ((method === "GET" && change === undefined) || (method === "POST" && change !== undefined))) ||
-    (url.pathname === "/v1/customers/me/favorite-stores" && method === "GET" && change === undefined && (url.search === "" || /^\?after=[a-z0-9-]+$/.test(url.search))) ||
-    (/^\/v1\/customers\/me\/favorite-stores\/[a-z0-9-]+$/.test(url.pathname) && url.search === "" && ((method === "GET" && change === undefined) || (method === "PUT" && change !== undefined)))
-  );
-  const standing = /^http:\/\/captain\.bthwani\.localhost:/.test(here ?? "") &&
-    method === "GET" && url.pathname === dshOperations.getCurrentCaptainStanding.path && url.search === "" && change === undefined;
-  const merchant = /^http:\/\/merchant\.bthwani\.localhost:/.test(here ?? "") && url.search === "" && (
-    (method === "GET" && url.pathname === dshOperations.listCurrentMerchantStores.path && change === undefined) ||
-    (method === "GET" && change === undefined && (url.pathname === dshOperations.getMerchantStoreRegistrationOptions.path ||
-      (operationTail && /^\/v1\/store-registration-receipts\/[^/]+$/.test(url.pathname)))) ||
-    (method === "POST" && url.pathname === dshOperations.registerMerchantStore.path && change !== undefined) ||
-    (/^\/v1\/stores\/[a-z0-9-]+\/profile$/.test(url.pathname) &&
-      ((method === "GET" && change === undefined) || (method === "PATCH" && change !== undefined)))
-  );
-  const availability = (here === "http://localhost:13000" || /^http:\/\/merchant\.bthwani\.localhost:/.test(here ?? "")) &&
-    /^\/v1\/stores\/[a-z0-9-]+\/availability$/.test(url.pathname) && url.search === "" &&
-    ((method === "GET" && change === undefined) || (method === "PATCH" && change !== undefined));
-  const catalogQuery = (keys: readonly string[]) => {
-    const seen = new Set<string>();
-    for (const [key, value] of url.searchParams) {
-      if (!keys.includes(key) || seen.has(key) || (key !== "q" && value === "")) return false;
-      seen.add(key);
-    }
-    return true;
-  };
-  const merchantCatalog = /^http:\/\/merchant\.bthwani\.localhost:/.test(here ?? "") && (
-    (/^\/v1\/stores\/[a-z0-9-]+\/catalog(?:\/shared-variants)?$/.test(url.pathname) &&
-      method === "GET" && change === undefined && catalogQuery(["limit","cursor","q","status"])) ||
-    (/^\/v1\/stores\/[a-z0-9-]+\/catalog(?:\/shared-offers)?$/.test(url.pathname) &&
-      method === "POST" && change !== undefined && url.search === "") ||
-    (/^\/v1\/stores\/[a-z0-9-]+\/catalog\/[a-z0-9-]+$/.test(url.pathname) &&
-      method === "PATCH" && change !== undefined && url.search === "") ||
-    (/^\/v1\/stores\/[a-z0-9-]+\/catalog\/[a-z0-9-]+\/draft-history$/.test(url.pathname) &&
-      method === "GET" && change === undefined && catalogQuery(["limit","beforeVersion"])) ||
-    (/^\/v1\/stores\/[a-z0-9-]+\/inventory-summary$/.test(url.pathname) &&
-      method === "GET" && change === undefined && url.search === "") ||
-    ((operationTail && /^\/v1\/stores\/[a-z0-9-]+\/catalog-imports\/[^/]+$/.test(url.pathname)) &&
-      ((method === "GET" && change === undefined && catalogQuery(["offset"])) ||
-       (url.search === "" && ((method === "PUT" && change !== undefined) || (method === "PATCH" && change === undefined)))))
-  );
-  const operatorCatalogRoot = "/v1/operators/verticals";
-  const catalogSegments = url.pathname.split("/").slice(4);
-  const catalogVertical = catalogSegments[0];
-  const catalogResource = catalogSegments[1];
-  const catalogCategory = catalogSegments[2];
-  const catalogList = (url.search === "" ||
-    (url.searchParams.size === 1 && url.search === "?after=" + url.searchParams.get("after") &&
-      isPublicId(url.searchParams.get("after")))) && method === "GET" && change === undefined;
-  const operatorCatalog = here === "http://localhost:13000" && (
-    (url.pathname === operatorCatalogRoot && catalogList) ||
-    (url.pathname.startsWith(operatorCatalogRoot + "/") && isPublicId(catalogVertical) && (
-      (catalogSegments.length === 1 && method === "PUT" && change !== undefined && url.search === "") ||
-      (catalogSegments.length === 2 && (catalogResource === "categories" || catalogResource === "shared-products") && catalogList) ||
-      (catalogSegments.length === 2 && catalogResource === "shared-products" && method === "POST" && change !== undefined && url.search === "") ||
-      (catalogSegments.length === 3 && catalogResource === "categories" && isPublicId(catalogCategory) &&
-        method === "PUT" && change !== undefined && url.search === "")
-    ))
-  );
-  // Both employer scopes use one wire admission with an exact origin and route root.
-  const employeeRoot = here === "http://localhost:13000"
-    ? "/v1/operators/employees"
-    : /^http:\/\/merchant\.bthwani\.localhost:/.test(here ?? "") ?
-      /^\/v1\/stores\/[a-z0-9-]+\/employees(?=\/|$)/.exec(url.pathname)?.[0] : undefined;
-  const employeeSuffix = employeeRoot && (url.pathname === employeeRoot || url.pathname.startsWith(employeeRoot + "/"))
-    ? url.pathname.slice(employeeRoot.length) : undefined;
-  const employees = employeeSuffix !== undefined && (
-    (employeeSuffix === "" && ((method === "GET" && change === undefined && catalogQuery(["cursor","endState"])) ||
-      (method === "POST" && change !== undefined && url.search === ""))) ||
-    (/^\/[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(employeeSuffix) &&
-      url.search === "" && ((method === "GET" && change === undefined) || (method === "PATCH" && change !== undefined))) ||
-    (/^\/[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\/registration-audit$/.test(employeeSuffix) &&
-      method === "GET" && change === undefined && url.search === "") ||
-    (/^\/[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\/profile-changes$/.test(employeeSuffix) &&
-      method === "GET" && change === undefined && catalogQuery(["beforeVersion"]))
-  );
-  const interestId = /^\/v1\/operators\/captain-interest\/([1-9][0-9]{0,15})\/contact$/.exec(url.pathname)?.[1];
-  const captainInterest = here === "http://localhost:13000" && (
-    (url.pathname === dshOperations.listOperatorCaptainInterest.path && method === "GET" && change === undefined &&
-      catalogQuery(["limit","before","city","vehicle","contacted"])) ||
-    (interestId !== undefined && Number.isSafeInteger(Number(interestId)) && method === "PATCH" && change !== undefined && url.search === "")
-  );
-  const reviewScope = /^\/v1\/operators\/cities\/([^/]+)\/store-publication-review\/(DIRECT|MARKETPLACE)$/.exec(url.pathname);
-  const reviewPrefix = reviewScope ? "?after=" + reviewScope[1] + "." + reviewScope[2] + "." : "";
-  const publicationReview = here === "http://localhost:13000" && reviewScope !== null && isPublicId(reviewScope[1]) &&
-    method === "GET" && change === undefined && (url.search === "" ||
-      (url.search.startsWith(reviewPrefix) && isPublicId(url.search.slice(reviewPrefix.length))));
-  const cityPolicies = here === "http://localhost:13000" && (
-    (/^\/v1\/operators\/cities\/[a-z0-9-]+\/(?:store-availability-policy|delivery-policy|fulfillment-policy\/(?:DIRECT|MARKETPLACE)|store-registration-policy\/(?:DIRECT|MARKETPLACE))$/.test(url.pathname) && url.search === "" &&
-      ((method === "GET" && change === undefined) || (method === "PATCH" && change !== undefined))) ||
-    (/^\/v1\/operators\/cities\/[a-z0-9-]+\/(?:store-availability-policy|store-registration-policy\/(?:DIRECT|MARKETPLACE))\/history$/.test(url.pathname) &&
-      method === "GET" && change === undefined && catalogQuery(["limit", "beforeVersion"])) ||
-    (/^\/v1\/operators\/cities\/[a-z0-9-]+\/delivery-policy\/preview$/.test(url.pathname) &&
-      method === "POST" && change !== undefined && url.search === "")
-  );
-  const actorInbox = /^http:\/\/(customer|captain)\.bthwani\.localhost:/.test(here ?? "");
-  const inbox = actorInbox && method === "GET" && url.pathname === dshOperations.listCurrentActorNotifications.path && change === undefined;
-  const acknowledgement = actorInbox && method === "POST" && /^\/v1\/actors\/me\/notifications\/[^/]+\/read$/.test(url.pathname) &&
-    url.search === "" && change === undefined;
-  const customerOrders = /^http:\/\/customer\.bthwani\.localhost:/.test(here ?? "");
-  const orderRead = method === "GET" && change === undefined &&
-    ((customerOrders && url.pathname === dshOperations.listCurrentCustomerOrders.path &&
-      (url.search === "" || /^\?after=order-[a-f0-9]{32}$/.test(url.search))) ||
-      ((customerOrders || here === "http://localhost:13000") &&
-        /^\/v1\/stores\/[a-z0-9-]+\/orders\/order-[a-f0-9]{32}\/preparation$/.test(url.pathname) && url.search === ""));
-  const reviewSegment = /^\/v1\/operators\/captains\/([^/]+)\/standing$/.exec(url.pathname)?.[1];
-  let validReviewActor = false;
-  try {
-    if (reviewSegment !== undefined) {
-      const actor = decodeURIComponent(reviewSegment);
-      validReviewActor = isIdentityActorId(actor) && actor !== "." && actor !== ".." &&
-        !/[/\\]/.test(actor) && encodeURIComponent(actor) === reviewSegment;
-    }
-  } catch { /* malformed encoding is never admitted */ }
-  const captainReview = here === "http://localhost:13000" && (
-    (url.pathname === dshOperations.listOperatorCaptainStandings.path && method === "GET" &&
-      change === undefined && catalogQuery(["status", "limit", "cursor"])) ||
-    (validReviewActor && url.search === "" &&
-      ((method === "GET" && change === undefined) || (method === "PATCH" && change !== undefined)))
-  );
-  const store = url.pathname.split("/")[4];
-  const financeStanding = here === "http://localhost:13000" && method === "GET" &&
-    isPublicId(store) && url.pathname === dshOperations.getOperatorStoreFinancialStanding.path.replace("{storeID}", store) &&
-    url.search === "" && change === undefined;
-  if (url.origin !== origin || (!publicationReview && !captainInterest && !cityPolicies && !cart && !customerCommerce && !standing && !merchant && !availability && !merchantCatalog && !operatorCatalog && !employees && !inbox && !acknowledgement && !orderRead && !financeStanding && !captainReview) ||
-      !isIdentityOwnerGrant(grant)) {
-    throw new DshPublicError(0, "DSH_ENDPOINT_UNSAFE");
-  }
-  return exchangePrivateOwner(url, grant, method, change, signal, admitPrivateOperation(url, method).policy.creationReplay ? [200, 201] : [200], responseByteLimit, dispatch);
+  if (!isIdentityOwnerGrant(grant)) throw new DshPublicError(0, "DSH_ENDPOINT_UNSAFE");
+  const { url, policy } = admitBrowserRequest(origin, path, method, change);
+  return exchangePrivateOwner(url, grant, method, change, signal, policy.creationReplay ? [200, 201] : [200], responseByteLimit, dispatch);
 }
 
 async function exchangePrivateOwner(

@@ -966,3 +966,24 @@ test("one grant contract rejects ambiguous groups and destination drift", async 
     assert.equal(generatedOperationSource(owner, base), generatedOperationSource(owner, root), owner);
   }
 });
+
+test("DSH browser request shape follows resolved owner parameters and body declarations", t => {
+  const { base, contract } = fixture(t, "dsh");
+  const file = path.join(contract, "paths", "notifications.yaml");
+  const original = readFileSync(file, "utf8");
+  const rows = () => operationRows("dsh", base);
+  const shape = id => rows().find(row => row.id === id).browserRequest;
+  assert.deepEqual(shape("listCurrentActorNotifications"), {body:false,query:["after","includeOrderReadiness"],requiredQuery:[]});
+  assert.deepEqual(shape("markCurrentActorNotificationRead"), {body:false,query:[],requiredQuery:[]});
+  assert.deepEqual(shape("evaluateCurrentCustomerDeliveryAddress"), {body:false,query:["addressId"],requiredQuery:["addressId"]});
+  assert.deepEqual(shape("registerMerchantStore"), {body:true,query:[],requiredQuery:[]});
+  const doc = YAML.parse(original);
+  const operation = doc.paths["/v1/actors/me/notifications"].get;
+  operation.parameters[0].required = true;
+  writeFileSync(file,YAML.stringify(doc));
+  assert.deepEqual(shape("listCurrentActorNotifications").requiredQuery,["after"]);
+  assert.match(generatedOperationSource("dsh",base), /listCurrentActorNotifications: \{"body":false,"query":\["after","includeOrderReadiness"\],"requiredQuery":\["after"\]\}/);
+  operation.parameters.push({...operation.parameters[0]});
+  writeFileSync(file,YAML.stringify(doc));
+  assert.throws(() => rows(), /Duplicate browser request parameter/);
+});

@@ -297,7 +297,44 @@ function readOwnerContract(owner, base) {
         }
       }
       if (operation.deprecated && method !== "get") assert.ok(Object.keys(responses).some(code => /^4\d\d$/.test(code)), "Retired mutation lacks refusal: " + id);
-      rows.push({ id, method: verb, path: route });
+      // The browser transport projects request shape from the same operation,
+      // rather than maintaining an independent endpoint/query allowlist.
+      let browserRequest;
+      if (owner === "dsh" && ownerGrant) {
+        const parameters = new Map();
+        for (const level of [value.parameters ?? [], operation.parameters ?? []]) {
+          assert.ok(Array.isArray(level), "Invalid operation parameters: " + id);
+          const local = new Set();
+          for (const raw of level) {
+            let parameter = raw, source = target;
+            const visited = new Set();
+            while (isObject(parameter) && Object.hasOwn(parameter, "$ref")) {
+              assert.ok(!visited.has(parameter), "Cyclic parameter reference: " + id);
+              visited.add(parameter);
+              const resolved = reference(source, parameter.$ref);
+              parameter = resolved.value;
+              source = resolved.target;
+            }
+            assert.ok(isObject(parameter) && ["path", "query"].includes(parameter.in) &&
+              typeof parameter.name === "string" && /^[A-Za-z][A-Za-z0-9]*$/.test(parameter.name),
+              "Unsupported browser request parameter: " + id);
+            const key = parameter.in + ":" + parameter.name;
+            assert.ok(!local.has(key), "Duplicate browser request parameter: " + id);
+            local.add(key);
+            parameters.set(key, parameter);
+          }
+        }
+        const query = [...parameters.values()].filter(p => p.in === "query");
+        assert.ok(query.every(p => (p.style === undefined || p.style === "form") &&
+          (p.required === undefined || typeof p.required === "boolean")),
+          "Unsupported browser query serialization: " + id);
+        const body = operation.requestBody;
+        assert.ok(body === undefined || (isObject(body) && body.required === true &&
+          isObject(body.content?.["application/json"]?.schema)), "Unsupported browser request body: " + id);
+        browserRequest = { body: body !== undefined, query: query.map(p => p.name).sort(compare),
+          requiredQuery: query.filter(p => p.required).map(p => p.name).sort(compare) };
+      }
+      rows.push({ id, method: verb, path: route, ...(browserRequest === undefined ? {} : { browserRequest }) });
     }
   }
   for (const [name, document] of documents) {
@@ -377,6 +414,13 @@ function render(owner, { rows, digest, grants }) {
       : JSON.stringify(row.roles)) + ","),
     "} as const;",
     "",
+    ...(owner === "dsh" ? [
+      "export const dshBrowserRequestShapes = {",
+      ...rows.filter(row => row.browserRequest !== undefined).map(row =>
+        "  " + row.id + ": " + JSON.stringify(row.browserRequest) + ","),
+      "} as const;",
+      "",
+    ] : []),
   ].join("\n");
 }
 

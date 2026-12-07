@@ -1,5 +1,5 @@
 import type { BrowserIdentitySession } from "@bthwani/identity";
-import { type CustomerAddressChange, customerAddressPageMaxBytes, isCustomerAddressId, normalizeCustomerAddressChange, parseCustomerAddress, parseCustomerAddressPage, parseCustomerAddressResult, parseDeliveryServiceability } from "./customer-addresses.ts";
+import { type CustomerAddressChange, customerAddressPageMaxBytes, normalizeCustomerAddressChange, parseCustomerAddress, parseCustomerAddressPage, parseCustomerAddressResult, parseDeliveryServiceability } from "./customer-addresses.ts";
 import { type CustomerCartChange, customerCartResponseMaxBytes, DshCartError, parseCustomerCart, parseCustomerCartMerchandiseEstimate, parseCustomerCartResult, prepareCustomerCartChange } from "./customer-cart.ts";
 import { customerCartDirectoryMaxBytes, parseCustomerCartDirectory } from "./customer-cart-directory.ts";
 import { type CheckoutCompositionChild, type CustomerCheckoutReviewInput, captureCheckoutCompositionChildren, captureCustomerCheckoutReviewInput, checkoutCompositionMaxBytes, customerCheckoutIntentPageMaxBytes, customerCheckoutIntentReceiptMaxBytes, customerCheckoutReviewMaxBytes, parseCustomerCheckoutComposition, parseCustomerCheckoutIntentPage, parseCustomerCheckoutIntentReceipt, parseCustomerCheckoutReview } from "./customer-checkout-review.ts";
@@ -7,7 +7,7 @@ import { parseFavoriteStorePage, parseFavoriteStoreState } from "./favorite-stor
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { DshPublicError } from "./owner-error.ts";
 import { createBrowserDshAccess } from "./private-owner-request.ts";
-import { isDshOperationId, isPublicId } from "./wire-values.ts";
+import { isCustomerAddressId, isDshOperationId, isPublicId } from "./wire-values.ts";
 
 const invalid = () => new DshPublicError(400, "INVALID_REQUEST");
 

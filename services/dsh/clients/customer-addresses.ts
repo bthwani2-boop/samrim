@@ -4,7 +4,7 @@ import { isAdvisoryDistanceFee } from "./delivery-fee.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { DshPublicError } from "./owner-error.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
-import { isPublicId, trimOwnerWhitespace } from "./wire-values.ts";
+import { isCustomerAddressId, isPublicId, trimOwnerWhitespace } from "./wire-values.ts";
 
 export type CustomerAddress = Readonly<{
   id: string;
@@ -36,7 +36,6 @@ export type DeliveryServiceability = Readonly<{
   }>;
 }>;
 
-const idRule = /^addr-[a-f0-9]{32}$/;
 const pageLimit = 20;
 // Twenty records may each contain 380 supplementary scalars, escaped as
 // twelve JSON bytes per scalar, plus bounded IDs and the remaining fields.
@@ -44,9 +43,7 @@ export const customerAddressPageMaxBytes = 128 * 1024;
 const changeKeys = ["cityId", "label", "details", "latitude", "longitude", "expectedVersion"] as const;
 const addressKeys = ["id", "cityId", "label", "details", "latitude", "longitude", "version"] as const;
 
-export function isCustomerAddressId(value: unknown): value is string {
-  return typeof value === "string" && idRule.test(value);
-}
+
 function coordinate(value: unknown, max: number): value is number {
   return typeof value === "number" && Number.isFinite(value) && Math.abs(value) <= max;
 }

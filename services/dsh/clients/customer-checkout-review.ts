@@ -1,13 +1,13 @@
 import { captureJsonArray, captureJsonRecord, exactJsonKeys } from "@bthwani/http-json";
 import { isIdentityActorId } from "@bthwani/identity";
-import { type DeliveryServiceability, type DistanceFeeEstimate, isCustomerAddressId, parseDeliveryServiceability, parseDistanceFeeEstimate } from "./customer-addresses.ts";
+import { type DeliveryServiceability, type DistanceFeeEstimate, parseDeliveryServiceability, parseDistanceFeeEstimate } from "./customer-addresses.ts";
 import { type CustomerCartMerchandiseEstimate, parseCustomerCartMerchandiseEstimate } from "./customer-cart.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { isDateTime, ownerTimestampFitsStorage } from "./owner-datetime.ts";
 import { DshPublicError } from "./owner-error.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
 import { isStoreRelation, type StoreRelation } from "./store-relation.ts";
-import { isDshOperationId, isPublicId } from "./wire-values.ts";
+import { isCustomerAddressId, isDshOperationId, isPublicId } from "./wire-values.ts";
 
 // Response, not the 8 KiB recipient request: up to 20 merchandise rows,
 // three actor identifiers (128 bytes each, up to sixfold JSON escaping),

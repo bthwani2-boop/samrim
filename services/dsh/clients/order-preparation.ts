@@ -6,7 +6,7 @@ import { isDateTime, ownerDateTimeParts } from "./owner-datetime.ts";
 import { isIsolatedDshOrigin } from "./owner-endpoint.ts";
 import { DshPublicError } from "./owner-error.ts";
 import { createBrowserDshAccess, privateOwnerRequest } from "./private-owner-request.ts";
-import { isPublicId } from "./wire-values.ts";
+import { isOrderId, isPublicId } from "./wire-values.ts";
 
 const stages = ["CREATED", "MERCHANT_ACCEPTED", "PREPARING"] as const;
 const readyStages = {
@@ -23,9 +23,6 @@ export type OrderPreparation = Readonly<{
   version: number;
 }>;
 
-export function isOrderId(value: unknown): value is string {
-  return typeof value === "string" && value.length === 38 && /^order-[a-f0-9]{32}$/.test(value);
-}
 
 type OrderDirectoryEntry = Readonly<{ orderId: string; storeId: string; confirmedAt: string }>;
 export type CustomerOrderDirectory = Readonly<{

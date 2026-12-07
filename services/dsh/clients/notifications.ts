@@ -4,6 +4,7 @@ import { dshOperations } from "./generated/dsh-operations.ts";
 import { isDateTime } from "./owner-datetime.ts";
 import { DshPublicError } from "./owner-error.ts";
 import { createBrowserDshAccess, privateOwnerRequest } from "./private-owner-request.ts";
+import { isNotificationId } from "./wire-values.ts";
 
 export type NotificationKind = "CAPTAIN_STANDING_APPROVED" | "CAPTAIN_STANDING_SUSPENDED" | "CAPTAIN_STANDING_REVOKED" | "ORDER_READY";
 export type NotificationItem = Readonly<{ id: string; kind: NotificationKind; occurredAt: string; read: boolean }>;
@@ -11,15 +12,7 @@ export type NotificationPage = Readonly<{ actorId: string; items: readonly Notif
 export type NotificationReadReceipt = Readonly<{ actorId: string; id: string; read: true }>;
 
 const pageSize = 20;
-const eventPrefix = "captain-standing-";
 
-export function isNotificationId(value: unknown): value is string {
-  if (typeof value !== "string") return false;
-  if (/^order-ready-[a-f0-9]{32}$/.test(value)) return true;
-  if (!/^captain-standing-[1-9][0-9]{0,18}$/.test(value)) return false;
-  const version = BigInt(value.slice(eventPrefix.length));
-  return version >= 2n && version <= 9223372036854775807n;
-}
 
 function invalid(): never {
   throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
