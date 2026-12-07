@@ -1,8 +1,8 @@
 import { bindRouteForeground } from "@bthwani/device-readiness/route-foreground";
 import { isIdentityPhoneCode, normalizeYemeniMobile } from "@bthwani/identity";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
-import { Link, useFocusEffect, useLocalSearchParams } from "expo-router";
-import { useCallback, useRef, useState } from "react";
+import { Link, useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
+import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { AppState, Platform, Pressable, SafeAreaView, ScrollView, Text, TextInput, View } from "react-native";
 import type { BrowseParams } from "../stores/store-browse";
 import { customerAuthDestination } from "./auth-return-path";
@@ -12,8 +12,9 @@ import { createCustomerIdentityGate, emptyIdentityGate } from "./identity-gate-c
 const transport = { read: readCustomerAdmission, request: requestCustomerCode, verify: verifyCustomerCode, leave: signOutCustomer };
 
 /** Customer's synthetic first-factor prerequisite, never a Merchant/Captain/Operator grant. */
-export default function CustomerIdentityGate() {
+export default function CustomerIdentityGate({ account = false, children }: { account?: boolean; children?: ReactNode } = {}) {
   const { theme } = useMobileAppearance();
+  const router = useRouter();
   const { returnTo, storeId, offer, ...browse } = useLocalSearchParams<BrowseParams & {
     returnTo?: string | string[]; storeId?: string | string[]; offer?: string | string[];
   }>();
@@ -39,6 +40,12 @@ export default function CustomerIdentityGate() {
   const phoneNumber = normalizeYemeniMobile(phone);
   const waitingForIdentity = !session && (busy || (enabled === null && !message));
   const identityConfirmed = owner?.confirmed(displayed) === true;
+  // Recheck the live foreground grant at the actual navigation boundary.
+  useEffect(() => {
+    if (!account && !busy && lifecycle.current === owner && owner?.confirmed(displayed)) {
+      router.replace(destination);
+    }
+  }, [account, busy, destination, displayed, owner, router]);
 
   const field = { color: theme.color, borderColor: theme.borderColor,
     borderWidth: 1, borderRadius: 10, padding: 12, minHeight: 48, fontSize: 17 } as const;
@@ -49,6 +56,21 @@ export default function CustomerIdentityGate() {
       <Text style={{ color: theme.interactiveText, fontWeight: "700", textAlign: "center" }}>{title}</Text>
     </Pressable>
   );
+  if (account) {
+    return (
+      <View style={{ gap: 8 }}>
+        {message ? <Text accessibilityRole="alert" style={{ color: theme.warningText }}>{message}</Text> : null}
+        {identityConfirmed ? button("تسجيل الخروج", () => owner?.signOut(displayed))
+          : waitingForIdentity ? <Text accessibilityLiveRegion="polite" style={{ color: theme.colorSecondary }}>جارٍ التحقق…</Text>
+          : enabled === true && !session ? button("تسجيل الدخول", () => router.push({ pathname: "/login", params: { returnTo: "/account" } }), false)
+          : enabled === null && message ? button("إعادة التحقق", () => owner?.refresh(displayed))
+          : enabled === false ? <Text style={{ color: theme.warningText }}>تسجيل الدخول غير متاح في هذه البيئة.</Text> : null}
+        {identityConfirmed && session ? <View key={JSON.stringify([session.actorId, session.familyId])}>{children}</View> : null}
+      </View>
+    );
+  }
+  if (identityConfirmed) return null;
+
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: theme.background }}>
       <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{
@@ -62,29 +84,13 @@ export default function CustomerIdentityGate() {
             <Text accessibilityRole="header" style={{ fontSize: 23, fontWeight: "700", color: theme.color }}>
               التحقق من حساب العميل
             </Text>
-            <View accessibilityLiveRegion="polite" style={waitingForIdentity || identityConfirmed ? { marginTop: 14 } : undefined}>
-              {waitingForIdentity ? <Text style={{ color: theme.colorSecondary }}>جارٍ التحقق…</Text>
-                : identityConfirmed ? <Text testID="customer-identity-verified" style={{ color: theme.color }}>
-                  تم التحقق من جلسة العميل عبر Identity. لا تمنح هذه الجلسة صلاحيات تاجر أو كابتن أو مشغّل.
-                </Text> : null}
-            </View>
+            {waitingForIdentity ? <Text accessibilityLiveRegion="polite" style={{ color: theme.colorSecondary, marginTop: 14 }}>جارٍ التحقق…</Text> : null}
           </View>
           {message ? <Text accessibilityRole="alert" style={{ color: theme.warningText }}>{message}</Text> : null}
           {enabled === null && !busy && message ? button("إعادة التحقق", () => owner?.refresh(displayed)) : null}
           {enabled === false ? <Text accessibilityRole="alert" style={{ color: theme.warningText }}>
             تسجيل الدخول غير متاح في هذه البيئة.
           </Text> : null}
-          {identityConfirmed ? (
-            <>
-              {destination !== "/" ? (
-                <Link href={destination} replace onPress={event => { if (!owner?.confirmed(displayed)) event.preventDefault(); }} style={{ color: theme.interactiveText, fontSize: 17,
-                  minHeight: 44, textAlign: "center", paddingVertical: 12 }}>
-                  {destination === "/wallet" ? "متابعة إلى المحفظة" : "متابعة إلى القسم المطلوب"}
-                </Link>
-              ) : null}
-              {button("تسجيل الخروج", () => owner?.signOut(displayed))}
-            </>
-          ) : null}
           {enabled && !session && !ticket ? (
             <>
               <Text style={{ color: theme.colorSecondary }}>

@@ -2,6 +2,19 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
+test("verified login replaces the route without a success screen; account retains session actions", () => {
+  const screen = readFileSync(new URL("./identity-gate.tsx", import.meta.url), "utf8");
+  const account = readFileSync(new URL("../account/account-screen.tsx", import.meta.url), "utf8");
+  assert.match(screen, /!account && !busy && lifecycle.current === owner && owner\?\.confirmed\(displayed\)/);
+  assert.match(screen, /router\.replace\(destination\)/);
+  assert.match(screen, /if \(identityConfirmed\) return null/);
+  assert.doesNotMatch(screen, /customer-identity-verified|متابعة إلى القسم المطلوب|متابعة إلى المحفظة/);
+  assert.match(account, /<CustomerIdentityGate account><FavoriteStores \/><\/CustomerIdentityGate>/);
+  assert.doesNotMatch(account, /إدارة جلسة الحساب/);
+  assert.match(screen, /owner\?\.signOut\(displayed\)/);
+  assert.match(screen, /identityConfirmed && session \? <View key=\{JSON\.stringify\(\[session\.actorId, session\.familyId\]\)\}>\{children\}/);
+});
+
 test("identity gate uses canonical presentation lifetime and no local session expiry scheduler", () => {
   const screen = readFileSync(new URL("./identity-gate.tsx", import.meta.url), "utf8");
   assert.doesNotMatch(screen, /createIdentityExpiryClock|scheduleCustomerEvidenceExpiry|setInterval|setTimeout/);
