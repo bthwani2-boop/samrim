@@ -81,6 +81,28 @@ func assertStageTargetProjection(t *testing.T, raw []byte, want any) {
 	}
 }
 
+func waitStageTargetLock[T any](t *testing.T, ctx context.Context, db *sql.DB, writerPID, waiterPID int, done <-chan T) {
+	t.Helper()
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		var blocked bool
+		if err := db.QueryRowContext(ctx, "SELECT $1::integer = ANY(pg_blocking_pids($2::integer))", writerPID, waiterPID).Scan(&blocked); err != nil {
+			t.Fatal(err)
+		}
+		if blocked {
+			return
+		}
+		select {
+		case got := <-done:
+			t.Fatalf("contender completed before first transaction released its lock: %+v", got)
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		case <-ticker.C:
+		}
+	}
+}
+
 // The existing disposable order fixture supplies synthetic confirmation only.
 // This tests durable target approvals and pins, not checkout or live admission.
 func verifyStageTargetPersistence(t *testing.T, ctx context.Context, db *sql.DB, schema string) {
@@ -99,16 +121,22 @@ func verifyStageTargetPersistence(t *testing.T, ctx context.Context, db *sql.DB,
 	exec("INSERT INTO "+prefix+".customer_carts(actor_id,store_id,version) VALUES($1,'store-a',1)", customer)
 	payload := []byte(`{"fixture":"synthetic-stage-target-proof"}`)
 	digest := fmt.Sprintf("%x", sha256.Sum256(payload))
-	create := func(n int, mode orders.FulfillmentMode) string {
+	prepareCheckout := func(n int, mode orders.FulfillmentMode) (string, string) {
 		t.Helper()
 		suffix := fmt.Sprintf("%032x", n)
 		checkout := "checkout-" + suffix
 		exec("INSERT INTO "+prefix+".checkout_intents(checkout_id,operation_id,actor_id,store_id,cart_version,sales_channel,recipient_purpose,fulfillment_mode,request_hash) VALUES($1,$2,$3,'store-a',1,'MARKETPLACE','SELF',$4,$5)", checkout, "stage-proof-"+suffix, customer, mode, make([]byte, 32))
-		// A supplied target ID cannot override the actual owner-selected pin.
-		exec("INSERT INTO "+prefix+".orders(checkout_id,quote_version,quote_expires_at,agreement_version,cancellation_policy,quote_payload,quote_digest,stage_target_id) VALUES($1,1,statement_timestamp()+interval '1 minute',1,'OPERATIONS_ONLY',$2,$3,999999999)", checkout, payload, digest)
-		return "order-" + suffix
+		return checkout, "order-" + suffix
 	}
-	assertPin := func(order string, version int64, mode orders.FulfillmentMode, stage orders.Stage, want int64) {
+	// A supplied target ID cannot override the actual owner-selected pin.
+	insertOrder := "INSERT INTO " + prefix + ".orders(checkout_id,quote_version,quote_expires_at,agreement_version,cancellation_policy,quote_payload,quote_digest,stage_target_id) VALUES($1,1,statement_timestamp()+interval '1 minute',1,'OPERATIONS_ONLY',$2,$3,999999999)"
+	create := func(n int, mode orders.FulfillmentMode) string {
+		t.Helper()
+		checkout, order := prepareCheckout(n, mode)
+		exec(insertOrder, checkout, payload, digest)
+		return order
+	}
+	assertPin := func(t *testing.T, order string, version int64, mode orders.FulfillmentMode, stage orders.Stage, want int64) time.Time {
 		t.Helper()
 		event := "SELECT stage_target_id,confirmed_at AS started FROM " + prefix + ".orders WHERE order_id=$1"
 		args := []any{order}
@@ -118,10 +146,12 @@ func verifyStageTargetPersistence(t *testing.T, ctx context.Context, db *sql.DB,
 		}
 		var got int64
 		var correct bool
-		err := db.QueryRowContext(ctx, "SELECT COALESCE(p.version,0),COALESCE(p.fulfillment_mode=$"+fmt.Sprint(len(args)+1)+" AND p.stage=$"+fmt.Sprint(len(args)+2)+" AND p.effective_at<=e.started,p.id IS NULL) FROM ("+event+") e LEFT JOIN "+table+" p ON p.id=e.stage_target_id", append(args, mode, stage)...).Scan(&got, &correct)
+		var started time.Time
+		err := db.QueryRowContext(ctx, "SELECT COALESCE(p.version,0),COALESCE(p.fulfillment_mode=$"+fmt.Sprint(len(args)+1)+" AND p.stage=$"+fmt.Sprint(len(args)+2)+" AND p.effective_at<=e.started,p.id IS NULL),e.started FROM ("+event+") e LEFT JOIN "+table+" p ON p.id=e.stage_target_id", append(args, mode, stage)...).Scan(&got, &correct, &started)
 		if err != nil || got != want || !correct {
 			t.Fatalf("pin %s/%d got %d correct %t want %d: %v", order, version, got, correct, want, err)
 		}
+		return started
 	}
 	record := func(actor identityaccess.VerifiedActor, change orders.StageTargetChange, commit bool) (orders.StageTargetReceipt, error) {
 		tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
@@ -163,7 +193,7 @@ func verifyStageTargetPersistence(t *testing.T, ctx context.Context, db *sql.DB,
 		ready orders.Stage
 	}{{orders.BthwaniCaptain, orders.ReadyForDispatch}, {orders.PartnerCaptain, orders.ReadyForStoreCaptain}, {orders.CustomerPickup, orders.ReadyForCustomerPickup}} {
 		old := create(100+i*3, tc.mode)
-		assertPin(old, 1, tc.mode, orders.Created, 0)
+		assertPin(t, old, 1, tc.mode, orders.Created, 0)
 		read := func(stage orders.Stage, version int64, denyAt, status int) []byte {
 			return stageTargetReadProof(t, db, schema, operator, tc.mode, stage, version, denyAt, status)
 		}
@@ -194,7 +224,7 @@ func verifyStageTargetPersistence(t *testing.T, ctx context.Context, db *sql.DB,
 			t.Fatalf("Merchant approval: %v", err)
 		}
 		mid := create(101+i*3, tc.mode)
-		assertPin(mid, 1, tc.mode, orders.Created, 1)
+		assertPin(t, mid, 1, tc.mode, orders.Created, 1)
 		change.ExpectedVersion = 1
 		change.TargetMinutes = 40
 		results := make(chan error, 2)
@@ -215,9 +245,9 @@ func verifyStageTargetPersistence(t *testing.T, ctx context.Context, db *sql.DB,
 		assertStageTargetProjection(t, read(orders.Created, 1, 0, 200), first.Target)
 		assertStageTargetProjection(t, read(orders.Created, 3, 0, 404), map[string]string{"error": "NOT_FOUND"})
 		newest := create(102+i*3, tc.mode)
-		assertPin(newest, 1, tc.mode, orders.Created, 2)
-		assertPin(old, 1, tc.mode, orders.Created, 0)
-		assertPin(mid, 1, tc.mode, orders.Created, 1)
+		assertPin(t, newest, 1, tc.mode, orders.Created, 2)
+		assertPin(t, old, 1, tc.mode, orders.Created, 0)
+		assertPin(t, mid, 1, tc.mode, orders.Created, 1)
 		for j, stage := range []orders.Stage{orders.MerchantAccepted, orders.Preparing, tc.ready} {
 			c := orders.StageTargetChange{Mode: tc.mode, Stage: stage, OperationID: fmt.Sprintf("target-stage-%d-%d", i, j), TargetMinutes: 20, WarningMinutes: 5, Reason: "Reviewed stage"}
 			if j == 1 {
@@ -228,17 +258,17 @@ func verifyStageTargetPersistence(t *testing.T, ctx context.Context, db *sql.DB,
 			stageFirst := approve(c)
 			assertStageTargetProjection(t, read(stage, 0, 0, 200), stageFirst.Target)
 			advance(mid, int64(j+1), []orders.PreparationAction{orders.Accept, orders.StartPreparation, orders.MarkReady}[j])
-			assertPin(mid, int64(j+2), tc.mode, stage, 1)
+			assertPin(t, mid, int64(j+2), tc.mode, stage, 1)
 			c.ExpectedVersion = 1
 			c.OperationID += "-next"
 			c.TargetMinutes = 25
 			stageLatest := approve(c)
 			assertStageTargetProjection(t, read(stage, 0, 0, 200), stageLatest.Target)
 			assertStageTargetProjection(t, read(stage, 1, 0, 200), stageFirst.Target)
-			assertPin(mid, int64(j+2), tc.mode, stage, 1)
+			assertPin(t, mid, int64(j+2), tc.mode, stage, 1)
 		}
 		advance(newest, 1, orders.Accept)
-		assertPin(newest, 2, tc.mode, orders.MerchantAccepted, 2)
+		assertPin(t, newest, 2, tc.mode, orders.MerchantAccepted, 2)
 	}
 
 	// Force the loser to observe an uncommitted approval before the first
@@ -306,24 +336,7 @@ func verifyStageTargetPersistence(t *testing.T, ctx context.Context, db *sql.DB,
 			case <-ctx.Done():
 				t.Fatal(ctx.Err())
 			}
-			ticker := time.NewTicker(10 * time.Millisecond)
-			defer ticker.Stop()
-			for {
-				var blocked bool
-				if err = db.QueryRowContext(ctx, "SELECT $1::integer = ANY(pg_blocking_pids($2::integer))", writerPID, contenderPID).Scan(&blocked); err != nil {
-					t.Fatal(err)
-				}
-				if blocked {
-					break
-				}
-				select {
-				case got := <-done:
-					t.Fatalf("contender completed before first approval committed: %+v", got)
-				case <-ctx.Done():
-					t.Fatal(ctx.Err())
-				case <-ticker.C:
-				}
-			}
+			waitStageTargetLock(t, ctx, db, writerPID, contenderPID, done)
 			if err = tx.Commit(); err != nil {
 				t.Fatal(err)
 			}
@@ -350,8 +363,139 @@ func verifyStageTargetPersistence(t *testing.T, ctx context.Context, db *sql.DB,
 		})
 	}
 
+	// Verify the event's actual server-side statement time, not the order in
+	// which competing transactions commit. Approval, stage entry and rollback
+	// all use the same owner lock, across every admitted mode and milestone.
+	serial := 1000000
+	for _, mode := range []orders.FulfillmentMode{orders.BthwaniCaptain, orders.PartnerCaptain, orders.CustomerPickup} {
+		ready := map[orders.FulfillmentMode]orders.Stage{
+			orders.BthwaniCaptain: orders.ReadyForDispatch,
+			orders.PartnerCaptain: orders.ReadyForStoreCaptain,
+			orders.CustomerPickup: orders.ReadyForCustomerPickup,
+		}[mode]
+		for index, stage := range []orders.Stage{orders.Created, orders.MerchantAccepted, orders.Preparing, ready} {
+			prior := int64(2)
+			if mode == orders.BthwaniCaptain && stage == orders.Created {
+				prior = 4
+			}
+			for _, ordering := range []string{"approval-before-entry", "approval-after-entry", "approval-rolled-back"} {
+				serial++
+				var checkout, order string
+				if index == 0 {
+					checkout, order = prepareCheckout(serial, mode)
+				} else {
+					order = create(serial, mode)
+					for previous := 1; previous < index; previous++ {
+						advance(order, int64(previous), []orders.PreparationAction{orders.Accept, orders.StartPreparation}[previous-1])
+					}
+				}
+				t.Run(fmt.Sprintf("StageEntry/%s/%s/%s", mode, stage, ordering), func(t *testing.T) {
+					raceCtx, cancel := context.WithCancel(ctx)
+					writer, err := db.BeginTx(raceCtx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+					if err != nil {
+						cancel()
+						t.Fatal(err)
+					}
+					defer writer.Rollback()
+					defer cancel()
+					var writerPID int
+					if err = writer.QueryRowContext(raceCtx, "SELECT pg_backend_pid()").Scan(&writerPID); err != nil {
+						t.Fatal(err)
+					}
+					if _, err = writer.ExecContext(raceCtx, "SELECT "+prefix+".lock_order_stage_target($1,$2)", mode, stage); err != nil {
+						t.Fatal(err)
+					}
+					change := orders.StageTargetChange{
+						Mode: mode, Stage: stage, OperationID: fmt.Sprintf("target-entry-%d", serial),
+						ExpectedVersion: prior, TargetMinutes: 31, WarningMinutes: 7,
+						Reason: "Concurrent stage-entry approval",
+					}
+					var approval orders.StageTargetReceipt
+					approveInFlight := func() {
+						t.Helper()
+						approval, err = orders.RecordStageTarget(raceCtx, writer, schema, operator, change)
+						if err != nil || approval.Replay || approval.Target.Version != prior+1 {
+							t.Fatalf("in-flight approval %+v: %v", approval, err)
+						}
+					}
+					if ordering != "approval-after-entry" {
+						approveInFlight()
+					}
+					waiter, err := db.BeginTx(raceCtx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer waiter.Rollback()
+					defer cancel()
+					var waiterPID int
+					if err = waiter.QueryRowContext(raceCtx, "SELECT pg_backend_pid()").Scan(&waiterPID); err != nil {
+						t.Fatal(err)
+					}
+					done := make(chan error, 1)
+					go func() {
+						var err error
+						if index == 0 {
+							_, err = waiter.ExecContext(raceCtx, insertOrder, checkout, payload, digest)
+						} else {
+							action := []orders.PreparationAction{orders.Accept, orders.StartPreparation, orders.MarkReady}[index-1]
+							var receipt orders.PreparationReceipt
+							receipt, err = orders.RecordPreparation(raceCtx, waiter, schema, order, "store-a", fmt.Sprintf("stage-entry-%d", serial), merchant, int64(index), action, orders.AdjustmentsResolved)
+							if err == nil && (receipt.Replay || receipt.Progress.Version != int64(index+1) || receipt.Progress.Stage != stage) {
+								err = fmt.Errorf("unexpected stage entry receipt %+v", receipt)
+							}
+						}
+						if err == nil {
+							err = waiter.Commit()
+						}
+						done <- err
+					}()
+					waitStageTargetLock(t, raceCtx, db, writerPID, waiterPID, done)
+					if ordering == "approval-after-entry" {
+						approveInFlight()
+					}
+					want := prior
+					if ordering == "approval-rolled-back" {
+						err = writer.Rollback()
+					} else {
+						err = writer.Commit()
+						if ordering == "approval-before-entry" {
+							want++
+						}
+					}
+					if err != nil {
+						t.Fatal(err)
+					}
+					select {
+					case err = <-done:
+						if err != nil {
+							t.Fatal(err)
+						}
+					case <-raceCtx.Done():
+						t.Fatal(raceCtx.Err())
+					}
+					started := assertPin(t, order, int64(index+1), mode, stage, want)
+					if (ordering == "approval-after-entry") != started.Before(approval.Target.EffectiveAt) {
+						t.Fatalf("actual stage time %s inconsistent with approval time %s", started, approval.Target.EffectiveAt)
+					}
+					if ordering == "approval-rolled-back" {
+						var count, current int64
+						if err = db.QueryRowContext(ctx, "SELECT count(*) FROM "+table+" WHERE operation_id=$1", change.OperationID).Scan(&count); err != nil || count != 0 {
+							t.Fatalf("rolled-back approval count=%d: %v", count, err)
+						}
+						if err = db.QueryRowContext(ctx, "SELECT max(version) FROM "+table+" WHERE fulfillment_mode=$1 AND stage=$2", mode, stage).Scan(&current); err != nil || current != prior {
+							t.Fatalf("rolled-back version=%d: %v", current, err)
+						}
+					} else {
+						assertStageTargetProjection(t, stageTargetReadProof(t, db, schema, operator, mode, stage, 0, 0, 200), approval.Target)
+						prior++
+					}
+				})
+			}
+		}
+	}
+
 	var count int
-	if err := db.QueryRowContext(ctx, "SELECT count(*) FROM "+table).Scan(&count); err != nil || count != 26 {
+	if err := db.QueryRowContext(ctx, "SELECT count(*) FROM "+table).Scan(&count); err != nil || count != 50 {
 		t.Fatalf("approval count %d %v", count, err)
 	}
 	for _, q := range []string{"UPDATE " + table + " SET target_minutes=1", "DELETE FROM " + table} {
