@@ -224,27 +224,10 @@ func (s *Catalog) catalogImport(ctx context.Context, resolve storeaccess.Merchan
 		return MerchantCatalogImportResult{}, err
 	}
 	result := MerchantCatalogImportResult{ActorID: actor, RunID: runID, StoreID: storeID, SourceSHA256: change.SourceSHA256, Total: len(change.Rows), Outcomes: make([]MerchantCatalogImportOutcome, 0)}
-	rows, err := tx.QueryContext(ctx, `SELECT row_number,status,reason,coalesce(offer_id,''),coalesce(result_version,0)
-		FROM catalog_import_outcomes WHERE actor_id=$1 AND run_id=$2 AND store_id=$3 ORDER BY row_number`, actor, runID, storeID)
-	if err != nil {
-		return MerchantCatalogImportResult{}, storeaccess.ErrStoreOwnerUnavailable
-	}
-	for rows.Next() {
-		var row MerchantCatalogImportOutcome
-		if err = rows.Scan(&row.Row, &row.Status, &row.Reason, &row.OfferID, &row.ResultVersion); err != nil {
-			rows.Close()
-			return MerchantCatalogImportResult{}, storeaccess.ErrStoreOwnerUnavailable
-		}
-		if row.Row != len(result.Outcomes)+2 || len(result.Outcomes) >= result.Total {
-			rows.Close()
-			return MerchantCatalogImportResult{}, storeaccess.ErrStoreOwnerUnavailable
-		}
-		result.Outcomes = append(result.Outcomes, row)
-	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
-		return MerchantCatalogImportResult{}, storeaccess.ErrStoreOwnerUnavailable
+	// Admit the complete durable prefix against its immutable edit commands
+	// before exposing progress or dispatching any further mutation.
+	if err = result.readCatalogImportOutcomes(ctx, tx, storedManifest, change.Rows); err != nil {
+		return MerchantCatalogImportResult{}, err
 	}
 	// Use the same complete manifest duplicate decision for reading durable
 	// outcomes and for processing the next chunk. Never infer name equality
@@ -273,7 +256,11 @@ func (s *Catalog) catalogImport(ctx context.Context, resolve storeaccess.Merchan
 				VALUES($1,$2,$3,$4,$5,$6,NULLIF($7,''),NULLIF($8::bigint,0))`, actor, runID, storeID, out.Row, out.Status, out.Reason, out.OfferID, out.ResultVersion); e != nil {
 				return MerchantCatalogImportResult{}, storeaccess.ErrUnknownResult
 			}
-			result.Outcomes = append(result.Outcomes, out)
+		}
+		// Re-read only the new suffix through the same receipt admission;
+		// in-memory writer results cannot certify durable outcome facts.
+		if err = result.readCatalogImportOutcomes(ctx, tx, storedManifest, change.Rows); err != nil || len(result.Outcomes) != end {
+			return MerchantCatalogImportResult{}, storeaccess.ErrStoreOwnerUnavailable
 		}
 	}
 	if err = result.projectPage(offset, change.Rows, duplicates); err != nil {
@@ -283,6 +270,80 @@ func (s *Catalog) catalogImport(ctx context.Context, resolve storeaccess.Merchan
 		return MerchantCatalogImportResult{}, err
 	}
 	return result, nil
+}
+
+// A successful import row is a projection of the immutable draft-edit command,
+// not an independent claim of a successful mutation. The composite SQL foreign
+// key locates the command; its original operation and values establish that it
+// belongs to this particular run and row.
+type catalogImportEditReceipt struct {
+	operation, hash, name, price sql.NullString
+	expectedVersion, stock       sql.NullInt64
+	unchangedMatchingName        sql.NullBool
+}
+
+func (receipt catalogImportEditReceipt) admits(result *MerchantCatalogImportResult, outcome MerchantCatalogImportOutcome, row MerchantCatalogImportRow) bool {
+	if outcome.Status != "ACCEPTED" {
+		return !receipt.operation.Valid && !receipt.hash.Valid && !receipt.name.Valid &&
+			!receipt.price.Valid && !receipt.expectedVersion.Valid && !receipt.stock.Valid && !receipt.unchangedMatchingName.Valid
+	}
+	input, err := catalogImportDraftInput(result.ActorID, result.StoreID, result.RunID, row)
+	if err != nil || !receipt.operation.Valid || receipt.operation.String != input.OperationID ||
+		!receipt.hash.Valid || !receipt.name.Valid || !receipt.price.Valid || receipt.price.String != input.PriceYER ||
+		!receipt.expectedVersion.Valid || receipt.expectedVersion.Int64 != row.ExpectedVersion ||
+		!receipt.stock.Valid || receipt.stock.Int64 != input.StockUnits ||
+		!receipt.unchangedMatchingName.Valid || !receipt.unchangedMatchingName.Bool {
+		return false
+	}
+	change := MerchantCatalogDraftEditChange{
+		OperationID: input.OperationID, ExpectedVersion: row.ExpectedVersion, Name: receipt.name.String,
+		PriceYER: input.PriceYER, StockUnits: input.StockUnits,
+	}
+	canonical, _, err := validateMerchantCatalogEdit(change)
+	if err != nil || canonical.Name != receipt.name.String {
+		return false
+	}
+	fingerprint, err := catalogDraftEditFingerprint(result.StoreID, row.OfferID, canonical)
+	return err == nil && receipt.hash.String == fingerprint
+}
+
+// Read existing and newly written outcomes through the same transaction-bound
+// admission. The accepted row must match both its manifest and the actual edit
+// receipt. The SQL composite FK remains the canonical relationship; do not
+// duplicate the immutable edit payload in a second journal.
+func (result *MerchantCatalogImportResult) readCatalogImportOutcomes(ctx context.Context, tx *sql.Tx, manifest []byte, source []MerchantCatalogImportRow) error {
+	if result.Total != len(source) || len(result.Outcomes) > result.Total {
+		return storeaccess.ErrStoreOwnerUnavailable
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT o.row_number,o.status,o.reason,coalesce(o.offer_id,''),coalesce(o.result_version,0),
+		e.operation_id,e.request_hash,e.result_name,e.result_price_yer::text,e.expected_version,e.result_stock_units,
+		(e.old_name=e.result_name AND lower(normalize(btrim(e.result_name),NFC))=
+			lower(normalize(btrim($5::jsonb->'rows'->(o.row_number-2)->>'name'),NFC)))
+		FROM catalog_import_outcomes o
+		LEFT JOIN catalog_draft_edit_commands e ON
+			e.actor_id=o.actor_id AND e.store_id=o.store_id AND e.offer_id=o.offer_id AND e.result_version=o.result_version
+		WHERE o.actor_id=$1 AND o.run_id=$2 AND o.store_id=$3 AND o.row_number>$4
+		ORDER BY o.row_number`, result.ActorID, result.RunID, result.StoreID, len(result.Outcomes)+1, string(manifest))
+	if err != nil {
+		return storeaccess.ErrStoreOwnerUnavailable
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var outcome MerchantCatalogImportOutcome
+		var receipt catalogImportEditReceipt
+		i := len(result.Outcomes)
+		if err = rows.Scan(&outcome.Row, &outcome.Status, &outcome.Reason, &outcome.OfferID, &outcome.ResultVersion,
+			&receipt.operation, &receipt.hash, &receipt.name, &receipt.price, &receipt.expectedVersion, &receipt.stock,
+			&receipt.unchangedMatchingName); err != nil || i >= result.Total || outcome.Row != i+2 ||
+			source[i].Row != outcome.Row || !validCatalogImportOutcome(outcome, source[i]) || !receipt.admits(result, outcome, source[i]) {
+			return storeaccess.ErrStoreOwnerUnavailable
+		}
+		result.Outcomes = append(result.Outcomes, outcome)
+	}
+	if rows.Err() != nil || rows.Close() != nil {
+		return storeaccess.ErrStoreOwnerUnavailable
+	}
+	return nil
 }
 
 func catalogImportDuplicateRows(ctx context.Context, tx *sql.Tx, manifest []byte) (map[int]bool, error) {
@@ -381,20 +442,26 @@ func validCatalogImportOutcome(outcome MerchantCatalogImportOutcome, row Merchan
 	return false
 }
 
-func (s *Catalog) processCatalogImportRow(ctx context.Context, tx *sql.Tx, actor, store, run string, row MerchantCatalogImportRow, duplicate bool) (MerchantCatalogImportOutcome, error) {
-	out := MerchantCatalogImportOutcome{Row: row.Row, Status: "HELD", Reason: importUnselected}
-	if row.SourceIssue == "INVALID_ROW" {
-		out.Reason = importInvalidValues
-		return out, nil
+// The same row-input admission supplies the edit writer and verifies durable
+// receipts, preserving the existing operation identity and numeric vocabulary.
+func catalogImportDraftInput(actor, store, run string, row MerchantCatalogImportRow) (MerchantCatalogDraftChange, error) {
+	if row.SourceIssue != "" {
+		return MerchantCatalogDraftChange{}, ErrInvalidCatalogChange
 	}
 	units, err := strconv.ParseInt(row.StockUnits, 10, 64)
 	if err != nil || len(row.StockUnits) < 1 || len(row.StockUnits) > 10 ||
 		strings.ContainsFunc(row.StockUnits, func(r rune) bool { return r < '0' || r > '9' }) {
-		out.Reason = importInvalidValues
-		return out, nil
+		return MerchantCatalogDraftChange{}, ErrInvalidCatalogChange
 	}
 	input := MerchantCatalogDraftChange{OperationID: catalogImportRowOperation(actor, store, run, row.Row), Name: row.Name, PriceYER: row.PriceYER, StockUnits: units}
-	if _, _, err = validateMerchantCatalogDraft(input); err != nil {
+	canonical, _, err := validateMerchantCatalogDraft(input)
+	return canonical, err
+}
+
+func (s *Catalog) processCatalogImportRow(ctx context.Context, tx *sql.Tx, actor, store, run string, row MerchantCatalogImportRow, duplicate bool) (MerchantCatalogImportOutcome, error) {
+	out := MerchantCatalogImportOutcome{Row: row.Row, Status: "HELD", Reason: importUnselected}
+	input, err := catalogImportDraftInput(actor, store, run, row)
+	if err != nil {
 		out.Reason = importInvalidValues
 		return out, nil
 	}
@@ -405,7 +472,7 @@ func (s *Catalog) processCatalogImportRow(ctx context.Context, tx *sql.Tx, actor
 	if row.OfferID == "" {
 		return out, nil
 	}
-	change := MerchantCatalogDraftEditChange{OperationID: input.OperationID, ExpectedVersion: row.ExpectedVersion, Name: input.Name, PriceYER: input.PriceYER, StockUnits: units}
+	change := MerchantCatalogDraftEditChange{OperationID: input.OperationID, ExpectedVersion: row.ExpectedVersion, Name: input.Name, PriceYER: input.PriceYER, StockUnits: input.StockUnits}
 	var count int
 	var matchingID, matchingName string
 	err = tx.QueryRowContext(ctx, `SELECT count(*),coalesce(min(o.id),''),coalesce(min(o.name),'') FROM customer_offer_states o

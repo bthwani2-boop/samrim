@@ -283,6 +283,127 @@ func TestMerchantCatalogImportRealPostgresOwnerReadback(t *testing.T) {
 	if _, err = independent.ExecContext(ctx, "UPDATE "+schema+".catalog_import_runs SET request_hash=repeat('b',64)"); err == nil {
 		t.Fatal("mutable run")
 	}
+	t.Run("reject-cross-run-edit-receipt", func(t *testing.T) {
+		// The foreign receipt has the same actor, Store, Offer, version and
+		// values, but belongs to the earlier import's operation identity.
+		const run = "import-reuse-0001"
+		reused := MerchantCatalogImportChange{
+			SourceSHA256: strings.Repeat("b", 64),
+			Rows:         []MerchantCatalogImportRow{manifest.Rows[0]},
+		}
+		resolve := storeaccess.NativeMerchantActor(service.identity, "synthetic")
+		if _, err := service.catalogImport(ctx, resolve, "import-a", run, &reused, false, 0); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := independent.ExecContext(ctx, "INSERT INTO "+schema+".catalog_import_outcomes (actor_id,run_id,store_id,row_number,status,reason,offer_id,result_version) VALUES ('merchant-a',$1,'import-a',2,'ACCEPTED','UPDATED',$2,2)", run, a.ID); err != nil {
+			t.Fatal(err)
+		}
+		for _, advance := range []bool{false, true} {
+			if _, err := service.catalogImport(ctx, resolve, "import-a", run, nil, advance, 0); !errors.Is(err, storeaccess.ErrStoreOwnerUnavailable) {
+				t.Fatalf("accepted unrelated edit receipt, advance=%v err=%v", advance, err)
+			}
+		}
+	})
+	t.Run("reject-corrupt-prefix-before-next-write", func(t *testing.T) {
+		const run = "import-prefix-0001"
+		source := MerchantCatalogImportChange{SourceSHA256: strings.Repeat("c", 64), Rows: []MerchantCatalogImportRow{manifest.Rows[0]}}
+		for row := 3; row <= 26; row++ {
+			source.Rows = append(source.Rows, MerchantCatalogImportRow{Row: row, SourceIssue: "INVALID_ROW"})
+		}
+		source.Rows = append(source.Rows, MerchantCatalogImportRow{Row: 27, Name: b.Name, OfferID: b.ID, ExpectedVersion: 2, PriceYER: "777", StockUnits: "7"})
+		resolve := storeaccess.NativeMerchantActor(service.identity, "synthetic")
+		if _, err := service.catalogImport(ctx, resolve, "import-a", run, &source, false, 0); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := independent.ExecContext(ctx, "INSERT INTO "+schema+".catalog_import_outcomes(actor_id,run_id,store_id,row_number,status,reason,offer_id,result_version) VALUES('merchant-a',$1,'import-a',2,'ACCEPTED','UPDATED',$2,2)", run, a.ID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := independent.ExecContext(ctx, "INSERT INTO "+schema+".catalog_import_outcomes(actor_id,run_id,store_id,row_number,status,reason) SELECT 'merchant-a',$1,'import-a',n,'HELD','INVALID_VALUES' FROM generate_series(3,26) n", run); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := service.catalogImport(ctx, resolve, "import-a", run, nil, true, 0); !errors.Is(err, storeaccess.ErrStoreOwnerUnavailable) {
+			t.Fatalf("advanced an unrelated durable prefix: %v", err)
+		}
+		var version, count int
+		if err := independent.QueryRowContext(ctx, "SELECT draft_version FROM "+schema+".offers WHERE id=$1", b.ID).Scan(&version); err != nil || version != 2 {
+			t.Fatalf("corrupt prefix changed the next Offer: version=%d err=%v", version, err)
+		}
+		if err := independent.QueryRowContext(ctx, "SELECT count(*) FROM "+schema+".catalog_import_outcomes WHERE actor_id='merchant-a' AND run_id=$1", run).Scan(&count); err != nil || count != 25 {
+			t.Fatalf("corrupt prefix appended an outcome: count=%d err=%v", count, err)
+		}
+	})
+	t.Run("reject-mismatched-durable-edit-facts", func(t *testing.T) {
+		for _, tc := range []struct {
+			name, price         string
+			stock               int64
+			foreignName, rename bool
+		}{
+			{name: "price", price: "201", stock: 4},
+			{name: "stock", price: "200", stock: 5},
+			{name: "name", price: "200", stock: 4, foreignName: true},
+			{name: "rename", price: "200", stock: 4, rename: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				target := offer("Receipt "+tc.name, "receipt-create-"+tc.name)
+				run := "receipt-run-" + tc.name
+				requestedName, actualName := target.Name, target.Name
+				if tc.foreignName {
+					requestedName += " other"
+				}
+				if tc.rename {
+					requestedName += " changed"
+					actualName = requestedName
+				}
+				source := MerchantCatalogImportChange{SourceSHA256: strings.Repeat("d", 64), Rows: []MerchantCatalogImportRow{{Row: 2, Name: requestedName, PriceYER: "200", StockUnits: "4", OfferID: target.ID, ExpectedVersion: 1}}}
+				resolve := storeaccess.NativeMerchantActor(service.identity, "synthetic")
+				if _, err := service.catalogImport(ctx, resolve, "import-a", run, &source, false, 0); err != nil {
+					t.Fatal(err)
+				}
+				tx, err := service.beginCatalogCommand(ctx, "merchant-a", "import-a")
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer tx.Rollback()
+				change := MerchantCatalogDraftEditChange{OperationID: catalogImportRowOperation("merchant-a", "import-a", run, 2), ExpectedVersion: 1, Name: actualName, PriceYER: tc.price, StockUnits: tc.stock}
+				edited, err := service.editCatalogDraftTx(ctx, tx, "merchant-a", "import-a", target.ID, change, !tc.rename)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err = tx.ExecContext(ctx, "INSERT INTO catalog_import_outcomes(actor_id,run_id,store_id,row_number,status,reason,offer_id,result_version) VALUES('merchant-a',$1,'import-a',2,'ACCEPTED','UPDATED',$2,$3)", run, target.ID, edited.Offer.DraftVersion); err != nil {
+					t.Fatal(err)
+				}
+				if err = service.commitCatalogCommand(ctx, tx, resolve, "merchant-a"); err != nil {
+					t.Fatal(err)
+				}
+				for _, advance := range []bool{false, true} {
+					if _, err = service.catalogImport(ctx, resolve, "import-a", run, nil, advance, 0); !errors.Is(err, storeaccess.ErrStoreOwnerUnavailable) {
+						t.Fatalf("accepted incorrect edit facts: advance=%v err=%v", advance, err)
+					}
+				}
+			})
+		}
+	})
+	t.Run("retain-canonical-normalized-and-historical-receipts", func(t *testing.T) {
+		const run = "import-normalized-0001"
+		source := MerchantCatalogImportChange{SourceSHA256: strings.Repeat("e", 64), Rows: []MerchantCatalogImportRow{{Row: 2, Name: "  mILk  ", PriceYER: "124", StockUnits: "0005", OfferID: a.ID, ExpectedVersion: 2}}}
+		resolve := storeaccess.NativeMerchantActor(service.identity, "synthetic")
+		if _, err := service.catalogImport(ctx, resolve, "import-a", run, &source, false, 0); err != nil {
+			t.Fatal(err)
+		}
+		result, err := service.catalogImport(ctx, resolve, "import-a", run, nil, true, 0)
+		if err != nil || result.Accepted != 1 || len(result.Outcomes) != 1 || result.Outcomes[0].ResultVersion != 3 {
+			t.Fatalf("valid normalized edit not admitted: %+v %v", result, err)
+		}
+		historical, err := service.catalogImport(ctx, resolve, "import-a", "import-0001", nil, false, 0)
+		if err != nil || historical.Accepted != 2 || historical.Outcomes[0].ResultVersion != 2 {
+			t.Fatalf("historical immutable receipt changed: %+v %v", historical, err)
+		}
+		var name, price string
+		var stock, version int64
+		if err = independent.QueryRowContext(ctx, "SELECT p.name,o.price_yer::text,o.stock_units,o.draft_version FROM "+schema+".offers o JOIN "+schema+".products p ON p.id=o.product_id WHERE o.id=$1", a.ID).Scan(&name, &price, &stock, &version); err != nil || name != a.Name || price != "124" || stock != 5 || version != 3 {
+			t.Fatalf("canonical owner readback mismatch: %s %s %d %d %v", name, price, stock, version, err)
+		}
+	})
 }
 
 func TestCatalogImportStoredManifestRequiresExactRepresentation(t *testing.T) {
