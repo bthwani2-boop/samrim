@@ -73,14 +73,14 @@ func readAdmittedRuntime[T any](ctx context.Context, db *sql.DB, read func(*sql.
 		return empty, err
 	}
 	defer tx.Rollback()
-	if err := VerifyRuntimeAdmission(ctx, tx); err != nil {
+	if err := verifyDatabaseAdmission(ctx, tx, RuntimeAdmissionSQL); err != nil {
 		return empty, err
 	}
 	result, err := read(tx)
 	if err != nil {
 		return empty, err
 	}
-	if err := VerifyRuntimeAdmission(ctx, tx); err != nil {
+	if err := verifyDatabaseAdmission(ctx, tx, RuntimeAdmissionSQL); err != nil {
 		return empty, err
 	}
 	if err := tx.Commit(); err != nil {

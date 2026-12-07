@@ -54,28 +54,31 @@ image provenance and fresh provisioning. Compose publishes WLT only on
 Lenovo loopback port 3213. The current definition does not establish an
 accepted retained environment or automatic reconciliation workflow.
 
-The serving startup gate in [main.go](cmd/wlt/main.go) verifies the runtime
-principal and owner database, schema, tables, projections, routines and
-financial protections. It checks effective permissions alongside exact direct
-schema, relation and routine ACLs, including each grantor and recipient. It
-rejects unexpected grants to PUBLIC or other roles, column grants, changes to
-owner default grants, memberships or object ownership by either non-owning
-principal anywhere in the cluster, and access to the Identity or DSH owner
-database. Financial routines execute under the owner with a fixed search path.
-Serving and sandbox commands use the same owner catalog admission; their
-identities and allowed functions remain distinct. Sandbox checks it before
-execution and again before commit. Every serving financial read uses one
-read-only READ COMMITTED transaction, verifying its actual runtime principal
-and catalog before and after the projection. The existing Identity/DSH
-authority checks still surround the read. Observed catalog drift discards the
-result; this is not a claim of atomic revocation across independent owners.
-The serving role does not require the optional sandbox functions. Admission
-requires the baseline CHECK and NOT NULL inventory, primary and unique keys,
-and foreign-key identities, referenced columns, immediate valid supporting
-indexes and enabled referential triggers. It does not prove every CHECK
-expression or routine body matches source. This is not a complete fresh-
-provisioning, schema-content or retained-data acceptance check. Existing
-isolated journal rows may be present.
+The serving startup gate in [main.go](cmd/wlt/main.go) and the sandbox
+transaction use the single [database admission owner](internal/wallet/runtime_admission.go).
+Startup and readiness use a read-only transaction; financial operations
+use their own actual transaction. Each admission binds the native
+`pg_catalog,pg_temp` search path locally before evaluating catalog SQL,
+refuses an existing temporary namespace and leaves the pooled session
+unchanged. The catalog compares the exact application schema, relation,
+routine, column and large-object ACLs, including grantors and recipients,
+and checks effective role, database and namespace privileges, memberships,
+ownership and owner default grants. Fresh WLT provisioning closes the
+default `public` schema to PUBLIC in [00_ledger.sql](../database/schema/00_ledger.sql).
+The optional sandbox has its own principal and command inventory.
+Read and write transactions check the catalog before dispatch and again
+before settlement; separate Identity and DSH authority checks remain
+required. This does not establish atomic cross-owner revocation.
+
+Native PostgreSQL 18 definition fingerprints bind required table structures,
+constraints and indexes, projections and routine definitions; trigger
+identity and effective enforcement, row-security, rewrite and inheritance
+paths are checked independently. This is scoped runtime admission, not a
+complete provisioning, retained-data migration or financial journey proof.
+For an existing database with mismatching permissions, use the
+[protected owner transition](../../../infra/README.md#retained-data-interruption-and-recovery)
+and SQL-01; do not replay the fresh baseline or weaken the guard to
+restore health.
 
 The native `wlt verify-development-db` command uses the identical serving
 configuration and runtime catalog admission, exits without binding a listener,

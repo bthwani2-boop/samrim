@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -174,8 +175,8 @@ func TestSandboxRejectsBeforeSessionOrDatabase(t *testing.T) {
 	}
 }
 
-// This database/sql seam tests readiness branching only, not database grants or durability.
-// The owner HTTP document is exercised over an actual loopback connection.
+// The database/sql seam proves the ordering and transaction boundary of
+// health admission; the real PostgreSQL fixture independently proves resolution.
 type healthConnector struct {
 	failure  error
 	admitted *bool
@@ -185,54 +186,90 @@ func (c healthConnector) Connect(ctx context.Context) (driver.Conn, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	return healthConn{c.failure, c.admitted}, nil
+	return &healthConn{failure: c.failure, admitted: c.admitted}, nil
 }
-func (c healthConnector) Driver() driver.Driver { return c }
-func (c healthConnector) Open(string) (driver.Conn, error) {
-	return healthConn{c.failure, c.admitted}, nil
-}
+func (c healthConnector) Driver() driver.Driver            { return c }
+func (c healthConnector) Open(string) (driver.Conn, error) { return c.Connect(context.Background()) }
 
 type healthConn struct {
-	failure  error
-	admitted *bool
+	failure                 error
+	admitted                *bool
+	active, bound, verified bool
 }
 
-func (healthConn) Prepare(string) (driver.Stmt, error) { return nil, errors.New("unexpected SQL") }
-func (healthConn) Begin() (driver.Tx, error)           { return nil, errors.New("unexpected transaction") }
-func (healthConn) Close() error                        { return nil }
-func (c healthConn) Ping(ctx context.Context) error {
+func (*healthConn) Prepare(string) (driver.Stmt, error) { return nil, errors.New("unexpected SQL") }
+func (*healthConn) Begin() (driver.Tx, error) {
+	return nil, errors.New("explicit read-only transaction required")
+}
+func (*healthConn) Close() error { return nil }
+func (c *healthConn) Ping(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	return c.failure
 }
-
-func (c healthConn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
+func (c *healthConn) BeginTx(ctx context.Context, opts driver.TxOptions) (driver.Tx, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if query != wallet.RuntimeAdmissionSQL || len(args) != 0 {
-		return nil, errors.New("unexpected admission query")
+	if c.active || !opts.ReadOnly || opts.Isolation != driver.IsolationLevel(sql.LevelReadCommitted) {
+		return nil, errors.New("invalid health transaction")
+	}
+	c.active, c.bound, c.verified = true, false, false
+	return c, nil
+}
+func (c *healthConn) Commit() error {
+	if !c.active || !c.bound || !c.verified {
+		return errors.New("unverified transaction")
+	}
+	c.active, c.bound, c.verified = false, false, false
+	return nil
+}
+func (c *healthConn) Rollback() error {
+	c.active, c.bound, c.verified = false, false, false
+	return nil
+}
+func (c *healthConn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if !c.active || len(args) != 0 {
+		return nil, errors.New("unexpected admission query outside transaction")
 	}
 	if c.failure != nil {
 		return nil, c.failure
 	}
-	return &healthAdmissionRows{admitted: c.admitted == nil || *c.admitted}, nil
+	switch query {
+	case "SELECT pg_catalog.set_config('search_path','pg_catalog,pg_temp',true), pg_catalog.pg_my_temp_schema()":
+		if c.bound {
+			return nil, errors.New("repeated catalog binding")
+		}
+		c.bound = true
+		return &healthAdmissionRows{columns: []string{"path", "temporary_schema"}, values: []driver.Value{"pg_catalog,pg_temp", int64(0)}}, nil
+	case wallet.RuntimeAdmissionSQL:
+		if !c.bound || c.verified {
+			return nil, errors.New("catalog must be bound before admission")
+		}
+		c.verified = c.admitted == nil || *c.admitted
+		return &healthAdmissionRows{columns: []string{"safe"}, values: []driver.Value{c.verified}}, nil
+	default:
+		return nil, errors.New("unexpected admission query")
+	}
 }
 
 type healthAdmissionRows struct {
-	admitted bool
-	returned bool
+	columns []string
+	values  []driver.Value
 }
 
-func (*healthAdmissionRows) Columns() []string { return []string{"safe"} }
-func (*healthAdmissionRows) Close() error      { return nil }
+func (r *healthAdmissionRows) Columns() []string { return r.columns }
+func (*healthAdmissionRows) Close() error        { return nil }
 func (r *healthAdmissionRows) Next(dest []driver.Value) error {
-	if r.returned {
+	if r.values == nil {
 		return io.EOF
 	}
-	r.returned = true
-	dest[0] = r.admitted
+	copy(dest, r.values)
+	r.values = nil
 	return nil
 }
 
@@ -249,6 +286,74 @@ func healthyDependency(t *testing.T, body string) *httptest.Server {
 	}))
 	t.Cleanup(peer.Close)
 	return peer
+}
+
+func TestBrowserHealthChecksGrantResolverOnlyWhenConfigured(t *testing.T) {
+	for _, mode := range []string{"native-only", "direct-ready", "direct-unavailable", "direct-owner-unavailable"} {
+		t.Run(mode, func(t *testing.T) {
+			var resolverCalls, healthCalls atomic.Int32
+			peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/health" {
+					healthCalls.Add(1)
+					if mode == "direct-owner-unavailable" {
+						w.WriteHeader(503)
+						return
+					}
+					w.Header().Set("Content-Type", "application/json")
+					w.Header().Set("Cache-Control", "no-store")
+					fmt.Fprint(w, "{\"status\":\"ok\"}")
+					return
+				}
+				resolverCalls.Add(1)
+				if r.URL.Path != "/v1/internal/browser/owner-session" || r.Header.Get("Authorization") != "" {
+					t.Error("wrong health resolver request")
+				}
+				if mode == "direct-unavailable" {
+					w.WriteHeader(404)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("Cache-Control", "no-store")
+				w.Header().Set("WWW-Authenticate", "Bearer realm=\"identity\"")
+				w.WriteHeader(401)
+				fmt.Fprint(w, "{\"error\":\"UNAUTHORIZED\"}")
+			}))
+			defer peer.Close()
+			origins := "http://customer.bthwani.localhost:8081"
+			if mode == "native-only" {
+				origins = ""
+			}
+			dsh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/health" || r.Header.Get("Authorization") != "" {
+					t.Error("wrong DSH readiness request")
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("Cache-Control", "no-store")
+				fmt.Fprint(w, "{\"service\":\"dsh\",\"status\":\"ok\"}")
+			}))
+			defer dsh.Close()
+			db := sql.OpenDB(healthConnector{})
+			defer db.Close()
+			h, err := wallet.NewHandler(db, peer.URL, dsh.URL, false, origins, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, httptest.NewRequest("GET", "/health", nil))
+			want, wantResolver, wantHealth := 200, 1, 1
+			switch mode {
+			case "native-only":
+				wantResolver = 0
+			case "direct-unavailable":
+				want, wantHealth = 503, 0
+			case "direct-owner-unavailable":
+				want = 503
+			}
+			if rec.Code != want || int(resolverCalls.Load()) != wantResolver || int(healthCalls.Load()) != wantHealth || rec.Header().Get("Cache-Control") != "no-store" {
+				t.Fatalf("health status=%d resolver=%d owner=%d", rec.Code, resolverCalls.Load(), healthCalls.Load())
+			}
+		})
+	}
 }
 
 func TestHealthRejectsRevokedDatabaseAdmission(t *testing.T) {

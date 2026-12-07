@@ -141,7 +141,7 @@ func agreementCommandAuthority(peers ownerPeers, token, store string, operation 
 }
 
 func confirmAgreementRuntime(ctx context.Context, tx *sql.Tx) error {
-	if err := VerifyRuntimeAdmission(ctx, tx); err != nil {
+	if err := verifyDatabaseAdmission(ctx, tx, RuntimeAdmissionSQL); err != nil {
 		return ErrAgreementUnconfirmed
 	}
 	return nil

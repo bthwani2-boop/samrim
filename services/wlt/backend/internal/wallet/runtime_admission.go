@@ -6,20 +6,46 @@ import (
 	"errors"
 )
 
-// The native database pool and an active transaction use the same catalog
-// admission. Transaction callers must use the actual connection of the effect.
-type runtimeAdmissionQueryer interface {
-	QueryRowContext(context.Context, string, ...any) *sql.Row
-}
+// The only database catalog admission boundary. A fixed transaction-local
+// search path is established before parsing any unqualified catalog SQL.
+// Refuse a pre-existing temporary namespace; never change the pooled session.
+const bindDatabaseCatalogSQL = "SELECT pg_catalog.set_config('search_path','pg_catalog,pg_temp',true), pg_catalog.pg_my_temp_schema()"
 
-func VerifyRuntimeAdmission(ctx context.Context, queryer runtimeAdmissionQueryer) error {
-	denied := errors.New("WLT requires the isolated runtime principal with restricted read/write privileges and the complete owner baseline")
-	if queryer == nil || ctx.Err() != nil {
-		return denied
+var errDatabaseAdmission = errors.New("WLT database role is not admitted: restricted owner baseline required")
+
+func verifyDatabaseAdmission(ctx context.Context, tx *sql.Tx, statement string) error {
+	if tx == nil || ctx.Err() != nil {
+		return errDatabaseAdmission
+	}
+	var path string
+	var temporarySchema int64
+	if err := tx.QueryRowContext(ctx, bindDatabaseCatalogSQL).Scan(&path, &temporarySchema); err != nil ||
+		path != "pg_catalog,pg_temp" || temporarySchema != 0 || ctx.Err() != nil {
+		return errDatabaseAdmission
 	}
 	var safe bool
-	if err := queryer.QueryRowContext(ctx, RuntimeAdmissionSQL).Scan(&safe); err != nil || !safe || ctx.Err() != nil {
-		return denied
+	if err := tx.QueryRowContext(ctx, statement).Scan(&safe); err != nil || !safe || ctx.Err() != nil {
+		return errDatabaseAdmission
+	}
+	return nil
+}
+
+// Startup and readiness have no enclosing business transaction. Use the
+// same transaction-local boundary as financial reads and commands.
+func VerifyRuntimeAdmission(ctx context.Context, db *sql.DB) error {
+	if db == nil || ctx.Err() != nil {
+		return errDatabaseAdmission
+	}
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted, ReadOnly: true})
+	if err != nil {
+		return errDatabaseAdmission
+	}
+	defer tx.Rollback()
+	if err := verifyDatabaseAdmission(ctx, tx, RuntimeAdmissionSQL); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil || ctx.Err() != nil {
+		return errDatabaseAdmission
 	}
 	return nil
 }
