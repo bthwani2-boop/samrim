@@ -385,14 +385,15 @@ func TestMerchantCatalogImportRealPostgresOwnerReadback(t *testing.T) {
 	// accepted edit without a version, independently of the HTTP checks.
 	for _, tc := range []struct {
 		store, status, reason, offer, state string
+		row                                 int
 		version                             any
 	}{
-		{"import-b", "HELD", "UNSELECTED", "", "23503", nil},
-		{"import-a", "ACCEPTED", "UPDATED", a.ID, "23514", nil},
+		{"import-b", "HELD", "UNSELECTED", "", "23503", 30, nil},
+		{"import-a", "ACCEPTED", "UPDATED", a.ID, "23514", 31, nil},
 	} {
 		_, err = independent.ExecContext(ctx, "INSERT INTO "+schema+`.catalog_import_outcomes
 			(actor_id,run_id,store_id,row_number,status,reason,offer_id,result_version)
-			VALUES ('merchant-a','import-0001',$1,29,$2,$3,NULLIF($4,''),$5)`, tc.store, tc.status, tc.reason, tc.offer, tc.version)
+			VALUES ('merchant-a','import-0001',$1,$2,$3,$4,NULLIF($5,''),$6)`, tc.store, tc.row, tc.status, tc.reason, tc.offer, tc.version)
 		var pgErr interface{ SQLState() string }
 		if !errors.As(err, &pgErr) || pgErr.SQLState() != tc.state {
 			t.Fatalf("receipt integrity: expected %s, got %v", tc.state, err)

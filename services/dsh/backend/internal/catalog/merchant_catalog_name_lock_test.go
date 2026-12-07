@@ -12,7 +12,7 @@ import (
 )
 
 func TestMerchantCatalogRenameSerializesWithImportCreate(t *testing.T) {
-	db, ctx, schema, dsn := testfixture.OrderabilityFixture(t, "rename-lock", 45*time.Second)
+	db, ctx, schema, dsn := testfixture.OrderabilityFixture(t, "rename_lock", 45*time.Second)
 	for _, query := range []string{
 		"INSERT INTO " + schema + ".service_cities(id,active) VALUES ('sanaa',true)",
 		"INSERT INTO " + schema + ".verticals(id,active) VALUES ('grocery',true)",
