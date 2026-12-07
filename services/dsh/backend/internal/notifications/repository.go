@@ -12,7 +12,6 @@ import (
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerschema"
-	"github.com/lib/pq"
 )
 
 const PageSize = 20
@@ -44,15 +43,15 @@ type Receipt struct {
 	Read    bool   `json:"read"`
 }
 type Repository struct {
-	db    *sql.DB
-	table string
+	db     *sql.DB
+	schema string
 }
 
 func NewRepository(db *sql.DB, schema string) (*Repository, error) {
 	if db == nil || !ownerschema.Isolated(schema) {
 		return nil, ErrInvalid
 	}
-	return &Repository{db: db, table: pq.QuoteIdentifier(schema) + ".actor_notifications"}, nil
+	return &Repository{db: db, schema: schema}, nil
 }
 func validID(id string) bool {
 	if orderReadyRule.MatchString(id) {
@@ -138,11 +137,14 @@ func (r *Repository) List(ctx context.Context, actor identityaccess.VerifiedActo
 		return Page{}, ErrUnavailable
 	}
 	defer tx.Rollback()
+	if err = ownerschema.BindTransaction(ctx, tx, r.schema); err != nil {
+		return Page{}, ErrUnavailable
+	}
 	p := Page{ActorID: actor.Subject, Items: []Item{}}
 	var at any
 	if after != "" {
 		var anchor time.Time
-		err = tx.QueryRowContext(ctx, "SELECT occurred_at FROM "+r.table+" WHERE recipient_actor_id=$1 AND event_id=$2 AND ($3 OR kind<>'ORDER_READY')", actor.Subject, after, seeOrders).Scan(&anchor)
+		err = tx.QueryRowContext(ctx, "SELECT occurred_at FROM actor_notifications WHERE recipient_actor_id=$1 AND event_id=$2 AND ($3 OR kind<>'ORDER_READY')", actor.Subject, after, seeOrders).Scan(&anchor)
 		if errors.Is(err, sql.ErrNoRows) {
 			return Page{}, ErrInvalid
 		}
@@ -151,10 +153,10 @@ func (r *Repository) List(ctx context.Context, actor identityaccess.VerifiedActo
 		}
 		at = anchor
 	}
-	if err = tx.QueryRowContext(ctx, "SELECT count(*) FROM "+r.table+" WHERE recipient_actor_id=$1 AND read_at IS NULL AND ($2 OR kind<>'ORDER_READY')", actor.Subject, seeOrders).Scan(&p.UnreadCount); err != nil || !jsonwire.ValidCounter(p.UnreadCount) {
+	if err = tx.QueryRowContext(ctx, "SELECT count(*) FROM actor_notifications WHERE recipient_actor_id=$1 AND read_at IS NULL AND ($2 OR kind<>'ORDER_READY')", actor.Subject, seeOrders).Scan(&p.UnreadCount); err != nil || !jsonwire.ValidCounter(p.UnreadCount) {
 		return Page{}, ErrUnavailable
 	}
-	rows, err := tx.QueryContext(ctx, "SELECT event_id,kind,occurred_at,read_at IS NOT NULL FROM "+r.table+
+	rows, err := tx.QueryContext(ctx, "SELECT event_id,kind,occurred_at,read_at IS NOT NULL FROM actor_notifications"+
 		" WHERE recipient_actor_id=$1 AND ($4 OR kind<>'ORDER_READY') AND ($2::timestamptz IS NULL OR (occurred_at,event_id COLLATE \"C\") < ($2::timestamptz,$3::text COLLATE \"C\")) ORDER BY occurred_at DESC,event_id COLLATE \"C\" DESC LIMIT 21", actor.Subject, at, after, seeOrders)
 	if err != nil {
 		return Page{}, ErrUnavailable
@@ -197,23 +199,35 @@ func (r *Repository) MarkRead(ctx context.Context, actor identityaccess.Verified
 	if actor.Role != identityaccess.CustomerRole && strings.HasPrefix(id, "order-ready-") {
 		return Receipt{}, ErrNotFound
 	}
-	result, err := r.db.ExecContext(ctx, "UPDATE "+r.table+" SET read_at=GREATEST(occurred_at,clock_timestamp()) WHERE recipient_actor_id=$1 AND event_id=$2 AND read_at IS NULL", actor.Subject, id)
+	// The initial acknowledgement and its receipt share one bound owner
+	// transaction. READ COMMITTED lets a concurrent retry read the winner
+	// after UPDATE rechecks the immutable first-receipt predicate.
+	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return Receipt{}, ErrUnavailable
+	}
+	defer tx.Rollback()
+	if err = ownerschema.BindTransaction(ctx, tx, r.schema); err != nil {
+		return Receipt{}, ErrUnavailable
+	}
+	result, err := tx.ExecContext(ctx, "UPDATE actor_notifications SET read_at=GREATEST(occurred_at,clock_timestamp()) WHERE recipient_actor_id=$1 AND event_id=$2 AND read_at IS NULL", actor.Subject, id)
 	if err != nil {
 		return Receipt{}, ErrUnavailable
 	}
 	n, err := result.RowsAffected()
-	if err != nil || n > 1 {
+	if err != nil || n < 0 || n > 1 {
 		return Receipt{}, ErrUnavailable
 	}
-	if n == 0 {
-		var read bool
-		err = r.db.QueryRowContext(ctx, "SELECT read_at IS NOT NULL FROM "+r.table+" WHERE recipient_actor_id=$1 AND event_id=$2", actor.Subject, id).Scan(&read)
-		if errors.Is(err, sql.ErrNoRows) {
-			return Receipt{}, ErrNotFound
-		}
-		if err != nil || !read {
-			return Receipt{}, ErrUnavailable
-		}
+	var receipt Receipt
+	err = tx.QueryRowContext(ctx, "SELECT recipient_actor_id,event_id,read_at IS NOT NULL FROM actor_notifications WHERE recipient_actor_id=$1 AND event_id=$2", actor.Subject, id).Scan(&receipt.ActorID, &receipt.ID, &receipt.Read)
+	if n == 0 && errors.Is(err, sql.ErrNoRows) {
+		return Receipt{}, ErrNotFound
 	}
-	return Receipt{ActorID: actor.Subject, ID: id, Read: true}, nil
+	if err != nil || receipt.ActorID != actor.Subject || receipt.ID != id || !receipt.Read {
+		return Receipt{}, ErrUnavailable
+	}
+	if tx.Commit() != nil {
+		return Receipt{}, ErrUnavailable
+	}
+	return receipt, nil
 }

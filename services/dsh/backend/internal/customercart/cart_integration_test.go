@@ -237,7 +237,7 @@ func TestRealCustomerCartPostgres(t *testing.T) {
 		}
 	}
 	t.Run("FulfillmentPolicyOwnerReadback", func(t *testing.T) { verifyFulfillmentPolicyOnPostgres(t, ctx, db, schema) })
-	t.Run("OrderPreparationPersistence", func(t *testing.T) { verifyOrderPreparationPersistence(t, ctx, db, schema) })
+	t.Run("OrderPreparationPersistence", func(t *testing.T) { verifyOrderPreparationPersistence(t, ctx, db, dsn, schema) })
 	sessions := &testfixture.CustomerSession{}
 	handler, err := mountCustomerRoutes(http.NewServeMux(), db, schema, sessions)
 	if err != nil {

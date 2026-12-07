@@ -18,6 +18,7 @@ import (
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/notifications"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/orders"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/testfixture"
 	"github.com/lib/pq"
 )
 
@@ -401,7 +402,43 @@ func verifyOrderTransactionNamespace(t *testing.T, db *sql.DB, schema, orderID s
 
 // The disposable fixture supplies confirmation evidence only to exercise
 // persistence. This is not a checkout, quote, WLT or customer-order proof.
-func verifyOrderPreparationPersistence(t *testing.T, ctx context.Context, db *sql.DB, schema string) {
+// The real order projection supplies the unread event. A separate disposable
+// pooled connection with a temporary namespace must not read or acknowledge
+// even an existing owner relation. The healthy pool is the durable witness.
+func verifyNotificationNamespace(t *testing.T, ctx context.Context, db *sql.DB, dsn, schema string, actor identityaccess.VerifiedActor, event string) {
+	t.Helper()
+	probe, err := sql.Open("postgres", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer probe.Close()
+	probe.SetMaxOpenConns(1)
+	probe.SetMaxIdleConns(1)
+	testfixture.RequireRegressionPrincipal(t, ctx, probe)
+	if _, err = probe.ExecContext(ctx, "CREATE TEMP TABLE notification_namespace_probe(id integer)"); err != nil {
+		t.Fatal(err)
+	}
+	var temporary bool
+	if err = probe.QueryRowContext(ctx, "SELECT pg_catalog.pg_my_temp_schema()<>0").Scan(&temporary); err != nil || !temporary {
+		t.Fatalf("temporary namespace fixture: %v %v", temporary, err)
+	}
+	inbox, err := notifications.NewRepository(probe, schema)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if page, err := inbox.List(ctx, actor, "", true); !errors.Is(err, notifications.ErrUnavailable) || !reflect.DeepEqual(page, notifications.Page{}) {
+		t.Errorf("temporary namespace admitted notification read: %+v %v", page, err)
+	}
+	if receipt, err := inbox.MarkRead(ctx, actor, event); !errors.Is(err, notifications.ErrUnavailable) || receipt != (notifications.Receipt{}) {
+		t.Errorf("temporary namespace admitted notification acknowledgement: %+v %v", receipt, err)
+	}
+	var unread bool
+	if err = db.QueryRowContext(ctx, "SELECT read_at IS NULL FROM "+pq.QuoteIdentifier(schema)+".actor_notifications WHERE recipient_actor_id=$1 AND event_id=$2", actor.Subject, event).Scan(&unread); err != nil || !unread {
+		t.Errorf("rejected acknowledgement changed owner evidence: unread=%v %v", unread, err)
+	}
+}
+
+func verifyOrderPreparationPersistence(t *testing.T, ctx context.Context, db *sql.DB, dsn, schema string) {
 	prefix := pq.QuoteIdentifier(schema)
 	exec := func(t *testing.T, query string, args ...any) {
 		t.Helper()
@@ -695,6 +732,13 @@ func verifyOrderPreparationPersistence(t *testing.T, ctx context.Context, db *sq
 			}
 			check(run("ready-proof", 3, orders.MarkReady, orders.AdjustmentsResolved), 4, tc.ready, false)
 			check(run("ready-proof", 3, orders.MarkReady, orders.AdjustmentsResolved), 4, tc.ready, true)
+			if i == 0 {
+				if !t.Run("NotificationNamespaceAdmission", func(t *testing.T) {
+					verifyNotificationNamespace(t, ctx, db, dsn, schema, customer, event)
+				}) {
+					t.FailNow()
+				}
+			}
 			legacy, err := inbox.List(ctx, customer, "", false)
 			if err != nil || legacy.UnreadCount != 0 || len(legacy.Items) != 0 {
 				t.Fatalf("legacy inbox returned readiness: %+v %v", legacy, err)
@@ -729,10 +773,40 @@ func verifyOrderPreparationPersistence(t *testing.T, ctx context.Context, db *sq
 					t.Fatalf("foreign inbox admitted readiness acknowledgement: %v", err)
 				}
 			}
+			// Two concurrent acknowledgements must converge to the same owner
+			// receipt. A later retry cannot advance its immutable first timestamp.
+			type acknowledgement struct {
+				receipt notifications.Receipt
+				err     error
+			}
+			acks := make(chan acknowledgement, 2)
+			start := make(chan struct{})
 			for range 2 {
-				if receipt, err := inbox.MarkRead(ctx, customer, event); err != nil || !receipt.Read || receipt.ID != event {
-					t.Fatalf("readiness acknowledgement: %+v %v", receipt, err)
+				go func() {
+					<-start
+					receipt, err := inbox.MarkRead(ctx, customer, event)
+					acks <- acknowledgement{receipt, err}
+				}()
+			}
+			close(start)
+			wantAck := notifications.Receipt{ActorID: customer.Subject, ID: event, Read: true}
+			for range 2 {
+				got := <-acks
+				if got.err != nil || got.receipt != wantAck {
+					t.Fatalf("readiness acknowledgement: %+v %v", got.receipt, got.err)
 				}
+			}
+			var first, repeated sql.NullTime
+			const readAt = "SELECT read_at FROM "
+			query := readAt + prefix + ".actor_notifications WHERE recipient_actor_id=$1 AND event_id=$2"
+			if err = db.QueryRowContext(ctx, query, customer.Subject, event).Scan(&first); err != nil || !first.Valid {
+				t.Fatalf("missing durable acknowledgement: %v", err)
+			}
+			if got, err := inbox.MarkRead(ctx, customer, event); err != nil || got != wantAck {
+				t.Fatalf("readiness acknowledgement replay: %+v %v", got, err)
+			}
+			if err = db.QueryRowContext(ctx, query, customer.Subject, event).Scan(&repeated); err != nil || !repeated.Valid || !first.Time.Equal(repeated.Time) {
+				t.Fatalf("acknowledgement replay changed first timestamp: %v", err)
 			}
 			page, err = inbox.List(ctx, customer, "", true)
 			if err != nil || page.UnreadCount != 0 || len(page.Items) != i+1 || !page.Items[0].Read {
