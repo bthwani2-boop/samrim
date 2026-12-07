@@ -74,7 +74,7 @@ function harness(t, balances = [balance()], histories = [history(["funding-0001"
   }, view => views.push(view));
   t.after(() => controller.stop());
   return {
-    controller, balances, histories, balanceCalls, historyCalls,
+    controller, balances, histories, balanceCalls, historyCalls, views,
     view: () => views.at(-1),
     setActive(value) { active = value; },
     async refresh() { controller.refresh(views.at(-1) ?? emptyWalletView); await settle(); },
@@ -664,4 +664,100 @@ test("fully verified new wallet generation survives the replaced expiry but reta
   assert.equal(h.controller.visible(original), emptyWalletView);
   assert.equal(h.controller.visible(replacement), replacement);
   assert.equal(h.view().history.expiresAt, now + 90000);
+});
+
+test("wallet settlement cannot publish a result after its request budget expires during retirement", async t => {
+  for (const phase of ["refresh", "page", "poll"]) {
+    await t.test(phase, async t => {
+      let mono = 100;
+      t.mock.method(performance, "now", () => mono);
+      const pending = deferred();
+      const h = phase === "refresh"
+        ? harness(t, [balance()], [pending.promise])
+        : phase === "page"
+          ? harness(t, [balance()], [history(["funding-0001"], true), pending.promise])
+          : harness(t, [balance(), balance(actor, now + 180000)], [history(["funding-0001"], true), pending.promise]);
+      await h.refresh();
+      if (phase === "page") await h.more();
+      if (phase === "poll") { h.tick(30000); await settle(); }
+      const call = h.historyCalls.at(-1);
+      const clear = globalThis.clearTimeout;
+      let first = true;
+      t.mock.method(globalThis, "clearTimeout", timer => {
+        clear(timer);
+        if (first) { first = false; mono = 12100; }
+      });
+      mono = 12099;
+      pending.resolve(phase === "page" ? history(["funding-0002"]) : shiftedHead());
+      await settle();
+      assert.equal(call.signal.aborted, true);
+      if (phase === "page") {
+        assert.equal(h.view().moreError, true);
+        assert.deepEqual(h.view().history.history.items.map(item => item.fundingId), firstIds);
+      } else {
+        assert.equal(h.view().balance.kind, "unavailable");
+        assert.equal(h.view().history, null);
+      }
+    });
+  }
+});
+
+test("wallet first balance cannot be published or dispatch history after evidence installation exhausts the request", async t => {
+  let mono = 100;
+  t.mock.method(performance, "now", () => mono);
+  const pending = deferred();
+  const h = harness(t, [pending.promise], []);
+  h.controller.sync();
+  await settle();
+  const schedule = globalThis.setTimeout;
+  let first = true;
+  t.mock.method(globalThis, "setTimeout", (fn, ms, ...args) => {
+    if (first) { first = false; mono = 12100; }
+    return schedule(fn, ms, ...args);
+  });
+  pending.resolve(balance());
+  await settle();
+  assert.equal(h.balanceCalls[0].signal.aborted, true);
+  assert.equal(h.historyCalls.length, 0);
+  assert.equal(h.views.some(view => view.balance?.kind === "ready"), false);
+  assert.equal(h.view().balance.kind, "unavailable");
+});
+
+test("wallet rejects invalid raw owner expiry even when another receipt has an earlier valid bound", async t => {
+  for (const expiresAt of [Infinity, NaN, now + 5000.5, Number.MAX_SAFE_INTEGER + 1]) {
+    await t.test(String(expiresAt), async t => {
+      const h = harness(t, [balance()], [history(["funding-0001"], true)]);
+      await h.refresh();
+      h.balances.push(balance(actor, expiresAt));
+      await h.refresh();
+      assert.equal(h.view().balance.kind, "signed-out");
+      assert.equal(h.view().history, null);
+      assert.equal(h.historyCalls.length, 1);
+    });
+    await t.test("continuation " + String(expiresAt), async t => {
+      const h = harness(t, [balance()], [history(["funding-0001"], true), history(["funding-0002"], false, actor, expiresAt)]);
+      await h.refresh();
+      await h.more();
+      assert.equal(h.view().balance.kind, "signed-out");
+      assert.equal(h.view().history, null);
+    });
+  }
+});
+
+test("failed continuation cannot retain a projection that expires during timer retirement", async t => {
+  const pending = deferred();
+  const h = harness(t, [balance(actor, now + 3000)], [history(["funding-0001"], true, actor, now + 3000), pending.promise]);
+  await h.refresh();
+  await h.more();
+  const clear = globalThis.clearTimeout;
+  let first = true;
+  t.mock.method(globalThis, "clearTimeout", timer => {
+    clear(timer);
+    if (first) { first = false; t.mock.timers.setTime(now + 3001); }
+  });
+  pending.resolve(denied("unavailable"));
+  await settle();
+  assert.equal(h.historyCalls[1].signal.aborted, true);
+  assert.equal(h.view().balance.kind, "signed-out");
+  assert.equal(h.view().history, null);
 });
