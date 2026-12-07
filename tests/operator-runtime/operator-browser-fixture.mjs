@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
+import { after } from "node:test";
 import { chromium } from "playwright";
 import { operatorInvocation, withOperatorHost } from "../../tools/dev/verify-operator-http.mjs";
 
@@ -10,14 +11,31 @@ const wltOrigin = "http://wlt.bthwani.localhost:3213";
 export const principal = (actorId = "operator-synthetic", familyId = "12345678-1234-4234-8234-123456789abc") =>
   ({ actorId, familyId, role: "operator", sessionExpiresAt: new Date(Date.now() + 600000).toISOString() });
 
+// Local live tests attach to the one admitted development Chrome. Each test
+// owns a fresh BrowserContext; the native CDP attachment is reused per suite.
+// Playwright's connected browser.close() closes the CDP transport, not Chrome.
+const live = process.env.OPERATOR_RUNTIME_LIVE === "true";
+let developmentAttachment;
+if (live) {
+  after(async () => {
+    if (developmentAttachment) {
+      const browser = await developmentAttachment.catch(() => null);
+      if (browser) await browser.close();
+    }
+  });
+}
+
 /** Actual Next and Chromium, isolated browser storage and synthetic owner
  * responses. No real owner traffic, credentials, funds or persisted claims.
  * Native owner integration tests remain responsible for real authorization. */
 export async function withOperatorBrowser(run, { bootstrap = false, recovery = false } = {}) {
   const verify = async () => {
-    const browser = await chromium.launch({ headless: true });
+    const browser = live
+      ? await (developmentAttachment ??= chromium.connectOverCDP("http://127.0.0.1:9222", { noDefaults: true }))
+      : await chromium.launch({ headless: true });
+    let context;
     try {
-      const context = await browser.newContext({ serviceWorkers: "block", viewport: { width: 1440, height: 900 } });
+      context = await browser.newContext({ serviceWorkers: "block", viewport: { width: 1440, height: 900 } });
       const events = [], failures = [], errors = [], grants = new Map();
       let session = null, permissions = [], originalOperator = false, online = true;
       let identityHandler, dshHandler, wltHandler;
@@ -115,12 +133,14 @@ export async function withOperatorBrowser(run, { bootstrap = false, recovery = f
       });
       await run(control);
       control.assertClean();
-      await context.close();
-    } finally { await browser.close(); }
+    } finally {
+      try { if (context) await context.close(); }
+      finally { if (!live) await browser.close(); }
+    }
   };
-  // The same native app host is used for local development. CI owns its
-  // disposable host through the existing native runner and clean env.
-  if (process.env.OPERATOR_RUNTIME_LIVE === "true") return verify();
+  // The live path uses the existing app and Chrome; the isolated runner
+  // still owns its disposable host, browser and clean environment.
+  if (live) return verify();
   const { app, nextCli, mode, env } = operatorInvocation(["--dev"]);
   return withOperatorHost(process.execPath, [nextCli, mode, "-H", "127.0.0.1", "-p", "13000"], {
     cwd: app, env: { ...env, BTHWANI_ISOLATED_TEST_MODE: "true", OPERATOR_ENABLE_ISOLATED_PASSKEY: "true",
