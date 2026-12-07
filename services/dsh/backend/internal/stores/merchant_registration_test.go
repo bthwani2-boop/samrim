@@ -349,6 +349,51 @@ func TestMerchantStoreRegistrationIsolatedPostgresDurability(t *testing.T) {
 		receipt.OperationID != input.OperationID || receipt.Store.ID != storeID {
 		t.Fatalf("committed receipt unavailable after policy close: %d %s", receiptResponse.Code, receiptResponse.Body.String())
 	}
+	// An otherwise valid schema on a contaminated pooled connection cannot
+	// expose options, accept a mutation/replay, or disclose a durable receipt.
+	shadow, err := sql.Open("postgres", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer shadow.Close()
+	shadow.SetMaxOpenConns(1)
+	shadowRepo, err := NewPostgresRepository(shadow, schema)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shadowLifecycle, err := NewLifecycle(first.identity, shadowRepo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pathBefore, pathAfter string
+	if err = shadow.QueryRowContext(ctx, "SHOW search_path").Scan(&pathBefore); err != nil {
+		t.Fatal(err)
+	}
+	if result, err := shadowLifecycle.Receipt(ctx, "synthetic", input.OperationID); err != nil || result.Store.ID != storeID {
+		t.Fatalf("clean receipt: %+v %v", result, err)
+	}
+	if err = shadow.QueryRowContext(ctx, "SHOW search_path").Scan(&pathAfter); err != nil || pathBefore != pathAfter {
+		t.Fatalf("namespace leaked: %v", err)
+	}
+	if _, err = shadow.ExecContext(ctx, "CREATE TEMP TABLE registration_shadow_probe (id integer)"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = shadowLifecycle.Options(ctx, "synthetic"); !errors.Is(err, storeaccess.ErrStoreOwnerUnavailable) {
+		t.Fatalf("contaminated options: %v", err)
+	}
+	if _, err = shadowLifecycle.Register(ctx, "synthetic", input); !errors.Is(err, storeaccess.ErrStoreOwnerUnavailable) {
+		t.Fatalf("contaminated replay: %v", err)
+	}
+	if _, err = shadowLifecycle.Receipt(ctx, "synthetic", input.OperationID); !errors.Is(err, storeaccess.ErrStoreOwnerUnavailable) {
+		t.Fatalf("contaminated receipt: %v", err)
+	}
+	if err = shadow.QueryRowContext(ctx, "SHOW search_path").Scan(&pathAfter); err != nil || pathBefore != pathAfter {
+		t.Fatalf("denied scope leaked: %v", err)
+	}
+	if err = independent.QueryRowContext(ctx, "SELECT count(*) FROM "+schema+".store_registration_commands").Scan(&count); err != nil || count != 1 {
+		t.Fatalf("contamination changed command count: %d %v", count, err)
+	}
+
 	revoked, err := NewLifecycle(&testfixture.ChangingMerchantIdentity{}, grants)
 	if err != nil {
 		t.Fatal(err)

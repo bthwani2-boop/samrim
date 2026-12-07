@@ -21,7 +21,6 @@ import (
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/policies"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/storeaccess"
-	"github.com/lib/pq"
 )
 
 // A Store is a DSH resource, never the Merchant's Identity account.
@@ -85,6 +84,28 @@ func validateMerchantRegistration(v MerchantRegistrationRequest) error {
 	return nil
 }
 
+// All Merchant registration operations use one owner-bound transaction.
+// Read projections keep a repeatable snapshot; writes retain their original
+// command isolation and locks. Namespace binding is local to the transaction.
+func (s *Lifecycle) beginRegistrationTransaction(ctx context.Context, write bool) (*sql.Tx, error) {
+	if s == nil || s.repository == nil || s.repository.db == nil {
+		return nil, storeaccess.ErrStoreOwnerUnavailable
+	}
+	isolation := sql.LevelRepeatableRead
+	if write {
+		isolation = sql.LevelReadCommitted
+	}
+	tx, err := s.repository.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: !write, Isolation: isolation})
+	if err != nil {
+		return nil, storeaccess.ErrStoreOwnerUnavailable
+	}
+	if err = ownerschema.BindTransaction(ctx, tx, s.repository.schema); err != nil {
+		_ = tx.Rollback()
+		return nil, storeaccess.ErrStoreOwnerUnavailable
+	}
+	return tx, nil
+}
+
 // Options are read from active DSH city/vertical registries and explicitly enabled
 // versioned Store-admission policies. No client invents a city, fee or relation.
 func (s *Lifecycle) Options(ctx context.Context, token string) (MerchantRegistrationOptions, error) {
@@ -95,18 +116,15 @@ func (s *Lifecycle) options(ctx context.Context, resolve storeaccess.MerchantAct
 	if err != nil {
 		return MerchantRegistrationOptions{}, err
 	}
-	if s.repository == nil || s.repository.db == nil {
-		return MerchantRegistrationOptions{}, storeaccess.ErrStoreOwnerUnavailable
-	}
-	tx, err := s.repository.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
+	tx, err := s.beginRegistrationTransaction(ctx, false)
 	if err != nil {
 		return MerchantRegistrationOptions{}, storeaccess.ErrStoreOwnerUnavailable
 	}
 	defer tx.Rollback()
 	result := MerchantRegistrationOptions{Choices: []MerchantRegistrationChoice{}, Verticals: []string{}}
-	rows, err := tx.QueryContext(ctx, `SELECT p.city_id,p.relation,p.version,p.terms_version,t.body FROM `+pq.QuoteIdentifier(s.repository.schema)+`.store_registration_policies p
-        JOIN `+pq.QuoteIdentifier(s.repository.schema)+`.store_registration_terms t ON t.version=p.terms_version
-        JOIN `+pq.QuoteIdentifier(s.repository.schema)+`.service_cities c ON c.id=p.city_id WHERE p.enabled AND c.active
+	rows, err := tx.QueryContext(ctx, `SELECT p.city_id,p.relation,p.version,p.terms_version,t.body FROM store_registration_policies p
+        JOIN store_registration_terms t ON t.version=p.terms_version
+        JOIN service_cities c ON c.id=p.city_id WHERE p.enabled AND c.active
         ORDER BY p.city_id,p.relation LIMIT 101`)
 	if err != nil {
 		return MerchantRegistrationOptions{}, storeaccess.ErrStoreOwnerUnavailable
@@ -132,7 +150,7 @@ func (s *Lifecycle) options(ctx context.Context, resolve storeaccess.MerchantAct
 	if err != nil {
 		return MerchantRegistrationOptions{}, storeaccess.ErrStoreOwnerUnavailable
 	}
-	rows, err = tx.QueryContext(ctx, `SELECT id FROM `+pq.QuoteIdentifier(s.repository.schema)+`.verticals WHERE active ORDER BY id LIMIT 101`)
+	rows, err = tx.QueryContext(ctx, `SELECT id FROM verticals WHERE active ORDER BY id LIMIT 101`)
 	if err != nil {
 		return MerchantRegistrationOptions{}, storeaccess.ErrStoreOwnerUnavailable
 	}
@@ -175,7 +193,7 @@ func (s *Lifecycle) readRegisteredStore(ctx context.Context, tx *sql.Tx, storeID
 	var store MerchantStore
 	var owner string
 	err := tx.QueryRowContext(ctx, `SELECT id,name,relation,published,owner_actor_id
-        FROM `+pq.QuoteIdentifier(s.repository.schema)+`.stores WHERE id=$1 FOR SHARE`, storeID).Scan(&store.ID, &store.Name, &store.Relation, &store.Published, &owner)
+        FROM stores WHERE id=$1 FOR SHARE`, storeID).Scan(&store.ID, &store.Name, &store.Relation, &store.Published, &owner)
 	if err != nil {
 		return MerchantStore{}, storeaccess.ErrStoreOwnerUnavailable
 	}
@@ -209,10 +227,7 @@ func (s *Lifecycle) register(ctx context.Context, resolve storeaccess.MerchantAc
 	}
 	sum := sha256.Sum256(body)
 	fingerprint := hex.EncodeToString(sum[:])
-	if s.repository == nil || s.repository.db == nil {
-		return MerchantRegistrationResult{}, storeaccess.ErrStoreOwnerUnavailable
-	}
-	tx, err := s.repository.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	tx, err := s.beginRegistrationTransaction(ctx, true)
 	if err != nil {
 		return MerchantRegistrationResult{}, storeaccess.ErrStoreOwnerUnavailable
 	}
@@ -241,7 +256,7 @@ func (s *Lifecycle) registerInTransaction(ctx context.Context, tx *sql.Tx, actor
 		return MerchantRegistrationResult{}, storeaccess.ErrStoreOwnerUnavailable
 	}
 	var previousHash, storeID string
-	err := tx.QueryRowContext(ctx, `SELECT request_hash,store_id FROM `+pq.QuoteIdentifier(s.repository.schema)+`.store_registration_commands
+	err := tx.QueryRowContext(ctx, `SELECT request_hash,store_id FROM store_registration_commands
         WHERE actor_id=$1 AND operation_id=$2`, actorID, input.OperationID).Scan(&previousHash, &storeID)
 	if err == nil {
 		if previousHash != fingerprint {
@@ -257,14 +272,14 @@ func (s *Lifecycle) registerInTransaction(ctx context.Context, tx *sql.Tx, actor
 		return MerchantRegistrationResult{}, storeaccess.ErrStoreOwnerUnavailable
 	}
 	var activeCity, activeVertical bool
-	err = tx.QueryRowContext(ctx, "SELECT active FROM "+pq.QuoteIdentifier(s.repository.schema)+".service_cities WHERE id=$1 FOR SHARE", input.CityID).Scan(&activeCity)
+	err = tx.QueryRowContext(ctx, "SELECT active FROM service_cities WHERE id=$1 FOR SHARE", input.CityID).Scan(&activeCity)
 	if errors.Is(err, sql.ErrNoRows) {
 		return MerchantRegistrationResult{}, storeaccess.ErrRegistrationInvalid
 	}
 	if err != nil {
 		return MerchantRegistrationResult{}, storeaccess.ErrStoreOwnerUnavailable
 	}
-	err = tx.QueryRowContext(ctx, "SELECT active FROM "+pq.QuoteIdentifier(s.repository.schema)+".verticals WHERE id=$1 FOR SHARE", input.VerticalID).Scan(&activeVertical)
+	err = tx.QueryRowContext(ctx, "SELECT active FROM verticals WHERE id=$1 FOR SHARE", input.VerticalID).Scan(&activeVertical)
 	if errors.Is(err, sql.ErrNoRows) {
 		return MerchantRegistrationResult{}, storeaccess.ErrRegistrationInvalid
 	}
@@ -277,8 +292,8 @@ func (s *Lifecycle) registerInTransaction(ctx context.Context, tx *sql.Tx, actor
 	var enabled bool
 	var policyVersion int64
 	var termsVersion, termsText string
-	err = tx.QueryRowContext(ctx, `SELECT p.enabled,p.version,p.terms_version,t.body FROM `+pq.QuoteIdentifier(s.repository.schema)+`.store_registration_policies p
-        JOIN `+pq.QuoteIdentifier(s.repository.schema)+`.store_registration_terms t ON t.version=p.terms_version
+	err = tx.QueryRowContext(ctx, `SELECT p.enabled,p.version,p.terms_version,t.body FROM store_registration_policies p
+        JOIN store_registration_terms t ON t.version=p.terms_version
         WHERE p.city_id=$1 AND p.relation=$2 FOR SHARE OF p`, input.CityID, input.Relation).
 		Scan(&enabled, &policyVersion, &termsVersion, &termsText)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -297,7 +312,7 @@ func (s *Lifecycle) registerInTransaction(ctx context.Context, tx *sql.Tx, actor
 		return MerchantRegistrationResult{}, storeaccess.ErrRegistrationPolicyChanged
 	}
 	var count int
-	if err = tx.QueryRowContext(ctx, "SELECT count(*) FROM "+pq.QuoteIdentifier(s.repository.schema)+".stores WHERE owner_actor_id=$1", actorID).Scan(&count); err != nil {
+	if err = tx.QueryRowContext(ctx, "SELECT count(*) FROM stores WHERE owner_actor_id=$1", actorID).Scan(&count); err != nil {
 		return MerchantRegistrationResult{}, storeaccess.ErrStoreOwnerUnavailable
 	}
 	if count >= 100 {
@@ -308,14 +323,14 @@ func (s *Lifecycle) registerInTransaction(ctx context.Context, tx *sql.Tx, actor
 		return MerchantRegistrationResult{}, storeaccess.ErrStoreOwnerUnavailable
 	}
 	storeID = "store-" + hex.EncodeToString(random[:])
-	_, err = tx.ExecContext(ctx, `INSERT INTO `+pq.QuoteIdentifier(s.repository.schema)+`.stores
+	_, err = tx.ExecContext(ctx, `INSERT INTO stores
         (id,owner_actor_id,city_id,vertical_id,relation,name,published,latitude,longitude)
         VALUES($1,$2,$3,$4,$5,$6,false,$7,$8)`,
 		storeID, actorID, input.CityID, input.VerticalID, input.Relation, input.Name, *input.Latitude, *input.Longitude)
 	if err != nil {
 		return MerchantRegistrationResult{}, storeaccess.ErrUnknownResult
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO `+pq.QuoteIdentifier(s.repository.schema)+`.store_registration_commands
+	_, err = tx.ExecContext(ctx, `INSERT INTO store_registration_commands
         (actor_id,operation_id,request_hash,store_id,policy_version,terms_version)
         VALUES($1,$2,$3,$4,$5,$6)`, actorID, input.OperationID, fingerprint, storeID, policyVersion, termsVersion)
 	if err != nil {
@@ -340,18 +355,23 @@ func (s *Lifecycle) receipt(ctx context.Context, resolve storeaccess.MerchantAct
 	if !publicid.ValidOperation(operationID) {
 		return MerchantRegistrationReceipt{}, storeaccess.ErrRegistrationInvalid
 	}
-	if s.repository == nil || s.repository.db == nil {
-		return MerchantRegistrationReceipt{}, storeaccess.ErrStoreOwnerUnavailable
+	tx, err := s.beginRegistrationTransaction(ctx, false)
+	if err != nil {
+		return MerchantRegistrationReceipt{}, err
 	}
+	defer tx.Rollback()
 	result := MerchantRegistrationReceipt{OperationID: operationID}
-	err = s.repository.db.QueryRowContext(ctx, `SELECT s.id,s.name,s.relation,s.published
-		FROM `+pq.QuoteIdentifier(s.repository.schema)+`.store_registration_commands c JOIN `+pq.QuoteIdentifier(s.repository.schema)+`.stores s ON s.id=c.store_id
+	err = tx.QueryRowContext(ctx, `SELECT s.id,s.name,s.relation,s.published
+		FROM store_registration_commands c JOIN stores s ON s.id=c.store_id
 		WHERE c.actor_id=$1 AND c.operation_id=$2 AND s.owner_actor_id=$1`,
 		actorID, operationID).Scan(&result.Store.ID, &result.Store.Name, &result.Store.Relation, &result.Store.Published)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return MerchantRegistrationReceipt{}, storeaccess.ErrStoreOwnerUnavailable
 	}
 	absent := errors.Is(err, sql.ErrNoRows)
+	if err = tx.Commit(); err != nil {
+		return MerchantRegistrationReceipt{}, storeaccess.ErrStoreOwnerUnavailable
+	}
 	if err := resolve.Confirm(ctx, actorID); err != nil {
 		return MerchantRegistrationReceipt{}, err
 	}
