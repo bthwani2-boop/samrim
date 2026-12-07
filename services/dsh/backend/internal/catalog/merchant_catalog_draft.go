@@ -59,7 +59,7 @@ func catalogDraftFingerprint(storeID string, input MerchantCatalogDraftChange) (
 
 func lockCatalogProductName(ctx context.Context, tx *sql.Tx, verticalID, name string) error {
 	_, err := tx.ExecContext(ctx, `SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(
-		'dsh.catalog-product-name:' || $1 || ':' || lower(pg_catalog.normalize(btrim($2), NFC)), 0))`, verticalID, name)
+		'dsh.catalog-product-name:' || $1 || ':' || lower(pg_catalog.normalize(btrim($2), 'NFC')), 0))`, verticalID, name)
 	if err != nil {
 		return storeaccess.ErrStoreOwnerUnavailable
 	}
