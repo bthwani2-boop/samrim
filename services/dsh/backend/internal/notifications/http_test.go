@@ -272,3 +272,89 @@ func TestInboxRejectsEmptyQueryFieldsBeforeAuthority(t *testing.T) {
 		})
 	}
 }
+
+type projectionStore struct {
+	testStore
+	page Page
+}
+
+func (s *projectionStore) List(context.Context, identityaccess.VerifiedActor, string, bool) (Page, error) {
+	s.calls++
+	return s.page, nil
+}
+
+// The public owner boundary must admit the complete inbox projection, not
+// merely the recipient and a nonnil list. A corrupt store response must
+// never escape as authoritative HTTP success or reveal a different scope.
+func TestInboxProjectionAdmission(t *testing.T) {
+	customer := identityaccess.VerifiedActor{Subject: "recipient-a", Role: identityaccess.CustomerRole}
+	captain := identityaccess.VerifiedActor{Subject: "recipient-a", Role: identityaccess.CaptainRole}
+	standing := Item{ID: "captain-standing-2", Kind: "CAPTAIN_STANDING_APPROVED", OccurredAt: "2026-12-07T00:01:00.000000Z"}
+	older := Item{ID: "captain-standing-3", Kind: "CAPTAIN_STANDING_SUSPENDED", OccurredAt: "2026-12-07T00:00:00.000000Z", Read: true}
+	ready := Item{ID: "order-ready-0123456789abcdef0123456789abcdef", Kind: "ORDER_READY", OccurredAt: "2026-12-07T00:02:00.000000Z"}
+	page := func(items []Item, unread int64, cursor string) Page {
+		return Page{ActorID: customer.Subject, Items: items, UnreadCount: unread, NextCursor: cursor}
+	}
+	full := make([]Item, PageSize)
+	for i := range full {
+		full[i] = Item{ID: fmt.Sprintf("captain-standing-%d", 99-i), Kind: "CAPTAIN_STANDING_APPROVED", OccurredAt: standing.OccurredAt, Read: true}
+	}
+	invalidID := standing
+	invalidID.ID = "captain-standing-1"
+	invalidKind := standing
+	invalidKind.Kind = "ORDER_READY"
+	invalidDate := standing
+	invalidDate.OccurredAt = "2026-02-30T00:00:00.000000Z"
+	invalidPrecision := standing
+	invalidPrecision.OccurredAt = "2026-12-07T00:01:00.000Z"
+	zeroYear := standing
+	zeroYear.OccurredAt = "0000-12-07T00:01:00.000000Z"
+	tie := older
+	tie.OccurredAt = standing.OccurredAt
+	for _, tc := range []struct {
+		name   string
+		actor  identityaccess.VerifiedActor
+		query  string
+		page   Page
+		status int
+	}{
+		{"valid-complete", customer, "", page([]Item{standing, older}, 1, ""), 200},
+		{"valid-readiness", customer, "?includeOrderReadiness=1", page([]Item{ready, standing, older}, 2, ""), 200},
+		{"valid-later-page", captain, "?after=captain-standing-5", page([]Item{standing}, 4, ""), 200},
+		{"valid-continuation", customer, "", page(full, 4, full[PageSize-1].ID), 200},
+		{"invalid-id", customer, "", page([]Item{invalidID}, 1, ""), 503},
+		{"invalid-kind", customer, "", page([]Item{invalidKind}, 1, ""), 503},
+		{"invalid-date", customer, "", page([]Item{invalidDate}, 1, ""), 503},
+		{"invalid-precision", customer, "", page([]Item{invalidPrecision}, 1, ""), 503},
+		{"zero-year", customer, "", page([]Item{zeroYear}, 1, ""), 503},
+		{"duplicate", customer, "", page([]Item{standing, standing}, 2, ""), 503},
+		{"wrong-order", customer, "", page([]Item{older, standing}, 1, ""), 503},
+		{"wrong-tie-order", customer, "", page([]Item{standing, tie}, 1, ""), 503},
+		{"repeated-anchor", customer, "?after=captain-standing-2", page([]Item{standing}, 1, ""), 503},
+		{"unrequested-readiness", customer, "", page([]Item{ready}, 1, ""), 503},
+		{"captain-readiness", captain, "?includeOrderReadiness=1", page([]Item{ready}, 1, ""), 503},
+		{"negative-unread", customer, "", page([]Item{}, -1, ""), 503},
+		{"overflow-unread", customer, "", page([]Item{}, 9007199254740992, ""), 503},
+		{"unread-too-low", customer, "", page([]Item{standing}, 0, ""), 503},
+		{"complete-unread-mismatch", customer, "", page([]Item{standing}, 2, ""), 503},
+		{"later-unread-too-low", customer, "?after=captain-standing-5", page([]Item{standing}, 0, ""), 503},
+		{"short-continuation", customer, "", page([]Item{standing}, 1, standing.ID), 503},
+		{"wrong-continuation", customer, "", page(full, 0, full[0].ID), 503},
+		{"oversized", customer, "", page(append(append([]Item{}, full...), older), 0, ""), 503},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			identity := &testIdentity{actors: []identityaccess.VerifiedActor{tc.actor, tc.actor}}
+			store := &projectionStore{page: tc.page}
+			request := httptest.NewRequest(http.MethodGet, InboxPath+tc.query, nil)
+			request.Header.Set("Authorization", "Bearer "+testfixture.Bearer("valid"))
+			w := httptest.NewRecorder()
+			NewHandler(identity, store).ServeHTTP(w, request)
+			if w.Code != tc.status || store.calls != 1 || identity.calls != 2 {
+				t.Fatalf("status=%d want=%d store=%d identity=%d body=%s", w.Code, tc.status, store.calls, identity.calls, w.Body.String())
+			}
+			if tc.status == 503 && w.Body.String() != "{\"error\":\"OWNER_UNAVAILABLE\"}\n" {
+				t.Fatalf("invalid projection escaped: %s", w.Body.String())
+			}
+		})
+	}
+}

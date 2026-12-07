@@ -218,7 +218,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if id == "" {
 		page, ok := value.(Page)
-		if !ok || page.ActorID != actor.Subject || page.Items == nil {
+		if !ok || !page.validFor(actor, after, includeOrders) {
 			fail(w, http.StatusServiceUnavailable, "OWNER_UNAVAILABLE")
 			return
 		}

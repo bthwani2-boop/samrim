@@ -78,11 +78,60 @@ func inboxActor(actor identityaccess.VerifiedActor) bool {
 	return identityaccess.ValidActorID(actor.Subject) && (actor.Role == identityaccess.CustomerRole || actor.Role == identityaccess.CaptainRole)
 }
 
+func orderReadinessVisible(actor identityaccess.VerifiedActor, includeOrders bool) bool {
+	return includeOrders && actor.Role == identityaccess.CustomerRole
+}
+
+// The owner projection admits the complete ordered snapshot, including its
+// optional SQL lookahead. A timestamp is compared only after admitting its
+// exact canonical UTC representation; ASCII identifiers use the SQL C order.
+func validItems(items []Item, after string, seeOrders bool, unreadCount int64, complete bool) bool {
+	if items == nil || len(items) > PageSize+1 || !jsonwire.ValidCounter(unreadCount) {
+		return false
+	}
+	seen := make(map[string]struct{}, len(items))
+	var unread int64
+	for i, item := range items {
+		stamp, err := time.Parse(stampLayout, item.OccurredAt)
+		_, duplicate := seen[item.ID]
+		if !validID(item.ID) || !validItemKind(item.ID, item.Kind) ||
+			(!seeOrders && item.Kind == orderReadyKind) || duplicate || item.ID == after ||
+			err != nil || stamp.Year() < 1 || stamp.Year() > 9999 ||
+			stamp.Format(stampLayout) != item.OccurredAt {
+			return false
+		}
+		if i > 0 {
+			previous := items[i-1]
+			if item.OccurredAt > previous.OccurredAt ||
+				(item.OccurredAt == previous.OccurredAt && item.ID >= previous.ID) {
+				return false
+			}
+		}
+		seen[item.ID] = struct{}{}
+		if !item.Read {
+			unread++
+		}
+	}
+	return unread <= unreadCount && (!complete || unread == unreadCount)
+}
+
+// The same projection law is used at persistence and the final HTTP trust
+// boundary. Only a first page without continuation represents the entire inbox.
+func (p Page) validFor(actor identityaccess.VerifiedActor, after string, includeOrders bool) bool {
+	if !inboxActor(actor) || p.ActorID != actor.Subject ||
+		(after != "" && !validID(after)) || len(p.Items) > PageSize ||
+		!validItems(p.Items, after, orderReadinessVisible(actor, includeOrders), p.UnreadCount, after == "" && p.NextCursor == "") {
+		return false
+	}
+	return p.NextCursor == "" ||
+		(len(p.Items) == PageSize && p.NextCursor == p.Items[PageSize-1].ID)
+}
+
 func (r *Repository) List(ctx context.Context, actor identityaccess.VerifiedActor, after string, includeOrders bool) (Page, error) {
 	if r == nil || r.db == nil || !inboxActor(actor) || (after != "" && !validID(after)) {
 		return Page{}, ErrInvalid
 	}
-	seeOrders := includeOrders && actor.Role == identityaccess.CustomerRole
+	seeOrders := orderReadinessVisible(actor, includeOrders)
 	// One read-only snapshot for the total, anchor and bounded page.
 	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 	if err != nil {
@@ -114,13 +163,21 @@ func (r *Repository) List(ctx context.Context, actor identityaccess.VerifiedActo
 	for rows.Next() {
 		var item Item
 		var stamp time.Time
-		if rows.Scan(&item.ID, &item.Kind, &stamp, &item.Read) != nil || !validID(item.ID) || !validItemKind(item.ID, item.Kind) || stamp.Year() < 1 || stamp.Year() > 9999 || stamp.Nanosecond()%1000 != 0 {
+		if rows.Scan(&item.ID, &item.Kind, &stamp, &item.Read) != nil {
 			return Page{}, ErrUnavailable
 		}
-		item.OccurredAt = stamp.UTC().Format(stampLayout)
+		stamp = stamp.UTC()
+		if stamp.Year() < 1 || stamp.Year() > 9999 || stamp.Nanosecond()%1000 != 0 {
+			return Page{}, ErrUnavailable
+		}
+		item.OccurredAt = stamp.Format(stampLayout)
 		p.Items = append(p.Items, item)
+		if len(p.Items) > PageSize+1 {
+			return Page{}, ErrUnavailable
+		}
 	}
-	if rows.Err() != nil || rows.Close() != nil {
+	if rows.Err() != nil || rows.Close() != nil ||
+		!validItems(p.Items, after, seeOrders, p.UnreadCount, after == "" && len(p.Items) <= PageSize) {
 		return Page{}, ErrUnavailable
 	}
 	if len(p.Items) > PageSize {
