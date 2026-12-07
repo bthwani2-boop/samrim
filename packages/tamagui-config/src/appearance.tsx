@@ -17,6 +17,19 @@ const webStorage: AppearanceStorage = {
   setItem(key, value) {
     window.localStorage.setItem(key, value);
   },
+  subscribe(key, invalidate) {
+    // WHATWG Web Storage notifies other documents in the same storage area.
+    // Ignore unrelated keys and sessionStorage; null identifies clear().
+    function changed(event: StorageEvent) {
+      if (event.key !== key && event.key !== null) return;
+      try {
+        if (event.storageArea !== window.localStorage) return;
+      } catch { return; }
+      invalidate();
+    }
+    window.addEventListener("storage", changed);
+    return { remove: () => window.removeEventListener("storage", changed) };
+  },
 };
 
 const AppearanceContext = React.createContext<MobileAppearanceController | null>(null);

@@ -857,3 +857,139 @@ test("appearance restoration uses the canonical elapsed deadline and never certi
     } finally { unmount(); }
   }
 });
+
+function sharedStorage(initial = null) {
+  let value = initial;
+  const writes = [];
+  const subscribers = new Set();
+  const events = [];
+  const faults = { read: false, write: false };
+  function invalidate(sender) {
+    for (const entry of subscribers) {
+      if (entry.sender !== sender) events.push(entry.notify);
+    }
+  }
+  return {
+    writes, faults, subscribers,
+    value: () => value,
+    change(next) { value = next; invalidate(undefined); },
+    deliver() { for (const notify of events.splice(0)) notify(); },
+    port() {
+      const sender = {};
+      return {
+        getItem(key) {
+          assert.equal(key, "test.theme");
+          if (faults.read) throw Error("storage read failed");
+          return value;
+        },
+        setItem(key, next) {
+          assert.equal(key, "test.theme");
+          writes.push(next);
+          if (faults.write) throw Error("storage write failed");
+          if (next !== value) {
+            value = next;
+            invalidate(sender);
+          }
+        },
+        subscribe(key, notify) {
+          assert.equal(key, "test.theme");
+          const entry = { sender, notify };
+          subscribers.add(entry);
+          return { remove() { subscribers.delete(entry); } };
+        },
+      };
+    },
+  };
+}
+
+test("shared storage changes synchronize other controllers and stale same-choice intents still write", async () => {
+  const shared = sharedStorage();
+  const first = harness(shared.port()), second = harness(shared.port());
+  try {
+    await Promise.all([first.controller.restore(), second.controller.restore()]);
+    await first.controller.setPreference("light");
+    shared.deliver();
+    assert.equal(second.controller.getSnapshot().preference, "light");
+    await second.controller.setPreference("dark");
+    assert.equal(first.controller.getSnapshot().preference, "light");
+    await first.controller.setPreference("light");
+    assert.equal(shared.value(), "light");
+    assert.deepEqual(shared.writes, ["light", "dark", "light"]);
+    shared.deliver();
+    assert.equal(first.controller.getSnapshot().preference, "light");
+    assert.equal(second.controller.getSnapshot().preference, "light");
+    assert.deepEqual(shared.writes, ["light", "dark", "light"], "external observation must not write");
+  } finally { first.unmount(); second.unmount(); }
+  assert.equal(shared.subscribers.size, 0);
+});
+
+test("shared invalidations read the current value, handle removal and invalid values, and respect mount ownership", async () => {
+  const shared = sharedStorage("light");
+  const { controller, unmount, applied } = harness(shared.port());
+  await controller.restore();
+  shared.change("dark");
+  shared.change("system");
+  shared.deliver();
+  assert.equal(controller.getSnapshot().preference, "system");
+  shared.change("dark");
+  unmount();
+  shared.deliver();
+  assert.equal(controller.getSnapshot().preference, "system");
+  assert.equal(shared.subscribers.size, 0);
+  const release = controller.mount();
+  try {
+    await controller.restore();
+    assert.equal(controller.getSnapshot().preference, "dark");
+    shared.change(null);
+    shared.deliver();
+    assert.equal(controller.getSnapshot().preference, "system");
+    shared.change("light");
+    shared.deliver();
+    shared.change("invalid");
+    shared.deliver();
+    assert.equal(controller.getSnapshot().preference, "system");
+    assert.equal(applied.at(-1), "unspecified");
+    assert.deepEqual(shared.writes, []);
+  } finally { release(); }
+  assert.equal(shared.subscribers.size, 0);
+});
+
+test("shared failure reconciles the actual current preference without certifying or replaying the failed write", async () => {
+  const shared = sharedStorage("light");
+  const { controller, unmount } = harness(shared.port());
+  try {
+    await controller.restore();
+    shared.change("dark");
+    shared.faults.write = true;
+    await assert.rejects(controller.setPreference("system"), /storage write failed/);
+    assert.equal(controller.getSnapshot().preference, "dark");
+    assert.equal(controller.getSnapshot().saveState, "failed");
+    shared.deliver();
+    assert.equal(controller.getSnapshot().saveState, "failed");
+    assert.deepEqual(shared.writes, ["system"]);
+    shared.faults.write = false;
+    await controller.setPreference("dark");
+    assert.equal(controller.getSnapshot().saveState, "idle");
+    assert.deepEqual(shared.writes, ["system", "dark"]);
+  } finally { unmount(); }
+});
+
+test("shared read unavailability does not suppress an explicit same-choice write", async () => {
+  const shared = sharedStorage("dark");
+  const { controller, unmount } = harness(shared.port());
+  try {
+    await controller.restore();
+    shared.faults.read = true;
+    shared.change("light");
+    shared.deliver();
+    assert.equal(controller.getSnapshot().preference, "dark");
+    await controller.setPreference("dark");
+    assert.equal(shared.value(), "dark");
+    await controller.setPreference("dark");
+    assert.deepEqual(shared.writes, ["dark", "dark"]);
+    shared.faults.read = false;
+    shared.change("light");
+    shared.deliver();
+    assert.equal(controller.getSnapshot().preference, "light");
+  } finally { unmount(); }
+});
