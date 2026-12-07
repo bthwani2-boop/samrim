@@ -860,3 +860,78 @@ test("an unavailable or unrepresentable native clock retires every dependent obs
     assert.equal(message.body.locked, false);
   }
 });
+
+test("empty and streamed representations await the same projection before final lifetime admission", async t => {
+  let now = 100;
+  t.mock.method(performance, "now", () => now);
+  for (const kind of ["empty", "json"]) {
+    for (const interruption of ["none", "abort", "deadline"]) {
+      now = 100;
+      const response = kind === "empty" ? new Response(null, { status: 204 }) : new Response("{}", { headers });
+      const controller = new AbortController();
+      const entered = Promise.withResolvers(), release = Promise.withResolvers();
+      const task = readBoundedBody(response, {
+        mode: kind, maxBytes: kind === "empty" ? 0 : 32, timeoutMs: 1000, signal: controller.signal,
+      }, async bytes => {
+        entered.resolve();
+        await release.promise;
+        return bytes.length;
+      });
+      const outcome = task.then(value => ({ value }), error => ({ kind: error.kind }));
+      await entered.promise;
+      if (interruption === "abort") controller.abort();
+      if (interruption === "deadline") now = 1100;
+      release.resolve();
+      assert.deepEqual(await outcome, interruption === "none"
+        ? { value: kind === "empty" ? 0 : 2 }
+        : { kind: interruption === "abort" ? "cancelled" : "deadline" }, kind + "/" + interruption);
+      assert.equal(response.body?.locked ?? false, false);
+    }
+  }
+});
+
+test("both representations await header admission and never acquire or project after its refusal", async () => {
+  for (const kind of ["empty", "json"]) {
+    const response = kind === "empty" ? new Response(null, { status: 204 }) : new Response("{}", { headers });
+    const controller = new AbortController();
+    const entered = Promise.withResolvers(), release = Promise.withResolvers();
+    let projections = 0;
+    const task = readBoundedBody(response, {
+      mode: kind, maxBytes: kind === "empty" ? 0 : 32, timeoutMs: 1000, signal: controller.signal,
+      async admitHeaders() { entered.resolve(); await release.promise; },
+    }, () => ++projections);
+    const outcome = task.then(value => ({ value }), error => ({ kind: error.kind }));
+    await entered.promise;
+    await new Promise(resolve => setImmediate(resolve));
+    const before = { used: response.bodyUsed, locked: response.body?.locked ?? false, projections };
+    controller.abort();
+    release.resolve();
+    assert.deepEqual(await outcome, { kind: "cancelled" }, kind);
+    assert.deepEqual(before, { used: false, locked: false, projections: 0 }, kind);
+    assert.equal(projections, 0);
+    assert.equal(response.body?.locked ?? false, false);
+  }
+});
+
+test("a stalled projection is interrupted by the native body deadline even without a stream", { timeout: 2000 }, async () => {
+  for (const kind of ["empty", "json"]) {
+    const response = kind === "empty" ? new Response(null, { status: 204 }) : new Response("{}", { headers });
+    const release = Promise.withResolvers();
+    const task = readBoundedBody(response, {
+      mode: kind, maxBytes: kind === "empty" ? 0 : 32, timeoutMs: 50,
+    }, () => release.promise);
+    const observed = task.then(value => ({ value }), error => ({ kind: error.kind }));
+    let watchdog;
+    try {
+      const outcome = await Promise.race([observed, new Promise(resolve => {
+        watchdog = setTimeout(() => resolve({ kind: "test-watchdog" }), 500);
+      })]);
+      assert.deepEqual(outcome, { kind: "deadline" }, kind);
+    } finally {
+      clearTimeout(watchdog);
+      release.resolve("late");
+      await observed;
+    }
+    assert.equal(response.body?.locked ?? false, false);
+  }
+});

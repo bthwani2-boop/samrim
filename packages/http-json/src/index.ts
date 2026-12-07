@@ -27,7 +27,7 @@ export type BodyOptions = Readonly<{
   canonicalEmptyLength?: boolean;
   allowEmptyChunks?: boolean;
   discardUnacquired?: boolean;
-  admitHeaders?: (headers: Headers) => void;
+  admitHeaders?: (headers: Headers) => void | Promise<void>;
 }>;
 /** An exchange and its bounded phases share one nondecreasing clock.
  * A corrupt sample retires the entire clock; a phase may only narrow its
@@ -108,37 +108,41 @@ export function discardResponse(response: Pick<Response, "body"> & Partial<Pick<
 function jsonMedia(media: string | null): boolean {
   return media !== null && /^application\/json(?:[ \t]*;[ \t]*charset[ \t]*=[ \t]*(?:utf-8|"utf-8"))?$/i.test(media);
 }
-function admitFrame(headers: Headers, options: BodyOptions): Frame {
+function admitFrame(headers: Headers, options: BodyOptions, assertCurrent: () => void): Frame | Promise<Frame> {
   const { maxBytes, mode } = options;
   if (mode !== "json" && mode !== "empty") throw new HttpBodyError("media", "Unsupported body representation");
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 0 || (mode !== "empty" && maxBytes === 0)) {
     throw new HttpBodyError("bounds", "Invalid body bounds");
   }
-  options.admitHeaders?.(headers);
-  if (mode === "json") {
-    const media = headers.get("Content-Type");
-    if (!jsonMedia(media)) throw new HttpBodyError("media", "Invalid JSON media", media?.split(";")[0]?.trim().toLowerCase() === "application/json");
-  }
-  const length = headers.get("Content-Length");
-  const transfer = headers.get("Transfer-Encoding");
-  const encoding = headers.get("Content-Encoding")?.toLowerCase() ?? "identity";
-  if (transfer !== null && (length !== null || transfer.toLowerCase() !== "chunked")) throw new HttpBodyError("framing", "Invalid body framing");
-  const declared = length === null ? null : Number(length);
-  if (declared !== null && (!/^\d+$/.test(length ?? "") || !Number.isSafeInteger(declared))) throw new HttpBodyError("length", "invalid body length");
-  if (mode === "empty") {
-    if (maxBytes !== 0 || transfer !== null || encoding !== "identity" || (declared !== null && declared !== 0) ||
-        (options.canonicalEmptyLength && length !== null && length !== "0")) throw new HttpBodyError("framing", "Invalid empty body framing");
-    return { ceiling: 0, expected: 0 };
-  }
-  if (declared === 0) throw new HttpBodyError("length", "invalid body length");
-  if (encoding === "identity") {
-    if (declared !== null && declared > maxBytes) throw new HttpBodyError("bounds", "Oversized body");
-    return { ceiling: declared ?? maxBytes, expected: declared };
-  }
-  // Fetch exposes decoded bytes; wire Content-Length is not the decoded size.
-  if (!options.allowEncoded || !["gzip", "deflate", "br", "zstd"].includes(encoding)) throw new HttpBodyError("framing", "Invalid body encoding");
-  if (options.boundEncoded && declared !== null && declared > maxBytes) throw new HttpBodyError("bounds", "Oversized encoded body");
-  return { ceiling: maxBytes, expected: null };
+  const finish = (): Frame => {
+    assertCurrent();
+    if (mode === "json") {
+      const media = headers.get("Content-Type");
+      if (!jsonMedia(media)) throw new HttpBodyError("media", "Invalid JSON media", media?.split(";")[0]?.trim().toLowerCase() === "application/json");
+    }
+    const length = headers.get("Content-Length");
+    const transfer = headers.get("Transfer-Encoding");
+    const encoding = headers.get("Content-Encoding")?.toLowerCase() ?? "identity";
+    if (transfer !== null && (length !== null || transfer.toLowerCase() !== "chunked")) throw new HttpBodyError("framing", "Invalid body framing");
+    const declared = length === null ? null : Number(length);
+    if (declared !== null && (!/^\d+$/.test(length ?? "") || !Number.isSafeInteger(declared))) throw new HttpBodyError("length", "invalid body length");
+    if (mode === "empty") {
+      if (maxBytes !== 0 || transfer !== null || encoding !== "identity" || (declared !== null && declared !== 0) ||
+          (options.canonicalEmptyLength && length !== null && length !== "0")) throw new HttpBodyError("framing", "Invalid empty body framing");
+      return { ceiling: 0, expected: 0 };
+    }
+    if (declared === 0) throw new HttpBodyError("length", "invalid body length");
+    if (encoding === "identity") {
+      if (declared !== null && declared > maxBytes) throw new HttpBodyError("bounds", "Oversized body");
+      return { ceiling: declared ?? maxBytes, expected: declared };
+    }
+    // Fetch exposes decoded bytes; wire Content-Length is not the decoded size.
+    if (!options.allowEncoded || !["gzip", "deflate", "br", "zstd"].includes(encoding)) throw new HttpBodyError("framing", "Invalid body encoding");
+    if (options.boundEncoded && declared !== null && declared > maxBytes) throw new HttpBodyError("bounds", "Oversized encoded body");
+    return { ceiling: maxBytes, expected: null };
+  };
+  const admission = options.admitHeaders?.(headers);
+  return admission === undefined ? finish() : Promise.resolve(admission).then(finish);
 }
 
 type NumberProfile = "integer" | "decimal" | "finite";
@@ -235,9 +239,11 @@ export function decodeHTTPText(bytes: Uint8Array, maxTextLength?: number): strin
   return text;
 }
 
-/** The single framing, byte-stream ownership and deadline engine. Owner policy
- * is admitted before acquisition; projection is part of the same lifetime. */
-export async function readBoundedBody<T>(message: Message, options: BodyOptions, project: (bytes: Uint8Array) => T): Promise<T> {
+/** The single framing, byte-stream ownership and deadline engine. Header
+ * admission and projection, including asynchronous results, share the
+ * original lifetime. A null body is an empty byte sequence, not a second
+ * acceptance path. Callbacks must not perform external mutations. */
+export async function readBoundedBody<T>(message: Message, options: BodyOptions, project: (bytes: Uint8Array) => T | Promise<T>): Promise<T> {
   const { timeoutMs, deadline, signal } = options;
   const lifetime = deadline ? deadline.narrow(timeoutMs) : createHttpDeadline(timeoutMs);
   let body: ReadableStream<Uint8Array> | null = null;
@@ -267,31 +273,32 @@ export async function readBoundedBody<T>(message: Message, options: BodyOptions,
     if (!lifetime.valid) throw new HttpBodyError("bounds", "Invalid body deadline");
 
     // Fetch body ownership requires both an undisturbed stream and an
-    // unlocked reader. Recheck after metadata admission, which may call
-    // owner code. Never acquire or discard an already consumed suffix.
+    // unlocked reader. Recheck after owner metadata admission.
     const assertUnread = () => {
       const unavailable = message.bodyUsed || body?.locked;
       assertCurrent();
       if (unavailable) throw new HttpBodyError("stream", "Body stream unavailable");
     };
-    assertCurrent();
     assertUnread();
-    const frame = admitFrame(message.headers, options);
-    assertUnread();
-    if (body === null && options.mode === "empty") {
-      result = project(new Uint8Array(0));
-    } else {
-      if (!body?.getReader) throw new HttpBodyError("stream", "Body stream unavailable");
-      reader = body.getReader();
-      const acquired = reader;
-      const remaining = assertCurrent();
-      const stopped = new Promise<never>((_, reject) => {
-        interrupt = () => reject(new HttpBodyError("cancelled", "Body read cancelled"));
-        signal?.addEventListener("abort", interrupt, { once: true });
-        timer = setTimeout(() => reject(new HttpBodyError("deadline", "Body read deadline exceeded")), Math.ceil(remaining));
-      });
+    const remaining = assertCurrent();
+    const stopped = new Promise<never>((_, reject) => {
+      interrupt = () => reject(new HttpBodyError("cancelled", "Body read cancelled"));
+      signal?.addEventListener("abort", interrupt, { once: true });
+      timer = setTimeout(() => reject(new HttpBodyError("deadline", "Body read deadline exceeded")), Math.ceil(remaining));
+    });
 
-      result = await Promise.race([stopped, (async () => {
+    result = await Promise.race([stopped, (async () => {
+      assertCurrent();
+      const admission = admitFrame(message.headers, options, assertCurrent);
+      const frame = admission instanceof Promise ? await admission : admission;
+      assertUnread();
+      let bytes: Uint8Array;
+      if (body === null && options.mode === "empty") {
+        bytes = new Uint8Array(0);
+      } else {
+        if (!body?.getReader) throw new HttpBodyError("stream", "Body stream unavailable");
+        const acquired = reader = body.getReader();
+        assertCurrent();
         const buffer = new Uint8Array(frame.ceiling);
         let used = 0;
         for (;;) {
@@ -301,18 +308,22 @@ export async function readBoundedBody<T>(message: Message, options: BodyOptions,
           assertCurrent();
           if (chunk.done) {
             if (frame.expected !== null && frame.expected !== used) throw new HttpBodyError("length", "Body length mismatch");
-            return project(buffer.subarray(0, used));
+            bytes = buffer.subarray(0, used);
+            break;
           }
           if (!(chunk.value instanceof Uint8Array) || (options.mode === "empty" && !options.allowEmptyChunks)) throw new HttpBodyError("stream", "Invalid body chunk");
           if (chunk.value.byteLength > buffer.length - used) throw new HttpBodyError(frame.expected === null ? "bounds" : "length", frame.expected === null ? "Oversized body" : "Body length mismatch");
           buffer.set(chunk.value, used);
           used += chunk.value.byteLength;
         }
-      })()]);
-    }
+      }
+      assertCurrent();
+      return project(bytes);
+    })()]);
     assertCurrent();
   } finally {
-    // Retire the losing read task before releasing any owned resources.
+    // Retire the losing operation before releasing any owned resources.
+    // A late metadata or projection result cannot acquire a reader or admit data.
     finished = true;
     if (timer !== undefined) clearTimeout(timer);
     if (interrupt) signal?.removeEventListener("abort", interrupt);
@@ -324,8 +335,7 @@ export async function readBoundedBody<T>(message: Message, options: BodyOptions,
       void discard(() => !message.bodyUsed && body && !body.locked ? body : null);
     }
   }
-  // The projection is not admitted until cleanup has completed. A losing
-  // read task is retired, but the original lifetime remains authoritative.
+  // The projection is not admitted until cleanup has completed.
   assertLifetime();
   return result;
 }
