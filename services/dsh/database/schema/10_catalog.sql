@@ -71,6 +71,7 @@ CREATE TABLE __SCHEMA__.catalog_draft_commands (
     offer_id text NOT NULL UNIQUE,
     created_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (actor_id,operation_id),
+    UNIQUE (actor_id,operation_id,store_id,offer_id),
     CONSTRAINT catalog_draft_offer_store_fk FOREIGN KEY (offer_id,store_id) REFERENCES __SCHEMA__.offers(id,store_id) ON DELETE RESTRICT
 );
 CREATE FUNCTION __SCHEMA__.reject_catalog_draft_command_rewrite()
@@ -153,16 +154,26 @@ CREATE TABLE __SCHEMA__.catalog_import_outcomes (
     store_id text NOT NULL,
     row_number integer NOT NULL CHECK (row_number BETWEEN 2 AND 5001),
     status text NOT NULL CHECK (status IN ('ACCEPTED','HELD','FAILED')),
-    reason text NOT NULL CHECK (reason IN ('UPDATED','UNSELECTED','DUPLICATE','INVALID_VALUES','AMBIGUOUS_OR_CHANGED','INELIGIBLE','STALE_VERSION_OR_NAME','OPERATION_CONFLICT')),
+    reason text NOT NULL CHECK (reason IN ('UPDATED','CREATED','UNSELECTED','DUPLICATE','INVALID_VALUES','AMBIGUOUS_OR_CHANGED','INELIGIBLE','STALE_VERSION_OR_NAME','OPERATION_CONFLICT')),
     offer_id text REFERENCES __SCHEMA__.offers(id) ON DELETE RESTRICT,
     result_version bigint,
+    creation_operation_id text,
+    created_offer_id text,
+    created_result_version bigint,
     recorded_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (actor_id,run_id,row_number),
     FOREIGN KEY (actor_id,run_id,store_id) REFERENCES __SCHEMA__.catalog_import_runs(actor_id,run_id,store_id) ON DELETE RESTRICT,
     FOREIGN KEY (actor_id,store_id,offer_id,result_version) REFERENCES __SCHEMA__.catalog_draft_edit_commands(actor_id,store_id,offer_id,result_version) ON DELETE RESTRICT,
-    CHECK ((status='ACCEPTED' AND reason='UPDATED' AND offer_id IS NOT NULL AND result_version IS NOT NULL AND result_version BETWEEN 2 AND 9007199254740991)
-        OR (status='FAILED' AND reason='OPERATION_CONFLICT' AND offer_id IS NULL AND result_version IS NULL)
-        OR (status='HELD' AND reason NOT IN ('UPDATED','OPERATION_CONFLICT') AND offer_id IS NULL AND result_version IS NULL))
+    FOREIGN KEY (actor_id,creation_operation_id,store_id,created_offer_id)
+        REFERENCES __SCHEMA__.catalog_draft_commands(actor_id,operation_id,store_id,offer_id) ON DELETE RESTRICT,
+    CHECK ((status='ACCEPTED' AND reason='UPDATED' AND offer_id IS NOT NULL AND result_version IS NOT NULL AND result_version BETWEEN 2 AND 9007199254740991
+            AND creation_operation_id IS NULL AND created_offer_id IS NULL AND created_result_version IS NULL)
+        OR (status='ACCEPTED' AND reason='CREATED' AND offer_id IS NULL AND result_version IS NULL
+            AND creation_operation_id IS NOT NULL AND created_offer_id IS NOT NULL AND created_result_version=1)
+        OR (status='FAILED' AND reason='OPERATION_CONFLICT' AND offer_id IS NULL AND result_version IS NULL
+            AND creation_operation_id IS NULL AND created_offer_id IS NULL AND created_result_version IS NULL)
+        OR (status='HELD' AND reason NOT IN ('UPDATED','CREATED','OPERATION_CONFLICT') AND offer_id IS NULL AND result_version IS NULL
+            AND creation_operation_id IS NULL AND created_offer_id IS NULL AND created_result_version IS NULL))
 );
 CREATE TRIGGER trg_catalog_import_runs_immutable
 BEFORE UPDATE OR DELETE ON __SCHEMA__.catalog_import_runs

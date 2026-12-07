@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -29,6 +30,9 @@ func TestCatalogImportManifestValidation(t *testing.T) {
 		{SourceSHA256: valid.SourceSHA256, Rows: []MerchantCatalogImportRow{{Row: 2, ExpectedVersion: 1}}},
 		{SourceSHA256: valid.SourceSHA256, Rows: []MerchantCatalogImportRow{{Row: 2, SourceIssue: "UNKNOWN"}}},
 		{SourceSHA256: valid.SourceSHA256, Rows: []MerchantCatalogImportRow{{Row: 2, SourceIssue: "INVALID_ROW", OfferID: "of-a", ExpectedVersion: 1}}},
+		{SourceSHA256: valid.SourceSHA256, Rows: []MerchantCatalogImportRow{{Row: 2, Name: "New", PriceYER: "12", StockUnits: "2", CreateDraft: true, OfferID: "of-a", ExpectedVersion: 1}}},
+		{SourceSHA256: valid.SourceSHA256, Rows: []MerchantCatalogImportRow{{Row: 2, Name: "New", PriceYER: "12", StockUnits: "2", CreateDraft: true, ExpectedVersion: 1}}},
+		{SourceSHA256: valid.SourceSHA256, Rows: []MerchantCatalogImportRow{{Row: 2, Name: "New", PriceYER: "12", StockUnits: "2", CreateDraft: true, SourceIssue: "INVALID_ROW"}}},
 	} {
 		if validateCatalogImport("import-0001", change) == nil {
 			t.Fatalf("invalid accepted: %+v", change)
@@ -39,6 +43,32 @@ func TestCatalogImportManifestValidation(t *testing.T) {
 	}
 	if catalogImportRowOperation("a", "b", "c", 2) == catalogImportRowOperation("a", "b", "d", 2) {
 		t.Fatal("run operation collision")
+	}
+	if catalogImportCreateRowOperation("a", "b", "c", 2) == catalogImportRowOperation("a", "b", "c", 2) {
+		t.Fatal("creation and edit operation namespaces overlap")
+	}
+}
+
+func TestCatalogImportCreateDraftAdmission(t *testing.T) {
+	row := MerchantCatalogImportRow{Row: 2, Name: "New", PriceYER: "50", StockUnits: "0", CreateDraft: true}
+	decision := classifyCatalogImportRow("merchant-a", "store-a", "import-0001", row, false)
+	if decision.heldReason != "" || decision.input.OperationID != catalogImportCreateRowOperation("merchant-a", "store-a", "import-0001", 2) {
+		t.Fatalf("explicit create was not admitted: %+v", decision)
+	}
+	created := MerchantCatalogImportOutcome{Row: 2, Status: "ACCEPTED", Reason: importCreated, OfferID: "of-new", ResultVersion: 1}
+	result := MerchantCatalogImportResult{Total: 1, Outcomes: []MerchantCatalogImportOutcome{created}}
+	if err := result.projectPage(0, result.prepareRows([]MerchantCatalogImportRow{row}, nil)); err != nil || result.Accepted != 1 {
+		t.Fatalf("valid creation receipt rejected: %+v %v", result, err)
+	}
+	for _, outcome := range []MerchantCatalogImportOutcome{
+		{Row: 2, Status: "ACCEPTED", Reason: importUpdated, OfferID: "of-new", ResultVersion: 2},
+		{Row: 2, Status: "ACCEPTED", Reason: importCreated, OfferID: "of-new", ResultVersion: 2},
+		{Row: 2, Status: "HELD", Reason: importUnselected},
+	} {
+		bad := MerchantCatalogImportResult{Total: 1, Outcomes: []MerchantCatalogImportOutcome{outcome}}
+		if err := bad.projectPage(0, bad.prepareRows([]MerchantCatalogImportRow{row}, nil)); !errors.Is(err, storeaccess.ErrStoreOwnerUnavailable) {
+			t.Errorf("impossible create outcome admitted: %+v: %v", outcome, err)
+		}
 	}
 }
 
@@ -128,6 +158,7 @@ func TestMerchantCatalogImportRealPostgresOwnerReadback(t *testing.T) {
 		"INSERT INTO " + schema + ".service_cities(id,active) VALUES ('sanaa',true)",
 		"INSERT INTO " + schema + ".verticals(id,active) VALUES ('grocery',true)",
 		"INSERT INTO " + schema + ".stores(id,owner_actor_id,city_id,vertical_id,relation,name,published) VALUES ('import-a','merchant-a','sanaa','grocery','MARKETPLACE','Owned',false),('import-b','merchant-b','sanaa','grocery','DIRECT','Foreign',false)",
+		"INSERT INTO " + schema + ".products(id,shared_vertical_id,name,active) VALUES ('shared-match','grocery','Shared match',true)",
 	} {
 		if _, err := db.ExecContext(ctx, q); err != nil {
 			t.Fatal(err)
@@ -147,6 +178,7 @@ func TestMerchantCatalogImportRealPostgresOwnerReadback(t *testing.T) {
 	c := offer("Stale", "draft-import-c")
 	d := offer("Duplicate", "draft-import-d")
 	f := offer("Published", "draft-import-f")
+	g := offer("Owned match", "draft-import-g")
 	if _, err := db.ExecContext(ctx, "UPDATE "+schema+".offers SET published=true WHERE id=$1", f.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -156,12 +188,14 @@ func TestMerchantCatalogImportRealPostgresOwnerReadback(t *testing.T) {
 		{Row: 4, Name: d.Name, OfferID: d.ID, ExpectedVersion: 1, PriceYER: "321", StockUnits: "2"},
 		{Row: 5, Name: "duplicate", PriceYER: "1", StockUnits: "1"},
 		{Row: 6, Name: f.Name, OfferID: f.ID, ExpectedVersion: 1, PriceYER: "999", StockUnits: "1"},
-		{Row: 7, Name: "Unknown", PriceYER: "50", StockUnits: "0"},
+		{Row: 7, Name: "Unknown", PriceYER: "50", StockUnits: "0", CreateDraft: true},
+		{Row: 8, Name: " OWNED MATCH ", PriceYER: "60", StockUnits: "1", CreateDraft: true},
+		{Row: 9, Name: "shared MATCH", PriceYER: "70", StockUnits: "1", CreateDraft: true},
 	}}
-	for i := 8; i < 28; i++ {
+	for i := 10; i < 29; i++ {
 		manifest.Rows = append(manifest.Rows, MerchantCatalogImportRow{Row: i, Name: fmt.Sprintf("held-%d", i), SourceIssue: "INVALID_ROW"})
 	}
-	manifest.Rows = append(manifest.Rows, MerchantCatalogImportRow{Row: 28, Name: b.Name, OfferID: b.ID, ExpectedVersion: 1, PriceYER: "888", StockUnits: "6"})
+	manifest.Rows = append(manifest.Rows, MerchantCatalogImportRow{Row: 29, Name: b.Name, OfferID: b.ID, ExpectedVersion: 1, PriceYER: "888", StockUnits: "6"})
 	h, err := NewMerchantCatalogImportHandler(service)
 	if err != nil {
 		t.Fatal(err)
@@ -191,7 +225,7 @@ func TestMerchantCatalogImportRealPostgresOwnerReadback(t *testing.T) {
 		}
 		return w.Code, result
 	}
-	if code, r := call("PUT", manifest); code != 200 || r.Total != 27 || r.Processed != 0 || r.Accepted != 0 || r.Held != 0 || r.Failed != 0 || len(r.Outcomes) != 0 {
+	if code, r := call("PUT", manifest); code != 200 || r.Total != 28 || r.Processed != 0 || r.Accepted != 0 || r.Held != 0 || r.Failed != 0 || len(r.Outcomes) != 0 {
 		t.Fatalf("start %d %+v", code, r)
 	}
 	changed := manifest
@@ -216,39 +250,132 @@ func TestMerchantCatalogImportRealPostgresOwnerReadback(t *testing.T) {
 	if e := db.QueryRowContext(ctx, "SELECT draft_version FROM "+schema+".offers WHERE id=$1", a.ID).Scan(&versionAfterRevocation); e != nil || versionAfterRevocation != 1 {
 		t.Fatalf("revoked edit version=%d err=%v", versionAfterRevocation, e)
 	}
-	if code, r := call("PATCH", nil); code != 200 || r.Processed != 25 || r.Accepted != 1 || r.Held != 24 || r.Failed != 0 || len(r.Outcomes) != 25 {
+	if code, r := call("PATCH", nil); code != 200 || r.Processed != 25 || r.Accepted != 2 || r.Held != 23 || r.Failed != 0 || len(r.Outcomes) != 25 {
 		t.Fatalf("first chunk %d %+v", code, r)
 	}
 	if code, r := call("GET", nil); code != 200 || len(r.Outcomes) != 25 {
 		t.Fatalf("durable read %d %+v", code, r)
 	}
 	code, result := call("PATCH", nil)
-	if code != 200 || result.Processed != 27 || result.Accepted != 2 || result.Held != 25 || result.Failed != 0 || result.Offset != 25 || len(result.Outcomes) != 2 {
+	if code != 200 || result.Processed != 28 || result.Accepted != 3 || result.Held != 25 || result.Failed != 0 || result.Offset != 25 || len(result.Outcomes) != 3 {
 		t.Fatalf("second chunk %d %+v", code, result)
 	}
 	_, firstPage := call("GET", nil)
 	if firstPage.Outcomes[0].Status != "ACCEPTED" || firstPage.Outcomes[0].ResultVersion != 2 || firstPage.Outcomes[1].Reason != "STALE_VERSION_OR_NAME" ||
 		firstPage.Outcomes[2].Reason != "DUPLICATE" || firstPage.Outcomes[3].Reason != "DUPLICATE" || firstPage.Outcomes[4].Reason != "INELIGIBLE" ||
-		firstPage.Outcomes[5].Status != "HELD" || firstPage.Outcomes[6].Reason != "INVALID_VALUES" || result.Outcomes[1].Status != "ACCEPTED" {
+		firstPage.Outcomes[5].Status != "ACCEPTED" || firstPage.Outcomes[5].Reason != "CREATED" || firstPage.Outcomes[5].ResultVersion != 1 ||
+		firstPage.Outcomes[6].Reason != "AMBIGUOUS_OR_CHANGED" || firstPage.Outcomes[6].OfferID != "" ||
+		firstPage.Outcomes[7].Reason != "AMBIGUOUS_OR_CHANGED" || firstPage.Outcomes[7].OfferID != "" ||
+		firstPage.Outcomes[8].Reason != "INVALID_VALUES" || result.Outcomes[2].Status != "ACCEPTED" {
 		t.Fatalf("unexpected outcomes %+v", result.Outcomes)
 	}
-	if code, r := call("PATCH", nil); code != 200 || r.Processed != 27 || r.Accepted != 2 || r.Held != 25 || r.Failed != 0 || len(r.Outcomes) != 0 {
+	if code, r := call("PATCH", nil); code != 200 || r.Processed != 28 || r.Accepted != 3 || r.Held != 25 || r.Failed != 0 || len(r.Outcomes) != 0 {
 		t.Fatalf("completed retry %d %+v", code, r)
+	}
+	resolve := storeaccess.NativeMerchantActor(service.identity, "synthetic")
+	raceRuns := []string{"import-race-a-0001", "import-race-b-0001"}
+	raceManifest := MerchantCatalogImportChange{SourceSHA256: strings.Repeat("f", 64), Rows: []MerchantCatalogImportRow{{
+		Row: 2, Name: "Concurrent new", PriceYER: "75", StockUnits: "1", CreateDraft: true,
+	}}}
+	for _, run := range raceRuns {
+		if _, err := service.catalogImport(ctx, resolve, "import-a", run, &raceManifest, false, 0); err != nil {
+			t.Fatalf("start concurrent run %s: %v", run, err)
+		}
+	}
+	type raceResult struct {
+		run    string
+		result MerchantCatalogImportResult
+		err    error
+	}
+	started := make(chan struct{})
+	completed := make(chan raceResult, len(raceRuns))
+	var ready sync.WaitGroup
+	for _, run := range raceRuns {
+		ready.Add(1)
+		go func(run string) {
+			defer ready.Done()
+			<-started
+			result, err := service.catalogImport(ctx, resolve, "import-a", run, nil, true, 0)
+			completed <- raceResult{run: run, result: result, err: err}
+		}(run)
+	}
+	ready.Wait()
+	close(started)
+	acceptedRace, heldRace := 0, 0
+	for range raceRuns {
+		result := <-completed
+		if result.err != nil || result.result.Processed != 1 || len(result.result.Outcomes) != 1 {
+			t.Fatalf("concurrent run %s failed: %+v %v", result.run, result.result, result.err)
+		}
+		switch result.result.Outcomes[0].Reason {
+		case importCreated:
+			if result.result.Outcomes[0].ResultVersion != 1 {
+				t.Fatalf("concurrent creation version: %+v", result.result.Outcomes[0])
+			}
+			acceptedRace++
+		case importAmbiguousOrChanged:
+			heldRace++
+		default:
+			t.Fatalf("unexpected concurrent creation outcome: %+v", result.result.Outcomes[0])
+		}
+	}
+	if acceptedRace != 1 || heldRace != 1 {
+		t.Fatalf("same-name concurrent imports must create once: accepted=%d held=%d", acceptedRace, heldRace)
 	}
 	independent, err := sql.Open("postgres", dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer independent.Close()
-	var accepted, edits, products int
-	if err = independent.QueryRowContext(ctx, "SELECT count(*) FROM "+schema+".catalog_import_outcomes WHERE status='ACCEPTED'").Scan(&accepted); err != nil || accepted != 2 {
+	var accepted, edits, products, creations, createCommands int
+	if err = independent.QueryRowContext(ctx, "SELECT count(*) FROM "+schema+".catalog_import_outcomes WHERE run_id='import-0001' AND status='ACCEPTED'").Scan(&accepted); err != nil || accepted != 3 {
 		t.Fatalf("accepted=%d %v", accepted, err)
+	}
+	if err = independent.QueryRowContext(ctx, "SELECT count(*) FROM "+schema+".catalog_import_outcomes WHERE run_id='import-0001' AND reason='CREATED'").Scan(&creations); err != nil || creations != 1 {
+		t.Fatalf("creations=%d %v", creations, err)
 	}
 	if err = independent.QueryRowContext(ctx, "SELECT count(*) FROM "+schema+".catalog_draft_edit_commands").Scan(&edits); err != nil || edits != 2 {
 		t.Fatalf("edits=%d %v", edits, err)
 	}
-	if err = independent.QueryRowContext(ctx, "SELECT count(*) FROM "+schema+".products").Scan(&products); err != nil || products != 5 {
+	if err = independent.QueryRowContext(ctx, "SELECT count(*) FROM "+schema+".catalog_draft_commands").Scan(&createCommands); err != nil || createCommands != 8 {
+		t.Fatalf("creation commands=%d %v", createCommands, err)
+	}
+	if err = independent.QueryRowContext(ctx, "SELECT count(*) FROM "+schema+".products").Scan(&products); err != nil || products != 9 {
 		t.Fatalf("products=%d %v", products, err)
+	}
+	var concurrentProducts int
+	if err = independent.QueryRowContext(ctx, `SELECT count(*) FROM `+schema+`.products p JOIN `+schema+`.offers o ON o.product_id=p.id
+		WHERE p.store_id='import-a' AND lower(normalize(btrim(p.name),NFC))='concurrent new'`).Scan(&concurrentProducts); err != nil || concurrentProducts != 1 {
+		t.Fatalf("same-name imports created %d products: %v", concurrentProducts, err)
+	}
+	var existingNameStillOwned bool
+	if err = independent.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM "+schema+".offers WHERE id=$1 AND store_id='import-a')", g.ID).Scan(&existingNameStillOwned); err != nil || !existingNameStillOwned {
+		t.Fatalf("existing-name conflict fixture missing: %v %v", existingNameStillOwned, err)
+	}
+	var sharedNameStillOwned bool
+	if err = independent.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM "+schema+".products WHERE id='shared-match' AND shared_vertical_id='grocery')").Scan(&sharedNameStillOwned); err != nil || !sharedNameStillOwned {
+		t.Fatalf("shared-name conflict fixture missing: %v %v", sharedNameStillOwned, err)
+	}
+	var createdOffer string
+	var productActive, variantSellable, requiredValid, published, available bool
+	var createdPrice int64
+	var createdStock int64
+	if err = independent.QueryRowContext(ctx, `SELECT o.id,p.active,v.sellable,v.required_attributes_valid,o.published,o.available,o.price_yer,o.stock_units
+		FROM `+schema+`.catalog_import_outcomes i JOIN `+schema+`.catalog_draft_commands c ON c.actor_id=i.actor_id AND c.operation_id=i.creation_operation_id AND c.store_id=i.store_id AND c.offer_id=i.created_offer_id
+		JOIN `+schema+`.offers o ON o.id=c.offer_id JOIN `+schema+`.products p ON p.id=o.product_id JOIN `+schema+`.variants v ON v.id=o.variant_id
+		WHERE i.actor_id='merchant-a' AND i.run_id='import-0001' AND i.reason='CREATED'`).
+		Scan(&createdOffer, &productActive, &variantSellable, &requiredValid, &published, &available, &createdPrice, &createdStock); err != nil {
+		t.Fatal(err)
+	}
+	if createdOffer == "" || productActive || variantSellable || requiredValid || published || available || createdPrice != 50 || createdStock != 0 {
+		t.Fatalf("new draft escaped inactive/unpublished state: %q %t %t %t %t %t %d %d", createdOffer, productActive, variantSellable, requiredValid, published, available, createdPrice, createdStock)
+	}
+	_, err = independent.ExecContext(ctx, `INSERT INTO `+schema+`.catalog_import_outcomes
+		(actor_id,run_id,store_id,row_number,status,reason,creation_operation_id,created_offer_id,created_result_version)
+		VALUES('merchant-a','import-0001','import-a',30,'ACCEPTED','CREATED','missing-create-operation',$1,1)`, createdOffer)
+	var createFKErr interface{ SQLState() string }
+	if !errors.As(err, &createFKErr) || createFKErr.SQLState() != "23503" {
+		t.Fatalf("creation receipt without its exact command was accepted: %v", err)
 	}
 	var price, version, stock int64
 	if err = independent.QueryRowContext(ctx, "SELECT price_yer,draft_version,stock_units FROM "+schema+".offers WHERE id=$1", a.ID).Scan(&price, &version, &stock); err != nil || price != 123 || version != 2 || stock != 4 {

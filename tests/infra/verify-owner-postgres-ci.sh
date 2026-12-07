@@ -918,7 +918,7 @@ run_test "$current" /agent02/services/dsh/backend/internal/policies \
   -e BTHWANI_IDENTITY_TEST_SQL_DIR=/agent02/services/identity/database/schema
 run_test "$current" /agent02/services/dsh/backend/internal/catalog \
   /agent02/bin/dsh-catalog.test \
-  '^(TestMerchantCatalogRealPostgresOwnerReadback|TestMerchantCatalogImportRealPostgresOwnerReadback)$' 'TestMerchantCatalogRealPostgresOwnerReadback,TestMerchantCatalogImportRealPostgresOwnerReadback' \
+  '^(TestMerchantCatalogRealPostgresOwnerReadback|TestMerchantCatalogImportRealPostgresOwnerReadback|TestMerchantCatalogRenameSerializesWithImportCreate)$' 'TestMerchantCatalogRealPostgresOwnerReadback,TestMerchantCatalogImportRealPostgresOwnerReadback,TestMerchantCatalogRenameSerializesWithImportCreate' \
   -e BTHWANI_ISOLATED_TEST_MODE=true \
   -e BTHWANI_DSH_TEST_CONTAINER=bthwani-ci-dsh-orderability-pg \
   -e BTHWANI_DSH_TEST_DATABASE_URL="postgres://bthwani_dsh_orderability_owner:${ci_password}@127.0.0.1:5432/bthwani_dsh_orderability_test?sslmode=disable" \

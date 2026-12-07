@@ -427,7 +427,8 @@ test("disposable PostgreSQL stages receive only their required owner workspace",
 test("isolated catalog owner proof follows the native package after structural cutover", () => {
   const runner = readFileSync(new URL("../../tests/infra/verify-owner-postgres-ci.sh", import.meta.url), "utf8");
   const catalogCases = ["TestMerchantCatalogRealPostgresOwnerReadback", "TestMerchantCatalogImportRealPostgresOwnerReadback",
-    "TestOperatorCatalogCategoriesRealPostgres", "TestOperatorVerticalLifecycleRealPostgres"];
+    "TestMerchantCatalogRenameSerializesWithImportCreate", "TestOperatorCatalogCategoriesRealPostgres",
+    "TestOperatorVerticalLifecycleRealPostgres"];
   assert.match(runner, /^compile_owner_test dsh \.\/internal\/catalog dsh-catalog\.test$/m);
   const invocations = runner.match(/^run_test "\$current" \/agent02\/services\/dsh\/backend\/internal\/catalog \\\n[\s\S]*?(?=^run_test |^finish_stage)/gm) ?? [];
   assert.equal(invocations.length, 2);

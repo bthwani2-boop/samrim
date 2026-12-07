@@ -76,6 +76,9 @@ func (g *Catalog) createSharedCatalogDraft(ctx context.Context, tx *sql.Tx, acto
 	if err != nil {
 		return receipt, storeaccess.ErrStoreOwnerUnavailable
 	}
+	if err = lockCatalogProductName(ctx, tx, vertical, change.Name); err != nil {
+		return receipt, err
+	}
 	suffix, err := catalogCreationSuffix()
 	if err != nil {
 		return receipt, err

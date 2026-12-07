@@ -131,6 +131,15 @@ func (s *Catalog) editCatalogDraftTx(ctx context.Context, tx *sql.Tx, actor, sto
 		return MerchantCatalogDraftEditResult{}, storeaccess.ErrStoreOwnerUnavailable
 	}
 
+	// Renames share the vertical/name lock with import-time name-only draft
+	// creation. Acquire it before locking the Offer/Product rows so the
+	// importer's absence check cannot race an uncommitted rename.
+	if !keepName {
+		if _, lockErr := lockMerchantCatalogProductName(ctx, tx, storeID, change.Name); lockErr != nil {
+			return MerchantCatalogDraftEditResult{}, lockErr
+		}
+	}
+
 	// Only a DSH-created inactive draft may be updated. Identity and Store
 	// ownership are rechecked inside the transaction that owns the SQL writes.
 	var offer MerchantCatalogOffer

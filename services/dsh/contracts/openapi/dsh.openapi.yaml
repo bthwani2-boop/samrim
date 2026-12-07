@@ -272,6 +272,7 @@ components:
               sourceIssue: { type: string, enum: [INVALID_ROW], description: Malformed source record retained for diagnosis only. Cannot be selected or carry an offer version. }
               offerId: { $ref: '#/components/schemas/PublicId' }
               expectedVersion: { type: integer, minimum: 1, maximum: 9007199254740990 }
+              createDraft: { type: boolean, const: true, description: Explicit request to create a fresh inactive STORE_SCOPED draft. DSH rechecks Store and shared catalog names within the owner transaction. }
     MerchantCatalogImportResult:
       type: object
       additionalProperties: false
@@ -297,9 +298,9 @@ components:
             properties:
               row: { type: integer, minimum: 2, maximum: 5001 }
               status: { type: string, enum: [ACCEPTED, HELD, FAILED] }
-              reason: { type: string, enum: [UPDATED, UNSELECTED, DUPLICATE, INVALID_VALUES, AMBIGUOUS_OR_CHANGED, INELIGIBLE, STALE_VERSION_OR_NAME, OPERATION_CONFLICT] }
+              reason: { type: string, enum: [UPDATED, CREATED, UNSELECTED, DUPLICATE, INVALID_VALUES, AMBIGUOUS_OR_CHANGED, INELIGIBLE, STALE_VERSION_OR_NAME, OPERATION_CONFLICT] }
               offerId: { $ref: '#/components/schemas/PublicId' }
-              resultVersion: { type: integer, minimum: 2, maximum: 9007199254740991 }
+              resultVersion: { type: integer, minimum: 1, maximum: 9007199254740991, description: Created drafts start at version 1; edits advance an existing draft version. }
     MerchantCatalogDraftEditChange:
       type: object
       additionalProperties: false

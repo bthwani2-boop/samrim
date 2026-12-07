@@ -225,7 +225,7 @@ function CatalogImportPreview({ visit, actorId, storeId, onChanged }: Readonly<{
     <Text style={{ color: theme.colorSecondary }}>
       اختر CSV بترميز UTF-8 وعناوين الأعمدة name,price_yer,stock_units بهذا الترتيب.
       تُطابق الأسماء مع عروض المتجر المقروءة من DSH؛ عدم العثور على اسم لا يثبت أهلية إنشاء منتج جديد.
-      المعاينة محلية؛ عند اعتماد الدفعة تُرسل بيانات الصفوف إلى DSH، ولا يُنشأ أي منتج. يمكنك مراجعة سعر ومخزون مسودة مطابقة واحدة وحفظ تعديلها لدى DSH بشكل صريح؛ تبقى المسودات غير منشورة. يمكن اعتماد دفعة لتعديل المسودات المطابقة فقط؛ إنشاء المنتجات الجماعي وحل الهويات الملتبسة غير متاحين بعد.
+      المعاينة محلية. يمكنك اختيار تعديل مسودة مطابقة أو إنشاء مسودة متجر غير منشورة من صف غير مطابق؛ يعيد DSH فحص الاسم قبل الإنشاء. لا ينشر هذا المسار أي عرض أو يتيح الطلب.
     </Text>
     <Pressable accessibilityRole="button" accessibilityLabel="معاينة ملف المنتجات CSV"
       accessibilityState={{ busy, disabled: activity !== null }} disabled={activity !== null} onPress={() => void choose()} style={button}>

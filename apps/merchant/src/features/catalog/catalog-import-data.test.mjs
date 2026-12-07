@@ -231,7 +231,7 @@ test("manifest preserves bounded invalid-row diagnostics without granting edit t
     { row: 8, name: "سكر", priceYer: "100", stockUnits: "2", reason: "owner-review" },
   ];
   const digest = "a".repeat(64);
-  const manifest = buildImportManifest(rows, digest, new Set([2, 3, 4, 5, 6, 8]));
+  const manifest = buildImportManifest(rows, digest, new Set([2, 3, 4, 5, 6]));
   assert.deepEqual(manifest, {
     sourceSha256: digest,
     rows: [
@@ -379,4 +379,19 @@ test("raw name boundary uses UTF-8 bytes and retains valid source spelling", asy
   const malformed = buildImportManifest([{ row: 2, name: "\ud800", priceYer: "1", stockUnits: "0", reason: "invalid" }], "a".repeat(64), new Set());
   assert.equal(malformed.rows[0].name, "");
   assert.equal(validMerchantCatalogImportChange(malformed), true);
+});
+
+test("only an explicitly selected unmatched row can create a Store draft", async () => {
+  const { buildImportManifest } = await import("./catalog-import-data.ts");
+  const rows = previewCatalogCsv(header + "New item,50,0");
+  const reviewed = await reviewCatalogImportRows(rows, "merchant-a", "store-a",
+    new AbortController().signal, async () => ({ actorId: "merchant-a", storeId: "store-a", items: [] }));
+  assert.deepEqual(buildImportManifest(reviewed, "a".repeat(64), new Set()).rows[0],
+    { row: 2, name: "New item", priceYer: "50", stockUnits: "0" });
+  assert.deepEqual(buildImportManifest(reviewed, "a".repeat(64), new Set([2])).rows[0],
+    { row: 2, name: "New item", priceYer: "50", stockUnits: "0", createDraft: true });
+
+  const observedExisting = await reviewCatalogImportRows(rows, "merchant-a", "store-a",
+    new AbortController().signal, async () => ({ actorId: "merchant-a", storeId: "store-a", items: [catalogOffer("of-existing", "New item")] }));
+  assert.equal("createDraft" in buildImportManifest(observedExisting, "a".repeat(64), new Set([2])).rows[0], false);
 });

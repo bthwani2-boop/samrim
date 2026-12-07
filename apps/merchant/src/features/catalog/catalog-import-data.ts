@@ -223,7 +223,8 @@ export function buildImportManifest(
       }
       const draft = row.editableDraft;
       return { row: row.row, name: row.name, priceYer: row.priceYer, stockUnits: row.stockUnits,
-        ...(draft && selected.has(row.row) ? { offerId: draft.id, expectedVersion: draft.draftVersion } : {}) };
+        ...(draft && selected.has(row.row) ? { offerId: draft.id, expectedVersion: draft.draftVersion } :
+          !draft && !row.match && row.reason === "owner-review" && selected.has(row.row) ? { createDraft: true as const } : {}) };
     }),
   };
 }
