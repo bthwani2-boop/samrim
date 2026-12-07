@@ -246,6 +246,12 @@ func TestCaptainJoinedRealHTTPAndPostgres(t *testing.T) {
 		if resp.Header.Get("Cache-Control") != "no-store" {
 			t.Fatalf("%s missing no-store", path)
 		}
+		if expect == http.StatusNoContent {
+			if len(raw) != 0 {
+				t.Fatal("bodyless owner receipt contained a body")
+			}
+			return ownerReply{}
+		}
 		if expect >= 400 {
 			return ownerReply{}
 		}
@@ -433,20 +439,42 @@ func TestCaptainJoinedRealHTTPAndPostgres(t *testing.T) {
 		t.Fatal("Captain session did not recover the same recipient receipt")
 	}
 	send("POST", admit, customerBearer, "", 409)
-	refreshed := send("POST", resume, customerBearer, "", 200)
-	if len(refreshed.AccessToken) != 43 || refreshed.AccessToken == captain {
-		t.Fatal("Captain re-entry did not rotate credential")
+	// Re-entry is independent sign-in, not a refresh or role-wide revocation.
+	secondCaptain := send("POST", resume, customerBearer, "", 200).AccessToken
+	if len(secondCaptain) != 43 || secondCaptain == captain {
+		t.Fatal("Captain re-entry did not issue a distinct credential")
 	}
-	send("GET", identityURL+"/v1/sessions/current", captain, "", 401)
-	send("GET", inboxPath, captain, "", 401)
-	send("GET", dshURL+"/v1/captains/me/standing", refreshed.AccessToken, "", 200)
+	for _, token := range []string{captain, secondCaptain} {
+		if principal := send("GET", identityURL+"/v1/sessions/current", token, "", 200); principal.ActorID != customer || principal.Role != "captain" {
+			t.Fatal("independent Captain session has incorrect principal")
+		}
+		if standing := send("GET", dshURL+"/v1/captains/me/standing", token, "", 200); standing.ActorID != customer || standing.Version != 2 {
+			t.Fatal("independent Captain session lost approved standing")
+		}
+		if page := send("GET", inboxPath, token, "", 200); page.ActorID != customer || len(page.Items) != 1 ||
+			page.Items[0].ID != "captain-standing-2" || !page.Items[0].Read || page.UnreadCount != 0 {
+			t.Fatal("independent Captain session lost durable recipient receipt")
+		}
+	}
 
 	suspension := `{"status":"SUSPENDED","expectedVersion":2,"operationId":"cap-joined-suspend-01","reason":"synthetic suspension"}`
 	stopped := send("PATCH", operatorStanding, operatorBearer, suspension, 200)
 	if stopped.Status != "SUSPENDED" || stopped.Version != 3 {
 		t.Fatalf("DSH suspension failed: %+v", stopped)
 	}
-	send("GET", dshURL+"/v1/captains/me/standing", refreshed.AccessToken, "", 403)
+	// DSH suspension applies to both credentials, not to Identity's
+	// independent session lifecycle. Logout subsequently retires only one.
+	for _, token := range []string{captain, secondCaptain} {
+		send("GET", identityURL+"/v1/sessions/current", token, "", 200)
+		send("GET", dshURL+"/v1/captains/me/standing", token, "", 403)
+	}
+	send("DELETE", identityURL+"/v1/sessions/current", captain, "", 204)
+	send("GET", identityURL+"/v1/sessions/current", captain, "", 401)
+	send("GET", inboxPath, captain, "", 401)
+	send("DELETE", identityURL+"/v1/sessions/current", captain, "", 401)
+	send("GET", identityURL+"/v1/sessions/current", secondCaptain, "", 200)
+	send("GET", dshURL+"/v1/captains/me/standing", secondCaptain, "", 403)
+	send("GET", identityURL+"/v1/sessions/current", customerBearer, "", 200)
 	send("GET", eligibility, customerBearer, "", 403)
 	send("GET", application, customerBearer, "", 403)
 	send("POST", resume, customerBearer, "", 403)
@@ -506,9 +534,23 @@ func TestCaptainJoinedRealHTTPAndPostgres(t *testing.T) {
 	if err = independentIdentity.QueryRowContext(ctx, "SELECT count(*) FROM "+roles+" WHERE actor_id=$1 AND role='captain' AND status='ACTIVE'", customer).Scan(&roleCount); err != nil || roleCount != 1 {
 		t.Fatalf("Identity role count=%d err=%v", roleCount, err)
 	}
-	var sessionsCount int
-	if err = independentIdentity.QueryRowContext(ctx, "SELECT count(*) FROM "+sessions+" WHERE actor_id=$1 AND role='captain'", customer).Scan(&sessionsCount); err != nil || sessionsCount != 2 {
-		t.Fatalf("durable Identity Captain credentials count=%d err=%v", sessionsCount, err)
+	var sessionsCount, captainRevoked int
+	if err = independentIdentity.QueryRowContext(ctx, "SELECT count(*),count(revoked_at) FROM "+sessions+" WHERE actor_id=$1 AND role='captain'", customer).Scan(&sessionsCount, &captainRevoked); err != nil || sessionsCount != 2 || captainRevoked != 1 {
+		t.Fatalf("durable Identity Captain credentials count=%d revoked=%d err=%v", sessionsCount, captainRevoked, err)
+	}
+	for _, entry := range []struct {
+		token   string
+		revoked bool
+	}{{captain, true}, {secondCaptain, false}} {
+		raw, decodeErr := base64.RawURLEncoding.DecodeString(entry.token)
+		if decodeErr != nil {
+			t.Fatal("issued credential encoding invalid")
+		}
+		digest := sha256.Sum256(raw)
+		var revoked bool
+		if err = independentIdentity.QueryRowContext(ctx, "SELECT revoked_at IS NOT NULL FROM "+sessions+" WHERE actor_id=$1 AND role='captain' AND token_digest=$2", customer, digest[:]).Scan(&revoked); err != nil || revoked != entry.revoked {
+			t.Fatal("durable retirement did not match the presented credential")
+		}
 	}
 	var revokedPermissions, revokedSessions int
 	if err = independentIdentity.QueryRowContext(ctx, "SELECT count(*) FROM "+permissions+" WHERE actor_id=$1 AND permission='operations' AND state='REVOKED'", operator).Scan(&revokedPermissions); err != nil || revokedPermissions != 1 {
