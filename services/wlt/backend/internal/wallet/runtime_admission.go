@@ -30,20 +30,33 @@ func verifyDatabaseAdmission(ctx context.Context, tx *sql.Tx, statement string) 
 	return nil
 }
 
+// Opening a financial transaction also admits its connection. No caller can
+// dispatch a projection, serialization lock or command before this boundary.
+// The caller owns the admitted transaction and must recheck after blocking
+// operations and before publishing an effect, as required by its lifecycle.
+func beginAdmittedDatabaseTransaction(ctx context.Context, db *sql.DB, readOnly bool, statement string) (*sql.Tx, error) {
+	if db == nil || ctx.Err() != nil {
+		return nil, errDatabaseAdmission
+	}
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted, ReadOnly: readOnly})
+	if err != nil {
+		return nil, err
+	}
+	if err := verifyDatabaseAdmission(ctx, tx, statement); err != nil {
+		_ = tx.Rollback()
+		return nil, err
+	}
+	return tx, nil
+}
+
 // Startup and readiness have no enclosing business transaction. Use the
 // same transaction-local boundary as financial reads and commands.
 func VerifyRuntimeAdmission(ctx context.Context, db *sql.DB) error {
-	if db == nil || ctx.Err() != nil {
-		return errDatabaseAdmission
-	}
-	tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted, ReadOnly: true})
+	tx, err := beginAdmittedDatabaseTransaction(ctx, db, true, RuntimeAdmissionSQL)
 	if err != nil {
 		return errDatabaseAdmission
 	}
 	defer tx.Rollback()
-	if err := verifyDatabaseAdmission(ctx, tx, RuntimeAdmissionSQL); err != nil {
-		return err
-	}
 	if err := tx.Commit(); err != nil || ctx.Err() != nil {
 		return errDatabaseAdmission
 	}

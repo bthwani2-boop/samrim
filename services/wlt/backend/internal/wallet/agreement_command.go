@@ -140,13 +140,6 @@ func agreementCommandAuthority(peers ownerPeers, token, store string, operation 
 	return agreementAuthority{ownerPeers: peers, auth: auth, store: store, operation: operation}, nil
 }
 
-func confirmAgreementRuntime(ctx context.Context, tx *sql.Tx) error {
-	if err := verifyDatabaseAdmission(ctx, tx, RuntimeAdmissionSQL); err != nil {
-		return ErrAgreementUnconfirmed
-	}
-	return nil
-}
-
 func executeAgreementCommand[T any](ctx context.Context, db *sql.DB, authority agreementAuthority,
 	write func(context.Context, *sql.Tx, principal, financialStanding) (T, error)) (T, time.Time, error) {
 	var empty T
@@ -158,25 +151,25 @@ func executeAgreementCommand[T any](ctx context.Context, db *sql.DB, authority a
 	}
 	ctx, cancelExpiry := context.WithDeadline(ctx, actor.Expires)
 	defer cancelExpiry()
-	tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	tx, err := beginAdmittedDatabaseTransaction(ctx, db, false, RuntimeAdmissionSQL)
 	if err != nil {
 		return empty, time.Time{}, ErrAgreementUnconfirmed
 	}
 	defer tx.Rollback()
-	if _, err = tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(hashtextextended('wlt:commercial-proposal:'||$1,0))", authority.store); err != nil {
+	// The native lock key is shared with the SQL owner. Admit before taking
+	// the lock, and re-admit after any wait on it, not just before COMMIT.
+	if _, err = tx.ExecContext(ctx, "SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended($1,0))", "wlt:commercial-proposal:"+authority.store); err != nil {
 		return empty, time.Time{}, ErrAgreementUnconfirmed
 	}
-	// The Store lock can outlive the prior permission observation. Both this
-	// check and the pre-commit check run in fresh READ COMMITTED snapshots.
-	if err = confirmAgreementRuntime(ctx, tx); err != nil {
-		return empty, time.Time{}, err
+	if err = verifyDatabaseAdmission(ctx, tx, RuntimeAdmissionSQL); err != nil {
+		return empty, time.Time{}, ErrAgreementUnconfirmed
 	}
 	result, outcome := write(ctx, tx, actor, standing)
 	if outcome != nil && !errors.Is(outcome, ErrAgreementConflict) {
 		return empty, time.Time{}, outcome
 	}
 	return completeAgreementCommand(ctx, authority.current, actor, standing, result, outcome,
-		func(ctx context.Context) error { return confirmAgreementRuntime(ctx, tx) }, tx.Commit)
+		func(ctx context.Context) error { return verifyDatabaseAdmission(ctx, tx, RuntimeAdmissionSQL) }, tx.Commit)
 }
 
 // Proposal, consent and Finance review share one receipt boundary. Before

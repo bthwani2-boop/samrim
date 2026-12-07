@@ -447,6 +447,9 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 		other := session("finance-command-other", "operator", 22)
 		proposer := session("finance-proposer", "operator", 23)
 		revoked := session("finance-command-revoked", "operator", 24)
+		t.Run("agreement catalog admission before serialization lock", func(t *testing.T) {
+			verifyAgreementCatalogResolution(t, ctx, owner, dshDB, runtimeDSN, origin, dshOrigin, merchant, proposer, finance)
+		})
 		verifyFinanceCommandAuthority(t, ctx, owner, reader, executor, identity, dshDB, origin, dshOrigin, merchant, finance, other, proposer, revoked)
 		t.Run("proposal authority", func(t *testing.T) {
 			verifyProposalCommandAuthority(t, ctx, owner, reader, executor, identity, dshDB, origin, dshOrigin, merchant, proposer, other, revoked)

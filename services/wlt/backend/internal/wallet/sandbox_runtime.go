@@ -93,17 +93,17 @@ func runSandboxTransaction(ctx context.Context, db *sql.DB, identity identityRea
 	if err := sandboxAuthorityOutcome(ctx, http.StatusOK, actor); err != nil {
 		return "", principal{}, err
 	}
-	tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted, ReadOnly: kind == sandboxStatus})
+	tx, err := beginAdmittedDatabaseTransaction(ctx, db, kind == sandboxStatus, sandboxAdmissionSQL)
 	if err != nil {
-		return "", principal{}, sandboxAuthorityOutcome(ctx, http.StatusServiceUnavailable, actor)
-	}
-	defer tx.Rollback()
-	if err := verifyDatabaseAdmission(ctx, tx, sandboxAdmissionSQL); err != nil {
 		if authorityErr := sandboxAuthorityOutcome(ctx, http.StatusOK, actor); authorityErr != nil {
 			return "", principal{}, authorityErr
 		}
-		return "", principal{}, err
+		if errors.Is(err, errDatabaseAdmission) {
+			return "", principal{}, err
+		}
+		return "", principal{}, sandboxAuthorityOutcome(ctx, http.StatusServiceUnavailable, actor)
 	}
+	defer tx.Rollback()
 	state, err := command.apply(ctx, tx, actor.ActorID)
 	if err != nil {
 		if authorityErr := sandboxAuthorityOutcome(ctx, http.StatusOK, actor); authorityErr != nil {

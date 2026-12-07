@@ -56,8 +56,10 @@ accepted retained environment or automatic reconciliation workflow.
 
 The serving startup gate in [main.go](cmd/wlt/main.go) and the sandbox
 transaction use the single [database admission owner](internal/wallet/runtime_admission.go).
-Startup and readiness use a read-only transaction; financial operations
-use their own actual transaction. Each admission binds the native
+All serving and sandbox transactions open through the same connection
+admission boundary. Startup and readiness are read-only; each financial
+operation is bound and admitted before any projection, serialization lock
+or command is dispatched. Each admission binds the native
 `pg_catalog,pg_temp` search path locally before evaluating catalog SQL,
 refuses an existing temporary namespace and leaves the pooled session
 unchanged. The catalog compares the exact application schema, relation,
@@ -67,7 +69,9 @@ ownership and owner default grants. Fresh WLT provisioning closes the
 default `public` schema to PUBLIC in [00_ledger.sql](../database/schema/00_ledger.sql).
 The optional sandbox has its own principal and command inventory.
 Read and write transactions check the catalog before dispatch and again
-before settlement; separate Identity and DSH authority checks remain
+before settlement. Agreement writes also re-admit after the native Store
+serialization lock wait using a fresh READ COMMITTED observation. Separate
+Identity and DSH authority checks remain
 required. This does not establish atomic cross-owner revocation.
 
 Native PostgreSQL 18 definition fingerprints bind required table structures,
