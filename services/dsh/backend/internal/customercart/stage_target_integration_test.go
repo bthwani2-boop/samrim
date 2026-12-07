@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/orders"
@@ -239,8 +240,118 @@ func verifyStageTargetPersistence(t *testing.T, ctx context.Context, db *sql.DB,
 		advance(newest, 1, orders.Accept)
 		assertPin(newest, 2, tc.mode, orders.MerchantAccepted, 2)
 	}
+
+	// Force the loser to observe an uncommitted approval before the first
+	// transaction completes. A same-scope retry waits on the scope lock;
+	// a cross-scope operation collision waits on the unique operation receipt.
+	for _, crossScope := range []bool{false, true} {
+		change := orders.StageTargetChange{
+			Mode: orders.BthwaniCaptain, Stage: orders.Created,
+			OperationID:     fmt.Sprintf("target-inflight-%t", crossScope),
+			ExpectedVersion: 2, TargetMinutes: 35, WarningMinutes: 8,
+			Reason: "Concurrent synthetic approval",
+		}
+		if crossScope {
+			change.ExpectedVersion = 3
+		}
+		contender := change
+		if crossScope {
+			contender.Mode = orders.PartnerCaptain
+			contender.ExpectedVersion = 2
+		}
+		t.Run(fmt.Sprintf("InFlightOperationCrossScope=%t", crossScope), func(t *testing.T) {
+			tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback()
+			var writerPID int
+			if err = tx.QueryRowContext(ctx, "SELECT pg_backend_pid()").Scan(&writerPID); err != nil {
+				t.Fatal(err)
+			}
+			first, err := orders.RecordStageTarget(ctx, tx, schema, operator, change)
+			if err != nil || first.Replay || first.Target.Version != change.ExpectedVersion+1 {
+				t.Fatalf("first approval %+v %v", first, err)
+			}
+			type outcome struct {
+				receipt orders.StageTargetReceipt
+				err     error
+			}
+			ready := make(chan int, 1)
+			done := make(chan outcome, 1)
+			go func() {
+				other, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+				if err != nil {
+					done <- outcome{err: err}
+					return
+				}
+				defer other.Rollback()
+				var pid int
+				if err = other.QueryRowContext(ctx, "SELECT pg_backend_pid()").Scan(&pid); err != nil {
+					done <- outcome{err: err}
+					return
+				}
+				ready <- pid
+				receipt, err := orders.RecordStageTarget(ctx, other, schema, operator, contender)
+				if err == nil {
+					err = other.Commit()
+				}
+				done <- outcome{receipt, err}
+			}()
+			var contenderPID int
+			select {
+			case contenderPID = <-ready:
+			case got := <-done:
+				t.Fatalf("contender failed before lock: %+v", got)
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			ticker := time.NewTicker(10 * time.Millisecond)
+			defer ticker.Stop()
+			for {
+				var blocked bool
+				if err = db.QueryRowContext(ctx, "SELECT $1::integer = ANY(pg_blocking_pids($2::integer))", writerPID, contenderPID).Scan(&blocked); err != nil {
+					t.Fatal(err)
+				}
+				if blocked {
+					break
+				}
+				select {
+				case got := <-done:
+					t.Fatalf("contender completed before first approval committed: %+v", got)
+				case <-ctx.Done():
+					t.Fatal(ctx.Err())
+				case <-ticker.C:
+				}
+			}
+			if err = tx.Commit(); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case got := <-done:
+				if crossScope {
+					if !errors.Is(got.err, orders.ErrOperationConflict) {
+						t.Fatalf("cross-scope operation collision: %+v", got)
+					}
+				} else if got.err != nil || !got.receipt.Replay || got.receipt.Target != first.Target {
+					t.Fatalf("in-flight retry receipt: %+v", got)
+				}
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			assertStageTargetProjection(t, stageTargetReadProof(t, db, schema, operator, change.Mode, change.Stage, 0, 0, 200), first.Target)
+			var rows, otherVersion int64
+			if err = db.QueryRowContext(ctx, "SELECT count(*) FROM "+table+" WHERE operation_id=$1", change.OperationID).Scan(&rows); err != nil || rows != 1 {
+				t.Fatalf("operation receipt count %d %v", rows, err)
+			}
+			if err = db.QueryRowContext(ctx, "SELECT max(version) FROM "+table+" WHERE fulfillment_mode=$1 AND stage=$2", orders.PartnerCaptain, orders.Created).Scan(&otherVersion); err != nil || otherVersion != 2 {
+				t.Fatalf("unrelated scope changed: %d %v", otherVersion, err)
+			}
+		})
+	}
+
 	var count int
-	if err := db.QueryRowContext(ctx, "SELECT count(*) FROM "+table).Scan(&count); err != nil || count != 24 {
+	if err := db.QueryRowContext(ctx, "SELECT count(*) FROM "+table).Scan(&count); err != nil || count != 26 {
 		t.Fatalf("approval count %d %v", count, err)
 	}
 	for _, q := range []string{"UPDATE " + table + " SET target_minutes=1", "DELETE FROM " + table} {
