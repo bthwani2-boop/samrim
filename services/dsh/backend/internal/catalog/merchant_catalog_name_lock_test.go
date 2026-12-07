@@ -88,10 +88,10 @@ func TestMerchantCatalogRenameSerializesWithImportCreate(t *testing.T) {
 	}
 
 	decision := classifyCatalogImportRow("merchant-a", "import-a", "rename-import-race-0001", MerchantCatalogImportRow{
-		Row:        2,
-		Name:       targetName,
-		PriceYER:   "75",
-		StockUnits: "1",
+		Row:         2,
+		Name:        targetName,
+		PriceYER:    "75",
+		StockUnits:  "1",
 		CreateDraft: true,
 	}, false)
 
