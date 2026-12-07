@@ -102,27 +102,41 @@ test("a retired journal cannot mutate its successor", async () => {
 });
 
 
-test("native Customer cancellation never retires a held durable journal slot", async () => {
+test("native Customer queued cancellation returns before a held journal settles", async () => {
   const key = "customer:journal:fixture";
   const entered = Promise.withResolvers(), release = Promise.withResolvers();
-  const held = withNativeRecoveryLock("android", key, live(), async () => {
+  let raw = null, reads = 0;
+  const port = {
+    read: async () => { reads++; return raw; },
+    write: async (_key, value) => { raw = value; },
+    remove: async () => { raw = null; },
+    lock: (key, signal, action) => withNativeRecoveryLock("android", key, signal, action),
+  };
+  const held = withRecoveryJournal(port, key, live(), () => {}, async journal => {
+    await journal.replace("pending");
     entered.resolve();
     await release.promise;
   });
   await entered.promise;
   const controller = new AbortController();
-  const cancelled = withNativeRecoveryLock("android", key, controller.signal, async () => assert.fail("cancelled journal executed"));
-  const rejected = assert.rejects(cancelled, { name: "AbortError" });
+  const observedReads = reads;
+  const cancelled = withRecoveryJournal(port, key, controller.signal, () => controller.signal.throwIfAborted(),
+    async () => assert.fail("cancelled journal executed"));
+  const rejected = cancelled.then(() => "accepted", error => error);
   controller.abort();
   let ran = false;
-  const successor = withNativeRecoveryLock("android", key, live(), async () => { ran = true; return 5; });
+  const successor = withRecoveryJournal(port, key, live(), () => {}, async journal => { ran = true; return journal.original; });
   try {
+    assert.equal(await Promise.race([rejected, new Promise(resolve => setImmediate(() => resolve("pending")))]), controller.signal.reason);
+    assert.equal(reads, observedReads);
+    assert.equal(raw, "pending");
     assert.equal(await withNativeRecoveryLock("android", key + ":other", live(), async () => 4), 4);
     assert.equal(ran, false);
-  } finally { release.resolve(); }
-  await held;
-  await rejected;
-  assert.equal(await successor, 5);
+  } finally {
+    release.resolve();
+    await Promise.all([held, rejected, successor]);
+  }
+  assert.equal(await successor, "pending");
   for (const platform of ["unknown", "web"]) {
     await assert.rejects(withNativeRecoveryLock(platform, key, live(), async () => assert.fail("unexpected action")), /MUTATION_RECOVERY_LOCK_UNAVAILABLE/);
   }

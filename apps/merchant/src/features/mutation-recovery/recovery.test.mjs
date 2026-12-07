@@ -277,6 +277,46 @@ test("a cancelled caller-bound journal retains its lock through final readback a
   assert.equal(nextEntered, true);
 });
 
+test("a queued Merchant observation cancels without entering or releasing a durable writer", async () => {
+  const key = "merchant-queued-observation";
+  const abort = new AbortController(), entered = Promise.withResolvers(), release = Promise.withResolvers();
+  const original = { runId: "original", fingerprint: "a".repeat(64) };
+  let raw = null, reads = 0, writes = 0, successorRan = false;
+  const port = {
+    read: async () => { reads++; return raw; },
+    write: async (_key, next) => { writes++; raw = next; },
+    lock: (key, action, signal) => withNativeRecoveryLock("android", key, signal, action),
+  };
+  const held = withMerchantCommandJournal(port, key, parseAttempt, async journal => {
+    await journal.replace(original);
+    entered.resolve();
+    await release.promise;
+  });
+  await entered.promise;
+  const observedReads = reads;
+  const claim = withMerchantCommandJournal(port, key, parseAttempt, async () => {
+    assert.fail("cancelled Merchant observation acquired the slot");
+  }, { signal: abort.signal });
+  const outcome = claim.then(() => "accepted", error => error);
+  abort.abort();
+  const successor = withMerchantCommandJournal(port, key, parseAttempt, async journal => {
+    successorRan = true;
+    return journal.attempt;
+  });
+  try {
+    assert.equal(await Promise.race([outcome, new Promise(resolve => setImmediate(() => resolve("pending")))]), abort.signal.reason);
+    assert.equal(reads, observedReads);
+    assert.equal(writes, 1);
+    assert.equal(successorRan, false);
+    assert.equal(raw, JSON.stringify(original));
+  } finally {
+    release.resolve();
+    await Promise.all([held, outcome, successor]);
+  }
+  assert.deepEqual(await successor, original);
+  assert.equal(writes, 1);
+});
+
 test("caller-bound journal passes cancellation to acquisition and checks after lock release", async () => {
   for (const phase of ["queued", "released"]) {
     const abort = new AbortController();

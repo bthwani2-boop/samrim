@@ -3,22 +3,77 @@ import { createHash } from "node:crypto";
 import { test } from "node:test";
 import { browserRecoveryStorage, withBrowserRecoveryLock, withLockedRecoveryGeneration, withNativeRecoveryLock } from "./index.ts";
 
-test("one native namespace queues cancelled work without releasing an active durable effect", async () => {
+test("a cancelled native waiter withdraws immediately without releasing the held writer or changing FIFO", async () => {
+  for (const platform of ["android", "ios"]) {
+    const key = "shared:" + platform;
+    const entered = Promise.withResolvers(), release = Promise.withResolvers();
+    const aborted = new AbortController(), order = [];
+    const first = withNativeRecoveryLock(platform, key, undefined, async () => {
+      order.push("first");
+      entered.resolve();
+      await release.promise;
+      order.push("settled");
+    });
+    await entered.promise;
+    const reason = Error("retired caller");
+    const second = withNativeRecoveryLock(platform, key, aborted.signal, async () => assert.fail("cancelled work ran"));
+    const rejection = second.then(() => "accepted", error => error);
+    const third = withNativeRecoveryLock(platform, key, undefined, async () => { order.push("third"); });
+    const fourth = withNativeRecoveryLock(platform, key, undefined, async () => { order.push("fourth"); });
+    aborted.abort(reason);
+    try {
+      const observed = await Promise.race([rejection, new Promise(resolve => setImmediate(() => resolve("pending")))]);
+      assert.equal(observed, reason);
+      await withNativeRecoveryLock(platform, key + ":other", undefined, async () => { order.push("other"); });
+      assert.deepEqual(order, ["first", "other"]);
+    } finally {
+      release.resolve();
+      await Promise.all([first, rejection, third, fourth]);
+    }
+    assert.deepEqual(order, ["first", "other", "settled", "third", "fourth"]);
+  }
+});
+
+test("native cancellation cannot withdraw a granted durable writer before it settles", async () => {
+  const key = "active-cancellation";
+  const controller = new AbortController();
   const entered = Promise.withResolvers(), release = Promise.withResolvers();
-  const aborted = new AbortController(), order = [];
-  const first = withNativeRecoveryLock("android", "shared", undefined, async () => {
-    order.push("first"); entered.resolve(); await release.promise; order.push("settled");
+  let successorRan = false;
+  const first = withNativeRecoveryLock("android", key, controller.signal, async () => {
+    entered.resolve();
+    await release.promise;
+    return "persisted";
   });
   await entered.promise;
-  const second = withNativeRecoveryLock("android", "shared", aborted.signal, async () => assert.fail("cancelled work ran"));
-  const rejection = assert.rejects(second, { name: "AbortError" });
-  aborted.abort();
-  const third = withNativeRecoveryLock("android", "shared", undefined, async () => { order.push("third"); });
-  await withNativeRecoveryLock("android", "other", undefined, async () => { order.push("other"); });
-  assert.deepEqual(order, ["first", "other"]);
-  release.resolve();
-  await Promise.all([first, rejection, third]);
-  assert.deepEqual(order, ["first", "other", "settled", "third"]);
+  const successor = withNativeRecoveryLock("android", key, undefined, async () => { successorRan = true; });
+  controller.abort();
+  try {
+    assert.equal(await Promise.race([first, new Promise(resolve => setImmediate(() => resolve("held")))]), "held");
+    assert.equal(successorRan, false);
+  } finally {
+    release.resolve();
+    await successor;
+  }
+  assert.equal(await first, "persisted");
+  assert.equal(successorRan, true);
+});
+
+test("native lock retires cancelled requests before dispatch and recovers after writer rejection", async () => {
+  const key = "native-refusal";
+  const reason = Error("cancel before acquisition");
+  const preaborted = AbortSignal.abort(reason);
+  await assert.rejects(withNativeRecoveryLock("android", key, preaborted, async () => assert.fail("preaborted request ran")),
+    error => error === reason);
+  const first = new AbortController();
+  const cancelled = withNativeRecoveryLock("android", key, first.signal, async () => assert.fail("cancelled before dispatch ran"));
+  first.abort(reason);
+  await assert.rejects(cancelled, error => error === reason);
+  const failure = Error("durable write rejected");
+  const refused = withNativeRecoveryLock("android", key, undefined, async () => { throw failure; });
+  const successor = withNativeRecoveryLock("android", key, undefined, async () => "recovered");
+  await assert.rejects(refused, error => error === failure);
+  assert.equal(await successor, "recovered");
+  assert.equal(await withNativeRecoveryLock("android", key, undefined, async () => "reused"), "reused");
 });
 
 test("browser exclusion rejects missing native Web Locks and never dispatches", async t => {

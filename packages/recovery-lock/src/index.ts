@@ -1,18 +1,58 @@
 /** Recovery exclusion is local to the actual storage namespace and runtime.
- * Cancellation never releases a slot before an admitted durable effect settles. */
-const nativeTails = new Map<string, Promise<void>>();
+ * A pending request can withdraw without affecting the granted writer.
+ * The granted slot survives cancellation until the durable action settles. */
+type NativeQueue = { running: boolean; waiting: Set<() => void> };
+const nativeQueues = new Map<string, NativeQueue>();
+
+function advanceNativeQueue(key: string, queue: NativeQueue): void {
+  if (queue.running) return;
+  const next = queue.waiting.values().next();
+  if (next.done) {
+    if (nativeQueues.get(key) === queue) nativeQueues.delete(key);
+    return;
+  }
+  queue.waiting.delete(next.value);
+  queue.running = true;
+  next.value();
+}
 
 export async function withNativeRecoveryLock<T>(platform: string, key: string, signal: AbortSignal | undefined, action: () => Promise<T>): Promise<T> {
   signal?.throwIfAborted();
   if (platform !== "android" && platform !== "ios") throw new Error("MUTATION_RECOVERY_LOCK_UNAVAILABLE");
-  const result = (nativeTails.get(key) ?? Promise.resolve()).then(() => {
-    signal?.throwIfAborted();
-    return action();
+  const queue: NativeQueue = nativeQueues.get(key) ?? { running: false, waiting: new Set() };
+  nativeQueues.set(key, queue);
+
+  return new Promise<T>((resolve, reject) => {
+    const release = () => {
+      queue.running = false;
+      advanceNativeQueue(key, queue);
+    };
+    const cancel = () => {
+      // Only a still-pending request may be removed. A granted action
+      // keeps exclusive ownership until its actual completion or refusal.
+      if (!queue.waiting.delete(start)) return;
+      signal?.removeEventListener("abort", cancel);
+      reject(signal?.reason);
+      advanceNativeQueue(key, queue);
+    };
+    const start = () => {
+      void Promise.resolve().then(() => {
+        signal?.removeEventListener("abort", cancel);
+        signal?.throwIfAborted();
+        return action();
+      }).then(value => {
+        resolve(value);
+        release();
+      }, error => {
+        reject(error);
+        release();
+      });
+    };
+    queue.waiting.add(start);
+    signal?.addEventListener("abort", cancel, { once: true });
+    if (signal?.aborted) cancel();
+    else advanceNativeQueue(key, queue);
   });
-  const tail = result.then(() => undefined, () => undefined);
-  nativeTails.set(key, tail);
-  void tail.then(() => { if (nativeTails.get(key) === tail) nativeTails.delete(key); });
-  return result;
 }
 
 /** The browser owns cross-document exclusion; never substitute a local queue. */
