@@ -1393,6 +1393,73 @@ func verifyFinancialProjectionDefinitions(t *testing.T, ctx context.Context, own
 
 }
 
+// Exercise the actual installed financial relations independently of the
+// admission inventory, including owner-private objects attached to them.
+func verifyFinancialRelationExecution(t *testing.T, ctx context.Context, owner, reader *sql.DB) {
+	t.Helper()
+	type relation struct{ name, kind string }
+	rows, err := owner.QueryContext(ctx, `SELECT c.relname,c.relkind::text FROM pg_catalog.pg_class c
+		JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+		WHERE n.nspname='wlt' AND c.relkind IN ('r','v') ORDER BY c.relname`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var relations []relation
+	for rows.Next() {
+		var r relation
+		if err := rows.Scan(&r.name, &r.kind); err != nil {
+			rows.Close()
+			t.Fatal(err)
+		}
+		relations = append(relations, r)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		t.Fatal(err)
+	}
+	rows.Close()
+	if len(relations) == 0 {
+		t.Fatal("empty financial relation inventory")
+	}
+	executeFixture(t, ctx, owner, "CREATE FUNCTION wlt.fixture_skip_write() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NULL; END; $$")
+	defer executeFixture(t, ctx, owner, "DROP FUNCTION wlt.fixture_skip_write()")
+	executeFixture(t, ctx, owner, "CREATE TABLE wlt.fixture_detached ()")
+	defer executeFixture(t, ctx, owner, "DROP TABLE wlt.fixture_detached")
+	executeFixture(t, ctx, owner, "CREATE TRIGGER fixture_skip_write BEFORE INSERT ON wlt.fixture_detached FOR EACH ROW EXECUTE FUNCTION wlt.fixture_skip_write()")
+	if err := wallet.VerifyRuntimeAdmission(ctx, reader); err != nil {
+		t.Fatal("detached private owner objects refused", err)
+	}
+	check := func(name, change, restore string) {
+		t.Helper()
+		t.Run(name, func(t *testing.T) {
+			executeFixture(t, ctx, owner, change)
+			defer executeFixture(t, ctx, owner, restore)
+			if err := wallet.VerifyRuntimeAdmission(ctx, reader); err == nil {
+				t.Fatal("reader admitted nonbaseline financial execution path")
+			}
+		})
+		if err := wallet.VerifyRuntimeAdmission(ctx, reader); err != nil {
+			t.Fatal("restored financial relation refused", name, err)
+		}
+	}
+	for _, r := range relations {
+		q := "wlt." + pq.QuoteIdentifier(r.name)
+		event := " BEFORE INSERT ON "
+		if r.kind == "v" {
+			event = " INSTEAD OF INSERT ON "
+		}
+		check(r.name+" extra trigger", "CREATE TRIGGER fixture_skip_write"+event+q+" FOR EACH ROW EXECUTE FUNCTION wlt.fixture_skip_write()", "DROP TRIGGER fixture_skip_write ON "+q)
+		check(r.name+" extra rewrite rule", "CREATE RULE fixture_skip_write AS ON INSERT TO "+q+" DO INSTEAD NOTHING", "DROP RULE fixture_skip_write ON "+q)
+		if r.kind == "r" {
+			check(r.name+" enabled row security", "ALTER TABLE "+q+" ENABLE ROW LEVEL SECURITY", "ALTER TABLE "+q+" DISABLE ROW LEVEL SECURITY")
+			check(r.name+" forced row security", "ALTER TABLE "+q+" FORCE ROW LEVEL SECURITY", "ALTER TABLE "+q+" NO FORCE ROW LEVEL SECURITY")
+			check(r.name+" extra policy", "CREATE POLICY fixture_policy ON "+q+" USING (false)", "DROP POLICY fixture_policy ON "+q)
+			check(r.name+" inherited private parent", "ALTER TABLE "+q+" INHERIT wlt.fixture_detached", "ALTER TABLE "+q+" NO INHERIT wlt.fixture_detached")
+		}
+	}
+	check("private foreign key attached to financial journal", "CREATE TABLE wlt.fixture_foreign (funding_id text REFERENCES wlt.wallet_funding_journal(funding_id))", "DROP TABLE wlt.fixture_foreign")
+}
+
 func verifyCoreJournalAdmission(t *testing.T, ctx context.Context, owner, reader *sql.DB) {
 	t.Helper()
 	var absent bool
@@ -1403,6 +1470,9 @@ func verifyCoreJournalAdmission(t *testing.T, ctx context.Context, owner, reader
 		t.Fatal("complete core baseline refused without sandbox commands", err)
 	}
 	for _, trigger := range []struct{ relation, name string }{
+		{"captain_financial_relationship_events", "captain_financial_relationship_immutable"},
+		{"captain_financial_relationship_events", "captain_financial_relationship_transition"},
+		{"funding_intents", "captain_provider_intent_activation"},
 		{"funding_intents", "funding_intents_immutable"},
 		{"wallet_funding_journal", "wallet_funding_matches_intent"},
 		{"wallet_funding_journal", "wallet_funding_immutable"},
@@ -1629,6 +1699,7 @@ func verifyCoreJournalAdmission(t *testing.T, ctx context.Context, owner, reader
 	}
 	verifyFinancialRoutineDefinitions(t, ctx, owner, reader, false)
 	verifyFinancialProjectionDefinitions(t, ctx, owner, reader)
+	verifyFinancialRelationExecution(t, ctx, owner, reader)
 	t.Run("financial unique key requires the actual columns", func(t *testing.T) {
 		const table = "wlt.wallet_funding_journal"
 		const key = "wallet_funding_journal_provider_id_provider_reference_key"

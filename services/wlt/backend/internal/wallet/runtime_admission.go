@@ -261,7 +261,7 @@ SELECT
   )
   -- A projection identity and SELECT grant do not establish its financial
   -- semantics. Bind all public and internal views to their native definitions
-  -- and security options; reject nonbaseline rewrite rules on those views.
+  -- and security options.
   AND NOT EXISTS (
     SELECT 1 FROM owner_objects o
     JOIN pg_catalog.pg_class c ON c.oid=o.oid
@@ -271,7 +271,6 @@ SELECT
         pg_catalog.jsonb_build_array(pg_catalog.pg_get_viewdef(c.oid,false),
           COALESCE((SELECT array_agg(x ORDER BY x COLLATE "C") FROM unnest(c.reloptions) x),ARRAY[]::text[]))::text,'UTF8')),'hex')
         IS DISTINCT FROM r.fingerprint
-      OR EXISTS (SELECT 1 FROM pg_catalog.pg_rewrite w WHERE w.ev_class=o.oid AND w.rulename<>'_RETURN')
     )
   )
   AND NOT EXISTS (
@@ -281,6 +280,21 @@ SELECT
       OR NOT has_function_privilege(a.runtime_id,p.oid,'EXECUTE')
     ))
   )
+  -- The admitted relations must not acquire independent write, visibility or
+  -- inheritance paths. Owner-private objects are permitted only when detached
+  -- from the canonical relations.
+  AND NOT EXISTS (
+    SELECT 1 FROM required_relations r JOIN owner_objects o ON o.relname=r.name AND o.kind=r.kind
+    JOIN pg_catalog.pg_class c ON c.oid=o.oid
+    WHERE c.relrowsecurity OR c.relforcerowsecurity
+       OR EXISTS (SELECT 1 FROM pg_catalog.pg_policy p WHERE p.polrelid=o.oid)
+       OR EXISTS (SELECT 1 FROM pg_catalog.pg_inherits i WHERE i.inhrelid=o.oid OR i.inhparent=o.oid)
+       OR EXISTS (SELECT 1 FROM pg_catalog.pg_rewrite w WHERE w.ev_class=o.oid
+          AND NOT (o.kind='v' AND w.rulename='_RETURN'))
+  )
+  -- Require the complete native user-trigger inventory in both directions.
+  -- Internally generated referential triggers are admitted only through the
+  -- existing baseline foreign-key contract below.
   AND NOT EXISTS (
     SELECT 1 FROM required_triggers r
     WHERE NOT EXISTS (
@@ -294,6 +308,20 @@ SELECT
           ELSE t.tgqual IS NOT NULL AND strpos(pg_get_triggerdef(t.oid,false),r.when_clause)>0 END
     )
   )
+  AND NOT EXISTS (
+    SELECT 1 FROM required_relations r JOIN owner_objects o ON o.relname=r.name AND o.kind=r.kind
+    JOIN pg_catalog.pg_trigger t ON t.tgrelid=o.oid
+    WHERE CASE WHEN t.tgisinternal THEN NOT EXISTS (
+      SELECT 1 FROM pg_catalog.pg_constraint c
+      JOIN owner_objects origin ON origin.oid=c.conrelid
+      JOIN required_keys k ON k.relation=origin.relname AND k.name=c.conname AND k.kind='f'
+      WHERE c.oid=t.tgconstraint AND c.contype='f' AND origin.kind='r'
+        AND t.tgrelid IN (c.conrelid,c.confrelid)
+    ) ELSE NOT EXISTS (
+      SELECT 1 FROM required_triggers baseline WHERE baseline.relation=o.relname AND baseline.name=t.tgname
+    ) END
+  )
+
   -- Native definitions, not just the expected names and enabled status.
   AND pg_catalog.current_setting('server_version_num')::integer / 10000 = 18
   AND (
