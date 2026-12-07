@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Static Arabic direction ownership; native and Web runtime acceptance remain separate.
-import { lstatSync, readdirSync, realpathSync } from "node:fs";
+import { lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { createRequire } from "node:module";
 import { dirname, extname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse } from "@babel/parser";
@@ -294,24 +295,76 @@ export function sourceViolations(source, filename) {
   return [...new Set(issues)];
 }
 
-// This is source-only admission of the native SPA document, not a renderer.
+// Admit the complete authored SPA shell, not selected attributes in an arbitrary
+// document. Expo injects the application scripts at export/serve time; the
+// installed native template owns the only admitted shell stylesheet.
 function spaDocumentViolations(source, file) {
   const errors = [];
-  const document = parseHtml(source, { sourceCodeLocationInfo: true, onParseError: error => errors.push(error.code) });
-  const html = document.childNodes.find(node => node.tagName === "html");
-  const body = html?.childNodes.find(node => node.tagName === "body");
-  const head = html?.childNodes.find(node => node.tagName === "head");
+  const document = parseHtml(source, {
+    sourceCodeLocationInfo: true,
+    scriptingEnabled: false,
+    onParseError: error => errors.push(error.code),
+  });
+  const children = node => (node?.childNodes ?? []).filter(child =>
+    child.nodeName !== "#comment" && !(child.nodeName === "#text" && /^\s*$/.test(child.value)));
+  const attributes = (node, allowed) => (node?.attrs ?? []).every(attr =>
+    !attr.namespace && allowed.includes(attr.name));
   const attr = (node, name) => node?.attrs?.find(item => item.name === name)?.value;
-  const root = body?.childNodes.filter(node => node.tagName === "div" && attr(node, "id") === "root");
-  if (errors.length || !html?.sourceCodeLocation?.startTag || !body?.sourceCodeLocation?.startTag ||
-      attr(html, "lang") !== "ar" || attr(html, "dir") !== "rtl" ||
-      attr(body, "lang") !== undefined || attr(body, "dir") !== undefined ||
-      attr(html, "style") !== undefined || attr(body, "style") !== undefined ||
-      root?.length !== 1 || root[0].childNodes.length !== 0) {
-    return [file + ": native SPA must provide one explicit Arabic RTL document and empty Expo root"];
+  const explicit = node => Boolean(node?.sourceCodeLocation?.startTag);
+  const textOnly = node => (node?.childNodes ?? []).every(child => child.nodeName === "#text");
+  const text = node => (node?.childNodes ?? []).map(child => child.value).join("").trim();
+
+  const top = children(document);
+  const [doctype, html] = top;
+  const [head, body, ...extra] = children(html);
+  const bodyElements = children(body);
+  const roots = bodyElements.filter(node => node.tagName === "div");
+  const noscripts = bodyElements.filter(node => node.tagName === "noscript");
+  const root = roots[0];
+  const malformed = errors.length || top.length !== 2 || doctype?.nodeName !== "#documentType" ||
+    doctype.name !== "html" || html?.tagName !== "html" || !explicit(html) ||
+    !attributes(html, ["lang", "dir"]) || attr(html, "lang") !== "ar" || attr(html, "dir") !== "rtl" ||
+    extra.length || head?.tagName !== "head" || body?.tagName !== "body" ||
+    !explicit(head) || !explicit(body) || !attributes(head, []) || !attributes(body, []) ||
+    roots.length !== 1 || !explicit(root) || !attributes(root, ["id"]) || attr(root, "id") !== "root" ||
+    root.childNodes.length !== 0 || noscripts.length > 1 ||
+    bodyElements.length !== roots.length + noscripts.length ||
+    noscripts.some(node => !explicit(node) || !attributes(node, []) || !textOnly(node));
+  if (malformed) return [file + ": native SPA must provide one explicit Arabic RTL document and empty Expo root"];
+
+  const metadata = children(head);
+  const styles = metadata.filter(node => node.tagName === "style");
+  const titles = metadata.filter(node => node.tagName === "title");
+  const passiveMeta = node => attributes(node, ["charset", "name", "content", "http-equiv", "property"]) &&
+    (attr(node, "http-equiv") === undefined || attr(node, "http-equiv").toLowerCase() === "x-ua-compatible");
+  const passiveLink = node => attributes(node, ["rel", "href", "type", "sizes", "media", "crossorigin"]) &&
+    ["icon", "manifest", "apple-touch-icon"].includes(attr(node, "rel")?.toLowerCase());
+  if (styles.length > 1 || titles.length > 1 || metadata.some(node =>
+    !explicit(node) || !(
+      (node.tagName === "meta" && passiveMeta(node)) ||
+      (node.tagName === "link" && passiveLink(node)) ||
+      (node.tagName === "title" && attributes(node, []) && textOnly(node)) ||
+      (node.tagName === "style" && attributes(node, ["id"]) && attr(node, "id") === "expo-reset" && textOnly(node))
+    ))) return [file + ": native SPA must not introduce an additional document or executable presentation authority"];
+
+  if (styles.length) {
+    try {
+      const appRequire = createRequire(join(checkoutRoot, file.split("/").slice(0, 2).join("/"), "package.json"));
+      const expoRequire = createRequire(appRequire.resolve("expo/package.json"));
+      const cli = dirname(expoRequire.resolve("@expo/cli/package.json"));
+      const native = parseHtml(readFileSync(join(cli, "static", "template", "index.html"), "utf8"));
+      const nativeHtml = native.childNodes.find(node => node.tagName === "html");
+      const nativeHead = nativeHtml?.childNodes.find(node => node.tagName === "head");
+      const nativeStyle = nativeHead?.childNodes.find(node => node.tagName === "style" && attr(node, "id") === "expo-reset");
+      if (!nativeStyle || text(styles[0]) !== text(nativeStyle)) {
+        return [file + ": native SPA stylesheet must retain the installed Expo reset without overrides"];
+      }
+    } catch {
+      return [file + ": installed Expo reset source unavailable"];
+    }
   }
   if (file === "apps/customer/public/index.html") {
-    const robots = head?.childNodes.filter(node => node.tagName === "meta" && attr(node, "name")?.toLowerCase() === "robots") ?? [];
+    const robots = metadata.filter(node => node.tagName === "meta" && attr(node, "name")?.toLowerCase() === "robots");
     if (robots.length !== 1 || attr(robots[0], "content") !== "noindex, nofollow") return [file + ": unapproved Customer indexing"];
   }
   return [];

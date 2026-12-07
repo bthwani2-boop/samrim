@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { linkSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -184,6 +184,54 @@ test("operational native SPAs retain Arabic RTL and reject retired server docume
     rmSync(join(root,file));
     assert.ok(verifyRtl(root).issues.some(issue=>issue.includes(file)));
     put(file,template);
+  }
+});
+
+test("every authored SPA shell rejects competing root, direction and executable authorities", t => {
+  const {root,put}=fixture(t);
+  for (const app of ["customer", "merchant", "captain"]) {
+    const file = "apps/" + app + "/public/index.html";
+    const template = app === "customer" ? customerTemplate : spaTemplate;
+    const variants = [
+      template.replace('id="root"', 'id="root" dir="ltr"'),
+      template.replace('id="root"', 'id="root" lang="en"'),
+      template.replace('id="root"', 'id="root" style="direction:ltr"'),
+      template.replace('id="root"', 'id="root" onclick="this.dir=\'ltr\'"'),
+      template.replace('<body>', '<body onload="document.dir=\'ltr\'">'),
+      template.replace('<head>', '<head dir="ltr">'),
+      template.replace('<div id="root"></div>', '<section><div id="root"></div></section><div id="root"></div>'),
+      template.replace('<div id="root"></div>', '<noscript><div id="root"></div></noscript><div id="root"></div>'),
+      template.replace('</head>', '<script>document.documentElement.dir="ltr"</script></head>'),
+      template.replace('</head>', '<script src="/alternate.js"></script></head>'),
+      template.replace('</head>', '<style>#root{direction:ltr}</style></head>'),
+      template.replace('</head>', '<style id="expo-reset">#root{direction:ltr}</style></head>'),
+      template.replace('</head>', '<link rel="stylesheet" href="/alternate.css"></head>'),
+      template.replace('</head>', '<meta http-equiv="refresh" content="0;url=/alternate"></head>'),
+      template.replace('</head>', '<meta name="description" content="text" onload="document.dir=\'ltr\'"></head>'),
+    ];
+    for (const value of variants) {
+      put(file,value);
+      assert.ok(verifyRtl(root).issues.some(issue=>issue.includes(file)),value);
+    }
+    put(file,template.replace('</head>','<link rel="manifest" href="/manifest.json"><link rel="icon" href="/favicon.ico"></head>')
+      .replace('<body>', '<body><noscript>JavaScript required</noscript>'));
+    assert.deepEqual(verifyRtl(root).issues,[]);
+  }
+});
+
+test("native Expo reset is admitted but modified and duplicate style owners are refused", t => {
+  const {root,put}=fixture(t);
+  const appRoot = fileURLToPath(new URL("../../apps/captain/public/index.html", import.meta.url));
+  const nativeShell = readFileSync(appRoot,"utf8");
+  put(spa,nativeShell);
+  assert.deepEqual(verifyRtl(root).issues,[]);
+  for (const changed of [
+    nativeShell.replace("</style>", "#root { direction: ltr; }</style>"),
+    nativeShell.replace("</head>", '<style id="other">body{direction:ltr}</style></head>'),
+    nativeShell.replace("</style>", '</style><link rel="stylesheet" href="/other.css">'),
+  ]) {
+    put(spa,changed);
+    assert.ok(verifyRtl(root).issues.some(issue=>issue.includes(spa)));
   }
 });
 
