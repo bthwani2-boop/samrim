@@ -1,4 +1,3 @@
-import { DshPublicError } from "@bthwani/dsh";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { randomUUID } from "expo-crypto";
 import { Link, useLocalSearchParams } from "expo-router";
@@ -13,6 +12,7 @@ import ServiceCityScope from "../location/service-city-scope";
 import { customerRecoveryStorage } from "../mutation-recovery/recovery-storage";
 import AddressEditor from "./address-editor";
 import { parseDraftCoordinates } from "./address-location-selection";
+import { addressUnavailable, settledAddressRejection } from "./address-operations";
 import { createAddressRecovery } from "./address-recovery";
 import { readVerifiedAddress, readVerifiedAddresses, verifyAddressSession, writeVerifiedAddress } from "./address-transport";
 import { type AddressDraft, type AddressScreenMemory, type AddressScreenView, emptyAddressScreen, openAddressScreen, toAddressChange } from "./addresses-screen-controller";
@@ -22,9 +22,9 @@ const recoverAddress = createAddressRecovery(customerRecoveryStorage, {
     try {
       return { kind: "found", ...await readVerifiedAddress(signal, actor, id, familyId) };
     } catch (error) {
-      if (!(error instanceof DshPublicError) || error.status !== 404 || error.code !== "ADDRESS_NOT_FOUND") throw error;
-      if (error.settledExpiresAt === undefined) throw new DshPublicError(503, "OWNER_UNAVAILABLE");
-      return { kind: "missing", expiresAt: error.settledExpiresAt };
+      const refusal = settledAddressRejection(error, "read");
+      if (refusal?.error.code !== "ADDRESS_NOT_FOUND") throw addressUnavailable();
+      return { kind: "missing", expiresAt: refusal.expiresAt };
     }
   },
   write: writeVerifiedAddress,

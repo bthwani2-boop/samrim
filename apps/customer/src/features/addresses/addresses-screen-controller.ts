@@ -2,6 +2,7 @@ import { type CustomerAddress, type CustomerAddressChange, type CustomerAddressP
 import { identitySessionExpiryMilliseconds } from "@bthwani/identity";
 import type { PrivatePresentationScope } from "../access/private-presentation-scope.ts";
 import { parseDraftCoordinates } from "./address-location-selection.ts";
+import { settledAddressRejection } from "./address-operations.ts";
 import type { AddressRecovery } from "./address-recovery.ts";
 
 export type AddressDraft = { id: string; expectedVersion: number; cityId: string; label: string; details: string; latitude: string; longitude: string };
@@ -141,8 +142,9 @@ export function openAddressScreen(
           if (lookup.address.id !== id) throw unavailable();
           return lookup.address;
         } catch (error) {
-          if (!(error instanceof DshPublicError) || error.status !== 404 || error.code !== "ADDRESS_NOT_FOUND" || error.settledExpiresAt === undefined) throw error;
-          admit(error.settledExpiresAt);
+          const refusal = settledAddressRejection(error, "read");
+          if (refusal?.error.code !== "ADDRESS_NOT_FOUND") throw error;
+          admit(refusal.expiresAt);
           return undefined;
         }
       }

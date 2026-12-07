@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { bindRouteForeground } from "@bthwani/device-readiness/route-foreground";
-import { DshPublicError } from "@bthwani/dsh";
+import { DshPublicError, getCustomerAddress, settleDshOwnerRefusal } from "@bthwani/dsh";
 import { createPrivatePresentationScope } from "../access/private-presentation-scope.ts";
 import { emptyAddressScreen, openAddressScreen } from "./addresses-screen-controller.ts";
 
@@ -99,6 +99,7 @@ test("draft and map interactions require a live owner; same family restores a dr
 
 test("new address and unknown result preserve exact submitted draft and reconcile instead of retrying blindly",async t=>{
   let unknown=false;
+  t.mock.method(globalThis, "fetch", async () => Response.json({ error: "ADDRESS_NOT_FOUND" }, { status: 404, headers: { "Cache-Control": "no-store" } }));
   const sent=[], signals=[];
   const f=fixture(t,{recover:async(who,command,signal,fam)=>{
     assert.deepEqual([who,fam],[actor,family]);
@@ -107,7 +108,10 @@ test("new address and unknown result preserve exact submitted draft and reconcil
     signals.push(signal);
     if(command){sent.push(command);unknown=true;return {kind:"unknown"};}
     return unknown?{kind:"retry",scope:{id:sent[0].id,expectedVersion:0},expiresAt:Date.now()+100000}:noAttempt;
-  },read:async()=>{throw new DshPublicError(404,"ADDRESS_NOT_FOUND",Date.now()+100000);}});
+  },read:async(lifetime,who,id)=>{
+    try { return await getCustomerAddress("http://127.0.0.1:3212", Buffer.alloc(32, 14).toString("base64url"), who, id, lifetime); }
+    catch (cause) { throw settleDshOwnerRefusal(cause, Date.now()+100000) ?? cause; }
+  }});
   await flush();
   f.visit.add();
   f.visit.updateDraft(d=>({...d,cityId:"sanaa",label:"New",details:"Synthetic",latitude:"15.3",longitude:"44.2"}));
@@ -130,6 +134,17 @@ test("new address and unknown result preserve exact submitted draft and reconcil
   f.visit.updateDraft(d=>({...d,id:a.id}));
   assert.equal(f.state.draft.id,sent[0].id);
   assert.equal(sent.length,1);
+});
+
+test("unadmitted missing-address evidence cannot authorize a replacement draft", async t => {
+  const f = fixture(t, {
+    recover: async () => ({ kind: "retry", scope: { id: b.id, expectedVersion: 0 }, expiresAt: Date.now()+100000 }),
+    read: async () => { throw new DshPublicError(404, "ADDRESS_NOT_FOUND", Date.now()+100000); },
+  });
+  await flush();
+  assert.equal(f.state.phase, "unavailable");
+  assert.equal(f.state.draft, null);
+  assert.equal(f.memory.retained, null);
 });
 
 test("expired evidence cancels an in-flight mutation and late confirmation cannot overwrite recovery memory",async t=>{

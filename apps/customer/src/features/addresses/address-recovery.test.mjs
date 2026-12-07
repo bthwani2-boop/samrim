@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
-import { DshPublicError } from "@bthwani/dsh";
+import { DshPublicError, saveCustomerAddress, settleDshOwnerRefusal } from "@bthwani/dsh";
 import { createAddressRecovery } from "./address-recovery.ts";
 
 const actor = "customer-a", id = "addr-00000000000000000000000000000001", otherId = "addr-00000000000000000000000000000002";
@@ -14,7 +14,7 @@ const address = (c = change, addressId = id) => {
   return { id: addressId, ...fields, version: expectedVersion + 1 };
 };
 
-function fixture() {
+function fixture(reject = async () => assert.fail("missing refusal fixture")) {
   const storage = new Map(), records = new Map(), calls = [], locks = new Map();
   let mode = "lost", badStorage = false, badRemove = false, expiry = false, serial = 0;
   const port = {
@@ -37,13 +37,13 @@ function fixture() {
       const expiryTime = expiry ? 1 : expiresAt();
       return current ? { kind: "found", address: current, expiresAt: expiryTime } : { kind: "missing", expiresAt: expiryTime };
     },
-    write: async (a, i, c) => {
+    write: async (a, i, c, lifetime) => {
       calls.push(["PUT", a, i, c]);
       const marker = [...storage.values()].find(raw => JSON.parse(raw).id === i);
       assert.ok(marker, "generation must be durable before dispatch");
       assert.ok(!marker.includes("Private fixture") && !marker.includes("Synthetic home") && !marker.includes("15.3694") && !marker.includes("44.191"));
       if (mode === "lost") throw Error("connection lost before known effect");
-      if (mode === "rejected") throw new DshPublicError(404, "CITY_UNAVAILABLE", expiresAt());
+      if (mode === "rejected") return reject(a, i, c, lifetime);
       const existing = records.get(key(a, i));
       const proposed = address(c, i);
       if (existing && existing.version !== c.expectedVersion) {
@@ -109,8 +109,12 @@ test("different actor and later version never confirm another effect", async () 
   assert.equal(writes(f).length, 1);
 });
 
-test("first definitive rejection releases only that generation; unknown predecessor remains recoverable", async () => {
-  const f = fixture(), recover = createAddressRecovery(f.port, f.owner);
+test("first definitive rejection releases only that generation; unknown predecessor remains recoverable", async t => {
+  t.mock.method(globalThis, "fetch", async () => Response.json({ error: "CITY_UNAVAILABLE" }, { status: 404, headers: { "Cache-Control": "no-store" } }));
+  const f = fixture(async (a, i, c, lifetime) => {
+    try { return await saveCustomerAddress("http://127.0.0.1:3212", Buffer.alloc(32, 14).toString("base64url"), a, i, c, lifetime); }
+    catch (cause) { throw settleDshOwnerRefusal(cause, expiresAt()) ?? cause; }
+  }), recover = createAddressRecovery(f.port, f.owner);
   f.setMode("rejected");
   assert.deepEqual(await recover(actor, command(), signal()), { kind: "rejected", status: 404 });
   assert.equal(f.storage.size, 0);
@@ -231,7 +235,7 @@ test("an address retry cannot dispatch after absence evidence expires during fin
 });
 
 test("an expired or unadmitted owner rejection cannot retire a first generation", async () => {
-  for (const expiry of [undefined, Date.now() - 1000]) {
+  for (const expiry of [undefined, Date.now() - 1000, Date.now() + 60000]) {
     const f = fixture();
     const recover = createAddressRecovery(f.port, { ...f.owner,
       write: async () => { throw new DshPublicError(404, "CITY_UNAVAILABLE", expiry); },
