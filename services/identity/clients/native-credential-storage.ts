@@ -1,7 +1,28 @@
-import { isIdentityActorId, sessionExpiryMilliseconds, sessionFrom } from "./identity-evidence.ts";
+import { exactJsonKeys, parseJSONDocument } from "@bthwani/http-json";
+import { isIdentityActorId, isIdentityFamilyId, sessionExpiryMilliseconds, sessionFrom } from "./identity-evidence.ts";
 import { IdentityClientError } from "./owner-response.ts";
 import { readPersistentIdentityRole, revokePersistentIdentitySession } from "./persistent-sessions.ts";
 import { confirmIdentityRevocation, isIdentitySessionContextChanged, isIdentitySessionContextLost, isIdentitySessionDenied, readVerifiedIdentitySession, revokeVerifiedIdentitySession } from "./sessions.ts";
+
+export type NativeIdentityBinding = Readonly<{ origin: string; actorId: string; familyId?: string }>;
+
+// Older installed pairs can be upgraded only after Identity verifies their
+// active bearer and returns its exact persistent family.
+export function parseNativeIdentityBinding(raw: string, origin: string | null | undefined): NativeIdentityBinding | null {
+  try {
+    const document = parseJSONDocument(raw, "integer");
+    if (document === null || typeof document !== "object" || Array.isArray(document)) return null;
+    const value = document as Record<string, unknown>;
+    const hasFamily = Object.hasOwn(value, "familyId");
+    if ((!exactJsonKeys(value, ["origin", "actorId"]) && !exactJsonKeys(value, ["origin", "actorId", "familyId"])) ||
+        typeof value.origin !== "string" || value.origin !== origin || !isIdentityActorId(value.actorId) ||
+        (hasFamily && !isIdentityFamilyId(value.familyId))) return null;
+    return { origin: value.origin, actorId: value.actorId,
+      ...(hasFamily ? { familyId: value.familyId as string } : {}) };
+  } catch {
+    return null;
+  }
+}
 
 export type NativeIdentityStore = Readonly<{
   get(key: string): Promise<string | null>;
@@ -80,6 +101,8 @@ export function createNativeCredentialStorage(store: NativeIdentityStore, role: 
     };
     if (!initial.bearer || initial.marker || (actor !== null && !isIdentityActorId(actor)) ||
         (role !== "captain" && actor === null)) throw stale();
+    const binding = initial.binding === null ? null : parseNativeIdentityBinding(initial.binding, origin);
+    if (initial.binding !== null && !binding) throw stale();
     let expected = initial;
     async function requireExpected() {
       active();
@@ -89,27 +112,30 @@ export function createNativeCredentialStorage(store: NativeIdentityStore, role: 
     await run(requireExpected);
     try {
       const result = await readRole(origin, initial.bearer, initial.refresh, role, signal,
-        () => run(async () => {
+        context => run(async () => {
           await requireExpected();
           if (expected.marker) throw stale();
           expected = await change(expected, "marker", "refreshing");
+          expected = await change(expected, "binding", JSON.stringify({ origin, actorId: context.actorId, familyId: context.familyId }));
           // Cancellation while the durable quarantine is being acknowledged
           // precedes dispatch. Preserve quarantine without sending rotation.
           await requireExpected();
         }),
         (issued, previous, rotated) => run(async () => {
           if (!sameNativeCredentialSnapshot(expected, await read()) || expected.bearer !== previous ||
+              issued.role !== role || !isIdentityFamilyId(issued.familyId) ||
+              (binding && issued.actorId !== binding.actorId) ||
               (rotated ? expected.marker !== "refreshing" : Boolean(expected.marker) || signal.aborted || busy())) return false;
           // An already-dispatched rotation must settle the exact received
           // pair even if its initiating view has disappeared.
+          if (!expected.marker) expected = await change(expected, "marker", "refreshing");
+          expected = await change(expected, "binding", JSON.stringify({ origin, actorId: issued.actorId, familyId: issued.familyId }));
           expected = await change(expected, "refresh", issued.refreshToken);
-          if (rotated) {
-            expected = await change(expected, "bearer", issued.accessToken);
-            expected = await release(expected);
-          }
+          if (rotated) expected = await change(expected, "bearer", issued.accessToken);
+          expected = await release(expected);
           if (!sameNativeCredentialSnapshot(expected, await read())) throw unknown();
           return true;
-        }), actor ?? undefined);
+        }), actor ?? undefined, binding?.familyId);
       return await run(async () => {
         await requireExpected();
         const expiresAt = sessionExpiryMilliseconds(result.session.sessionExpiresAt);
@@ -120,7 +146,11 @@ export function createNativeCredentialStorage(store: NativeIdentityStore, role: 
         if (expected.marker || expected.bearer !== result.bearer || expiresAt === null || expiresAt <= expiryNow()) throw stale();
         if (expected.binding === null) {
           if (role !== "captain") throw stale();
-          expected = await change(expected, "binding", JSON.stringify({ origin, actorId }));
+        }
+        const familyId = result.session.familyId;
+        if (!isIdentityFamilyId(familyId) || (binding?.familyId !== undefined && binding.familyId !== familyId)) throw stale();
+        if (!binding || binding.familyId !== familyId) {
+          expected = await change(expected, "binding", JSON.stringify({ origin, actorId, familyId }));
         }
         await requireExpected();
         if (expiresAt <= expiryNow()) throw stale();
@@ -155,30 +185,46 @@ export function createNativeCredentialStorage(store: NativeIdentityStore, role: 
     await guard();
     if ((actor !== null && !isIdentityActorId(actor)) ||
         (scope.kind === "bound" && (!isIdentityActorId(scope.actorId) || (actor !== null && actor !== scope.actorId)))) throw changed();
+    const binding = saved.binding === null ? null : parseNativeIdentityBinding(saved.binding, origin);
+    if (saved.binding !== null && (!binding || (actor !== null && binding.actorId !== actor) ||
+        (scope.kind === "bound" && binding.actorId !== scope.actorId))) throw changed();
     if (role !== "captain" && (scope.kind !== "installed" || ((saved.bearer || saved.refresh) && actor === null))) throw stale();
 
     let active = false;
+    let current: Awaited<ReturnType<typeof readVerifiedIdentitySession>> | null = null;
     // The bound Captain entry has just checked its bearer before admitting
     // the exact quarantine marker. All installed bound pairs revalidate here.
-    if (saved.bearer && (role !== "captain" || (scope.kind === "installed" && actor !== null))) {
+    if (saved.bearer) {
       try {
-        const current = await owner.readVerifiedIdentitySession(origin, saved.bearer, signal);
-        if (current.role !== role || current.actorId !== actor) throw role === "captain" ? changed() : stale();
+        current = await owner.readVerifiedIdentitySession(origin, saved.bearer, signal);
+        if (current.role !== role || (actor !== null && current.actorId !== actor) ||
+            (saved.refresh !== null && !isIdentityFamilyId(current.familyId)) ||
+            (binding?.familyId !== undefined && current.familyId !== binding.familyId)) throw role === "captain" ? changed() : stale();
         active = true;
       } catch (error) {
         if (!isIdentitySessionDenied(error)) throw error;
       }
     }
     await guard();
+    // A definitive refusal of old access proves no refresh-family binding.
+    // Retire only this quarantined local generation without using its refresh.
+    if (scope.kind === "installed" && saved.bearer && saved.refresh && binding && !binding.familyId && !current) {
+      await clear(saved);
+      return;
+    }
     const received = scope.kind === "installed" ? scope.receivedRefresh : null;
     if (received && saved.refresh && received !== saved.refresh) throw stale();
     const refresh = saved.refresh ?? received;
     let familyEnded = false;
     if (refresh) {
-      const expectedActor = scope.kind === "bound" ? scope.actorId : actor;
+      const expectedActor = scope.kind === "bound" ? scope.actorId : actor ?? current?.actorId ?? binding?.actorId ?? null;
+      const familyId = binding?.familyId ?? current?.familyId;
+      if (expectedActor === null || !isIdentityFamilyId(familyId)) {
+        throw new IdentityClientError(409, "SIGN_OUT_REQUIRED");
+      }
       try {
-        await owner.revokePersistentIdentitySession(origin, refresh, signal,
-          expectedActor === null ? undefined : { actorId: expectedActor, role });
+        await owner.revokePersistentIdentitySession(origin, refresh,
+          { actorId: expectedActor, role, familyId }, signal);
         familyEnded = true;
       } catch (error) {
         if ((role === "captain" && scope.kind === "bound" && isIdentitySessionContextLost(error)) ||

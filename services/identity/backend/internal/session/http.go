@@ -10,6 +10,15 @@ import (
 
 type Handler struct{ verifier *Verifier }
 
+const nativeSessionViewHeader = "X-Session-View"
+
+type currentIdentitySession struct {
+	ActorID          string    `json:"actorId"`
+	Role             string    `json:"role"`
+	SessionExpiresAt time.Time `json:"sessionExpiresAt"`
+	FamilyID         string    `json:"familyId,omitempty"`
+}
+
 func NewHandler(v *Verifier) http.Handler { return &Handler{verifier: v} }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -49,6 +58,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !admitEmptyRequest(r) {
+		respond(w, http.StatusBadRequest, map[string]string{"error": "INVALID_REQUEST"})
+		return
+	}
+	view := r.Header.Values(nativeSessionViewHeader)
+	includeFamily := isSession && !logout && len(view) == 1 && view[0] == "persistent"
+	if len(view) != 0 && !includeFamily {
 		respond(w, http.StatusBadRequest, map[string]string{"error": "INVALID_REQUEST"})
 		return
 	}
@@ -110,7 +125,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	} else if logout {
 		w.WriteHeader(http.StatusNoContent)
 	} else if isSession {
-		respond(w, http.StatusOK, principal)
+		result := currentIdentitySession{ActorID: principal.ActorID, Role: principal.Role, SessionExpiresAt: principal.ExpiresAt}
+		if includeFamily {
+			result.FamilyID = principal.familyID
+		}
+		respond(w, http.StatusOK, result)
 	} else if isSet {
 		respond(w, http.StatusOK, struct {
 			ActorID     string   `json:"actorId"`

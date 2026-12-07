@@ -17,6 +17,7 @@ type Principal struct {
 	ActorID   string    `json:"actorId"`
 	Role      string    `json:"role"`
 	ExpiresAt time.Time `json:"sessionExpiresAt"`
+	familyID  string
 }
 
 var (
@@ -108,7 +109,8 @@ func (v *Verifier) Verify(ctx context.Context, authorization string) (Principal,
 // An unexpected, incomplete, or expired owner response is never a
 // current authenticated principal, even when an adapter returns nil error.
 func validPrincipal(p Principal) bool {
-	return p.ExpiresAt.After(time.Now().UTC()) && validSessionContext(p.ActorID, p.Role)
+	return p.ExpiresAt.After(time.Now().UTC()) && validSessionContext(p.ActorID, p.Role) &&
+		(p.familyID == "" || sessionFamilyID.MatchString(p.familyID))
 }
 
 func validSessionContext(actor, role string) bool {

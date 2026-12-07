@@ -98,7 +98,8 @@ func TestBrowserCredentialPurpose(t *testing.T) {
 		t.Fatal("credential purpose collapsed")
 	}
 	w := httptest.NewRecorder()
-	s.setCookies(w, PersistentRotation{secret, time.Now().Add(time.Minute), secret, time.Now().Add(time.Hour)})
+	s.setCookies(w, PersistentRotation{FamilyID: "01234567-89ab-4def-8123-456789abcdef", AccessToken: secret,
+		SessionExpiresAt: time.Now().Add(time.Minute), RefreshToken: secret, RefreshExpiresAt: time.Now().Add(time.Hour)})
 	if len(w.Result().Cookies()) != 2 {
 		t.Fatal("missing cookies")
 	}
@@ -263,7 +264,8 @@ func testBrowserOwnerPostgres(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	nativeRotation, err := owner.RotatePersistent(ctx, nativeRefresh, nil)
+	nativeContext := &SessionContext{ActorID: captain.ActorID, Role: "captain", FamilyID: nativeFamily.FamilyID}
+	nativeRotation, err := owner.RotatePersistent(ctx, nativeRefresh, nativeContext)
 	if err != nil {
 		t.Fatalf("browser login retired native refresh: %v", err)
 	}
@@ -325,7 +327,7 @@ func testBrowserOwnerPostgres(t *testing.T) {
 	if p, err := owner.Lookup(ctx, rotatedAccess); err != nil || p.ActorID != captain.ActorID || p.Role != "captain" {
 		t.Fatalf("browser refresh retired native access: %+v %v", p, err)
 	}
-	if err := owner.EndPersistent(ctx, rotatedRefresh, nil); err != nil {
+	if err := owner.EndPersistent(ctx, rotatedRefresh, nativeContext); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := owner.Lookup(ctx, rotatedAccess); !errors.Is(err, ErrUnauthorized) {
@@ -517,7 +519,10 @@ func testBrowserOwnerPostgres(t *testing.T) {
 	if w := request("POST", BrowserRefreshPath, "", mixed); w.Code != 409 || len(w.Result().Cookies()) != 0 {
 		t.Fatal("mixed family accepted", w.Code)
 	}
-	w = request("POST", BrowserRefreshPath, "", first)
+	if w := request("POST", BrowserRefreshPath, "", first); w.Code != 409 || len(w.Result().Cookies()) != 0 {
+		t.Fatal("renewal without a family expectation changed live cookies", w.Code)
+	}
+	w = request("POST", BrowserRefreshPath, firstContext, first)
 	if w.Code != 200 {
 		t.Fatal("renew denied", w.Code)
 	}
@@ -584,7 +589,7 @@ func testBrowserOwnerPostgres(t *testing.T) {
 	if err := json.Unmarshal(observed.Body.Bytes(), &secondState); err != nil || secondState.Session == nil || secondState.FamilyID == nil {
 		t.Fatal("second family's context missing")
 	}
-	next := request("POST", BrowserRefreshPath, "", second)
+	next := request("POST", BrowserRefreshPath, "", second[1:])
 	if next.Code != 200 || len(next.Result().Cookies()) != 2 {
 		t.Fatal("rotation for lost-response recovery failed", next.Code)
 	}
@@ -741,7 +746,8 @@ func TestOperatorBrowserTransportExactOriginAndPartition(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, rotation := range []PersistentRotation{{token, time.Now().Add(time.Minute), token, time.Now().Add(time.Hour)}, {}} {
+	for _, rotation := range []PersistentRotation{{FamilyID: "01234567-89ab-4def-8123-456789abcdef", AccessToken: token,
+		SessionExpiresAt: time.Now().Add(time.Minute), RefreshToken: token, RefreshExpiresAt: time.Now().Add(time.Hour)}, {}} {
 		w := httptest.NewRecorder()
 		scope.setCookies(w, rotation)
 		cookies := w.Result().Cookies()

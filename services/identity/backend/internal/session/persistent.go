@@ -14,10 +14,12 @@ import (
 // Persistent login is owned by Identity. Access and refresh secrets are independent
 // 256-bit values; only their SHA-256 digests reach the database.
 type PersistentGrant struct {
+	FamilyID         string    `json:"familyId"`
 	RefreshToken     string    `json:"refreshToken"`
 	RefreshExpiresAt time.Time `json:"refreshExpiresAt"`
 }
 type PersistentRotation struct {
+	FamilyID         string    `json:"familyId"`
 	AccessToken      string    `json:"accessToken"`
 	SessionExpiresAt time.Time `json:"sessionExpiresAt"`
 	RefreshToken     string    `json:"refreshToken"`
@@ -167,7 +169,7 @@ func createSessionFamilyTx(ctx context.Context, tx *sql.Tx, scope *browserSessio
 	if err != nil {
 		return PersistentGrant{}, err
 	}
-	return PersistentGrant{token, refreshExpiry}, nil
+	return PersistentGrant{FamilyID: familyID, RefreshToken: token, RefreshExpiresAt: refreshExpiry}, nil
 }
 
 type lockedRefreshFamily struct {
@@ -230,13 +232,13 @@ func lockRefreshFamilyTx(ctx context.Context, tx *sql.Tx, digest [32]byte, expec
 }
 
 func (r *PostgresReader) RotatePersistent(ctx context.Context, digest [32]byte, expected *SessionContext) (PersistentRotation, error) {
+	if !expected.exact() {
+		return PersistentRotation{}, ErrPersistentContextChanged
+	}
 	return r.rotatePersistent(ctx, digest, expected, nil, nil)
 }
 
 func (r *PostgresReader) rotatePersistent(ctx context.Context, digest [32]byte, expected *SessionContext, scope *browserSessionScope, access *[32]byte) (PersistentRotation, error) {
-	if !expected.valid() {
-		return PersistentRotation{}, ErrPersistentContextChanged
-	}
 	tx, err := r.begin(ctx, false)
 	if err != nil {
 		return PersistentRotation{}, err
@@ -246,8 +248,18 @@ func (r *PostgresReader) rotatePersistent(ctx context.Context, digest [32]byte, 
 	if err != nil {
 		return PersistentRotation{}, err
 	}
-	if scope != nil && access != nil && !bytes.Equal(access[:], family.access) {
-		return PersistentRotation{}, ErrPersistentContextChanged
+	if scope != nil && access != nil {
+		if !bytes.Equal(access[:], family.access) {
+			return PersistentRotation{}, ErrPersistentContextChanged
+		}
+		if expected == nil {
+			if _, err := lookupPrincipal(ctx, tx, *access); !errors.Is(err, ErrUnauthorized) {
+				if err != nil {
+					return PersistentRotation{}, err
+				}
+				return PersistentRotation{}, ErrPersistentContextChanged
+			}
+		}
 	}
 	if family.revoked.Valid {
 		return PersistentRotation{}, ErrUnauthorized
@@ -341,17 +353,18 @@ func (r *PostgresReader) rotatePersistent(ctx context.Context, digest [32]byte, 
 	if err = tx.Commit(); err != nil {
 		return PersistentRotation{}, err
 	}
-	return PersistentRotation{accessToken, accessExpiry, refresh, refreshExpiry}, nil
+	return PersistentRotation{FamilyID: family.id, AccessToken: accessToken, SessionExpiresAt: accessExpiry,
+		RefreshToken: refresh, RefreshExpiresAt: refreshExpiry}, nil
 }
 
 func (r *PostgresReader) EndPersistent(ctx context.Context, digest [32]byte, expected *SessionContext) error {
+	if !expected.exact() {
+		return ErrPersistentContextChanged
+	}
 	return r.endPersistent(ctx, digest, expected, nil, nil)
 }
 
 func (r *PostgresReader) endPersistent(ctx context.Context, digest [32]byte, expected *SessionContext, scope *browserSessionScope, access *[32]byte) error {
-	if !expected.valid() {
-		return ErrPersistentContextChanged
-	}
 	tx, err := r.begin(ctx, false)
 	if err != nil {
 		return err

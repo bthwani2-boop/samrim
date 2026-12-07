@@ -502,8 +502,9 @@ func TestOperatorPermissionManagementRealPostgresAndHTTP(t *testing.T) {
 		err   error
 	}
 	race := make(chan concurrentRotation, 1)
+	maxContext := &SessionContext{ActorID: epochTarget, Role: "operator", FamilyID: maxGrant.FamilyID}
 	go func() {
-		value, e := reader.RotatePersistent(ctx, maxRefresh, nil)
+		value, e := reader.RotatePersistent(ctx, maxRefresh, maxContext)
 		race <- concurrentRotation{value, e}
 	}()
 	epochReceipt := call(rootBearer, epochRevoke, 200)
@@ -519,7 +520,7 @@ func TestOperatorPermissionManagementRealPostgresAndHTTP(t *testing.T) {
 		if e != nil {
 			t.Fatal(e)
 		}
-		if _, err = reader.RotatePersistent(ctx, d, nil); !errors.Is(err, ErrUnauthorized) {
+		if _, err = reader.RotatePersistent(ctx, d, maxContext); !errors.Is(err, ErrUnauthorized) {
 			t.Fatalf("racing refresh survived invalidation: %v", err)
 		}
 	}
@@ -531,8 +532,12 @@ func TestOperatorPermissionManagementRealPostgresAndHTTP(t *testing.T) {
 			t.Fatalf("old access survived role epoch reset: %v", err)
 		}
 	}
-	for _, digest := range [][32]byte{staleRefresh, maxRefresh} {
-		if _, err = reader.RotatePersistent(ctx, digest, nil); !errors.Is(err, ErrUnauthorized) {
+	for _, credential := range []struct {
+		digest [32]byte
+		family string
+	}{{staleRefresh, staleGrant.FamilyID}, {maxRefresh, maxGrant.FamilyID}} {
+		expected := &SessionContext{ActorID: epochTarget, Role: "operator", FamilyID: credential.family}
+		if _, err = reader.RotatePersistent(ctx, credential.digest, expected); !errors.Is(err, ErrUnauthorized) {
 			t.Fatalf("old refresh survived role epoch reset: %v", err)
 		}
 	}

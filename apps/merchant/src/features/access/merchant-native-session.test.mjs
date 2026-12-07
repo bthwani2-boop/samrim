@@ -10,6 +10,7 @@ const token = n => Buffer.alloc(32, n).toString("base64url");
 const [customer, access, refresh, nextAccess, nextRefresh] = [1, 2, 3, 4, 5].map(token);
 const actor = "fixture-merchant-a";
 const other = "fixture-merchant-b";
+const familyId = "01234567-89ab-4def-8123-456789abcdef";
 const ticket = "a".repeat(48);
 const signal = () => new AbortController().signal;
 const expiry = n => new Date(Date.now() + n * 1000).toISOString();
@@ -30,7 +31,7 @@ async function fixture(t, activeActor = actor) {
   const calls = [], commerce = [];
   let onVerified, onCustomerRevoke, unavailable = false;
   let live = access, family = refresh, customerLive = false, verified = session("merchant", activeActor);
-  let familyActor = activeActor, familyRole = "merchant";
+  let familyActor = activeActor, familyRole = "merchant", activeFamilyId = familyId;
   let admission = "fresh", rotatedActor = actor, denyCommerce = false, revokeAfter = false, revokeFailure = false;
   let sourceRole = "customer", admittedActor = actor, customerRevoke = 204, accessRevoke = 204, issuedMerchantSeconds, grantSeconds = 3600;
   function json(res, status, value) {
@@ -58,30 +59,33 @@ async function fixture(t, activeActor = actor) {
           customerLive = false; return empty(res);
         }
         if (bearer !== live || !live) return denied();
-        if (req.method === "GET") { onVerified?.(); return json(res, 200, verified); }
+        if (req.method === "GET") {
+          onVerified?.();
+          return json(res, 200, req.headers["x-session-view"] === "persistent" && activeFamilyId ? { ...verified, familyId: activeFamilyId } : verified);
+        }
         if (accessRevoke === 503) return json(res, 503, { error: "OWNER_UNAVAILABLE" });
         live = null; return empty(res);
       case ids.admitVerifiedCurrentCustomerAsMerchant.path:
         if (bearer !== customer || !customerLive) return denied();
         if (admission === "unknown") return json(res, 503, { error: "OWNER_UNAVAILABLE" });
         if (admission === "existing") return json(res, 409, { error: "ALREADY_PROVISIONED" });
-        live = access; verified = session("merchant", admittedActor); return json(res, 201, { accessToken: live, sessionExpiresAt: issuedMerchantSeconds === undefined ? verified.sessionExpiresAt : expiry(issuedMerchantSeconds) });
+        live = access; activeFamilyId = null; verified = session("merchant", admittedActor); return json(res, 201, { accessToken: live, sessionExpiresAt: issuedMerchantSeconds === undefined ? verified.sessionExpiresAt : expiry(issuedMerchantSeconds) });
       case ids.resumeVerifiedCurrentCustomerMerchantSession.path:
         if (bearer !== customer || !customerLive) return denied();
-        live = access; verified = session("merchant", admittedActor); return json(res, 200, { accessToken: live, sessionExpiresAt: issuedMerchantSeconds === undefined ? verified.sessionExpiresAt : expiry(issuedMerchantSeconds) });
+        live = access; activeFamilyId = null; verified = session("merchant", admittedActor); return json(res, 200, { accessToken: live, sessionExpiresAt: issuedMerchantSeconds === undefined ? verified.sessionExpiresAt : expiry(issuedMerchantSeconds) });
       case ids.establishPersistentIdentitySession.path:
         if (bearer !== live) return denied();
-        family = refresh; return json(res, 201, { refreshToken: family, refreshExpiresAt: expiry(grantSeconds) });
+        family = refresh; activeFamilyId = familyId; return json(res, 201, { familyId: activeFamilyId, refreshToken: family, refreshExpiresAt: expiry(grantSeconds) });
       case ids.rotatePersistentIdentitySession.path: {
         if (bearer !== family || !family) return denied();
         const expected = req.headers["x-session-context"];
-        if (expected && expected !== familyRole + ":" + encodeURIComponent(familyActor)) return json(res, 409, { error: "SESSION_CONTEXT_CHANGED" });
+        if (expected !== familyRole + ":" + encodeURIComponent(familyActor) + ":" + activeFamilyId) return json(res, 409, { error: "SESSION_CONTEXT_CHANGED" });
         if (req.method === "DELETE") {
           if (revokeFailure) return json(res, 503, { error: "OWNER_UNAVAILABLE" });
-          family = null; live = null; return empty(res);
+          family = null; live = null; activeFamilyId = null; return empty(res);
         }
         live = nextAccess; family = nextRefresh; verified = session("merchant", rotatedActor);
-        return json(res, 200, { accessToken: live, refreshToken: family, sessionExpiresAt: verified.sessionExpiresAt, refreshExpiresAt: expiry(3600) });
+        return json(res, 200, { familyId: activeFamilyId, accessToken: live, refreshToken: family, sessionExpiresAt: verified.sessionExpiresAt, refreshExpiresAt: expiry(3600) });
       }
       default: return json(res, 404, { error: "NOT_FOUND" });
     }
@@ -134,7 +138,7 @@ test("native session rejects foreign actor and late private results after signou
   const saved = storage();
   const native = createMerchantNativeSession(saved, f.origin);
   assert.equal((await native.verify(ticket, "123456", signal())).actorId, actor);
-  assert.deepEqual(JSON.parse(saved.values.get(key + ".binding.v1")), { actorId: actor, origin: f.origin });
+  assert.deepEqual(JSON.parse(saved.values.get(key + ".binding.v1")), { actorId: actor, origin: f.origin, familyId });
   await assert.rejects(native.withSession("dsh", signal(), f.dsh, () => assert.fail("foreign dispatch"), other), { code: "MERCHANT_CONTEXT_CHANGED" });
   assert.equal((await native.withSession("dsh", signal(), f.dsh, (a, o) => readMerchantDSHStanding(o, a, signal()), actor)).value.actorId, actor);
   let entered, resume;
@@ -302,7 +306,7 @@ test("entry reconciles an incomplete bound Merchant generation through its origi
     await t.test(missing, async child => {
       const f = await fixture(child);
       const saved = storage([[key, access], [key + ".refresh.v1", refresh],
-        [key + ".binding.v1", JSON.stringify({ origin: f.origin, actorId: actor })]]);
+        [key + ".binding.v1", JSON.stringify({ origin: f.origin, actorId: actor, familyId })]]);
       saved.values.delete(missing);
       assert.deepEqual(await createMerchantNativeSession(saved, f.origin).read(signal()), { enabled: true, session: null });
       assert.equal(saved.values.size, 0);
@@ -424,7 +428,7 @@ test("native confirmed owner revocation clears the original family and never dis
   const saved = storage();
   const native = createMerchantNativeSession(saved, f.origin);
   await native.verify(ticket, "123456", signal());
-  await revokePersistentIdentitySession(f.origin, refresh, signal());
+  await revokePersistentIdentitySession(f.origin, refresh, { actorId: actor, role: "merchant", familyId }, signal());
   assert.equal(f.live(), null);
   assert.equal(f.family(), null);
   assert.deepEqual(await native.read(signal()), { enabled: true, session: null });
@@ -474,7 +478,7 @@ test("Merchant native binding rejects malformed actors without clearing or forwa
 test("Merchant native preserves a valid 128-byte actor starting with BOM", async t => {
   const actorId = "\ufeff" + "a".repeat(125);
   const f = await fixture(t, actorId);
-  const stored = storage([[key, access], [key + ".refresh.v1", refresh], [key + ".binding.v1", JSON.stringify({ origin: f.origin, actorId })]]);
+  const stored = storage([[key, access], [key + ".refresh.v1", refresh], [key + ".binding.v1", JSON.stringify({ origin: f.origin, actorId, familyId })]]);
   const native = createMerchantNativeSession(stored, f.origin);
   assert.deepEqual((await native.withSession("dsh", signal(), f.dsh, (bearer, origin) => readMerchantDSHStanding(origin, bearer, signal()), actorId)).value, { actorId, stores: [] });
   assert.equal(f.commerce.length, 1);
@@ -592,7 +596,7 @@ test("merchant verified logout rejects a stale native actor", async t => {
 test("merchant explicit installed recovery clears the same known incomplete native family", async t => {
   const f = await fixture(t);
   const saved = storage([[key + ".refresh.v1", refresh],
-    [key + ".binding.v1", JSON.stringify({ origin: f.origin, actorId: actor })]]);
+    [key + ".binding.v1", JSON.stringify({ origin: f.origin, actorId: actor, familyId })]]);
   const native = createMerchantNativeSession(saved, f.origin);
   await assert.rejects(native.signOut(signal(), actor), { code: "MERCHANT_CONTEXT_CHANGED" });
   await assert.rejects(native.signOut(signal(), undefined), { code: "MERCHANT_CONTEXT_CHANGED" });
@@ -628,7 +632,7 @@ test("Merchant private receipts cannot extend the original session lifetime", as
       child.mock.method(Date, "now", () => now);
       const f = await fixture(child);
       const saved = storage([[key, access], [key + ".refresh.v1", refresh],
-        [key + ".binding.v1", JSON.stringify({ origin: f.origin, actorId: actor })]]);
+        [key + ".binding.v1", JSON.stringify({ origin: f.origin, actorId: actor, familyId })]]);
       const native = createMerchantNativeSession(saved, f.origin);
       let dispatched = 0;
       await assert.rejects(native.withSession("dsh", signal(), f.dsh, async () => {
@@ -650,7 +654,7 @@ test("Merchant native private receipts reject storage changes during final owner
     await t.test(writing ? "write uncertainty" : "read rejection", async child => {
       const f = await fixture(child);
       const saved = storage([[key, access], [key + ".refresh.v1", refresh],
-        [key + ".binding.v1", JSON.stringify({ origin: f.origin, actorId: actor })]]);
+        [key + ".binding.v1", JSON.stringify({ origin: f.origin, actorId: actor, familyId })]]);
       const native = createMerchantNativeSession(saved, f.origin);
       await assert.rejects(native.withSession("dsh", signal(), f.dsh, async () => {
         f.onVerified(() => saved.values.set(key, nextAccess));
@@ -697,7 +701,7 @@ test("merchant installed recovery cannot revoke a live verified session", async 
 test("merchant revoked access requires explicit installed recovery of the original known family", async t => {
   const f = await fixture(t);
   const saved = storage([[key, access], [key + ".refresh.v1", refresh],
-    [key + ".binding.v1", JSON.stringify({ origin: f.origin, actorId: actor })]]);
+    [key + ".binding.v1", JSON.stringify({ origin: f.origin, actorId: actor, familyId })]]);
   const native = createMerchantNativeSession(saved, f.origin);
   f.revokeAfter();
   await readMerchantDSHStanding(f.dsh, access, signal());
@@ -731,7 +735,7 @@ test("Merchant refresh-only installed recovery refuses a mismatched owner family
   const f = await fixture(t);
   f.familyContext(other, "merchant");
   const saved = storage([[key + ".refresh.v1", refresh],
-    [key + ".binding.v1", JSON.stringify({ origin: f.origin, actorId: actor })]]);
+    [key + ".binding.v1", JSON.stringify({ origin: f.origin, actorId: actor, familyId })]]);
   const native = createMerchantNativeSession(saved, f.origin);
   await assert.rejects(native.signOut(signal(), null), { code: "MERCHANT_CONTEXT_CHANGED" });
   assert.equal(saved.values.get(key + ".refresh.v1"), refresh);

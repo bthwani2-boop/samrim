@@ -64,8 +64,11 @@ test("Yemeni mobile input becomes one canonical owner number", () => {
 const origin = "https://identity.bthwani.test";
 const bearer = Buffer.alloc(32, 17).toString("base64url");
 const rotatedBearer = Buffer.alloc(32, 29).toString("base64url");
+const familyId = "01234567-89ab-4def-8123-456789abcdef";
+const familyContext = (actorId = "actor-123", role = "customer", id = familyId) => ({ actorId, role, familyId: id });
 const expires = () => new Date(Date.now() + 15 * 60_000).toISOString();
 const principal = () => ({ actorId: "actor-123", role: "customer", sessionExpiresAt: expires() });
+const persistentPrincipal = () => ({ ...principal(), familyId });
 const admission = () => ({ accessToken: rotatedBearer, sessionExpiresAt: expires() });
 const response = (value, status = 200, headers = {}) =>
   new Response(JSON.stringify(value), {
@@ -911,6 +914,8 @@ test("malformed successful Identity POST responses never certify that a mutation
 test("Persistent Identity lifecycle uses isolated owner paths, exact secret schemas and no browser cookies",async()=>{
   const refresh=Buffer.alloc(32,35).toString("base64url");
   const newer=Buffer.alloc(32,36).toString("base64url");
+  const familyId = "01234567-89ab-4def-8123-456789abcdef";
+  const context = { actorId: "actor-123", role: "customer", familyId };
   const durableExpiry=new Date(Date.now()+30*24*60*60_000).toISOString();
   const verifyRequest=(url,opts,path,method,token)=>{
     assert.equal(new URL(url).pathname,path);
@@ -919,39 +924,42 @@ test("Persistent Identity lifecycle uses isolated owner paths, exact secret sche
     assert.equal(opts.credentials,"omit");
     assert.equal(opts.cache,"no-store");
     assert.equal("body" in opts,false);
+    assert.equal(opts.headers["X-Session-Context"], path.endsWith("/refresh") ? `customer:actor-123:${familyId}` : undefined);
   };
   await withFetch(async (url,opts)=>{
     verifyRequest(url,opts,"/v1/sessions/persistent","POST",bearer);
-    return response({refreshToken:refresh,refreshExpiresAt:durableExpiry},201);
+    return response({familyId,refreshToken:refresh,refreshExpiresAt:durableExpiry},201);
   },async()=>assert.deepEqual(await establishPersistentIdentitySession(origin,bearer),
-    {refreshToken:refresh,refreshExpiresAt:durableExpiry}));
-  const rotated={accessToken:rotatedBearer,sessionExpiresAt:expires(),refreshToken:newer,refreshExpiresAt:durableExpiry};
+    {familyId,refreshToken:refresh,refreshExpiresAt:durableExpiry}));
+  const rotated={familyId,accessToken:rotatedBearer,sessionExpiresAt:expires(),refreshToken:newer,refreshExpiresAt:durableExpiry};
   await withFetch(async(url,opts)=>{
     verifyRequest(url,opts,"/v1/sessions/refresh","POST",refresh);
     return response(rotated);
-  },async()=>assert.deepEqual(await rotatePersistentIdentitySession(origin,refresh),rotated));
+  },async()=>assert.deepEqual(await rotatePersistentIdentitySession(origin,refresh,context),rotated));
   await withFetch(async(url,opts)=>{
     verifyRequest(url,opts,"/v1/sessions/refresh","DELETE",newer);
     return new Response(null,{status:204,headers:{"Cache-Control":"no-store"}});
-  },async()=>assert.equal(await revokePersistentIdentitySession(origin,newer),undefined));
+  },async()=>assert.equal(await revokePersistentIdentitySession(origin,newer,context),undefined));
   for (const malformed of [
     {...rotated,debug:"actor"},
+    {...rotated,familyId:"11234567-89ab-4def-8123-456789abcdef"},
     {...rotated,refreshToken:"forged"},
     {...rotated,refreshExpiresAt:new Date(Date.now()-100).toISOString()},
     {...rotated,sessionExpiresAt:"today"},
   ]){
     await withFetch(async()=>response(malformed),()=>
-      rejectsAs(()=>rotatePersistentIdentitySession(origin,refresh),502,"OPERATION_RESULT_UNKNOWN"));
+      rejectsAs(()=>rotatePersistentIdentitySession(origin,refresh,context),502,"OPERATION_RESULT_UNKNOWN"));
   }
   await withFetch(async()=>response({error:"UNAUTHORIZED"},401),
-    ()=>rejectsAs(()=>rotatePersistentIdentitySession(origin,refresh),401,"UNAUTHORIZED"));
+    ()=>rejectsAs(()=>rotatePersistentIdentitySession(origin,refresh,context),401,"UNAUTHORIZED"));
 });
 
 test("background cancellation cannot discard an acknowledged persistent rotation", async () => {
   const controller = new AbortController();
   const refresh = Buffer.alloc(32, 35).toString("base64url");
   const newer = Buffer.alloc(32, 36).toString("base64url");
-  const rotated = { ...admission(), refreshToken: newer, refreshExpiresAt: expires() };
+  const context = familyContext();
+  const rotated = { ...admission(), familyId, refreshToken: newer, refreshExpiresAt: expires() };
   let prepared = false;
   let committed = null;
   let rotations = 0;
@@ -960,7 +968,7 @@ test("background cancellation cannot discard an acknowledged persistent rotation
     if (path === "/v1/sessions/current") {
       if (options.headers.Authorization === "Bearer " + rotatedBearer) {
         assert.equal(options.signal.aborted, false);
-        return response(principal());
+        return response(persistentPrincipal());
       }
       assert.equal(options.headers.Authorization, "Bearer " + bearer);
       return response({ error: "UNAUTHORIZED" }, 401);
@@ -978,8 +986,8 @@ test("background cancellation cannot discard an acknowledged persistent rotation
         assert.equal(rotatedFlag, true);
         committed = credentials;
         return true;
-      }, principal().actorId), 0, "OWNER_RESPONSE_STALE");
-    assert.deepEqual(committed, rotated);
+      }, principal().actorId, familyId), 0, "OWNER_RESPONSE_STALE");
+    assert.deepEqual(committed, { accessToken: rotatedBearer, refreshToken: newer, familyId, actorId: "actor-123", role: "customer" });
     assert.equal(rotations, 1);
   });
 });
@@ -1064,11 +1072,12 @@ test("Identity removes its abort listeners after completion", async () => {
 test("persistent enrollment never returns the superseded session after rejected storage handoff", async () => {
   const refresh = Buffer.alloc(32, 39).toString("base64url");
   const observed = [];
+  let reads = 0;
   await withFetch(async (url, options) => {
     const path = new URL(url).pathname;
     observed.push([options.method, path, options.headers.Authorization]);
-    if (path === "/v1/sessions/current") return response(principal());
-    if (path === "/v1/sessions/persistent") return response({ refreshToken: refresh, refreshExpiresAt: expires() }, 201);
+    if (path === "/v1/sessions/current") return response(++reads === 1 ? principal() : persistentPrincipal());
+    if (path === "/v1/sessions/persistent") return response({ familyId, refreshToken: refresh, refreshExpiresAt: expires() }, 201);
     return new Response(null, { status: 204, headers: { "Cache-Control": "no-store" } });
   }, async () => {
     await rejectsAs(() => readPersistentIdentityRole(origin, bearer, null, "customer",
@@ -1078,6 +1087,7 @@ test("persistent enrollment never returns the superseded session after rejected 
   assert.deepEqual(observed, [
     ["GET", "/v1/sessions/current", "Bearer " + bearer],
     ["POST", "/v1/sessions/persistent", "Bearer " + bearer],
+    ["GET", "/v1/sessions/current", "Bearer " + bearer],
     ["DELETE", "/v1/sessions/refresh", "Bearer " + refresh],
   ]);
 });
@@ -1102,19 +1112,21 @@ for (const rotated of [false, true]) {
     const next = Buffer.alloc(32, 39).toString("base64url");
     const storageFailure = new IdentityClientError(0, "OWNER_RESPONSE_STALE");
     const revoked = [];
+    let reads = 0;
     await withFetch(async (url, options) => {
       const path = new URL(url).pathname;
       if (path === "/v1/sessions/current") {
-        return rotated && options.headers.Authorization === "Bearer " + bearer ? response({ error: "UNAUTHORIZED" }, 401) : response(principal());
+        return rotated && options.headers.Authorization === "Bearer " + bearer ? response({ error: "UNAUTHORIZED" }, 401) :
+          response(++reads === 1 && !rotated ? principal() : persistentPrincipal());
       }
       if (options.method === "DELETE") {
         revoked.push(options.headers.Authorization);
         return new Response(null, { status: 204, headers: { "Cache-Control": "no-store" } });
       }
-      if (rotated) return response({ ...admission(), refreshToken: next, refreshExpiresAt: expires() });
-      return response({ refreshToken: next, refreshExpiresAt: expires() }, 201);
+      if (rotated) return response({ ...admission(), familyId, refreshToken: next, refreshExpiresAt: expires() });
+      return response({ familyId, refreshToken: next, refreshExpiresAt: expires() }, 201);
     }, () => assert.rejects(() => readPersistentIdentityRole(origin, bearer, rotated ? previous : null, "customer",
-      new AbortController().signal, async () => {}, async () => { throw storageFailure; }, principal().actorId),
+      new AbortController().signal, async () => {}, async () => { throw storageFailure; }, principal().actorId, rotated ? familyId : undefined),
     error => error === storageFailure));
     assert.deepEqual(revoked, ["Bearer " + next]);
   });
@@ -1137,17 +1149,18 @@ test("successful persistent enrollment acknowledges the exact received refresh c
   const next = Buffer.alloc(32, 39).toString("base64url");
   const current = principal();
   let committed = 0;
-  await withFetch(async (url) => new URL(url).pathname === "/v1/sessions/current" ? response(current) :
-    response({ refreshToken: next, refreshExpiresAt: expires() }, 201), async () => {
+  let reads = 0;
+  await withFetch(async (url) => new URL(url).pathname === "/v1/sessions/current" ? response(++reads === 1 ? current : { ...current, familyId }) :
+    response({ familyId, refreshToken: next, refreshExpiresAt: expires() }, 201), async () => {
     const result = await readPersistentIdentityRole(origin, bearer, null, "customer",
       new AbortController().signal, async () => assert.fail("unexpected rotation"), async (issued, before, rotated) => {
-        assert.deepEqual(issued, { accessToken: bearer, refreshToken: next });
+        assert.deepEqual(issued, { accessToken: bearer, refreshToken: next, familyId, actorId: current.actorId, role: "customer" });
         assert.equal(before, bearer);
         assert.equal(rotated, false);
         committed++;
         return true;
       });
-    assert.deepEqual(result, { session: current, bearer });
+    assert.deepEqual(result, { session: { ...current, familyId }, bearer });
   });
   assert.equal(committed, 1);
 });
@@ -1157,8 +1170,8 @@ test("fresh access avoids mutation; denied or wrong-role sessions cannot enroll"
   const refresh = Buffer.alloc(32, 35).toString("base64url");
   const signal = new AbortController().signal;
   const noWrite = async () => assert.fail("unexpected mutation");
-  const current = principal();
-  const run = (token = refresh) => readPersistentIdentityRole(origin, bearer, token, "customer", signal, noWrite, noWrite);
+  const current = persistentPrincipal();
+  const run = (token = refresh) => readPersistentIdentityRole(origin, bearer, token, "customer", signal, noWrite, noWrite, current.actorId, familyId);
   await withFetch(async (_url, options) => {
     assert.equal(options.method, "GET");
     return response(current);
@@ -1227,10 +1240,11 @@ test("an acknowledged enrollment cannot expose an aborted or expired session", a
   for (const reason of ["cancel", "expire"]) {
     const controller = new AbortController();
     const current = principal();
+    let reads = 0;
     const realNow = Date.now;
     try {
-      await withFetch(async (url) => new URL(url).pathname === "/v1/sessions/current" ? response(current) :
-        response({ refreshToken: next, refreshExpiresAt: expires() }, 201), () =>
+      await withFetch(async (url) => new URL(url).pathname === "/v1/sessions/current" ? response(++reads === 1 ? current : persistentPrincipal()) :
+        response({ familyId, refreshToken: next, refreshExpiresAt: expires() }, 201), () =>
         rejectsAs(() => readPersistentIdentityRole(origin, bearer, null, "customer", controller.signal,
           async () => assert.fail("unexpected rotation"), async () => {
             if (reason === "cancel") controller.abort();
@@ -1244,7 +1258,7 @@ test("an acknowledged enrollment cannot expose an aborted or expired session", a
 test("rotation reads the exact actor and role; disagreement never exposes the result", async () => {
   const previous = Buffer.alloc(32, 35).toString("base64url");
   const next = Buffer.alloc(32, 39).toString("base64url");
-  const current = { ...principal(), sessionExpiresAt: new Date(Date.now() + 30_000).toISOString() };
+  const current = { ...principal(), familyId, sessionExpiresAt: new Date(Date.now() + 30_000).toISOString() };
   for (const result of ["same", "different actor", "different role", "revocation outage", "expired access"]) {
     const valid = ["same", "expired access"].includes(result);
     const verified = { ...principal(), ...(result === "different role" ? { role: "merchant" } :
@@ -1263,12 +1277,12 @@ test("rotation reads the exact actor and role; disagreement never exposes the re
         trace.push(auth === "Bearer " + bearer ? "current" : "readback");
         if (auth === "Bearer " + bearer) return result === "expired access" ? response({error:"UNAUTHORIZED"},401) : response(current);
         assert.equal(auth, "Bearer " + rotatedBearer);
-        return response(verified);
+        return response({ ...verified, familyId });
       }
       trace.push("rotate");
       assert.equal(auth, "Bearer " + previous);
-      assert.equal(options.headers["X-Session-Context"], "customer:" + encodeURIComponent(current.actorId));
-      return response({ ...admission(), refreshToken: next, refreshExpiresAt: expires() });
+      assert.equal(options.headers["X-Session-Context"], "customer:" + encodeURIComponent(current.actorId) + ":" + familyId);
+      return response({ ...admission(), familyId, refreshToken: next, refreshExpiresAt: expires() });
     }, async () => {
       const run = () => readPersistentIdentityRole(origin, bearer, previous, "customer", new AbortController().signal,
         async () => { trace.push("quarantine"); }, async (issued, before, rotated) => {
@@ -1277,8 +1291,8 @@ test("rotation reads the exact actor and role; disagreement never exposes the re
           assert.equal(before, bearer);
           assert.equal(rotated, true);
           return true;
-        }, result === "expired access" ? current.actorId : undefined);
-      if (valid) assert.deepEqual(await run(), { session: verified, bearer: rotatedBearer });
+        }, current.actorId, familyId);
+      if (valid) assert.deepEqual(await run(), { session: { ...verified, familyId }, bearer: rotatedBearer });
       else await rejectsAs(run, 502, "OWNER_RESPONSE_INVALID");
     });
     assert.deepEqual(trace, ["current", "quarantine", "rotate", "readback", ...(valid ? ["handoff", "readback"] : ["revoke"])]);
@@ -1374,9 +1388,9 @@ test("late renewal denial cannot quarantine or retire a replacement native sessi
     const oldRefresh = Buffer.alloc(32, 41).toString("base64url");
     const newRefresh = Buffer.alloc(32, 42).toString("base64url");
     const values = new Map([[key, bearer], [refreshKey, oldRefresh],
-      [bindingKey, JSON.stringify({origin: owner, actorId: "fixture-original"})]]);
+      [bindingKey, JSON.stringify({origin: owner, actorId: "fixture-original", familyId})]]);
     const replacement = new Map([[key, rotatedBearer], [refreshKey, newRefresh],
-      [bindingKey, JSON.stringify({origin: owner, actorId: "fixture-replacement"})]]);
+      [bindingKey, JSON.stringify({origin: owner, actorId: "fixture-replacement", familyId})]]);
     const store = { get: async k => values.get(k) ?? null, put: async (k, v) => { values.set(k, v); },
       remove: async k => { values.delete(k); } };
     const calls = [];
@@ -1386,7 +1400,7 @@ test("late renewal denial cannot quarantine or retire a replacement native sessi
         if (options.headers.Authorization === "Bearer " + bearer) {
           return response({error: "UNAUTHORIZED"}, 401);
         }
-        return response({actorId: "fixture-replacement", role, sessionExpiresAt: expires()});
+        return response({actorId: "fixture-replacement", role, familyId, sessionExpiresAt: expires()});
       }
       if (options.method === "POST") {
         values.clear();
@@ -1426,20 +1440,21 @@ test("a rejected storage handoff remains rejected during cleanup outage; failed 
   const next = Buffer.alloc(32, 39).toString("base64url");
   const signal = new AbortController().signal;
   let calls = 0;
+  let reads = 0;
   await withFetch(async (_url, options) => {
     calls++;
-    if (options.method === "GET") return response(principal());
+    if (options.method === "GET") return response(++reads === 1 ? principal() : persistentPrincipal());
     if (options.method === "DELETE") throw new Error("cleanup unavailable");
-    return response({ refreshToken: next, refreshExpiresAt: expires() }, 201);
+    return response({ familyId, refreshToken: next, refreshExpiresAt: expires() }, 201);
   }, () => rejectsAs(() => readPersistentIdentityRole(origin, bearer, null, "customer", signal,
     async () => assert.fail("unexpected rotation"), async () => false), 0, "OWNER_RESPONSE_STALE"));
-  assert.equal(calls, 3);
+  assert.equal(calls, 4);
   await withFetch(async (_url, options) => {
     assert.equal(options.method, "GET");
     return response({ error: "UNAUTHORIZED" }, 401);
   }, () => rejectsAs(() => readPersistentIdentityRole(origin, bearer, refresh, "customer", signal,
     async () => { throw new IdentityClientError(0, "OWNER_RESPONSE_STALE"); },
-    async () => assert.fail("unexpected handoff"), principal().actorId), 0, "OWNER_RESPONSE_STALE"));
+    async () => assert.fail("unexpected handoff"), principal().actorId, familyId), 0, "OWNER_RESPONSE_STALE"));
 });
 
 test("an unresponsive rotation times out once without retry or credential handoff", async (t) => {
@@ -1454,7 +1469,7 @@ test("an unresponsive rotation times out once without retry or credential handof
     return new Promise(() => {});
   }, async () => {
     const result = rejectsAs(() => readPersistentIdentityRole(origin, bearer, refresh, "customer",
-      new AbortController().signal, async () => {}, async () => assert.fail("unexpected handoff"), principal().actorId),
+      new AbortController().signal, async () => {}, async () => assert.fail("unexpected handoff"), principal().actorId, familyId),
     0, "OPERATION_RESULT_UNKNOWN");
     await started.promise;
     t.mock.timers.tick(10_000);
@@ -1466,21 +1481,21 @@ test("an unresponsive rotation times out once without retry or credential handof
 test("unverified rotation never releases quarantine even if revocation fails", async () => {
   const previous = Buffer.alloc(32, 35).toString("base64url");
   const next = Buffer.alloc(32, 39).toString("base64url");
-  const current = { ...principal(), sessionExpiresAt: new Date(Date.now() + 30_000).toISOString() };
+  const current = { ...persistentPrincipal(), sessionExpiresAt: new Date(Date.now() + 30_000).toISOString() };
   for (const outcome of ["actor", "role", "outage"]) {
     let quarantine = false;
     let published = null;
     let revocations = 0;
     await withFetch(async (_url, options) => {
       if (options.method === "DELETE") { revocations++; throw new Error("revocation unavailable"); }
-      if (options.method === "POST") return response({ ...admission(), refreshToken: next, refreshExpiresAt: expires() });
+      if (options.method === "POST") return response({ ...admission(), familyId, refreshToken: next, refreshExpiresAt: expires() });
       if (options.headers.Authorization === "Bearer " + bearer) return response(current);
       if (outcome === "outage") throw new Error("readback unavailable");
-      return response({ ...principal(), ...(outcome === "actor" ? { actorId: "another-actor" } : { role: "merchant" }) });
+      return response({ ...persistentPrincipal(), ...(outcome === "actor" ? { actorId: "another-actor" } : { role: "merchant" }) });
     }, async () => {
       await assert.rejects(() => readPersistentIdentityRole(origin, bearer, previous, "customer",
         new AbortController().signal, async () => { quarantine = true; },
-        async credentials => { published = credentials; quarantine = false; return true; }));
+        async credentials => { published = credentials; quarantine = false; return true; }, current.actorId, familyId));
       assert.equal(published, null, outcome);
       assert.equal(quarantine, true, outcome);
       assert.equal(revocations, 1, outcome);
@@ -1718,8 +1733,8 @@ test("rotated refresh receipt that expires during owner verification never reach
   const now = Date.now();
   const oldRefresh = Buffer.alloc(32, 35).toString("base64url");
   const newRefresh = Buffer.alloc(32, 39).toString("base64url");
-  const current = { ...principal(), sessionExpiresAt: new Date(now + 30_000).toISOString() };
-  const receipt = { ...admission(), refreshToken: newRefresh, refreshExpiresAt: new Date(now + 1000).toISOString() };
+  const current = { ...persistentPrincipal(), sessionExpiresAt: new Date(now + 30_000).toISOString() };
+  const receipt = { ...admission(), familyId, refreshToken: newRefresh, refreshExpiresAt: new Date(now + 1000).toISOString() };
   const realNow = Date.now;
   let handoffs = 0;
   let cleanup = 0;
@@ -1734,9 +1749,9 @@ test("rotated refresh receipt that expires during owner verification never reach
       if (options.method === "POST") return response(receipt);
       if (options.headers.Authorization === "Bearer " + bearer) return response(current);
       Date.now = () => now + 1001;
-      return response(principal());
+      return response(persistentPrincipal());
     }, () => rejectsAs(() => readPersistentIdentityRole(origin, bearer, oldRefresh, "customer",
-      new AbortController().signal, async () => {}, async () => { handoffs++; return true; }),
+      new AbortController().signal, async () => {}, async () => { handoffs++; return true; }, principal().actorId, familyId),
       502, "OPERATION_RESULT_UNKNOWN"));
   } finally { Date.now = realNow; }
   assert.equal(handoffs, 0);
@@ -1785,8 +1800,8 @@ test("persistent handoff rejects expiry of the issued access receipt and the ver
     let handoffs = 0;
     try {
       Date.now = () => now;
-      const current = { ...principal(), sessionExpiresAt: new Date(now + 30_000).toISOString() };
-      const issued = { ...admission(), refreshToken: next, refreshExpiresAt: expires(),
+      const current = { ...persistentPrincipal(), sessionExpiresAt: new Date(now + 30_000).toISOString() };
+      const issued = { ...admission(), familyId, refreshToken: next, refreshExpiresAt: expires(),
         sessionExpiresAt: new Date(now + (expired === "issued access" ? 1000 : 60_000)).toISOString() };
       await withFetch(async (_url, options) => {
         if (options.method === "DELETE") {
@@ -1797,16 +1812,16 @@ test("persistent handoff rejects expiry of the issued access receipt and the ver
         if (options.headers.Authorization === "Bearer " + bearer) return response(current);
         if (expired === "issued access") {
           Date.now = () => now + 1001;
-          return response(principal());
+          return response(persistentPrincipal());
         }
         // Keep the expiry valid through the transport parser, then expire
         // immediately before the durable handoff admission recheck.
         let reads = 0;
         Date.now = () => ++reads === 1 ? now : now + 1001;
-        return response({ ...principal(), sessionExpiresAt: new Date(now + 1000).toISOString() });
+        return response({ ...persistentPrincipal(), sessionExpiresAt: new Date(now + 1000).toISOString() });
       }, async () => {
         await assert.rejects(() => readPersistentIdentityRole(origin, bearer, previous, "customer",
-          new AbortController().signal, async () => {}, async () => { handoffs++; return true; }),
+          new AbortController().signal, async () => {}, async () => { handoffs++; return true; }, current.actorId, familyId),
         error => error instanceof IdentityClientError);
       });
     } finally { Date.now = actualNow; }
@@ -1820,8 +1835,8 @@ test("pre-cancelled persistent operations never dispatch or consume credentials"
   caller.abort();
   await withFetch(async () => assert.fail("cancelled persistent operation dispatched"), async () => {
     await rejectsAs(() => establishPersistentIdentitySession(origin, bearer, caller.signal), 0, "OPERATION_RESULT_UNKNOWN");
-    await rejectsAs(() => rotatePersistentIdentitySession(origin, rotatedBearer, caller.signal), 0, "OPERATION_RESULT_UNKNOWN");
-    await rejectsAs(() => revokePersistentIdentitySession(origin, rotatedBearer, caller.signal), 0, "OPERATION_RESULT_UNKNOWN");
+    await rejectsAs(() => rotatePersistentIdentitySession(origin, rotatedBearer, familyContext(), caller.signal), 0, "OPERATION_RESULT_UNKNOWN");
+    await rejectsAs(() => revokePersistentIdentitySession(origin, rotatedBearer, familyContext(), caller.signal), 0, "OPERATION_RESULT_UNKNOWN");
     await rejectsAs(() => readPersistentIdentityRole(origin, bearer, rotatedBearer, "customer", caller.signal,
       async () => assert.fail("cancelled rotation"), async () => assert.fail("cancelled handoff")), 0, "OWNER_RESPONSE_STALE");
   });
@@ -1906,7 +1921,7 @@ test("current-session header and body consume one absolute request budget", asyn
 test("both Identity revocation paths reject contradictory empty owner receipts", async () => {
   const operations = [
     () => revokeVerifiedIdentitySession(origin, bearer),
-    () => revokePersistentIdentitySession(origin, rotatedBearer),
+    () => revokePersistentIdentitySession(origin, rotatedBearer, familyContext()),
   ];
   for (const operation of operations) {
     for (const headers of [
@@ -1985,9 +2000,10 @@ test("Identity revocation admits only empty private receipts over real HTTP", { 
     const address = "http://127.0.0.1:" + server.address().port;
     for (const revoke of [revokeVerifiedIdentitySession, revokePersistentIdentitySession]) {
       mode = "valid";
-      await revoke(address, bearer);
+      const run = () => revoke === revokePersistentIdentitySession ? revoke(address, bearer, familyContext()) : revoke(address, bearer);
+      await run();
       for (mode of ["length", "transfer"]) {
-        await assert.rejects(() => revoke(address, bearer),
+        await assert.rejects(run,
           error => error instanceof IdentityClientError && error.code === "OPERATION_RESULT_UNKNOWN");
       }
     }
@@ -2028,22 +2044,22 @@ test("Identity expiry admission rejects normalized impossible owner timestamps a
   const routes = [
     [readVerifiedIdentitySession, stamp => ({ ...principal(), sessionExpiresAt: stamp }), 200, "OWNER_RESPONSE_INVALID"],
     [admitCurrentCustomerAsMerchant, stamp => ({ ...admission(), sessionExpiresAt: stamp }), 201, "OPERATION_RESULT_UNKNOWN"],
-    [establishPersistentIdentitySession, stamp => ({ refreshToken: rotatedBearer, refreshExpiresAt: stamp }), 201, "OPERATION_RESULT_UNKNOWN"],
-    [rotatePersistentIdentitySession, stamp => ({ ...admission(), refreshToken: bearer, refreshExpiresAt: stamp }), 200, "OPERATION_RESULT_UNKNOWN"],
-    [rotatePersistentIdentitySession, stamp => ({ accessToken: rotatedBearer, sessionExpiresAt: stamp, refreshToken: bearer, refreshExpiresAt: expires() }), 200, "OPERATION_RESULT_UNKNOWN"],
+    [establishPersistentIdentitySession, stamp => ({ familyId, refreshToken: rotatedBearer, refreshExpiresAt: stamp }), 201, "OPERATION_RESULT_UNKNOWN"],
+    [rotatePersistentIdentitySession, stamp => ({ ...admission(), familyId, refreshToken: bearer, refreshExpiresAt: stamp }), 200, "OPERATION_RESULT_UNKNOWN"],
+    [rotatePersistentIdentitySession, stamp => ({ familyId, accessToken: rotatedBearer, sessionExpiresAt: stamp, refreshToken: bearer, refreshExpiresAt: expires() }), 200, "OPERATION_RESULT_UNKNOWN"],
   ];
   for (const [invoke, receipt, status, code] of routes) {
     for (const stamp of valid) {
       const expected = receipt(stamp);
       await withFetch(async () => response(expected, status), async () =>
-        assert.deepEqual(await invoke(origin, bearer), expected));
+        assert.deepEqual(await invoke(origin, bearer, invoke === rotatePersistentIdentitySession ? familyContext() : undefined), expected));
     }
     for (const stamp of invalid) {
       let requests = 0;
       await withFetch(async () => {
         requests++;
         return response(receipt(stamp), status);
-      }, () => rejectsAs(() => invoke(origin, bearer), 502, code));
+      }, () => rejectsAs(() => invoke(origin, bearer, invoke === rotatePersistentIdentitySession ? familyContext() : undefined), 502, code));
       assert.equal(requests, 1);
     }
   }
@@ -2188,8 +2204,8 @@ test("Identity preserves only rejection codes admitted by the dispatched operati
     state:"ACTIVE",expectedVersion:0,operationId:"permission-fixture",reason:"synthetic audit",
   });
   const phone = () => issueCustomerPhoneChallenge(origin,"+967770000001");
-  const rotate = () => rotatePersistentIdentitySession(origin,bearer);
-  const revoke = () => revokePersistentIdentitySession(origin,bearer);
+  const rotate = () => rotatePersistentIdentitySession(origin,bearer,familyContext());
+  const revoke = () => revokePersistentIdentitySession(origin,bearer,familyContext());
   const cases = [
     [review,403,"FORBIDDEN",403,"FORBIDDEN"],
     [review,404,"NOT_FOUND",404,"NOT_FOUND"],
@@ -2393,42 +2409,42 @@ test("Identity admits no late owner receipt before the abort timer runs", async 
 
 
 test("persistent logout narrows the exact presented refresh family without supplying actor authority", async () => {
-  const context = { actorId: "fixture-\u0639, customer", role: "customer" };
+  const context = { actorId: "fixture-\u0639, customer", role: "customer", familyId };
   let calls = 0;
   await withFetch(async (url, options) => {
     calls++;
     assert.equal(new URL(url).pathname, "/v1/sessions/refresh");
     assert.equal(options.method, "DELETE");
     assert.equal(options.headers.Authorization, "Bearer " + bearer);
-    assert.equal(options.headers["X-Session-Context"], "customer:" + encodeURIComponent(context.actorId));
+    assert.equal(options.headers["X-Session-Context"], "customer:" + encodeURIComponent(context.actorId) + ":" + familyId);
     assert.equal("body" in options, false);
     return response({error:"SESSION_CONTEXT_CHANGED"},409);
   }, async () => {
-    await rejectsAs(() => revokePersistentIdentitySession(origin,bearer,undefined,context),409,"SESSION_CONTEXT_CHANGED");
+    await rejectsAs(() => revokePersistentIdentitySession(origin,bearer,context),409,"SESSION_CONTEXT_CHANGED");
     for (const invalid of [null, {actorId:"",role:"customer"}, {actorId:"a",role:"unknown"}, {actorId:"a\x00",role:"customer"}]) {
-      await rejectsAs(() => revokePersistentIdentitySession(origin,bearer,undefined,invalid),400,"INVALID_REQUEST");
+      await rejectsAs(() => revokePersistentIdentitySession(origin,bearer,invalid),400,"INVALID_REQUEST");
     }
   });
   assert.equal(calls,1);
-  await withFetch(async()=>response({error:"SESSION_CONTEXT_CHANGED"},409),
-    ()=>rejectsAs(()=>rotatePersistentIdentitySession(origin,bearer),502,"OPERATION_RESULT_UNKNOWN"));
+  await withFetch(async()=>assert.fail("missing family context reached owner"),
+    ()=>rejectsAs(()=>rotatePersistentIdentitySession(origin,bearer,undefined),400,"INVALID_REQUEST"));
 });
 
 test("rotation narrows the installed refresh family before any receipt or handoff", async () => {
-  const context = { actorId: "fixture-\u0639", role: "merchant" };
+  const context = { actorId: "fixture-\u0639", role: "merchant", familyId };
   let calls = 0;
   await withFetch(async (url, options) => {
     calls++;
     assert.equal(new URL(url).pathname, "/v1/sessions/refresh");
     assert.equal(options.method, "POST");
     assert.equal(options.headers.Authorization, "Bearer " + bearer);
-    assert.equal(options.headers["X-Session-Context"], "merchant:" + encodeURIComponent(context.actorId));
+    assert.equal(options.headers["X-Session-Context"], "merchant:" + encodeURIComponent(context.actorId) + ":" + familyId);
     assert.equal("body" in options, false);
     return response({error:"SESSION_CONTEXT_CHANGED"},409);
   }, async () => {
-    await rejectsAs(() => rotatePersistentIdentitySession(origin,bearer,undefined,context),409,"SESSION_CONTEXT_CHANGED");
+    await rejectsAs(() => rotatePersistentIdentitySession(origin,bearer,context),409,"SESSION_CONTEXT_CHANGED");
     for (const invalid of [null, {actorId:"",role:"merchant"}, {actorId:"a",role:"unknown"}]) {
-      await rejectsAs(() => rotatePersistentIdentitySession(origin,bearer,undefined,invalid),400,"INVALID_REQUEST");
+      await rejectsAs(() => rotatePersistentIdentitySession(origin,bearer,invalid),400,"INVALID_REQUEST");
     }
   });
   assert.equal(calls,1);
@@ -2446,9 +2462,9 @@ test("native family context shares the browser UUID encoding and rejects malform
     return response({ error: "SESSION_CONTEXT_CHANGED" }, 409);
   }, async () => {
     for (const operate of [rotatePersistentIdentitySession, revokePersistentIdentitySession]) {
-      await rejectsAs(() => operate(origin, bearer, undefined, context), 409, "SESSION_CONTEXT_CHANGED");
+      await rejectsAs(() => operate(origin, bearer, context), 409, "SESSION_CONTEXT_CHANGED");
       for (const invalid of ["", familyId.toUpperCase(), familyId + ":other", null, 42]) {
-        await rejectsAs(() => operate(origin, bearer, undefined, { ...context, familyId: invalid }), 400, "INVALID_REQUEST");
+        await rejectsAs(() => operate(origin, bearer, { ...context, familyId: invalid }), 400, "INVALID_REQUEST");
       }
     }
   });
@@ -2472,7 +2488,7 @@ test("session family admission rejects inherited and accessor context before any
   await withFetch(async () => assert.fail("Unadmitted family dispatched"), async () => {
     for (const operate of [rotatePersistentIdentitySession, revokePersistentIdentitySession]) {
       for (const value of [...invalid, accessor("role")]) {
-        await rejectsAs(() => operate(origin, bearer, signal, value), 400, "INVALID_REQUEST");
+        await rejectsAs(() => operate(origin, bearer, value, signal), 400, "INVALID_REQUEST");
       }
     }
     for (const operation of ["observe", "renew", "leave", "authorizeOwner"]) {
@@ -2488,7 +2504,7 @@ test("session family admission rejects inherited and accessor context before any
     return response({ error: "SESSION_CONTEXT_CHANGED" }, 409);
   }, async () => {
     for (const operate of [rotatePersistentIdentitySession, revokePersistentIdentitySession]) {
-      await rejectsAs(() => operate(origin, bearer, signal, own), 409, "SESSION_CONTEXT_CHANGED");
+      await rejectsAs(() => operate(origin, bearer, own, signal), 409, "SESSION_CONTEXT_CHANGED");
     }
   });
   await withFetch(async () => response({ enabled: true, session: principal(), familyId, renewalRequired: false }), async () => {
@@ -2515,8 +2531,8 @@ test("Identity transport receipts distinguish confirmed origin denial from uncer
     () => readVerifiedIdentitySession(origin,bearer),
     () => revokeVerifiedIdentitySession(origin,bearer),
     () => establishPersistentIdentitySession(origin,bearer),
-    () => rotatePersistentIdentitySession(origin,bearer),
-    () => revokePersistentIdentitySession(origin,bearer),
+    () => rotatePersistentIdentitySession(origin,bearer,familyContext()),
+    () => revokePersistentIdentitySession(origin,bearer,familyContext()),
     () => admitCurrentCustomerAsMerchant(origin,bearer),
     () => resumeCurrentCustomerMerchantSession(origin,bearer),
     () => admitCurrentCustomerAsCaptain(origin,bearer),
@@ -2558,9 +2574,9 @@ test("rotation publishes only the earliest owner access deadline and preserves a
   const originalNow = Date.now;
   for (const elapsed of [false, true]) {
     const issuedExpiry = new Date(now + 1000).toISOString();
-    const issued = { ...admission(), sessionExpiresAt: issuedExpiry, refreshToken: next,
+    const issued = { ...admission(), familyId, sessionExpiresAt: issuedExpiry, refreshToken: next,
       refreshExpiresAt: new Date(now + 60000).toISOString() };
-    const readback = { ...principal(), sessionExpiresAt: new Date(now + 30000).toISOString() };
+    const readback = { ...principal(), familyId, sessionExpiresAt: new Date(now + 30000).toISOString() };
     const calls = [];
     let committed = 0;
     try {
@@ -2579,7 +2595,7 @@ test("rotation publishes only the earliest owner access deadline and preserves a
             committed++;
             if (elapsed) Date.now = () => now + 1001;
             return true;
-          }, readback.actorId);
+          }, readback.actorId, familyId);
         if (elapsed) await rejectsAs(read, 0, "OWNER_RESPONSE_STALE");
         else assert.deepEqual(await read(), { bearer: rotatedBearer,
           session: { ...readback, sessionExpiresAt: issuedExpiry } });
@@ -3066,7 +3082,7 @@ test("native owner execution has one settlement path for both roles and no raw r
     const owner = "http://127.0.0.1:3211", actorId = "fixture-actor";
     const key = role === "customer" ? "bthwani.customer.synthetic-identity.v1" : "bthwani.merchant.synthetic-admission.v1";
     const values = new Map([[key, bearer], [key + ".refresh.v1", rotatedBearer],
-      [key + ".binding.v1", JSON.stringify({ origin: owner, actorId })]]);
+      [key + ".binding.v1", JSON.stringify({ origin: owner, actorId, familyId })]]);
     const original = new Map(values);
     const store = { get: async k => values.get(k) ?? null,
       put: async () => assert.fail("settlement must not write"), remove: async () => assert.fail("settlement must not retire") };
@@ -3077,7 +3093,7 @@ test("native owner execution has one settlement path for both roles and no raw r
       assert.equal(options.method, "GET");
       assert.equal(options.headers.Authorization, "Bearer " + bearer);
       observations++;
-      return revoked ? response({ error: "UNAUTHORIZED" }, 401) : response({ actorId, role, sessionExpiresAt });
+      return revoked ? response({ error: "UNAUTHORIZED" }, 401) : response({ actorId, role, familyId, sessionExpiresAt });
     }, async () => {
       const native = createNativeIdentitySession(store, owner, role);
       assert.equal("current" in native, false);
@@ -3134,10 +3150,11 @@ test("acknowledged enrollment with an expired refresh receipt cannot publish or 
   const current = { ...principal(), sessionExpiresAt: new Date(wall + 60_000).toISOString() };
   const calls = [];
   let acknowledged = 0;
+  let reads = 0;
   await withFetch(async (url, options) => {
     calls.push(options.method);
-    if (new URL(url).pathname === "/v1/sessions/current") return response(current);
-    if (options.method === "POST") return response({ refreshToken: next, refreshExpiresAt: new Date(wall + 500).toISOString() }, 201);
+    if (new URL(url).pathname === "/v1/sessions/current") return response(++reads === 1 ? current : { ...current, familyId });
+    if (options.method === "POST") return response({ familyId, refreshToken: next, refreshExpiresAt: new Date(wall + 500).toISOString() }, 201);
     assert.fail("acknowledged generation was revoked");
   }, () => rejectsAs(() => readPersistentIdentityRole(origin, bearer, null, "customer",
     new AbortController().signal, async () => assert.fail("unexpected rotation"), async () => {
@@ -3147,7 +3164,7 @@ test("acknowledged enrollment with an expired refresh receipt cannot publish or 
       return true;
     }), 0, "OWNER_RESPONSE_STALE"));
   assert.equal(acknowledged, 1);
-  assert.deepEqual(calls, ["GET", "POST"]);
+  assert.deepEqual(calls, ["GET", "POST", "GET"]);
 });
 
 test("browser build destination defaults only when absent and never repairs explicit settings", async () => {
@@ -3243,10 +3260,10 @@ test("persistent handoff settles current owner only after acknowledged credentia
       await t.test((rotated ? "rotation" : "enrollment") + ":" + scenario, async () => {
         const previous = Buffer.alloc(32, 35).toString("base64url");
         const next = Buffer.alloc(32, 39).toString("base64url");
-        const current = { ...principal(), sessionExpiresAt: new Date(Date.now() + 30_000).toISOString() };
+        const current = { ...principal(), ...(rotated ? { familyId } : {}), sessionExpiresAt: new Date(Date.now() + 30_000).toISOString() };
         const shorter = new Date(Date.now() + 5_000).toISOString();
         const acceptedBearer = rotated ? rotatedBearer : bearer;
-        let acknowledged = false, commits = 0;
+        let acknowledged = false, mutated = false, commits = 0;
         const trace = [];
         await withFetch(async (url, options) => {
           const path = new URL(url).pathname;
@@ -3257,19 +3274,20 @@ test("persistent handoff settles current owner only after acknowledged credentia
               assert.equal(options.headers.Authorization, "Bearer " + acceptedBearer);
               if (scenario === "denied") return response({ error: "UNAUTHORIZED" }, 401);
               if (scenario === "unavailable") return response({ error: "OWNER_UNAVAILABLE" }, 503);
-              if (scenario === "foreign") return response({ ...current, actorId: "foreign" });
-              return response({ ...current, sessionExpiresAt: shorter });
+              if (scenario === "foreign") return response({ ...current, familyId, actorId: "foreign" });
+              return response({ ...current, familyId, sessionExpiresAt: shorter });
             }
-            return response(current);
+            return response(mutated ? { ...current, familyId } : current);
           }
+          mutated = true;
           trace.push("mutation");
-          return rotated ? response({ ...admission(), refreshToken: next, refreshExpiresAt: expires() }) :
-            response({ refreshToken: next, refreshExpiresAt: expires() }, 201);
+          return rotated ? response({ ...admission(), familyId, refreshToken: next, refreshExpiresAt: expires() }) :
+            response({ familyId, refreshToken: next, refreshExpiresAt: expires() }, 201);
         }, async () => {
           const run = () => readPersistentIdentityRole(origin, bearer, rotated ? previous : null, "customer",
             new AbortController().signal, async () => { assert.equal(rotated, true); }, async () => {
               commits++; acknowledged = true; trace.push("handoff"); return true;
-            }, current.actorId);
+            }, current.actorId, rotated ? familyId : undefined);
           if (scenario === "shorter") {
             const result = await run();
             assert.equal(result.bearer, acceptedBearer);

@@ -64,17 +64,18 @@ func (r *PostgresReader) begin(ctx context.Context, readOnly bool) (*sql.Tx, err
 }
 
 func lookupPrincipal(ctx context.Context, tx *sql.Tx, digest [32]byte) (Principal, error) {
-	const query = `SELECT a.id,s.role,s.expires_at
+	const query = `SELECT a.id,s.role,s.expires_at,COALESCE(f.id::text,'')
         FROM auth_sessions s
         JOIN actors a ON a.id=s.actor_id
         JOIN actor_roles ar ON ar.actor_id=s.actor_id AND ar.role=s.role
+        LEFT JOIN auth_session_families f ON f.current_access_digest=s.token_digest AND f.revoked_at IS NULL
         WHERE s.token_digest=$1
           AND s.revoked_at IS NULL AND s.issued_at<=CURRENT_TIMESTAMP AND s.expires_at>CURRENT_TIMESTAMP
           AND a.status='ACTIVE' AND ar.status='ACTIVE'
           AND s.actor_version=a.auth_version AND s.role_version=ar.version`
 	var principal Principal
 	err := tx.QueryRowContext(ctx, query, digest[:]).
-		Scan(&principal.ActorID, &principal.Role, &principal.ExpiresAt)
+		Scan(&principal.ActorID, &principal.Role, &principal.ExpiresAt, &principal.familyID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Principal{}, ErrUnauthorized
 	}

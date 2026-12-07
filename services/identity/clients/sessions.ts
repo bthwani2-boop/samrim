@@ -79,7 +79,7 @@ export function createNativeIdentitySettlement(
       throw error;
     }
     const latestExpiry = sessionExpiryMilliseconds(latest.sessionExpiresAt);
-    if (latest.role !== initial.role || latest.actorId !== initial.actorId ||
+    if (latest.role !== initial.role || latest.actorId !== initial.actorId || latest.familyId !== initial.familyId ||
         latestExpiry === null || firstExpiry === null) throw staleObservation();
     let session: VerifiedIdentitySession;
     try { session = constrainIdentitySessionLifetime(initial, latest); }

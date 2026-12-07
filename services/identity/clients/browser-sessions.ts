@@ -212,7 +212,8 @@ export function createBrowserIdentitySession(baseUrl: string, role: IdentityRole
         return mutate(signal, async () => {
           let renewed: BrowserSessionState;
           try {
-            renewed = parseState(await browserSessionOwnerRequest(baseUrl, role, "renewBrowserSession", undefined, undefined, encodeFamilyContext(bound)), true);
+            renewed = parseState(await browserSessionOwnerRequest(baseUrl, role, "renewBrowserSession", undefined, undefined,
+              bound ? encodeFamilyContext(bound) : undefined), true);
           } catch (error) {
             // Identity clears denied cookies only after independently denying
             // the access credential. Confirm the resulting guest state under
@@ -313,7 +314,7 @@ export function createBrowserIdentitySession(baseUrl: string, role: IdentityRole
         if (expected === null && observed.session !== null) throw changed();
         if (expected === null && !observed.renewalRequired) return;
         await mutate(signal, () => browserSessionOwnerRequest(
-          baseUrl, role, "revokeBrowserSession", undefined, undefined, encodeFamilyContext(family)));
+          baseUrl, role, "revokeBrowserSession", undefined, undefined, family ? encodeFamilyContext(family) : undefined));
       });
     },
   };

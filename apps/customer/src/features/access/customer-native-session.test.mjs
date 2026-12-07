@@ -11,6 +11,7 @@ const nextAccess = token(3);
 const nextRefresh = token(4);
 const ticket = "f".repeat(48);
 const actor = "fixture-customer-a";
+const familyId = "01234567-89ab-4def-8123-456789abcdef";
 const expiry = seconds => new Date(Date.now() + seconds * 1000).toISOString();
 const session = (seconds = 600, actorId = actor, role = "customer") => ({ actorId, role, sessionExpiresAt: expiry(seconds) });
 const signal = () => new AbortController().signal;
@@ -25,7 +26,7 @@ async function fixture(t) {
   let revokeFailure = false;
   let enrollFailure = false;
   let issuedRole = "customer", grantSeconds = 3600;
-  let familyActor = actor, familyRole = "customer";
+  let familyActor = actor, familyRole = "customer", activeFamilyId = familyId;
   const server = createServer(async (req, res) => {
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
@@ -42,30 +43,33 @@ async function fixture(t) {
       case ops.issueCustomerPhoneChallenge.path:
         return json(201, { ticket });
       case ops.verifyCustomerPhoneChallenge.path:
-        live = access; verified = session(600, actor, issuedRole);
+        live = access; activeFamilyId = null; verified = session(600, actor, issuedRole);
         return json(200, { accessToken: live, sessionExpiresAt: verified.sessionExpiresAt });
       case ops.establishPersistentIdentitySession.path:
         if (enrollFailure) return json(503, { error: "OWNER_UNAVAILABLE" });
         if (key !== live) return denied();
-        family = refresh; familyActor = verified.actorId; familyRole = verified.role;
-        return json(201, { refreshToken: family, refreshExpiresAt: expiry(grantSeconds) });
+        family = refresh; familyActor = verified.actorId; familyRole = verified.role; activeFamilyId = familyId;
+        return json(201, { familyId: activeFamilyId, refreshToken: family, refreshExpiresAt: expiry(grantSeconds) });
       case ops.getVerifiedIdentitySession.path:
-        if (req.method === "GET") return key === live ? json(200, verified) : denied();
+        if (req.method === "GET") {
+          if (key !== live) return denied();
+          return json(200, req.headers["x-session-view"] === "persistent" && activeFamilyId ? { ...verified, familyId: activeFamilyId } : verified);
+        }
         if (key !== live) return denied();
         live = null; return empty();
       case ops.rotatePersistentIdentitySession.path: {
         if (key !== family) return denied();
         const expected = req.headers["x-session-context"];
-        if (expected !== undefined && expected !== familyRole + ":" + encodeURIComponent(familyActor)) {
+        if (expected !== familyRole + ":" + encodeURIComponent(familyActor) + ":" + activeFamilyId) {
           return json(409, { error: "SESSION_CONTEXT_CHANGED" });
         }
         if (req.method === "DELETE") {
           if (revokeFailure) return json(503, { error: "OWNER_UNAVAILABLE" });
-          family = null; live = null; return empty();
+          family = null; live = null; activeFamilyId = null; return empty();
         }
         live = nextAccess; family = nextRefresh; verified = session(600, rotatedActor);
-        familyActor = rotatedActor; familyRole = verified.role;
-        return json(200, { accessToken: live, refreshToken: family,
+        familyRole = verified.role;
+        return json(200, { familyId: activeFamilyId, accessToken: live, refreshToken: family,
           sessionExpiresAt: verified.sessionExpiresAt, refreshExpiresAt: expiry(3600) });
       }
       default: return json(404, { error: "NOT_FOUND" });
@@ -101,7 +105,7 @@ test("native installed-session read rejects cancellation and expiration during f
       await t.test(operation + " " + invalidation, async st => {
         const f = await fixture(st);
         const local = storage({ [accessKey]: access, [refreshKey]: refresh,
-          [bindingKey]: JSON.stringify({ origin: f.origin, actorId: actor }) });
+          [bindingKey]: JSON.stringify({ origin: f.origin, actorId: actor, familyId }) });
         const original = [...local.values];
         const clock = Date.now();
         let observedNow = clock;
@@ -326,7 +330,7 @@ test("entry reconciles an incomplete bound Customer generation through its origi
     await t.test(missing, async child => {
       const f = await fixture(child);
       const local = storage({ [accessKey]: access, [refreshKey]: refresh,
-        [bindingKey]: JSON.stringify({ origin: f.origin, actorId: actor }) });
+        [bindingKey]: JSON.stringify({ origin: f.origin, actorId: actor, familyId }) });
       local.values.delete(missing);
       assert.deepEqual(await createCustomerNativeSession(local.store, f.origin).read(signal()), { enabled: true, session: null });
       assert.equal(local.values.size, 0);
@@ -529,7 +533,7 @@ test("verified logout rejects a stale native actor without changing storage or I
 test("native logout retires refresh-only or expired access with the bound actor and role", async t => {
   for (const savedAccess of [undefined, token(6)]) {
     const f = await fixture(t);
-    const binding = JSON.stringify({ origin: f.origin, actorId: actor });
+    const binding = JSON.stringify({ origin: f.origin, actorId: actor, familyId });
     const local = storage({ [refreshKey]: refresh, [bindingKey]: binding,
       ...(savedAccess === undefined ? {} : { [accessKey]: savedAccess }) });
     const native = createCustomerNativeSession(local.store, f.origin);

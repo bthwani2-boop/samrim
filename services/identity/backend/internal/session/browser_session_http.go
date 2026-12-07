@@ -326,7 +326,7 @@ func (h *browserSessionHTTP) deliver(w http.ResponseWriter, ctx context.Context,
 	credentials, err := scope.credentials(rotation.AccessToken, rotation.RefreshToken)
 	if err == nil && credentials.access != nil && credentials.refresh != nil {
 		principal, familyID, err := h.owner.observeBrowserSession(ctx, scope, credentials)
-		if err == nil && ctx.Err() == nil && time.Until(rotation.SessionExpiresAt) > time.Second &&
+		if err == nil && ctx.Err() == nil && familyID == rotation.FamilyID && time.Until(rotation.SessionExpiresAt) > time.Second &&
 			time.Until(rotation.RefreshExpiresAt) > time.Second {
 			scope.setCookies(w, rotation)
 			respond(w, http.StatusOK, browserState{true, &principal, false, &familyID})

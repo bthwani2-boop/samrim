@@ -419,8 +419,12 @@ func TestOperatorPasskeyRealWebAuthnSignatureSQL(t *testing.T) {
 			t.Fatalf("old access survived recovery: %v", err)
 		}
 	}
-	for _, d := range [][32]byte{oldRefresh, maxRefresh} {
-		if _, err = owner.RotatePersistent(ctx, d, nil); !errors.Is(err, ErrUnauthorized) {
+	for _, credential := range []struct {
+		digest [32]byte
+		family string
+	}{{oldRefresh, oldFamily.FamilyID}, {maxRefresh, maxFamily.FamilyID}} {
+		expected := &SessionContext{ActorID: actor, Role: "operator", FamilyID: credential.family}
+		if _, err = owner.RotatePersistent(ctx, credential.digest, expected); !errors.Is(err, ErrUnauthorized) {
 			t.Fatalf("old refresh survived recovery: %v", err)
 		}
 	}

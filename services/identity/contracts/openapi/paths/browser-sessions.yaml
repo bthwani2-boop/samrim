@@ -530,7 +530,7 @@ paths:
   /v1/browser/sessions/refresh:
     post:
       operationId: renewBrowserSession
-      description: Only an exact configured isolated browser origin and Identity host are admitted; requires exact role-bound CORS fetch metadata and the CSRF marker (same-site for phone roles and cross-site for the original Operator origin). No native bearer fallback. Rotates the matching persistent family, optionally checking expected context, and replaces both cookies.
+      description: Only an exact configured isolated browser origin and Identity host are admitted; requires exact role-bound CORS fetch metadata and the CSRF marker (same-site for phone roles and cross-site for the original Operator origin). Rotates the matching persistent family and replaces both cookies. A current access cookie requires its expected family context. Initial recovery without that context requires a refresh cookie scoped to the original role and access that is absent or definitively denied.
       security: [{"BrowserCustomerRefresh":[]},{"BrowserMerchantRefresh":[]},{"BrowserCaptainRefresh":[]},{"BrowserOperatorRefresh":[]}]
       parameters:
         - {name: X-Bthwani-Session, in: header, required: true, schema: {type: string, const: "1"}}

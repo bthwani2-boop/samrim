@@ -5,6 +5,7 @@ export interface VerifiedIdentitySession {
   actorId: string;
   role: IdentityRole;
   sessionExpiresAt: string;
+  familyId?: string;
 }
 export interface IssuedRoleSession {
   accessToken: string;
@@ -12,6 +13,10 @@ export interface IssuedRoleSession {
 }
 
 const credential = /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/;
+const identityFamily = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
+export function isIdentityFamilyId(value: unknown): value is string {
+  return typeof value === "string" && identityFamily.test(value);
+}
 export function isIdentityCredential(value: unknown): value is string {
   return typeof value === "string" && value.length === 43 && credential.test(value);
 }
@@ -155,15 +160,17 @@ export function isIdentityActorId(value: unknown): value is string {
 }
 
 export function sessionFrom(value: unknown, admittedNow?: () => number): VerifiedIdentitySession {
-  const session = captureJsonRecord(value, ["actorId", "role", "sessionExpiresAt"]);
+  const session = captureJsonRecord(value, ["actorId", "role", "sessionExpiresAt"], ["familyId"]);
   if (!session ||
       !isIdentityActorId(session.actorId) || typeof session.role !== "string" ||
-      !["customer", "merchant", "captain", "operator"].includes(session.role)) {
+      !["customer", "merchant", "captain", "operator"].includes(session.role) ||
+      (Object.hasOwn(session, "familyId") && !isIdentityFamilyId(session.familyId))) {
     throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
   }
   const now = identityReceiptClock(value as object, admittedNow);
   if (!validSessionExpiry(session.sessionExpiresAt, now())) throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
-  const admitted = Object.freeze({ actorId: session.actorId, role: session.role as VerifiedIdentitySession["role"], sessionExpiresAt: session.sessionExpiresAt });
+  const admitted = Object.freeze({ actorId: session.actorId, role: session.role as VerifiedIdentitySession["role"],
+    sessionExpiresAt: session.sessionExpiresAt, ...(session.familyId === undefined ? {} : { familyId: session.familyId as string }) });
   identitySessionClock(admitted, now);
   return admitted;
 }

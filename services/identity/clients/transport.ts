@@ -91,6 +91,8 @@ async function dispatch(
           Accept: "application/json", "Cache-Control": "no-store",
           ...(browser ? { "X-Bthwani-Session": "1" } : {}),
           ...(bearer === null ? {} : { Authorization: "Bearer " + bearer }),
+          ...(!browser && method === "GET" && target.pathname === identityOperations.getVerifiedIdentitySession.path
+            ? { "X-Session-View": "persistent" } : {}),
           ...(sessionContext === undefined ? {} : { "X-Session-Context": sessionContext }),
           ...(grantOperation === undefined ? {} : { "X-Bthwani-Owner-Operation": grantOperation }),
           ...(payload === undefined ? {} : { "Content-Type": "application/json" }),

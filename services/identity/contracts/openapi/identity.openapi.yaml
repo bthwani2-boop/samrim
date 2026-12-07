@@ -398,6 +398,15 @@ components:
         actorId: { $ref: '#/components/schemas/IdentityActorId' }
         role: {type: string, enum: [customer, merchant, captain, operator]}
         sessionExpiresAt: {$ref: '#/components/schemas/IdentityCredentialExpiry'}
+    VerifiedIdentitySession:
+      type: object
+      additionalProperties: false
+      required: [actorId, role, sessionExpiresAt]
+      properties:
+        actorId: {$ref: '#/components/schemas/IdentityActorId'}
+        role: {type: string, enum: [customer, merchant, captain, operator]}
+        sessionExpiresAt: {$ref: '#/components/schemas/IdentityCredentialExpiry'}
+        familyId: {type: string, format: uuid, pattern: '^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$'}
     MerchantAgreementPrincipal:
       type: object
       additionalProperties: false
@@ -427,15 +436,17 @@ components:
     PersistentGrant:
       type: object
       additionalProperties: false
-      required: [refreshToken, refreshExpiresAt]
+      required: [familyId, refreshToken, refreshExpiresAt]
       properties:
+        familyId: {type: string, format: uuid, pattern: '^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$'}
         refreshToken: {$ref: '#/components/schemas/Opaque256'}
         refreshExpiresAt: {$ref: '#/components/schemas/IdentityCredentialExpiry'}
     PersistentRotation:
       type: object
       additionalProperties: false
-      required: [accessToken, sessionExpiresAt, refreshToken, refreshExpiresAt]
+      required: [familyId, accessToken, sessionExpiresAt, refreshToken, refreshExpiresAt]
       properties:
+        familyId: {type: string, format: uuid, pattern: '^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$'}
         accessToken: {$ref: '#/components/schemas/Opaque256'}
         sessionExpiresAt: {$ref: '#/components/schemas/IdentityCredentialExpiry'}
         refreshToken: {$ref: '#/components/schemas/Opaque256'}

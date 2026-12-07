@@ -82,7 +82,7 @@ export async function readNativeCustomerAdmission(admission: Admission, signal: 
     if (typeof expiry === "number" && expiry <= now()) throw denied();
     throw unavailable();
   }
-  if (receipt.role !== "customer" || (actor !== undefined && actor !== receipt.actorId)) throw denied();
+  if (receipt.familyId !== undefined || receipt.role !== "customer" || (actor !== undefined && actor !== receipt.actorId)) throw denied();
   const session: Readonly<VerifiedIdentitySession & { role: "customer"; familyId?: never }> = receipt as Readonly<VerifiedIdentitySession & { role: "customer"; familyId?: never }>;
   return { session, expiresAt: requireLive(sessionExpiry(session), now) };
 }
