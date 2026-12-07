@@ -196,24 +196,49 @@ export function createNativeIdentitySession(store: NativeIdentityStore, rawOrigi
           verified = constrainIdentitySessionLifetime(await readVerifiedIdentitySession(owner(), bearer, signal), issued);
         }
         if (verified.role !== role) throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
+        const installedBearer = bearer;
         binding = { origin: owner(), actorId: verified.actorId };
-        const grant = await establishPersistentIdentitySession(owner(), bearer, signal);
+        const grant = await establishPersistentIdentitySession(owner(), installedBearer, signal);
         refresh = grant.refreshToken;
         requireLivePersistentGrant(grant);
         signal.throwIfAborted();
+        const publicationFailure = () => role === "merchant" ? unknown() : stale();
+        // The settlement owns the original receipt, local generation and
+        // owner observation. Credential issuance and storage acknowledgement
+        // alone cannot prove current authority after an asynchronous effect.
+        const settlement = createNativeIdentitySettlement(verified, signal, expiryNow,
+          async () => {
+            if (!sameNativeCredentialSnapshot(expected, await credentials.read())) throw stale();
+          },
+          () => readVerifiedIdentitySession(owner(), installedBearer, signal));
         expected = await credentials.change(expected, "binding", JSON.stringify(binding));
-        expected = await credentials.change(expected, "bearer", bearer);
+        expected = await credentials.change(expected, "bearer", installedBearer);
         expected = await credentials.change(expected, "refresh", refresh);
         signal.throwIfAborted();
-        const expiry = identitySessionExpiryMilliseconds(verified.sessionExpiresAt);
-        if (expiry === null || expiry <= Math.max(expiryNow(), identitySessionClock(verified)())) throw role === "merchant" ? unknown() : stale();
+        requireLivePersistentGrant(grant);
+        try { await settlement.requireCurrent(); }
+        catch { signal.throwIfAborted(); throw publicationFailure(); }
         requireLivePersistentGrant(grant);
         expected = await credentials.release(expected);
         acknowledged = true;
         requireLivePersistentGrant(grant);
         signal.throwIfAborted();
-        if (expiry <= Math.max(expiryNow(), identitySessionClock(verified)())) throw role === "merchant" ? unknown() : stale();
-        return verified;
+        let confirmed: Awaited<ReturnType<typeof settlement.confirm>>;
+        try { confirmed = await settlement.confirm(); }
+        catch (cause) {
+          // The OTP was consumed and the local generation is acknowledged.
+          // Do not translate a new owner denial into a bad phone proof, nor
+          // compensate the installed family on a failed final observation.
+          signal.throwIfAborted();
+          if (isIdentitySessionDenied(cause) || (cause instanceof IdentityClientError && cause.code === "OWNER_RESPONSE_STALE")) {
+            throw publicationFailure();
+          }
+          throw unknown();
+        }
+        requireLivePersistentGrant(grant);
+        signal.throwIfAborted();
+        if (confirmed.expiresAt <= identitySessionClock(confirmed.session)()) throw publicationFailure();
+        return confirmed.session;
       } catch (cause) {
         if (acknowledged) throw cause;
         // Preserve quarantine and any received family when cleanup is uncertain.

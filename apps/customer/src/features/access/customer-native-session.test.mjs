@@ -735,3 +735,63 @@ test("Customer initial handoff refuses a refresh grant expired during storage be
   assert.equal(f.family(), null);
   assert.equal(local.values.size, 0);
 });
+
+test("Customer issuance settles the actual owner after durable acknowledgement", async t => {
+  for (const phase of ["refresh write", "marker release", "shortened receipt", "unavailable owner"]) {
+    await t.test(phase, async st => {
+      const f = await fixture(st);
+      const local = storage();
+      const put = local.store.put, remove = local.store.remove;
+      local.store.put = async (key, value) => {
+        await put(key, value);
+        if (key === refreshKey && phase === "refresh write") f.retire();
+      };
+      local.store.remove = async key => {
+        await remove(key);
+        if (key !== pendingKey) return;
+        if (phase === "marker release") f.retire();
+        if (phase === "shortened receipt") f.short();
+        if (phase === "unavailable owner") f.outage(true);
+      };
+      const native = createCustomerNativeSession(local.store, f.origin);
+      if (phase === "shortened receipt") {
+        const start = Date.now();
+        const receipt = await native.verify(ticket, "123456", signal());
+        assert.equal(receipt.actorId, actor);
+        assert.ok(Date.parse(receipt.sessionExpiresAt) >= start + 60000 && Date.parse(receipt.sessionExpiresAt) < start + 120000);
+      } else {
+        await assert.rejects(native.verify(ticket, "123456", signal()), { code: phase === "unavailable owner" ? "OPERATION_RESULT_UNKNOWN" : "OWNER_RESPONSE_STALE" });
+      }
+      assert.equal(local.values.get(accessKey), access);
+      assert.equal(local.values.get(refreshKey), refresh);
+      assert.equal(local.values.has(pendingKey), false);
+      assert.equal(f.calls.filter(c => c.method === "DELETE").length, 0, "acknowledged generation is not compensated");
+      assert.equal(f.calls.filter(c => c.path === ops.verifyCustomerPhoneChallenge.path).length, 1);
+      if (phase === "unavailable owner") {
+        f.outage(false);
+        assert.equal((await native.read(signal())).session.actorId, actor);
+      }
+    });
+  }
+});
+
+test("Customer issuance cannot publish or compensate a replaced final storage generation", async t => {
+  const f = await fixture(t);
+  const local = storage(), get = local.store.get;
+  let replaced = false;
+  local.store.get = async key => {
+    if (!replaced && key === pendingKey && f.calls.filter(c => c.method === "GET" && c.path === ops.getVerifiedIdentitySession.path).length === 2) {
+      local.values.set(accessKey, nextAccess);
+      local.values.set(refreshKey, nextRefresh);
+      replaced = true;
+    }
+    return get(key);
+  };
+  await assert.rejects(createCustomerNativeSession(local.store, f.origin).verify(ticket, "123456", signal()), { code: "OWNER_RESPONSE_STALE" });
+  assert.equal(replaced, true);
+  assert.equal(local.values.get(accessKey), nextAccess);
+  assert.equal(local.values.get(refreshKey), nextRefresh);
+  assert.equal(local.values.has(pendingKey), false);
+  assert.equal(f.calls.filter(c => c.method === "DELETE").length, 0);
+  assert.equal(f.calls.filter(c => c.path === ops.verifyCustomerPhoneChallenge.path).length, 1);
+});

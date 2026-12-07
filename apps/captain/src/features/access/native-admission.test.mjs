@@ -1147,3 +1147,37 @@ test("Captain expired presentation after acknowledged release does not revoke th
   assert.equal(h.stored.get(accessKey), bearer);
   assert.equal(h.stored.get(refreshKey), refresh);
 });
+
+test("Captain final admission settles both owners after temporary Customer retirement", async t => {
+  for (const scenario of ["identity-denied", "identity-unavailable", "standing-denied", "shorter-lifetime"]) {
+    await t.test(scenario, async () => {
+      let retired = false;
+      const shorter = new Date(Date.now() + 60_000).toISOString();
+      const h = fixture({
+        afterCustomerRevocation() { retired = true; },
+        ownerSession() {
+          if (retired && scenario === "identity-denied") throw new IdentityClientError(401, "UNAUTHORIZED");
+          if (retired && scenario === "identity-unavailable") throw new IdentityClientError(503, "OWNER_UNAVAILABLE");
+          return retired && scenario === "shorter-lifetime" ? { ...session, sessionExpiresAt: shorter } : { ...session };
+        },
+        standing() {
+          if (retired && scenario === "standing-denied") throw new dsh.CaptainStandingError(403, "CAPTAIN_NOT_ELIGIBLE");
+          return { status: "APPROVED" };
+        },
+      });
+      if (scenario === "shorter-lifetime") {
+        assert.deepEqual(await h.verify(), { state: "approved", session: { ...session, sessionExpiresAt: shorter } });
+      } else {
+        await assert.rejects(h.verify(), { code: "OPERATION_RESULT_UNKNOWN" });
+      }
+      assert.equal(h.count("phone"), 1);
+      assert.equal(h.count("enroll"), 1);
+      assert.equal(h.count("revoke:" + customer), 1);
+      assert.equal(h.count("revoke:" + bearer), 0);
+      assert.equal(h.count("revoke-refresh"), 0);
+      assert.equal(h.stored.get(accessKey), bearer);
+      assert.equal(h.stored.get(refreshKey), refresh);
+      assert.equal(h.stored.has(pendingKey), false);
+    });
+  }
+});

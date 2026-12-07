@@ -28,7 +28,7 @@ async function listen(t, handler) {
 }
 async function fixture(t, activeActor = actor) {
   const calls = [], commerce = [];
-  let onVerified, onCustomerRevoke;
+  let onVerified, onCustomerRevoke, unavailable = false;
   let live = access, family = refresh, customerLive = false, verified = session("merchant", activeActor);
   let familyActor = activeActor, familyRole = "merchant";
   let admission = "fresh", rotatedActor = actor, denyCommerce = false, revokeAfter = false, revokeFailure = false;
@@ -43,6 +43,7 @@ async function fixture(t, activeActor = actor) {
     const bearer = req.headers.authorization?.slice(7);
     calls.push({ path: req.url, method: req.method, bearer });
     const denied = () => { res.setHeader("WWW-Authenticate", 'Bearer realm="identity"'); return json(res, 401, { error: "UNAUTHORIZED" }); };
+    if (unavailable) return json(res, 503, { error: "OWNER_UNAVAILABLE" });
     switch (req.url) {
       case ids.issueCustomerPhoneChallenge.path: return json(res, 201, { ticket });
       case ids.verifyCustomerPhoneChallenge.path:
@@ -98,6 +99,7 @@ async function fixture(t, activeActor = actor) {
     sourceRole: v => { sourceRole = v; }, admittedActor: v => { admittedActor = v; }, customerRevoke: v => { customerRevoke = v; }, accessRevoke: v => { accessRevoke = v; },
     short: () => { verified = session("merchant", actor, 60); }, rotateActor: v => { rotatedActor = v; },
     denyCommerce: () => { denyCommerce = true; }, revokeAfter: () => { revokeAfter = true; },
+    outage: v => { unavailable = v; }, retire: () => { live = null; family = null; },
     revokeFailure: v => { revokeFailure = v; }, familyContext: (id, role) => { familyActor = id; familyRole = role; }, live: () => live, family: () => family };
 }
 
@@ -917,4 +919,63 @@ test("native DSH wire refusal retains the shorter settled Identity evidence, not
     assert.equal(error.settledExpiresAt, undefined);
     return true;
   });
+});
+
+test("Merchant issuance settles the actual owner after durable acknowledgement", async t => {
+  for (const phase of ["refresh write", "marker release", "shortened receipt", "unavailable owner"]) {
+    await t.test(phase, async st => {
+      const f = await fixture(st);
+      const saved = storage(), put = saved.put, remove = saved.remove;
+      saved.put = async (name, value) => {
+        await put(name, value);
+        if (name === key + ".refresh.v1" && phase === "refresh write") f.retire();
+      };
+      saved.remove = async name => {
+        await remove(name);
+        if (name !== key + ".pending.v1") return;
+        if (phase === "marker release") f.retire();
+        if (phase === "shortened receipt") f.short();
+        if (phase === "unavailable owner") f.outage(true);
+      };
+      const native = createMerchantNativeSession(saved, f.origin);
+      if (phase === "shortened receipt") {
+        const start = Date.now();
+        const receipt = await native.verify(ticket, "123456", signal());
+        assert.equal(receipt.actorId, actor);
+        assert.ok(Date.parse(receipt.sessionExpiresAt) >= start + 60000 && Date.parse(receipt.sessionExpiresAt) < start + 120000);
+      } else {
+        await assert.rejects(native.verify(ticket, "123456", signal()), { code: "OPERATION_RESULT_UNKNOWN" });
+      }
+      assert.equal(saved.values.get(key), access);
+      assert.equal(saved.values.get(key + ".refresh.v1"), refresh);
+      assert.equal(saved.values.has(key + ".pending.v1"), false);
+      assert.deepEqual(f.calls.filter(c => c.method === "DELETE").map(c => c.bearer), [customer]);
+      assert.equal(f.calls.filter(c => c.path === ids.verifyCustomerPhoneChallenge.path).length, 1);
+      if (phase === "unavailable owner") {
+        f.outage(false);
+        assert.equal((await native.read(signal())).session.actorId, actor);
+      }
+    });
+  }
+});
+
+test("Merchant issuance cannot publish or compensate a replaced final storage generation", async t => {
+  const f = await fixture(t);
+  const saved = storage(), get = saved.get;
+  let replaced = false;
+  saved.get = async name => {
+    if (!replaced && name === key + ".pending.v1" && f.calls.filter(c => c.method === "GET" && c.path === ids.getVerifiedIdentitySession.path && c.bearer === access).length === 2) {
+      saved.values.set(key, nextAccess);
+      saved.values.set(key + ".refresh.v1", nextRefresh);
+      replaced = true;
+    }
+    return get(name);
+  };
+  await assert.rejects(createMerchantNativeSession(saved, f.origin).verify(ticket, "123456", signal()), { code: "OPERATION_RESULT_UNKNOWN" });
+  assert.equal(replaced, true);
+  assert.equal(saved.values.get(key), nextAccess);
+  assert.equal(saved.values.get(key + ".refresh.v1"), nextRefresh);
+  assert.equal(saved.values.has(key + ".pending.v1"), false);
+  assert.deepEqual(f.calls.filter(c => c.method === "DELETE").map(c => c.bearer), [customer]);
+  assert.equal(f.calls.filter(c => c.path === ids.verifyCustomerPhoneChallenge.path).length, 1);
 });

@@ -244,7 +244,15 @@ export function createCaptainAdmission(binding: Binding) {
       // confirmed lifetime and the exact installed generation must survive it.
       const delivery = createNativeIdentitySettlement(confirmed.session, signal, expiryNow, requireInstalled, verify);
       await delivery.requireCurrent();
-      return Object.freeze({ session: confirmed.session, grant, requireCurrent: delivery.requireCurrent });
+      return Object.freeze({
+        grant,
+        confirm: async () => {
+          await delivery.requireCurrent();
+          requireLivePersistentGrant(grant);
+          await readApprovedCaptainStanding(dshOrigin, bearer, "captain", confirmed.session.actorId, signal);
+          return delivery.confirm();
+        },
+      });
     });
   }
 
@@ -330,9 +338,9 @@ export function createCaptainAdmission(binding: Binding) {
           return { state: "pending" };
         }
         const { receipt } = outcome;
-        await storage.run(receipt.requireCurrent);
+        const confirmed = await storage.run(receipt.confirm);
         requireLivePersistentGrant(receipt.grant);
-        const session = parseVerifiedIdentitySession(receipt.session, expiryNow);
+        const session = parseVerifiedIdentitySession(confirmed.session, expiryNow);
         checkActive(signal);
         return { state: "approved", session };
       } catch {
