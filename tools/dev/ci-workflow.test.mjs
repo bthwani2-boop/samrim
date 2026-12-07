@@ -666,7 +666,7 @@ test("CI admits development and main pushes, manual dispatch and integration PRs
   });
   assert.deepEqual(workflow.permissions, { contents: "read" });
   assert.equal(workflow["run-name"], "CI / " + expression("github.event_name == 'pull_request' && 'Integration acceptance' || github.event_name == 'workflow_dispatch' && format('Manual {0}', inputs.check) || github.ref == 'refs/heads/main' && 'Main integration' || 'Development validation'") + " / " + expression("github.head_ref || github.ref_name"));
-  assert.equal(workflow.concurrency.group, "ci-" + expression("github.ref") + "-" + expression("github.event_name") + "-" + expression("inputs.check || 'automatic'") + "-" + expression("inputs.comparison_base || 'default'"));
+  assert.equal(workflow.concurrency.group, "ci-" + expression("github.ref") + "-" + expression("github.event_name") + "-" + expression("inputs.check || 'automatic'") + "-" + expression("inputs.comparison_base || 'default'") + "-" + expression("startsWith(github.ref, 'refs/heads/codex/') && github.sha || 'latest'"));
   assert.equal(workflow.concurrency["cancel-in-progress"], true);
   assert.equal(workflow.jobs.workspace.if, expression("github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && !startsWith(github.head_ref, 'archive/')) || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/codex/')"));
   assert.equal(workflow.jobs.sonar.if,
@@ -793,7 +793,7 @@ test("CodeQL preserves full default-setup language coverage and exact-candidate 
   assert.ok(codeql.on.schedule.length);
   assert.equal(codeql.on.workflow_dispatch, null);
   assert.equal(codeql["run-name"], "CodeQL / " + expression("github.event_name") + " / " + expression("github.head_ref || github.ref_name"));
-  assert.equal(codeql.concurrency.group, "codeql-" + expression("github.ref") + "-" + expression("github.event_name"));
+  assert.equal(codeql.concurrency.group, "codeql-" + expression("github.ref") + "-" + expression("github.event_name") + "-" + expression("startsWith(github.ref, 'refs/heads/codex/') && github.sha || 'latest'"));
   assert.equal(codeql.concurrency["cancel-in-progress"], true);
   assert.deepEqual(codeql.permissions, { contents: "read" });
   assert.equal(codeql.env.CODEQL_SOURCE_SHA, expression("github.event.pull_request.head.sha || github.sha"));

@@ -38,7 +38,7 @@ env:
   CI_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
 
 concurrency:
-  group: ci-${{ github.ref }}-${{ github.event_name }}-${{ inputs.check || 'automatic' }}-${{ inputs.comparison_base || 'default' }}
+  group: ci-${{ github.ref }}-${{ github.event_name }}-${{ inputs.check || 'automatic' }}-${{ inputs.comparison_base || 'default' }}-${{ startsWith(github.ref, 'refs/heads/codex/') && github.sha || 'latest' }}
   cancel-in-progress: true
 
 jobs:

@@ -17,7 +17,7 @@ env:
   CODEQL_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
 
 concurrency:
-  group: codeql-${{ github.ref }}-${{ github.event_name }}
+  group: codeql-${{ github.ref }}-${{ github.event_name }}-${{ startsWith(github.ref, 'refs/heads/codex/') && github.sha || 'latest' }}
   cancel-in-progress: true
 
 jobs:
