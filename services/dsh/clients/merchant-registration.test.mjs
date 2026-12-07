@@ -344,3 +344,25 @@ test("Merchant browser registration uses exact grants and shared owner transport
   await assert.rejects(row[6](),{code:"SESSION_CONTEXT_CHANGED"});
   assert.equal(sent,count);
 });
+
+test("all registration evidence is detached and immutable at its canonical SDK owner", async t => {
+  const { parseMerchantRegistrationReceipt } = await import("./merchant-registration.ts");
+  const raw = structuredClone(opts);
+  const choices = parseMerchantRegistrationOptions(raw);
+  const result = parseMerchantRegistrationResult({ store, replay: false });
+  const receipt = parseMerchantRegistrationReceipt({ operationId: request.operationId, store }, request.operationId);
+  for (const [target, key, value] of [
+    [choices, "choices", []], [choices.choices, 0, {}], [choices.choices[0], "termsText", "altered"],
+    [choices.choices[0], "policyVersion", 99], [choices.verticals, 0, "foreign"],
+    [result, "replay", true], [result, "store", {}], [result.store, "published", true],
+    [receipt, "operationId", "other-operation"], [receipt.store, "id", "foreign-store"],
+  ]) assert.equal(Reflect.set(target, key, value), false);
+  raw.choices[0].termsText = "changed after admission";
+  raw.verticals.push("other");
+  assert.deepEqual(choices, opts);
+  const responses = [response(opts), response({ store, replay: false }, 201), response({ operationId: request.operationId, store })];
+  t.mock.method(globalThis, "fetch", async () => responses.shift());
+  assert.ok(Object.isFrozen((await readMerchantRegistrationOptions(dsh, bearer)).choices[0]));
+  assert.ok(Object.isFrozen(await registerMerchantStore(dsh, bearer, request)));
+  assert.ok(Object.isFrozen((await readMerchantRegistrationReceipt(dsh, bearer, request.operationId)).store));
+});

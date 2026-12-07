@@ -38,7 +38,7 @@ function harness(t, initial = "active", platform = "android") {
   const stop = focus();
   t.after(stop);
   return {
-    owner, reads, standings, codes, verifies, leaves, stop, focus, listeners,
+    owner, reads, standings, codes, verifies, leaves, stop, focus, listeners, native,
     state: owner.getSnapshot,
     emit(name, value) {
       if (name === "change") native.currentState = value;
@@ -778,4 +778,106 @@ test("shortened Merchant receipts keep the original clock after publication", as
     assert.equal(h.leaves.length, 0);
     assert.equal(h.state().session, null);
   });
+});
+
+test("actual foreground loss permanently withdraws the admitted Merchant visit before platform events", async t => {
+  const { merchantWorkspaceAdmitted, merchantActorVisit } = await import("./entry-access.ts");
+  const h = harness(t);
+  await h.admit();
+  const original = h.state();
+  assert.equal(merchantWorkspaceAdmitted(original), true);
+  h.native.currentState = "background";
+  assert.equal(h.state().foreground, false);
+  assert.equal(h.state().session, null);
+  assert.equal(merchantWorkspaceAdmitted(original), false);
+  assert.equal(merchantActorVisit(original, "merchant-a"), null);
+  h.native.currentState = "active";
+  assert.equal(h.state().foreground, false);
+  h.owner.signOut(original);
+  assert.equal(h.leaves.length, 0);
+  h.emit("change", "active");
+  await h.admit();
+  assert.notEqual(h.state().visit, original.visit);
+  assert.equal(merchantWorkspaceAdmitted(h.state()), true);
+  assert.equal(merchantWorkspaceAdmitted(original), false);
+});
+
+test("Merchant operation settlement rechecks original elapsed and platform authority through retirement", async t => {
+  for (const phase of ["clear", "install", "background", "failure", "replace"]) await t.test(phase, async child => {
+    let mono = 100, disrupting = false;
+    child.mock.method(performance, "now", () => mono);
+    const h = harness(child);
+    const original = h.state().visit;
+    const clearFake = globalThis.clearTimeout, setFake = globalThis.setTimeout;
+    function disrupt() {
+      disrupting = false;
+      if (phase === "background") h.native.currentState = "background";
+      else if (phase === "replace") {
+        h.emit("blur");
+        h.emit("focus");
+      } else mono = 20100;
+    }
+    child.mock.method(globalThis, "clearTimeout", timer => {
+      clearFake(timer);
+      if (disrupting && phase !== "install") disrupt();
+    });
+    child.mock.method(globalThis, "setTimeout", (callback, delay, ...args) => {
+      if (disrupting && phase === "install") disrupt();
+      return setFake(callback, delay, ...args);
+    });
+    const published = [];
+    const off = h.owner.subscribe(() => published.push(h.state()));
+    child.after(off);
+    await h.answer(admitted());
+    disrupting = true;
+    if (phase === "failure") {
+      h.standings.at(-1).reject(new IdentityClientError(403, "FORBIDDEN"));
+      await settle();
+    } else await h.stand(standing("merchant-a"));
+    assert.equal(h.state().session, null);
+    assert.equal(published.some(value => value.session !== null), false);
+    if (phase === "replace") {
+      assert.notEqual(h.state().visit, original);
+      await h.admit();
+    } else if (phase === "background") {
+      assert.equal(h.state().foreground, false);
+      h.emit("change", "active");
+      await h.admit();
+    } else {
+      assert.equal(h.state().busy, false);
+      assert.equal(h.state().error?.cause?.code, "OWNER_UNAVAILABLE");
+      h.owner.refresh(h.state());
+      await h.admit();
+    }
+    assert.ok(visible(h.state()));
+  });
+});
+
+test("the actual Store lease consumes immutable standing and cannot revive on unnotified foreground loss", async t => {
+  const { createMerchantStoreViewLifetime } = await import("./store-view-lifetime.ts");
+  const h = harness(t);
+  await h.answer(admitted());
+  const row = { id: "store-a", name: "Store A", relation: "MARKETPLACE", published: false };
+  await h.stand({ actorId: "merchant-a", stores: [row] });
+  const bound = h.state();
+  assert.equal(Reflect.set(bound.standing, "value", { actorId: "merchant-a", stores: [] }), false);
+  assert.equal(Reflect.set(bound.standing.value.stores[0], "published", true), false);
+  const lifetime = createMerchantStoreViewLifetime("merchant-a", row.id);
+  const stop = lifetime.bindWorkspace(h.owner);
+  t.after(stop);
+  const first = lifetime.getSnapshot();
+  assert.ok(first);
+  const pending = first.request();
+  h.native.currentState = "background";
+  assert.equal(lifetime.getSnapshot(), null);
+  assert.equal(first.current(), false);
+  assert.equal(first.request().signal.aborted, true);
+  h.native.currentState = "active";
+  assert.equal(lifetime.getSnapshot(), null);
+  h.emit("change", "active");
+  assert.equal(pending.signal.aborted, true);
+  await h.answer(admitted());
+  await h.stand({ actorId: "merchant-a", stores: [row] });
+  assert.notEqual(lifetime.getSnapshot(), first);
+  assert.equal(lifetime.getSnapshot().store().published, false);
 });
