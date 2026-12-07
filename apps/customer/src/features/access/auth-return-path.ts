@@ -28,7 +28,7 @@ export function customerAuthDestination(value: unknown, storeId?: unknown, offer
       return { pathname: "/checkout", params: { storeId } } as const;
     case "/store/[id]":
     case "/storefront/[storeId]": {
-      const scope = readStoreBrowseScope(browse, "");
+      const { scope } = readStoreBrowseScope(browse, "");
       const params = { ...(scope.city ? scope : {}), ...(isPublicId(offer) ? { offer } : {}) };
       return value === "/store/[id]"
         ? { pathname: value, params: { ...params, id: storeId } } as const
