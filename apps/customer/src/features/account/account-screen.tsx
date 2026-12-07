@@ -3,8 +3,8 @@ import AppearancePreferences from "@bthwani/tamagui-config/appearance-preference
 import { type Href, Link } from "expo-router";
 import { Pressable, ScrollView, Text } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import FavoriteStores from "../stores/favorite-stores";
 import CustomerIdentityGate from "../access/identity-gate";
+import FavoriteStores from "../stores/favorite-stores";
 
 const accountDestinations = [
   { label: "محفظتي", href: "/wallet" },
