@@ -8,15 +8,7 @@ import styles from "../operator-shell/operator-shell.module.css";
 import WorkspaceUnavailable from "../operator-shell/workspace-unavailable";
 import { OperatorOwnerView } from "../session/operator-owner-view";
 import { parseOrderSelection } from "./order-selection";
-
-const stageLabels: Record<OrderPreparation["stage"], string> = {
-  CREATED: "تم إنشاء الطلب",
-  MERCHANT_ACCEPTED: "قبله التاجر",
-  PREPARING: "قيد التجهيز",
-  READY_FOR_DISPATCH: "جاهز للإرسال",
-  READY_FOR_STORE_CAPTAIN: "جاهز لكابتن المتجر",
-  READY_FOR_PICKUP: "جاهز للاستلام",
-};
+import { StageTargetSummary, stageLabels } from "./stage-target-summary";
 
 type Input = Readonly<{ searchParams: Promise<Record<string, string | string[] | undefined>> }>;
 
@@ -84,19 +76,16 @@ async function load({ searchParams }: Input, access: BrowserOperatorWorkspaceAcc
       {snapshot && canReadStageTarget ? <section aria-labelledby="stage-target-heading">
         <h2 id="stage-target-heading">سياسة وقت المرحلة الحالية</h2>
         <p>تخص هذه السياسة نوع تنفيذ الطلب والمرحلة المعروضة. مهلة الطلب نفسه تعتمد على السياسة النافذة عند بدء مرحلته.</p>
-        {stageTarget ? "targetMinutes" in stageTarget ? (
-          <dl>
-            <dt>الوقت المستهدف</dt>
-            <dd>{stageTarget.targetMinutes} دقيقة</dd>
-            <dt>وقت التنبيه</dt>
-            <dd>{stageTarget.warningMinutes} دقيقة</dd>
-            <dt>إصدار السياسة</dt>
-            <dd>{stageTarget.version}</dd>
-          </dl>
-        ) : <p>لا يوجد وقت مستهدف معتمد لهذه المرحلة ونوع التنفيذ.</p> :
+        {stageTarget ? <StageTargetSummary target={stageTarget} /> :
           <p role="status">تعذّرت قراءة سياسة وقت المرحلة من خدمة الطلبات.</p>}
       </section> : null}
       <ul className={styles.sectionGrid}>
+        {canReadStageTarget && <li>
+          <Link prefetch={false} className={styles.sectionCard} href="/operations/stage-targets">
+            <strong>سياسات توقيت مراحل الطلب</strong>
+            <span>قراءة السياسة الحالية أو إصدار سابق حسب نوع التنفيذ والمرحلة.</span>
+          </Link>
+        </li>}
         <li>
           <Link prefetch={false} className={styles.sectionCard} href="/operations/store-availability">
             <strong>جدول وإتاحة متجر</strong>

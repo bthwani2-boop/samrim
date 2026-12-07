@@ -84,3 +84,69 @@ test("Operator order selection reads preparation and the current policy for its 
     await page.close();
   });
 });
+
+test("Operator policy lookup binds the exact scope and optional historical version", { timeout: 180000 }, async () => {
+  await withOperatorBrowser(async ui => {
+    const actor = principal();
+    const lookup = "/operations/stage-targets";
+    const scope = "CUSTOMER_PICKUP:READY_FOR_PICKUP";
+    const endpoint = "/v1/operators/order-stage-targets/CUSTOMER_PICKUP/READY_FOR_PICKUP";
+    const reads = () => ui.events.filter(event => event.owner === "dsh");
+    ui.onDsh(async (req, send) => {
+      assert.equal(req.path, endpoint);
+      assert.equal(req.method, "GET");
+      assert.equal(req.operation, "readOrderStageTarget");
+      if (req.query.version === "9") {
+        await send({ error: "NOT_FOUND" }, 404);
+      } else {
+        assert.deepEqual(req.query, req.query.version === "1" ? { version: "1" } : {});
+        await send({
+          fulfillmentMode: "CUSTOMER_PICKUP", stage: "READY_FOR_PICKUP", version: req.query.version ? 1 : 2,
+          targetMinutes: req.query.version ? 10 : 15, warningMinutes: 3,
+          approvedBy: actor.actorId, reason: "وقت تجهيز معتمد", effectiveAt: "2026-12-01T10:00:00Z",
+        });
+      }
+      return true;
+    });
+    ui.setSession(actor, ["operations", "platform_policies"]);
+    const page = await ui.page();
+    await navigate(page, "/operations");
+    await page.getByRole("link", { name: /سياسات توقيت مراحل الطلب/ }).click();
+    const form = page.getByRole("form", { name: "البحث في سياسات توقيت مراحل الطلب" });
+    const result = page.getByRole("region", { name: /السياسة الحالية|الإصدار المطلوب/ });
+    await form.waitFor();
+    assert.equal(reads().length, 0);
+    await form.getByRole("combobox").selectOption(scope);
+    await form.getByRole("button", { name: "قراءة السياسة" }).click();
+    await result.getByText("15 دقيقة", { exact: true }).waitFor();
+    assert.deepEqual(reads().map(event => event.query), [{}]);
+    for (const version of ["1", "9"]) {
+      await form.getByRole("textbox").fill(version);
+      await form.getByRole("button", { name: "قراءة السياسة" }).click();
+      if (version === "1") {
+        await result.getByText("10 دقيقة", { exact: true }).waitFor();
+      } else {
+        await page.getByText("الإصدار المطلوب غير موجود لهذه المرحلة ونوع التنفيذ.").waitFor();
+        assert.equal(await result.count(), 0);
+      }
+    }
+    const canonical = `${lookup}?scope=${encodeURIComponent(scope)}`;
+    for (const invalid of [
+      `${lookup}?scope=CUSTOMER_PICKUP:READY_FOR_DISPATCH`,
+      `${canonical}&version=9007199254740992`,
+      `${canonical}&version=1&version=2`,
+      `${canonical}&role=operator`,
+    ]) {
+      await navigate(page, invalid);
+      await page.getByText("اختر نوع التنفيذ والمرحلة، وأدخل رقم إصدار صحيحًا عند البحث في السجل.").waitFor();
+      assert.equal(await result.count(), 0);
+      assert.equal(reads().length, 3);
+    }
+    ui.setSession(actor, ["operations"]);
+    await navigate(page, canonical);
+    await page.getByText("تتطلب قراءة السياسة صلاحيتَي العمليات وسياسات المنصة.").waitFor();
+    assert.equal(await form.count(), 0);
+    assert.equal(reads().length, 3);
+    await page.close();
+  });
+});

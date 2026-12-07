@@ -66,7 +66,7 @@ export type { OperatorStoreRegistrationChange, OperatorStoreRegistrationPolicy, 
 export { changeOperatorStoreRegistrationPolicy, getOperatorStoreRegistrationPolicy, isOperatorStoreRegistrationPolicy, matchesOperatorStoreRegistrationChange, prepareOperatorStoreRegistrationChange, validOperatorStoreRegistrationChange } from "./operator-store-registration-policy.ts";
 export type { OperatorStoreRegistrationPolicyHistoryEntry, OperatorStoreRegistrationPolicyHistoryPage } from "./operator-store-registration-policy-history.ts";
 export { isStoreRegistrationPolicyHistoryPage, listOperatorStoreRegistrationPolicyHistory } from "./operator-store-registration-policy-history.ts";
-export { type CustomerOrderDirectory, createBrowserCustomerOrders, createBrowserOperatorOrderPreparation, createBrowserOperatorOrderStageTarget, type OrderStageTarget, readOrderStageTarget, listCurrentCustomerOrders, listCurrentMerchantStoreOrders, type MerchantOrderDirectory, type OrderPreparation, orderDirectoryEntryPrecedes, readOrderPreparation } from "./order-preparation.ts";
+export { type CustomerOrderDirectory, createBrowserCustomerOrders, createBrowserOperatorOrderPreparation, createBrowserOperatorOrderStageTarget, listCurrentCustomerOrders, listCurrentMerchantStoreOrders, type MerchantOrderDirectory, type OrderPreparation, type OrderStageTarget, orderDirectoryEntryPrecedes, readOrderPreparation, readOrderStageTarget } from "./order-preparation.ts";
 export { isDateTime } from "./owner-datetime.ts";
 export { browserDshOriginAdmitted, dshDevelopmentBrowserOrigin, isIsolatedDshOrigin, isolatedNativeDshOrigin, resolveDshBrowserOrigin } from "./owner-endpoint.ts";
 export { DshPublicError, settleDshOwnerRefusal } from "./owner-error.ts";
@@ -81,4 +81,4 @@ export type {
 } from "./store-availability.ts";
 export { confirmStoreOperationalResult, createBrowserStoreAvailability, deriveStorePauseChange, formatStoreScheduleMinute, getStoreOperationalAvailability, parseStoreOperationalAvailability, parseStoreScheduleMinute, prepareStoreOperationalChange, storePauseActive, updateStoreOperationalAvailability, validStoreOperationalChange } from "./store-availability.ts";
 export { isStoreRelation, type StoreRelation } from "./store-relation.ts";
-export { isCaptainStandingActorId, isCompanyEmployeeId, isCustomerAddressId, isDshInt64VersionCursor, isDshOpaqueCursor, isDshOperationId, isDshSafeVersionCursor, isNotificationId, isOrderId, isPublicId, publicationReviewCursorStoreId, publicIdInputPattern } from "./wire-values.ts";
+export { isCaptainStandingActorId, isCompanyEmployeeId, isCustomerAddressId, isDshInt64VersionCursor, isDshOpaqueCursor, isDshOperationId, isDshSafeVersionCursor, isNotificationId, isOrderId, isOrderStageScope, isPublicId, orderInitialStages, orderReadyStages, publicationReviewCursorStoreId, publicIdInputPattern } from "./wire-values.ts";
