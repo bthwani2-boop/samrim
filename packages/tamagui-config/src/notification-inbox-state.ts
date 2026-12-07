@@ -33,6 +33,9 @@ const inconsistentReadback = "تأكد إقرار القراءة، ولم يتأ
 // until the final settlement, including timer cleanup and view installation.
 export function createNotificationInbox<K extends string>(owner: Owner<K>, publish: (state: InboxState<K>) => void) {
   type Scope = Pending | Visible<K>;
+  // A user interaction borrows the exact presented receipt until its first
+  // owner dispatch. Renewal is a fresh read, not authority to act on a view.
+  type Origin = { kind: "interaction" | "renewal"; source: Visible<K> };
   let scope: Scope | undefined;
   let state: InboxState<K> = emptyNotificationInbox;
   let stopped = false;
@@ -80,10 +83,11 @@ export function createNotificationInbox<K extends string>(owner: Owner<K>, publi
     return visible(view) !== undefined;
   }
 
-  async function load(intent: Intent, initiating?: Visible<K>) {
+  async function load(intent: Intent, origin?: Origin) {
     const previous = scope;
-    if (stopped || previous?.kind === "pending" || (initiating && previous !== initiating) ||
+    if (stopped || previous?.kind === "pending" || (origin && previous !== origin.source) ||
         (confirmation && intent.kind === "acknowledge") || !active() || stopped || scope !== previous) return;
+    const interactionExpiry = origin?.kind === "interaction" ? origin.source.view.expiresAt : undefined;
     const expected = recipient;
     // Read the original cursor when reconciling an acknowledged event.
     const after = confirmation ? confirmation.after : intent.after;
@@ -102,14 +106,17 @@ export function createNotificationInbox<K extends string>(owner: Owner<K>, publi
     // Every dispatch and settlement uses the same original deadline.
     // Read the elapsed clock last, then verify ownership again, so a
     // reentrant activity/clock observation cannot admit a retired request.
-    function admit(expiresAt?: number) {
+    function admit(stage: "dispatch" | "settlement", expiresAt?: number) {
       if (!owns(candidate) || signal.aborted) return false;
       const foreground = active();
-      const currentExpiry = expiresAt === undefined || live(expiresAt);
+      const cutoff = stage === "dispatch" ? interactionExpiry : expiresAt;
+      const currentExpiry = cutoff === undefined || live(cutoff);
       const remaining = candidate.deadline.remaining();
       if (!owns(candidate) || signal.aborted) return false;
       if (!foreground || !currentExpiry || remaining <= 0) {
-        hide(foreground ? failure() : "");
+        hide(!foreground ? "" : stage === "dispatch" && !currentExpiry
+          ? "انتهت صلاحية عرض الإشعارات. أعد القراءة."
+          : stage === "dispatch" && !confirmation ? readFailure : failure());
         return false;
       }
       return true;
@@ -123,31 +130,31 @@ export function createNotificationInbox<K extends string>(owner: Owner<K>, publi
 
     try {
       retire(previous);
-      if (!admit()) return;
+      if (!admit("dispatch")) return;
       if (!installTimer(() => {
         if (owns(candidate)) hide(failure());
       }, Math.ceil(candidate.deadline.remaining()))) return;
-      if (!admit()) return;
+      if (!admit("dispatch")) return;
       publish(busy);
-      if (!admit()) return;
+      if (!admit("dispatch")) return;
 
       let receiptExpiry: number | undefined;
       if (intent.kind === "acknowledge") {
         if (!expected) throw new Error("INVALID_RECEIPT");
         const receipt = await owner.acknowledge(signal, expected, intent.id);
-        if (!admit()) return;
+        if (!admit("settlement")) return;
         if (receipt.value.actorId !== expected || receipt.value.id !== intent.id ||
             receipt.value.read !== true || !live(receipt.expiresAt)) throw new Error("INVALID_RECEIPT");
-        if (!admit(receipt.expiresAt)) return;
+        if (!admit("settlement", receipt.expiresAt)) return;
         receiptExpiry = receipt.expiresAt;
         // This confirmed durable fact survives a failed, expired or
         // interrupted readback; it cannot be cleared by timer retirement.
         confirmation = Object.freeze({ actorId: expected, id: intent.id, after });
-        if (!admit(receiptExpiry)) return;
+        if (!admit("settlement", receiptExpiry)) return;
       }
 
       const result = await owner.read(signal, expected, after);
-      if (!admit()) return;
+      if (!admit("settlement")) return;
       const expiresAt = Math.min(receiptExpiry ?? Infinity, result.expiresAt);
       const page = result.value;
       if (typeof page.actorId !== "string" || !page.actorId ||
@@ -164,14 +171,14 @@ export function createNotificationInbox<K extends string>(owner: Owner<K>, publi
       // A new visible timer is provisional until all original authority
       // (recipient, foreground, expiry and elapsed window) is rechecked.
       clearTimer(candidate);
-      if (!admit(expiresAt)) return;
+      if (!admit("settlement", expiresAt)) return;
       const delay = Math.min(15_000, Math.max(0, expiresAt - expiryNow()));
       if (!installTimer(() => {
         if (!owns(admitted)) return;
         if (!active()) { if (owns(admitted)) hide(); return; }
-        if (owns(admitted)) void load({ kind: "read", after }, admitted);
+        if (owns(admitted)) void load({ kind: "read", after }, { kind: "renewal", source: admitted });
       }, delay)) return;
-      if (!admit(expiresAt)) return;
+      if (!admit("settlement", expiresAt)) return;
 
       admitted.timer = candidate.timer;
       candidate.timer = undefined;
@@ -195,16 +202,16 @@ export function createNotificationInbox<K extends string>(owner: Owner<K>, publi
     refresh() { return load({ kind: "read" }); },
     more(view: View<K>) {
       const initiating = visible(view);
-      if (initiating && view.page.nextCursor) return load({ kind: "read", after: view.page.nextCursor }, initiating);
+      if (initiating && view.page.nextCursor) return load({ kind: "read", after: view.page.nextCursor }, { kind: "interaction", source: initiating });
     },
     latest(view: View<K>) {
       const initiating = visible(view);
-      if (initiating) return load({ kind: "read" }, initiating);
+      if (initiating) return load({ kind: "read" }, { kind: "interaction", source: initiating });
     },
     mark(view: View<K>, id: string) {
       const initiating = visible(view);
       if (initiating && view.page.items.some(item => item.id === id && !item.read)) {
-        return load({ kind: "acknowledge", after: view.after, id }, initiating);
+        return load({ kind: "acknowledge", after: view.after, id }, { kind: "interaction", source: initiating });
       }
     },
     hide: () => hide(),

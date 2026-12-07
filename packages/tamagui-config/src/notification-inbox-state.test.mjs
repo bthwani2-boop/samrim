@@ -533,3 +533,77 @@ test("confirmed acknowledgement survives expiration during readback retirement a
   assert.equal(Reflect.set(state, "busy", true), false);
   assert.equal(Reflect.set(state.view, "expiresAt", Infinity), false);
 });
+
+test("view-derived interactions cannot dispatch after their original presentation expires", async t => {
+  for (const operation of ["mark", "more", "latest"]) {
+    for (const phase of ["retire", "publish"]) {
+      await t.test(operation + "/" + phase, async t => {
+        let now = 1000, reads = 0, writes = 0, expire = false;
+        let state = emptyNotificationInbox;
+        const originalClear = globalThis.clearTimeout;
+        t.mock.method(globalThis, "clearTimeout", timer => {
+          originalClear(timer);
+          if (expire && phase === "retire") { expire = false; now = 2000; }
+        });
+        const inbox = createNotificationInbox({
+          actorId: actor, active: () => true, expiryNow: () => now,
+          read: async () => { reads++; return { expiresAt: reads === 1 ? 2000 : 90000, value: receipt(writes > 0, actor, id).value }; },
+          acknowledge: async () => { writes++; return { expiresAt: 90000, value: { actorId: actor, id, read: true } }; },
+        }, next => {
+          state = next;
+          if (expire && phase === "publish" && next.busy) { expire = false; now = 2000; }
+        });
+        t.after(() => inbox.stop());
+        await inbox.refresh();
+        const original = state.view;
+        assert.ok(inbox.isCurrent(original));
+        expire = true;
+        if (operation === "mark") await inbox.mark(original, id);
+        else await inbox[operation](original);
+        assert.equal(writes, 0, "expired interaction cannot send acknowledgement");
+        assert.equal(reads, 1, "expired interaction cannot send read");
+        assert.equal(state.view, null);
+        assert.equal(state.busy, false);
+        await inbox.refresh();
+        assert.equal(reads, 2);
+        assert.ok(inbox.isCurrent(state.view));
+      });
+    }
+  }
+});
+
+test("a dispatched view interaction settles from fresh owner evidence, not its superseded view", async t => {
+  for (const operation of ["mark", "more", "latest"]) {
+    await t.test(operation, async t => {
+      let now = 1000, reads = 0, writes = 0, release;
+      let state = emptyNotificationInbox;
+      const inbox = createNotificationInbox({
+        actorId: actor, active: () => true, expiryNow: () => now,
+        read: async () => {
+          if (++reads === 1) return { expiresAt: 2000, value: receipt(false, actor, id).value };
+          if (operation !== "mark") await new Promise(resolve => { release = resolve; });
+          return { expiresAt: 90000, value: receipt(writes > 0, actor).value };
+        },
+        acknowledge: async () => {
+          writes++;
+          await new Promise(resolve => { release = resolve; });
+          return { expiresAt: 90000, value: { actorId: actor, id, read: true } };
+        },
+      }, next => { state = next; });
+      t.after(() => inbox.stop());
+      await inbox.refresh();
+      const original = state.view;
+      now = 1999;
+      const pending = operation === "mark" ? inbox.mark(original, id) : inbox[operation](original);
+      assert.equal(typeof release, "function");
+      now = 2000;
+      release();
+      await pending;
+      assert.equal(reads, 2);
+      assert.equal(writes, operation === "mark" ? 1 : 0);
+      assert.ok(inbox.isCurrent(state.view));
+      assert.notEqual(state.view, original);
+      assert.equal(state.view.expiresAt, 90000);
+    });
+  }
+});
